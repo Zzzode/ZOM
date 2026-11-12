@@ -13988,6 +13988,12 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
       bool parameterNestedInnerOnLeft = false;
       size_t parameterNestedLeftIndex = 0;
       size_t parameterNestedRightIndex = 0;
+      // RFC 0059 nested parameter-outer form: a three-parameter closure whose
+      // one-level inner binary combines two declared parameters and whose
+      // outer operand is a third declared parameter identifier (not a
+      // literal). The outer parameter may repeat an inner one.
+      bool parameterNestedParameterOuter = false;
+      size_t parameterNestedOuterIndex = 0;
       // RFC 0057 slice 2 sequential-local block form: a two-parameter
       // block-body function-expression closure with exactly one leading let
       // binding whose initializer is a primitive binary over both declared
@@ -14500,7 +14506,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 closureTree.node(binaryLeft).kind == ast::SyntaxKind::BinaryExpr;
             const bool rightIsInnerBinary =
                 closureTree.node(binaryRight).kind == ast::SyntaxKind::BinaryExpr;
-            if (leftIsInnerBinary != rightIsInnerBinary && closureParameterCount == 2) {
+            if (leftIsInnerBinary != rightIsInnerBinary) {
               const bool innerOnLeft = leftIsInnerBinary;
               const ast::NodeId innerNode = innerOnLeft ? binaryLeft : binaryRight;
               const ast::NodeId outerOtherNode = innerOnLeft ? binaryRight : binaryLeft;
@@ -14514,13 +14520,30 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                   closureTree.node(innerRight).kind == ast::SyntaxKind::IdentExpr;
               const bool outerOtherIsLiteral =
                   closureTree.node(outerOtherNode).kind == ast::SyntaxKind::IntLiteral;
-              if (innerLeavesAreParams && outerOtherIsLiteral) {
+              const bool outerOtherIsParameter =
+                  closureTree.node(outerOtherNode).kind == ast::SyntaxKind::IdentExpr;
+              if (innerLeavesAreParams && outerOtherIsLiteral && closureParameterCount == 2) {
+                // Two-parameter nested arm: the inner binary combines the two
+                // declared parameters and the outer operand is an integer
+                // literal.
                 parameterNestedClosure = true;
                 parameterNestedInnerOnLeft = innerOnLeft;
                 parameterNestedOuterNode = parameterClosureValue;
                 parameterNestedInnerNode = innerNode;
                 parameterBodyLeaves.add(innerLeft);
                 parameterBodyLeaves.add(innerRight);
+              } else if (innerLeavesAreParams && outerOtherIsParameter &&
+                         closureParameterCount == 3) {
+                // RFC 0059 three-parameter nested arm: the inner binary
+                // combines two declared parameters and the outer operand names
+                // a third declared parameter (which may repeat an inner one).
+                parameterNestedParameterOuter = true;
+                parameterNestedInnerOnLeft = innerOnLeft;
+                parameterNestedOuterNode = parameterClosureValue;
+                parameterNestedInnerNode = innerNode;
+                parameterBodyLeaves.add(innerLeft);
+                parameterBodyLeaves.add(innerRight);
+                parameterBodyLeaves.add(outerOtherNode);
               } else {
                 return rejectClosureCapability();
               }
@@ -14612,6 +14635,15 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             }
             parameterNestedLeftIndex = resolvedParameterIndices[0];
             parameterNestedRightIndex = resolvedParameterIndices[1];
+          } else if (parameterNestedParameterOuter) {
+            // Three leaves in source order: the inner binary's two parameter
+            // leaves followed by the outer parameter leaf. Repeats are legal
+            // (MIR and LIR read the same parameter local more than once), so no
+            // distinctness check is applied.
+            if (resolvedParameterIndices.size() != 3) { return rejectClosureCapability(); }
+            parameterNestedLeftIndex = resolvedParameterIndices[0];
+            parameterNestedRightIndex = resolvedParameterIndices[1];
+            parameterNestedOuterIndex = resolvedParameterIndices[2];
           } else if (parameterLiteralArithmetic) {
             // The sole identifier leaf resolves to one declared parameter at
             // any ordinary position; the arm below indexes the published
@@ -15186,6 +15218,116 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             }
             return PendingFunctionShape{ComparisonReturn{PendingEqualityCondition{
                 zc::mv(literalArm), zc::mv(nestedArm), closureCallable.success,
+                closureCallable.success, outerOperation, closureValueSpan.clone(), false,
+                parameterNestedOuterNode}}};
+          }
+          if (parameterNestedParameterOuter) {
+            // RFC 0059 one-level nested arithmetic over three declared
+            // parameters: the inner binary combines two parameters into a body
+            // temporary, and the outer binary combines that arm with a third
+            // declared parameter identifier. There is no literal fact; both
+            // primitive call facts and every parameter leaf are reconciled
+            // here. Repeated parameter reads are legal.
+            const ast::NodeId innerLeft(
+                closureTree.node(parameterNestedInnerNode).payload.words[ast::kBinaryExprLhsWord]);
+            const ast::NodeId innerRight(
+                closureTree.node(parameterNestedInnerNode).payload.words[ast::kBinaryExprRhsWord]);
+            const ast::NodeId outerOtherNode(
+                closureTree.node(parameterNestedOuterNode)
+                    .payload.words[parameterNestedInnerOnLeft ? ast::kBinaryExprRhsWord
+                                                              : ast::kBinaryExprLhsWord]);
+            auto innerCallIndex = factIndex(facts.calls(), parameterNestedInnerNode);
+            auto outerCallIndex = factIndex(facts.calls(), parameterNestedOuterNode);
+            if (innerCallIndex == zc::none || outerCallIndex == zc::none) { return zc::none; }
+            size_t innerCallSlot = 0;
+            size_t outerCallSlot = 0;
+            ZC_IF_SOME(value, innerCallIndex) { innerCallSlot = value; }
+            ZC_IF_SOME(value, outerCallIndex) { outerCallSlot = value; }
+            const auto& innerInvocation = facts.calls().entries()[innerCallSlot].value.invocation;
+            const auto& outerInvocation = facts.calls().entries()[outerCallSlot].value.invocation;
+            const auto innerSelected = innerInvocation.selected.variant();
+            const auto outerSelected = outerInvocation.selected.variant();
+            // The outer invocation combines the inner binary node and the outer
+            // parameter identifier, one on each side per the orientation.
+            const auto outerNamesInnerAndParameter = [&]() {
+              if (outerInvocation.arguments.size() != 2) { return false; }
+              bool sawInner = false;
+              bool sawOuterParameter = false;
+              for (const auto& argument : outerInvocation.arguments) {
+                if (argument.sourceNode == parameterNestedInnerNode) { sawInner = true; }
+                if (argument.sourceNode == outerOtherNode) { sawOuterParameter = true; }
+              }
+              return sawInner && sawOuterParameter;
+            };
+            if (!innerSelected.is<checker::checked::PrimitiveCallable>() ||
+                !outerSelected.is<checker::checked::PrimitiveCallable>() ||
+                innerInvocation.arguments.size() != 2 || outerInvocation.arguments.size() != 2 ||
+                innerInvocation.arguments[0].sourceNode != innerLeft ||
+                innerInvocation.arguments[1].sourceNode != innerRight ||
+                !outerNamesInnerAndParameter() || outerInvocation.receiver != zc::none ||
+                innerInvocation.receiver != zc::none || innerInvocation.substitutions != zc::none ||
+                outerInvocation.substitutions != zc::none ||
+                innerInvocation.witnesses != zc::none || outerInvocation.witnesses != zc::none ||
+                innerInvocation.raises != zc::none || outerInvocation.raises != zc::none ||
+                innerInvocation.successType != closureCallable.success ||
+                outerInvocation.successType != closureCallable.success ||
+                innerInvocation.resultType != closureCallable.success ||
+                outerInvocation.resultType != closureCallable.success) {
+              return zc::none;
+            }
+            const auto innerOperation =
+                innerSelected.get<checker::checked::PrimitiveCallable>().operation;
+            const auto outerOperation =
+                outerSelected.get<checker::checked::PrimitiveCallable>().operation;
+            if (!isScalarArithmeticOperation(innerOperation) ||
+                !isScalarArithmeticOperation(outerOperation)) {
+              return zc::none;
+            }
+            auto buildParameterArm =
+                [&](ast::NodeId leaf, size_t parameterIndex) -> zc::Maybe<PendingConditionalArm> {
+              const auto& published = closureCallable.parameters[parameterIndex];
+              if (published.type != closureCallable.success) { return zc::none; }
+              auto leafSpan = bound.parsedModule().spanFor(closureTree.node(leaf).range);
+              if (leafSpan == zc::none) { return zc::none; }
+              auto reference = HirParameterReferenceExpression{
+                  HirNodeId(), published.parameter.clone(), closureCallable.success,
+                  HirValueCategory::Place, ZC_ASSERT_NONNULL(leafSpan).clone()};
+              return PendingConditionalArm{zc::none,
+                                           zc::mv(reference),
+                                           zc::none,
+                                           closureCallable.success,
+                                           ZC_ASSERT_NONNULL(leafSpan).clone(),
+                                           zc::none,
+                                           leaf};
+            };
+            auto innerLeftArm = buildParameterArm(innerLeft, parameterNestedLeftIndex);
+            auto innerRightArm = buildParameterArm(innerRight, parameterNestedRightIndex);
+            auto outerArm = buildParameterArm(outerOtherNode, parameterNestedOuterIndex);
+            if (innerLeftArm == zc::none || innerRightArm == zc::none || outerArm == zc::none) {
+              return zc::none;
+            }
+            auto innerSpan =
+                bound.parsedModule().spanFor(closureTree.node(parameterNestedInnerNode).range);
+            if (innerSpan == zc::none) { return zc::none; }
+            auto innerBinary = PendingConditionalArmBinary{
+                zc::heap<PendingConditionalArm>(zc::mv(ZC_ASSERT_NONNULL(innerLeftArm))),
+                zc::heap<PendingConditionalArm>(zc::mv(ZC_ASSERT_NONNULL(innerRightArm))),
+                closureCallable.success, innerOperation, parameterNestedInnerNode};
+            auto nestedArm = PendingConditionalArm{zc::none,
+                                                   zc::none,
+                                                   zc::none,
+                                                   closureCallable.success,
+                                                   ZC_ASSERT_NONNULL(innerSpan).clone(),
+                                                   zc::mv(innerBinary),
+                                                   parameterNestedInnerNode};
+            if (parameterNestedInnerOnLeft) {
+              return PendingFunctionShape{ComparisonReturn{PendingEqualityCondition{
+                  zc::mv(nestedArm), zc::mv(ZC_ASSERT_NONNULL(outerArm)), closureCallable.success,
+                  closureCallable.success, outerOperation, closureValueSpan.clone(), false,
+                  parameterNestedOuterNode}}};
+            }
+            return PendingFunctionShape{ComparisonReturn{PendingEqualityCondition{
+                zc::mv(ZC_ASSERT_NONNULL(outerArm)), zc::mv(nestedArm), closureCallable.success,
                 closureCallable.success, outerOperation, closureValueSpan.clone(), false,
                 parameterNestedOuterNode}}};
           }
