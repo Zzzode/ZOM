@@ -8,7 +8,7 @@ review-manager: rfc
 required-owners: [ir-backend, verification, rfc]
 approvers: [ir-backend, verification, rfc]
 created: 2026-11-11
-updated: 2026-11-12
+updated: 2026-11-13
 area: compiler
 requires: [10, 21, 57]
 supersedes: []
@@ -355,3 +355,4 @@ None
 | 2026-11-11 | ACCEPTED | Technical gate approved; bound increment limited to three, aggregate flattening keeps the shared cap, float carrier width deferred. Local implementation authorized, no push or merge. |
 | 2026-11-11 | IMPLEMENTING | Milestone 1 landed locally: the three-parameter bare parameter-reference closure lowers and runs natively; arithmetic, parameter-plus-literal, and unary three-parameter body arms remain on the ZOM4099 drain. See the implementation tracker for the root-cause correction and parity evidence. |
 | 2026-11-12 | IMPLEMENTING | Milestone 2 landed locally: the three-parameter flat unary, parameter-plus-literal, and two-identifier arithmetic body arms now lower and run natively, while four-parameter arms and the nested three-leaf `a + b + c` body keep the ZOM4099 drain. HIR predicate-only change; all retained parity keys byte-identical. |
+| 2026-11-13 | IMPLEMENTING | Milestone 3 landed locally: the one-level nested three-parameter arithmetic body (`a + b + c`, mirrored orientation, repeated operands, subtraction order) lowers and runs natively in the expression-body lambda spelling; four-parameter, depth-two, and both block spellings keep the ZOM4099 drain. HIR-only eight-node stride change; all retained parity keys byte-identical. |

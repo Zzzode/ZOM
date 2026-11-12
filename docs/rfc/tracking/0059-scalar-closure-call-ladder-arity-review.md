@@ -63,19 +63,20 @@ Approval conditions carried into implementation:
 ## Implementation Tracker
 
 Status: IMPLEMENTING. Milestone 1 (the three-parameter bare
-parameter-reference arm) and Milestone 2 (the three-parameter flat unary,
-parameter-plus-literal, and two-identifier arithmetic body arms) are
-implemented and verified end to end. The nested three-leaf body that combines
-all three declared parameters (`a + b + c`, needing a body temporary) and the
-two-statement sequential-local block form remain on their existing ZOM4099
-capability drain and are tracked as the next slice.
+parameter-reference arm), Milestone 2 (the three-parameter flat unary,
+parameter-plus-literal, and two-identifier arithmetic body arms), and
+Milestone 3 (the one-level nested three-parameter arithmetic body in the
+expression-body lambda spelling) are implemented and verified end to end. The
+block-body spellings of the nested body and the two-statement
+sequential-local block form remain on their existing ZOM4099 capability drain
+and are tracked as the next slice.
 
 | Stage | Change | Status | Verification |
 |---|---|---|---|
 | 1 | RED tests and native fixtures for the three-parameter closure and over-bound rejection | Done for the parameter-reference and flat body arms | Three-parameter identity and body pos fixtures plus four-parameter over-bound neg fixtures; pre-fix probes showed the value call hit an invariant incident and over-bound shapes drain one ZOM4099 |
 | 2 | Raise `kMaxCallArguments` to three, widen LIR ladder predicates, generalize translation-validator arity matchers while keeping width zero-to-two assertions | Done; narrower than predicted | LIR ladder predicates and the translation-validator were already arity-generic (bounded predicates and per-argument loops), so only the named constant changed there. The real fixed-count wall was one stage earlier in MIR construction; see Milestone 1. LIR and validator suites green |
 | 3 | Add cross-layer bound-equality test, raise the two HIR closure constants in lockstep | Done | HIR/LIR bound-equality ztest, LIR factory over-cap rejection ztest, and compiler-session three-parameter closure ztests all green |
-| 4 | Four-way conformance fixtures, native packages, parity snapshots, full gates | In progress | AST, diagnostics, and grammar fixtures, native-run packages, both parity channels re-recorded, full `ctest` and repo-lint run per milestone; nested-body and sequential-block widening are later slices |
+| 4 | Four-way conformance fixtures, native packages, parity snapshots, full gates | In progress | AST, diagnostics, and grammar fixtures, native-run packages, both parity channels re-recorded, full `ctest` and repo-lint run per milestone; the nested expression-body lambda is admitted in Milestone 3 while its block spellings and the sequential-block widening remain later slices |
 
 ## Milestone 1: Three-Parameter Bare Parameter-Reference Arm (2026-11-11)
 
@@ -185,8 +186,75 @@ code, diagnostic code, and incident count unchanged, and with every instance
 disclosed. Milestone 1 exercised case (2); Milestone 2 has no process-channel
 retained changes at all.
 
-Remaining work. Widening the nested three-leaf body (the eight-node
-body-temporary shape) and the sequential-local block form to three parameters
-is the next independently verifiable slice; each needs its own HIR stride and
-MIR/LIR body-temporary audit. Float carrier width and stack-argument lowering
-stay out of scope per the gate adjudications.
+Remaining work. The sequential-local block form to three parameters is the
+next independently verifiable slice; it needs its own HIR stride and MIR/LIR
+body-temporary audit. Float carrier width and stack-argument lowering stay out
+of scope per the gate adjudications.
+
+## Milestone 3: Three-Parameter Nested Body Arm, Lambda Spelling (2026-11-13)
+
+Scope delivered. The one-level nested three-parameter arithmetic body now
+lowers end to end in the expression-body paren-arrow lambda spelling, reached
+through a whole-local copy chain and an indirect code-pointer value call:
+
+- inner binary on the left (`a + b + c`, lowered as `(a + b) + c`);
+- the mirrored inner-on-right orientation (`a + (b + c)`);
+- repeated parameter reads (`a + a + c`, one parameter local read twice);
+- a non-associative subtraction (`a - b - c`) that preserves
+  left-associative operand order.
+
+The inner binary lowers to a body temporary and the outer binary combines that
+temporary with the third declared parameter. Repeated operands are legal
+because the MIR and LIR layers read the same parameter local more than once, so
+the inner leaves carry no distinctness check.
+
+Change shape. This slice is HIR-only and predicate/branch-only. The builder
+adds a `parameterNestedParameterOuter` arm alongside the existing
+two-parameter literal-outer nested arm: the outer XOR-binary probe no longer
+hard-codes a parameter count, and each sub-arm requires its own count and outer
+operand kind (count two plus an integer literal, or count three plus a
+parameter identifier). Leaf reconciliation resolves all three leaves to their
+declared parameter index through owner-local bindings with no fixed position,
+and the construction block reconciles both primitive call facts and emits the
+same eight-node source-preorder stride the two-parameter nested arm already
+uses. The verifier gains a mirrored eight-node validation block using the same
+binding-based resolution. No MIR, LIR, codec, terminator representation, LLVM
+translator, runtime, or capture/environment file changes; the Milestone 1 MIR
+argument gate already covers three arguments.
+
+Boundary behavior. Four-parameter nested bodies still hit the
+`kMaxScalarClosureParameters` cap first and emit exactly one ZOM4099 with zero
+incidents. Depth-two nesting (both outer operands binary) keeps failing the
+XOR probe and drains. The block-body function-expression spelling and the
+block-body paren-arrow lambda spelling of the same nested body both stay on the
+ZOM4099 drain: the shared `functionReturnShape` classifier returns no shape
+for a nested BinaryExpr operand, and the builder recognizes no block-lambda
+parameter body. Widening that shared classifier is a cross-rail change and is
+tracked separately. The zero- to two-parameter arms and every flat arm are
+unchanged.
+
+Parity evidence. The process channel re-recorded from 1150 to 1156 sources:
+one key removed (the Milestone 2 three-parameter nested negative that is now
+the admitted positive) and seven keys added (four nested positives and three
+negatives covering the four-parameter and both block-spelling boundaries).
+All 1149 retained process keys are byte-identical with zero retained-hash
+changes. The IR channel re-records the same key set; the four new positives
+carry `hirSha256` and `mirSha256` while the three negatives carry only process
+hashes, and every retained IR hash stays byte-identical.
+
+Independent review. A separate read-only adversarial review verified the
+detection-gate exhaustiveness across parameter counts and outer operand kinds,
+the leaf-index reconciliation and move correctness, the builder/verifier
+eight-node symmetry, the fail-close depth-two/four-parameter/block boundaries,
+and zc/format hygiene. It returned GO with no blocker or major finding. Its one
+actionable nit requested a block-body lambda negative alongside the
+function-expression negative; that fixture was added. The remaining nits note
+that the verifier block matches the guarantee level of the existing
+two-parameter nested block and were intentionally left unchanged to avoid
+diverging sibling blocks.
+
+Remaining work. Admitting the nested body through the block spellings requires
+extending the shared `functionReturnShape` classifier, which also feeds the
+module-function and method lowering rails, so it is scoped as its own
+cross-rail milestone. The sequential-local block form, float carrier width, and
+stack-argument lowering stay out of scope.
