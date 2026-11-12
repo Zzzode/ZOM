@@ -13873,13 +13873,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
       }
       const auto& closureCallable =
           closureSignature->payload.variant().get<checker::signature::CallableSignature>();
-      // RFC 0057 slice 1b: a non-capturing closure with one or two ordinary
-      // integer value parameters lowers to a parameterized function whose sole
-      // statement returns one of those parameters. Both admitted spellings
-      // qualify: the block-body `fn` expression returns the parameter through a
-      // source block and return, and the expression-body paren-arrow lambda
-      // names it as its sole expression. The parameter count ceiling matches
-      // the scalar call ladder width (lir::kMaxCallArguments, mirrored by
+      // RFC 0057 slice 1b / RFC 0059: a non-capturing closure with up to
+      // kMaxScalarClosureParameters ordinary integer value parameters lowers
+      // to a parameterized function whose sole statement returns one of those
+      // parameters. Both admitted spellings qualify: the block-body `fn`
+      // expression returns the parameter through a source block and return, and
+      // the expression-body paren-arrow lambda names it as its sole
+      // expression. The parameter count ceiling matches the scalar call ladder
+      // width (lir::kMaxCallArguments, mirrored by
       // hir::kMaxScalarClosureParameters); wider closures keep the capability
       // drain. A block-body lambda and any other expression body keep their
       // existing gates, as do capturing closures.
@@ -13952,25 +13953,23 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
       size_t parameterArithmeticRightIndex = 0;
       // RFC 0057 slice 2 parameter-plus-literal form: a non-capturing closure
       // whose sole body value is one integer arithmetic binary combining one
-      // identifier operand with one integer literal operand. The closure
-      // declares one parameter, or two parameters where only the position-zero
-      // parameter is named by the identifier and the second parameter is
-      // unused. When set, parameterLiteralLeafNode names the identifier
-      // operand (resolved to the position-zero parameter) and
-      // parameterLiteralNode names the constant operand; the closure body
-      // lowers to a parameter-binary ComparisonReturn with one published-
-      // parameter arm and one constant arm.
+      // identifier operand with one integer literal operand. The closure may
+      // declare up to kMaxScalarClosureParameters; the identifier names any one
+      // declared parameter and every other parameter is unused. When set,
+      // parameterLiteralLeafNode names the identifier operand (resolved to its
+      // declared-parameter index) and parameterLiteralNode names the constant
+      // operand; the closure body lowers to a parameter-binary
+      // ComparisonReturn with one published-parameter arm and one constant arm.
       bool parameterLiteralArithmetic = false;
       ast::NodeId parameterLiteralNode;
       ast::NodeId parameterLiteralLeafNode;
       size_t parameterLiteralParameterIndex = 0;
       // RFC 0057 slice 2 parameter unary form: a non-capturing closure whose
-      // sole body value is one primitive unary operation over the
-      // position-zero declared parameter (`(n) -> i32 => -n`, or
-      // `(a, b) -> i32 => -a` with the second parameter unused). The builder
-      // desugars the unary to a flat parameter-plus-synthetic-constant binary,
-      // so the resulting shape is one parameter-reference arm and one constant
-      // arm.
+      // sole body value is one primitive unary operation over one declared
+      // parameter (e.g. `(n) -> i32 => -n`, or a wider closure whose operand
+      // names one parameter and leaves the rest unused). The builder desugars
+      // the unary to a flat parameter-plus-synthetic-constant binary, so the
+      // resulting shape is one parameter-reference arm and one constant arm.
       bool parameterUnaryClosure = false;
       ast::NodeId parameterUnaryNode;
       ast::NodeId parameterUnaryOperandNode;
@@ -14441,27 +14440,24 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         }
         if (!parameterSequentialClosure) {
           // Split the body value into one identifier leaf or the operands of an
-          // arithmetic binary. A bare parameter identifier return is admitted
-          // for one or two declared parameters. A two-identifier binary is
-          // admitted for one parameter (the sole parameter repeated) or two
-          // parameters (two distinct or repeated parameters). A
-          // parameter-plus-literal binary is admitted for one parameter, or
-          // for two parameters whose identifier names the position-zero
-          // parameter (the second parameter is unused); an identifier naming
-          // the second parameter, a two-literal binary, three or more
+          // arithmetic binary. Every flat arm is admitted for up to
+          // kMaxScalarClosureParameters declared parameters; any parameter not
+          // named by the body is simply unused. A bare identifier, a primitive
+          // unary over one identifier, a two-identifier binary (distinct or
+          // repeated parameters), and a parameter-plus-literal binary are all
+          // admitted. A two-literal binary, more than the cap of declared
           // parameters, and any other operand shape keep the capability drain.
           // The operation legality is reconciled with the checker primitive
           // call fact at arm construction, not from the syntax kind.
           if (closureTree.node(parameterClosureValue).kind == ast::SyntaxKind::UnaryExpression) {
-            // A primitive unary over the position-zero declared parameter. The
-            // operand must be the one parameter identifier; the operation and
-            // its desugared binary form are reconciled against the checker
-            // unary call fact at shape construction below. A two-parameter
-            // closure is admitted when the operand names the position-zero
-            // parameter (the second declared parameter is unused); the
-            // index-zero leaf guard below rejects an operand naming the second
-            // parameter.
-            if (closureParameterCount != 1 && closureParameterCount != 2) {
+            // A primitive unary over one declared parameter. The operand must
+            // be the one parameter identifier; the operation and its desugared
+            // binary form are reconciled against the checker unary call fact at
+            // shape construction below. The operand may name any declared
+            // parameter position (the other parameters are unused); the
+            // resolved-index leaf guard below rejects an operand that does not
+            // resolve to a declared parameter.
+            if (closureParameterCount < 1 || closureParameterCount > kMaxScalarClosureParameters) {
               return rejectClosureCapability();
             }
             const ast::NodeId unaryOperand(closureTree.node(parameterClosureValue)
@@ -14529,23 +14525,26 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 return rejectClosureCapability();
               }
             } else if (leftIsIdent && rightIsIdent) {
-              // A two-identifier binary is admitted for a one-parameter
-              // closure (the sole parameter repeated, e.g. n + n) or a
-              // two-parameter closure (two distinct or repeated parameters).
-              // Three or more parameters stay on the capability drain.
-              if (closureParameterCount != 1 && closureParameterCount != 2) {
+              // A two-identifier binary is admitted for any parameter closure
+              // up to the scalar cap: the sole parameter may repeat (n + n) or
+              // the two leaves name two distinct or repeated declared
+              // parameters, with any further declared parameters unused. The
+              // count ceiling is the enclosing parameter-closure bound.
+              if (closureParameterCount < 1 ||
+                  closureParameterCount > kMaxScalarClosureParameters) {
                 return rejectClosureCapability();
               }
               parameterBodyLeaves.add(binaryLeft);
               parameterBodyLeaves.add(binaryRight);
-            } else if ((closureParameterCount == 1 || closureParameterCount == 2) &&
+            } else if (closureParameterCount >= 1 &&
+                       closureParameterCount <= kMaxScalarClosureParameters &&
                        ((leftIsIdent && rightIsLiteral) || (leftIsLiteral && rightIsIdent))) {
-              // A parameter-plus-literal binary is admitted for a one-parameter
-              // closure, or for a two-parameter closure whose identifier names
-              // the parameter at ordinary position zero (the second declared
-              // parameter is unused). The index-zero requirement is enforced
-              // below when the sole leaf is resolved; an identifier naming the
-              // second parameter keeps the capability drain.
+              // A parameter-plus-literal binary is admitted for any parameter
+              // closure up to the scalar cap; the identifier may name any
+              // declared parameter position (the remaining declared parameters
+              // are unused). The index resolution below reconciles the sole
+              // leaf to its declared parameter and the constant operand to a
+              // checked literal fact.
               parameterLiteralArithmetic = true;
               parameterLiteralNode = leftIsLiteral ? binaryLeft : binaryRight;
               parameterLiteralLeafNode = leftIsIdent ? binaryLeft : binaryRight;
@@ -14614,16 +14613,16 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             parameterNestedLeftIndex = resolvedParameterIndices[0];
             parameterNestedRightIndex = resolvedParameterIndices[1];
           } else if (parameterLiteralArithmetic) {
-            // The sole identifier leaf resolves to one declared parameter
-            // (position zero or one); the arm below indexes the published
+            // The sole identifier leaf resolves to one declared parameter at
+            // any ordinary position; the arm below indexes the published
             // parameter by this resolved index, and the constant operand is
             // reconciled to a checked literal fact at arm construction.
             if (parameterBodyLeaves.size() != 1) { return rejectClosureCapability(); }
             parameterLiteralParameterIndex = resolvedParameterIndices[0];
           } else if (parameterUnaryClosure) {
-            // The sole unary operand resolves to one declared parameter
-            // (position zero or one); the arm below indexes the published
-            // parameter by this resolved index.
+            // The sole unary operand resolves to one declared parameter at any
+            // ordinary position; the arm below indexes the published parameter
+            // by this resolved index.
             if (parameterBodyLeaves.size() != 1) { return rejectClosureCapability(); }
             returnedClosureParameter = resolvedParameterIndices[0];
           } else if (parameterBodyLeaves.size() == 1) {
