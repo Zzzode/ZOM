@@ -1,0 +1,11 @@
+// RFC 0059 positive: a non-capturing three-parameter expression-body lambda
+// whose sole body binary combines the parameter at ordinary position one with
+// an integer literal (`b + 1`), with the first and third parameters unused.
+// The identifier reconciles to the second published parameter key and the
+// literal becomes a constant operand; it lowers through the full pipeline with
+// no capture gate.
+fn entry() -> i32 {
+  let f = (a: i32, b: i32, c: i32) -> i32 => b + 1;
+  let g = f;
+  return g(20, 21, 22);
+}

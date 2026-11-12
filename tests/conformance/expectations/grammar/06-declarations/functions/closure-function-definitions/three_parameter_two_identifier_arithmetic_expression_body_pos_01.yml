@@ -1,0 +1,5 @@
+section: "§4 LambdaExpression three-parameter two-identifier arithmetic body"
+covers_rule: "lambdaExpression, lambdaParameterList, lambdaExpressionBody, binaryExpression, identifier"
+expected: "ACCEPT"
+notes:
+  - "RFC 0059: a three-parameter binary body over two named parameters with the third unused parses legally; admission is a compiler capability decision, never a grammar one."

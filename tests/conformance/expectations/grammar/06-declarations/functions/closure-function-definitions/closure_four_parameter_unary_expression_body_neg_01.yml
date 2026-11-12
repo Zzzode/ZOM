@@ -1,0 +1,5 @@
+section: "§4 LambdaExpression four-parameter unary expression body"
+covers_rule: "lambdaExpression, lambdaParameterList, lambdaExpressionBody, unaryExpression, identifier"
+expected: "ACCEPT"
+notes:
+  - "RFC 0059: a four-parameter unary lambda parses legally; it drains semantically (ZOM4099) because the unary arm admits at most three declared parameters, never as a grammar rejection."

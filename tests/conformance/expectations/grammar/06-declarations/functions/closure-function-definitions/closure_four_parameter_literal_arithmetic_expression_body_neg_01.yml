@@ -1,0 +1,5 @@
+section: "§4 LambdaExpression four-parameter parameter-plus-literal expression body"
+covers_rule: "lambdaExpression, lambdaParameterList, lambdaExpressionBody, binaryExpression, identifier, integerLiteral"
+expected: "ACCEPT"
+notes:
+  - "RFC 0059: a four-parameter identifier-plus-literal lambda parses legally; it drains semantically (ZOM4099) past the three-parameter cap, never as a grammar rejection."

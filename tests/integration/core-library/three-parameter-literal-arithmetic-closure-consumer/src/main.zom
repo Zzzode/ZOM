@@ -1,0 +1,6 @@
+// RFC 0059: three_parameter_literal_arithmetic_closure_consumer
+fn entry() -> i32 {
+  let f = (a: i32, b: i32, c: i32) -> i32 => b + 1;
+  let g = f;
+  return g(20, 21, 22);
+}

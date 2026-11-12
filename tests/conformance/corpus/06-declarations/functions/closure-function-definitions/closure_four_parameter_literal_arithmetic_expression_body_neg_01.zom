@@ -1,0 +1,9 @@
+// RFC 0059 negative: the scalar closure parameter ladder admits at most three
+// declared parameters for the parameter-plus-literal arm. A four-parameter
+// closure whose body is one identifier-plus-literal binary keeps the owning
+// function on one ZOM4099 capability diagnostic with zero incidents.
+fn entry() -> i32 {
+  let f = (a: i32, b: i32, c: i32, d: i32) -> i32 => a + 1;
+  let g = f;
+  return g(10, 20, 30, 40);
+}

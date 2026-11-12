@@ -481,6 +481,8 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/array-length-consumer/Zom.toml::array_length_consumer::array_length_consumer"
       --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/string-length-consumer/Zom.toml::string_length_consumer::string_length_consumer"
+      --case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/three-parameter-two-identifier-closure-consumer/Zom.toml::three_parameter_two_identifier_closure_consumer::three_parameter_two_identifier_closure_consumer"
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/reject-twocaller-consumer/Zom.toml::reject_twocaller_consumer::reject_twocaller_consumer"
       --reject-case
@@ -570,6 +572,12 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/two-parameter-copied-closure-value-consumer/Zom.toml::two_parameter_copied_closure_value_consumer::two_parameter_copied_closure_value_consumer::40"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/three-parameter-closure-consumer/Zom.toml::three_parameter_closure_consumer::three_parameter_closure_consumer::3"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/three-parameter-unary-closure-consumer/Zom.toml::three_parameter_unary_closure_consumer::three_parameter_unary_closure_consumer::235"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/three-parameter-literal-arithmetic-closure-consumer/Zom.toml::three_parameter_literal_arithmetic_closure_consumer::three_parameter_literal_arithmetic_closure_consumer::22"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/three-parameter-two-identifier-closure-consumer/Zom.toml::three_parameter_two_identifier_closure_consumer::three_parameter_two_identifier_closure_consumer::41"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/expression-body-closure-consumer/Zom.toml::expression_body_closure_consumer::expression_body_closure_consumer::42"
       --run-case

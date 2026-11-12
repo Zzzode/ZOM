@@ -1,0 +1,5 @@
+section: "§4 LambdaExpression three-parameter unary expression body"
+covers_rule: "lambdaExpression, lambdaParameterList, lambdaExpressionBody, unaryExpression, identifier"
+expected: "ACCEPT"
+notes:
+  - "RFC 0059: a three-parameter unary body naming one declared parameter parses legally; which parameter the operand names and how many are unused are compiler capability decisions, never grammar ones."
