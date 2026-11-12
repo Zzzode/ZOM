@@ -1,6 +1,6 @@
 {
   "corpusRoot": "tests/conformance/corpus",
-  "count": 1146,
+  "count": 1150,
   "irChannel": false,
   "outputs": {
     "02-lexical/bigint_suffix_neg_01.zom": {
@@ -2591,9 +2591,21 @@
       "exitCode": 1,
       "sha256": "f5b3ab860ada743b630d358602103d8e74d3dc5a4ead1860187020402268a7c4"
     },
+    "06-declarations/functions/closure-function-definitions/closure_four_parameter_literal_arithmetic_expression_body_neg_01.zom": {
+      "exitCode": 1,
+      "sha256": "53f69459482c3332fd016d38da092105bd60054fff19a323ddae9a13fbcc29ba"
+    },
     "06-declarations/functions/closure-function-definitions/closure_four_parameter_parameter_reference_closure_neg_01.zom": {
       "exitCode": 1,
       "sha256": "29dadb1407e82bb335dc4345b292e68f03b2c66f2350fba2021c1287aa7388aa"
+    },
+    "06-declarations/functions/closure-function-definitions/closure_four_parameter_two_identifier_arithmetic_expression_body_neg_01.zom": {
+      "exitCode": 1,
+      "sha256": "5650b62cdd34598a41a27e2db5d209b980509ec5de5e1bae713cf4086aade4bb"
+    },
+    "06-declarations/functions/closure-function-definitions/closure_four_parameter_unary_expression_body_neg_01.zom": {
+      "exitCode": 1,
+      "sha256": "706e50795c22533dfeb3cfc61ca9be38b064d012b1683cb7e80ef24710cf5568"
     },
     "06-declarations/functions/closure-function-definitions/closure_mixed_param_capture_pos_01.zom": {
       "exitCode": 1,
@@ -2614,14 +2626,6 @@
     "06-declarations/functions/closure-function-definitions/closure_three_parameter_arithmetic_expression_body_neg_01.zom": {
       "exitCode": 1,
       "sha256": "3d636d2f4e2aeb20b756fd8f29d3403d5c75a9fdec054a40fb5c78f70b063574"
-    },
-    "06-declarations/functions/closure-function-definitions/closure_three_parameter_literal_arithmetic_expression_body_neg_01.zom": {
-      "exitCode": 1,
-      "sha256": "80e246ae9b910b50f14032da2332e591ef84d339fcbc94a4ee10e52f66c97e8e"
-    },
-    "06-declarations/functions/closure-function-definitions/closure_three_parameter_unary_expression_body_neg_01.zom": {
-      "exitCode": 1,
-      "sha256": "38738f5192154306fce75cc0a289402726a1173b2fedfa738c010fbf71ac7a3a"
     },
     "06-declarations/functions/closure-function-definitions/closure_three_scalar_capture_neg_01.zom": {
       "exitCode": 1,
@@ -2671,7 +2675,19 @@
       "exitCode": 1,
       "sha256": "42b9c25ce0bfa14be767cc7251c1f504ac2bbc72bff54ae442df07f3ab492aa0"
     },
+    "06-declarations/functions/closure-function-definitions/three_parameter_literal_arithmetic_expression_body_pos_01.zom": {
+      "exitCode": 0,
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
     "06-declarations/functions/closure-function-definitions/three_parameter_parameter_reference_closure_pos_01.zom": {
+      "exitCode": 0,
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
+    "06-declarations/functions/closure-function-definitions/three_parameter_two_identifier_arithmetic_expression_body_pos_01.zom": {
+      "exitCode": 0,
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
+    "06-declarations/functions/closure-function-definitions/three_parameter_unary_expression_body_pos_01.zom": {
       "exitCode": 0,
       "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
     },
