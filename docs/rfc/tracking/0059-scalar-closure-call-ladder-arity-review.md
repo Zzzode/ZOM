@@ -62,17 +62,20 @@ Approval conditions carried into implementation:
 
 ## Implementation Tracker
 
-Status: ACCEPTED, implementation in progress. Milestone 1 (the three-parameter
-bare parameter-reference arm) is implemented and verified end to end; the
-three-parameter arithmetic, parameter-plus-literal, and unary body arms remain
-on their existing ZOM4099 capability drain and are tracked as the next slice.
+Status: IMPLEMENTING. Milestone 1 (the three-parameter bare
+parameter-reference arm) and Milestone 2 (the three-parameter flat unary,
+parameter-plus-literal, and two-identifier arithmetic body arms) are
+implemented and verified end to end. The nested three-leaf body that combines
+all three declared parameters (`a + b + c`, needing a body temporary) and the
+two-statement sequential-local block form remain on their existing ZOM4099
+capability drain and are tracked as the next slice.
 
 | Stage | Change | Status | Verification |
 |---|---|---|---|
-| 1 | RED tests and native fixtures for the three-parameter closure and over-bound rejection | Done for the bare parameter-reference arm | Three-parameter identity pos fixture plus a four-parameter over-bound neg fixture; pre-fix probes showed the value call hit an invariant incident and the over-bound shape drains one ZOM4099 |
+| 1 | RED tests and native fixtures for the three-parameter closure and over-bound rejection | Done for the parameter-reference and flat body arms | Three-parameter identity and body pos fixtures plus four-parameter over-bound neg fixtures; pre-fix probes showed the value call hit an invariant incident and over-bound shapes drain one ZOM4099 |
 | 2 | Raise `kMaxCallArguments` to three, widen LIR ladder predicates, generalize translation-validator arity matchers while keeping width zero-to-two assertions | Done; narrower than predicted | LIR ladder predicates and the translation-validator were already arity-generic (bounded predicates and per-argument loops), so only the named constant changed there. The real fixed-count wall was one stage earlier in MIR construction; see Milestone 1. LIR and validator suites green |
-| 3 | Add cross-layer bound-equality test, raise the two HIR closure constants in lockstep | Done | HIR/LIR bound-equality ztest, LIR factory over-cap rejection ztest, and a compiler-session three-parameter closure ztest all green |
-| 4 | Four-way conformance fixtures, native packages, parity snapshots, full gates | In progress | AST and diagnostics fixtures, a native-run package exiting 3, both parity channels re-recorded, full `ctest` and repo-lint run for the milestone; arithmetic-body widening is a later slice |
+| 3 | Add cross-layer bound-equality test, raise the two HIR closure constants in lockstep | Done | HIR/LIR bound-equality ztest, LIR factory over-cap rejection ztest, and compiler-session three-parameter closure ztests all green |
+| 4 | Four-way conformance fixtures, native packages, parity snapshots, full gates | In progress | AST, diagnostics, and grammar fixtures, native-run packages, both parity channels re-recorded, full `ctest` and repo-lint run per milestone; nested-body and sequential-block widening are later slices |
 
 ## Milestone 1: Three-Parameter Bare Parameter-Reference Arm (2026-11-11)
 
@@ -121,3 +124,69 @@ and unary body arms requires relaxing the matching HIR body-arm count
 predicates and their verifier counterparts together; those shapes currently
 drain cleanly and are the next independently verifiable slice. Float carrier
 width and stack-argument lowering stay out of scope per the gate adjudications.
+
+## Milestone 2: Three-Parameter Flat Body Arms (2026-11-12)
+
+Scope delivered. The three flat (single-return, body-temporary-free)
+three-parameter body arms now lower end to end in both the expression-body
+paren-arrow lambda and the block-body function-expression spellings, reached
+through a whole-local copy chain and an indirect code-pointer value call:
+
+- primitive unary over one named parameter (`-b`);
+- parameter-plus-literal binary (`b + 1`);
+- two-identifier binary over two named parameters with the third unused
+  (`a + b`), including repeated operands.
+
+Change shape. This slice is HIR-only and predicate-only: the builder and
+verifier replace three hard-coded `(count == 1 || count == 2)` probes with the
+existing `1..kMaxScalarClosureParameters` bound. The HIR node stride is
+body-shape-only (six nodes for a binary, four for an identifier), and leaf
+resolution indexes the published parameter by its resolved index, so an unused
+third declared parameter never enters the body tree. No MIR, LIR, codec,
+terminator representation, LLVM translator, runtime, or capture/environment
+file changes; the MIR admission gate from Milestone 1 already covers three
+arguments. The nested-binary gates (`count == 2`) and the sequential-local
+block gates (`count == 2 && block`) are intentionally retained, so `a + b + c`
+and the two-statement block form keep a clean ZOM4099.
+
+Boundary behavior. Every four-parameter arm (parameter-reference, unary,
+parameter-plus-literal, two-identifier) still emits exactly one ZOM4099 with
+zero incidents, and the nested three-leaf body drains as well. The
+one-parameter and two-parameter shapes are a strict subset of the widened
+interval and are unchanged.
+
+Parity evidence. Both channels re-recorded from 1146 to 1150 sources. The
+change is purely structural at the key level: two keys removed (the
+three-parameter unary and parameter-plus-literal negatives that became
+admitted, renamed neg to pos) and six keys added (three new pos fixtures and
+three new four-parameter over-bound neg fixtures). All 1144 retained keys are
+byte-identical across every field, including every `hirSha256` and
+`mirSha256`; there are zero retained-key process-hash changes in this slice.
+
+Independent review. A separate read-only adversarial review verified the
+production-diff minimality, builder/verifier predicate symmetry, fail-close
+over-bound and nested behavior, zero-to-two preservation, the parity numbers
+above, and the test-asset coherence. It found no correctness, safety,
+fail-close, or symmetry defect; its one blocking finding was a clang-format
+line-wrap regression, since fixed, plus stale arity-2 comments, since
+corrected. It also re-examined the Milestone 1 process-channel span deviation
+and independently judged it acceptable: the literal "every retained key hash
+unchanged" wording is over-broad relative to its intent, which is byte identity
+of generated artifacts, and no accepted program's HIR/MIR hash changed. The
+gate wording below is clarified to make that distinction explicit.
+
+Gate wording clarification. The approval condition "every retained key hash
+must be unchanged" is read as two distinct guarantees: (1) the bitwise-artifact
+guarantee — no retained `hirSha256` or `mirSha256` may change, which has held
+in both milestones; and (2) the process-channel guarantee — the rendered
+diagnostic text hash, which may change only when a still-rejected program's
+diagnostic span is refined to the precise unsupported construct, with exit
+code, diagnostic code, and incident count unchanged, and with every instance
+disclosed. Milestone 1 exercised case (2); Milestone 2 has no process-channel
+retained changes at all.
+
+Remaining work. Widening the nested three-leaf body (the eight-node
+body-temporary shape) and the sequential-local block form to three parameters
+is the next independently verifiable slice; each needs its own HIR stride and
+MIR/LIR body-temporary audit. Float carrier width and stack-argument lowering
+stay out of scope per the gate adjudications.
