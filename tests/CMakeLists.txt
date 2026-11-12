@@ -483,6 +483,8 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/string-length-consumer/Zom.toml::string_length_consumer::string_length_consumer"
       --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/three-parameter-two-identifier-closure-consumer/Zom.toml::three_parameter_two_identifier_closure_consumer::three_parameter_two_identifier_closure_consumer"
+      --case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/three-parameter-nested-binary-closure-consumer/Zom.toml::three_parameter_nested_binary_closure_consumer::three_parameter_nested_binary_closure_consumer"
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/reject-twocaller-consumer/Zom.toml::reject_twocaller_consumer::reject_twocaller_consumer"
       --reject-case
@@ -578,6 +580,10 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/three-parameter-literal-arithmetic-closure-consumer/Zom.toml::three_parameter_literal_arithmetic_closure_consumer::three_parameter_literal_arithmetic_closure_consumer::22"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/three-parameter-two-identifier-closure-consumer/Zom.toml::three_parameter_two_identifier_closure_consumer::three_parameter_two_identifier_closure_consumer::41"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/three-parameter-nested-binary-closure-consumer/Zom.toml::three_parameter_nested_binary_closure_consumer::three_parameter_nested_binary_closure_consumer::60"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/three-parameter-nested-subtraction-closure-consumer/Zom.toml::three_parameter_nested_subtraction_closure_consumer::three_parameter_nested_subtraction_closure_consumer::216"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/expression-body-closure-consumer/Zom.toml::expression_body_closure_consumer::expression_body_closure_consumer::42"
       --run-case

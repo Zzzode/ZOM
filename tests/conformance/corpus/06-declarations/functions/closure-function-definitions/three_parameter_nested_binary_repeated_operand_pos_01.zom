@@ -1,0 +1,10 @@
+// RFC 0059 positive: a one-level nested arithmetic body that reads one
+// declared parameter twice (`a + a + c`). Repeated parameter reads are legal:
+// the MIR and LIR layers read the same parameter local more than once, so the
+// inner leaves resolve without a distinctness check and the body temporary
+// still occupies the eight-node nested stride.
+fn entry() -> i32 {
+  let f = (a: i32, b: i32, c: i32) -> i32 => a + a + c;
+  let g = f;
+  return g(10, 20, 30);
+}

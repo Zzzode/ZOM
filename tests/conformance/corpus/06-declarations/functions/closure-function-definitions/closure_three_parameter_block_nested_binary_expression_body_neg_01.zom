@@ -1,0 +1,14 @@
+// RFC 0059 negative: the block-body function-expression spelling of the
+// nested three-leaf body (`fn (a, b, c) -> i32 { return a + b + c; }`) is not
+// admitted in this slice. The expression-body lambda spelling lowers, but the
+// block spelling first crosses the shared functionReturnShape classifier,
+// whose single-return binary branch accepts only identifier/literal operands
+// and returns no shape for a nested BinaryExpr operand; the builder then drains
+// the owning function on one ZOM4099 capability diagnostic with zero
+// incidents. Extending that shared classifier is tracked as a separate
+// cross-rail milestone.
+fn entry() -> i32 {
+  let f = fn (a: i32, b: i32, c: i32) -> i32 { return a + b + c; };
+  let g = f;
+  return g(10, 20, 30);
+}

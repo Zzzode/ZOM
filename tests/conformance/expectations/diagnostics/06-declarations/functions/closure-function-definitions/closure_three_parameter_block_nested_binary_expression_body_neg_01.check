@@ -1,0 +1,7 @@
+// RUN: cd %corpus && ! %zomc compile --check 06-declarations/functions/closure-function-definitions/closure_three_parameter_block_nested_binary_expression_body_neg_01.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0059 negative: the block-body function-expression spelling of the nested three-leaf body is not admitted in this slice; the shared functionReturnShape classifier returns no shape for a nested BinaryExpr operand, so the builder keeps one capability diagnostic with no internal incident.
+
+// CHECK: Error [ZOM4099]: this function body uses a construct the compiler cannot generate code for yet
+// CHECK-NOT: internal compiler error
