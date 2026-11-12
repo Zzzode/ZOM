@@ -1405,6 +1405,9 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
       ast::NodeId parameterNestedInnerNode;
       ast::NodeId parameterNestedOuterNode;
       ast::NodeId parameterNestedOuterOtherNode;
+      // RFC 0059 nested parameter-outer form: three declared parameters, one
+      // inner binary over two of them and an outer parameter identifier arm.
+      bool parameterNestedParameterOuter = false;
       // RFC 0057 slice 2 sequential-local block form: a two-parameter
       // block-body closure with one leading PrimitiveBinary binding over both
       // parameters and a trailing local-plus-literal return binary. The probe
@@ -1421,7 +1424,7 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
       ast::NodeId sequentialSourceReturnLocal;
       ast::NodeId sequentialSourceReturnLiteral;
       bool sequentialSourceLiteralOnLeft = false;
-      if (parameterClosure && closureParameterCount == 2) {
+      if (parameterClosure) {
         ast::NodeId parameterNestedValue;
         if (closureIsFunctionExpression) {
           auto probeShape =
@@ -1461,8 +1464,16 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
                 closureTree.node(innerRight).kind == ast::SyntaxKind::IdentExpr;
             const bool outerOtherLiteral =
                 closureTree.node(outerOther).kind == ast::SyntaxKind::IntLiteral;
-            if (innerLeavesParams && outerOtherLiteral) {
+            const bool outerOtherParameter =
+                closureTree.node(outerOther).kind == ast::SyntaxKind::IdentExpr;
+            if (innerLeavesParams && outerOtherLiteral && closureParameterCount == 2) {
               parameterNestedClosure = true;
+              parameterNestedInnerOnLeft = leftInner;
+              parameterNestedInnerNode = innerNode;
+              parameterNestedOuterNode = parameterNestedValue;
+              parameterNestedOuterOtherNode = outerOther;
+            } else if (innerLeavesParams && outerOtherParameter && closureParameterCount == 3) {
+              parameterNestedParameterOuter = true;
               parameterNestedInnerOnLeft = leftInner;
               parameterNestedInnerNode = innerNode;
               parameterNestedOuterNode = parameterNestedValue;
@@ -1925,6 +1936,186 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
             ZC_ASSERT_NONNULL(outerLiteral).category == HirValueCategory::Value &&
             sameConstant(ZC_ASSERT_NONNULL(outerLiteral).value, outerLiteralFact.literal, module,
                          registries, semanticTypes) &&
+            ZC_ASSERT_NONNULL(nestedReturn).resultType == function.resultType &&
+            ZC_ASSERT_NONNULL(nestedReturn).value == outerBinaryId &&
+            typeExists(function.resultType, semanticTypes);
+        if (!treeValid) {
+          return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                              ir::IrFailureKind::InvalidFact, module, registries,
+                                              index + 1);
+        }
+        nextFunction += nestedStride;
+        continue;
+      }
+      if (parameterNestedParameterOuter) {
+        // RFC 0059 three-parameter nested closure, same eight source-preorder
+        // node stride: function F, body F+1, inner binary F+2, outer parameter
+        // reference F+3, outer binary F+4, return F+5, then the inner binary's
+        // two parameter references at F+6 and F+7. Orientation swaps only
+        // F+2/F+3. There is no literal; all three leaves are declared
+        // parameters, resolved by binding rather than fixed position.
+        const size_t nestedStride = 8;
+        const HirNodeId innerBinaryId =
+            hirId(expectedFunction + (parameterNestedInnerOnLeft ? 2 : 3));
+        const HirNodeId outerParameterId =
+            hirId(expectedFunction + (parameterNestedInnerOnLeft ? 3 : 2));
+        const HirNodeId outerBinaryId = hirId(expectedFunction + 4);
+        const HirNodeId nestedReturnId = hirId(expectedFunction + 5);
+        const HirNodeId innerLeftId = hirId(expectedFunction + 6);
+        const HirNodeId innerRightId = hirId(expectedFunction + 7);
+        auto findBinary = [&](HirNodeId node) -> zc::Maybe<const HirPrimitiveBinaryExpression&> {
+          for (const auto& candidateBinary : candidate.impl->primitiveBinaryOperations) {
+            if (candidateBinary.node == node) return candidateBinary;
+          }
+          return zc::none;
+        };
+        auto findParameterRef =
+            [&](HirNodeId node) -> zc::Maybe<const HirParameterReferenceExpression&> {
+          for (const auto& candidateReference : candidate.impl->parameterReferences) {
+            if (candidateReference.node == node) return candidateReference;
+          }
+          return zc::none;
+        };
+        auto findReturn = [&](HirNodeId node) -> zc::Maybe<const HirReturnStatement&> {
+          for (const auto& candidateReturn : candidate.impl->returns) {
+            if (candidateReturn.node == node) return candidateReturn;
+          }
+          return zc::none;
+        };
+        // Binding-based resolution of a source identifier to its declared
+        // parameter index, with no hard-coded position so repeats and any
+        // ordering are accepted.
+        const uint32_t parameterListWord = closureIsFunctionExpression
+                                               ? ast::kFunctionExpressionParamsIdWord
+                                               : ast::kLambdaExpressionParamsIdWord;
+        auto resolveParameterIndex = [&](ast::NodeId valueNode) -> zc::Maybe<size_t> {
+          const ast::NodeId parameterListNode(
+              closureTree.node(closureDefinition.node).payload.words[parameterListWord]);
+          if (!closureTree.contains(parameterListNode)) { return zc::none; }
+          const ast::NodeList parameterNodes{
+              closureTree.node(parameterListNode)
+                  .payload.words[ast::kFunctionParameterListParamsFirstWord],
+              closureTree.node(parameterListNode)
+                  .payload.words[ast::kFunctionParameterListParamsSizeWord]};
+          if (parameterNodes.size != closureParameterCount) { return zc::none; }
+          zc::Maybe<size_t> matched;
+          ZC_IF_SOME(parameterBinding, resolvedOwnerLocal(bound.bindings(), valueNode)) {
+            for (size_t parameterPosition = 0; parameterPosition < closureParameterCount;
+                 ++parameterPosition) {
+              const ast::NodeId parameterNode = closureTree.list(parameterNodes)[parameterPosition];
+              for (const auto& local : definitions.ownerLocalBindings()) {
+                if (local.binding != parameterBinding) { continue; }
+                if (local.node == parameterNode &&
+                    local.site.value().is<binder::DeclarationDefinitionSite>()) {
+                  matched = parameterPosition;
+                }
+                break;
+              }
+              if (matched != zc::none) { break; }
+            }
+          }
+          return matched;
+        };
+        const auto innerBinary = findBinary(innerBinaryId);
+        const auto outerBinary = findBinary(outerBinaryId);
+        const auto outerParameterRef = findParameterRef(outerParameterId);
+        const auto innerLeftRef = findParameterRef(innerLeftId);
+        const auto innerRightRef = findParameterRef(innerRightId);
+        const auto nestedReturn = findReturn(nestedReturnId);
+        if (innerBinary == zc::none || outerBinary == zc::none || outerParameterRef == zc::none ||
+            innerLeftRef == zc::none || innerRightRef == zc::none || nestedReturn == zc::none ||
+            function.node != hirId(expectedFunction) || block.node != hirId(expectedFunction + 1) ||
+            function.body != block.node || block.statements.size() != 1 ||
+            block.statements[0] != nestedReturnId || function.receiver != zc::none ||
+            function.parameters.size() != 3) {
+          return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                              ir::IrFailureKind::InvalidFact, module, registries,
+                                              index + 1);
+        }
+        const ast::NodeId innerLeftNode(
+            closureTree.node(parameterNestedInnerNode).payload.words[ast::kBinaryExprLhsWord]);
+        const ast::NodeId innerRightNode(
+            closureTree.node(parameterNestedInnerNode).payload.words[ast::kBinaryExprRhsWord]);
+        const ast::NodeId outerNode = parameterNestedOuterOtherNode;
+        auto innerLeftIndex = resolveParameterIndex(innerLeftNode);
+        auto innerRightIndex = resolveParameterIndex(innerRightNode);
+        auto outerIndex = resolveParameterIndex(outerNode);
+        if (innerLeftIndex == zc::none || innerRightIndex == zc::none || outerIndex == zc::none) {
+          return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                              ir::IrFailureKind::InvalidFact, module, registries,
+                                              index + 1);
+        }
+        auto innerCallIndex = factIndex(facts.calls(), parameterNestedInnerNode);
+        auto outerCallIndex = factIndex(facts.calls(), parameterNestedOuterNode);
+        if (innerCallIndex == zc::none || outerCallIndex == zc::none) {
+          return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                              ir::IrFailureKind::MissingRequiredFact, module,
+                                              registries, index + 1);
+        }
+        size_t innerCallSlot = 0;
+        size_t outerCallSlot = 0;
+        ZC_IF_SOME(value, innerCallIndex) { innerCallSlot = value; }
+        ZC_IF_SOME(value, outerCallIndex) { outerCallSlot = value; }
+        const auto& innerInvocation = facts.calls().entries()[innerCallSlot].value.invocation;
+        const auto& outerInvocation = facts.calls().entries()[outerCallSlot].value.invocation;
+        const auto innerSelected = innerInvocation.selected.variant();
+        const auto outerSelected = outerInvocation.selected.variant();
+        const auto outerNamesInnerAndParameter = [&]() {
+          if (outerInvocation.arguments.size() != 2) { return false; }
+          bool sawInner = false;
+          bool sawOuter = false;
+          for (const auto& argument : outerInvocation.arguments) {
+            if (argument.sourceNode == parameterNestedInnerNode) { sawInner = true; }
+            if (argument.sourceNode == outerNode) { sawOuter = true; }
+          }
+          return sawInner && sawOuter;
+        };
+        const identity::CallableParameterKey expectedInnerLeftKey =
+            earlyCallable.parameters[ZC_ASSERT_NONNULL(innerLeftIndex)].parameter.clone();
+        const identity::CallableParameterKey expectedInnerRightKey =
+            earlyCallable.parameters[ZC_ASSERT_NONNULL(innerRightIndex)].parameter.clone();
+        const identity::CallableParameterKey expectedOuterKey =
+            earlyCallable.parameters[ZC_ASSERT_NONNULL(outerIndex)].parameter.clone();
+        const bool treeValid =
+            innerSelected.is<checker::checked::PrimitiveCallable>() &&
+            outerSelected.is<checker::checked::PrimitiveCallable>() &&
+            isScalarArithmeticOperation(
+                innerSelected.get<checker::checked::PrimitiveCallable>().operation) &&
+            isScalarArithmeticOperation(
+                outerSelected.get<checker::checked::PrimitiveCallable>().operation) &&
+            innerInvocation.arguments.size() == 2 && outerInvocation.arguments.size() == 2 &&
+            innerInvocation.arguments[0].sourceNode == innerLeftNode &&
+            innerInvocation.arguments[1].sourceNode == innerRightNode &&
+            outerNamesInnerAndParameter() && innerInvocation.receiver == zc::none &&
+            outerInvocation.receiver == zc::none && innerInvocation.substitutions == zc::none &&
+            outerInvocation.substitutions == zc::none && innerInvocation.witnesses == zc::none &&
+            outerInvocation.witnesses == zc::none && innerInvocation.raises == zc::none &&
+            outerInvocation.raises == zc::none &&
+            innerInvocation.successType == function.resultType &&
+            outerInvocation.successType == function.resultType &&
+            ZC_ASSERT_NONNULL(innerBinary).operation ==
+                innerSelected.get<checker::checked::PrimitiveCallable>().operation &&
+            ZC_ASSERT_NONNULL(outerBinary).operation ==
+                outerSelected.get<checker::checked::PrimitiveCallable>().operation &&
+            ZC_ASSERT_NONNULL(innerBinary).operandType == function.resultType &&
+            ZC_ASSERT_NONNULL(innerBinary).type == function.resultType &&
+            ZC_ASSERT_NONNULL(outerBinary).operandType == function.resultType &&
+            ZC_ASSERT_NONNULL(outerBinary).type == function.resultType &&
+            ZC_ASSERT_NONNULL(outerBinary).left ==
+                (parameterNestedInnerOnLeft ? innerBinaryId : outerParameterId) &&
+            ZC_ASSERT_NONNULL(outerBinary).right ==
+                (parameterNestedInnerOnLeft ? outerParameterId : innerBinaryId) &&
+            ZC_ASSERT_NONNULL(innerBinary).left == innerLeftId &&
+            ZC_ASSERT_NONNULL(innerBinary).right == innerRightId &&
+            ZC_ASSERT_NONNULL(innerLeftRef).parameter == expectedInnerLeftKey &&
+            ZC_ASSERT_NONNULL(innerRightRef).parameter == expectedInnerRightKey &&
+            ZC_ASSERT_NONNULL(outerParameterRef).parameter == expectedOuterKey &&
+            ZC_ASSERT_NONNULL(innerLeftRef).type == function.resultType &&
+            ZC_ASSERT_NONNULL(innerRightRef).type == function.resultType &&
+            ZC_ASSERT_NONNULL(outerParameterRef).type == function.resultType &&
+            ZC_ASSERT_NONNULL(innerLeftRef).category == HirValueCategory::Place &&
+            ZC_ASSERT_NONNULL(innerRightRef).category == HirValueCategory::Place &&
+            ZC_ASSERT_NONNULL(outerParameterRef).category == HirValueCategory::Place &&
             ZC_ASSERT_NONNULL(nestedReturn).resultType == function.resultType &&
             ZC_ASSERT_NONNULL(nestedReturn).value == outerBinaryId &&
             typeExists(function.resultType, semanticTypes);

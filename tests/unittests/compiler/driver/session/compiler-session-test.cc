@@ -779,6 +779,89 @@ ZC_TEST("CompilerSessionTest.ThreeParameterFlatBodyArmClosuresLowerToHirAndMir")
       "let g = f; return g(20, 21, 22); }\n"_zc);
 }
 
+ZC_TEST("CompilerSessionTest.ThreeParameterNestedBodyArmClosuresLowerToHirAndMir") {
+  // RFC 0059 milestone 3: a non-capturing three-parameter expression-body
+  // lambda whose one-level nested arithmetic body combines all three declared
+  // parameters, in both orientations, with repeated operands, and under a
+  // non-associative subtraction. The inner binary lowers to a body temporary
+  // and the outer binary combines it with the third parameter, so HIR
+  // publishes two primitive binary operations and three parameter references
+  // while the indirect value call carries three arguments. HIR and MIR publish
+  // with zero diagnostics and zero incidents.
+  const auto expectLowered = [](zc::StringPtr source) {
+    auto session = packageSession(source);
+    ZC_REQUIRE(session->parseSources());
+    ZC_REQUIRE(session->bindSources());
+    ZC_EXPECT(session->checkSources());
+    ZC_EXPECT(!session->hasDiagnosticErrors());
+    ZC_EXPECT(session->getIncidents().empty());
+    ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
+    const auto& hir = session->getVerifiedHirModules()[0];
+    ZC_EXPECT(hir.functions().size() == 2);
+    ZC_EXPECT(hir.closureAddresses().size() == 1);
+    ZC_EXPECT(hir.indirectCalls().size() == 1);
+    ZC_EXPECT(hir.indirectCalls()[0].arguments.size() == 3);
+    ZC_EXPECT(hir.indirectCalls()[0].callee == hir.closureAddresses()[0].closure);
+    ZC_EXPECT(hir.primitiveBinaryOperations().size() == 2);
+    ZC_EXPECT(hir.parameterReferences().size() == 3);
+    size_t parameterBearingFunctions = 0;
+    size_t closureParameterTotal = 0;
+    for (const auto& function : hir.functions()) {
+      if (function.parameters.size() == 0) { continue; }
+      ++parameterBearingFunctions;
+      closureParameterTotal += function.parameters.size();
+    }
+    ZC_EXPECT(parameterBearingFunctions == 1);
+    ZC_EXPECT(closureParameterTotal == 3);
+    ZC_REQUIRE(session->getOwnershipCheckedMirModules().size() == 1);
+    ZC_EXPECT(session->getOwnershipCheckedMirModules()[0].builtMir().functions().size() == 2);
+  };
+  // Inner binary on the left: (a + b) + c.
+  expectLowered(
+      "fn entry() -> i32 { let f = (a: i32, b: i32, c: i32) -> i32 => a + b + c; "
+      "let g = f; return g(10, 20, 30); }\n"_zc);
+  // Mirrored orientation: a + (b + c).
+  expectLowered(
+      "fn entry() -> i32 { let f = (a: i32, b: i32, c: i32) -> i32 => a + (b + c); "
+      "let g = f; return g(10, 20, 30); }\n"_zc);
+  // Repeated inner operand reads one parameter local twice.
+  expectLowered(
+      "fn entry() -> i32 { let f = (a: i32, b: i32, c: i32) -> i32 => a + a + c; "
+      "let g = f; return g(10, 20, 30); }\n"_zc);
+  // Left-associative subtraction must not be reassociated.
+  expectLowered(
+      "fn entry() -> i32 { let f = (a: i32, b: i32, c: i32) -> i32 => a - b - c; "
+      "let g = f; return g(10, 20, 30); }\n"_zc);
+}
+
+ZC_TEST("CompilerSessionTest.ThreeParameterNestedBlockSpellingsKeepCapabilityDrain") {
+  // RFC 0059 milestone 3 admits only the expression-body lambda spelling of the
+  // nested three-leaf body. Both block spellings (block-body function
+  // expression and block-body paren-arrow lambda) stay outside the admitted
+  // rail: the shared functionReturnShape classifier returns no shape for a
+  // nested BinaryExpr operand, and the builder recognizes no block-lambda
+  // parameter body. Each keeps one ZOM4099 capability diagnostic, publishes no
+  // HIR module, and produces no incident.
+  const auto expectDrain = [](zc::StringPtr source) {
+    auto session = packageSession(source);
+    ZC_REQUIRE(session->parseSources());
+    ZC_REQUIRE(session->bindSources());
+    ZC_EXPECT(!session->checkSources());
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::FunctionBodySemanticsUnavailable) ==
+              1);
+    ZC_EXPECT(session->getVerifiedHirModules().size() == 0);
+    ZC_EXPECT(session->getIncidents().empty());
+  };
+  // Block-body function-expression spelling.
+  expectDrain(
+      "fn entry() -> i32 { let f = fn (a: i32, b: i32, c: i32) -> i32 { return a + b + c; }; "
+      "let g = f; return g(10, 20, 30); }\n"_zc);
+  // Block-body paren-arrow lambda spelling.
+  expectDrain(
+      "fn entry() -> i32 { let f = (a: i32, b: i32, c: i32) -> i32 => { return a + b + c; }; "
+      "let g = f; return g(10, 20, 30); }\n"_zc);
+}
+
 ZC_TEST("CompilerSessionTest.ParameterizedBlockBodyLambdaClosureKeepsCapabilityDrain") {
   // RFC 0057 slice 1b admits a parameterized expression-body paren-arrow
   // lambda whose sole expression is a parameter reference, but a block-body
