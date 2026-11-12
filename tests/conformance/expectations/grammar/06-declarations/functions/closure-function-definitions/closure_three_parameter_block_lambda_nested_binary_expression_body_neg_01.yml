@@ -1,0 +1,5 @@
+section: "§4 LambdaExpression three-parameter nested binary block body"
+covers_rule: "lambdaExpression, lambdaParameterList, blockBody, returnStatement, binaryExpression, identifier"
+expected: "ACCEPT"
+notes:
+  - "RFC 0059: a three-parameter block-body lambda with a nested return parses legally; the block-spelling drain is a compiler capability decision (ZOM4099), never a grammar rejection."

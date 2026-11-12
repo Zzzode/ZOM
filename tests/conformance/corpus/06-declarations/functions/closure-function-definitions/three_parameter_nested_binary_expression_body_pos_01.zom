@@ -1,0 +1,12 @@
+// RFC 0059 positive: a non-capturing three-parameter expression-body lambda
+// whose one-level nested arithmetic body combines all three declared
+// parameters (`a + b + c`, inner binary on the left). The inner binary
+// lowers to a body temporary and the outer binary combines it with the third
+// parameter; repeated parameter reads are legal. It lowers through the full
+// pipeline with no capture gate and runs natively through a whole-local copy
+// chain.
+fn entry() -> i32 {
+  let f = (a: i32, b: i32, c: i32) -> i32 => a + b + c;
+  let g = f;
+  return g(10, 20, 30);
+}

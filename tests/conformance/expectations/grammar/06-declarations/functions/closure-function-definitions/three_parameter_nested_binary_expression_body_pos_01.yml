@@ -1,0 +1,5 @@
+section: "§4 LambdaExpression three-parameter nested binary body"
+covers_rule: "lambdaExpression, lambdaParameterList, lambdaExpressionBody, binaryExpression, identifier"
+expected: "ACCEPT"
+notes:
+  - "RFC 0059: a three-parameter one-level nested binary lambda with the inner binary on the left parses legally; admission is a compiler capability decision, never a grammar one."

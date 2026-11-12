@@ -1,0 +1,13 @@
+// RFC 0059 negative: the block-body lambda spelling of the nested three-leaf
+// body (`(a, b, c) -> i32 => { return a + b + c; }`) is not admitted in this
+// slice. The grammar accepts the block lambda, but the HIR builder only
+// recognizes an expression-body lambda for parameter closure bodies and drains
+// the owning function on one ZOM4099 capability diagnostic with zero
+// incidents. The expression-body lambda spelling of the same nested body is
+// the admitted positive; block-spelling admission is tracked with the shared
+// functionReturnShape classifier as a separate cross-rail milestone.
+fn entry() -> i32 {
+  let f = (a: i32, b: i32, c: i32) -> i32 => { return a + b + c; };
+  let g = f;
+  return g(10, 20, 30);
+}

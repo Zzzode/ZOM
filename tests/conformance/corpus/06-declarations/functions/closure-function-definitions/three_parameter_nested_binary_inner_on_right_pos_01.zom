@@ -1,0 +1,11 @@
+// RFC 0059 positive: the mirrored nested spelling whose inner binary is the
+// outer right operand (`a + (b + c)`). Orientation swaps only the two outer
+// operand positions; the eight-node source-preorder stride and the body
+// temporary lowering are unchanged. The result is the same 60 as the
+// inner-on-left spelling because integer addition is associative, while the
+// mirror fixture locks the operand ordering for non-associative operators.
+fn entry() -> i32 {
+  let f = (a: i32, b: i32, c: i32) -> i32 => a + (b + c);
+  let g = f;
+  return g(10, 20, 30);
+}

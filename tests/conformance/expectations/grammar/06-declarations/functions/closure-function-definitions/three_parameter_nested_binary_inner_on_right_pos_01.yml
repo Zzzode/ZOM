@@ -1,0 +1,5 @@
+section: "§4 LambdaExpression three-parameter nested binary body inner on right"
+covers_rule: "lambdaExpression, lambdaParameterList, lambdaExpressionBody, binaryExpression, identifier"
+expected: "ACCEPT"
+notes:
+  - "RFC 0059: the mirrored nested spelling with the inner binary on the right parses legally; admission is a compiler capability decision, never a grammar one."

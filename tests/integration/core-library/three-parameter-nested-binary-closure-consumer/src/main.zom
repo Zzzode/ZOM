@@ -1,0 +1,6 @@
+// RFC 0059: three_parameter_nested_binary_closure_consumer
+fn entry() -> i32 {
+  let f = (a: i32, b: i32, c: i32) -> i32 => a + b + c;
+  let g = f;
+  return g(10, 20, 30);
+}
