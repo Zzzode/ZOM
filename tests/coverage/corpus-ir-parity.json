@@ -1,6 +1,6 @@
 {
   "corpusRoot": "tests/conformance/corpus",
-  "count": 1150,
+  "count": 1156,
   "irChannel": true,
   "outputs": {
     "02-lexical/bigint_suffix_neg_01.zom": {
@@ -2771,6 +2771,10 @@
       "exitCode": 1,
       "sha256": "53f69459482c3332fd016d38da092105bd60054fff19a323ddae9a13fbcc29ba"
     },
+    "06-declarations/functions/closure-function-definitions/closure_four_parameter_nested_binary_expression_body_neg_01.zom": {
+      "exitCode": 1,
+      "sha256": "362a7daf44c5460479221554753a1327271ff88ef5b831eeb330db4547fafd0c"
+    },
     "06-declarations/functions/closure-function-definitions/closure_four_parameter_parameter_reference_closure_neg_01.zom": {
       "exitCode": 1,
       "sha256": "29dadb1407e82bb335dc4345b292e68f03b2c66f2350fba2021c1287aa7388aa"
@@ -2801,9 +2805,13 @@
       "mirSha256": "ea6eb931d69086979885ff9bb9a7cdb2cfd5a65e65f18d1f802150448ac60f67",
       "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
     },
-    "06-declarations/functions/closure-function-definitions/closure_three_parameter_arithmetic_expression_body_neg_01.zom": {
+    "06-declarations/functions/closure-function-definitions/closure_three_parameter_block_lambda_nested_binary_expression_body_neg_01.zom": {
       "exitCode": 1,
-      "sha256": "3d636d2f4e2aeb20b756fd8f29d3403d5c75a9fdec054a40fb5c78f70b063574"
+      "sha256": "685f31d1549688b9ed1260b7361ba7a750df2f38559210ecf05b4868e0a8be80"
+    },
+    "06-declarations/functions/closure-function-definitions/closure_three_parameter_block_nested_binary_expression_body_neg_01.zom": {
+      "exitCode": 1,
+      "sha256": "996a5cdc2b9342a1279b43afd1b8bfe61f713e20b847fc3b0b7e89cb4cca9daa"
     },
     "06-declarations/functions/closure-function-definitions/closure_three_scalar_capture_neg_01.zom": {
       "exitCode": 1,
@@ -2865,6 +2873,30 @@
       "exitCode": 0,
       "hirSha256": "ebb0337b0d789cb2b6aee95ed2f60b8b6de55205d69e0fd2c90cff527d0ba08f",
       "mirSha256": "e9d74f0e389f1da508689cfbd66f6be7497628434ee7fd0a280ac36e90f51578",
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
+    "06-declarations/functions/closure-function-definitions/three_parameter_nested_binary_expression_body_pos_01.zom": {
+      "exitCode": 0,
+      "hirSha256": "009f32122a171a0db8b0c089e441ee699d979eead1407c63e2046cd25b993096",
+      "mirSha256": "904164ac25ec1176d93be90eb27b426774f290e48453b07793b98b06ee9ae74f",
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
+    "06-declarations/functions/closure-function-definitions/three_parameter_nested_binary_inner_on_right_pos_01.zom": {
+      "exitCode": 0,
+      "hirSha256": "6b430982266cc9991c4e6e0835fe084c4e331969756e60fd7918a18d2fd3f5eb",
+      "mirSha256": "e081204f22ca0b3090cdca17d353d8f2cb641e18acdd1167eb26504713d55b12",
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
+    "06-declarations/functions/closure-function-definitions/three_parameter_nested_binary_repeated_operand_pos_01.zom": {
+      "exitCode": 0,
+      "hirSha256": "16f7f3b1bf7f2a127de6461b27984c172f264dff21d3166b8498e4ba2b23678e",
+      "mirSha256": "8c5878ba0fe89ee3ae97950a3ef93359ab819e1834f0579909bc5f3cfc8a6416",
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
+    "06-declarations/functions/closure-function-definitions/three_parameter_nested_binary_subtraction_pos_01.zom": {
+      "exitCode": 0,
+      "hirSha256": "e7e02b9494b0afd67a55220ac90168a3069196dcc4e7372a4ef02595fcd8892a",
+      "mirSha256": "b9f2322f718ceaae43c53118016f265e51a4206217c305f3640ed5e585e3676b",
       "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
     },
     "06-declarations/functions/closure-function-definitions/three_parameter_parameter_reference_closure_pos_01.zom": {
