@@ -729,6 +729,56 @@ ZC_TEST("CompilerSessionTest.ThreeParameterParameterReferenceClosureValueCallLow
       "let g = f; return g(1, 2, 3); }\n"_zc);
 }
 
+ZC_TEST("CompilerSessionTest.ThreeParameterFlatBodyArmClosuresLowerToHirAndMir") {
+  // RFC 0059: a non-capturing three-parameter closure whose sole body value is
+  // one primitive unary over a declared parameter, one parameter-plus-literal
+  // binary, or one two-identifier binary (the third parameter unused) lowers
+  // end to end through a whole-local copy chain. Each indirect value call
+  // carries three arguments and names the closure-address origin; the closure
+  // publishes three parameters. HIR and MIR publish with zero diagnostics and
+  // zero incidents in both spellings.
+  const auto expectLowered = [](zc::StringPtr source) {
+    auto session = packageSession(source);
+    ZC_REQUIRE(session->parseSources());
+    ZC_REQUIRE(session->bindSources());
+    ZC_EXPECT(session->checkSources());
+    ZC_EXPECT(!session->hasDiagnosticErrors());
+    ZC_EXPECT(session->getIncidents().empty());
+    ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
+    const auto& hir = session->getVerifiedHirModules()[0];
+    ZC_EXPECT(hir.functions().size() == 2);
+    ZC_EXPECT(hir.closureAddresses().size() == 1);
+    ZC_EXPECT(hir.indirectCalls().size() == 1);
+    ZC_EXPECT(hir.indirectCalls()[0].arguments.size() == 3);
+    ZC_EXPECT(hir.indirectCalls()[0].callee == hir.closureAddresses()[0].closure);
+    size_t parameterBearingFunctions = 0;
+    size_t closureParameterTotal = 0;
+    for (const auto& function : hir.functions()) {
+      if (function.parameters.size() == 0) { continue; }
+      ++parameterBearingFunctions;
+      closureParameterTotal += function.parameters.size();
+    }
+    ZC_EXPECT(parameterBearingFunctions == 1);
+    ZC_EXPECT(closureParameterTotal == 3);
+    ZC_REQUIRE(session->getOwnershipCheckedMirModules().size() == 1);
+    ZC_EXPECT(session->getOwnershipCheckedMirModules()[0].builtMir().functions().size() == 2);
+  };
+  // Expression-body lambda spelling for each flat arm.
+  expectLowered(
+      "fn entry() -> i32 { let f = (a: i32, b: i32, c: i32) -> i32 => -b; "
+      "let g = f; return g(20, 21, 22); }\n"_zc);
+  expectLowered(
+      "fn entry() -> i32 { let f = (a: i32, b: i32, c: i32) -> i32 => b + 1; "
+      "let g = f; return g(20, 21, 22); }\n"_zc);
+  expectLowered(
+      "fn entry() -> i32 { let f = (a: i32, b: i32, c: i32) -> i32 => a + b; "
+      "let g = f; return g(20, 21, 22); }\n"_zc);
+  // Block-body function-expression spelling of the two-identifier arm.
+  expectLowered(
+      "fn entry() -> i32 { let f = fn (a: i32, b: i32, c: i32) -> i32 { return a + b; }; "
+      "let g = f; return g(20, 21, 22); }\n"_zc);
+}
+
 ZC_TEST("CompilerSessionTest.ParameterizedBlockBodyLambdaClosureKeepsCapabilityDrain") {
   // RFC 0057 slice 1b admits a parameterized expression-body paren-arrow
   // lambda whose sole expression is a parameter reference, but a block-body

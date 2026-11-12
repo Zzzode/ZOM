@@ -1230,14 +1230,15 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
       }
       const auto& earlyCallable =
           closureSignatureEarly->payload.variant().get<checker::signature::CallableSignature>();
-      // RFC 0057 slice 1b: a non-capturing closure with one or two published
-      // ordinary integer parameters is structurally the
-      // parameter-reference-return shape (one parameter reference value), for
-      // both the block-body `fn` spelling and the expression-body paren-arrow
-      // lambda; the difference from a one-capture closure is parameter
-      // provenance, checked against the published signature instead of capture
-      // facts. The parameter count ceiling matches the scalar call ladder width
-      // (lir::kMaxCallArguments, mirrored by hir::kMaxScalarClosureParameters).
+      // RFC 0057 slice 1b / RFC 0059: a non-capturing closure with up to
+      // kMaxScalarClosureParameters published ordinary integer parameters is
+      // structurally the parameter-reference-return shape (one parameter
+      // reference value), for both the block-body `fn` spelling and the
+      // expression-body paren-arrow lambda; the difference from a one-capture
+      // closure is parameter provenance, checked against the published
+      // signature instead of capture facts. The parameter count ceiling matches
+      // the scalar call ladder width (lir::kMaxCallArguments, mirrored by
+      // hir::kMaxScalarClosureParameters).
       const size_t closureParameterCount = earlyCallable.parameters.size();
       const bool parameterClosure = !closureCaptures && closureParameterCount >= 1 &&
                                     closureParameterCount <= kMaxScalarClosureParameters &&
@@ -1257,7 +1258,7 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
       // validation; the closure occupies the binary six-node stride with two
       // published-parameter references.
       bool parameterArithmeticClosure = false;
-      if (parameterClosure && (closureParameterCount == 1 || closureParameterCount == 2)) {
+      if (parameterClosure) {
         ast::NodeId parameterArithmeticValue;
         if (closureIsFunctionExpression) {
           auto probeShape =
@@ -1289,23 +1290,21 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
       }
       // RFC 0057 slice 2 parameter-plus-literal form: a non-capturing closure
       // whose sole body value is one arithmetic binary with one identifier
-      // operand and one integer literal operand. The closure declares one
-      // parameter, or two parameters where only the position-zero parameter is
-      // named by the identifier and the second parameter is unused. The
-      // identifier is reconciled to that position-zero parameter and the
-      // literal becomes a constant HIR operand; the closure occupies the
-      // binary six-node stride carrying one published-parameter reference and
-      // one scalar literal.
+      // operand and one integer literal operand. The identifier names one
+      // declared parameter at any ordinary position; any further declared
+      // parameters are unused. The identifier is reconciled to its resolved
+      // parameter and the literal becomes a constant HIR operand; the closure
+      // occupies the binary six-node stride carrying one published-parameter
+      // reference and one scalar literal.
       bool parameterLiteralArithmeticClosure = false;
       bool parameterLiteralIsLeft = false;
       ast::NodeId parameterLiteralNode;
       ast::NodeId parameterIdentifierNode;
-      // A parameter-plus-literal binary is probed for one declared parameter,
-      // or for two declared parameters where the identifier names the parameter
-      // at ordinary position zero and the second parameter is unused. The
-      // index-zero reconciliation below rejects an identifier naming the second
-      // parameter, matching the builder capability gate.
-      if (parameterClosure && (closureParameterCount == 1 || closureParameterCount == 2)) {
+      // A parameter-plus-literal binary is probed for any parameter closure up
+      // to the scalar cap; the identifier may name a parameter at any ordinary
+      // position. The resolved-index reconciliation below rejects an identifier
+      // that does not name a declared parameter, matching the builder gate.
+      if (parameterClosure) {
         ast::NodeId parameterLiteralValue;
         if (closureIsFunctionExpression) {
           auto probeShape =
@@ -1343,21 +1342,20 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
         }
       }
       // RFC 0057 slice 2 parameter unary form: a non-capturing closure whose
-      // sole body value is a primitive unary operation over the position-zero
-      // declared parameter (`(n) -> i32 => -n`, or `(a, b) -> i32 => -a` with
-      // the second parameter unused). The builder desugars it to a
+      // sole body value is a primitive unary operation over one declared
+      // parameter (`(n) -> i32 => -n`, or a wider closure whose operand names
+      // one parameter and leaves the rest unused). The builder desugars it to a
       // parameter-plus-synthetic-constant binary, so the closure occupies the
       // six-node binary stride with one parameter reference and one synthetic
       // scalar literal that carries no checker literal fact.
       bool parameterUnaryClosure = false;
       bool parameterUnarySyntheticOnLeft = false;
       ast::NodeId parameterUnaryIdentifierNode;
-      // A primitive unary is probed for one declared parameter, or for two
-      // declared parameters where the operand names the position-zero
-      // parameter and the second is unused. The index-zero reconciliation
-      // below rejects an operand naming the second parameter, matching the
-      // builder capability gate.
-      if (parameterClosure && (closureParameterCount == 1 || closureParameterCount == 2)) {
+      // A primitive unary is probed for any parameter closure up to the scalar
+      // cap; the operand may name a parameter at any ordinary position. The
+      // resolved-index reconciliation below rejects an operand that does not
+      // name a declared parameter, matching the builder capability gate.
+      if (parameterClosure) {
         ast::NodeId parameterUnaryValue;
         if (closureIsFunctionExpression) {
           auto probeShape =
@@ -2369,9 +2367,9 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
           }
         }
         if (closureSourceValueValid && parameterUnaryClosure) {
-          // The unary operand must materialize to one declared parameter (at
-          // ordinary position zero or one); the record reconciliation below
-          // keys on the resolved parameter.
+          // The unary operand must materialize to one declared parameter at any
+          // ordinary position; the record reconciliation below keys on the
+          // resolved parameter.
           size_t leafIndex = 0;
           if (!namesOneDeclaredParameter(parameterUnaryIdentifierNode,
                                          ast::kFunctionExpressionParamsIdWord, leafIndex)) {
@@ -2395,8 +2393,8 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
         }
         if (closureSourceValueValid && parameterLiteralArithmeticClosure) {
           // The sole identifier operand must materialize to one declared
-          // parameter (at ordinary position zero or one); the record
-          // reconciliation below keys on the resolved parameter.
+          // parameter at any ordinary position; the record reconciliation
+          // below keys on the resolved parameter.
           size_t leafIndex = 0;
           if (sourceLeafNodes.size() != 1 ||
               !namesOneDeclaredParameter(sourceLeafNodes[0], ast::kFunctionExpressionParamsIdWord,
@@ -2462,9 +2460,9 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
                                               index + 1);
         }
         if (parameterUnaryClosure) {
-          // The unary operand must name a declared parameter (at ordinary
-          // position zero or one); the record reconciliation below keys on the
-          // resolved parameter.
+          // The unary operand must name a declared parameter at any ordinary
+          // position; the record reconciliation below keys on the resolved
+          // parameter.
           size_t lambdaUnaryParameterIndex = 0;
           if (!namesOneDeclaredParameter(parameterUnaryIdentifierNode,
                                          ast::kLambdaExpressionParamsIdWord,
@@ -2503,10 +2501,10 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
           }
         }
         if (parameterLiteralArithmeticClosure) {
-          // The one identifier operand must name a declared parameter (at
-          // ordinary position zero or one); the other operand is the probed
-          // literal. The record reconciliation below keys on the resolved
-          // parameter, so no fixed index is imposed here.
+          // The one identifier operand must name a declared parameter at any
+          // ordinary position; the other operand is the probed literal. The
+          // record reconciliation below keys on the resolved parameter, so no
+          // fixed index is imposed here.
           const ast::NodeId lambdaLeft(
               closureTree.node(lambdaBody).payload.words[ast::kBinaryExprLhsWord]);
           const ast::NodeId lambdaRight(
@@ -2830,12 +2828,12 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
                                               index + 1);
         }
       } else if (binaryClosure && parameterLiteralArithmeticClosure) {
-        // One-parameter-plus-literal arithmetic closure: the sole declared
+        // Parameter-plus-literal arithmetic closure: the sole declared
         // parameter reference occupies the identifier operand side while a
-        // scalar literal occupies the other operand side. The parameter targets
-        // the one published signature parameter at ordinary position zero; the
-        // literal reconciles with a checked literal fact and the binary with
-        // the checker primitive call fact.
+        // scalar literal occupies the other operand side. The parameter
+        // targets the one named published signature parameter at its resolved
+        // ordinary position; the literal reconciles with a checked literal fact
+        // and the binary with the checker primitive call fact.
         const auto& binaryRecord = ZC_ASSERT_NONNULL(closureBinary);
         const auto& literalRecord = ZC_ASSERT_NONNULL(closureLiteral);
         const ast::NodeId leftLeaf(
@@ -3090,9 +3088,9 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
       }
       const auto& closureCallable =
           closureSignature->payload.variant().get<checker::signature::CallableSignature>();
-      // RFC 0057 slice 1b allows one or two published ordinary parameters;
-      // every other non-capturing closure and all capturing closures stay
-      // parameterless on this edge.
+      // RFC 0057 slice 1b / RFC 0059 allow up to kMaxScalarClosureParameters
+      // published ordinary parameters; every other non-capturing closure and
+      // all capturing closures stay parameterless on this edge.
       const size_t closurePublishedParameterCount = closureCallable.parameters.size();
       const bool expectedParameterClosure =
           closurePublishedParameterCount >= 1 &&
