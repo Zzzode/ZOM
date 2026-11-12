@@ -1,11 +1,11 @@
-// Fail-closed fixture: a three-parameter closure whose arithmetic binary
-// repeats one declared parameter exceeds the admitted closure parameter
-// count (only one- and two-parameter closure bodies lower today). Object
-// emission rejects the owning function with ZOM4099 instead of publishing
-// an object; the three-parameter closure carrier is a protected
-// shared-lowering area that has no HIR-only admission path.
+// Fail-closed fixture: a four-parameter closure exceeds the scalar closure
+// parameter cap (three declared parameters) even for a flat two-identifier
+// arithmetic body. Object emission rejects the owning function with ZOM4099
+// instead of publishing an object; a wider closure has no admitted lowering
+// path. This is the new over-bound boundary after RFC 0059 raised the cap from
+// two to three.
 fn entry() -> i32 {
-    let f = (a: i32, b: i32, c: i32) -> i32 => a + a;
+    let f = (a: i32, b: i32, c: i32, d: i32) -> i32 => a + b;
     let g = f;
-    return g(41, 42, 43);
+    return g(41, 42, 43, 44);
 }

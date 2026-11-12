@@ -1,0 +1,5 @@
+section: "§4 LambdaExpression three-parameter parameter-plus-literal expression body"
+covers_rule: "lambdaExpression, lambdaParameterList, lambdaExpressionBody, binaryExpression, identifier, integerLiteral"
+expected: "ACCEPT"
+notes:
+  - "RFC 0059: a three-parameter identifier-plus-literal binary body parses legally; parameter selection and unused parameters are compiler capability decisions, never grammar ones."
