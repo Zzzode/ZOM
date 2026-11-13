@@ -1,5 +1,0 @@
-section: "§4 FunctionExpression three-parameter nested binary block body"
-covers_rule: "functionExpression, functionParameter, functionBody, returnStatement, binaryExpression, identifier"
-expected: "ACCEPT"
-notes:
-  - "RFC 0059: a three-parameter block-body nested return parses legally; the block-spelling drain is a compiler capability decision (ZOM4099), never a grammar rejection."

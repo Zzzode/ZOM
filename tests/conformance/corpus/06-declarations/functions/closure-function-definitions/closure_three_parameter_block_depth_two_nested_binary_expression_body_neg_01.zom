@@ -1,0 +1,10 @@
+// RFC 0059 negative: a block-body function-expression whose arithmetic nests
+// two binary operands (depth beyond the one-level inner-binary-plus-operand
+// shape) fails the XOR nested probe because both outer operands are binary.
+// The owning function keeps one ZOM4099 capability diagnostic with zero
+// incidents.
+fn entry() -> i32 {
+  let f = fn (a: i32, b: i32, c: i32) -> i32 { return (a + b) + (a + 1); };
+  let g = f;
+  return g(10, 20, 30);
+}

@@ -1,0 +1,10 @@
+// RFC 0059 positive: the block-body paren-arrow lambda spelling of the nested
+// subtraction (`=> { return a - b - c; }`) preserves left-associative operand
+// order through the same eight-node stride as the function-expression
+// spelling. With g(10, 20, 30) the result is -40, observed as native exit
+// code 216.
+fn entry() -> i32 {
+  let f = (a: i32, b: i32, c: i32) -> i32 => { return a - b - c; };
+  let g = f;
+  return g(10, 20, 30);
+}

@@ -1,0 +1,10 @@
+// RFC 0059 positive: a block-body function-expression nested subtraction
+// (`return a - b - c;`) locks the left-associative evaluation order: the
+// inner binary is (a - b) and the outer binary subtracts the third
+// parameter, so the lowering must not reassociate. With g(10, 20, 30) the
+// result is -40, observed as native exit code 216.
+fn entry() -> i32 {
+  let f = fn (a: i32, b: i32, c: i32) -> i32 { return a - b - c; };
+  let g = f;
+  return g(10, 20, 30);
+}

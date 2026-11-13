@@ -1,0 +1,101 @@
+// RUN: %zomc compile --dump-ast %corpus/06-declarations/functions/closure-function-definitions/three_parameter_block_fn_nested_binary_repeated_operand_pos_01.zom | %FileCheck %s
+
+
+// CHECK: SourceFile #41 @5:1..10:1 file_name="three_parameter_block_fn_nested_binary_repeated_operand_pos_01.zom"
+// CHECK-NEXT:   module: null
+// CHECK-NEXT:   statements:
+// CHECK-NEXT:     StatementListItem #40 @5:1..9:2
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         FunctionDecl #39 @5:1..9:2 name="entry"
+// CHECK-NEXT:           params_id:
+// CHECK-NEXT:             FunctionParameterList #1 @5:9..5:11 nparams=0
+// CHECK-NEXT:               params: []
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ret_ty:
+// CHECK-NEXT:             PredefinedTypeExpr #2 @5:15..5:18 kind=I32
+// CHECK-NEXT:           raises_ty: null
+// CHECK-NEXT:           body:
+// CHECK-NEXT:             BlockStmt #38 @5:19..9:2
+// CHECK-NEXT:               stmts:
+// CHECK-NEXT:                 StatementListItem #24 @6:3..6:68
+// CHECK-NEXT:                   item:
+// CHECK-NEXT:                     LetStmt #23 @6:3..6:68 kind=Let
+// CHECK-NEXT:                       declarations:
+// CHECK-NEXT:                         VariableDeclaratorList #22 @6:7..6:67 n_decls=1
+// CHECK-NEXT:                           decls:
+// CHECK-NEXT:                             VariableDeclarator #21 @6:7..6:67
+// CHECK-NEXT:                               pattern:
+// CHECK-NEXT:                                 IdentifierPattern #3 @6:7..6:8 name="f"
+// CHECK-NEXT:                                   ty: null
+// CHECK-NEXT:                               ty: null
+// CHECK-NEXT:                               init:
+// CHECK-NEXT:                                 FunctionExpression #20 @6:11..6:67
+// CHECK-NEXT:                                   params_id:
+// CHECK-NEXT:                                     FunctionParameterList #10 @6:14..6:38 nparams=3
+// CHECK-NEXT:                                       params:
+// CHECK-NEXT:                                         FunctionParameterDecl #5 @6:15..6:21 name="a"
+// CHECK-NEXT:                                           ty:
+// CHECK-NEXT:                                             PredefinedTypeExpr #4 @6:18..6:21 kind=I32
+// CHECK-NEXT:                                           default_: null
+// CHECK-NEXT:                                           attrs: null
+// CHECK-NEXT:                                         FunctionParameterDecl #7 @6:23..6:29 name="b"
+// CHECK-NEXT:                                           ty:
+// CHECK-NEXT:                                             PredefinedTypeExpr #6 @6:26..6:29 kind=I32
+// CHECK-NEXT:                                           default_: null
+// CHECK-NEXT:                                           attrs: null
+// CHECK-NEXT:                                         FunctionParameterDecl #9 @6:31..6:37 name="c"
+// CHECK-NEXT:                                           ty:
+// CHECK-NEXT:                                             PredefinedTypeExpr #8 @6:34..6:37 kind=I32
+// CHECK-NEXT:                                           default_: null
+// CHECK-NEXT:                                           attrs: null
+// CHECK-NEXT:                                   type_params_id: null
+// CHECK-NEXT:                                   captures_id: null
+// CHECK-NEXT:                                   ret_ty:
+// CHECK-NEXT:                                     PredefinedTypeExpr #11 @6:42..6:45 kind=I32
+// CHECK-NEXT:                                   raises_ty: null
+// CHECK-NEXT:                                   body:
+// CHECK-NEXT:                                     BlockStmt #19 @6:46..6:67
+// CHECK-NEXT:                                       stmts:
+// CHECK-NEXT:                                         StatementListItem #18 @6:48..6:65
+// CHECK-NEXT:                                           item:
+// CHECK-NEXT:                                             ReturnStmt #17 @6:48..6:65
+// CHECK-NEXT:                                               value:
+// CHECK-NEXT:                                                 BinaryExpr #16 @6:55..6:64 op=Add
+// CHECK-NEXT:                                                   lhs:
+// CHECK-NEXT:                                                     BinaryExpr #14 @6:55..6:60 op=Add
+// CHECK-NEXT:                                                       lhs:
+// CHECK-NEXT:                                                         IdentExpr #12 @6:55..6:56 name="a"
+// CHECK-NEXT:                                                       rhs:
+// CHECK-NEXT:                                                         IdentExpr #13 @6:59..6:60 name="a"
+// CHECK-NEXT:                                                   rhs:
+// CHECK-NEXT:                                                     IdentExpr #15 @6:63..6:64 name="c"
+// CHECK-NEXT:                                           attrs: null
+// CHECK-NEXT:                   attrs: null
+// CHECK-NEXT:                 StatementListItem #30 @7:3..7:13
+// CHECK-NEXT:                   item:
+// CHECK-NEXT:                     LetStmt #29 @7:3..7:13 kind=Let
+// CHECK-NEXT:                       declarations:
+// CHECK-NEXT:                         VariableDeclaratorList #28 @7:7..7:12 n_decls=1
+// CHECK-NEXT:                           decls:
+// CHECK-NEXT:                             VariableDeclarator #27 @7:7..7:12
+// CHECK-NEXT:                               pattern:
+// CHECK-NEXT:                                 IdentifierPattern #25 @7:7..7:8 name="g"
+// CHECK-NEXT:                                   ty: null
+// CHECK-NEXT:                               ty: null
+// CHECK-NEXT:                               init:
+// CHECK-NEXT:                                 IdentExpr #26 @7:11..7:12 name="f"
+// CHECK-NEXT:                   attrs: null
+// CHECK-NEXT:                 StatementListItem #37 @8:3..8:24
+// CHECK-NEXT:                   item:
+// CHECK-NEXT:                     ReturnStmt #36 @8:3..8:24
+// CHECK-NEXT:                       value:
+// CHECK-NEXT:                         CallExpression #35 @8:10..8:23
+// CHECK-NEXT:                           callee:
+// CHECK-NEXT:                             IdentExpr #31 @8:10..8:11 name="g"
+// CHECK-NEXT:                           type_args: []
+// CHECK-NEXT:                           args:
+// CHECK-NEXT:                             IntLiteral #32 @8:12..8:14 base=10 value="10"
+// CHECK-NEXT:                             IntLiteral #33 @8:16..8:18 base=10 value="20"
+// CHECK-NEXT:                             IntLiteral #34 @8:20..8:22 base=10 value="30"
+// CHECK-NEXT:                   attrs: null
+// CHECK-NEXT:       attrs: null

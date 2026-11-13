@@ -1,0 +1,10 @@
+// RFC 0059 negative: a block-body paren-arrow lambda whose sole return is a
+// flat two-identifier binary (`=> { return a + b; }`) stays outside the
+// admitted nested family. The block-lambda gate requires exactly one outer
+// operand to be itself a binary; a flat binary keeps the existing capability
+// drain, so the owning function keeps one ZOM4099 with zero incidents.
+fn entry() -> i32 {
+  let f = (a: i32, b: i32, c: i32) -> i32 => { return a + b; };
+  let g = f;
+  return g(10, 20, 30);
+}

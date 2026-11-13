@@ -1,0 +1,9 @@
+// RFC 0059 positive: a block-body function-expression nested body that reads
+// one declared parameter twice (`return a + a + c;`). Repeated parameter reads
+// are legal because the MIR and LIR layers read the same parameter local more
+// than once, so the inner leaves resolve without a distinctness check.
+fn entry() -> i32 {
+  let f = fn (a: i32, b: i32, c: i32) -> i32 { return a + a + c; };
+  let g = f;
+  return g(10, 20, 30);
+}
