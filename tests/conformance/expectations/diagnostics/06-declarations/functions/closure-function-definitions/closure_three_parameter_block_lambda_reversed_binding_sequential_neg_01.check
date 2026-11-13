@@ -1,0 +1,7 @@
+// RUN: cd %corpus && ! %zomc compile --check 06-declarations/functions/closure-function-definitions/closure_three_parameter_block_lambda_reversed_binding_sequential_neg_01.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0059 D176 negative: the reversed binding operand order exceeds the canonical sequential-local binding order. The owning function keeps one capability diagnostic with no internal incident.
+
+// CHECK: Error [ZOM4099]: this function body uses a construct the compiler cannot generate code for yet
+// CHECK-NOT: internal compiler error

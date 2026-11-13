@@ -1,0 +1,10 @@
+// RFC 0059 D176 positive: a block-body function-expression closure with one
+// let binding over two declared parameters and a trailing return combining
+// that local with the third declared parameter. The binding lowers to a body
+// temporary and the return reads the local and the third parameter through a
+// whole-local copy chain with zero diagnostics.
+fn entry() -> i32 {
+  let f = fn (a: i32, b: i32, c: i32) -> i32 { let t = a + b; return t + c; };
+  let g = f;
+  return g(10, 20, 30);
+}

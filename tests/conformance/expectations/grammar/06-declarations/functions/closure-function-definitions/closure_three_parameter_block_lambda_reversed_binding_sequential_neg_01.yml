@@ -1,0 +1,5 @@
+section: "§4 sequential-local block closure boundary"
+covers_rule: "lambdaExpression, blockBody, letStatement, returnStatement, binaryExpression"
+expected: "ACCEPT"
+notes:
+  - "RFC 0059 D176: the source parses legally; the reversed binding operand order drains semantically (ZOM4099) outside the canonical sequential-local binding, never as a grammar rejection."

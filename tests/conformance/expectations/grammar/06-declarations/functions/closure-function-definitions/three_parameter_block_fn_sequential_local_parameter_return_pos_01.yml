@@ -1,0 +1,5 @@
+section: "§4 sequential-local block closure"
+covers_rule: "blockBody, letStatement, returnStatement, binaryExpression, identifier, functionParameter"
+expected: "ACCEPT"
+notes:
+  - "RFC 0059 D176: a one-binding sequential-local block closure parses legally; admission is a compiler capability decision, never a grammar one."
