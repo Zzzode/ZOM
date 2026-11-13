@@ -30,6 +30,38 @@ void appendInterfaceRevision(zc::Vector<char>& output,
   appendDigest(output, revision.variant().value.digest());
 }
 
+/// Closure-local single-return block probe, mirroring the builder helper. The
+/// shared functionReturnShape classifier declines a nested BinaryExpr return so
+/// the module, method, and destructor rails keep their admission; the closure
+/// verifier reconstructs the nested value through this local probe so its
+/// XOR-binary detection and eight-node validation cover the block spellings
+/// too. Only the three structural node ids are populated.
+zc::Maybe<FunctionReturnShape> probeClosureBlockSingleReturn(const ast::Tree& tree,
+                                                             ast::NodeId closureNode,
+                                                             uint32_t bodyWord) {
+  const ast::NodeId blockNode(tree.node(closureNode).payload.words[bodyWord]);
+  if (!tree.contains(blockNode) || tree.node(blockNode).kind != ast::SyntaxKind::BlockStmt) {
+    return zc::none;
+  }
+  const ast::NodeList statements{tree.node(blockNode).payload.words[ast::kBlockStmtStmtsFirstWord],
+                                 tree.node(blockNode).payload.words[ast::kBlockStmtStmtsSizeWord]};
+  if (!tree.contains(statements) || statements.size != 1) { return zc::none; }
+  auto soleItem = statementItem(tree, tree.list(statements)[0]);
+  if (soleItem == zc::none) { return zc::none; }
+  ast::NodeId returnNode;
+  ZC_IF_SOME(item, soleItem) { returnNode = item; }
+  if (!tree.contains(returnNode) || tree.node(returnNode).kind != ast::SyntaxKind::ReturnStmt) {
+    return zc::none;
+  }
+  const ast::NodeId valueNode(tree.node(returnNode).payload.words[ast::kReturnStmtValueWord]);
+  if (!tree.contains(valueNode)) { return zc::none; }
+  FunctionReturnShape shape{};
+  shape.body = blockNode;
+  shape.returnStatement = returnNode;
+  shape.value = valueNode;
+  return shape;
+}
+
 }  // namespace
 
 HirVisibility HirVisibility::module(identity::ModuleId module) noexcept {
@@ -1429,6 +1461,12 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
         if (closureIsFunctionExpression) {
           auto probeShape =
               functionReturnShape(closureTree, closureTree.node(closureDefinition.node));
+          if (probeShape == zc::none) {
+            // Local fallback for the nested BinaryExpr return the shared
+            // classifier declines; keeps the module/method rails unchanged.
+            probeShape = probeClosureBlockSingleReturn(closureTree, closureDefinition.node,
+                                                       ast::kFunctionExpressionBodyWord);
+          }
           if (probeShape != zc::none) {
             parameterNestedValue = ZC_ASSERT_NONNULL(probeShape).value;
           }
@@ -1439,6 +1477,30 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
             parameterNestedValue =
                 ast::NodeId(closureTree.node(closureDefinition.node)
                                 .payload.words[ast::kLambdaExpressionExprBodyWord]);
+          } else {
+            // Block-body paren-arrow lambda: reconstruct the single-return
+            // value locally. The binary-only restriction mirrors the builder,
+            // so identifier/unary block lambdas stay unclaimed and drain.
+            auto blockShape = probeClosureBlockSingleReturn(closureTree, closureDefinition.node,
+                                                            ast::kLambdaExpressionBodyWord);
+            if (blockShape != zc::none) {
+              const ast::NodeId nestedValue = ZC_ASSERT_NONNULL(blockShape).value;
+              if (closureTree.node(nestedValue).kind == ast::SyntaxKind::BinaryExpr) {
+                const ast::NodeId guardLeft(
+                    closureTree.node(nestedValue).payload.words[ast::kBinaryExprLhsWord]);
+                const ast::NodeId guardRight(
+                    closureTree.node(nestedValue).payload.words[ast::kBinaryExprRhsWord]);
+                const bool guardLeftInner =
+                    closureTree.contains(guardLeft) &&
+                    closureTree.node(guardLeft).kind == ast::SyntaxKind::BinaryExpr;
+                const bool guardRightInner =
+                    closureTree.contains(guardRight) &&
+                    closureTree.node(guardRight).kind == ast::SyntaxKind::BinaryExpr;
+                // Mirror the builder: only the one-level XOR-nested binary is
+                // claimed; a flat block-lambda binary stays unclaimed.
+                if (guardLeftInner != guardRightInner) { parameterNestedValue = nestedValue; }
+              }
+            }
           }
         }
         if (closureTree.contains(parameterNestedValue) &&
