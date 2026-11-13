@@ -57,6 +57,40 @@ constexpr bool allEmpty(const Ts&... vectors) {
   return (... && (vectors.size() == 0));
 }
 
+/// Closure-local single-return block probe. The shared functionReturnShape
+/// classifier claims only flat identifier/literal/unary binary returns and
+/// declines a nested BinaryExpr operand; the module, method, and destructor
+/// rails consume that classifier and must keep their current admission. The
+/// closure rail admits its one-level nested family through its own XOR-binary
+/// gate, so derive the block, return, and value anchors directly here without
+/// widening the shared classifier. Only the three structural node ids are
+/// populated; every specialized FunctionReturnShape flag stays false.
+zc::Maybe<FunctionReturnShape> probeClosureBlockSingleReturn(const ast::Tree& tree,
+                                                             ast::NodeId closureNode,
+                                                             uint32_t bodyWord) {
+  const ast::NodeId blockNode(tree.node(closureNode).payload.words[bodyWord]);
+  if (!tree.contains(blockNode) || tree.node(blockNode).kind != ast::SyntaxKind::BlockStmt) {
+    return zc::none;
+  }
+  const ast::NodeList statements{tree.node(blockNode).payload.words[ast::kBlockStmtStmtsFirstWord],
+                                 tree.node(blockNode).payload.words[ast::kBlockStmtStmtsSizeWord]};
+  if (!tree.contains(statements) || statements.size != 1) { return zc::none; }
+  auto soleItem = statementItem(tree, tree.list(statements)[0]);
+  if (soleItem == zc::none) { return zc::none; }
+  ast::NodeId returnNode;
+  ZC_IF_SOME(item, soleItem) { returnNode = item; }
+  if (!tree.contains(returnNode) || tree.node(returnNode).kind != ast::SyntaxKind::ReturnStmt) {
+    return zc::none;
+  }
+  const ast::NodeId valueNode(tree.node(returnNode).payload.words[ast::kReturnStmtValueWord]);
+  if (!tree.contains(valueNode)) { return zc::none; }
+  FunctionReturnShape shape{};
+  shape.body = blockNode;
+  shape.returnStatement = returnNode;
+  shape.value = valueNode;
+  return shape;
+}
+
 void sortPendingDeclarations(zc::Vector<PendingValueDeclaration>& values) {
   for (size_t index = 1; index < values.size(); ++index) {
     auto current = zc::mv(values[index]);
@@ -14321,12 +14355,24 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         ast::NodeId parameterClosureValue;
         ast::NodeId parameterClosureBody;
         ast::NodeId parameterClosureReturn;
+        // True when a block-body spelling (function expression or block-body
+        // paren-arrow lambda) supplied real block and return anchors, so the
+        // HIR materialization attributes the body and return to source nodes
+        // instead of reusing the closure source span.
+        bool closureHasBlockAnchors = false;
         // Body leaves in source order: one for a bare parameter return or two
         // for a two-parameter arithmetic binary. Each must resolve to one of
         // this closure's declared parameters below.
         zc::Vector<ast::NodeId> parameterBodyLeaves;
         if (closureIsFunctionExpression) {
           auto closureBodyShape = functionReturnShape(closureTree, closureTree.node(closure.node));
+          if (closureBodyShape == zc::none) {
+            // The shared classifier declines nested BinaryExpr returns; probe
+            // the single-return block locally so the closure nested family can
+            // reach the XOR-binary gate without widening the shared classifier.
+            closureBodyShape = probeClosureBlockSingleReturn(closureTree, closure.node,
+                                                             ast::kFunctionExpressionBodyWord);
+          }
           if (closureBodyShape == zc::none) { return rejectClosureCapability(); }
           const FunctionReturnShape& closureShape = ZC_ASSERT_NONNULL(closureBodyShape);
           const auto& closureBlock = closureTree.node(closureShape.body);
@@ -14431,18 +14477,50 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             parameterClosureBody = closureShape.body;
             parameterClosureReturn = closureShape.returnStatement;
           }
+          closureHasBlockAnchors = true;
         } else {
           const ast::NodeId lambdaBlock(
               closureTree.node(closure.node).payload.words[ast::kLambdaExpressionBodyWord]);
           const ast::NodeId lambdaBody(
               closureTree.node(closure.node).payload.words[ast::kLambdaExpressionExprBodyWord]);
-          if (closureTree.contains(lambdaBlock) || !closureTree.contains(lambdaBody) ||
-              (closureTree.node(lambdaBody).kind != ast::SyntaxKind::IdentExpr &&
-               closureTree.node(lambdaBody).kind != ast::SyntaxKind::BinaryExpr &&
-               closureTree.node(lambdaBody).kind != ast::SyntaxKind::UnaryExpression)) {
+          if (closureTree.contains(lambdaBlock)) {
+            // Block-body paren-arrow lambda. Only the one-level nested binary
+            // family is admitted in this slice: probe the single-return block
+            // locally, then require the XOR-nested precondition that exactly
+            // one outer operand is itself a BinaryExpr. A flat binary, an
+            // identifier, or a unary block lambda therefore keeps its existing
+            // capability drain; the precise leaf and count validation happens
+            // in the shared XOR-binary gate below.
+            auto blockShape = probeClosureBlockSingleReturn(closureTree, closure.node,
+                                                            ast::kLambdaExpressionBodyWord);
+            if (blockShape == zc::none) { return rejectClosureCapability(); }
+            const ast::NodeId nestedValue = ZC_ASSERT_NONNULL(blockShape).value;
+            if (closureTree.node(nestedValue).kind != ast::SyntaxKind::BinaryExpr) {
+              return rejectClosureCapability();
+            }
+            const ast::NodeId nestedLeft(
+                closureTree.node(nestedValue).payload.words[ast::kBinaryExprLhsWord]);
+            const ast::NodeId nestedRight(
+                closureTree.node(nestedValue).payload.words[ast::kBinaryExprRhsWord]);
+            const bool leftInner = closureTree.contains(nestedLeft) &&
+                                   closureTree.node(nestedLeft).kind == ast::SyntaxKind::BinaryExpr;
+            const bool rightInner =
+                closureTree.contains(nestedRight) &&
+                closureTree.node(nestedRight).kind == ast::SyntaxKind::BinaryExpr;
+            if (leftInner == rightInner) { return rejectClosureCapability(); }
+            const FunctionReturnShape& probed = ZC_ASSERT_NONNULL(blockShape);
+            parameterClosureValue = probed.value;
+            parameterClosureBody = probed.body;
+            parameterClosureReturn = probed.returnStatement;
+            closureHasBlockAnchors = true;
+          } else if (!closureTree.contains(lambdaBody) ||
+                     (closureTree.node(lambdaBody).kind != ast::SyntaxKind::IdentExpr &&
+                      closureTree.node(lambdaBody).kind != ast::SyntaxKind::BinaryExpr &&
+                      closureTree.node(lambdaBody).kind != ast::SyntaxKind::UnaryExpression)) {
             return rejectClosureCapability();
+          } else {
+            parameterClosureValue = lambdaBody;
           }
-          parameterClosureValue = lambdaBody;
         }
         if (!parameterSequentialClosure) {
           // Split the body value into one identifier leaf or the operands of an
@@ -14670,7 +14748,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         if (valueSpan == zc::none) { return rejectClosureCapability(); }
         closureValue = parameterClosureValue;
         closureValueSpan = ZC_ASSERT_NONNULL(valueSpan).clone();
-        if (closureIsFunctionExpression) {
+        if (closureHasBlockAnchors) {
           auto bodySpan =
               bound.parsedModule().spanFor(closureTree.node(parameterClosureBody).range);
           auto returnSpan =
