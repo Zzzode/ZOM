@@ -387,3 +387,72 @@ regression-locked as above) and three comment nits, all resolved.
 Remaining work. General block-body builders beyond the fixed two-statement
 stride, three-parameter capture, float carrier width, and stack-argument
 lowering stay out of scope per the gate adjudications.
+
+## D191: General Sequential-Local Block Closure, Three Or More Statements (2026-11-14)
+
+Scope delivered. The closure-local sequential block rail generalizes from one
+leading let binding (two statements) to a sequence of N>=1 primitive-binary let
+bindings followed by one binary return, in both the block-body function
+expression and the block-body paren-arrow lambda, at two- and three-parameter
+non-capturing scalar arity. A binding operand resolves lexically to either an
+earlier binding local or a declared closure parameter, so later statements can
+read earlier locals (`let t=a+b; let u=t+c; let v=u+a; return v+1;`). Three- and
+four-statement chains run natively (exit 61 and 71) through the existing
+whole-local copy and indirect code-pointer call path.
+
+Change shape. Closure-local only. In both the builder and the verifier the
+`probeClosureSequentialBlock` helper now returns a vector of binding anchors
+(one per binary let) and a shared `classifyClosureSequentialReturn` resolves the
+trailing local/literal-or-parameter orientation. The builder construction block
+loops the bindings and emits `LocalReference` (earlier-local index) or
+`ParameterReference` operands; the verifier replaces the fixed ten-node stride
+with a measured `2 + 4*N + 4` stride and validates every binding node, operand
+correspondence, and primitive call fact in a loop. The D176 canonical-slot gate
+(`bindLeftSlot==0 && bindRightSlot==1`) is removed because lexical resolution
+subsumes it; reversed operand order such as `let t=b+a` now lowers, matching the
+existing module-function sequential rail, rather than draining. The
+`compiler/hir/hir-shape.{cc,h}` shared classifier is unchanged and the helpers
+stay in anonymous namespaces reachable only from closure paths, so module,
+method, and destructor admission is unchanged. The HIR function emitter, MIR
+`buildSequentialLocalReturn`/`strategySequentialLocal`, LIR, codec, LLVM, and
+runtime are untouched: they already loop N bindings and already consume
+`LocalReference` operands.
+
+Lexical rules. No new semantics. The binder keeps rejecting undefined and
+forward identifiers (ZOM3001) and same-scope redefinition (ZOM3028) before HIR.
+Parameter shadowing by an inner let is legal and resolves to the inner local; a
+binary-return shadowing chain was verified natively. An operand that names
+neither an earlier same-block binding nor a declared parameter fails the
+owner-local resolution and keeps the clean ZOM4099 drain with zero incidents.
+
+Boundary behavior. Four-parameter bodies still hit
+`kMaxScalarClosureParameters`. A non-binary binding (`let u = t;`), a non-let
+statement (`if`/`while`), a nested-binary or literal binding operand, a
+local-local or no-local return, capture, float, and stack combinations all leave
+the probe unmatched and keep one ZOM4099 with no incident. The one-binding
+arms are byte-for-byte unchanged; the 153 HIR and 101 compiler-session ztests
+pass with no sanitizer error.
+
+Parity evidence. Both channels re-recorded from 1174 to 1180 sources with seven
+added keys and one removed key (net +6). Six new positives carry `hirSha256`
+and `mirSha256`; the D176 reversed-binding negative was legalized, so its
+process-only key is removed and a positive key with HIR/MIR hashes is added
+under the new name. All 1173 retained keys are byte-identical in both
+channels, including every retained `hirSha256` and `mirSha256`, and a separate
+read-only `--check` pass (re-collecting without rewriting the snapshots)
+reproduces the same byte-parallel result in both channels.
+
+Independent review. A separate read-only adversarial review checked
+shared-classifier isolation, builder/verifier acceptance-set symmetry, stride
+and local-ordinal math, lexical resolution safety, the fail-close matrix, the
+reversed-binding semantic change, and zc/format hygiene. It returned
+GO-WITH-NITS with no blocker or major: the two probes are byte-identical across
+the builder and verifier and the return classifiers differ only in comments,
+the measured `2+4N+4` stride matches the emitter's source-preorder allocation
+with no ordinal overlap, and N=1 collapses to the exact D176 ten-node layout.
+The two stale comment nits were corrected and an outer-local operand drain
+regression ztest was added.
+
+Remaining work. Plain writes and other initializer kinds in the block rail,
+three-parameter capture, float carrier width, and stack-argument lowering stay
+out of scope per the gate adjudications.
