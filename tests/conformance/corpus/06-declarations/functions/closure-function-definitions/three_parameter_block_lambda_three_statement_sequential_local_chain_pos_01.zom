@@ -1,0 +1,6 @@
+// RFC 0059 D191 positive: a block-body paren-arrow lambda closure with two sequential let bindings where the second reads the first local, then a binary return over that local and a literal.
+fn entry() -> i32 {
+  let f = (a: i32, b: i32, c: i32) -> i32 => { let t = a + b; let u = t + c; return u + 1; };
+  let g = f;
+  return g(10, 20, 30);
+}
