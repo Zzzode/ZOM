@@ -1463,6 +1463,106 @@ ZC_TEST("CompilerSessionTest.TwoParameterSequentialLocalBlockClosureLowersToHirA
   ZC_EXPECT(session->getOwnershipCheckedMirModules()[0].builtMir().functions().size() == 2);
 }
 
+ZC_TEST("CompilerSessionTest.ThreeParameterSequentialLocalBlockClosuresLowerToHirAndMir") {
+  // RFC 0059 D176: a non-capturing three-parameter sequential-local closure with
+  // one let binding over two parameters and a trailing return over that local
+  // and either the third parameter or an integer literal, in both the
+  // block-body function-expression and block-body paren-arrow lambda spellings.
+  // Each lowers through a whole-local copy chain and publishes HIR and MIR with
+  // zero diagnostics and zero incidents, including the subtraction ordering and
+  // the reversed operand orientation.
+  const auto expectLowered = [](zc::StringPtr source) {
+    auto session = packageSession(source);
+    ZC_REQUIRE(session->parseSources());
+    ZC_REQUIRE(session->bindSources());
+    ZC_EXPECT(session->checkSources());
+    ZC_EXPECT(!session->hasDiagnosticErrors());
+    ZC_EXPECT(session->getIncidents().empty());
+    ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
+    const auto& hir = session->getVerifiedHirModules()[0];
+    ZC_EXPECT(hir.functions().size() == 2);
+    ZC_EXPECT(hir.closureAddresses().size() == 1);
+    ZC_EXPECT(hir.indirectCalls().size() == 1);
+    ZC_EXPECT(hir.indirectCalls()[0].arguments.size() == 3);
+    ZC_EXPECT(hir.indirectCalls()[0].callee == hir.closureAddresses()[0].closure);
+    // One binding binary and one trailing return binary, plus the local binding.
+    ZC_EXPECT(hir.primitiveBinaryOperations().size() == 2);
+    size_t parameterBearingFunctions = 0;
+    size_t closureParameterTotal = 0;
+    for (const auto& function : hir.functions()) {
+      if (function.parameters.size() == 0) { continue; }
+      ++parameterBearingFunctions;
+      closureParameterTotal += function.parameters.size();
+    }
+    ZC_EXPECT(parameterBearingFunctions == 1);
+    ZC_EXPECT(closureParameterTotal == 3);
+    ZC_REQUIRE(session->getOwnershipCheckedMirModules().size() == 1);
+    ZC_EXPECT(session->getOwnershipCheckedMirModules()[0].builtMir().functions().size() == 2);
+  };
+  // Block-body function-expression, parameter and literal returns.
+  expectLowered(
+      "fn entry() -> i32 { let f = fn (a: i32, b: i32, c: i32) -> i32 { "
+      "let t = a + b; return t + c; }; let g = f; return g(10, 20, 30); }\n"_zc);
+  expectLowered(
+      "fn entry() -> i32 { let f = fn (a: i32, b: i32, c: i32) -> i32 { "
+      "let t = a + b; return t + 1; }; let g = f; return g(10, 20, 30); }\n"_zc);
+  expectLowered(
+      "fn entry() -> i32 { let f = fn (a: i32, b: i32, c: i32) -> i32 { "
+      "let t = a - b; return t - c; }; let g = f; return g(10, 20, 30); }\n"_zc);
+  expectLowered(
+      "fn entry() -> i32 { let f = fn (a: i32, b: i32, c: i32) -> i32 { "
+      "let t = a + b; return c + t; }; let g = f; return g(10, 20, 30); }\n"_zc);
+  // Block-body paren-arrow lambda spelling.
+  expectLowered(
+      "fn entry() -> i32 { let f = (a: i32, b: i32, c: i32) -> i32 => { "
+      "let t = a + b; return t + c; }; let g = f; return g(10, 20, 30); }\n"_zc);
+  expectLowered(
+      "fn entry() -> i32 { let f = (a: i32, b: i32, c: i32) -> i32 => { "
+      "let t = a + b; return t + 1; }; let g = f; return g(10, 20, 30); }\n"_zc);
+  expectLowered(
+      "fn entry() -> i32 { let f = (a: i32, b: i32, c: i32) -> i32 => { "
+      "let t = a - b; return t - c; }; let g = f; return g(10, 20, 30); }\n"_zc);
+  expectLowered(
+      "fn entry() -> i32 { let f = (a: i32, b: i32, c: i32) -> i32 => { "
+      "let t = a + b; return c + t; }; let g = f; return g(10, 20, 30); }\n"_zc);
+}
+
+ZC_TEST("CompilerSessionTest.ThreeParameterSequentialLocalBlockLambdaThreeStatementKeepsDrain") {
+  // RFC 0059 D176 boundary: the sequential-local rail admits one binding plus
+  // a trailing return. A block-body paren-arrow lambda with two leading
+  // bindings stays outside that slice and keeps one ZOM4099, publishes no HIR
+  // module, and produces no incident.
+  auto session = packageSession(
+      "fn entry() -> i32 { let f = (a: i32, b: i32, c: i32) -> i32 => { "
+      "let t = a + b; let u = t; return u + c; }; let g = f; return g(10, 20, 30); }\n"_zc);
+
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::FunctionBodySemanticsUnavailable) == 1);
+  ZC_EXPECT(session->getVerifiedHirModules().size() == 0);
+  ZC_EXPECT(session->getIncidents().empty());
+}
+
+ZC_TEST("CompilerSessionTest.ThreeParameterSequentialLocalBlockClosureReversedBindingKeepsDrain") {
+  // RFC 0059 D176 boundary: the sequential-local binding is canonical, with the
+  // first declared parameter on the binary left and the second on the right.
+  // A block-body lambda whose binding reverses the operands (`let t = b + a`)
+  // stays outside the admitted ten-node stride and keeps one ZOM4099, publishes
+  // no HIR module, and produces no incident instead of reaching the internal
+  // incident rail through builder and verifier disagreement.
+  auto session = packageSession(
+      "fn entry() -> i32 { let f = (a: i32, b: i32, c: i32) -> i32 => { "
+      "let t = b + a; return t + c; }; let g = f; return g(10, 20, 30); }\n"_zc);
+
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::FunctionBodySemanticsUnavailable) == 1);
+  ZC_EXPECT(session->getVerifiedHirModules().size() == 0);
+  ZC_EXPECT(session->getIncidents().empty());
+}
+
 ZC_TEST("CompilerSessionTest.ThreeStatementSequentialBlockClosureKeepsCapabilityDrain") {
   // RFC 0057 slice 2 boundary: the sequential-local closure rail admits exactly
   // one leading binding plus a trailing return (two statements). A block with
