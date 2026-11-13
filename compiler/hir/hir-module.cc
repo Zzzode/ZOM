@@ -62,20 +62,26 @@ zc::Maybe<FunctionReturnShape> probeClosureBlockSingleReturn(const ast::Tree& tr
   return shape;
 }
 
-/// Verifier mirror of the builder closure-local two-statement sequential block
-/// probe. Returns the structural nodes only when a let binding with a binary
-/// identifier initializer is followed by a binary return; `matched` stays false
-/// for every other layout so the caller's existing drains are untouched.
-struct ClosureSequentialProbe {
-  bool matched = false;
-  ast::NodeId body;
-  ast::NodeId returnStatement;
-  ast::NodeId returnValue;
+/// One leading let binding in a sequential-local block.
+struct ClosureSequentialBindingAnchor {
   ast::NodeId declarator;
   ast::NodeId pattern;
   ast::NodeId initializer;
   ast::NodeId bindLeft;
   ast::NodeId bindRight;
+};
+
+/// Verifier mirror of the builder closure-local sequential block probe.
+/// Returns the structural nodes only when one or more let bindings, each with
+/// a binary identifier initializer, are followed by a binary return;
+/// `matched` stays false for every other layout so the caller's existing
+/// drains are untouched.
+struct ClosureSequentialProbe {
+  bool matched = false;
+  ast::NodeId body;
+  ast::NodeId returnStatement;
+  ast::NodeId returnValue;
+  zc::Vector<ClosureSequentialBindingAnchor> bindings;
 };
 
 ClosureSequentialProbe probeClosureSequentialBlock(const ast::Tree& tree, ast::NodeId closureNode,
@@ -87,46 +93,98 @@ ClosureSequentialProbe probeClosureSequentialBlock(const ast::Tree& tree, ast::N
   }
   const ast::NodeList statements{tree.node(blockNode).payload.words[ast::kBlockStmtStmtsFirstWord],
                                  tree.node(blockNode).payload.words[ast::kBlockStmtStmtsSizeWord]};
-  if (!tree.contains(statements) || statements.size != 2) { return probe; }
-  const auto firstItem = statementItem(tree, tree.list(statements)[0]);
-  const auto secondItem = statementItem(tree, tree.list(statements)[1]);
-  if (firstItem == zc::none || secondItem == zc::none) { return probe; }
+  if (!tree.contains(statements) || statements.size < 2) { return probe; }
+  const size_t bindingCount = static_cast<size_t>(statements.size) - 1;
+  const auto lastItem = statementItem(tree, tree.list(statements)[bindingCount]);
+  if (lastItem == zc::none) { return probe; }
   ast::NodeId returnNode;
-  ZC_IF_SOME(item, secondItem) { returnNode = item; }
+  ZC_IF_SOME(item, lastItem) { returnNode = item; }
   if (!tree.contains(returnNode) || tree.node(returnNode).kind != ast::SyntaxKind::ReturnStmt) {
     return probe;
   }
-  const auto declaratorMaybe = localDeclarator(tree, tree.list(statements)[0]);
-  if (declaratorMaybe == zc::none) { return probe; }
-  ast::NodeId declarator;
-  ZC_IF_SOME(value, declaratorMaybe) { declarator = value; }
-  const ast::NodeId pattern(
-      tree.node(declarator).payload.words[ast::kVariableDeclaratorPatternWord]);
-  const ast::NodeId initializer(
-      tree.node(declarator).payload.words[ast::kVariableDeclaratorInitWord]);
   const ast::NodeId returnValue(tree.node(returnNode).payload.words[ast::kReturnStmtValueWord]);
-  if (!tree.contains(initializer) || !tree.contains(returnValue) ||
-      tree.node(initializer).kind != ast::SyntaxKind::BinaryExpr ||
-      tree.node(returnValue).kind != ast::SyntaxKind::BinaryExpr) {
+  if (!tree.contains(returnValue) || tree.node(returnValue).kind != ast::SyntaxKind::BinaryExpr) {
     return probe;
   }
-  const ast::NodeId bindLeft(tree.node(initializer).payload.words[ast::kBinaryExprLhsWord]);
-  const ast::NodeId bindRight(tree.node(initializer).payload.words[ast::kBinaryExprRhsWord]);
-  if (!tree.contains(bindLeft) || !tree.contains(bindRight) ||
-      tree.node(bindLeft).kind != ast::SyntaxKind::IdentExpr ||
-      tree.node(bindRight).kind != ast::SyntaxKind::IdentExpr) {
-    return probe;
+  for (size_t index = 0; index < bindingCount; ++index) {
+    const auto declaratorMaybe = localDeclarator(tree, tree.list(statements)[index]);
+    if (declaratorMaybe == zc::none) { return probe; }
+    ast::NodeId declarator;
+    ZC_IF_SOME(value, declaratorMaybe) { declarator = value; }
+    const ast::NodeId pattern(
+        tree.node(declarator).payload.words[ast::kVariableDeclaratorPatternWord]);
+    const ast::NodeId initializer(
+        tree.node(declarator).payload.words[ast::kVariableDeclaratorInitWord]);
+    if (!tree.contains(initializer) || tree.node(initializer).kind != ast::SyntaxKind::BinaryExpr) {
+      return probe;
+    }
+    const ast::NodeId bindLeft(tree.node(initializer).payload.words[ast::kBinaryExprLhsWord]);
+    const ast::NodeId bindRight(tree.node(initializer).payload.words[ast::kBinaryExprRhsWord]);
+    if (!tree.contains(bindLeft) || !tree.contains(bindRight) ||
+        tree.node(bindLeft).kind != ast::SyntaxKind::IdentExpr ||
+        tree.node(bindRight).kind != ast::SyntaxKind::IdentExpr) {
+      return probe;
+    }
+    probe.bindings.add(
+        ClosureSequentialBindingAnchor{declarator, pattern, initializer, bindLeft, bindRight});
   }
   probe.matched = true;
   probe.body = blockNode;
   probe.returnStatement = returnNode;
   probe.returnValue = returnValue;
-  probe.declarator = declarator;
-  probe.pattern = pattern;
-  probe.initializer = initializer;
-  probe.bindLeft = bindLeft;
-  probe.bindRight = bindRight;
   return probe;
+}
+
+/// Verifier mirror of the builder return classification: exactly one trailing
+/// binary operand names a binding local while the other is a literal or (at
+/// three-parameter arity) a declared parameter.
+struct ClosureSequentialReturnClassification {
+  bool valid = false;
+  size_t localBindingIndex = 0;
+  ast::NodeId localNode;
+  bool otherIsParameter = false;
+  ast::NodeId otherNode;
+  bool otherOnLeft = false;
+};
+
+ClosureSequentialReturnClassification classifyClosureSequentialReturn(
+    const ast::Tree& tree, const ClosureSequentialProbe& probe, size_t parameterCount) {
+  ClosureSequentialReturnClassification result;
+  if (!probe.matched || probe.bindings.empty()) { return result; }
+  const ast::NodeId retLeft(tree.node(probe.returnValue).payload.words[ast::kBinaryExprLhsWord]);
+  const ast::NodeId retRight(tree.node(probe.returnValue).payload.words[ast::kBinaryExprRhsWord]);
+  if (!tree.contains(retLeft) || !tree.contains(retRight)) { return result; }
+  auto bindingIndexOf = [&](ast::NodeId node) -> zc::Maybe<size_t> {
+    if (tree.node(node).kind != ast::SyntaxKind::IdentExpr) { return zc::none; }
+    for (size_t index = 0; index < probe.bindings.size(); ++index) {
+      if (matchesLocalReference(tree, probe.bindings[index].pattern, node)) { return index; }
+    }
+    return zc::none;
+  };
+  const auto leftLocal = bindingIndexOf(retLeft);
+  const auto rightLocal = bindingIndexOf(retRight);
+  if ((leftLocal == zc::none) == (rightLocal == zc::none)) { return result; }
+  const bool localOnLeft = leftLocal != zc::none;
+  const ast::NodeId localNode = localOnLeft ? retLeft : retRight;
+  const ast::NodeId otherNode = localOnLeft ? retRight : retLeft;
+  size_t localBindingIndex = 0;
+  ZC_IF_SOME(value, localOnLeft ? leftLocal : rightLocal) { localBindingIndex = value; }
+  bool otherIsParameter = false;
+  if (tree.node(otherNode).kind == ast::SyntaxKind::IntLiteral) {
+    otherIsParameter = false;
+  } else if (parameterCount == 3 && tree.node(otherNode).kind == ast::SyntaxKind::IdentExpr &&
+             bindingIndexOf(otherNode) == zc::none) {
+    otherIsParameter = true;
+  } else {
+    return result;
+  }
+  result.valid = true;
+  result.localBindingIndex = localBindingIndex;
+  result.localNode = localNode;
+  result.otherIsParameter = otherIsParameter;
+  result.otherNode = otherNode;
+  result.otherOnLeft = !localOnLeft;
+  return result;
 }
 
 }  // namespace
@@ -1507,27 +1565,19 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
       // RFC 0059 nested parameter-outer form: three declared parameters, one
       // inner binary over two of them and an outer parameter identifier arm.
       bool parameterNestedParameterOuter = false;
-      // RFC 0057 slice 2 sequential-local block form: a two-parameter
-      // block-body closure with one leading PrimitiveBinary binding over both
-      // parameters and a trailing local-plus-literal return binary. The probe
-      // recognizes the two-statement source layout; the dedicated tree branch
-      // below validates the emitted ten-node HIR independently of the fixed
-      // four/six-stride closure collection.
+      // Generalized sequential-local block form: one or more leading
+      // PrimitiveBinary bindings over parameters and earlier locals with a
+      // trailing local-plus-literal/parameter return binary. The probe holds
+      // every binding anchor and the dedicated tree branch below validates the
+      // measured-stride HIR independently of the fixed four/six-stride closure
+      // collection.
       bool parameterSequentialClosure = false;
-      ast::NodeId sequentialSourceBody;
-      ast::NodeId sequentialSourceReturn;
-      ast::NodeId sequentialSourceReturnValue;
-      ast::NodeId sequentialSourceBindingInit;
-      ast::NodeId sequentialSourceBindingLeft;
-      ast::NodeId sequentialSourceBindingRight;
+      ClosureSequentialProbe closureSequentialProbe;
+      size_t sequentialReturnLocalBindingIndex = 0;
       ast::NodeId sequentialSourceReturnLocal;
-      ast::NodeId sequentialSourceReturnLiteral;
-      bool sequentialSourceLiteralOnLeft = false;
-      // D176 three-parameter sequential form: the non-local return operand is a
-      // third declared parameter rather than an integer literal.
       bool sequentialSourceOtherIsParameter = false;
       ast::NodeId sequentialSourceReturnOther;
-      bool sequentialSourceParameterOnLeft = false;
+      bool sequentialSourceOtherOnLeft = false;
       if (parameterClosure) {
         ast::NodeId parameterNestedValue;
         if (closureIsFunctionExpression) {
@@ -1616,161 +1666,48 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
           }
         }
       }
-      // Probe the sequential-local block form independently of the single-value
-      // closure shapes. It only matches a block-body function-expression with
-      // exactly two statements: one let binding whose binary initializer names
-      // the two declared parameters and one return binary over that binding and
-      // an integer literal.
+      // Generalized sequential-local block for the function-expression
+      // spelling: probe one or more binary let bindings plus a binary return,
+      // then classify the trailing local/literal-or-pattern orientation. A
+      // structural or return mismatch leaves the flag clear so the existing
+      // drains apply.
       if (parameterClosure && (closureParameterCount == 2 || closureParameterCount == 3) &&
           closureIsFunctionExpression) {
-        auto sequentialBodyShape =
-            functionReturnShape(closureTree, closureTree.node(closureDefinition.node));
-        if (sequentialBodyShape != zc::none) {
-          const FunctionReturnShape& sourceShape = ZC_ASSERT_NONNULL(sequentialBodyShape);
-          const auto& sourceBlock = closureTree.node(sourceShape.body);
-          const ast::NodeList sourceStatements{
-              sourceBlock.payload.words[ast::kBlockStmtStmtsFirstWord],
-              sourceBlock.payload.words[ast::kBlockStmtStmtsSizeWord]};
-          if (closureTree.contains(sourceStatements) && sourceStatements.size == 2) {
-            const auto firstItem =
-                statementItem(closureTree, closureTree.list(sourceStatements)[0]);
-            const auto secondItem =
-                statementItem(closureTree, closureTree.list(sourceStatements)[1]);
-            if (firstItem != zc::none && secondItem != zc::none &&
-                ZC_ASSERT_NONNULL(secondItem) == sourceShape.returnStatement) {
-              const auto declaratorMaybe =
-                  localDeclarator(closureTree, closureTree.list(sourceStatements)[0]);
-              if (declaratorMaybe != zc::none) {
-                const ast::NodeId declarator = ZC_ASSERT_NONNULL(declaratorMaybe);
-                const ast::NodeId pattern(closureTree.node(declarator)
-                                              .payload.words[ast::kVariableDeclaratorPatternWord]);
-                const ast::NodeId initializer(
-                    closureTree.node(declarator).payload.words[ast::kVariableDeclaratorInitWord]);
-                if (closureTree.contains(initializer) &&
-                    closureTree.node(initializer).kind == ast::SyntaxKind::BinaryExpr) {
-                  const ast::NodeId bindLeft(
-                      closureTree.node(initializer).payload.words[ast::kBinaryExprLhsWord]);
-                  const ast::NodeId bindRight(
-                      closureTree.node(initializer).payload.words[ast::kBinaryExprRhsWord]);
-                  const ast::NodeId returnValue = sourceShape.value;
-                  if (closureTree.contains(bindLeft) && closureTree.contains(bindRight) &&
-                      closureTree.node(bindLeft).kind == ast::SyntaxKind::IdentExpr &&
-                      closureTree.node(bindRight).kind == ast::SyntaxKind::IdentExpr &&
-                      closureTree.node(returnValue).kind == ast::SyntaxKind::BinaryExpr) {
-                    const ast::NodeId retLeft(
-                        closureTree.node(returnValue).payload.words[ast::kBinaryExprLhsWord]);
-                    const ast::NodeId retRight(
-                        closureTree.node(returnValue).payload.words[ast::kBinaryExprRhsWord]);
-                    const bool leftIsLocal =
-                        closureTree.contains(retLeft) &&
-                        closureTree.node(retLeft).kind == ast::SyntaxKind::IdentExpr &&
-                        matchesLocalReference(closureTree, pattern, retLeft);
-                    const bool rightIsLocal =
-                        closureTree.contains(retRight) &&
-                        closureTree.node(retRight).kind == ast::SyntaxKind::IdentExpr &&
-                        matchesLocalReference(closureTree, pattern, retRight);
-                    const bool leftIsLiteral =
-                        closureTree.contains(retLeft) &&
-                        closureTree.node(retLeft).kind == ast::SyntaxKind::IntLiteral;
-                    const bool rightIsLiteral =
-                        closureTree.contains(retRight) &&
-                        closureTree.node(retRight).kind == ast::SyntaxKind::IntLiteral;
-                    // Mirror the builder: a non-local identifier return operand
-                    // is admitted only as a third declared parameter.
-                    const bool leftIsParameterIdent =
-                        closureTree.contains(retLeft) &&
-                        closureTree.node(retLeft).kind == ast::SyntaxKind::IdentExpr &&
-                        !leftIsLocal;
-                    const bool rightIsParameterIdent =
-                        closureTree.contains(retRight) &&
-                        closureTree.node(retRight).kind == ast::SyntaxKind::IdentExpr &&
-                        !rightIsLocal;
-                    const bool literalForm =
-                        (leftIsLocal && rightIsLiteral) || (rightIsLocal && leftIsLiteral);
-                    const bool parameterForm =
-                        closureParameterCount == 3 && ((leftIsLocal && rightIsParameterIdent) ||
-                                                       (rightIsLocal && leftIsParameterIdent));
-                    if (literalForm || parameterForm) {
-                      parameterSequentialClosure = true;
-                      sequentialSourceBody = sourceShape.body;
-                      sequentialSourceReturn = sourceShape.returnStatement;
-                      sequentialSourceReturnValue = returnValue;
-                      sequentialSourceBindingInit = initializer;
-                      sequentialSourceBindingLeft = bindLeft;
-                      sequentialSourceBindingRight = bindRight;
-                      if (literalForm) {
-                        sequentialSourceLiteralOnLeft = leftIsLiteral;
-                        sequentialSourceReturnLocal = leftIsLocal ? retLeft : retRight;
-                        sequentialSourceReturnLiteral = leftIsLiteral ? retLeft : retRight;
-                      } else {
-                        sequentialSourceOtherIsParameter = true;
-                        sequentialSourceParameterOnLeft = leftIsParameterIdent;
-                        sequentialSourceReturnLocal = leftIsLocal ? retLeft : retRight;
-                        sequentialSourceReturnOther = leftIsParameterIdent ? retLeft : retRight;
-                      }
-                    }
-                  }
-                }
-              }
-            }
+        auto fnSequentialProbe = probeClosureSequentialBlock(closureTree, closureDefinition.node,
+                                                             ast::kFunctionExpressionBodyWord);
+        if (fnSequentialProbe.matched) {
+          auto classification = classifyClosureSequentialReturn(closureTree, fnSequentialProbe,
+                                                                closureParameterCount);
+          if (classification.valid) {
+            parameterSequentialClosure = true;
+            closureSequentialProbe = zc::mv(fnSequentialProbe);
+            sequentialReturnLocalBindingIndex = classification.localBindingIndex;
+            sequentialSourceReturnLocal = classification.localNode;
+            sequentialSourceOtherIsParameter = classification.otherIsParameter;
+            sequentialSourceReturnOther = classification.otherNode;
+            sequentialSourceOtherOnLeft = classification.otherOnLeft;
           }
         }
       }
-      // D176 block-body lambda sequential form, mirrored from the builder:
-      // probe the two-statement block closure-locally and accept the literal
-      // or third-parameter return over the binding local. The function
-      // expression spelling is handled by the functionReturnShape block above.
+      // Generalized block-body lambda sequential form, mirrored from the
+      // builder: probe the block closure-locally for one or more binary let
+      // bindings plus a binary return and classify the trailing orientation.
+      // The function-expression spelling is handled by the block above.
       if (closureIsExpressionLambda && !parameterSequentialClosure && parameterClosure &&
           (closureParameterCount == 2 || closureParameterCount == 3)) {
         auto lambdaSequential = probeClosureSequentialBlock(closureTree, closureDefinition.node,
                                                             ast::kLambdaExpressionBodyWord);
         if (lambdaSequential.matched) {
-          const ast::NodeId retLeft(closureTree.node(lambdaSequential.returnValue)
-                                        .payload.words[ast::kBinaryExprLhsWord]);
-          const ast::NodeId retRight(closureTree.node(lambdaSequential.returnValue)
-                                         .payload.words[ast::kBinaryExprRhsWord]);
-          const bool leftIsLocal =
-              closureTree.contains(retLeft) &&
-              closureTree.node(retLeft).kind == ast::SyntaxKind::IdentExpr &&
-              matchesLocalReference(closureTree, lambdaSequential.pattern, retLeft);
-          const bool rightIsLocal =
-              closureTree.contains(retRight) &&
-              closureTree.node(retRight).kind == ast::SyntaxKind::IdentExpr &&
-              matchesLocalReference(closureTree, lambdaSequential.pattern, retRight);
-          const bool leftIsLiteral = closureTree.contains(retLeft) &&
-                                     closureTree.node(retLeft).kind == ast::SyntaxKind::IntLiteral;
-          const bool rightIsLiteral =
-              closureTree.contains(retRight) &&
-              closureTree.node(retRight).kind == ast::SyntaxKind::IntLiteral;
-          const bool leftIsParameterIdent =
-              closureTree.contains(retLeft) &&
-              closureTree.node(retLeft).kind == ast::SyntaxKind::IdentExpr && !leftIsLocal;
-          const bool rightIsParameterIdent =
-              closureTree.contains(retRight) &&
-              closureTree.node(retRight).kind == ast::SyntaxKind::IdentExpr && !rightIsLocal;
-          const bool literalForm =
-              (leftIsLocal && rightIsLiteral) || (rightIsLocal && leftIsLiteral);
-          const bool parameterForm =
-              closureParameterCount == 3 &&
-              ((leftIsLocal && rightIsParameterIdent) || (rightIsLocal && leftIsParameterIdent));
-          if (literalForm || parameterForm) {
+          auto classification =
+              classifyClosureSequentialReturn(closureTree, lambdaSequential, closureParameterCount);
+          if (classification.valid) {
             parameterSequentialClosure = true;
-            sequentialSourceBody = lambdaSequential.body;
-            sequentialSourceReturn = lambdaSequential.returnStatement;
-            sequentialSourceReturnValue = lambdaSequential.returnValue;
-            sequentialSourceBindingInit = lambdaSequential.initializer;
-            sequentialSourceBindingLeft = lambdaSequential.bindLeft;
-            sequentialSourceBindingRight = lambdaSequential.bindRight;
-            if (literalForm) {
-              sequentialSourceLiteralOnLeft = leftIsLiteral;
-              sequentialSourceReturnLocal = leftIsLocal ? retLeft : retRight;
-              sequentialSourceReturnLiteral = leftIsLiteral ? retLeft : retRight;
-            } else {
-              sequentialSourceOtherIsParameter = true;
-              sequentialSourceParameterOnLeft = leftIsParameterIdent;
-              sequentialSourceReturnLocal = leftIsLocal ? retLeft : retRight;
-              sequentialSourceReturnOther = leftIsParameterIdent ? retLeft : retRight;
-            }
+            closureSequentialProbe = zc::mv(lambdaSequential);
+            sequentialReturnLocalBindingIndex = classification.localBindingIndex;
+            sequentialSourceReturnLocal = classification.localNode;
+            sequentialSourceOtherIsParameter = classification.otherIsParameter;
+            sequentialSourceReturnOther = classification.otherNode;
+            sequentialSourceOtherOnLeft = classification.otherOnLeft;
           }
         }
       }
@@ -1854,26 +1791,23 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
         binaryClosure = true;
       }
       if (parameterSequentialClosure) {
-        // Sequential-local block closure: a ten source-preorder node stride —
-        // function F, body F+1, local binding F+2, binding binary F+3, its two
-        // parameter references F+4/F+5, return F+6, return binary F+7, then the
-        // return local reference F+8 and the other return operand F+9 (a
-        // literal in the two-parameter form or a third parameter reference in
-        // the three-parameter form). Validate it as a self-contained tree by
-        // node id and skip the fixed-stride closure collection below.
-        const size_t sequentialStride = 10;
-        const HirNodeId bindingLocalId = hirId(expectedFunction + 2);
-        const HirNodeId bindingBinaryId = hirId(expectedFunction + 3);
-        const HirNodeId bindingLeftId = hirId(expectedFunction + 4);
-        const HirNodeId bindingRightId = hirId(expectedFunction + 5);
-        const HirNodeId sequentialReturnId = hirId(expectedFunction + 6);
-        const HirNodeId returnBinaryId = hirId(expectedFunction + 7);
-        const HirNodeId returnLeftId = hirId(expectedFunction + 8);
-        const HirNodeId returnRightId = hirId(expectedFunction + 9);
-        const bool otherOnLeft = sequentialSourceOtherIsParameter ? sequentialSourceParameterOnLeft
-                                                                  : sequentialSourceLiteralOnLeft;
-        const HirNodeId returnLocalHirId = otherOnLeft ? returnRightId : returnLeftId;
-        const HirNodeId returnOtherHirId = otherOnLeft ? returnLeftId : returnRightId;
+        // Generalized sequential-local block closure. The source-preorder
+        // stride is function F, body F+1, then per binding a local, its
+        // initializer binary, and the two operand references (four nodes each),
+        // then the return statement, return binary, and its two operands. The
+        // measured stride is 2 + 4*N + 4; validate the tree by node id and skip
+        // the fixed-stride closure collection below.
+        const size_t bindingCount = closureSequentialProbe.bindings.size();
+        const size_t returnBase = 2 + 4 * bindingCount;
+        const size_t sequentialStride = returnBase + 4;
+        const HirNodeId sequentialReturnId = hirId(expectedFunction + returnBase);
+        const HirNodeId returnBinaryId = hirId(expectedFunction + returnBase + 1);
+        const HirNodeId returnLeftId = hirId(expectedFunction + returnBase + 2);
+        const HirNodeId returnRightId = hirId(expectedFunction + returnBase + 3);
+        const HirNodeId returnLocalHirId =
+            sequentialSourceOtherOnLeft ? returnRightId : returnLeftId;
+        const HirNodeId returnOtherHirId =
+            sequentialSourceOtherOnLeft ? returnLeftId : returnRightId;
         auto findBinary = [&](HirNodeId node) -> zc::Maybe<const HirPrimitiveBinaryExpression&> {
           for (const auto& candidateBinary : candidate.impl->primitiveBinaryOperations) {
             if (candidateBinary.node == node) { return candidateBinary; }
@@ -1911,73 +1845,22 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
           }
           return zc::none;
         };
-        const auto bindingLocal = findLocal(bindingLocalId);
-        const auto bindingBinary = findBinary(bindingBinaryId);
-        const auto bindingLeftRef = findParameterRef(bindingLeftId);
-        const auto bindingRightRef = findParameterRef(bindingRightId);
-        const auto sequentialReturn = findReturn(sequentialReturnId);
-        const auto returnBinary = findBinary(returnBinaryId);
-        const auto returnLocalRef = findLocalRef(returnLocalHirId);
-        // The non-local return operand is either a literal (two-parameter form)
-        // or a third parameter reference (D176 three-parameter form).
-        const auto returnLiteral =
-            sequentialSourceOtherIsParameter ? zc::none : findLiteral(returnOtherHirId);
-        const auto returnOtherParamRef =
-            sequentialSourceOtherIsParameter ? findParameterRef(returnOtherHirId) : zc::none;
-        // The parameter form always has three declared parameters; the literal
-        // form has two (its two binding parameters) or three (an unused third
-        // parameter carried through the copy chain).
-        const size_t expectedParameterCount = closureParameterCount;
-        if (bindingLocal == zc::none || bindingBinary == zc::none || bindingLeftRef == zc::none ||
-            bindingRightRef == zc::none || sequentialReturn == zc::none ||
-            returnBinary == zc::none || returnLocalRef == zc::none ||
-            (sequentialSourceOtherIsParameter ? returnOtherParamRef == zc::none
-                                              : returnLiteral == zc::none) ||
-            function.node != hirId(expectedFunction) || block.node != hirId(expectedFunction + 1) ||
-            function.body != block.node || block.statements.size() != 2 ||
-            block.statements[0] != bindingLocalId || block.statements[1] != sequentialReturnId ||
-            function.receiver != zc::none || function.parameters.size() != expectedParameterCount) {
-          return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
-                                              ir::IrFailureKind::InvalidFact, module, registries,
-                                              index + 1);
-        }
-        // Reconcile the binding and return primitive call facts, plus the
-        // literal fact (literal form) or the third parameter key (D176 form).
-        auto bindingCallIndex = factIndex(facts.calls(), sequentialSourceBindingInit);
-        auto returnCallIndex = factIndex(facts.calls(), sequentialSourceReturnValue);
-        if (bindingCallIndex == zc::none || returnCallIndex == zc::none) {
-          return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
-                                              ir::IrFailureKind::MissingRequiredFact, module,
-                                              registries, index + 1);
-        }
-        size_t bindingCallSlot = 0;
-        size_t returnCallSlot = 0;
-        ZC_IF_SOME(value, bindingCallIndex) { bindingCallSlot = value; }
-        ZC_IF_SOME(value, returnCallIndex) { returnCallSlot = value; }
-        const auto& bindingInvocation = facts.calls().entries()[bindingCallSlot].value.invocation;
-        const auto& returnInvocation = facts.calls().entries()[returnCallSlot].value.invocation;
-        const auto bindingSelected = bindingInvocation.selected.variant();
-        const auto returnSelected = returnInvocation.selected.variant();
-        // Resolve the third-parameter return operand through owner-local
-        // bindings, mirroring the builder, so an outer local cannot masquerade
-        // as a closure parameter.
-        zc::Maybe<size_t> otherParameterIndex;
-        // CheckedLiteralFact is not copyable, so the literal form keeps its slot
-        // and indexes the map at the assertion site instead of holding a value.
-        size_t returnLiteralSlot = 0;
-        if (sequentialSourceOtherIsParameter) {
-          const uint32_t parameterListWord = closureIsFunctionExpression
-                                                 ? ast::kFunctionExpressionParamsIdWord
-                                                 : ast::kLambdaExpressionParamsIdWord;
-          const ast::NodeId parameterListNode(
-              closureTree.node(closureDefinition.node).payload.words[parameterListWord]);
-          const ast::NodeList parameterNodes{
-              closureTree.node(parameterListNode)
-                  .payload.words[ast::kFunctionParameterListParamsFirstWord],
-              closureTree.node(parameterListNode)
-                  .payload.words[ast::kFunctionParameterListParamsSizeWord]};
-          ZC_IF_SOME(parameterBinding,
-                     resolvedOwnerLocal(bound.bindings(), sequentialSourceReturnOther)) {
+        const uint32_t parameterListWord = closureIsFunctionExpression
+                                               ? ast::kFunctionExpressionParamsIdWord
+                                               : ast::kLambdaExpressionParamsIdWord;
+        const ast::NodeId parameterListNode(
+            closureTree.node(closureDefinition.node).payload.words[parameterListWord]);
+        const ast::NodeList parameterNodes{
+            closureTree.node(parameterListNode)
+                .payload.words[ast::kFunctionParameterListParamsFirstWord],
+            closureTree.node(parameterListNode)
+                .payload.words[ast::kFunctionParameterListParamsSizeWord]};
+        // Resolve a parameter operand through owner-local bindings, mirroring
+        // the builder, so an outer local cannot masquerade as a closure
+        // parameter.
+        auto resolveParameterIndex = [&](ast::NodeId leaf) -> zc::Maybe<size_t> {
+          zc::Maybe<size_t> resolved;
+          ZC_IF_SOME(parameterBinding, resolvedOwnerLocal(bound.bindings(), leaf)) {
             for (size_t parameterPosition = 0; parameterPosition < closureParameterCount;
                  ++parameterPosition) {
               const ast::NodeId parameterNode = closureTree.list(parameterNodes)[parameterPosition];
@@ -1985,104 +1868,201 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
                 if (local.binding != parameterBinding) { continue; }
                 if (local.node == parameterNode &&
                     local.site.value().is<binder::DeclarationDefinitionSite>()) {
-                  otherParameterIndex = parameterPosition;
+                  resolved = parameterPosition;
                 }
                 break;
               }
-              if (otherParameterIndex != zc::none) { break; }
+              if (resolved != zc::none) { break; }
             }
           }
-          if (otherParameterIndex == zc::none) {
-            return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
-                                                ir::IrFailureKind::InvalidFact, module, registries,
-                                                index + 1);
+          return resolved;
+        };
+        bool treeValid =
+            function.node == hirId(expectedFunction) && block.node == hirId(expectedFunction + 1) &&
+            function.body == block.node && block.statements.size() == bindingCount + 1 &&
+            function.receiver == zc::none && function.parameters.size() == closureParameterCount;
+        // The block lists each binding local in order, then the return.
+        for (size_t bindingIndex = 0; bindingIndex < bindingCount && treeValid; ++bindingIndex) {
+          if (block.statements[bindingIndex] != hirId(expectedFunction + 2 + 4 * bindingIndex)) {
+            treeValid = false;
           }
-        } else {
-          auto literalIndex = factIndex(facts.literals(), sequentialSourceReturnLiteral);
+        }
+        if (treeValid && block.statements[bindingCount] != sequentialReturnId) {
+          treeValid = false;
+        }
+        // Validate every binding: its local, initializer binary, operand
+        // references, and primitive call fact.
+        for (size_t bindingIndex = 0; bindingIndex < bindingCount && treeValid; ++bindingIndex) {
+          const auto& anchor = closureSequentialProbe.bindings[bindingIndex];
+          const HirNodeId localId = hirId(expectedFunction + 2 + 4 * bindingIndex);
+          const HirNodeId binaryId = hirId(expectedFunction + 3 + 4 * bindingIndex);
+          const HirNodeId leftId = hirId(expectedFunction + 4 + 4 * bindingIndex);
+          const HirNodeId rightId = hirId(expectedFunction + 5 + 4 * bindingIndex);
+          const auto local = findLocal(localId);
+          const auto binary = findBinary(binaryId);
+          const auto leftParameterRef = findParameterRef(leftId);
+          const auto leftLocalRef = findLocalRef(leftId);
+          const auto rightParameterRef = findParameterRef(rightId);
+          const auto rightLocalRef = findLocalRef(rightId);
+          if (local == zc::none || binary == zc::none ||
+              (leftParameterRef == zc::none && leftLocalRef == zc::none) ||
+              (rightParameterRef == zc::none && rightLocalRef == zc::none)) {
+            treeValid = false;
+            break;
+          }
+          auto callIndex = factIndex(facts.calls(), anchor.initializer);
+          if (callIndex == zc::none) {
+            return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                                ir::IrFailureKind::MissingRequiredFact, module,
+                                                registries, index + 1);
+          }
+          size_t callSlot = 0;
+          ZC_IF_SOME(value, callIndex) { callSlot = value; }
+          const auto& invocation = facts.calls().entries()[callSlot].value.invocation;
+          const auto selected = invocation.selected.variant();
+          if (!selected.is<checker::checked::PrimitiveCallable>() ||
+              invocation.arguments.size() != 2 ||
+              invocation.arguments[0].sourceNode != anchor.bindLeft ||
+              invocation.arguments[1].sourceNode != anchor.bindRight ||
+              invocation.receiver != zc::none || invocation.substitutions != zc::none ||
+              invocation.witnesses != zc::none || invocation.raises != zc::none ||
+              invocation.successType != function.resultType) {
+            treeValid = false;
+            break;
+          }
+          const auto operation = selected.get<checker::checked::PrimitiveCallable>().operation;
+          if (!isScalarArithmeticOperation(operation)) {
+            treeValid = false;
+            break;
+          }
+          // An operand matches an earlier binding pattern (LocalReference) or a
+          // declared parameter (ParameterReference); nothing else is admissible.
+          auto operandMatches =
+              [&](ast::NodeId sourceNode,
+                  const zc::Maybe<const HirParameterReferenceExpression&>& parameterRef,
+                  const zc::Maybe<const HirLocalReferenceExpression&>& localRef) -> bool {
+            for (size_t earlier = 0; earlier < bindingIndex; ++earlier) {
+              if (matchesLocalReference(
+                      closureTree, closureSequentialProbe.bindings[earlier].pattern, sourceNode)) {
+                return localRef != zc::none &&
+                       ZC_ASSERT_NONNULL(localRef).local == hirLocalId(earlier + 1) &&
+                       ZC_ASSERT_NONNULL(localRef).type == function.resultType &&
+                       ZC_ASSERT_NONNULL(localRef).category == HirValueCategory::Place;
+              }
+            }
+            auto parameterIndex = resolveParameterIndex(sourceNode);
+            if (parameterIndex == zc::none) { return false; }
+            size_t parameterSlot = 0;
+            ZC_IF_SOME(value, parameterIndex) { parameterSlot = value; }
+            return parameterRef != zc::none &&
+                   ZC_ASSERT_NONNULL(parameterRef).parameter ==
+                       earlyCallable.parameters[parameterSlot].parameter &&
+                   ZC_ASSERT_NONNULL(parameterRef).type == function.resultType &&
+                   ZC_ASSERT_NONNULL(parameterRef).category == HirValueCategory::Place;
+          };
+          if (!operandMatches(anchor.bindLeft, leftParameterRef, leftLocalRef) ||
+              !operandMatches(anchor.bindRight, rightParameterRef, rightLocalRef)) {
+            treeValid = false;
+            break;
+          }
+          treeValid = ZC_ASSERT_NONNULL(local).local == hirLocalId(bindingIndex + 1) &&
+                      ZC_ASSERT_NONNULL(local).type == function.resultType &&
+                      ZC_ASSERT_NONNULL(local).initializer == binaryId &&
+                      ZC_ASSERT_NONNULL(binary).left == leftId &&
+                      ZC_ASSERT_NONNULL(binary).right == rightId &&
+                      ZC_ASSERT_NONNULL(binary).operation == operation &&
+                      ZC_ASSERT_NONNULL(binary).operandType == function.resultType &&
+                      ZC_ASSERT_NONNULL(binary).type == function.resultType;
+        }
+        // Validate the trailing return node presence and its literal or
+        // parameter operand.
+        const auto sequentialReturn = findReturn(sequentialReturnId);
+        const auto returnBinary = findBinary(returnBinaryId);
+        const auto returnLocalRef = findLocalRef(returnLocalHirId);
+        const auto returnLiteral =
+            sequentialSourceOtherIsParameter ? zc::none : findLiteral(returnOtherHirId);
+        const auto returnOtherParamRef =
+            sequentialSourceOtherIsParameter ? findParameterRef(returnOtherHirId) : zc::none;
+        if (sequentialReturn == zc::none || returnBinary == zc::none ||
+            returnLocalRef == zc::none ||
+            (sequentialSourceOtherIsParameter ? returnOtherParamRef == zc::none
+                                              : returnLiteral == zc::none)) {
+          treeValid = false;
+        }
+        zc::Maybe<size_t> otherParameterIndex;
+        size_t returnLiteralSlot = 0;
+        if (treeValid && sequentialSourceOtherIsParameter) {
+          otherParameterIndex = resolveParameterIndex(sequentialSourceReturnOther);
+          if (otherParameterIndex == zc::none) { treeValid = false; }
+        } else if (treeValid) {
+          auto literalIndex = factIndex(facts.literals(), sequentialSourceReturnOther);
           if (literalIndex == zc::none) {
             return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
                                                 ir::IrFailureKind::MissingRequiredFact, module,
                                                 registries, index + 1);
           }
-          size_t literalSlot = 0;
-          ZC_IF_SOME(value, literalIndex) { literalSlot = value; }
-          returnLiteralSlot = literalSlot;
+          ZC_IF_SOME(value, literalIndex) { returnLiteralSlot = value; }
         }
-        const identity::CallableParameterKey expectedLeftKey =
-            earlyCallable.parameters[0].parameter.clone();
-        const identity::CallableParameterKey expectedRightKey =
-            earlyCallable.parameters[1].parameter.clone();
-        const ast::NodeId returnOtherSourceNode = sequentialSourceOtherIsParameter
-                                                      ? sequentialSourceReturnOther
-                                                      : sequentialSourceReturnLiteral;
-        const bool treeValid =
-            bindingSelected.is<checker::checked::PrimitiveCallable>() &&
-            returnSelected.is<checker::checked::PrimitiveCallable>() &&
-            isScalarArithmeticOperation(
-                bindingSelected.get<checker::checked::PrimitiveCallable>().operation) &&
-            isScalarArithmeticOperation(
-                returnSelected.get<checker::checked::PrimitiveCallable>().operation) &&
-            bindingInvocation.arguments.size() == 2 && returnInvocation.arguments.size() == 2 &&
-            bindingInvocation.arguments[0].sourceNode == sequentialSourceBindingLeft &&
-            bindingInvocation.arguments[1].sourceNode == sequentialSourceBindingRight &&
-            returnInvocation.arguments[0].sourceNode ==
-                (otherOnLeft ? returnOtherSourceNode : sequentialSourceReturnLocal) &&
-            returnInvocation.arguments[1].sourceNode ==
-                (otherOnLeft ? sequentialSourceReturnLocal : returnOtherSourceNode) &&
-            bindingInvocation.receiver == zc::none && returnInvocation.receiver == zc::none &&
-            bindingInvocation.substitutions == zc::none &&
-            returnInvocation.substitutions == zc::none && bindingInvocation.witnesses == zc::none &&
-            returnInvocation.witnesses == zc::none && bindingInvocation.raises == zc::none &&
-            returnInvocation.raises == zc::none &&
-            bindingInvocation.successType == function.resultType &&
-            returnInvocation.successType == function.resultType &&
-            // The literal fact exists only for the literal form; the parameter
-            // form must not require one, so this term is true on that path.
-            (sequentialSourceOtherIsParameter ||
-             (facts.literals().entries()[returnLiteralSlot].value.node ==
-                  sequentialSourceReturnLiteral &&
-              facts.literals().entries()[returnLiteralSlot].value.type == function.resultType)) &&
-            ZC_ASSERT_NONNULL(bindingLocal).local == hirLocalId(1) &&
-            ZC_ASSERT_NONNULL(bindingLocal).type == function.resultType &&
-            ZC_ASSERT_NONNULL(bindingLocal).initializer == bindingBinaryId &&
-            ZC_ASSERT_NONNULL(bindingBinary).left == bindingLeftId &&
-            ZC_ASSERT_NONNULL(bindingBinary).right == bindingRightId &&
-            ZC_ASSERT_NONNULL(bindingBinary).operation ==
-                bindingSelected.get<checker::checked::PrimitiveCallable>().operation &&
-            ZC_ASSERT_NONNULL(bindingBinary).operandType == function.resultType &&
-            ZC_ASSERT_NONNULL(bindingBinary).type == function.resultType &&
-            ZC_ASSERT_NONNULL(returnBinary).left == returnLeftId &&
-            ZC_ASSERT_NONNULL(returnBinary).right == returnRightId &&
-            ZC_ASSERT_NONNULL(returnBinary).operation ==
-                returnSelected.get<checker::checked::PrimitiveCallable>().operation &&
-            ZC_ASSERT_NONNULL(returnBinary).operandType == function.resultType &&
-            ZC_ASSERT_NONNULL(returnBinary).type == function.resultType &&
-            ZC_ASSERT_NONNULL(bindingLeftRef).parameter == expectedLeftKey &&
-            ZC_ASSERT_NONNULL(bindingRightRef).parameter == expectedRightKey &&
-            ZC_ASSERT_NONNULL(bindingLeftRef).type == function.resultType &&
-            ZC_ASSERT_NONNULL(bindingRightRef).type == function.resultType &&
-            ZC_ASSERT_NONNULL(bindingLeftRef).category == HirValueCategory::Place &&
-            ZC_ASSERT_NONNULL(bindingRightRef).category == HirValueCategory::Place &&
-            ZC_ASSERT_NONNULL(returnLocalRef).local == hirLocalId(1) &&
-            ZC_ASSERT_NONNULL(returnLocalRef).type == function.resultType &&
-            ZC_ASSERT_NONNULL(returnLocalRef).category == HirValueCategory::Place &&
-            // Literal form: a value-category scalar constant matching the fact.
-            // Parameter form: a place-category reference to the resolved third
-            // declared parameter key.
-            (sequentialSourceOtherIsParameter
-                 ? (ZC_ASSERT_NONNULL(returnOtherParamRef).parameter ==
-                        earlyCallable.parameters[ZC_ASSERT_NONNULL(otherParameterIndex)]
-                            .parameter &&
-                    ZC_ASSERT_NONNULL(returnOtherParamRef).type == function.resultType &&
-                    ZC_ASSERT_NONNULL(returnOtherParamRef).category == HirValueCategory::Place)
-                 : (ZC_ASSERT_NONNULL(returnLiteral).type == function.resultType &&
-                    ZC_ASSERT_NONNULL(returnLiteral).category == HirValueCategory::Value &&
-                    sameConstant(ZC_ASSERT_NONNULL(returnLiteral).value,
-                                 facts.literals().entries()[returnLiteralSlot].value.literal,
-                                 module, registries, semanticTypes))) &&
-            ZC_ASSERT_NONNULL(sequentialReturn).resultType == function.resultType &&
-            ZC_ASSERT_NONNULL(sequentialReturn).value == returnBinaryId &&
-            typeExists(function.resultType, semanticTypes);
+        if (treeValid) {
+          auto returnCallIndex = factIndex(facts.calls(), closureSequentialProbe.returnValue);
+          if (returnCallIndex == zc::none) {
+            return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                                ir::IrFailureKind::MissingRequiredFact, module,
+                                                registries, index + 1);
+          }
+          size_t returnCallSlot = 0;
+          ZC_IF_SOME(value, returnCallIndex) { returnCallSlot = value; }
+          const auto& returnInvocation = facts.calls().entries()[returnCallSlot].value.invocation;
+          const auto returnSelected = returnInvocation.selected.variant();
+          const ast::NodeId returnSourceLeft(closureTree.node(closureSequentialProbe.returnValue)
+                                                 .payload.words[ast::kBinaryExprLhsWord]);
+          const ast::NodeId returnSourceRight(closureTree.node(closureSequentialProbe.returnValue)
+                                                  .payload.words[ast::kBinaryExprRhsWord]);
+          if (!returnSelected.is<checker::checked::PrimitiveCallable>() ||
+              !isScalarArithmeticOperation(
+                  returnSelected.get<checker::checked::PrimitiveCallable>().operation) ||
+              returnInvocation.arguments.size() != 2 ||
+              returnInvocation.arguments[0].sourceNode != returnSourceLeft ||
+              returnInvocation.arguments[1].sourceNode != returnSourceRight ||
+              returnInvocation.receiver != zc::none || returnInvocation.substitutions != zc::none ||
+              returnInvocation.witnesses != zc::none || returnInvocation.raises != zc::none ||
+              returnInvocation.successType != function.resultType) {
+            treeValid = false;
+          }
+          if (treeValid) {
+            const auto returnOperation =
+                returnSelected.get<checker::checked::PrimitiveCallable>().operation;
+            const bool returnOtherValid =
+                sequentialSourceOtherIsParameter
+                    ? (ZC_ASSERT_NONNULL(returnOtherParamRef).parameter ==
+                           earlyCallable.parameters[ZC_ASSERT_NONNULL(otherParameterIndex)]
+                               .parameter &&
+                       ZC_ASSERT_NONNULL(returnOtherParamRef).type == function.resultType &&
+                       ZC_ASSERT_NONNULL(returnOtherParamRef).category == HirValueCategory::Place)
+                    : (ZC_ASSERT_NONNULL(returnLiteral).type == function.resultType &&
+                       ZC_ASSERT_NONNULL(returnLiteral).category == HirValueCategory::Value &&
+                       sameConstant(ZC_ASSERT_NONNULL(returnLiteral).value,
+                                    facts.literals().entries()[returnLiteralSlot].value.literal,
+                                    module, registries, semanticTypes) &&
+                       facts.literals().entries()[returnLiteralSlot].value.node ==
+                           sequentialSourceReturnOther &&
+                       facts.literals().entries()[returnLiteralSlot].value.type ==
+                           function.resultType);
+            treeValid = ZC_ASSERT_NONNULL(returnBinary).left == returnLeftId &&
+                        ZC_ASSERT_NONNULL(returnBinary).right == returnRightId &&
+                        ZC_ASSERT_NONNULL(returnBinary).operation == returnOperation &&
+                        ZC_ASSERT_NONNULL(returnBinary).operandType == function.resultType &&
+                        ZC_ASSERT_NONNULL(returnBinary).type == function.resultType &&
+                        ZC_ASSERT_NONNULL(returnLocalRef).local ==
+                            hirLocalId(sequentialReturnLocalBindingIndex + 1) &&
+                        ZC_ASSERT_NONNULL(returnLocalRef).type == function.resultType &&
+                        ZC_ASSERT_NONNULL(returnLocalRef).category == HirValueCategory::Place &&
+                        returnOtherValid &&
+                        ZC_ASSERT_NONNULL(sequentialReturn).resultType == function.resultType &&
+                        ZC_ASSERT_NONNULL(sequentialReturn).value == returnBinaryId &&
+                        typeExists(function.resultType, semanticTypes);
+          }
+        }
         if (!treeValid) {
           return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
                                               ir::IrFailureKind::InvalidFact, module, registries,

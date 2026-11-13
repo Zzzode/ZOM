@@ -1528,10 +1528,11 @@ ZC_TEST("CompilerSessionTest.ThreeParameterSequentialLocalBlockClosuresLowerToHi
 }
 
 ZC_TEST("CompilerSessionTest.ThreeParameterSequentialLocalBlockLambdaThreeStatementKeepsDrain") {
-  // RFC 0059 D176 boundary: the sequential-local rail admits one binding plus
-  // a trailing return. A block-body paren-arrow lambda with two leading
-  // bindings stays outside that slice and keeps one ZOM4099, publishes no HIR
-  // module, and produces no incident.
+  // RFC 0059 D191 boundary: the generalized sequential rail admits primitive
+  // binary bindings, but the second binding here is a plain identifier copy
+  // (`let u = t;`) whose initializer is not a BinaryExpr, so the probe does not
+  // match. The closure keeps one ZOM4099, publishes no HIR module, and produces
+  // no incident.
   auto session = packageSession(
       "fn entry() -> i32 { let f = (a: i32, b: i32, c: i32) -> i32 => { "
       "let t = a + b; let u = t; return u + c; }; let g = f; return g(10, 20, 30); }\n"_zc);
@@ -1544,16 +1545,64 @@ ZC_TEST("CompilerSessionTest.ThreeParameterSequentialLocalBlockLambdaThreeStatem
   ZC_EXPECT(session->getIncidents().empty());
 }
 
-ZC_TEST("CompilerSessionTest.ThreeParameterSequentialLocalBlockClosureReversedBindingKeepsDrain") {
-  // RFC 0059 D176 boundary: the sequential-local binding is canonical, with the
-  // first declared parameter on the binary left and the second on the right.
-  // A block-body lambda whose binding reverses the operands (`let t = b + a`)
-  // stays outside the admitted ten-node stride and keeps one ZOM4099, publishes
-  // no HIR module, and produces no incident instead of reaching the internal
-  // incident rail through builder and verifier disagreement.
-  auto session = packageSession(
+ZC_TEST("CompilerSessionTest.GeneralSequentialLocalBlockClosuresLowerToHirAndMir") {
+  // RFC 0059 D191: the sequential-local block rail generalizes from one leading
+  // binding to a sequence of primitive-binary let bindings whose identifier
+  // operands resolve to declared parameters or earlier locals, followed by a
+  // binary return over one local and a literal or parameter. Three- and
+  // four-statement bodies lower in both block spellings, including a local
+  // dependency chain and a binding whose operand order is not the canonical
+  // parameter order, all through a whole-local copy chain with zero diagnostics
+  // and zero incidents.
+  const auto expectLowered = [](zc::StringPtr source, size_t bindingCount) {
+    auto session = packageSession(source);
+    ZC_REQUIRE(session->parseSources());
+    ZC_REQUIRE(session->bindSources());
+    ZC_EXPECT(session->checkSources());
+    ZC_EXPECT(!session->hasDiagnosticErrors());
+    ZC_EXPECT(session->getIncidents().empty());
+    ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
+    const auto& hir = session->getVerifiedHirModules()[0];
+    ZC_EXPECT(hir.functions().size() == 2);
+    ZC_EXPECT(hir.closureAddresses().size() == 1);
+    ZC_EXPECT(hir.indirectCalls().size() == 1);
+    ZC_EXPECT(hir.indirectCalls()[0].arguments.size() == 3);
+    // One primitive binary per binding plus the trailing return binary.
+    ZC_EXPECT(hir.primitiveBinaryOperations().size() == bindingCount + 1);
+    ZC_REQUIRE(session->getOwnershipCheckedMirModules().size() == 1);
+    ZC_EXPECT(session->getOwnershipCheckedMirModules()[0].builtMir().functions().size() == 2);
+  };
+  // Three statements, two bindings, local chain in the function-expression
+  // spelling (`t` feeds `u`).
+  expectLowered(
+      "fn entry() -> i32 { let f = fn (a: i32, b: i32, c: i32) -> i32 { "
+      "let t = a + b; let u = t + c; return u + 1; }; let g = f; "
+      "return g(10, 20, 30); }\n"_zc,
+      2);
+  // Three statements in the block-body lambda spelling.
+  expectLowered(
       "fn entry() -> i32 { let f = (a: i32, b: i32, c: i32) -> i32 => { "
-      "let t = b + a; return t + c; }; let g = f; return g(10, 20, 30); }\n"_zc);
+      "let t = a + b; let u = t + c; return u + 1; }; let g = f; "
+      "return g(10, 20, 30); }\n"_zc,
+      2);
+  // Four statements, three bindings, with an earlier local reused twice and a
+  // non-canonical operand order in the first binding.
+  expectLowered(
+      "fn entry() -> i32 { let f = fn (a: i32, b: i32, c: i32) -> i32 { "
+      "let t = b + a; let u = c + t; let v = u + a; return v + 1; }; let g = f; "
+      "return g(10, 20, 30); }\n"_zc,
+      3);
+}
+
+ZC_TEST("CompilerSessionTest.GeneralSequentialBlockOuterLocalOperandKeepsDrain") {
+  // RFC 0059 D191 boundary: a binding operand may name an earlier same-block
+  // local or a declared closure parameter, never a local of the enclosing
+  // function. An outer-local identifier passes the binder but fails the
+  // owner-local parameter resolution, so the closure keeps one ZOM4099,
+  // publishes no HIR module, and produces no incident.
+  auto session = packageSession(
+      "fn entry() -> i32 { let outer = 5; let f = fn (a: i32, b: i32) -> i32 { "
+      "let t = outer + a; return t + 1; }; let g = f; return g(20, 21); }\n"_zc);
 
   ZC_REQUIRE(session->parseSources());
   ZC_REQUIRE(session->bindSources());
@@ -1564,11 +1613,11 @@ ZC_TEST("CompilerSessionTest.ThreeParameterSequentialLocalBlockClosureReversedBi
 }
 
 ZC_TEST("CompilerSessionTest.ThreeStatementSequentialBlockClosureKeepsCapabilityDrain") {
-  // RFC 0057 slice 2 boundary: the sequential-local closure rail admits exactly
-  // one leading binding plus a trailing return (two statements). A block with
-  // two leading bindings (`fn(a, b) { let t = a + b; let u = t; return u + 1;
-  // }`) stays outside that slice and keeps the per-definition ZOM4099 capability
-  // drain (no HIR module, zero incidents).
+  // RFC 0059 D191 boundary: the generalized rail admits primitive-binary
+  // bindings, but the second binding here is a plain identifier copy
+  // (`let u = t;`) and therefore fails the binary-initializer probe. The block
+  // keeps the per-definition ZOM4099 capability drain (no HIR module, zero
+  // incidents).
   auto session = packageSession(
       "fn entry() -> i32 { let f = fn(a: i32, b: i32) -> i32 { "
       "let t = a + b; let u = t; return u + 1; }; let g = f; return g(20, 21); }\n"_zc);
