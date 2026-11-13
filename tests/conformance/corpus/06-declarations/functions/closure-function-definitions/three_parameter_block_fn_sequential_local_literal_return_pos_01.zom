@@ -1,0 +1,9 @@
+// RFC 0059 D176 positive: a block-body function-expression closure whose
+// trailing return combines the binding local with an integer literal; the
+// third declared parameter is carried through the copy chain but unused in
+// the body. It lowers with zero diagnostics.
+fn entry() -> i32 {
+  let f = fn (a: i32, b: i32, c: i32) -> i32 { let t = a + b; return t + 1; };
+  let g = f;
+  return g(10, 20, 30);
+}

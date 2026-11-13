@@ -1,0 +1,10 @@
+// RFC 0059 D176 positive: the block-body paren-arrow lambda spelling of the
+// sequential-local parameter-return form, with one let binding over two
+// parameters and a trailing return over the local and the third parameter.
+// It lowers through the closure-local two-statement block probe without
+// widening the shared functionReturnShape classifier.
+fn entry() -> i32 {
+  let f = (a: i32, b: i32, c: i32) -> i32 => { let t = a + b; return t + c; };
+  let g = f;
+  return g(10, 20, 30);
+}

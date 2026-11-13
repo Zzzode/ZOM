@@ -1,0 +1,9 @@
+// RFC 0059 D176 negative: a block-body paren-arrow lambda with two leading
+// let bindings before the trailing return is beyond the one-binding
+// sequential-local slice (two statements only). The owning function keeps one
+// ZOM4099 capability diagnostic with zero incidents.
+fn entry() -> i32 {
+  let f = (a: i32, b: i32, c: i32) -> i32 => { let t = a + b; let u = t; return u + c; };
+  let g = f;
+  return g(10, 20, 30);
+}
