@@ -1,0 +1,6 @@
+// RFC 0059 D191 positive: a block-body paren-arrow lambda closure whose binary bindings use a non-canonical parameter and local operand order; the generalized rail resolves operands by lexical order and lowers the chain natively.
+fn entry() -> i32 {
+  let f = (a: i32, b: i32, c: i32) -> i32 => { let t = b + a; let u = c + t; return u + 1; };
+  let g = f;
+  return g(10, 20, 30);
+}

@@ -1,0 +1,5 @@
+section: "§5 generalized sequential-local operand order"
+covers_rule: "lambdaExpression, blockBody, letStatement, returnStatement, binaryExpression"
+expected: "ACCEPT"
+notes:
+  - "RFC 0059 D191: the generalized sequential rail resolves operands lexically, so a reversed parameter binding order parses and lowers rather than draining."

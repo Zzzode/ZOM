@@ -491,6 +491,8 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/three-parameter-block-lambda-nested-closure-consumer/Zom.toml::three_parameter_block_lambda_nested_closure_consumer::three_parameter_block_lambda_nested_closure_consumer"
       --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/three-parameter-block-fn-sequential-local-closure-consumer/Zom.toml::three_parameter_block_fn_sequential_local_closure_consumer::three_parameter_block_fn_sequential_local_closure_consumer"
+      --case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/three-param-fn-three-stmt-seq-consumer/Zom.toml::three_param_fn_three_stmt_seq_consumer::three_param_fn_three_stmt_seq_consumer"
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/reject-twocaller-consumer/Zom.toml::reject_twocaller_consumer::reject_twocaller_consumer"
       --reject-case
@@ -600,6 +602,12 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/three-parameter-block-fn-sequential-local-closure-consumer/Zom.toml::three_parameter_block_fn_sequential_local_closure_consumer::three_parameter_block_fn_sequential_local_closure_consumer::60"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/three-parameter-block-lambda-sequential-local-closure-consumer/Zom.toml::three_parameter_block_lambda_sequential_local_closure_consumer::three_parameter_block_lambda_sequential_local_closure_consumer::60"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/three-param-fn-three-stmt-seq-consumer/Zom.toml::three_param_fn_three_stmt_seq_consumer::three_param_fn_three_stmt_seq_consumer::61"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/three-param-lambda-three-stmt-seq-consumer/Zom.toml::three_param_lambda_three_stmt_seq_consumer::three_param_lambda_three_stmt_seq_consumer::61"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/three-param-fn-four-stmt-seq-consumer/Zom.toml::three_param_fn_four_stmt_seq_consumer::three_param_fn_four_stmt_seq_consumer::71"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/three-parameter-sequential-local-subtraction-closure-consumer/Zom.toml::three_parameter_sequential_local_subtraction_closure_consumer::three_parameter_sequential_local_subtraction_closure_consumer::216"
       --run-case

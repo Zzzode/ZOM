@@ -1,0 +1,10 @@
+// RFC 0059 D191 positive: the generalized sequential rail resolves binary
+// operands by lexical order rather than a canonical parameter slot order, so a
+// block-body paren-arrow lambda whose single binding reverses the two
+// parameters (`let t = b + a`) lowers natively through the copy chain with
+// zero diagnostics.
+fn entry() -> i32 {
+  let f = (a: i32, b: i32, c: i32) -> i32 => { let t = b + a; return t + c; };
+  let g = f;
+  return g(10, 20, 30);
+}

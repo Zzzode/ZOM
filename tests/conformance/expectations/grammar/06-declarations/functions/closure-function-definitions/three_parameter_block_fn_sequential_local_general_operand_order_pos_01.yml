@@ -1,0 +1,5 @@
+section: "§5 generalized sequential-local block closure"
+covers_rule: "blockBody, letStatement, returnStatement, binaryExpression, localReference"
+expected: "ACCEPT"
+notes:
+  - "RFC 0059 D191: a sequence of primitive-binary let bindings with earlier-local operands and a binary return parses and lowers in the block closure rail."
