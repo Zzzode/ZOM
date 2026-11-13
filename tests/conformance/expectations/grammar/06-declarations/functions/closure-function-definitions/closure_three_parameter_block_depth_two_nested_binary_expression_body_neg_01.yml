@@ -1,0 +1,5 @@
+section: "§4 closure nested block body boundary"
+covers_rule: "blockBody, returnStatement, binaryExpression, identifier, functionParameter"
+expected: "ACCEPT"
+notes:
+  - "RFC 0059: the source parses legally; it drains semantically (ZOM4099) past the block nested closure boundary, never as a grammar rejection."

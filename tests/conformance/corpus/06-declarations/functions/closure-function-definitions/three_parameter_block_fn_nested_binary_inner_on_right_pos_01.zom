@@ -1,0 +1,11 @@
+// RFC 0059 positive: the mirrored block-body function-expression nested
+// spelling whose inner binary is the outer right operand
+// (`return a + (b + c);`). Orientation swaps only the two outer operand
+// positions; the eight-node source-preorder stride and the body temporary
+// lowering are unchanged. It runs natively with the same result as the
+// inner-on-left spelling.
+fn entry() -> i32 {
+  let f = fn (a: i32, b: i32, c: i32) -> i32 { return a + (b + c); };
+  let g = f;
+  return g(10, 20, 30);
+}

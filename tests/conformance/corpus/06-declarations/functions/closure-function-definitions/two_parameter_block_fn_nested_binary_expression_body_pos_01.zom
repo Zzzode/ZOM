@@ -1,0 +1,13 @@
+// RFC 0059 positive: the block-body function-expression spelling of the
+// two-parameter nested literal-outer arm
+// (`fn (a, b) -> i32 { return (a + b) + 1; }`). The closure-local
+// single-return block probe lets this nested return reach the existing
+// count-two literal-outer XOR gate without widening the shared
+// functionReturnShape classifier. The inner binary lowers to a body
+// temporary and the outer binary adds an integer literal. It runs natively
+// through a whole-local copy chain with zero diagnostics.
+fn entry() -> i32 {
+  let f = fn (a: i32, b: i32) -> i32 { return (a + b) + 1; };
+  let g = f;
+  return g(20, 21);
+}

@@ -1,0 +1,11 @@
+// RFC 0059 positive: the block-body paren-arrow lambda spelling of the nested
+// three-leaf body (`(a, b, c) -> i32 => { return a + b + c; }`) lowers through
+// the closure-local single-return block probe and the XOR-binary gate. Only a
+// one-level nested binary return is admitted for a block-body lambda; a flat
+// binary or identifier block lambda keeps the capability drain. It runs
+// natively through a whole-local copy chain with zero diagnostics.
+fn entry() -> i32 {
+  let f = (a: i32, b: i32, c: i32) -> i32 => { return a + b + c; };
+  let g = f;
+  return g(10, 20, 30);
+}

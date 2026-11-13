@@ -1,0 +1,5 @@
+section: "§4 closure nested block body"
+covers_rule: "blockBody, returnStatement, binaryExpression, identifier, functionParameter"
+expected: "ACCEPT"
+notes:
+  - "RFC 0059: a three-parameter one-level nested block closure parses legally; admission is a compiler capability decision, never a grammar one."
