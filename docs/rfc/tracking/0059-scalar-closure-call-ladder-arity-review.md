@@ -320,3 +320,70 @@ comment and an added block-lambda object-emission case.
 Remaining work. The two-statement sequential-local block form to three
 parameters is the next independently verifiable slice. Float carrier width and
 stack-argument lowering stay out of scope per the gate adjudications.
+
+## D176: Two-Statement Sequential-Local Block Closure To Three Parameters (2026-11-13)
+
+Scope delivered. The sequential-local block family (one leading let binding
+over two parameters plus a trailing return binary over that local and one other
+operand) now lowers end to end at three-parameter arity in both block
+spellings, reached through a whole-local copy chain and an indirect
+code-pointer value call:
+
+- block-body function expression `fn (a, b, c) -> i32 { let t = a + b; return t + c; }`;
+- block-body paren-arrow lambda `(a, b, c) -> i32 => { let t = a + b; return t + c; }`;
+- the trailing non-local operand is either the third declared parameter
+  (parameter form) or an integer literal (literal form, including an unused
+  third parameter carried through the copy chain);
+- subtraction ordering and the reversed trailing orientation
+  (`return c + t`) are covered for both spellings.
+
+Change shape. Closure-local only. Both the builder and the verifier gain a
+`probeClosureSequentialBlock` helper in an anonymous namespace that
+reconstructs the two-statement block anchors (binding, initializer binary,
+return, return binary). The parameter-count gate widens from two to
+two-or-three, and a parameter form is recognized alongside the literal form by
+resolving the trailing operand through owner-local parameter bindings, so an
+outer local cannot masquerade as a closure parameter. The fixed ten-node
+source-preorder stride is unchanged and operand-kind agnostic; the existing
+`PendingSequentialBinaryOperand::{Literal,ParameterReference}` lowering already
+consumes the parameter operand generically, so MIR, LIR, codec, LLVM, and
+runtime are untouched. The `compiler/hir/hir-shape.{cc,h}` shared classifier
+files are unchanged and the helpers are reachable only from closure paths, so
+module, method, and destructor admission is unchanged.
+
+Canonical binding order. The admitted binding requires the first declared
+parameter on the binary left and the second on the right. A pre-existing
+builder/verifier asymmetry allowed the builder to emit a reversed binding
+(`let t = b + a`) that the fixed verifier stride rejected through the internal
+incident rail. The builder now hard-gates the canonical pair
+(`bindLeftSlot == 0 && bindRightSlot == 1`); the single gate serves both the
+two- and three-parameter forms, and any other pair or ordering keeps the clean
+ZOM4099 drain with zero incidents. A conformance negative and a
+compiler-session ztest lock the reversed-binding drain, while every retained
+positive fixture already uses canonical order so no accepted program changes.
+
+Boundary behavior. Four-parameter bodies still hit
+`kMaxScalarClosureParameters` before any new code runs. Two bindings
+(three statements), local-local, local-nested-binary, no-local, and
+non-identifier binding operands fail the local probe and keep one ZOM4099 with
+zero incidents. The one- and two-parameter arms are byte-for-byte unchanged;
+the 153 HIR and 100 session ztests all pass with no sanitizer error.
+
+Parity evidence. Both channels re-recorded from 1164 to 1174 sources with ten
+added keys and zero removed keys. The eight admitted positives exit clean and
+carry `hirSha256` and `mirSha256`; the two negatives (three statements and
+reversed binding) exit non-zero with process hashes only. All 1164 retained
+keys are byte-identical in both channels, including every retained
+`hirSha256` and `mirSha256`, so no already-accepted program changes generated
+bytes.
+
+Independent review. A separate read-only adversarial review verified
+shared-classifier isolation, the exhaustive fail-close matrix across parameter
+counts, statement counts, and operand kinds, builder/verifier probe symmetry,
+owner-local parameter resolution hygiene, and zc/format hygiene. It returned
+GO with one major (the reversed-binding incident-rail asymmetry, now fixed and
+regression-locked as above) and three comment nits, all resolved.
+
+Remaining work. General block-body builders beyond the fixed two-statement
+stride, three-parameter capture, float carrier width, and stack-argument
+lowering stay out of scope per the gate adjudications.
