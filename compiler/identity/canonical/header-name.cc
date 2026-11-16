@@ -14,9 +14,9 @@
 
 #include "compiler/identity/canonical/header-name.h"
 
-#include "zc/core/debug.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
+#include "zc/core/debug.h"
 
 namespace zomlang::compiler::identity {
 namespace {
@@ -43,6 +43,10 @@ bool isCanonicalHeaderValue(ReceiverShape value) noexcept {
 
 bool isCanonicalHeaderValue(ExternalAbi value) noexcept {
   return inClosedRange(value, ExternalAbi::Cdecl, ExternalAbi::ZomNative);
+}
+
+bool isCanonicalHeaderValue(CoreIntrinsicRole value) noexcept {
+  return inClosedRange(value, CoreIntrinsicRole::TaskSpawn, CoreIntrinsicRole::TaskJoin);
 }
 
 bool isCanonicalHeaderValue(PredefinedTypeKind value) noexcept {

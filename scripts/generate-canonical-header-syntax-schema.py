@@ -29,6 +29,10 @@ EXPECTED_ENUMS = [
     ("ReceiverShape", [("Shared", 0x01), ("Mutable", 0x02), ("Move", 0x03)]),
     ("ExternalAbi", [("Cdecl", 0x01), ("Stdcall", 0x02), ("ZomNative", 0x03)]),
     (
+        "CoreIntrinsicRole",
+        [("TaskSpawn", 0x01), ("TaskJoin", 0x02)],
+    ),
+    (
         "PredefinedTypeKind",
         [
             ("I8", 0x01),
@@ -178,6 +182,7 @@ EXPECTED_RECORDS = [
             ("result", "CanonicalCallableResult"),
             ("raises", "Maybe<SortedUniqueSequence<CanonicalHeaderTypeSyntax>>"),
             ("externalAbi", "Maybe<ExternalAbi>"),
+            ("intrinsicRole", "Maybe<CoreIntrinsicRole>"),
         ],
     ),
     ("CanonicalGenericParameter", [("defaultType", "Maybe<CanonicalHeaderTypeSyntax>")]),

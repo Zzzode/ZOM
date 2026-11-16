@@ -14,8 +14,8 @@
 
 #pragma once
 
-#include "zc/core/one-of.h"
 #include "compiler/identity/canonical/overload-header.h"
+#include "zc/core/one-of.h"
 
 namespace zomlang::compiler::identity::canonical_overload_header_detail {
 
@@ -55,6 +55,7 @@ struct CanonicalOverloadHeaderData final {
   CanonicalCallableResult result;
   zc::Maybe<zc::Vector<CanonicalHeaderTypeSyntax>> raises;
   zc::Maybe<ExternalAbi> externalAbi;
+  zc::Maybe<CoreIntrinsicRole> intrinsicRole;
 };
 
 }  // namespace zomlang::compiler::identity::canonical_overload_header_detail

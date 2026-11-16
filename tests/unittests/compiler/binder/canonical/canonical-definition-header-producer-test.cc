@@ -5,9 +5,9 @@
 
 #include "compiler/binder/canonical/canonical-definition-header-producer.h"
 
+#include "tests/unittests/compiler/test-ast-builder.h"
 #include "zc/core/vector.h"
 #include "zc/ztest/test.h"
-#include "tests/unittests/compiler/test-ast-builder.h"
 
 namespace zomlang::compiler::binder {
 namespace {
@@ -356,6 +356,43 @@ ZC_TEST("CanonicalDefinitionHeaderProducer preserves callable kind result and AB
   ZC_EXPECT(constructorHeader.result().kind() ==
             identity::CanonicalCallableResultKind::ConstructorSelf);
   ZC_EXPECT(externalHeader.externalAbi() == identity::ExternalAbi::Stdcall);
+}
+
+ZC_TEST("CanonicalDefinitionHeaderProducer normalizes ast intrinsic roles to canonical tags") {
+  TestFixture fixture;
+  zc::Vector<ast::NodeId> noParameters;
+  const auto parameters = makeParameterList(fixture, noParameters.asPtr());
+  const auto spawn = fixture.makeFunctionDecl(
+      "__zom_task_spawn"_zc, ast::NodeId(), parameters, ast::NodeId(), ast::NodeId(), ast::NodeId(),
+      ast::FunctionBodyForm::Semicolon, ast::CoreIntrinsicRole::TaskSpawn);
+  const auto join = fixture.makeFunctionDecl(
+      "__zom_task_join"_zc, ast::NodeId(), parameters, ast::NodeId(), ast::NodeId(), ast::NodeId(),
+      ast::FunctionBodyForm::Semicolon, ast::CoreIntrinsicRole::TaskJoin);
+  const auto ordinary = fixture.makeFunctionDecl("plain"_zc, ast::NodeId(), parameters);
+  const auto tree = finish(fixture);
+  zc::Vector<CanonicalGenericBinderFrame> owners;
+
+  auto spawnResult = CanonicalDefinitionHeaderProducer::produce(
+      tree, entry(tree, spawn, identity::DefinitionKind::Function), owners.asPtr());
+  auto joinResult = CanonicalDefinitionHeaderProducer::produce(
+      tree, entry(tree, join, identity::DefinitionKind::Function), owners.asPtr());
+  auto ordinaryResult = CanonicalDefinitionHeaderProducer::produce(
+      tree, entry(tree, ordinary, identity::DefinitionKind::Function), owners.asPtr());
+  const auto& spawnHeader = requireAuthority(spawnResult).header();
+  const auto& joinHeader = requireAuthority(joinResult).header();
+  const auto& ordinaryHeader = requireAuthority(ordinaryResult).header();
+
+  ZC_EXPECT(spawnHeader.intrinsicRole() == identity::CoreIntrinsicRole::TaskSpawn);
+  ZC_EXPECT(joinHeader.intrinsicRole() == identity::CoreIntrinsicRole::TaskJoin);
+  ZC_EXPECT(ordinaryHeader.intrinsicRole() == zc::none);
+  // The ast None=0/Task*=1,2 ordinals map onto canonical 0x01/0x02 tags with
+  // the same +1 offset the ExternalAbi rail uses.
+  const auto spawnBytes = spawnHeader.encode();
+  ZC_REQUIRE(spawnBytes.size() >= 2);
+  ZC_EXPECT(spawnBytes[spawnBytes.size() - 2] == 0x01);
+  ZC_EXPECT(spawnBytes[spawnBytes.size() - 1] == 0x01);
+  const auto ordinaryBytes = ordinaryHeader.encode();
+  ZC_EXPECT(ordinaryBytes[ordinaryBytes.size() - 1] == 0x00);
 }
 
 ZC_TEST("CanonicalDefinitionHeaderProducer rejects inventory kind and name mismatches") {

@@ -63,17 +63,17 @@ CanonicalCallableParameter parameter(zc::StringPtr label, PredefinedTypeKind typ
   return CanonicalCallableParameter::from(identifier(label), predefined(type), hasDefault);
 }
 
-zc::Maybe<OverloadHeader> emptyHeader(CallableHeaderKind kind,
-                                               CanonicalCallableResult&& result,
-                                               zc::Maybe<ReceiverShape> receiver = zc::none,
-                                               zc::Maybe<ExternalAbi> externalAbi = zc::none) {
+zc::Maybe<OverloadHeader> emptyHeader(CallableHeaderKind kind, CanonicalCallableResult&& result,
+                                      zc::Maybe<ReceiverShape> receiver = zc::none,
+                                      zc::Maybe<ExternalAbi> externalAbi = zc::none,
+                                      zc::Maybe<CoreIntrinsicRole> intrinsicRole = zc::none) {
   zc::Vector<CanonicalGenericParameter> generics;
   zc::Vector<CanonicalBoundObligation> obligations;
   zc::Vector<CanonicalCallableParameter> parameters;
   zc::Maybe<zc::Vector<CanonicalHeaderTypeSyntax>> raises;
   return OverloadHeader::from(kind, declaredName(), zc::mv(receiver), zc::mv(generics),
-                                       zc::mv(obligations), zc::mv(parameters), zc::mv(result),
-                                       zc::mv(raises), zc::mv(externalAbi));
+                              zc::mv(obligations), zc::mv(parameters), zc::mv(result),
+                              zc::mv(raises), zc::mv(externalAbi), zc::mv(intrinsicRole));
 }
 
 void expectHex(zc::ArrayPtr<const uint8_t> bytes, zc::StringPtr expected) {
@@ -131,16 +131,16 @@ ZC_TEST("Canonical overload header passes the complete nine-field vector clone a
   raiseValues.add(predefined(PredefinedTypeKind::I8));
   zc::Maybe<zc::Vector<CanonicalHeaderTypeSyntax>> raises = zc::mv(raiseValues);
   zc::Maybe<ExternalAbi> externalAbi = ExternalAbi::Cdecl;
-  auto admitted = OverloadHeader::from(
-      CallableHeaderKind::Function, declaredName(), zc::mv(receiver), zc::mv(generics),
-      zc::mv(obligations), zc::mv(parameters),
-      CanonicalCallableResult::type(predefined(PredefinedTypeKind::I8)), zc::mv(raises),
-      zc::mv(externalAbi));
+  auto admitted =
+      OverloadHeader::from(CallableHeaderKind::Function, declaredName(), zc::mv(receiver),
+                           zc::mv(generics), zc::mv(obligations), zc::mv(parameters),
+                           CanonicalCallableResult::type(predefined(PredefinedTypeKind::I8)),
+                           zc::mv(raises), zc::mv(externalAbi), zc::none);
   ZC_REQUIRE(admitted != zc::none);
   ZC_IF_SOME(header, admitted) {
     expectHex(
         header.encode().asPtr(),
-        "0100000000000000016600000000000000000201020200000000000000000102010202000000000000000300000000000000017a02020000000000000000017a020200000000000000000161020101030201010000000000000002020102020101"_zc);
+        "0100000000000000016600000000000000000201020200000000000000000102010202000000000000000300000000000000017a02020000000000000000017a02020000000000000000016102010103020101000000000000000202010202010100"_zc);
     ZC_EXPECT(header.clone().encode().asPtr() == header.encode().asPtr());
     ZC_EXPECT(header.callableKind() == CallableHeaderKind::Function);
     ZC_EXPECT(header.name() == "f"_zc);
@@ -207,10 +207,10 @@ ZC_TEST("Canonical overload header rejects present-empty raises") {
   zc::Vector<CanonicalCallableParameter> parameters;
   zc::Maybe<zc::Vector<CanonicalHeaderTypeSyntax>> raises = zc::Vector<CanonicalHeaderTypeSyntax>();
   zc::Maybe<ExternalAbi> externalAbi;
-  ZC_EXPECT(OverloadHeader::from(CallableHeaderKind::Function, declaredName(),
-                                          zc::mv(receiver), zc::mv(generics), zc::mv(obligations),
-                                          zc::mv(parameters), CanonicalCallableResult::unit(),
-                                          zc::mv(raises), zc::mv(externalAbi)) == zc::none);
+  ZC_EXPECT(OverloadHeader::from(CallableHeaderKind::Function, declaredName(), zc::mv(receiver),
+                                 zc::mv(generics), zc::mv(obligations), zc::mv(parameters),
+                                 CanonicalCallableResult::unit(), zc::mv(raises),
+                                 zc::mv(externalAbi), zc::none) == zc::none);
 }
 
 ZC_TEST("Canonical overload header recursively normalizes raises unions") {
@@ -227,10 +227,10 @@ ZC_TEST("Canonical overload header recursively normalizes raises unions") {
   zc::Vector<CanonicalBoundObligation> obligations;
   zc::Vector<CanonicalCallableParameter> parameters;
   zc::Maybe<ExternalAbi> externalAbi;
-  auto admitted = OverloadHeader::from(
-      CallableHeaderKind::Function, declaredName(), zc::mv(receiver), zc::mv(generics),
-      zc::mv(obligations), zc::mv(parameters), CanonicalCallableResult::unit(), zc::mv(raises),
-      zc::mv(externalAbi));
+  auto admitted = OverloadHeader::from(CallableHeaderKind::Function, declaredName(),
+                                       zc::mv(receiver), zc::mv(generics), zc::mv(obligations),
+                                       zc::mv(parameters), CanonicalCallableResult::unit(),
+                                       zc::mv(raises), zc::mv(externalAbi), zc::none);
   ZC_REQUIRE(admitted != zc::none);
   ZC_IF_SOME(header, admitted) {
     ZC_IF_SOME(values, header.raises()) {
@@ -251,16 +251,54 @@ ZC_TEST("Canonical overload header sorts and deduplicates complete obligation by
   zc::Vector<CanonicalCallableParameter> parameters;
   zc::Maybe<zc::Vector<CanonicalHeaderTypeSyntax>> raises;
   zc::Maybe<ExternalAbi> externalAbi;
-  auto admitted = OverloadHeader::from(
-      CallableHeaderKind::Function, declaredName(), zc::mv(receiver), zc::mv(generics),
-      zc::mv(obligations), zc::mv(parameters), CanonicalCallableResult::unit(), zc::mv(raises),
-      zc::mv(externalAbi));
+  auto admitted = OverloadHeader::from(CallableHeaderKind::Function, declaredName(),
+                                       zc::mv(receiver), zc::mv(generics), zc::mv(obligations),
+                                       zc::mv(parameters), CanonicalCallableResult::unit(),
+                                       zc::mv(raises), zc::mv(externalAbi), zc::none);
   ZC_REQUIRE(admitted != zc::none);
   ZC_IF_SOME(header, admitted) {
     ZC_REQUIRE(header.obligations().size() == 2);
     ZC_EXPECT(hasKind(header.obligations()[0].bound(), PredefinedTypeKind::I16));
     ZC_EXPECT(hasKind(header.obligations()[1].bound(), PredefinedTypeKind::I32));
   }
+}
+
+// RFC 0066 R3: the trailing intrinsic field adds exactly one 0x00 presence
+// byte to an intrinsic-less header and leaves every preceding byte unchanged.
+ZC_TEST("Canonical overload header intrinsic field appends one none byte") {
+  const auto withoutField =
+      emptyHeader(CallableHeaderKind::Function, CanonicalCallableResult::unit());
+  ZC_REQUIRE(withoutField != zc::none);
+  ZC_IF_SOME(header, withoutField) {
+    const auto bytes = header.encode();
+    ZC_REQUIRE(bytes.size() >= 1);
+    ZC_EXPECT(bytes[bytes.size() - 1] == 0x00);
+    ZC_EXPECT(header.intrinsicRole() == zc::none);
+  }
+}
+
+ZC_TEST("Canonical overload header encodes intrinsic roles and rejects wrong kinds") {
+  const CoreIntrinsicRole roles[] = {CoreIntrinsicRole::TaskSpawn, CoreIntrinsicRole::TaskJoin};
+  for (const auto role : roles) {
+    zc::Maybe<CoreIntrinsicRole> present = role;
+    auto admitted = emptyHeader(CallableHeaderKind::Function, CanonicalCallableResult::unit(),
+                                zc::none, zc::none, zc::mv(present));
+    ZC_REQUIRE(admitted != zc::none);
+    ZC_IF_SOME(header, admitted) {
+      ZC_EXPECT(header.intrinsicRole() == role);
+      const auto bytes = header.encode();
+      ZC_REQUIRE(bytes.size() >= 2);
+      ZC_EXPECT(bytes[bytes.size() - 2] == 0x01);
+      ZC_EXPECT(bytes[bytes.size() - 1] == static_cast<uint8_t>(role));
+      ZC_EXPECT(header.clone().encode().asPtr() == bytes.asPtr());
+    }
+  }
+
+  // Intrinsics are receiver-less functions, so method and constructor
+  // headers must reject the field rather than encode it.
+  zc::Maybe<CoreIntrinsicRole> spawn = CoreIntrinsicRole::TaskSpawn;
+  ZC_EXPECT(emptyHeader(CallableHeaderKind::Method, CanonicalCallableResult::unit(),
+                        ReceiverShape::Shared, zc::none, zc::mv(spawn)) == zc::none);
 }
 
 }  // namespace zomlang::compiler::identity

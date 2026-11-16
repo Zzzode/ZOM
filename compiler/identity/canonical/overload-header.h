@@ -14,11 +14,11 @@
 
 #pragma once
 
+#include "compiler/identity/canonical/header-type.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/memory.h"
 #include "zc/core/vector.h"
-#include "compiler/identity/canonical/header-type.h"
 
 namespace zomlang::compiler::identity {
 
@@ -165,7 +165,7 @@ public:
       zc::Vector<CanonicalBoundObligation>&& obligations,
       zc::Vector<CanonicalCallableParameter>&& parameters, CanonicalCallableResult&& result,
       zc::Maybe<zc::Vector<CanonicalHeaderTypeSyntax>>&& raises,
-      zc::Maybe<ExternalAbi>&& externalAbi);
+      zc::Maybe<ExternalAbi>&& externalAbi, zc::Maybe<CoreIntrinsicRole>&& intrinsicRole);
   ZC_NODISCARD OverloadHeader clone() const;
   ZC_NODISCARD CallableHeaderKind callableKind() const noexcept;
   ZC_NODISCARD zc::StringPtr name() const noexcept;
@@ -176,6 +176,7 @@ public:
   ZC_NODISCARD const CanonicalCallableResult& result() const noexcept;
   ZC_NODISCARD zc::Maybe<zc::ArrayPtr<const CanonicalHeaderTypeSyntax>> raises() const noexcept;
   ZC_NODISCARD zc::Maybe<ExternalAbi> externalAbi() const noexcept;
+  ZC_NODISCARD zc::Maybe<CoreIntrinsicRole> intrinsicRole() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
 

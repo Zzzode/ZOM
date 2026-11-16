@@ -122,6 +122,15 @@ public:
                                ast::NodeId retTy = ast::NodeId(),
                                ast::NodeId raisesTy = ast::NodeId(),
                                ast::NodeId typeParams = ast::NodeId()) {
+    return makeFunctionDecl(name, body, params, retTy, raisesTy, typeParams,
+                            ast::FunctionBodyForm::Block, ast::CoreIntrinsicRole::None);
+  }
+
+  /// \brief Create a FunctionDecl with explicit body form and intrinsic role.
+  ast::NodeId makeFunctionDecl(zc::StringPtr name, ast::NodeId body, ast::NodeId params,
+                               ast::NodeId retTy, ast::NodeId raisesTy, ast::NodeId typeParams,
+                               ast::FunctionBodyForm bodyForm,
+                               ast::CoreIntrinsicRole intrinsicRole) {
     ast::NodePayload payload;
     auto nameId = builder_.internIdent(name);
     payload.words[ast::kFunctionDeclNameWord] = nameId.value;
@@ -130,10 +139,8 @@ public:
     payload.words[ast::kFunctionDeclRetTyWord] = retTy.value;
     payload.words[ast::kFunctionDeclRaisesTyWord] = raisesTy.value;
     payload.words[ast::kFunctionDeclBodyWord] = body.value;
-    payload.words[ast::kFunctionDeclBodyFormWord] =
-        static_cast<uint32_t>(ast::FunctionBodyForm::Block);
-    payload.words[ast::kFunctionDeclIntrinsicRoleWord] =
-        static_cast<uint32_t>(ast::CoreIntrinsicRole::None);
+    payload.words[ast::kFunctionDeclBodyFormWord] = static_cast<uint32_t>(bodyForm);
+    payload.words[ast::kFunctionDeclIntrinsicRoleWord] = static_cast<uint32_t>(intrinsicRole);
     return builder_.makeNode(ast::SyntaxKind::FunctionDecl, source::SourceRange(), payload);
   }
 

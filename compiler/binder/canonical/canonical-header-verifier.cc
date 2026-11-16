@@ -27,6 +27,7 @@ using identity::CanonicalNameReference;
 using identity::CanonicalNameRoot;
 using identity::CanonicalObjectTypeMember;
 using identity::CanonicalTraitReference;
+using identity::CoreIntrinsicRole;
 using identity::DeclaredDefinitionName;
 using identity::ExternalAbi;
 using identity::ImplHeader;
@@ -52,6 +53,7 @@ struct CallableSyntax final {
   ast::NodeId result;
   ast::NodeId raises;
   zc::Maybe<ExternalAbi> externalAbi;
+  zc::Maybe<CoreIntrinsicRole> intrinsicRole;
   uint8_t methodMode;
 };
 
@@ -676,10 +678,10 @@ public:
         }
         ZC_IF_SOME(nameValue, name) {
           ZC_IF_SOME(resultValue, result) {
-            auto header = OverloadHeader::from(callable.kind, zc::mv(nameValue), zc::mv(receiver),
-                                               zc::mv(generics), zc::mv(obligations),
-                                               zc::mv(parameters), zc::mv(resultValue),
-                                               zc::mv(raises), zc::mv(callable.externalAbi));
+            auto header = OverloadHeader::from(
+                callable.kind, zc::mv(nameValue), zc::mv(receiver), zc::mv(generics),
+                zc::mv(obligations), zc::mv(parameters), zc::mv(resultValue), zc::mv(raises),
+                zc::mv(callable.externalAbi), zc::mv(callable.intrinsicRole));
             if (header == zc::none) return buildFailure(entry.node);
             ZC_IF_SOME(value, header) {
               return VerifiedCanonicalDefinitionHeader{
@@ -768,8 +770,14 @@ private:
     if (!tree.contains(entry.node)) return zc::none;
     const auto& syntax = tree.node(entry.node);
     switch (syntax.kind) {
-      case ast::SyntaxKind::FunctionDecl:
+      case ast::SyntaxKind::FunctionDecl: {
         if (entry.kind != identity::DefinitionKind::Function) return zc::none;
+        zc::Maybe<CoreIntrinsicRole> intrinsicRole;
+        const auto astRole = static_cast<ast::CoreIntrinsicRole>(
+            syntax.payload.words[ast::kFunctionDeclIntrinsicRoleWord]);
+        if (astRole != ast::CoreIntrinsicRole::None) {
+          intrinsicRole = static_cast<CoreIntrinsicRole>(static_cast<uint8_t>(astRole));
+        }
         return CallableSyntax{CallableHeaderKind::Function,
                               ast::IdentId(syntax.payload.words[ast::kFunctionDeclNameWord]),
                               ast::NodeId(syntax.payload.words[ast::kFunctionDeclParamsIdWord]),
@@ -777,7 +785,9 @@ private:
                               ast::NodeId(syntax.payload.words[ast::kFunctionDeclRetTyWord]),
                               ast::NodeId(syntax.payload.words[ast::kFunctionDeclRaisesTyWord]),
                               zc::none,
+                              zc::mv(intrinsicRole),
                               0};
+      }
       case ast::SyntaxKind::ExternDecl: {
         if (entry.kind != identity::DefinitionKind::Function) return zc::none;
         const uint32_t abi = syntax.payload.words[ast::kExternDeclAbiWord];
@@ -789,6 +799,7 @@ private:
                               ast::NodeId(syntax.payload.words[ast::kExternDeclRetTyWord]),
                               ast::NodeId(syntax.payload.words[ast::kExternDeclRaisesTyWord]),
                               zc::Maybe<ExternalAbi>(static_cast<ExternalAbi>(abi + 1)),
+                              zc::none,
                               0};
       }
       case ast::SyntaxKind::MethodDecl:
@@ -800,6 +811,7 @@ private:
                               ast::NodeId(syntax.payload.words[ast::kMethodDeclRetTyWord]),
                               ast::NodeId(syntax.payload.words[ast::kMethodDeclRaisesTyWord]),
                               zc::none,
+                              zc::none,
                               static_cast<uint8_t>(syntax.payload.words[ast::kMethodDeclModeWord])};
       case ast::SyntaxKind::ConstructorDecl:
         if (entry.kind != identity::DefinitionKind::Constructor) return zc::none;
@@ -809,6 +821,7 @@ private:
                               ast::NodeId(),
                               ast::NodeId(),
                               ast::NodeId(syntax.payload.words[ast::kConstructorDeclRaisesTyWord]),
+                              zc::none,
                               zc::none,
                               0};
       default:

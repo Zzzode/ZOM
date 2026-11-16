@@ -19,6 +19,11 @@ enums:
       - {name: Cdecl, tag: 0x01}
       - {name: Stdcall, tag: 0x02}
       - {name: ZomNative, tag: 0x03}
+  - name: CoreIntrinsicRole
+    wire_type: uint8
+    values:
+      - {name: TaskSpawn, tag: 0x01}
+      - {name: TaskJoin, tag: 0x02}
   - name: PredefinedTypeKind
     wire_type: uint8
     values:
@@ -161,6 +166,7 @@ records:
       - {name: result, type: CanonicalCallableResult}
       - {name: raises, type: Maybe<SortedUniqueSequence<CanonicalHeaderTypeSyntax>>}
       - {name: externalAbi, type: Maybe<ExternalAbi>}
+      - {name: intrinsicRole, type: Maybe<CoreIntrinsicRole>}
   - name: CanonicalGenericParameter
     fields:
       - {name: defaultType, type: Maybe<CanonicalHeaderTypeSyntax>}
