@@ -1,0 +1,5 @@
+// RFC 0066: an intrinsic declaration inside an ordinary user package is not
+// inside the trusted Toolchain Core crate, so the fail-closed component gate
+// rejects it with ZOM4137. A user crate must never be able to nominate a role.
+#[zom::intrinsic(role = task_spawn)]
+fn __zom_task_spawn(handle: i64) -> i64;

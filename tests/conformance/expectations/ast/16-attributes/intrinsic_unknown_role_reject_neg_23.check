@@ -1,0 +1,5 @@
+// RUN: ! %zomc compile --dump-ast %corpus/16-attributes/intrinsic_unknown_role_reject_neg_23.zom 2>&1 | %FileCheck %s
+
+// RFC 0066: an identifier outside the closed role set is rejected at parse
+// time with ZOM2109; nothing reaches the checker.
+// CHECK: Error [ZOM2109]:

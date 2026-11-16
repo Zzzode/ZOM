@@ -1,0 +1,5 @@
+// RUN: ! %zomc compile --dump-ast %corpus/16-attributes/intrinsic_missing_args_reject_neg_25.zom 2>&1 | %FileCheck %s
+
+// RFC 0066: an intrinsic attribute with no argument list cannot name a role
+// and is rejected at parse time with ZOM2110.
+// CHECK: Error [ZOM2110]:
