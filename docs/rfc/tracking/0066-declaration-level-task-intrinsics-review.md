@@ -119,8 +119,34 @@ rejected without a recorded reason.
 
 ## Implementation Tracker
 
-No slice has started. The ordered slice plan is G0 (channel plumbing),
-G1 (owner-generic method signatures), G2 (narrow Move-receiver calls),
-G3 (spawn/join checked facts plus the HIR inter-slice guard), and G4 (task
-IR lowering, mono arms, and native evidence), followed by the core
-distribution landing and the RFC 0060 reconciliation close.
+The ordered slice plan is G0 (channel plumbing), G1 (owner-generic method
+signatures), G2 (narrow Move-receiver calls), G3 (spawn/join checked facts plus
+the HIR inter-slice guard), and G4 (task IR lowering, mono arms, and native
+evidence), followed by the core distribution landing and the RFC 0060
+reconciliation close.
+
+### G0 (channel plumbing)
+
+- G0a/G0b landed in `a4576aad`: the ast `CoreIntrinsicRole` and
+  `FunctionBodyForm` enums, the trailing `FunctionDecl` payload words, the
+  token-only parser normalization, diagnostics ZOM2109/ZOM2110/ZOM2111, the
+  ANTLR tail action, and the grammar corpus fixtures 21-26.
+- G0c landed in `8daedde9`: the canonical `CoreIntrinsicRole` enum, the
+  trailing `OverloadHeader` field, the producer/verifier handling, and the
+  digest and golden-prefix tripwires.
+- G0d landed in `448011b8`: the checker `IntrinsicDeclaration` and the
+  trailing `CallableSignature` field, the fail-closed Toolchain Core plus exact
+  2026 edition gate (ZOM4137), the session-scoped `IntrinsicRoleRegistry`
+  shared across module builds (ZOM4139, including cross-module conflicts), the
+  codec tripwire, and binder/body-inventory attribute-subtree pruning so
+  attribute arguments never enter name resolution or body-fact requirements.
+  ZOM4138 stays reserved until the G3 role contract matcher lands.
+- G0e landed the spec and cross-layer gate. Chapters 16 (section 16.6.3) and
+  17 define the declaration-level intrinsic contract and its EBNF, with the
+  parser-coverage ownership map extended for the two new grammar productions.
+  Conformance adds the non-core rejection case and AST, diagnostics, and grammar
+  expectations for the full intrinsic fixture set. The cross-layer full gate is
+  green: repo-lint (the identity architecture gate was realigned to the
+  intrinsic overload field first), the process and IR corpus parity channels
+  (re-recorded and byte-parallel), and the full sanitizer ctest suite. G0 is
+  complete.
