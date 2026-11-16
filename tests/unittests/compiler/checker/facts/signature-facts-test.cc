@@ -2372,4 +2372,136 @@ ZC_TEST("SignatureFactsCanonicalCodec.IntrinsicRoleFieldIsDeterministicAndDistin
   ZC_EXPECT(joinBytes[divergence + 1] == static_cast<uint8_t>(ast::CoreIntrinsicRole::TaskJoin));
 }
 
+// Builds verified signature facts while keeping the authority session alive so
+// the test can resolve the published semantic types and read canonical generic
+// parameter keys through the same stores.
+VerifiedSignatureFacts buildVerifiedFactsForSession(
+    const tests::checker_fixture::CheckerAuthoritySession& session) {
+  const auto& identities = session.identityAuthority();
+  zc::Vector<ownership::AdmittedBoundModule> admitted(identities.modules().size());
+  zc::Vector<MarkerShapeModuleInput> shapeInputs(identities.modules().size());
+  zc::Maybe<size_t> userIndex;
+  for (size_t index = 0; index < identities.modules().size(); ++index) {
+    auto admission =
+        ownership::SurfaceAdmissionBuilder::admit(identities.modules()[index].retain());
+    ZC_REQUIRE(admission.is<ownership::AdmittedBoundModule>());
+    admitted.add(zc::mv(admission).get<ownership::AdmittedBoundModule>());
+    shapeInputs.add(MarkerShapeModuleInput{admitted.back()});
+    if (identities.modules()[index].module() == session.module()) { userIndex = index; }
+  }
+  ZC_REQUIRE(userIndex != zc::none);
+  auto shapeResult =
+      MarkerShapeInventoryBuilder::build(session.semanticContext(), identities.fingerprint(),
+                                         session.module(), shapeInputs.asPtr(), identities);
+  ZC_REQUIRE(shapeResult.is<VerifiedMarkerShapeInventory>());
+  auto shapes = zc::mv(shapeResult).get<VerifiedMarkerShapeInventory>();
+  const auto configuration = MarkerPolicyConfiguration::explicitOnly();
+  zc::Vector<identity::ModuleId> noPreludeModules;
+  auto policyResult = MarkerPolicyRegistryBuilder::build(session.module(), configuration, shapes,
+                                                         noPreludeModules.asPtr(), identities);
+  ZC_REQUIRE(policyResult.is<VerifiedMarkerPolicyRegistry>());
+  auto policies = zc::mv(policyResult).get<VerifiedMarkerPolicyRegistry>();
+  auto result = SignatureFactsBuilder::build(
+      SignatureFactsBuildInput{admitted[ZC_ASSERT_NONNULL(userIndex)], session.semanticTypes(),
+                               zc::mv(shapes), zc::mv(policies), identities});
+  ZC_REQUIRE(result.is<VerifiedSignatureFacts>());
+  return zc::mv(result).get<VerifiedSignatureFacts>();
+}
+
+identity::DefId findInventoryDefinition(const binder::ImmutableDefinitionInventory& inventory,
+                                        identity::DefinitionKind kind, zc::StringPtr name) {
+  for (const auto& entry : inventory.definitions()) {
+    if (entry.record.kind() == kind && entry.record.name() == name) { return entry.definition; }
+  }
+  ZC_FAIL_REQUIRE("missing G1 inventory definition");
+}
+
+identity::GenericParameterKey findOwnerGenericParameter(
+    const binder::ImmutableDefinitionInventory& inventory, identity::DefId owner) {
+  auto ownerEntry = inventory.definition(owner);
+  ZC_REQUIRE(ownerEntry != zc::none);
+  ZC_IF_SOME(definition, ownerEntry) {
+    for (const auto& parameter : inventory.genericParameters()) {
+      auto parameterOwner = parameter.record.owner().definitionKey();
+      ZC_IF_SOME(expected, parameterOwner) {
+        if (expected == definition.key()) { return parameter.key.clone(); }
+      }
+    }
+  }
+  ZC_FAIL_REQUIRE("missing G1 owner generic parameter");
+}
+
+// RFC 0066 G1: a method on a generic nominal sees the owner's type parameter in
+// its signature types. `Task<T>::join` publishes a Move receiver and a
+// parametric success type, while the method's own generic-parameter list stays
+// empty because the owner parameter is visibility-only, not a method generic.
+ZC_TEST("SignatureFactsBuilder publishes a Move-receiver parametric generic owner method") {
+  const zc::StringPtr source = R"zom(class RecoveryOwner {}
+struct Task<T> {
+    public fn join(#[zom::param::move] this) -> T;
+}
+)zom";
+  tests::checker_fixture::CheckerAuthoritySession session(source);
+  const auto& inventory = session.boundModule().definitions();
+  const auto taskDefinition =
+      findInventoryDefinition(inventory, identity::DefinitionKind::Struct, "Task"_zc);
+  const auto joinDefinition =
+      findInventoryDefinition(inventory, identity::DefinitionKind::Method, "join"_zc);
+  const auto ownerKey = findOwnerGenericParameter(inventory, taskDefinition);
+
+  auto facts = buildVerifiedFactsForSession(session);
+  const CallableSignature* join = nullptr;
+  for (const auto& signature : facts.signatures()) {
+    if (signature.definition != joinDefinition) { continue; }
+    ZC_REQUIRE(signature.definitionKind == identity::DefinitionKind::Method);
+    ZC_REQUIRE(signature.payload.variant().is<CallableSignature>());
+    join = &signature.payload.variant().get<CallableSignature>();
+  }
+  ZC_REQUIRE(join != nullptr);
+
+  // The method declares no method-level type parameters; the owner's T is
+  // threaded only into the type-builder visibility set.
+  ZC_EXPECT(join->genericParameters.size() == 0);
+  ZC_REQUIRE(join->receiver != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(join->receiver).mode == ReceiverMode::Move);
+
+  auto lookup = session.semanticTypes().get(join->success);
+  ZC_REQUIRE(lookup.is<type::SemanticTypeLookup>());
+  const auto& successData = lookup.get<type::SemanticTypeLookup>().data();
+  ZC_REQUIRE(successData.is<type::semantic::TypeParameterTypeData>());
+  ZC_EXPECT(successData.get<type::semantic::TypeParameterTypeData>().parameter == ownerKey);
+}
+
+// RFC 0066 G1: the negative-Copy coherence fact uses a concrete instantiation
+// of a generic nominal as its subject. The existing negative-impl fixtures use
+// non-generic subjects; this pins that `impl !Copy for Task<i64>` parses,
+// binds, and passes signature verification as one negative marker fact whose
+// subject is the single-argument Task instantiation, while generic marker
+// impls stay outside this slice.
+ZC_TEST("SignatureFactsBuilder admits a negative Copy impl over an instantiated generic subject") {
+  const zc::StringPtr source = R"zom(class RecoveryOwner {}
+import core::marker::{Copy};
+struct Task<T> { handle: i64, }
+impl !Copy for Task<i64>;
+)zom";
+  tests::checker_fixture::CheckerAuthoritySession session(source);
+  const auto taskDefinition = findInventoryDefinition(session.boundModule().definitions(),
+                                                      identity::DefinitionKind::Struct, "Task"_zc);
+  auto facts = buildVerifiedFactsForSession(session);
+
+  size_t negativeTaskFacts = 0;
+  for (const auto& fact : facts.markerFacts()) {
+    if (fact.polarity != Polarity::Negative) { continue; }
+    auto lookup = session.semanticTypes().get(fact.key.subject);
+    ZC_REQUIRE(lookup.is<type::SemanticTypeLookup>());
+    const auto& subjectData = lookup.get<type::SemanticTypeLookup>().data();
+    ZC_REQUIRE(subjectData.is<type::semantic::NominalTypeData>());
+    const auto& nominal = subjectData.get<type::semantic::NominalTypeData>();
+    if (nominal.definition != taskDefinition) { continue; }
+    ++negativeTaskFacts;
+    ZC_EXPECT(nominal.arguments.size() == 1);
+  }
+  ZC_EXPECT(negativeTaskFacts == 1);
+}
+
 }  // namespace zomlang::compiler::checker::signature
