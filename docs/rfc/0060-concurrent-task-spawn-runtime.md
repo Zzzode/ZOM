@@ -814,8 +814,19 @@ unversioned names mean there is no codec epoch to unwind.
 5. Spec chapter 15 rewrite, design note, examples, RFC review, and transition
    to `IMPLEMENTING` with a tracking document.
 6. Recorded follow-ups: seccomp policy extension; LIR cast carrier and
-   width widening; RFC 0062 generic marker grammar replacing the concrete
-   impl.
+   width widening; two distinct successor tracks. (a) RFC 0066 owns the
+   declaration-level intrinsic channel and the corelib `Task<T>` landing: it
+   deletes any compiler-synthesized `Task<i64>` nominal identity and
+   name-recognized `join` entry, sinking both into a real corelib
+   `Task<T>` with a declared
+   `public fn join(#[zom::param::move] this) -> T`, with no compatibility
+   shim. The D273 compiler-owned option that originally carried this text was
+   withdrawn on 2026-11-16; see the review tracker decision D274. (b) RFC
+   0062 owns only the replacement of the concrete
+   `impl !Copy for Task<i64>;` with generic/conditional marker grammar.
+   The spawn/join fact wire format (fact groups 0x17/0x18) is defined in
+   Slice 2 to match this end state so the successor producer needs no codec
+   compatibility layer.
 
 ## Test Plan
 
