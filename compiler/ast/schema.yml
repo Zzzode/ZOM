@@ -12,6 +12,18 @@ enums:
     type: uint16
     values: [ Cdecl, Stdcall, ZomNative ]
 
+  # RFC 0066 declaration-level intrinsic role. None marks an ordinary
+  # function; the task roles are the first admitted intrinsic family.
+  CoreIntrinsicRole:
+    type: uint8
+    values: [ None, TaskSpawn, TaskJoin ]
+
+  # Distinguishes a block body `fn f() {}` from a body-less declaration
+  # `fn f();`, which otherwise both carry a (possibly synthesized) block node.
+  FunctionBodyForm:
+    type: uint8
+    values: [ Block, Semicolon ]
+
   # §12 Generics · Where clause bound
   WhereBoundKind:
     type: uint8
@@ -948,6 +960,8 @@ variants:
       - {name: ret_ty, type: NodeId, cast: TypeExpr, optional: true}
       - {name: raises_ty, type: NodeId, cast: TypeExpr, optional: true}
       - {name: body, type: NodeId, cast: BlockStmt}
+      - {name: body_form, type: FunctionBodyForm, default: Block}
+      - {name: intrinsic_role, type: CoreIntrinsicRole, default: None}
 
   - id: 0x116
     name: ClassDecl

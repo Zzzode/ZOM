@@ -133,6 +133,29 @@ options {
         }
     }
 
+    // RFC 0066 declaration-level intrinsics. The grammar oracle mirrors the
+    // hand-written parser's closed-role and single `role = identifier`
+    // argument checks (ZOM2109/ZOM2110). Target-shape ZOM2111 needs the
+    // enclosing declaration and is covered by compiler tests, not here.
+    static void rejectInvalidIntrinsicAttribute(String first, String rest,
+                                                 String argsText, boolean hasParenForm) {
+        if (!"zom".equals(first) || !"intrinsic".equals(rest)) return;
+        if (!hasParenForm) {
+            throw new org.antlr.v4.runtime.misc.ParseCancellationException(
+                "InvalidIntrinsicArgument: intrinsic requires `(role = identifier)`");
+        }
+        String trimmed = argsText == null ? "" : argsText.trim();
+        if (!trimmed.matches("role\\s*=\\s*[A-Za-z_][A-Za-z0-9_]*")) {
+            throw new org.antlr.v4.runtime.misc.ParseCancellationException(
+                "InvalidIntrinsicArgument: expected exactly one role = identifier pair");
+        }
+        String role = trimmed.substring(trimmed.indexOf('=') + 1).trim();
+        if (!"task_spawn".equals(role) && !"task_join".equals(role)) {
+            throw new org.antlr.v4.runtime.misc.ParseCancellationException(
+                "UnknownIntrinsicRole: " + role);
+        }
+    }
+
     /* Trailing separator relaxation for struct / class / interface / error
      // * body fields.
      // * Called as a gated predicate on the "no explicit separator" alternative
@@ -1233,7 +1256,11 @@ attr
       ( LPAREN input=attrInput RPAREN
       | ASSIGN value=expression
       )?
-      { rejectUnavailableConditionalAttribute($first.text, $rest.text); }            # genericMultiSeg
+      {
+        rejectUnavailableConditionalAttribute($first.text, $rest.text);
+        rejectInvalidIntrinsicAttribute($first.text, $rest.text,
+            $input.ctx == null ? null : $input.text, $input.ctx != null);
+      }            # genericMultiSeg
     | { isNextToken(this, IDENTIFIER) && !la2IsColonColon(this) }?
       name=identifier { isBuiltinSingleSegAttr($name.ctx.getText()) }?
       ( LPAREN input=attrInput RPAREN

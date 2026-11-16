@@ -1,0 +1,2 @@
+#[zom::intrinsic(role = task_join)]
+fn __zom_task_join(handle: i64) -> i64;

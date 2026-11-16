@@ -67,7 +67,7 @@ struct NodeSchemaEntry final {
 };
 
 constexpr uint8_t kNodeSchemaNoWord = 0xff;
-constexpr const char* kAstSchemaFingerprint = "a2287b0582ecf00f8910e0f78e4aa2e6ff945e18fca40c0c62145333b6b80df7";
+constexpr const char* kAstSchemaFingerprint = "287d67c6fdef8efc1f6bd9f67d551d616b57b07e2b36f98f6d9163864b2a0894";
 constexpr uint32_t kAstSchemaVariantCount = 135;
 
 constexpr NodeSchemaEnumValue kAttributePathLeadingEnumValues[] = {
@@ -223,6 +223,17 @@ constexpr NodeSchemaEnumValue kModuleDeclarationFormEnumValues[] = {
   {0, "RootDeclaration"},
   {1, "InlineRoot"},
   {2, "Alias"},
+};
+
+constexpr NodeSchemaEnumValue kFunctionDeclBodyFormEnumValues[] = {
+  {0, "Block"},
+  {1, "Semicolon"},
+};
+
+constexpr NodeSchemaEnumValue kFunctionDeclIntrinsicRoleEnumValues[] = {
+  {0, "None"},
+  {1, "TaskSpawn"},
+  {2, "TaskJoin"},
 };
 
 constexpr NodeSchemaEnumValue kMethodDeclModeEnumValues[] = {
@@ -807,6 +818,8 @@ constexpr NodeSchemaFieldEntry kFunctionDeclFields[] = {
   {"ret_ty", NodeSchemaFieldStorage::NodeId, 3, kNodeSchemaNoWord, true, "TypeExpr", nullptr, nullptr, 0},
   {"raises_ty", NodeSchemaFieldStorage::NodeId, 4, kNodeSchemaNoWord, true, "TypeExpr", nullptr, nullptr, 0},
   {"body", NodeSchemaFieldStorage::NodeId, 5, kNodeSchemaNoWord, false, "BlockStmt", nullptr, nullptr, 0},
+  {"body_form", NodeSchemaFieldStorage::Enum, 6, kNodeSchemaNoWord, false, nullptr, "FunctionBodyForm", kFunctionDeclBodyFormEnumValues, 2},
+  {"intrinsic_role", NodeSchemaFieldStorage::Enum, 7, kNodeSchemaNoWord, false, nullptr, "CoreIntrinsicRole", kFunctionDeclIntrinsicRoleEnumValues, 3},
 };
 
 constexpr NodeSchemaFieldEntry kClassDeclFields[] = {
@@ -1081,7 +1094,7 @@ constexpr NodeSchemaEntry kNodeSchemaEntries[] = {
   {SyntaxKind::StandaloneImplDecl, "StandaloneImplDecl", kStandaloneImplDeclFields, 6},
   {SyntaxKind::MarkerImpl, "MarkerImpl", kMarkerImplFields, 4},
   {SyntaxKind::WhereClause, "WhereClause", kWhereClauseFields, 1},
-  {SyntaxKind::FunctionDecl, "FunctionDecl", kFunctionDeclFields, 6},
+  {SyntaxKind::FunctionDecl, "FunctionDecl", kFunctionDeclFields, 8},
   {SyntaxKind::ClassDecl, "ClassDecl", kClassDeclFields, 4},
   {SyntaxKind::StructDecl, "StructDecl", kStructDeclFields, 3},
   {SyntaxKind::GenericParams, "GenericParams", kGenericParamsFields, 3},

@@ -1,0 +1,2 @@
+#[zom::intrinsic]
+fn f(handle: i64) -> i64;

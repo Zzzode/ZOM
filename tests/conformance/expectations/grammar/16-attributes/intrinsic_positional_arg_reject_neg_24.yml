@@ -1,0 +1,4 @@
+section: "16 RFC 0066 declaration-level intrinsic attribute"
+covers_rule: "attr.genericMultiSeg, rejectInvalidIntrinsicAttribute"
+expected: "REJECT"
+notes: ["positional intrinsic argument instead of role key"]

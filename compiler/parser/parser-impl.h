@@ -809,8 +809,15 @@ struct Parser::Impl {
   ast::NodeId parseExternBlockDeclaration(ParserSyntaxFactory& builder, size_t start,
                                           size_t end) const;
 
-  ast::NodeId parseFunctionDeclaration(ParserSyntaxFactory& builder, size_t start, size_t end,
-                                       bool isBlockFunction = false) const;
+  ast::NodeId parseFunctionDeclaration(
+      ParserSyntaxFactory& builder, size_t start, size_t end, bool isBlockFunction = false,
+      ast::CoreIntrinsicRole intrinsicRole = ast::CoreIntrinsicRole::None) const;
+
+  /// \brief Scan an outer-attribute token span for `zom::intrinsic` and
+  /// normalize its `role = identifier` argument against the closed ast enum.
+  /// Returns None when the span contains no intrinsic attribute. Malformed
+  /// arguments and unknown roles are reported with ZOM2110 and ZOM2109.
+  ast::CoreIntrinsicRole normalizeIntrinsicAttribute(size_t attrStart, size_t nodeStart) const;
 
   ast::NodeId parseNamedTypeDeclaration(ParserSyntaxFactory& builder, size_t start, size_t end,
                                         ast::SyntaxKind kind) const;
@@ -840,9 +847,10 @@ struct Parser::Impl {
 
   ast::NodeId parseSpawnStatement(ParserSyntaxFactory& builder, size_t start, size_t end) const;
 
-  ast::NodeId parseSourceElementOfKind(ParserSyntaxFactory& builder, size_t start, size_t end,
-                                       ast::SyntaxKind kind,
-                                       SourceElementContext elementContext) const;
+  ast::NodeId parseSourceElementOfKind(
+      ParserSyntaxFactory& builder, size_t start, size_t end, ast::SyntaxKind kind,
+      SourceElementContext elementContext,
+      ast::CoreIntrinsicRole intrinsicRole = ast::CoreIntrinsicRole::None) const;
 
   bool canContinueLetInitializerBefore(size_t index) const;
 

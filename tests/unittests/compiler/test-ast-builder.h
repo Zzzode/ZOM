@@ -130,6 +130,10 @@ public:
     payload.words[ast::kFunctionDeclRetTyWord] = retTy.value;
     payload.words[ast::kFunctionDeclRaisesTyWord] = raisesTy.value;
     payload.words[ast::kFunctionDeclBodyWord] = body.value;
+    payload.words[ast::kFunctionDeclBodyFormWord] =
+        static_cast<uint32_t>(ast::FunctionBodyForm::Block);
+    payload.words[ast::kFunctionDeclIntrinsicRoleWord] =
+        static_cast<uint32_t>(ast::CoreIntrinsicRole::None);
     return builder_.makeNode(ast::SyntaxKind::FunctionDecl, source::SourceRange(), payload);
   }
 

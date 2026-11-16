@@ -838,7 +838,7 @@ ZC_TEST("SchemaVerifier.ValidFunctionDeclPasses") {
   const NodeId body = builder.makeNode(SyntaxKind::BlockStmt, source::SourceRange(), bodyPayload);
 
   // FunctionDecl { name, params, type_params = none, ret_ty = none,
-  //                raises = none, body }
+  //                raises = none, body, body_form = block, intrinsic = none }
   const IdentId fnName = builder.internIdent("identity"_zc);
   NodePayload fnPayload;
   fnPayload.words[kFunctionDeclNameWord] = fnName.value;
@@ -847,6 +847,8 @@ ZC_TEST("SchemaVerifier.ValidFunctionDeclPasses") {
   fnPayload.words[kFunctionDeclRetTyWord] = 0;
   fnPayload.words[kFunctionDeclRaisesTyWord] = 0;
   fnPayload.words[kFunctionDeclBodyWord] = body.value;
+  fnPayload.words[kFunctionDeclBodyFormWord] = static_cast<uint32_t>(FunctionBodyForm::Block);
+  fnPayload.words[kFunctionDeclIntrinsicRoleWord] = static_cast<uint32_t>(CoreIntrinsicRole::None);
   const NodeId fn = builder.makeNode(SyntaxKind::FunctionDecl, source::SourceRange(), fnPayload);
 
   Tree tree = wrapExprInSourceFile(builder, fn);
