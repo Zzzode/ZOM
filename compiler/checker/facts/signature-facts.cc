@@ -9118,6 +9118,51 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
           zc::mv(ZC_ASSERT_NONNULL(callableGenericParams).identities);
       zc::Vector<GenericParameterSignature> genericParameterSignatures =
           zc::mv(ZC_ASSERT_NONNULL(callableGenericParams).signatures);
+      // RFC 0066 G1: a callable that is a member of a generic nominal sees the
+      // owner's type parameters in its own signature types, the same visibility
+      // the field and enum-variant paths already provide. The published
+      // generic-parameter list stays method-only; owner parameters only extend
+      // the local type-builder visibility set. Semantic type identity is
+      // canonical, so a type that does not mention an owner parameter interns
+      // to the same id and every pre-existing signature stays byte-identical.
+      zc::Vector<identity::GenericParameterId> visibleGenericParameterIds;
+      for (const auto& parameter : genericParameterIds) {
+        visibleGenericParameterIds.add(parameter);
+      }
+      {
+        auto owner =
+            enclosingDefinitionOwner(definition, input.boundModule.definitions(), input.identities);
+        if (owner != zc::none) {
+          auto ownerRecord = input.identities.definition(ZC_ASSERT_NONNULL(owner));
+          if (ownerRecord != zc::none) {
+            const auto ownerKind = ZC_ASSERT_NONNULL(ownerRecord).record().kind();
+            const bool ownerIsGenericNominal = ownerKind == identity::DefinitionKind::Class ||
+                                               ownerKind == identity::DefinitionKind::Struct ||
+                                               ownerKind == identity::DefinitionKind::Interface ||
+                                               ownerKind == identity::DefinitionKind::Enum ||
+                                               ownerKind == identity::DefinitionKind::Error;
+            if (ownerIsGenericNominal) {
+              auto ownerGenerics = buildSourceGenericParameters(input, ZC_ASSERT_NONNULL(owner));
+              bool ownerGenericsRejected = false;
+              auto ownerGenericValues =
+                  takeListBuildValue(ownerGenerics, sourceFailures, ownerGenericsRejected);
+              if (ownerGenericValues == zc::none) {
+                if (ownerGenericsRejected) { continue; }
+                return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact,
+                                                    module, definition.node.value));
+              }
+              zc::Vector<identity::GenericParameterId> combined;
+              for (const auto& parameter : ZC_ASSERT_NONNULL(ownerGenericValues).identities) {
+                combined.add(parameter);
+              }
+              for (const auto& parameter : genericParameterIds) { combined.add(parameter); }
+              visibleGenericParameterIds = zc::mv(combined);
+            }
+          }
+        }
+      }
+      zc::ArrayPtr<const identity::GenericParameterId> visibleGenericParameters =
+          visibleGenericParameterIds.asPtr();
       // An interface method may mention contextual `Self`; thread the owning
       // interface into the source type builder so bare `Self` resolves.
       zc::Maybe<identity::DefId> contextualInterface;
@@ -9136,9 +9181,8 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
           }
         }
       }
-      auto callableParameters =
-          buildCallableParameters(input, definition.definition, parameters,
-                                  genericParameterIds.asPtr(), contextualInterface);
+      auto callableParameters = buildCallableParameters(
+          input, definition.definition, parameters, visibleGenericParameters, contextualInterface);
       bool callableParametersRejected = false;
       auto callableParameterValues =
           takeListBuildValue(callableParameters, sourceFailures, callableParametersRejected);
@@ -9152,7 +9196,7 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
       zc::Maybe<identity::SemanticTypeId> returnSemanticType;
       if (tree.contains(returnType)) {
         SourceTypeBuilder typeBuilder(input.boundModule, input.identities, input.semanticTypes,
-                                      genericParameterIds.asPtr(), sourceFailures,
+                                      visibleGenericParameters, sourceFailures,
                                       contextualInterface);
         auto builtReturn = typeBuilder.build(returnType);
         if (builtReturn == zc::none) {
@@ -9183,7 +9227,7 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
           zc::Maybe<identity::SemanticTypeId> raisesSemanticType;
           if (tree.contains(raisesType)) {
             SourceTypeBuilder raisesTypeBuilder(input.boundModule, input.identities,
-                                                input.semanticTypes, genericParameterIds.asPtr(),
+                                                input.semanticTypes, visibleGenericParameters,
                                                 sourceFailures, contextualInterface);
             auto builtRaises = raisesTypeBuilder.build(raisesType);
             if (builtRaises == zc::none) {
