@@ -103,6 +103,7 @@ public:
                                         zc::Maybe<signature::ExternAbi>&& abi) const {
     zc::Vector<signature::GenericParameterSignature> noGenerics;
     zc::Maybe<identity::SemanticTypeId> noRaises;
+    zc::Maybe<signature::IntrinsicDeclaration> noIntrinsic;
     zc::Maybe<signature::ReceiverSignature> receiverSignature;
     ZC_IF_SOME(mode, receiver) {
       auto owner = session.identityAuthority().definition(definition(definitionIndex));
@@ -129,7 +130,7 @@ public:
         zc::Vector<signature::NormalizedAttributeFact>(),
         signature::SemanticSignaturePayload(signature::CallableSignature{
             zc::mv(noGenerics), zc::mv(receiverSignature), zc::mv(parameters), result,
-            zc::mv(noRaises), zc::mv(abi)}),
+            zc::mv(noRaises), zc::mv(abi), zc::mv(noIntrinsic)}),
         sourceSpan()};
   }
 

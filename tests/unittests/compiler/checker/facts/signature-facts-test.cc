@@ -265,7 +265,8 @@ const SIGNATURE6: unit = ();
   const identity::CallableParameterKey& callableParameter() const { return *callableParameterKey; }
 
   SemanticSignature functionSignature(zc::StringPtr parameterLabel, bool hasDefault,
-                                      identity::SemanticTypeId success) const {
+                                      identity::SemanticTypeId success,
+                                      zc::Maybe<IntrinsicDeclaration> intrinsic = zc::none) const {
     zc::Vector<GenericParameterSignature> functionGenerics;
     zc::Maybe<ReceiverSignature> noReceiver;
     zc::Vector<ParameterSignature> functionParameters;
@@ -280,10 +281,17 @@ const SIGNATURE6: unit = ();
         SignatureScope(ModuleDefinitionSignatureScope{}),
         zc::Vector<SignatureModifier>(),
         zc::Vector<NormalizedAttributeFact>(),
-        SemanticSignaturePayload(CallableSignature{zc::mv(functionGenerics), zc::mv(noReceiver),
-                                                   zc::mv(functionParameters), success,
-                                                   zc::mv(noRaises), zc::mv(noAbi)}),
+        SemanticSignaturePayload(CallableSignature{
+            zc::mv(functionGenerics), zc::mv(noReceiver), zc::mv(functionParameters), success,
+            zc::mv(noRaises), zc::mv(noAbi), zc::mv(intrinsic)}),
         span()};
+  }
+
+  /// \brief A function signature carrying an intrinsic role, used to prove the
+  /// trailing intrinsic field participates in the produce/verify codec symmetry.
+  SemanticSignature intrinsicFunctionSignature(ast::CoreIntrinsicRole role) const {
+    return functionSignature("value"_zc, false, unitType,
+                             IntrinsicDeclaration{role, source::SourceRange{}});
   }
 
   SemanticSignature interfaceSignature(bool markerOnly) const {
@@ -1854,6 +1862,54 @@ ZC_TEST("SignatureFactsBuilder source-rejects an unknown dyn binding in a parame
   ZC_EXPECT(failures[0].diagnostic == SignatureSourceDiagnostic::DynUnknownAssociatedTypeBinding);
 }
 
+// RFC 0066 D281 fail-closed component gate: the buildSignatures fixture is a
+// user (non-core) package, so an intrinsic declaration there must be rejected
+// with IntrinsicDeclarationOutsideCore rather than silently admitted. There is
+// no default-allow path that a later change could loosen.
+ZC_TEST("SignatureFactsBuilder rejects an intrinsic declaration outside the core component") {
+  const zc::StringPtr kUserIntrinsicSource = R"zom(
+class RecoveryOwner {}
+#[zom::intrinsic(role = task_spawn)]
+fn __zom_task_spawn(handle: i64) -> i64;
+)zom";
+  auto result = buildSignatures(kUserIntrinsicSource);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  bool sawGate = false;
+  for (const auto& failure : failures) {
+    if (failure.diagnostic == SignatureSourceDiagnostic::IntrinsicDeclarationOutsideCore) {
+      sawGate = true;
+    }
+  }
+  ZC_EXPECT(sawGate);
+}
+
+// RFC 0066 D281 conflict gate code path: in a user (non-core) package every
+// intrinsic declaration fails the component gate before role occupancy is
+// recorded, so two same-role declarations must each be fail-closed rejected.
+// The session-scoped occupancy branch that rejects two admitted core
+// declarations (including across modules) is covered by the
+// CompilerSession cross-module role conflict integration test.
+ZC_TEST("SignatureFactsBuilder rejects every non-core intrinsic declaration") {
+  const zc::StringPtr kDuplicateRoleSource = R"zom(
+class RecoveryOwner {}
+#[zom::intrinsic(role = task_join)]
+fn first_intrinsic(handle: i64) -> i64;
+#[zom::intrinsic(role = task_join)]
+fn second_intrinsic(handle: i64) -> i64;
+)zom";
+  auto result = buildSignatures(kDuplicateRoleSource);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  size_t gateCount = 0;
+  for (const auto& failure : failures) {
+    if (failure.diagnostic == SignatureSourceDiagnostic::IntrinsicDeclarationOutsideCore) {
+      ++gateCount;
+    }
+  }
+  ZC_EXPECT(gateCount == 2);
+}
+
 // A dyn principal that resolves to a non-interface definition is source
 // rejected at the principal node rather than surfacing as an invariant.
 ZC_TEST("SignatureFactsBuilder source-rejects a non-interface dyn principal") {
@@ -2252,6 +2308,68 @@ fn entry() -> i32 {
     }
   }
   ZC_EXPECT(closureSignatures == 1);
+}
+
+// RFC 0066 D281 codec tripwire: the intrinsic role field participates in the
+// canonical signature encoding. The same role encodes deterministically, a
+// present role adds the presence byte plus tag versus the none baseline, and
+// two distinct roles cannot collide. This guards the field against silently
+// dropping out of the codec (which would let the registry and signature
+// encoding decouple).
+ZC_TEST("SignatureFactsCanonicalCodec.IntrinsicRoleFieldIsDeterministicAndDistinct") {
+  SignatureFixture fixture;
+  // The hand-built callable must match the fixture's signature0 canonical
+  // overload header (`fn signature0(value: unit) -> unit`) or the encoder
+  // fail-closes at callableHeaderMatches; only the intrinsic field differs.
+  auto baseline = fixture.functionSignature("value"_zc, false, fixture.unitType);
+  auto spawn = fixture.intrinsicFunctionSignature(ast::CoreIntrinsicRole::TaskSpawn);
+  auto join = fixture.intrinsicFunctionSignature(ast::CoreIntrinsicRole::TaskJoin);
+  auto spawnAgain = fixture.intrinsicFunctionSignature(ast::CoreIntrinsicRole::TaskSpawn);
+
+  auto encode = [&](const SemanticSignature& signature) -> zc::Array<uint8_t> {
+    auto record = SignatureFactsCanonicalCodec::encodeSignature(
+        signature, fixture.session.boundModule().module(), fixture.session.identityAuthority(),
+        fixture.session.semanticTypes());
+    ZC_REQUIRE(record != zc::none);
+    return zc::mv(ZC_ASSERT_NONNULL(record));
+  };
+
+  const auto baselineBytes = encode(baseline);
+  const auto spawnBytes = encode(spawn);
+  const auto joinBytes = encode(join);
+  const auto spawnAgainBytes = encode(spawnAgain);
+
+  ZC_EXPECT(spawnBytes.asPtr() == spawnAgainBytes.asPtr());
+  ZC_EXPECT(spawnBytes.asPtr() != baselineBytes.asPtr());
+  ZC_EXPECT(joinBytes.asPtr() != baselineBytes.asPtr());
+  ZC_EXPECT(spawnBytes.asPtr() != joinBytes.asPtr());
+  // The optional field emits a one-byte none marker or a some marker plus a
+  // uint8 tag, so a present role is exactly one byte longer than the none
+  // baseline on the otherwise identical callable shape.
+  ZC_EXPECT(spawnBytes.size() == baselineBytes.size() + 1);
+  ZC_EXPECT(joinBytes.size() == baselineBytes.size() + 1);
+  // The field sits inside the callable payload; the declaration span is encoded
+  // after it, so the marker and tag are not at the record tail. Locate the first
+  // divergence from the baseline instead of assuming the position.
+  size_t divergence = baselineBytes.size();
+  for (size_t index = 0; index < baselineBytes.size(); ++index) {
+    if (spawnBytes[index] != baselineBytes[index]) {
+      divergence = index;
+      break;
+    }
+  }
+  ZC_REQUIRE(divergence < baselineBytes.size());
+  // The shared prefix is byte-identical, the baseline carries the none marker
+  // at the divergence, and each present role carries the some marker followed
+  // by its ast enum tag.
+  for (size_t index = 0; index < divergence; ++index) {
+    ZC_EXPECT(joinBytes[index] == baselineBytes[index]);
+  }
+  ZC_EXPECT(baselineBytes[divergence] == 0x00);
+  ZC_EXPECT(spawnBytes[divergence] == 0x01);
+  ZC_EXPECT(spawnBytes[divergence + 1] == static_cast<uint8_t>(ast::CoreIntrinsicRole::TaskSpawn));
+  ZC_EXPECT(joinBytes[divergence] == 0x01);
+  ZC_EXPECT(joinBytes[divergence + 1] == static_cast<uint8_t>(ast::CoreIntrinsicRole::TaskJoin));
 }
 
 }  // namespace zomlang::compiler::checker::signature

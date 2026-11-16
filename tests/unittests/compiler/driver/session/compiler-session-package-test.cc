@@ -1524,6 +1524,52 @@ ZC_TEST("CompilerSession projects cross-module coherence failures") {
   ZC_EXPECT(session.getCheckedEvidenceLeases().size() == 0);
 }
 
+// RFC 0066 D281: the intrinsic role registry is session scoped, so one role
+// occupied by declarations in two different core modules is a conflict. A
+// per-module table cannot see this; only the registry shared across phase-2
+// builds rejects the second occupant with ZOM4139 on the source rail.
+ZC_TEST("CompilerSession rejects one intrinsic role occupied in two core modules") {
+  basic::LangOptions languageOptions;
+  basic::CompilerOptions compilerOptions;
+  identity::SemanticContextFactory contextFactory;
+  CompilerSession session(contextFactory, languageOptions, compilerOptions);
+  auto registry = targetRegistry();
+  auto input = VerifiedPackageSessionInput::from(
+      request(registry), verifiedSelection(registry), verifiedSelection(registry),
+      resolution(session.getPackageResolutionMemoryResource(), "app"_zc),
+      resolvedSnapshots("app"_zc));
+  ZC_REQUIRE(input != zc::none);
+  ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
+
+  // Keep the standard core, marker, and prelude modules, then add two core
+  // modules that each declare the same task_spawn role.
+  auto coreInputs = core_library_test::coreSourceInputs();
+  coreInputs.add(
+      CoreSourceInput{zc::heapString("core.taska"_zc), zc::heapString("core/taska.zom"_zc),
+                      zc::heapArray<zc::byte>(
+                          zc::StringPtr("module taska;\n\n#[zom::intrinsic(role = task_spawn)]\n"
+                                        "fn __zom_task_spawn_a(handle: i64) -> i64;\n")
+                              .asBytes())});
+  coreInputs.add(
+      CoreSourceInput{zc::heapString("core.taskb"_zc), zc::heapString("core/taskb.zom"_zc),
+                      zc::heapArray<zc::byte>(
+                          zc::StringPtr("module taskb;\n\n#[zom::intrinsic(role = task_spawn)]\n"
+                                        "fn __zom_task_spawn_b(handle: i64) -> i64;\n")
+                              .asBytes())});
+  ZC_REQUIRE(session.installCoreSources(zc::mv(coreInputs)));
+
+  const auto roots = session.getFinalizedCompilationRoots();
+  ZC_REQUIRE(roots.size() == 1);
+  ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
+  ZC_REQUIRE(session.parseSources());
+  ZC_REQUIRE(session.bindSources());
+  ZC_EXPECT(!session.checkSources());
+  ZC_EXPECT(session.hasDiagnosticErrors());
+  ZC_EXPECT(session.getCheckerInvariantFailures().size() == 0);
+  ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::IntrinsicRoleConflict) == 1);
+  ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::IntrinsicDeclarationOutsideCore) == 0);
+}
+
 ZC_TEST("CompilerSession discovers generated modules from frozen build-script outputs") {
   basic::LangOptions languageOptions;
   basic::CompilerOptions compilerOptions;

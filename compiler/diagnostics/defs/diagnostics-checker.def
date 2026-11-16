@@ -249,3 +249,14 @@ DIAG(4135, DestructuringBindingSemanticsUnavailable, kError,
 // annotation as unsupported instead of reporting a missing required fact.
 DIAG(4136, TypeExpressionSemanticsUnavailable, kError,
      "this type expression is not supported yet", 0)
+// RFC 0066 declaration-level intrinsics. The component gate is fail-closed:
+// only the trusted core crate may declare an intrinsic, there is no default
+// allow path that a later change could tighten.
+DIAG(4137, IntrinsicDeclarationOutsideCore, kError,
+     "an intrinsic declaration is valid only inside the trusted core toolchain component", 0)
+DIAG(4138, IntrinsicRoleSignatureMismatch, kError,
+     "the intrinsic declaration does not match the closed signature registered for its role", 0)
+// Tracking: docs/rfc/tracking/0066-declaration-level-task-intrinsics-review.md
+DIAG(4139, IntrinsicRoleConflict, kError,
+     "the intrinsic role is already occupied by another declaration or the declaration carries more than one role",
+     0)

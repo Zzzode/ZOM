@@ -157,6 +157,28 @@ void encodeRaw(identity::CanonicalEncoder& encoder, zc::ArrayPtr<const uint8_t> 
   for (const auto byte : bytes) { encoder.encodeUint8(byte); }
 }
 
+/// \brief The single edition that admits declaration-level intrinsics. The
+/// gate is fail-closed: an absent edition cannot reach this phase because the
+/// manifest parser rejects a missing edition key, an unsupported edition is
+/// rejected at parse time, and any future edition must be admitted explicitly
+/// by changing this exact comparison rather than inheriting admission.
+constexpr uint32_t kIntrinsicEditionYear = 2026;
+
+/// \brief True only for the trusted core toolchain crate on the exact
+/// intrinsic-admitting edition; the component and edition gate is fail-closed
+/// with no default-allow path that a later change could tighten.
+bool admitsIntrinsic(const identity::CrateKey& crate) {
+  return crate.unit().kind() == identity::CompilationUnitKind::Toolchain &&
+         crate.unit().toolchain().component() == identity::ToolchainComponent::Core &&
+         crate.semanticOptions().editionYear() == kIntrinsicEditionYear;
+}
+
+/// \brief Inverse of the binder producer's +1 canonical offset: canonical
+/// tags start at 0x01 while the ast enum keeps a None=0 zero value.
+ast::CoreIntrinsicRole astRoleFromCanonical(identity::CoreIntrinsicRole canonical) {
+  return static_cast<ast::CoreIntrinsicRole>(static_cast<uint8_t>(canonical));
+}
+
 void encodeAscii(identity::CanonicalEncoder& encoder, zc::StringPtr value) {
   for (const auto character : value) { encoder.encodeUint8(static_cast<uint8_t>(character)); }
 }
@@ -3899,7 +3921,8 @@ SemanticSignaturePayload SemanticSignaturePayload::clone() const {
     const auto& source = value.get<CallableSignature>();
     return SemanticSignaturePayload(CallableSignature{
         cloneGenericParameters(source.genericParameters.asPtr()), cloneReceiver(source.receiver),
-        cloneParameters(source.parameters.asPtr()), source.success, source.raises, source.abi});
+        cloneParameters(source.parameters.asPtr()), source.success, source.raises, source.abi,
+        source.intrinsic});
   }
   if (value.is<NominalSignature>()) {
     const auto& source = value.get<NominalSignature>();
@@ -5223,7 +5246,12 @@ private:
       }
       return encodeType(encoder, callable.success, ordinal) &&
              encodeOptionalType(encoder, callable.raises, ordinal) &&
-             encodeOptionalEnum(encoder, callable.abi, ExternAbi::Cdecl, ExternAbi::ZomNative);
+             encodeOptionalEnum(encoder, callable.abi, ExternAbi::Cdecl, ExternAbi::ZomNative) &&
+             encodeOptionalEnum(
+                 encoder, callable.intrinsic.map([](const IntrinsicDeclaration& value) {
+                   return value.role;
+                 }),
+                 ast::CoreIntrinsicRole::TaskSpawn, ast::CoreIntrinsicRole::TaskJoin);
     }
     if (value.is<NominalSignature>()) {
       const auto& nominal = value.get<NominalSignature>();
@@ -7711,6 +7739,14 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
   };
   zc::Vector<BuiltSignature> built;
   const auto& tree = input.boundModule.tree();
+  // RFC 0066 D281 conflict detection: one role may be occupied by at most one
+  // declaration across the whole session. The session owns a shared registry
+  // so the second occupant in another module is still a source-level
+  // IntrinsicRoleConflict. Standalone callers get a builder-local table, which
+  // preserves the per-module conflict contract.
+  IntrinsicRoleRegistry localRoleRegistry;
+  IntrinsicRoleRegistry& roleRegistry =
+      input.intrinsicRoleRegistry != nullptr ? *input.intrinsicRoleRegistry : localRoleRegistry;
   // Module scope admits declarations, import/export/module items, and
   // `let`/`const` binding statements, all of which have a producer. An
   // executable statement kind (an assignment, `if`/`while`/`return`, a bare
@@ -9158,16 +9194,56 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
             ZC_IF_SOME(value, builtRaises) { raisesSemanticType = value.type; }
           }
           zc::Maybe<ExternAbi> noAbi;
+          // RFC 0066: read the binder-normalized intrinsic role, enforce the
+          // fail-closed core component gate, and project it into the
+          // checker-side declaration. A rejection here is a source diagnostic,
+          // never an invariant, and skips publication of this definition.
+          zc::Maybe<IntrinsicDeclaration> intrinsicDeclaration;
+          {
+            auto authority = input.identities.definitionAuthority(definition.definition);
+            if (authority != zc::none && ZC_ASSERT_NONNULL(authority).verify()) {
+              auto overload = ZC_ASSERT_NONNULL(authority).overloadHeaderAuthority();
+              if (overload != zc::none) {
+                auto canonicalRole = ZC_ASSERT_NONNULL(overload).header().intrinsicRole();
+                if (canonicalRole != zc::none) {
+                  auto definitionEntry = input.identities.definition(definition.definition);
+                  if (definitionEntry == zc::none ||
+                      !admitsIntrinsic(
+                          ZC_ASSERT_NONNULL(definitionEntry).record().module().crate())) {
+                    ZC_IF_SOME(failure,
+                               signatureSourceFailure(
+                                   SignatureSourceDiagnostic::IntrinsicDeclarationOutsideCore,
+                                   input.boundModule, definition.node, definition.node)) {
+                      sourceFailures.add(zc::mv(failure));
+                    }
+                    continue;
+                  }
+                  const auto range = tree.node(definition.node).range;
+                  const auto astRole = astRoleFromCanonical(ZC_ASSERT_NONNULL(canonicalRole));
+                  auto priorOwner = roleRegistry.occupy(astRole, definition.definition);
+                  if (priorOwner != zc::none) {
+                    ZC_IF_SOME(failure, signatureSourceFailure(
+                                            SignatureSourceDiagnostic::IntrinsicRoleConflict,
+                                            input.boundModule, definition.node, definition.node)) {
+                      sourceFailures.add(zc::mv(failure));
+                    }
+                    continue;
+                  }
+                  intrinsicDeclaration = IntrinsicDeclaration{astRole, range};
+                }
+              }
+            }
+          }
           zc::Vector<ParameterSignature> parameterSignatures = zc::mv(callableParameterSignatures);
           built.add(BuiltSignature{
-              SemanticSignature{definition.definition, definitionKind, zc::mv(signatureScopeValue),
-                                zc::Vector<SignatureModifier>(),
-                                zc::Vector<NormalizedAttributeFact>(),
-                                SemanticSignaturePayload(CallableSignature{
-                                    zc::mv(genericParameterSignatures), zc::mv(receiver),
-                                    zc::mv(parameterSignatures), success,
-                                    zc::mv(raisesSemanticType), zc::mv(noAbi)}),
-                                bound.source.clone()},
+              SemanticSignature{
+                  definition.definition, definitionKind, zc::mv(signatureScopeValue),
+                  zc::Vector<SignatureModifier>(), zc::Vector<NormalizedAttributeFact>(),
+                  SemanticSignaturePayload(CallableSignature{
+                      zc::mv(genericParameterSignatures), zc::mv(receiver),
+                      zc::mv(parameterSignatures), success, zc::mv(raisesSemanticType),
+                      zc::mv(noAbi), zc::mv(intrinsicDeclaration)}),
+                  bound.source.clone()},
               SignatureDefinitionRequirement{definition.definition, definitionKind,
                                              zc::Array<uint8_t>()},
               definition.key.encode()});
@@ -9319,6 +9395,7 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
       closureScope = SignatureScope(EnclosedSignatureScope{ZC_ASSERT_NONNULL(ownerEntry).handle()});
     }
     zc::Maybe<ExternAbi> noAbi;
+    zc::Maybe<IntrinsicDeclaration> noIntrinsic;
     built.add(BuiltSignature{
         SemanticSignature{
             closure.definition, identity::DefinitionKind::Closure, zc::mv(closureScope),
@@ -9326,7 +9403,7 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
             SemanticSignaturePayload(CallableSignature{
                 zc::Vector<GenericParameterSignature>(), zc::Maybe<ReceiverSignature>{},
                 zc::mv(closureParameters), ZC_ASSERT_NONNULL(closureReturnType),
-                zc::Maybe<identity::SemanticTypeId>{}, zc::mv(noAbi)}),
+                zc::Maybe<identity::SemanticTypeId>{}, zc::mv(noAbi), zc::mv(noIntrinsic)}),
             closure.source.clone()},
         SignatureDefinitionRequirement{closure.definition, identity::DefinitionKind::Closure,
                                        zc::Array<uint8_t>()},

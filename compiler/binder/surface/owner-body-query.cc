@@ -84,6 +84,27 @@ namespace {
 
 constexpr uint32_t kNoParent = UINT32_MAX;
 
+/// \brief Attribute arguments are a closed declarative vocabulary, not lexical
+/// expressions: identifiers inside an `#[...]` subtree must never enter value
+/// or type name resolution. The resolution producer and its verifier both skip
+/// any entry whose ancestor chain contains an Attribute node, so a built-in
+/// attribute such as `#[zom::intrinsic(role = task_spawn)]` does not publish
+/// ZOM3001 failed lookups for its keyword arguments.
+bool isWithinAttributeSubtree(uint32_t index,
+                              zc::ArrayPtr<const OwnerBodySyntaxPathEntry> entries) {
+  uint32_t cursor = index;
+  while (cursor != kNoParent) {
+    if (cursor >= entries.size()) { return false; }
+    const auto& ancestor = entries[cursor];
+    if (ancestor.kind == DetachedModuleBodyNodeKind::Syntax &&
+        ancestor.syntaxKind == ast::SyntaxKind::Attribute) {
+      return true;
+    }
+    cursor = ancestor.parentIndex;
+  }
+  return false;
+}
+
 struct PendingChildren final {
   uint32_t nodeIndex;
   uint32_t nextChild;
@@ -1198,6 +1219,7 @@ zc::Maybe<OwnerBodyLookupFacts> projectOwnerBodyLookups(
   zc::Vector<StableFailedLookupFact> failedLookups;
   for (const auto& entry : entries) {
     if (entry.kind != DetachedModuleBodyNodeKind::Syntax) { continue; }
+    if (isWithinAttributeSubtree(entry.nodeIndex, entries)) { continue; }
     if (isContextualSelfTypePath(entry, entries, syntax)) { continue; }
     zc::Maybe<identity::DeclaredDefinitionName> name;
     Namespace nameSpace = Namespace::Value;
@@ -2137,6 +2159,7 @@ bool OwnerBodyLookupProjection::verify(
   zc::Vector<StableFailedLookupFact> expectedFailedLookups;
   for (const auto& entry : entries) {
     if (entry.kind != DetachedModuleBodyNodeKind::Syntax) { continue; }
+    if (isWithinAttributeSubtree(entry.nodeIndex, entries)) { continue; }
     if (isContextualSelfTypePath(entry, entries, syntax)) { continue; }
     zc::Maybe<identity::DeclaredDefinitionName> name;
     Namespace nameSpace = Namespace::Value;
