@@ -1095,8 +1095,9 @@ def check_canonical_overload_header_inventory(
         "values = sortUnique(zc::mv(flattened));",
         "obligations = sortUnique(zc::mv(obligations));",
         "if (receiver != zc::none || constructorResult) { return zc::none; }",
-        "if (constructorResult || externalAbi != zc::none) { return zc::none; }",
-        "} else if (receiver != zc::none || externalAbi != zc::none || !constructorResult) {",
+        "if (constructorResult || externalAbi != zc::none || intrinsicRole != zc::none) {",
+        "} else if (receiver != zc::none || externalAbi != zc::none || intrinsicRole != zc::none ||\n"
+        "             !constructorResult) {",
     ):
         if marker not in implementation:
             errors.append(
@@ -1140,7 +1141,7 @@ def check_canonical_overload_header_inventory(
         "ZC_EXPECT(explicitUnit.kind() == CanonicalCallableResultKind::Unit);",
         "ZC_EXPECT(explicitUnit.type() == zc::none);",
         'expectHex(typed.encode().asPtr(), "030201"_zc);',
-        '"0100000000000000016600000000000000000201020200000000000000000102010202000000000000000300000000000000017a02020000000000000000017a020200000000000000000161020101030201010000000000000002020102020101"_zc',
+        '"0100000000000000016600000000000000000201020200000000000000000102010202000000000000000300000000000000017a02020000000000000000017a02020000000000000000016102010103020101000000000000000202010202010100"_zc',
         "ZC_REQUIRE(header.parameters().size() == 3);",
         "ZC_REQUIRE(header.obligations().size() == 1);",
         "ZC_EXPECT(hasKind(header.obligations()[0].subject(), PredefinedTypeKind::I8));",
@@ -1276,7 +1277,7 @@ def check_overload_header_digest_inventory(
 
     for marker in (
         'ZC_TEST("OverloadHeaderDigest passes the exact domain SHA and raw codec vector")',
-        '"311a7707c91317c488448e3f407308246bc6ad8f627e73a019a9303a83ff1f2d"_zc',
+        '"67794c5dc848190537d3a4dce0054cecc0a39a93d7a6c51433bf127d7521b0ff"_zc',
         "ZC_EXPECT(value.encode().asPtr() == value.bytes());",
         'ZC_TEST("OverloadHeaderDigest admits exactly thirty-two verified bytes")',
         "OverloadHeaderDigest::fromBytes(zc::arrayPtr(bytes, 31))",
@@ -3647,8 +3648,9 @@ def run_self_test() -> int:
             {
                 CANONICAL_OVERLOAD_HEADER_IMPLEMENTATION: canonical_overload_text.replace(
                     "} else if (receiver != zc::none || externalAbi != zc::none || "
-                    "!constructorResult) {",
-                    "} else if (receiver != zc::none || externalAbi != zc::none) {",
+                    "intrinsicRole != zc::none ||\n             !constructorResult) {",
+                    "} else if (receiver != zc::none || externalAbi != zc::none || "
+                    "intrinsicRole != zc::none) {",
                 )
             },
             "missing overload admission marker",
