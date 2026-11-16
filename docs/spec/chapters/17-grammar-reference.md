@@ -116,6 +116,11 @@ AttributeInputValue ::= Expression | '{' AttributeInput? '}'
 AttributePath ::= IdentifierName ('::' IdentifierName)+
                 | BuiltinSingleSegmentAttribute
 BuiltinSingleSegmentAttribute ::= 'inline' | 'deprecated' | 'cold' | 'repr'
+(* The registered `zom::intrinsic` consumer constrains one qualified attribute
+   to this closed shape; see Chapter 16 section 16.6.3. *)
+IntrinsicAttribute ::= '#' '[' 'zom' '::' 'intrinsic'
+                         '(' 'role' '=' CoreIntrinsicRole ')' ']'
+CoreIntrinsicRole ::= 'task_spawn' | 'task_join'
 ModifierList ::= ModifierKeyword*
 ModifierKeyword ::= VisibilityModifier | BehaviorModifier
 VisibilityModifier ::= 'public' | 'private' | 'protected'

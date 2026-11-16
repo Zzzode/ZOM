@@ -66,6 +66,7 @@ productions:
   ConstExpression: {status: inlined, parser: parseLetStatement, parent: LetDeclaration}
   ConstantDeclaration: {status: inlined, parser: parseNamedTypeDeclaration, parent: ClassElement, ast: [ClassConstDecl]}
   ContinueStatement: {status: direct, parser: parseContinueStatement, ast: [ContinueStatement]}
+  CoreIntrinsicRole: {status: inlined, parser: parseFunctionDeclaration, parent: IntrinsicAttribute}
   DecimalDigits: {status: lexical}
   DecimalIntegerLiteral: {status: lexical}
   DecimalLiteral: {status: lexical}
@@ -145,6 +146,7 @@ productions:
   InterfaceType: {status: inlined, parser: parseTypeRange, parent: InterfaceTypeList}
   InterfaceTypeList: {status: inlined, parser: parseTypeRange, parent: InterfaceHeritage}
   IntersectionType: {status: inlined, parser: parseIntersectionType, parent: TypeExpression}
+  IntrinsicAttribute: {status: inlined, parser: parseFunctionDeclaration, parent: OuterAttribute}
   IsPattern: {status: inlined, parser: parsePatternRange, parent: Pattern}
   LabeledStatement: {status: direct, parser: parseLabeledStatement, ast: [LabeledStatement]}
   LabelTarget: {status: inlined, parser: parseLabeledStatement, parent: LabeledStatement}

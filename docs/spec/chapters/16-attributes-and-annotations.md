@@ -200,6 +200,63 @@ future conditional-compilation design requires an accepted RFC and must add its
 syntax, semantic phase, diagnostics, build inputs, and conformance matrix in one
 change.
 
+### 16.6.3 Declaration-Level Intrinsics
+
+The exact attribute path `zom::intrinsic` binds a body-less module function to
+one closed compiler-intrinsic role. It is a registered semantic consumer under
+the `zom::` root, joining `zom::param::move`; the other `zom::` path,
+`zom::cfg`, is explicitly rejected rather than consumed. No `ffi::` path has a
+semantic consumer; every `ffi::` attribute stays inert syntax metadata.
+
+The attribute carries exactly one argument of the form `role = identifier`,
+where the identifier names a member of the closed role set:
+
+```ebnf
+IntrinsicAttribute ::= '#' '[' 'zom' '::' 'intrinsic'
+                         '(' 'role' '=' CoreIntrinsicRole ')' ']'
+CoreIntrinsicRole ::= 'task_spawn' | 'task_join'
+```
+
+The role identifier is matched against the closed enum at parse time, not by
+name resolution, so it never enters lexical lookup. The parser normalizes the
+spelling to an `ast::CoreIntrinsicRole` value stored on the `FunctionDecl`
+node together with its body form.
+
+An intrinsic attribute is valid only on a module-level function that:
+
+- has no block body (it ends in `;`); and
+- declares no receiver parameter.
+
+A block-bodied function, a receiver, or a block-local function carrying the
+attribute is rejected with `ZOM2111 IntrinsicRequiresBodylessFunction`, and the
+attribute is dropped rather than retained as an intrinsic role.
+
+Malformed attribute shapes are rejected at parse time:
+
+- an identifier outside the closed role set emits
+  `ZOM2109 UnknownIntrinsicRole`;
+- any shape other than exactly one `role = identifier` pair, including a second
+  intrinsic attribute on the same declaration, emits
+  `ZOM2110 InvalidIntrinsicArgument`. A single declaration therefore can never
+  claim two roles.
+
+The checker enforces a fail-closed trust gate on the normalized role. An
+intrinsic declaration is admitted only when its crate is the trusted
+`Toolchain` `Core` compilation unit on the exact intrinsic-admitting edition
+(2026). There is no default-allow path: a missing edition key fails manifest
+parsing, an unsupported edition fails before checking, and a future edition is
+not admitted until the gate is changed explicitly. Any other crate emitting the
+attribute is source-rejected with
+`ZOM4137 IntrinsicDeclarationOutsideCore`.
+
+One role may be occupied by at most one declaration across the whole
+compilation session. The session-owned role registry is shared by every module
+build, so a second occupant, including a declaration in a different core
+module, is source-rejected with `ZOM4139 IntrinsicRoleConflict`. The structural
+signature-mismatch diagnostic `ZOM4138 IntrinsicRoleSignatureMismatch` is
+reserved until the role contract matcher lands; it is not emitted in the
+current slice.
+
 ## 16.7 Marker Paths
 
 A marker path is a type-system path used in dynamic types, generic bounds, and
@@ -275,7 +332,10 @@ Conformance covers:
 - module-item and parameter attachment;
 - rejection on expression statements, match arms, type members, enum variants,
   module declarations, types, patterns, and expression operands;
-- `zom::param::move` checker consumption; and
+- `zom::param::move` checker consumption;
+- `zom::intrinsic` closed-role parsing, body-less and receiver-less target
+  validation, fail-closed core and edition gating, and session role-conflict
+  rejection; and
 - short and qualified marker impl disambiguation by polarity and final
   delimiter.
 
