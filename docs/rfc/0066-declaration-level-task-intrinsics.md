@@ -98,6 +98,10 @@ special cases.
 - Open the narrow generic-method surface the handle requires: an owner-generic,
   Move-receiver, zero-method-generic method on a nominal with ground type
   arguments.
+- Fix the complete receiver-mode vocabulary (Move, Shared, Mutable) and its
+  additive extension guarantee in G0, so the RFC 0063 borrowed-receiver
+  methods are pure normalization additions over existing canonical tags with
+  no AST or codec migration.
 - Keep every other generic-method and intrinsic shape fail-closed with its
   current diagnostic, and deliver the work in independently verifiable slices
   with no mega-gate and no slice resting on the main branch while an
@@ -106,7 +110,9 @@ special cases.
 ## Non-Goals
 
 - General generic methods: borrowed generic receivers, method-level type
-  parameters, and generic impl-head dispatch keep draining ZOM4125.
+  parameters, and generic impl-head dispatch keep draining ZOM4125. The
+  vocabulary that names Shared and Mutable receivers is defined in R10, but
+  their generic-method normalization and call arms are not implemented here.
 - Generic or conditional marker grammar. The concrete `impl !Copy for
   Task<i64>;` form is used until RFC 0062 provides the generic form.
 - The RFC 0063 types and roles themselves (`Sender<T>`, `Receiver<T>`,
@@ -353,18 +359,44 @@ flowchart TD
 
 - `ast::CoreIntrinsicRole : uint8` is the single closed dense enum, defined
   in the ast generated payload domain, with the two task enumerators.
-- `IntrinsicDeclaration` is a small typed record holding the ast role id and
-  the source location of the declaring attribute.
-- `Maybe<IntrinsicDeclaration>` is appended to `CallableSignature` and
-  `OverloadHeader` after the existing ABI slot, which is genuinely the last
-  encoded slot on both records today.
-- The blast radius is digest-authority-wide, not record-local: every `Maybe`
-  carries an explicit presence byte, so the append adds one byte to every
-  header and signature encode and changes every `OverloadHeaderDigest` and
-  `DefinitionKey` plus their fixtures. G0 therefore updates all producers,
-  consumers, and canonical fixtures in one change with no dual code path. The
-  re-encode verification pass rejects tampering automatically; raw attribute
-  arguments are never encoded.
+- The checker-side `IntrinsicDeclaration` is a small typed record holding the
+  ast role id and the source location of the declaring attribute. Canonical
+  header records carry no source locations, so the binder `OverloadHeader`
+  field is the role id alone: `Maybe<ast::CoreIntrinsicRole>`. The location
+  stays in the checker record for diagnostic projection and never enters a
+  digest or canonical byte stream.
+- `Maybe<ast::CoreIntrinsicRole>` is appended to `OverloadHeader`, and the
+  checker-side `Maybe<IntrinsicDeclaration>` to `CallableSignature`, after
+  the existing ABI slot, which is genuinely the last encoded slot on both
+  records today. The change is strictly additive: one new optional trailing
+  field, new enum enumerators, and the R2 body-less payload word. No
+  existing node, field, or enumerator changes meaning or tag.
+- Digest participation is fixed by definition, not left to implementation
+  choice. The optional field encodes one presence byte, `0x00` for none and
+  `0x01` for some, followed by the uint8 role tag only when present. Both
+  bytes participate in the `OverloadHeaderDigest` and the
+  `CallableSignature` canonical bytes under the same trailing-optional rule
+  the ABI slot already uses, so two identical declarations always produce
+  identical digest bytes regardless of source location. There is exactly
+  one encoding of the field; no record may hash or omit it conditionally.
+- The tripwire is the hand-authored stable binding schema and its
+  self-test (`scripts/check-stable-binding-schema.py`, run inside
+  repo-lint): G0 registers the field name, trailing position, and presence
+  encoding in `compiler/binder/stable-binding-schema.def` in the same
+  change, so any reordering, retagging, or second encoding fails the gate.
+- The blast radius is digest-authority-wide, not record-local: every
+  `Maybe` carries an explicit presence byte, so the append adds one byte to
+  every header and signature encode and changes every
+  `OverloadHeaderDigest` and `DefinitionKey` plus their fixtures. G0
+  therefore updates all producers, consumers, and canonical fixtures in one
+  change with no dual code path. The golden refresh has one accepted
+  explanation per changed line: the appended presence byte for the new
+  trailing field. Every pre-existing non-intrinsic record must show exactly
+  one added `0x00` byte with all preceding bytes unchanged, asserted by a
+  G0 test that decodes a golden record and checks the byte-length delta and
+  the unchanged prefix; an indiscriminate re-record is not accepted. The
+  re-encode verification pass rejects tampering automatically; raw
+  attribute arguments are never encoded.
 - No new checked-fact group is required for the declaration itself. The
   node-keyed spawn and join groups from RFC 0060 (`Spawn = 0x17`,
   `Join = 0x18`, the next free tags after the current 0x01-0x16 range) remain
@@ -551,9 +583,66 @@ The channel and the method opening must be judged separately.
   `&Mutex<T>`. Borrowed generic receivers keep draining ZOM4125 under this
   RFC, so RFC 0063 needs its own method-widening slice; the Move-self
   opening here is the minimal shape Task requires and is not claimed as
-  general. If a later need cannot be expressed as a declared signature plus
-  a role-verified compiler body, that is a signal the channel itself is
-  incomplete and must be revised in a new RFC rather than special-cased.
+  general. That future slice is not a second opening: R10 fixes the
+  receiver vocabulary and the additive guarantee now, so RFC 0063 adds
+  normalization arms and guard branches over existing enum values with no
+  AST, wire, or codec migration. If a later need cannot be expressed as a
+  declared signature plus a role-verified compiler body, that is a signal
+  the channel itself is incomplete and must be revised in a new RFC rather
+  than special-cased.
+
+### R10. Receiver-mode vocabulary and the one-shot extension guarantee
+
+The receiver-mode vocabulary is defined completely in this RFC while G0 and
+G2 implement only the Move arm. The three values already exist as canonical
+enums with stable tags: the binder `ReceiverShape` encodes
+`Shared = 0x01`, `Mutable = 0x02`, and `Move = 0x03` in the generated
+canonical header schema, and the checker `ReceiverMode` carries the same
+three values plus `Static`; `ParameterMode` already models
+`Value`, `Move`, `SharedReference`, and `MutableReference` for ordinary
+parameters. No new receiver enumerator is introduced by this RFC or needed
+by RFC 0063.
+
+The single attribute namespace for explicit parameter and receiver modes is
+`zom::param`. Its full closed vocabulary is normative from G0:
+
+| Spelling | Canonical value | Receiver semantics | Implemented for generic methods |
+|---|---|---|---|
+| `#[zom::param::move] this` | `ReceiverShape::Move` | by-value consuming receiver; the handle is moved and a second use reaches the move-then-reuse rail | G1 signature, G2 calls, G4 move event |
+| `#[zom::param::shared] this` | `ReceiverShape::Shared` | shared borrow, equivalent in canonical value to a bare `this` on a non-mutating method | deferred; keeps draining ZOM4125 on generic methods |
+| `#[zom::param::mut] this` | `ReceiverShape::Mutable` | mutable borrow, equivalent in canonical value to `this` on a `mutating fn` | deferred; keeps draining ZOM4125 on generic methods |
+
+The implicit defaults are unchanged and stay the preferred spelling for
+ordinary methods: bare `this` normalizes to Shared and the `mutating fn`
+receiver to Mutable. The explicit attributes are opt-in spellings of those
+same canonical values, so the vocabulary can never produce a fourth
+canonical mode. Intrinsic declarations are receiver-less module functions,
+so this vocabulary is orthogonal to the intrinsic channel and its codec.
+
+The additivity guarantee is structural and is a G0 acceptance item:
+
+1. AST: qualified attribute paths already parse generically into the
+   existing `AttributePath` and argument nodes. The two deferred spellings
+   need no new node kind, payload word, or grammar production; an
+   unrecognized `zom::param::<mode>` path is ordinary inert attribute
+   syntax until a normalization arm consumes it.
+2. Binder: receiver normalization is a closed exhaustive switch over the
+   three spellings and the implicit defaults. The deferred work adds two
+   arms that map onto existing `ReceiverShape` enumerators; it changes no
+   record shape.
+3. Canonical codec: tags 0x01 through 0x03 already encode the complete
+   vocabulary and are covered by the stable binding schema tripwire.
+   Enabling Shared or Mutable generic receivers changes zero bytes in the
+   schema definition and requires no digest migration, because the values
+   already occur in non-generic method headers today.
+4. Checker: the G2 guarded branch is specified over `ReceiverMode` values;
+   the RFC 0063 widening admits the two borrowed values inside the same
+   guard structure rather than introducing a parallel method path.
+
+G0 proves the guarantee with a schema test asserting the three canonical
+tags are stable and exhaustive over the attribute vocabulary, and a
+negative test that an unknown `zom::param` member cannot normalize to any
+`ReceiverShape` value.
 
 ## Repository Impact
 
@@ -667,7 +756,10 @@ enumerator lacks a producer.
 
 - `docs/spec/chapters/16-attributes-and-annotations.md` gains the
   `zom::intrinsic` syntax, the closed role enum, the core-only restriction,
-  and the namespace rule confirming `zom::` as the tool-attribute root.
+  the namespace rule confirming `zom::` as the tool-attribute root, and the
+  normative `zom::param` receiver-mode vocabulary from R10 with the two
+  deferred spellings marked as reserved canonical values rather than
+  implemented generic-method arms.
 - `docs/spec/chapters/17-grammar-reference.md` gains the matching EBNF
   production and the body-less function distinction; `ZomParser.g4` gains
   the mirrored PATTERN-001 action and is verified together with the grammar
@@ -712,7 +804,11 @@ closed enum's compile-time exhaustiveness rather than runtime tooling.
   change.
 - G0: parser ztests and grammar-oracle yml fixtures for role accept and
   reject, the body-less `FunctionDecl` schema round-trip, fact codec
-  round-trip with tamper and missing-field rejection, and a test proving a
+  round-trip with tamper and missing-field rejection, a golden-prefix test
+  asserting every pre-existing record gains exactly one `0x00` presence byte
+  with all preceding bytes unchanged, the stable binding schema tripwire
+  registering the trailing field, the R10 exhaustive-tag and
+  unknown-`zom::param` tests, and a test proving a
   non-core package cannot carry the intrinsic attribute.
 - G1: a signature-facts ztest asserting Move receiver and parametric success
   type for `Task<T>::join`, the negative-impl-over-instantiated-subject
@@ -740,8 +836,10 @@ closed enum's compile-time exhaustiveness rather than runtime tooling.
    with ZOM2109-ZOM2111, the body-less `FunctionDecl` schema extension and
    generated-table refresh, binder attribute-to-header association, the
    typed `IntrinsicDeclaration` field with core-only and edition gates and
-   the threaded options key, the optional codec fields and digest/fixture
-   rebuild, and the G0 test set. No role has a lowering body.
+   the threaded options key, the optional codec fields, the stable binding
+   schema tripwire entry and digest/fixture rebuild with per-line golden
+   justification, the R10 receiver-vocabulary schema test, and the G0 test
+   set. No role has a lowering body.
 2. G1, owner-generic method signatures, light gate: thread owner nominal
    generic keys into the method type builder and publish the Move-receiver
    parametric signature, with the negative-impl instantiation fixture.
@@ -812,7 +910,7 @@ closed enum's compile-time exhaustiveness rather than runtime tooling.
 
 - Non-blocking follow-up for the G0 slice review: confirm the qualified-attribute form as final over a future keyword, given RFC 0025 requires intrinsic syntax to land in one complete change.
 - Non-blocking follow-up for the G3 spawn-fact slice: decide whether `spawn` remains surface sugar over the declared spawn intrinsic or the keyword is removed in favor of a direct intrinsic call.
-- Non-blocking follow-up owned by RFC 0063: decide whether the Move-self-only method opening suffices for the channel and mutex APIs or the borrowed generic method widening must be scheduled earlier for the Mutex guard and channel send/recv signatures.
+- Non-blocking follow-up owned by RFC 0063: schedule the Shared and Mutable generic-receiver arms over the R10 vocabulary, whose tags and additive guarantee are already fixed.
 
 ## Status History
 
@@ -821,3 +919,4 @@ closed enum's compile-time exhaustiveness rather than runtime tooling.
 | 2026-11-16 | DRAFT | Initial draft after D274 withdrew the compiler-owned Task direction; declaration-level intrinsic channel with narrow generic handle-method opening. |
 | 2026-11-16 | REVIEW | Six fresh-context owner reviews returned REQUEST-CHANGES with 12 MAJOR findings; revised in one pass and recorded in the review tracker. |
 | 2026-11-16 | ACCEPTED | All six owners returned APPROVE in round 2; final non-blocking NIT wording fixes applied. |
+| 2026-11-16 | ACCEPTED | D277-directed amendment: R3 fixes the digest participation rule, golden-prefix test, and stable-schema tripwire; new R10 fixes the complete Move/Shared/Mutable receiver vocabulary and the no-migration additive guarantee as a G0 acceptance item. |

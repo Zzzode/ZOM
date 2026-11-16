@@ -43,6 +43,35 @@ widening. The G0-G4 slice plan, gate tiers, diagnostics, and acceptance
 criteria in the RFC are normative. The D273 compiler-owned Task option stays
 withdrawn per the D274 entry in the RFC 0060 tracker.
 
+## D277 Amendment Record (2026-11-16)
+
+TechLead directive D277 authorized G0 and set four delivery boundaries:
+additive-only schema changes with per-line golden justification; a fixed
+digest participation rule with a tripwire; the cross-layer full gate for G0
+without downgrade; and the three open questions remaining non-blocking.
+
+The same directive required the receiver-mode extension point to be designed
+once rather than deferred to RFC 0063. The RFC amendment adds:
+
+- R3 now fixes the canonical field as `Maybe<ast::CoreIntrinsicRole>` on
+  `OverloadHeader` (role id only; source locations stay in the checker record
+  and never enter a digest), the exact presence-byte encoding, the stable
+  binding schema tripwire entry, and a golden-prefix test requiring every
+  pre-existing record to gain exactly one `0x00` byte with an unchanged
+  prefix.
+- R10 fixes the complete `zom::param` vocabulary: Move, Shared, and Mutable
+  map onto the existing canonical `ReceiverShape` tags 0x01-0x03; only the
+  Move arm is implemented for generic methods, and enabling the two borrowed
+  arms is proven to be additive over AST, binder, codec, and checker with no
+  migration. An exhaustive-tag schema test and an unknown-member negative
+  test are G0 acceptance items.
+
+All factual claims in the amendment were verified against live source:
+`ReceiverShape` tags in `scripts/generate-canonical-header-syntax-schema.py`,
+the checker `ReceiverMode` and `ParameterMode` enums in
+`compiler/checker/facts/signature-facts.h`, and the two raw-text
+`zom::param::move` recognition sites in the parser and binder producers.
+
 ## Round 1 Revision Record (2026-11-16)
 
 All blocking findings were addressed in the RFC 0066 rewrite; no finding was
