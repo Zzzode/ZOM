@@ -826,7 +826,7 @@ public:
     return static_cast<Derived*>(this)->makeTypedNode(SyntaxKind::WhereClause, zc::mv(range), payload);
   }
 
-  NodeId makeFunctionDecl(source::SourceRange range, IdentId name, NodeId params_id, NodeId type_params_id, NodeId ret_ty, NodeId raises_ty, NodeId body) {
+  NodeId makeFunctionDecl(source::SourceRange range, IdentId name, NodeId params_id, NodeId type_params_id, NodeId ret_ty, NodeId raises_ty, NodeId body, FunctionBodyForm body_form, CoreIntrinsicRole intrinsic_role) {
     NodePayload payload;
     payload.words[kFunctionDeclNameWord] = name.value;
     payload.words[kFunctionDeclParamsIdWord] = params_id.value;
@@ -834,6 +834,8 @@ public:
     payload.words[kFunctionDeclRetTyWord] = ret_ty.value;
     payload.words[kFunctionDeclRaisesTyWord] = raises_ty.value;
     payload.words[kFunctionDeclBodyWord] = body.value;
+    payload.words[kFunctionDeclBodyFormWord] = static_cast<uint32_t>(body_form);
+    payload.words[kFunctionDeclIntrinsicRoleWord] = static_cast<uint32_t>(intrinsic_role);
     return static_cast<Derived*>(this)->makeTypedNode(SyntaxKind::FunctionDecl, zc::mv(range), payload);
   }
 

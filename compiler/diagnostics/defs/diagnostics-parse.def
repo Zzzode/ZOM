@@ -136,3 +136,13 @@ DIAG(2107, AssociatedTypeMemberNotAllowed, kError,
 // is not implemented yet; drain the declaration instead of a driver invariant.
 DIAG(2108, ConstructorReceiverUnsupported, kError,
      "a constructor with an explicit `this` receiver is not supported yet", 0)
+// RFC 0066 declaration-level intrinsics. The role spelling is validated at
+// parse time against the closed ast::CoreIntrinsicRole enum; the component
+// and edition gates fire later in the binder and checker.
+DIAG(2109, UnknownIntrinsicRole, kError,
+     "unknown intrinsic role '{0}'; expected a member of the closed core intrinsic role set", 1)
+DIAG(2110, InvalidIntrinsicArgument, kError,
+     "an intrinsic attribute requires exactly one `role = identifier` argument", 0)
+DIAG(2111, IntrinsicRequiresBodylessFunction, kError,
+     "an intrinsic attribute is valid only on a body-less module-level function without a receiver",
+     0)

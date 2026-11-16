@@ -1,0 +1,2 @@
+#[zom::intrinsic(role = task_spawn)]
+fn __zom_task_spawn(entry: fn(i64) -> i64, argument: i64) -> i64;

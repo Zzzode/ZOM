@@ -149,6 +149,7 @@ Each semantic predicate in the grammar has explicit trigger coverage in the suit
 | `decimal leading-sep` (DECIMAL_LITERAL reject `_` as leading separator) | `02-lexical/decimal_leading_sep_reject_neg_01.zom`, `02-lexical/decimal_forms_pos_03.zom`, `02-lexical/radix_literals_pos_01.zom`, `04-expressions/decimal_leading_sep_neg_01.zom` |
 | `unicode escape range` (validates `\u{...}` escapes fit Unicode scalar range and use hex digits) | `02-lexical/string_escapes_pos_01.zom`, `02-lexical/string_escapes_neg_01.zom`, `02-lexical/string_escapes_neg_02.zom`, `02-lexical/ident_unicode_escapes_pos_01.zom`, `02-lexical/ident_zwnj_zwj_edge_01.zom` |
 | `rejectUnavailableConditionalAttribute` (rejects the exact unavailable `zom::cfg` path at a tail action) | `16-attributes/attr_zom_cfg_reject_neg_20.zom` |
+| `rejectInvalidIntrinsicAttribute` (RFC 0066 closed intrinsic role and single `role = identifier` argument check at a tail action) | `16-attributes/intrinsic_role_spawn_pos_21.zom`, `16-attributes/intrinsic_role_join_pos_22.zom`, `16-attributes/intrinsic_unknown_role_reject_neg_23.zom`, `16-attributes/intrinsic_positional_arg_reject_neg_24.zom`, `16-attributes/intrinsic_missing_args_reject_neg_25.zom`, `16-attributes/intrinsic_non_identifier_role_reject_neg_26.zom` |
 
 ## Total
 

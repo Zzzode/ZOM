@@ -399,12 +399,17 @@ ast::NodeId Parser::Impl::parseBlock(ParserSyntaxFactory& builder, size_t openBr
           (itemResult.boundary.end == 0 ||
            kindAt(itemResult.boundary.end - 1) != ast::SyntaxKind::Semicolon);
       if (!invalidAttributedExpression) {
+        ast::CoreIntrinsicRole intrinsicRole = ast::CoreIntrinsicRole::None;
+        if (itemResult.attrs && itemResult.boundary.kind == ast::SyntaxKind::FunctionDecl) {
+          intrinsicRole =
+              normalizeIntrinsicAttribute(itemResult.boundary.start, itemResult.boundary.nodeStart);
+        }
         itemResult.node =
             finalExpression ? parseExpressionStatementWithoutSemicolon(
                                   builder, itemResult.boundary.nodeStart, itemResult.boundary.end)
             : itemResult.boundary.kind == ast::SyntaxKind::FunctionDecl
                 ? parseFunctionDeclaration(builder, itemResult.boundary.nodeStart,
-                                           itemResult.boundary.end, true)
+                                           itemResult.boundary.end, true, intrinsicRole)
                 : parseSourceElementOfKind(builder, itemResult.boundary.nodeStart,
                                            itemResult.boundary.end, itemResult.boundary.kind,
                                            SourceElementContext::Statement);

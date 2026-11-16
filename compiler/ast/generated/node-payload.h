@@ -30,6 +30,14 @@ enum class Abi : uint16_t {
   Cdecl, Stdcall, ZomNative
 };
 
+enum class CoreIntrinsicRole : uint8_t {
+  None, TaskSpawn, TaskJoin
+};
+
+enum class FunctionBodyForm : uint8_t {
+  Block, Semicolon
+};
+
 enum class WhereBoundKind : uint8_t {
   Implements
 };
@@ -550,13 +558,15 @@ constexpr uint32_t kWhereClausePayloadWordCount = 2;
 constexpr uint32_t kWhereClausePredsFirstWord = 0;
 constexpr uint32_t kWhereClausePredsSizeWord = 1;
 
-constexpr uint32_t kFunctionDeclPayloadWordCount = 6;
+constexpr uint32_t kFunctionDeclPayloadWordCount = 8;
 constexpr uint32_t kFunctionDeclNameWord = 0;
 constexpr uint32_t kFunctionDeclParamsIdWord = 1;
 constexpr uint32_t kFunctionDeclTypeParamsIdWord = 2;
 constexpr uint32_t kFunctionDeclRetTyWord = 3;
 constexpr uint32_t kFunctionDeclRaisesTyWord = 4;
 constexpr uint32_t kFunctionDeclBodyWord = 5;
+constexpr uint32_t kFunctionDeclBodyFormWord = 6;
+constexpr uint32_t kFunctionDeclIntrinsicRoleWord = 7;
 
 constexpr uint32_t kClassDeclPayloadWordCount = 4;
 constexpr uint32_t kClassDeclNameWord = 0;

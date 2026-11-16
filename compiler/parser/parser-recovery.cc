@@ -825,8 +825,13 @@ Parser::Impl::SourceElementParseResult Parser::Impl::parseSourceElement(
         tokenAt(result.boundary.start).getLocation());
     return result;
   }
+  ast::CoreIntrinsicRole intrinsicRole = ast::CoreIntrinsicRole::None;
+  if (result.boundary.kind == ast::SyntaxKind::FunctionDecl &&
+      result.boundary.start < result.boundary.nodeStart) {
+    intrinsicRole = normalizeIntrinsicAttribute(result.boundary.start, result.boundary.nodeStart);
+  }
   result.node = parseSourceElementOfKind(builder, result.boundary.nodeStart, result.boundary.end,
-                                         result.boundary.kind, elementContext);
+                                         result.boundary.kind, elementContext, intrinsicRole);
   return result;
 }
 
@@ -852,7 +857,8 @@ void Parser::Impl::conditionRangeAfterKeyword(size_t start, size_t end, size_t& 
 
 ast::NodeId Parser::Impl::parseSourceElementOfKind(ParserSyntaxFactory& builder, size_t start,
                                                    size_t end, ast::SyntaxKind kind,
-                                                   SourceElementContext elementContext) const {
+                                                   SourceElementContext elementContext,
+                                                   ast::CoreIntrinsicRole intrinsicRole) const {
   if (start >= end) { return ast::NodeId(); }
 
   const bool moduleItemOnly =
@@ -873,7 +879,7 @@ ast::NodeId Parser::Impl::parseSourceElementOfKind(ParserSyntaxFactory& builder,
     case ast::SyntaxKind::LetStmt:
       return parseLetStatement(builder, start, end);
     case ast::SyntaxKind::FunctionDecl:
-      return parseFunctionDeclaration(builder, start, end);
+      return parseFunctionDeclaration(builder, start, end, false, intrinsicRole);
     case ast::SyntaxKind::ClassDecl:
     case ast::SyntaxKind::StructDecl:
     case ast::SyntaxKind::InterfaceDecl:

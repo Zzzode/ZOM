@@ -390,6 +390,71 @@ bool Parser::Impl::isUnavailableConditionalAttributePath(size_t start, size_t en
   return false;
 }
 
+ast::CoreIntrinsicRole Parser::Impl::normalizeIntrinsicAttribute(size_t attrStart,
+                                                                 size_t nodeStart) const {
+  ast::CoreIntrinsicRole resolved = ast::CoreIntrinsicRole::None;
+  size_t cursor = attrStart;
+  while (isOuterAttributeStart(cursor, nodeStart)) {
+    const size_t openBracket = cursor + 1;
+    const size_t closeBracket = findMatchingRightBracket(openBracket, nodeStart);
+    if (closeBracket >= nodeStart) { break; }
+
+    const size_t pathEnd = findAttributePathEnd(openBracket + 1, closeBracket);
+    const bool isIntrinsicPath = attributePathSegmentCount(openBracket + 1, pathEnd) == 2 &&
+                                 tokenAt(openBracket + 1).getValue() == "zom"_zc &&
+                                 kindAt(openBracket + 1) == ast::SyntaxKind::Identifier;
+    if (isIntrinsicPath) {
+      int segmentIndex = 0;
+      bool intrinsicName = true;
+      for (size_t index = openBracket + 1; index < pathEnd; ++index) {
+        if (!isAttributePathSegment(kindAt(index))) { continue; }
+        if (segmentIndex == 1 && tokenAt(index).getValue() != "intrinsic"_zc) {
+          intrinsicName = false;
+          break;
+        }
+        ++segmentIndex;
+      }
+      if (intrinsicName && segmentIndex == 2) {
+        if (resolved != ast::CoreIntrinsicRole::None) {
+          diagnosticEngine.report<diagnostics::DiagID::InvalidIntrinsicArgument>(
+              tokenAt(cursor).getLocation());
+        } else if (pathEnd >= closeBracket || kindAt(pathEnd) != ast::SyntaxKind::LeftParen) {
+          diagnosticEngine.report<diagnostics::DiagID::InvalidIntrinsicArgument>(
+              tokenAt(cursor).getLocation());
+        } else {
+          // The only admitted shape is exactly `( role = <identifier> )`
+          // inside the square brackets, so the identifier is followed by one
+          // RightParen and then the closing bracket.
+          const size_t key = pathEnd + 1;
+          const size_t op = key + 1;
+          const size_t value = key + 2;
+          const bool wellFormed =
+              value + 2 == closeBracket && kindAt(key) == ast::SyntaxKind::Identifier &&
+              tokenAt(key).getValue() == "role"_zc && kindAt(op) == ast::SyntaxKind::Equals &&
+              kindAt(value) == ast::SyntaxKind::Identifier &&
+              kindAt(value + 1) == ast::SyntaxKind::RightParen;
+          if (!wellFormed) {
+            diagnosticEngine.report<diagnostics::DiagID::InvalidIntrinsicArgument>(
+                tokenAt(cursor).getLocation());
+          } else {
+            const zc::StringPtr roleText = tokenAt(value).getValue();
+            if (roleText == "task_spawn"_zc) {
+              resolved = ast::CoreIntrinsicRole::TaskSpawn;
+            } else if (roleText == "task_join"_zc) {
+              resolved = ast::CoreIntrinsicRole::TaskJoin;
+            } else {
+              diagnosticEngine.report<diagnostics::DiagID::UnknownIntrinsicRole>(
+                  tokenAt(value).getLocation(), roleText);
+            }
+          }
+        }
+      }
+    }
+    cursor = closeBracket + 1;
+  }
+  return resolved;
+}
+
 ast::NodeId Parser::Impl::parseAttribute(ParserSyntaxFactory& builder, size_t start,
                                          size_t end) const {
   size_t cursor = start;
@@ -1989,7 +2054,8 @@ ast::NodeId Parser::Impl::parseExternVarDecl(ParserSyntaxFactory& builder, size_
 }
 
 ast::NodeId Parser::Impl::parseFunctionDeclaration(ParserSyntaxFactory& builder, size_t start,
-                                                   size_t end, bool isBlockFunction) const {
+                                                   size_t end, bool isBlockFunction,
+                                                   ast::CoreIntrinsicRole intrinsicRole) const {
   const FunctionDeclarationParts parts = parseFunctionDeclarationParts(start, end);
 
   // Resolve the optional where clause BEFORE parsing type parameters so the
@@ -2045,15 +2111,37 @@ ast::NodeId Parser::Impl::parseFunctionDeclaration(ParserSyntaxFactory& builder,
                                            builder.makeList(emptyParams.asPtr()), whereClause);
   }
   ast::NodeId body;
-  if (parts.bodyOpen < end) {
+  const bool hasBlockBody = parts.bodyOpen < end;
+  if (hasBlockBody) {
     body = parseBlock(builder, parts.bodyOpen, end);
   } else {
     zc::Vector<ast::NodeId> emptyBody;
     body = builder.makeBlockStmt(rangeFor(parts.headerEnd, parts.headerEnd),
                                  builder.makeList(emptyBody.asPtr()));
   }
-  return builder.makeFunctionDecl(rangeFor(start, end), name, params, typeParams, retTy, raisesTy,
-                                  body);
+  // An intrinsic must be a receiver-less body-less module function. Existing
+  // ZOM2089/ZOM2095 diagnostics keep their precedence for member placement and
+  // illegal receivers in other contexts.
+  if (intrinsicRole != ast::CoreIntrinsicRole::None) {
+    bool hasReceiver = false;
+    for (size_t index = parts.openParen + 1; index < parts.closeParen; ++index) {
+      if (kindAt(index) == ast::SyntaxKind::ThisKeyword) {
+        hasReceiver = true;
+        break;
+      }
+    }
+    if (hasBlockBody || hasReceiver || isBlockFunction) {
+      diagnosticEngine.report<diagnostics::DiagID::IntrinsicRequiresBodylessFunction>(
+          tokenAt(start).getLocation());
+      intrinsicRole = ast::CoreIntrinsicRole::None;
+    }
+  }
+  // Body form keeps `;` distinguishable from `{}` for the binder intrinsic
+  // association even when no intrinsic is present.
+  return builder.makeFunctionDecl(
+      rangeFor(start, end), name, params, typeParams, retTy, raisesTy, body,
+      hasBlockBody ? ast::FunctionBodyForm::Block : ast::FunctionBodyForm::Semicolon,
+      intrinsicRole);
 }
 
 ast::NodeId Parser::Impl::parseNamedTypeDeclaration(ParserSyntaxFactory& builder, size_t start,

@@ -4992,6 +4992,134 @@ ZC_TEST("ParserTest.RecoverableEventReplayCoversNormalizedAndMultilineSources") 
   }
 }
 
+ZC_TEST("ParserTest.IntrinsicRoleAttributesNormalizeToClosedEnum") {
+  struct Case {
+    zc::StringPtr role;
+    ast::CoreIntrinsicRole expected;
+  };
+  const Case cases[] = {
+      {"task_spawn"_zc, ast::CoreIntrinsicRole::TaskSpawn},
+      {"task_join"_zc, ast::CoreIntrinsicRole::TaskJoin},
+  };
+  for (const auto& testCase : cases) {
+    auto sourceManager = zc::heap<source::SourceManager>();
+    basic::LangOptions langOpts;
+    basic::StringPool stringPool;
+    auto bufferId =
+        sourceManager->addMemBufferCopy(zc::str("#[zom::intrinsic(role = ", testCase.role,
+                                                ")]\nfn __zom_intrinsic(handle: i64) -> i64;")
+                                            .asBytes(),
+                                        "test.zom");
+    Parser parser(*sourceManager, langOpts, stringPool, bufferId);
+
+    ZC_IF_SOME(root, parser.parse()) {
+      ZC_EXPECT(!parser.hasDiagnosticErrors());
+      const auto statements = topLevelStatements(root);
+      ZC_REQUIRE(statements.size() == 1);
+      const ast::Node& functionNode = root.node(statementItem(root, statements[0]));
+      ZC_REQUIRE(functionNode.kind == ast::SyntaxKind::FunctionDecl);
+      ZC_EXPECT(static_cast<ast::CoreIntrinsicRole>(
+                    functionNode.payload.words[ast::kFunctionDeclIntrinsicRoleWord]) ==
+                testCase.expected);
+      ZC_EXPECT(static_cast<ast::FunctionBodyForm>(
+                    functionNode.payload.words[ast::kFunctionDeclBodyFormWord]) ==
+                ast::FunctionBodyForm::Semicolon);
+    } else {
+      ZC_EXPECT(false, "a well-formed intrinsic declaration must parse");
+    }
+  }
+}
+
+ZC_TEST("ParserTest.BodylessFunctionWithoutIntrinsicKeepsNoneRole") {
+  auto sourceManager = zc::heap<source::SourceManager>();
+  basic::LangOptions langOpts;
+  basic::StringPool stringPool;
+  auto bufferId = sourceManager->addMemBufferCopy(
+      zc::str("fn ordinary(handle: i64) -> i64;").asBytes(), "test.zom");
+  Parser parser(*sourceManager, langOpts, stringPool, bufferId);
+
+  ZC_IF_SOME(root, parser.parse()) {
+    ZC_EXPECT(!parser.hasDiagnosticErrors());
+    const ast::Node& functionNode = root.node(statementItem(root, topLevelStatements(root)[0]));
+    ZC_EXPECT(static_cast<ast::CoreIntrinsicRole>(
+                  functionNode.payload.words[ast::kFunctionDeclIntrinsicRoleWord]) ==
+              ast::CoreIntrinsicRole::None);
+    ZC_EXPECT(static_cast<ast::FunctionBodyForm>(
+                  functionNode.payload.words[ast::kFunctionDeclBodyFormWord]) ==
+              ast::FunctionBodyForm::Semicolon);
+  } else {
+    ZC_EXPECT(false, "a body-less ordinary function must parse");
+  }
+}
+
+ZC_TEST("ParserTest.UnknownIntrinsicRoleRejected") {
+  const auto ids = parseAndCollectDiagnostics(
+      "#[zom::intrinsic(role = channel_send)]\nfn f(handle: i64) -> i64;"_zc);
+  size_t unknownRole = 0;
+  for (const auto id : ids) {
+    if (id == diagnostics::DiagID::UnknownIntrinsicRole) { ++unknownRole; }
+  }
+  ZC_EXPECT(unknownRole == 1);
+}
+
+ZC_TEST("ParserTest.MalformedIntrinsicArgumentsRejected") {
+  const zc::StringPtr malformed[] = {
+      "#[zom::intrinsic(task_spawn)]\nfn f(handle: i64) -> i64;"_zc,
+      "#[zom::intrinsic = task_spawn]\nfn f(handle: i64) -> i64;"_zc,
+      "#[zom::intrinsic(role = \"task_spawn\")]\nfn f(handle: i64) -> i64;"_zc,
+      "#[zom::intrinsic(role = 1)]\nfn f(handle: i64) -> i64;"_zc,
+      "#[zom::intrinsic()]\nfn f(handle: i64) -> i64;"_zc,
+      "#[zom::intrinsic]\nfn f(handle: i64) -> i64;"_zc,
+      "#[zom::intrinsic(role = task_spawn, role = task_join)]\n"
+      "fn f(handle: i64) -> i64;"_zc,
+  };
+  for (const auto& sourceText : malformed) {
+    const auto ids = parseAndCollectDiagnostics(sourceText);
+    size_t invalidArgument = 0;
+    for (const auto id : ids) {
+      if (id == diagnostics::DiagID::InvalidIntrinsicArgument) { ++invalidArgument; }
+    }
+    ZC_EXPECT(invalidArgument >= 1);
+  }
+}
+
+ZC_TEST("ParserTest.IntrinsicOnFunctionWithBodyRejected") {
+  const auto ids = parseAndCollectDiagnostics(
+      "#[zom::intrinsic(role = task_join)]\nfn f(handle: i64) -> i64 { return handle; }"_zc);
+  size_t wrongTarget = 0;
+  for (const auto id : ids) {
+    if (id == diagnostics::DiagID::IntrinsicRequiresBodylessFunction) { ++wrongTarget; }
+  }
+  ZC_EXPECT(wrongTarget == 1);
+}
+
+ZC_TEST("ParserTest.UnrelatedQualifiedAttributeStaysInert") {
+  auto sourceManager = zc::heap<source::SourceManager>();
+  basic::LangOptions langOpts;
+  basic::StringPool stringPool;
+  auto bufferId = sourceManager->addMemBufferCopy(
+      zc::str("#[zom::cold_something(flag = 1)]\nfn f(handle: i64) -> i64;").asBytes(), "test.zom");
+  Parser parser(*sourceManager, langOpts, stringPool, bufferId);
+
+  ZC_IF_SOME(root, parser.parse()) {
+    const ast::Node& functionNode = root.node(statementItem(root, topLevelStatements(root)[0]));
+    ZC_EXPECT(static_cast<ast::CoreIntrinsicRole>(
+                  functionNode.payload.words[ast::kFunctionDeclIntrinsicRoleWord]) ==
+              ast::CoreIntrinsicRole::None);
+    size_t intrinsicDiagnostics = 0;
+    for (const auto id : parser.diagnosticIds()) {
+      if (id == diagnostics::DiagID::UnknownIntrinsicRole ||
+          id == diagnostics::DiagID::InvalidIntrinsicArgument ||
+          id == diagnostics::DiagID::IntrinsicRequiresBodylessFunction) {
+        ++intrinsicDiagnostics;
+      }
+    }
+    ZC_EXPECT(intrinsicDiagnostics == 0);
+  } else {
+    ZC_EXPECT(false, "an inert qualified attribute must still parse");
+  }
+}
+
 }  // namespace parser_test
 }  // namespace parser
 }  // namespace compiler
