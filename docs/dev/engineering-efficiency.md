@@ -170,3 +170,27 @@ raised, not absorbed.
   Fix: the pre-gate sweep now enumerates all four channels; the reject package
   was re-aimed in place at the three-parameter arity wall (one ZOM4099, zero
   incidents, no artifact) per section 3.5 instead of being deleted.
+
+### 2026-11 — RFC 0066 declaration-level intrinsic channel (branch rfc0060-task-runtime)
+
+- **E5 — embedded architecture-gate markers drifted on a canonical codec change
+  and survived to the batch boundary.** G0c added the trailing
+  `Maybe<CoreIntrinsicRole> intrinsicRole` field to the canonical `OverloadHeader`,
+  which rewrote two admission conditions, the golden codec vector (one extra
+  none byte), and the domain SHA digest. The producer, verifier, golden
+  `ztest` vectors, and generator `--check`/`--self-test` tripwires were all
+  refreshed in that commit, but `scripts/check-identity-architecture.py` embeds
+  its own independent copies of the admission condition text, the golden codec
+  hex, the digest hex, and a self-test negative fixture built from the old
+  condition shape. None of those four markers plus the fixture were updated, so
+  both `--check` and `--self-test` went red on HEAD and stayed red through G0d.
+  They surfaced only at the G0e cross-layer `repo-lint`, the batch-boundary
+  gate. A one-minute local `python3 scripts/check-identity-architecture.py
+  --check` plus `--self-test` would have caught all five in the G0c change
+  itself. Fix: realigned the two admission markers, both golden hexes, and the
+  negative-fixture mutation strings to the current source; both modes are green
+  and the identity `ztest` binaries pass. Lesson for the next canonical-record
+  field: the blast radius of an `OverloadHeader` codec edit includes the
+  embedded markers in `check-identity-architecture.py`, not only the generator
+  schema and the golden `ztest`s — grep the new field name across `scripts/`
+  before calling the slice done.
