@@ -1,0 +1,4 @@
+section: "16 RFC 0066 declaration-level intrinsic attribute"
+covers_rule: "attr.genericMultiSeg, rejectInvalidIntrinsicAttribute"
+expected: "ACCEPT"
+notes: ["syntactically well-formed task_spawn intrinsic; checker rejects outside core with ZOM4137"]

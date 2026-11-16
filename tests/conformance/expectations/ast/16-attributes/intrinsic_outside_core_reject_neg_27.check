@@ -1,0 +1,8 @@
+// RUN: %zomc compile --dump-ast %corpus/16-attributes/intrinsic_outside_core_reject_neg_27.zom | %FileCheck %s
+
+// The attribute is syntactically well formed, so the parser retains the
+// normalized TaskSpawn role on the body-less FunctionDecl. The fail-closed
+// core component gate (ZOM4137) is a checker-stage rejection covered by the
+// diagnostics expectation, not a parse failure.
+// CHECK: FunctionDecl
+// CHECK-SAME: name="__zom_task_spawn" body_form=Semicolon intrinsic_role=TaskSpawn

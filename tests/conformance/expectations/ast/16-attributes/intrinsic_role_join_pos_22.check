@@ -1,0 +1,8 @@
+// RUN: %zomc compile --dump-ast %corpus/16-attributes/intrinsic_role_join_pos_22.zom | %FileCheck %s
+
+// RFC 0066: the task_join role normalizes to the TaskJoin enumerator on a
+// body-less FunctionDecl with the Semicolon body form.
+// CHECK: FunctionDecl
+// CHECK-SAME: name="__zom_task_join" body_form=Semicolon intrinsic_role=TaskJoin
+// CHECK: AttributePath
+// CHECK-SAME: segments=["zom", "intrinsic"]

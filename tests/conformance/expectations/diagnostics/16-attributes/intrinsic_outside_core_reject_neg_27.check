@@ -1,0 +1,7 @@
+// RUN: cd %corpus && ! %zomc compile --check 16-attributes/intrinsic_outside_core_reject_neg_27.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0066 D281: the component gate is fail-closed. Only the trusted Toolchain
+// Core crate may declare an intrinsic; a user package is source-rejected with
+// ZOM4137 and never reaches an internal invariant.
+// CHECK: Error [ZOM4137]:

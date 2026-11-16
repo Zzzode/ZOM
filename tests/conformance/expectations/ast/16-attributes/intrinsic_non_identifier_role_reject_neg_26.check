@@ -1,0 +1,5 @@
+// RUN: ! %zomc compile --dump-ast %corpus/16-attributes/intrinsic_non_identifier_role_reject_neg_26.zom 2>&1 | %FileCheck %s
+
+// RFC 0066: the role value must be an identifier; a numeric literal is not a
+// closed-role spelling and is rejected at parse time with ZOM2110.
+// CHECK: Error [ZOM2110]:

@@ -1,0 +1,9 @@
+// RUN: %zomc compile --dump-ast %corpus/16-attributes/intrinsic_role_spawn_pos_21.zom | %FileCheck %s
+
+// RFC 0066: a well-formed task_spawn intrinsic parses to a body-less
+// FunctionDecl carrying the normalized TaskSpawn role and the Semicolon body
+// form, with the zom::intrinsic attribute retained.
+// CHECK: FunctionDecl
+// CHECK-SAME: name="__zom_task_spawn" body_form=Semicolon intrinsic_role=TaskSpawn
+// CHECK: AttributePath
+// CHECK-SAME: segments=["zom", "intrinsic"]
