@@ -5093,6 +5093,21 @@ ZC_TEST("ParserTest.IntrinsicOnFunctionWithBodyRejected") {
   ZC_EXPECT(wrongTarget == 1);
 }
 
+ZC_TEST("ParserTest.TwoIntrinsicAttributesOnOneDeclarationRejected") {
+  // RFC 0066 D281: one declaration cannot claim two roles through two
+  // attributes either. The second attribute hits the already-resolved branch
+  // and the function keeps no intrinsic role, so the conflict can never reach
+  // the checker as a doubled declaration.
+  const auto ids = parseAndCollectDiagnostics(
+      "#[zom::intrinsic(role = task_spawn)]\n#[zom::intrinsic(role = task_join)]\n"
+      "fn f(handle: i64) -> i64;"_zc);
+  size_t invalidArgument = 0;
+  for (const auto id : ids) {
+    if (id == diagnostics::DiagID::InvalidIntrinsicArgument) { ++invalidArgument; }
+  }
+  ZC_EXPECT(invalidArgument >= 1);
+}
+
 ZC_TEST("ParserTest.UnrelatedQualifiedAttributeStaysInert") {
   auto sourceManager = zc::heap<source::SourceManager>();
   basic::LangOptions langOpts;

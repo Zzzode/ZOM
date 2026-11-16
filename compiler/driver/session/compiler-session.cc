@@ -3189,13 +3189,19 @@ bool CompilerSession::checkSources() {
     // with the explicit-only policy to discover Copy and Linear; those results
     // were temporary. Now all modules are re-checked with the real policy so
     // that coherence sees a uniform policy revision across every module.
+    //
+    // One session-scoped intrinsic role registry is shared by every module
+    // build so a role occupied in two different modules is a conflict rather
+    // than admitted independently by per-module tables.
+    checker::signature::IntrinsicRoleRegistry intrinsicRoleRegistry;
     for (const auto moduleIndex : checkerFactModuleIndices) {
       const auto& boundView = checkerModules[moduleIndex];
       ZC_IF_SOME(shapes, stagedMarkerShapes) {
         ZC_IF_SOME(policies, stagedMarkerPolicies) {
           auto signatureResult = checker::signature::SignatureFactsBuilder::build(
               checker::signature::SignatureFactsBuildInput{boundView, *impl->semanticTypeStore,
-                                                           shapes, policies, checkerAuthority});
+                                                           shapes, policies, checkerAuthority,
+                                                           &intrinsicRoleRegistry});
           if (signatureResult.is<checker::signature::SignatureFactsSourceRejected>()) {
             if (!impl->collectSemanticDiagnostics(
                     checker::projectSignatureSourceDiagnostics(

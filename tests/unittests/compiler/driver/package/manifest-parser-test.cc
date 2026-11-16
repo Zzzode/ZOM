@@ -14,11 +14,11 @@
 
 #include "compiler/driver/package/manifest-parser.h"
 
+#include "compiler/identity/crypto/sha256.h"
 #include "zc/core/encoding.h"
 #include "zc/core/string.h"
 #include "zc/core/vector.h"
 #include "zc/ztest/test.h"
-#include "compiler/identity/crypto/sha256.h"
 
 namespace zomlang::compiler::driver::package {
 namespace {
@@ -138,6 +138,12 @@ ZC_TEST("ManifestParser.ValidatesRequiredPackageScalars") {
   auto missing = parse("[package]\nname = \"geometry\"\nedition = \"2026\"\n"_zc);
   ZC_REQUIRE(missing.is<ManifestFailure>());
   ZC_EXPECT(missing.get<ManifestFailure>().issue() == ManifestIssue::MissingRequiredKey);
+
+  // RFC 0066 D281: a package without an edition key cannot reach the checker,
+  // so there is no default-allow edition an intrinsic could slip through.
+  auto missingEdition = parse("[package]\nname = \"geometry\"\nversion = \"0.1.0\"\n"_zc);
+  ZC_REQUIRE(missingEdition.is<ManifestFailure>());
+  ZC_EXPECT(missingEdition.get<ManifestFailure>().issue() == ManifestIssue::MissingRequiredKey);
 
   auto invalidName =
       parse("[package]\nname = \"bad/name\"\nversion = \"0.1.0\"\nedition = \"2026\"\n"_zc);

@@ -28,6 +28,7 @@
     {"diagnostic": "PackageTrustConfigurationInvalid", "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"},
     {"diagnostic": "PackageVcsSelectorEquivocation", "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"},
     {"diagnostic": "PackageRequirementIntroducedHere", "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"},
-    {"diagnostic": "PackageDependencyEdgeHere", "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"}
+    {"diagnostic": "PackageDependencyEdgeHere", "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"},
+    {"diagnostic": "IntrinsicRoleSignatureMismatch", "tracking": "docs/rfc/tracking/0066-declaration-level-task-intrinsics-review.md"}
   ]
 }

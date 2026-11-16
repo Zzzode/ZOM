@@ -16,6 +16,7 @@
 
 #include <cstdint>
 
+#include "compiler/ast/generated/node-payload.h"
 #include "compiler/ast/node-id.h"
 #include "compiler/binder/graph/parsed-module.h"
 #include "compiler/binder/metadata/binding-metadata.h"
@@ -23,6 +24,7 @@
 #include "compiler/diagnostics/core/diagnostic-ids.h"
 #include "compiler/identity/diagnostics/identity-invariant.h"
 #include "compiler/identity/semantic/context-fingerprint.h"
+#include "compiler/source/location.h"
 #include "compiler/type/semantic-type-data.h"
 #include "compiler/type/semantic-type-store.h"
 #include "zc/core/array.h"
@@ -218,6 +220,49 @@ struct ConstObjectField final {
   CanonicalConstValue value;
 };
 
+/// \brief Checker-side projection of a declared core intrinsic.
+///
+/// The role id is the only identity-bearing component and the only part that
+/// enters the canonical header; the source location stays here for diagnostic
+/// projection and never reaches a digest or canonical byte stream.
+struct IntrinsicDeclaration final {
+  ast::CoreIntrinsicRole role;
+  source::SourceRange attributeRange;
+};
+
+/// \brief Session-scoped occupancy table for the closed core intrinsic role
+/// set.
+///
+/// One table is shared by every module build in one checking pass, so a role
+/// occupied by declarations in two different modules is detected as a conflict
+/// rather than admitted independently by per-module tables. The checker owns
+/// no global state; the session creates one instance and threads it through the
+/// build inputs. Standalone single-module callers pass none and the builder
+/// uses a local table with the same contract.
+class IntrinsicRoleRegistry final {
+public:
+  IntrinsicRoleRegistry() = default;
+  ZC_DISALLOW_COPY_AND_MOVE(IntrinsicRoleRegistry);
+
+  /// \brief Records `owner` as the occupant of `role`.
+  /// \return The canonical id of the declaration that already occupied the
+  /// role, or none when this is the first occupant.
+  ZC_NODISCARD zc::Maybe<identity::DefId> occupy(ast::CoreIntrinsicRole role,
+                                                 identity::DefId owner) {
+    const auto ordinal = static_cast<size_t>(role);
+    // Slot 0 is the ast None value; the two task roles occupy slots 1 and 2.
+    if (ordinal == 0 || ordinal >= kRoleCount) { return zc::none; }
+    if (ownerByRole[ordinal] != zc::none) { return ownerByRole[ordinal]; }
+    ownerByRole[ordinal] = owner;
+    return zc::none;
+  }
+
+private:
+  static constexpr size_t kRoleCount = 3;
+  // Indexed by the ast enum ordinal; slot 0 (None) stays unused.
+  zc::Maybe<identity::DefId> ownerByRole[kRoleCount];
+};
+
 struct CallableSignature final {
   zc::Vector<GenericParameterSignature> genericParameters;
   zc::Maybe<ReceiverSignature> receiver;
@@ -225,6 +270,7 @@ struct CallableSignature final {
   identity::SemanticTypeId success;
   zc::Maybe<identity::SemanticTypeId> raises;
   zc::Maybe<ExternAbi> abi;
+  zc::Maybe<IntrinsicDeclaration> intrinsic;
 };
 
 struct NominalSignature final {
@@ -1057,7 +1103,11 @@ enum class SignatureSourceDiagnostic : uint16_t {
   PrimitiveTypeBoundUnsupported = 4130,
   MemberConstantSemanticsUnavailable = 4134,
   DestructuringBindingSemanticsUnavailable = 4135,
-  TypeExpressionSemanticsUnavailable = 4136
+  TypeExpressionSemanticsUnavailable = 4136,
+  // RFC 0066 declaration-level intrinsics.
+  IntrinsicDeclarationOutsideCore = 4137,
+  IntrinsicRoleSignatureMismatch = 4138,
+  IntrinsicRoleConflict = 4139
 };
 
 struct SignatureLiteralDisplayArg final {
@@ -1272,6 +1322,10 @@ struct SignatureFactsBuildInput final {
   const VerifiedMarkerShapeInventory& markerShapes;
   const VerifiedMarkerPolicyRegistry& markerPolicies;
   const CheckerIdentityAuthority& identities;
+  /// \brief Session-owned role occupancy registry shared across module builds.
+  /// Null for standalone single-module callers, which get a builder-local
+  /// table with the same per-module conflict contract.
+  IntrinsicRoleRegistry* intrinsicRoleRegistry = nullptr;
 };
 
 using SignatureFactsBuildResult = zc::OneOf<VerifiedSignatureFacts, SignatureFactsSourceRejected,

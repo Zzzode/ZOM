@@ -8972,6 +8972,20 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
       fieldInitializerNodes.add(node);
     });
   });
+  // Collect every node inside an attribute subtree (`#[...]`). Attribute
+  // arguments are a closed declarative vocabulary, not executable code: the
+  // binder does not resolve their identifiers and no downstream producer claims
+  // checked facts for them. Registering requirements on keyword arguments such
+  // as the `role = task_spawn` assignment would surface as a missing-fact
+  // invariant, so the whole subtree is excluded like a field initializer.
+  zc::Vector<ast::NodeId> attributeSubtreeNodes;
+  ast::visitTreePreOrder(
+      tree, tree.root(), [&](ast::NodeId attributeNode, const ast::Node& syntax) {
+        if (syntax.kind != ast::SyntaxKind::Attribute) { return; }
+        ast::visitTreePreOrder(tree, attributeNode, [&](ast::NodeId node, const ast::Node&) {
+          attributeSubtreeNodes.add(node);
+        });
+      });
   ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node& syntax) {
     if (failure != zc::none) return;
     const uint32_t ordinal = schemaPreorder++;
@@ -8984,6 +8998,9 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
     // key of every later node is derived from this dense preorder range.
     for (const auto fieldInitializer : fieldInitializerNodes) {
       if (fieldInitializer == node) { return; }
+    }
+    for (const auto attributeNode : attributeSubtreeNodes) {
+      if (attributeNode == node) { return; }
     }
     // EnumPattern nodes inside match arms are skipped by the bodyNode check
     // below (match-arm patterns are covered by the arm's exhaustiveness fact),
