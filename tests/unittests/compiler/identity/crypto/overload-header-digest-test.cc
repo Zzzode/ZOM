@@ -33,10 +33,10 @@ OverloadHeader header(zc::StringPtr name) {
   zc::Vector<CanonicalCallableParameter> parameters;
   zc::Maybe<zc::Vector<CanonicalHeaderTypeSyntax>> raises;
   zc::Maybe<ExternalAbi> externalAbi;
-  auto value = OverloadHeader::from(
-      CallableHeaderKind::Function, declaredName(name), zc::mv(receiver), zc::mv(generics),
-      zc::mv(obligations), zc::mv(parameters), CanonicalCallableResult::unit(), zc::mv(raises),
-      zc::mv(externalAbi));
+  auto value = OverloadHeader::from(CallableHeaderKind::Function, declaredName(name),
+                                    zc::mv(receiver), zc::mv(generics), zc::mv(obligations),
+                                    zc::mv(parameters), CanonicalCallableResult::unit(),
+                                    zc::mv(raises), zc::mv(externalAbi), zc::none);
   ZC_IF_SOME(admitted, value) { return zc::mv(admitted); }
   ZC_FAIL_REQUIRE("valid overload digest test header was rejected");
 }
@@ -45,8 +45,11 @@ OverloadHeader header(zc::StringPtr name) {
 
 ZC_TEST("OverloadHeaderDigest passes the exact domain SHA and raw codec vector") {
   auto value = OverloadHeaderDigest::compute(header("f"_zc));
+  // RFC 0066 appends the trailing intrinsic-role presence byte; the SHA-256
+  // digest therefore changes wholesale even though the encoded prefix only
+  // gains one 0x00 byte.
   ZC_EXPECT(zc::encodeHex(value.bytes()) ==
-            "311a7707c91317c488448e3f407308246bc6ad8f627e73a019a9303a83ff1f2d"_zc);
+            "67794c5dc848190537d3a4dce0054cecc0a39a93d7a6c51433bf127d7521b0ff"_zc);
   ZC_EXPECT(value.bytes().size() == 32);
   ZC_EXPECT(value.encode().asPtr() == value.bytes());
   ZC_EXPECT(value.clone() == value);

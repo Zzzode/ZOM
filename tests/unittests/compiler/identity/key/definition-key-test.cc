@@ -165,7 +165,7 @@ OverloadHeader overloadHeader(CallableHeaderKind kind, zc::StringPtr text) {
   zc::Maybe<ExternalAbi> externalAbi;
   auto value = OverloadHeader::from(kind, declaredName(text), zc::mv(receiver), zc::mv(generics),
                                     zc::mv(obligations), zc::mv(parameters), zc::mv(result),
-                                    zc::mv(raises), zc::mv(externalAbi));
+                                    zc::mv(raises), zc::mv(externalAbi), zc::none);
   ZC_IF_SOME(admitted, value) { return zc::mv(admitted); }
   ZC_FAIL_REQUIRE("valid canonical overload header was rejected");
 }

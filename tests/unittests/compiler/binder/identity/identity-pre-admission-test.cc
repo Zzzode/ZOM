@@ -178,7 +178,7 @@ identity::OverloadHeaderAuthority overloadAuthority(zc::StringPtr functionName =
       identity::CallableHeaderKind::Function,
       requireScalar<identity::DeclaredDefinitionName>(functionName), zc::mv(receiver),
       zc::mv(generics), zc::mv(obligations), zc::mv(parameters),
-      identity::CanonicalCallableResult::unit(), zc::mv(raises), zc::mv(abi));
+      identity::CanonicalCallableResult::unit(), zc::mv(raises), zc::mv(abi), zc::none);
   ZC_IF_SOME(admitted, header) { return identity::OverloadHeaderAuthority::from(zc::mv(admitted)); }
   ZC_FAIL_REQUIRE("invalid overload authority fixture");
 }

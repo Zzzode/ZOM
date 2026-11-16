@@ -14,10 +14,10 @@
 
 #include "compiler/identity/canonical/overload-header.h"
 
-#include "zc/core/debug.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/identity/canonical/overload-header-data.h"
+#include "zc/core/debug.h"
 
 namespace zomlang::compiler::identity {
 namespace detail = canonical_overload_header_detail;
@@ -280,26 +280,27 @@ zc::Array<uint8_t> CanonicalCallableParameter::encode() const {
   return encoder.finish();
 }
 
-OverloadHeader::OverloadHeader(
-    zc::Own<detail::CanonicalOverloadHeaderData>&& value) noexcept
+OverloadHeader::OverloadHeader(zc::Own<detail::CanonicalOverloadHeaderData>&& value) noexcept
     : impl(zc::mv(value)) {}
 OverloadHeader::~OverloadHeader() noexcept(false) = default;
 OverloadHeader::OverloadHeader(OverloadHeader&&) noexcept = default;
-OverloadHeader& OverloadHeader::operator=(OverloadHeader&&) noexcept =
-    default;
+OverloadHeader& OverloadHeader::operator=(OverloadHeader&&) noexcept = default;
 
 zc::Maybe<OverloadHeader> OverloadHeader::from(
     CallableHeaderKind callableKind, DeclaredDefinitionName&& name,
     zc::Maybe<ReceiverShape>&& receiver, zc::Vector<CanonicalGenericParameter>&& genericParameters,
     zc::Vector<CanonicalBoundObligation>&& obligations,
     zc::Vector<CanonicalCallableParameter>&& parameters, CanonicalCallableResult&& result,
-    zc::Maybe<zc::Vector<CanonicalHeaderTypeSyntax>>&& raises,
-    zc::Maybe<ExternalAbi>&& externalAbi) {
+    zc::Maybe<zc::Vector<CanonicalHeaderTypeSyntax>>&& raises, zc::Maybe<ExternalAbi>&& externalAbi,
+    zc::Maybe<CoreIntrinsicRole>&& intrinsicRole) {
   if (!isCanonicalHeaderValue(callableKind)) { return zc::none; }
   ZC_IF_SOME(value, receiver) {
     if (!isCanonicalHeaderValue(value)) { return zc::none; }
   }
   ZC_IF_SOME(value, externalAbi) {
+    if (!isCanonicalHeaderValue(value)) { return zc::none; }
+  }
+  ZC_IF_SOME(value, intrinsicRole) {
     if (!isCanonicalHeaderValue(value)) { return zc::none; }
   }
   ZC_IF_SOME(values, raises) {
@@ -314,8 +315,11 @@ zc::Maybe<OverloadHeader> OverloadHeader::from(
   if (callableKind == CallableHeaderKind::Function) {
     if (receiver != zc::none || constructorResult) { return zc::none; }
   } else if (callableKind == CallableHeaderKind::Method) {
-    if (constructorResult || externalAbi != zc::none) { return zc::none; }
-  } else if (receiver != zc::none || externalAbi != zc::none || !constructorResult) {
+    if (constructorResult || externalAbi != zc::none || intrinsicRole != zc::none) {
+      return zc::none;
+    }
+  } else if (receiver != zc::none || externalAbi != zc::none || intrinsicRole != zc::none ||
+             !constructorResult) {
     return zc::none;
   }
 
@@ -324,7 +328,7 @@ zc::Maybe<OverloadHeader> OverloadHeader::from(
       zc::heap<detail::CanonicalOverloadHeaderData>(detail::CanonicalOverloadHeaderData{
           callableKind, zc::mv(name), zc::mv(receiver), zc::mv(genericParameters),
           zc::mv(obligations), zc::mv(parameters), zc::mv(result), zc::mv(raises),
-          zc::mv(externalAbi)}));
+          zc::mv(externalAbi), zc::mv(intrinsicRole)}));
 }
 
 OverloadHeader OverloadHeader::clone() const {
@@ -344,16 +348,16 @@ OverloadHeader OverloadHeader::clone() const {
   }
   zc::Maybe<ExternalAbi> externalAbi;
   ZC_IF_SOME(value, impl->externalAbi) { externalAbi = value; }
+  zc::Maybe<CoreIntrinsicRole> intrinsicRole;
+  ZC_IF_SOME(value, impl->intrinsicRole) { intrinsicRole = value; }
   auto cloned = from(impl->callableKind, impl->name.clone(), zc::mv(receiver), zc::mv(generics),
                      zc::mv(obligations), zc::mv(parameters), impl->result.clone(), zc::mv(raises),
-                     zc::mv(externalAbi));
+                     zc::mv(externalAbi), zc::mv(intrinsicRole));
   ZC_IF_SOME(value, cloned) { return zc::mv(value); }
   ZC_UNREACHABLE
 }
 
-CallableHeaderKind OverloadHeader::callableKind() const noexcept {
-  return impl->callableKind;
-}
+CallableHeaderKind OverloadHeader::callableKind() const noexcept { return impl->callableKind; }
 
 zc::StringPtr OverloadHeader::name() const noexcept { return impl->name.text(); }
 
@@ -362,8 +366,7 @@ zc::Maybe<ReceiverShape> OverloadHeader::receiver() const noexcept {
   return zc::none;
 }
 
-zc::ArrayPtr<const CanonicalGenericParameter> OverloadHeader::genericParameters()
-    const noexcept {
+zc::ArrayPtr<const CanonicalGenericParameter> OverloadHeader::genericParameters() const noexcept {
   return impl->genericParameters.asPtr();
 }
 
@@ -371,23 +374,24 @@ zc::ArrayPtr<const CanonicalBoundObligation> OverloadHeader::obligations() const
   return impl->obligations.asPtr();
 }
 
-zc::ArrayPtr<const CanonicalCallableParameter> OverloadHeader::parameters()
-    const noexcept {
+zc::ArrayPtr<const CanonicalCallableParameter> OverloadHeader::parameters() const noexcept {
   return impl->parameters.asPtr();
 }
 
-const CanonicalCallableResult& OverloadHeader::result() const noexcept {
-  return impl->result;
-}
+const CanonicalCallableResult& OverloadHeader::result() const noexcept { return impl->result; }
 
-zc::Maybe<zc::ArrayPtr<const CanonicalHeaderTypeSyntax>> OverloadHeader::raises()
-    const noexcept {
+zc::Maybe<zc::ArrayPtr<const CanonicalHeaderTypeSyntax>> OverloadHeader::raises() const noexcept {
   ZC_IF_SOME(values, impl->raises) { return values.asPtr(); }
   return zc::none;
 }
 
 zc::Maybe<ExternalAbi> OverloadHeader::externalAbi() const noexcept {
   ZC_IF_SOME(value, impl->externalAbi) { return value; }
+  return zc::none;
+}
+
+zc::Maybe<CoreIntrinsicRole> OverloadHeader::intrinsicRole() const noexcept {
+  ZC_IF_SOME(value, impl->intrinsicRole) { return value; }
   return zc::none;
 }
 
@@ -411,6 +415,12 @@ void OverloadHeader::encode(CanonicalEncoder& encoder) const {
     encoder.encodeNone();
   }
   ZC_IF_SOME(value, impl->externalAbi) {
+    encoder.encodeSome();
+    encoder.encodeUint8(static_cast<uint8_t>(value));
+  } else {
+    encoder.encodeNone();
+  }
+  ZC_IF_SOME(value, impl->intrinsicRole) {
     encoder.encodeSome();
     encoder.encodeUint8(static_cast<uint8_t>(value));
   } else {

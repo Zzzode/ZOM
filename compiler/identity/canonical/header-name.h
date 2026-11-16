@@ -16,10 +16,10 @@
 
 #include <cstdint>
 
+#include "compiler/identity/canonical/canonical-scalar.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/vector.h"
-#include "compiler/identity/canonical/canonical-scalar.h"
 
 namespace zomlang::compiler::identity {
 
@@ -35,6 +35,8 @@ namespace canonical_header_schema_detail {
   inline constexpr uint8_t ReceiverShape_##valueName = tag;
 #define ZOM_CANONICAL_HEADER_ENUM_VALUE_ExternalAbi(valueName, tag) \
   inline constexpr uint8_t ExternalAbi_##valueName = tag;
+#define ZOM_CANONICAL_HEADER_ENUM_VALUE_CoreIntrinsicRole(valueName, tag) \
+  inline constexpr uint8_t CoreIntrinsicRole_##valueName = tag;
 #define ZOM_CANONICAL_HEADER_ENUM_VALUE_PredefinedTypeKind(valueName, tag) \
   inline constexpr uint8_t PredefinedTypeKind_##valueName = tag;
 #define ZOM_CANONICAL_HEADER_ENUM_VALUE_ReferenceMutability(valueName, tag) \
@@ -56,6 +58,7 @@ namespace canonical_header_schema_detail {
 #undef ZOM_CANONICAL_HEADER_ENUM_VALUE_ReferenceMutability
 #undef ZOM_CANONICAL_HEADER_ENUM_VALUE_PredefinedTypeKind
 #undef ZOM_CANONICAL_HEADER_ENUM_VALUE_ExternalAbi
+#undef ZOM_CANONICAL_HEADER_ENUM_VALUE_CoreIntrinsicRole
 #undef ZOM_CANONICAL_HEADER_ENUM_VALUE_ReceiverShape
 #undef ZOM_CANONICAL_HEADER_ENUM_VALUE_CallableHeaderKind
 #undef ZOM_CANONICAL_HEADER_ENUM_VALUE
@@ -77,6 +80,11 @@ enum class ExternalAbi : uint8_t {
   Cdecl = canonical_header_schema_detail::ExternalAbi_Cdecl,
   Stdcall = canonical_header_schema_detail::ExternalAbi_Stdcall,
   ZomNative = canonical_header_schema_detail::ExternalAbi_ZomNative
+};
+
+enum class CoreIntrinsicRole : uint8_t {
+  TaskSpawn = canonical_header_schema_detail::CoreIntrinsicRole_TaskSpawn,
+  TaskJoin = canonical_header_schema_detail::CoreIntrinsicRole_TaskJoin
 };
 
 enum class PredefinedTypeKind : uint8_t {
@@ -118,6 +126,7 @@ enum class CanonicalNameRootKind : uint8_t {
 ZC_NODISCARD bool isCanonicalHeaderValue(CallableHeaderKind value) noexcept;
 ZC_NODISCARD bool isCanonicalHeaderValue(ReceiverShape value) noexcept;
 ZC_NODISCARD bool isCanonicalHeaderValue(ExternalAbi value) noexcept;
+ZC_NODISCARD bool isCanonicalHeaderValue(CoreIntrinsicRole value) noexcept;
 ZC_NODISCARD bool isCanonicalHeaderValue(PredefinedTypeKind value) noexcept;
 ZC_NODISCARD bool isCanonicalHeaderValue(ReferenceMutability value) noexcept;
 ZC_NODISCARD bool isCanonicalHeaderValue(RawPointerMutability value) noexcept;
