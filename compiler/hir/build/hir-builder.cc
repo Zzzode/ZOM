@@ -7580,15 +7580,17 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    registries, ordinal + 2);
             }
             // The pure aggregate field-return and by-value aggregate-call
-            // native slices admit i32 stored fields only; every other element
-            // type keeps the owning definition on the per-definition capability
-            // drain (ZOM4099). The whole-aggregate return and the field-
-            // overwrite arms accept a mixed-type aggregate through their own
-            // construction and are not restricted here.
+            // native slices admit i32 and i64 stored fields; every other
+            // element type keeps the owning definition on the per-definition
+            // capability drain (ZOM4099). The whole-aggregate return and the
+            // field-overwrite arms accept a mixed-type aggregate through their
+            // own construction and are not restricted here.
             if ((shape.returnsLocalField && shape.localWrites.size == 0) ||
                 shape.returnsDirectAggregateCall) {
               for (const auto& sourceElement : sourceAggregate.elements) {
                 if (!isI32SemanticType(checkedModule.semanticTypes(),
+                                       sourceElement.destinationType) &&
+                    !isI64SemanticType(checkedModule.semanticTypes(),
                                        sourceElement.destinationType)) {
                   return rejectHirCapability<HirModuleCandidate>(
                       definition.definition, registries,

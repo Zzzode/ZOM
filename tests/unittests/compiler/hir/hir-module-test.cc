@@ -6772,5 +6772,89 @@ ZC_TEST("HIR pipeline drains a diamond whose late-init condition reads the targe
   ZC_EXPECT(session.getVerifiedHirModules().size() == 0);
 }
 
+// A generic nominal instantiation lowers to the same opaque HIR aggregate and
+// field-projection pools as a closed nominal; the instantiation rides the
+// semantic type ids and needs no generic-specific node. This is the HIR-layer
+// acceptance contract for generic nominal body instantiation.
+ZC_TEST("HIR pipeline lowers a generic nominal aggregate field projection") {
+  HirPipelineFixture fixture(
+      "class Task<T> { handle: i64, }\n"
+      "fn entry() -> i64 { let task: Task<i64> = Task<i64> { handle: 7 }; "
+      "return task.handle; }"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.functions().size() == 1);
+  ZC_REQUIRE(module.locals().size() == 1);
+  ZC_REQUIRE(module.aggregates().size() == 1);
+  ZC_REQUIRE(module.localFieldProjections().size() == 1);
+  const auto& function = module.functions()[0];
+  const auto& local = module.locals()[0];
+  const auto& aggregate = module.aggregates()[0];
+  const auto& projection = module.localFieldProjections()[0];
+  ZC_EXPECT(local.initializer == aggregate.node);
+  ZC_EXPECT(aggregate.type == local.type);
+  ZC_EXPECT(projection.receiverType == local.type);
+  ZC_EXPECT(projection.type == function.resultType);
+  ZC_EXPECT(projection.category == HirValueCategory::Place);
+  ZC_REQUIRE(aggregate.elements.size() == 1);
+  ZC_EXPECT(aggregate.elements[0].type == function.resultType);
+  ZC_EXPECT(aggregate.elements[0].value.tag() ==
+            checker::signature::CanonicalConstValueTag::Integer);
+  // The full pipeline stays green, so the i64 carrier widening reaches native.
+  ZC_REQUIRE(fixture.compilerSession().getOwnershipCheckedMirModules().size() == 1);
+}
+
+// A non-integer aggregate field keeps its HIR capability drain after the i64
+// carrier widening; the checker accepts the f64 literal, so this proves the
+// rejection originates in the HIR field-return carrier gate, not the checker.
+ZC_TEST("HIR pipeline drains a generic nominal with an f64 field as unsupported") {
+  identity::SemanticContextFactory contextFactory;
+  basic::LangOptions languageOptions;
+  basic::CompilerOptions compilerOptions;
+  driver::CompilerSession session(contextFactory, languageOptions, compilerOptions);
+  bool checked = HirPipelineFixture::prepareCheckedSession(
+      session,
+      "struct BoxF { handle: f64, }\n"
+      "fn entry() -> f64 { let box = BoxF { handle: 7.0 }; return box.handle; }"_zc);
+  ZC_EXPECT(!checked);
+  ZC_EXPECT(session.hasDiagnosticErrors());
+  ZC_EXPECT(session.getVerifiedHirModules().size() == 0);
+}
+
+// A non-literal aggregate element keeps its checker pre-pass drain: identifier
+// node-type facts are main-loop productions, so the struct-literal pre-pass
+// rejects the shape before any HIR literal-fact contract is reached.
+ZC_TEST("HIR pipeline drains a non-literal aggregate element in the checker pre-pass") {
+  identity::SemanticContextFactory contextFactory;
+  basic::LangOptions languageOptions;
+  basic::CompilerOptions compilerOptions;
+  driver::CompilerSession session(contextFactory, languageOptions, compilerOptions);
+  bool checked = HirPipelineFixture::prepareCheckedSession(
+      session,
+      "struct Box64 { handle: i64, }\n"
+      "fn entry() -> i64 { let value: i64 = 7; let box = Box64 { handle: value }; "
+      "return box.handle; }"_zc);
+  ZC_EXPECT(!checked);
+  ZC_EXPECT(session.hasDiagnosticErrors());
+  ZC_EXPECT(session.getVerifiedHirModules().size() == 0);
+}
+
+// A generic method call on an instantiated nominal keeps its method-capability
+// drain; the generic nominal value flows, but generic method receivers remain
+// outside this slice.
+ZC_TEST("HIR pipeline drains a generic method call on an instantiated nominal") {
+  identity::SemanticContextFactory contextFactory;
+  basic::LangOptions languageOptions;
+  basic::CompilerOptions compilerOptions;
+  driver::CompilerSession session(contextFactory, languageOptions, compilerOptions);
+  bool checked = HirPipelineFixture::prepareCheckedSession(
+      session,
+      "class Task<T> { handle: i64, fn get(this) -> i64 { return this.handle; } }\n"
+      "fn entry() -> i64 { let task: Task<i64> = Task<i64> { handle: 7 }; "
+      "return task.get(); }"_zc);
+  ZC_EXPECT(!checked);
+  ZC_EXPECT(session.hasDiagnosticErrors());
+  ZC_EXPECT(session.getVerifiedHirModules().size() == 0);
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::hir

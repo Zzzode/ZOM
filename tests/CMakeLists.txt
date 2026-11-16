@@ -553,6 +553,8 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/aggregate-consumer/Zom.toml::aggregate_consumer::aggregate_consumer::42"
       --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/generic-i64-aggregate-consumer/Zom.toml::generic_i64_aggregate_consumer::generic_i64_aggregate_consumer::7"
+      --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/multifield-aggregate-consumer/Zom.toml::multifield_aggregate_consumer::multifield_aggregate_consumer::40"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/scalar-local-call-consumer/Zom.toml::scalar_local_call_consumer::scalar_local_call_consumer::42"

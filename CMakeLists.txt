@@ -2,6 +2,13 @@ cmake_minimum_required(VERSION 3.25.0)
 
 project("ZOM" C CXX)
 
+# Assembly is used by the freestanding runtime entry and task trampoline on
+# Linux x86-64. Enable it at the top level (rather than inside runtime/) so any
+# directory, including the privileged tests, can add .S sources to a target.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$")
+  enable_language(ASM)
+endif()
+
 include(GNUInstallDirs)
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)

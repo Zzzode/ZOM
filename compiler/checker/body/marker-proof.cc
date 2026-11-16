@@ -7,9 +7,10 @@
 
 #include <cstdint>
 
-#include "zc/core/array.h"
 #include "compiler/checker/body/body-checker.h"
+#include "compiler/checker/facts/nominal-substitution.h"
 #include "compiler/driver/core/marker-authority.h"
+#include "zc/core/array.h"
 
 namespace zomlang::compiler::checker::marker {
 namespace {
@@ -93,16 +94,12 @@ zc::Maybe<const SemanticSignature&> localSignature(
   return zc::none;
 }
 
-struct TypeSubstitution final {
-  identity::GenericParameterKey parameter;
-  identity::SemanticTypeId argument;
-};
-
 class ComponentTypeRebuilder final {
 public:
-  ComponentTypeRebuilder(const type::SemanticTypeStore& semanticTypes,
-                         SemanticTypeInterningCapability& componentInterner,
-                         zc::ArrayPtr<const TypeSubstitution> substitutions) noexcept
+  ComponentTypeRebuilder(
+      const type::SemanticTypeStore& semanticTypes,
+      SemanticTypeInterningCapability& componentInterner,
+      zc::ArrayPtr<const type::semantic::TypeSubstitution> substitutions) noexcept
       : semanticTypes(semanticTypes),
         componentInterner(componentInterner),
         substitutions(substitutions) {}
@@ -303,7 +300,7 @@ private:
 
   const type::SemanticTypeStore& semanticTypes;
   SemanticTypeInterningCapability& componentInterner;
-  zc::ArrayPtr<const TypeSubstitution> substitutions;
+  zc::ArrayPtr<const type::semantic::TypeSubstitution> substitutions;
 };
 
 }  // namespace
@@ -442,47 +439,6 @@ struct MarkerProofEngine::Impl final {
     return zc::none;
   }
 
-  zc::Maybe<const identity::DefinitionKey&> definitionKey(identity::DefId definition) const {
-    auto entry = identities.definition(definition);
-    ZC_IF_SOME(value, entry) { return value.key(); }
-    return zc::none;
-  }
-
-  bool genericSubstitutions(identity::DefId definition,
-                            const signature::NominalSignature& nominalSignature,
-                            const type::semantic::NominalTypeData& subject,
-                            zc::Vector<TypeSubstitution>& output) const {
-    if (nominalSignature.genericParameters.size() != subject.arguments.size()) return false;
-    auto ownerKey = definitionKey(definition);
-    if (ownerKey == zc::none) return false;
-    for (size_t index = 0; index < nominalSignature.genericParameters.size(); ++index) {
-      const auto& generic = nominalSignature.genericParameters[index];
-      if (generic.index != index) return false;
-      for (size_t previous = 0; previous < index; ++previous) {
-        if (nominalSignature.genericParameters[previous].parameter == generic.parameter) {
-          return false;
-        }
-      }
-      auto parameter = identities.genericParameter(generic.parameter);
-      if (parameter == zc::none) return false;
-      ZC_IF_SOME(value, parameter) {
-        const auto& record = value.record();
-        auto owner = record.owner().definitionKey();
-        if (record.kind() != identity::GenericParameterKind::Type || record.ordinal() != index ||
-            owner == zc::none) {
-          return false;
-        }
-        bool matchesOwner = false;
-        ZC_IF_SOME(key, owner) {
-          ZC_IF_SOME(expected, ownerKey) { matchesOwner = key == expected; }
-        }
-        if (!matchesOwner) return false;
-      }
-      output.add(TypeSubstitution{generic.parameter.clone(), subject.arguments[index]});
-    }
-    return true;
-  }
-
   MarkerProofResult resolveComponent(identity::DefId marker, identity::SemanticTypeId type,
                                      MarkerComponentStep&& step, zc::Vector<MarkerFactKey>& active,
                                      zc::Vector<MarkerComponentEvidence>& components) {
@@ -603,8 +559,9 @@ struct MarkerProofEngine::Impl final {
             }
           }
         }
-        zc::Vector<TypeSubstitution> substitutions;
-        if (!genericSubstitutions(definition, nominalSignature, nominalType, substitutions)) {
+        zc::Vector<type::semantic::TypeSubstitution> substitutions;
+        if (!signature::nominalTypeSubstitutions(identities, definition, nominalSignature,
+                                                 nominalType, substitutions)) {
           return reject(localSignatures.module(), marker, CheckerInvariantKind::InvalidFact);
         }
         ComponentTypeRebuilder rebuilder(semanticTypes, componentInterner, substitutions.asPtr());

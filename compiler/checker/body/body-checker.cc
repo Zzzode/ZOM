@@ -11,6 +11,7 @@
 #include "compiler/ast/generated/node-traverse.h"
 #include "compiler/binder/metadata/definition-inventory.h"
 #include "compiler/checker/body/marker-proof.h"
+#include "compiler/checker/facts/nominal-substitution.h"
 #include "compiler/checker/facts/scalar-literal-facts.h"
 #include "compiler/checker/inference/inference-recovery-context.h"
 #include "compiler/checker/operator-kind.h"
@@ -1810,18 +1811,26 @@ struct NominalFieldShape final {
   bool mutableField;
 };
 
+/// \brief Builds the zero-argument nominal data naming a closed nominal
+/// definition. Used by the `this` and destructor field shapes, whose method
+/// and destructor receivers stay on the closed-nominal capability rails.
+type::semantic::NominalTypeData closedNominalData(identity::DefId definition) {
+  return type::semantic::NominalTypeData{definition, zc::Vector<identity::SemanticTypeId>{}};
+}
+
 zc::Maybe<NominalFieldShape> nominalFieldShape(const BodyCheckingInput& input,
-                                               identity::DefId nominalDefinition,
+                                               const type::semantic::NominalTypeData& instantiated,
                                                zc::StringPtr propertyName) {
   zc::Maybe<identity::DefId> field;
+  const signature::NominalSignature* nominalSignature = nullptr;
   for (const auto& signature : input.signatureFacts.signatures()) {
-    if (signature.definition != nominalDefinition ||
+    if (signature.definition != instantiated.definition ||
         !signature.payload.variant().is<signature::NominalSignature>()) {
       continue;
     }
-    const auto& nominal = signature.payload.variant().get<signature::NominalSignature>();
-    if (nominal.genericParameters.size() != 0) return zc::none;
-    for (const auto candidate : nominal.fields) {
+    if (nominalSignature != nullptr) return zc::none;
+    nominalSignature = &signature.payload.variant().get<signature::NominalSignature>();
+    for (const auto candidate : nominalSignature->fields) {
       for (const auto& definition : input.boundModule.definitions().definitions()) {
         if (definition.definition != candidate || definition.record.name() != propertyName) {
           continue;
@@ -1831,7 +1840,7 @@ zc::Maybe<NominalFieldShape> nominalFieldShape(const BodyCheckingInput& input,
       }
     }
   }
-  if (field == zc::none) return zc::none;
+  if (field == zc::none || nominalSignature == nullptr) return zc::none;
 
   zc::Maybe<identity::SemanticTypeId> fieldType;
   bool fieldMutable = false;
@@ -1842,13 +1851,28 @@ zc::Maybe<NominalFieldShape> nominalFieldShape(const BodyCheckingInput& input,
       continue;
     }
     const auto& scope = signature.scope.variant().get<signature::MemberSignatureScope>();
-    if (scope.owner != nominalDefinition || fieldType != zc::none) return zc::none;
+    if (scope.owner != instantiated.definition || fieldType != zc::none) return zc::none;
     const auto& value = signature.payload.variant().get<signature::ValueSignature>();
     fieldType = value.type;
     fieldMutable = value.mutability == signature::Mutability::Mutable;
   }
   ZC_IF_SOME(definition, field) {
-    ZC_IF_SOME(type, fieldType) { return NominalFieldShape{definition, type, fieldMutable}; }
+    ZC_IF_SOME(declaredType, fieldType) {
+      // A closed nominal carries zero parameters and zero arguments, so the
+      // substitution list is empty and substituteType re-interns the declared
+      // field type to its original id. A generic instantiation maps each
+      // parameter positionally to its argument and yields the substituted type.
+      zc::Vector<type::semantic::TypeSubstitution> substitutions;
+      if (!signature::nominalTypeSubstitutions(input.identities, instantiated.definition,
+                                               *nominalSignature, instantiated, substitutions)) {
+        return zc::none;
+      }
+      auto substituted =
+          type::semantic::substituteType(input.semanticTypes, declaredType, substitutions.asPtr());
+      if (!substituted.template is<identity::SemanticTypeId>()) return zc::none;
+      return NominalFieldShape{definition, substituted.template get<identity::SemanticTypeId>(),
+                               fieldMutable};
+    }
   }
   return zc::none;
 }
@@ -2272,10 +2296,9 @@ zc::Maybe<OwnerLocalFieldShape> ownerLocalFieldShape(
   const auto& typeData = lookup.get<type::SemanticTypeLookup>().data();
   if (!typeData.is<type::semantic::NominalTypeData>()) return zc::none;
   const auto& nominalType = typeData.get<type::semantic::NominalTypeData>();
-  if (nominalType.arguments.size() != 0) return zc::none;
 
   auto field = nominalFieldShape(
-      input, nominalType.definition,
+      input, nominalType,
       tree.ident(ast::IdentId(member.payload.words[ast::kMemberExpressionPropertyWord])));
   if (field == zc::none) return zc::none;
   ZC_IF_SOME(local, binding) {
@@ -2330,10 +2353,9 @@ zc::Maybe<ParameterFieldShape> parameterFieldShape(
   const auto& typeData = lookup.get<type::SemanticTypeLookup>().data();
   if (!typeData.is<type::semantic::NominalTypeData>()) return zc::none;
   const auto& nominalType = typeData.get<type::semantic::NominalTypeData>();
-  if (nominalType.arguments.size() != 0) return zc::none;
 
   auto field = nominalFieldShape(
-      input, nominalType.definition,
+      input, nominalType,
       tree.ident(ast::IdentId(member.payload.words[ast::kMemberExpressionPropertyWord])));
   if (field == zc::none) return zc::none;
   (void)nodeTypes;
@@ -2535,7 +2557,7 @@ zc::Maybe<ThisReceiverFieldShape> thisReceiverFieldShape(const BodyCheckingInput
   if (receiver == zc::none) { return zc::none; }
 
   auto field = nominalFieldShape(
-      input, ZC_ASSERT_NONNULL(receiver).ownerDefinition,
+      input, closedNominalData(ZC_ASSERT_NONNULL(receiver).ownerDefinition),
       tree.ident(ast::IdentId(member.payload.words[ast::kMemberExpressionPropertyWord])));
   if (field == zc::none) { return zc::none; }
   return ThisReceiverFieldShape{ZC_ASSERT_NONNULL(receiver).receiverParameter,
@@ -2617,7 +2639,7 @@ zc::Maybe<DestructorFieldShape> destructorFieldShape(const BodyCheckingInput& in
   auto ownerDefinition = destructorOwnerDefinition(input, object);
   if (ownerDefinition == zc::none) { return zc::none; }
   auto field = nominalFieldShape(
-      input, ZC_ASSERT_NONNULL(ownerDefinition),
+      input, closedNominalData(ZC_ASSERT_NONNULL(ownerDefinition)),
       tree.ident(ast::IdentId(member.payload.words[ast::kMemberExpressionPropertyWord])));
   if (field == zc::none) { return zc::none; }
   auto admitted = input.semanticTypes.canonicalizeClosed(type::semantic::TypeData(
@@ -2712,7 +2734,6 @@ StructLiteralBuildResult buildStructLiteral(
   const auto& typeData = lookup.get<type::SemanticTypeLookup>().data();
   if (!typeData.is<type::semantic::NominalTypeData>()) return zc::none;
   const auto& nominal = typeData.get<type::semantic::NominalTypeData>();
-  if (nominal.arguments.size() != 0) return zc::none;
 
   // The complete declared-field set of the nominal; the inventory is the sole
   // authority for "this name is not a field", distinct from a missing fact.
@@ -2764,7 +2785,7 @@ StructLiteralBuildResult buildStructLiteral(
           StructLiteralRejection::Kind::UnknownField, zc::mv(ZC_ASSERT_NONNULL(sourceName)),
           zc::none, zc::none, zc::none});
     }
-    const auto field = nominalFieldShape(input, nominal.definition, propertyName);
+    const auto field = nominalFieldShape(input, nominal, propertyName);
     if (field == zc::none) return zc::none;
     zc::Maybe<const checked::NodeTypeMap::Entry&> valueType;
     for (const auto& entry : nodeTypes) {
@@ -3250,8 +3271,10 @@ bool isUnsupportedResolvedMemberRead(const BodyCheckingInput& input,
       auto lookup = input.semanticTypes.get(entry.value);
       if (!lookup.is<type::SemanticTypeLookup>()) { return false; }
       const auto& calledType = lookup.get<type::SemanticTypeLookup>().data();
-      if (!calledType.is<type::semantic::NominalTypeData>()) { return false; }
-      return calledType.get<type::semantic::NominalTypeData>().arguments.size() == 0;
+      // Any nominal receiver, closed or instantiated, whose member read is not
+      // claimed by a place-root field shape stays a capability drain rather
+      // than falling through to the MissingRequiredFact invariant.
+      return calledType.is<type::semantic::NominalTypeData>();
     }
     return false;
   }
@@ -3278,10 +3301,10 @@ bool isUnsupportedResolvedMemberRead(const BodyCheckingInput& input,
         return true;
       }
       if (typeData.is<type::semantic::NominalTypeData>()) {
-        // A known field on the zero-argument nominal matches one of the field
-        // shapes and never reaches this guard; an unknown member name on such a
-        // nominal is an unsupported member read in this slice.
-        return typeData.get<type::semantic::NominalTypeData>().arguments.size() == 0;
+        // A known field matches one of the field shapes (now including an
+        // instantiated generic nominal) and never reaches this guard; an
+        // unknown member name on any nominal is an unsupported member read.
+        return true;
       }
     }
   }
@@ -6900,7 +6923,45 @@ zc::Maybe<identity::SemanticTypeId> expectedLiteralType(
   zc::Maybe<identity::SemanticTypeId> argumentHint;
   zc::Maybe<identity::SemanticTypeId> assignmentHint;
   zc::Maybe<identity::SemanticTypeId> castHint;
+  zc::Maybe<identity::SemanticTypeId> fieldHint;
   ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node& syntax) {
+    // (g) Integer literal used as a struct-literal property value: the named
+    // field's declared type after generic substitution. Resolving the nominal
+    // type directly from its type syntax keeps this available in the struct
+    // literal pre-pass, before any body aggregate fact exists.
+    if (fieldHint == zc::none && syntax.kind == ast::SyntaxKind::StructLiteralExpr) {
+      const ast::NodeId typeSyntax(syntax.payload.words[ast::kStructLiteralExprTyWord]);
+      const ast::NodeList properties{
+          syntax.payload.words[ast::kStructLiteralExprPropertiesFirstWord],
+          syntax.payload.words[ast::kStructLiteralExprPropertiesSizeWord]};
+      if (tree.contains(typeSyntax) && tree.contains(properties)) {
+        for (const auto property : tree.list(properties)) {
+          if (!tree.contains(property) ||
+              tree.node(property).kind != ast::SyntaxKind::ObjectProperty) {
+            continue;
+          }
+          const auto& propertyNode = tree.node(property);
+          if (propertyNode.payload.words[ast::kObjectPropertyShortFormWord] != 0) continue;
+          const ast::NodeId value(propertyNode.payload.words[ast::kObjectPropertyValueWord]);
+          if (value != literal) continue;
+          auto nominalType = signature::resolveClosedSourceType(input.boundModule, input.identities,
+                                                                input.semanticTypes, typeSyntax);
+          ZC_IF_SOME(typeId, nominalType) {
+            auto lookup = input.semanticTypes.get(typeId);
+            if (lookup.is<type::SemanticTypeLookup>()) {
+              const auto& nominalData = lookup.get<type::SemanticTypeLookup>().data();
+              if (nominalData.is<type::semantic::NominalTypeData>()) {
+                const auto propertyName = tree.ident(
+                    ast::IdentId(propertyNode.payload.words[ast::kObjectPropertyNameWord]));
+                auto field = nominalFieldShape(
+                    input, nominalData.get<type::semantic::NominalTypeData>(), propertyName);
+                ZC_IF_SOME(shape, field) { fieldHint = shape.type; }
+              }
+            }
+          }
+        }
+      }
+    }
     // (f) Inner expression of an `as` cast: the cast's target type.
     if (castHint == zc::none && syntax.kind == ast::SyntaxKind::CastExpression) {
       const ast::NodeId castExpr(syntax.payload.words[ast::kCastExpressionExprWord]);
@@ -7041,6 +7102,7 @@ zc::Maybe<identity::SemanticTypeId> expectedLiteralType(
   if (argumentHint != zc::none) return argumentHint;
   if (assignmentHint != zc::none) return assignmentHint;
   if (castHint != zc::none) return castHint;
+  if (fieldHint != zc::none) return fieldHint;
   return zc::none;
 }
 
