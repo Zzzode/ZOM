@@ -1,6 +1,6 @@
 {
   "corpusRoot": "tests/conformance/corpus",
-  "count": 1180,
+  "count": 1187,
   "irChannel": false,
   "outputs": {
     "02-lexical/bigint_suffix_neg_01.zom": {
@@ -3165,7 +3165,7 @@
     },
     "08-adt/class_base_and_impl_pos_14.zom": {
       "exitCode": 1,
-      "sha256": "979f3e41479e85d51ec197191d3b7f339276d362dcea7eee1ac54494c0ccc958"
+      "sha256": "9156ff38c0ab9d1615597e46aaf752948a2c7e840938ca33535b5d029bda2954"
     },
     "08-adt/class_inheritance_edge_07.zom": {
       "exitCode": 0,
@@ -3189,7 +3189,7 @@
     },
     "08-adt/class_members_pos_10.zom": {
       "exitCode": 1,
-      "sha256": "7d1174b416a6716063b93d9e6c6e853ebc1e06fc8f904d37953bc1a9b0099e62"
+      "sha256": "c7a29fa619f06faee877dfa35c829e33a91765296157d3dd70e31d2a3ad1306d"
     },
     "08-adt/class_property_pos_09.zom": {
       "exitCode": 1,
@@ -3209,7 +3209,7 @@
     },
     "08-adt/classes/class-inheritance.zom": {
       "exitCode": 1,
-      "sha256": "ec7f1757cff0376bbe1a5b4e434ee742c684d7d8b1cb9dfb176444a68370b99b"
+      "sha256": "f9ba29c2bd2ab52debc8471720c69008a9c10429deab2b5ae13c3fe74a1b130f"
     },
     "08-adt/classes/class-member-tags.zom": {
       "exitCode": 1,
@@ -3441,7 +3441,7 @@
     },
     "08-adt/separate_impls_pos_13.zom": {
       "exitCode": 1,
-      "sha256": "a180f698db88115ece81f0f2eaedb89193ddbe15f0a928997f049bfc8c8f37a2"
+      "sha256": "ec8152ec8f62adf8bf36d0f8f490520c400902b4f1a6ced4ac16be1acad04a64"
     },
     "08-adt/struct_field_no_semi_reject_neg_03.zom": {
       "exitCode": 1,
@@ -4265,7 +4265,7 @@
     },
     "13-modules/extern_declaration_capability_neg_28.zom": {
       "exitCode": 1,
-      "sha256": "02557cf502f82f0fe2832d5978b3937e5d5986825d77e7dda67fff34be11435a"
+      "sha256": "2d8f944daa86a9c97fccbb5e0e8f6a0cedb6b0e9445f7b5e7bddc33795a9e9e5"
     },
     "13-modules/from_reject_neg_09.zom": {
       "exitCode": 1,
@@ -4525,15 +4525,15 @@
     },
     "16-attributes/attr_expr_input_edge_06.zom": {
       "exitCode": 1,
-      "sha256": "602a511d836da1ffd03f2ec16d0f33d28e74efd3ebfd73889991aacdebc07dc8"
+      "sha256": "b3cb193ae6ba79fb9167b010b32acb07d24172c481a45ef360e35a500edece65"
     },
     "16-attributes/attr_expr_input_pos_08.zom": {
       "exitCode": 1,
-      "sha256": "a149c91174a27f12406a76259d99dd1ca0f52dceff08df3f35a4823f8839b1af"
+      "sha256": "886ec99506be7c52bad0739383a4fbd82123141539960e7e2cc4e3ffe700a297"
     },
     "16-attributes/attr_input_forms_pos_02.zom": {
       "exitCode": 1,
-      "sha256": "ac7d6fd9bb317992a309384edeed07a4e503fc931d903febb2cab75a89ecaade"
+      "sha256": "5ad936f7df712e00e942e6f374d952025303029792111bf611b6c8699e8c0577"
     },
     "16-attributes/attr_on_decl_pos_04.zom": {
       "exitCode": 0,
@@ -4572,8 +4572,8 @@
       "sha256": "dc4e779a7af7ac23e046af73295fd22a0b11c03b5dbc3d2675cabc6c6bde58ec"
     },
     "16-attributes/attr_trailing_comma_edge_02.zom": {
-      "exitCode": 1,
-      "sha256": "0e63d492453993d028984163701a9357783d6c1486f963db18a8dc9472ed5179"
+      "exitCode": 0,
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
     },
     "16-attributes/attr_with_comment_pos_07.zom": {
       "exitCode": 1,
@@ -4639,6 +4639,34 @@
       "exitCode": 1,
       "sha256": "38046d5b152ae39f218f7999301d89cac290ae9f70156f63de15586af2f6cd68"
     },
+    "16-attributes/intrinsic_missing_args_reject_neg_25.zom": {
+      "exitCode": 1,
+      "sha256": "38ea442de067d1fa6869cb4623fae0d6ae4d5c08cedccc39435286822a873e25"
+    },
+    "16-attributes/intrinsic_non_identifier_role_reject_neg_26.zom": {
+      "exitCode": 1,
+      "sha256": "43ca470cb3db4e68cbd520deb885659be99399cac7e56d8d496dea7cc464a5bd"
+    },
+    "16-attributes/intrinsic_outside_core_reject_neg_27.zom": {
+      "exitCode": 1,
+      "sha256": "85cc6d97fe17fa71dd8c3ebba7d73b7a70c0b9b2960158e0ede963274b0f9fea"
+    },
+    "16-attributes/intrinsic_positional_arg_reject_neg_24.zom": {
+      "exitCode": 1,
+      "sha256": "9b7f814f327d609ca2bd0d289c2fa442a6502ed35836492225e578c3c5545a13"
+    },
+    "16-attributes/intrinsic_role_join_pos_22.zom": {
+      "exitCode": 1,
+      "sha256": "6514438d5e24946869243d6fe165d2bc993d8ae2aeba70d8d8e90a92ef988440"
+    },
+    "16-attributes/intrinsic_role_spawn_pos_21.zom": {
+      "exitCode": 1,
+      "sha256": "10ceafb6d8e47dae1bba27a4d64ab6d5b9603992e03378f7d2970064d7fa6391"
+    },
+    "16-attributes/intrinsic_unknown_role_reject_neg_23.zom": {
+      "exitCode": 1,
+      "sha256": "f82774212c665e2e446f5e33915725af54eb08e2de1db7c26b2e235d0029aaad"
+    },
     "16-attributes/marker_decl_reject_neg_07.zom": {
       "exitCode": 1,
       "sha256": "864cfae81c5b5ffd48c8caf499caf8acaa7322688c793b65bbb5118fc1d1e2a3"
@@ -4649,7 +4677,7 @@
     },
     "16-attributes/nested_attr_input_pos_06.zom": {
       "exitCode": 1,
-      "sha256": "2eb26ce255f4e6283a752f90464b541f4cad81e45bbef913b6d4c0176f84db05"
+      "sha256": "c3734c19ec9923b42e994f527bcad52342eecbe41d5bb80b3cc4f82ba65620e4"
     },
     "16-attributes/outer_attr_basic_pos_01.zom": {
       "exitCode": 1,
@@ -4657,7 +4685,7 @@
     },
     "16-attributes/stacked_attrs_edge_03.zom": {
       "exitCode": 1,
-      "sha256": "1adb338c269a79a0693e874d515a15be33d4ad4b3d7bc0c1810ced5d28308d40"
+      "sha256": "a16a6acaeebba7bb242bd7a4f22e9ed89c0bcc53da0b46614f7e49d0a0e2e9d8"
     },
     "20-ffi/extern_abi_system_edge_10.zom": {
       "exitCode": 1,
@@ -4665,7 +4693,7 @@
     },
     "20-ffi/extern_c_basic_pos_01.zom": {
       "exitCode": 1,
-      "sha256": "874ff03d8fa4b353cd63031b84225476902c3335091b4a7171a8b75cfcefa90d"
+      "sha256": "66f6449a51fc39c8f06dcbfa002d2c272a7e480bdc03861c7f4d8e168bfbf920"
     },
     "20-ffi/extern_empty_block_edge_09.zom": {
       "exitCode": 0,
@@ -4677,7 +4705,7 @@
     },
     "20-ffi/extern_multi_fun_pos_03.zom": {
       "exitCode": 1,
-      "sha256": "346983842c806ca1be55fd6e4ac4719924cc7a5e6be5c61a9732ce3e968371f8"
+      "sha256": "d469033a8e1d41aa787d0f26b74a5d63c56bc4529e4fad9c4c0822bcac193827"
     },
     "20-ffi/extern_no_abi_string_pos_07.zom": {
       "exitCode": 1,
@@ -4705,7 +4733,7 @@
     },
     "20-ffi/extern_variadic_function_edge_12.zom": {
       "exitCode": 1,
-      "sha256": "11a0fdc9ee90bc4c8f25831a479ae035133a8c2db02f7b9f9a1980473c6167fe"
+      "sha256": "7d65cb066e4296f55b1ec89b8340da9df90fc0989472029a2157b247fca73ed4"
     },
     "20-ffi/unsafe_extern_block_reject_neg_15.zom": {
       "exitCode": 1,
