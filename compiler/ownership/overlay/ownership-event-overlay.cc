@@ -15,6 +15,7 @@
 #include "compiler/ownership/overlay/ownership-event-overlay.h"
 
 #include "compiler/checker/body/marker-proof.h"
+#include "compiler/checker/facts/nominal-substitution.h"
 #include "compiler/driver/core/marker-authority.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/identity/crypto/sha256.h"
@@ -999,11 +1000,6 @@ bool sortMarkerUses(zc::Vector<MarkerUse>& uses,
   return true;
 }
 
-struct TypeSubstitution final {
-  identity::GenericParameterKey parameter;
-  identity::SemanticTypeId argument;
-};
-
 constexpr uint32_t kMaximumRebuildDepth = 256;
 constexpr uint32_t kMaximumRebuildNodes = 65536;
 
@@ -1013,8 +1009,9 @@ constexpr uint32_t kMaximumRebuildNodes = 65536;
 /// semantic type store, which exposes canonicalizeClosed and intern publicly.
 class ComponentTypeRebuilder final {
 public:
-  ComponentTypeRebuilder(type::SemanticTypeStore& semanticTypes,
-                         zc::ArrayPtr<const TypeSubstitution> substitutions) noexcept
+  ComponentTypeRebuilder(
+      type::SemanticTypeStore& semanticTypes,
+      zc::ArrayPtr<const type::semantic::TypeSubstitution> substitutions) noexcept
       : semanticTypes(semanticTypes), substitutions(substitutions) {}
 
   zc::Maybe<identity::SemanticTypeId> rebuild(identity::SemanticTypeId source) {
@@ -1211,7 +1208,7 @@ private:
   }
 
   type::SemanticTypeStore& semanticTypes;
-  zc::ArrayPtr<const TypeSubstitution> substitutions;
+  zc::ArrayPtr<const type::semantic::TypeSubstitution> substitutions;
 };
 
 const signature::SemanticSignature* resolveSignaturePointer(const EventOverlayInput& input,
@@ -1236,48 +1233,6 @@ zc::Maybe<identity::DefId> materializedDefinitionForType(const EventOverlayInput
   auto entry = input.body.identities.definition(definition);
   ZC_IF_SOME(value, entry) { return value.handle(); }
   return zc::none;
-}
-
-zc::Maybe<const identity::DefinitionKey&> definitionKeyForType(const EventOverlayInput& input,
-                                                               identity::DefId definition) {
-  auto entry = input.body.identities.definition(definition);
-  ZC_IF_SOME(value, entry) { return value.key(); }
-  return zc::none;
-}
-
-bool genericSubstitutions(const EventOverlayInput& input, identity::DefId definition,
-                          const signature::NominalSignature& nominalSignature,
-                          const type::semantic::NominalTypeData& subject,
-                          zc::Vector<TypeSubstitution>& output) {
-  if (nominalSignature.genericParameters.size() != subject.arguments.size()) return false;
-  auto ownerKey = definitionKeyForType(input, definition);
-  if (ownerKey == zc::none) return false;
-  for (size_t index = 0; index < nominalSignature.genericParameters.size(); ++index) {
-    const auto& generic = nominalSignature.genericParameters[index];
-    if (generic.index != index) return false;
-    for (size_t previous = 0; previous < index; ++previous) {
-      if (nominalSignature.genericParameters[previous].parameter == generic.parameter) {
-        return false;
-      }
-    }
-    auto parameter = input.body.identities.genericParameter(generic.parameter);
-    if (parameter == zc::none) return false;
-    ZC_IF_SOME(value, parameter) {
-      const auto& record = value.record();
-      auto owner = record.owner().definitionKey();
-      if (record.kind() != identity::GenericParameterKind::Type || record.ordinal() != index ||
-          owner == zc::none) {
-        return false;
-      }
-      bool matchesOwner = false;
-      ZC_IF_SOME(key, owner) {
-        ZC_IF_SOME(expected, ownerKey) { matchesOwner = key == expected; }
-      }
-      if (!matchesOwner) return false;
-    }
-    output.add(TypeSubstitution{generic.parameter.clone(), subject.arguments[index]});
-  }
-  return true;
 }
 
 struct StoredField final {
@@ -1305,8 +1260,9 @@ zc::Maybe<zc::Vector<StoredField>> enumerateStoredFields(const EventOverlayInput
   if (selected->definitionKind != identity::DefinitionKind::Struct) return zc::none;
   if (!selected->payload.variant().is<signature::NominalSignature>()) return zc::none;
   const auto& nominalSignature = selected->payload.variant().get<signature::NominalSignature>();
-  zc::Vector<TypeSubstitution> substitutions;
-  if (!genericSubstitutions(input, definition, nominalSignature, nominal, substitutions)) {
+  zc::Vector<type::semantic::TypeSubstitution> substitutions;
+  if (!signature::nominalTypeSubstitutions(input.body.identities, definition, nominalSignature,
+                                           nominal, substitutions)) {
     return zc::none;
   }
   ComponentTypeRebuilder rebuilder(input.body.semanticTypes, substitutions.asPtr());

@@ -1,0 +1,13 @@
+// RFC 0060 generic nominal body instantiation native fixture: a generic
+// one-field struct instantiated with i64, initialized from a constant and
+// returned through its field. The substituted field type (i64) drives the
+// aggregate fact, the HIR i64 carrier widening, and the LIR folded field read,
+// so the program lowers to the reserved no-argument `zom.module_init` shape and
+// emits a verified native ELF object whose folded return is 64-bit wide. The
+// process exit code only proves the low eight bits; the object emission and
+// the LLVM `ret i64` carrier are the width evidence.
+class Task<T> { handle: i64, }
+fn entry() -> i64 {
+  let task: Task<i64> = Task<i64> { handle: 7 };
+  return task.handle;
+}

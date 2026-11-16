@@ -1,0 +1,549 @@
+# RFC 0060 Review And Implementation Tracker
+
+## Discussion Record
+
+RFC 0060 is the freestanding physical-task runtime: `spawn` produces a `Linear`
+`Task<T>` joined once, built on raw Linux clone/futex with the
+`CLONE_CHILD_CLEARTID` join protocol, an assembly trampoline for a 16-aligned
+stack, and the new LIR `ExternCall` terminator carrying `__zom_` symbols. It is
+the runtime base that the already-ACCEPTED RFCs 0062-0065 build on; the review
+here must confirm its contracts are consistent with the decisions those RFCs
+made (notably: only the ExternCall terminator comes from 0060; the generic futex
+parking entries and allocator are defined in 0063).
+
+Current-state facts verified during authoring: `runtime/` holds only entry asm,
+panic, and drop; the zc pthread/mutex host library cannot be linked into a
+freestanding program; the LIR `TerminatorKind` next free tag is `0x0c` with no
+ExternCall today; `zomc run` required runtime symbols are currently empty.
+
+## Review Tracker
+
+Status: REVIEW. One agent review per required owner; a genuine APPROVE is
+recorded only after the owner's review returns it.
+
+| Owner | Surface reviewed | Verdict | Date | Evidence / findings |
+|---|---|---|---|---|
+| concurrency | clone/CLEARTID join, futex, trampoline protocol | APPROVE | 2026-11-15 (re-review) | Round 1 REQUEST-CHANGES (B1 + M1-M4). Re-review independently re-derived the musl pre-push/pop/call arithmetic (B-24 entry rsp%16==8; pop r12/rax/rdi reaches 0; direct call enters thunk at 8) and verified rdi handoff, TCB/r12 callee-saved flow, single-mmap lifecycle, all six seccomp-posture references consistent (policy at linux-sandbox-policy.cc:164 lacks 56/202, default trap at :218), panic/exit semantics, and every NIT fixed against real source. CLEARTID backbone re-confirmed sound, no UAF/double-free; syscall numbers 56/202/60/231/1 and all IR tags verified. New non-blocking NIT: Summary/Goals syscall list omitted munmap and SYS_exit - FIXED in the same pass. No new BLOCKER/MAJOR. |
+| ir-backend | ExternCall terminator, LLVM extern path, verifier | APPROVE | 2026-11-15 (round 3) | Round-1 BLOCKER + 3 MAJOR fixed in round 2; round 2 found one blocking MAJOR (ExternCall arity vs fixed two-param ABI) plus NITs. Round 3 APPROVE: zero-arg spawn now always passes two ExternCall args (thunk + zero i64 constant matching the pre-push zero word), join one arg, both within kMaxCallArguments=3, consistent across the ABI table, pre-push, HIR-vs-LIR layering, and fail-close matrix; single-symbol FunctionType conflict removed. All NITs fixed and repo-verified: 11 ownership components (9 facts + 2 overlays) confirmed to dispatch MirTerminatorKind with flow fail-closed at flow.cc:392; checker UnsafeOperation::ExternCall name clash noted (checked-facts.h:619); Mermaid labels aligned to HirTaskSpawnExpression/HirTaskJoinExpression. Tags 0x0c/0x13/0x0a/MIR 0x08-0x09 re-verified true next-free; ASCII clean; no new contradiction. |
+| binder-checker | Task<i64> Linear marker, spawn admission facts | APPROVE | 2026-11-15 (re-review) | Round 1 REQUEST-CHANGES (2 MAJOR). Re-review verified against source: markerImplRest (g4:822-828) has no generics, ZOM2101 at diagnostics-parse.def:120 emitted declaration-parser.cc:2480, concrete negative impl parses (marker_impl_short_neg_pos_16) and signature-facts.cc:9941 records Polarity::Negative, Copy-only policy confirmed (core-distribution.cc:305, marker-authority.cc:94), RFC 0062 requires 0060 so no front-loading. MAJOR-1 FIXED via concrete `impl !Copy for Task<i64>;`; MAJOR-2 FIXED with checker owning ZOM4095/join obligation and local-only verifiers (no dominance/path-sensitive text remains; IrInvariantRejected at ir-failure.h:121). All four NITs fixed; single-code discipline holds (only ZOM4095 user code). Two new non-blocking NITs: explicit matrix rows for Task<i64> outside the spawn/join pair and for cross-module imported callees (condition 5 needs body facts) - both FIXED in the same pass. No BLOCKER/MAJOR remains. |
+| runtime-memory | freestanding TU, stack/TCB, raw syscalls, panic | APPROVE | 2026-11-15 (re-review) | Round 1 REQUEST-CHANGES (3 MAJOR). Re-review re-derived the pre-push/pop/call arithmetic against SysV and confirmed r12 callee-saved TCB flow, direct-call idiom matching runtime/entry-linux-x86_64.S:9, two-symbol abort fold (link-plan-codec.cc:256-271 enforces domain/order), and the single-mapping CLEARTID lifecycle with no UAF/double-free. All round-1 NITs verified against real CMake/fixture/mutex/thread/TargetName sources. Six new non-blocking NITs, five FIXED in the same pass: fixture flag attribution (real set is 5 flags, -fno-builtin is new), mmap+mprotect two-syscall guard idiom plus 16-byte TCB rounding, named abort status kTaskSpawnAbortExitStatus=70, corrected impact paths, leader-exit detach precondition sentence; the ud2-vs-hlt tail style NIT intentionally kept (ud2 is the explicit illegal-insn choice). No BLOCKER/MAJOR. |
+| spec-audit | keyword/spec honesty, no unaccepted form | APPROVE | 2026-11-15 (re-review) | Round 1 APPROVE with one NIT (modifiers mislabeled AST nodes). Re-review confirmed the NIT FIXED at all three sites: hard tokens spawn/suspend own the only AST nodes (SpawnExpression 0x296/SuspendStatement 0x2e0), detached/blocking/priority are IDENTIFIER semantic-predicate productions folded into mod_flags/priority payload (ZomLexer.g4:682-693, ZomParser.g4:80-106, expression-parser.cc:202-262, schema.yml:577-583). Full spec-honesty re-check of the rewrite passed: grammar claims match g4 spawn/expr/suspend rules, ZOM4095 drain real, i64-only rationale verified (no LIR cast statements, tag 0x0c free), no invented keywords, guide example and concrete negative marker parse (marker_impl_negative_pos_14), fail-close matrix aligned with spec chapter 15, ASCII clean, Mermaid valid. One new NIT (wrong compiler/driver impact globs) - FIXED. |
+| verification | native-run, CTest lane, fail-close coverage | APPROVE | 2026-11-15 (re-review) | Round 1 REQUEST-CHANGES (5 test-plan MAJOR). Re-review verified all infrastructure real: privileged gate options.cmake:21-43 consumed driver/CMakeLists.txt:69 with byte-identical labels/TIMEOUT 180; WIFSIGNALED precedent panic-test.cc:74-76; diagnostics lane and Error [ZOM409x]:/CHECK-NOT conventions real; every matrix user row names ZOM4095 and the internal row names IrInvariantRejected (ir-failure.h:121); parity CLI and 22+2+4 snapshot keys match 1:1; ztest homes for fault 0x13 (lir-verifier-test.cc) and fact mismatch (hir-module-test.cc); TargetName 64-byte limit real (canonical-scalar.cc:32,119; zomc.cc:583). Two new non-blocking NITs: wrong impact globs for link-plan-codec/executable-inspector (actually under compiler/ir/link and compiler/ir/publication) - FIXED; spawn-failure trigger/assertion now pinned to setrlimit(RLIMIT_AS) plus WIFEXITED/message assertion - FIXED. No unmeasurable or invented mechanism remains. |
+
+## Decision Record
+
+ACCEPTED on 2026-11-15. All six required owners recorded genuine agent-review
+approvals. Round 1 returned five REQUEST-CHANGES and one APPROVE; the RFC was
+rewritten in place to resolve every BLOCKER/MAJOR, and round-2 re-reviews
+approved concurrency, binder-checker, runtime-memory, spec-audit, and
+verification. ir-backend found one additional blocking MAJOR in round 2 (the
+ExternCall zero-argument arity contradicting the fixed two-parameter runtime
+ABI) plus precision NITs; those were fixed and approved in a focused round 3.
+Key accepted contracts: i64-only first slice; TCB-pointer handle in one
+mmap-plus-mprotect mapping reclaimed by one munmap; concrete
+`impl !Copy for Task<i64>;` pending RFC 0062 generic marker grammar; musl
+pre-push/pop/direct-call trampoline; checker-owned join obligation with
+local-only verifiers; ExternCall tag 0x0c, LIR fault 0x13, translation fault
+0x0a, MIR terminators 0x08/0x09; two-symbol runtime with the spawn-failure
+abort folded into `__zom_task_spawn`; privileged non-sandbox test lane.
+`python3 scripts/check-rfc.py` reports no violation for RFC 0060, and the
+document is pure ASCII. With this decision the concurrency pillar RFCs
+0060-0065 are all ACCEPTED.
+
+## Implementation Tracker
+
+Status: IMPLEMENTING on branch `rfc0060-task-runtime`. Slices follow the RFC
+Implementation Plan order. Each slice is independently verifiable and keeps
+all not-yet-admitted shapes on `ZOM4095`.
+
+| Slice | Change | Status | Verification |
+|---|---|---|---|
+| 1 | Freestanding `runtime/syscall/` raw stubs and `runtime/task/` (TCB, one mmap+mprotect mapping, asm trampoline, `__zom_task_spawn`/`__zom_task_join`), CMake freestanding OBJECT target, no compiler changes | In progress | Privileged ztest: spawn/join returns computed i64, alignment-asserting body, guard-page SIGSEGV death, setrlimit abort exit 70 |
+| 2 | Concrete `impl !Copy for Task<i64>;`, checker whitelist and spawn/join facts with codecs, join-obligation check, note-refined ZOM4095 | Pending | ztest + diagnostics lit lane per matrix |
+| 3 | Binder thunk identity, HIR nodes with local fact cross-checks, MIR 0x08/0x09 with codec and 11 ownership walker arms, LIR ExternCall 0x0c + linkage field + faults 0x13/0x0a, LLVM lazy extern | Pending | ztest builder/verifier, check-ir-architecture gates |
+| 4 | Native `zomc run` end-to-end admitted spawn/join, conformance triplets, parity re-record, spec chapter 15 rewrite | Pending | native-run exit code, parity --jobs 16 --ir, check-rfc/spec alignment |
+| 5 | Follow-ups: seccomp clone/futex policy extension, LIR cast carrier and width widening, RFC 0062 generic marker replacing the concrete impl, detach leader-exit switch | Pending | Separate reviews; not part of the first accepted slice |
+
+### Slice 1: Freestanding Task Runtime (2026-11-15)
+
+Scope: the runtime substrate only, with zero compiler changes. It validates the
+riskiest accepted contracts (raw-clone ABI, musl pre-push trampoline
+alignment, CLEARTID race-free reclamation, single-mapping lifecycle, two-symbol
+abort fold) before any IR work. A hosted ztest links the freestanding OBJECT
+and drives the two exported symbols directly.
+
+Status: implemented and green. Files added: `runtime/syscall/syscall.h` (raw
+3/5/6-arg x86-64 stubs, no libc), `runtime/task/task.{h,cc}`,
+`runtime/task/trampoline-x86_64.S`, the freestanding `zom-task-runtime` OBJECT
+target, and the gated `task-runtime-integration` ctest (six cases: computed
+result, two-word zero-arg ABI, entry alignment, eight-task determinism,
+guard-page SIGSEGV, setrlimit abort exit 70). Verified with repeated tight
+loops, a 200-task stress run, and three ctest repetitions.
+
+Implementation corrections forced by measurement (folded back into the RFC, so
+the spec matches the code):
+
+1. Raw `clone(2)` argument order. The syscall order is `(flags, child_stack,
+   parent_tid, child_tid, tls)` with child_tid in `r10` and tls in `r8`; the
+   C ABI places the fourth C argument in `rcx`, so the asm bridge moves
+   `rcx -> r10`. An earlier draft passed tls in the child_tid slot and the
+   SETTID word was never written.
+2. The join futex must be SHARED `FUTEX_WAIT`, not `FUTEX_WAIT_PRIVATE`. The
+   CLEARTID wake the kernel emits in `mm_release` is always a non-private futex
+   operation, and private/shared waits use separate hashes; a private waiter
+   hung forever under tight scheduling. General userspace parking stays
+   private; only the clear-TID join wait is shared.
+3. The `child_tid` word is seeded with a non-zero sentinel before `clone` and
+   never written again by the parent. Writing it to zero after `clone` raced
+   the kernel SETTID/CLEARTID stores when a child exited before the parent
+   returned from the syscall, producing stale-zero joins. The three states are
+   now sentinel (not scheduled), positive tid (running), zero (exited).
+4. The result publish/read pair uses an explicit `mfence`/`lfence` so a
+   fast-exiting task cannot expose a stale zero result slot alongside the
+   cleared word.
+
+Build note: `enable_language(ASM)` moved to the top-level `CMakeLists.txt`
+under the Linux x86-64 guard so the privileged test directory (processed after
+`runtime/`) can compile its own `.S` alignment probe; the runtime-only
+directory-scope enablement did not propagate.
+
+### Slice 2a exploration: generic-instantiation capability wall (2026-11-15)
+
+Goal was to add a corelib `Task<i64>` with a concrete negative `Copy` impl and
+prove the marker authority accepts it. End-to-end ztest probes
+(`compiler-session-test.cc`, four Rfc0060 characterization cases) found a wall
+earlier than the marker layer, in the lowered body surface:
+
+| Construct | Result |
+|---|---|
+| Generic class `Task<T>` declared, never instantiated in a body | clean |
+| Non-generic nominal `Cell` instantiated in a body | clean |
+| Non-generic `Cell` + `impl !Copy` + move then re-use | UseAfterMove (negative marker works) |
+| Generic instance `Task<i64>` materialized in any body | ZOM4099 FunctionBodySemanticsUnavailable, with or without a marker impl |
+
+So the concrete negative-marker path itself is sound (proven on the
+non-generic nominal), but a `Task<i64>` value cannot currently flow through the
+checker into HIR because body materialization of a generic nominal instance is
+not in the supported function-body capability set. This is independent of RFC
+0060 and of ZOM2101: no invariant fires; the construct is valid source that the
+lowered surface drains via `rejectUnsupportedFunctionBodyConstruct`
+(body-checker.cc:7831).
+
+Implication for the plan: Slice 2 cannot land the user-visible `Task<i64>`
+type end to end until generic nominal body instantiation is enabled (a
+checker/HIR capability slice in its own right, spanning type substitution in
+body lowering). The four characterization tests pin the current behavior so the
+enablement is a deliberate change. Decision recorded here; no spawn behavior was
+changed and all spawn shapes still drain ZOM4095.
+
+### Generic-instantiation wall quantified (2026-11-15)
+
+Backtrace under gdb localized the ZOM4099 path:
+`BodyChecker::check` (body-checker.cc:10023) calls `buildStructLiteral`, which
+returns none, then `drainUnsupportedBodyConstruct` (8194) emits
+FunctionBodySemanticsUnavailable. The single decisive check is
+body-checker.cc:2715: `if (nominal.arguments.size() != 0) return zc::none;`
+inside `buildStructLiteral` - an intentional "closed nominal only" slice gate,
+not a missing data structure.
+
+Scope of enabling it: the same closed-nominal assumption
+(`NominalTypeData.arguments` must be empty) is repeated at roughly fourteen
+sites in body-checker.cc, spanning struct-literal construction (2715),
+owner/parameter field-shape resolution (2275, 2333), inherent-method receiver
+shapes (4263, 4416, 6621, 6676), concrete method calls (6263, 3254, 3284),
+dyn erasure (1046), and the body-shape admission predicate (8077). Each site
+would need substitution-aware handling rather than a blanket none. The HIR
+layer itself already carries `NominalTypeData{definition, arguments}`
+(hir-builder.cc:392, 3776) and does not universally reject arguments, so the
+wall is concentrated in checker body-fact emission, not in the IR data model.
+
+Assessment: this is a focused but multi-site checker capability slice (one
+subsystem, ~14 coordinated gates plus their ztests), not a cross-compiler
+rewrite. It is a strict prerequisite for a generic `Task<i64>` and also
+unblocks generic nominal bodies generally. The alternative non-generic
+`TaskI64` design avoids every one of these gates because a zero-argument
+nominal already lowers.
+
+### Why the gates cannot be opened one at a time (2026-11-16)
+
+An attempt to open only the struct-literal gate (body-checker.cc:2715) plus a
+substitution-aware field-shape helper confirmed the checker-side fix is
+technically sound - the body checker stopped rejecting and produced the
+aggregate fact - but it could not be accepted as an independent slice:
+
+1. The checked-facts repository is staged and only published after the FULL
+   pipeline succeeds (compiler-session.cc:3489 adopts into a staged repo; an HIR
+   failure discards it, so `getCheckedFactsRepository()` stays none). There is
+   no observable green state where checker passes but HIR fails.
+2. With gate 2715 open, the rejection moved downstream into HIR
+   (`HirBuilder::build` -> `rejectHirCapability`, hir-builder.cc:16302 via
+   `matchCallThenLocalArithmetic`), still surfacing as ZOM4099. The HIR layer
+   has its own generic-aggregate acceptance assumptions.
+
+Conclusion: generic nominal body instantiation is a horizontal slice that must
+land checker AND HIR together to produce any verifiable test. It cannot be
+incrementally decomposed into independently green gate-by-gate commits. The
+single-gate experiment was reverted to keep the tree at the green baseline; the
+four Rfc0060 characterization tests remain as the pinned pre-state. This
+sharpens the path-1-vs-path-2 decision: path 1 is a single larger cross-layer
+change (checker ~14 gates + matching HIR acceptance + ztests), whereas path 2
+(non-generic TaskI64) needs none of it.
+
+## Slice 2 Prerequisite Design: Generic Nominal Body Instantiation (2026-11-16)
+
+### Decision
+
+Path 1: enable generic nominal body instantiation on the normal generic path.
+No `TaskI64` or other per-element concrete type is introduced. A value-carrying
+task handle must be `Task<T>`: every mature language with a typed join result
+uses a generic handle (`JoinHandle<T>` in Rust, `Task<T, Failure>` in Swift,
+`std::future<T>` in C++). The only concrete non-generic handle in industry use
+(Zig `std::Thread`) carries no result, which contradicts this RFC's TCB result
+slot. A concrete per-width name would also violate the no-forward-compatibility
+and unversioned-internal-contract rules by creating a migration epoch.
+
+This capability is a hard prerequisite for the whole concurrency pillar, not a
+Task-specific convenience: RFC 0063 defines `Sender<T>`, `Receiver<T>`,
+`Mutex<T>`, `RwLock<T>` as core generic value types and states its conditional
+marker rules are "UNREPRESENTABLE today" without generic marker work; RFC 0062
+records that the marker builder "passes an empty generic parameter list" and
+that "RFC 0063 depends on it". Generic nominal values that cannot materialize in
+a body block every one of these handles.
+
+### Scope
+
+In scope:
+
+1. A generic nominal struct/class instantiated in a function body: struct
+   literal construction, owner-local binding, owner-local field projection
+   read, and return of the projected value, including multi-parameter generic
+   types so the mechanism is arity-general rather than Task-specific.
+2. The concrete negative marker impl `impl !Copy for Task<i64>;` already
+   accepted by the grammar and signature facts, exercised on an instantiated
+   value.
+3. One HIR carrier widening (i32 to i32/i64) required for the RFC 0060 target
+   field width.
+
+Explicit non-goals: generic method receivers and method calls (ZOM4125 rails),
+generic concrete-to-dyn erasure (ZOM4124 rail), generic nominals as by-value
+call arguments, generic functions returning nominals (RFC 0056 carrier rail),
+enum generic instantiation, spawn/join checker facts and IR nodes (RFC 0060
+Slices 2-3), generic/conditional marker grammar (RFC 0062), and any HIR node or
+fact-schema change. Every non-goal keeps its current diagnostic.
+
+### Verified mechanism facts
+
+1. Instantiated nominal types already resolve and intern inside bodies.
+   `resolveClosedSourceType` means "no free type parameter", not "zero type
+   arguments"; `SourceTypeBuilder` builds
+   `NominalTypeData{definition, arguments}` for any arity
+   (signature-facts.cc:1638-1702). The wall is a set of explicit body-checker
+   gates, not the type system.
+2. The canonical substitution machinery is production-proven:
+   `type::semantic::substituteType` plus `TypeSubstitution{parameter, argument}`
+   already drives generic function calls (body-checker.cc:6118-6155) and walks
+   every type branch including nominal arguments (type-substitution.cc). The
+   instance mapping is a positional zip of
+   `NominalSignature.genericParameters[i].parameter` to
+   `NominalTypeData.arguments[i]`, with arity, ordinal, owner, and uniqueness
+   validation already implemented twice (marker-proof.cc:451-484,
+   ownership-event-overlay.cc:1248-1281).
+3. Checked facts, their codec, HIR nodes, and MIR are genericity-agnostic.
+   `CheckedAggregateFact.resultType` and each
+   `AggregateElementFact.destinationType` already hold arbitrary semantic type
+   ids; the canonical encoder has no closed-shape logic
+   (checked-facts.cc:974-1015); `HirNominalAggregateExpression` stores an
+   opaque type id and never inspects arguments. No schema, codec, or node-field
+   change is required.
+4. The marker proof engine already substitutes generic nominal components,
+   covered by the passing ztest `MarkerProofEngine substitutes and interns
+   generic nominal components` (marker-proof-test.cc:851). The ownership
+   overlay enumerates substituted stored fields
+   (ownership-event-overlay.cc:1292-1329). Opening the value gates needs no new
+   marker machinery.
+5. The native path already admits i64. The simple field-projection-return
+   shape folds the field read at LIR time
+   (compiler/lir/mir-to-lir.cc:1074-1161, `lowerAggregateFieldInitializer`)
+   and selects the carrier through `integerCarrierFor`, whose width table maps
+   I64/U64 to Bit64 (compiler/lir/mir-to-lir.cc:45-47). The exact two-statement target
+   (one binding, one return) matches MIR `buildAggregateLocalReturn`
+   (compiler/mir/build/mir-builder.cc:2412-2499); `buildLocalFieldProjectionReturn`
+   (compiler/mir/build/mir-builder.cc:2283) requires at least three statements and covers the
+   write-then-read variant. MIR strategies compare opaque type ids and field
+   `DefId`s only; no MIR or LIR code reads `NominalTypeData.arguments`.
+
+### Empirical i64 probe matrix (measured 2026-11-16, pre-change `zomc compile --check`)
+
+Probes against the current sanitizer build, using throwaway packages outside
+the source tree:
+
+| Body shape | Result |
+|---|---|
+| `struct Box32 { handle: i32 }`, literal field, field return | clean |
+| `struct Box64 { handle: i64 }`, `Box64 { handle: 7 }`, field return | ZOM4099 |
+| `struct Box64 { handle: i64 }`, field initialized from an `i64` local | ZOM4099 |
+| Scalar `let x: i64 = 7; return x;` | clean |
+| Scalar `return 7;` from an `-> i64` function | clean |
+
+Two independent i64 barriers exist, not one. Barrier 1 is checker-side:
+`expectedLiteralType` (body-checker.cc:6867) has no `ObjectProperty` case, so
+a literal inside a struct-literal field receives no expected-type hint, defaults
+to i32, and the field comparison at 2794 takes the
+`UnsupportedIntegerField` drain (2813-2821 -> ZOM4099 at 10077-10080). Scalar
+positions already propagate expected types, which is why the scalar i64 probes
+pass. Barrier 2 is the HIR i32-only gate at
+compiler/hir/build/hir-builder.cc:7588-7599.
+
+The local-initialized i64-field row has a distinct, also checker-side
+boundary: identifier NodeType facts are main-loop productions, so the
+struct-literal pre-pass (10019-10029) cannot resolve an identifier element and
+`buildStructLiteral` returns `UnsupportedFieldValue` (2775-2783), drained
+terminally at 10039-10043 before the main loop runs. The HIR per-element
+literal-fact requirements (compiler/hir/build/hir-builder.cc:5443-5449 and
+7609-7616) are a second, currently unreached backstop on the invariant
+(`MissingRequiredFact`/`InvalidFact`) rail, not the producing boundary. This
+slice touches neither element source-node kinds nor that contract, so the
+boundary stays locked; the paired drain test must name the checker pre-pass in
+a comment so a future HIR gate move cannot be misread as changing it. Admitted
+aggregates remain literal-initialized, matching every aggregate HIR shape
+today.
+
+### Design
+
+#### Substitution representation
+
+No new type or fact is introduced. A shared substitution helper under
+`compiler/checker/facts/` maps a resolved `NominalTypeData` instance plus its
+`NominalSignature` to a `zc::Vector<TypeSubstitution>` using the same
+validation as the two existing private implementations, then callers invoke
+the canonical `substituteType` on each declared field `ValueSignature.type`.
+The substitution-aware field resolver returns the field `DefId`, its
+substituted type, and mutability.
+
+Helper placement is settled at review: a shared facts-layer helper, not a
+third private copy. The two existing copies
+(marker-proof.cc:451-484 and ownership-event-overlay.cc:1248-1281) are
+near-identical soundness-sensitive validation (arity, ordinal, owner,
+uniqueness); a third copy would make divergence a type-soundness bug and
+conflicts with the no-deferred-refactoring rule. Shared-change gate record:
+owning module is `compiler/checker/facts`, whose existing consumers already
+include the body checker (body-checker.cc includes
+`compiler/checker/facts/scalar-literal-facts.h`) and the ownership overlay
+(ownership-event-overlay.cc includes `compiler/checker/body/marker-proof.h`,
+so the edge ownership -> checker exists and is not reversed); the helper's
+inputs (`CheckerIdentityAuthority`, `NominalSignature`, `NominalTypeData`) are
+all facts/type-layer residents, so placement in `compiler/type/` would invert
+dependencies. All three call sites (body checker, marker proof engine,
+ownership overlay `genericSubstitutions`) are re-pointed in the same commit;
+behavior is identical, guarded by the existing marker-proof ztests and the
+170-case ownership overlay suite. The separate `ComponentTypeRebuilder`
+duplication is explicitly out of scope and remains a later cleanup.
+
+#### Checker gate dispositions (body-checker.cc)
+
+| Site | Construct | Disposition |
+|---|---|---|
+| 1823 `nominalFieldShape` | root field resolver | Open: accept generic owner, return substituted field type |
+| 2715 `buildStructLiteral` | struct literal aggregate fact | Open: substitute declared fields before element conformance at 2794-2832 |
+| 2275 `ownerLocalFieldShape` | `local.field` place shape | Open: pass receiver arguments to the field resolver |
+| 2333 `parameterFieldShape` | `parameter.field` place shape | Open: same |
+| 3254 / 3284 `isUnsupportedResolvedMemberRead` | unclaimed member-read classification | Widen: treat any nominal as capability-classified so an unresolvable member keeps draining ZOM4099/ZOM4125 instead of reaching the `MissingRequiredFact` invariant at 8172. Known fields are claimed upstream and never reach this classifier |
+| 6867 `expectedLiteralType` + 2813 `UnsupportedIntegerField` | integer literal in an aggregate field | Widen via expected-type propagation, not a coercion: add an `ObjectProperty` case that resolves the enclosing struct literal's nominal type, substitutes the named field's declared type, and returns it as the literal's expected type. The scalar literal emitter then produces the field's integer width directly, `sourceType == destinationType`, and the 2813 drain never fires. No coercion adjustment or HIR element contract is introduced |
+| 1046 dyn erasure, 6621/6676 impl-head calls | generic erasure | Keep ZOM4124 |
+| 2440 (`enclosingMethodReceiver`), 4263, 4416, 6263 method receivers/calls | generic methods | Keep ZOM4125 rails |
+| 8077 by-value struct argument | aggregate call carriers | Keep current default drain |
+| 5288-5293 `isMonoSliceCarrier` | generic calls returning nominals | Keep ZOM4099: the helper already admits i32/i64/bool; the nominal result is excluded by its non-primitive `return false` at 5289, not by a carrier-width rule |
+| Enum shapes 1976/2093/2240 etc. | generic enums | Keep |
+
+The two struct-literal production loops (pre-pass 10019 and main loop 12214)
+both route through `buildStructLiteral`, so one helper change covers both.
+
+#### HIR gate dispositions (compiler/hir/build/hir-builder.cc)
+
+Exactly one change: the field-return carrier gate at 7588-7599 currently
+requires every aggregate element to pass `isI32SemanticType` for
+`returnsLocalField` without writes and `returnsDirectAggregateCall`. Widen it
+to i32 or i64 using the existing `isI64SemanticType` helper. This stays
+narrower than removing the gate because MIR/LIR emit integer carriers only;
+the paired drain test locks non-integer carriers out. Every other HIR site is
+shape-based and genericity-opaque, including the sequential-binding aggregate
+construction at 5430-5471 (nominal-kind check only) and the verifier's opaque
+id comparisons.
+
+The gate is shared by two shape arms, and both were audited. The
+`returnsDirectAggregateCall` arm widens too, but opens no new path: a generic
+nominal as a by-value call argument stays blocked upstream at checker
+`isByValueStructLocalArgument` (8077, zero-argument requirement), while a
+non-generic i64-field aggregate already has a width-generic native rail
+(`lowerByValueAggregateCallModule`, compiler/lir/mir-to-lir.cc:7129+, resolves elements via
+`integerCarrierFor` with uniform-width check at 7245-7249; MIR
+`buildByValueAggregateCallReturn` is width-opaque). The i32/i64 boundary
+remains deliberately narrower than LIR's full integer table (Bit1/8/16 stay
+drained at HIR); that is a future widening point, not this slice's concern.
+
+#### Marker interaction
+
+The RFC 0060 pinned interim stands: one concrete
+`impl !Copy for Task<i64>;`, parseable today and recorded with
+`Polarity::Negative` (signature-facts.cc:9941). Explicit facts take precedence
+over structural derivation in `MarkerProofEngine::resolve`, so the
+instantiation is non-Copy with no ZOM2101 involvement and no declaration-level
+marker authority. Generic and conditional marker impls remain RFC 0062 work.
+
+#### Diagnostic boundary
+
+ZOM4099 rows that flip to valid: generic nominal struct literal, binding, and
+owner-local field projection in the admitted shapes. Rows that keep their
+codes: all method/dyn/argument/enum/carrier rails above, every other existing
+ZOM4099 family, and all ZOM4095 spawn/suspend shapes (surface admission still
+rejects every `SpawnExpression`; this slice ships no spawn fact). No diagnostic
+is loosened: each opened gate admits a specific well-typed fact shape, and the
+classifier widening preserves a clean drain for everything unclaimed.
+
+### Three-layer verification
+
+1. Checker unit contract test, new file
+   `tests/unittests/compiler/checker/body/generic-nominal-instantiation-test.cc`,
+   built on the `PrimitiveBinaryFixture` pattern: drive `BodyChecker::check`
+   directly, verify and adopt the facts, and assert the
+   `CheckedAggregateFact.resultType` is the one-argument nominal and each
+   element `destinationType` equals the substituted field type. Include a
+   two-parameter generic to prove positional arity, an i64-field literal case
+   asserting the emitted literal fact already carries i64 (expected-type
+   propagation, no widening adjustment), and a non-generic i64-field struct
+   that pins the checker-barrier fix independently of genericity, matching the
+   empirical probe matrix. This layer stops at checked facts: it cannot assert
+   `UseAfterMove`, which is produced solely by the MIR-level ownership
+   analysis (`compiler/ownership/facts/init.cc:1351`,
+   `isOwnershipAnalyzedFunction` gated) and is unreachable from a
+   body-checker fixture. Marker polarity itself, if needed at unit level, has
+   its in-tree negative-polarity precedent in
+   `compiler-session-package-test.cc:2303` (the marker-proof suite has no
+   negative case today); it is not asserted in this file.
+2. HIR unit contract test in `tests/unittests/compiler/hir/`: drive
+   `CheckedModuleBuilder::build` and `HirBuilder::build` directly (the session
+   publishes nothing on a downstream failure, so HIR success is only
+   observable here; this establishes a new direct-builder assembly pattern;
+   only the `CheckedModuleBuilder::build` half has an in-tree precedent at
+   hir-module-test.cc:334) and assert the `HirNominalAggregateExpression`,
+   binding, and field-projection pools. Three paired drain tests: (a) an
+   f64-field instantiation still drains ZOM4099 at HIR (new coverage: nothing
+   pins the 7588 i32-only behavior today, and the checker accepts the f64
+   literal so the HIR origin is provable); (b) the local-initialized i64 field
+   keeps its checker pre-pass `UnsupportedFieldValue` drain, with a comment
+   naming body-checker.cc:2775-2783 -> 10039-10043 as the producing layer and
+   the HIR literal-fact contract as the unreached invariant backstop; (c)
+   method and dyn-erasure shapes keep ZOM4125/ZOM4124 unchanged.
+3. End-to-end ztest: flip
+   `CompilerSessionTest.Rfc0060GenericNominalInstantiationDrainsToBodyUnavailable`
+   into an accepting test over the same `Task<i64>` source, asserting clean
+   check and, if the full pipeline stays green as the mechanism analysis
+   predicts, a native `zomc run` with the expected exit code through the
+   registered package harness. Width evidence must be asserted at the LLVM IR
+   or ELF object level (the runtime entry returns through `mov %eax, %edi`, so
+   an exit code only proves the low 32 bits); the small-constant exit code is
+   an additional end-to-end signal, not the width proof. Ownership coverage
+   lives only at this layer: add a `Task<i64>` class case with a concrete
+   `impl !Copy` asserting `UseAfterMove` on move-then-reuse (mirroring the
+   existing `Rfc0060NonGenericNegativeCopyRejectsUseAfterMove`), plus a
+   generic **struct** case (`struct Box<T> { value: T }` instantiated with
+   i64) exercising move/reuse and clean drop, because the ownership overlay's
+   generic `enumerateStoredFields` branch
+   (ownership-event-overlay.cc:1292-1330) currently has zero generic coverage
+   and soft-fails to a leaf node on substitution errors rather than ICEing.
+   The other three original Rfc0060 characterization tests (the generic
+   declaration, non-generic nominal, and non-generic negative-Copy cases) and
+   the six privileged runtime tests remain untouched.
+
+Build wiring: directory globbing does not cover every setting, so the new
+checker test needs explicit `target_link_libraries(... PRIVATE checker)` and a
+`set_tests_properties(... TIMEOUT ...)` entry in
+`tests/unittests/compiler/checker/CMakeLists.txt` (session fixtures run up to
+600s under ASan), following the existing body-test lines.
+
+### Blast radius and rollback
+
+Production changes span the body checker, the marker proof engine, the
+ownership overlay (helper re-point only, behavior identical), one new shared
+substitution helper under `compiler/checker/facts/`, one HIR gate, and new
+tests. No public fact, codec, IR node, diagnostic catalog entry, grammar, or
+corelib file changes. The shared helper is a pure extraction of validation
+already exercised by the marker-proof and 170-case ownership overlay suites;
+the dependency direction is unchanged because ownership already depends on
+checker. The slice is one local commit with the pre-slice baseline (the four
+pinned characterization tests) named as the rollback point; reverting restores
+every drain and the two private helper copies verbatim.
+
+### Review questions
+
+1. Helper placement: SETTLED at independent review. Shared
+   `compiler/checker/facts/` helper with all three call sites (body checker,
+   marker proof engine, ownership overlay) re-pointed in one commit. A third
+   private copy of the arity/ordinal/owner/uniqueness validation is rejected
+   as a soundness divergence risk.
+2. Is the i32/i64 HIR widening plus the field-position expected-literal-type
+   propagation the correct minimal carrier boundary? SETTLED: the IR review
+   verified the whole downstream (MIR, LIR, translation validator, LLVM)
+   already derives Bit64 from the semantic carrier and has production i64
+   object-emission coverage; an i32-only HIR gate would be an artificial wall
+   above a capable native path. The i32/i64 line matches the exact carrier
+   domain of `lowerAggregateFieldInitializer`; f64 keeps a real HIR drain.
+3. Does the end-to-end target legitimately stop at generic value flow, with
+   spawn/join type checking remaining a documented Slice 2-3 deliverable,
+   given no spawn facts exist yet? SETTLED: yes. This slice is the generic
+   nominal capability prerequisite; the checker spawn/join facts,
+   join-obligation ZOM4095 logic, and HIR/MIR task nodes remain RFC 0060
+   Slices 2-3 and are not reachable from any change made here.
+
+### Independent review record (2026-11-16)
+
+Two general-purpose agents reviewed the design in fresh contexts against the
+live source; neither had a hand in authoring it.
+
+| Review surface | Verdict | Outcome |
+|---|---|---|
+| Checker side, substitution, markers, diagnostics, architecture | APPROVE (round 2) | Round 1 REQUEST-CHANGES with no production-code BLOCKER. Three MAJOR: (M1) `UseAfterMove` cannot be asserted at a body-checker fixture because it is MIR ownership analysis; moved to the session layer with the non-generic precedent named. (M2) generic ownership overlay path had zero coverage and soft-fails; added a generic struct move/drop session case. (M3) helper must be a shared facts-layer helper re-pointing all three call sites; option B adopted with the shared-change gate recorded. Round 2 verified every resolution in source and approved; two documentation NITs (characterization-test count, marker-polarity precedent) fixed. |
+| HIR/MIR/LIR, fail-closed boundary, test sufficiency | APPROVE | No BLOCKER. Three documentation MAJOR corrected: (M1) the local-initialized-field drain is the checker pre-pass `UnsupportedFieldValue`, not the HIR literal-fact carrier; (M2) the two-statement target lowers through `buildAggregateLocalReturn`, not `buildLocalFieldProjectionReturn`; (M3) the widened 7588 gate also covers `returnsDirectAggregateCall`, shown safe because generic by-value arguments stay blocked at checker 8077 and the non-generic i64 rail already natively supports uniform-width elements. NITs on path prefixes, the 12214 loop line, and Bit64 evidence at IR/object level all applied. |
+
+### Implementation record (2026-11-16)
+
+The prerequisite slice was implemented after both reviews approved, following
+the design above exactly.
+
+Production changes:
+
+1. New shared helper `compiler/checker/facts/nominal-substitution.{h,cc}`,
+   `signature::nominalTypeSubstitutions`, extracted from the two identical
+   private validations. The body checker, marker proof engine, and ownership
+   overlay all re-point to it in this change; the two file-local
+   `TypeSubstitution` structs and the now-dead `definitionKey` helpers were
+   deleted. The separate `ComponentTypeRebuilder` duplication was left out of
+   scope as recorded.
+2. `body-checker.cc`: `nominalFieldShape` now takes the instantiated
+   `NominalTypeData` and returns the substituted field type; the struct-literal
+   gate and the two field-projection gates accept instantiated nominals; the
+   member-read classifier treats every nominal as capability-classified so an
+   unknown member keeps its drain instead of reaching the invariant rail;
+   `expectedLiteralType` gains a struct-literal property case that propagates
+   the substituted field type, so an integer field literal adopts the field
+   width directly with no coercion. Method, dyn-erasure, by-value argument, and
+   mono-carrier gates are untouched.
+3. `hir-builder.cc`: the one field-return carrier gate widened from i32-only to
+   i32/i64 using the existing `isI64SemanticType` helper. No HIR node, fact,
+   codec, diagnostic, grammar, or corelib contract changed.
+
+Measured results (sanitizer build):
+
+- The three new body-checker contract tests pass, including a two-parameter
+  positional-substitution case and the non-generic i64 literal fact.
+- The four new HIR tests pass: one generic aggregate/projection acceptance and
+  three paired drains (f64 field, non-literal element, generic method).
+- The Rfc0060 drain characterization flipped to an accepting pipeline test;
+  the generic-struct move/reuse case yields UseAfterMove and the single-move
+  case reaches ownership-checked MIR, exercising the overlay generic branch.
+- Native runs through the registered package harness: `Task<i64>` and the
+  non-generic i64 struct exit 7; the two-parameter `Pair<i64, i32>` exits 9.
+  A new `generic-i64-aggregate-consumer` native fixture is registered in the
+  LLVM-gated `native-run-cli` CTest for object-emission width evidence.
+- Fail-closed probes confirm f64 fields and non-literal elements keep ZOM4099,
+  generic methods keep ZOM4125, and `spawn` keeps ZOM4095.

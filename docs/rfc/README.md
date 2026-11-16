@@ -128,6 +128,12 @@ not reused.
 | [RFC 0057](0057-closure-representation.md) | Closure Representation and Non-Capturing Closures | ACCEPTED | compiler | compiler | rfc | [Review Tracker](tracking/0057-closure-representation-review.md) | [Tracker](tracking/0057-closure-representation-review.md#implementation-tracker) |
 | [RFC 0058](0058-capturing-closure-identity.md) | Capturing Closure Unboxed Pair and Closure Identity | DRAFT | compiler | compiler | rfc | TBD | TBD |
 | [RFC 0059](0059-scalar-closure-call-ladder-arity.md) | Scalar Closure And Call Ladder Arity Beyond Two | IMPLEMENTING | compiler | compiler | rfc | [Review Tracker](tracking/0059-scalar-closure-call-ladder-arity-review.md) | [Implementation Tracker](tracking/0059-scalar-closure-call-ladder-arity-review.md#implementation-tracker) |
+| [RFC 0060](0060-concurrent-task-spawn-runtime.md) | Concurrent Task Spawn And Join Runtime | IMPLEMENTING | runtime | runtime | rfc | TBD | TBD |
+| [RFC 0061](0061-concurrency-end-state-architecture.md) | Concurrency End-State Architecture And Roadmap | ACCEPTED | runtime | informational | rfc | TBD | TBD |
+| [RFC 0062](0062-send-sync-markers-structured-scope.md) | Send Sync Markers And Structured Concurrency Scope | ACCEPTED | language | language | rfc | TBD | TBD |
+| [RFC 0063](0063-channels-select-synchronized-memory-model.md) | Channels Select Synchronized Types And Memory Model | ACCEPTED | language | language | rfc | TBD | TBD |
+| [RFC 0064](0064-async-await-work-stealing-scheduler-cancellation.md) | Async Await Work-Stealing Scheduler And Cooperative Cancellation | ACCEPTED | language | language | rfc | TBD | TBD |
+| [RFC 0065](0065-interrupt-handlers-signal-convention.md) | Interrupt Handlers And Signal Calling Convention | ACCEPTED | language | language | rfc | TBD | TBD |
 
 ## Status Values
 

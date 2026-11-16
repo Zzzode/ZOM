@@ -13,6 +13,7 @@ set(CHECKER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/coherence-facts.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/cross-module-facts.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/dispatch-facts.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/facts/nominal-substitution.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/scalar-literal-facts.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-facts.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/inference/checked-facts.cc

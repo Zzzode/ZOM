@@ -3026,6 +3026,121 @@ ZC_TEST("CompilerSessionTest.AcceptsCopyAfterLocalTransfer") {
   ZC_EXPECT(session->getOwnershipCheckedMirModules().size() == 1);
 }
 
+// RFC 0060 Slice 2 capability baseline. A generic nominal class declaration
+// that is never instantiated in a body parses, binds, and checks cleanly: the
+// marker/type machinery accepts generic declarations; the wall found during
+// Slice 2a exploration is specifically body materialization of an instance.
+ZC_TEST("CompilerSessionTest.Rfc0060GenericClassDeclarationChecksCleanly") {
+  auto session = packageSession(
+      "class Task<T> { handle: i64, }\n"
+      "fn entry() -> i64 { return 1; }\n"_zc);
+
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(session->checkSources());
+  ZC_EXPECT(!session->hasDiagnosticErrors());
+}
+
+// A non-generic nominal instantiated in a body checks cleanly, confirming the
+// generic-instance drain below is specific to instantiating a generic type and
+// not a general nominal/lowering limitation.
+ZC_TEST("CompilerSessionTest.Rfc0060NonGenericNominalInstantiationChecksCleanly") {
+  auto session = packageSession(
+      "struct Cell { value: i32, }\n"
+      "fn entry() -> i32 {\n"
+      "  let x: Cell = Cell { value: 7 };\n"
+      "  return x.value;\n"
+      "}\n"_zc);
+
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(session->checkSources());
+  ZC_EXPECT(!session->hasDiagnosticErrors());
+}
+
+// The established non-generic negative-Copy path makes a concrete nominal
+// non-Copy: moving it then using the origin is rejected with UseAfterMove.
+// This is the marker behavior RFC 0060 wants for Task<i64>, proven on the
+// non-generic surface that currently lowers.
+ZC_TEST("CompilerSessionTest.Rfc0060NonGenericNegativeCopyRejectsUseAfterMove") {
+  auto session = packageSession(
+      "import core::marker::{Copy};\n"
+      "struct Cell { value: i32, }\n"
+      "impl !Copy for Cell;\n"
+      "fn entry() -> Cell { let first = Cell { value: 0 }; let second = first; return first; }\n"_zc);
+
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::UseAfterMove) == 1);
+}
+
+// RFC 0060 Slice 2 prerequisite, enabled: a generic nominal instance
+// materialized in a function body now flows through the checker into HIR and
+// the full pipeline. The substituted field type drives every fact, so the
+// i64 field of `Task<i64>` is checked and lowered without a widening
+// coercion. This is the capability a corelib `Task<i64>` handle needs.
+ZC_TEST("CompilerSessionTest.Rfc0060GenericNominalInstantiationFlowsThroughPipeline") {
+  auto session = packageSession(
+      "class Task<T> { handle: i64, }\n"
+      "fn entry() -> i64 {\n"
+      "  let x: Task<i64> = Task<i64> { handle: 7 };\n"
+      "  return x.handle;\n"
+      "}\n"_zc);
+
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(session->checkSources());
+  ZC_EXPECT(!session->hasDiagnosticErrors());
+  ZC_EXPECT(session->getOwnershipCheckedMirModules().size() == 1);
+}
+
+// A generic struct instantiation exercises the ownership overlay's
+// substituted stored-field enumeration for the first time. Moving the
+// instantiation then re-using the origin must be rejected with UseAfterMove,
+// proving the generic branch participates in move analysis rather than
+// soft-failing to a leaf. The shape mirrors the established non-generic
+// negative-Copy precedent (whole-value move, no field projection).
+ZC_TEST("CompilerSessionTest.Rfc0060GenericStructMoveReuseRejectsUseAfterMove") {
+  auto session = packageSession(
+      "import core::marker::{Copy};\n"
+      "struct Box<T> { value: T, }\n"
+      "impl !Copy for Box<i64>;\n"
+      "fn entry() -> Box<i64> {\n"
+      "  let first: Box<i64> = Box<i64> { value: 0 };\n"
+      "  let second = first;\n"
+      "  return first;\n"
+      "}\n"_zc);
+
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::UseAfterMove) == 1);
+  ZC_EXPECT(relatedDiagnosticCount(*session, diagnostics::DiagID::ValueMovedHere) == 1);
+}
+
+// The same generic struct with one move and a return of the destination (no
+// re-use) checks cleanly and reaches ownership-checked MIR, pinning the
+// overlay's clean-drop path on a generic instantiation rather than only its
+// failure path.
+ZC_TEST("CompilerSessionTest.Rfc0060GenericStructSingleMoveChecksCleanly") {
+  auto session = packageSession(
+      "import core::marker::{Copy};\n"
+      "struct Box<T> { value: T, }\n"
+      "impl !Copy for Box<i64>;\n"
+      "fn entry() -> Box<i64> {\n"
+      "  let first: Box<i64> = Box<i64> { value: 0 };\n"
+      "  let second = first;\n"
+      "  return second;\n"
+      "}\n"_zc);
+
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(session->checkSources());
+  ZC_EXPECT(!session->hasDiagnosticErrors());
+  ZC_EXPECT(session->getOwnershipCheckedMirModules().size() == 1);
+}
+
 ZC_TEST("CompilerSessionTest.AcceptsThreeSequentialScalarLocals") {
   auto session = packageSession(
       "fn entry(a: i32) -> i32 { let x: i32 = a; let y: i32 = x; let z: i32 = 5; return z; }\n"_zc);
