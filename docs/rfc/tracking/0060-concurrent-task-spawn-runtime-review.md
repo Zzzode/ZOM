@@ -547,3 +547,214 @@ Measured results (sanitizer build):
   LLVM-gated `native-run-cli` CTest for object-emission width evidence.
 - Fail-closed probes confirm f64 fields and non-literal elements keep ZOM4099,
   generic methods keep ZOM4125, and `spawn` keeps ZOM4095.
+
+## Slice 2 Design: Spawn/Join Checker Facts And The Task Type Decision (2026-11-16)
+
+### Blocking design decision: where the `Task<i64>` type and `join` live
+
+Slice 2 cannot start without settling this, and every option except C touches
+the corelib public surface or a wall already measured in this branch.
+
+Facts established by source reconnaissance:
+
+1. There is no `Task` corelib type today; the only `Task` symbol is an
+   unrelated thread-pool struct in `compiler/basic/thread-pool.cc`.
+2. There is no compiler-synthesized built-in nominal anywhere: grep for
+   builtin/synthetic nominal producers in checker/binder/identity returns
+   nothing. Built-in operations exist only as `PrimitiveCallable` wrapping a
+   `PrimitiveOperation` enum (checked-facts.h:317), which has no nominal type
+   and no method syntax.
+3. Generic struct declarations parse and check (corpus 12-generics), so a
+   corelib `struct Task<T>` is expressible. But generic method receivers still
+   drain ZOM4125 (the prerequisite slice deliberately left those gates closed),
+   so a corelib `fn join(self) -> i64` method on a generic type has no body
+   lowering path.
+4. Special-name recognition has a precedent: `.length` is recognized by
+   string/array name matching in the body checker (body-checker.cc:3333),
+   independent of any method declaration.
+5. The core package uses an explicit per-file source list
+   (cmake/utils/core-library.cmake) and the test core library duplicates every
+   core source inline (core-library-test-fixture.h), so adding a core file
+   changes production cmake, the distribution install lists, and the test
+   fixture together.
+6. The concrete negative marker `impl !Copy for Task<i64>;` needs a real
+   `Task<i64>` nominal to target; its marker fact then flows through the
+   existing coherence/`MarkerProofNegative` path with no new marker machinery.
+
+Options:
+
+- A. Full corelib `struct Task<T>` with a declared `fn join(self) -> i64`
+  method. Rejected for this slice: generic method body lowering is the exact
+  ZOM4125 wall the prerequisite kept closed, so `join` cannot be an ordinary
+  declared method without first opening the generic-method rail (a separate,
+  larger slice with its own IR surface).
+- B. Corelib `struct Task<T>` carrying only the TCB field, with `join`
+  recognized as a compiler intrinsic by name. This introduces a corelib public
+  type (new core file, cmake, install lists, test fixture, prelude export) but
+  keeps `join` out of the generic-method rail. It splits ownership of the
+  handle contract across a core declaration and a compiler special case.
+- C. Fully compiler-owned `Task<i64>` for this slice: the checker synthesizes
+  the nominal identity and treats `spawn` as a value-producing intrinsic and
+  `task.join()` as an intrinsic recognized by name (same mechanism class as the
+  existing `.length` special name and `PrimitiveCallable`), with the
+  non-Copy/Linear property assigned through the marker authority rather than a
+  user-written impl. No corelib file, cmake core list, install list, or prelude
+  change; the corelib public surface is untouched. When RFC 0062 lands generic
+  marker grammar and the generic-method rail opens, the intrinsic is replaced by
+  a real corelib `Task<T>` plus a declared `join` in one no-shim change,
+  exactly matching how the concrete `impl !Copy` interim is already scheduled
+  for replacement.
+
+Recommendation: option C. It is the only path that (a) changes no shared
+corelib contract, honoring the standing instruction to stop before touching the
+corelib public surface, (b) does not depend on the closed generic-method wall,
+and (c) keeps the eventual RFC 0062 migration a clean replacement rather than a
+compatibility layer. The cost is a new compiler-recognized nominal and a named
+intrinsic, both of which have in-tree mechanism precedent even though no
+built-in nominal does yet; that novelty is the review focus below. This decision
+is escalated because option B would alter the corelib public surface.
+
+### Checker mechanics (options B/C share this once the type exists)
+
+- Surface admission stops rejecting `SpawnExpression`
+  (surface-admission.cc:1076-1078); `SuspendStatement` stays rejected because it
+  has no producer in this slice. ZOM4095 gains a checker-side emitter via a new
+  `CHECKER_ERROR(ConcurrencySemanticsUnavailable)` projected to the existing
+  DiagID, keeping one headline; each failed whitelist condition is a new note
+  with its format arguments (headline stays 0-arg).
+- Two new node-keyed fact families `CheckedFactGroup::Spawn = 0x17` and
+  `Join = 0x18`, each a `SpawnFactMap`/`JoinFactMap`, wired through the full
+  codec/verifier checklist (checked-facts.h aggregate, groups, accessors;
+  checked-facts.cc encoder nodeFact cases, write/match/sort/frame, validate
+  records, additional-fact gates, typed validation). Produce/verify symmetry is
+  mandatory: one encoder used in both passes.
+- A new `BodyProductionKind::Spawn` and a Join carve-out for the
+  `task.join()` call node (it parses as CallExpression over MemberExpression;
+  the requirement inventory must emit a Join requirement, not a Call
+  requirement, mirroring the enum-construction carve-out).
+- Admission arm enforces the RFC whitelist: non-capturing same-module callee
+  (directCallShape / closureValueShape empty-environment), 0/1 argument and
+  return exactly I64, no block body, no modifiers/priority; every failure is
+  ZOM4095 + condition note. Cross-module, capturing, wrong width, multi-arg,
+  block-body, and modifier shapes keep draining.
+- Join-once obligation is a new checker-local syntactic block walk (no CFG and
+  no MIR dominance import): each spawn task local must have exactly one
+  dominating `join` before its enclosing block ends; missing or repeated join is
+  ZOM4095. Only the `let task = spawn ...; task.join();` local pair is admitted;
+  handle as parameter/return/field or cross-scope move keeps draining.
+
+### Open review questions
+
+1. Confirm option C (compiler-owned Task intrinsic, no corelib change) over
+   option B (corelib type + intrinsic join). This gates whether any corelib
+   public surface changes.
+2. For option C, where should the synthesized `Task<i64>` nominal identity be
+   minted so the existing identity authority and semantic type store still
+   canonicalize it through the normal path (no parallel type system)?
+3. Is the join-once syntactic block walk sufficient for the straight-line
+   `let/join` pair in this slice, with conditional/dominating joins explicitly
+   deferred and drained, rather than introducing CFG machinery now?
+
+### Decision D273: option C approved with four binding conditions (2026-11-16)
+
+TechLead approved the compiler-owned `Task<i64>` intrinsic (option C), zero
+corelib change. Rationale recorded: both B and C are transitional until RFC
+0062's real corelib `Task<T>` + declared join; C concentrates all debt in one
+compiler place that deletes cleanly, whereas B changes the public type surface
+now and still needs a compiler special case, forcing two deletions. The
+precedent class is a language built-in used before the language can express the
+capability (Go `chan` before it was a real type). Four conditions are binding:
+
+1. Temporary, removable, audited. The RFC body (implementation plan item 7 and
+   the extended follow-up 6) now registers the compiler-owned nominal, spawn
+   intrinsic, and name-recognized join as temporary, with the removal milestone
+   pinned to RFC 0062. The RFC 0062 change must in one no-shim step: replace the
+   concrete `impl !Copy for Task<i64>` with generic/conditional marker grammar,
+   delete the checker-synthesized nominal identity and the join name entry, and
+   sink both into a corelib `Task<T>` with a declared `fn join(self) -> i64`.
+2. No general name-recognized nominal facility. The built-in enters through one
+   dedicated registry entry (a single fixed table mapping the `Task` nominal and
+   the `join`/`spawn` names to their compiler meanings), clearly commented as
+   the RFC 0060 temporary intrinsic. There is no user-facing extension point, no
+   attribute, and no open-ended name table; adding another built-in requires a
+   new explicit registry row and its own RFC. The checker recognizes `join`
+   only on the registered task nominal, never as a generic method-name rule.
+3. Wire format matches the end state. The `Spawn = 0x17` / `Join = 0x18` fact
+   groups and their canonical records are shaped around the stable semantics
+   (spawn node, callee identity, 0/1 i64 argument, i64 handle/result; join node,
+   consumed task local, spawn back-reference, obligation), not around the
+   temporary intrinsic plumbing. RFC 0062 then swaps the producer from
+   synthesized intrinsic to corelib-backed facts without touching the codec,
+   verifier, or the revision framing; no compatibility discriminant is added.
+4. Diagnostic quality. ZOM4095 keeps one headline but every rejection carries a
+   note naming the real failed condition, with no generic unsupported
+   catch-all: distinct notes for capturing callee, non-i64 argument/result,
+   wrong arity, block body, modifier/priority, cross-module callee, non-task
+   join target, missing join, and repeated join. The join-once notes point at
+   the specific task local and the missing/duplicate join site.
+
+### Single intrinsic registry (condition 2) sketch
+
+A small file-local table in the body checker, one row, no public header surface:
+
+- nominal key: the synthesized `Task<i64>` definition identity and its interned
+  semantic type, minted once through the existing identity authority and
+  semantic type store so canonicalization and the type store stay the single
+  source of truth (review question 2: no parallel type system).
+- spawn name/keyword: `spawn`, recognized only as the existing
+  `SpawnExpression` production.
+- join name: literal `join`, recognized only when the receiver type is the
+  registered task nominal; any other `x.join()` follows the ordinary (and still
+  draining) method path unchanged.
+
+The registry is the only place these names are special-cased; the whitelist and
+obligation logic consume its outputs but contain no name literals themselves.
+
+### Fact wire shape (condition 3)
+
+`CheckedSpawnFact { node; callable DefId; argument: Maybe<NodeId> with i64 type;
+handleType (Task<i64); resultType (i64); sourceSpan }` and
+`CheckedJoinFact { node; taskLocal OwnerLocalBindingId; spawnNode back-reference;
+obligation enum (Required/Joined); sourceSpan }`. Both node-keyed, riding the
+existing node-requirement rail. The spawn back-reference makes the join-once
+pairing a verifiable cross-fact rule in `validateCrossFactRules` while keeping
+each fact self-describing; the same fields serve the RFC 0062 corelib-backed
+producer unchanged.
+
+### Decision D274: D273 option C withdrawn; declaration-level channel moved to RFC 0066 (2026-11-16)
+
+TechLead withdrew D273's option C (compiler-owned synthetic `Task<i64>`, zero
+corelib change). The withdrawal is based on two hard blockers independently
+verified against source during review:
+
+1. The body checker holds a const `CheckerIdentityAuthority`; only binder
+   materialization and the driver mint DefIds, and the semantic type store
+   rejects unknown DefIds. A synthetic nominal cannot be born in the checker.
+2. The marker authority exposes no subject-assignment API;
+   `MarkerProofNegative` derives only from parsed `impl !Copy for T;`
+   declarations. A synthetic nominal can never carry a non-Copy or Linear
+   proof.
+
+The architectural reason stands on top of both blockers: the compiler holding
+a core-library type's identity while core cannot name it inverts ownership,
+and the same special case would have to be repeated per RFC 0063 type.
+
+Successor design: RFC 0066 (Declaration-Level Task Intrinsics And Generic
+Handle Methods). Core declares `Task<T>` and the spawn/join operations in
+`core/src/core/task.zom`; the compiler supplies bodies through a
+declaration-level intrinsic channel selected by a closed role enum bound to a
+DefId inside the trusted core crate identity, never by name recognition.
+
+Retirement scope of the D273 artifacts below:
+
+- The option-C decision and its four conditions, the condition-2 single
+  intrinsic registry sketch, and the fact wire shape are retained in this
+  tracker as the historical record; they are not normative.
+- The condition-3 fact wire shape (`Spawn = 0x17` / `Join = 0x18`) is carried
+  forward unchanged into RFC 0066 slice G3.
+- The synthesized-nominal and name-recognized join deletion previously pinned
+  to an "RFC 0062 transition" is re-owned by RFC 0066 (slice G4 and its
+  step-6 corelib landing). RFC 0062 retains only the generic/conditional
+  marker grammar replacement for the concrete `impl !Copy for Task<i64>;`.
+- No production code implementing option C exists on the branch, so the
+  withdrawal requires no code removal.

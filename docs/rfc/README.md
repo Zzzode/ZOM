@@ -134,6 +134,7 @@ not reused.
 | [RFC 0063](0063-channels-select-synchronized-memory-model.md) | Channels Select Synchronized Types And Memory Model | ACCEPTED | language | language | rfc | TBD | TBD |
 | [RFC 0064](0064-async-await-work-stealing-scheduler-cancellation.md) | Async Await Work-Stealing Scheduler And Cooperative Cancellation | ACCEPTED | language | language | rfc | TBD | TBD |
 | [RFC 0065](0065-interrupt-handlers-signal-convention.md) | Interrupt Handlers And Signal Calling Convention | ACCEPTED | language | language | rfc | TBD | TBD |
+| [RFC 0066](0066-declaration-level-task-intrinsics.md) | Declaration-Level Task Intrinsics And Generic Handle Methods | ACCEPTED | language | language | rfc | [Review Tracker](tracking/0066-declaration-level-task-intrinsics-review.md) | TBD |
 
 ## Status Values
 
