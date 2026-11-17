@@ -1,0 +1,11 @@
+class RecoveryOwner {}
+
+struct Task<T> {
+    public fn join(#[zom::param::move] this) -> i64;
+}
+
+fn entry() {
+    let task: Task<i64>;
+    let first: i64 = task.join();
+    let second: i64 = task.join();
+}
