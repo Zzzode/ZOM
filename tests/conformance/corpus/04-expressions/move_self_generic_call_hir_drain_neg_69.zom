@@ -1,0 +1,16 @@
+// RFC 0066 G2: the checker admits a Move-receiver self call on a ground generic
+// nominal and records the MoveValue adjustment, but the HIR builder lowers only
+// Shared and Mutable receivers. Consuming the call result as the direct value
+// of a return must therefore fail closed with ZOM4099, never reach an internal
+// compiler error. This pins the HIR-level drain of the admitted Move shape.
+
+class RecoveryOwner {}
+
+struct Task<T> {
+    public fn join(#[zom::param::move] this) -> T;
+}
+
+fn entry() -> i64 {
+    let task: Task<i64>;
+    return task.join();
+}

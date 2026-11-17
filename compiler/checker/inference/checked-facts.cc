@@ -2644,16 +2644,29 @@ bool validCallEnvelope(const CheckedCallEnvelope& invocation,
           const bool forwardsThisReference = mode == ReceiverMode::Shared &&
                                              receiver.sourceType == receiver.parameterType &&
                                              adjustment.source == adjustment.destination;
-          const ReceiverAdjustmentStep expectedStep =
-              mode == ReceiverMode::Mutable
-                  ? ReceiverAdjustmentStep::BorrowMutable
-                  : (forwardsThisReference ? ReceiverAdjustmentStep::ReborrowShared
-                                           : ReceiverAdjustmentStep::BorrowShared);
-          if ((mode != ReceiverMode::Mutable && mode != ReceiverMode::Shared) ||
-              receiver.sourceType != adjustment.source ||
-              receiver.parameterType != adjustment.destination || adjustment.steps.size() != 1 ||
-              adjustment.steps[0] != expectedStep) {
-            return false;
+          if (mode == ReceiverMode::Move) {
+            // RFC 0066 G2: the Move-self call consumes the owner local by
+            // value. The destination is the ground nominal parameter type,
+            // the source is the owner local's nominal type, and the single
+            // adjustment step must be MoveValue. The HIR builder still rejects
+            // a Move receiver, so the call drains there until G4.
+            if (receiver.sourceType != adjustment.source ||
+                receiver.parameterType != adjustment.destination || adjustment.steps.size() != 1 ||
+                adjustment.steps[0] != ReceiverAdjustmentStep::MoveValue) {
+              return false;
+            }
+          } else {
+            const ReceiverAdjustmentStep expectedStep =
+                mode == ReceiverMode::Mutable
+                    ? ReceiverAdjustmentStep::BorrowMutable
+                    : (forwardsThisReference ? ReceiverAdjustmentStep::ReborrowShared
+                                             : ReceiverAdjustmentStep::BorrowShared);
+            if ((mode != ReceiverMode::Mutable && mode != ReceiverMode::Shared) ||
+                receiver.sourceType != adjustment.source ||
+                receiver.parameterType != adjustment.destination || adjustment.steps.size() != 1 ||
+                adjustment.steps[0] != expectedStep) {
+              return false;
+            }
           }
         }
       }
