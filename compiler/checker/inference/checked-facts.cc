@@ -224,6 +224,12 @@ public:
         case CheckedFactGroup::ErrorOperator:
           encoded = encodeErrorOperator(encoder, nodeKey, node);
           break;
+        case CheckedFactGroup::Spawn:
+          encoded = encodeTaskSpawn(encoder, nodeKey, node);
+          break;
+        case CheckedFactGroup::Join:
+          encoded = encodeTaskJoin(encoder, nodeKey, node);
+          break;
         case CheckedFactGroup::DefinitionType:
         case CheckedFactGroup::Constant:
         case CheckedFactGroup::Capture:
@@ -1339,6 +1345,39 @@ private:
     return false;
   }
 
+  // RFC 0066 G3 task intrinsic facts. The record is node-keyed, then the entry
+  // callee, the i64 argument/handle node, the relevant semantic type, and the
+  // source span. All identity handles expand through the authority-backed
+  // encoders, so no revision-local slot reaches the byte stream.
+  bool encodeTaskSpawn(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
+                       ast::NodeId node) const {
+    ZC_IF_SOME(entry, factEntry(candidate.taskSpawns, node)) {
+      const auto& fact = entry.value;
+      encodeNode(encoder, key);
+      if (!encodeDefinition(encoder, fact.entryCallee) || !encodeNode(encoder, fact.argumentNode) ||
+          !encodeType(encoder, fact.handleType)) {
+        return false;
+      }
+      fact.sourceSpan.encode(encoder);
+      return true;
+    }
+    return false;
+  }
+
+  bool encodeTaskJoin(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
+                      ast::NodeId node) const {
+    ZC_IF_SOME(entry, factEntry(candidate.taskJoins, node)) {
+      const auto& fact = entry.value;
+      encodeNode(encoder, key);
+      if (!encodeNode(encoder, fact.handleNode) || !encodeType(encoder, fact.resultType)) {
+        return false;
+      }
+      fact.sourceSpan.encode(encoder);
+      return true;
+    }
+    return false;
+  }
+
   const CheckedFactsCandidate& candidate;
   const CheckedFactsVerificationInput& input;
 };
@@ -1494,6 +1533,10 @@ bool hasNodeFact(const CheckedFactsCandidate& candidate, CheckedFactGroup group,
       return containsNode(candidate.errorUnionShapes, node);
     case CheckedFactGroup::ErrorOperator:
       return containsNode(candidate.errorOperators, node);
+    case CheckedFactGroup::Spawn:
+      return containsNode(candidate.taskSpawns, node);
+    case CheckedFactGroup::Join:
+      return containsNode(candidate.taskJoins, node);
     case CheckedFactGroup::DefinitionType:
     case CheckedFactGroup::Constant:
     case CheckedFactGroup::Capture:
@@ -1876,7 +1919,9 @@ bool validateEmbeddedKeys(const CheckedFactsCandidate& candidate) {
          embeddedNodesMatch(candidate.obligations, [](const auto& fact) { return fact.node; }) &&
          embeddedNodesMatch(candidate.errorUnionShapes,
                             [](const auto& fact) { return fact.node; }) &&
-         embeddedNodesMatch(candidate.errorOperators, [](const auto& fact) { return fact.node; });
+         embeddedNodesMatch(candidate.errorOperators, [](const auto& fact) { return fact.node; }) &&
+         embeddedNodesMatch(candidate.taskSpawns, [](const auto& fact) { return fact.node; }) &&
+         embeddedNodesMatch(candidate.taskJoins, [](const auto& fact) { return fact.node; });
 }
 
 bool validateCrossFactRules(const CheckedFactsCandidate& candidate) {
@@ -2023,6 +2068,8 @@ bool CheckedFactsCanonicalCodec::recordsMatch(const CheckedFactsCandidate& candi
   ZOM_MATCH_NODE_RECORDS(obligations, Obligation)
   ZOM_MATCH_NODE_RECORDS(errorUnionShapes, ErrorUnionShape)
   ZOM_MATCH_NODE_RECORDS(errorOperators, ErrorOperator)
+  ZOM_MATCH_NODE_RECORDS(taskSpawns, Spawn)
+  ZOM_MATCH_NODE_RECORDS(taskJoins, Join)
 #undef ZOM_MATCH_NODE_RECORDS
 
 #define ZOM_MATCH_DEFINITION_RECORDS(name, group)                                               \
@@ -2172,6 +2219,8 @@ bool CheckedFactsCanonicalCodec::writeCanonicalRecords(CheckedFactsCandidate& ca
   ZOM_WRITE_NODE_RECORDS(obligations, Obligation)
   ZOM_WRITE_NODE_RECORDS(errorUnionShapes, ErrorUnionShape)
   ZOM_WRITE_NODE_RECORDS(errorOperators, ErrorOperator)
+  ZOM_WRITE_NODE_RECORDS(taskSpawns, Spawn)
+  ZOM_WRITE_NODE_RECORDS(taskJoins, Join)
 #undef ZOM_WRITE_NODE_RECORDS
 
   for (auto& entry : candidate.constants.values) {
@@ -2230,6 +2279,8 @@ bool CheckedFactsCanonicalCodec::writeCanonicalRecords(CheckedFactsCandidate& ca
   ZOM_SORT_RECORDS(obligations)
   ZOM_SORT_RECORDS(errorUnionShapes)
   ZOM_SORT_RECORDS(errorOperators)
+  ZOM_SORT_RECORDS(taskSpawns)
+  ZOM_SORT_RECORDS(taskJoins)
 #undef ZOM_SORT_RECORDS
   return true;
 }
@@ -2299,7 +2350,9 @@ zc::Maybe<CheckedFactsRevision> CheckedFactsRevision::computeFramed(
       !encodeSortedRecords(encoder, groups.projections) ||
       !encodeSortedRecords(encoder, groups.obligations) ||
       !encodeSortedRecords(encoder, groups.errorUnionShapes) ||
-      !encodeSortedRecords(encoder, groups.errorOperators)) {
+      !encodeSortedRecords(encoder, groups.errorOperators) ||
+      !encodeSortedRecords(encoder, groups.taskSpawns) ||
+      !encodeSortedRecords(encoder, groups.taskJoins)) {
     return zc::none;
   }
   ZC_IF_SOME(digest, identity::sha256(encoder.finish().asPtr())) {
@@ -2344,6 +2397,8 @@ struct VerifiedCheckedFacts::Impl final {
         obligations(zc::mv(candidate.obligations)),
         errorUnionShapes(zc::mv(candidate.errorUnionShapes)),
         errorOperators(zc::mv(candidate.errorOperators)),
+        taskSpawns(zc::mv(candidate.taskSpawns)),
+        taskJoins(zc::mv(candidate.taskJoins)),
         advisories(zc::mv(candidate.advisories)) {}
 
   CheckedFactsRevision revision;
@@ -2380,6 +2435,8 @@ struct VerifiedCheckedFacts::Impl final {
   ObligationFactMap obligations;
   ErrorUnionShapeFactMap errorUnionShapes;
   ErrorOperatorFactMap errorOperators;
+  TaskSpawnFactMap taskSpawns;
+  TaskJoinFactMap taskJoins;
   zc::Vector<CheckerAdvisoryRef> advisories;
 };
 
@@ -2437,6 +2494,8 @@ ZOM_CHECKED_FACT_ACCESSOR_IMPL(projections, ProjectionFactMap)
 ZOM_CHECKED_FACT_ACCESSOR_IMPL(obligations, ObligationFactMap)
 ZOM_CHECKED_FACT_ACCESSOR_IMPL(errorUnionShapes, ErrorUnionShapeFactMap)
 ZOM_CHECKED_FACT_ACCESSOR_IMPL(errorOperators, ErrorOperatorFactMap)
+ZOM_CHECKED_FACT_ACCESSOR_IMPL(taskSpawns, TaskSpawnFactMap)
+ZOM_CHECKED_FACT_ACCESSOR_IMPL(taskJoins, TaskJoinFactMap)
 #undef ZOM_CHECKED_FACT_ACCESSOR_IMPL
 
 zc::ArrayPtr<const CheckerAdvisoryRef> VerifiedCheckedFacts::advisories() const noexcept {
@@ -3363,6 +3422,8 @@ CheckedFactsVerificationResult CheckedFactsVerifier::verify(
   ZOM_VALIDATE_RECORDS(obligations)
   ZOM_VALIDATE_RECORDS(errorUnionShapes)
   ZOM_VALIDATE_RECORDS(errorOperators)
+  ZOM_VALIDATE_RECORDS(taskSpawns)
+  ZOM_VALIDATE_RECORDS(taskJoins)
 #undef ZOM_VALIDATE_RECORDS
   if (!storeRecordsAreCanonical(candidate.substitutionStore.records()) ||
       !storeRecordsAreCanonical(candidate.witnessStore.records())) {
@@ -3438,6 +3499,8 @@ CheckedFactsVerificationResult CheckedFactsVerifier::verify(
   // requirement is placed on the error operator node. The cross-fact rules
   // and recordsMatch validate their contents, so no additional-fact check.
   ZOM_REJECT_ADDITIONAL_NODE(errorOperators, ErrorOperator)
+  ZOM_REJECT_ADDITIONAL_NODE(taskSpawns, Spawn)
+  ZOM_REJECT_ADDITIONAL_NODE(taskJoins, Join)
 #undef ZOM_REJECT_ADDITIONAL_NODE
 
   for (const auto& entry : candidate.definitionTypes.entries()) {
@@ -3575,6 +3638,8 @@ CheckedFactsVerificationResult CheckedFactsVerifier::verify(
   ZOM_RECORD_VIEWS(obligations);
   ZOM_RECORD_VIEWS(errorUnionShapes);
   ZOM_RECORD_VIEWS(errorOperators);
+  ZOM_RECORD_VIEWS(taskSpawns);
+  ZOM_RECORD_VIEWS(taskJoins);
 #undef ZOM_RECORD_VIEWS
 
   const CheckedFactsCanonicalGroups groups{substitutions.asPtr(),
@@ -3600,7 +3665,9 @@ CheckedFactsVerificationResult CheckedFactsVerifier::verify(
                                            projectionsRecords.asPtr(),
                                            obligationsRecords.asPtr(),
                                            errorUnionShapesRecords.asPtr(),
-                                           errorOperatorsRecords.asPtr()};
+                                           errorOperatorsRecords.asPtr(),
+                                           taskSpawnsRecords.asPtr(),
+                                           taskJoinsRecords.asPtr()};
   ZC_IF_SOME(entry, verifiedModule) {
     auto moduleBytes = entry.key().encode();
     auto revision = CheckedFactsRevision::computeFramed(

@@ -76,6 +76,10 @@ struct BodyFactRequirementInventoryBuildInput final {
   const driver::module_graph_query::CheckerBoundModuleView& boundModule;
   const CheckerIdentityAuthority& identities;
   type::SemanticTypeStore& semanticTypes;
+  /// \brief Optional published signature facts used to recognize RFC 0066 task
+  /// intrinsic calls (spawn/join). Null when the caller cannot supply them; in
+  /// that case no Spawn/Join requirement is generated.
+  const signature::VerifiedSignatureFacts* signatureFacts = nullptr;
 };
 
 /// \brief Walks the verified AST and binder publication to generate exact fact requirements.

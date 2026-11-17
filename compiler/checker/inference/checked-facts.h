@@ -720,6 +720,31 @@ struct ErrorOperatorFact final {
   identity::SourceSpan sourceSpan;
 };
 
+// RFC 0066 G3 node-keyed task intrinsic facts. Both groups ride ordinary
+// CallExpression nodes whose callee publishes a task_spawn/task_join
+// intrinsic role; they are recorded alongside, not instead of, the Call fact.
+// The carriers are restricted to the i64 whitelist by the body checker, so the
+// fact stores only identity handles and source nodes, never a non-i64 type.
+struct TaskSpawnFact final {
+  ast::NodeId node;
+  // The same-module non-capturing entry function the task runs.
+  identity::DefId entryCallee;
+  // The i64 argument expression passed to the entry function.
+  ast::NodeId argumentNode;
+  // The produced Task<i64> handle type.
+  identity::SemanticTypeId handleType;
+  identity::SourceSpan sourceSpan;
+};
+
+struct TaskJoinFact final {
+  ast::NodeId node;
+  // The i64 handle expression consumed by the join.
+  ast::NodeId handleNode;
+  // The i64 result type returned after blocking.
+  identity::SemanticTypeId resultType;
+  identity::SourceSpan sourceSpan;
+};
+
 enum class CheckerDiagnosticStage : uint8_t {
   Signature = 0x01,
   Coherence = 0x02,
@@ -939,6 +964,8 @@ using ProjectionFactMap = ImmutableFactMap<ast::NodeId, ProjectionFact>;
 using ObligationFactMap = ImmutableFactMap<ast::NodeId, ObligationFact>;
 using ErrorUnionShapeFactMap = ImmutableFactMap<ast::NodeId, ErrorUnionShapeFact>;
 using ErrorOperatorFactMap = ImmutableFactMap<ast::NodeId, ErrorOperatorFact>;
+using TaskSpawnFactMap = ImmutableFactMap<ast::NodeId, TaskSpawnFact>;
+using TaskJoinFactMap = ImmutableFactMap<ast::NodeId, TaskJoinFact>;
 
 struct CheckedFactsCandidate final {
   identity::SemanticContextBrand semanticContext;
@@ -974,6 +1001,8 @@ struct CheckedFactsCandidate final {
   ObligationFactMap obligations;
   ErrorUnionShapeFactMap errorUnionShapes;
   ErrorOperatorFactMap errorOperators;
+  TaskSpawnFactMap taskSpawns;
+  TaskJoinFactMap taskJoins;
   zc::Vector<FrozenRecoveryLedger> recoveryLedgers;
   zc::Vector<CheckerFailureRef> sourceFailures;
   zc::Vector<CheckerAdvisoryRef> advisories;
@@ -1011,6 +1040,8 @@ struct CheckedFactsCanonicalGroups final {
   zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> obligations;
   zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> errorUnionShapes;
   zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> errorOperators;
+  zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> taskSpawns;
+  zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> taskJoins;
 };
 
 /// \brief Domain-separated revision of one immutable verified checked-facts publication.
@@ -1056,7 +1087,9 @@ enum class CheckedFactGroup : uint8_t {
   Projection = 0x13,
   Obligation = 0x14,
   ErrorUnionShape = 0x15,
-  ErrorOperator = 0x16
+  ErrorOperator = 0x16,
+  Spawn = 0x17,
+  Join = 0x18
 };
 struct NodeFactRequirement final {
   CheckedFactGroup group;
@@ -1174,6 +1207,8 @@ public:
   ZOM_CHECKED_FACT_ACCESSOR(obligations, ObligationFactMap);
   ZOM_CHECKED_FACT_ACCESSOR(errorUnionShapes, ErrorUnionShapeFactMap);
   ZOM_CHECKED_FACT_ACCESSOR(errorOperators, ErrorOperatorFactMap);
+  ZOM_CHECKED_FACT_ACCESSOR(taskSpawns, TaskSpawnFactMap);
+  ZOM_CHECKED_FACT_ACCESSOR(taskJoins, TaskJoinFactMap);
 #undef ZOM_CHECKED_FACT_ACCESSOR
 
   ZC_NODISCARD zc::ArrayPtr<const CheckerAdvisoryRef> advisories() const noexcept;

@@ -412,6 +412,24 @@ zc::Maybe<identity::SemanticTypeId> callableRaises(const signature::VerifiedSign
   return result;
 }
 
+/// \brief Returns the intrinsic role declared on a callable definition, or
+/// none when the definition is not an intrinsic or its signature is not
+/// uniquely resolvable. Role identity, not spelling, selects task facts.
+zc::Maybe<ast::CoreIntrinsicRole> callableIntrinsicRole(
+    const signature::VerifiedSignatureFacts& facts, identity::DefId callable) {
+  zc::Maybe<ast::CoreIntrinsicRole> result;
+  for (const auto& semanticSignature : facts.signatures()) {
+    if (semanticSignature.definition != callable) continue;
+    if (!semanticSignature.payload.variant().is<signature::CallableSignature>()) return zc::none;
+    const auto& intrinsic =
+        semanticSignature.payload.variant().get<signature::CallableSignature>().intrinsic;
+    if (intrinsic == zc::none) return zc::none;
+    if (result != zc::none) return zc::none;
+    result = ZC_ASSERT_NONNULL(intrinsic).role;
+  }
+  return result;
+}
+
 /// \brief Constructs the canonical error-union type `success | raises` for a
 /// raising call. Flattens nested unions, sorts alternatives by their canonical
 /// key encoding, and deduplicates. Returns none when canonicalization fails.
@@ -9188,6 +9206,93 @@ zc::Maybe<BodyCheckingResult> rejectJoinOnceViolations(
       zc::mv(failures), zc::Vector<checked::CheckerAdvisoryRef>(), zc::mv(ledgers)});
 }
 
+namespace {
+
+// True when a semantic type is the i64 primitive, the single RFC 0066 task
+// carrier width. Non-i64 intrinsic arguments fail closed in G3c.
+bool isI64Type(const type::SemanticTypeStore& semanticTypes, identity::SemanticTypeId type) {
+  auto kind = integerPrimitiveKind(semanticTypes, type);
+  return kind != zc::none && ZC_ASSERT_NONNULL(kind) == type::semantic::PrimitiveKind::I64;
+}
+
+}  // namespace
+
+// Builds the node-keyed Spawn/Join facts for every task intrinsic call whose
+// requirement the inventory published. The facts ride the same CallExpression
+// nodes as the ordinary Call fact; the entry callee, i64 argument/handle node,
+// and result/handle type are derived from the bound tree and NodeType facts.
+// Returns false (an invariant) when a required task node cannot be resolved.
+bool buildTaskIntrinsicFacts(const BodyCheckingInput& input,
+                             zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes,
+                             zc::Vector<checked::TaskSpawnFactMap::Entry>& taskSpawns,
+                             zc::Vector<checked::TaskJoinFactMap::Entry>& taskJoins) {
+  const auto& boundModule = input.boundModule;
+  const auto& tree = boundModule.tree();
+  const auto& parsedModule = boundModule.parsedModule();
+
+  auto nodeType = [&](ast::NodeId node) -> zc::Maybe<identity::SemanticTypeId> {
+    for (const auto& entry : nodeTypes) {
+      if (entry.key == node) return entry.value;
+    }
+    return zc::none;
+  };
+
+  for (const auto& requirement : input.requirements.nodeRequirements()) {
+    if (requirement.group != checked::CheckedFactGroup::Spawn &&
+        requirement.group != checked::CheckedFactGroup::Join) {
+      continue;
+    }
+    const ast::NodeId node = requirement.node;
+    if (!tree.contains(node) || tree.node(node).kind != ast::SyntaxKind::CallExpression) {
+      return false;
+    }
+    const auto& call = tree.node(node);
+    const ast::NodeId calleeNode(call.payload.words[ast::kCallExpressionCalleeWord]);
+    const auto callee = resolvedDefinition(boundModule.bindings(), calleeNode);
+    if (callee == zc::none) return false;
+    const auto role = callableIntrinsicRole(input.signatureFacts, ZC_ASSERT_NONNULL(callee));
+    if (role == zc::none) return false;
+    const ast::NodeList arguments{call.payload.words[ast::kCallExpressionArgsFirstWord],
+                                  call.payload.words[ast::kCallExpressionArgsSizeWord]};
+    auto span = parsedModule.spanFor(call.range);
+    if (span == zc::none) return false;
+    if (!tree.contains(arguments)) return false;
+    const auto argumentNodes = tree.list(arguments);
+
+    if (ZC_ASSERT_NONNULL(role) == ast::CoreIntrinsicRole::TaskSpawn) {
+      // spawn(entry: fn(i64) -> i64, argument: i64) -> Task<i64>
+      if (argumentNodes.size() != 2) return false;
+      const ast::NodeId entryArg = argumentNodes[0];
+      const ast::NodeId valueArg = argumentNodes[1];
+      const auto entryDef = resolvedDefinition(boundModule.bindings(), entryArg);
+      if (entryDef == zc::none) return false;
+      const auto handleType = nodeType(node);
+      const auto valueType = nodeType(valueArg);
+      if (handleType == zc::none || valueType == zc::none ||
+          !isI64Type(input.semanticTypes, ZC_ASSERT_NONNULL(valueType))) {
+        return false;
+      }
+      taskSpawns.add(checked::TaskSpawnFactMap::Entry{
+          node,
+          checked::TaskSpawnFact{node, ZC_ASSERT_NONNULL(entryDef), valueArg,
+                                 ZC_ASSERT_NONNULL(handleType), zc::mv(ZC_ASSERT_NONNULL(span))},
+          zc::Array<uint8_t>()});
+    } else if (ZC_ASSERT_NONNULL(role) == ast::CoreIntrinsicRole::TaskJoin) {
+      // join(handle: i64) -> i64
+      if (argumentNodes.size() != 1) return false;
+      const ast::NodeId handleArg = argumentNodes[0];
+      const auto resultType = nodeType(node);
+      if (resultType == zc::none) return false;
+      taskJoins.add(checked::TaskJoinFactMap::Entry{
+          node,
+          checked::TaskJoinFact{node, handleArg, ZC_ASSERT_NONNULL(resultType),
+                                zc::mv(ZC_ASSERT_NONNULL(span))},
+          zc::Array<uint8_t>()});
+    }
+  }
+  return true;
+}
+
 /// \brief Rejects a field write through a shared (immutable) method receiver
 /// with ZOM4126. The offending place is the implicit receiver keyword, so the
 /// diagnostic carries no display arguments.
@@ -9478,7 +9583,7 @@ checked::ConstantFactMap::Entry scalarConstantFact(identity::DefId definition,
 }
 
 bool hasCompleteFamilyCoverage(zc::ArrayPtr<const BodyFactFamilyCoverage> coverage) {
-  if (coverage.size() != 22) return false;
+  if (coverage.size() != 24) return false;
   for (size_t index = 0; index < coverage.size(); ++index) {
     if (static_cast<uint8_t>(coverage[index].group) != index + 1) return false;
   }
@@ -9614,6 +9719,10 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
                                       BodyFactRequirementOrigin::SemanticAnalysis});
   coverage.add(
       BodyFactFamilyCoverage{CheckedFactGroup::ErrorOperator, BodyFactRequirementOrigin::Syntax});
+  coverage.add(
+      BodyFactFamilyCoverage{CheckedFactGroup::Spawn, BodyFactRequirementOrigin::SemanticAnalysis});
+  coverage.add(
+      BodyFactFamilyCoverage{CheckedFactGroup::Join, BodyFactRequirementOrigin::SemanticAnalysis});
 
   zc::Vector<checked::NodeFactRequirement> nodeRequirements;
   zc::Vector<checked::DefinitionFactRequirement> definitionRequirements;
@@ -9992,6 +10101,24 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
           addNodeRequirement(nodeRequirements, CheckedFactGroup::Aggregate, node, key);
         } else {
           addNodeRequirement(nodeRequirements, CheckedFactGroup::Call, node, key);
+          // RFC 0066 G3: a call whose callee publishes a task intrinsic role
+          // additionally requires its node-keyed Spawn/Join fact.
+          if (buildInput.signatureFacts != nullptr &&
+              syntax.kind == ast::SyntaxKind::CallExpression) {
+            const ast::NodeId callCallee(syntax.payload.words[ast::kCallExpressionCalleeWord]);
+            const auto callee = resolvedDefinition(boundModule.bindings(), callCallee);
+            if (callee != zc::none) {
+              const auto role =
+                  callableIntrinsicRole(*buildInput.signatureFacts, ZC_ASSERT_NONNULL(callee));
+              if (role != zc::none) {
+                if (ZC_ASSERT_NONNULL(role) == ast::CoreIntrinsicRole::TaskSpawn) {
+                  addNodeRequirement(nodeRequirements, CheckedFactGroup::Spawn, node, key);
+                } else if (ZC_ASSERT_NONNULL(role) == ast::CoreIntrinsicRole::TaskJoin) {
+                  addNodeRequirement(nodeRequirements, CheckedFactGroup::Join, node, key);
+                }
+              }
+            }
+          }
         }
       } else if (syntax.kind == ast::SyntaxKind::MemberExpression) {
         // A qualified enum variant access (`Color::Red`) lowers to an integer
@@ -15283,6 +15410,13 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
 
   ZC_IF_SOME(substitutionStore, substitutions) {
     ZC_IF_SOME(witnessStore, witnesses) {
+      // RFC 0066 G3: produce node-keyed Spawn/Join facts for task intrinsic
+      // calls, matching the inventory's Spawn/Join requirements.
+      zc::Vector<checked::TaskSpawnFactMap::Entry> taskSpawns;
+      zc::Vector<checked::TaskJoinFactMap::Entry> taskJoins;
+      if (!buildTaskIntrinsicFacts(input, nodeTypes.asPtr(), taskSpawns, taskJoins)) {
+        return rejectInvariant(signature::CheckerInvariantKind::MissingRequiredFact, module, 0);
+      }
       checked::CheckedFactsCandidate candidate{
           context,
           input.boundModule.semanticFingerprint().clone(),
@@ -15317,6 +15451,8 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
           emptyFactMap<checked::ObligationFactMap>(),
           checked::ErrorUnionShapeFactMap::fromEntries(zc::mv(errorUnionShapes)),
           checked::ErrorOperatorFactMap::fromEntries(zc::mv(errorOperators)),
+          checked::TaskSpawnFactMap::fromEntries(zc::mv(taskSpawns)),
+          checked::TaskJoinFactMap::fromEntries(zc::mv(taskJoins)),
           zc::Vector<checked::FrozenRecoveryLedger>(),
           zc::Vector<checked::CheckerFailureRef>(),
           zc::Vector<checked::CheckerAdvisoryRef>()};
