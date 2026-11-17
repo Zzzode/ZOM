@@ -683,6 +683,36 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                      definition.source.clone());
     }
   }
+  // RFC 0066 R7 (G3d inter-slice guard): every direct call whose callee
+  // publishes an intrinsic declaration drains the owning definition as
+  // ZOM4099 until the G4 task carrier lands. The checker accepts and verifies
+  // these calls and publishes the node-keyed Spawn/Join facts, but no HIR/MIR
+  // node exists for a body-less intrinsic yet. The gate reads only the
+  // resolved callee signature's intrinsic field, so an ordinary non-intrinsic
+  // direct call is never affected; method and primitive calls do not select a
+  // DirectCallable and are skipped.
+  for (const auto& callEntry : facts.calls().entries()) {
+    const auto& selected = callEntry.value.invocation.selected;
+    if (!selected.variant().is<checker::checked::DirectCallable>()) continue;
+    const auto callee = selected.variant().get<checker::checked::DirectCallable>().callee;
+    const auto* signature = lookupSignature(callee);
+    if (signature == nullptr ||
+        !signature->payload.variant().is<checker::signature::CallableSignature>()) {
+      continue;
+    }
+    const auto& callable =
+        signature->payload.variant().get<checker::signature::CallableSignature>();
+    if (callable.intrinsic == zc::none) continue;
+    const auto owner =
+        enclosingExecutableDefinition(bound.tree(), bound.definitions(), callEntry.value.node);
+    if (owner == zc::none) {
+      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                           ir::IrFailureKind::InvalidFact, module, registries, 7);
+    }
+    return rejectHirCapability<HirModuleCandidate>(ZC_ASSERT_NONNULL(owner), registries,
+                                                   ir::IrFailureKind::UnsupportedSourceConstruct,
+                                                   callEntry.value.sourceSpan.clone());
+  }
   for (size_t definitionIndex = 0; definitionIndex < definitions.size(); ++definitionIndex) {
     const auto ordinal = static_cast<uint32_t>(definitionIndex);
     const auto& definition = definitions[ordinal];
