@@ -12,12 +12,17 @@
 #include "compiler/checker/facts/dispatch-facts.h"
 #include "compiler/checker/inference/checked-facts.h"
 #include "compiler/checker/operator-kind.h"
+#include "compiler/driver/interface/borrow-evidence.h"
 #include "compiler/driver/interface/coherence-builder.h"
 #include "compiler/driver/interface/imported-signature-view-projector.h"
+#include "compiler/driver/interface/interface-source.h"
 #include "compiler/driver/interface/module-interface.h"
 #include "compiler/driver/package/manifest-parser.h"
 #include "compiler/driver/package/source-record.h"
 #include "compiler/driver/session/compiler-session.h"
+#include "compiler/hir/checked-module.h"
+#include "compiler/hir/hir-module.h"
+#include "compiler/ir/diagnostics/ir-failure.h"
 #include "compiler/ownership/admission/surface-admission.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
 #include "zc/core/filesystem.h"
@@ -334,7 +339,6 @@ public:
 
     zc::Vector<signature::VerifiedSignatureFacts> moduleSignatures;
     zc::Vector<cross_module::ImportedSignatureView> moduleImportedViews;
-    zc::Vector<driver::VerifiedModuleInterface> interfaces;
     zc::Maybe<size_t> userModuleIndex;
     for (size_t candidateIndex = 0; candidateIndex < identities.modules().size();
          ++candidateIndex) {
@@ -346,8 +350,8 @@ public:
       ZC_REQUIRE(signatureResult.is<signature::VerifiedSignatureFacts>());
       moduleSignatures.add(zc::mv(signatureResult).get<signature::VerifiedSignatureFacts>());
 
-      zc::Vector<driver::VerifiedInterfaceSource> interfaceSources(interfaces.size());
-      for (const auto& interface : interfaces) {
+      zc::Vector<driver::VerifiedInterfaceSource> interfaceSources(moduleInterfaces.size());
+      for (const auto& interface : moduleInterfaces) {
         interfaceSources.add(driver::VerifiedInterfaceSource{interface});
       }
       auto importedResult = driver::ImportedSignatureViewProjector::build(
@@ -368,17 +372,18 @@ public:
               zc::mv(borrowResult).get<borrow::VerifiedBorrowInterfaceSurface>(), semanticTypes(),
               identities});
       ZC_REQUIRE(interfaceResult.is<driver::VerifiedModuleInterface>());
-      interfaces.add(zc::mv(interfaceResult).get<driver::VerifiedModuleInterface>());
+      moduleInterfaces.add(zc::mv(interfaceResult).get<driver::VerifiedModuleInterface>());
       if (candidate.module() == userModule) {
         ZC_REQUIRE(userModuleIndex == zc::none);
-        userModuleIndex = interfaces.size() - 1;
+        userModuleIndex = moduleInterfaces.size() - 1;
       }
     }
-    ZC_REQUIRE(interfaces.size() == identities.modules().size());
+    ZC_REQUIRE(moduleInterfaces.size() == identities.modules().size());
     ZC_REQUIRE(userModuleIndex != zc::none);
+    targetModuleIndex = ZC_ASSERT_NONNULL(userModuleIndex);
     auto coherenceResult = driver::CoherenceBuilder::build(
         driver::CoherenceBuildInput{session.getSemanticContextBrand(), contextFingerprint(),
-                                    markerPolicyRegistry(), interfaces.asPtr(), identities});
+                                    markerPolicyRegistry(), moduleInterfaces.asPtr(), identities});
     ZC_REQUIRE(coherenceResult.is<coherence::CoherenceFrozen>());
     coherenceFacts = zc::mv(coherenceResult).get<coherence::CoherenceFrozen>();
     ZC_IF_SOME(index, userModuleIndex) {
@@ -449,6 +454,39 @@ public:
             ZC_REQUIRE_NONNULL(identityAuthority), semanticTypes()});
     ZC_REQUIRE(verification.is<dispatch::VerifiedDispatchFacts>());
     return zc::mv(verification).get<dispatch::VerifiedDispatchFacts>();
+  }
+
+  /// \brief Drives the production HIR construction chain for the targeted
+  /// module's verified body facts.
+  ///
+  /// The production session lowers only user-package modules, so a
+  /// Toolchain/Core module that calls a body-less intrinsic never reaches
+  /// HirBuilder through a session. This direct drive is the only path that
+  /// exercises the RFC 0066 R7 intrinsic-callee guard with real verified
+  /// checked facts; the checked module is required to verify, and the returned
+  /// candidate carries the HIR builder's capability decision.
+  ir::IrOperationResult<hir::HirModuleCandidate> buildHirCandidate(
+      const dispatch::VerifiedDispatchFacts& dispatchFacts) {
+    auto admission = ownership::SurfaceAdmissionBuilder::admit(boundModule().retain());
+    ZC_REQUIRE(admission.is<ownership::AdmittedBoundModule>());
+    auto admitted = zc::mv(admission).get<ownership::AdmittedBoundModule>();
+    auto repositoryBrand = factStoreBrands().issue();
+    ZC_REQUIRE(repositoryBrand != zc::none);
+    auto borrowRepository = driver::borrow_evidence::BorrowEvidenceRepository::create(
+        session.getSemanticContextBrand(), ZC_ASSERT_NONNULL(repositoryBrand),
+        static_cast<uint32_t>(ZC_ASSERT_NONNULL(identityAuthority).modules().size()));
+    ZC_REQUIRE(borrowRepository != zc::none);
+    zc::Vector<driver::VerifiedInterfaceSource> availableInterfaces(moduleInterfaces.size());
+    for (const auto& interface : moduleInterfaces) {
+      availableInterfaces.add(driver::VerifiedInterfaceSource{interface});
+    }
+    auto checkedModule = hir::CheckedModuleBuilder::build(hir::CheckedModuleBuildInput{
+        admitted, verifiedSignatureFacts(), moduleInterfaces[ZC_ASSERT_NONNULL(targetModuleIndex)],
+        importedSignatureView(), availableInterfaces.asPtr(), *lease, *repository, dispatchFacts,
+        ZC_ASSERT_NONNULL(borrowRepository), ZC_ASSERT_NONNULL(identityAuthority),
+        semanticTypes()});
+    ZC_REQUIRE(checkedModule.isVerified());
+    return hir::HirBuilder::build(zc::mv(checkedModule).takeVerified(), semanticTypes());
   }
 
   type::SemanticTypeStore& semanticTypes() {
@@ -602,6 +640,11 @@ private:
   zc::Maybe<cross_module::ImportedSignatureView> importedSignatures;
   zc::Maybe<coherence::CoherenceFrozen> coherenceFacts;
   zc::Maybe<VerifiedBodyFactRequirementInventory> bodyRequirements;
+  // Every module interface built for the identity context, in module order.
+  // Retained so a direct HIR drive can present the same interface sources the
+  // production session hands to CheckedModuleBuilder.
+  zc::Vector<driver::VerifiedModuleInterface> moduleInterfaces;
+  zc::Maybe<size_t> targetModuleIndex;
   zc::Own<checked::CheckedFactsRepository> repository;
   zc::Own<checked::CheckedEvidenceLease> lease;
   zc::Vector<identity::DefId> verificationImportedDefinitions;
@@ -968,6 +1011,76 @@ ZC_TEST("TaskIntrinsicFacts.CoreModuleSpawnAndJoinCallsEmitVerifiedFacts") {
   ZC_EXPECT(spawn.node != spawn.argumentNode);
   ZC_EXPECT(join.node != join.handleNode);
   ZC_EXPECT(spawn.entryCallee.isValid());
+}
+
+// The production session lowers only user-package modules, while intrinsic
+// declarations are restricted to the Toolchain/Core component, so a module
+// that calls a body-less intrinsic never reaches HirBuilder through a
+// session. Drive the production HIR chain directly on the verified core
+// module and pin the RFC 0066 R7 guard as a capability rejection
+// (UnsupportedSourceConstruct at HIR construction), which the generic IR
+// projector surfaces as ZOM4099; it must never degrade into an identity or IR
+// invariant rejection.
+static void expectIntrinsicHirCapabilityDrain(GenericNominalFixture& fixture,
+                                              const checked::VerifiedCheckedFacts& facts) {
+  auto dispatchFacts = fixture.buildDispatchFacts(facts);
+  auto hirCandidate = fixture.buildHirCandidate(dispatchFacts);
+  ZC_EXPECT(hirCandidate.isCapabilityRejected());
+  ZC_EXPECT(!hirCandidate.isIdentityInvariantRejected());
+  ZC_EXPECT(!hirCandidate.isIrInvariantRejected());
+  const auto failures = hirCandidate.capabilityFailures().facts();
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].phase() == ir::IrFailurePhase::HirConstruction);
+  ZC_EXPECT(failures[0].kind() == ir::IrFailureKind::UnsupportedSourceConstruct);
+}
+
+// RFC 0066 R7: the spawn intrinsic direct call alone drains the owning
+// definition at HIR construction before any task carrier exists.
+ZC_TEST("TaskIntrinsicFacts.HirBuilderDrainsSpawnIntrinsicCallAsCapabilityRejection") {
+  const zc::StringPtr kSpawnCoreSource =
+      "module task;\n"
+      "\n"
+      "class Task<T> { handle: i64, }\n"
+      "\n"
+      "#[zom::intrinsic(role = task_spawn)]\n"
+      "fn __zom_task_spawn(entry: fn(i64) -> i64, argument: i64) -> Task<i64>;\n"
+      "\n"
+      "fn compute(x: i64) -> i64 { return x * 2; }\n"
+      "fn run() -> i64 {\n"
+      "  let task: Task<i64> = __zom_task_spawn(compute, 21);\n"
+      "  return 0;\n"
+      "}\n"_zc;
+  driver::CoreSourceInput taskCore{zc::heapString("core.task"_zc),
+                                   zc::heapString("core/task.zom"_zc),
+                                   zc::heapArray<zc::byte>(kSpawnCoreSource.asBytes())};
+  GenericNominalFixture fixture(""_zc, zc::mv(taskCore));
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_REQUIRE(facts.taskSpawns().entries().size() == 1);
+  ZC_REQUIRE(facts.taskJoins().entries().size() == 0);
+  expectIntrinsicHirCapabilityDrain(fixture, facts);
+}
+
+// RFC 0066 R7: the join intrinsic direct call alone drains the owning
+// definition at HIR construction before any task carrier exists.
+ZC_TEST("TaskIntrinsicFacts.HirBuilderDrainsJoinIntrinsicCallAsCapabilityRejection") {
+  const zc::StringPtr kJoinCoreSource =
+      "module task;\n"
+      "\n"
+      "#[zom::intrinsic(role = task_join)]\n"
+      "fn __zom_task_join(handle: i64) -> i64;\n"
+      "\n"
+      "fn run(handle: i64) -> i64 {\n"
+      "  let answer: i64 = __zom_task_join(handle);\n"
+      "  return answer;\n"
+      "}\n"_zc;
+  driver::CoreSourceInput taskCore{zc::heapString("core.task"_zc),
+                                   zc::heapString("core/task.zom"_zc),
+                                   zc::heapArray<zc::byte>(kJoinCoreSource.asBytes())};
+  GenericNominalFixture fixture(""_zc, zc::mv(taskCore));
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_REQUIRE(facts.taskJoins().entries().size() == 1);
+  ZC_REQUIRE(facts.taskSpawns().entries().size() == 0);
+  expectIntrinsicHirCapabilityDrain(fixture, facts);
 }
 
 // Shared assertion for the RFC 0066 G3c spawn whitelist rejections: exactly
