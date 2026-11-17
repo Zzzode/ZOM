@@ -1,6 +1,6 @@
 {
   "corpusRoot": "tests/conformance/corpus",
-  "count": 1187,
+  "count": 1189,
   "irChannel": false,
   "outputs": {
     "02-lexical/bigint_suffix_neg_01.zom": {
@@ -1183,6 +1183,10 @@
       "exitCode": 1,
       "sha256": "630b88f741a8cd47cdea77616fd599e6021be287c446eb22757ba0f9a4ddf4c3"
     },
+    "04-expressions/move_self_generic_call_hir_drain_neg_69.zom": {
+      "exitCode": 1,
+      "sha256": "76c541b9f40bec7717f4bf037f7c6bb3706a13182434650a4b99e32901ac999e"
+    },
     "04-expressions/mul_trait_missing_neg_10.zom": {
       "exitCode": 1,
       "sha256": "be61f638e5566641a316a4a6d41ae18841ba8689246f7a3569d3a83a53dbc862"
@@ -1534,6 +1538,10 @@
     "04-expressions/sub_trait_missing_neg_10.zom": {
       "exitCode": 1,
       "sha256": "128af2dd45ec6697aa598b72776f9fc5524b94ab0d61fb8285dded8d1337becd"
+    },
+    "04-expressions/task_join_repeated_neg_70.zom": {
+      "exitCode": 1,
+      "sha256": "806d8d0311745362597585afb81984bf3b8dd054ca6d35abde41f54c12d49e3e"
     },
     "04-expressions/template-literals.zom": {
       "exitCode": 1,
@@ -3720,8 +3728,8 @@
       "sha256": "d5dca0ce26c499e882be6324bc57aa8979dd6a13e8c7b682b7d30627f59114d7"
     },
     "09-interfaces/interface-declaration.zom": {
-      "exitCode": 1,
-      "sha256": "bee1ac776a7143e7469f20ec58054c21467e366a083b22f8828821770c1dd9c3"
+      "exitCode": 0,
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
     },
     "09-interfaces/interface-inheritance.zom": {
       "exitCode": 0,
@@ -3969,7 +3977,7 @@
     },
     "12-generics/decl_generics_pos_08.zom": {
       "exitCode": 1,
-      "sha256": "fa4ee2168699259810c13e194cfa0a8a05280f022d1f0f69480dfe394549b046"
+      "sha256": "95bbd1794e20f79cbf098353f5f6853817900745f31b73e1cecab0bd711ba5a0"
     },
     "12-generics/default_in_middle_edge_02.zom": {
       "exitCode": 1,
