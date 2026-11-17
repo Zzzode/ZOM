@@ -2286,7 +2286,7 @@ zc::Maybe<checker::marker::MarkerProofResult> CompilerSession::proveMarker(
       if (bound == zc::none) return zc::none;
       const auto& boundView = ZC_ASSERT_NONNULL(bound);
       auto inventoryResult = checker::body::BodyFactRequirementInventoryBuilder::build(
-          {boundView, authority, *impl->semanticTypeStore});
+          {boundView, authority, *impl->semanticTypeStore, &impl->signatureFacts[requesterIndex]});
       if (!inventoryResult.is<checker::body::VerifiedBodyFactRequirementInventory>()) {
         return zc::none;
       }
@@ -3337,7 +3337,8 @@ bool CompilerSession::checkSources() {
           const auto& boundView = checkerModules[moduleIndex];
           const auto factIndex = checkerFactIndexByModule[moduleIndex];
           auto inventoryResult = checker::body::BodyFactRequirementInventoryBuilder::build(
-              {boundView.boundModule(), checkerAuthority, *impl->semanticTypeStore});
+              {boundView.boundModule(), checkerAuthority, *impl->semanticTypeStore,
+               &stagedSignatureFacts[factIndex]});
           if (!inventoryResult.is<checker::body::VerifiedBodyFactRequirementInventory>()) {
             auto rejected =
                 zc::mv(inventoryResult).get<checker::checked::CheckedFactsInvariantRejected>();

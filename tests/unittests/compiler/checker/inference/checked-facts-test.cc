@@ -697,6 +697,8 @@ public:
                              : emptyMap<ObligationFactMap>(),
         ErrorUnionShapeFactMap::fromEntries(zc::mv(errorUnionShapes)),
         ErrorOperatorFactMap::fromEntries(zc::mv(errorOperators)),
+        emptyMap<TaskSpawnFactMap>(),
+        emptyMap<TaskJoinFactMap>(),
         zc::Vector<FrozenRecoveryLedger>(),
         zc::Vector<CheckerFailureRef>(),
         zc::Vector<CheckerAdvisoryRef>()};
@@ -711,6 +713,69 @@ public:
     ZC_REQUIRE(definition != zc::none);
     ZC_IF_SOME(entry, definition) { return entry.key(); }
     ZC_UNREACHABLE
+  }
+
+  // Builds a candidate carrying one Spawn (node 41) and one Join (node 43)
+  // fact, plus NodeType facts for their embedded i64 argument/handle nodes
+  // (42/44). The record slots are injectable so a tamper case can carry
+  // mutated canonical bytes while the positive case passes placeholders that
+  // writeCanonicalRecords overwrites.
+  CheckedFactsCandidate taskFactsCandidate(zc::Array<uint8_t>&& spawnRecord,
+                                           zc::Array<uint8_t>&& joinRecord) {
+    const auto span = checkedNode(0).sourceSpan;
+    const auto entryCallee = definitionNamed("paramRoot");
+    zc::Vector<NodeTypeMap::Entry> nodeTypes;
+    nodeTypes.add(
+        NodeTypeMap::Entry{ast::NodeId(42), i32, zc::heapArray<uint8_t>(1, uint8_t{0xf1})});
+    nodeTypes.add(
+        NodeTypeMap::Entry{ast::NodeId(44), i32, zc::heapArray<uint8_t>(1, uint8_t{0xf2})});
+    zc::Vector<TaskSpawnFactMap::Entry> spawns;
+    spawns.add(TaskSpawnFactMap::Entry{
+        ast::NodeId(41),
+        TaskSpawnFact{ast::NodeId(41), entryCallee, ast::NodeId(42), i32, span.clone()},
+        zc::mv(spawnRecord)});
+    zc::Vector<TaskJoinFactMap::Entry> joins;
+    joins.add(TaskJoinFactMap::Entry{
+        ast::NodeId(43), TaskJoinFact{ast::NodeId(43), ast::NodeId(44), i32, span.clone()},
+        zc::mv(joinRecord)});
+    return CheckedFactsCandidate{context,
+                                 session.identityAuthority().fingerprint().clone(),
+                                 moduleId,
+                                 boundModule().parsedModule().contentDigest(),
+                                 boundModule().parsedModule().receipt(),
+                                 *signatureRevision,
+                                 *importedRevision,
+                                 *coherenceRevision,
+                                 options,
+                                 emptySubstitutions(),
+                                 emptyWitnesses(),
+                                 NodeTypeMap::fromEntries(zc::mv(nodeTypes)),
+                                 emptyMap<DefinitionTypeMap>(),
+                                 emptyMap<LiteralFactMap>(),
+                                 emptyMap<ConstantFactMap>(),
+                                 emptyMap<AggregateFactMap>(),
+                                 emptyMap<PlaceFactMap>(),
+                                 emptyMap<CoercionFactMap>(),
+                                 emptyMap<CastFactMap>(),
+                                 emptyMap<CallFactMap>(),
+                                 emptyMap<CompoundAssignmentFactMap>(),
+                                 emptyMap<MemberFactMap>(),
+                                 emptyMap<IndexFactMap>(),
+                                 emptyMap<PatternFactMap>(),
+                                 emptyMap<ObservedOperationFactMap>(),
+                                 emptyMap<CaptureFactMap>(),
+                                 emptyMap<MarkerObligationFactMap>(),
+                                 emptyMap<ExhaustivenessFactMap>(),
+                                 emptyMap<UnsafeOperationFactMap>(),
+                                 emptyMap<ProjectionFactMap>(),
+                                 emptyMap<ObligationFactMap>(),
+                                 emptyMap<ErrorUnionShapeFactMap>(),
+                                 emptyMap<ErrorOperatorFactMap>(),
+                                 TaskSpawnFactMap::fromEntries(zc::mv(spawns)),
+                                 TaskJoinFactMap::fromEntries(zc::mv(joins)),
+                                 zc::Vector<FrozenRecoveryLedger>(),
+                                 zc::Vector<CheckerFailureRef>(),
+                                 zc::Vector<CheckerAdvisoryRef>()};
   }
 
 private:
@@ -786,6 +851,8 @@ private:
                                  emptyMap<ObligationFactMap>(),
                                  emptyMap<ErrorUnionShapeFactMap>(),
                                  emptyMap<ErrorOperatorFactMap>(),
+                                 emptyMap<TaskSpawnFactMap>(),
+                                 emptyMap<TaskJoinFactMap>(),
                                  zc::Vector<FrozenRecoveryLedger>(),
                                  zc::Vector<CheckerFailureRef>(),
                                  zc::Vector<CheckerAdvisoryRef>()};
@@ -943,19 +1010,26 @@ ZC_TEST("CheckedFactsRevision.ReproducesIndependentOracle") {
   SingleRecordGroup c5(0xc5);
   SingleRecordGroup c6(0xc6);
   SingleRecordGroup c7(0xc7);
+  SingleRecordGroup c8(0xc8);
+  SingleRecordGroup c9(0xc9);
   const CheckedFactsCanonicalGroups groups{
       b0.records(), b1.records(), b2.records(), b3.records(), b4.records(), b5.records(),
       b6.records(), b7.records(), b8.records(), b9.records(), ba.records(), bb.records(),
       bc.records(), bd.records(), be.records(), bf.records(), c0.records(), c1.records(),
-      c2.records(), c3.records(), c4.records(), c5.records(), c6.records(), c7.records()};
+      c2.records(), c3.records(), c4.records(), c5.records(), c6.records(), c7.records(),
+      c8.records(), c9.records()};
   const auto options = identity::SemanticCompilerOptionsKey::from(2026, true, false, true);
   auto revision = CheckedFactsRevision::computeFramed(
       repeatedDigest(0x00), module, repeatedDigest(0x22), repeatedDigest(0x33),
       repeatedDigest(0x44), repeatedDigest(0x55), repeatedDigest(0x66), options, groups);
   ZC_REQUIRE(revision != zc::none);
   ZC_IF_SOME(value, revision) {
+    // Golden refreshed for RFC 0066 G3: the frame appends the Spawn (0x17) and
+    // Join (0x18) record groups after ErrorOperator; the other 24 groups keep
+    // their original synthetic bytes, so the only frame delta is the two
+    // appended group encodings (c8, c9).
     ZC_EXPECT(zc::encodeHex(value.digest().bytes()) ==
-              "09e8335be64649f47e44e18672852ec1e9a1669f9d142a806d6a58fceb7c1b62"_zc);
+              "fac530aa638dbd4bc3bef1dd6a74927cee6bb30303df588b09d62a4b23c0a3d3"_zc);
   }
 }
 
@@ -965,6 +1039,8 @@ ZC_TEST("CheckedFactsRevision.RejectsDuplicateCanonicalRecords") {
   const zc::ArrayPtr<const uint8_t> duplicateRecords[] = {record, record};
   const zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> empty;
   const CheckedFactsCanonicalGroups groups{duplicateRecords,
+                                           empty,
+                                           empty,
                                            empty,
                                            empty,
                                            empty,
@@ -1036,6 +1112,67 @@ ZC_TEST("CheckedFactsCanonicalCodec.CanonicallySortsProducerMapRecords") {
   ZC_EXPECT(candidate.nodeTypes.entries()[1].key == ast::NodeId(1));
   auto accepted = CheckedFactsVerifier::verify(zc::mv(candidate), input);
   ZC_EXPECT(accepted.is<VerifiedCheckedFacts>());
+}
+
+// RFC 0066 G3: the Spawn (0x17) and Join (0x18) node-keyed groups re-encode
+// from their typed facts through the authority-backed handles and survive the
+// full produce/verify symmetry. The embedded argument/handle nodes carry their
+// own NodeType facts, matching the production shape where every expression has
+// a type fact alongside the task fact that references it.
+ZC_TEST("CheckedFactsCanonicalCodec.TaskSpawnAndJoinFactsRoundTrip") {
+  CheckedFactsCodecFixture fixture;
+  zc::Vector<NodeFactRequirement> requirements;
+  requirements.add(
+      NodeFactRequirement{CheckedFactGroup::Spawn, ast::NodeId(41), fixture.checkedNode(41)});
+  requirements.add(
+      NodeFactRequirement{CheckedFactGroup::NodeType, ast::NodeId(42), fixture.checkedNode(42)});
+  requirements.add(
+      NodeFactRequirement{CheckedFactGroup::Join, ast::NodeId(43), fixture.checkedNode(43)});
+  requirements.add(
+      NodeFactRequirement{CheckedFactGroup::NodeType, ast::NodeId(44), fixture.checkedNode(44)});
+  const auto input = fixture.input(requirements.asPtr());
+  auto candidate = fixture.taskFactsCandidate(zc::heapArray<uint8_t>(1, uint8_t{0x17}),
+                                              zc::heapArray<uint8_t>(1, uint8_t{0x18}));
+
+  ZC_REQUIRE(CheckedFactsCanonicalCodec::writeCanonicalRecords(candidate, input));
+  ZC_EXPECT(CheckedFactsCanonicalCodec::recordsMatch(candidate, input));
+  auto verified = CheckedFactsVerifier::verify(zc::mv(candidate), input);
+  ZC_REQUIRE(verified.is<VerifiedCheckedFacts>());
+  const auto& facts = verified.get<VerifiedCheckedFacts>();
+  ZC_EXPECT(facts.taskSpawns().entries().size() == 1);
+  ZC_EXPECT(facts.taskJoins().entries().size() == 1);
+}
+
+// Negative symmetry: a Spawn record whose canonical bytes were tampered after
+// encoding fails the re-encode comparison rather than being published. The
+// verifier raises CanonicalCodecMismatch, proving the 0x17 group has no
+// unverified publication path.
+ZC_TEST("CheckedFactsCanonicalCodec.VerifierRejectsTamperedTaskSpawnRecord") {
+  CheckedFactsCodecFixture fixture;
+  zc::Vector<NodeFactRequirement> requirements;
+  requirements.add(
+      NodeFactRequirement{CheckedFactGroup::Spawn, ast::NodeId(41), fixture.checkedNode(41)});
+  requirements.add(
+      NodeFactRequirement{CheckedFactGroup::NodeType, ast::NodeId(42), fixture.checkedNode(42)});
+  requirements.add(
+      NodeFactRequirement{CheckedFactGroup::Join, ast::NodeId(43), fixture.checkedNode(43)});
+  requirements.add(
+      NodeFactRequirement{CheckedFactGroup::NodeType, ast::NodeId(44), fixture.checkedNode(44)});
+  const auto input = fixture.input(requirements.asPtr());
+
+  auto canonical = fixture.taskFactsCandidate(zc::heapArray<uint8_t>(1, uint8_t{0x17}),
+                                              zc::heapArray<uint8_t>(1, uint8_t{0x18}));
+  ZC_REQUIRE(CheckedFactsCanonicalCodec::writeCanonicalRecords(canonical, input));
+  auto spawnRecord = CheckedFactsCanonicalCodec::encodeNodeFact(CheckedFactGroup::Spawn,
+                                                                ast::NodeId(41), canonical, input);
+  ZC_REQUIRE(spawnRecord != zc::none);
+
+  auto tamperedBytes = zc::heapArray<uint8_t>(ZC_ASSERT_NONNULL(spawnRecord).asPtr());
+  tamperedBytes[tamperedBytes.size() - 1] ^= 0x01;
+  auto tampered =
+      fixture.taskFactsCandidate(zc::mv(tamperedBytes), zc::heapArray<uint8_t>(1, uint8_t{0x18}));
+  auto rejected = CheckedFactsVerifier::verify(zc::mv(tampered), input);
+  ZC_EXPECT(canonicalMismatch(rejected));
 }
 
 ZC_TEST("CheckedFactsCanonicalCodec.ExpandsCaptureKeysWithoutRevisionLocalSlots") {

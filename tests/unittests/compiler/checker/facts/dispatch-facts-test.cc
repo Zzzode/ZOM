@@ -470,6 +470,8 @@ private:
                                                  emptyMap<checked::ObligationFactMap>(),
                                                  emptyMap<checked::ErrorUnionShapeFactMap>(),
                                                  emptyMap<checked::ErrorOperatorFactMap>(),
+                                                 emptyMap<checked::TaskSpawnFactMap>(),
+                                                 emptyMap<checked::TaskJoinFactMap>(),
                                                  zc::Vector<checked::FrozenRecoveryLedger>(),
                                                  zc::Vector<checked::CheckerFailureRef>(),
                                                  zc::Vector<checked::CheckerAdvisoryRef>()};
