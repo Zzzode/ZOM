@@ -399,6 +399,12 @@ ACCEPTED_CHECKER_DIAGNOSTICS = (
     (4146, "TaskJoinNotDominatedNote", "kNote",
      "the join does not dominate every exit of the function; the task handle could leave without being joined",
      0),
+    # RFC 0066 G3c temporary spawn whitelist note. The head diagnostic stays
+    # ZOM4095; this note names the same-module/non-capturing/i64/no-unsafe
+    # condition the spawn call violates.
+    (4147, "TaskSpawnWhitelistNote", "kNote",
+     "the spawned entry does not satisfy the task spawn whitelist: a same-module, non-capturing i64-to-i64 function with no unsafe block is required",
+     0),
 )
 
 REMOVED_CHECKER_DIAGNOSTIC_CODES = (4027, 4034, 4042, 4043, 4053)
@@ -1019,7 +1025,7 @@ def check_diagnostic_registry(files: dict[Path, str], errors: list[str]) -> None
             expected_errors.append(("ERROR", name))
         elif code == 4023:
             expected_warnings.append(("WARNING", name))
-        elif 4071 <= code <= 4076 or code == 4094 or code == 4140 or 4142 <= code <= 4146:
+        elif 4071 <= code <= 4076 or code == 4094 or code == 4140 or 4142 <= code <= 4147:
             expected_notes.append(("NOTE", name))
     expected_ownership = expected_errors + expected_warnings + expected_notes
     if actual_ownership != expected_ownership:

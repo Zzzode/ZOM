@@ -9215,7 +9215,221 @@ bool isI64Type(const type::SemanticTypeStore& semanticTypes, identity::SemanticT
   return kind != zc::none && ZC_ASSERT_NONNULL(kind) == type::semantic::PrimitiveKind::I64;
 }
 
+// One resolved spawn entry projected from either the skeleton definition rail
+// (a module-level function) or the closure-definition rail (a closure
+// expression). Both carry the node, canonical ModuleKey, and definition kind
+// the whitelist needs, so callers do not branch on the source rail.
+struct TaskEntryView final {
+  ast::NodeId node;
+  identity::DefinitionKind kind;
+  const identity::ModuleKey& moduleKey;
+  zc::Maybe<binder::AnonymousOwnerLocalKey> closureKey;
+};
+
+// Resolves a spawn entry DefId into a whitelist view across both definition
+// rails. Returns none when the DefId is materialized on neither rail, which is
+// a structural precondition left to the producer's fail-closed invariant.
+zc::Maybe<TaskEntryView> resolveTaskEntryView(
+    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
+    identity::DefId entryDef) {
+  for (const auto& entry : boundModule.definitions().definitions()) {
+    if (entry.definition == entryDef) {
+      return TaskEntryView{entry.node, entry.record.kind(), entry.record.module(), zc::none};
+    }
+  }
+  for (const auto& closure : boundModule.definitions().closureDefinitions()) {
+    if (closure.definition == entryDef) {
+      return TaskEntryView{closure.node, identity::DefinitionKind::Closure, closure.record.module(),
+                           closure.closureKey.clone()};
+    }
+  }
+  return zc::none;
+}
+
+// True when two ModuleKey values encode to the same canonical module. ModuleKey
+// has no exposed equality operator, so the canonical byte encoding is the
+// structural comparison, matching the signature-facts builder.
+bool sameModuleKey(const identity::ModuleKey& left, const identity::ModuleKey& right) {
+  return left.encode().asPtr() == right.encode().asPtr();
+}
+
+// True when the spawned entry function's body subtree contains an unsafe block.
+// The whitelist admits only safe entry bodies; any UnsafeBlockExpr descendant of
+// the entry declaration violates it.
+bool entryBodyContainsUnsafe(const ast::Tree& tree, ast::NodeId entryNode) {
+  if (!tree.contains(entryNode)) return false;
+  bool found = false;
+  ast::visitTreePreOrder(tree, entryNode, [&](ast::NodeId node, const ast::Node& syntax) {
+    if (syntax.kind == ast::SyntaxKind::UnsafeBlockExpr) found = true;
+  });
+  return found;
+}
+
+// True when a closure-typed entry references an enclosing local. A module-level
+// function has no closure owner key and can never capture, so only an entry
+// carrying a closure owner key is checked against the capture requirements,
+// matching the closure shape resolver's present-requirement test.
+bool entryCapturesEnclosingLocal(const BodyCheckingInput& input, const TaskEntryView& entry) {
+  if (entry.kind != identity::DefinitionKind::Closure || entry.closureKey == zc::none) {
+    return false;
+  }
+  for (const auto& requirement : input.requirements.captureRequirements()) {
+    if (requirement.key.closure == ZC_ASSERT_NONNULL(entry.closureKey)) return true;
+  }
+  return false;
+}
+
 }  // namespace
+
+// One task intrinsic call whose whitelist validation failed. The primary node
+// is the call expression; the owner is the enclosing executable definition so
+// the emitter ordinal can name a real body owner, matching the join-once
+// rejection lifecycle.
+struct TaskWhitelistViolation final {
+  ast::NodeId callNode;
+  identity::DefId owner;
+};
+
+// RFC 0066 G3c pre-pass: validates the temporary task spawn whitelist for every
+// Spawn requirement before ordinary body facts are produced. A whitelist
+// violation is bad user source, not a broken pipeline, so it returns a ZOM4095
+// source rejection carrying the ZOM4147 note through the same Producer::Call +
+// InvalidOperation lifecycle as the join-once pre-pass. The admitted entry must
+// be same-module, non-capturing, and contain no unsafe block. The i64 carrier is
+// enforced by the signature role contract and the ordinary ZOM4009 argument
+// conformance, so a wrong-width argument never reaches this note. Structural
+// preconditions (a missing tree node or unresolvable definition) are
+// intentionally left to buildTaskIntrinsicFacts' fail-closed invariant.
+zc::Maybe<BodyCheckingResult> rejectTaskIntrinsicWhitelistViolations(
+    const BodyCheckingInput& input, const identity::RegistryBrandIssuer& factStoreBrands) {
+  const auto& boundModule = input.boundModule;
+  const auto& tree = boundModule.tree();
+  const auto& parsedModule = boundModule.parsedModule();
+
+  auto currentModule = input.identities.module(boundModule.module());
+  if (currentModule == zc::none) return zc::none;
+  const auto& currentModuleKey = ZC_ASSERT_NONNULL(currentModule).key();
+
+  zc::Vector<TaskWhitelistViolation> violations;
+  for (const auto& requirement : input.requirements.nodeRequirements()) {
+    if (requirement.group != checked::CheckedFactGroup::Spawn) continue;
+    const ast::NodeId callNode = requirement.node;
+    if (!tree.contains(callNode) || tree.node(callNode).kind != ast::SyntaxKind::CallExpression) {
+      continue;
+    }
+    const auto& call = tree.node(callNode);
+    const ast::NodeId calleeNode(call.payload.words[ast::kCallExpressionCalleeWord]);
+    const auto callee = resolvedDefinition(boundModule.bindings(), calleeNode);
+    if (callee == zc::none) continue;
+    const auto role = callableIntrinsicRole(input.signatureFacts, ZC_ASSERT_NONNULL(callee));
+    if (role == zc::none || ZC_ASSERT_NONNULL(role) != ast::CoreIntrinsicRole::TaskSpawn) {
+      continue;
+    }
+    const ast::NodeList arguments{call.payload.words[ast::kCallExpressionArgsFirstWord],
+                                  call.payload.words[ast::kCallExpressionArgsSizeWord]};
+    if (!tree.contains(arguments) || tree.list(arguments).size() != 2) continue;
+    const ast::NodeId entryArg = tree.list(arguments)[0];
+    // A module-level function entry binds as an ordinary definition; a closure
+    // expression entry has no skeleton binding and instead resolves through the
+    // separate closure-definition rail keyed at its expression node.
+    zc::Maybe<identity::DefId> entryDef = resolvedDefinition(boundModule.bindings(), entryArg);
+    if (entryDef == zc::none && (tree.node(entryArg).kind == ast::SyntaxKind::FunctionExpression ||
+                                 tree.node(entryArg).kind == ast::SyntaxKind::LambdaExpression)) {
+      entryDef = boundModule.definitions().closureDefinitionAt(entryArg);
+    }
+    if (entryDef == zc::none) { continue; }
+    auto entryView = resolveTaskEntryView(boundModule, ZC_ASSERT_NONNULL(entryDef));
+    if (entryView == zc::none) { continue; }
+    const auto& entry = ZC_ASSERT_NONNULL(entryView);
+    auto owner = enclosingBodyOwner(boundModule, callNode);
+    if (owner == zc::none) continue;
+
+    // Defense in depth: intrinsics cannot be exported, so a cross-module entry
+    // by name is already unreachable; reject it anyway. A capturing closure or
+    // an entry body containing an unsafe block violates the temporary
+    // whitelist RFC 0062's Send/Sync derivation will later replace.
+    const bool violates = !sameModuleKey(entry.moduleKey, currentModuleKey) ||
+                          entryCapturesEnclosingLocal(input, entry) ||
+                          entryBodyContainsUnsafe(tree, entry.node);
+    if (violates) { violations.add(TaskWhitelistViolation{callNode, ZC_ASSERT_NONNULL(owner)}); }
+  }
+
+  if (violations.empty()) return zc::none;
+
+  zc::Vector<uint32_t> preorders;
+  preorders.resize(tree.nodeCount() + 1);
+  for (auto& ordinal : preorders) { ordinal = UINT32_MAX; }
+  uint32_t nextPreorder = 0;
+  ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node&) {
+    preorders[node.value] = nextPreorder++;
+  });
+  // Emitter ordinals must be globally ordered by owner preorder and then by the
+  // call node's tree preorder; use the same insertion sort as the join-once
+  // rejection so item ordinals are assigned in this final order.
+  for (size_t i = 1; i < violations.size(); ++i) {
+    for (size_t j = i; j > 0; --j) {
+      const auto& left = violations[j - 1];
+      const auto& right = violations[j];
+      const auto leftOwner = definitionPreorder(boundModule, left.owner);
+      const auto rightOwner = definitionPreorder(boundModule, right.owner);
+      if (leftOwner == zc::none || rightOwner == zc::none) return zc::none;
+      const uint64_t leftKey = (static_cast<uint64_t>(ZC_ASSERT_NONNULL(leftOwner)) << 32) |
+                               preorders[left.callNode.value];
+      const uint64_t rightKey = (static_cast<uint64_t>(ZC_ASSERT_NONNULL(rightOwner)) << 32) |
+                                preorders[right.callNode.value];
+      if (leftKey > rightKey) {
+        auto temporary = zc::mv(violations[j - 1]);
+        violations[j - 1] = zc::mv(violations[j]);
+        violations[j] = zc::mv(temporary);
+      }
+    }
+  }
+
+  zc::Vector<checked::CheckerFailureRef> failures;
+  zc::Vector<checked::FrozenRecoveryLedger> ledgers;
+  uint32_t itemOrdinal = 0;
+  for (const auto& violation : violations) {
+    auto ownerPreorder = definitionPreorder(boundModule, violation.owner);
+    auto primarySpan = parsedModule.spanFor(tree.node(violation.callNode).range);
+    if (ownerPreorder == zc::none || primarySpan == zc::none) return zc::none;
+    zc::Vector<checked::CheckerNoteRef> notes;
+    zc::Vector<checked::CheckerDisplayArgument> noNoteArguments;
+    zc::Maybe<identity::DefId> noCause;
+    notes.add(checked::CheckerNoteRef{checked::CheckerNoteId::TaskSpawnWhitelistNote(),
+                                      ZC_ASSERT_NONNULL(primarySpan).clone(),
+                                      zc::mv(noNoteArguments), zc::mv(noCause)});
+    zc::Vector<checked::CheckerDisplayArgument> noArguments;
+    zc::Maybe<checked::TypeErrorId> noRecovery;
+    checked::CheckerFailureRef failure{
+        checked::CheckerErrorId::ConcurrencySemanticsUnavailable(),
+        checked::CheckerDiagnosticStage::Body,
+        violation.callNode,
+        ZC_ASSERT_NONNULL(primarySpan).clone(),
+        zc::mv(noArguments),
+        zc::mv(notes),
+        checked::CheckerDiagnosticProducer::Call,
+        checked::CheckerRecoveryPolicy(checked::CreateRootRecoveryPolicy{
+            checked::CheckerRecoveryClass::InvalidOperation, true}),
+        checked::CheckerEmitterOrdinal{static_cast<uint8_t>(checked::CheckerDiagnosticStage::Body),
+                                       ZC_ASSERT_NONNULL(ownerPreorder),
+                                       preorders[violation.callNode.value], itemOrdinal++},
+        zc::mv(noRecovery)};
+    zc::Vector<checked::CheckerFailureRef> single;
+    single.add(zc::mv(failure));
+    auto ledgered = attachRecoveryLedger(
+        checked::CheckedFactsSourceRejected{zc::mv(single),
+                                            zc::Vector<checked::CheckerAdvisoryRef>(),
+                                            zc::Vector<checked::FrozenRecoveryLedger>()},
+        input, factStoreBrands);
+    if (ledgered.is<checked::CheckedFactsInvariantRejected>()) return zc::none;
+    auto& rejected = ledgered.get<checked::CheckedFactsSourceRejected>();
+    if (rejected.failures.size() != 1 || rejected.recoveryLedgers.size() != 1) return zc::none;
+    failures.add(zc::mv(rejected.failures[0]));
+    ledgers.add(zc::mv(rejected.recoveryLedgers[0]));
+  }
+  return zc::Maybe<BodyCheckingResult>(checked::CheckedFactsSourceRejected{
+      zc::mv(failures), zc::Vector<checked::CheckerAdvisoryRef>(), zc::mv(ledgers)});
+}
 
 // Builds the node-keyed Spawn/Join facts for every task intrinsic call whose
 // requirement the inventory published. The facts ride the same CallExpression
@@ -10777,6 +10991,14 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
   // fact is produced.
   ZC_IF_SOME(joinOnceResult, rejectJoinOnceViolations(input, factStoreBrands)) {
     return zc::mv(joinOnceResult);
+  }
+
+  // RFC 0066 G3c: the temporary task spawn whitelist (same-module,
+  // non-capturing, no-unsafe entry) is enforced before any body fact is
+  // produced, mirroring the join-once pre-pass and failing closed as ZOM4095
+  // with the ZOM4147 note rather than a missing-fact invariant.
+  ZC_IF_SOME(taskWhitelistResult, rejectTaskIntrinsicWhitelistViolations(input, factStoreBrands)) {
+    return zc::mv(taskWhitelistResult);
   }
 
   // RFC 0058 B1/B2: behind the default-off experimental gate, an ordered set of
