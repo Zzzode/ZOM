@@ -256,7 +256,6 @@ DIAG(4137, IntrinsicDeclarationOutsideCore, kError,
      "an intrinsic declaration is valid only inside the trusted core toolchain component", 0)
 DIAG(4138, IntrinsicRoleSignatureMismatch, kError,
      "the intrinsic declaration does not match the closed signature registered for its role", 0)
-// Tracking: docs/rfc/tracking/0066-declaration-level-task-intrinsics-review.md
 DIAG(4139, IntrinsicRoleConflict, kError,
      "the intrinsic role is already occupied by another declaration or the declaration carries more than one role",
      0)

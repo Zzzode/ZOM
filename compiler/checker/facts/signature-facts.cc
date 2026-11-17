@@ -179,6 +179,67 @@ ast::CoreIntrinsicRole astRoleFromCanonical(identity::CoreIntrinsicRole canonica
   return static_cast<ast::CoreIntrinsicRole>(static_cast<uint8_t>(canonical));
 }
 
+/// \brief True when `type` is the i64 primitive, the single RFC 0066 task
+/// carrier width. The check is a direct structural inspection of the interned
+/// type, so it needs no pattern-matching engine or expected-type construction.
+bool isI64SemanticType(const type::SemanticTypeStore& semanticTypes,
+                       identity::SemanticTypeId type) {
+  auto lookup = semanticTypes.get(type);
+  if (!lookup.is<type::SemanticTypeLookup>()) return false;
+  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+  return data.is<type::semantic::PrimitiveTypeData>() &&
+         data.get<type::semantic::PrimitiveTypeData>().kind == type::semantic::PrimitiveKind::I64;
+}
+
+/// \brief Verifies one core intrinsic declaration against the closed contract
+/// registered for its role. The two task roles are the only enumerators, and
+/// both admit only the i64 carrier:
+///   task_join  : (handle: i64) -> i64
+///   task_spawn : (entry: fn(i64) -> i64, argument: i64) -> <one-i64-arg nominal>
+/// The spawn handle nominal is not pinned by DefId: the role registry already
+/// guarantees this single core declaration is the task spawn, so the contract
+/// pins its shape (a nominal over one ground i64 argument), which is the
+/// width-mismatch bug class ZOM4138 exists to catch. Receiver, raises, ABI,
+/// method generics, and non-value parameter modes are all rejected.
+bool intrinsicRoleContractMatches(ast::CoreIntrinsicRole role,
+                                  zc::ArrayPtr<const ParameterSignature> parameters,
+                                  zc::ArrayPtr<const GenericParameterSignature> genericParameters,
+                                  const zc::Maybe<ReceiverSignature>& receiver,
+                                  identity::SemanticTypeId success,
+                                  const zc::Maybe<identity::SemanticTypeId>& raises,
+                                  const type::SemanticTypeStore& semanticTypes) {
+  if (receiver != zc::none || raises != zc::none || genericParameters.size() != 0) return false;
+  for (const auto& parameter : parameters) {
+    if (parameter.mode != ParameterMode::Value) return false;
+  }
+  if (role == ast::CoreIntrinsicRole::TaskJoin) {
+    return parameters.size() == 1 && isI64SemanticType(semanticTypes, parameters[0].type) &&
+           isI64SemanticType(semanticTypes, success);
+  }
+  if (role == ast::CoreIntrinsicRole::TaskSpawn) {
+    if (parameters.size() != 2 || !isI64SemanticType(semanticTypes, parameters[1].type)) {
+      return false;
+    }
+    auto entryLookup = semanticTypes.get(parameters[0].type);
+    if (!entryLookup.is<type::SemanticTypeLookup>()) return false;
+    const auto& entryData = entryLookup.get<type::SemanticTypeLookup>().data();
+    if (!entryData.is<type::semantic::FunctionTypeData>()) return false;
+    const auto& entry = entryData.get<type::semantic::FunctionTypeData>();
+    if (entry.raises != zc::none || entry.parameters.size() != 1 ||
+        !isI64SemanticType(semanticTypes, entry.parameters[0]) ||
+        !isI64SemanticType(semanticTypes, entry.success)) {
+      return false;
+    }
+    auto handleLookup = semanticTypes.get(success);
+    if (!handleLookup.is<type::SemanticTypeLookup>()) return false;
+    const auto& handleData = handleLookup.get<type::SemanticTypeLookup>().data();
+    if (!handleData.is<type::semantic::NominalTypeData>()) return false;
+    const auto& handle = handleData.get<type::semantic::NominalTypeData>();
+    return handle.arguments.size() == 1 && isI64SemanticType(semanticTypes, handle.arguments[0]);
+  }
+  return false;
+}
+
 void encodeAscii(identity::CanonicalEncoder& encoder, zc::StringPtr value) {
   for (const auto character : value) { encoder.encodeUint8(static_cast<uint8_t>(character)); }
 }
@@ -9269,6 +9330,22 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
                     ZC_IF_SOME(failure, signatureSourceFailure(
                                             SignatureSourceDiagnostic::IntrinsicRoleConflict,
                                             input.boundModule, definition.node, definition.node)) {
+                      sourceFailures.add(zc::mv(failure));
+                    }
+                    continue;
+                  }
+                  // RFC 0066 G3: verify the declaration against the role's
+                  // closed structural contract before trusting it. A width,
+                  // mode, receiver, raises, or handle-shape mismatch is a
+                  // source failure on the signature rail, never an invariant.
+                  if (!intrinsicRoleContractMatches(astRole, callableParameterSignatures.asPtr(),
+                                                    genericParameterSignatures.asPtr(), receiver,
+                                                    success, raisesSemanticType,
+                                                    input.semanticTypes)) {
+                    ZC_IF_SOME(failure,
+                               signatureSourceFailure(
+                                   SignatureSourceDiagnostic::IntrinsicRoleSignatureMismatch,
+                                   input.boundModule, definition.node, definition.node)) {
                       sourceFailures.add(zc::mv(failure));
                     }
                     continue;

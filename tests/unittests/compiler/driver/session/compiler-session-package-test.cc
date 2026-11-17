@@ -1542,20 +1542,25 @@ ZC_TEST("CompilerSession rejects one intrinsic role occupied in two core modules
   ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
 
   // Keep the standard core, marker, and prelude modules, then add two core
-  // modules that each declare the same task_spawn role.
+  // modules that each declare the same task_spawn role. The declarations match
+  // the role's closed contract (a one-i64-argument nominal handle), so they
+  // pass the G3 signature matcher and reach role occupation; the second
+  // occupant is then rejected as a conflict.
   auto coreInputs = core_library_test::coreSourceInputs();
-  coreInputs.add(
-      CoreSourceInput{zc::heapString("core.taska"_zc), zc::heapString("core/taska.zom"_zc),
-                      zc::heapArray<zc::byte>(
-                          zc::StringPtr("module taska;\n\n#[zom::intrinsic(role = task_spawn)]\n"
-                                        "fn __zom_task_spawn_a(handle: i64) -> i64;\n")
-                              .asBytes())});
-  coreInputs.add(
-      CoreSourceInput{zc::heapString("core.taskb"_zc), zc::heapString("core/taskb.zom"_zc),
-                      zc::heapArray<zc::byte>(
-                          zc::StringPtr("module taskb;\n\n#[zom::intrinsic(role = task_spawn)]\n"
-                                        "fn __zom_task_spawn_b(handle: i64) -> i64;\n")
-                              .asBytes())});
+  coreInputs.add(CoreSourceInput{
+      zc::heapString("core.taska"_zc), zc::heapString("core/taska.zom"_zc),
+      zc::heapArray<zc::byte>(zc::StringPtr("module taska;\n\nclass TaskA<T> { handle: i64, }\n\n"
+                                            "#[zom::intrinsic(role = task_spawn)]\n"
+                                            "fn __zom_task_spawn_a(entry: fn(i64) -> i64, "
+                                            "argument: i64) -> TaskA<i64>;\n")
+                                  .asBytes())});
+  coreInputs.add(CoreSourceInput{
+      zc::heapString("core.taskb"_zc), zc::heapString("core/taskb.zom"_zc),
+      zc::heapArray<zc::byte>(zc::StringPtr("module taskb;\n\nclass TaskB<T> { handle: i64, }\n\n"
+                                            "#[zom::intrinsic(role = task_spawn)]\n"
+                                            "fn __zom_task_spawn_b(entry: fn(i64) -> i64, "
+                                            "argument: i64) -> TaskB<i64>;\n")
+                                  .asBytes())});
   ZC_REQUIRE(session.installCoreSources(zc::mv(coreInputs)));
 
   const auto roots = session.getFinalizedCompilationRoots();
@@ -1568,6 +1573,158 @@ ZC_TEST("CompilerSession rejects one intrinsic role occupied in two core modules
   ZC_EXPECT(session.getCheckerInvariantFailures().size() == 0);
   ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::IntrinsicRoleConflict) == 1);
   ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::IntrinsicDeclarationOutsideCore) == 0);
+}
+
+// RFC 0066 G3: the task_join role contract is exactly `(handle: i64) -> i64`.
+// A declaration whose sole parameter is another integer width fails the
+// structural matcher with ZOM4138 on the signature source rail, never an
+// invariant, and is not published.
+ZC_TEST("CompilerSession rejects a task_join intrinsic whose width is not i64") {
+  basic::LangOptions languageOptions;
+  basic::CompilerOptions compilerOptions;
+  identity::SemanticContextFactory contextFactory;
+  CompilerSession session(contextFactory, languageOptions, compilerOptions);
+  auto registry = targetRegistry();
+  auto input = VerifiedPackageSessionInput::from(
+      request(registry), verifiedSelection(registry), verifiedSelection(registry),
+      resolution(session.getPackageResolutionMemoryResource(), "app"_zc),
+      resolvedSourceSnapshots("app"_zc, ""_zc));
+  ZC_REQUIRE(input != zc::none);
+  ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
+
+  auto coreInputs = core_library_test::coreSourceInputs();
+  coreInputs.add(CoreSourceInput{
+      zc::heapString("core.taskbadjoin"_zc), zc::heapString("core/taskbadjoin.zom"_zc),
+      zc::heapArray<zc::byte>(
+          zc::StringPtr("module taskbadjoin;\n\n#[zom::intrinsic(role = task_join)]\n"
+                        "fn __zom_bad_join(handle: i32) -> i64;\n")
+              .asBytes())});
+  ZC_REQUIRE(session.installCoreSources(zc::mv(coreInputs)));
+
+  const auto roots = session.getFinalizedCompilationRoots();
+  ZC_REQUIRE(roots.size() == 1);
+  ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
+  ZC_REQUIRE(session.parseSources());
+  ZC_REQUIRE(session.bindSources());
+  ZC_EXPECT(!session.checkSources());
+  ZC_EXPECT(session.hasDiagnosticErrors());
+  ZC_EXPECT(session.getCheckerInvariantFailures().size() == 0);
+  ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::IntrinsicRoleSignatureMismatch) == 1);
+  ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::IntrinsicDeclarationOutsideCore) == 0);
+  ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::IntrinsicRoleConflict) == 0);
+}
+
+// RFC 0066 G3: the task_spawn role returns a one-i64-argument nominal handle.
+// Returning the bare i64 primitive instead fails the handle-shape arm of the
+// contract matcher with ZOM4138.
+ZC_TEST("CompilerSession rejects a task_spawn intrinsic without a nominal handle") {
+  basic::LangOptions languageOptions;
+  basic::CompilerOptions compilerOptions;
+  identity::SemanticContextFactory contextFactory;
+  CompilerSession session(contextFactory, languageOptions, compilerOptions);
+  auto registry = targetRegistry();
+  auto input = VerifiedPackageSessionInput::from(
+      request(registry), verifiedSelection(registry), verifiedSelection(registry),
+      resolution(session.getPackageResolutionMemoryResource(), "app"_zc),
+      resolvedSourceSnapshots("app"_zc, ""_zc));
+  ZC_REQUIRE(input != zc::none);
+  ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
+
+  auto coreInputs = core_library_test::coreSourceInputs();
+  coreInputs.add(CoreSourceInput{
+      zc::heapString("core.taskbadspawn"_zc), zc::heapString("core/taskbadspawn.zom"_zc),
+      zc::heapArray<zc::byte>(
+          zc::StringPtr("module taskbadspawn;\n\n#[zom::intrinsic(role = task_spawn)]\n"
+                        "fn __zom_bad_spawn(entry: fn(i64) -> i64, argument: i64) -> i64;\n")
+              .asBytes())});
+  ZC_REQUIRE(session.installCoreSources(zc::mv(coreInputs)));
+
+  const auto roots = session.getFinalizedCompilationRoots();
+  ZC_REQUIRE(roots.size() == 1);
+  ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
+  ZC_REQUIRE(session.parseSources());
+  ZC_REQUIRE(session.bindSources());
+  ZC_EXPECT(!session.checkSources());
+  ZC_EXPECT(session.hasDiagnosticErrors());
+  ZC_EXPECT(session.getCheckerInvariantFailures().size() == 0);
+  ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::IntrinsicRoleSignatureMismatch) == 1);
+  ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::IntrinsicRoleConflict) == 0);
+}
+
+// Positive control: a task_join declaration matching the exact
+// `(i64) -> i64` contract passes the matcher and the whole check pipeline
+// without a signature diagnostic.
+ZC_TEST("CompilerSession accepts a task_join intrinsic matching its role contract") {
+  basic::LangOptions languageOptions;
+  basic::CompilerOptions compilerOptions;
+  identity::SemanticContextFactory contextFactory;
+  CompilerSession session(contextFactory, languageOptions, compilerOptions);
+  auto registry = targetRegistry();
+  auto input = VerifiedPackageSessionInput::from(
+      request(registry), verifiedSelection(registry), verifiedSelection(registry),
+      resolution(session.getPackageResolutionMemoryResource(), "app"_zc),
+      resolvedSourceSnapshots("app"_zc, ""_zc));
+  ZC_REQUIRE(input != zc::none);
+  ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
+
+  auto coreInputs = core_library_test::coreSourceInputs();
+  coreInputs.add(
+      CoreSourceInput{zc::heapString("core.taskok"_zc), zc::heapString("core/taskok.zom"_zc),
+                      zc::heapArray<zc::byte>(
+                          zc::StringPtr("module taskok;\n\n#[zom::intrinsic(role = task_join)]\n"
+                                        "fn __zom_ok_join(handle: i64) -> i64;\n")
+                              .asBytes())});
+  ZC_REQUIRE(session.installCoreSources(zc::mv(coreInputs)));
+
+  const auto roots = session.getFinalizedCompilationRoots();
+  ZC_REQUIRE(roots.size() == 1);
+  ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
+  ZC_REQUIRE(session.parseSources());
+  ZC_REQUIRE(session.bindSources());
+  ZC_REQUIRE(session.checkSources());
+  ZC_EXPECT(!session.hasDiagnosticErrors());
+  ZC_EXPECT(session.getCheckerInvariantFailures().size() == 0);
+  ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::IntrinsicRoleSignatureMismatch) == 0);
+  ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::IntrinsicRoleConflict) == 0);
+}
+
+// Positive control for the task_spawn accept arm: the entry parameter is a
+// non-raising `fn(i64) -> i64`, the second parameter is i64, and the result is
+// a one-i64-argument nominal handle. All three contract shapes match, so the
+// declaration passes the matcher and checks without a signature diagnostic.
+ZC_TEST("CompilerSession accepts a task_spawn intrinsic matching its role contract") {
+  basic::LangOptions languageOptions;
+  basic::CompilerOptions compilerOptions;
+  identity::SemanticContextFactory contextFactory;
+  CompilerSession session(contextFactory, languageOptions, compilerOptions);
+  auto registry = targetRegistry();
+  auto input = VerifiedPackageSessionInput::from(
+      request(registry), verifiedSelection(registry), verifiedSelection(registry),
+      resolution(session.getPackageResolutionMemoryResource(), "app"_zc),
+      resolvedSourceSnapshots("app"_zc, ""_zc));
+  ZC_REQUIRE(input != zc::none);
+  ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
+
+  auto coreInputs = core_library_test::coreSourceInputs();
+  coreInputs.add(CoreSourceInput{
+      zc::heapString("core.taskokspawn"_zc), zc::heapString("core/taskokspawn.zom"_zc),
+      zc::heapArray<zc::byte>(
+          zc::StringPtr("module taskokspawn;\n\nclass Task<T> { handle: i64, }\n\n"
+                        "#[zom::intrinsic(role = task_spawn)]\n"
+                        "fn __zom_ok_spawn(entry: fn(i64) -> i64, argument: i64) -> Task<i64>;\n")
+              .asBytes())});
+  ZC_REQUIRE(session.installCoreSources(zc::mv(coreInputs)));
+
+  const auto roots = session.getFinalizedCompilationRoots();
+  ZC_REQUIRE(roots.size() == 1);
+  ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
+  ZC_REQUIRE(session.parseSources());
+  ZC_REQUIRE(session.bindSources());
+  ZC_REQUIRE(session.checkSources());
+  ZC_EXPECT(!session.hasDiagnosticErrors());
+  ZC_EXPECT(session.getCheckerInvariantFailures().size() == 0);
+  ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::IntrinsicRoleSignatureMismatch) == 0);
+  ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::IntrinsicRoleConflict) == 0);
 }
 
 ZC_TEST("CompilerSession discovers generated modules from frozen build-script outputs") {
