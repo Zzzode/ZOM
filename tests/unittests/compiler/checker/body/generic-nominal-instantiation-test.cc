@@ -213,8 +213,22 @@ zc::Vector<package::ResolvedPackageSourceSnapshot> resolvedSnapshots(zc::StringP
 /// equality comparison of two parameters, not to lower it.
 class GenericNominalFixture final {
 public:
-  explicit GenericNominalFixture(zc::StringPtr sourceText)
+  /// \brief Builds the checker fact chain for one module.
+  ///
+  /// Without `extraCore` the sole user package module is targeted, matching
+  /// the single-module fixture the existing suites use. With one extra core
+  /// source the fixture installs it alongside the standard core distribution
+  /// and retargets the body checker at that Toolchain/Core module, which is
+  /// the only component allowed to declare and call task intrinsics.
+  explicit GenericNominalFixture(zc::StringPtr sourceText,
+                                 zc::Maybe<driver::CoreSourceInput> extraCore = zc::none)
       : session(contextFactory, languageOptions, compilerOptions) {
+    zc::Maybe<zc::String> targetCoreSegment;
+    if (extraCore != zc::none) {
+      auto moduleSegments = ZC_ASSERT_NONNULL(extraCore).modulePath.split('.');
+      ZC_REQUIRE(moduleSegments.size() != 0);
+      targetCoreSegment = zc::mv(moduleSegments[moduleSegments.size() - 1]);
+    }
     auto registry = targetRegistry();
     auto input = driver::VerifiedPackageSessionInput::from(
         compilationRequest(registry), verifiedTargetSelection(registry),
@@ -223,7 +237,13 @@ public:
         resolvedSnapshots(sourceText));
     ZC_REQUIRE(input != zc::none);
     ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
-    driver::core_library_test::installCoreSources(session);
+    if (extraCore == zc::none) {
+      driver::core_library_test::installCoreSources(session);
+    } else {
+      auto coreInputs = driver::core_library_test::coreSourceInputs();
+      coreInputs.add(zc::mv(ZC_ASSERT_NONNULL(extraCore)));
+      ZC_REQUIRE(session.installCoreSources(zc::mv(coreInputs)));
+    }
     const auto roots = session.getFinalizedCompilationRoots();
     ZC_REQUIRE(roots.size() == 1);
     ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
@@ -260,7 +280,35 @@ public:
     ZC_REQUIRE(authority != zc::none);
     markerAuthority = zc::mv(ZC_REQUIRE_NONNULL(authority));
     ZC_REQUIRE(driver::core_library_test::userBoundModuleCount(identities) == 1);
-    userModule = driver::core_library_test::soleUserBoundModule(identities).module();
+    if (targetCoreSegment == zc::none) {
+      userModule = driver::core_library_test::soleUserBoundModule(identities).module();
+    } else {
+      // Select the extra Toolchain/Core module by the last segment of its
+      // canonical ModuleKey, additionally confirming the owning crate is the
+      // compiler-provided core component rather than a user package.
+      zc::Maybe<identity::ModuleId> coreTarget;
+      for (const auto& candidate : identities.modules()) {
+        auto moduleEntry = identities.module(candidate.module());
+        if (moduleEntry == zc::none) continue;
+        const auto& moduleKey = ZC_ASSERT_NONNULL(moduleEntry).key();
+        const auto modulePath = moduleKey.path();
+        if (modulePath.size() == 0 || modulePath[modulePath.size() - 1].text() !=
+                                          zc::StringPtr(ZC_ASSERT_NONNULL(targetCoreSegment))) {
+          continue;
+        }
+        auto crateEntry = identities.crate(candidate.crate());
+        if (crateEntry == zc::none) continue;
+        const auto& crateKey = ZC_ASSERT_NONNULL(crateEntry).key();
+        if (crateKey.unit().kind() != identity::CompilationUnitKind::Toolchain ||
+            crateKey.unit().toolchain().component() != identity::ToolchainComponent::Core) {
+          continue;
+        }
+        ZC_REQUIRE(coreTarget == zc::none);
+        coreTarget = candidate.module();
+      }
+      ZC_REQUIRE(coreTarget != zc::none);
+      userModule = ZC_ASSERT_NONNULL(coreTarget);
+    }
 
     zc::Vector<ownership::AdmittedBoundModule> admittedModules(identities.modules().size());
     zc::Vector<signature::MarkerShapeModuleInput> shapeInputs(identities.modules().size());
@@ -338,8 +386,8 @@ public:
       importedSignatures = zc::mv(moduleImportedViews[index]);
     }
 
-    auto inventoryResult =
-        BodyFactRequirementInventoryBuilder::build({boundModule(), identities, semanticTypes()});
+    auto inventoryResult = BodyFactRequirementInventoryBuilder::build(
+        {boundModule(), identities, semanticTypes(), &verifiedSignatureFacts()});
     ZC_REQUIRE(inventoryResult.is<VerifiedBodyFactRequirementInventory>());
     bodyRequirements = zc::mv(inventoryResult).get<VerifiedBodyFactRequirementInventory>();
   }
@@ -877,6 +925,49 @@ ZC_TEST("JoinOnceObligation.NonDominatedJoinIsRejected") {
   auto rejection = runJoinOnceRejection(fixture);
   const auto& failure = soleJoinOnceFailure(rejection);
   ZC_EXPECT(failure.notes[0].diagnostic == checked::CheckerNoteId::TaskJoinNotDominatedNote());
+}
+
+// RFC 0066 G3c: same-module spawn/join calls inside the trusted core module
+// drive the production BodyChecker producer, not a codec-only wire. A full
+// session cannot observe these facts because HIR rejects the body-less
+// intrinsic callee before the staged repository is published, so the fixture
+// drives the BodyChecker directly and targets the core module. The verifier
+// rejects Spawn/Join facts without a matching requirement, so green facts
+// prove the producer and the inventory agree end to end.
+ZC_TEST("TaskIntrinsicFacts.CoreModuleSpawnAndJoinCallsEmitVerifiedFacts") {
+  const zc::StringPtr kTaskCoreSource =
+      "module task;\n"
+      "\n"
+      "class Task<T> { handle: i64, }\n"
+      "\n"
+      "#[zom::intrinsic(role = task_spawn)]\n"
+      "fn __zom_task_spawn(entry: fn(i64) -> i64, argument: i64) -> Task<i64>;\n"
+      "#[zom::intrinsic(role = task_join)]\n"
+      "fn __zom_task_join(handle: i64) -> i64;\n"
+      "\n"
+      "fn compute(x: i64) -> i64 { return x * 2; }\n"
+      "fn run(handle: i64) -> i64 {\n"
+      "  let task: Task<i64> = __zom_task_spawn(compute, 21);\n"
+      "  let answer: i64 = __zom_task_join(handle);\n"
+      "  return answer;\n"
+      "}\n"_zc;
+  driver::CoreSourceInput taskCore{zc::heapString("core.task"_zc),
+                                   zc::heapString("core/task.zom"_zc),
+                                   zc::heapArray<zc::byte>(kTaskCoreSource.asBytes())};
+  GenericNominalFixture fixture(""_zc, zc::mv(taskCore));
+  const auto& facts = fixture.adoptVerifiedFacts();
+
+  ZC_REQUIRE(facts.taskSpawns().entries().size() == 1);
+  ZC_REQUIRE(facts.taskJoins().entries().size() == 1);
+  const auto& spawn = facts.taskSpawns().entries()[0].value;
+  const auto& join = facts.taskJoins().entries()[0].value;
+  ZC_EXPECT(fixture.tree().node(spawn.node).kind == ast::SyntaxKind::CallExpression);
+  ZC_EXPECT(fixture.tree().node(join.node).kind == ast::SyntaxKind::CallExpression);
+  // The embedded argument/handle nodes are sub-expressions of the call node,
+  // never the call node itself.
+  ZC_EXPECT(spawn.node != spawn.argumentNode);
+  ZC_EXPECT(join.node != join.handleNode);
+  ZC_EXPECT(spawn.entryCallee.isValid());
 }
 
 }  // namespace zomlang::compiler::checker::body
