@@ -11992,6 +11992,15 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
           zc::Maybe<checked::ReceiverAdjustment> noReceiverAdjustment;
           zc::Vector<checked::CheckedArgumentFact> checkedArguments;
           const auto argumentNodes = input.boundModule.tree().list(arguments);
+          // RFC 0066 G3c: resolve the callee's intrinsic role once. A
+          // task_spawn intrinsic's first parameter is a same-module,
+          // non-capturing entry function whose first-class function value has
+          // no ordinary direct-call argument carrier. The node-keyed
+          // TaskSpawnFact independently records the entry DefId, so the entry
+          // argument is admitted through its declared function type instead of
+          // draining the whole call as an unsupported construct.
+          const auto directCallIntrinsicRole =
+              callableIntrinsicRole(input.signatureFacts, value.callee);
           for (size_t index = 0; index < argumentNodes.size(); ++index) {
             const auto argument = argumentNodes[index];
             auto argumentType = factEntry(nodeTypes.asPtr(), argument);
@@ -12050,6 +12059,22 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
                            ? ZC_ASSERT_NONNULL(deferredLocalType)
                            : (enumVariantType != zc::none ? ZC_ASSERT_NONNULL(enumVariantType)
                                                           : identity::SemanticTypeId{}));
+            // The task_spawn entry argument is a same-module function value
+            // named by an identifier. Its function type already matches the
+            // declared entry parameter and the TaskSpawnFact carries the entry
+            // DefId, so admit it as an ordinary argument fact rather than
+            // routing it through the unlowered-identifier capability drain.
+            const bool isTaskSpawnEntryArgument =
+                directCallIntrinsicRole != zc::none &&
+                ZC_ASSERT_NONNULL(directCallIntrinsicRole) == ast::CoreIntrinsicRole::TaskSpawn &&
+                index == 0 && isIdentifierArgument && hasArgumentType &&
+                argumentTypeId == value.parameters[index];
+            if (isTaskSpawnEntryArgument) {
+              zc::Maybe<checked::CoercionAdjustment> noAdjustment;
+              checkedArguments.add(checked::CheckedArgumentFact{
+                  argument, argumentTypeId, value.parameters[index], zc::mv(noAdjustment)});
+              continue;
+            }
             if (isLocalOrGlobalArgument && hasArgumentType &&
                 argumentTypeId == value.parameters[index] &&
                 !isByValueStructLocalArgument(input, argument, argumentTypeId) &&
@@ -15114,7 +15139,9 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
         requirement.group != CheckedFactGroup::Exhaustiveness &&
         requirement.group != CheckedFactGroup::UnsafeOperation &&
         requirement.group != CheckedFactGroup::ErrorUnionShape &&
-        requirement.group != CheckedFactGroup::ErrorOperator) {
+        requirement.group != CheckedFactGroup::ErrorOperator &&
+        requirement.group != CheckedFactGroup::Spawn &&
+        requirement.group != CheckedFactGroup::Join) {
       return rejectInvariant(signature::CheckerInvariantKind::MissingRequiredFact, module,
                              requirement.key.schemaPreorder, zc::none, requirement.node,
                              requirement.key.sourceSpan.clone(), factPath(requirement.group));
