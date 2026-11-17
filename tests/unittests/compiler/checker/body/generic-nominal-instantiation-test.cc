@@ -970,4 +970,68 @@ ZC_TEST("TaskIntrinsicFacts.CoreModuleSpawnAndJoinCallsEmitVerifiedFacts") {
   ZC_EXPECT(spawn.entryCallee.isValid());
 }
 
+// Shared assertion for the RFC 0066 G3c spawn whitelist rejections: exactly
+// one ZOM4095 head failure carrying the single ZOM4147 whitelist note, verified
+// through the production source-rejection verifier rather than asserted on a
+// raw rejection.
+static void expectSingleSpawnWhitelistRejection(GenericNominalFixture& fixture) {
+  auto rejection = fixture.runVerifiedSourceRejection();
+  ZC_REQUIRE(rejection.failures.size() == 1);
+  const auto& failure = rejection.failures[0];
+  ZC_EXPECT(failure.diagnostic == checked::CheckerErrorId::ConcurrencySemanticsUnavailable());
+  ZC_REQUIRE(failure.notes.size() == 1);
+  ZC_EXPECT(failure.notes[0].diagnostic == checked::CheckerNoteId::TaskSpawnWhitelistNote());
+}
+
+// RFC 0066 G3c: a spawned entry whose body contains an unsafe block violates
+// the temporary no-unsafe whitelist condition. The call is otherwise
+// well-formed, so the rejection is the ZOM4095 concurrency head with the
+// ZOM4147 whitelist note, emitted before any body fact is produced.
+ZC_TEST("TaskIntrinsicFacts.SpawnEntryWithUnsafeBlockIsWhitelistRejected") {
+  const zc::StringPtr kUnsafeEntrySource =
+      "module task;\n"
+      "\n"
+      "class Task<T> { handle: i64, }\n"
+      "\n"
+      "#[zom::intrinsic(role = task_spawn)]\n"
+      "fn __zom_task_spawn(entry: fn(i64) -> i64, argument: i64) -> Task<i64>;\n"
+      "\n"
+      "fn compute(x: i64) -> i64 {\n"
+      "  return unsafe { 1 };\n"
+      "}\n"
+      "fn run() -> i64 {\n"
+      "  let task: Task<i64> = __zom_task_spawn(compute, 21);\n"
+      "  return 0;\n"
+      "}\n"_zc;
+  driver::CoreSourceInput taskCore{zc::heapString("core.task"_zc),
+                                   zc::heapString("core/task.zom"_zc),
+                                   zc::heapArray<zc::byte>(kUnsafeEntrySource.asBytes())};
+  GenericNominalFixture fixture(""_zc, zc::mv(taskCore));
+  expectSingleSpawnWhitelistRejection(fixture);
+}
+
+// RFC 0066 G3c: a spawned entry closure that references an enclosing local
+// captures it, violating the non-capturing whitelist condition. The head
+// diagnostic stays the single ZOM4095 concurrency rejection with ZOM4147.
+ZC_TEST("TaskIntrinsicFacts.SpawnCapturingClosureEntryIsWhitelistRejected") {
+  const zc::StringPtr kCapturingEntrySource =
+      "module task;\n"
+      "\n"
+      "class Task<T> { handle: i64, }\n"
+      "\n"
+      "#[zom::intrinsic(role = task_spawn)]\n"
+      "fn __zom_task_spawn(entry: fn(i64) -> i64, argument: i64) -> Task<i64>;\n"
+      "\n"
+      "fn run() -> i64 {\n"
+      "  let base: i64 = 7;\n"
+      "  let task: Task<i64> = __zom_task_spawn(fn(x: i64) -> i64 { return x + base; }, 21);\n"
+      "  return 0;\n"
+      "}\n"_zc;
+  driver::CoreSourceInput taskCore{zc::heapString("core.task"_zc),
+                                   zc::heapString("core/task.zom"_zc),
+                                   zc::heapArray<zc::byte>(kCapturingEntrySource.asBytes())};
+  GenericNominalFixture fixture(""_zc, zc::mv(taskCore));
+  expectSingleSpawnWhitelistRejection(fixture);
+}
+
 }  // namespace zomlang::compiler::checker::body

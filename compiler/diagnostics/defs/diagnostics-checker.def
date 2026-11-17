@@ -281,3 +281,12 @@ DIAG(4145, TaskJoinRepeatedNote, kNote,
 DIAG(4146, TaskJoinNotDominatedNote, kNote,
      "the join does not dominate every exit of the function; the task handle could leave without being joined",
      0)
+// RFC 0066 G3c temporary spawn whitelist. A task_spawn entry must be a
+// same-module, non-capturing i64-to-i64 function whose body contains no unsafe
+// block, and every spawn/join carrier is i64. This note names the whitelist
+// condition the call violates; the head diagnostic is the single ZOM4095
+// concurrency-construct rejection. RFC 0062's Send/Sync derivation is the
+// permanent mechanism that supersedes this temporary gate.
+DIAG(4147, TaskSpawnWhitelistNote, kNote,
+     "the spawned entry does not satisfy the task spawn whitelist: a same-module, non-capturing i64-to-i64 function with no unsafe block is required",
+     0)
