@@ -1,0 +1,5 @@
+section: "04-expressions join-once task handle"
+covers_rule: "callExpr, letStmt"
+expected: "ACCEPT"
+notes:
+  - "The parser admits both Move-self join calls; the checker join-once pre-pass rejects the second consumption as ZOM4095 with the repeated-join note ZOM4145."
