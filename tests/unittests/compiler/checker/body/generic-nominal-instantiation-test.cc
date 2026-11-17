@@ -349,6 +349,22 @@ public:
     return checker.check(bodyInput(), factStoreBrands());
   }
 
+  /// \brief Runs the body checker and verifies a source rejection through the
+  /// same SourceRejectionVerifier the production session runs, registering the
+  /// rejection's own failures as the primary-failure set. A wrong producer,
+  /// emitter ordinal, note span, or recovery ledger fails here instead of
+  /// reaching a compiler invariant in production.
+  checked::CheckedFactsSourceRejected runVerifiedSourceRejection() {
+    auto result = runBodyChecker();
+    ZC_REQUIRE(result.is<checked::CheckedFactsSourceRejected>());
+    auto rejection = zc::mv(result).get<checked::CheckedFactsSourceRejected>();
+    auto input = verificationInput();
+    input.registeredPrimaryFailures = rejection.failures.asPtr();
+    auto verified = checked::CheckedFactsSourceRejectionVerifier::verify(zc::mv(rejection), input);
+    ZC_REQUIRE(verified.is<checked::CheckedFactsSourceRejected>());
+    return zc::mv(verified).get<checked::CheckedFactsSourceRejected>();
+  }
+
   /// \brief Runs the body checker, verifies the checked facts, and returns the
   /// adopted verified facts plus lease so dispatch projection can be exercised.
   const checked::VerifiedCheckedFacts& adoptVerifiedFacts() {
@@ -549,14 +565,13 @@ private:
 
 namespace {
 
-const checked::CheckedAggregateFact& soleAggregate(
-    const checked::VerifiedCheckedFacts& facts) {
+const checked::CheckedAggregateFact& soleAggregate(const checked::VerifiedCheckedFacts& facts) {
   ZC_REQUIRE(facts.aggregates().entries().size() == 1);
   return facts.aggregates().entries()[0].value;
 }
 
-const type::semantic::NominalTypeData& nominalData(
-    type::SemanticTypeStore& semanticTypes, identity::SemanticTypeId type) {
+const type::semantic::NominalTypeData& nominalData(type::SemanticTypeStore& semanticTypes,
+                                                   identity::SemanticTypeId type) {
   auto lookup = semanticTypes.get(type);
   ZC_REQUIRE(lookup.is<type::SemanticTypeLookup>());
   const auto& data = lookup.get<type::SemanticTypeLookup>().data();
@@ -606,8 +621,7 @@ ZC_TEST("GenericNominalInstantiation.NonGenericI64FieldEmitsI64LiteralFact") {
   ZC_EXPECT(aggregate.elements[0].adjustment == zc::none);
   bool i64LiteralBacked = false;
   for (const auto& literal : facts.literals().entries()) {
-    if (literal.value.node == aggregate.elements[0].sourceNode &&
-        literal.value.type == i64) {
+    if (literal.value.node == aggregate.elements[0].sourceNode && literal.value.type == i64) {
       i64LiteralBacked = true;
     }
   }
@@ -640,8 +654,7 @@ ZC_TEST("GenericNominalInstantiation.TwoParameterGenericPreservesPositionalArgum
 namespace {
 
 // Finds the single concrete-method call fact in a verified fact set, or fails.
-const checked::TypedCallFact& soleConcreteMethodCall(
-    const checked::VerifiedCheckedFacts& facts) {
+const checked::TypedCallFact& soleConcreteMethodCall(const checked::VerifiedCheckedFacts& facts) {
   zc::Maybe<const checked::TypedCallFact&> found;
   for (const auto& entry : facts.calls().entries()) {
     if (!entry.value.invocation.selected.variant().is<checked::ConcreteMethodCallable>()) {
@@ -714,6 +727,156 @@ ZC_TEST("GenericNominalInstantiation.SharedReceiverGenericCallIsSourceRejected")
   auto result = fixture.runBodyChecker();
   ZC_EXPECT(result.is<checked::CheckedFactsSourceRejected>());
   ZC_EXPECT(!result.is<checked::CheckedFactsCandidate>());
+}
+
+namespace {
+
+// Asserts that a verified join-once rejection carries its single ZOM4095
+// failure and returns it for note-level assertions.
+const checked::CheckerFailureRef& soleJoinOnceFailure(
+    const checked::CheckedFactsSourceRejected& rejection) {
+  ZC_REQUIRE(rejection.failures.size() == 1);
+  ZC_REQUIRE(rejection.failures[0].diagnostic ==
+             checked::CheckerErrorId::ConcurrencySemanticsUnavailable());
+  ZC_REQUIRE(rejection.failures[0].notes.size() == 1);
+  return rejection.failures[0];
+}
+
+// Runs the join-once body checker and its production rejection verifier.
+checked::CheckedFactsSourceRejected runJoinOnceRejection(GenericNominalFixture& fixture) {
+  auto rejection = fixture.runVerifiedSourceRejection();
+  ZC_REQUIRE(rejection.failures[0].diagnostic ==
+             checked::CheckerErrorId::ConcurrencySemanticsUnavailable());
+  return rejection;
+}
+
+}  // namespace
+
+// RFC 0066 G2b positive path: exactly one straight-line join that dominates
+// the single return is provable, so the obligation pre-pass does not reject
+// and the body checker publishes a checked-fact candidate.
+ZC_TEST("JoinOnceObligation.SingleStraightLineJoinIsAdmitted") {
+  GenericNominalFixture fixture(
+      "class RecoveryOwner {}\n"
+      "struct Task<T> {\n"
+      "  public fn join(#[zom::param::move] this) -> i64;\n"
+      "}\n"
+      "fn entry() -> i64 {\n"
+      "  let task: Task<i64>;\n"
+      "  let answer: i64 = task.join();\n"
+      "  return answer;\n"
+      "}\n"_zc);
+  auto result = fixture.runBodyChecker();
+  ZC_EXPECT(result.is<checked::CheckedFactsCandidate>());
+  ZC_EXPECT(!result.is<checked::CheckedFactsSourceRejected>());
+}
+
+// Negative: a second join on the same handle consumes it twice.
+ZC_TEST("JoinOnceObligation.RepeatedJoinIsRejected") {
+  GenericNominalFixture fixture(
+      "class RecoveryOwner {}\n"
+      "struct Task<T> {\n"
+      "  public fn join(#[zom::param::move] this) -> i64;\n"
+      "}\n"
+      "fn entry() -> i64 {\n"
+      "  let task: Task<i64>;\n"
+      "  let first: i64 = task.join();\n"
+      "  let second: i64 = task.join();\n"
+      "  return first;\n"
+      "}\n"_zc);
+  auto rejection = runJoinOnceRejection(fixture);
+  const auto& failure = soleJoinOnceFailure(rejection);
+  ZC_EXPECT(failure.notes[0].diagnostic == checked::CheckerNoteId::TaskJoinRepeatedNote());
+}
+
+// Negative: a join on only one conditional branch is not guaranteed.
+ZC_TEST("JoinOnceObligation.ConditionalJoinIsRejected") {
+  GenericNominalFixture fixture(
+      "class RecoveryOwner {}\n"
+      "struct Task<T> {\n"
+      "  public fn join(#[zom::param::move] this) -> i64;\n"
+      "}\n"
+      "fn entry(flag: bool) -> i64 {\n"
+      "  let task: Task<i64>;\n"
+      "  if (flag) {\n"
+      "    let answer: i64 = task.join();\n"
+      "    return answer;\n"
+      "  }\n"
+      "  return 0;\n"
+      "}\n"_zc);
+  auto rejection = runJoinOnceRejection(fixture);
+  const auto& failure = soleJoinOnceFailure(rejection);
+  ZC_EXPECT(failure.notes[0].diagnostic == checked::CheckerNoteId::TaskJoinConditionalNote());
+}
+
+// Negative: a handle entering through a callable parameter cannot have its
+// join count tracked inside the function.
+ZC_TEST("JoinOnceObligation.ParameterHandleIsRejected") {
+  GenericNominalFixture fixture(
+      "class RecoveryOwner {}\n"
+      "struct Task<T> {\n"
+      "  public fn join(#[zom::param::move] this) -> i64;\n"
+      "}\n"
+      "fn entry(task: Task<i64>) -> i64 {\n"
+      "  let answer: i64 = task.join();\n"
+      "  return answer;\n"
+      "}\n"_zc);
+  auto rejection = runJoinOnceRejection(fixture);
+  const auto& failure = soleJoinOnceFailure(rejection);
+  ZC_EXPECT(failure.notes[0].diagnostic == checked::CheckerNoteId::TaskJoinParameterNote());
+}
+
+// Negative: returning the handle before its join escapes the block walk.
+ZC_TEST("JoinOnceObligation.ReturnedHandleIsRejected") {
+  GenericNominalFixture fixture(
+      "class RecoveryOwner {}\n"
+      "struct Task<T> {\n"
+      "  public fn join(#[zom::param::move] this) -> i64;\n"
+      "}\n"
+      "fn entry() -> Task<i64> {\n"
+      "  let task: Task<i64>;\n"
+      "  return task;\n"
+      "}\n"_zc);
+  auto rejection = runJoinOnceRejection(fixture);
+  const auto& failure = soleJoinOnceFailure(rejection);
+  ZC_EXPECT(failure.notes[0].diagnostic == checked::CheckerNoteId::TaskJoinReturnedNote());
+}
+
+// Negative: storing the handle into an aggregate field escapes the walk.
+ZC_TEST("JoinOnceObligation.FieldStoredHandleIsRejected") {
+  GenericNominalFixture fixture(
+      "class RecoveryOwner {}\n"
+      "struct Task<T> {\n"
+      "  public fn join(#[zom::param::move] this) -> i64;\n"
+      "}\n"
+      "struct Holder { handle: Task<i64> }\n"
+      "fn entry() {\n"
+      "  let task: Task<i64>;\n"
+      "  let wrapped: Holder = Holder { handle: task };\n"
+      "}\n"_zc);
+  auto rejection = runJoinOnceRejection(fixture);
+  const auto& failure = soleJoinOnceFailure(rejection);
+  ZC_EXPECT(failure.notes[0].diagnostic == checked::CheckerNoteId::TaskJoinStoredInFieldNote());
+}
+
+// Negative: a join after an early return does not dominate every exit.
+ZC_TEST("JoinOnceObligation.NonDominatedJoinIsRejected") {
+  GenericNominalFixture fixture(
+      "class RecoveryOwner {}\n"
+      "struct Task<T> {\n"
+      "  public fn join(#[zom::param::move] this) -> i64;\n"
+      "}\n"
+      "fn entry(flag: bool) -> i64 {\n"
+      "  let task: Task<i64>;\n"
+      "  if (flag) {\n"
+      "    return 0;\n"
+      "  }\n"
+      "  let answer: i64 = task.join();\n"
+      "  return answer;\n"
+      "}\n"_zc);
+  auto rejection = runJoinOnceRejection(fixture);
+  const auto& failure = soleJoinOnceFailure(rejection);
+  ZC_EXPECT(failure.notes[0].diagnostic == checked::CheckerNoteId::TaskJoinNotDominatedNote());
 }
 
 }  // namespace zomlang::compiler::checker::body

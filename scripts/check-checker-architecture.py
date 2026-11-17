@@ -379,6 +379,26 @@ ACCEPTED_CHECKER_DIAGNOSTICS = (
      "this type expression is not supported yet", 0),
     (4099, "FunctionBodySemanticsUnavailable", "kError",
      "this function body uses a construct the compiler cannot generate code for yet", 0),
+    (4095, "ConcurrencySemanticsUnavailable", "kError",
+     "this concurrency construct is not supported yet", 0),
+    # RFC 0066 G2b join-once condition-specific notes. ZOM4141 is intentionally
+    # unused: a call-bearing loop is rejected as ZOM4096 by the ownership surface
+    # admission before the body checker join-once pre-pass can run.
+    (4140, "TaskJoinConditionalNote", "kNote",
+     "the task handle is joined on only one branch of a conditional, so the join is not guaranteed",
+     0),
+    (4142, "TaskJoinParameterNote", "kNote",
+     "the task handle crosses a callable parameter boundary, where the straight-line join walk cannot follow it",
+     0),
+    (4143, "TaskJoinReturnedNote", "kNote",
+     "the task handle is returned from the enclosing function before its join is proven", 0),
+    (4144, "TaskJoinStoredInFieldNote", "kNote",
+     "the task handle is stored into an aggregate field, which escapes the join-once block walk", 0),
+    (4145, "TaskJoinRepeatedNote", "kNote",
+     "the task handle is joined again here, but a task handle may be joined exactly once", 0),
+    (4146, "TaskJoinNotDominatedNote", "kNote",
+     "the join does not dominate every exit of the function; the task handle could leave without being joined",
+     0),
 )
 
 REMOVED_CHECKER_DIAGNOSTIC_CODES = (4027, 4034, 4042, 4043, 4053)
@@ -993,13 +1013,13 @@ def check_diagnostic_registry(files: dict[Path, str], errors: list[str]) -> None
     for code, name, severity, _message, _arity in ACCEPTED_CHECKER_DIAGNOSTICS:
         if severity == "kError" and (
             4001 <= code <= 4055 or 4077 <= code <= 4081 or code == 4103 or code == 4124
-            or code == 4125 or code == 4126 or code == 4099 or code == 4093
+            or code == 4125 or code == 4126 or code == 4099 or code == 4095 or code == 4093
             or 4131 <= code <= 4136
         ):
             expected_errors.append(("ERROR", name))
         elif code == 4023:
             expected_warnings.append(("WARNING", name))
-        elif 4071 <= code <= 4076 or code == 4094:
+        elif 4071 <= code <= 4076 or code == 4094 or code == 4140 or 4142 <= code <= 4146:
             expected_notes.append(("NOTE", name))
     expected_ownership = expected_errors + expected_warnings + expected_notes
     if actual_ownership != expected_ownership:

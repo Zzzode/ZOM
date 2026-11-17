@@ -260,3 +260,25 @@ DIAG(4138, IntrinsicRoleSignatureMismatch, kError,
 DIAG(4139, IntrinsicRoleConflict, kError,
      "the intrinsic role is already occupied by another declaration or the declaration carries more than one role",
      0)
+
+// RFC 0066 G2b join-once obligation. ZOM4095 is the single head diagnostic;
+// the condition-specific note names exactly why the straight-line block walk
+// cannot prove the one dominating join. A join nested in a loop never reaches
+// the body checker: the ownership surface admission rejects a loop whose body
+// contains a call as ZOM4096 before this pre-pass runs, so no loop note is
+// defined here.
+DIAG(4140, TaskJoinConditionalNote, kNote,
+     "the task handle is joined on only one branch of a conditional, so the join is not guaranteed",
+     0)
+DIAG(4142, TaskJoinParameterNote, kNote,
+     "the task handle crosses a callable parameter boundary, where the straight-line join walk cannot follow it",
+     0)
+DIAG(4143, TaskJoinReturnedNote, kNote,
+     "the task handle is returned from the enclosing function before its join is proven", 0)
+DIAG(4144, TaskJoinStoredInFieldNote, kNote,
+     "the task handle is stored into an aggregate field, which escapes the join-once block walk", 0)
+DIAG(4145, TaskJoinRepeatedNote, kNote,
+     "the task handle is joined again here, but a task handle may be joined exactly once", 0)
+DIAG(4146, TaskJoinNotDominatedNote, kNote,
+     "the join does not dominate every exit of the function; the task handle could leave without being joined",
+     0)

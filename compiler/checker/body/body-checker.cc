@@ -8584,6 +8584,610 @@ zc::Maybe<BodyCheckingResult> rejectBoundedDiamondDefiniteAssignment(
       zc::mv(failures), zc::Vector<checked::CheckerAdvisoryRef>(), zc::mv(ledgers)});
 }
 
+// RFC 0066 G2b: join-once obligation. The handle behind a Move-receiver method
+// call must be joined exactly once on one straight-line path that dominates
+// every function exit. This is a pure AST-structural pre-pass over the bound
+// module, the same architecture as the LocalWriteRegistry: it reads binder
+// resolutions and published Move-receiver signatures but never a checked fact,
+// and every shape the block walk cannot prove fails closed with ZOM4095 plus
+// one condition-specific note. General alias tracking and the MIR-level move
+// chain remain G4 ownership-overlay work.
+enum class JoinOnceCondition : uint8_t {
+  Conditional,
+  Parameter,
+  Returned,
+  StoredInField,
+  Repeated,
+  NotDominated
+};
+
+struct JoinOnceViolation {
+  JoinOnceCondition condition;
+  ast::NodeId primaryNode;
+  ast::NodeId noteNode;
+  identity::DefId owner;
+};
+
+struct JoinOnceCallSite {
+  ast::NodeId call;
+  ast::NodeId receiverIdent;
+  binder::OwnerLocalBindingId binding;
+  identity::DefId owner;
+};
+
+struct JoinOnceHandle {
+  binder::OwnerLocalBindingId binding;
+  identity::DefId owner;
+  ast::NodeId bindingNode;
+};
+
+// Resolves the closed declared type of an owner local binding without reading
+// any node-type fact: a `let`/`mut` declarator annotation or a callable
+// parameter annotation. Unannotated and pattern-leaf bindings have no
+// join-once-visible nominal type and contribute nothing.
+zc::Maybe<identity::SemanticTypeId> joinOnceLocalDeclaredType(const BodyCheckingInput& input,
+                                                              binder::OwnerLocalBindingId binding) {
+  const auto& tree = input.boundModule.tree();
+  for (const auto& local : input.boundModule.definitions().ownerLocalBindings()) {
+    if (local.binding != binding) continue;
+    const auto& site = local.site.value();
+    if (site.is<binder::PatternBindingSite>()) {
+      const auto& patternSite = site.get<binder::PatternBindingSite>();
+      if (!tree.contains(patternSite.introducer) ||
+          tree.node(patternSite.introducer).kind != ast::SyntaxKind::VariableDeclarator) {
+        return zc::none;
+      }
+      const ast::NodeId annotation(
+          tree.node(patternSite.introducer).payload.words[ast::kVariableDeclaratorTyWord]);
+      if (!tree.contains(annotation)) return zc::none;
+      return signature::resolveClosedSourceType(input.boundModule, input.identities,
+                                                input.semanticTypes, annotation);
+    }
+    const auto& declarationSiteValue = site.get<binder::DeclarationDefinitionSite>();
+    if (!tree.contains(declarationSiteValue.node) ||
+        tree.node(declarationSiteValue.node).kind != ast::SyntaxKind::FunctionParameterDecl) {
+      return zc::none;
+    }
+    const ast::NodeId annotation(
+        tree.node(declarationSiteValue.node).payload.words[ast::kFunctionParameterDeclTyWord]);
+    if (!tree.contains(annotation)) return zc::none;
+    return signature::resolveClosedSourceType(input.boundModule, input.identities,
+                                              input.semanticTypes, annotation);
+  }
+  return zc::none;
+}
+
+// True when the nominal defines a member of this name whose only callable
+// signature carries a Move receiver. The join-once obligation follows the
+// source shape, so it deliberately does not apply the G2 ground-argument
+// admission guard; a call the body checker later drains still joins a handle.
+bool nominalDeclaresMoveSelfMember(const BodyCheckingInput& input,
+                                   identity::DefId nominalDefinition, zc::StringPtr memberName) {
+  bool found = false;
+  for (const auto& nominalSignature : input.signatureFacts.signatures()) {
+    if (nominalSignature.definition != nominalDefinition ||
+        !nominalSignature.payload.variant().is<signature::NominalSignature>()) {
+      continue;
+    }
+    const auto& nominalFacts =
+        nominalSignature.payload.variant().get<signature::NominalSignature>();
+    for (const auto candidate : nominalFacts.members) {
+      bool namedMethod = false;
+      for (const auto& definition : input.boundModule.definitions().definitions()) {
+        if (definition.definition == candidate &&
+            definition.record.kind() == identity::DefinitionKind::Method &&
+            definition.record.name() == memberName) {
+          namedMethod = true;
+        }
+      }
+      if (!namedMethod) continue;
+      for (const auto& methodSignature : input.signatureFacts.signatures()) {
+        if (methodSignature.definition != candidate ||
+            !methodSignature.scope.variant().is<signature::MemberSignatureScope>() ||
+            !methodSignature.payload.variant().is<signature::CallableSignature>()) {
+          continue;
+        }
+        const auto& callable =
+            methodSignature.payload.variant().get<signature::CallableSignature>();
+        if (callable.receiver == zc::none) continue;
+        if (ZC_ASSERT_NONNULL(callable.receiver).mode != signature::ReceiverMode::Move) continue;
+        if (found) return false;
+        found = true;
+      }
+    }
+  }
+  return found;
+}
+
+// True when the nominal publishes at least one Move-receiver callable member.
+// Such a nominal is a join-once handle type: every local of this type is in
+// scope of the obligation even when the body never reaches a join call.
+bool nominalHasMoveSelfMember(const BodyCheckingInput& input, identity::DefId nominalDefinition) {
+  for (const auto& semanticSignature : input.signatureFacts.signatures()) {
+    if (semanticSignature.definition != nominalDefinition ||
+        !semanticSignature.payload.variant().is<signature::NominalSignature>()) {
+      continue;
+    }
+    const auto& nominalFacts =
+        semanticSignature.payload.variant().get<signature::NominalSignature>();
+    for (const auto candidate : nominalFacts.members) {
+      for (const auto& methodSignature : input.signatureFacts.signatures()) {
+        if (methodSignature.definition != candidate ||
+            !methodSignature.payload.variant().is<signature::CallableSignature>()) {
+          continue;
+        }
+        const auto& callable =
+            methodSignature.payload.variant().get<signature::CallableSignature>();
+        if (callable.receiver != zc::none &&
+            ZC_ASSERT_NONNULL(callable.receiver).mode == signature::ReceiverMode::Move) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+// Resolves the join-once handle nominal behind an owner local binding, or none
+// when the binding has no nominal declared type carrying a Move-self member.
+zc::Maybe<identity::DefId> joinOnceHandleNominal(const BodyCheckingInput& input,
+                                                 binder::OwnerLocalBindingId binding) {
+  const auto declaredType = joinOnceLocalDeclaredType(input, binding);
+  if (declaredType == zc::none) return zc::none;
+  auto lookup = input.semanticTypes.get(ZC_ASSERT_NONNULL(declaredType));
+  if (!lookup.is<type::SemanticTypeLookup>()) return zc::none;
+  const auto& typeData = lookup.get<type::SemanticTypeLookup>().data();
+  if (!typeData.is<type::semantic::NominalTypeData>()) return zc::none;
+  const auto nominalDefinition = typeData.get<type::semantic::NominalTypeData>().definition;
+  if (!nominalHasMoveSelfMember(input, nominalDefinition)) return zc::none;
+  return nominalDefinition;
+}
+
+// Resolves the handle nominal behind a callable-parameter declaration node,
+// or none when its annotation is not a nominal carrying a Move-self member.
+zc::Maybe<identity::DefId> joinOnceParameterHandleNominal(const BodyCheckingInput& input,
+                                                          ast::NodeId parameterNode) {
+  const auto& tree = input.boundModule.tree();
+  if (!tree.contains(parameterNode) ||
+      tree.node(parameterNode).kind != ast::SyntaxKind::FunctionParameterDecl) {
+    return zc::none;
+  }
+  const ast::NodeId annotation(
+      tree.node(parameterNode).payload.words[ast::kFunctionParameterDeclTyWord]);
+  if (!tree.contains(annotation)) return zc::none;
+  const auto declaredType = signature::resolveClosedSourceType(input.boundModule, input.identities,
+                                                               input.semanticTypes, annotation);
+  if (declaredType == zc::none) return zc::none;
+  auto lookup = input.semanticTypes.get(ZC_ASSERT_NONNULL(declaredType));
+  if (!lookup.is<type::SemanticTypeLookup>()) return zc::none;
+  const auto& typeData = lookup.get<type::SemanticTypeLookup>().data();
+  if (!typeData.is<type::semantic::NominalTypeData>()) return zc::none;
+  const auto nominalDefinition = typeData.get<type::semantic::NominalTypeData>().definition;
+  if (!nominalHasMoveSelfMember(input, nominalDefinition)) return zc::none;
+  return nominalDefinition;
+}
+
+// The executable body block owned by `owner`, or none when the owner has no
+// block body the walk can analyze.
+zc::Maybe<ast::NodeId> joinOnceOwnerBodyBlock(
+    const driver::module_graph_query::CheckerBoundModuleView& boundModule, identity::DefId owner) {
+  const auto& tree = boundModule.tree();
+  for (const auto& definition : boundModule.definitions().definitions()) {
+    if (definition.definition != owner) continue;
+    const auto kind = definition.record.kind();
+    const bool isFunction = kind == identity::DefinitionKind::Function &&
+                            tree.node(definition.node).kind == ast::SyntaxKind::FunctionDecl;
+    const bool isMethod = kind == identity::DefinitionKind::Method &&
+                          tree.node(definition.node).kind == ast::SyntaxKind::MethodDecl;
+    const bool isDestructor = kind == identity::DefinitionKind::Destructor &&
+                              tree.node(definition.node).kind == ast::SyntaxKind::DestructorDecl;
+    if (!isFunction && !isMethod && !isDestructor) return zc::none;
+    const auto bodyWord = isFunction ? ast::kFunctionDeclBodyWord
+                          : isMethod ? ast::kMethodDeclBodyWord
+                                     : ast::kDestructorDeclBodyWord;
+    const ast::NodeId bodyNode(tree.node(definition.node).payload.words[bodyWord]);
+    if (!tree.contains(bodyNode) || tree.node(bodyNode).kind != ast::SyntaxKind::BlockStmt) {
+      return zc::none;
+    }
+    return bodyNode;
+  }
+  return zc::none;
+}
+
+bool isJoinOnceControlNode(ast::SyntaxKind kind) {
+  return kind == ast::SyntaxKind::IfStmt || kind == ast::SyntaxKind::MatchStmt;
+}
+
+// Walks parent nodes from `node` up to (excluding) `stop`, returning the first
+// conditional node. A join on only one branch is unprovable even when both
+// arms join, so it fails closed. A loop nesting never reaches this pass: the
+// ownership surface admission rejects a call-bearing loop as ZOM4096 first.
+ast::NodeId joinOnceControlAncestor(const ast::Tree& tree, zc::ArrayPtr<const ast::NodeId> parents,
+                                    ast::NodeId node, ast::NodeId stop) {
+  ast::NodeId current = node;
+  while (current && current != stop) {
+    const auto parent = parents[current.value];
+    if (!parent || parent == stop) break;
+    if (isJoinOnceControlNode(tree.node(parent).kind)) return parent;
+    current = parent;
+  }
+  return ast::NodeId();
+}
+
+// Finds the StatementListItem directly under `bodyBlock` containing `node`.
+ast::NodeId joinOnceEnclosingStatementItem(const ast::Tree& tree,
+                                           zc::ArrayPtr<const ast::NodeId> parents,
+                                           ast::NodeId node, ast::NodeId bodyBlock) {
+  ast::NodeId current = node;
+  while (current && current != bodyBlock) {
+    const auto parent = parents[current.value];
+    if (!parent) break;
+    if (parent == bodyBlock && tree.node(current).kind == ast::SyntaxKind::StatementListItem) {
+      return current;
+    }
+    current = parent;
+  }
+  return ast::NodeId();
+}
+
+checked::CheckerNoteId joinOnceNoteId(JoinOnceCondition condition) {
+  switch (condition) {
+    case JoinOnceCondition::Conditional:
+      return checked::CheckerNoteId::TaskJoinConditionalNote();
+    case JoinOnceCondition::Parameter:
+      return checked::CheckerNoteId::TaskJoinParameterNote();
+    case JoinOnceCondition::Returned:
+      return checked::CheckerNoteId::TaskJoinReturnedNote();
+    case JoinOnceCondition::StoredInField:
+      return checked::CheckerNoteId::TaskJoinStoredInFieldNote();
+    case JoinOnceCondition::Repeated:
+      return checked::CheckerNoteId::TaskJoinRepeatedNote();
+    case JoinOnceCondition::NotDominated:
+      return checked::CheckerNoteId::TaskJoinNotDominatedNote();
+  }
+  ZC_UNREACHABLE
+}
+
+// Collects every join-once violation in the module. A module with no Move-self
+// method call on an owner local contributes nothing.
+zc::Vector<JoinOnceViolation> collectJoinOnceViolations(const BodyCheckingInput& input,
+                                                        zc::ArrayPtr<const ast::NodeId> parents,
+                                                        zc::ArrayPtr<const uint32_t> preorders) {
+  const auto& boundModule = input.boundModule;
+  const auto& tree = boundModule.tree();
+  zc::Vector<JoinOnceViolation> violations;
+  auto addViolation = [&](JoinOnceCondition condition, ast::NodeId primary, ast::NodeId note,
+                          identity::DefId owner) {
+    for (const auto& existing : violations) {
+      if (existing.condition == condition && existing.primaryNode == primary &&
+          existing.noteNode == note && existing.owner == owner) {
+        return;
+      }
+    }
+    violations.add(JoinOnceViolation{condition, primary, note, owner});
+  };
+
+  // Every owner local whose declared nominal type carries a Move-self member
+  // is a join-once handle, including locals that never reach a join call. The
+  // parameter, return, and field escape shapes fail closed on their own.
+  zc::Vector<JoinOnceHandle> handles;
+  for (const auto& local : boundModule.definitions().ownerLocalBindings()) {
+    if (joinOnceHandleNominal(input, local.binding) == zc::none) continue;
+    const auto owner = enclosingBodyOwner(boundModule, local.node);
+    if (owner == zc::none) continue;
+    bool known = false;
+    for (const auto& handle : handles) {
+      if (handle.binding == local.binding && handle.owner == ZC_ASSERT_NONNULL(owner)) known = true;
+    }
+    if (!known) {
+      handles.add(JoinOnceHandle{local.binding, ZC_ASSERT_NONNULL(owner), local.node});
+    }
+  }
+
+  // A handle entering through a callable parameter can never have its join
+  // count tracked inside this function; it fails closed on its own, even when
+  // the body never reaches a join call.
+  for (const auto& parameter : boundModule.definitions().callableParameters()) {
+    if (joinOnceParameterHandleNominal(input, parameter.node) == zc::none) continue;
+    const auto owner = enclosingBodyOwner(boundModule, parameter.node);
+    if (owner == zc::none) continue;
+    addViolation(JoinOnceCondition::Parameter, parameter.node, parameter.node,
+                 ZC_ASSERT_NONNULL(owner));
+  }
+
+  zc::Vector<JoinOnceCallSite> callSites;
+  ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node& syntax) {
+    if (syntax.kind != ast::SyntaxKind::CallExpression || !tree.contains(node)) return;
+    const ast::NodeId callee(syntax.payload.words[ast::kCallExpressionCalleeWord]);
+    if (!tree.contains(callee) || tree.node(callee).kind != ast::SyntaxKind::MemberExpression) {
+      return;
+    }
+    const auto& member = tree.node(callee);
+    if (static_cast<ast::MemberAccessKind>(
+            member.payload.words[ast::kMemberExpressionAccessWord]) != ast::MemberAccessKind::Dot) {
+      return;
+    }
+    const ast::NodeId receiver(member.payload.words[ast::kMemberExpressionObjectWord]);
+    if (!tree.contains(receiver) || tree.node(receiver).kind != ast::SyntaxKind::IdentExpr) return;
+    const auto binding = resolvedOwnerLocal(boundModule.bindings(), receiver);
+    if (binding == zc::none) return;
+    const auto declaredType = joinOnceLocalDeclaredType(input, ZC_ASSERT_NONNULL(binding));
+    if (declaredType == zc::none) return;
+    auto lookup = input.semanticTypes.get(ZC_ASSERT_NONNULL(declaredType));
+    if (!lookup.is<type::SemanticTypeLookup>()) return;
+    const auto& typeData = lookup.get<type::SemanticTypeLookup>().data();
+    if (!typeData.is<type::semantic::NominalTypeData>()) return;
+    const auto memberName =
+        tree.ident(ast::IdentId(member.payload.words[ast::kMemberExpressionPropertyWord]));
+    if (!nominalDeclaresMoveSelfMember(
+            input, typeData.get<type::semantic::NominalTypeData>().definition, memberName)) {
+      return;
+    }
+    const auto owner = enclosingBodyOwner(boundModule, node);
+    if (owner == zc::none) return;
+    callSites.add(
+        JoinOnceCallSite{node, receiver, ZC_ASSERT_NONNULL(binding), ZC_ASSERT_NONNULL(owner)});
+  });
+
+  // Per (owner, binding) straight-line classification over every handle.
+  for (const auto& handle : handles) {
+    const auto bodyBlock = joinOnceOwnerBodyBlock(boundModule, handle.owner);
+    if (bodyBlock == zc::none) continue;
+
+    // A handle that enters through a callable parameter can never have its
+    // join count tracked inside this function.
+    for (const auto& local : boundModule.definitions().ownerLocalBindings()) {
+      if (local.binding != handle.binding ||
+          !local.site.value().is<binder::DeclarationDefinitionSite>()) {
+        continue;
+      }
+      const auto parameterNode = local.site.value().get<binder::DeclarationDefinitionSite>().node;
+      addViolation(JoinOnceCondition::Parameter, handle.bindingNode, parameterNode, handle.owner);
+    }
+
+    // Join calls on this handle, in tree preorder.
+    zc::Vector<const JoinOnceCallSite*> handleCalls;
+    for (const auto& site : callSites) {
+      if (site.binding == handle.binding && site.owner == handle.owner) handleCalls.add(&site);
+    }
+
+    // A join nested in a conditional branch is not a straight-line fact.
+    for (const auto* site : handleCalls) {
+      const auto control =
+          joinOnceControlAncestor(tree, parents, site->call, ZC_ASSERT_NONNULL(bodyBlock));
+      if (control) {
+        addViolation(JoinOnceCondition::Conditional, site->call, control, handle.owner);
+      }
+    }
+
+    // A second join on the same handle consumes it twice.
+    for (size_t siteIndex = 1; siteIndex < handleCalls.size(); ++siteIndex) {
+      addViolation(JoinOnceCondition::Repeated, handleCalls[siteIndex]->call,
+                   handleCalls[siteIndex]->call, handle.owner);
+    }
+  }
+
+  // Escape and domination analysis per (owner, binding).
+  for (const auto& handle : handles) {
+    const auto binding = handle.binding;
+    const auto owner = handle.owner;
+    const auto bodyBlock = joinOnceOwnerBodyBlock(boundModule, owner);
+    if (bodyBlock == zc::none) continue;
+    const ast::NodeId block = ZC_ASSERT_NONNULL(bodyBlock);
+
+    zc::Vector<ast::NodeId> returnStmts;
+    ast::visitTreePreOrder(tree, block, [&](ast::NodeId node, const ast::Node& syntax) {
+      if (syntax.kind == ast::SyntaxKind::ReturnStmt) returnStmts.add(node);
+    });
+
+    // Every non-join reference of the binding is a potential escape: a return,
+    // an aggregate field, or a call argument hands the handle to a scope the
+    // block walk cannot follow.
+    ast::visitTreePreOrder(tree, block, [&](ast::NodeId node, const ast::Node& syntax) {
+      if (syntax.kind != ast::SyntaxKind::IdentExpr) return;
+      const auto resolvedBinding = resolvedOwnerLocal(boundModule.bindings(), node);
+      if (resolvedBinding == zc::none || ZC_ASSERT_NONNULL(resolvedBinding) != binding) { return; }
+      bool isJoinReceiver = false;
+      for (const auto& site : callSites) {
+        if (site.owner == owner && site.binding == binding && site.receiverIdent == node) {
+          isJoinReceiver = true;
+        }
+      }
+      if (isJoinReceiver) return;
+
+      for (const auto returnStmt : returnStmts) {
+        if (subtreeContains(tree, returnStmt, node)) {
+          addViolation(JoinOnceCondition::Returned, returnStmt, returnStmt, owner);
+          return;
+        }
+      }
+      ast::NodeId current = node;
+      while (current && current != block) {
+        const auto parent = parents[current.value];
+        if (!parent || parent == block) break;
+        const auto parentKind = tree.node(parent).kind;
+        if (parentKind == ast::SyntaxKind::StructLiteralExpr ||
+            parentKind == ast::SyntaxKind::ObjectLiteralExpr) {
+          addViolation(JoinOnceCondition::StoredInField, parent, parent, owner);
+          return;
+        }
+        if (parentKind == ast::SyntaxKind::AssignmentExpr) {
+          const ast::NodeId lhs(tree.node(parent).payload.words[ast::kAssignmentExprLhsWord]);
+          if (tree.contains(lhs) && tree.node(lhs).kind == ast::SyntaxKind::MemberExpression) {
+            addViolation(JoinOnceCondition::StoredInField, parent, parent, owner);
+            return;
+          }
+        }
+        if (parentKind == ast::SyntaxKind::CallExpression) {
+          addViolation(JoinOnceCondition::Parameter, parent, parent, owner);
+          return;
+        }
+        current = parent;
+      }
+    });
+
+    // Domination: one straight-line join must precede every return. Only a
+    // binding with exactly one unencumbered straight-line join reaches here;
+    // repeated and conditional joins already carry their own violation.
+    zc::Maybe<JoinOnceCallSite> straightJoin;
+    unsigned straightJoinCount = 0;
+    for (const auto& site : callSites) {
+      if (site.owner != owner || site.binding != binding) continue;
+      const auto control = joinOnceControlAncestor(tree, parents, site.call, block);
+      if (control) continue;
+      straightJoin = JoinOnceCallSite{site.call, site.receiverIdent, site.binding, site.owner};
+      ++straightJoinCount;
+    }
+    if (straightJoinCount == 1) {
+      const auto joinItem = joinOnceEnclosingStatementItem(
+          tree, parents, ZC_ASSERT_NONNULL(straightJoin).call, block);
+      if (joinItem) {
+        const ast::NodeId joinItemNode = joinItem;
+        const ast::NodeList blockStatements{
+            tree.node(block).payload.words[ast::kBlockStmtStmtsFirstWord],
+            tree.node(block).payload.words[ast::kBlockStmtStmtsSizeWord]};
+        if (tree.contains(blockStatements)) {
+          uint32_t joinIndex = 0;
+          bool foundJoin = false;
+          for (ast::NodeId item : tree.list(blockStatements)) {
+            if (item == joinItemNode) foundJoin = true;
+            if (!foundJoin) ++joinIndex;
+          }
+          if (foundJoin) {
+            uint32_t statementIndex = 0;
+            for (ast::NodeId item : tree.list(blockStatements)) {
+              if (statementIndex >= joinIndex) break;
+              const auto returnNode = [&]() -> ast::NodeId {
+                if (!tree.contains(item) ||
+                    tree.node(item).kind != ast::SyntaxKind::StatementListItem) {
+                  return ast::NodeId();
+                }
+                const ast::NodeId statement(
+                    tree.node(item).payload.words[ast::kStatementListItemItemWord]);
+                if (tree.contains(statement) &&
+                    tree.node(statement).kind == ast::SyntaxKind::ReturnStmt) {
+                  return statement;
+                }
+                ast::NodeId found;
+                ast::visitTreePreOrder(
+                    tree, statement, [&](ast::NodeId child, const ast::Node& childSyntax) {
+                      if (!found && childSyntax.kind == ast::SyntaxKind::ReturnStmt) found = child;
+                    });
+                return found;
+              }();
+              if (returnNode) {
+                addViolation(JoinOnceCondition::NotDominated, ZC_ASSERT_NONNULL(straightJoin).call,
+                             returnNode, owner);
+              }
+              ++statementIndex;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Emitter ordinals must be globally ordered by owner preorder and then by
+  // the primary node's tree preorder; the rejection builder assigns item
+  // ordinals in this final order.
+  for (size_t i = 1; i < violations.size(); ++i) {
+    for (size_t j = i; j > 0; --j) {
+      const auto& left = violations[j - 1];
+      const auto& right = violations[j];
+      const auto leftOwner = definitionPreorder(boundModule, left.owner);
+      const auto rightOwner = definitionPreorder(boundModule, right.owner);
+      const uint64_t leftKey = (static_cast<uint64_t>(ZC_ASSERT_NONNULL(leftOwner)) << 32) |
+                               preorders[left.primaryNode.value];
+      const uint64_t rightKey = (static_cast<uint64_t>(ZC_ASSERT_NONNULL(rightOwner)) << 32) |
+                                preorders[right.primaryNode.value];
+      if (leftKey > rightKey) {
+        auto temporary = zc::mv(violations[j - 1]);
+        violations[j - 1] = zc::mv(violations[j]);
+        violations[j] = zc::mv(temporary);
+      }
+    }
+  }
+  return violations;
+}
+
+/// \brief Enforces the RFC 0066 G2b join-once obligation before any body fact
+/// is produced. Each unprovable shape is one ZOM4095 failure with a
+/// condition-specific note; a module without Move-self handle calls is
+/// untouched.
+zc::Maybe<BodyCheckingResult> rejectJoinOnceViolations(
+    const BodyCheckingInput& input, const identity::RegistryBrandIssuer& factStoreBrands) {
+  const auto& boundModule = input.boundModule;
+  const auto& tree = boundModule.tree();
+  const auto& parsedModule = boundModule.parsedModule();
+
+  zc::Vector<ast::NodeId> parents;
+  parents.resize(tree.nodeCount() + 1);
+  for (auto& parent : parents) { parent = ast::NodeId(); }
+  zc::Vector<uint32_t> preorders;
+  preorders.resize(tree.nodeCount() + 1);
+  for (auto& ordinal : preorders) { ordinal = UINT32_MAX; }
+  uint32_t nextPreorder = 0;
+  ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node&) {
+    preorders[node.value] = nextPreorder++;
+    ast::visitChildNodeIds(tree, tree.node(node), [&](ast::NodeId child) {
+      if (tree.contains(child)) parents[child.value] = node;
+    });
+  });
+
+  auto violations = collectJoinOnceViolations(input, parents.asPtr(), preorders.asPtr());
+  if (violations.empty()) return zc::none;
+
+  zc::Vector<checked::CheckerFailureRef> failures;
+  zc::Vector<checked::FrozenRecoveryLedger> ledgers;
+  uint32_t itemOrdinal = 0;
+  for (const auto& violation : violations) {
+    ZC_IF_SOME(ownerPreorder, definitionPreorder(boundModule, violation.owner)) {
+      ZC_IF_SOME(primarySpan, parsedModule.spanFor(tree.node(violation.primaryNode).range)) {
+        ZC_IF_SOME(noteSpan, parsedModule.spanFor(tree.node(violation.noteNode).range)) {
+          zc::Vector<checked::CheckerNoteRef> notes;
+          zc::Vector<checked::CheckerDisplayArgument> noNoteArguments;
+          zc::Maybe<identity::DefId> noCause;
+          notes.add(checked::CheckerNoteRef{joinOnceNoteId(violation.condition), zc::mv(noteSpan),
+                                            zc::mv(noNoteArguments), zc::mv(noCause)});
+          zc::Vector<checked::CheckerDisplayArgument> arguments;
+          zc::Maybe<checked::TypeErrorId> noRecovery;
+          checked::CheckerFailureRef failure{
+              checked::CheckerErrorId::ConcurrencySemanticsUnavailable(),
+              checked::CheckerDiagnosticStage::Body,
+              violation.primaryNode,
+              zc::mv(primarySpan),
+              zc::mv(arguments),
+              zc::mv(notes),
+              checked::CheckerDiagnosticProducer::Call,
+              checked::CheckerRecoveryPolicy(checked::CreateRootRecoveryPolicy{
+                  checked::CheckerRecoveryClass::InvalidOperation, true}),
+              checked::CheckerEmitterOrdinal{
+                  static_cast<uint8_t>(checked::CheckerDiagnosticStage::Body), ownerPreorder,
+                  preorders[violation.primaryNode.value], itemOrdinal++},
+              zc::mv(noRecovery)};
+          zc::Vector<checked::CheckerFailureRef> single;
+          single.add(zc::mv(failure));
+          auto ledgered = attachRecoveryLedger(
+              checked::CheckedFactsSourceRejected{zc::mv(single),
+                                                  zc::Vector<checked::CheckerAdvisoryRef>(),
+                                                  zc::Vector<checked::FrozenRecoveryLedger>()},
+              input, factStoreBrands);
+          if (ledgered.is<checked::CheckedFactsInvariantRejected>()) return zc::none;
+          auto& rejected = ledgered.get<checked::CheckedFactsSourceRejected>();
+          if (rejected.failures.size() != 1 || rejected.recoveryLedgers.size() != 1) {
+            return zc::none;
+          }
+          failures.add(zc::mv(rejected.failures[0]));
+          ledgers.add(zc::mv(rejected.recoveryLedgers[0]));
+        }
+      }
+    }
+  }
+  if (failures.empty()) return zc::none;
+  return zc::Maybe<BodyCheckingResult>(checked::CheckedFactsSourceRejected{
+      zc::mv(failures), zc::Vector<checked::CheckerAdvisoryRef>(), zc::mv(ledgers)});
+}
+
 /// \brief Rejects a field write through a shared (immutable) method receiver
 /// with ZOM4126. The offending place is the implicit receiver keyword, so the
 /// diagnostic carries no display arguments.
@@ -10038,6 +10642,14 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
   ZC_IF_SOME(diamondResult,
              rejectBoundedDiamondDefiniteAssignment(input, writeRegistry, factStoreBrands)) {
     return zc::mv(diamondResult);
+  }
+
+  // RFC 0066 G2b: the join-once obligation is an AST-structural fact over
+  // task-handle locals. Every shape the straight-line block walk cannot prove
+  // fails closed with ZOM4095 and a condition-specific note before any body
+  // fact is produced.
+  ZC_IF_SOME(joinOnceResult, rejectJoinOnceViolations(input, factStoreBrands)) {
+    return zc::mv(joinOnceResult);
   }
 
   // RFC 0058 B1/B2: behind the default-off experimental gate, an ordered set of

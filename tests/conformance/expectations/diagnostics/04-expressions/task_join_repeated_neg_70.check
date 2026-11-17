@@ -1,0 +1,19 @@
+// RUN: cd %corpus && ! %zomc compile --check 04-expressions/task_join_repeated_neg_70.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0066 G2b: a task handle is join-once. The second Move-self join on the
+// same straight-line handle is rejected by the checker join-once pre-pass as
+// ZOM4095 before any body fact is produced, with the repeated-join note
+// ZOM4145 naming the second consumption site.
+
+// CHECK-LITERAL: Error [ZOM4095]: this concurrency construct is not supported yet
+// CHECK-LITERAL:   --> conformance/04-expressions/task_join_repeated_neg_70.zom:10:23
+// CHECK-LITERAL:    |
+// CHECK-LITERAL: 10 |     let second: i64 = task.join();
+// CHECK-LITERAL:    |                       ^~~~~~~~~~~
+// CHECK-LITERAL: Note [ZOM4145]: the task handle is joined again here, but a task handle may be joined exactly once
+// CHECK-LITERAL:   --> conformance/04-expressions/task_join_repeated_neg_70.zom:10:23
+// CHECK-LITERAL:    |
+// CHECK-LITERAL: 10 |     let second: i64 = task.join();
+// CHECK-LITERAL:    |                       ^
+// CHECK-LITERAL: 1 error generated.

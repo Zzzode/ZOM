@@ -2871,6 +2871,7 @@ bool validArgumentSchema(const CheckerFailureRef& failure) {
     case DiagID::MethodCallSemanticsUnavailable:
       return argumentKinds(arguments, Kind::DeclaredDefinitionName);
     case DiagID::FunctionBodySemanticsUnavailable:
+    case DiagID::ConcurrencySemanticsUnavailable:
       return argumentKinds(arguments);
     case DiagID::BodyLiteralOutOfRange:
       return argumentKinds(arguments, Kind::Literal, Kind::PrimitiveType);
@@ -3015,6 +3016,10 @@ bool validDiagnosticProduction(const CheckerFailureRef& failure) {
       return matches(Stage::Body, Producer::Dereference, Class::InvalidOperation, true);
     case DiagID::MemberNotFound:
     case DiagID::MethodCallSemanticsUnavailable:
+      return matches(Stage::Body, Producer::Call, Class::InvalidOperation, true);
+    case DiagID::ConcurrencySemanticsUnavailable:
+      // RFC 0066 G2b join-once failures originate at a Move-self method call
+      // rejected by the AST-structural pre-pass.
       return matches(Stage::Body, Producer::Call, Class::InvalidOperation, true);
     case DiagID::FunctionBodySemanticsUnavailable:
       return matches(Stage::Body, Producer::Inference, Class::InvalidOperation, true);
