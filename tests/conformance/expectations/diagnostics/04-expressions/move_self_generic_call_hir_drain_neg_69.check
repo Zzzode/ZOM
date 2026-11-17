@@ -1,0 +1,14 @@
+// RUN: cd %corpus && ! %zomc compile --check 04-expressions/move_self_generic_call_hir_drain_neg_69.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0066 G2: an admitted Move-receiver self call on a ground generic nominal
+// is checked but cannot be lowered by HIR, so consuming its result directly in
+// a return fails closed as ZOM4099 rather than reaching an internal compiler
+// error. The diagnostic must name the call expression, not an invariant.
+
+// CHECK-LITERAL: Error [ZOM4099]: this function body uses a construct the compiler cannot generate code for yet
+// CHECK-LITERAL:   --> conformance/04-expressions/move_self_generic_call_hir_drain_neg_69.zom:15:12
+// CHECK-LITERAL:    |
+// CHECK-LITERAL: 15 |     return task.join();
+// CHECK-LITERAL:    |            ^~~~~~~~~~~
+// CHECK-LITERAL: 1 error generated.

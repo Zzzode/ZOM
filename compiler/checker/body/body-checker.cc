@@ -6243,6 +6243,197 @@ struct ConcreteMethodCallShape final {
   zc::Maybe<identity::DefId> dynInterface;
 };
 
+/// RFC 0066 G2: the one narrow generic handle-method shape this slice opens.
+///
+/// A Move-self method call is admitted only when every guard holds at once:
+/// the method declares no method-level type parameters, takes a Move receiver,
+/// only ordinary value parameters with no defaults, and carries no raises or
+/// ABI modifier, and the receiver nominal is instantiated with ground
+/// arguments that zip one-to-one onto its declared parameters. Any deviation
+/// keeps the existing ZOM4125 drain. The three body-checker classifiers must
+/// apply this identical predicate so the admission cannot diverge across the
+/// lowering shape, the shared-receiver classifier, and the diagnostic name
+/// resolver.
+struct NarrowMoveSelfGuard final {
+  bool admitted;
+  zc::Vector<type::semantic::TypeSubstitution> substitutions;
+};
+
+NarrowMoveSelfGuard narrowMoveSelfGuard(const BodyCheckingInput& input,
+                                        const signature::CallableSignature& callable,
+                                        const signature::NominalSignature& nominalFacts,
+                                        const type::semantic::NominalTypeData& subject) {
+  if (callable.genericParameters.size() != 0 || callable.receiver == zc::none ||
+      callable.raises != zc::none || callable.abi != zc::none) {
+    return NarrowMoveSelfGuard{false, {}};
+  }
+  ZC_IF_SOME(receiver, callable.receiver) {
+    if (receiver.mode != signature::ReceiverMode::Move) { return NarrowMoveSelfGuard{false, {}}; }
+  }
+  for (const auto& parameter : callable.parameters) {
+    if (parameter.hasDefault || parameter.mode != signature::ParameterMode::Value) {
+      return NarrowMoveSelfGuard{false, {}};
+    }
+  }
+  // The subject's arguments must be ground and positionally match the nominal's
+  // declared type parameters. nominalTypeSubstitutions validates arity,
+  // ordinal position, and parameter ownership; containsTypeParameter rejects a
+  // non-ground argument so no partially monomorphized receiver slips through.
+  zc::Vector<type::semantic::TypeSubstitution> substitutions;
+  if (!signature::nominalTypeSubstitutions(input.identities, subject.definition, nominalFacts,
+                                           subject, substitutions)) {
+    return NarrowMoveSelfGuard{false, {}};
+  }
+  for (const auto& argument : subject.arguments) {
+    if (type::semantic::containsTypeParameter(input.semanticTypes, argument)) {
+      return NarrowMoveSelfGuard{false, {}};
+    }
+  }
+  return NarrowMoveSelfGuard{true, zc::mv(substitutions)};
+}
+
+/// RFC 0066 G2: lowering shape for the one admitted generic handle-method call,
+/// `receiver.moveMethod(...)` where `receiver` is an owner local of a ground
+/// generic nominal (for example `Task<i64>::join`). The zero-generic
+/// Shared/Mutable rail in `concreteMethodCallShape` is unchanged; this handles
+/// only the narrow Move-self shape the guard admits. Unlike the borrowed rail
+/// the receiver is passed by value, so its parameter type is the nominal itself
+/// rather than a reference, and the declared success and parameter types are
+/// rewritten with the ground arguments.
+zc::Maybe<ConcreteMethodCallShape> concreteMoveSelfMethodCallShape(
+    const BodyCheckingInput& input, ast::NodeId callNode,
+    zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes,
+    const type::semantic::NominalTypeData& nominal) {
+  const auto& tree = input.boundModule.tree();
+  if (!tree.contains(callNode) || tree.node(callNode).kind != ast::SyntaxKind::CallExpression) {
+    return zc::none;
+  }
+  const auto& call = tree.node(callNode);
+  const ast::NodeId callee(call.payload.words[ast::kCallExpressionCalleeWord]);
+  const ast::NodeList typeArguments{call.payload.words[ast::kCallExpressionTypeArgsFirstWord],
+                                    call.payload.words[ast::kCallExpressionTypeArgsSizeWord]};
+  const ast::NodeList arguments{call.payload.words[ast::kCallExpressionArgsFirstWord],
+                                call.payload.words[ast::kCallExpressionArgsSizeWord]};
+  if (!tree.contains(callee) || tree.node(callee).kind != ast::SyntaxKind::MemberExpression ||
+      !tree.contains(typeArguments) || !typeArguments.empty() || !tree.contains(arguments)) {
+    return zc::none;
+  }
+  const auto& member = tree.node(callee);
+  if (static_cast<ast::MemberAccessKind>(member.payload.words[ast::kMemberExpressionAccessWord]) !=
+      ast::MemberAccessKind::Dot) {
+    return zc::none;
+  }
+  const ast::NodeId receiverNode(member.payload.words[ast::kMemberExpressionObjectWord]);
+  if (!tree.contains(receiverNode) || tree.node(receiverNode).kind != ast::SyntaxKind::IdentExpr ||
+      resolvedOwnerLocal(input.boundModule.bindings(), receiverNode) == zc::none) {
+    return zc::none;
+  }
+  const auto receiverSourceType = ownerLocalReferenceType(input, receiverNode, nodeTypes);
+  if (receiverSourceType == zc::none) return zc::none;
+
+  const auto memberName =
+      tree.ident(ast::IdentId(member.payload.words[ast::kMemberExpressionPropertyWord]));
+  zc::Maybe<identity::DefId> selected;
+  zc::Maybe<identity::SemanticTypeId> selectedSuccess;
+  zc::Vector<identity::SemanticTypeId> selectedParameters;
+  for (const auto& nominalSignature : input.signatureFacts.signatures()) {
+    if (nominalSignature.definition != nominal.definition ||
+        !nominalSignature.payload.variant().is<signature::NominalSignature>()) {
+      continue;
+    }
+    const auto& nominalFacts =
+        nominalSignature.payload.variant().get<signature::NominalSignature>();
+    for (const auto candidate : nominalFacts.members) {
+      bool namedMethod = false;
+      for (const auto& definition : input.boundModule.definitions().definitions()) {
+        if (definition.definition == candidate &&
+            definition.record.kind() == identity::DefinitionKind::Method &&
+            definition.record.name() == memberName) {
+          namedMethod = true;
+        }
+      }
+      if (!namedMethod) continue;
+      if (selected != zc::none) return zc::none;
+      for (const auto& methodSignature : input.signatureFacts.signatures()) {
+        if (methodSignature.definition != candidate ||
+            !methodSignature.scope.variant().is<signature::MemberSignatureScope>() ||
+            !methodSignature.payload.variant().is<signature::CallableSignature>()) {
+          continue;
+        }
+        const auto& scope = methodSignature.scope.variant().get<signature::MemberSignatureScope>();
+        const auto& callable =
+            methodSignature.payload.variant().get<signature::CallableSignature>();
+        if (scope.owner != nominal.definition) { continue; }
+        auto guard = narrowMoveSelfGuard(input, callable, nominalFacts, nominal);
+        if (!guard.admitted) { continue; }
+        auto substitutedSuccess = type::semantic::substituteType(
+            input.semanticTypes, callable.success, guard.substitutions.asPtr());
+        if (!substitutedSuccess.is<identity::SemanticTypeId>()) { continue; }
+        zc::Vector<identity::SemanticTypeId> substitutedParameters;
+        for (const auto& parameter : callable.parameters) {
+          auto substituted = type::semantic::substituteType(input.semanticTypes, parameter.type,
+                                                            guard.substitutions.asPtr());
+          if (!substituted.is<identity::SemanticTypeId>()) { return zc::none; }
+          substitutedParameters.add(substituted.get<identity::SemanticTypeId>());
+        }
+        selected = candidate;
+        selectedSuccess = substitutedSuccess.get<identity::SemanticTypeId>();
+        selectedParameters = zc::mv(substitutedParameters);
+      }
+    }
+  }
+  if (selected == zc::none || selectedSuccess == zc::none ||
+      arguments.size != selectedParameters.size()) {
+    return zc::none;
+  }
+  bool deferredMember = false;
+  for (const auto& fact : input.boundModule.bindings().deferredMembers()) {
+    if (fact.node != callee || fact.base != receiverNode || fact.member.text() != memberName ||
+        fact.expectedNamespaces.size() != 1 ||
+        fact.expectedNamespaces[0] != binder::Namespace::Value ||
+        fact.genericArguments.size() != 0 || deferredMember) {
+      continue;
+    }
+    deferredMember = true;
+  }
+  if (!deferredMember) return zc::none;
+
+  // A Move receiver is consumed by value: its parameter type is the ground
+  // nominal itself, not a reference wrapping it.
+  zc::Vector<identity::SemanticTypeId> receiverArguments;
+  for (const auto argument : nominal.arguments) { receiverArguments.add(argument); }
+  auto receiverParameter = input.semanticTypes.canonicalizeClosed(type::semantic::TypeData(
+      type::semantic::NominalTypeData{nominal.definition, zc::mv(receiverArguments)}));
+  if (!receiverParameter.is<type::semantic::CanonicalTypeData>()) return zc::none;
+  auto internedReceiver = input.semanticTypes.intern(
+      zc::mv(receiverParameter).get<type::semantic::CanonicalTypeData>());
+  if (!internedReceiver.is<type::SemanticTypeInterned>()) return zc::none;
+
+  zc::Maybe<identity::SemanticTypeId> noRaises;
+  zc::Vector<identity::SemanticTypeId> canonicalParameters;
+  for (const auto parameter : selectedParameters) { canonicalParameters.add(parameter); }
+  auto canonical = input.semanticTypes.canonicalizeClosed(
+      type::semantic::TypeData(type::semantic::FunctionTypeData{
+          zc::mv(canonicalParameters), ZC_ASSERT_NONNULL(selectedSuccess), zc::mv(noRaises)}));
+  if (!canonical.is<type::semantic::CanonicalTypeData>()) return zc::none;
+  auto internedCallee =
+      input.semanticTypes.intern(zc::mv(canonical).get<type::semantic::CanonicalTypeData>());
+  if (!internedCallee.is<type::SemanticTypeInterned>()) return zc::none;
+  ZC_IF_SOME(method, selected) {
+    return ConcreteMethodCallShape{receiverNode,
+                                   method,
+                                   ZC_ASSERT_NONNULL(receiverSourceType),
+                                   internedReceiver.get<type::SemanticTypeInterned>().id,
+                                   internedCallee.get<type::SemanticTypeInterned>().id,
+                                   ZC_ASSERT_NONNULL(selectedSuccess),
+                                   signature::ReceiverMode::Move,
+                                   zc::mv(selectedParameters),
+                                   zc::Maybe<identity::ImplId>(),
+                                   zc::Maybe<identity::DefId>()};
+  }
+  ZC_UNREACHABLE
+}
+
 zc::Maybe<ConcreteMethodCallShape> concreteMethodCallShape(
     const BodyCheckingInput& input, ast::NodeId callNode,
     zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes,
@@ -6283,7 +6474,12 @@ zc::Maybe<ConcreteMethodCallShape> concreteMethodCallShape(
   }
   const auto& nominal =
       receiverLookup.get<type::SemanticTypeLookup>().data().get<type::semantic::NominalTypeData>();
-  if (nominal.arguments.size() != 0) return zc::none;
+  if (nominal.arguments.size() != 0) {
+    // RFC 0066 G2: a ground generic nominal reaches the narrow Move-self
+    // lowering shape; every other generic-method shape is declined and stays
+    // on the ZOM4125 drain. Zero-argument nominals keep the Shared/Mutable rail.
+    return concreteMoveSelfMethodCallShape(input, callNode, nodeTypes, nominal);
+  }
 
   const auto memberName =
       tree.ident(ast::IdentId(member.payload.words[ast::kMemberExpressionPropertyWord]));
@@ -10910,6 +11106,12 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
             // `this` is already a shared receiver parameter; the self-call
             // forwards it directly rather than borrowing an owner local.
             adjustmentSteps.add(checked::ReceiverAdjustmentStep::ReborrowShared);
+          } else if (value.receiverMode == signature::ReceiverMode::Move) {
+            // RFC 0066 G2: the Move-self call consumes the owner local by
+            // value. This is the first producer of MoveValue (0x07). The HIR
+            // builder still admits only Shared and Mutable receivers, so the
+            // move is recorded here and the call drains at HIR until G4.
+            adjustmentSteps.add(checked::ReceiverAdjustmentStep::MoveValue);
           } else {
             adjustmentSteps.add(value.receiverMode == signature::ReceiverMode::Mutable
                                     ? checked::ReceiverAdjustmentStep::BorrowMutable

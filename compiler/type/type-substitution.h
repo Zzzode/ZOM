@@ -14,11 +14,11 @@
 
 #pragma once
 
-#include "zc/core/array.h"
-#include "zc/core/one-of.h"
 #include "compiler/identity/handle.h"
 #include "compiler/identity/key/definition-key.h"
 #include "compiler/type/semantic-type-store.h"
+#include "zc/core/array.h"
+#include "zc/core/one-of.h"
 
 namespace zomlang::compiler::type::semantic {
 
@@ -28,8 +28,7 @@ struct TypeSubstitution final {
   identity::SemanticTypeId argument;
 };
 
-using SubstituteTypeResult =
-    zc::OneOf<identity::SemanticTypeId, identity::IdentityInvariant>;
+using SubstituteTypeResult = zc::OneOf<identity::SemanticTypeId, identity::IdentityInvariant>;
 
 /// \brief Substitutes generic type parameters through one closed semantic type.
 ///
@@ -43,8 +42,20 @@ using SubstituteTypeResult =
 /// \param type Closed or parametric semantic type to substitute.
 /// \param substitutions Generic-parameter mappings applied left to right.
 /// \return The substituted canonical type id, or an identity invariant.
-ZC_NODISCARD SubstituteTypeResult substituteType(
-    SemanticTypeStore& store, identity::SemanticTypeId type,
-    zc::ArrayPtr<const TypeSubstitution> substitutions);
+ZC_NODISCARD SubstituteTypeResult
+substituteType(SemanticTypeStore& store, identity::SemanticTypeId type,
+               zc::ArrayPtr<const TypeSubstitution> substitutions);
+
+/// \brief True when the type tree contains any `TypeParameter` leaf.
+///
+/// A ground (fully monomorphized) type has no type-parameter branch. This
+/// walks every composite branch through the canonical store, so a nominal
+/// whose arguments are themselves parametric is correctly reported as
+/// non-ground. Primitive and other closed leaves report false.
+///
+/// \param store Session-owned canonical semantic type store.
+/// \param type Semantic type id to inspect.
+/// \return True when at least one type-parameter leaf is reachable.
+ZC_NODISCARD bool containsTypeParameter(SemanticTypeStore& store, identity::SemanticTypeId type);
 
 }  // namespace zomlang::compiler::type::semantic

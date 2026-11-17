@@ -9996,6 +9996,23 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         auto calleeTypeIndex = factIndex(facts.nodeTypes(), calleeNode);
         auto checkedCallIndex = factIndex(facts.calls(), callNode);
         auto callKey = checkedNodeKey(tree, bound.parsedModule(), callNode);
+        // RFC 0066 G2: the checker admits a Move-receiver self call, but the HIR
+        // builder lowers only Shared and Mutable receivers. Intercept a Move
+        // call before the borrowed-call return shape matching below so a call
+        // whose result is consumed as a value (the direct value of a return, an
+        // initializer, or an argument) fails closed as a capability drain
+        // (ZOM4099) instead of collapsing into an InvalidFact invariant. The
+        // statement-position drain is handled by the call statement rail.
+        ZC_IF_SOME(callSlot, checkedCallIndex) {
+          const auto& moveInvocation = facts.calls().entries()[callSlot].value.invocation;
+          if (moveInvocation.receiverMode != zc::none &&
+              ZC_ASSERT_NONNULL(moveInvocation.receiverMode) ==
+                  checker::checked::ReceiverMode::Move) {
+            return rejectHirCapability<HirModuleCandidate>(
+                definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
+                ZC_ASSERT_NONNULL(callSpan).clone());
+          }
+        }
         if (shape.returnsReceiverCall || shape.returnsParameterReceiverCall) {
           if (!shape.returnsParameterReceiverCall) {
             const ast::NodeId receiverNode(

@@ -637,4 +637,83 @@ ZC_TEST("GenericNominalInstantiation.TwoParameterGenericPreservesPositionalArgum
   ZC_EXPECT(aggregate.elements[1].destinationType == i32);
 }
 
+namespace {
+
+// Finds the single concrete-method call fact in a verified fact set, or fails.
+const checked::TypedCallFact& soleConcreteMethodCall(
+    const checked::VerifiedCheckedFacts& facts) {
+  zc::Maybe<const checked::TypedCallFact&> found;
+  for (const auto& entry : facts.calls().entries()) {
+    if (!entry.value.invocation.selected.variant().is<checked::ConcreteMethodCallable>()) {
+      continue;
+    }
+    ZC_REQUIRE(found == zc::none);
+    found = entry.value;
+  }
+  ZC_IF_SOME(value, found) { return value; }
+  ZC_FAIL_REQUIRE("expected exactly one concrete method call fact");
+}
+
+}  // namespace
+
+// RFC 0066 G2: a Move-self call on a ground generic nominal is admitted at the
+// body-checker layer. The call fact carries a Move receiver whose single
+// adjustment step is MoveValue (0x07), the first producer of that step, and
+// the result type is the ground i64 argument substituted for the owner's T.
+// The HIR builder still rejects the Move receiver, so this drains there.
+ZC_TEST("GenericNominalInstantiation.MoveSelfCallEmitsMoveReceiverAndMoveValueStep") {
+  GenericNominalFixture fixture(
+      "class RecoveryOwner {}\n"
+      "struct Task<T> {\n"
+      "  public fn join(#[zom::param::move] this) -> i64;\n"
+      "}\n"
+      "fn entry() {\n"
+      "  let task: Task<i64>;\n"
+      "  let result: i64 = task.join();\n"
+      "}\n"_zc);
+  const auto& facts = fixture.adoptVerifiedFacts();
+
+  const auto& call = soleConcreteMethodCall(facts);
+  const auto& invocation = call.invocation;
+  ZC_REQUIRE(invocation.receiverMode != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(invocation.receiverMode) == checked::ReceiverMode::Move);
+  ZC_REQUIRE(invocation.receiverAdjustment != zc::none);
+  const auto& adjustment = ZC_ASSERT_NONNULL(invocation.receiverAdjustment);
+  ZC_REQUIRE(adjustment.steps.size() == 1);
+  ZC_EXPECT(adjustment.steps[0] == checked::ReceiverAdjustmentStep::MoveValue);
+  // The receiver parameter is consumed by value: its destination is the ground
+  // nominal, not a reference wrapping it.
+  const auto i64 = fixture.primitive(type::semantic::PrimitiveKind::I64);
+  const auto& destination =
+      fixture.semanticTypes().get(adjustment.destination).get<type::SemanticTypeLookup>().data();
+  ZC_REQUIRE(destination.is<type::semantic::NominalTypeData>());
+  const auto& nominal = destination.get<type::semantic::NominalTypeData>();
+  ZC_REQUIRE(nominal.arguments.size() == 1);
+  ZC_EXPECT(nominal.arguments[0] == i64);
+  // The substituted success type is the ground i64 argument.
+  ZC_EXPECT(invocation.successType == i64);
+  ZC_EXPECT(invocation.resultType == i64);
+}
+
+// RFC 0066 G2 negative path: a Shared receiver on a generic nominal never
+// enters the Move admission. The body checker does not publish a checked fact
+// candidate for the call; it source-rejects so the call keeps its existing
+// capability drain (ZOM4125/ZOM2105) rather than being mistaken for the
+// admitted Move-self shape. This pins the retained drain independently of the
+// HIR-level rejection.
+ZC_TEST("GenericNominalInstantiation.SharedReceiverGenericCallIsSourceRejected") {
+  GenericNominalFixture fixture(
+      "class RecoveryOwner {}\n"
+      "struct Task<T> {\n"
+      "  public fn peek(this) -> i64;\n"
+      "}\n"
+      "fn entry() {\n"
+      "  let task: Task<i64>;\n"
+      "  let result: i64 = task.peek();\n"
+      "}\n"_zc);
+  auto result = fixture.runBodyChecker();
+  ZC_EXPECT(result.is<checked::CheckedFactsSourceRejected>());
+  ZC_EXPECT(!result.is<checked::CheckedFactsCandidate>());
+}
+
 }  // namespace zomlang::compiler::checker::body
