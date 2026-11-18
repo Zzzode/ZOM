@@ -187,6 +187,83 @@ void lowerDirectCallInitializerFunction(PendingFunctionDeclaration&& function, H
                                                     placeCategory, placeSpan.clone()});
 }
 
+void lowerTaskJoinInitializerFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
+  auto& shape = function.shape.get<TaskJoinInitializerReturn>();
+  HirTaskJoinExpression join = zc::mv(shape.join);
+  HirLocalBinding local = zc::mv(shape.local);
+  HirLocalReferenceExpression localReference = zc::mv(shape.localReference);
+  HirParameterReferenceExpression handle = zc::mv(shape.handle);
+
+  // Fixed source-preorder stride: function F, block F+1, local F+2, join
+  // initializer F+3, handle parameter reference F+4, return F+5, returned local
+  // reference F+6.
+  const HirNodeId functionId = ctx.allocNode(function.sourceNode);
+  const HirNodeId bodyId = ctx.allocNode(function.bodyNode);
+  const HirNodeId localId = ctx.allocNode(ast::NodeId());
+  const HirNodeId joinId = ctx.allocNode(ast::NodeId());
+  const HirNodeId handleId = ctx.allocNode(ast::NodeId());
+  const HirNodeId returnId = ctx.allocNode(function.returnNode);
+  const HirNodeId valueId = ctx.allocNode(function.returnValueNode);
+
+  ctx.addFunction(HirFunctionDeclaration{functionId, function.definition, function.resultType,
+                                         zc::mv(function.parameters), zc::mv(function.receiver),
+                                         function.visibility.clone(), function.linkage,
+                                         function.declarationSpan.clone(), bodyId, zc::none});
+  zc::Vector<HirNodeId> statements;
+  statements.add(localId);
+  statements.add(returnId);
+  ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});
+  ctx.addLocal(HirLocalBinding{localId, local.local, local.type, joinId, local.sourceSpan.clone(),
+                               ZC_ASSERT_NONNULL(local.initializerSpan).clone()});
+  ctx.addParameterReference(HirParameterReferenceExpression{
+      handleId, handle.parameter.clone(), handle.type, handle.category, handle.sourceSpan.clone()});
+  ctx.addTaskJoin(HirTaskJoinExpression{joinId, join.callee, handleId, join.resultType,
+                                        join.sourceSpan.clone()});
+  ctx.addReturn(
+      HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan.clone()});
+  ctx.addLocalReference(HirLocalReferenceExpression{valueId, localReference.local,
+                                                    localReference.type, localReference.category,
+                                                    localReference.sourceSpan.clone()});
+}
+
+void lowerTaskSpawnInitializerFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
+  auto& shape = function.shape.get<TaskSpawnInitializerReturn>();
+  HirTaskSpawnExpression spawn = zc::mv(shape.spawn);
+  HirLocalBinding local = zc::mv(shape.local);
+  HirScalarLiteralExpression argument = zc::mv(shape.argument);
+  HirScalarLiteralExpression returnedLiteral = zc::mv(shape.returnedLiteral);
+
+  // Fixed source-preorder stride: function F, block F+1, local F+2, spawn
+  // initializer F+3, argument literal F+4, return F+5, returned literal F+6.
+  const HirNodeId functionId = ctx.allocNode(function.sourceNode);
+  const HirNodeId bodyId = ctx.allocNode(function.bodyNode);
+  const HirNodeId localId = ctx.allocNode(ast::NodeId());
+  const HirNodeId spawnId = ctx.allocNode(ast::NodeId());
+  const HirNodeId argumentId = ctx.allocNode(ast::NodeId());
+  const HirNodeId returnId = ctx.allocNode(function.returnNode);
+  const HirNodeId valueId = ctx.allocNode(function.returnValueNode);
+
+  ctx.addFunction(HirFunctionDeclaration{functionId, function.definition, function.resultType,
+                                         zc::mv(function.parameters), zc::mv(function.receiver),
+                                         function.visibility.clone(), function.linkage,
+                                         function.declarationSpan.clone(), bodyId, zc::none});
+  zc::Vector<HirNodeId> statements;
+  statements.add(localId);
+  statements.add(returnId);
+  ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});
+  ctx.addLocal(HirLocalBinding{localId, local.local, local.type, spawnId, local.sourceSpan.clone(),
+                               ZC_ASSERT_NONNULL(local.initializerSpan).clone()});
+  ctx.addExpression(HirScalarLiteralExpression{argumentId, argument.type, argument.value.clone(),
+                                               argument.category, argument.sourceSpan.clone()});
+  ctx.addTaskSpawn(HirTaskSpawnExpression{spawnId, spawn.callee, spawn.entryCallee, argumentId,
+                                          spawn.resultType, spawn.sourceSpan.clone()});
+  ctx.addReturn(
+      HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan.clone()});
+  ctx.addExpression(
+      HirScalarLiteralExpression{valueId, returnedLiteral.type, returnedLiteral.value.clone(),
+                                 returnedLiteral.category, returnedLiteral.sourceSpan.clone()});
+}
+
 void lowerDirectAggregateCallFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
   auto& shape = function.shape.get<DirectAggregateCallReturn>();
   HirDirectCallExpression call = zc::mv(shape.call);

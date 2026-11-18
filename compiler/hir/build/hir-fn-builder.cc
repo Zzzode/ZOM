@@ -10,30 +10,29 @@
 namespace zomlang::compiler::hir {
 namespace detail {
 
-HirFnCtx::HirFnCtx(uint32_t& nextNode, zc::Vector<HirFunctionDeclaration>& functions,
-                   zc::Vector<HirBlockStatement>& blocks, zc::Vector<HirReturnStatement>& returns,
-                   zc::Vector<HirScalarLiteralExpression>& expressions,
-                   zc::Vector<HirParameterReferenceExpression>& parameterReferences,
-                   zc::Vector<HirLocalBinding>& locals,
-                   zc::Vector<HirLocalWriteStatement>& localWrites,
-                   zc::Vector<HirLocalReferenceExpression>& localReferences,
-                   zc::Vector<HirPrimitiveBinaryExpression>& primitiveBinaryOperations,
-                   zc::Vector<HirNominalAggregateExpression>& aggregates,
-                   zc::Vector<HirLocalFieldProjectionExpression>& localFieldProjections,
-                   zc::Vector<HirParameterFieldProjectionExpression>& parameterFieldProjections,
-                   zc::Vector<HirParameterFieldWriteStatement>& parameterFieldWrites,
-                   zc::Vector<HirRawPointerWriteStatement>& rawPointerWrites,
-                   zc::Vector<HirUnsafeBlockExpression>& unsafeBlocks,
-                   zc::Vector<HirParameterReborrowExpression>& parameterReborrows,
-                   zc::Vector<HirLocalBorrowExpression>& localBorrows,
-                   zc::Vector<HirDirectCallExpression>& calls,
-                   zc::Vector<HirClosureAddressExpression>& closureAddresses,
-                   zc::Vector<HirIndirectCallExpression>& indirectCalls,
-                   zc::Vector<HirReceiverCallExpression>& receiverCalls,
-                   zc::Vector<HirConditionalExpression>& conditionals,
-                   zc::Vector<HirLoopStatement>& loops,
-                   zc::Vector<HirConditionalLocalWriteStatement>& conditionalLocalWrites,
-                   zc::Vector<ast::NodeId>& sourceNodes) noexcept
+HirFnCtx::HirFnCtx(
+    uint32_t& nextNode, zc::Vector<HirFunctionDeclaration>& functions,
+    zc::Vector<HirBlockStatement>& blocks, zc::Vector<HirReturnStatement>& returns,
+    zc::Vector<HirScalarLiteralExpression>& expressions,
+    zc::Vector<HirParameterReferenceExpression>& parameterReferences,
+    zc::Vector<HirLocalBinding>& locals, zc::Vector<HirLocalWriteStatement>& localWrites,
+    zc::Vector<HirLocalReferenceExpression>& localReferences,
+    zc::Vector<HirPrimitiveBinaryExpression>& primitiveBinaryOperations,
+    zc::Vector<HirNominalAggregateExpression>& aggregates,
+    zc::Vector<HirLocalFieldProjectionExpression>& localFieldProjections,
+    zc::Vector<HirParameterFieldProjectionExpression>& parameterFieldProjections,
+    zc::Vector<HirParameterFieldWriteStatement>& parameterFieldWrites,
+    zc::Vector<HirRawPointerWriteStatement>& rawPointerWrites,
+    zc::Vector<HirUnsafeBlockExpression>& unsafeBlocks,
+    zc::Vector<HirParameterReborrowExpression>& parameterReborrows,
+    zc::Vector<HirLocalBorrowExpression>& localBorrows, zc::Vector<HirDirectCallExpression>& calls,
+    zc::Vector<HirClosureAddressExpression>& closureAddresses,
+    zc::Vector<HirIndirectCallExpression>& indirectCalls,
+    zc::Vector<HirReceiverCallExpression>& receiverCalls,
+    zc::Vector<HirTaskSpawnExpression>& taskSpawns, zc::Vector<HirTaskJoinExpression>& taskJoins,
+    zc::Vector<HirConditionalExpression>& conditionals, zc::Vector<HirLoopStatement>& loops,
+    zc::Vector<HirConditionalLocalWriteStatement>& conditionalLocalWrites,
+    zc::Vector<ast::NodeId>& sourceNodes) noexcept
     : nextNode(&nextNode),
       functions(&functions),
       blocks(&blocks),
@@ -56,6 +55,8 @@ HirFnCtx::HirFnCtx(uint32_t& nextNode, zc::Vector<HirFunctionDeclaration>& funct
       closureAddresses(&closureAddresses),
       indirectCalls(&indirectCalls),
       receiverCalls(&receiverCalls),
+      taskSpawns(&taskSpawns),
+      taskJoins(&taskJoins),
       conditionals(&conditionals),
       loops(&loops),
       conditionalLocalWrites(&conditionalLocalWrites),
@@ -135,6 +136,10 @@ void HirFnCtx::addClosureAddress(HirClosureAddressExpression closureAddress) {
 void HirFnCtx::addIndirectCall(HirIndirectCallExpression call) { indirectCalls->add(zc::mv(call)); }
 
 void HirFnCtx::addReceiverCall(HirReceiverCallExpression call) { receiverCalls->add(zc::mv(call)); }
+
+void HirFnCtx::addTaskSpawn(HirTaskSpawnExpression spawn) { taskSpawns->add(zc::mv(spawn)); }
+
+void HirFnCtx::addTaskJoin(HirTaskJoinExpression join) { taskJoins->add(zc::mv(join)); }
 
 void HirFnCtx::addConditional(HirConditionalExpression conditional) {
   conditionals->add(zc::mv(conditional));

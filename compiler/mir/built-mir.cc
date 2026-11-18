@@ -3155,6 +3155,53 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
     if (balance.lhs != 1) continue;
     diamondConditionLocalOperandBalance += balance.rhs - 2;
   }
+  // RFC 0066 G4: HIR task nodes have no Built MIR lowering yet. Reject the
+  // owning function as a capability drain (ZOM4099) before the node-balance
+  // checksum below. The checksum does not count the task pools, so without
+  // this gate the unsupported module would surface as the wrong
+  // InputRevisionMismatch failure class (and, after future stride changes,
+  // could reach the trailing unreachable abort). This keeps the fail-closed
+  // contract deterministic until the G4-2 task terminators land.
+  {
+    const auto findTaskOwner = [&](hir::HirNodeId taskNode) -> zc::Maybe<identity::DefId> {
+      for (const auto& local : hirModule.locals()) {
+        if (local.initializer != taskNode) continue;
+        for (const auto& block : hirModule.blocks()) {
+          bool blockBindsLocal = false;
+          for (const auto statement : block.statements) {
+            if (statement == local.node) blockBindsLocal = true;
+          }
+          if (!blockBindsLocal) continue;
+          for (const auto& function : hirModule.functions()) {
+            if (function.body == block.node) return function.definition;
+          }
+        }
+      }
+      return zc::none;
+    };
+    for (const auto& spawn : hirModule.taskSpawns()) {
+      auto owner = findTaskOwner(spawn.node);
+      if (owner == zc::none) {
+        return rejectMir<BuiltMirCandidate>(ir::IrFailurePhase::MirConstruction,
+                                            ir::IrFailureKind::InvalidFact, module,
+                                            firstDefinition(hirModule), identities, 0);
+      }
+      return rejectMirCapability<BuiltMirCandidate>(ir::IrFailureKind::UnsupportedSourceConstruct,
+                                                    ZC_ASSERT_NONNULL(owner), identities,
+                                                    spawn.sourceSpan.clone());
+    }
+    for (const auto& join : hirModule.taskJoins()) {
+      auto owner = findTaskOwner(join.node);
+      if (owner == zc::none) {
+        return rejectMir<BuiltMirCandidate>(ir::IrFailurePhase::MirConstruction,
+                                            ir::IrFailureKind::InvalidFact, module,
+                                            firstDefinition(hirModule), identities, 0);
+      }
+      return rejectMirCapability<BuiltMirCandidate>(ir::IrFailureKind::UnsupportedSourceConstruct,
+                                                    ZC_ASSERT_NONNULL(owner), identities,
+                                                    join.sourceSpan.clone());
+    }
+  }
   const int64_t lhsChecksum =
       static_cast<int64_t>(hirModule.declarations().size() + hirModule.functions().size() +
                            hirModule.conditionals().size() * 2 +

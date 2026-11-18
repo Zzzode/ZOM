@@ -46,6 +46,8 @@ public:
            zc::Vector<HirClosureAddressExpression>& closureAddresses,
            zc::Vector<HirIndirectCallExpression>& indirectCalls,
            zc::Vector<HirReceiverCallExpression>& receiverCalls,
+           zc::Vector<HirTaskSpawnExpression>& taskSpawns,
+           zc::Vector<HirTaskJoinExpression>& taskJoins,
            zc::Vector<HirConditionalExpression>& conditionals, zc::Vector<HirLoopStatement>& loops,
            zc::Vector<HirConditionalLocalWriteStatement>& conditionalLocalWrites,
            zc::Vector<ast::NodeId>& sourceNodes) noexcept;
@@ -76,6 +78,8 @@ public:
   void addClosureAddress(HirClosureAddressExpression closureAddress);
   void addIndirectCall(HirIndirectCallExpression call);
   void addReceiverCall(HirReceiverCallExpression call);
+  void addTaskSpawn(HirTaskSpawnExpression spawn);
+  void addTaskJoin(HirTaskJoinExpression join);
   void addConditional(HirConditionalExpression conditional);
   void addLoop(HirLoopStatement loop);
   void addConditionalLocalWrite(HirConditionalLocalWriteStatement statement);
@@ -128,6 +132,8 @@ private:
   zc::Vector<HirClosureAddressExpression>* closureAddresses;
   zc::Vector<HirIndirectCallExpression>* indirectCalls;
   zc::Vector<HirReceiverCallExpression>* receiverCalls;
+  zc::Vector<HirTaskSpawnExpression>* taskSpawns;
+  zc::Vector<HirTaskJoinExpression>* taskJoins;
   zc::Vector<HirConditionalExpression>* conditionals;
   zc::Vector<HirLoopStatement>* loops;
   zc::Vector<HirConditionalLocalWriteStatement>* conditionalLocalWrites;

@@ -30,6 +30,8 @@ struct HirModuleCandidate::Impl final {
        zc::Vector<HirClosureAddressExpression>&& closureAddresses,
        zc::Vector<HirIndirectCallExpression>&& indirectCalls,
        zc::Vector<HirReceiverCallExpression>&& receiverCalls,
+       zc::Vector<HirTaskSpawnExpression>&& taskSpawns,
+       zc::Vector<HirTaskJoinExpression>&& taskJoins,
        zc::Vector<HirUnsafeBlockExpression>&& unsafeBlocks,
        zc::Vector<HirPrimitiveBinaryExpression>&& primitiveBinaryOperations,
        zc::Vector<HirConditionalExpression>&& conditionals, zc::Vector<HirLoopStatement>&& loops,
@@ -58,6 +60,8 @@ struct HirModuleCandidate::Impl final {
         closureAddresses(zc::mv(closureAddresses)),
         indirectCalls(zc::mv(indirectCalls)),
         receiverCalls(zc::mv(receiverCalls)),
+        taskSpawns(zc::mv(taskSpawns)),
+        taskJoins(zc::mv(taskJoins)),
         unsafeBlocks(zc::mv(unsafeBlocks)),
         primitiveBinaryOperations(zc::mv(primitiveBinaryOperations)),
         conditionals(zc::mv(conditionals)),
@@ -88,6 +92,8 @@ struct HirModuleCandidate::Impl final {
   zc::Vector<HirClosureAddressExpression> closureAddresses;
   zc::Vector<HirIndirectCallExpression> indirectCalls;
   zc::Vector<HirReceiverCallExpression> receiverCalls;
+  zc::Vector<HirTaskSpawnExpression> taskSpawns;
+  zc::Vector<HirTaskJoinExpression> taskJoins;
   zc::Vector<HirUnsafeBlockExpression> unsafeBlocks;
   zc::Vector<HirPrimitiveBinaryExpression> primitiveBinaryOperations;
   zc::Vector<HirConditionalExpression> conditionals;
