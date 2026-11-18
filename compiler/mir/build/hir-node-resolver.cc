@@ -46,6 +46,8 @@ zc::Maybe<HirNodeKind> lookupHirNodeKind(const VerifiedHirModule& module, HirNod
   if (poolContains(module.localBorrows(), node)) return HirNodeKind::LocalBorrow;
   if (poolContains(module.calls(), node)) return HirNodeKind::DirectCall;
   if (poolContains(module.receiverCalls(), node)) return HirNodeKind::ReceiverCall;
+  if (poolContains(module.taskSpawns(), node)) return HirNodeKind::TaskSpawn;
+  if (poolContains(module.taskJoins(), node)) return HirNodeKind::TaskJoin;
   if (poolContains(module.unsafeBlocks(), node)) return HirNodeKind::UnsafeBlock;
   if (poolContains(module.primitiveBinaryOperations(), node)) return HirNodeKind::PrimitiveBinary;
   if (poolContains(module.conditionals(), node)) return HirNodeKind::Conditional;

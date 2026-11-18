@@ -502,6 +502,22 @@ zc::Maybe<MovePathFunction> deriveFunction(const mir::MirFunction& function,
         }
       }
     }
+    if (block.terminator.kind() == mir::MirTerminatorKind::TaskSpawn) {
+      const auto& spawn = block.terminator.taskSpawnValue();
+      if (!appendPlace(paths, spawn.destination)) return zc::none;
+      if (spawn.argument.kind() != mir::MirOperandKind::Constant &&
+          !appendPlace(paths, spawn.argument.place())) {
+        return zc::none;
+      }
+    }
+    if (block.terminator.kind() == mir::MirTerminatorKind::TaskJoin) {
+      const auto& join = block.terminator.taskJoinValue();
+      if (!appendPlace(paths, join.destination)) return zc::none;
+      if (join.handle.kind() != mir::MirOperandKind::Constant &&
+          !appendPlace(paths, join.handle.place())) {
+        return zc::none;
+      }
+    }
     if (block.terminator.kind() == mir::MirTerminatorKind::SwitchInt) {
       const auto& discriminant = block.terminator.switchIntValue().discriminant;
       if (discriminant.kind() != mir::MirOperandKind::Constant &&
@@ -613,6 +629,16 @@ bool validateFunction(const mir::MirFunction& function) {
       for (const auto& argument : call.arguments) {
         if (!validOperand(function, argument)) return false;
       }
+    }
+    if (block.terminator.kind() == mir::MirTerminatorKind::TaskSpawn) {
+      const auto& spawn = block.terminator.taskSpawnValue();
+      if (!matchesPlace(function, spawn.destination)) return false;
+      if (!validOperand(function, spawn.argument)) return false;
+    }
+    if (block.terminator.kind() == mir::MirTerminatorKind::TaskJoin) {
+      const auto& join = block.terminator.taskJoinValue();
+      if (!matchesPlace(function, join.destination)) return false;
+      if (!validOperand(function, join.handle)) return false;
     }
     if (block.terminator.kind() == mir::MirTerminatorKind::SwitchInt) {
       if (!validOperand(function, block.terminator.switchIntValue().discriminant)) return false;

@@ -867,6 +867,36 @@ bool transferBlock(const mir::MirFunction& function, const MovePathFunction& pat
     }
     return true;
   }
+  if (block.terminator.kind() == mir::MirTerminatorKind::TaskSpawn) {
+    const auto& spawn = block.terminator.taskSpawnValue();
+    // The i64 user argument is copied; the task-handle destination becomes
+    // initialized on the normal edge.
+    if (!applyOperand(function, paths, spawn.argument,
+                      eventAt(function.owner, MirPoint::beforeTerminator(block.id), 0), states)) {
+      return false;
+    }
+    if (!initialize(function, paths, spawn.destination, states, false)) return false;
+    if (facts != nullptr && !appendFacts(*facts, MirPoint::edge(block.id, 0, spawn.normalTarget),
+                                         function, paths, states.asPtr())) {
+      return false;
+    }
+    return true;
+  }
+  if (block.terminator.kind() == mir::MirTerminatorKind::TaskJoin) {
+    const auto& join = block.terminator.taskJoinValue();
+    // The Move operand is the single Linear consumption: applyOperand marks
+    // the task-handle path moved, then the scalar destination initializes.
+    if (!applyOperand(function, paths, join.handle,
+                      eventAt(function.owner, MirPoint::beforeTerminator(block.id), 0), states)) {
+      return false;
+    }
+    if (!initialize(function, paths, join.destination, states, false)) return false;
+    if (facts != nullptr && !appendFacts(*facts, MirPoint::edge(block.id, 0, join.normalTarget),
+                                         function, paths, states.asPtr())) {
+      return false;
+    }
+    return true;
+  }
   if (block.terminator.kind() != mir::MirTerminatorKind::Call) return false;
   const auto& call = block.terminator.callValue();
   if (call.unwindTarget != zc::none) return false;

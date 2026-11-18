@@ -1893,11 +1893,94 @@ bool terminatorHasRawPointerDereference(const mir::MirTerminator& terminator,
     case mir::MirTerminatorKind::SwitchInt:
       return operandHasRawPointerDereference(terminator.switchIntValue().discriminant,
                                              semanticTypes);
+    case mir::MirTerminatorKind::TaskSpawn: {
+      const auto& spawn = terminator.taskSpawnValue();
+      return operandHasRawPointerDereference(spawn.argument, semanticTypes) ||
+             placeHasRawPointerDereference(spawn.destination, semanticTypes);
+    }
+    case mir::MirTerminatorKind::TaskJoin: {
+      const auto& join = terminator.taskJoinValue();
+      return operandHasRawPointerDereference(join.handle, semanticTypes) ||
+             placeHasRawPointerDereference(join.destination, semanticTypes);
+    }
     case mir::MirTerminatorKind::Goto:
     case mir::MirTerminatorKind::Unreachable:
       return false;
   }
   return false;
+}
+
+/// \brief Appends the overlay Source/Commit slots, marker uses, and logical
+/// drop plan for one RFC 0060 task terminator. This mirrors the direct-call
+/// terminator projection minus receiver activation, which freestanding task
+/// calls never carry. Shared by the candidate builder and the expected-overlay
+/// reconstructor so both rails emit identical task events.
+bool appendTaskTerminatorOverlay(const mir::MirFunction& function, const mir::MirBasicBlock& block,
+                                 const EventOverlayInput& input,
+                                 checker::marker::MarkerProofEngine& proofs, identity::DefId copy,
+                                 identity::DefId linear, zc::Vector<MirEventSlot>& slots,
+                                 zc::Vector<MarkerUse>& markerUses,
+                                 zc::Vector<LogicalDropPlan>& logicalDropPlans,
+                                 uint32_t& terminatorOrdinal) {
+  const auto operandRoles = [](mir::MirOperandKind kind) -> zc::Vector<EventRole> {
+    zc::Vector<EventRole> roles;
+    switch (kind) {
+      case mir::MirOperandKind::Copy:
+        roles.add(EventRole::OperandRead);
+        roles.add(EventRole::OperandCopy);
+        return roles;
+      case mir::MirOperandKind::Move:
+        roles.add(EventRole::OperandRead);
+        roles.add(EventRole::OperandMove);
+        return roles;
+      case mir::MirOperandKind::Constant:
+        roles.add(EventRole::ConstantOperand);
+        return roles;
+    }
+    return roles;
+  };
+  const mir::MirOperand* operand;
+  const mir::MirPlace* destination;
+  mir::MirBlockId normalTarget;
+  if (block.terminator.kind() == mir::MirTerminatorKind::TaskSpawn) {
+    const auto& spawn = block.terminator.taskSpawnValue();
+    operand = &spawn.argument;
+    destination = &spawn.destination;
+    normalTarget = spawn.normalTarget;
+  } else {
+    const auto& join = block.terminator.taskJoinValue();
+    operand = &join.handle;
+    destination = &join.destination;
+    normalTarget = join.normalTarget;
+  }
+  const MirEventKey sourceEvent{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)},
+                                terminatorOrdinal++};
+  slots.add(MirEventSlot{sourceEvent, EventStage::Source, operandRoles(operand->kind())});
+  if (operand->kind() == mir::MirOperandKind::Copy &&
+      !appendMarkerUse(markerUses, proofs, input, sourceEvent, copy,
+                       operand->place().resultType())) {
+    return false;
+  }
+  zc::Vector<EventRole> commitRoles;
+  commitRoles.add(EventRole::DestinationWrite);
+  slots.add(MirEventSlot{
+      MirEventKey{MirLocation{function.owner, MirPoint::edge(block.id, 0, normalTarget)}, 0},
+      EventStage::Commit, zc::mv(commitRoles)});
+  const MirEventKey initialization{
+      MirLocation{function.owner, MirPoint::edge(block.id, 0, normalTarget)}, 0};
+  if (!appendMarkerUse(markerUses, proofs, input, initialization, copy,
+                       destination->resultType()) ||
+      !appendMarkerUse(markerUses, proofs, input, initialization, linear,
+                       destination->resultType())) {
+    return false;
+  }
+  if (markerUses.size() < 2 ||
+      !appendLogicalDropPlan(logicalDropPlans, markerUses, proofs, input, initialization,
+                             *destination, markerUses[markerUses.size() - 2],
+                             markerUses[markerUses.size() - 1], copy, linear)) {
+    return false;
+  }
+  return true;
 }
 
 /// \brief Appends one unsafe occurrence for a raw-pointer dereference at the
@@ -2372,6 +2455,12 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
                                discriminant.place().resultType())) {
             return zc::none;
           }
+        }
+      } else if (block.terminator.kind() == mir::MirTerminatorKind::TaskSpawn ||
+                 block.terminator.kind() == mir::MirTerminatorKind::TaskJoin) {
+        if (!appendTaskTerminatorOverlay(function, block, input, proofs, copy, linear, slots,
+                                         markerUses, logicalDropPlans, terminatorOrdinal)) {
+          return zc::none;
         }
       } else if (block.terminator.kind() != mir::MirTerminatorKind::Goto &&
                  block.terminator.kind() != mir::MirTerminatorKind::Unreachable) {
@@ -2867,6 +2956,12 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> reconstructExpectedFunctions(
                                discriminant.place().resultType())) {
             return zc::none;
           }
+        }
+      } else if (block.terminator.kind() == mir::MirTerminatorKind::TaskSpawn ||
+                 block.terminator.kind() == mir::MirTerminatorKind::TaskJoin) {
+        if (!appendTaskTerminatorOverlay(function, block, input, proofs, copy, linear, slots,
+                                         markerUses, logicalDropPlans, terminatorOrdinal)) {
+          return zc::none;
         }
       } else if (block.terminator.kind() != mir::MirTerminatorKind::Goto &&
                  block.terminator.kind() != mir::MirTerminatorKind::Unreachable) {

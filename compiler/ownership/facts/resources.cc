@@ -540,6 +540,25 @@ zc::Maybe<LinearDerivation> deriveLinear(const mir::MirFunction& function,
               zc::mv(place), zc::mv(event), LinearConsumptionKind::ConsumingCall});
         }
       }
+    } else if (terminator.kind() == mir::MirTerminatorKind::TaskSpawn) {
+      // The spawn i64 argument is a constant operand in this slice, so it
+      // never carries a Move and produces no linear consumption.
+    } else if (terminator.kind() == mir::MirTerminatorKind::TaskJoin) {
+      // The join handle Move is the single Linear consumption of the task
+      // handle, modeled with the existing ConsumingCall kind at operand zero.
+      const auto& operand = terminator.taskJoinValue().handle;
+      if (operand.kind() == mir::MirOperandKind::Move) {
+        auto place = MovePathKey{function.owner, operand.place().clone()};
+        auto obligationIndex = linearObligationAt(states, place);
+        if (obligationIndex != zc::none) {
+          ZC_IF_SOME(obligationOrdinal, obligationIndex) {
+            auto event =
+                MirEventKey{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, 0};
+            states[obligationOrdinal].consumptions.add(LinearConsumption{
+                zc::mv(place), zc::mv(event), LinearConsumptionKind::ConsumingCall});
+          }
+        }
+      }
     } else if (terminator.kind() == mir::MirTerminatorKind::Goto) {
       // Goto carries no operands and no linear consumptions.
     } else if (terminator.kind() == mir::MirTerminatorKind::SwitchInt) {

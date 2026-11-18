@@ -1042,8 +1042,24 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
             }
+            // Carry the parameter's own declared signature type rather than the
+            // join result type. Under the i64-only role contract the two are
+            // equal, but this keeps the reference correct if handle width is
+            // widened later. A receiver position or an out-of-range ordinal is a
+            // broken fact: the caller was already proven receiver-less above.
+            const auto handlePosition = ZC_ASSERT_NONNULL(handleEntry).record().position();
+            const auto handleOrdinal = handlePosition.ordinal();
+            if (handlePosition.kind() != identity::CallableParameterPositionKind::Ordinary ||
+                handleOrdinal == zc::none ||
+                ZC_ASSERT_NONNULL(handleOrdinal) >= taskCallable.parameters.size()) {
+              return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                   ir::IrFailureKind::InvalidFact, module,
+                                                   registries, ordinal + 2);
+            }
+            const identity::SemanticTypeId handleType =
+                taskCallable.parameters[ZC_ASSERT_NONNULL(handleOrdinal)].type;
             HirParameterReferenceExpression handleReference{
-                HirNodeId(), ZC_ASSERT_NONNULL(handleEntry).key().clone(), joinFact.resultType,
+                HirNodeId(), ZC_ASSERT_NONNULL(handleEntry).key().clone(), handleType,
                 HirValueCategory::Place,
                 bound.parsedModule()
                     .spanFor(tree.node(joinFact.handleNode).range)

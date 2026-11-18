@@ -209,6 +209,17 @@ zc::Maybe<MirFunction> buildRecursiveFunction(const VerifiedHirModule& hirModule
     MirLocalId mirId;
   };
   zc::Vector<UserLocalEntry> userLocals;
+  // Set when a LocalBinding's initializer is a task node. The terminator
+  // initializes the handle/answer local on its normal edge, so no assign is
+  // emitted for the binding; the pending task is consumed by the trailing
+  // Return, which splits the block and emits the terminator first.
+  struct PendingTask final {
+    enum class Kind { Spawn, Join } kind;
+    HirNodeId taskNode;
+    MirLocalId destination;
+    identity::SemanticTypeId destinationType;
+  };
+  zc::Maybe<PendingTask> pendingTask;
   bool sawReturn = false;
   // True when a leading plain local write precedes the return. The flat
   // binary-return arm is admitted only over such a body: a write-plus-binary
@@ -249,6 +260,20 @@ zc::Maybe<MirFunction> buildRecursiveFunction(const VerifiedHirModule& hirModule
       const HirNodeId initNode = ZC_ASSERT_NONNULL(binding->initializer);
       zc::Maybe<HirNodeKind> initKind = lookupHirNodeKind(hirModule, initNode);
       if (initKind == zc::none) return zc::none;
+
+      // Task initializers are not assignments: the task terminator writes the
+      // handle/answer destination on its normal edge. Remember it for the
+      // trailing Return and emit only StorageLive here.
+      if (ZC_ASSERT_NONNULL(initKind) == HirNodeKind::TaskSpawn) {
+        if (findRecord(hirModule.taskSpawns(), initNode) == nullptr) return zc::none;
+        pendingTask = PendingTask{PendingTask::Kind::Spawn, initNode, userLocal, binding->type};
+        continue;
+      }
+      if (ZC_ASSERT_NONNULL(initKind) == HirNodeKind::TaskJoin) {
+        if (findRecord(hirModule.taskJoins(), initNode) == nullptr) return zc::none;
+        pendingTask = PendingTask{PendingTask::Kind::Join, initNode, userLocal, binding->type};
+        continue;
+      }
 
       zc::Maybe<MirOperand> initOperand;
       identity::SourceSpan initSpan = binding->sourceSpan.clone();
@@ -527,6 +552,49 @@ zc::Maybe<MirFunction> buildRecursiveFunction(const VerifiedHirModule& hirModule
       const auto* returnStmt = findRecord(hirModule.returns(), stmtNode);
       if (returnStmt == nullptr) return zc::none;
 
+      // A pending task initializer turns the body into two blocks: the entry
+      // block ends in the task terminator, which writes the destination on its
+      // normal edge, and the continuation block holds the trailing Return.
+      if (pendingTask != zc::none) {
+        const auto task = ZC_ASSERT_NONNULL(pendingTask);
+        const MirBlockId continuation = ctx.peekBlockIdAt(0);
+        zc::Vector<MirProjection> destinationProjections;
+        MirPlace destination(task.destination, task.destinationType, zc::mv(destinationProjections),
+                             task.destinationType);
+        if (task.kind == PendingTask::Kind::Spawn) {
+          const auto* spawn = findRecord(hirModule.taskSpawns(), task.taskNode);
+          if (spawn == nullptr) return zc::none;
+          const auto* argument = findRecord(hirModule.expressions(), spawn->argument);
+          if (argument == nullptr) return zc::none;
+          auto argumentOperand = lowerScalarLiteral(*argument, argument->type);
+          if (argumentOperand == zc::none) return zc::none;
+          ctx.terminateBlock(MirTerminator::taskSpawn(
+              MirCallableIdentity::source(spawn->entryCallee),
+              zc::mv(ZC_ASSERT_NONNULL(argumentOperand)), zc::mv(destination), continuation,
+              spawn->sourceSpan.clone()));
+        } else {
+          const auto* join = findRecord(hirModule.taskJoins(), task.taskNode);
+          if (join == nullptr) return zc::none;
+          const auto* paramRef = findRecord(hirModule.parameterReferences(), join->handle);
+          if (paramRef == nullptr) return zc::none;
+          auto paramIndex = parameterIndexFor(declaration, paramRef->parameter);
+          if (paramIndex == zc::none) return zc::none;
+          const uint32_t handleOrdinal =
+              static_cast<uint32_t>(ZC_ASSERT_NONNULL(paramIndex) + 1 + (isMethod ? 1 : 0));
+          auto handleLocal = MirLocalId::fromOrdinal(handleOrdinal);
+          if (handleLocal == zc::none) return zc::none;
+          zc::Vector<MirProjection> handleProjections;
+          // The Move operand is the single Linear consumption of the handle.
+          MirOperand handle =
+              MirOperand::move(MirPlace(ZC_ASSERT_NONNULL(handleLocal), paramRef->type,
+                                        zc::mv(handleProjections), paramRef->type));
+          ctx.terminateBlock(MirTerminator::taskJoin(zc::mv(handle), zc::mv(destination),
+                                                     continuation, join->sourceSpan.clone()));
+        }
+        (void)ctx.beginBlock(scope);
+        pendingTask = zc::none;
+      }
+
       const HirNodeId valueNode = returnStmt->value;
       zc::Maybe<HirNodeKind> valueKind = lookupHirNodeKind(hirModule, valueNode);
       if (valueKind == zc::none) return zc::none;
@@ -701,6 +769,10 @@ zc::Maybe<MirFunction> buildRecursiveFunction(const VerifiedHirModule& hirModule
   // builder must decline the shape and let the strategy table's void-body
   // strategies close the block with an explicit ReturnVoid.
   if (!sawReturn) return zc::none;
+  // A task binding must always be paired with the trailing Return that emits
+  // its terminator; an unconsumed task would leave the destination
+  // uninitialized, so fail closed rather than finish silently.
+  if (pendingTask != zc::none) return zc::none;
 
   return ctx.finish(
       declaration.definition, MirFunctionKind::Function,

@@ -233,6 +233,17 @@ bool hasValidDeferredActivations(const mir::VerifiedBuiltMir& builtMir,
         if (borrowActivationCount(overlay, function.owner, activationPoint) != 0) return false;
         continue;
       }
+      // Task terminators are freestanding runtime calls with no receiver, so
+      // they carry no borrow activation; only their normal edge is relevant.
+      if (block.terminator.kind() == mir::MirTerminatorKind::TaskSpawn ||
+          block.terminator.kind() == mir::MirTerminatorKind::TaskJoin) {
+        const auto target = block.terminator.kind() == mir::MirTerminatorKind::TaskSpawn
+                                ? block.terminator.taskSpawnValue().normalTarget
+                                : block.terminator.taskJoinValue().normalTarget;
+        const auto activationPoint = MirPoint::edge(block.id, 0, target);
+        if (borrowActivationCount(overlay, function.owner, activationPoint) != 0) return false;
+        continue;
+      }
       if (block.terminator.kind() != mir::MirTerminatorKind::Call) continue;
       const auto& call = block.terminator.callValue();
       const auto activationPoint = MirPoint::edge(block.id, 0, call.normalTarget);

@@ -228,10 +228,11 @@ DropDischargeKind dischargeKind(facts::LinearConsumptionKind kind) {
 /// \brief Collects the block ids of every normal-return exit of a function.
 ///
 /// A normal-return exit is a block whose terminator is Return. Unreachable is a
-/// divergent exit that owns no drop discharge, and Call/Goto/SwitchInt are
-/// internal edges. Unwind exits do not occur: the admitted flow subset rejects
-/// any Call with an unwind target, so the multi-block walk only ever observes
-/// normal edges. The returned order follows the function's block order.
+/// divergent exit that owns no drop discharge, and Call/Goto/SwitchInt/
+/// TaskSpawn/TaskJoin are internal edges. Unwind exits do not occur: the
+/// admitted flow subset rejects any Call with an unwind target, so the
+/// multi-block walk only ever observes normal edges. The returned order
+/// follows the function's block order.
 zc::Vector<mir::MirBlockId> normalReturnExitBlocks(const mir::MirFunction& function) {
   zc::Vector<mir::MirBlockId> exits;
   for (const auto& block : function.blocks) {

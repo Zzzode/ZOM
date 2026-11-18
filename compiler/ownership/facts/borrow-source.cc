@@ -393,6 +393,22 @@ zc::Maybe<MirEventKey> lastUseOfDestination(const mir::MirFunction& function,
         }
       }
     }
+    if (block.terminator.kind() == mir::MirTerminatorKind::TaskSpawn) {
+      const auto& argument = block.terminator.taskSpawnValue().argument;
+      if ((argument.kind() == mir::MirOperandKind::Copy ||
+           argument.kind() == mir::MirOperandKind::Move) &&
+          argument.place().local() == destination.local()) {
+        consider(MirEventKey{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, 0});
+      }
+    }
+    if (block.terminator.kind() == mir::MirTerminatorKind::TaskJoin) {
+      const auto& handle = block.terminator.taskJoinValue().handle;
+      if ((handle.kind() == mir::MirOperandKind::Copy ||
+           handle.kind() == mir::MirOperandKind::Move) &&
+          handle.place().local() == destination.local()) {
+        consider(MirEventKey{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, 0});
+      }
+    }
     if (block.terminator.kind() == mir::MirTerminatorKind::SwitchInt) {
       const auto& discriminant = block.terminator.switchIntValue().discriminant;
       if ((discriminant.kind() == mir::MirOperandKind::Copy ||
@@ -655,6 +671,45 @@ void moveOutOfBorrowFailures(const mir::VerifiedBuiltMir& builtMir,
             }
             if (causes.size() != 0) {
               auto movePath = findMovePath(movePaths, function.owner, discriminant.place());
+              if (movePath != zc::none) {
+                auto moveSpan = sourceSpanFor(function, functionOverlayValue, moveEvent);
+                if (moveSpan != zc::none) {
+                  ZC_IF_SOME(pathValue, movePath) {
+                    ZC_IF_SOME(spanValue, moveSpan) {
+                      failures.add(MoveOutOfBorrowFailure{
+                          function.owner, moveEvent, zc::mv(spanValue),
+                          MovePathKey{pathValue.owner, pathValue.place.clone()}, traversalOrdinal++,
+                          zc::mv(causes)});
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (block.terminator.kind() == mir::MirTerminatorKind::TaskJoin) {
+          // The join handle Move is the single Linear consumption; an active
+          // loan on its place is a move-out-of-borrow failure, same as a Move
+          // on a Return or SwitchInt terminator.
+          const auto& handle = block.terminator.taskJoinValue().handle;
+          if (handle.kind() == mir::MirOperandKind::Move) {
+            const MirEventKey moveEvent{
+                MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, 0};
+            zc::Vector<LoanFailureCause> causes;
+            for (const auto& loan : loans.loans()) {
+              if (loan.owner != function.owner) continue;
+              if (!loanActiveAt(function, loan, moveEvent)) continue;
+              if (!placesConflict(handle.place(), loan.source.place)) continue;
+              auto loanSpan = sourceSpanFor(function, functionOverlayValue, loan.issue);
+              if (loanSpan == zc::none) continue;
+              ZC_IF_SOME(spanValue, loanSpan) {
+                causes.add(LoanFailureCause{
+                    LoanKey{loan.issue}, MovePathKey{loan.source.owner, loan.source.place.clone()},
+                    loan.issue, zc::mv(spanValue)});
+              }
+            }
+            if (causes.size() != 0) {
+              auto movePath = findMovePath(movePaths, function.owner, handle.place());
               if (movePath != zc::none) {
                 auto moveSpan = sourceSpanFor(function, functionOverlayValue, moveEvent);
                 if (moveSpan != zc::none) {

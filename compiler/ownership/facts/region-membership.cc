@@ -430,6 +430,22 @@ zc::Maybe<MirEventKey> lastUseOfDestination(const mir::MirFunction& function,
         }
       }
     }
+    if (block.terminator.kind() == mir::MirTerminatorKind::TaskSpawn) {
+      const auto& argument = block.terminator.taskSpawnValue().argument;
+      if ((argument.kind() == mir::MirOperandKind::Copy ||
+           argument.kind() == mir::MirOperandKind::Move) &&
+          argument.place().local() == destination.local()) {
+        consider(MirEventKey{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, 0});
+      }
+    }
+    if (block.terminator.kind() == mir::MirTerminatorKind::TaskJoin) {
+      const auto& handle = block.terminator.taskJoinValue().handle;
+      if ((handle.kind() == mir::MirOperandKind::Copy ||
+           handle.kind() == mir::MirOperandKind::Move) &&
+          handle.place().local() == destination.local()) {
+        consider(MirEventKey{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, 0});
+      }
+    }
     if (block.terminator.kind() == mir::MirTerminatorKind::SwitchInt) {
       const auto& discriminant = block.terminator.switchIntValue().discriminant;
       if ((discriminant.kind() == mir::MirOperandKind::Copy ||
