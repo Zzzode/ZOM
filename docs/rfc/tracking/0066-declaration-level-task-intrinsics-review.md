@@ -150,3 +150,148 @@ reconciliation close.
   intrinsic overload field first), the process and IR corpus parity channels
   (re-recorded and byte-parallel), and the full sanitizer ctest suite. G0 is
   complete.
+
+### G1 (owner-generic method signatures)
+
+- Landed in `3f872433`. A callable member of a generic nominal now gets an
+  owner-then-method `visibleGenericParameterIds` set across its parameter,
+  return, and raises `SourceTypeBuilder` call sites, reusing the existing
+  `buildSourceGenericParameters(owner)` and `enclosingDefinitionOwner`
+  pattern. Owner kinds are gated to Class/Struct/Interface/Enum/Error. The
+  published `CallableSignature.genericParameters` stays method-only; owner
+  parameters extend builder visibility only. Types are content-addressed, so
+  non-owner types intern identically and every pre-existing signature stays
+  byte-identical. The Move receiver already worked from G0. Light gate only:
+  signature-facts, generic-nominal, and marker-proof binaries green.
+
+### G2 (narrow Move-receiver calls) and G2b (join-once obligation)
+
+- G2 landed in `47dee165`. The three synchronized classifiers (enclosing
+  receiver check, diagnostic name resolver, `concreteMethodCallShape`) admit
+  the narrow Move-self call on a ground generic nominal through the
+  `#[zom::param::move] this` receiver, substituting via the shared
+  `nominalTypeSubstitutions` helper. The by-value argument carrier is extended
+  to ground generic args, Class kind, and receiver position, and the call
+  publishes the first `ReceiverAdjustmentStep::MoveValue (0x07)`. Every other
+  generic-method shape keeps its ZOM4125 drain; the admitted Move shape still
+  drains HIR ZOM4099 because the HIR builder lowers only Shared and Mutable
+  receivers.
+- G2b landed in `c14e75f9`. A pure AST-structural pre-pass
+  (`rejectJoinOnceViolations`) enforces the join-once obligation before any
+  body fact is produced, emitting the single ZOM4095 concurrency head with the
+  six condition-specific notes ZOM4140 and ZOM4142-ZOM4146 through the same
+  Producer::Call + InvalidOperation lifecycle as the bounded-diamond gate.
+  ZOM4141 stays deliberately unused: a call-bearing loop is rejected earlier as
+  ZOM4096 by the ownership surface admission, so a body-layer loop note is
+  structurally unreachable. The lit fixture `task_join_repeated_neg_70` pins
+  ZOM4095 plus ZOM4145 end to end.
+
+### G3 (spawn and join checked facts plus the HIR inter-slice guard)
+
+- G3a landed in `3ec53259`: the node-keyed `TaskSpawnFactMap` (group Spawn
+  0x17) and `TaskJoinFactMap` (group Join 0x18) with full canonical codec
+  produce/verify symmetry, the closed requirement-group allowlist extended
+  from 22 to 24 families, and the `buildTaskIntrinsicFacts` producer. Two
+  codec ztests pin the round trip and tamper rejection.
+- G3b landed in `e8e30b90`: `intrinsicRoleContractMatches` enforces the closed
+  role contracts in the signature stage. `task_join` is `(i64) -> i64` and
+  `task_spawn` is `(fn(i64) -> i64, i64) -> <nominal over one ground i64>`;
+  receiver, raises, method generics, non-value parameter modes, width, and
+  handle-shape mismatches fail as the ZOM4138 source diagnostic and skip
+  publication rather than invariant. The i64 carrier and the nominal
+  `Task<i64>` handle are therefore enforced at the signature boundary, never
+  relaxed to make a fixture compile.
+- `6d11cff7` added the G3c/G3d implementation handoff that owned the remaining
+  three slices and recorded the rejected D-324 path.
+- G3c-1 landed in `aeb407ac`. A full session cannot observe the Spawn/Join
+  facts because HIR rejects the body-less intrinsic callee before the staged
+  checked-fact repository is published, so the body-checker
+  `GenericNominalFixture` gains an optional extra core source and retargets
+  the `BodyChecker` at that Toolchain/Core module. The change is additive:
+  with no extra core the constructor and the sole-user-module target are
+  byte-identical to the prior path, so the twelve existing suites are
+  untouched. The direct-call carrier admits only the zero-index TaskSpawn
+  entry argument through its declared function type; the TaskSpawnFact
+  independently carries the entry DefId. One ztest drives the production
+  BodyChecker and asserts one verified Spawn and one verified Join fact whose
+  embedded argument/handle nodes differ from their call nodes.
+- G3c-2 landed in `45777e5d`. The `rejectTaskIntrinsicWhitelistViolations`
+  pre-pass runs alongside join-once, before any body fact is produced, and
+  validates the temporary spawn whitelist: same-module entry (defense in
+  depth because intrinsics cannot be exported), non-capturing entry, and an
+  entry body with no `UnsafeBlockExpr` (the only unsafe construct reachable
+  inside a function subtree). A violation is the single ZOM4095 head carrying
+  the new ZOM4147 `TaskSpawnWhitelistNote`, not an invariant; genuinely
+  malformed structure still fails closed through the producer invariant, and
+  a wrong-width argument keeps its ordinary ZOM4009 mismatch. ZOM4147 is
+  registered across the diagnostic catalog, the checker source X-macro, and
+  the checker architecture gate's ordered table and note partition, and is
+  asserted by two negative ztests rather than parked in the reservations
+  file.
+- G3d landed in `cbf71170`. The R7 inter-slice guard in the HIR builder
+  iterates the verified call facts and, only for a `DirectCallable` whose
+  resolved callee `CallableSignature.intrinsic` is present, rejects the
+  enclosing executable definition through `rejectHirCapability`
+  (`UnsupportedSourceConstruct`, projected to ZOM4099). The gate reads
+  strictly the callee signature's intrinsic field, so ordinary non-intrinsic
+  direct calls and method or primitive calls are unaffected; a missing owner
+  still fails closed as InvalidFact. Because the production session lowers
+  only user-package modules while intrinsics are restricted to the
+  Toolchain/Core component, no CLI or lit path can reach this guard; two
+  ztests drive the production CheckedModule-to-HirBuilder chain directly on
+  the verified core module for the spawn-only and join-only shapes. G4
+  deletes this guard when the task nodes land.
+- `c104fa68` completed the AST and grammar expectations for the G2/G2b drain
+  fixtures `move_self_generic_call_hir_drain_neg_69` and
+  `task_join_repeated_neg_70`, and `b76f2fee` refreshed both corpus parity
+  snapshots for the now 1189-source corpus.
+
+G3 cross-layer full gate (run once at the batch boundary, never per slice):
+
+- Incremental sanitizer build clean; the build tree is current with HEAD.
+- Full `ctest --preset default`: 324 of 324 pass in 905.62 s. The suite
+  registers 325 tests; `linux-native-sandbox-integration` is excluded because
+  its delegated-cgroup wrapper requires a cgroup v2 hierarchy and this host
+  mounts cgroup v1, the same documented limitation recorded for G0e. The
+  object-emission CLI suite, including every `--reject-case`, the ANTLR
+  conformance-grammar oracle, and the privileged task-runtime integration,
+  all pass.
+- `bash scripts/run-repo-lint.sh`: 42 of 42 checks pass with zero failures,
+  including the checker, identity, and IR architecture gates and their
+  self-tests, the stable binding schema tripwire, spec alignment, and the
+  diagnostic coverage gate (222 emitted codes, 29 tracked reservations).
+- Corpus parity over 1189 sources: one `--record` followed by one byte-parallel
+  `--check` on both the process channel and the IR (`--dump-hir`/`--dump-mir`)
+  channel, then the tool self-test. Both re-recorded snapshots are byte
+  identical to pre-gate backups, proving deterministic output with no
+  unanticipated accept/drain flip.
+- The `reject-spawn-consumer` sentinel needs no re-aim. A direct run still
+  fails closed with the surface-admission ZOM4095 on the `spawn` keyword
+  (plus the secondary ZOM4098 expression-statement drain) and zero ZOM4099:
+  the G3d guard is not on this path, so its drain layer neither moved nor
+  flipped green. Whether the `spawn` keyword stays as sugar or is removed in
+  favor of the intrinsic call remains the non-blocking open question in the
+  RFC; the re-aim is deferred to G4 only if a later slice turns this case
+  green.
+- Net G3 test change: eleven new ztests and zero removed, plus the two drain
+  fixtures across their AST, diagnostics, and grammar expectation files. The
+  whole post-G0e G1-G3 family adds twenty-two ztests and removes none.
+- Three standalone build-free CI jobs fail only on pre-existing branch debt
+  outside this RFC: `check-rfc`, `check-internal-versioning`, and
+  `check-diff-hygiene` flag RFC 0048/0053/0054/0057/0058/0059 files that are
+  byte-identical across the entire G3 diff. RFC 0066 itself has zero
+  findings, and the debt is left untouched per scope discipline rather than
+  folded into this slice.
+
+G3 is complete. G4 (task IR lowering, mono arms, and native evidence) is not
+started. Its prerequisites were re-verified against current source: the
+MIR `MirTerminatorKind` ends at 0x07 so 0x08/0x09 are free, the LIR
+`TerminatorKind` ends at 0x0b so ExternCall 0x0c is free, and the LIR
+verification fault 0x13 and translation fault 0x0a slots are free; the
+mono `instance-cloner.cc` terminator switch is exhaustive and therefore
+forces the new arms at compile time; the freestanding runtime already
+publishes `__zom_task_spawn` and `__zom_task_join` as `extern "C"` symbols
+inside the fixed `__zom_` link domain; and the LLVM translator currently
+emits only ExternalLinkage definitions, so the lazy extern declaration path
+is genuinely new work. The remaining RFC steps after G4 are the core
+distribution landing and the RFC 0060 reconciliation.
