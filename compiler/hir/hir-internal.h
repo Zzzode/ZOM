@@ -319,6 +319,27 @@ zc::Maybe<identity::DefId> enclosingExecutableDefinition(
     const ast::Tree& tree, const binder::ImmutableDefinitionInventory& definitions,
     ast::NodeId node);
 
+/// \brief Finds the single identifier pattern of the `let` whose initializer
+/// is exactly `initializerNode` inside `blockNode`. Used by the RFC 0066 task
+/// lowering, which detects a task call from the checker facts rather than the
+/// generic shape probe and therefore must recover the binding pattern directly
+/// from the AST. Returns none when the block holds no such single-declarator
+/// let statement.
+zc::Maybe<ast::NodeId> letPatternForInitializer(const ast::Tree& tree, ast::NodeId blockNode,
+                                                ast::NodeId initializerNode);
+
+/// \brief Returns the node of the task intrinsic call whose checker fact is
+/// owned by `owner`, preferring a task join and then a task spawn. This is the
+/// single definition-level detection point shared by the HIR builder and the
+/// HIR verifier: because the sequential classifier strips the local-initializer
+/// fields from the spawn shape, both rails must establish task ownership from
+/// the frozen checker facts rather than the generic shape probe. Returns an
+/// invalid node when the owner has no task fact.
+ast::NodeId ownedTaskCallNode(const ast::Tree& tree,
+                              const binder::ImmutableDefinitionInventory& definitions,
+                              const checker::checked::VerifiedCheckedFacts& facts,
+                              identity::DefId owner);
+
 zc::Maybe<identity::DefId> resolvedDefinition(const binder::ImmutableBindingMetadata& bindings,
                                               ast::NodeId node);
 

@@ -35,6 +35,22 @@ void lowerClosureValueCallReturnFunction(PendingFunctionDeclaration&& function, 
 /// destination.
 void lowerDirectCallInitializerFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx);
 
+/// \brief Lowers one RFC 0066 task_join initializer through the recursive
+/// driver: `let answer: i64 = __zom_task_join(handle); return answer;`. Fixed
+/// seven-node source-preorder stride: function F, block F+1, local binding F+2,
+/// task-join initializer F+3, the handle parameter reference F+4, return F+5,
+/// and the returned local reference F+6. The join record's handle points at
+/// F+4 and the local's initializer points at F+3.
+void lowerTaskJoinInitializerFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx);
+
+/// \brief Lowers one RFC 0066 task_spawn initializer through the recursive
+/// driver: `let task: Task<i64> = __zom_task_spawn(entry, 21); return 0;`.
+/// Fixed seven-node stride: function F, block F+1, local binding F+2,
+/// task-spawn initializer F+3, the i64 argument literal F+4, return F+5, and
+/// the returned literal F+6. The entry function carries no node; the spawn
+/// record's argument points at F+4 and the local's initializer at F+3.
+void lowerTaskSpawnInitializerFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx);
+
 /// \brief Lowers one by-value aggregate call body through the recursive driver:
 /// `let p: P = P { .. }; return f(p);`. Node stride: function, body, local,
 /// aggregate initializer, return, direct call. The aggregate lowers into the

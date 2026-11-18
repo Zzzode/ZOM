@@ -1056,6 +1056,32 @@ struct DirectCallInitializerReturn {
   HirLocalReferenceExpression localReference;
 };
 
+/// RFC 0066 G4 join initializer: `let answer: i64 = __zom_task_join(handle);
+/// return answer;`. The join consumes the i64 task handle named by a function
+/// parameter and yields the scalar i64 result. All semantic payload is resolved
+/// by the classifier; the lowering helper assigns the fixed seven-node stride
+/// and replaces the placeholder node ids. The handle is materialized as its own
+/// parameter-reference node rather than an inlined call argument.
+struct TaskJoinInitializerReturn {
+  HirTaskJoinExpression join;
+  HirLocalBinding local;
+  HirLocalReferenceExpression localReference;
+  HirParameterReferenceExpression handle;
+};
+
+/// RFC 0066 G4 spawn initializer: `let task: Task<i64> =
+/// __zom_task_spawn(entry, 21); return 0;`. The entry function is carried as a
+/// DefId with no HIR node (there is no function-value argument carrier), and
+/// the i64 argument is one scalar-literal node. The trailing literal is the
+/// returned value; the spawned handle local is bound but not read in this
+/// slice. The lowering helper assigns the fixed seven-node stride.
+struct TaskSpawnInitializerReturn {
+  HirTaskSpawnExpression spawn;
+  HirLocalBinding local;
+  HirScalarLiteralExpression argument;
+  HirScalarLiteralExpression returnedLiteral;
+};
+
 struct ReceiverCallReturn {
   HirReceiverCallExpression receiverCall;
   HirLocalBinding local;
@@ -1208,9 +1234,10 @@ using PendingFunctionShape = zc::OneOf<
     DirectAggregateCallReturn, DirectExistentialCallReturn, DirectCallReturn,
     ClosureValueCallReturn, ErrorPropagateCallReturn, ErrorUnwrapCallReturn,
     DirectCallInitializerReturn, ReceiverCallReturn, ParameterReceiverCallReturn,
-    ReceiverSelfCallReturn, DiscardedReceiverCall, DynFieldAccessReturn, ReceiverFieldReturn,
-    ByValueParameterFieldReturn, ReceiverFieldWriteReturn, ReceiverFieldArithmeticReturn,
-    ConditionalReturn, ChainedConditionalReturn, LeadingLocalConditionalReturn, LoopBodyReturn,
+    TaskJoinInitializerReturn, TaskSpawnInitializerReturn, ReceiverSelfCallReturn,
+    DiscardedReceiverCall, DynFieldAccessReturn, ReceiverFieldReturn, ByValueParameterFieldReturn,
+    ReceiverFieldWriteReturn, ReceiverFieldArithmeticReturn, ConditionalReturn,
+    ChainedConditionalReturn, LeadingLocalConditionalReturn, LoopBodyReturn,
     ComparisonLoopBodyReturn, ConditionalLocalWriteReturn, ComparisonReturn, PrimitiveUnaryReturn,
     PrimitiveBinaryReturn, ForLoopReturn, ForLoopAccumulatorReturn, ForInLoopAccumulatorReturn,
     NestedForLoopAccumulatorReturn, SequentialLocalReturn, GenericShape>;

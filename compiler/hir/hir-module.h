@@ -414,6 +414,43 @@ struct HirReceiverCallExpression final {
   zc::Maybe<identity::DefId> interface;
 };
 
+/// \brief One verified task_spawn intrinsic call in semantic HIR (RFC 0066 G4).
+///
+/// The record is the HIR projection of the checker node-keyed TaskSpawnFact.
+/// `callee` is the body-less intrinsic definition, `entryCallee` is the
+/// admitted same-module non-capturing entry function the spawned task runs, and
+/// `argument` names the single lowered i64 argument expression node (a zero
+/// argument word is represented by the caller rather than a missing node). The
+/// result carries the nominal `Task<i64>` handle type; the i64 TCB address is
+/// the runtime/symbol-layer ABI and never appears as this node's type. The HIR
+/// verifier cross-checks this record against the frozen TaskSpawnFact rather
+/// than re-deriving the spawn whitelist.
+struct HirTaskSpawnExpression final {
+  HirNodeId node;
+  identity::DefId callee;
+  identity::DefId entryCallee;
+  HirNodeId argument;
+  identity::SemanticTypeId resultType;
+  identity::SourceSpan sourceSpan;
+};
+
+/// \brief One verified task_join intrinsic call in semantic HIR (RFC 0066 G4).
+///
+/// The record is the HIR projection of the checker node-keyed TaskJoinFact.
+/// `callee` is the body-less intrinsic definition and `handle` names the
+/// lowered expression node that yields the consumed `Task<i64>` handle; the
+/// join-once obligation and non-Copy marker are already enforced upstream, so
+/// this node is the single Linear consumption without re-checking them. The
+/// result type is the unwrapped scalar i64. The HIR verifier cross-checks this
+/// record against the frozen TaskJoinFact rather than re-running dominance.
+struct HirTaskJoinExpression final {
+  HirNodeId node;
+  identity::DefId callee;
+  HirNodeId handle;
+  identity::SemanticTypeId resultType;
+  identity::SourceSpan sourceSpan;
+};
+
 /// \brief One checked unsafe block expression retained for ownership boundary lowering.
 ///
 /// The body is the scalar expression produced by the block tail; MIR lowering wraps it in
@@ -690,6 +727,8 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const HirClosureAddressExpression> closureAddresses() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const HirIndirectCallExpression> indirectCalls() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const HirReceiverCallExpression> receiverCalls() const noexcept;
+  ZC_NODISCARD zc::ArrayPtr<const HirTaskSpawnExpression> taskSpawns() const noexcept;
+  ZC_NODISCARD zc::ArrayPtr<const HirTaskJoinExpression> taskJoins() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const HirUnsafeBlockExpression> unsafeBlocks() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const HirPrimitiveBinaryExpression> primitiveBinaryOperations()
       const noexcept;

@@ -233,6 +233,8 @@ struct VerifiedHirModule::Impl final {
        zc::Vector<HirClosureAddressExpression>&& closureAddresses,
        zc::Vector<HirIndirectCallExpression>&& indirectCalls,
        zc::Vector<HirReceiverCallExpression>&& receiverCalls,
+       zc::Vector<HirTaskSpawnExpression>&& taskSpawns,
+       zc::Vector<HirTaskJoinExpression>&& taskJoins,
        zc::Vector<HirUnsafeBlockExpression>&& unsafeBlocks,
        zc::Vector<HirPrimitiveBinaryExpression>&& primitiveBinaryOperations,
        zc::Vector<HirConditionalExpression>&& conditionals, zc::Vector<HirLoopStatement>&& loops,
@@ -278,6 +280,8 @@ struct VerifiedHirModule::Impl final {
         closureAddresses(zc::mv(closureAddresses)),
         indirectCalls(zc::mv(indirectCalls)),
         receiverCalls(zc::mv(receiverCalls)),
+        taskSpawns(zc::mv(taskSpawns)),
+        taskJoins(zc::mv(taskJoins)),
         unsafeBlocks(zc::mv(unsafeBlocks)),
         primitiveBinaryOperations(zc::mv(primitiveBinaryOperations)),
         conditionals(zc::mv(conditionals)),
@@ -329,6 +333,8 @@ struct VerifiedHirModule::Impl final {
   zc::Vector<HirClosureAddressExpression> closureAddresses;
   zc::Vector<HirIndirectCallExpression> indirectCalls;
   zc::Vector<HirReceiverCallExpression> receiverCalls;
+  zc::Vector<HirTaskSpawnExpression> taskSpawns;
+  zc::Vector<HirTaskJoinExpression> taskJoins;
   zc::Vector<HirUnsafeBlockExpression> unsafeBlocks;
   zc::Vector<HirPrimitiveBinaryExpression> primitiveBinaryOperations;
   zc::Vector<HirConditionalExpression> conditionals;
@@ -511,6 +517,14 @@ zc::ArrayPtr<const HirIndirectCallExpression> VerifiedHirModule::indirectCalls()
 
 zc::ArrayPtr<const HirReceiverCallExpression> VerifiedHirModule::receiverCalls() const noexcept {
   return impl->receiverCalls.asPtr();
+}
+
+zc::ArrayPtr<const HirTaskSpawnExpression> VerifiedHirModule::taskSpawns() const noexcept {
+  return impl->taskSpawns.asPtr();
+}
+
+zc::ArrayPtr<const HirTaskJoinExpression> VerifiedHirModule::taskJoins() const noexcept {
+  return impl->taskJoins.asPtr();
 }
 
 zc::ArrayPtr<const HirUnsafeBlockExpression> VerifiedHirModule::unsafeBlocks() const noexcept {
@@ -794,6 +808,39 @@ zc::Maybe<zc::String> VerifiedHirModule::dump() const {
         ZC_IF_SOME(bytes, encoded) { append(output, zc::encodeHex(bytes.asPtr())); }
       }
     }
+    append(output, "\n"_zc);
+  }
+  for (const auto& spawn : impl->taskSpawns) {
+    auto callee = impl->identities.definition(spawn.callee);
+    auto entry = impl->identities.definition(spawn.entryCallee);
+    auto resultType = impl->semanticTypes.get(spawn.resultType);
+    if (callee == zc::none || entry == zc::none || !resultType.is<type::SemanticTypeLookup>()) {
+      return zc::none;
+    }
+    append(output, "task-spawn h"_zc);
+    append(output, zc::str(spawn.node.ordinal()));
+    append(output, " callee="_zc);
+    append(output, zc::encodeHex(ZC_ASSERT_NONNULL(callee).key().encode().asPtr()));
+    append(output, " entry="_zc);
+    append(output, zc::encodeHex(ZC_ASSERT_NONNULL(entry).key().encode().asPtr()));
+    append(output, " arg=h"_zc);
+    append(output, zc::str(spawn.argument.ordinal()));
+    append(output, " result="_zc);
+    append(output, zc::encodeHex(resultType.get<type::SemanticTypeLookup>().key().bytes()));
+    append(output, "\n"_zc);
+  }
+  for (const auto& join : impl->taskJoins) {
+    auto callee = impl->identities.definition(join.callee);
+    auto resultType = impl->semanticTypes.get(join.resultType);
+    if (callee == zc::none || !resultType.is<type::SemanticTypeLookup>()) { return zc::none; }
+    append(output, "task-join h"_zc);
+    append(output, zc::str(join.node.ordinal()));
+    append(output, " callee="_zc);
+    append(output, zc::encodeHex(ZC_ASSERT_NONNULL(callee).key().encode().asPtr()));
+    append(output, " handle=h"_zc);
+    append(output, zc::str(join.handle.ordinal()));
+    append(output, " result="_zc);
+    append(output, zc::encodeHex(resultType.get<type::SemanticTypeLookup>().key().bytes()));
     append(output, "\n"_zc);
   }
   for (const auto& unsafeBlock : impl->unsafeBlocks) {
@@ -1308,6 +1355,137 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
     ZC_IF_SOME(value, sourceShapeMaybe) { isArrayIndexFoldShape = value.returnsArrayIndexFold; }
     bool isLengthFoldShape = false;
     ZC_IF_SOME(value, sourceShapeMaybe) { isLengthFoldShape = value.returnsLengthFold; }
+    // RFC 0066 G4: the dedicated task initializer shape. Both task_spawn and
+    // task_join occupy a fixed seven-node source-preorder stride; this arm only
+    // cross-checks each HIR task record against the frozen checker task fact and
+    // never re-derives the spawn whitelist or join dominance (a mismatch is an
+    // internal verification failure, while user rejection stays the checker's
+    // ZOM4095). Detection is fact-driven and independent of the generic shape
+    // probe: the sequential classifier strips localInitializer from the spawn
+    // shape, so the initializer node is recovered from the checker task fact
+    // owned by this executable definition, matching the builder's rail.
+    if (sourceShapeMaybe != zc::none) {
+      const auto& verifyTree = bound.tree();
+      const ast::NodeId taskInitializerNode =
+          detail::ownedTaskCallNode(verifyTree, definitions, facts, function.definition);
+      const auto verifierJoinSlot = factIndex(facts.taskJoins(), taskInitializerNode);
+      const auto verifierSpawnSlot = factIndex(facts.taskSpawns(), taskInitializerNode);
+      if (verifyTree.contains(taskInitializerNode) &&
+          (verifierJoinSlot != zc::none || verifierSpawnSlot != zc::none)) {
+        const HirNodeId baseId = hirId(expectedFunction);
+        const HirNodeId blockId = hirId(expectedFunction + 1);
+        const HirNodeId localId = hirId(expectedFunction + 2);
+        const HirNodeId taskId = hirId(expectedFunction + 3);
+        const HirNodeId operandId = hirId(expectedFunction + 4);
+        const HirNodeId returnId = hirId(expectedFunction + 5);
+        const HirNodeId resultId = hirId(expectedFunction + 6);
+        const auto rejectTask = [&]() {
+          return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                              ir::IrFailureKind::InvalidFact, module, registries,
+                                              index + 1);
+        };
+        const HirLocalBinding* taskLocal = nullptr;
+        for (const auto& candidate : candidate.impl->locals) {
+          if (candidate.node == localId) { taskLocal = &candidate; }
+        }
+        const HirReturnStatement* taskReturn = nullptr;
+        for (const auto& candidate : candidate.impl->returns) {
+          if (candidate.node == returnId) { taskReturn = &candidate; }
+        }
+        const auto callSlot = factIndex(facts.calls(), taskInitializerNode);
+        if (taskLocal == nullptr || taskReturn == nullptr || callSlot == zc::none ||
+            function.node != baseId || block.node != blockId || function.body != blockId ||
+            block.statements.size() != 2 || block.statements[0] != localId ||
+            block.statements[1] != returnId || taskLocal->local != hirLocalId(1) ||
+            taskLocal->initializer != taskId || taskReturn->value != resultId ||
+            taskReturn->resultType != function.resultType) {
+          return rejectTask();
+        }
+        const auto& taskCall =
+            facts.calls().entries()[ZC_ASSERT_NONNULL(callSlot)].value.invocation;
+        if (!taskCall.selected.variant().is<checker::checked::DirectCallable>()) {
+          return rejectTask();
+        }
+        const identity::DefId expectedCallee =
+            taskCall.selected.variant().get<checker::checked::DirectCallable>().callee;
+        if (verifierJoinSlot != zc::none) {
+          const auto& joinFact =
+              facts.taskJoins().entries()[ZC_ASSERT_NONNULL(verifierJoinSlot)].value;
+          const HirTaskJoinExpression* joinRecord = nullptr;
+          for (const auto& candidate : candidate.impl->taskJoins) {
+            if (candidate.node == taskId) { joinRecord = &candidate; }
+          }
+          const HirParameterReferenceExpression* handleRecord = nullptr;
+          for (const auto& candidate : candidate.impl->parameterReferences) {
+            if (candidate.node == operandId) { handleRecord = &candidate; }
+          }
+          const HirLocalReferenceExpression* resultRecord = nullptr;
+          for (const auto& candidate : candidate.impl->localReferences) {
+            if (candidate.node == resultId) { resultRecord = &candidate; }
+          }
+          const auto handleParameter =
+              resolvedCallableParameter(bound.bindings(), joinFact.handleNode);
+          if (joinRecord == nullptr || handleRecord == nullptr || resultRecord == nullptr ||
+              handleParameter == zc::none) {
+            return rejectTask();
+          }
+          const auto handleAuthority =
+              registries.callableParameter(ZC_ASSERT_NONNULL(handleParameter));
+          if (handleAuthority == zc::none || joinRecord->callee != expectedCallee ||
+              joinRecord->handle != operandId || joinRecord->resultType != joinFact.resultType ||
+              !sameSpan(joinRecord->sourceSpan, joinFact.sourceSpan) ||
+              handleRecord->parameter != ZC_ASSERT_NONNULL(handleAuthority).key() ||
+              handleRecord->type != joinFact.resultType ||
+              handleRecord->category != HirValueCategory::Place ||
+              taskLocal->type != joinFact.resultType || resultRecord->local != hirLocalId(1) ||
+              resultRecord->type != joinFact.resultType ||
+              resultRecord->category != HirValueCategory::Place) {
+            return rejectTask();
+          }
+        } else {
+          const auto& spawnFact =
+              facts.taskSpawns().entries()[ZC_ASSERT_NONNULL(verifierSpawnSlot)].value;
+          const HirTaskSpawnExpression* spawnRecord = nullptr;
+          for (const auto& candidate : candidate.impl->taskSpawns) {
+            if (candidate.node == taskId) { spawnRecord = &candidate; }
+          }
+          const auto argumentLiteralSlot = factIndex(facts.literals(), spawnFact.argumentNode);
+          const auto returnedLiteralSlot =
+              factIndex(facts.literals(), ZC_ASSERT_NONNULL(sourceShapeMaybe).value);
+          if (spawnRecord == nullptr || argumentLiteralSlot == zc::none ||
+              returnedLiteralSlot == zc::none) {
+            return rejectTask();
+          }
+          const auto& argumentLiteral =
+              facts.literals().entries()[ZC_ASSERT_NONNULL(argumentLiteralSlot)].value;
+          const auto& returnedLiteral =
+              facts.literals().entries()[ZC_ASSERT_NONNULL(returnedLiteralSlot)].value;
+          const HirScalarLiteralExpression* argumentRecord = nullptr;
+          const HirScalarLiteralExpression* returnedRecord = nullptr;
+          for (const auto& candidate : candidate.impl->expressions) {
+            if (candidate.node == operandId) { argumentRecord = &candidate; }
+            if (candidate.node == resultId) { returnedRecord = &candidate; }
+          }
+          if (argumentRecord == nullptr || returnedRecord == nullptr ||
+              spawnRecord->callee != expectedCallee ||
+              spawnRecord->entryCallee != spawnFact.entryCallee ||
+              spawnRecord->argument != operandId ||
+              spawnRecord->resultType != spawnFact.handleType ||
+              !sameSpan(spawnRecord->sourceSpan, spawnFact.sourceSpan) ||
+              !sameConstant(argumentRecord->value, argumentLiteral.literal, module, registries,
+                            semanticTypes) ||
+              argumentRecord->type != argumentLiteral.type ||
+              !sameConstant(returnedRecord->value, returnedLiteral.literal, module, registries,
+                            semanticTypes) ||
+              returnedRecord->type != returnedLiteral.type ||
+              taskLocal->type != spawnFact.handleType) {
+            return rejectTask();
+          }
+        }
+        nextFunction += 7;
+        continue;
+      }
+    }
     // RFC 0058 B0-3: an admitted zero-capture closure is a parameterless
     // scalar-literal-return HIR function whose owner is on the separate
     // closureDefinitions rail. It occupies four source-preorder node ids:
@@ -22142,7 +22320,8 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
       zc::mv(candidate.impl->parameterReferences), zc::mv(candidate.impl->parameterReborrows),
       zc::mv(candidate.impl->localBorrows), zc::mv(candidate.impl->calls),
       zc::mv(candidate.impl->closureAddresses), zc::mv(candidate.impl->indirectCalls),
-      zc::mv(candidate.impl->receiverCalls), zc::mv(candidate.impl->unsafeBlocks),
+      zc::mv(candidate.impl->receiverCalls), zc::mv(candidate.impl->taskSpawns),
+      zc::mv(candidate.impl->taskJoins), zc::mv(candidate.impl->unsafeBlocks),
       zc::mv(candidate.impl->primitiveBinaryOperations), zc::mv(candidate.impl->conditionals),
       zc::mv(candidate.impl->loops), zc::mv(candidate.impl->conditionalLocalWrites));
   return ir::IrOperationResult<VerifiedHirModule>::verified(VerifiedHirModule(zc::mv(impl)));

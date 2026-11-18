@@ -83,27 +83,84 @@ atomic Conventional Commit. The full gate runs once at the G4 boundary.
   `compiler/hir/hir-module.h` and two typed pools on the candidate and
   `VerifiedHirModule` (mirror the `calls()` pool: accessor, Impl field,
   verifier friendship).
-- Add the matching `HirNodeKind::TaskSpawn` / `TaskJoin` enumerators and
-  pool arms in `compiler/mir/build/hir-node-resolver.{h,cc}`.
 - Add task body variants to the `PendingFunctionShape` OneOf
-  (`compiler/hir/build/hir-pending.h:1200`) plus their pending structs, a
+  (`compiler/hir/build/hir-pending.h`) plus their pending structs, a
   classifier branch in `hir-builder.cc`, and lower functions following the
   `lower-expr-call.h` pattern.
 - Cross-check in the HIR verifier (`compiler/hir/hir-module.cc`) via
   `factIndex(facts.taskSpawns(), node)` / `factIndex(facts.taskJoins(),
   node)`; never re-derive admission.
-- Delete the R7 guard at `compiler/hir/build/hir-builder.cc:686-715`. MIR
-  does not yet accept the terminators, so a pin test must prove the HIR
-  module verifies while the next layer still fails closed.
+- Delete the R7 guard at `compiler/hir/build/hir-builder.cc`. MIR does not
+  yet accept the terminators, so a pin test proves the HIR module verifies
+  while the next layer still fails closed.
 - Red->green tests: convert the two G3d guard ztests in
   `tests/unittests/compiler/checker/body/generic-nominal-instantiation-test.cc`
   from capability-rejection assertions to task-pool assertions on the
-  verified HIR module; add HIR-pool ztests in
-  `tests/unittests/compiler/hir/hir-module-test.cc` where the custom-core
-  harness allows.
+  verified HIR module.
+
+#### G4-1 implementation record (landed)
+
+- Both task nodes occupy a fixed seven-node source-preorder stride
+  (function, block, local, task node, operand, return, result), enforced
+  identically by the lowering helpers and the verifier arm.
+- Detection on both the builder and verifier rails is fact-driven from the
+  checker task facts plus `enclosingExecutableDefinition`, not from the
+  generic shape probe. The sequential classifier
+  (`routeToSequential`) strips `localInitializer`/`localPattern` from the
+  spawn shape, so a shape-keyed verifier entry never fires for spawn.
+  Both rails call one shared helper, `ownedTaskCallNode`
+  (`hir-internal.cc`), which is the definition-level chokepoint that keeps
+  the two detection paths from diverging.
+- `letPatternForInitializer` (`hir-internal.cc`) recovers the binding
+  pattern directly from the AST. Block statements may be wrapped in
+  `StatementListItem`; the helper unwraps through the shared
+  `statementItem` utility first, matching `localDeclarator`.
+- Position admission is split across two layers. Some non-initializer
+  positions (a join nested inside another expression) are rejected by the
+  checker as ZOM4099 and publish no task fact. Other positions still verify
+  at the checker (a bare return-position task call classifies as an ordinary
+  direct-call shape), so the HIR residual task-fact guard is a
+  production-reachable load-bearing drain, not defense in depth: it is the
+  only rail that stops such a call pooling as an ordinary direct call. It is
+  pinned by `ReturnPositionJoinDrainsAsCapabilityRejection`; the checker-side
+  boundary is pinned separately by `NestedJoinIsRejectedAtBodyAdmission`.
+- Body-less intrinsic definitions are skipped at the top of the builder
+  function loop so they never enter the shape classifier.
+- MIR keeps a fail-closed pre-checksum gate in `built-mir.cc`: a
+  task-bearing verified HIR module is rejected as
+  `UnsupportedSourceConstruct` during `MirConstruction` before the
+  node-balance checksum, which would otherwise misclassify it as
+  `InputRevisionMismatch`. Pinned by `MirBuilderRejectsTaskHirAsCapabilityDrain`.
+- The `HirNodeKind::TaskSpawn`/`TaskJoin` resolver enumerators were moved
+  to G4-2: with the MIR gate ahead of every `lookupHirNodeKind` consumer
+  they would be dead surface in G4-1. They land in G4-2 with the recursive
+  builder arms that first consume them.
+- Failure classes follow the three-layer rule. Only a broken cross-layer
+  fact (a call fact on a non-callable signature, a missing signature root,
+  a parameter id with no registry row) is an `InvalidFact` invariant.
+  Every admitted source shape outside the task lowering contract drains as
+  `UnsupportedSourceConstruct` (ZOM4099): method/receiver/raises/ABI owners,
+  non-literal spawn arguments or trailing returns, and a second task fact in
+  one function. Pinned by four HIR capability-drain ztests covering the
+  method owner, non-literal argument, return-position, and two-fact shapes.
+  Two more admission boundaries are owned by the checker and pinned
+  separately: a nested-expression join drains as ZOM4099 and a
+  local-handle join drains as ZOM4125 (the direct-call argument carrier
+  admits only parameters and i32/bool owner locals), neither publishing a
+  task fact. Two stride ztests pin multi-function ordinal continuity and
+  the declaration-count base offset.
 
 ### G4-2 MIR TaskSpawn/TaskJoin (0x08/0x09), codec, ownership, mono
 
+- G4-1 follow-up: the join handle parameter reference currently takes its
+  type from `TaskJoinFact::resultType`. Under the i64-only role contract
+  this equals the parameter's declared type, but when handle width is
+  widened the reference should carry the parameter signature's own declared
+  type. Revisit with the terminator work.
+- Add the `HirNodeKind::TaskSpawn` / `TaskJoin` enumerators and pool arms in
+  `compiler/mir/build/hir-node-resolver.{h,cc}`, deferred from G4-1. They
+  must land in the same change as the recursive builder arms that first
+  consume them, never as standalone dead surface.
 - Add `MirTaskSpawnTerminator` / `MirTaskJoinTerminator` payloads, extend
   the `MirTerminator` OneOf (`built-mir.h:715`), factories, accessors,
   private constructors, and the open if-chains in `built-mir.cc` for

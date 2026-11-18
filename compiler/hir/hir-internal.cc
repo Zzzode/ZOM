@@ -5,6 +5,7 @@
 
 #include "compiler/hir/hir-internal.h"
 
+#include "compiler/hir/hir-shape.h"
 #include "compiler/identity/key/definition-key.h"
 
 namespace zomlang::compiler::hir {
@@ -651,6 +652,63 @@ zc::Maybe<identity::DefId> enclosingExecutableDefinition(
     }
   }
   return result;
+}
+
+zc::Maybe<ast::NodeId> letPatternForInitializer(const ast::Tree& tree, ast::NodeId blockNode,
+                                                ast::NodeId initializerNode) {
+  if (!tree.contains(blockNode) || tree.node(blockNode).kind != ast::SyntaxKind::BlockStmt) {
+    return zc::none;
+  }
+  const ast::NodeList statements{tree.node(blockNode).payload.words[ast::kBlockStmtStmtsFirstWord],
+                                 tree.node(blockNode).payload.words[ast::kBlockStmtStmtsSizeWord]};
+  if (!tree.contains(statements)) { return zc::none; }
+  for (const auto statementNode : tree.list(statements)) {
+    const auto statementMaybe = statementItem(tree, statementNode);
+    if (statementMaybe == zc::none) { continue; }
+    ast::NodeId letStatement;
+    ZC_IF_SOME(item, statementMaybe) { letStatement = item; }
+    if (tree.node(letStatement).kind != ast::SyntaxKind::LetStmt) { continue; }
+    const ast::NodeId declarations(
+        tree.node(letStatement).payload.words[ast::kLetStmtDeclarationsWord]);
+    if (!tree.contains(declarations) ||
+        tree.node(declarations).kind != ast::SyntaxKind::VariableDeclaratorList) {
+      continue;
+    }
+    const ast::NodeList declarators{
+        tree.node(declarations).payload.words[ast::kVariableDeclaratorListDeclsFirstWord],
+        tree.node(declarations).payload.words[ast::kVariableDeclaratorListDeclsSizeWord]};
+    if (!tree.contains(declarators) || declarators.size != 1) { continue; }
+    const auto declarator = tree.list(declarators)[0];
+    if (!tree.contains(declarator) ||
+        tree.node(declarator).kind != ast::SyntaxKind::VariableDeclarator) {
+      continue;
+    }
+    const ast::NodeId init(tree.node(declarator).payload.words[ast::kVariableDeclaratorInitWord]);
+    if (init != initializerNode) { continue; }
+    const ast::NodeId pattern(
+        tree.node(declarator).payload.words[ast::kVariableDeclaratorPatternWord]);
+    if (tree.contains(pattern) && tree.node(pattern).kind == ast::SyntaxKind::IdentifierPattern) {
+      return pattern;
+    }
+  }
+  return zc::none;
+}
+
+ast::NodeId ownedTaskCallNode(const ast::Tree& tree,
+                              const binder::ImmutableDefinitionInventory& definitions,
+                              const checker::checked::VerifiedCheckedFacts& facts,
+                              identity::DefId owner) {
+  for (const auto& entry : facts.taskJoins().entries()) {
+    if (enclosingExecutableDefinition(tree, definitions, entry.value.node) == owner) {
+      return entry.value.node;
+    }
+  }
+  for (const auto& entry : facts.taskSpawns().entries()) {
+    if (enclosingExecutableDefinition(tree, definitions, entry.value.node) == owner) {
+      return entry.value.node;
+    }
+  }
+  return ast::NodeId{};
 }
 
 zc::Maybe<identity::DefId> resolvedDefinition(const binder::ImmutableBindingMetadata& bindings,

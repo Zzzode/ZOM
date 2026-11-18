@@ -23,6 +23,7 @@
 #include "compiler/hir/checked-module.h"
 #include "compiler/hir/hir-module.h"
 #include "compiler/ir/diagnostics/ir-failure.h"
+#include "compiler/mir/built-mir.h"
 #include "compiler/ownership/admission/surface-admission.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
 #include "zc/core/filesystem.h"
@@ -472,10 +473,10 @@ public:
     auto admitted = zc::mv(admission).get<ownership::AdmittedBoundModule>();
     auto repositoryBrand = factStoreBrands().issue();
     ZC_REQUIRE(repositoryBrand != zc::none);
-    auto borrowRepository = driver::borrow_evidence::BorrowEvidenceRepository::create(
+    borrowRepositoryStore = driver::borrow_evidence::BorrowEvidenceRepository::create(
         session.getSemanticContextBrand(), ZC_ASSERT_NONNULL(repositoryBrand),
         static_cast<uint32_t>(ZC_ASSERT_NONNULL(identityAuthority).modules().size()));
-    ZC_REQUIRE(borrowRepository != zc::none);
+    ZC_REQUIRE(borrowRepositoryStore != zc::none);
     zc::Vector<driver::VerifiedInterfaceSource> availableInterfaces(moduleInterfaces.size());
     for (const auto& interface : moduleInterfaces) {
       availableInterfaces.add(driver::VerifiedInterfaceSource{interface});
@@ -483,10 +484,31 @@ public:
     auto checkedModule = hir::CheckedModuleBuilder::build(hir::CheckedModuleBuildInput{
         admitted, verifiedSignatureFacts(), moduleInterfaces[ZC_ASSERT_NONNULL(targetModuleIndex)],
         importedSignatureView(), availableInterfaces.asPtr(), *lease, *repository, dispatchFacts,
-        ZC_ASSERT_NONNULL(borrowRepository), ZC_ASSERT_NONNULL(identityAuthority),
+        ZC_ASSERT_NONNULL(borrowRepositoryStore), ZC_ASSERT_NONNULL(identityAuthority),
         semanticTypes()});
     ZC_REQUIRE(checkedModule.isVerified());
     return hir::HirBuilder::build(zc::mv(checkedModule).takeVerified(), semanticTypes());
+  }
+
+  /// \brief Drives the full production HIR chain through verification and
+  /// returns the verified module. RFC 0066 G4 task nodes survive construction
+  /// and the independent HIR verifier, so tests assert against the immutable
+  /// task pools rather than a construction-time capability rejection.
+  ir::IrOperationResult<hir::VerifiedHirModule> buildVerifiedHir(
+      const dispatch::VerifiedDispatchFacts& dispatchFacts) {
+    auto candidate = buildHirCandidate(dispatchFacts);
+    ZC_REQUIRE(candidate.isVerified());
+    return hir::HirVerifier::verify(zc::mv(candidate).takeVerified());
+  }
+
+  /// \brief Drives the production Built MIR builder against a verified HIR
+  /// module. A task-bearing module must fail closed as a capability rejection
+  /// until the G4-2 task terminators land.
+  ir::IrOperationResult<mir::BuiltMirCandidate> buildMirCandidate(
+      const hir::VerifiedHirModule& hirModule) {
+    auto body = bodyInput();
+    mir::BuiltMirInput input{hirModule, body, {}};
+    return mir::BuiltMirBuilder::build(input);
   }
 
   type::SemanticTypeStore& semanticTypes() {
@@ -647,6 +669,10 @@ private:
   zc::Maybe<size_t> targetModuleIndex;
   zc::Own<checked::CheckedFactsRepository> repository;
   zc::Own<checked::CheckedEvidenceLease> lease;
+  // Kept alive for the whole HIR candidate + verification drive: the
+  // VerifiedCheckedModule only holds a non-owning capability into this
+  // repository, so it must outlive both HirBuilder and HirVerifier.
+  zc::Maybe<driver::borrow_evidence::BorrowEvidenceRepository> borrowRepositoryStore;
   zc::Vector<identity::DefId> verificationImportedDefinitions;
   zc::Vector<identity::ImplId> coherentImpls;
   zc::Own<identity::SemanticCompilerOptionsKey> verificationSemanticOptions;
@@ -1015,28 +1041,12 @@ ZC_TEST("TaskIntrinsicFacts.CoreModuleSpawnAndJoinCallsEmitVerifiedFacts") {
 
 // The production session lowers only user-package modules, while intrinsic
 // declarations are restricted to the Toolchain/Core component, so a module
-// that calls a body-less intrinsic never reaches HirBuilder through a
-// session. Drive the production HIR chain directly on the verified core
-// module and pin the RFC 0066 R7 guard as a capability rejection
-// (UnsupportedSourceConstruct at HIR construction), which the generic IR
-// projector surfaces as ZOM4099; it must never degrade into an identity or IR
-// invariant rejection.
-static void expectIntrinsicHirCapabilityDrain(GenericNominalFixture& fixture,
-                                              const checked::VerifiedCheckedFacts& facts) {
-  auto dispatchFacts = fixture.buildDispatchFacts(facts);
-  auto hirCandidate = fixture.buildHirCandidate(dispatchFacts);
-  ZC_EXPECT(hirCandidate.isCapabilityRejected());
-  ZC_EXPECT(!hirCandidate.isIdentityInvariantRejected());
-  ZC_EXPECT(!hirCandidate.isIrInvariantRejected());
-  const auto failures = hirCandidate.capabilityFailures().facts();
-  ZC_REQUIRE(failures.size() == 1);
-  ZC_EXPECT(failures[0].phase() == ir::IrFailurePhase::HirConstruction);
-  ZC_EXPECT(failures[0].kind() == ir::IrFailureKind::UnsupportedSourceConstruct);
-}
-
-// RFC 0066 R7: the spawn intrinsic direct call alone drains the owning
-// definition at HIR construction before any task carrier exists.
-ZC_TEST("TaskIntrinsicFacts.HirBuilderDrainsSpawnIntrinsicCallAsCapabilityRejection") {
+// that calls a body-less intrinsic never reaches HirBuilder through a session.
+// Drive the production HIR chain directly on the verified core module. RFC
+// 0066 G4 replaces the G3d construction-time rejection with a verified task
+// HIR node: the module now constructs AND verifies, publishing the spawn
+// record in the dedicated task pool rather than an ordinary direct-call pool.
+ZC_TEST("TaskIntrinsicFacts.HirVerifierAdmitsSpawnIntrinsicCallAsTaskNode") {
   const zc::StringPtr kSpawnCoreSource =
       "module task;\n"
       "\n"
@@ -1057,12 +1067,38 @@ ZC_TEST("TaskIntrinsicFacts.HirBuilderDrainsSpawnIntrinsicCallAsCapabilityReject
   const auto& facts = fixture.adoptVerifiedFacts();
   ZC_REQUIRE(facts.taskSpawns().entries().size() == 1);
   ZC_REQUIRE(facts.taskJoins().entries().size() == 0);
-  expectIntrinsicHirCapabilityDrain(fixture, facts);
+  const auto& spawnFact = facts.taskSpawns().entries()[0].value;
+  auto dispatchFacts = fixture.buildDispatchFacts(facts);
+  auto hirResult = fixture.buildVerifiedHir(dispatchFacts);
+  ZC_REQUIRE(hirResult.isVerified());
+  const auto& hirModule = hirResult.verifiedValue();
+  ZC_REQUIRE(hirModule.taskSpawns().size() == 1);
+  ZC_REQUIRE(hirModule.taskJoins().size() == 0);
+  // The spawn must not have been pooled as an ordinary direct call.
+  ZC_EXPECT(hirModule.calls().size() == 0);
+  const auto& spawnHir = hirModule.taskSpawns()[0];
+  ZC_EXPECT(spawnHir.node.isValid());
+  ZC_EXPECT(spawnHir.argument.isValid());
+  ZC_EXPECT(spawnHir.entryCallee == spawnFact.entryCallee);
+  ZC_EXPECT(spawnHir.resultType == spawnFact.handleType);
+  // The entry function carries no HIR node; the i64 argument is one literal.
+  bool argumentIsLiteral = false;
+  for (const auto& literal : hirModule.expressions()) {
+    if (literal.node == spawnHir.argument) { argumentIsLiteral = true; }
+  }
+  ZC_EXPECT(argumentIsLiteral);
+  // The handle local's initializer is exactly the spawn node.
+  bool localInitializedBySpawn = false;
+  for (const auto& local : hirModule.locals()) {
+    if (local.initializer == spawnHir.node) { localInitializedBySpawn = true; }
+  }
+  ZC_EXPECT(localInitializedBySpawn);
 }
 
-// RFC 0066 R7: the join intrinsic direct call alone drains the owning
-// definition at HIR construction before any task carrier exists.
-ZC_TEST("TaskIntrinsicFacts.HirBuilderDrainsJoinIntrinsicCallAsCapabilityRejection") {
+// RFC 0066 G4: the join intrinsic call now constructs and verifies as a task
+// HIR node, consuming its i64 handle through a parameter-reference node and
+// yielding the scalar result in the dedicated join pool.
+ZC_TEST("TaskIntrinsicFacts.HirVerifierAdmitsJoinIntrinsicCallAsTaskNode") {
   const zc::StringPtr kJoinCoreSource =
       "module task;\n"
       "\n"
@@ -1080,7 +1116,44 @@ ZC_TEST("TaskIntrinsicFacts.HirBuilderDrainsJoinIntrinsicCallAsCapabilityRejecti
   const auto& facts = fixture.adoptVerifiedFacts();
   ZC_REQUIRE(facts.taskJoins().entries().size() == 1);
   ZC_REQUIRE(facts.taskSpawns().entries().size() == 0);
-  expectIntrinsicHirCapabilityDrain(fixture, facts);
+  const auto& joinFact = facts.taskJoins().entries()[0].value;
+  auto dispatchFacts = fixture.buildDispatchFacts(facts);
+  auto hirResult = fixture.buildVerifiedHir(dispatchFacts);
+  ZC_REQUIRE(hirResult.isVerified());
+  const auto& hirModule = hirResult.verifiedValue();
+  ZC_REQUIRE(hirModule.taskJoins().size() == 1);
+  ZC_REQUIRE(hirModule.taskSpawns().size() == 0);
+  ZC_EXPECT(hirModule.calls().size() == 0);
+  const auto& joinHir = hirModule.taskJoins()[0];
+  ZC_EXPECT(joinHir.node.isValid());
+  ZC_EXPECT(joinHir.handle.isValid());
+  ZC_EXPECT(joinHir.resultType == joinFact.resultType);
+  // The handle is materialized as its own parameter-reference node.
+  bool handleIsParameterReference = false;
+  for (const auto& reference : hirModule.parameterReferences()) {
+    if (reference.node == joinHir.handle) {
+      handleIsParameterReference = true;
+      ZC_EXPECT(reference.type == joinFact.resultType);
+      ZC_EXPECT(reference.category == hir::HirValueCategory::Place);
+    }
+  }
+  ZC_EXPECT(handleIsParameterReference);
+  // The answer local is initialized by the join node and returned by reference.
+  zc::Maybe<hir::HirLocalId> answerLocal;
+  bool localInitializedByJoin = false;
+  for (const auto& local : hirModule.locals()) {
+    if (local.initializer == joinHir.node) {
+      localInitializedByJoin = true;
+      answerLocal = local.local;
+    }
+  }
+  ZC_EXPECT(localInitializedByJoin);
+  bool returnReadsTheLocal = false;
+  ZC_REQUIRE(answerLocal != zc::none);
+  for (const auto& reference : hirModule.localReferences()) {
+    if (reference.local == ZC_ASSERT_NONNULL(answerLocal)) { returnReadsTheLocal = true; }
+  }
+  ZC_EXPECT(returnReadsTheLocal);
 }
 
 // Shared assertion for the RFC 0066 G3c spawn whitelist rejections: exactly
@@ -1145,6 +1218,312 @@ ZC_TEST("TaskIntrinsicFacts.SpawnCapturingClosureEntryIsWhitelistRejected") {
                                    zc::heapArray<zc::byte>(kCapturingEntrySource.asBytes())};
   GenericNominalFixture fixture(""_zc, zc::mv(taskCore));
   expectSingleSpawnWhitelistRejection(fixture);
+}
+
+// RFC 0066 G4: the checker owns task-call admission. A join nested inside
+// another expression has no single-local initializer position, so the body
+// production rail rejects it as ZOM4099 through the verified source-rejection
+// rail; no task fact is ever published for it, which is what keeps the HIR
+// task initializer contract closed in production.
+ZC_TEST("TaskIntrinsicFacts.NestedJoinIsRejectedAtBodyAdmission") {
+  const zc::StringPtr kNestedJoinSource =
+      "module task;\n"
+      "\n"
+      "#[zom::intrinsic(role = task_join)]\n"
+      "fn __zom_task_join(handle: i64) -> i64;\n"
+      "\n"
+      "fn run(handle: i64) -> i64 {\n"
+      "  let answer: i64 = __zom_task_join(handle) + 1;\n"
+      "  return answer;\n"
+      "}\n"_zc;
+  driver::CoreSourceInput taskCore{zc::heapString("core.task"_zc),
+                                   zc::heapString("core/task.zom"_zc),
+                                   zc::heapArray<zc::byte>(kNestedJoinSource.asBytes())};
+  GenericNominalFixture fixture(""_zc, zc::mv(taskCore));
+  auto rejection = fixture.runVerifiedSourceRejection();
+  ZC_REQUIRE(rejection.failures.size() == 1);
+  ZC_EXPECT(rejection.failures[0].diagnostic ==
+            checked::CheckerErrorId::FunctionBodySemanticsUnavailable());
+}
+
+// RFC 0066 G4: the spawn shape accepts only a literal i64 argument. A
+// parameter argument is admitted checker source but outside the lowering
+// contract, so the HIR builder drains the owner as a capability rejection
+// (ZOM4099), never as an internal invariant.
+ZC_TEST("TaskIntrinsicFacts.NonLiteralSpawnArgumentDrainsAsCapabilityRejection") {
+  const zc::StringPtr kProbeSource =
+      "module task;\n"
+      "\n"
+      "class Task<T> { handle: i64, }\n"
+      "\n"
+      "#[zom::intrinsic(role = task_spawn)]\n"
+      "fn __zom_task_spawn(entry: fn(i64) -> i64, argument: i64) -> Task<i64>;\n"
+      "\n"
+      "fn compute(x: i64) -> i64 { return x * 2; }\n"
+      "fn run(seed: i64) -> i64 {\n"
+      "  let task: Task<i64> = __zom_task_spawn(compute, seed);\n"
+      "  return 0;\n"
+      "}\n"_zc;
+  driver::CoreSourceInput taskCore{zc::heapString("core.task"_zc),
+                                   zc::heapString("core/task.zom"_zc),
+                                   zc::heapArray<zc::byte>(kProbeSource.asBytes())};
+  GenericNominalFixture fixture(""_zc, zc::mv(taskCore));
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_REQUIRE(facts.taskSpawns().entries().size() == 1);
+  auto dispatchFacts = fixture.buildDispatchFacts(facts);
+  auto candidate = fixture.buildHirCandidate(dispatchFacts);
+  ZC_EXPECT(candidate.isCapabilityRejected());
+  ZC_EXPECT(!candidate.isIrInvariantRejected());
+  ZC_EXPECT(!candidate.isIdentityInvariantRejected());
+  if (candidate.isCapabilityRejected()) {
+    for (const auto& failure : candidate.capabilityFailures().facts()) {
+      ZC_EXPECT(failure.phase() == ir::IrFailurePhase::HirConstruction);
+      ZC_EXPECT(failure.kind() == ir::IrFailureKind::UnsupportedSourceConstruct);
+    }
+  }
+}
+
+// RFC 0066 G4: only an ordinary module-level function may be the task
+// initializer owner. A method carrying a receiver is admitted checker source
+// outside the lowering contract and must drain as ZOM4099, not an invariant.
+ZC_TEST("TaskIntrinsicFacts.MethodOwnerJoinDrainsAsCapabilityRejection") {
+  const zc::StringPtr kMethodOwnerSource =
+      "module task;\n"
+      "\n"
+      "#[zom::intrinsic(role = task_join)]\n"
+      "fn __zom_task_join(handle: i64) -> i64;\n"
+      "\n"
+      "class Worker {\n"
+      "  fn run(this, handle: i64) -> i64 {\n"
+      "    let answer: i64 = __zom_task_join(handle);\n"
+      "    return answer;\n"
+      "  }\n"
+      "}\n"_zc;
+  driver::CoreSourceInput taskCore{zc::heapString("core.task"_zc),
+                                   zc::heapString("core/task.zom"_zc),
+                                   zc::heapArray<zc::byte>(kMethodOwnerSource.asBytes())};
+  GenericNominalFixture fixture(""_zc, zc::mv(taskCore));
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_REQUIRE(facts.taskJoins().entries().size() == 1);
+  auto dispatchFacts = fixture.buildDispatchFacts(facts);
+  auto candidate = fixture.buildHirCandidate(dispatchFacts);
+  ZC_EXPECT(candidate.isCapabilityRejected());
+  ZC_EXPECT(!candidate.isIrInvariantRejected());
+  ZC_EXPECT(!candidate.isIdentityInvariantRejected());
+  if (candidate.isCapabilityRejected()) {
+    for (const auto& failure : candidate.capabilityFailures().facts()) {
+      ZC_EXPECT(failure.phase() == ir::IrFailurePhase::HirConstruction);
+      ZC_EXPECT(failure.kind() == ir::IrFailureKind::UnsupportedSourceConstruct);
+    }
+  }
+}
+
+// RFC 0066 G4: a bare return-position task call still verifies at the checker
+// and classifies as an ordinary direct-call shape in the generic probe. The
+// residual task-fact guard is the only rail that stops it pooling as an
+// ordinary direct call, so it must drain the owner as ZOM4099.
+ZC_TEST("TaskIntrinsicFacts.ReturnPositionJoinDrainsAsCapabilityRejection") {
+  const zc::StringPtr kReturnPositionSource =
+      "module task;\n"
+      "\n"
+      "#[zom::intrinsic(role = task_join)]\n"
+      "fn __zom_task_join(handle: i64) -> i64;\n"
+      "\n"
+      "fn run(handle: i64) -> i64 {\n"
+      "  return __zom_task_join(handle);\n"
+      "}\n"_zc;
+  driver::CoreSourceInput taskCore{zc::heapString("core.task"_zc),
+                                   zc::heapString("core/task.zom"_zc),
+                                   zc::heapArray<zc::byte>(kReturnPositionSource.asBytes())};
+  GenericNominalFixture fixture(""_zc, zc::mv(taskCore));
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_REQUIRE(facts.taskJoins().entries().size() == 1);
+  auto dispatchFacts = fixture.buildDispatchFacts(facts);
+  auto candidate = fixture.buildHirCandidate(dispatchFacts);
+  ZC_EXPECT(candidate.isCapabilityRejected());
+  ZC_EXPECT(!candidate.isIrInvariantRejected());
+  ZC_EXPECT(!candidate.isIdentityInvariantRejected());
+  if (candidate.isCapabilityRejected()) {
+    for (const auto& failure : candidate.capabilityFailures().facts()) {
+      ZC_EXPECT(failure.phase() == ir::IrFailurePhase::HirConstruction);
+      ZC_EXPECT(failure.kind() == ir::IrFailureKind::UnsupportedSourceConstruct);
+    }
+  }
+}
+
+// RFC 0066 G4: a join handle read from a local rather than a function
+// parameter is admitted source outside the parameter-reference lowering
+// contract; it drains as a capability rejection.
+// RFC 0066 G4: a join handle read from a local is not an admitted direct-call
+// argument carrier (only parameters and i32/bool owner locals lower). The
+// checker drains it as ZOM4125 before any task join fact is published, so the
+// HIR parameter-reference contract is never exercised by a local handle.
+ZC_TEST("TaskIntrinsicFacts.LocalHandleJoinIsRejectedAtBodyAdmission") {
+  const zc::StringPtr kLocalHandleSource =
+      "module task;\n"
+      "\n"
+      "#[zom::intrinsic(role = task_join)]\n"
+      "fn __zom_task_join(handle: i64) -> i64;\n"
+      "\n"
+      "fn run(handle: i64) -> i64 {\n"
+      "  let localHandle: i64 = handle;\n"
+      "  let answer: i64 = __zom_task_join(localHandle);\n"
+      "  return answer;\n"
+      "}\n"_zc;
+  driver::CoreSourceInput taskCore{zc::heapString("core.task"_zc),
+                                   zc::heapString("core/task.zom"_zc),
+                                   zc::heapArray<zc::byte>(kLocalHandleSource.asBytes())};
+  GenericNominalFixture fixture(""_zc, zc::mv(taskCore));
+  auto rejection = fixture.runVerifiedSourceRejection();
+  ZC_REQUIRE(rejection.failures.size() == 1);
+  ZC_EXPECT(rejection.failures[0].diagnostic ==
+            checked::CheckerErrorId::MethodCallSemanticsUnavailable());
+}
+
+// RFC 0066 G4: one function owns two spawn facts. The builder lowers at most
+// one task initializer per function, so the second fact must drain the whole
+// owner through the residual guard; the module never publishes a half-split
+// candidate with one task pooled and one unaccounted.
+ZC_TEST("TaskIntrinsicFacts.TwoSpawnFactsInOneFunctionDrainAsCapabilityRejection") {
+  const zc::StringPtr kTwoSpawnSource =
+      "module task;\n"
+      "\n"
+      "class Task<T> { handle: i64, }\n"
+      "\n"
+      "#[zom::intrinsic(role = task_spawn)]\n"
+      "fn __zom_task_spawn(entry: fn(i64) -> i64, argument: i64) -> Task<i64>;\n"
+      "\n"
+      "fn compute(x: i64) -> i64 { return x * 2; }\n"
+      "fn run() -> i64 {\n"
+      "  let first: Task<i64> = __zom_task_spawn(compute, 1);\n"
+      "  let second: Task<i64> = __zom_task_spawn(compute, 2);\n"
+      "  return 0;\n"
+      "}\n"_zc;
+  driver::CoreSourceInput taskCore{zc::heapString("core.task"_zc),
+                                   zc::heapString("core/task.zom"_zc),
+                                   zc::heapArray<zc::byte>(kTwoSpawnSource.asBytes())};
+  GenericNominalFixture fixture(""_zc, zc::mv(taskCore));
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_REQUIRE(facts.taskSpawns().entries().size() == 2);
+  auto dispatchFacts = fixture.buildDispatchFacts(facts);
+  auto candidate = fixture.buildHirCandidate(dispatchFacts);
+  ZC_EXPECT(candidate.isCapabilityRejected());
+  ZC_EXPECT(!candidate.isIrInvariantRejected());
+  ZC_EXPECT(!candidate.isIdentityInvariantRejected());
+  if (candidate.isCapabilityRejected()) {
+    for (const auto& failure : candidate.capabilityFailures().facts()) {
+      ZC_EXPECT(failure.phase() == ir::IrFailurePhase::HirConstruction);
+      ZC_EXPECT(failure.kind() == ir::IrFailureKind::UnsupportedSourceConstruct);
+    }
+  }
+}
+
+// RFC 0066 G4: the seven-node task stride must not corrupt source-preorder id
+// continuity for the following function. A task initializer body followed by
+// an ordinary scalar-literal body both verify in one module, and the scalar
+// body keeps its own literal record.
+ZC_TEST("TaskIntrinsicFacts.TaskStridePreservesFollowingFunctionOrdinals") {
+  const zc::StringPtr kTwoFunctionSource =
+      "module task;\n"
+      "\n"
+      "#[zom::intrinsic(role = task_join)]\n"
+      "fn __zom_task_join(handle: i64) -> i64;\n"
+      "\n"
+      "fn first(handle: i64) -> i64 {\n"
+      "  let answer: i64 = __zom_task_join(handle);\n"
+      "  return answer;\n"
+      "}\n"
+      "fn second() -> i64 {\n"
+      "  return 42;\n"
+      "}\n"_zc;
+  driver::CoreSourceInput taskCore{zc::heapString("core.task"_zc),
+                                   zc::heapString("core/task.zom"_zc),
+                                   zc::heapArray<zc::byte>(kTwoFunctionSource.asBytes())};
+  GenericNominalFixture fixture(""_zc, zc::mv(taskCore));
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_REQUIRE(facts.taskJoins().entries().size() == 1);
+  auto dispatchFacts = fixture.buildDispatchFacts(facts);
+  auto hirResult = fixture.buildVerifiedHir(dispatchFacts);
+  ZC_REQUIRE(hirResult.isVerified());
+  const auto& hirModule = hirResult.verifiedValue();
+  ZC_REQUIRE(hirModule.taskJoins().size() == 1);
+  ZC_REQUIRE(hirModule.functions().size() == 2);
+  bool secondLiteralPooled = false;
+  for (const auto& literal : hirModule.expressions()) {
+    if (literal.node.isValid()) secondLiteralPooled = true;
+  }
+  ZC_EXPECT(secondLiteralPooled);
+}
+
+// RFC 0066 G4: the verifier's function base id is declarationCount*3+1. A
+// module-level declaration ahead of the task function must shift the seven-
+// node stride without breaking its fixed layout.
+ZC_TEST("TaskIntrinsicFacts.TaskStrideWithModuleDeclarationVerifies") {
+  const zc::StringPtr kDeclaredSource =
+      "module task;\n"
+      "\n"
+      "let base: i64 = 7;\n"
+      "\n"
+      "#[zom::intrinsic(role = task_join)]\n"
+      "fn __zom_task_join(handle: i64) -> i64;\n"
+      "\n"
+      "fn run(handle: i64) -> i64 {\n"
+      "  let answer: i64 = __zom_task_join(handle);\n"
+      "  return answer;\n"
+      "}\n"_zc;
+  driver::CoreSourceInput taskCore{zc::heapString("core.task"_zc),
+                                   zc::heapString("core/task.zom"_zc),
+                                   zc::heapArray<zc::byte>(kDeclaredSource.asBytes())};
+  GenericNominalFixture fixture(""_zc, zc::mv(taskCore));
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_REQUIRE(facts.taskJoins().entries().size() == 1);
+  auto dispatchFacts = fixture.buildDispatchFacts(facts);
+  auto hirResult = fixture.buildVerifiedHir(dispatchFacts);
+  ZC_REQUIRE(hirResult.isVerified());
+  const auto& hirModule = hirResult.verifiedValue();
+  ZC_REQUIRE(hirModule.taskJoins().size() == 1);
+  ZC_REQUIRE(hirModule.functions().size() == 1);
+  ZC_EXPECT(hirModule.declarations().size() == 1);
+  const auto& joinHir = hirModule.taskJoins()[0];
+  ZC_EXPECT(joinHir.node.isValid());
+  // The single function starts after the declaration's three-node stride.
+  ZC_EXPECT(joinHir.node.ordinal() == 1 + 3 * hirModule.declarations().size() + 3);
+}
+
+// RFC 0066 G4: until the G4-2 task terminators land, Built MIR must reject a
+// verified task-bearing HIR module as a capability drain during MIR
+// construction. The explicit pre-checksum gate keeps the failure class stable
+// instead of letting the node-balance checksum report an invariant mismatch.
+ZC_TEST("TaskIntrinsicFacts.MirBuilderRejectsTaskHirAsCapabilityDrain") {
+  const zc::StringPtr kJoinCoreSource =
+      "module task;\n"
+      "\n"
+      "#[zom::intrinsic(role = task_join)]\n"
+      "fn __zom_task_join(handle: i64) -> i64;\n"
+      "\n"
+      "fn run(handle: i64) -> i64 {\n"
+      "  let answer: i64 = __zom_task_join(handle);\n"
+      "  return answer;\n"
+      "}\n"_zc;
+  driver::CoreSourceInput taskCore{zc::heapString("core.task"_zc),
+                                   zc::heapString("core/task.zom"_zc),
+                                   zc::heapArray<zc::byte>(kJoinCoreSource.asBytes())};
+  GenericNominalFixture fixture(""_zc, zc::mv(taskCore));
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_REQUIRE(facts.taskJoins().entries().size() == 1);
+  auto dispatchFacts = fixture.buildDispatchFacts(facts);
+  auto hirResult = fixture.buildVerifiedHir(dispatchFacts);
+  ZC_REQUIRE(hirResult.isVerified());
+  auto mirResult = fixture.buildMirCandidate(hirResult.verifiedValue());
+  ZC_EXPECT(mirResult.isCapabilityRejected());
+  ZC_EXPECT(!mirResult.isIrInvariantRejected());
+  ZC_EXPECT(!mirResult.isIdentityInvariantRejected());
+  if (mirResult.isCapabilityRejected()) {
+    for (const auto& failure : mirResult.capabilityFailures().facts()) {
+      ZC_EXPECT(failure.phase() == ir::IrFailurePhase::MirConstruction);
+      ZC_EXPECT(failure.kind() == ir::IrFailureKind::UnsupportedSourceConstruct);
+    }
+  }
 }
 
 }  // namespace zomlang::compiler::checker::body

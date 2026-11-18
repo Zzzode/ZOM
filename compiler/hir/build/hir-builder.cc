@@ -683,40 +683,32 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                      definition.source.clone());
     }
   }
-  // RFC 0066 R7 (G3d inter-slice guard): every direct call whose callee
-  // publishes an intrinsic declaration drains the owning definition as
-  // ZOM4099 until the G4 task carrier lands. The checker accepts and verifies
-  // these calls and publishes the node-keyed Spawn/Join facts, but no HIR/MIR
-  // node exists for a body-less intrinsic yet. The gate reads only the
-  // resolved callee signature's intrinsic field, so an ordinary non-intrinsic
-  // direct call is never affected; method and primitive calls do not select a
-  // DirectCallable and are skipped.
-  for (const auto& callEntry : facts.calls().entries()) {
-    const auto& selected = callEntry.value.invocation.selected;
-    if (!selected.variant().is<checker::checked::DirectCallable>()) continue;
-    const auto callee = selected.variant().get<checker::checked::DirectCallable>().callee;
-    const auto* signature = lookupSignature(callee);
-    if (signature == nullptr ||
-        !signature->payload.variant().is<checker::signature::CallableSignature>()) {
-      continue;
-    }
-    const auto& callable =
-        signature->payload.variant().get<checker::signature::CallableSignature>();
-    if (callable.intrinsic == zc::none) continue;
-    const auto owner =
-        enclosingExecutableDefinition(bound.tree(), bound.definitions(), callEntry.value.node);
-    if (owner == zc::none) {
-      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                           ir::IrFailureKind::InvalidFact, module, registries, 7);
-    }
-    return rejectHirCapability<HirModuleCandidate>(ZC_ASSERT_NONNULL(owner), registries,
-                                                   ir::IrFailureKind::UnsupportedSourceConstruct,
-                                                   callEntry.value.sourceSpan.clone());
-  }
+  // RFC 0066 R7: the G3d blanket intrinsic-call rejection was replaced in G4 by
+  // selective lowering. Initializer-position task_spawn/task_join calls are
+  // classified into the dedicated task HIR pools below, keyed by the checker
+  // task facts. Task calls in any other position are not routed to a task pool;
+  // the residual guard after materialization drains those owners as ZOM4099 so
+  // an unsupported position can never silently pool as an ordinary call.
+  zc::Vector<ast::NodeId> loweredTaskCalls;
   for (size_t definitionIndex = 0; definitionIndex < definitions.size(); ++definitionIndex) {
     const auto ordinal = static_cast<uint32_t>(definitionIndex);
     const auto& definition = definitions[ordinal];
     if (!hasExecutableBody(definition, bound.definitions())) { continue; }
+    // RFC 0066: a body-less task intrinsic has no lowered HIR/MIR function. It
+    // exists only as an extern symbol reached through the task terminators, so
+    // it never enters the function pools; skipping it here keeps it out of the
+    // generic shape classifier, which would otherwise drain its empty body as
+    // an unsupported construct. Role id, not the name, is the marker.
+    {
+      const auto* intrinsicSignature = lookupSignature(definition.definition);
+      if (intrinsicSignature != nullptr &&
+          intrinsicSignature->payload.variant().is<checker::signature::CallableSignature>() &&
+          intrinsicSignature->payload.variant()
+                  .get<checker::signature::CallableSignature>()
+                  .intrinsic != zc::none) {
+        continue;
+      }
+    }
     if (definition.record.kind() != identity::DefinitionKind::Function &&
         definition.record.kind() != identity::DefinitionKind::Method &&
         definition.record.kind() != identity::DefinitionKind::Static &&
@@ -907,6 +899,216 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
       size_t rootSlot = 0;
       FunctionReturnShape shape = zc::mv(bodyShape).orDefault(FunctionReturnShape{});
       ZC_IF_SOME(index, rootPosition) { rootSlot = index; }
+      // RFC 0066 G4: a task intrinsic call admitted only as the initializer of
+      // one local (`let h = __zom_task_spawn(..);` / `let a =
+      // __zom_task_join(..);`). Detection is purely fact-driven and independent
+      // of the generic shape probe: a body whose trailing literal routes through
+      // the sequential classifier (the spawn shape) loses its local-initializer
+      // fields, so ownership is established from the checker task facts and the
+      // enclosing executable definition, and the binding pattern is recovered
+      // directly from the AST. Every non-initializer task position falls through
+      // to the residual capability guard.
+      const ast::NodeId taskCallNode =
+          ownedTaskCallNode(tree, bound.definitions(), facts, definition.definition);
+      if (tree.contains(taskCallNode)) {
+        const auto joinSlot = factIndex(facts.taskJoins(), taskCallNode);
+        const auto spawnSlot = factIndex(facts.taskSpawns(), taskCallNode);
+        const auto taskPatternMaybe = letPatternForInitializer(tree, shape.body, taskCallNode);
+        // A task call outside the single-local initializer position is left for
+        // the residual capability guard, which drains its owner as ZOM4099.
+        if (taskPatternMaybe != zc::none) {
+          const ast::NodeId taskPatternNode = ZC_ASSERT_NONNULL(taskPatternMaybe);
+          loweredTaskCalls.add(taskCallNode);
+          // A well-formed caller the task initializer shape cannot lower is a
+          // capability drain (ZOM4099), never an internal invariant: the
+          // checker admitted the source, and the unsupported owner/operand
+          // shape is a lowering-slice boundary rather than fact corruption.
+          const auto rejectTaskCapability = [&]() {
+            return rejectHirCapability<HirModuleCandidate>(
+                definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
+                definition.source.clone());
+          };
+          const auto& signature = *signaturePtr;
+          // A call fact on a definition whose signature is not callable is a
+          // broken cross-layer fact, independent of the task lowering contract.
+          if (!signature.payload.variant().is<checker::signature::CallableSignature>()) {
+            return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                 ir::IrFailureKind::InvalidFact, module, registries,
+                                                 ordinal + 2);
+          }
+          const auto& taskCallable =
+              signature.payload.variant().get<checker::signature::CallableSignature>();
+          // The task initializer shape lowers only ordinary module-level
+          // functions: no method owner, receiver, raises clause, or ABI
+          // modifier. A verified caller outside that contract drains here.
+          if (!signature.scope.variant().is<checker::signature::ModuleDefinitionSignatureScope>() ||
+              signature.definitionKind != identity::DefinitionKind::Function ||
+              taskCallable.receiver != zc::none || taskCallable.raises != zc::none ||
+              taskCallable.abi != zc::none) {
+            return rejectTaskCapability();
+          }
+          const auto& root = signatures.roots[rootSlot];
+          auto taskVisibilityMaybe = visibility(root.visibility);
+          auto taskLinkageMaybe = linkage(taskCallable);
+          if (taskVisibilityMaybe == zc::none || taskLinkageMaybe == zc::none ||
+              root.canonicalDefinition != definition.definition || root.sourceModule != module ||
+              !sameSpan(signature.declarationSpan, definition.source)) {
+            return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                 ir::IrFailureKind::InvalidFact, module, registries,
+                                                 ordinal + 2);
+          }
+          HirVisibility taskVisibility = zc::mv(ZC_ASSERT_NONNULL(taskVisibilityMaybe));
+          HirLinkage taskLinkage = ZC_ASSERT_NONNULL(taskLinkageMaybe);
+          const ast::NodeId parameterListNode(
+              tree.node(definition.node).payload.words[ast::kFunctionDeclParamsIdWord]);
+          if (!tree.contains(parameterListNode) ||
+              tree.node(parameterListNode).kind != ast::SyntaxKind::FunctionParameterList) {
+            return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                 ir::IrFailureKind::InvalidFact, module, registries,
+                                                 ordinal + 2);
+          }
+          const auto& parameterList = tree.node(parameterListNode);
+          const ast::NodeList parameterNodes{
+              parameterList.payload.words[ast::kFunctionParameterListParamsFirstWord],
+              parameterList.payload.words[ast::kFunctionParameterListParamsSizeWord]};
+          if (!tree.contains(parameterNodes) ||
+              parameterNodes.size != taskCallable.parameters.size()) {
+            return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                 ir::IrFailureKind::InvalidFact, module, registries,
+                                                 ordinal + 2);
+          }
+          zc::Vector<HirParameter> taskParameters(taskCallable.parameters.size());
+          for (size_t index = 0; index < taskCallable.parameters.size(); ++index) {
+            const auto parameterNode = tree.list(parameterNodes)[index];
+            const auto& parameter = taskCallable.parameters[index];
+            if (!tree.contains(parameterNode) ||
+                tree.node(parameterNode).kind != ast::SyntaxKind::FunctionParameterDecl ||
+                parameter.hasDefault ||
+                !typeExists(parameter.type, checkedModule.semanticTypes())) {
+              return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                   ir::IrFailureKind::InvalidFact, module,
+                                                   registries, ordinal + 2);
+            }
+            auto parameterSpan = bound.parsedModule().spanFor(tree.node(parameterNode).range);
+            if (parameterSpan == zc::none) {
+              return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                   ir::IrFailureKind::MissingRequiredFact, module,
+                                                   registries, ordinal + 2);
+            }
+            taskParameters.add(HirParameter{parameter.parameter.clone(), parameter.type,
+                                            ZC_ASSERT_NONNULL(parameterSpan).clone()});
+          }
+          auto bodySpanMaybe = bound.parsedModule().spanFor(tree.node(shape.body).range);
+          auto returnSpanMaybe =
+              bound.parsedModule().spanFor(tree.node(shape.returnStatement).range);
+          auto valueSpanMaybe = bound.parsedModule().spanFor(tree.node(shape.value).range);
+          auto patternSpanMaybe = bound.parsedModule().spanFor(tree.node(taskPatternNode).range);
+          auto initializerSpanMaybe = bound.parsedModule().spanFor(tree.node(taskCallNode).range);
+          if (bodySpanMaybe == zc::none || returnSpanMaybe == zc::none ||
+              valueSpanMaybe == zc::none || patternSpanMaybe == zc::none ||
+              initializerSpanMaybe == zc::none) {
+            return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                 ir::IrFailureKind::MissingRequiredFact, module,
+                                                 registries, ordinal + 2);
+          }
+          const auto callSlot = factIndex(facts.calls(), taskCallNode);
+          if (callSlot == zc::none) {
+            return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                 ir::IrFailureKind::InvalidFact, module, registries,
+                                                 ordinal + 2);
+          }
+          const auto& taskInvocation =
+              facts.calls().entries()[ZC_ASSERT_NONNULL(callSlot)].value.invocation;
+          if (!taskInvocation.selected.variant().is<checker::checked::DirectCallable>()) {
+            return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                 ir::IrFailureKind::InvalidFact, module, registries,
+                                                 ordinal + 2);
+          }
+          const identity::DefId taskCallee =
+              taskInvocation.selected.variant().get<checker::checked::DirectCallable>().callee;
+          zc::Array<uint8_t> taskOrderingKey = definition.key.encode();
+          if (joinSlot != zc::none) {
+            const auto& joinFact = facts.taskJoins().entries()[ZC_ASSERT_NONNULL(joinSlot)].value;
+            const auto handleId = resolvedCallableParameter(bound.bindings(), joinFact.handleNode);
+            // The checker drains every non-parameter handle (a local, a nested
+            // expression) before a join fact is published, so this branch is a
+            // fail-closed guard rather than a production path. If a fact ever
+            // names another handle kind, it is an unsupported shape, not a
+            // broken fact; classify it as a capability drain.
+            if (handleId == zc::none) { return rejectTaskCapability(); }
+            const auto handleEntry = registries.callableParameter(ZC_ASSERT_NONNULL(handleId));
+            if (handleEntry == zc::none) {
+              return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                   ir::IrFailureKind::InvalidFact, module,
+                                                   registries, ordinal + 2);
+            }
+            HirParameterReferenceExpression handleReference{
+                HirNodeId(), ZC_ASSERT_NONNULL(handleEntry).key().clone(), joinFact.resultType,
+                HirValueCategory::Place,
+                bound.parsedModule()
+                    .spanFor(tree.node(joinFact.handleNode).range)
+                    .orDefault(ZC_ASSERT_NONNULL(initializerSpanMaybe).clone())};
+            HirTaskJoinExpression joinExpression{HirNodeId(), taskCallee, HirNodeId(),
+                                                 joinFact.resultType, joinFact.sourceSpan.clone()};
+            HirLocalBinding joinLocal{HirNodeId(),
+                                      hirLocalId(1),
+                                      joinFact.resultType,
+                                      HirNodeId(),
+                                      ZC_ASSERT_NONNULL(patternSpanMaybe).clone(),
+                                      ZC_ASSERT_NONNULL(initializerSpanMaybe).clone()};
+            HirLocalReferenceExpression joinLocalReference{
+                HirNodeId(), hirLocalId(1), joinFact.resultType, HirValueCategory::Place,
+                ZC_ASSERT_NONNULL(valueSpanMaybe).clone()};
+            pendingFunctions.add(PendingFunctionDeclaration{
+                definition.definition, definition.node, taskCallable.success,
+                zc::mv(taskParameters), zc::none, zc::mv(taskVisibility), taskLinkage,
+                definition.source.clone(), ZC_ASSERT_NONNULL(bodySpanMaybe).clone(),
+                ZC_ASSERT_NONNULL(returnSpanMaybe).clone(),
+                ZC_ASSERT_NONNULL(valueSpanMaybe).clone(), zc::mv(taskOrderingKey), shape.body,
+                shape.returnStatement, shape.value, zc::none,
+                TaskJoinInitializerReturn{zc::mv(joinExpression), zc::mv(joinLocal),
+                                          zc::mv(joinLocalReference), zc::mv(handleReference)}});
+            continue;
+          }
+          const auto& spawnFact = facts.taskSpawns().entries()[ZC_ASSERT_NONNULL(spawnSlot)].value;
+          const auto argumentLiteralSlot = factIndex(facts.literals(), spawnFact.argumentNode);
+          const auto returnedLiteralSlot = factIndex(facts.literals(), shape.value);
+          // The spawn shape accepts only a literal i64 argument and a literal
+          // trailing return. Any other admitted operand or return form is an
+          // unsupported lowering shape, not fact corruption.
+          if (argumentLiteralSlot == zc::none || returnedLiteralSlot == zc::none) {
+            return rejectTaskCapability();
+          }
+          const auto& argumentLiteral =
+              facts.literals().entries()[ZC_ASSERT_NONNULL(argumentLiteralSlot)].value;
+          const auto& returnedLiteral =
+              facts.literals().entries()[ZC_ASSERT_NONNULL(returnedLiteralSlot)].value;
+          HirScalarLiteralExpression spawnArgument{
+              HirNodeId(), argumentLiteral.type, argumentLiteral.literal.clone(),
+              HirValueCategory::Value, argumentLiteral.sourceSpan.clone()};
+          HirScalarLiteralExpression spawnReturned{
+              HirNodeId(), returnedLiteral.type, returnedLiteral.literal.clone(),
+              HirValueCategory::Value, returnedLiteral.sourceSpan.clone()};
+          HirTaskSpawnExpression spawnExpression{
+              HirNodeId(), taskCallee,           spawnFact.entryCallee,
+              HirNodeId(), spawnFact.handleType, spawnFact.sourceSpan.clone()};
+          HirLocalBinding spawnLocal{HirNodeId(),
+                                     hirLocalId(1),
+                                     spawnFact.handleType,
+                                     HirNodeId(),
+                                     ZC_ASSERT_NONNULL(patternSpanMaybe).clone(),
+                                     ZC_ASSERT_NONNULL(initializerSpanMaybe).clone()};
+          pendingFunctions.add(PendingFunctionDeclaration{
+              definition.definition, definition.node, taskCallable.success, zc::mv(taskParameters),
+              zc::none, zc::mv(taskVisibility), taskLinkage, definition.source.clone(),
+              ZC_ASSERT_NONNULL(bodySpanMaybe).clone(), ZC_ASSERT_NONNULL(returnSpanMaybe).clone(),
+              ZC_ASSERT_NONNULL(valueSpanMaybe).clone(), zc::mv(taskOrderingKey), shape.body,
+              shape.returnStatement, shape.value, zc::none,
+              TaskSpawnInitializerReturn{zc::mv(spawnExpression), zc::mv(spawnLocal),
+                                         zc::mv(spawnArgument), zc::mv(spawnReturned)}});
+          continue;
+        }
+      }
       if (shape.returnsCapturingClosureAliasCall) {
         // RFC 0058 B1/B2: one or two leading `let x: T = <lit>;` locals, then
         // `let f = fn() -> T { .. }; return f();`. The caller lowers like the
@@ -15961,6 +16163,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
   zc::Vector<HirClosureAddressExpression> closureAddresses;
   zc::Vector<HirIndirectCallExpression> indirectCalls;
   zc::Vector<HirReceiverCallExpression> receiverCalls;
+  zc::Vector<HirTaskSpawnExpression> taskSpawns;
+  zc::Vector<HirTaskJoinExpression> taskJoins;
   zc::Vector<HirUnsafeBlockExpression> unsafeBlocks;
   zc::Vector<HirPrimitiveBinaryExpression> primitiveBinaryOperations;
   zc::Vector<HirConditionalExpression> conditionals;
@@ -16001,8 +16205,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                       localWrites, localReferences, primitiveBinaryOperations, aggregates,
                       localFieldProjections, parameterFieldProjections, parameterFieldWrites,
                       rawPointerWrites, unsafeBlocks, parameterReborrows, localBorrows, calls,
-                      closureAddresses, indirectCalls, receiverCalls, conditionals, loops,
-                      conditionalLocalWrites, sourceNodes);
+                      closureAddresses, indirectCalls, receiverCalls, taskSpawns, taskJoins,
+                      conditionals, loops, conditionalLocalWrites, sourceNodes);
     };
     if (value.shape.is<ByValueParameterFieldReturn>()) {
       auto fnCtx = makeFnCtx();
@@ -16171,6 +16375,16 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
     if (value.shape.is<DirectCallInitializerReturn>()) {
       auto fnCtx = makeFnCtx();
       lowerDirectCallInitializerFunction(zc::mv(value), fnCtx);
+      continue;
+    }
+    if (value.shape.is<TaskJoinInitializerReturn>()) {
+      auto fnCtx = makeFnCtx();
+      lowerTaskJoinInitializerFunction(zc::mv(value), fnCtx);
+      continue;
+    }
+    if (value.shape.is<TaskSpawnInitializerReturn>()) {
+      auto fnCtx = makeFnCtx();
+      lowerTaskSpawnInitializerFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<DiscardedReceiverCall>()) {
@@ -16353,6 +16567,41 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                      function->sourceSpan.clone());
     }
   }
+  // RFC 0066 R7 residual guard: every checker task fact must have been lowered
+  // into a task HIR pool. A fact whose call sits outside the supported
+  // single-local initializer position was never classified, so reject its owner
+  // as a capability drain (ZOM4099) rather than letting it pool as an ordinary
+  // direct call or reach an internal invariant.
+  const auto taskFactLowered = [&](ast::NodeId node) {
+    for (const auto& lowered : loweredTaskCalls) {
+      if (lowered == node) return true;
+    }
+    return false;
+  };
+  for (const auto& entry : facts.taskSpawns().entries()) {
+    if (taskFactLowered(entry.value.node)) continue;
+    const auto owner =
+        enclosingExecutableDefinition(bound.tree(), bound.definitions(), entry.value.node);
+    if (owner == zc::none) {
+      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                           ir::IrFailureKind::InvalidFact, module, registries, 8);
+    }
+    return rejectHirCapability<HirModuleCandidate>(ZC_ASSERT_NONNULL(owner), registries,
+                                                   ir::IrFailureKind::UnsupportedSourceConstruct,
+                                                   entry.value.sourceSpan.clone());
+  }
+  for (const auto& entry : facts.taskJoins().entries()) {
+    if (taskFactLowered(entry.value.node)) continue;
+    const auto owner =
+        enclosingExecutableDefinition(bound.tree(), bound.definitions(), entry.value.node);
+    if (owner == zc::none) {
+      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                           ir::IrFailureKind::InvalidFact, module, registries, 9);
+    }
+    return rejectHirCapability<HirModuleCandidate>(ZC_ASSERT_NONNULL(owner), registries,
+                                                   ir::IrFailureKind::UnsupportedSourceConstruct,
+                                                   entry.value.sourceSpan.clone());
+  }
   auto impl = zc::heap<HirModuleCandidate::Impl>(
       zc::mv(checkedModule), zc::mv(declarations), zc::mv(functions), zc::mv(blocks),
       zc::mv(returns), zc::mv(patterns), zc::mv(expressions), zc::mv(aggregates),
@@ -16360,8 +16609,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
       zc::mv(localFieldProjections), zc::mv(parameterFieldProjections),
       zc::mv(parameterFieldWrites), zc::mv(rawPointerWrites), zc::mv(parameterReferences),
       zc::mv(parameterReborrows), zc::mv(localBorrows), zc::mv(calls), zc::mv(closureAddresses),
-      zc::mv(indirectCalls), zc::mv(receiverCalls), zc::mv(unsafeBlocks),
-      zc::mv(primitiveBinaryOperations), zc::mv(conditionals), zc::mv(loops),
+      zc::mv(indirectCalls), zc::mv(receiverCalls), zc::mv(taskSpawns), zc::mv(taskJoins),
+      zc::mv(unsafeBlocks), zc::mv(primitiveBinaryOperations), zc::mv(conditionals), zc::mv(loops),
       zc::mv(conditionalLocalWrites), zc::mv(sourceNodes));
   return ir::IrOperationResult<HirModuleCandidate>::verified(HirModuleCandidate(zc::mv(impl)));
 }
