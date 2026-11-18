@@ -383,6 +383,18 @@ FlowFunctionOutcome deriveFunction(const mir::MirFunction& function,
       }
       continue;
     }
+    if (block.terminator.kind() == mir::MirTerminatorKind::TaskSpawn) {
+      if (!chainEdge(0, block.terminator.taskSpawnValue().normalTarget)) {
+        return {zc::none, FlowRejection::Proof};
+      }
+      continue;
+    }
+    if (block.terminator.kind() == mir::MirTerminatorKind::TaskJoin) {
+      if (!chainEdge(0, block.terminator.taskJoinValue().normalTarget)) {
+        return {zc::none, FlowRejection::Proof};
+      }
+      continue;
+    }
     if (block.terminator.kind() == mir::MirTerminatorKind::Goto) {
       if (!chainEdge(0, block.terminator.gotoValue().target)) {
         return {zc::none, FlowRejection::Proof};

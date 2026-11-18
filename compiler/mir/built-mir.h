@@ -521,6 +521,8 @@ enum class MirTerminatorKind : uint8_t {
   SwitchInt = 0x05,
   IndirectCall = 0x06,
   CodePointerCall = 0x07,
+  TaskSpawn = 0x08,
+  TaskJoin = 0x09,
 };
 
 struct MirReturnTerminator final {
@@ -658,6 +660,35 @@ struct MirCodePointerCallTerminator final {
   zc::Maybe<MirBlockId> unwindTarget;
 };
 
+/// \brief One RFC 0060 task spawn terminator calling the freestanding
+/// `__zom_task_spawn` runtime entry.
+///
+/// `entry` names the admitted same-module non-capturing thunk function; the
+/// LIR layer turns the identity into a function-address rvalue rather than
+/// carrying a pointer operand here. `argument` is the single i64 user value
+/// passed to the thunk. `destination` is the Linear task-handle local
+/// initialized on the normal edge; its declared nominal `Task<i64>` type is
+/// carried by the place while the runtime ABI stays an i64 TCB address.
+struct MirTaskSpawnTerminator final {
+  MirCallableIdentity entry;
+  MirOperand argument;
+  MirPlace destination;
+  MirBlockId normalTarget;
+};
+
+/// \brief One RFC 0060 task join terminator calling the freestanding
+/// `__zom_task_join` runtime entry.
+///
+/// `handle` is a Move operand over the i64 TCB address and is the single
+/// Linear consumption of the task handle; `destination` receives the
+/// unwrapped scalar i64 result on the normal edge. The join-once obligation
+/// and non-Copy marker are enforced upstream and never re-derived here.
+struct MirTaskJoinTerminator final {
+  MirOperand handle;
+  MirPlace destination;
+  MirBlockId normalTarget;
+};
+
 /// \brief Closed terminator algebra for the currently supported Built MIR subset.
 class MirTerminator final {
 public:
@@ -693,6 +724,12 @@ public:
                                                     MirBlockId normalTarget,
                                                     zc::Maybe<MirBlockId>&& unwindTarget,
                                                     identity::SourceSpan&& sourceSpan) noexcept;
+  ZC_NODISCARD static MirTerminator taskSpawn(MirCallableIdentity&& entry, MirOperand&& argument,
+                                              MirPlace&& destination, MirBlockId normalTarget,
+                                              identity::SourceSpan&& sourceSpan) noexcept;
+  ZC_NODISCARD static MirTerminator taskJoin(MirOperand&& handle, MirPlace&& destination,
+                                             MirBlockId normalTarget,
+                                             identity::SourceSpan&& sourceSpan) noexcept;
   ZC_NODISCARD MirTerminator clone() const;
   ZC_NODISCARD MirTerminatorKind kind() const noexcept;
   /// \brief Returns presentation-only source ownership for this MIR terminator.
@@ -703,6 +740,8 @@ public:
   ZC_NODISCARD const MirSwitchIntTerminator& switchIntValue() const;
   ZC_NODISCARD const MirIndirectCallTerminator& indirectCallValue() const;
   ZC_NODISCARD const MirCodePointerCallTerminator& codePointerCallValue() const;
+  ZC_NODISCARD const MirTaskSpawnTerminator& taskSpawnValue() const;
+  ZC_NODISCARD const MirTaskJoinTerminator& taskJoinValue() const;
 
 private:
   MirTerminator(MirReturnTerminator&& value, identity::SourceSpan&& sourceSpan) noexcept;
@@ -712,8 +751,11 @@ private:
   MirTerminator(MirSwitchIntTerminator&& value, identity::SourceSpan&& sourceSpan) noexcept;
   MirTerminator(MirIndirectCallTerminator&& value, identity::SourceSpan&& sourceSpan) noexcept;
   MirTerminator(MirCodePointerCallTerminator&& value, identity::SourceSpan&& sourceSpan) noexcept;
+  MirTerminator(MirTaskSpawnTerminator&& value, identity::SourceSpan&& sourceSpan) noexcept;
+  MirTerminator(MirTaskJoinTerminator&& value, identity::SourceSpan&& sourceSpan) noexcept;
   zc::OneOf<MirReturnTerminator, MirUnreachableTerminator, MirCallTerminator, MirGotoTerminator,
-            MirSwitchIntTerminator, MirIndirectCallTerminator, MirCodePointerCallTerminator>
+            MirSwitchIntTerminator, MirIndirectCallTerminator, MirCodePointerCallTerminator,
+            MirTaskSpawnTerminator, MirTaskJoinTerminator>
       value;
   identity::SourceSpan sourceSpanValue;
 };

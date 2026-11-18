@@ -189,6 +189,115 @@ atomic Conventional Commit. The full gate runs once at the G4 boundary.
 - MIR builder/verifier/mono ztests plus a canonical byte-oracle extension in
   `tests/unittests/compiler/mir/built-mir-test.cc`.
 
+#### G4-2 implementation record (landed)
+
+- Terminator surface: `TaskSpawn = 0x08` / `TaskJoin = 0x09` in the closed
+  `MirTerminatorKind` enum; `MirTaskSpawnTerminator` (entry identity, argument,
+  destination, normal target) and `MirTaskJoinTerminator` (handle, destination,
+  normal target) extend the `MirTerminator` OneOf to nine variants. Static
+  factories, const accessors, and private constructors follow the existing
+  payload convention, with explicit arms in `clone()`, `kind()`, and every
+  payload getter. Those if-chains have no default: a missing arm would silently
+  clone or re-encode the terminator as Return.
+- Codec: explicit `encodeTerminator` arms. Spawn encodes callee identity,
+  argument operand, destination place, and a uint32 normal target; join encodes
+  handle operand, destination place, and uint32 target. There is still no
+  decoder; verification remains re-encode equality, and the byte-oracle ztests
+  pin the 0x08/0x09 tags in the canonical record.
+- Recursive builder emission: a `PendingTask` is recorded on the `LocalBinding`
+  whose initializer is a task node. The binding emits `StorageLive` only and
+  skips the assign, because the terminator writes the destination on its normal
+  edge. The trailing Return splits the entry block at `peekBlockIdAt(0)`,
+  emits the terminator through `MirFnCtx::terminateBlock`, and opens the
+  continuation block with `beginBlock`. Spawn carries
+  `MirCallableIdentity::source(entryCallee)` and a `Constant` lowered from the
+  literal argument; the join handle is exactly one `MirOperand::Move` over the
+  handle parameter local ordinal (`paramIndex + 1 + isMethod`), the single
+  Linear consumption of the task local. A tail guard fails closed when a
+  pending task was not consumed by a Return.
+- Checksum: recursive-builder functions bypass the `kStrategyTable` node-balance
+  checksum. A spawn contributes two literals (argument plus trailing return)
+  against one function slot; the return literal pairs with the slot like an
+  ordinary scalar return, but the argument literal has no left-hand counterpart
+  because the terminator is not a counted HIR value node. `lhsChecksum`
+  therefore credits `taskSpawnArgumentLiteralBalance =
+  hirModule.taskSpawns().size()`. Join balances without a correction. The G4-1
+  pre-checksum task gate is deleted: its contract is now the real lowering,
+  while every unsupported admitted task shape still drains ZOM4099 through the
+  existing capability rails.
+- MIR verifier arms in `built-mir.cc`: `validateTerminatorTargets`, the
+  initialization-lattice walk (back-edge scan, predecessor construction, and
+  worklist enqueue for the two-block shape), structural reachability target
+  registration, and liveness `checkOperand`/`checkPlace`.
+- Monomorphization: `substituteTerminator` clones the entry identity, operands,
+  and destinations for both kinds; `forEachTerminatorTypeSlot` visits the spawn
+  argument plus destination and the join handle plus destination. Both are
+  compile-time exhaustive switches, so a missed arm breaks the build.
+- LIR boundary stays fail-closed: the `translation-validator.cc` no-default
+  switch gains TaskSpawn/TaskJoin arms that fault `EffectMismatch` until G4-3.
+  `mir-to-lir.cc` keeps its default-that-returns-none, so no LIR production
+  behavior changes in this slice.
+- Ownership walker arm checklist (every walker gets an explicit arm; no default
+  fallthrough):
+  - `flow-subset.cc`: terminator admission and normal-edge successor
+    registration for both kinds.
+  - `flow.cc`: `chainEdge` arms for both kinds.
+  - `init.cc`: spawn applies the Constant argument and initializes the
+    destination; join applies the Move handle through `applyOperand` and then
+    initializes the destination.
+  - `paths.cc`: operand and destination projection chain walks for both.
+  - `borrow-source.cc`: last-use handling plus TaskJoin move-out-of-borrow
+    recognition.
+  - `region-membership.cc`: explicit arms for both kinds.
+  - `resources.cc`: TaskJoin records `LinearConsumptionKind::ConsumingCall`,
+    the unique Linear consumption point of the task local; spawn has no Move
+    operand.
+  - `loans.cc`: task terminators take the no-activation edge.
+  - `refs.cc`: no arm needed; its only terminator predicate is positive and
+    Return-only (`refs.cc:208`), so task terminators never match it.
+  - `drop-elaborated-mir.cc`: no code arm needed; `normalReturnExitBlocks`
+    positively collects Return exits, so the internal-edge contract comment is
+    extended to name TaskSpawn/TaskJoin alongside Call/Goto/SwitchInt.
+  - `ownership-event-overlay.cc`: exhaustive
+    `terminatorHasRawPointerDereference` arms plus one shared file-scope
+    `appendTaskTerminatorOverlay` helper (Source event with operand roles,
+    Copy-only marker use, Commit `DestinationWrite` on the normal edge, then
+    copy and Linear marker uses and the logical drop plan for the destination;
+    no receiver activation). The helper is wired into both
+    `projectCandidateFunctions` and `reconstructExpectedFunctions`, replacing
+    the two fail-closed tails.
+- G4-1 follow-up closed: the join handle reference now carries the parameter
+  signature's own declared type. `hir-builder.cc` reads
+  `handleEntry.record().position()`, requires an `Ordinary` position whose
+  ordinal is in range of `taskCallable.parameters` (anything else is an
+  `InvalidFact`), and uses `parameters[ordinal].type` instead of
+  `joinFact.resultType`. The two are equivalent under the i64-only role
+  contract; the reference stays correct when handle width is widened.
+- Tests: `TaskJoinLowersToMirTaskJoinTerminator` and
+  `TaskSpawnLowersToMirTaskSpawnTerminator` in
+  `generic-nominal-instantiation-test.cc` pin the two-block shape, the Move
+  handle, the Constant argument, the source callee identity, the destination
+  type, and canonical byte records containing tags 0x09/0x08 (27 tests in the
+  binary). `built-mir-test.cc` gains spawn field/clone-retention and join
+  linear-move construction cases plus two production-captured canonical
+  byte-oracles (a 1075-byte join record and a 992-byte spawn record, each with
+  a framed preimage and sha256 digest asserted through the existing
+  `expectOracle` harness) and two tag-mutation digest-sensitivity tests.
+  `instance-fixpoint-test.cc` gains
+  `MonoTaskTerminator.cloneTemplateFunctionPreservesTaskSpawnAndJoin`, asserting
+  `countFunctionTypeCarriers` stability across the template clone (18 tests).
+- Scope: no LIR, LLVM, or runtime production behavior changes. The only LIR
+  edit is the validator's exhaustive fail-closed switch; ExternCall (0x0c),
+  linkage, and the runtime symbols remain G4-3/G4-4 work.
+- Coverage boundary: the task-bearing staged fixture stops at the Built MIR
+  candidate, before the ownership overlay publication that the source-driven
+  ownership fixtures run (those use the standard test core, which cannot
+  declare task intrinsics). The new ownership walker arms are therefore proven
+  by compile-time exhaustiveness, explicit (never defaulted) if-chain arms,
+  identical helper wiring on the candidate and expected overlay rails, and a
+  fully green ownership binary regression run; a task-shape end-to-end overlay
+  exercise arrives when the full pipeline can publish task modules (G4-3/G4-4).
+
 ### G4-3 LIR ExternCall (0x0c), linkage, faults 0x13/0x0a
 
 - Add the `ExternCall` payload to the `lir::Terminator` value type

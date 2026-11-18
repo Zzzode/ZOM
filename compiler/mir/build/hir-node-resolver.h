@@ -38,6 +38,8 @@ enum class HirNodeKind : uint8_t {
   LocalBorrow,
   DirectCall,
   ReceiverCall,
+  TaskSpawn,
+  TaskJoin,
   UnsafeBlock,
   PrimitiveBinary,
   Conditional,

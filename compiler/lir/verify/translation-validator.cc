@@ -2983,6 +2983,12 @@ zc::Maybe<TranslationFinding> validatePair(uint32_t functionIndex, const MirFunc
           return fault(TranslationFaultKind::EffectMismatch, functionIndex, b + 1, b + 1);
         }
         break;
+      case mir::MirTerminatorKind::TaskSpawn:
+      case mir::MirTerminatorKind::TaskJoin:
+        // The MIR task terminators lower to LIR ExternCall in the G4-3 slice;
+        // until then no LIR terminator can correspond to them, so any match is
+        // an effect mismatch rather than a silent fallthrough.
+        return fault(TranslationFaultKind::EffectMismatch, functionIndex, b + 1, b + 1);
     }
   }
 

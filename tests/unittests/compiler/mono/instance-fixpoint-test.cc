@@ -795,4 +795,66 @@ ZC_TEST("MonoTypeWalk.visitsEverySemanticTypeSlotFamily") {
   ZC_EXPECT(count == 10);
 }
 
+ZC_TEST("MonoTaskTerminator.cloneTemplateFunctionPreservesTaskSpawnAndJoin") {
+  MonoCoreFixture fixture;
+  const auto i64 = fixture.primitive(tpsem::PrimitiveKind::I64);
+  const auto owner = fixture.functionDefinition("task_owner"_zc);
+  const auto entry = fixture.functionDefinition("task_entry"_zc);
+
+  zc::Vector<MirSourceScope> scopes;
+  scopes.add(MirSourceScope{scopeId(1), zc::none, span()});
+  zc::Vector<MirLocalDeclaration> locals;
+  locals.add(MirLocalDeclaration{localId(1), MirLocalKind::UserLocal, i64, scopeId(1), span()});
+  locals.add(MirLocalDeclaration{localId(2), MirLocalKind::UserLocal, i64, scopeId(1), span()});
+
+  // Block 1: TaskSpawn writes the handle local and continues to block 2.
+  auto spawnTerminator = MirTerminator::taskSpawn(MirCallableIdentity::source(entry),
+                                                  MirOperand::constant(i64, integerConst(21)),
+                                                  placeOf(localId(1), i64), blockId(2), span());
+  zc::Vector<MirBasicBlock> blocks;
+  blocks.add(
+      MirBasicBlock{blockId(1), scopeId(1), zc::Vector<MirStatement>(), zc::mv(spawnTerminator)});
+  // Block 2: TaskJoin moves the handle into the result local and continues to
+  // block 3.
+  zc::Vector<MirProjection> handleProjections;
+  auto joinTerminator = MirTerminator::taskJoin(
+      MirOperand::move(MirPlace(localId(1), i64, zc::mv(handleProjections), i64)),
+      placeOf(localId(2), i64), blockId(3), span());
+  blocks.add(
+      MirBasicBlock{blockId(2), scopeId(1), zc::Vector<MirStatement>(), zc::mv(joinTerminator)});
+  // Block 3: void return closes the CFG.
+  blocks.add(MirBasicBlock{blockId(3), scopeId(1), zc::Vector<MirStatement>(),
+                           MirTerminator::returnVoid(span())});
+  MirFunction body{owner,
+                   MirFunctionKind::Function,
+                   identity::DefinitionKind::Function,
+                   i64,
+                   span(),
+                   zc::mv(scopes),
+                   zc::mv(locals),
+                   zc::mv(blocks)};
+
+  // The full type-slot walk must handle the task terminators rather than skip
+  // them; the count stays stable across a clone since cloning preserves every
+  // carrier type.
+  const uint64_t originalCarriers = countFunctionTypeCarriers(body);
+  ZC_EXPECT(originalCarriers > 0);
+
+  auto cloned = cloneTemplateFunction(body);
+  ZC_REQUIRE(cloned.blocks.size() == 3);
+  ZC_EXPECT(cloned.blocks[0].terminator.kind() == mir::MirTerminatorKind::TaskSpawn);
+  const auto& clonedSpawn = cloned.blocks[0].terminator.taskSpawnValue();
+  ZC_EXPECT(clonedSpawn.entry.isSourceFor(entry));
+  ZC_EXPECT(clonedSpawn.argument.kind() == mir::MirOperandKind::Constant);
+  ZC_EXPECT(clonedSpawn.destination.local() == localId(1));
+  ZC_EXPECT(clonedSpawn.normalTarget == blockId(2));
+  ZC_EXPECT(cloned.blocks[1].terminator.kind() == mir::MirTerminatorKind::TaskJoin);
+  const auto& clonedJoin = cloned.blocks[1].terminator.taskJoinValue();
+  ZC_EXPECT(clonedJoin.handle.kind() == mir::MirOperandKind::Move);
+  ZC_EXPECT(clonedJoin.destination.local() == localId(2));
+  ZC_EXPECT(clonedJoin.normalTarget == blockId(3));
+  ZC_EXPECT(cloned.blocks[2].terminator.kind() == mir::MirTerminatorKind::Return);
+  ZC_EXPECT(countFunctionTypeCarriers(cloned) == originalCarriers);
+}
+
 }  // namespace zomlang::compiler::mono

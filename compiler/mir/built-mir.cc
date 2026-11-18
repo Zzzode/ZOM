@@ -523,6 +523,12 @@ MirTerminator::MirTerminator(MirIndirectCallTerminator&& value,
 MirTerminator::MirTerminator(MirCodePointerCallTerminator&& value,
                              identity::SourceSpan&& sourceSpan) noexcept
     : value(zc::mv(value)), sourceSpanValue(zc::mv(sourceSpan)) {}
+MirTerminator::MirTerminator(MirTaskSpawnTerminator&& value,
+                             identity::SourceSpan&& sourceSpan) noexcept
+    : value(zc::mv(value)), sourceSpanValue(zc::mv(sourceSpan)) {}
+MirTerminator::MirTerminator(MirTaskJoinTerminator&& value,
+                             identity::SourceSpan&& sourceSpan) noexcept
+    : value(zc::mv(value)), sourceSpanValue(zc::mv(sourceSpan)) {}
 
 MirTerminator MirTerminator::returnValue(MirOperand&& value,
                                          identity::SourceSpan&& sourceSpan) noexcept {
@@ -661,6 +667,21 @@ MirTerminator MirTerminator::codePointerCall(MirOperand&& function,
       zc::mv(sourceSpan));
 }
 
+MirTerminator MirTerminator::taskSpawn(MirCallableIdentity&& entry, MirOperand&& argument,
+                                       MirPlace&& destination, MirBlockId normalTarget,
+                                       identity::SourceSpan&& sourceSpan) noexcept {
+  return MirTerminator(
+      MirTaskSpawnTerminator{zc::mv(entry), zc::mv(argument), zc::mv(destination), normalTarget},
+      zc::mv(sourceSpan));
+}
+
+MirTerminator MirTerminator::taskJoin(MirOperand&& handle, MirPlace&& destination,
+                                      MirBlockId normalTarget,
+                                      identity::SourceSpan&& sourceSpan) noexcept {
+  return MirTerminator(MirTaskJoinTerminator{zc::mv(handle), zc::mv(destination), normalTarget},
+                       zc::mv(sourceSpan));
+}
+
 MirTerminator MirTerminator::clone() const {
   if (kind() == MirTerminatorKind::Unreachable) return unreachable(sourceSpan().clone());
   if (kind() == MirTerminatorKind::Call) {
@@ -693,6 +714,16 @@ MirTerminator MirTerminator::clone() const {
                            source.destination.clone(), source.normalTarget, zc::mv(unwindTarget),
                            sourceSpan().clone());
   }
+  if (kind() == MirTerminatorKind::TaskSpawn) {
+    const auto& source = taskSpawnValue();
+    return taskSpawn(source.entry.clone(), source.argument.clone(), source.destination.clone(),
+                     source.normalTarget, sourceSpan().clone());
+  }
+  if (kind() == MirTerminatorKind::TaskJoin) {
+    const auto& source = taskJoinValue();
+    return taskJoin(source.handle.clone(), source.destination.clone(), source.normalTarget,
+                    sourceSpan().clone());
+  }
   if (kind() == MirTerminatorKind::Goto) {
     return gotoTarget(gotoValue().target, sourceSpan().clone());
   }
@@ -718,6 +749,8 @@ MirTerminatorKind MirTerminator::kind() const noexcept {
   if (value.is<MirGotoTerminator>()) return MirTerminatorKind::Goto;
   if (value.is<MirIndirectCallTerminator>()) return MirTerminatorKind::IndirectCall;
   if (value.is<MirCodePointerCallTerminator>()) return MirTerminatorKind::CodePointerCall;
+  if (value.is<MirTaskSpawnTerminator>()) return MirTerminatorKind::TaskSpawn;
+  if (value.is<MirTaskJoinTerminator>()) return MirTerminatorKind::TaskJoin;
   return MirTerminatorKind::SwitchInt;
 }
 
@@ -741,6 +774,14 @@ const MirIndirectCallTerminator& MirTerminator::indirectCallValue() const {
 
 const MirCodePointerCallTerminator& MirTerminator::codePointerCallValue() const {
   return value.get<MirCodePointerCallTerminator>();
+}
+
+const MirTaskSpawnTerminator& MirTerminator::taskSpawnValue() const {
+  return value.get<MirTaskSpawnTerminator>();
+}
+
+const MirTaskJoinTerminator& MirTerminator::taskJoinValue() const {
+  return value.get<MirTaskJoinTerminator>();
 }
 
 namespace {
@@ -1241,6 +1282,27 @@ bool encodeTerminator(identity::CanonicalEncoder& encoder, const MirTerminator& 
     } else {
       encoder.encodeNone();
     }
+    return true;
+  }
+  if (terminator.kind() == MirTerminatorKind::TaskSpawn) {
+    const auto& spawn = terminator.taskSpawnValue();
+    if (!encodeCalleeIdentity(encoder, spawn.entry, identities, records) ||
+        !encodeOperand(encoder, spawn.argument, module, identities, semanticTypes) ||
+        !encodePlace(encoder, spawn.destination, identities, semanticTypes) ||
+        !spawn.normalTarget.isValid()) {
+      return false;
+    }
+    encoder.encodeUint32(spawn.normalTarget.ordinal());
+    return true;
+  }
+  if (terminator.kind() == MirTerminatorKind::TaskJoin) {
+    const auto& join = terminator.taskJoinValue();
+    if (!encodeOperand(encoder, join.handle, module, identities, semanticTypes) ||
+        !encodePlace(encoder, join.destination, identities, semanticTypes) ||
+        !join.normalTarget.isValid()) {
+      return false;
+    }
+    encoder.encodeUint32(join.normalTarget.ordinal());
     return true;
   }
   ZC_IF_SOME(value, terminator.returnValue().value) {
@@ -1889,6 +1951,16 @@ bool validateTerminatorTargets(const MirFunction& function) {
       if (!gotoTerminator.target.isValid() || !blockExists(function, gotoTerminator.target)) {
         return false;
       }
+    } else if (terminator.kind() == MirTerminatorKind::TaskSpawn) {
+      const auto& spawn = terminator.taskSpawnValue();
+      if (!spawn.normalTarget.isValid() || !blockExists(function, spawn.normalTarget)) {
+        return false;
+      }
+    } else if (terminator.kind() == MirTerminatorKind::TaskJoin) {
+      const auto& join = terminator.taskJoinValue();
+      if (!join.normalTarget.isValid() || !blockExists(function, join.normalTarget)) {
+        return false;
+      }
     } else if (terminator.kind() == MirTerminatorKind::SwitchInt) {
       const auto& switchInt = terminator.switchIntValue();
       for (const auto& arm : switchInt.arms) {
@@ -1987,6 +2059,10 @@ bool validateInitializationLattice(const MirFunction& function) {
     } else if (terminator.kind() == MirTerminatorKind::CodePointerCall) {
       checkEdge(terminator.codePointerCallValue().normalTarget);
       ZC_IF_SOME(unwind, terminator.codePointerCallValue().unwindTarget) { checkEdge(unwind); }
+    } else if (terminator.kind() == MirTerminatorKind::TaskSpawn) {
+      checkEdge(terminator.taskSpawnValue().normalTarget);
+    } else if (terminator.kind() == MirTerminatorKind::TaskJoin) {
+      checkEdge(terminator.taskJoinValue().normalTarget);
     }
   }
   if (cyclic) return true;
@@ -2113,6 +2189,10 @@ bool validateInitializationLattice(const MirFunction& function) {
     } else if (terminator.kind() == MirTerminatorKind::CodePointerCall) {
       addEdge(terminator.codePointerCallValue().normalTarget);
       ZC_IF_SOME(unwind, terminator.codePointerCallValue().unwindTarget) { addEdge(unwind); }
+    } else if (terminator.kind() == MirTerminatorKind::TaskSpawn) {
+      addEdge(terminator.taskSpawnValue().normalTarget);
+    } else if (terminator.kind() == MirTerminatorKind::TaskJoin) {
+      addEdge(terminator.taskJoinValue().normalTarget);
     }
   }
   // A projected cell is effectively initialized when its own cell or any
@@ -2248,6 +2328,10 @@ bool validateInitializationLattice(const MirFunction& function) {
         ZC_IF_SOME(unwind, terminator.codePointerCallValue().unwindTarget) {
           enqueueTarget(unwind);
         }
+      } else if (terminator.kind() == MirTerminatorKind::TaskSpawn) {
+        enqueueTarget(terminator.taskSpawnValue().normalTarget);
+      } else if (terminator.kind() == MirTerminatorKind::TaskJoin) {
+        enqueueTarget(terminator.taskJoinValue().normalTarget);
       }
     }
   }
@@ -2345,6 +2429,10 @@ bool validateStructuralWellFormedness(const MirFunction& function) {
     } else if (terminator.kind() == MirTerminatorKind::CodePointerCall) {
       addTarget(terminator.codePointerCallValue().normalTarget);
       ZC_IF_SOME(unwind, terminator.codePointerCallValue().unwindTarget) { addTarget(unwind); }
+    } else if (terminator.kind() == MirTerminatorKind::TaskSpawn) {
+      addTarget(terminator.taskSpawnValue().normalTarget);
+    } else if (terminator.kind() == MirTerminatorKind::TaskJoin) {
+      addTarget(terminator.taskJoinValue().normalTarget);
     } else if (terminator.kind() == MirTerminatorKind::Goto) {
       addTarget(terminator.gotoValue().target);
     } else if (terminator.kind() == MirTerminatorKind::SwitchInt) {
@@ -2474,6 +2562,14 @@ bool validateStructuralWellFormedness(const MirFunction& function) {
         if (!checkOperand(argument)) return false;
       }
       if (!checkPlace(call.destination)) return false;
+    } else if (terminator.kind() == MirTerminatorKind::TaskSpawn) {
+      const auto& spawn = terminator.taskSpawnValue();
+      if (!checkOperand(spawn.argument)) return false;
+      if (!checkPlace(spawn.destination)) return false;
+    } else if (terminator.kind() == MirTerminatorKind::TaskJoin) {
+      const auto& join = terminator.taskJoinValue();
+      if (!checkOperand(join.handle)) return false;
+      if (!checkPlace(join.destination)) return false;
     }
   }
   return validateInitializationLattice(function);
@@ -3155,53 +3251,14 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
     if (balance.lhs != 1) continue;
     diamondConditionLocalOperandBalance += balance.rhs - 2;
   }
-  // RFC 0066 G4: HIR task nodes have no Built MIR lowering yet. Reject the
-  // owning function as a capability drain (ZOM4099) before the node-balance
-  // checksum below. The checksum does not count the task pools, so without
-  // this gate the unsupported module would surface as the wrong
-  // InputRevisionMismatch failure class (and, after future stride changes,
-  // could reach the trailing unreachable abort). This keeps the fail-closed
-  // contract deterministic until the G4-2 task terminators land.
-  {
-    const auto findTaskOwner = [&](hir::HirNodeId taskNode) -> zc::Maybe<identity::DefId> {
-      for (const auto& local : hirModule.locals()) {
-        if (local.initializer != taskNode) continue;
-        for (const auto& block : hirModule.blocks()) {
-          bool blockBindsLocal = false;
-          for (const auto statement : block.statements) {
-            if (statement == local.node) blockBindsLocal = true;
-          }
-          if (!blockBindsLocal) continue;
-          for (const auto& function : hirModule.functions()) {
-            if (function.body == block.node) return function.definition;
-          }
-        }
-      }
-      return zc::none;
-    };
-    for (const auto& spawn : hirModule.taskSpawns()) {
-      auto owner = findTaskOwner(spawn.node);
-      if (owner == zc::none) {
-        return rejectMir<BuiltMirCandidate>(ir::IrFailurePhase::MirConstruction,
-                                            ir::IrFailureKind::InvalidFact, module,
-                                            firstDefinition(hirModule), identities, 0);
-      }
-      return rejectMirCapability<BuiltMirCandidate>(ir::IrFailureKind::UnsupportedSourceConstruct,
-                                                    ZC_ASSERT_NONNULL(owner), identities,
-                                                    spawn.sourceSpan.clone());
-    }
-    for (const auto& join : hirModule.taskJoins()) {
-      auto owner = findTaskOwner(join.node);
-      if (owner == zc::none) {
-        return rejectMir<BuiltMirCandidate>(ir::IrFailurePhase::MirConstruction,
-                                            ir::IrFailureKind::InvalidFact, module,
-                                            firstDefinition(hirModule), identities, 0);
-      }
-      return rejectMirCapability<BuiltMirCandidate>(ir::IrFailureKind::UnsupportedSourceConstruct,
-                                                    ZC_ASSERT_NONNULL(owner), identities,
-                                                    join.sourceSpan.clone());
-    }
-  }
+  // A task-spawn initializer pools two literal expressions for one function
+  // slot: the i64 spawn argument and the trailing return literal. The return
+  // literal matches the function slot like an ordinary scalar-literal return,
+  // but the spawn-argument literal has no left-hand counterpart because the
+  // TaskSpawn terminator is not a counted HIR value node. Each spawn therefore
+  // leaves the right-hand sum one node high; credit the left-hand sum by one.
+  const int64_t taskSpawnArgumentLiteralBalance =
+      static_cast<int64_t>(hirModule.taskSpawns().size());
   const int64_t lhsChecksum =
       static_cast<int64_t>(hirModule.declarations().size() + hirModule.functions().size() +
                            hirModule.conditionals().size() * 2 +
@@ -3211,7 +3268,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
       sequentialValueNodeExcess + directAggregateCallValueNodes +
       leadingLocalConditionalValueNodeExcess + forLoopAccumulatorCorrection +
       rawPointerWriteExcess + primitiveBinaryLocalValueNodeBalance +
-      diamondConditionLocalOperandBalance + capturingValueCallValueNodes;
+      diamondConditionLocalOperandBalance + capturingValueCallValueNodes +
+      taskSpawnArgumentLiteralBalance;
   const int64_t rhsChecksum =
       static_cast<int64_t>(hirModule.expressions().size() + hirModule.calls().size() +
                            hirModule.closureAddresses().size() + hirModule.indirectCalls().size() +

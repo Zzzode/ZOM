@@ -502,8 +502,8 @@ public:
   }
 
   /// \brief Drives the production Built MIR builder against a verified HIR
-  /// module. A task-bearing module must fail closed as a capability rejection
-  /// until the G4-2 task terminators land.
+  /// module. Task-bearing modules lower to TaskSpawn/TaskJoin terminators;
+  /// unsupported task shapes still drain as capability rejections.
   ir::IrOperationResult<mir::BuiltMirCandidate> buildMirCandidate(
       const hir::VerifiedHirModule& hirModule) {
     auto body = bodyInput();
@@ -1490,11 +1490,11 @@ ZC_TEST("TaskIntrinsicFacts.TaskStrideWithModuleDeclarationVerifies") {
   ZC_EXPECT(joinHir.node.ordinal() == 1 + 3 * hirModule.declarations().size() + 3);
 }
 
-// RFC 0066 G4: until the G4-2 task terminators land, Built MIR must reject a
-// verified task-bearing HIR module as a capability drain during MIR
-// construction. The explicit pre-checksum gate keeps the failure class stable
-// instead of letting the node-balance checksum report an invariant mismatch.
-ZC_TEST("TaskIntrinsicFacts.MirBuilderRejectsTaskHirAsCapabilityDrain") {
+// RFC 0066 G4-2: the join HIR node lowers through the recursive MIR builder
+// into a two-block function whose entry terminator is TaskJoin with a Move
+// handle operand and a destination initialized on the normal edge; the
+// continuation block returns the joined scalar.
+ZC_TEST("TaskIntrinsicFacts.TaskJoinLowersToMirTaskJoinTerminator") {
   const zc::StringPtr kJoinCoreSource =
       "module task;\n"
       "\n"
@@ -1515,15 +1515,88 @@ ZC_TEST("TaskIntrinsicFacts.MirBuilderRejectsTaskHirAsCapabilityDrain") {
   auto hirResult = fixture.buildVerifiedHir(dispatchFacts);
   ZC_REQUIRE(hirResult.isVerified());
   auto mirResult = fixture.buildMirCandidate(hirResult.verifiedValue());
-  ZC_EXPECT(mirResult.isCapabilityRejected());
-  ZC_EXPECT(!mirResult.isIrInvariantRejected());
-  ZC_EXPECT(!mirResult.isIdentityInvariantRejected());
-  if (mirResult.isCapabilityRejected()) {
-    for (const auto& failure : mirResult.capabilityFailures().facts()) {
-      ZC_EXPECT(failure.phase() == ir::IrFailurePhase::MirConstruction);
-      ZC_EXPECT(failure.kind() == ir::IrFailureKind::UnsupportedSourceConstruct);
+  ZC_REQUIRE(mirResult.isVerified());
+  const auto& candidate = mirResult.verifiedValue();
+  // Only the run function is emitted; the body-less intrinsic has no MIR body.
+  ZC_REQUIRE(candidate.functions.size() == 1);
+  const auto& function = candidate.functions[0];
+  ZC_REQUIRE(function.blocks.size() == 2);
+  ZC_EXPECT(function.blocks[0].terminator.kind() == mir::MirTerminatorKind::TaskJoin);
+  const auto& join = function.blocks[0].terminator.taskJoinValue();
+  ZC_EXPECT(join.handle.kind() == mir::MirOperandKind::Move);
+  ZC_EXPECT(join.normalTarget == function.blocks[1].id);
+  ZC_EXPECT(function.blocks[1].terminator.kind() == mir::MirTerminatorKind::Return);
+  // A canonical byte record is published for the two-block function. The
+  // TaskJoin terminator tag (0x09) must appear in the wire encoding.
+  ZC_REQUIRE(candidate.canonicalFunctions.size() == 1);
+  const auto& joinRecord = candidate.canonicalFunctions[0];
+  ZC_EXPECT(joinRecord.size() > 0);
+  bool joinTagEncoded = false;
+  for (uint8_t byte : joinRecord) {
+    if (byte == static_cast<uint8_t>(mir::MirTerminatorKind::TaskJoin)) { joinTagEncoded = true; }
+  }
+  ZC_EXPECT(joinTagEncoded);
+}
+
+// RFC 0066 G4-2: the spawn HIR node lowers to a TaskSpawn terminator naming the
+// admitted entry function and carrying the i64 argument as a constant operand;
+// the handle destination is the Task<i64> user local.
+ZC_TEST("TaskIntrinsicFacts.TaskSpawnLowersToMirTaskSpawnTerminator") {
+  const zc::StringPtr kSpawnCoreSource =
+      "module task;\n"
+      "\n"
+      "class Task<T> { handle: i64, }\n"
+      "\n"
+      "#[zom::intrinsic(role = task_spawn)]\n"
+      "fn __zom_task_spawn(entry: fn(i64) -> i64, argument: i64) -> Task<i64>;\n"
+      "\n"
+      "fn compute(x: i64) -> i64 { return x * 2; }\n"
+      "fn run() -> i64 {\n"
+      "  let task: Task<i64> = __zom_task_spawn(compute, 21);\n"
+      "  return 0;\n"
+      "}\n"_zc;
+  driver::CoreSourceInput taskCore{zc::heapString("core.task"_zc),
+                                   zc::heapString("core/task.zom"_zc),
+                                   zc::heapArray<zc::byte>(kSpawnCoreSource.asBytes())};
+  GenericNominalFixture fixture(""_zc, zc::mv(taskCore));
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_REQUIRE(facts.taskSpawns().entries().size() == 1);
+  const auto& spawnFact = facts.taskSpawns().entries()[0].value;
+  auto dispatchFacts = fixture.buildDispatchFacts(facts);
+  auto hirResult = fixture.buildVerifiedHir(dispatchFacts);
+  ZC_REQUIRE(hirResult.isVerified());
+  auto mirResult = fixture.buildMirCandidate(hirResult.verifiedValue());
+  ZC_REQUIRE(mirResult.isVerified());
+  const auto& candidate = mirResult.verifiedValue();
+  // Locate the run function as the unique function carrying a TaskSpawn
+  // terminator; the entry thunk compute is an ordinary sibling and body-less
+  // intrinsics emit nothing.
+  const mir::MirFunction* runFunction = nullptr;
+  size_t runIndex = 0;
+  for (size_t index = 0; index < candidate.functions.size(); ++index) {
+    for (const auto& block : candidate.functions[index].blocks) {
+      if (block.terminator.kind() == mir::MirTerminatorKind::TaskSpawn) {
+        runFunction = &candidate.functions[index];
+        runIndex = index;
+      }
     }
   }
+  ZC_REQUIRE(runFunction != nullptr);
+  ZC_REQUIRE(runFunction->blocks.size() == 2);
+  ZC_EXPECT(runFunction->blocks[0].terminator.kind() == mir::MirTerminatorKind::TaskSpawn);
+  const auto& spawn = runFunction->blocks[0].terminator.taskSpawnValue();
+  ZC_EXPECT(spawn.argument.kind() == mir::MirOperandKind::Constant);
+  ZC_EXPECT(spawn.normalTarget == runFunction->blocks[1].id);
+  ZC_EXPECT(spawn.entry.isSourceFor(spawnFact.entryCallee));
+  ZC_EXPECT(spawn.destination.resultType() == spawnFact.handleType);
+  // The canonical record for the run function carries the TaskSpawn tag (0x08).
+  ZC_REQUIRE(runIndex < candidate.canonicalFunctions.size());
+  const auto& spawnRecord = candidate.canonicalFunctions[runIndex];
+  bool spawnTagEncoded = false;
+  for (uint8_t byte : spawnRecord) {
+    if (byte == static_cast<uint8_t>(mir::MirTerminatorKind::TaskSpawn)) { spawnTagEncoded = true; }
+  }
+  ZC_EXPECT(spawnTagEncoded);
 }
 
 }  // namespace zomlang::compiler::checker::body

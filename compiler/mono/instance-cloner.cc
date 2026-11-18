@@ -298,6 +298,26 @@ zc::Maybe<MirTerminator> substituteTerminator(const MirTerminator& terminator,
           zc::mv(ZC_ASSERT_NONNULL(destination)), pointerCall.normalTarget, zc::mv(unwindTarget),
           zc::mv(span));
     }
+    case mir::MirTerminatorKind::TaskSpawn: {
+      const auto& spawn = terminator.taskSpawnValue();
+      auto argument = substituteOperand(spawn.argument, walk);
+      if (argument == zc::none) { return zc::none; }
+      auto destination = substitutePlace(spawn.destination, walk);
+      if (destination == zc::none) { return zc::none; }
+      return MirTerminator::taskSpawn(spawn.entry.clone(), zc::mv(ZC_ASSERT_NONNULL(argument)),
+                                      zc::mv(ZC_ASSERT_NONNULL(destination)), spawn.normalTarget,
+                                      zc::mv(span));
+    }
+    case mir::MirTerminatorKind::TaskJoin: {
+      const auto& join = terminator.taskJoinValue();
+      auto handle = substituteOperand(join.handle, walk);
+      if (handle == zc::none) { return zc::none; }
+      auto destination = substitutePlace(join.destination, walk);
+      if (destination == zc::none) { return zc::none; }
+      return MirTerminator::taskJoin(zc::mv(ZC_ASSERT_NONNULL(handle)),
+                                     zc::mv(ZC_ASSERT_NONNULL(destination)), join.normalTarget,
+                                     zc::mv(span));
+    }
   }
   return zc::none;
 }
@@ -448,6 +468,18 @@ void forEachTerminatorTypeSlot(const MirTerminator& terminator,
         forEachOperandTypeSlot(argument, callback);
       }
       forEachPlaceTypeSlot(pointerCall.destination, callback);
+      return;
+    }
+    case mir::MirTerminatorKind::TaskSpawn: {
+      const auto& spawn = terminator.taskSpawnValue();
+      forEachOperandTypeSlot(spawn.argument, callback);
+      forEachPlaceTypeSlot(spawn.destination, callback);
+      return;
+    }
+    case mir::MirTerminatorKind::TaskJoin: {
+      const auto& join = terminator.taskJoinValue();
+      forEachOperandTypeSlot(join.handle, callback);
+      forEachPlaceTypeSlot(join.destination, callback);
       return;
     }
   }
