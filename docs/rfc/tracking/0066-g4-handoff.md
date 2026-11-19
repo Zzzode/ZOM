@@ -367,6 +367,50 @@ the translation validator faults TaskSpawn as `ExternCallContractMismatch`.
 
 ### G4-4 LLVM lazy extern, entry thunk, link registration, NonScalarCarrier, native
 
+#### G4-4 progress (landed)
+
+- **Stage 1, LLVM lazy extern emission (commit 98298725):** a module-level
+  symbol table lazily creates and deduplicates one external LLVM function per
+  distinct ExternCall symbol, deriving its FunctionType from the terminator's
+  explicit return/parameter carriers. The body emitter loads the arguments,
+  invokes the extern, stores the integer result, and branches to the normal
+  target. `isSupportedShape` admits ExternCall as a multi-block entry kind.
+  No existing terminator semantics change; `verifyModule` stays mandatory.
+  Red->green ztest asserts `declare i64 @__zom_task_join(i64)` and the call in
+  verified IR (evidence /tmp/d376-g44-evidence).
+- **NonScalarCarrier: no change needed.** `BodyPredicateWalker` already admits
+  I64 (`instance-fixpoint.cc:287`), and the scalarized Task<i64> handle/answer
+  are i64 slots, so they pass. The existing
+  `MonoInstanceBody.acceptsI64ScalarCarrier` ztest already demonstrates this;
+  the predicate is intentionally untouched (the handoff's preferred option).
+
+#### G4-4 remaining (not yet implemented)
+
+- **TaskSpawn module-level lowerer.** The structural template is
+  `lowerCodePointerCallModule`: a two-function LIR module whose caller
+  materializes the callee address through a `FunctionSymbolAddr` statement
+  into a pointer slot, then calls through it. For spawn the caller needs a
+  synthesized LIR pointer slot (no MIR local holds the thunk address), a
+  `FunctionSymbolAddr` resolving the thunk's module ordinal, and an ExternCall
+  to `__zom_task_spawn` with `[thunkPtr, argument]`. This requires a named
+  task-spawn synthesized-slot branch in the translation validator's slot
+  bijection (the receiverFieldRead/rawDereferenceRead branches are the
+  precedent) plus a zomc dispatch entry that resolves the thunk identity to
+  the second MIR function. The single-function translator and the current
+  TaskSpawn validator arm stay fail-closed until this lands.
+- **Link registration.** Add the `ZOM_RUNTIME_TASK_OBJECT` compile definition
+  and a zomc dependency on the existing `zom-task-runtime` OBJECT target in
+  `utils/zomc/CMakeLists.txt`, add the object as a third link input, and fill
+  the required runtime symbols at `utils/zomc/zomc.cc:2551-2561` in ascending
+  order (`__zom_task_join` then `__zom_task_spawn`). Broad blast radius: it
+  changes the zomc link path for every native run, so it needs the full
+  native test suite.
+- **Native evidence is blocked by the test-fixture design fork below.** A user
+  package cannot declare the intrinsics and the real `core/task.zom` is step 6,
+  so no CLI `zomc run` task case is possible without resolving that fork
+  (independent review). In-process LLVM/object ztests (option 2) remain
+  available without it.
+
 - LLVM: add the lazy extern declaration via `getOrInsertFunction`
   (`llvm-translator.cc` pre-declaration loop at 274-286 is the model), build
   the LLVM FunctionType from the terminator carriers, deduplicate identical
