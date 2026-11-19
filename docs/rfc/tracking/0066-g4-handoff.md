@@ -384,20 +384,44 @@ the translation validator faults TaskSpawn as `ExternCallContractMismatch`.
   `MonoInstanceBody.acceptsI64ScalarCarrier` ztest already demonstrates this;
   the predicate is intentionally untouched (the handoff's preferred option).
 
+#### G4-4 link registration (landed, commit 4a0f1c9f)
+
+- `utils/zomc/CMakeLists.txt` adds a zomc dependency on the existing
+  `zom-task-runtime` OBJECT target and exposes its path through the
+  `ZOM_RUNTIME_TASK_OBJECT` compile definition. The OBJECT library has two
+  translation units (`task.cc` and `trampoline-x86_64.S`), so
+  `$<TARGET_OBJECTS:...>` expands to two paths and cannot populate one
+  path-valued definition. A custom command folds both into a single
+  relocatable ELF object with `ld -r` (`zom-task-runtime.merged.o`); the
+  compiler-side reader and the link plan stay single-file exactly like the
+  runtime entry object.
+- `utils/zomc/zomc.cc` reads the merged object, extracts it as `task.o` into
+  the run root, and adds it as a third link input. It joins `objectRecords`
+  as an `ObjectArtifact`, not the `RuntimeObject` role the earlier draft
+  named: `LinkPlanVerifier` normalizes `runtimeRecords` against the linker
+  sysroot and rejects any path outside it, while the bundled object is
+  extracted into the PID-keyed run root. `ObjectArtifact` is the entry
+  object precedent and reaches the linker through the same snapshot channel.
+  The inspection profile still requires the two exported symbols
+  (`__zom_task_join` then `__zom_task_spawn`, strict ascending) and rejects
+  unresolved `__zom_` references, so the runtime ABI remains enforced
+  post-link. Builds without the task target keep the original two-object
+  plan byte-for-byte behind the `ZOM_RUNTIME_TASK_OBJECT` guard.
+- Red-first evidence under `/tmp/d376-g44-evidence`: omitting the task
+  record (Red A) and renaming a required symbol (Red C) both fail at
+  post-link inspection; a manual `ld` repro of Red A links cleanly with
+  zero `__zom_task` symbols, localizing the rejection to
+  `MissingRequiredSymbol`. Green gate: `native-run-cli`,
+  `native-execution-cli`, and `object-emission-cli` all pass with JUnit
+  failures=0.
+
 #### G4-4 remaining (not yet implemented)
 
-- **Link registration.** Add the `ZOM_RUNTIME_TASK_OBJECT` compile definition
-  and a zomc dependency on the existing `zom-task-runtime` OBJECT target in
-  `utils/zomc/CMakeLists.txt`, add the object as a third link input
-  (`LinkInputRole::RuntimeObject`), and fill the required runtime symbols at
-  `utils/zomc/zomc.cc:2551-2561` in ascending order (`__zom_task_join` then
-  `__zom_task_spawn`). Broad blast radius: it changes the zomc link path for
-  every native run, so it needs the full native test suite.
-- **Native evidence is blocked by the test-fixture design fork below.** A user
-  package cannot declare the intrinsics and the real `core/task.zom` is step 6,
-  so no CLI `zomc run` task case is possible without resolving that fork
-  (independent review). In-process LLVM/object ztests (option 2) remain
-  available without it.
+- **Native task evidence is blocked by the test-fixture design fork below.**
+  A user package cannot declare the intrinsics and the real `core/task.zom`
+  is step 6, so no CLI `zomc run` task case is possible without resolving
+  that fork (independent review). In-process LLVM/object ztests (option 2)
+  remain available without it and already cover the full lowering chain.
 
 #### G4-4 task-spawn module lowering (landed)
 
@@ -418,45 +442,100 @@ the translation validator faults TaskSpawn as `ExternCallContractMismatch`.
   @__zom_task_spawn(ptr, i64)` and the call through the materialized thunk
   address. Red->green evidence under /tmp/d376-g44-evidence.
 
-- LLVM: add the lazy extern declaration via `getOrInsertFunction`
-  (`llvm-translator.cc` pre-declaration loop at 274-286 is the model), build
-  the LLVM FunctionType from the terminator carriers, deduplicate identical
-  symbols, and add the ExternCall arm to the terminator switch at `:721` and
-  the `isSupportedShape` whitelist at `:175`. `verifyModule` stays mandatory.
-- Entry thunk: emit the private-linkage thunk MIR/LIR function (binder-minted
-  identity), reusing FunctionAddress for its pointer.
-- Link registration: add a `ZOM_RUNTIME_TASK_OBJECT` compile definition and a
-  zomc dependency on the `zom-task-runtime` OBJECT target in
-  `utils/zomc/CMakeLists.txt`; add the object as a third link input and fill
-  the required runtime symbols at `utils/zomc/zomc.cc:2551-2561` in strict
-  ascending order (`__zom_task_join` then `__zom_task_spawn`). The
-  executable inspector already enforces exact-once definition and rejects
-  unresolved `__zom_` references.
-- NonScalarCarrier: `validateInstanceBody`'s `BodyPredicateWalker`
-  (`mono/instance-fixpoint.cc:258-298`) passes only I32/I64/Bool primitives.
-  Demonstrate the scalarized Task<i64> receiver/result as i64 slots passing
-  the predicate; changing the predicate is a separately reviewed decision and
-  is not the first choice.
-- Native evidence and the test-fixture design fork below.
+#### G4-4 plan closure
+
+Every item on the original G4-4 checklist is now resolved:
+
+- Lazy LLVM extern emission landed in commit 98298725 (see the progress
+  section above).
+- The entry thunk and its function-symbol address landed with the
+  task-spawn module lowerer in commit b0c1ff9c.
+- Link registration landed in commit 4a0f1c9f (see the link registration
+  section above, including the ObjectArtifact-vs-RuntimeObject contract
+  finding).
+- NonScalarCarrier needed no change: `BodyPredicateWalker` already admits
+  I64 and the scalarized Task<i64> slots are i64, demonstrated by the
+  existing `acceptsI64ScalarCarrier` ztest.
+- Native task evidence remains the only open item; it is blocked by the
+  test-fixture design fork below, which now records both routes, their
+  costs, and the recommendation to take Route 2 until step 6 ships the
+  real `core/task.zom`.
 
 ## Native test-fixture design fork (resolve at G4-4, do not block G4-1..G4-3)
 
-The production `zomc` discovers core only at `<exe>/../../share/zom/core`
-(`utils/zomc/zomc.cc:859-903`) with no injection flag, and intrinsics are
-restricted to the Toolchain/Core component. A user package cannot declare
-them, so a CLI `zomc run` end-to-end case needs a core module carrying the
-intrinsic declarations. Landing the real `core/src/core/task.zom` is step 6
-and out of scope. Options to evaluate with an independent review agent:
+### Confirmed block
 
-1. A CMake test that builds a temporary test prefix with the real core plus a
-   test-only task module (fixture under `tests/`, not `core/src/`), copies the
-   compiler into that prefix, and drives the CLI via the existing
-   `check-native-run.py` / `check-object-emission.py` contract. Keeps the real
-   distribution and its digest untouched.
-2. In-process LLVM/LIR ztests through the translator (the
-   `llvm-translation-test` pattern) proving the extern declaration, symbol
-   text, and i64 width in the emitted object, with the CLI `zomc run`
-   exit-code case deferred to the step-6 family.
+The production `zomc` discovers core only at `<exe>/../../share/zom/core`
+(`utils/zomc/zomc.cc:859-903`) with no injection flag. Intrinsic
+declarations are gated on the Toolchain/Core brand in two binder sites
+(`compiler/binder/graph/module-resolution.cc:196` and `:569`), and the
+checker signature rail reads the same brand
+(`compiler/checker/facts/signature-facts.cc:172`). A user package
+therefore cannot declare the task intrinsics, and no `core/task.zom`
+exists today (`core/src/core/` contains only marker, math, ordering, and
+prelude); the real module is step 6 and out of G4-4 scope. A CLI
+`zomc run` task case needs both a Core-branded declaration and a
+discoverable core prefix, so it cannot be built without a fixture
+design decision below.
+
+### Route 1: CMake test prefix with a test-only task module
+
+Build a temporary prefix (compiler copy plus `share/zom/core`) carrying
+a fixture task module under `tests/`, and drive the existing
+`check-native-run.py` contract.
+
+Costs:
+
+- Core discovery is hard-coded to the executable-relative prefix, so the
+  harness must assemble a full distribution tree per run and copy the
+  compiler into it; no injection flag exists to shortcut this.
+- The fixture module must carry a `ToolchainComponent::Core` brand to
+  pass the two binder gates. A `tests/` source has no natural Core
+  identity, so this needs either a new test-only branding channel in the
+  identity/binder protected area or a fixture checked into the real core
+  distribution (which would perturb the shipped digest and collide with
+  the step-6 module).
+- The harness is throwaway: step 6 replaces the fixture with the real
+  `core/task.zom`, at which point a normal consumer package can drive
+  the CLI with no special prefix.
+
+### Route 2: in-process translator ztests (current state)
+
+Prove the lowering chain through the `llvm-translation-test` and LIR
+validator patterns; defer the CLI exit-code case to the step-6 family.
+
+Costs and coverage already landed:
+
+- LLVM: `Task spawn module emits a thunk address and a verified runtime
+  extern call` asserts the `declare i64 @__zom_task_spawn(ptr, i64)`
+  text, the materialized thunk address, and the i64 carrier in verified
+  IR; the lazy-extern tests cover `__zom_task_join`.
+- LIR: five ztests cover the spawn module lowerer, synthesized thunk
+  slot, validator bijection, wrong-symbol rejection, and single-function
+  fail-closed behavior.
+- Link and inspection integration is now exercised on every native run:
+  commit 4a0f1c9f links `task.o` and requires both runtime symbols for
+  all programs, so the full snapshot-link-inspect-publish chain is
+  proven by the green native CLI gate even without a task-bearing
+  source.
+- Physical spawn/join behavior (clone, trampoline, futex, guard pages,
+  failure abort) is independently covered by the six
+  `task-runtime-integration` ztests linking the real
+  `zom-task-runtime` object directly.
+
+### Recommendation
+
+Take Route 2 for G4-4 and leave Route 1 to the step-6 family. Every
+layer below the missing Core-branded source fixture is already proven
+by project-native tests: translator-level extern emission and carriers
+(Route 2 ztests), the link/inspection contract (native CLI gate with
+the task object always linked), and physical runtime semantics
+(`task-runtime-integration`). Route 1 would introduce a test-only
+identity channel in a protected binder/identity area and a disposable
+prefix harness solely to bridge a gap that the real `core/task.zom`
+closes naturally; its cost is disproportionate and its output is
+short-lived. The step-6 milestone should add one ordinary consumer
+package to `check-native-run.py` once the real module ships.
 
 The HIR/MIR/LIR/LLVM node work itself is independent of this choice and
 proceeds first.
