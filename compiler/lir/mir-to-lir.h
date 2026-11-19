@@ -705,6 +705,22 @@ public:
       const mir::MirFunction& caller, const mir::MirFunction& callee,
       const type::SemanticTypeStore& semanticTypes);
 
+  /// \brief Lowers an RFC 0066 task-spawn caller and its entry thunk to a
+  /// two-function LIR module.
+  ///
+  /// The caller's `TaskSpawn` names `thunk` by source identity. Because no MIR
+  /// local holds the thunk address, the caller gains one synthesized LIR
+  /// pointer slot (the highest ordinal) initialized by a `FunctionSymbolAddr`
+  /// statement resolving the thunk's module-local function ordinal. The
+  /// runtime call lowers to an `ExternCall` to `__zom_task_spawn` with the
+  /// thunk pointer and the spawn's constant argument; the i64 handle lands in
+  /// the spawn destination slot. The thunk is lowered as the second module
+  /// function through the general scalar translator.
+  /// \return The two-function module, or none when outside the admitted shape.
+  ZC_NODISCARD static zc::Maybe<Module> lowerTaskSpawnModule(
+      const mir::MirFunction& caller, const mir::MirFunction& thunk,
+      const type::SemanticTypeStore& semanticTypes);
+
   /// \brief Lowers a by-value aggregate call to a two-function LIR module.
   ///
   /// Admits the verified pair: a caller

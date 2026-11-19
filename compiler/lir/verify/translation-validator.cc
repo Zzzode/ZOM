@@ -691,6 +691,25 @@ zc::Maybe<TranslationFinding> validatePair(uint32_t functionIndex, const MirFunc
     }
   }
 
+  // An RFC 0066 task-spawn caller lowers the thunk identity (a MIR-only
+  // concept, never an operand) into one synthesized LIR pointer slot, so the
+  // LIR body has exactly one more local than the MIR body. The block bijection
+  // and the ExternCall contract are checked separately; this shape only records
+  // the MIR-side facts the slot and statement branches need.
+  struct TaskSpawnExternCall final {
+    uint32_t handleOrdinal = 0;
+    uint32_t thunkSlotOrdinal = 0;
+  };
+  zc::Maybe<TaskSpawnExternCall> taskSpawnExternCall;
+  if (!folded && mir.blocks.size() == 2 &&
+      mir.blocks[0].terminator.kind() == mir::MirTerminatorKind::TaskSpawn) {
+    const auto& spawn = mir.blocks[0].terminator.taskSpawnValue();
+    if (spawn.destination.projections().size() == 0) {
+      taskSpawnExternCall = TaskSpawnExternCall{spawn.destination.local().ordinal(),
+                                                static_cast<uint32_t>(mir.locals.size()) + 1};
+    }
+  }
+
   // A mutating-receiver method whose body is `this.field = <constant>; return
   // this.field;` has one Overwrite Assign whose destination is rooted at the
   // receiver parameter through [Dereference, Field] and the same projected place
@@ -1743,6 +1762,52 @@ zc::Maybe<TranslationFinding> validatePair(uint32_t functionIndex, const MirFunc
     if (lir.parameters().size() != 0 || lir.locals().size() != 0) {
       return fault(TranslationFaultKind::SlotSetMismatch, functionIndex);
     }
+  } else if (taskSpawnExternCall != zc::none) {
+    // The MIR locals map one-to-one to the leading LIR slots; one additional
+    // LIR local is the synthesized thunk-address pointer slot, with no MIR
+    // counterpart. Its ordinal is one beyond the MIR local range and it must
+    // carry an opaque pointer.
+    const auto& task = ZC_ASSERT_NONNULL(taskSpawnExternCall);
+    uint32_t parameterCount = 0;
+    for (const auto& local : mir.locals) {
+      if (local.kind == mir::MirLocalKind::Parameter) ++parameterCount;
+    }
+    if (lir.parameters().size() != parameterCount ||
+        lir.locals().size() != mir.locals.size() - parameterCount + 1) {
+      return fault(TranslationFaultKind::SlotSetMismatch, functionIndex);
+    }
+    for (uint32_t i = 0; i < mir.locals.size(); ++i) {
+      const auto& source = mir.locals[i];
+      const Local& actual =
+          i < parameterCount ? lir.parameters()[i] : lir.locals()[i - parameterCount];
+      if (actual.ordinal() != source.id.ordinal()) {
+        return fault(TranslationFaultKind::SlotSetMismatch, functionIndex);
+      }
+      // The spawn destination holds the opaque i64 handle regardless of its
+      // nominal MIR type; every other local uses its own resolved carrier.
+      ValueType expected;
+      if (source.id.ordinal() == task.handleOrdinal) {
+        auto handle = integerCarrier(source.type, types);
+        if (handle == zc::none) {
+          return fault(TranslationFaultKind::SlotSetMismatch, functionIndex);
+        }
+        expected = ZC_ASSERT_NONNULL(handle);
+      } else {
+        auto carrier = localCarrier(source, mir, types);
+        if (carrier == zc::none) {
+          return fault(TranslationFaultKind::SlotSetMismatch, functionIndex);
+        }
+        expected = ZC_ASSERT_NONNULL(carrier);
+      }
+      if (actual.carrier() != expected) {
+        return fault(TranslationFaultKind::SlotSetMismatch, functionIndex);
+      }
+    }
+    const Local& thunkSlot = lir.locals()[lir.locals().size() - 1];
+    if (thunkSlot.ordinal() != task.thunkSlotOrdinal ||
+        thunkSlot.carrier().kind() != ValueTypeKind::Pointer) {
+      return fault(TranslationFaultKind::SlotSetMismatch, functionIndex);
+    }
   } else {
     uint32_t parameterCount = 0;
     for (const auto& local : mir.locals) {
@@ -1776,6 +1841,33 @@ zc::Maybe<TranslationFinding> validatePair(uint32_t functionIndex, const MirFunc
     const auto& mirBlock = mir.blocks[b];
     const BasicBlock& lirBlock = lir.blocks()[b];
     uint32_t lirStatement = 0;
+
+    if (taskSpawnExternCall != zc::none && b == 0) {
+      // The spawn entry block has no MIR statement counterpart for the
+      // synthesized thunk-address materialization: its only LIR statement is a
+      // FunctionSymbolAddr into the synthesized pointer slot, followed by the
+      // ExternCall terminator. The continuation block uses the generic path.
+      const auto& task = ZC_ASSERT_NONNULL(taskSpawnExternCall);
+      const auto& spawn = mirBlock.terminator.taskSpawnValue();
+      const auto statements = lirBlock.statements();
+      const Terminator& terminator = lirBlock.terminator();
+      if (statements.size() != 1 || statements[0].kind() != StatementKind::FunctionSymbolAddr ||
+          statements[0].destinationOrdinal() != task.thunkSlotOrdinal ||
+          statements[0].functionSymbolOrdinal() != 2) {
+        return fault(TranslationFaultKind::EffectMismatch, functionIndex, b + 1, b + 1);
+      }
+      if (terminator.kind() != TerminatorKind::ExternCall ||
+          terminator.externSymbol() != "__zom_task_spawn"_zc) {
+        return fault(TranslationFaultKind::ExternCallContractMismatch, functionIndex, b + 1, b + 1);
+      }
+      if (terminator.callArguments().size() != 2 || terminator.callArguments()[0].isConstant() ||
+          terminator.callArguments()[0].localOrdinal() != task.thunkSlotOrdinal ||
+          terminator.callDestinationOrdinal() != task.handleOrdinal ||
+          terminator.callNormalTarget().ordinal() != spawn.normalTarget.ordinal()) {
+        return fault(TranslationFaultKind::PlaceMappingMismatch, functionIndex, b + 1, b + 1);
+      }
+      continue;
+    }
 
     if (rawDereferenceRead != zc::none || rawPointerWriteRead != zc::none) {
       // The raw-pointer shapes have no lockstep statement mapping: the unsafe
@@ -2984,12 +3076,13 @@ zc::Maybe<TranslationFinding> validatePair(uint32_t functionIndex, const MirFunc
           return fault(TranslationFaultKind::EffectMismatch, functionIndex, b + 1, b + 1);
         }
         break;
-      case mir::MirTerminatorKind::TaskSpawn:
-        // The spawn ExternCall needs the entry-thunk function-address slot,
-        // which the MIR->LIR lowering materializes in Stage D of this slice
-        // together with its synthesized-slot validation branch. Until then no
-        // LIR ExternCall can satisfy the spawn contract.
+      case mir::MirTerminatorKind::TaskSpawn: {
+        // The module-level spawn lowerer validates its entry block through the
+        // task-spawn bypass above, so reaching this arm means a spawn was
+        // presented without that synthesized-slot shape. Reject it rather than
+        // silently accept an unmaterialized thunk address.
         return fault(TranslationFaultKind::ExternCallContractMismatch, functionIndex, b + 1, b + 1);
+      }
       case mir::MirTerminatorKind::TaskJoin: {
         const auto& join = mirBlock.terminator.taskJoinValue();
         if (lirTerminator.kind() != TerminatorKind::ExternCall) {
