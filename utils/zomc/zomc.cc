@@ -2513,6 +2513,26 @@ private:
     }
     zc::Array<zc::byte> entryBytes = ZC_REQUIRE_NONNULL(zc::mv(entryBytesMaybe));
     zc::Array<zc::byte> linkerBytes = ZC_REQUIRE_NONNULL(zc::mv(linkerBytesMaybe));
+    // The freestanding task runtime is linked only when the build exposed its
+    // object path. A non-task program keeps its original two-object link plan
+    // byte-for-byte; a task-bearing program additionally links this object and
+    // requires its two __zom_ runtime symbols. The object is bundled into the
+    // compiler and extracted into the run root, so it joins objectRecords as an
+    // ObjectArtifact exactly like the entry object: the verifier's
+    // RuntimeObject channel is restricted to sysroot-resident inputs and cannot
+    // address a run-root file. The inspection profile still enforces the runtime
+    // ABI through the required-symbol and unresolved-domain checks.
+#if defined(ZOM_RUNTIME_TASK_OBJECT)
+    auto taskBytesMaybe = readAbsoluteBytes(ZOM_RUNTIME_TASK_OBJECT ""_zc);
+    if (taskBytesMaybe == zc::none) {
+      return zc::str("Native task runtime bytes are unavailable.");
+    }
+    zc::Array<zc::byte> taskBytes = ZC_REQUIRE_NONNULL(zc::mv(taskBytesMaybe));
+    auto taskDigest = identity::sha256(taskBytes.asPtr());
+    if (taskDigest == zc::none) {
+      return zc::str("Native task artifact digest computation failed.");
+    }
+#endif
     auto moduleDigest = identity::sha256(moduleObject.asPtr());
     auto entryDigest = identity::sha256(entryBytes.asPtr());
     auto linkerDigest = identity::sha256(linkerBytes.asPtr());
@@ -2531,6 +2551,10 @@ private:
         ->writeAll(moduleObject.asPtr());
     runDirectory->openFile(zc::Path("entry.o"_zc), zc::WriteMode::CREATE)
         ->writeAll(entryBytes.asPtr());
+#if defined(ZOM_RUNTIME_TASK_OBJECT)
+    runDirectory->openFile(zc::Path("task.o"_zc), zc::WriteMode::CREATE)
+        ->writeAll(taskBytes.asPtr());
+#endif
 
     const auto host = hostTargetConfiguration();
     zc::Vector<ir::CanonicalTargetFeature> backendFeatures;
@@ -2548,14 +2572,32 @@ private:
         linkerBytes.size(), zc::Array<ir::LinkInputRecord>(), zc::Array<ir::LinkInputRecord>());
     if (closure == zc::none) return zc::str("Host linker closure verification failed.");
 
-    auto objectRecords = zc::heapArrayBuilder<ir::LinkInputRecord>(2);
+    auto objectRecords = zc::heapArrayBuilder<ir::LinkInputRecord>(
+#if defined(ZOM_RUNTIME_TASK_OBJECT)
+        3
+#else
+        2
+#endif
+    );
     objectRecords.add(ZC_REQUIRE_NONNULL(
         ir::LinkInputRecord::make(zc::str(runRoot, "/entry.o"), ir::LinkInputRole::ObjectArtifact,
                                   ZC_REQUIRE_NONNULL(entryDigest), entryBytes.size())));
     objectRecords.add(ZC_REQUIRE_NONNULL(
         ir::LinkInputRecord::make(zc::str(runRoot, "/module.o"), ir::LinkInputRole::ObjectArtifact,
                                   ZC_REQUIRE_NONNULL(moduleDigest), moduleObject.size())));
+#if defined(ZOM_RUNTIME_TASK_OBJECT)
+    objectRecords.add(ZC_REQUIRE_NONNULL(
+        ir::LinkInputRecord::make(zc::str(runRoot, "/task.o"), ir::LinkInputRole::ObjectArtifact,
+                                  ZC_REQUIRE_NONNULL(taskDigest), taskBytes.size())));
+    // Strict ascending order required by the inspection profile: join before
+    // spawn. These are the only symbols the freestanding task object exports.
+    auto runtimeSymbolBuilder = zc::heapArrayBuilder<zc::String>(2);
+    runtimeSymbolBuilder.add(zc::heapString("__zom_task_join"));
+    runtimeSymbolBuilder.add(zc::heapString("__zom_task_spawn"));
+    zc::Array<zc::String> runtimeSymbols = runtimeSymbolBuilder.finish();
+#else
     zc::Array<zc::String> runtimeSymbols;
+#endif
     auto inspection =
         ir::ExecutableInspectionProfile::make(ir::ObjectFormat::Elf, ir::ExecutableMachine::X86_64,
                                               64, zc::mv(runtimeSymbols), zc::str("__zom_"));
