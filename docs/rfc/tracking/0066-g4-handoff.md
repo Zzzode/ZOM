@@ -318,6 +318,53 @@ atomic Conventional Commit. The full gate runs once at the G4 boundary.
   taught the new terminators.
 - LIR builder/verifier ztests; fault ordinal space extends without collision.
 
+#### G4-3 implementation record (landed)
+
+- `TerminatorKind::ExternCall = 0x0c` and a `FunctionLinkage` enum
+  (External default, Internal for the future entry thunk) are added.
+  `Terminator::externCall` carries a terminator-local runtime symbol string,
+  a destination ordinal, bounded argument operands, and explicit return and
+  parameter carriers, reusing the existing Call/IndirectCall field layout
+  plus one `zc::String` field. `Function` gains a `linkage` accessor and a
+  `withLinkage` mover; `withSymbol` now preserves linkage.
+- LIR verifier: `ExternSymbolNotInRuntimeDomain = 0x13` rejects an empty
+  symbol or one outside the `__zom_` domain (`startsWith("__zom_")`), with
+  explicit arms in all three terminator switches (declared target,
+  reachability, arity/carrier). ExternCall reuses `DanglingBlockTarget`,
+  `CarrierMismatch`, and `TerminatorArity` for its other contracts.
+- Translation validator: `ExternCallContractMismatch = 0x0a`. TaskJoin has a
+  full bijection arm (fixed `__zom_task_join` symbol, one Move handle slot,
+  destination slot, normal edge). TaskSpawn stays fail-closed with the new
+  fault pending the module-level spawn lowerer (see fork below).
+- MIR->LIR: the general scalar translator lowers TaskJoin to ExternCall with
+  no synthesized slot (the handle and answer are both declared MIR locals, so
+  the dense one-to-one slot correspondence is preserved). TaskSpawn is not
+  reachable from the single-function translator and keeps returning none.
+- LLVM minimal read-side adaptation only: the exhaustive terminator switch
+  gains an `ExternCall` `ZC_UNREACHABLE` arm; the supported-shape gate already
+  rejects ExternCall functions before body emission. No lazy extern, thunk,
+  or link work (all G4-4).
+- Tests: ExternCall construction/cap and linkage module tests; five LIR
+  structural-verifier tests (accept plus empty symbol, foreign-domain symbol,
+  arity, and dangling target); three translation tests (TaskJoin accept,
+  wrong-symbol contract fault, and a general-scalar end-to-end lowering that
+  passes both verifiers). All seven LIR binaries green.
+
+#### G4-3 open fork: TaskSpawn needs a module-level lowerer
+
+The MIR `TaskSpawn.entry` is a `MirCallableIdentity` for the thunk, not an
+operand, and there is no MIR local holding the thunk address. Emitting the
+runtime call therefore needs (a) a synthesized LIR pointer slot (the
+translator already has named synthesized-slot shape branches such as
+`receiverFieldRead`, but no generic one), (b) a `FunctionSymbolAddr`
+statement resolving the thunk's module-local function ordinal, which requires
+a multi-function module lowerer rather than the single-function general
+scalar translator, and (c) a production dispatch entry in `utils/zomc`.
+That crosses the D-376 boundary (only `compiler/backend/llvm` may be touched
+outside LIR, minimally), so it is reported rather than implemented. The
+fail-closed path is clean and tested: the MIR->LIR default returns none and
+the translation validator faults TaskSpawn as `ExternCallContractMismatch`.
+
 ### G4-4 LLVM lazy extern, entry thunk, link registration, NonScalarCarrier, native
 
 - LLVM: add the lazy extern declaration via `getOrInsertFunction`

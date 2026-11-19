@@ -22,6 +22,15 @@ namespace {
 
 constexpr uint32_t kFunctionLevel = 0;
 
+/// \brief The ELF raw-symbol prefix of the ZOM freestanding runtime ABI. An
+/// ExternCall may only name a runtime symbol in this domain; an empty symbol
+/// or any other prefix is rejected.
+constexpr zc::StringPtr kRuntimeReferenceDomain = "__zom_"_zc;
+
+bool isRuntimeDomainSymbol(zc::StringPtr symbol) noexcept {
+  return symbol.startsWith(kRuntimeReferenceDomain);
+}
+
 LirVerificationFinding fault(LirVerificationFaultKind kind, uint32_t functionIndex,
                              uint32_t blockOrdinal = kFunctionLevel,
                              uint32_t statementIndex = kFunctionLevel) noexcept {
@@ -118,6 +127,12 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
                          block.id().ordinal());
           }
           break;
+        case TerminatorKind::ExternCall:
+          if (!targetDeclared(terminator.callNormalTarget())) {
+            return fault(LirVerificationFaultKind::DanglingBlockTarget, functionIndex,
+                         block.id().ordinal());
+          }
+          break;
         case TerminatorKind::ReturnInteger:
         case TerminatorKind::ReturnFloat:
         case TerminatorKind::ReturnLocal:
@@ -160,6 +175,9 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
             mark(terminator.callNormalTarget());
             break;
           case TerminatorKind::IndirectCall:
+            mark(terminator.callNormalTarget());
+            break;
+          case TerminatorKind::ExternCall:
             mark(terminator.callNormalTarget());
             break;
           case TerminatorKind::ReturnInteger:
@@ -684,6 +702,47 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
             if (!argument.isConstant()) {
               auto slotFinding = requireSlot(argument.localOrdinal(), blockOrdinal, kFunctionLevel);
               if (slotFinding != zc::none) return slotFinding;
+              if (*declaredSlotCarrier(function, argument.localOrdinal()) != paramCarriers[a]) {
+                return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                             blockOrdinal);
+              }
+              continue;
+            }
+            if (argument.constantCarrier() != paramCarriers[a]) {
+              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal);
+            }
+          }
+          break;
+        }
+        case TerminatorKind::ExternCall: {
+          // The symbol must name a freestanding runtime entry in the `__zom_`
+          // domain; an empty or foreign symbol cannot be linked by the runtime.
+          if (!isRuntimeDomainSymbol(terminator.externSymbol())) {
+            return fault(LirVerificationFaultKind::ExternSymbolNotInRuntimeDomain, functionIndex,
+                         blockOrdinal);
+          }
+          // The destination slot must exist and carry the external callee's
+          // explicit return carrier.
+          const uint32_t destinationOrdinal = terminator.callDestinationOrdinal();
+          auto destinationSlotFinding =
+              requireSlot(destinationOrdinal, blockOrdinal, kFunctionLevel);
+          if (destinationSlotFinding != zc::none) { return destinationSlotFinding; }
+          if (*declaredSlotCarrier(function, destinationOrdinal) !=
+              terminator.externReturnCarrier()) {
+            return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal);
+          }
+          // Argument count and each argument carrier must match the explicit
+          // parameter carriers of the external ABI.
+          const auto arguments = terminator.callArguments();
+          const auto paramCarriers = terminator.externParameterCarriers();
+          if (arguments.size() != paramCarriers.size()) {
+            return fault(LirVerificationFaultKind::TerminatorArity, functionIndex, blockOrdinal);
+          }
+          for (uint32_t a = 0; a < arguments.size(); ++a) {
+            const Operand& argument = arguments[a];
+            if (!argument.isConstant()) {
+              auto slotFinding = requireSlot(argument.localOrdinal(), blockOrdinal, kFunctionLevel);
+              if (slotFinding != zc::none) { return slotFinding; }
               if (*declaredSlotCarrier(function, argument.localOrdinal()) != paramCarriers[a]) {
                 return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
                              blockOrdinal);

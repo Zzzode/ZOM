@@ -69,6 +69,9 @@ enum class LirVerificationFaultKind : uint8_t {
   /// A FunctionSymbolAddr statement indexes a function outside the module
   /// range.
   FunctionSymbolOrdinalOutOfRange = 0x12,
+  /// An ExternCall terminator carries an empty symbol or one outside the
+  /// `__zom_` freestanding runtime domain.
+  ExternSymbolNotInRuntimeDomain = 0x13,
 };
 
 /// \brief One immutable structural verification finding.

@@ -22,6 +22,8 @@
 #include "compiler/ir/ir-identity.h"
 #include "compiler/lir/lir-module.h"
 #include "compiler/lir/lir-store.h"
+#include "compiler/lir/mir-to-lir.h"
+#include "compiler/lir/verify/lir-verifier.h"
 #include "compiler/lir/verify/translation-validator.h"
 #include "compiler/mir/built-mir.h"
 #include "compiler/type/semantic-type-data.h"
@@ -1484,6 +1486,176 @@ ZC_TEST("Translation validator accepts a folded float constant return") {
   auto wrongKind = TranslationValidator::validate(floatScalarMir(owner, f64, bits), integerModule,
                                                   types.semanticTypes());
   ZC_REQUIRE(wrongKind != zc::none);
+}
+
+// RFC 0066 G4-3: the two-block task-join MIR shape. Parameter#1 is the i64
+// handle moved by the TaskJoin terminator, local#2 the i64 answer initialized
+// on the normal edge; block 2 returns it.
+mir::MirFunction taskJoinMir(identity::DefId owner, identity::SemanticTypeId i64) {
+  zc::Vector<mir::MirSourceScope> scopes;
+  zc::Maybe<mir::MirSourceScopeId> noParent;
+  scopes.add(mir::MirSourceScope{mirScope(1), zc::mv(noParent), span()});
+  zc::Vector<mir::MirLocalDeclaration> locals;
+  locals.add(mir::MirLocalDeclaration{mirLocal(1), mir::MirLocalKind::Parameter, i64, mirScope(1),
+                                      span()});
+  locals.add(mir::MirLocalDeclaration{mirLocal(2), mir::MirLocalKind::UserLocal, i64, mirScope(1),
+                                      span()});
+  zc::Vector<mir::MirStatement> entryStatements;
+  entryStatements.add(mir::MirStatement::storageLive(mirLocal(2), span()));
+  auto join = mir::MirTerminator::taskJoin(mir::MirOperand::move(place(mirLocal(1), i64)),
+                                           place(mirLocal(2), i64), mirBlock(2), span());
+  zc::Vector<mir::MirBasicBlock> blocks;
+  blocks.add(mir::MirBasicBlock{mirBlock(1), mirScope(1), zc::mv(entryStatements), zc::mv(join)});
+  zc::Vector<mir::MirStatement> continuationStatements;
+  auto ret =
+      mir::MirTerminator::returnValue(mir::MirOperand::move(place(mirLocal(2), i64)), span());
+  blocks.add(
+      mir::MirBasicBlock{mirBlock(2), mirScope(1), zc::mv(continuationStatements), zc::mv(ret)});
+  return mir::MirFunction{owner,
+                          mir::MirFunctionKind::Function,
+                          identity::DefinitionKind::Function,
+                          i64,
+                          span(),
+                          zc::mv(scopes),
+                          zc::mv(locals),
+                          zc::mv(blocks)};
+}
+
+// The LIR counterpart: one i64 parameter slot, one i64 answer local, and an
+// ExternCall terminator naming the join runtime symbol. `symbol` is varied so
+// the contract-mismatch fault is reachable.
+Module taskJoinExternCallLir(identity::DefId owner, zc::String&& symbol) {
+  const ValueType i64Carrier = ZC_REQUIRE_NONNULL(ValueType::integer(IntegerBitWidth::Bit64));
+  zc::Vector<Local> parameters;
+  parameters.add(Local(1, i64Carrier));
+  zc::Vector<Local> lirLocals;
+  lirLocals.add(Local(2, i64Carrier));
+  zc::Vector<BasicBlock> blocks;
+  zc::Vector<Operand> arguments;
+  arguments.add(Operand::localUse(1));
+  zc::Vector<ValueType> parameterCarriers;
+  parameterCarriers.add(i64Carrier);
+  auto externCall =
+      Terminator::externCall(zc::mv(symbol), /*destinationOrdinal=*/2, zc::mv(arguments),
+                             i64Carrier, zc::mv(parameterCarriers), lirBlock(2));
+  blocks.add(
+      BasicBlock(lirBlock(1), zc::Vector<Statement>(), ZC_ASSERT_NONNULL(zc::mv(externCall))));
+  blocks.add(BasicBlock(lirBlock(2), zc::Vector<Statement>(), Terminator::returnLocal(2)));
+  zc::Vector<Function> functions;
+  functions.add(Function(owner, zc::heapString("zom.task_join_owner"), i64Carrier,
+                         zc::mv(parameters), zc::mv(lirLocals), zc::mv(blocks)));
+  return Module(zc::mv(functions));
+}
+
+ZC_TEST("Translation validator accepts a task join lowering to a runtime extern call") {
+  TestSemanticTypeContext types;
+  const auto i64 = types.internPrimitive(type::semantic::PrimitiveKind::I64);
+  const auto owner = testDefinition(0);
+  auto module = taskJoinExternCallLir(owner, zc::heapString("__zom_task_join"));
+  ZC_EXPECT(TranslationValidator::validate(taskJoinMir(owner, i64), module,
+                                           types.semanticTypes()) == zc::none);
+}
+
+ZC_TEST("Translation validator rejects a task join extern call with the wrong runtime symbol") {
+  TestSemanticTypeContext types;
+  const auto i64 = types.internPrimitive(type::semantic::PrimitiveKind::I64);
+  const auto owner = testDefinition(0);
+  auto module = taskJoinExternCallLir(owner, zc::heapString("__zom_task_spawn"));
+  auto finding =
+      TranslationValidator::validate(taskJoinMir(owner, i64), module, types.semanticTypes());
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == TranslationFaultKind::ExternCallContractMismatch);
+}
+
+// RFC 0066 G4-3: the general scalar MIR->LIR translator lowers the two-block
+// task-join MIR into an ExternCall terminator, preserves the one-to-one slot
+// correspondence, and the result passes both structural and translation
+// verification without any synthesized slot.
+ZC_TEST("General scalar lowering emits a verified task join extern call") {
+  TestSemanticTypeContext types;
+  const auto i64 = types.internPrimitive(type::semantic::PrimitiveKind::I64);
+  const auto owner = testDefinition(0);
+  auto mir = taskJoinMir(owner, i64);
+  auto lowered = MirToLirLowering::lowerGeneralScalarFunction(mir, types.semanticTypes());
+  ZC_REQUIRE(lowered != zc::none);
+  const auto& module = ZC_REQUIRE_NONNULL(lowered);
+  ZC_EXPECT(LirStructuralVerifier::verify(module) == zc::none);
+  ZC_REQUIRE(module.functions().size() == 1);
+  const auto& function = module.functions()[0];
+  ZC_REQUIRE(function.blocks().size() == 2);
+  ZC_EXPECT(function.blocks()[0].terminator().kind() == TerminatorKind::ExternCall);
+  const auto& externCall = function.blocks()[0].terminator();
+  ZC_EXPECT(externCall.externSymbol() == "__zom_task_join"_zc);
+  ZC_EXPECT(externCall.callArguments().size() == 1);
+  ZC_EXPECT(externCall.callDestinationOrdinal() == 2);
+  ZC_EXPECT(TranslationValidator::validate(mir, module, types.semanticTypes()) == zc::none);
+}
+
+// RFC 0066 G4-3 open fork: task spawn needs a module-level lowerer to
+// materialize the entry-thunk function address (a synthesized pointer slot and
+// a module-local function ordinal). The single-function general scalar
+// translator declines it rather than inventing a slot, and the translation
+// validator independently faults any ExternCall presented for a spawn. This
+// pins both fail-closed rails until the G4-4 entry-thunk slice.
+ZC_TEST("Task spawn stays fail closed until the module-level thunk lowering lands") {
+  TestSemanticTypeContext types;
+  const auto i64 = types.internPrimitive(type::semantic::PrimitiveKind::I64);
+  const auto owner = testDefinition(0);
+  const auto entry = testDefinition(3);
+  zc::Vector<mir::MirSourceScope> scopes;
+  zc::Maybe<mir::MirSourceScopeId> noParent;
+  scopes.add(mir::MirSourceScope{mirScope(1), zc::mv(noParent), span()});
+  zc::Vector<mir::MirLocalDeclaration> locals;
+  locals.add(mir::MirLocalDeclaration{mirLocal(1), mir::MirLocalKind::UserLocal, i64, mirScope(1),
+                                      span()});
+  zc::Vector<mir::MirStatement> entryStatements;
+  entryStatements.add(mir::MirStatement::storageLive(mirLocal(1), span()));
+  auto spawn = mir::MirTerminator::taskSpawn(mir::MirCallableIdentity::source(entry),
+                                             mir::MirOperand::constant(i64, integerConstant(21)),
+                                             place(mirLocal(1), i64), mirBlock(2), span());
+  zc::Vector<mir::MirBasicBlock> blocks;
+  blocks.add(mir::MirBasicBlock{mirBlock(1), mirScope(1), zc::mv(entryStatements), zc::mv(spawn)});
+  zc::Vector<mir::MirStatement> continuationStatements;
+  auto ret = mir::MirTerminator::returnVoid(span());
+  blocks.add(
+      mir::MirBasicBlock{mirBlock(2), mirScope(1), zc::mv(continuationStatements), zc::mv(ret)});
+  mir::MirFunction spawnMir{owner,
+                            mir::MirFunctionKind::Function,
+                            identity::DefinitionKind::Function,
+                            i64,
+                            span(),
+                            zc::mv(scopes),
+                            zc::mv(locals),
+                            zc::mv(blocks)};
+
+  // The single-function general scalar translator declines the spawn shape.
+  ZC_EXPECT(MirToLirLowering::lowerGeneralScalarFunction(spawnMir, types.semanticTypes()) ==
+            zc::none);
+  // Present an ExternCall LIR module whose slots match the spawn MIR (one i64
+  // body local, no parameters) so validation reaches the terminator
+  // bijection; the dedicated spawn arm still rejects the contract until the
+  // module-level thunk lowerer exists.
+  const ValueType i64Carrier = ZC_REQUIRE_NONNULL(ValueType::integer(IntegerBitWidth::Bit64));
+  zc::Vector<Local> noParameters;
+  zc::Vector<Local> spawnLocals;
+  spawnLocals.add(Local(1, i64Carrier));
+  zc::Vector<Operand> arguments;
+  arguments.add(Operand::localUse(1));
+  zc::Vector<ValueType> parameterCarriers;
+  parameterCarriers.add(i64Carrier);
+  auto externCall = Terminator::externCall(zc::heapString("__zom_task_spawn"), 1, zc::mv(arguments),
+                                           i64Carrier, zc::mv(parameterCarriers), lirBlock(2));
+  zc::Vector<BasicBlock> lirBlocks;
+  lirBlocks.add(
+      BasicBlock(lirBlock(1), zc::Vector<Statement>(), ZC_ASSERT_NONNULL(zc::mv(externCall))));
+  lirBlocks.add(BasicBlock(lirBlock(2), zc::Vector<Statement>(), Terminator::returnVoid()));
+  zc::Vector<Function> functions;
+  functions.add(Function(owner, zc::heapString("zom.task_spawn_owner"), i64Carrier,
+                         zc::mv(noParameters), zc::mv(spawnLocals), zc::mv(lirBlocks)));
+  Module spawnLir(zc::mv(functions));
+  auto finding = TranslationValidator::validate(spawnMir, spawnLir, types.semanticTypes());
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == TranslationFaultKind::ExternCallContractMismatch);
 }
 
 }  // namespace

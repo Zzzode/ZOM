@@ -23,6 +23,7 @@
 
 #include "compiler/hir/hir-module.h"
 #include "compiler/lir/lir-store.h"
+#include "tests/unittests/compiler/test-semantic-identities.h"
 #include "zc/core/vector.h"
 #include "zc/ztest/test.h"
 
@@ -205,6 +206,67 @@ ZC_TEST("LIR call terminator factory admits the cap and rejects an over-cap vect
     overCap.add(Operand::localUse(index + 1));
   }
   ZC_EXPECT(Terminator::callFunction(1, 2, zc::mv(overCap), LirBlockId()) == zc::none);
+}
+
+// RFC 0066 G4-3: an ExternCall terminator names a freestanding runtime symbol,
+// stores its integer result into a destination slot, passes bounded argument
+// operands with explicit parameter/return carriers, and branches to a normal
+// target. It is the LIR counterpart of the MIR TaskSpawn/TaskJoin terminators.
+ZC_TEST("LIR extern call terminator preserves its symbol arguments carriers and target") {
+  auto i64 = ValueType::integer(IntegerBitWidth::Bit64);
+  ZC_REQUIRE(i64 != zc::none);
+  zc::Vector<ValueType> parameterCarriers;
+  parameterCarriers.add(ZC_REQUIRE_NONNULL(i64));
+  zc::Vector<Operand> arguments;
+  arguments.add(Operand::localUse(1));
+  auto target = LirBlockId::fromOrdinal(2);
+  ZC_REQUIRE(target != zc::none);
+  auto terminator = Terminator::externCall(
+      zc::heapString("__zom_task_join"), /*destinationOrdinal=*/2, zc::mv(arguments),
+      ZC_REQUIRE_NONNULL(i64), zc::mv(parameterCarriers), ZC_REQUIRE_NONNULL(target));
+  ZC_REQUIRE(terminator != zc::none);
+  const auto& externCall = ZC_REQUIRE_NONNULL(terminator);
+  ZC_EXPECT(externCall.kind() == TerminatorKind::ExternCall);
+  ZC_EXPECT(externCall.externSymbol() == "__zom_task_join"_zc);
+  ZC_EXPECT(externCall.callDestinationOrdinal() == 2);
+  ZC_EXPECT(externCall.callNormalTarget() == ZC_REQUIRE_NONNULL(target));
+  ZC_EXPECT(externCall.callArguments().size() == 1);
+  ZC_EXPECT(externCall.externReturnCarrier() == ZC_REQUIRE_NONNULL(i64));
+  ZC_EXPECT(externCall.externParameterCarriers().size() == 1);
+  ZC_EXPECT(externCall.externParameterCarriers()[0] == ZC_REQUIRE_NONNULL(i64));
+}
+
+// The extern call factory enforces the same argument cap as the call families
+// so no terminator can describe an unbounded extern argument list.
+ZC_TEST("LIR extern call terminator factory rejects an over-cap argument vector") {
+  auto i64 = ValueType::integer(IntegerBitWidth::Bit64);
+  ZC_REQUIRE(i64 != zc::none);
+  zc::Vector<ValueType> parameterCarriers;
+  zc::Vector<Operand> overCap;
+  for (uint32_t index = 0; index < kMaxCallArguments + 1; ++index) {
+    overCap.add(Operand::localUse(index + 1));
+    parameterCarriers.add(ZC_REQUIRE_NONNULL(i64));
+  }
+  ZC_EXPECT(Terminator::externCall(zc::heapString("__zom_task_spawn"), 1, zc::mv(overCap),
+                                   ZC_REQUIRE_NONNULL(i64), zc::mv(parameterCarriers),
+                                   LirBlockId()) == zc::none);
+}
+
+// Every LIR function is external by construction today. The linkage field
+// exists so the G4-4 LLVM extern emission can read it; until then a function
+// stays External and the builder moves to Internal without changing anything
+// else.
+ZC_TEST("LIR function linkage defaults to external and moves to internal") {
+  auto entryId = LirBlockId::fromOrdinal(1);
+  ZC_REQUIRE(entryId != zc::none);
+  zc::Vector<BasicBlock> blocks;
+  blocks.add(BasicBlock(ZC_REQUIRE_NONNULL(entryId), Terminator::returnVoid()));
+  Function function(tests::testDefinition(0), zc::heapString("zom.task_owner"), ValueType::unit(),
+                    zc::mv(blocks));
+  ZC_EXPECT(function.linkage() == FunctionLinkage::External);
+  auto internal = zc::mv(function).withLinkage(FunctionLinkage::Internal);
+  ZC_EXPECT(internal.linkage() == FunctionLinkage::Internal);
+  ZC_EXPECT(internal.symbolName() == "zom.task_owner"_zc);
 }
 
 }  // namespace
