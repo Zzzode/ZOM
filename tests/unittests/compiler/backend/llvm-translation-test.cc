@@ -4504,5 +4504,57 @@ ZC_TEST("Code pointer call lowering fails closed when the address names another 
                 caller, callee, typeContext.semanticTypes()) == zc::none);
 }
 
+// RFC 0066 G4-4: a two-block LIR function whose entry is an ExternCall to the
+// task-join runtime entry. The lazy extern declaration must appear in the
+// verified module and the call stores the i64 result before branching.
+lir::Module buildTaskJoinExternCallModule() {
+  auto i64Maybe = lir::ValueType::integer(lir::IntegerBitWidth::Bit64);
+  ZC_REQUIRE(i64Maybe != zc::none);
+  const auto i64 = ZC_REQUIRE_NONNULL(i64Maybe);
+
+  zc::Vector<lir::Local> parameters;
+  parameters.add(lir::Local(1, i64));
+  zc::Vector<lir::Local> locals;
+  locals.add(lir::Local(2, i64));
+
+  zc::Vector<lir::Operand> arguments;
+  arguments.add(lir::Operand::localUse(1));
+  zc::Vector<lir::ValueType> parameterCarriers;
+  parameterCarriers.add(i64);
+  auto block2 = lir::LirBlockId::fromOrdinal(2);
+  ZC_REQUIRE(block2 != zc::none);
+  auto externCall = lir::Terminator::externCall(
+      zc::heapString("__zom_task_join"), /*destinationOrdinal=*/2, zc::mv(arguments), i64,
+      zc::mv(parameterCarriers), ZC_REQUIRE_NONNULL(block2));
+  ZC_REQUIRE(externCall != zc::none);
+
+  auto block1 = lir::LirBlockId::fromOrdinal(1);
+  ZC_REQUIRE(block1 != zc::none);
+  zc::Vector<lir::BasicBlock> blocks;
+  blocks.add(lir::BasicBlock(ZC_REQUIRE_NONNULL(block1), ZC_ASSERT_NONNULL(zc::mv(externCall))));
+  blocks.add(lir::BasicBlock(ZC_REQUIRE_NONNULL(block2), lir::Terminator::returnLocal(2)));
+
+  zc::Vector<lir::Function> functions;
+  functions.add(lir::Function(tests::testDefinition(71), zc::heapString("zom.task_join_owner"), i64,
+                              zc::mv(parameters), zc::mv(locals), zc::mv(blocks)));
+  return lir::Module(zc::mv(functions));
+}
+
+ZC_TEST("Extern call emits a lazy runtime declaration and a verified call") {
+  auto module = buildTaskJoinExternCallModule();
+  ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
+
+  LlvmTranslator translator;
+  auto result = translator.translate(module);
+  ZC_EXPECT(result.verified());
+  if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
+
+  const auto ir = result.textualIr();
+  // The freestanding runtime entry is declared, not defined, with the i64 ABI.
+  ZC_EXPECT(ir.contains("declare i64 @__zom_task_join(i64)"_zc));
+  // The block invokes it and branches to the continuation.
+  ZC_EXPECT(ir.contains("call i64 @__zom_task_join(i64"_zc));
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::backend::llvm

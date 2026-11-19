@@ -191,7 +191,9 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
     if (candidateBlocks.size() < 2) { return false; }
     const auto entryKind = candidateBlocks[0].terminator().kind();
     return entryKind == lir::TerminatorKind::CondBranch || entryKind == lir::TerminatorKind::Goto ||
-           entryKind == lir::TerminatorKind::Call || entryKind == lir::TerminatorKind::IndirectCall;
+           entryKind == lir::TerminatorKind::Call ||
+           entryKind == lir::TerminatorKind::IndirectCall ||
+           entryKind == lir::TerminatorKind::ExternCall;
   };
   for (const auto& candidate : functions) {
     if (!isSupportedShape(candidate)) {
@@ -331,6 +333,31 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
   }
 
   // 4. Emit each function body.
+  //
+  // Lazily-declared freestanding runtime externs, deduplicated by symbol. An
+  // ExternCall terminator resolves its runtime entry here on first use rather
+  // than pre-declaring every possible runtime symbol.
+  zc::Vector<zc::String> externSymbolNames;
+  zc::Vector<::llvm::Function*> externFunctions;
+  auto externFunctionFor = [&](const lir::Terminator& terminator) -> ::llvm::Function* {
+    const zc::StringPtr symbol = terminator.externSymbol();
+    for (size_t index = 0; index < externSymbolNames.size(); ++index) {
+      if (externSymbolNames[index] == symbol) { return externFunctions[index]; }
+    }
+    zc::Vector<::llvm::Type*> paramTypes;
+    for (const auto& carrier : terminator.externParameterCarriers()) {
+      paramTypes.add(llvmType(*context, carrier));
+    }
+    ::llvm::ArrayRef<::llvm::Type*> paramTypeRef(paramTypes.begin(), paramTypes.size());
+    ::llvm::FunctionType* functionType = ::llvm::FunctionType::get(
+        llvmType(*context, terminator.externReturnCarrier()), paramTypeRef,
+        /*isVarArg=*/false);
+    auto* externFunction = ::llvm::Function::Create(
+        functionType, ::llvm::GlobalValue::ExternalLinkage, symbol.cStr(), llvmModule.get());
+    externSymbolNames.add(zc::heapString(symbol));
+    externFunctions.add(externFunction);
+    return externFunction;
+  };
   for (size_t functionIndex = 0; functionIndex < functions.size(); ++functionIndex) {
     const auto& function = functions[functionIndex];
     ::llvm::Function* llvmFunction = llvmFunctions[functionIndex];
@@ -827,13 +854,24 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
           new ::llvm::UnreachableInst(*context, target);
           break;
         }
-        case lir::TerminatorKind::ExternCall:
-          // RFC 0066 G4-3 represents the runtime call in LIR but leaves lazy
-          // extern declaration and emission to G4-4. The supported-shape gate
-          // rejects a function carrying an ExternCall before body emission, so
-          // this arm is unreachable and exists only to keep the terminator
-          // switch exhaustive over the closed LIR terminator algebra.
-          ZC_UNREACHABLE;
+        case lir::TerminatorKind::ExternCall: {
+          // Invoke a lazily-declared freestanding runtime entry, store its
+          // integer result into the destination slot, then branch to the
+          // normal target. The symbol and carriers are LIR-verified, so the
+          // emitted FunctionType matches the runtime ABI.
+          ::llvm::Function* externFunction = externFunctionFor(terminator);
+          zc::Vector<::llvm::Value*> callArgs;
+          for (const auto& argument : terminator.callArguments()) {
+            callArgs.add(loadOperand(argument, target));
+          }
+          ::llvm::ArrayRef<::llvm::Value*> callArgsRef(callArgs.begin(), callArgs.size());
+          auto* callResult = ::llvm::CallInst::Create(
+              externFunction->getFunctionType(), externFunction, callArgsRef, "extcall", target);
+          auto* destination = slotFor(terminator.callDestinationOrdinal());
+          new ::llvm::StoreInst(callResult, destination, /*isVolatile=*/false, target);
+          ::llvm::BranchInst::Create(blockFor(terminator.callNormalTarget()), target);
+          break;
+        }
       }
     }
   }
