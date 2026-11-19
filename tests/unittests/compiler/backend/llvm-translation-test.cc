@@ -4556,5 +4556,80 @@ ZC_TEST("Extern call emits a lazy runtime declaration and a verified call") {
   ZC_EXPECT(ir.contains("call i64 @__zom_task_join(i64"_zc));
 }
 
+// RFC 0066 G4-4: the two-function task-spawn module. The caller materializes
+// the thunk (function 2) address into a synthesized pointer slot and invokes
+// the runtime spawn entry with [thunk pointer, constant argument]; the thunk
+// is an ordinary i64 identity function.
+lir::Module buildTaskSpawnModule() {
+  auto i64Maybe = lir::ValueType::integer(lir::IntegerBitWidth::Bit64);
+  ZC_REQUIRE(i64Maybe != zc::none);
+  const auto i64 = ZC_REQUIRE_NONNULL(i64Maybe);
+  const auto pointerCarrier = lir::ValueType::pointer(0);
+  auto block1 = lir::LirBlockId::fromOrdinal(1);
+  auto block2 = lir::LirBlockId::fromOrdinal(2);
+  ZC_REQUIRE(block1 != zc::none && block2 != zc::none);
+  auto twentyOne = lir::IntegerConstant::from(i64, 21);
+  ZC_REQUIRE(twentyOne != zc::none);
+
+  zc::Vector<lir::Function> functions;
+  {
+    // Caller: local 1 is the i64 handle, local 2 the synthesized thunk pointer.
+    zc::Vector<lir::Statement> statements;
+    statements.add(lir::Statement::functionSymbolAddr(/*destinationOrdinal=*/2,
+                                                      /*functionOrdinal=*/2));
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lir::Operand::localUse(2));
+    arguments.add(lir::Operand::constant(ZC_REQUIRE_NONNULL(twentyOne)));
+    zc::Vector<lir::ValueType> parameterCarriers;
+    parameterCarriers.add(pointerCarrier);
+    parameterCarriers.add(i64);
+    auto externCall = lir::Terminator::externCall(
+        zc::heapString("__zom_task_spawn"), /*destinationOrdinal=*/1, zc::mv(arguments), i64,
+        zc::mv(parameterCarriers), ZC_REQUIRE_NONNULL(block2));
+    ZC_REQUIRE(externCall != zc::none);
+    zc::Vector<lir::BasicBlock> blocks;
+    blocks.add(lir::BasicBlock(ZC_REQUIRE_NONNULL(block1), zc::mv(statements),
+                               ZC_ASSERT_NONNULL(zc::mv(externCall))));
+    auto zero = lir::IntegerConstant::from(i64, 0);
+    ZC_REQUIRE(zero != zc::none);
+    blocks.add(lir::BasicBlock(ZC_REQUIRE_NONNULL(block2),
+                               lir::Terminator::returnInteger(ZC_REQUIRE_NONNULL(zero))));
+    zc::Vector<lir::Local> parameters;
+    zc::Vector<lir::Local> locals;
+    locals.add(lir::Local(1, i64));
+    locals.add(lir::Local(2, pointerCarrier));
+    functions.add(lir::Function(tests::testDefinition(0), zc::heapString("zom.task_spawn_owner"),
+                                i64, zc::mv(parameters), zc::mv(locals), zc::mv(blocks)));
+  }
+  {
+    // Thunk: one i64 parameter returned directly.
+    zc::Vector<lir::BasicBlock> blocks;
+    blocks.add(lir::BasicBlock(ZC_REQUIRE_NONNULL(block1),
+                               lir::Terminator::returnLocal(/*localOrdinal=*/1)));
+    zc::Vector<lir::Local> parameters;
+    parameters.add(lir::Local(1, i64));
+    zc::Vector<lir::Local> locals;
+    functions.add(lir::Function(tests::testDefinition(1), zc::heapString("zom.task_thunk"), i64,
+                                zc::mv(parameters), zc::mv(locals), zc::mv(blocks)));
+  }
+  return lir::Module(zc::mv(functions));
+}
+
+ZC_TEST("Task spawn module emits a thunk address and a verified runtime extern call") {
+  auto module = buildTaskSpawnModule();
+  ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
+
+  LlvmTranslator translator;
+  auto result = translator.translate(module);
+  ZC_EXPECT(result.verified());
+  if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
+
+  const auto ir = result.textualIr();
+  // The freestanding spawn entry is a lazy external i64(pointer, i64) declaration.
+  ZC_EXPECT(ir.contains("declare i64 @__zom_task_spawn(ptr, i64)"_zc));
+  // The thunk address feeds the runtime call as the first argument.
+  ZC_EXPECT(ir.contains("call i64 @__zom_task_spawn(ptr"_zc));
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::backend::llvm

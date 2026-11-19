@@ -1597,7 +1597,7 @@ ZC_TEST("General scalar lowering emits a verified task join extern call") {
 // translator declines it rather than inventing a slot, and the translation
 // validator independently faults any ExternCall presented for a spawn. This
 // pins both fail-closed rails until the G4-4 entry-thunk slice.
-ZC_TEST("Task spawn stays fail closed until the module-level thunk lowering lands") {
+ZC_TEST("Single-function translator declines task spawn without the module-level thunk slot") {
   TestSemanticTypeContext types;
   const auto i64 = types.internPrimitive(type::semantic::PrimitiveKind::I64);
   const auto owner = testDefinition(0);
@@ -1628,34 +1628,111 @@ ZC_TEST("Task spawn stays fail closed until the module-level thunk lowering land
                             zc::mv(locals),
                             zc::mv(blocks)};
 
-  // The single-function general scalar translator declines the spawn shape.
+  // The single-function general scalar translator still declines the spawn
+  // shape: the thunk address needs the module-level lowerer's synthesized
+  // pointer slot, which the single-function translator cannot provide. The
+  // module-level path is covered by the lowerTaskSpawnModule ztest below.
   ZC_EXPECT(MirToLirLowering::lowerGeneralScalarFunction(spawnMir, types.semanticTypes()) ==
             zc::none);
-  // Present an ExternCall LIR module whose slots match the spawn MIR (one i64
-  // body local, no parameters) so validation reaches the terminator
-  // bijection; the dedicated spawn arm still rejects the contract until the
-  // module-level thunk lowerer exists.
-  const ValueType i64Carrier = ZC_REQUIRE_NONNULL(ValueType::integer(IntegerBitWidth::Bit64));
-  zc::Vector<Local> noParameters;
-  zc::Vector<Local> spawnLocals;
-  spawnLocals.add(Local(1, i64Carrier));
-  zc::Vector<Operand> arguments;
-  arguments.add(Operand::localUse(1));
-  zc::Vector<ValueType> parameterCarriers;
-  parameterCarriers.add(i64Carrier);
-  auto externCall = Terminator::externCall(zc::heapString("__zom_task_spawn"), 1, zc::mv(arguments),
-                                           i64Carrier, zc::mv(parameterCarriers), lirBlock(2));
-  zc::Vector<BasicBlock> lirBlocks;
-  lirBlocks.add(
-      BasicBlock(lirBlock(1), zc::Vector<Statement>(), ZC_ASSERT_NONNULL(zc::mv(externCall))));
-  lirBlocks.add(BasicBlock(lirBlock(2), zc::Vector<Statement>(), Terminator::returnVoid()));
-  zc::Vector<Function> functions;
-  functions.add(Function(owner, zc::heapString("zom.task_spawn_owner"), i64Carrier,
-                         zc::mv(noParameters), zc::mv(spawnLocals), zc::mv(lirBlocks)));
-  Module spawnLir(zc::mv(functions));
-  auto finding = TranslationValidator::validate(spawnMir, spawnLir, types.semanticTypes());
-  ZC_REQUIRE(finding != zc::none);
-  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == TranslationFaultKind::ExternCallContractMismatch);
+}
+
+// The entry thunk MIR: one i64 parameter returned directly, so the general
+// scalar translator admits it as the second function of the spawn module.
+mir::MirFunction taskThunkMir(identity::DefId owner, identity::SemanticTypeId i64) {
+  zc::Vector<mir::MirSourceScope> scopes;
+  zc::Maybe<mir::MirSourceScopeId> noParent;
+  scopes.add(mir::MirSourceScope{mirScope(1), zc::mv(noParent), span()});
+  zc::Vector<mir::MirLocalDeclaration> locals;
+  locals.add(mir::MirLocalDeclaration{mirLocal(1), mir::MirLocalKind::Parameter, i64, mirScope(1),
+                                      span()});
+  auto ret =
+      mir::MirTerminator::returnValue(mir::MirOperand::copy(place(mirLocal(1), i64)), span());
+  zc::Vector<mir::MirBasicBlock> blocks;
+  blocks.add(
+      mir::MirBasicBlock{mirBlock(1), mirScope(1), zc::Vector<mir::MirStatement>(), zc::mv(ret)});
+  return mir::MirFunction{owner,
+                          mir::MirFunctionKind::Function,
+                          identity::DefinitionKind::Function,
+                          i64,
+                          span(),
+                          zc::mv(scopes),
+                          zc::mv(locals),
+                          zc::mv(blocks)};
+}
+
+// The spawn caller MIR: one handle local, a TaskSpawn entry block naming the
+// thunk owner with a constant argument, and a constant-return continuation.
+mir::MirFunction taskSpawnCallerMir(identity::DefId owner, identity::DefId thunkOwner,
+                                    identity::SemanticTypeId i64) {
+  zc::Vector<mir::MirSourceScope> scopes;
+  zc::Maybe<mir::MirSourceScopeId> noParent;
+  scopes.add(mir::MirSourceScope{mirScope(1), zc::mv(noParent), span()});
+  zc::Vector<mir::MirLocalDeclaration> locals;
+  locals.add(mir::MirLocalDeclaration{mirLocal(1), mir::MirLocalKind::UserLocal, i64, mirScope(1),
+                                      span()});
+  zc::Vector<mir::MirStatement> entryStatements;
+  entryStatements.add(mir::MirStatement::storageLive(mirLocal(1), span()));
+  auto spawn = mir::MirTerminator::taskSpawn(mir::MirCallableIdentity::source(thunkOwner),
+                                             mir::MirOperand::constant(i64, integerConstant(21)),
+                                             place(mirLocal(1), i64), mirBlock(2), span());
+  zc::Vector<mir::MirBasicBlock> blocks;
+  blocks.add(mir::MirBasicBlock{mirBlock(1), mirScope(1), zc::mv(entryStatements), zc::mv(spawn)});
+  auto ret =
+      mir::MirTerminator::returnValue(mir::MirOperand::constant(i64, integerConstant(0)), span());
+  blocks.add(
+      mir::MirBasicBlock{mirBlock(2), mirScope(1), zc::Vector<mir::MirStatement>(), zc::mv(ret)});
+  return mir::MirFunction{owner,
+                          mir::MirFunctionKind::Function,
+                          identity::DefinitionKind::Function,
+                          i64,
+                          span(),
+                          zc::mv(scopes),
+                          zc::mv(locals),
+                          zc::mv(blocks)};
+}
+
+// RFC 0066 G4-4: the module-level spawn lowerer materializes the thunk address
+// into a synthesized pointer slot and emits the runtime ExternCall. Both
+// verifiers accept the two-function module.
+ZC_TEST("Task spawn module lowerer synthesizes a thunk pointer slot and emits the extern call") {
+  TestSemanticTypeContext types;
+  const auto i64 = types.internPrimitive(type::semantic::PrimitiveKind::I64);
+  const auto callerOwner = testDefinition(0);
+  const auto thunkOwner = testDefinition(3);
+  auto caller = taskSpawnCallerMir(callerOwner, thunkOwner, i64);
+  auto thunk = taskThunkMir(thunkOwner, i64);
+
+  auto lowered = MirToLirLowering::lowerTaskSpawnModule(caller, thunk, types.semanticTypes());
+  ZC_REQUIRE(lowered != zc::none);
+  const auto& module = ZC_REQUIRE_NONNULL(lowered);
+  ZC_REQUIRE(module.functions().size() == 2);
+
+  const auto& lirCaller = module.functions()[0];
+  ZC_REQUIRE(lirCaller.blocks().size() == 2);
+  const auto& entry = lirCaller.blocks()[0];
+  // One synthesized thunk-address statement, then the ExternCall terminator.
+  ZC_REQUIRE(entry.statements().size() == 1);
+  ZC_EXPECT(entry.statements()[0].kind() == StatementKind::FunctionSymbolAddr);
+  ZC_EXPECT(entry.terminator().kind() == TerminatorKind::ExternCall);
+  const auto& externCall = entry.terminator();
+  ZC_EXPECT(externCall.externSymbol() == "__zom_task_spawn"_zc);
+  ZC_REQUIRE(externCall.callArguments().size() == 2);
+  ZC_EXPECT(!externCall.callArguments()[0].isConstant());
+  ZC_EXPECT(externCall.callArguments()[1].isConstant());
+  ZC_EXPECT(externCall.callDestinationOrdinal() == 1);
+  // The synthesized pointer slot is the highest ordinal and carries a pointer.
+  ZC_REQUIRE(lirCaller.locals().size() == 2);
+  ZC_EXPECT(lirCaller.locals()[1].ordinal() == 2);
+  ZC_EXPECT(lirCaller.locals()[1].carrier().kind() == ValueTypeKind::Pointer);
+  ZC_EXPECT(lirCaller.locals()[0].carrier() ==
+            ZC_REQUIRE_NONNULL(ValueType::integer(IntegerBitWidth::Bit64)));
+
+  ZC_EXPECT(LirStructuralVerifier::verify(module) == zc::none);
+  auto presented = zc::heapArray<const mir::MirFunction*>(2);
+  presented[0] = &caller;
+  presented[1] = &thunk;
+  ZC_EXPECT(TranslationValidator::validate(presented.asPtr(), module, types.semanticTypes()) ==
+            zc::none);
 }
 
 }  // namespace
