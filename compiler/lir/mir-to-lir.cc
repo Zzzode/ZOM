@@ -13413,8 +13413,43 @@ zc::Maybe<Module> MirToLirLowering::lowerGeneralScalarFunction(
                                             ZC_REQUIRE_NONNULL(falseTarget));
         break;
       }
+      case mir::MirTerminatorKind::TaskJoin: {
+        // RFC 0066 G4-3: the join moves the i64 handle parameter into the
+        // runtime join entry, which returns the i64 answer into the
+        // destination slot, then continues to the normal block. Both slots are
+        // declared MIR locals, so the dense one-to-one slot correspondence is
+        // preserved and no slot is synthesized. The fixed runtime symbol is
+        // terminator-local, not a module function reference.
+        const auto& join = source.terminator.taskJoinValue();
+        if (join.handle.kind() != mir::MirOperandKind::Move ||
+            join.handle.place().projections().size() != 0 ||
+            join.destination.projections().size() != 0) {
+          return zc::none;
+        }
+        const uint32_t handleOrdinal = join.handle.place().local().ordinal();
+        const uint32_t destinationOrdinal = join.destination.local().ordinal();
+        auto handleCarrier = slotCarrierFor(handleOrdinal);
+        auto destinationCarrier = slotCarrierFor(destinationOrdinal);
+        if (handleCarrier == zc::none || destinationCarrier == zc::none) { return zc::none; }
+        auto normalTarget = LirBlockId::fromOrdinal(join.normalTarget.ordinal());
+        if (normalTarget == zc::none) { return zc::none; }
+        zc::Vector<Operand> arguments;
+        arguments.add(Operand::localUse(handleOrdinal));
+        zc::Vector<ValueType> parameterCarriers;
+        parameterCarriers.add(ZC_REQUIRE_NONNULL(handleCarrier));
+        auto lowered =
+            Terminator::externCall(zc::heapString("__zom_task_join"), destinationOrdinal,
+                                   zc::mv(arguments), ZC_REQUIRE_NONNULL(destinationCarrier),
+                                   zc::mv(parameterCarriers), ZC_REQUIRE_NONNULL(normalTarget));
+        if (lowered == zc::none) { return zc::none; }
+        terminator = zc::mv(ZC_REQUIRE_NONNULL(lowered));
+        break;
+      }
       default:
-        // Calls, indirect calls, and unreachable stay on their own templates.
+        // Calls, indirect calls, task spawn, and unreachable stay on their own
+        // templates; task spawn needs a synthesized thunk-address slot and a
+        // module-level function ordinal that the single-function translator
+        // cannot provide.
         return zc::none;
     }
     blocks.add(BasicBlock(ZC_REQUIRE_NONNULL(blockId), zc::mv(statements),

@@ -827,6 +827,13 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
           new ::llvm::UnreachableInst(*context, target);
           break;
         }
+        case lir::TerminatorKind::ExternCall:
+          // RFC 0066 G4-3 represents the runtime call in LIR but leaves lazy
+          // extern declaration and emission to G4-4. The supported-shape gate
+          // rejects a function carrying an ExternCall before body emission, so
+          // this arm is unreachable and exists only to keep the terminator
+          // switch exhaustive over the closed LIR terminator algebra.
+          ZC_UNREACHABLE;
       }
     }
   }

@@ -20,6 +20,7 @@
 #include "compiler/mir/built-mir.h"
 #include "compiler/type/semantic-type-data.h"
 #include "compiler/type/semantic-type-store.h"
+#include "zc/core/string.h"
 #include "zc/core/vector.h"
 
 namespace zomlang::compiler::lir {
@@ -2984,11 +2985,41 @@ zc::Maybe<TranslationFinding> validatePair(uint32_t functionIndex, const MirFunc
         }
         break;
       case mir::MirTerminatorKind::TaskSpawn:
-      case mir::MirTerminatorKind::TaskJoin:
-        // The MIR task terminators lower to LIR ExternCall in the G4-3 slice;
-        // until then no LIR terminator can correspond to them, so any match is
-        // an effect mismatch rather than a silent fallthrough.
-        return fault(TranslationFaultKind::EffectMismatch, functionIndex, b + 1, b + 1);
+        // The spawn ExternCall needs the entry-thunk function-address slot,
+        // which the MIR->LIR lowering materializes in Stage D of this slice
+        // together with its synthesized-slot validation branch. Until then no
+        // LIR ExternCall can satisfy the spawn contract.
+        return fault(TranslationFaultKind::ExternCallContractMismatch, functionIndex, b + 1, b + 1);
+      case mir::MirTerminatorKind::TaskJoin: {
+        const auto& join = mirBlock.terminator.taskJoinValue();
+        if (lirTerminator.kind() != TerminatorKind::ExternCall) {
+          return fault(TranslationFaultKind::ExternCallContractMismatch, functionIndex, b + 1,
+                       b + 1);
+        }
+        // The terminator kind alone selects the fixed runtime symbol; a
+        // different symbol cannot satisfy the join contract.
+        if (lirTerminator.externSymbol() != "__zom_task_join"_zc) {
+          return fault(TranslationFaultKind::ExternCallContractMismatch, functionIndex, b + 1,
+                       b + 1);
+        }
+        // The single Move handle operand maps to the one extern argument slot.
+        const auto lirArguments = lirTerminator.callArguments();
+        if (lirArguments.size() != 1 || join.handle.kind() != mir::MirOperandKind::Move ||
+            join.handle.place().projections().size() != 0 || lirArguments[0].isConstant() ||
+            lirArguments[0].localOrdinal() != join.handle.place().local().ordinal()) {
+          return fault(TranslationFaultKind::PlaceMappingMismatch, functionIndex, b + 1, b + 1);
+        }
+        // The answer destination maps to the extern call's destination slot.
+        if (join.destination.projections().size() != 0 ||
+            lirTerminator.callDestinationOrdinal() != join.destination.local().ordinal()) {
+          return fault(TranslationFaultKind::PlaceMappingMismatch, functionIndex, b + 1, b + 1);
+        }
+        // The normal continuation maps under the block bijection.
+        if (lirTerminator.callNormalTarget().ordinal() != join.normalTarget.ordinal()) {
+          return fault(TranslationFaultKind::EdgeTargetMismatch, functionIndex, b + 1, b + 1);
+        }
+        break;
+      }
     }
   }
 

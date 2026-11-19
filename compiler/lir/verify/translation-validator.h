@@ -59,6 +59,10 @@ enum class TranslationFaultKind : uint8_t {
   /// A LIR call index does not resolve to the LIR function whose MIR owner is
   /// the MIR call's callee owner.
   CallCalleeMismatch = 0x09,
+  /// A MIR TaskSpawn/TaskJoin terminator and its LIR ExternCall counterpart
+  /// disagree on the runtime contract: the LIR terminator kind, the runtime
+  /// symbol, an argument/result slot mapping, or the normal edge.
+  ExternCallContractMismatch = 0x0a,
 };
 
 /// \brief One immutable translation-validation finding.

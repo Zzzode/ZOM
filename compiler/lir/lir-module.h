@@ -126,6 +126,18 @@ enum class TerminatorKind : uint8_t {
   Unreachable = 0x09,
   IndirectCall = 0x0a,
   ReturnFloat = 0x0b,
+  ExternCall = 0x0c,
+};
+
+/// \brief The linkage of one LIR function.
+///
+/// Every function is external by construction in the current slice. The field
+/// exists so the LLVM emission can read whether a function is a defined
+/// external symbol or an internal-only symbol; no producer sets Internal until
+/// the G4-4 entry-thunk slice.
+enum class FunctionLinkage : uint8_t {
+  External = 0x01,
+  Internal = 0x02,
 };
 
 /// \brief Upper bound on the slot count of a multi-slot aggregate return.
@@ -546,6 +558,20 @@ public:
                                                          ValueType returnCarrier,
                                                          zc::Vector<ValueType>&& parameterCarriers,
                                                          LirBlockId normalTarget) noexcept;
+  /// \brief Builds an external call terminator: calls a freestanding runtime
+  /// symbol named by the terminator-local `symbol`, stores its integer result
+  /// into `destinationOrdinal`, then branches to `normalTarget`. The explicit
+  /// return and parameter carriers supply the callee ABI because the symbol is
+  /// not a module-local function the verifier can resolve. Symbol-domain
+  /// validation (non-empty and inside the `__zom_` runtime domain) is owned by
+  /// the structural verifier.
+  /// \return The terminator, or none when the vector is over the cap.
+  ZC_NODISCARD static zc::Maybe<Terminator> externCall(zc::String&& symbol,
+                                                       uint32_t destinationOrdinal,
+                                                       zc::Vector<Operand>&& arguments,
+                                                       ValueType returnCarrier,
+                                                       zc::Vector<ValueType>&& parameterCarriers,
+                                                       LirBlockId normalTarget) noexcept;
 
   Terminator(Terminator&&) = default;
   Terminator& operator=(Terminator&&) = default;
@@ -592,6 +618,16 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const ValueType> indirectParameterCarriers() const noexcept {
     return indirectParameterCarriersValue.asPtr();
   }
+  /// \brief The freestanding runtime symbol an ExternCall terminator invokes.
+  ZC_NODISCARD zc::StringPtr externSymbol() const noexcept { return externSymbolValue; }
+  /// \brief The return carrier of the external callee's explicit ABI.
+  ZC_NODISCARD const ValueType& externReturnCarrier() const noexcept {
+    return indirectReturnCarrierValue;
+  }
+  /// \brief The ordered parameter carriers of the external callee's ABI.
+  ZC_NODISCARD zc::ArrayPtr<const ValueType> externParameterCarriers() const noexcept {
+    return indirectParameterCarriersValue.asPtr();
+  }
 
 private:
   explicit Terminator(IntegerConstant value) noexcept
@@ -623,6 +659,19 @@ private:
         trueTargetValue(normalTarget),
         calleeIndexValue(functionPointerOrdinal),
         callArgumentsValue(zc::mv(arguments)),
+        indirectReturnCarrierValue(zc::mv(returnCarrier)),
+        indirectParameterCarriersValue(zc::mv(parameterCarriers)) {}
+  // ExternCall reuses the Call field layout for destination, normal target,
+  // arguments, and the explicit ABI carriers, adding the runtime symbol string.
+  Terminator(zc::String&& symbol, uint32_t destinationOrdinal, zc::Vector<Operand>&& arguments,
+             ValueType returnCarrier, zc::Vector<ValueType>&& parameterCarriers,
+             LirBlockId normalTarget) noexcept
+      : kindValue(TerminatorKind::ExternCall),
+        integerValue(fallbackConstant()),
+        localOrdinalValue(destinationOrdinal),
+        trueTargetValue(normalTarget),
+        callArgumentsValue(zc::mv(arguments)),
+        externSymbolValue(zc::mv(symbol)),
         indirectReturnCarrierValue(zc::mv(returnCarrier)),
         indirectParameterCarriersValue(zc::mv(parameterCarriers)) {}
   explicit Terminator(zc::Vector<IntegerConstant>&& slots) noexcept
@@ -661,6 +710,7 @@ private:
   bool hasDestinationValue = true;
   zc::Vector<IntegerConstant> aggregateSlotsValue;
   zc::Vector<Operand> callArgumentsValue;
+  zc::String externSymbolValue;
   ValueType indirectReturnCarrierValue = ValueType::unit();
   zc::Vector<ValueType> indirectParameterCarriersValue;
 };
@@ -735,6 +785,8 @@ public:
   ZC_NODISCARD identity::DefId owner() const noexcept { return ownerValue; }
   ZC_NODISCARD zc::StringPtr symbolName() const noexcept { return symbolNameValue; }
   ZC_NODISCARD const ValueType& returnCarrier() const noexcept { return returnCarrierValue; }
+  /// \brief Whether this function is emitted as an external or internal symbol.
+  ZC_NODISCARD FunctionLinkage linkage() const noexcept { return linkageValue; }
   ZC_NODISCARD zc::ArrayPtr<const Local> parameters() const noexcept {
     return parametersValue.asPtr();
   }
@@ -749,16 +801,37 @@ public:
   /// verifier rejects duplicate symbols within a module).
   ZC_NODISCARD Function withSymbol(zc::String&& newSymbol) && noexcept {
     return Function(ownerValue, zc::mv(newSymbol), zc::mv(returnCarrierValue),
-                    zc::mv(parametersValue), zc::mv(localsValue), zc::mv(blocksValue));
+                    zc::mv(parametersValue), zc::mv(localsValue), zc::mv(blocksValue),
+                    linkageValue);
+  }
+
+  /// \brief Consumes this function and returns one with the linkage replaced.
+  /// All other fields move unchanged. The G4-4 entry-thunk slice uses this to
+  /// mark a synthetic thunk internal.
+  ZC_NODISCARD Function withLinkage(FunctionLinkage linkage) && noexcept {
+    return Function(ownerValue, zc::mv(symbolNameValue), zc::mv(returnCarrierValue),
+                    zc::mv(parametersValue), zc::mv(localsValue), zc::mv(blocksValue), linkage);
   }
 
 private:
+  Function(identity::DefId owner, zc::String&& symbolName, ValueType returnCarrier,
+           zc::Vector<Local>&& parameters, zc::Vector<Local>&& locals,
+           zc::Vector<BasicBlock>&& blocks, FunctionLinkage linkage) noexcept
+      : ownerValue(owner),
+        symbolNameValue(zc::mv(symbolName)),
+        returnCarrierValue(returnCarrier),
+        parametersValue(zc::mv(parameters)),
+        localsValue(zc::mv(locals)),
+        blocksValue(zc::mv(blocks)),
+        linkageValue(linkage) {}
+
   identity::DefId ownerValue;
   zc::String symbolNameValue;
   ValueType returnCarrierValue;
   zc::Vector<Local> parametersValue;
   zc::Vector<Local> localsValue;
   zc::Vector<BasicBlock> blocksValue;
+  FunctionLinkage linkageValue = FunctionLinkage::External;
 };
 
 /// \brief One immutable LIR vtable: a module-local ordinal, the trait and impl
