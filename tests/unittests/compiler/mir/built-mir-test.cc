@@ -1713,6 +1713,80 @@ ZC_TEST("A second move of a joined task handle stays rejected after B2") {
   ZC_EXPECT(probe.mirModuleCount() == 0);
 }
 
+// RFC 0066 step-6 B1 red probes. The non-generic Shared-receiver field read
+// already compiles (`inherent_method_receiver_field_read_pos_01`), so B1 is
+// the combination a Move-receiver method body needs: a generic owner nominal
+// and a by-value Move `this`, each read through `this.field`. The probes
+// isolate the two walls (generic owner, Move receiver) and their combination
+// (the task.zom join shape). Each currently fails at the body checker with
+// the method capability code ZOM4125 and publishes no HIR or MIR. B1 flips
+// them to a clean compile while keeping zero internal incidents.
+ZC_TEST("B1 baseline: an inherent Move-receiver this.field body drains at the checker") {
+  constexpr zc::StringPtr source =
+      "struct Task {\n"
+      "    handle: i64,\n"
+      "    fn join(#[zom::param::move] this) -> i64 { return this.handle; }\n"
+      "}\n"
+      "\n"
+      "fn entry() -> i64 {\n"
+      "    let task = Task { handle: 0 };\n"
+      "    return task.join();\n"
+      "}\n"_zc;
+  MirPipelineProbe probe(source);
+
+  ZC_EXPECT(probe.parsed());
+  ZC_EXPECT(probe.bound());
+  ZC_EXPECT(!probe.checked());
+  ZC_EXPECT(probe.diagnosticCount(diagnostics::DiagID::MethodCallSemanticsUnavailable) >= 1);
+  ZC_EXPECT(probe.incidentCount() == 0);
+  ZC_EXPECT(probe.hirModuleCount() == 0);
+  ZC_EXPECT(probe.mirModuleCount() == 0);
+}
+
+ZC_TEST("B1 baseline: a generic inherent this.field body drains at the checker") {
+  constexpr zc::StringPtr source =
+      "struct Box<T> {\n"
+      "    value: T,\n"
+      "    fn get(this) -> T { return this.value; }\n"
+      "}\n"
+      "\n"
+      "fn entry() -> i64 {\n"
+      "    let box = Box<i64> { value: 0 };\n"
+      "    return box.get();\n"
+      "}\n"_zc;
+  MirPipelineProbe probe(source);
+
+  ZC_EXPECT(probe.parsed());
+  ZC_EXPECT(probe.bound());
+  ZC_EXPECT(!probe.checked());
+  ZC_EXPECT(probe.diagnosticCount(diagnostics::DiagID::MethodCallSemanticsUnavailable) >= 1);
+  ZC_EXPECT(probe.incidentCount() == 0);
+  ZC_EXPECT(probe.hirModuleCount() == 0);
+  ZC_EXPECT(probe.mirModuleCount() == 0);
+}
+
+ZC_TEST("B1 baseline: the generic Move-receiver task join shape drains at the checker") {
+  constexpr zc::StringPtr source =
+      "struct Task<T> {\n"
+      "    handle: i64,\n"
+      "    fn join(#[zom::param::move] this) -> T { return this.handle; }\n"
+      "}\n"
+      "\n"
+      "fn entry() -> i64 {\n"
+      "    let task = Task<i64> { handle: 0 };\n"
+      "    return task.join();\n"
+      "}\n"_zc;
+  MirPipelineProbe probe(source);
+
+  ZC_EXPECT(probe.parsed());
+  ZC_EXPECT(probe.bound());
+  ZC_EXPECT(!probe.checked());
+  ZC_EXPECT(probe.diagnosticCount(diagnostics::DiagID::MethodCallSemanticsUnavailable) >= 1);
+  ZC_EXPECT(probe.incidentCount() == 0);
+  ZC_EXPECT(probe.hirModuleCount() == 0);
+  ZC_EXPECT(probe.mirModuleCount() == 0);
+}
+
 }  // namespace
 
 // Structural verifier mutation tests (RFC 0048 Phase 4).
