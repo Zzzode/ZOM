@@ -1,0 +1,126 @@
+# RFC 0066 step-6 blocker B1: inherent `this.field` inside a Move-receiver method
+
+Status: investigation record, 2026-11-21. B2 is landed; this documents the
+precise walls found while opening B1 and the minimum sequencing decision.
+
+## Required end state
+
+The core `task.zom` join body is:
+
+```
+struct Task<T> {
+    handle: i64,
+    fn join(#[zom::param::move] this) -> T {
+        return __zom_task_join(this.handle);
+    }
+}
+```
+
+`this.handle` is a field read through a by-value Move receiver on a generic
+nominal, passed as a direct-call argument. Today it fails at the body checker
+with `ZOM4125 (MethodCallSemanticsUnavailable)`, zero internal incidents, no
+HIR or MIR. Three red probes pin the fact in
+`tests/unittests/compiler/mir/built-mir-test.cc` (commit `056e2732`):
+
+1. non-generic Move receiver (`struct Task`),
+2. generic Shared receiver (`struct Box<T>`, `fn get(this)`),
+3. generic Move receiver (the exact task.zom join shape).
+
+## What already works
+
+- Non-generic Shared receiver: `inherent_method_receiver_field_read_pos_01`
+  compiles and runs.
+- Trait-impl field read (also non-generic Shared): native fixture
+  `impl-receiver-field-consumer`, opened by commit `0a7c99bd`.
+- The G2 caller admission (`concreteMoveSelfMethodCallShape`) already emits a
+  Move call fact for a Move call on a ground generic nominal; that is why B2
+  had facts to consume.
+- `nominalFieldShape` already supports generic instantiation: it substitutes
+  the nominal arguments into the declared field type
+  (`body-checker.cc:1877-1892`). The arity gate it depends on is the blocker.
+
+## The walls, in order
+
+### W1 (body checker) the receiver resolver only builds a closed, borrowed self
+
+`enclosingMethodReceiver` (`compiler/checker/body/body-checker.cc:2425`):
+
+- mode gate accepted only Shared/Mutable. Move is now also accepted and, for a
+  Move receiver, `receiverReferenceType` is set to the owner nominal itself
+  rather than a `ReferenceTypeData` wrapper (partial edit, behavior-neutral so
+  far because later walls still reject).
+- The inherent owner type is canonicalized with an empty argument list
+  (`body-checker.cc:2507`, `NominalTypeData{scope.owner, {}}`). For a generic
+  nominal this mismatches the nominal's declared parameter count.
+- `thisReceiverFieldShape` then calls `nominalFieldShape` with that empty
+  nominal, whose `nominalTypeSubstitutions` rejects the arity mismatch
+  (`compiler/checker/facts/nominal-substitution.cc:26`:
+  `genericParameters.size() != subject.arguments.size()`), so the field read
+  returns none and the site drains as ZOM4125.
+
+The correct instantiated owner type for a generic method body is the ground
+`Self` with the type arguments in scope, not the empty-args closed nominal.
+Sourcing it needs the method body's type-variable binding (the per-instance
+substitution), which the resolver does not currently receive.
+
+### W2 (body checker) the non-generic Move caller rail excludes Move
+
+`concreteMethodCallShape` routes only a *generic* nominal into the G2 Move
+shape (`body-checker.cc:6506`); the zero-generic rail returns none for a Move
+receiver (`:6569`). So probe 1's ZOM4125 is the caller rail, independent of W1.
+
+### W3 (HIR builder) the method-body admission and receiver parameter
+
+- `methodReceiverIsBorrowed` (`hir-builder.cc:634`) returns false for Move, so
+  the whole-method admission at `:678` rejects a Move method body as ZOM4099.
+- `buildMethodReceiverParameter` (`:407`) accepts only Shared/Mutable and always
+  builds a `ReferenceTypeData` HirParameter; a Move receiver needs the by-value
+  nominal type.
+- The receiver-field materialization (`:9732-9740`) asserts the receiver type
+  is a `ReferenceTypeData` whose referent equals the field's receiver type; a
+  Move receiver is a nominal and must take the same branch shape the by-value
+  parameter field already uses (no dereference).
+- `nominalSelfType` (`:1835`) also builds an empty-args nominal, the HIR mirror
+  of the generic arity wall.
+
+### W4 (MIR) dereference projection assumes a borrowed receiver
+
+`buildReceiverFieldReturn` (`mir-builder.cc:1165`) always emits
+`[Dereference, Field]` because Shared `this` is a reference. A by-value Move
+receiver needs the `[Field]`-only projection that
+`buildByValueParameterFieldReturn` (`:1211`) already uses for an ordinary
+by-value parameter. The receiver-field strategy
+(`mir-builder.cc:5879`) and the HIR verifier arm (`hir-module.cc:7041`) must
+move in lockstep.
+
+## Decision and minimum sequencing
+
+W1's generic instantiation requires threading the method body's ground type
+arguments into the resolver and building a parametric nominal, a deeper type
+system change than B2's reuse of an existing carrier. It should not be rushed
+behind a probe flip. The minimum, behavior-safe order is:
+
+1. Land W2 + the non-generic Move half of W1/W3/W4 first, driven by probe 1.
+   No new type machinery: the owner is a closed nominal and the by-value
+   projection already exists for ordinary parameters. This proves the Move
+   receiver plumbing end to end without generics.
+2. Then open the generic owner (the remainder of W1, W3 `nominalSelfType`, and
+   the verifier), driven by probes 2 and 3. This is the parametric-Self piece
+   and deserves its own red-first slice.
+3. Re-evaluate the task.zom body only after both halves are green; R2 remains
+   gated on it.
+
+The partial W1 edit currently in the working tree (accept Move mode, use the
+nominal as the by-value receiver type) is retained because it is the first
+committable step of phase 1 and changes no observable behavior while the later
+walls still fail closed. Shared/Mutable paths are behind an `else` with their
+original assertions preserved, and the full `built-mir-test` binary (92 tests)
+passes.
+
+## Open questions for the generic phase
+
+- Where does a method body obtain its ground type arguments: the call fact's
+  rewritten receiver parameter (G2 already computes it for the caller), or a
+  new per-instance body binding?
+- Does the monomorphization gate (`validateInstanceBody`, `NonScalarCarrier`)
+  accept the resulting all-scalar `Task<i64>::join` slot, per RFC 0066 R6?
