@@ -1735,5 +1735,25 @@ ZC_TEST("Task spawn module lowerer synthesizes a thunk pointer slot and emits th
             zc::none);
 }
 
+ZC_TEST("Task spawn thunk is internal while the caller stays external") {
+  TestSemanticTypeContext types;
+  const auto i64 = types.internPrimitive(type::semantic::PrimitiveKind::I64);
+  const auto callerOwner = testDefinition(0);
+  const auto thunkOwner = testDefinition(3);
+  auto caller = taskSpawnCallerMir(callerOwner, thunkOwner, i64);
+  auto thunk = taskThunkMir(thunkOwner, i64);
+
+  auto lowered = MirToLirLowering::lowerTaskSpawnModule(caller, thunk, types.semanticTypes());
+  ZC_REQUIRE(lowered != zc::none);
+  const auto& module = ZC_REQUIRE_NONNULL(lowered);
+  ZC_REQUIRE(module.functions().size() == 2);
+
+  // The caller carries the module entry symbol and must stay exported.
+  ZC_EXPECT(module.functions()[0].linkage() == FunctionLinkage::External);
+  // The thunk is address-taken only inside this module; internal linkage keeps
+  // its symbol out of the export set so two spawn modules cannot collide.
+  ZC_EXPECT(module.functions()[1].linkage() == FunctionLinkage::Internal);
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::lir

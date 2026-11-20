@@ -4610,7 +4610,8 @@ lir::Module buildTaskSpawnModule() {
     parameters.add(lir::Local(1, i64));
     zc::Vector<lir::Local> locals;
     functions.add(lir::Function(tests::testDefinition(1), zc::heapString("zom.task_thunk"), i64,
-                                zc::mv(parameters), zc::mv(locals), zc::mv(blocks)));
+                                zc::mv(parameters), zc::mv(locals), zc::mv(blocks))
+                      .withLinkage(lir::FunctionLinkage::Internal));
   }
   return lir::Module(zc::mv(functions));
 }
@@ -4629,6 +4630,10 @@ ZC_TEST("Task spawn module emits a thunk address and a verified runtime extern c
   ZC_EXPECT(ir.contains("declare i64 @__zom_task_spawn(ptr, i64)"_zc));
   // The thunk address feeds the runtime call as the first argument.
   ZC_EXPECT(ir.contains("call i64 @__zom_task_spawn(ptr"_zc));
+  // The thunk is emitted with internal linkage and never exported, while the
+  // module entry caller stays an externally visible definition.
+  ZC_EXPECT(ir.contains("define internal i64 @zom.task_thunk("_zc));
+  ZC_EXPECT(ir.contains("define i64 @zom.task_spawn_owner("_zc));
 }
 
 }  // namespace
