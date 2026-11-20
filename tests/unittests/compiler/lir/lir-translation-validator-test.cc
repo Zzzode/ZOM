@@ -1691,6 +1691,81 @@ mir::MirFunction taskSpawnCallerMir(identity::DefId owner, identity::DefId thunk
                           zc::mv(blocks)};
 }
 
+// The spawn caller MIR with a non-constant argument: local 1 is the handle,
+// local 2 is an ordinary i64 user local whose copy is passed to the runtime.
+// The checker admits this shape because the role contract only requires an
+// i64 argument, so lowering must carry the place as a normal operand rather
+// than reject it as an internal invariant.
+mir::MirFunction taskSpawnCallerLocalArgMir(identity::DefId owner, identity::DefId thunkOwner,
+                                            identity::SemanticTypeId i64) {
+  zc::Vector<mir::MirSourceScope> scopes;
+  zc::Maybe<mir::MirSourceScopeId> noParent;
+  scopes.add(mir::MirSourceScope{mirScope(1), zc::mv(noParent), span()});
+  zc::Vector<mir::MirLocalDeclaration> locals;
+  locals.add(mir::MirLocalDeclaration{mirLocal(1), mir::MirLocalKind::UserLocal, i64, mirScope(1),
+                                      span()});
+  locals.add(mir::MirLocalDeclaration{mirLocal(2), mir::MirLocalKind::UserLocal, i64, mirScope(1),
+                                      span()});
+  zc::Vector<mir::MirStatement> entryStatements;
+  entryStatements.add(mir::MirStatement::storageLive(mirLocal(1), span()));
+  entryStatements.add(mir::MirStatement::storageLive(mirLocal(2), span()));
+  auto spawn = mir::MirTerminator::taskSpawn(mir::MirCallableIdentity::source(thunkOwner),
+                                             mir::MirOperand::copy(place(mirLocal(2), i64)),
+                                             place(mirLocal(1), i64), mirBlock(2), span());
+  zc::Vector<mir::MirBasicBlock> blocks;
+  blocks.add(mir::MirBasicBlock{mirBlock(1), mirScope(1), zc::mv(entryStatements), zc::mv(spawn)});
+  auto ret =
+      mir::MirTerminator::returnValue(mir::MirOperand::constant(i64, integerConstant(0)), span());
+  blocks.add(
+      mir::MirBasicBlock{mirBlock(2), mirScope(1), zc::Vector<mir::MirStatement>(), zc::mv(ret)});
+  return mir::MirFunction{owner,
+                          mir::MirFunctionKind::Function,
+                          identity::DefinitionKind::Function,
+                          i64,
+                          span(),
+                          zc::mv(scopes),
+                          zc::mv(locals),
+                          zc::mv(blocks)};
+}
+
+// The spawn caller MIR with a projected argument: the runtime argument reads a
+// field of local 2 rather than the local itself. Projected places have no
+// scalar carrier in this slice, so the module lowerer must fail closed rather
+// than silently flatten the projection.
+mir::MirFunction taskSpawnCallerProjectedArgMir(identity::DefId owner, identity::DefId thunkOwner,
+                                                identity::SemanticTypeId i64) {
+  zc::Vector<mir::MirSourceScope> scopes;
+  zc::Maybe<mir::MirSourceScopeId> noParent;
+  scopes.add(mir::MirSourceScope{mirScope(1), zc::mv(noParent), span()});
+  zc::Vector<mir::MirLocalDeclaration> locals;
+  locals.add(mir::MirLocalDeclaration{mirLocal(1), mir::MirLocalKind::UserLocal, i64, mirScope(1),
+                                      span()});
+  locals.add(mir::MirLocalDeclaration{mirLocal(2), mir::MirLocalKind::UserLocal, i64, mirScope(1),
+                                      span()});
+  zc::Vector<mir::MirStatement> entryStatements;
+  entryStatements.add(mir::MirStatement::storageLive(mirLocal(1), span()));
+  entryStatements.add(mir::MirStatement::storageLive(mirLocal(2), span()));
+  zc::Vector<mir::MirProjection> argumentProjections;
+  argumentProjections.add(mir::MirProjection::field(testDefinition(9), i64, i64));
+  auto projectedPlace = mir::MirPlace(mirLocal(2), i64, zc::mv(argumentProjections), i64);
+  auto spawn = mir::MirTerminator::taskSpawn(mir::MirCallableIdentity::source(thunkOwner),
+                                             mir::MirOperand::copy(zc::mv(projectedPlace)),
+                                             place(mirLocal(1), i64), mirBlock(2), span());
+  zc::Vector<mir::MirBasicBlock> blocks;
+  blocks.add(mir::MirBasicBlock{mirBlock(1), mirScope(1), zc::mv(entryStatements), zc::mv(spawn)});
+  auto ret =
+      mir::MirTerminator::returnValue(mir::MirOperand::constant(i64, integerConstant(0)), span());
+  blocks.add(
+      mir::MirBasicBlock{mirBlock(2), mirScope(1), zc::Vector<mir::MirStatement>(), zc::mv(ret)});
+  return mir::MirFunction{owner,
+                          mir::MirFunctionKind::Function,
+                          identity::DefinitionKind::Function,
+                          i64,
+                          span(),
+                          zc::mv(scopes),
+                          zc::mv(locals),
+                          zc::mv(blocks)};
+}
 // RFC 0066 G4-4: the module-level spawn lowerer materializes the thunk address
 // into a synthesized pointer slot and emits the runtime ExternCall. Both
 // verifiers accept the two-function module.
@@ -1753,6 +1828,51 @@ ZC_TEST("Task spawn thunk is internal while the caller stays external") {
   // The thunk is address-taken only inside this module; internal linkage keeps
   // its symbol out of the export set so two spawn modules cannot collide.
   ZC_EXPECT(module.functions()[1].linkage() == FunctionLinkage::Internal);
+}
+
+ZC_TEST("Task spawn lowerer passes a non-constant i64 local as the runtime argument") {
+  TestSemanticTypeContext types;
+  const auto i64 = types.internPrimitive(type::semantic::PrimitiveKind::I64);
+  const auto callerOwner = testDefinition(0);
+  const auto thunkOwner = testDefinition(3);
+  auto caller = taskSpawnCallerLocalArgMir(callerOwner, thunkOwner, i64);
+  auto thunk = taskThunkMir(thunkOwner, i64);
+
+  auto lowered = MirToLirLowering::lowerTaskSpawnModule(caller, thunk, types.semanticTypes());
+  ZC_REQUIRE(lowered != zc::none);
+  const auto& module = ZC_REQUIRE_NONNULL(lowered);
+  ZC_REQUIRE(module.functions().size() == 2);
+
+  const auto& entry = module.functions()[0].blocks()[0];
+  ZC_EXPECT(entry.terminator().kind() == TerminatorKind::ExternCall);
+  const auto& externCall = entry.terminator();
+  ZC_REQUIRE(externCall.callArguments().size() == 2);
+  // Arg 0 is the synthesized thunk pointer; arg 1 is the copied i64 local,
+  // carried as a place operand rather than folded into a constant.
+  ZC_EXPECT(!externCall.callArguments()[0].isConstant());
+  ZC_EXPECT(!externCall.callArguments()[1].isConstant());
+  ZC_EXPECT(externCall.callArguments()[1].localOrdinal() == 2);
+
+  ZC_EXPECT(LirStructuralVerifier::verify(module) == zc::none);
+  auto presented = zc::heapArray<const mir::MirFunction*>(2);
+  presented[0] = &caller;
+  presented[1] = &thunk;
+  ZC_EXPECT(TranslationValidator::validate(presented.asPtr(), module, types.semanticTypes()) ==
+            zc::none);
+}
+
+ZC_TEST("Task spawn lowerer rejects a projected runtime argument") {
+  TestSemanticTypeContext types;
+  const auto i64 = types.internPrimitive(type::semantic::PrimitiveKind::I64);
+  const auto callerOwner = testDefinition(0);
+  const auto thunkOwner = testDefinition(3);
+  auto caller = taskSpawnCallerProjectedArgMir(callerOwner, thunkOwner, i64);
+  auto thunk = taskThunkMir(thunkOwner, i64);
+
+  // A field-projected argument has no scalar carrier in this slice; the
+  // lowerer fails closed instead of flattening or misreading the projection.
+  ZC_EXPECT(MirToLirLowering::lowerTaskSpawnModule(caller, thunk, types.semanticTypes()) ==
+            zc::none);
 }
 
 }  // namespace
