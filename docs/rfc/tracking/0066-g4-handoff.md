@@ -415,13 +415,37 @@ the translation validator faults TaskSpawn as `ExternCallContractMismatch`.
   `native-execution-cli`, and `object-emission-cli` all pass with JUnit
   failures=0.
 
-#### G4-4 remaining (not yet implemented)
+#### G4-4 native evidence decision (Route 2 adopted)
 
-- **Native task evidence is blocked by the test-fixture design fork below.**
-  A user package cannot declare the intrinsics and the real `core/task.zom`
-  is step 6, so no CLI `zomc run` task case is possible without resolving
-  that fork (independent review). In-process LLVM/object ztests (option 2)
-  remain available without it and already cover the full lowering chain.
+G4-4 is closed with Route 2 as its evidence strategy. A CLI `zomc run`
+task-source case is not a G4-4 gap: it is step-6 work gated on the real
+`core/task.zom`, and G4-4 instead proves every layer below that missing
+Core-branded source through three project-native rails:
+
+1. In-process LLVM/LIR ztests covering extern emission, carriers, the
+   synthesized thunk slot, and validator bijections.
+2. The native CLI gate (`native-run-cli`, `native-execution-cli`,
+   `object-emission-cli`), which always links `task.o` and enforces both
+   runtime symbols post-link, so the snapshot-link-inspect-publish chain
+   is exercised on every native run.
+3. The six `task-runtime-integration` ztests linking the real
+   `zom-task-runtime` object directly for physical spawn/join semantics.
+
+Route 1 (a CMake test prefix with a test-only Core-branded task module)
+is explicitly deferred to the step-6 family; its costs are recorded in
+the resolved fork section below. Step 6 adds one ordinary consumer
+package to `check-native-run.py` once the real module ships.
+
+Boundary parity evidence for this decision (read-only `--check`,
+baselines unchanged): both channel logs are 56 bytes containing
+`corpus parity check passed (1189 sources byte-parallel)`.
+
+- Process channel: `boundary-parity-process.log`, mtime 2026-11-19
+  22:51:21 +0800 (14:51:21Z).
+- IR channel: `boundary-parity-ir.log`, mtime 2026-11-19 23:41:08
+  +0800 (15:41:08Z).
+
+Evidence directory: `/tmp/d376-g44-evidence/`.
 
 #### G4-4 task-spawn module lowering (landed)
 
@@ -456,12 +480,16 @@ Every item on the original G4-4 checklist is now resolved:
 - NonScalarCarrier needed no change: `BodyPredicateWalker` already admits
   I64 and the scalarized Task<i64> slots are i64, demonstrated by the
   existing `acceptsI64ScalarCarrier` ztest.
-- Native task evidence remains the only open item; it is blocked by the
-  test-fixture design fork below, which now records both routes, their
-  costs, and the recommendation to take Route 2 until step 6 ships the
-  real `core/task.zom`.
+- Native task evidence is settled by the Route 2 decision above: the
+  CLI task-source case is step-6 scope, and the three Route 2 rails
+  cover every layer G4-4 owns. See the resolved fork section for the
+  full route comparison.
 
-## Native test-fixture design fork (resolve at G4-4, do not block G4-1..G4-3)
+## Native test-fixture fork: resolved at G4-4 closure (Route 2)
+
+This section records the fixture decision and the evidence behind it.
+The fork is resolved: G4-4 adopted Route 2 and assigned Route 1 to the
+step-6 family.
 
 ### Confirmed block
 
@@ -499,7 +527,7 @@ Costs:
   `core/task.zom`, at which point a normal consumer package can drive
   the CLI with no special prefix.
 
-### Route 2: in-process translator ztests (current state)
+### Route 2: in-process translator ztests (adopted)
 
 Prove the lowering chain through the `llvm-translation-test` and LIR
 validator patterns; defer the CLI exit-code case to the step-6 family.
@@ -523,22 +551,19 @@ Costs and coverage already landed:
   `task-runtime-integration` ztests linking the real
   `zom-task-runtime` object directly.
 
-### Recommendation
+### Decision (adopted at G4-4 closure)
 
-Take Route 2 for G4-4 and leave Route 1 to the step-6 family. Every
-layer below the missing Core-branded source fixture is already proven
-by project-native tests: translator-level extern emission and carriers
-(Route 2 ztests), the link/inspection contract (native CLI gate with
-the task object always linked), and physical runtime semantics
-(`task-runtime-integration`). Route 1 would introduce a test-only
-identity channel in a protected binder/identity area and a disposable
-prefix harness solely to bridge a gap that the real `core/task.zom`
-closes naturally; its cost is disproportionate and its output is
-short-lived. The step-6 milestone should add one ordinary consumer
+Route 2 is adopted for G4-4 and Route 1 is assigned to the step-6
+family. Every layer below the missing Core-branded source fixture is
+already proven by project-native tests: translator-level extern
+emission and carriers (Route 2 ztests), the link/inspection contract
+(native CLI gate with the task object always linked), and physical
+runtime semantics (`task-runtime-integration`). Route 1 would introduce
+a test-only identity channel in a protected binder/identity area and a
+disposable prefix harness solely to bridge a gap that the real
+`core/task.zom` closes naturally; its cost is disproportionate and its
+output is short-lived. The step-6 milestone adds one ordinary consumer
 package to `check-native-run.py` once the real module ships.
-
-The HIR/MIR/LIR/LLVM node work itself is independent of this choice and
-proceeds first.
 
 ## Constraints (carried from D-274/D-344; stop and report on violation)
 
