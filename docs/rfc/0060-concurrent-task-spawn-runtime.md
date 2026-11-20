@@ -609,7 +609,8 @@ an invariant. There is no global id allocator and no monotonic-id claim.
 |---|---|
 | Non-capturing `i64` callable (0/1 arg) + join | admitted, native |
 | Capturing closure / borrowed capture | ZOM4095 or capture diagnostic |
-| `i32`/`u32`/`u64`/bool/float/usize/isize argument or result, raw pointer, reference, aggregate, tuple, array, enum | ZOM4095 (note names the failed whitelist condition) |
+| `i32`/`u32`/`u64`/bool/float/usize/isize argument or result, raw pointer, reference, aggregate, tuple, array, enum used where the spawn contract requires `i64` | ZOM4009 (ordinary argument/result type conformance). The i64 carrier is enforced by the signature role contract and the ordinary type check; the value never reaches the task whitelist note, so ZOM4095 is not emitted for a mere width or type mismatch |
+| Entry function that is capturing, contains an unsafe block, is cross-module, or any structural whitelist violation | ZOM4095 (note names the failed whitelist condition) |
 | More than one argument or block-body spawn | ZOM4095 |
 | Un-joined `Task<i64>` reaching scope end; anonymous `spawn f();` with no join | checker join-obligation rejection, ZOM4095 |
 | `Task<i64>` used as a function parameter or return type, aggregate field, or moved across scopes outside the spawn-result/join-receiver pair | ZOM4095; only the `let task = spawn ...; task.join();` local pair is admitted in the slice |
