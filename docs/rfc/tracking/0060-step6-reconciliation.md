@@ -345,21 +345,58 @@ Both rails are prerequisite compiler work; the G2 checker already
 admits the shapes and records the facts, so this is lowering work, not
 new admission. Each rail lands red-first.
 
-B2 (Move-receiver body) anchors:
+B2 (Move-receiver body) anchors and the no-isolated-seam constraint:
 
-- Explicit drain: `compiler/hir/build/hir-builder.cc:10254-10263`
+- There is no test that synthesizes a HIR module, so B2 cannot be
+  red-first at a single layer; the only honest driver is an end-to-end
+  corpus compile. The red fixture is
+  `tests/conformance/corpus/04-expressions/move_self_generic_call_hir_drain_neg_69.zom`,
+  whose lit `.check` currently asserts a failing `zomc compile --check`
+  with `ZOM4099` at the `return task.join();` line. Flip it to an
+  accepted compile (drop the leading `!` and the diagnostic block) once
+  the chain lands; keep a separate drain fixture for any still-unsupported
+  Move form rather than weakening this one.
+- Shape detection: `compiler/hir/hir-shape.cc` sets
+  `returnsReceiverCall` (~4227, 4850) and the related receiver booleans
+  (~2704, 4544) for Shared/Mutable shapes. A Move call matches none of
+  them today, so a Move receiver-call shape must be recognized here
+  before the builder can classify it.
+- Explicit HIR drain: `compiler/hir/build/hir-builder.cc:10254-10263`
   intercepts `ReceiverMode::Move` and returns
   `UnsupportedSourceConstruct`. Removing it requires a real Move
-  receiver-call shape, not just dropping the guard.
-- The borrowed-call return shapes immediately below (`returnsReceiverCall`
-  / `returnsParameterReceiverCall`, from ~10264) handle Shared and
-  Mutable receivers; add a Move counterpart that carries the
-  MoveValue adjustment the checker already produced.
-- MIR receiver lowering then needs a Move arm alongside its Shared/
-  Mutable handling. The drain corpus
-  `move_self_generic_call_hir_drain_neg_69.zom` is the red-first
-  fixture: flip it from an expected drain to an accepted ground-generic
-  self call, keeping the drain test for any still-unsupported form.
+  receiver-call shape, not just dropping the guard. The
+  `HirReceiverCallExpression` record already carries `receiverMode` and
+  `receiverAdjustments` (`hir-module.h:399-415`), so no record change is
+  needed; the work is classification and materialization.
+- The borrowed-call return shapes immediately below (~10264,
+  `returnsReceiverCall` / `returnsParameterReceiverCall`) handle Shared
+  and Mutable receivers; add a Move counterpart. A Move call carries the
+  checker-produced MoveValue adjustment rather than the
+  ReborrowShared step the Shared path expects.
+- MIR: `compiler/mir/build/mir-builder.cc` `buildReceiverCallReturn`
+  (~4639) hard-requires `receiverMode == Shared`, exactly one
+  `ReborrowShared` adjustment, and lowers the receiver through
+  `placeUse` (a copy). A Move strategy must instead consume the receiver
+  with `MirOperand::move`, expect the Move adjustment / zero reborrow,
+  and preserve the one-shot Linear consumption. The strategy is
+  registered in the dispatch table near `mir-builder.cc:8422`.
+- The exact Move contract is already pinned by the checker at
+  `compiler/checker/inference/checked-facts.cc:2706-2716`: the source is
+  the owner local's nominal type, the destination is the ground nominal
+  parameter type, and `adjustment.steps` has exactly one element equal to
+  `ReceiverAdjustmentStep::MoveValue` (0x07). The MIR Move strategy
+  should require `receiverMode == Move`, `adjustments.size() == 1`,
+  `adjustments[0] == MoveValue`, then `MirOperand::move` the owner local;
+  any other shape stays fail-closed. That comment names HIR as the
+  intended drain site until this keystone lands.
+- The node resolver already maps receiver calls
+  (`hir-node-resolver.cc:48`), and the ownership overlay consumes the
+  resulting Move event; verify the overlay treats the moved receiver as
+  consumed exactly once and rejects a second use.
+- Do not widen any one of these gates without the whole chain producing
+  and accepting the shape, or the builder emits what a downstream
+  verifier rejects and the failure becomes an internal incident instead
+  of a source diagnostic.
 
 B1 (inherent-method this.field) anchors:
 
