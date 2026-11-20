@@ -1836,6 +1836,41 @@ type::semantic::NominalTypeData closedNominalData(identity::DefId definition) {
   return type::semantic::NominalTypeData{definition, zc::Vector<identity::SemanticTypeId>{}};
 }
 
+/// \brief Interns the parametric self type of a generic nominal: one
+/// `TypeParameter` argument per declared generic parameter, in declaration
+/// order. A method body reasons over these open type variables; a closed
+/// nominal has no parameters and collapses to the zero-argument nominal.
+zc::Maybe<identity::SemanticTypeId> parametricSelfType(const BodyCheckingInput& input,
+                                                       identity::DefId ownerDefinition) {
+  const signature::NominalSignature* nominalSignature = nullptr;
+  for (const auto& signature : input.signatureFacts.signatures()) {
+    if (signature.definition != ownerDefinition ||
+        !signature.payload.variant().is<signature::NominalSignature>()) {
+      continue;
+    }
+    if (nominalSignature != nullptr) { return zc::none; }
+    nominalSignature = &signature.payload.variant().get<signature::NominalSignature>();
+  }
+  if (nominalSignature == nullptr) { return zc::none; }
+  zc::Vector<identity::SemanticTypeId> arguments;
+  for (const auto& generic : nominalSignature->genericParameters) {
+    auto admitted = input.semanticTypes.canonicalizeClosed(
+        type::semantic::TypeData(type::semantic::TypeParameterTypeData{generic.parameter.clone()}));
+    if (!admitted.is<type::semantic::CanonicalTypeData>()) { return zc::none; }
+    auto interned =
+        input.semanticTypes.intern(zc::mv(admitted).get<type::semantic::CanonicalTypeData>());
+    if (!interned.is<type::SemanticTypeInterned>()) { return zc::none; }
+    arguments.add(interned.get<type::SemanticTypeInterned>().id);
+  }
+  auto selfAdmitted = input.semanticTypes.canonicalizeClosed(type::semantic::TypeData(
+      type::semantic::NominalTypeData{ownerDefinition, zc::mv(arguments)}));
+  if (!selfAdmitted.is<type::semantic::CanonicalTypeData>()) { return zc::none; }
+  auto selfInterned =
+      input.semanticTypes.intern(zc::mv(selfAdmitted).get<type::semantic::CanonicalTypeData>());
+  if (!selfInterned.is<type::SemanticTypeInterned>()) { return zc::none; }
+  return selfInterned.get<type::SemanticTypeInterned>().id;
+}
+
 zc::Maybe<NominalFieldShape> nominalFieldShape(const BodyCheckingInput& input,
                                                const type::semantic::NominalTypeData& instantiated,
                                                zc::StringPtr propertyName) {
@@ -1878,15 +1913,35 @@ zc::Maybe<NominalFieldShape> nominalFieldShape(const BodyCheckingInput& input,
     ZC_IF_SOME(declaredType, fieldType) {
       // A closed nominal carries zero parameters and zero arguments, so the
       // substitution list is empty and substituteType re-interns the declared
-      // field type to its original id. A generic instantiation maps each
+      // field type to its original id. A ground generic instantiation maps each
       // parameter positionally to its argument and yields the substituted type.
       zc::Vector<type::semantic::TypeSubstitution> substitutions;
       if (!signature::nominalTypeSubstitutions(input.identities, instantiated.definition,
                                                *nominalSignature, instantiated, substitutions)) {
         return zc::none;
       }
-      auto substituted =
-          type::semantic::substituteType(input.semanticTypes, declaredType, substitutions.asPtr());
+      // A method body resolves `this.field` against the open parametric self,
+      // whose argument at each position is that same declared type parameter;
+      // that produces an identity binding (T -> T) which the substitution walker
+      // would expand into itself forever. An identity binding changes nothing,
+      // so drop it and let the open declared type stand. A ground instantiation
+      // never has a type-parameter argument, so no ground binding is removed.
+      zc::Vector<type::semantic::TypeSubstitution> effectiveSubstitutions;
+      for (const auto& mapping : substitutions) {
+        auto argumentLookup = input.semanticTypes.get(mapping.argument);
+        if (argumentLookup.is<type::SemanticTypeLookup>()) {
+          const auto& argumentData = argumentLookup.get<type::SemanticTypeLookup>().data();
+          if (argumentData.is<type::semantic::TypeParameterTypeData>() &&
+              argumentData.get<type::semantic::TypeParameterTypeData>().parameter ==
+                  mapping.parameter) {
+            continue;
+          }
+        }
+        effectiveSubstitutions.add(
+            type::semantic::TypeSubstitution{mapping.parameter.clone(), mapping.argument});
+      }
+      auto substituted = type::semantic::substituteType(input.semanticTypes, declaredType,
+                                                        effectiveSubstitutions.asPtr());
       if (!substituted.template is<identity::SemanticTypeId>()) return zc::none;
       return NominalFieldShape{definition, substituted.template get<identity::SemanticTypeId>(),
                                fieldMutable};
@@ -2504,13 +2559,13 @@ zc::Maybe<EnclosingMethodReceiver> enclosingMethodReceiver(const BodyCheckingInp
     if (ownerType == zc::none) {
       if (!signature.scope.variant().is<signature::MemberSignatureScope>()) { return zc::none; }
       const auto& scope = signature.scope.variant().get<signature::MemberSignatureScope>();
-      auto admitted = input.semanticTypes.canonicalizeClosed(
-          type::semantic::TypeData(type::semantic::NominalTypeData{scope.owner, {}}));
-      if (!admitted.is<type::semantic::CanonicalTypeData>()) { return zc::none; }
-      auto interned =
-          input.semanticTypes.intern(zc::mv(admitted).get<type::semantic::CanonicalTypeData>());
-      if (!interned.is<type::SemanticTypeInterned>()) { return zc::none; }
-      ownerType = interned.get<type::SemanticTypeInterned>().id;
+      // The implicit receiver carries the owner's parametric self type: open
+      // type variables for a generic nominal, the zero-argument nominal for a
+      // closed one. Building the empty-args nominal here would break the
+      // field-shape arity check for a generic owner.
+      auto selfType = parametricSelfType(input, scope.owner);
+      if (selfType == zc::none) { return zc::none; }
+      ownerType = ZC_ASSERT_NONNULL(selfType);
       ownerDefinition = scope.owner;
     }
     if (moveReceiver) {
@@ -2585,8 +2640,18 @@ zc::Maybe<ThisReceiverFieldShape> thisReceiverFieldShape(const BodyCheckingInput
   auto receiver = enclosingMethodReceiver(input, object);
   if (receiver == zc::none) { return zc::none; }
 
+  // Resolve the field against the receiver's instantiated self type: an open
+  // parametric nominal for a generic owner, the zero-argument nominal for a
+  // closed one. Looking it up from the resolved receiver keeps the field
+  // substitution arity aligned with the owner's declared generic parameters;
+  // passing an empty-args nominal would trip the substitution arity gate for a
+  // generic owner.
+  auto receiverLookup = input.semanticTypes.get(ZC_ASSERT_NONNULL(receiver).receiverType);
+  if (!receiverLookup.is<type::SemanticTypeLookup>()) { return zc::none; }
+  const auto& receiverData = receiverLookup.get<type::SemanticTypeLookup>().data();
+  if (!receiverData.is<type::semantic::NominalTypeData>()) { return zc::none; }
   auto field = nominalFieldShape(
-      input, closedNominalData(ZC_ASSERT_NONNULL(receiver).ownerDefinition),
+      input, receiverData.get<type::semantic::NominalTypeData>(),
       tree.ident(ast::IdentId(member.payload.words[ast::kMemberExpressionPropertyWord])));
   if (field == zc::none) { return zc::none; }
   return ThisReceiverFieldShape{ZC_ASSERT_NONNULL(receiver).receiverParameter,

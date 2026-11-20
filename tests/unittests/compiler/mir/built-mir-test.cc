@@ -1769,26 +1769,26 @@ ZC_TEST("B1 baseline: a generic inherent this.field body drains at the checker")
   ZC_EXPECT(probe.mirModuleCount() == 0);
 }
 
-ZC_TEST("B1 baseline: the generic Move-receiver task join shape drains at the checker") {
+ZC_TEST("B1: the generic Move-receiver task join shape compiles by value") {
   constexpr zc::StringPtr source =
       "struct Task<T> {\n"
-      "    handle: i64,\n"
-      "    fn join(#[zom::param::move] this) -> T { return this.handle; }\n"
+      "    value: T,\n"
+      "    fn join(#[zom::param::move] this) -> T { return this.value; }\n"
       "}\n"
       "\n"
       "fn entry() -> i64 {\n"
-      "    let task = Task<i64> { handle: 0 };\n"
+      "    let task = Task<i64> { value: 0 };\n"
       "    return task.join();\n"
       "}\n"_zc;
   MirPipelineProbe probe(source);
 
   ZC_EXPECT(probe.parsed());
   ZC_EXPECT(probe.bound());
-  ZC_EXPECT(!probe.checked());
-  ZC_EXPECT(probe.diagnosticCount(diagnostics::DiagID::MethodCallSemanticsUnavailable) >= 1);
+  ZC_EXPECT(probe.checked());
+  ZC_EXPECT(probe.diagnosticCodes().size() == 0);
   ZC_EXPECT(probe.incidentCount() == 0);
-  ZC_EXPECT(probe.hirModuleCount() == 0);
-  ZC_EXPECT(probe.mirModuleCount() == 0);
+  ZC_EXPECT(probe.hirModuleCount() == 1);
+  ZC_EXPECT(probe.mirModuleCount() == 1);
 }
 
 }  // namespace
