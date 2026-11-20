@@ -285,8 +285,9 @@ public:
     parseOk = session.parseSources();
     bindOk = parseOk && session.bindSources();
     checkOk = bindOk && session.checkSources();
-    // Materialize the policy result so diagnostic codes are queryable whether
-    // or not checkSources succeeded.
+    // Materialize the policy result eagerly, matching the production session
+    // test helpers that finalize immediately after checkSources so diagnostic
+    // and incident queries observe the complete batch.
     (void)session.finalizeDiagnostics();
   }
 
@@ -303,9 +304,40 @@ public:
     return session.getOwnershipCheckedMirModules().size();
   }
 
+  /// \brief IR capability failure groups that checkSources rejected, including
+  /// any whose projection produced no source diagnostic. Distinguishes a
+  /// projected capability drain from an internal incident when the diagnostic
+  /// batch is unexpectedly empty.
+  ZC_NODISCARD size_t capabilityFailureGroupCount() {
+    return session.getIrCapabilityFailureGroups().size();
+  }
+
+  ZC_NODISCARD size_t incidentCount() const noexcept { return session.getIncidents().size(); }
+
+  /// \brief Tags of the first incident as domain/phase/kind uint32 values, to
+  /// localize which stage raised an internal event during a drain probe.
+  ZC_NODISCARD zc::Maybe<zc::Vector<uint32_t>> firstIncidentTags() const {
+    const auto& incidents = session.getIncidents();
+    if (incidents.empty()) { return zc::none; }
+    const auto& descriptor = incidents.descriptors()[0];
+    zc::Vector<uint32_t> tags;
+    tags.add(static_cast<uint32_t>(descriptor.domain()));
+    tags.add(descriptor.phase().tag());
+    tags.add(descriptor.kind().tag());
+    return zc::mv(tags);
+  }
+
+  /// \brief Lazily materialize diagnostics on first query, matching the
+  /// production session test helpers that finalize after checkSources rather
+  /// than inside the pipeline driver.
+  zc::Maybe<const diagnostics::DiagnosticPolicyResult&> diagnostics() {
+    if (session.getDiagnostics() == zc::none) { (void)session.finalizeDiagnostics(); }
+    return session.getDiagnostics();
+  }
+
   /// \brief Number of finalized diagnostics carrying the given code.
-  ZC_NODISCARD size_t diagnosticCount(diagnostics::DiagID id) const {
-    auto result = session.getDiagnostics();
+  ZC_NODISCARD size_t diagnosticCount(diagnostics::DiagID id) {
+    auto result = diagnostics();
     if (result == zc::none) { return 0; }
     size_t count = 0;
     for (const auto& diagnostic : ZC_ASSERT_NONNULL(result).authoritative().diagnostics()) {
@@ -314,8 +346,8 @@ public:
     return count;
   }
 
-  ZC_NODISCARD bool hasOnlyDiagnostic(diagnostics::DiagID id) const {
-    auto result = session.getDiagnostics();
+  ZC_NODISCARD bool hasOnlyDiagnostic(diagnostics::DiagID id) {
+    auto result = diagnostics();
     if (result == zc::none) { return false; }
     const auto& batch = ZC_ASSERT_NONNULL(result).authoritative();
     if (batch.diagnostics().size() == 0) { return false; }
@@ -323,6 +355,19 @@ public:
       if (diagnostic.code() != id) { return false; }
     }
     return true;
+  }
+
+  /// \brief Every finalized diagnostic code in presentation order. Useful for
+  /// characterizing an unexpected drain without forging individual assertions.
+  ZC_NODISCARD zc::Vector<diagnostics::DiagID> diagnosticCodes() {
+    zc::Vector<diagnostics::DiagID> codes;
+    auto result = diagnostics();
+    if (result != zc::none) {
+      for (const auto& diagnostic : ZC_ASSERT_NONNULL(result).authoritative().diagnostics()) {
+        codes.add(diagnostic.code());
+      }
+    }
+    return codes;
   }
 
   ZC_NODISCARD const driver::CompilerSession& sessionRef() const noexcept { return session; }
