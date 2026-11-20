@@ -1611,21 +1611,57 @@ ZC_TEST("Built MIR builder and verifier publish a verified module for a scalar i
   ZC_EXPECT(digest.bytes().size() == 32);
 }
 
-// RFC 0066 step-6 B2 keystone, red half. The checker admits a Move-receiver
-// self call on a ground nominal and records the MoveValue adjustment, but the
-// HIR builder still drains it (only Shared and Mutable receivers lower). The
-// probe therefore observes a clean parse/bind, a checkSources failure whose
-// only diagnostic is ZOM4099, and no published HIR or MIR. The method is a
-// body-less declaration so this isolates B2 (Move call lowering) from B1 (a
-// Move method's own body / this.field); when the Move receiver-call shape
-// lands, this same source must compile and publish both modules.
+// Sanity seam: the probe still surfaces an ordinary checker diagnostic with
+// no incident rail involvement when the source fails type checking.
 ZC_TEST("Pipeline probe surfaces a known checker diagnostic") {
   MirPipelineProbe probe("fn entry() -> i64 {\n    return true;\n}\n"_zc);
   ZC_EXPECT(!probe.checked());
   ZC_EXPECT(probe.diagnosticCount(diagnostics::DiagID::TypeCheckerTypeMismatch) == 1);
 }
 
-ZC_TEST("Move-receiver method body drains at HIR before the B2 keystone") {
+// The keystone red case: a Move-receiver self call on an aggregate-initialized
+// owner local. Structurally this is the same carrier as the passing Shared
+// `Cell { ... }; cell.get()` family: an initialized local, its reference, and
+// the aggregate initializer all flow through ReceiverCallReturn. Only the
+// receiver mode differs (Move plus one MoveValue step, a by-value nominal
+// parameter instead of a borrowed reference). The checker admits it, so the
+// current drain is the HIR builder's Move guard. B2 flips this source to a
+// clean compile with HIR and MIR published.
+ZC_TEST("Move-receiver call on an initialized local drains at HIR before the B2 keystone") {
+  constexpr zc::StringPtr source =
+      "struct Task<T> {\n"
+      "    handle: i64,\n"
+      "    public fn join(#[zom::param::move] this) -> T;\n"
+      "}\n"
+      "\n"
+      "fn entry() -> i64 {\n"
+      "    let task = Task<i64> { handle: 0 };\n"
+      "    return task.join();\n"
+      "}\n"_zc;
+  MirPipelineProbe probe(source);
+
+  ZC_EXPECT(probe.parsed());
+  ZC_EXPECT(probe.bound());
+  // The baseline drain is a clean source-level capability rejection: one
+  // ZOM4099, no operational group, and no internal incident. B2 must flip this
+  // to checked() with HIR/MIR published while keeping the incident count at
+  // zero; any move that produces an incident is a regression, not progress.
+  ZC_EXPECT(!probe.checked());
+  ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostics::DiagID::FunctionBodySemanticsUnavailable));
+  ZC_EXPECT(probe.capabilityFailureGroupCount() == 0);
+  ZC_EXPECT(probe.incidentCount() == 0);
+  ZC_EXPECT(probe.hirModuleCount() == 0);
+  ZC_EXPECT(probe.mirModuleCount() == 0);
+}
+
+// The uninitialized-owner-local Move shape (`let task: Task<i64>; ...
+// task.join()`) has no receiver-call pending shape today: the
+// uninitialized-local return arms require the receiver call to be absent, so
+// it falls through to the generic materializer. It stays a clean capability
+// drain until the spawn initializer lands in R2, the first real producer of
+// that shape. This pins the fail-closed boundary so the B2 keystone cannot
+// turn it into an internal incident.
+ZC_TEST("Uninitialized-local Move call stays a clean drain pending the R2 spawn producer") {
   constexpr zc::StringPtr source =
       "struct Task<T> {\n"
       "    public fn join(#[zom::param::move] this) -> T;\n"
@@ -1639,14 +1675,7 @@ ZC_TEST("Move-receiver method body drains at HIR before the B2 keystone") {
 
   ZC_EXPECT(probe.parsed());
   ZC_EXPECT(probe.bound());
-  // The current drain is a clean source-level capability rejection (ZOM4099),
-  // never an internal incident. B2 must flip these to checked() with HIR/MIR
-  // published while keeping the incident count at zero.
   ZC_EXPECT(!probe.checked());
-  // The baseline drain is a clean source-level capability rejection: one
-  // ZOM4099, no operational group, and no internal incident. B2 must flip this
-  // to checked() with HIR/MIR published while keeping the incident count zero;
-  // any move that produces an incident is a regression, not progress.
   ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostics::DiagID::FunctionBodySemanticsUnavailable));
   ZC_EXPECT(probe.capabilityFailureGroupCount() == 0);
   ZC_EXPECT(probe.incidentCount() == 0);
