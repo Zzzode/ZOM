@@ -5,15 +5,16 @@
 
 #pragma once
 
-#include "zc/core/memory.h"
-#include "zc/core/string.h"
-#include "zc/ztest/test.h"
+#include "compiler/diagnostics/core/diagnostic-ids.h"
 #include "compiler/driver/package/manifest-parser.h"
 #include "compiler/driver/package/source-record.h"
 #include "compiler/driver/session/compiler-session.h"
 #include "compiler/ir/target/target-registry.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
+#include "zc/core/memory.h"
+#include "zc/core/string.h"
+#include "zc/ztest/test.h"
 
 namespace zomlang::compiler::mir {
 namespace test_detail {
@@ -249,6 +250,91 @@ private:
   basic::CompilerOptions compilerOptions;
   identity::SemanticContextFactory contextFactory;
   driver::CompilerSession session;
+};
+
+/// \brief Non-aborting single-module pipeline probe for lowering-boundary
+/// contract tests.
+///
+/// MirPipelineFixture asserts a clean compile and therefore cannot observe a
+/// deliberate capability drain. This probe runs the same parse -> bind ->
+/// check (which includes HIR construction, HIR verification, MIR build, and
+/// the ownership overlay) pipeline on one minimal source, but records the
+/// stage results instead of requiring success. A test can then assert the
+/// pre-fix state (checkSources fails with one expected DiagID and publishes no
+/// HIR/MIR) and the post-fix state (it succeeds and publishes the module),
+/// giving an end-to-end red/green seam without forging HIR or MIR artifacts.
+/// It deliberately stops before parser desugaring, core task.zom, and the
+/// package consumer, so it is independent of those later step-6 pieces.
+class MirPipelineProbe final {
+public:
+  explicit MirPipelineProbe(zc::StringPtr sourceText)
+      : session(contextFactory, languageOptions, compilerOptions) {
+    auto registry = test_detail::mirTargetRegistry();
+    auto input = driver::VerifiedPackageSessionInput::from(
+        test_detail::mirCompilationRequest(registry),
+        test_detail::mirVerifiedTargetSelection(registry),
+        test_detail::mirVerifiedTargetSelection(registry),
+        test_detail::mirResolution(session.getPackageResolutionMemoryResource(), sourceText),
+        test_detail::mirResolvedSnapshots(sourceText));
+    ZC_REQUIRE(input != zc::none);
+    ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
+    driver::core_library_test::installCoreSources(session);
+    const auto roots = session.getFinalizedCompilationRoots();
+    ZC_REQUIRE(roots.size() == 1);
+    ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
+    parseOk = session.parseSources();
+    bindOk = parseOk && session.bindSources();
+    checkOk = bindOk && session.checkSources();
+    // Materialize the policy result so diagnostic codes are queryable whether
+    // or not checkSources succeeded.
+    (void)session.finalizeDiagnostics();
+  }
+
+  ZC_DISALLOW_COPY(MirPipelineProbe);
+
+  ZC_NODISCARD bool parsed() const noexcept { return parseOk; }
+  ZC_NODISCARD bool bound() const noexcept { return bindOk; }
+  ZC_NODISCARD bool checked() const noexcept { return checkOk; }
+
+  ZC_NODISCARD size_t hirModuleCount() const noexcept {
+    return session.getVerifiedHirModules().size();
+  }
+  ZC_NODISCARD size_t mirModuleCount() const noexcept {
+    return session.getOwnershipCheckedMirModules().size();
+  }
+
+  /// \brief Number of finalized diagnostics carrying the given code.
+  ZC_NODISCARD size_t diagnosticCount(diagnostics::DiagID id) const {
+    auto result = session.getDiagnostics();
+    if (result == zc::none) { return 0; }
+    size_t count = 0;
+    for (const auto& diagnostic : ZC_ASSERT_NONNULL(result).authoritative().diagnostics()) {
+      if (diagnostic.code() == id) { ++count; }
+    }
+    return count;
+  }
+
+  ZC_NODISCARD bool hasOnlyDiagnostic(diagnostics::DiagID id) const {
+    auto result = session.getDiagnostics();
+    if (result == zc::none) { return false; }
+    const auto& batch = ZC_ASSERT_NONNULL(result).authoritative();
+    if (batch.diagnostics().size() == 0) { return false; }
+    for (const auto& diagnostic : batch.diagnostics()) {
+      if (diagnostic.code() != id) { return false; }
+    }
+    return true;
+  }
+
+  ZC_NODISCARD const driver::CompilerSession& sessionRef() const noexcept { return session; }
+
+private:
+  basic::LangOptions languageOptions;
+  basic::CompilerOptions compilerOptions;
+  identity::SemanticContextFactory contextFactory;
+  driver::CompilerSession session;
+  bool parseOk = false;
+  bool bindOk = false;
+  bool checkOk = false;
 };
 
 }  // namespace zomlang::compiler::mir

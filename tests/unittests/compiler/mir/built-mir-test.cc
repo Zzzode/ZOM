@@ -1611,6 +1611,63 @@ ZC_TEST("Built MIR builder and verifier publish a verified module for a scalar i
   ZC_EXPECT(digest.bytes().size() == 32);
 }
 
+// RFC 0066 step-6 B2 keystone, red half. The checker admits a Move-receiver
+// self call on a ground nominal and records the MoveValue adjustment, but the
+// HIR builder still drains it (only Shared and Mutable receivers lower). The
+// probe therefore observes a clean parse/bind, a checkSources failure whose
+// only diagnostic is ZOM4099, and no published HIR or MIR. The method is a
+// body-less declaration so this isolates B2 (Move call lowering) from B1 (a
+// Move method's own body / this.field); when the Move receiver-call shape
+// lands, this same source must compile and publish both modules.
+ZC_TEST("Move-receiver method body drains at HIR before the B2 keystone") {
+  constexpr zc::StringPtr source =
+      "struct Task<T> {\n"
+      "    public fn join(#[zom::param::move] this) -> T;\n"
+      "}\n"
+      "\n"
+      "fn entry() -> i64 {\n"
+      "    let task: Task<i64>;\n"
+      "    return task.join();\n"
+      "}\n"_zc;
+  MirPipelineProbe probe(source);
+
+  ZC_EXPECT(probe.parsed());
+  ZC_EXPECT(probe.bound());
+  ZC_EXPECT(!probe.checked());
+  // The drain is a source-level capability rejection, never an invariant.
+  ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostics::DiagID::FunctionBodySemanticsUnavailable));
+  ZC_EXPECT(probe.hirModuleCount() == 0);
+  ZC_EXPECT(probe.mirModuleCount() == 0);
+}
+
+// RFC 0066 step-6 B2 negative guard. Joining a handle twice must stay rejected
+// by the checker's join-once obligation independently of the Move receiver
+// lowering: the first join consumes the Linear handle, so the second is a
+// user error (ZOM4095 with the join-once note), not something the keystone is
+// allowed to admit. This pins the fail-closed boundary so widening Move
+// lowering cannot silently accept a reused moved value.
+ZC_TEST("A second move of a joined task handle stays rejected after B2") {
+  constexpr zc::StringPtr source =
+      "struct Task<T> {\n"
+      "    public fn join(#[zom::param::move] this) -> T;\n"
+      "}\n"
+      "\n"
+      "fn entry() -> i64 {\n"
+      "    let task: Task<i64>;\n"
+      "    let first = task.join();\n"
+      "    let second = task.join();\n"
+      "    return 0;\n"
+      "}\n"_zc;
+  MirPipelineProbe probe(source);
+
+  ZC_EXPECT(probe.parsed());
+  ZC_EXPECT(probe.bound());
+  ZC_EXPECT(!probe.checked());
+  ZC_EXPECT(probe.diagnosticCount(diagnostics::DiagID::ConcurrencySemanticsUnavailable) >= 1);
+  ZC_EXPECT(probe.hirModuleCount() == 0);
+  ZC_EXPECT(probe.mirModuleCount() == 0);
+}
+
 }  // namespace
 
 // Structural verifier mutation tests (RFC 0048 Phase 4).

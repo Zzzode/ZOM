@@ -345,6 +345,32 @@ Both rails are prerequisite compiler work; the G2 checker already
 admits the shapes and records the facts, so this is lowering work, not
 new admission. Each rail lands red-first.
 
+#### Test seam (built before the four layers)
+
+No test synthesizes a HIR module directly, and forging one would bypass
+the real checker/HIR/MIR contracts. Rather than add a synthetic-builder
+fixture, the seam reuses the production pipeline: a non-aborting
+`MirPipelineProbe` in
+`tests/unittests/compiler/mir/mir-pipeline-fixture.h` runs parse -> bind
+-> check (which contains HIR build/verify, MIR build, and the ownership
+overlay) on one minimal source and records the stage results instead of
+asserting success. It exposes `checked()`, the published HIR/MIR module
+counts, and per-`DiagID` diagnostic counts, so a layer transition is
+observable: pre-fix the Move source fails with one ZOM4099 and publishes
+zero modules; post-fix it compiles and publishes both. This is the
+single-module option (b), deliberately independent of parser desugaring,
+core task.zom, and the package consumer. The seam's first two tests are
+the B2 red baseline and the join-once negative guard
+(`built-mir-test.cc`), so the four-layer work has a committable
+red/green target at every step.
+
+A source subtlety the seam exposed: an *inherent Move method that has a
+body* (or reads `this.field`) is rejected earlier at the checker with
+ZOM4125 (the B1 rail). The pure B2 drain (ZOM4099 at HIR) is reached
+only with the body-less Move-method declaration the drain corpus uses,
+so the B2 red source keeps the declaration form and isolates call
+lowering from method-body lowering.
+
 B2 (Move-receiver body) anchors and the no-isolated-seam constraint:
 
 - There is no test that synthesizes a HIR module, so B2 cannot be
