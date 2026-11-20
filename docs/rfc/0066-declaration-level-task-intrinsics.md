@@ -500,10 +500,16 @@ owner parameter type.
   producer of the currently dead `ReceiverAdjustmentStep::MoveValue (0x07)`.
 - Full borrowed generic methods, method-level type parameters, and generic
   impl-head dispatch are explicitly out of scope and retain their current
-  drains. A Move-self call admitted in G2 still drains at the HIR builder,
-  which admits only Shared and Mutable receivers; G2 includes a test pinning
-  that precise HIR-level drain to prove the new admission fails closed
-  rather than aborting.
+  drains. A G2-admitted Move-self call originally drained at the HIR builder,
+  which admitted only Shared and Mutable receivers; the G2 corpus test pinned
+  that HIR-level drain to prove the new admission failed closed rather than
+  aborting. The step-6 B2 keystone then opened the narrow return-position
+  carrier: a Move call on an aggregate-initialized owner local lowers through
+  HIR and MIR with one `MoveValue` step and a by-value nominal parameter,
+  consuming the owner local as the call's sole move operand. Every other Move
+  position (an uninitialized owner local, a discarded statement, a parameter
+  receiver) retains the HIR-level capability drain, and the original corpus
+  pin keeps asserting ZOM4099 for the uninitialized shape.
 
 ### R7. Lowering dispatch and inter-slice guards
 
