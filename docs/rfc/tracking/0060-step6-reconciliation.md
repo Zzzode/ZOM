@@ -444,6 +444,70 @@ first with its own ztests, then B1, then task.zom validates both at
 once. Do not widen either gate without its paired producer and
 verifier.
 
+### Blocker B2 resolution (landed 2026-11-21)
+
+The Move-receiver return-position carrier now compiles end to end on an
+aggregate-initialized owner local. The slice is red-first against the
+`MirPipelineProbe` keystone case and lands as one atomic change across
+the HIR builder, the HIR verifier, and the MIR sequential rail. The
+ownership overlay required no change.
+
+Two anchors in the map above were corrected by what the code actually
+does:
+
+1. `hir-shape.cc` needed no change. `returnsReceiverCall` already fires
+   for every dot-member call, including a Move receiver
+   (`hir-shape.cc:4844-4850`), and `HirReceiverCallExpression` already
+   carries `receiverMode` and `receiverAdjustments`. The work was
+   classification inside the builder, not new shape recognition.
+2. The MIR carrier is the general sequential construction rail in
+   `compiler/mir/built-mir.cc` (the two-statement
+   aggregate-local-plus-receiver-call block), not a new entry in
+   `mir-builder.cc`'s `kStrategyTable`. The map's
+   `buildReceiverSelfCallReturn` (~4639) is a different shape: it
+   forwards the implicit `this` parameter inside a method body
+   (`return this.n()`), whereas the keystone consumes an owner local in
+   a free function. The Move branch is a pure insertion beside the
+   Shared/Mutable block with zero changes to existing rows; it omits the
+   borrow temporary and `BorrowCreation`, moving the user local directly
+   as the call's sole operand.
+
+A third, previously unmapped wall determined the green carrier's shape.
+The drain corpus form (`let task: Task<i64>; return task.join();`) uses
+an *uninitialized* owner local, and no receiver-call pending shape
+matches it: the uninitialized-local return arms require the receiver
+call to be absent, so it falls through to the generic materializer. The
+green keystone therefore uses an aggregate-initialized local
+(`let task = Task<i64> { handle: 0 }; return task.join();`), structurally
+identical to the passing Shared `Cell { ... }; cell.get()` family,
+differing only in receiver mode, the single `MoveValue` step, and the
+by-value nominal parameter. The uninitialized form stays a clean
+`ZOM4099` capability drain until R2's spawn initializer becomes its
+first real producer; a dedicated probe pins that drain and asserts zero
+incidents. Because the lit corpus fixtures (`neg_69`, `neg_70`,
+`dyn_move_self_neg_01`) all use uninitialized or `dyn` receivers, none of
+them flips and their `.check` files are unchanged.
+
+The HIR verifier's aggregate-local receiver arm
+(`compiler/hir/hir-module.cc`) generalizes the expected mode, adjustment
+step, and receiver-parameter check from the call's mode: a Move receiver
+validates a nominal by-value parameter identical to the receiver source
+type, while the Shared/Mutable path keeps the `ReferenceTypeData`
+mutability-and-referent contract verbatim behind an `else`. The
+ownership overlay already models an `OperandMove` on the ordinal-0
+receiver under `MirCallEffect::NoActivation`
+(`ownership-event-overlay.cc:2235`), so the single Linear consumption is
+accepted and a reuse is still rejected upstream by the join-once
+obligation (the `neg_70` ZOM4095 guard stays green).
+
+Evidence: the keystone probe reports `checked()`, one HIR and one MIR
+module, zero diagnostics, and zero incidents; the uninitialized-local
+probe and the join-once negative guard stay on their fail-closed
+diagnostics; `built-mir-test` and `hir-module-test` pass in full; the
+change is byte-confined to the Move path with no Shared/Mutable row
+modified (`git diff -w` shows the HIR builder's Shared block as
+whitespace-only and the MIR file as pure insertion).
+
 ### Distribution wiring inventory (apply once B1/B2 are resolved)
 
 Ten edit points across three files, not the six originally estimated:
