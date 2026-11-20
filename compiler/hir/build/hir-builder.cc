@@ -428,8 +428,14 @@ zc::Maybe<HirParameter> buildMethodReceiverParameter(
     return zc::none;
   }
   if (receiver.mode != checker::signature::ReceiverMode::Shared &&
-      receiver.mode != checker::signature::ReceiverMode::Mutable) {
+      receiver.mode != checker::signature::ReceiverMode::Mutable &&
+      receiver.mode != checker::signature::ReceiverMode::Move) {
     return zc::none;
+  }
+  if (receiver.mode == checker::signature::ReceiverMode::Move) {
+    // A Move receiver is consumed by value, so its parameter carries the self
+    // nominal directly rather than a reference wrapping it.
+    return HirParameter{receiver.parameter.clone(), selfType, receiverEntry->source.clone()};
   }
   const auto mutability = receiver.mode == checker::signature::ReceiverMode::Mutable
                               ? type::semantic::Mutability::Mutable
@@ -644,6 +650,21 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
     return mode == checker::signature::ReceiverMode::Shared ||
            mode == checker::signature::ReceiverMode::Mutable;
   };
+  // A Move-receiver method is consumed by value rather than borrowed, so it is
+  // admitted through a separate predicate; its body must still match one of the
+  // recognized return shapes. Sharing the raises/ABI gates keeps the admission
+  // surface identical apart from the receiver passing mode.
+  const auto methodReceiverIsMove = [&](identity::DefId method) -> bool {
+    const auto* signature = lookupSignature(method);
+    if (signature == nullptr) return false;
+    if (!signature->payload.variant().is<checker::signature::CallableSignature>()) return false;
+    const auto& callable =
+        signature->payload.variant().get<checker::signature::CallableSignature>();
+    if (callable.receiver == zc::none || callable.raises != zc::none || callable.abi != zc::none) {
+      return false;
+    }
+    return ZC_ASSERT_NONNULL(callable.receiver).mode == checker::signature::ReceiverMode::Move;
+  };
   // An impl method's signature is published in the signature facts (checked by
   // the body checker's impl-method gate) but not in the module interface, so the
   // signature lookup above cannot find it. The body checker gate already
@@ -676,7 +697,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                           definition.site.value().is<binder::DeclarationDefinitionSite>() &&
                           functionReturnShape(tree, tree.node(definition.node)) != zc::none &&
                           (isDestructor || methodReceiverIsBorrowed(definition.definition) ||
-                           isImplMethod(definition));
+                           methodReceiverIsMove(definition.definition) || isImplMethod(definition));
     if (!admitted) {
       return rejectHirCapability<HirModuleCandidate>(definition.definition, registries,
                                                      ir::IrFailureKind::UnsupportedSourceConstruct,
@@ -9730,14 +9751,24 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                ordinal + 2);
         }
         auto receiverLookup = checkedModule.semanticTypes().get(receiver.type);
-        if (!receiverLookup.is<type::SemanticTypeLookup>() ||
-            !receiverLookup.get<type::SemanticTypeLookup>()
-                 .data()
-                 .is<type::semantic::ReferenceTypeData>() ||
-            receiverLookup.get<type::SemanticTypeLookup>()
-                    .data()
-                    .get<type::semantic::ReferenceTypeData>()
-                    .referent != member.receiverType) {
+        if (!receiverLookup.is<type::SemanticTypeLookup>()) {
+          return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                               ir::IrFailureKind::InvalidFact, module, registries,
+                                               ordinal + 2);
+        }
+        const auto& receiverData = receiverLookup.get<type::SemanticTypeLookup>().data();
+        // A Move receiver parameter is the by-value self nominal; a borrowed
+        // receiver is a reference whose referent is the field's receiver type.
+        const bool moveReceiverParam = receiverData.is<type::semantic::NominalTypeData>();
+        if (moveReceiverParam) {
+          if (receiver.type != member.receiverType) {
+            return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                 ir::IrFailureKind::InvalidFact, module, registries,
+                                                 ordinal + 2);
+          }
+        } else if (!receiverData.is<type::semantic::ReferenceTypeData>() ||
+                   receiverData.get<type::semantic::ReferenceTypeData>().referent !=
+                       member.receiverType) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::InvalidFact, module, registries,
                                                ordinal + 2);
@@ -9746,10 +9777,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             HirNodeId(),    receiver.key.clone(),    member.receiverType,   member.member,
             nodeType.value, HirValueCategory::Place, valueSpanValue.clone()};
         if (shape.writesReceiverField) {
-          if ((receiverLookup.get<type::SemanticTypeLookup>()
-                   .data()
-                   .get<type::semantic::ReferenceTypeData>()
-                   .mutability == type::semantic::Mutability::Mutable) != true) {
+          if (!moveReceiverParam &&
+              (receiverData.get<type::semantic::ReferenceTypeData>().mutability ==
+               type::semantic::Mutability::Mutable) != true) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::InvalidFact, module, registries,
                                                  ordinal + 2);
