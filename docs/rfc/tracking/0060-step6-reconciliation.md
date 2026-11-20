@@ -259,37 +259,133 @@ call `lowerTaskSpawnModule(caller, thunk, types)` before the generic
 call arms. The arm is fail-closed: any mismatch leaves `lir` as none
 and the existing drain behavior is preserved.
 
-## 8. task.zom landing notes
+## 8. task.zom landing: blocked by two unimplemented method rails
 
-The module content follows RFC 0066 sections 168-203 and R5, merged:
-`module task;`, the marker import, `class Task<T>` with the private
-i64 handle and the Move-receiver `join` method, the concrete
+The intended module content follows RFC 0066 sections 168-203 and R5,
+merged: `module task;`, the marker import, `class Task<T>` with the
+private i64 handle and the Move-receiver `join` method whose body is
+`return __zom_task_join(this.handle);`, the concrete
 `impl !Copy for Task<i64>;`, and the two body-less
-`#[zom::intrinsic(role = ...)]` declarations. The R5 negative-impl
-requirement is mandatory even though the guide skeleton omits it.
-Distribution wiring changes six CMake sites (three in
-`cmake/utils/core-library.cmake`, three in
-`tests/cmake/verify-core-source-install.cmake`); missing any one fails
-the installed-file-set assertion.
+`#[zom::intrinsic(role = ...)]` declarations. Empirical probing on the
+current frontend (2026-11-20, `zomc compile --check` through
+run-zomc-package) proves this exact module cannot compile yet.
+
+### Blocker B1: inherent-method `this.field` is not lowered (ZOM4125)
+
+An inherent class method that reads a field drains:
+
+```
+class Task<T> { private handle: i64,
+  public fn get(this) -> i64 { return this.handle; } }
+-> Error [ZOM4125]: method call `get` is not supported yet
+```
+
+The `this.<field>` rail that landed in commit 0a7c99bd covers only
+trait-impl methods (`impl Get for Pt { fn get(this) ... this.value }`,
+verified RC=0 in the same probe session). Inherent class methods take a
+different resolver path that still drains. RFC 0066 pins `join` as an
+inherent method of `class Task<T>`, so it hits this wall regardless of
+receiver kind.
+
+### Blocker B2: a Move-receiver method body is not lowered (ZOM4099)
+
+Even with the field read removed, a Move-receiver body drains:
+
+```
+class Task<T> { public fn join(#[zom::param::move] this) -> i64
+  { return 0; } }
+-> Error [ZOM4099]: this function body uses a construct the compiler
+   cannot generate code for yet
+```
+
+The corpus itself documents this as a deliberate HIR-level drain
+(`move_self_generic_call_hir_drain_neg_69.zom`): the checker admits a
+Move-receiver self call on a ground generic nominal and records the
+MoveValue adjustment, but the HIR builder lowers only Shared and
+Mutable receivers. The body-less declaration form parses and checks,
+but provides no implementation, so it cannot be the join that runs.
+
+### Why a workaround does not fit
+
+- The Move receiver is semantically load-bearing: `Task<i64>` is Linear
+  (the R5 `impl !Copy`) and `join` must consume the handle exactly once.
+  A Shared receiver would break the ownership contract rather than route
+  around the gap.
+- Moving `join` to a trait impl escapes B1 (trait-impl field reads work)
+  but still hits B2 (Move body lowering), so it does not unblock the
+  end-to-end path.
+- A body-less declaration compiles but leaves `task.join()` with no
+  lowered body, so no CLI run case is possible.
+
+### Options
+
+1. Implement the two rails as a prerequisite milestone, each red-first:
+   inherent-method `this.field` resolution (checker resolver plus HIR
+   verifier lookup, mirroring the 0a7c99bd trait-impl change) and
+   Move-receiver HIR/MIR lowering (extend the receiver builder beyond
+   Shared/Mutable). This is the correct keystone; the entire
+   intrinsic/LIR/LLVM/runtime/link substrate already landed waiting
+   for an entry body.
+2. Redesign the core surface around a trait-impl join with a Shared or
+   Mutable receiver. Rejected: it cannot express the required one-shot
+   Linear consumption and would contradict the RFC 0066 ownership model.
+3. Defer task.zom and the CLI fixture until option 1 lands, keeping the
+   landed substrate (R1 linkage, R2 LIR place operands, lazy extern,
+   link registration). The test-fixture fork's Route 2 already covers
+   every layer except this entry body.
+
+Recommendation: option 1 as a dedicated prerequisite slice, then
+task.zom. Do not add a non-compiling task.zom to the distribution: the
+`core-library-install-consumer` ctest compiles the installed core and
+would fail, taking down every native run.
+
+### Distribution wiring inventory (apply once B1/B2 are resolved)
+
+Ten edit points across three files, not the six originally estimated:
+
+- `cmake/utils/core-library.cmake` (6): `ZOMCORE_BUILD_TASK` variable;
+  add_custom_command OUTPUT; copy_if_different COMMAND; its DEPENDS
+  entry; the `zomcore-distribution ALL` target DEPENDS; the
+  `install(FILES ...)` core group.
+- `tests/cmake/verify-core-source-install.cmake` (3):
+  `ZOM_INSTALLED_TASK` variable; the `ZOM_REQUIRED_FILE` list; the exact
+  `ZOM_EXPECTED_FILES` set.
+- `tests/cmake/verify-core-library-install-consumer.cmake` (1, missed in
+  the original plan): the exact `ZOM_EXPECTED_CORE_FILES` set at lines
+  33-39. This test also performs the real core compile, so it is the
+  end-to-end validation that task.zom is well-formed.
 
 ## 9. Step-6 sequencing and acceptance mapping
 
-1. R1 thunk internal linkage and R2 operand lowering (code, red-first
-   ztests, directed gate).
-2. R3 RFC 0060 matrix correction (docs only) and this reconciliation
-   doc landing.
-3. `core/src/core/task.zom` plus the six CMake distribution sites.
-4. Distribution digest carrier: one-page decision record choosing
+Landed:
+
+1. R1 thunk internal linkage (commit 117f9c75) and the LIR half of R2
+   non-constant operand acceptance (commit 4f20100c), both red-first.
+2. R3 RFC 0060 matrix correction (commit d0ddd863) and this
+   reconciliation doc.
+
+Remaining, in dependency order:
+
+3. Prerequisite keystone (section 8 blockers B1+B2): inherent-method
+   `this.field` lowering and Move-receiver HIR/MIR lowering, each
+   red-first. Without these task.zom cannot compile.
+4. HIR pending-shape generalization plus the MIR spawn-argument widening
+   as one testable slice (the LIR half is already done; HIR+MIR have no
+   isolated test driver and are only reachable through the full
+   pipeline once task.zom and the parser desugaring exist).
+5. `core/src/core/task.zom` plus the ten distribution edit points in
+   section 8, validated by `core-library-install-consumer`.
+6. Distribution digest carrier: one-page decision record choosing
    between a `Zom.toml [distribution]` section and a sibling checksum
    manifest, then implementation with reproducible verification. No
    digest mechanism exists in the tree today.
-5. Parser desugaring and surface adjustment per section 6, then the
+7. Parser desugaring and surface adjustment per section 6, then the
    consumer fixture and its `--run-case` entry.
-6. zomc spawn dispatch arm per section 7.
-7. Closure gate: full `ctest` excluding the cgroup-gated sandbox
+8. zomc spawn dispatch arm per section 7.
+9. Closure gate: full `ctest` excluding the cgroup-gated sandbox
    integration, `run-repo-lint.sh`, and dual-channel corpus parity.
 
 Acceptance from the milestone authorization maps directly: real
-`zomc run` task case with JUnit evidence (items 5-7), reproducible
-digest verification (item 4), this reconciliation table (this
+`zomc run` task case with JUnit evidence (items 7-9), reproducible
+digest verification (item 6), this reconciliation table (this
 document), and the full gate (item 7).
