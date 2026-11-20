@@ -1619,6 +1619,12 @@ ZC_TEST("Built MIR builder and verifier publish a verified module for a scalar i
 // body-less declaration so this isolates B2 (Move call lowering) from B1 (a
 // Move method's own body / this.field); when the Move receiver-call shape
 // lands, this same source must compile and publish both modules.
+ZC_TEST("Pipeline probe surfaces a known checker diagnostic") {
+  MirPipelineProbe probe("fn entry() -> i64 {\n    return true;\n}\n"_zc);
+  ZC_EXPECT(!probe.checked());
+  ZC_EXPECT(probe.diagnosticCount(diagnostics::DiagID::TypeCheckerTypeMismatch) == 1);
+}
+
 ZC_TEST("Move-receiver method body drains at HIR before the B2 keystone") {
   constexpr zc::StringPtr source =
       "struct Task<T> {\n"
@@ -1633,9 +1639,17 @@ ZC_TEST("Move-receiver method body drains at HIR before the B2 keystone") {
 
   ZC_EXPECT(probe.parsed());
   ZC_EXPECT(probe.bound());
+  // The current drain is a clean source-level capability rejection (ZOM4099),
+  // never an internal incident. B2 must flip these to checked() with HIR/MIR
+  // published while keeping the incident count at zero.
   ZC_EXPECT(!probe.checked());
-  // The drain is a source-level capability rejection, never an invariant.
+  // The baseline drain is a clean source-level capability rejection: one
+  // ZOM4099, no operational group, and no internal incident. B2 must flip this
+  // to checked() with HIR/MIR published while keeping the incident count zero;
+  // any move that produces an incident is a regression, not progress.
   ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostics::DiagID::FunctionBodySemanticsUnavailable));
+  ZC_EXPECT(probe.capabilityFailureGroupCount() == 0);
+  ZC_EXPECT(probe.incidentCount() == 0);
   ZC_EXPECT(probe.hirModuleCount() == 0);
   ZC_EXPECT(probe.mirModuleCount() == 0);
 }
