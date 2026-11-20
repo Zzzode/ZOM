@@ -558,3 +558,58 @@ Acceptance from the milestone authorization maps directly: real
 `zomc run` task case with JUnit evidence (items 7-9), reproducible
 digest verification (item 6), this reconciliation table (this
 document), and the full gate (item 7).
+
+## 10. R2 join-body reconnaissance after B1 (2026-11-21)
+
+B1 (inherent `this.field`) and B2 (Move-receiver call) are both landed.
+The real `task.zom` join body is not `return this.field` but
+`return __zom_task_join(this.handle);`: the receiver field is the
+ARGUMENT of a direct call, a shape neither keystone covered. Three
+throwaway `MirPipelineProbe` controls mapped the next walls; each drains
+with a clean source diagnostic and zero internal incidents, so
+fail-closed is intact.
+
+| Probe | Body shape | Result | Wall |
+|---|---|---|---|
+| A | non-generic Move, `return helper(this.value)` | ZOM4125 | C1 |
+| B | generic Move, `return helper(0)` (literal arg) | ZOM4099 | C2 |
+| C | non-generic Shared, `return helper(this.value)` | ZOM4125 | C1 |
+
+### C1 (checker, ZOM4125): receiver field is not admitted as a call argument
+
+Probes A and C both reject at the body checker regardless of receiver
+mode (Move or Shared) and regardless of generics. The existing
+`thisReceiverFieldShape` resolves a field read only in the positions the
+admitted return shapes consume; a call expression whose operand is a
+receiver-field place has no resolution rail, so the call site drains as
+`MethodCallSemanticsUnavailable`. Because the Shared control hits the same
+wall, this is a missing operand rail, not a Move-only extension. Opening
+it means admitting a receiver-field place (the by-value nominal for Move,
+the dereferenced referent for Shared/Mutable) as a direct-call argument in
+the checker call shape, with the place/member facts the HIR and MIR
+argument lowering already consume for ordinary parameter places.
+
+### C2 (HIR, ZOM4099): method bodies admit no call-return shape
+
+Probe B passes the checker with a literal argument, so the call itself is
+accepted once its operand is simple, but the HIR method-body admission
+(`functionReturnShape` plus the `methodReceiverIsBorrowed`/
+`methodReceiverIsMove` gates) recognizes only literal, identifier,
+unary/binary, aggregate, and receiver-field returns; a
+`return callee(...)` shape in a method body has no pending shape and
+drains as `FunctionBodySemanticsUnavailable`. This is the HIR mirror of
+the free-function direct-call rail, scoped to a method receiver.
+
+### Sequencing implication
+
+The `task.zom` join needs C1 and C2 opened together with the matching MIR
+lowering before the module can compile; neither is reachable through the
+distribution wiring alone. This is a distinct red-first keystone (a
+receiver-field-as-call-argument rail across checker, HIR, and MIR),
+comparable in scope to B2, and is the new first implementation item of
+section 9 step 4. The free-function direct-call carrier and the ordinary
+by-value parameter field-return projection already exist as the patterns
+to compose; no new type machinery is expected because B1 established the
+parametric self type end to end. The reconnaissance probes were
+throwaway and reverted, so the tree stays green; proper red-first probes
+are created inside the implementing slice.
