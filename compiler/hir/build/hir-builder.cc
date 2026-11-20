@@ -382,18 +382,40 @@ zc::Maybe<PrimitiveUnaryDesugar> desugarPrimitiveUnary(checker::PrimitiveOperati
                                zc::mv(ZC_ASSERT_NONNULL(syntheticValue))};
 }
 
-// Canonicalizes the bare self type of a nominal owner (`Owner` with no
-// arguments) and returns its interned identity. Returns none when the store
-// cannot admit or intern it.
-zc::Maybe<identity::SemanticTypeId> nominalSelfType(identity::DefId owner,
-                                                    type::SemanticTypeStore& semanticTypes) {
-  zc::Vector<identity::SemanticTypeId> noArguments;
-  auto admitted = semanticTypes.canonicalizeClosed(
-      type::semantic::TypeData(type::semantic::NominalTypeData{owner, zc::mv(noArguments)}));
-  if (!admitted.is<type::semantic::CanonicalTypeData>()) return zc::none;
-  auto interned = semanticTypes.intern(zc::mv(admitted).get<type::semantic::CanonicalTypeData>());
-  if (!interned.is<type::SemanticTypeInterned>()) return zc::none;
-  return interned.get<type::SemanticTypeInterned>().id;
+// Interns the parametric self type of a method owner: one `TypeParameter`
+// argument per declared generic parameter, in declaration order. A method body
+// reasons over these open type variables; a closed owner has no parameters and
+// collapses to the zero-argument nominal, so the result is identical for every
+// closed nominal.
+zc::Maybe<identity::SemanticTypeId> parametricSelfType(
+    identity::DefId owner, type::SemanticTypeStore& semanticTypes,
+    zc::ArrayPtr<const checker::signature::SemanticSignature> signatures) {
+  const checker::signature::NominalSignature* nominalSignature = nullptr;
+  for (const auto& signature : signatures) {
+    if (signature.definition != owner ||
+        !signature.payload.variant().is<checker::signature::NominalSignature>()) {
+      continue;
+    }
+    if (nominalSignature != nullptr) { return zc::none; }
+    nominalSignature = &signature.payload.variant().get<checker::signature::NominalSignature>();
+  }
+  if (nominalSignature == nullptr) { return zc::none; }
+  zc::Vector<identity::SemanticTypeId> arguments;
+  for (const auto& generic : nominalSignature->genericParameters) {
+    auto admitted = semanticTypes.canonicalizeClosed(
+        type::semantic::TypeData(type::semantic::TypeParameterTypeData{generic.parameter.clone()}));
+    if (!admitted.is<type::semantic::CanonicalTypeData>()) { return zc::none; }
+    auto interned = semanticTypes.intern(zc::mv(admitted).get<type::semantic::CanonicalTypeData>());
+    if (!interned.is<type::SemanticTypeInterned>()) { return zc::none; }
+    arguments.add(interned.get<type::SemanticTypeInterned>().id);
+  }
+  auto selfAdmitted = semanticTypes.canonicalizeClosed(
+      type::semantic::TypeData(type::semantic::NominalTypeData{owner, zc::mv(arguments)}));
+  if (!selfAdmitted.is<type::semantic::CanonicalTypeData>()) { return zc::none; }
+  auto selfInterned =
+      semanticTypes.intern(zc::mv(selfAdmitted).get<type::semantic::CanonicalTypeData>());
+  if (!selfInterned.is<type::SemanticTypeInterned>()) { return zc::none; }
+  return selfInterned.get<type::SemanticTypeInterned>().id;
 }
 
 // Builds the implicit `this` receiver parameter of an admitted method. The
@@ -2137,7 +2159,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
             }
-            auto selfType = nominalSelfType(owner, semanticTypes);
+            auto selfType = parametricSelfType(owner, semanticTypes, localSignatures);
             if (selfType == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::InvalidFact, module,
@@ -4391,7 +4413,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
             }
-            auto selfType = nominalSelfType(owner, semanticTypes);
+            auto selfType = parametricSelfType(owner, semanticTypes, localSignatures);
             if (selfType == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::InvalidFact, module,
@@ -4694,7 +4716,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
             }
-            auto selfType = nominalSelfType(owner, semanticTypes);
+            auto selfType = parametricSelfType(owner, semanticTypes, localSignatures);
             if (selfType == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::InvalidFact, module,
@@ -4956,9 +4978,11 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                              ordinal + 2);
       }
       // The method's self type. A member or enclosed scope names a nominal
-      // owner, so its self type is that owner with no arguments; an impl method
-      // takes the self type recorded on its verified impl head, which is
-      // nominal for `impl I for Struct` and primitive for `impl I for str`.
+      // owner, so its self type is the parametric owner (open type variables
+      // for a generic owner, the zero-argument nominal for a closed one); an
+      // impl method takes the self type recorded on its verified impl head,
+      // which is nominal for `impl I for Struct` and primitive for
+      // `impl I for str`.
       zc::Maybe<identity::SemanticTypeId> methodSelfType;
       // Set only when the self type is nominal. A primitive self type has no
       // defining definition, so the checks below skip rather than reject.
@@ -4969,13 +4993,13 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           const auto& scope =
               signature.scope.variant().get<checker::signature::MemberSignatureScope>();
           methodSelfDefinition = scope.owner;
-          methodSelfType = nominalSelfType(scope.owner, semanticTypes);
+          methodSelfType = parametricSelfType(scope.owner, semanticTypes, localSignatures);
           methodScopeVisibility = memberVisibility(scope.visibility, module);
         } else if (signature.scope.variant().is<checker::signature::EnclosedSignatureScope>()) {
           const auto owner =
               signature.scope.variant().get<checker::signature::EnclosedSignatureScope>().owner;
           methodSelfDefinition = owner;
-          methodSelfType = nominalSelfType(owner, semanticTypes);
+          methodSelfType = parametricSelfType(owner, semanticTypes, localSignatures);
           methodScopeVisibility = HirVisibility::external();
         } else if (signature.scope.variant()
                        .is<checker::signature::ModuleDefinitionSignatureScope>()) {

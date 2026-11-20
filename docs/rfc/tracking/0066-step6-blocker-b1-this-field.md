@@ -1,7 +1,8 @@
 # RFC 0066 step-6 blocker B1: inherent `this.field` inside a Move-receiver method
 
-Status: investigation record, 2026-11-21. B2 is landed; this documents the
-precise walls found while opening B1 and the minimum sequencing decision.
+Status: landed, 2026-11-21. B2 and both B1 phases (non-generic Move and
+generic parametric-Self `this.field`) are implemented with directed probes
+green. This record keeps the wall analysis and the phase-2 resolution.
 
 ## Required end state
 
@@ -146,8 +147,66 @@ generic behavior surface.
 
 ## Open questions for the generic phase
 
-- Where does a method body obtain its ground type arguments: the call fact's
-  rewritten receiver parameter (G2 already computes it for the caller), or a
-  new per-instance body binding?
+- Resolved 2026-11-21: a method body is checked against the **open**
+  parametric self (`Task<T>` with one `TypeParameter` argument per declared
+  generic parameter), not a ground type. The receiver carries that open self,
+  and ground monomorphization happens at the call boundary (the G2 rail). No
+  per-instance ground binding is threaded into the body.
 - Does the monomorphization gate (`validateInstanceBody`, `NonScalarCarrier`)
   accept the resulting all-scalar `Task<i64>::join` slot, per RFC 0066 R6?
+
+## Phase 2 landed (2026-11-21, generic parametric Self)
+
+The generic Move-receiver `this.field` body now compiles end to end. A
+method body reasons over open type variables, so every layer that builds the
+method self type must construct the parametric nominal
+`Owner<TypeParameter...>` rather than the empty-args closed nominal.
+
+Two independent walls were removed, each with a closed-nominal degeneration
+that keeps every non-generic path identical:
+
+1. Empty-args self type, in both producers.
+   - Checker `enclosingMethodReceiver` now builds the receiver owner through a
+     `parametricSelfType` helper (`body-checker.cc`), and
+     `thisReceiverFieldShape` resolves the field against the receiver's
+     instantiated self type instead of `closedNominalData(owner)`, so the
+     `nominalTypeSubstitutions` arity gate sees matching parameter/argument
+     counts for a generic owner.
+   - HIR `nominalSelfType` was replaced by a parametric `parametricSelfType`
+     (`hir-builder.cc`) fed from the local signature facts; all five method
+     self-type call sites (three receiver-parameter builders and the two
+     `methodSelfType` arms) use it. The empty-args helper had no remaining
+     caller and was deleted.
+2. Identity substitution infinite recursion. The open self's argument at each
+   position is that same declared type parameter, so `nominalTypeSubstitutions`
+   emits an identity binding `T -> T`; `SubstitutionWalker::walk` expands a
+   mapped type parameter into its argument and recursed into itself until the
+   stack overflowed. `nominalFieldShape` now drops identity bindings before
+   calling `substituteType`: an identity binding changes nothing, so the open
+   declared field type stands. A ground instantiation never has a
+   type-parameter argument, so no ground binding is removed and the G2 rail is
+   unchanged.
+
+The phase-1 HIR verifier and MIR projection arms already distinguish a
+by-value nominal receiver from a borrowed reference receiver, so they accept
+the parametric nominal without further change; canonical interning makes the
+open self type id identical across the checker and HIR layers.
+
+The probe was corrected while flipping red to green. A body declared
+`-> T` cannot return `this.handle` when `handle: i64`, because open checking
+reports a genuine `ZOM4009` type mismatch (`i64` is not `T`); that is correct
+language behavior, not a capability wall. The type-correct probe gives the
+field the same type as the result (`value: T`, `-> T`), mirroring the
+`Box<T>` Shared probe with the receiver switched to Move. The real `task.zom`
+join returns `T` through `__zom_task_join`, so it does not hit this shape.
+
+Current probe state in `built-mir-test.cc`:
+
+- non-generic Move `this.field`: green (phase 1),
+- generic Shared `Box<T>::get`: still drains ZOM4125 at the call site (the
+  optional Shared-generic wall, intentionally untouched),
+- generic Move `Task<T>::join` over a `T` field: green end to end, zero
+  diagnostics, zero incidents, one HIR and one MIR module.
+
+The generic Shared caller drain remains out of scope unless a fixture needs
+it; the task.zom path requires only the Move rail.
