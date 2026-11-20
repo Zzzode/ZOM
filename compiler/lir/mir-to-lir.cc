@@ -8325,9 +8325,17 @@ zc::Maybe<Module> MirToLirLowering::lowerTaskSpawnModule(
   const auto& continuationMirBlock = caller.blocks[1];
   if (entryMirBlock.terminator.kind() != mir::MirTerminatorKind::TaskSpawn) { return zc::none; }
   const auto& spawn = entryMirBlock.terminator.taskSpawnValue();
+  // The role contract admits any i64 argument, not only a literal: a constant
+  // or an unprojected Copy/Move place both lower through lirOperandFor. A
+  // projected place stays fail-closed here; a wrong-width slot is rejected by
+  // the LIR verifier's ExternCall carrier check.
+  const bool argumentIsConstant = spawn.argument.kind() == mir::MirOperandKind::Constant;
+  const bool argumentIsUnprojectedPlace = (spawn.argument.kind() == mir::MirOperandKind::Copy ||
+                                           spawn.argument.kind() == mir::MirOperandKind::Move) &&
+                                          spawn.argument.place().projections().size() == 0;
   if (spawn.entry.kind() != mir::MirCallableIdentityKind::Source ||
       !spawn.entry.isSourceFor(thunk.owner) ||
-      spawn.argument.kind() != mir::MirOperandKind::Constant ||
+      !(argumentIsConstant || argumentIsUnprojectedPlace) ||
       spawn.destination.projections().size() != 0) {
     return zc::none;
   }
