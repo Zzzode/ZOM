@@ -110,12 +110,39 @@ behind a probe flip. The minimum, behavior-safe order is:
 3. Re-evaluate the task.zom body only after both halves are green; R2 remains
    gated on it.
 
-The partial W1 edit currently in the working tree (accept Move mode, use the
-nominal as the by-value receiver type) is retained because it is the first
-committable step of phase 1 and changes no observable behavior while the later
-walls still fail closed. Shared/Mutable paths are behind an `else` with their
-original assertions preserved, and the full `built-mir-test` binary (92 tests)
-passes.
+### Phase 1 implementation (landed 2026-11-21, non-generic Move)
+
+The non-generic Move half is implemented and the phase-1 probe compiles end to
+end (`checked()`, one HIR and one MIR module, zero incidents). The borrowed
+rails are unchanged; every Move branch is a separate path.
+
+- `compiler/checker/body/body-checker.cc`
+  - `enclosingMethodReceiver`: accept Move mode; for a Move receiver set
+    `receiverReferenceType` to the owner nominal itself and assert
+    `NominalTypeData` instead of `ReferenceTypeData`.
+  - `concreteMethodCallShape` zero-generic rail: admit Move (it no longer
+    returns none for Move), and build the receiver parameter as the by-value
+    nominal type rather than a reference.
+- `compiler/hir/build/hir-builder.cc`
+  - new `methodReceiverIsMove` predicate added to the method-body admission
+    alongside `methodReceiverIsBorrowed`.
+  - `buildMethodReceiverParameter`: a Move receiver parameter is the self
+    nominal directly.
+  - receiver-field materialization: accept a nominal receiver parameter (the
+    by-value case) with no referent dereference, keeping the reference check in
+    an else for Shared/Mutable.
+- `compiler/hir/hir-module.cc`
+  - method signature mode gate accepts Move; receiver-field verifier accepts a
+    nominal receiver whose type equals the projection receiver type, keeping
+    the referent check for the borrowed case.
+- `compiler/mir/build/mir-builder.cc`
+  - `buildReceiverFieldReturn`: omit the leading `Dereference` projection when
+    the receiver is a by-value nominal, emitting a single `Field` projection
+    like `buildByValueParameterFieldReturn`.
+
+The generic arity wall (`nominal-substitution.cc:26`) is untouched, so probes 2
+and 3 still fail at the body checker with ZOM4125; the phase-1 change has no
+generic behavior surface.
 
 ## Open questions for the generic phase
 
