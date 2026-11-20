@@ -2704,11 +2704,13 @@ bool validCallEnvelope(const CheckedCallEnvelope& invocation,
                                              receiver.sourceType == receiver.parameterType &&
                                              adjustment.source == adjustment.destination;
           if (mode == ReceiverMode::Move) {
-            // RFC 0066 G2: the Move-self call consumes the owner local by
-            // value. The destination is the ground nominal parameter type,
-            // the source is the owner local's nominal type, and the single
-            // adjustment step must be MoveValue. The HIR builder still rejects
-            // a Move receiver, so the call drains there until G4.
+            // RFC 0066 step-6 B2: the Move-self call consumes the owner
+            // local by value. The destination is the ground nominal
+            // parameter type, the source is the owner local's nominal
+            // type, and the single adjustment step must be MoveValue.
+            // The HIR/MIR rail lowers the admitted return-position carrier
+            // on an aggregate-initialized owner local; every other Move
+            // position fails closed as a capability drain.
             if (receiver.sourceType != adjustment.source ||
                 receiver.parameterType != adjustment.destination || adjustment.steps.size() != 1 ||
                 adjustment.steps[0] != ReceiverAdjustmentStep::MoveValue) {

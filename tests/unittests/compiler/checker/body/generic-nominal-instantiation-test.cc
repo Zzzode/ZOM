@@ -790,7 +790,9 @@ const checked::TypedCallFact& soleConcreteMethodCall(const checked::VerifiedChec
 // body-checker layer. The call fact carries a Move receiver whose single
 // adjustment step is MoveValue (0x07), the first producer of that step, and
 // the result type is the ground i64 argument substituted for the owner's T.
-// The HIR builder still rejects the Move receiver, so this drains there.
+// This initializer-position call on an uninitialized local has no HIR Move
+// carrier yet, so it still drains at HIR while the return-position carrier
+// stays limited to an aggregate-initialized owner local.
 ZC_TEST("GenericNominalInstantiation.MoveSelfCallEmitsMoveReceiverAndMoveValueStep") {
   GenericNominalFixture fixture(
       "class RecoveryOwner {}\n"

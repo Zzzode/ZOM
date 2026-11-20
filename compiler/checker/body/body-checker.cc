@@ -12068,10 +12068,11 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
             // forwards it directly rather than borrowing an owner local.
             adjustmentSteps.add(checked::ReceiverAdjustmentStep::ReborrowShared);
           } else if (value.receiverMode == signature::ReceiverMode::Move) {
-            // RFC 0066 G2: the Move-self call consumes the owner local by
-            // value. This is the first producer of MoveValue (0x07). The HIR
-            // builder still admits only Shared and Mutable receivers, so the
-            // move is recorded here and the call drains at HIR until G4.
+            // RFC 0066 step-6 B2: the Move-self call consumes the owner
+            // local by value. This is the producer of MoveValue (0x07). The
+            // HIR/MIR rail lowers the return-position carrier on an
+            // aggregate-initialized owner local; every other Move position
+            // stays a capability drain.
             adjustmentSteps.add(checked::ReceiverAdjustmentStep::MoveValue);
           } else {
             adjustmentSteps.add(value.receiverMode == signature::ReceiverMode::Mutable

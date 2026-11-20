@@ -1619,15 +1619,15 @@ ZC_TEST("Pipeline probe surfaces a known checker diagnostic") {
   ZC_EXPECT(probe.diagnosticCount(diagnostics::DiagID::TypeCheckerTypeMismatch) == 1);
 }
 
-// The keystone red case: a Move-receiver self call on an aggregate-initialized
-// owner local. Structurally this is the same carrier as the passing Shared
-// `Cell { ... }; cell.get()` family: an initialized local, its reference, and
-// the aggregate initializer all flow through ReceiverCallReturn. Only the
-// receiver mode differs (Move plus one MoveValue step, a by-value nominal
-// parameter instead of a borrowed reference). The checker admits it, so the
-// current drain is the HIR builder's Move guard. B2 flips this source to a
-// clean compile with HIR and MIR published.
-ZC_TEST("Move-receiver call on an initialized local drains at HIR before the B2 keystone") {
+// The B2 keystone green case: a Move-receiver self call on an
+// aggregate-initialized owner local. Structurally this is the same carrier as
+// the Shared `Cell { ... }; cell.get()` family: an initialized local, its
+// reference, and the aggregate initializer all flow through
+// ReceiverCallReturn. Only the receiver mode differs (Move plus one MoveValue
+// step, a by-value nominal parameter instead of a borrowed reference), so the
+// full parse -> bind -> check -> HIR -> MIR -> ownership pipeline publishes
+// both modules with no incident.
+ZC_TEST("Move-receiver call on an initialized local compiles through the B2 keystone") {
   constexpr zc::StringPtr source =
       "struct Task<T> {\n"
       "    handle: i64,\n"
@@ -1642,16 +1642,18 @@ ZC_TEST("Move-receiver call on an initialized local drains at HIR before the B2 
 
   ZC_EXPECT(probe.parsed());
   ZC_EXPECT(probe.bound());
-  // The baseline drain is a clean source-level capability rejection: one
-  // ZOM4099, no operational group, and no internal incident. B2 must flip this
-  // to checked() with HIR/MIR published while keeping the incident count at
-  // zero; any move that produces an incident is a regression, not progress.
-  ZC_EXPECT(!probe.checked());
-  ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostics::DiagID::FunctionBodySemanticsUnavailable));
+  // The by-value Move carrier lowers through the same HIR receiver-call
+  // materialization and the general MIR sequential rail as the Shared family,
+  // with one MoveValue step and a move operand in place of the borrow
+  // temporary. It publishes both modules with no source diagnostic and no
+  // internal incident; the ownership overlay consumes the single move through
+  // its existing OperandMove role machinery.
+  ZC_EXPECT(probe.checked());
+  ZC_EXPECT(probe.diagnosticCodes().size() == 0);
   ZC_EXPECT(probe.capabilityFailureGroupCount() == 0);
   ZC_EXPECT(probe.incidentCount() == 0);
-  ZC_EXPECT(probe.hirModuleCount() == 0);
-  ZC_EXPECT(probe.mirModuleCount() == 0);
+  ZC_EXPECT(probe.hirModuleCount() == 1);
+  ZC_EXPECT(probe.mirModuleCount() == 1);
 }
 
 // The uninitialized-owner-local Move shape (`let task: Task<i64>; ...

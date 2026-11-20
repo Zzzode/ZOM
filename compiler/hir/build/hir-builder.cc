@@ -10244,18 +10244,21 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         auto calleeTypeIndex = factIndex(facts.nodeTypes(), calleeNode);
         auto checkedCallIndex = factIndex(facts.calls(), callNode);
         auto callKey = checkedNodeKey(tree, bound.parsedModule(), callNode);
-        // RFC 0066 G2: the checker admits a Move-receiver self call, but the HIR
-        // builder lowers only Shared and Mutable receivers. Intercept a Move
-        // call before the borrowed-call return shape matching below so a call
-        // whose result is consumed as a value (the direct value of a return, an
-        // initializer, or an argument) fails closed as a capability drain
-        // (ZOM4099) instead of collapsing into an InvalidFact invariant. The
-        // statement-position drain is handled by the call statement rail.
+        // RFC 0066 step-6 B2: the checker admits a Move-receiver self call,
+        // but the HIR builder lowers only a narrow by-value carrier: a Move
+        // call whose receiver is an initialized owner local consumed as the
+        // direct value of a return. That shape branches through the receiver
+        // materialization below carrying one MoveValue step. Every other Move
+        // position (an uninitialized local, a discarded statement, a
+        // parameter receiver) has no Move carrier and fails closed here as a
+        // capability drain (ZOM4099) instead of collapsing into an
+        // InvalidFact invariant in the borrowed-reference rails.
         ZC_IF_SOME(callSlot, checkedCallIndex) {
           const auto& moveInvocation = facts.calls().entries()[callSlot].value.invocation;
           if (moveInvocation.receiverMode != zc::none &&
               ZC_ASSERT_NONNULL(moveInvocation.receiverMode) ==
-                  checker::checked::ReceiverMode::Move) {
+                  checker::checked::ReceiverMode::Move &&
+              !(shape.returnsReceiverCall && shape.localInitializer != zc::none)) {
             return rejectHirCapability<HirModuleCandidate>(
                 definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
                 ZC_ASSERT_NONNULL(callSpan).clone());
@@ -10384,196 +10387,257 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             ZC_IF_SOME(receiver, invocation.receiver) {
               ZC_IF_SOME(mode, invocation.receiverMode) {
                 ZC_IF_SOME(adjustment, invocation.receiverAdjustment) {
-                  // Both receiver modes lower through the same carrier: a
-                  // shared call borrows a shared reference into the receiver
-                  // temporary and leaves it unactivated; a mutable call borrows
-                  // a mutable reference and activates the temporary.
-                  const bool sharedCall = mode == checker::checked::ReceiverMode::Shared;
-                  const auto expectedMutability = sharedCall ? type::semantic::Mutability::Const
-                                                             : type::semantic::Mutability::Mutable;
-                  const auto expectedMode = sharedCall ? checker::checked::ReceiverMode::Shared
-                                                       : checker::checked::ReceiverMode::Mutable;
-                  const auto expectedStep =
-                      sharedCall ? checker::checked::ReceiverAdjustmentStep::BorrowShared
-                                 : checker::checked::ReceiverAdjustmentStep::BorrowMutable;
-                  if (mode != checker::checked::ReceiverMode::Shared &&
-                      mode != checker::checked::ReceiverMode::Mutable) {
-                    return rejectHirCapability<HirModuleCandidate>(
-                        definition.definition, registries,
-                        ir::IrFailureKind::UnsupportedSourceConstruct,
-                        ZC_ASSERT_NONNULL(callSpan).clone());
-                  }
-                  auto receiverParameter =
-                      checkedModule.semanticTypes().get(receiver.parameterType);
-                  if (!receiverParameter.is<type::SemanticTypeLookup>() ||
-                      !receiverParameter.get<type::SemanticTypeLookup>()
-                           .data()
-                           .is<type::semantic::ReferenceTypeData>() ||
-                      receiverParameter.get<type::SemanticTypeLookup>()
-                              .data()
-                              .get<type::semantic::ReferenceTypeData>()
-                              .mutability != expectedMutability ||
-                      (!erasedReceiver && receiverParameter.get<type::SemanticTypeLookup>()
-                                                  .data()
-                                                  .get<type::semantic::ReferenceTypeData>()
-                                                  .referent != receiver.sourceType)) {
-                    return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                                         ir::IrFailureKind::InvalidFact, module,
-                                                         registries, ordinal + 2);
-                  }
-                  if (receiver.sourceNode != receiverNode ||
-                      (!erasedReceiver &&
-                       receiver.sourceType !=
-                           facts.nodeTypes().entries()[receiverTypeSlot].value) ||
-                      receiver.adjustment != zc::none || mode != expectedMode ||
-                      adjustment.source != receiver.sourceType ||
-                      adjustment.destination != receiver.parameterType ||
-                      adjustment.steps.size() != 1 || adjustment.steps[0] != expectedStep) {
-                    return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                                         ir::IrFailureKind::InvalidFact, module,
-                                                         registries, ordinal + 2);
-                  }
-                  zc::Vector<checker::checked::ReceiverAdjustmentStep> steps;
-                  steps.add(expectedStep);
-                  zc::Vector<HirDirectCallArgument> callArguments;
-                  const auto argumentNodes = tree.list(arguments);
-                  for (size_t index = 0; index < argumentNodes.size(); ++index) {
-                    const auto argument = argumentNodes[index];
-                    auto argumentTypeIndex = factIndex(facts.nodeTypes(), argument);
-                    auto literalIndex = factIndex(facts.literals(), argument);
-                    auto argumentSpan = bound.parsedModule().spanFor(tree.node(argument).range);
-                    // A field-projection argument on the receiver local
-                    // (`cell.echo(cell.value)`) lowers through a local+field
-                    // carrier rather than a literal constant. The two `cell`
-                    // identifiers are distinct AST nodes, so the match is by
-                    // owner-local binding, not by NodeId.
-                    const ast::NodeId argumentObject(
-                        tree.node(argument).payload.words[ast::kMemberExpressionObjectWord]);
-                    const bool isReceiverFieldArgument =
-                        tree.contains(argument) &&
-                        tree.node(argument).kind == ast::SyntaxKind::MemberExpression &&
-                        resolvedOwnerLocal(bound.bindings(), argumentObject) == receiverBinding;
-                    if (isReceiverFieldArgument) {
-                      auto argumentMemberIndex = factIndex(facts.members(), argument);
-                      if (argumentTypeIndex == zc::none || argumentMemberIndex == zc::none ||
-                          argumentSpan == zc::none) {
-                        return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                                             ir::IrFailureKind::MissingRequiredFact,
-                                                             module, registries, ordinal + 2);
-                      }
-                      size_t argumentTypeSlot = 0;
-                      size_t argumentMemberSlot = 0;
-                      ZC_IF_SOME(value, argumentTypeIndex) { argumentTypeSlot = value; }
-                      ZC_IF_SOME(value, argumentMemberIndex) { argumentMemberSlot = value; }
-                      const auto argumentType = facts.nodeTypes().entries()[argumentTypeSlot].value;
-                      const auto& argumentMember =
-                          facts.members().entries()[argumentMemberSlot].value;
-                      const auto& checkedArgument = invocation.arguments[index];
-                      if (checkedArgument.sourceNode != argument ||
-                          checkedArgument.sourceType != argumentType ||
-                          checkedArgument.parameterType != argumentType ||
-                          checkedArgument.adjustment != zc::none ||
-                          argumentMember.node != argument ||
-                          argumentMember.memberType != argumentType ||
-                          argumentMember.receiverType != receiver.sourceType ||
-                          argumentMember.adjustment != zc::none) {
-                        return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                                             ir::IrFailureKind::InvalidFact, module,
-                                                             registries, ordinal + 2);
-                      }
-                      zc::Maybe<checker::checked::CanonicalConstValue> noValue;
-                      zc::Maybe<identity::CallableParameterKey> noParameter;
-                      zc::Maybe<HirLocalId> receiverLocal = hirLocalId(1);
-                      callArguments.add(
-                          HirDirectCallArgument{argumentType, zc::mv(noValue), zc::mv(noParameter),
-                                                zc::mv(receiverLocal), argumentMember.member,
-                                                zc::none, ZC_ASSERT_NONNULL(argumentSpan).clone()});
-                      continue;
+                  if (mode == checker::checked::ReceiverMode::Move) {
+                    // RFC 0066 step-6 B2: a Move receiver is consumed by
+                    // value, so the parameter is the ground nominal itself
+                    // rather than a borrowed reference. The early guard
+                    // admits only an inherent method on an initialized owner
+                    // local; every other Move position drained before
+                    // reaching this block. The keystone carrier takes no
+                    // explicit call arguments, so an argument-bearing Move
+                    // call stays on the capability drain.
+                    if (!selected.is<checker::checked::ConcreteMethodCallable>() ||
+                        !arguments.empty()) {
+                      return rejectHirCapability<HirModuleCandidate>(
+                          definition.definition, registries,
+                          ir::IrFailureKind::UnsupportedSourceConstruct,
+                          ZC_ASSERT_NONNULL(callSpan).clone());
                     }
-                    // A field-comparison argument on the receiver local
-                    // (`cell.compare(cell.value > 0)`) lowers through a
-                    // local+field+operator+literal carrier: the caller computes
-                    // the comparison at runtime and passes the bool result.
-                    if (tree.contains(argument) &&
-                        tree.node(argument).kind == ast::SyntaxKind::BinaryExpr) {
-                      const auto syntaxOp = static_cast<ast::BinaryOperatorKind>(
-                          tree.node(argument).payload.words[ast::kBinaryExprOpWord]);
-                      auto operatorKind = checker::OperatorKind::fromBinary(syntaxOp);
-                      if (operatorKind != zc::none) {
-                        const auto& variant = ZC_ASSERT_NONNULL(operatorKind).variant();
-                        if (variant.is<checker::PrimitiveOperation>()) {
-                          const auto operation = variant.get<checker::PrimitiveOperation>();
-                          if (operation == checker::PrimitiveOperation::Eq ||
-                              operation == checker::PrimitiveOperation::Ne ||
-                              operation == checker::PrimitiveOperation::Lt ||
-                              operation == checker::PrimitiveOperation::Le ||
-                              operation == checker::PrimitiveOperation::Gt ||
-                              operation == checker::PrimitiveOperation::Ge) {
-                            const ast::NodeId left(
-                                tree.node(argument).payload.words[ast::kBinaryExprLhsWord]);
-                            const ast::NodeId right(
-                                tree.node(argument).payload.words[ast::kBinaryExprRhsWord]);
-                            if (tree.contains(left) && tree.contains(right)) {
-                              auto isReceiverField = [&](ast::NodeId operand) {
-                                if (!tree.contains(operand) ||
-                                    tree.node(operand).kind != ast::SyntaxKind::MemberExpression) {
-                                  return false;
-                                }
-                                const ast::NodeId fieldObject(
-                                    tree.node(operand)
-                                        .payload.words[ast::kMemberExpressionObjectWord]);
-                                return resolvedOwnerLocal(bound.bindings(), fieldObject) ==
-                                       receiverBinding;
-                              };
-                              const bool leftField = isReceiverField(left);
-                              const bool rightField = isReceiverField(right);
-                              if (leftField != rightField) {
-                                const ast::NodeId fieldOperand = leftField ? left : right;
-                                const ast::NodeId literalOperand = leftField ? right : left;
-                                if (isScalarLiteral(tree.node(literalOperand).kind)) {
-                                  auto argumentMemberIndex =
-                                      factIndex(facts.members(), fieldOperand);
-                                  auto comparisonLiteralIndex =
-                                      factIndex(facts.literals(), literalOperand);
-                                  if (argumentTypeIndex != zc::none &&
-                                      argumentMemberIndex != zc::none &&
-                                      comparisonLiteralIndex != zc::none &&
-                                      argumentSpan != zc::none) {
-                                    size_t argumentTypeSlot = 0;
-                                    size_t argumentMemberSlot = 0;
-                                    size_t comparisonLiteralSlot = 0;
-                                    ZC_IF_SOME(value, argumentTypeIndex) {
-                                      argumentTypeSlot = value;
-                                    }
-                                    ZC_IF_SOME(value, argumentMemberIndex) {
-                                      argumentMemberSlot = value;
-                                    }
-                                    ZC_IF_SOME(value, comparisonLiteralIndex) {
-                                      comparisonLiteralSlot = value;
-                                    }
-                                    const auto comparisonType =
-                                        facts.nodeTypes().entries()[argumentTypeSlot].value;
-                                    const auto& comparisonMember =
-                                        facts.members().entries()[argumentMemberSlot].value;
-                                    const auto& comparisonLiteral =
-                                        facts.literals().entries()[comparisonLiteralSlot].value;
-                                    const auto& checkedArgument = invocation.arguments[index];
-                                    if (checkedArgument.sourceNode == argument &&
-                                        checkedArgument.sourceType == comparisonType &&
-                                        checkedArgument.parameterType == comparisonType &&
-                                        checkedArgument.adjustment == zc::none &&
-                                        comparisonMember.node == fieldOperand &&
-                                        comparisonMember.receiverType == receiver.sourceType &&
-                                        comparisonMember.adjustment == zc::none &&
-                                        comparisonLiteral.node == literalOperand) {
-                                      zc::Maybe<identity::CallableParameterKey> noParameter;
-                                      zc::Maybe<HirLocalId> receiverLocal = hirLocalId(1);
-                                      callArguments.add(HirDirectCallArgument{
-                                          comparisonType, comparisonLiteral.literal.clone(),
-                                          zc::mv(noParameter), zc::mv(receiverLocal),
-                                          comparisonMember.member, operation,
-                                          ZC_ASSERT_NONNULL(argumentSpan).clone()});
-                                      continue;
+                    if (receiver.sourceNode != receiverNode ||
+                        (!erasedReceiver &&
+                         receiver.sourceType !=
+                             facts.nodeTypes().entries()[receiverTypeSlot].value) ||
+                        receiver.adjustment != zc::none ||
+                        adjustment.source != receiver.sourceType ||
+                        adjustment.destination != receiver.parameterType ||
+                        adjustment.steps.size() != 1 ||
+                        adjustment.steps[0] !=
+                            checker::checked::ReceiverAdjustmentStep::MoveValue) {
+                      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                           ir::IrFailureKind::InvalidFact, module,
+                                                           registries, ordinal + 2);
+                    }
+                    auto moveParameter = checkedModule.semanticTypes().get(receiver.parameterType);
+                    if (!moveParameter.is<type::SemanticTypeLookup>() ||
+                        !moveParameter.get<type::SemanticTypeLookup>()
+                             .data()
+                             .is<type::semantic::NominalTypeData>() ||
+                        receiver.parameterType != receiver.sourceType) {
+                      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                           ir::IrFailureKind::InvalidFact, module,
+                                                           registries, ordinal + 2);
+                    }
+                    zc::Vector<checker::checked::ReceiverAdjustmentStep> moveSteps;
+                    moveSteps.add(checker::checked::ReceiverAdjustmentStep::MoveValue);
+                    zc::Vector<HirDirectCallArgument> moveArguments;
+                    receiverCall = HirReceiverCallExpression{HirNodeId(),
+                                                             HirNodeId(),
+                                                             member.member,
+                                                             invocation.calleeType,
+                                                             receiver.sourceType,
+                                                             receiver.parameterType,
+                                                             mode,
+                                                             zc::mv(moveSteps),
+                                                             invocation.resultType,
+                                                             zc::mv(moveArguments),
+                                                             ZC_ASSERT_NONNULL(callSpan).clone(),
+                                                             zc::Maybe<identity::DefId>()};
+                  } else {
+                    // Both receiver modes lower through the same carrier: a
+                    // shared call borrows a shared reference into the receiver
+                    // temporary and leaves it unactivated; a mutable call borrows
+                    // a mutable reference and activates the temporary.
+                    const bool sharedCall = mode == checker::checked::ReceiverMode::Shared;
+                    const auto expectedMutability = sharedCall
+                                                        ? type::semantic::Mutability::Const
+                                                        : type::semantic::Mutability::Mutable;
+                    const auto expectedMode = sharedCall ? checker::checked::ReceiverMode::Shared
+                                                         : checker::checked::ReceiverMode::Mutable;
+                    const auto expectedStep =
+                        sharedCall ? checker::checked::ReceiverAdjustmentStep::BorrowShared
+                                   : checker::checked::ReceiverAdjustmentStep::BorrowMutable;
+                    if (mode != checker::checked::ReceiverMode::Shared &&
+                        mode != checker::checked::ReceiverMode::Mutable) {
+                      return rejectHirCapability<HirModuleCandidate>(
+                          definition.definition, registries,
+                          ir::IrFailureKind::UnsupportedSourceConstruct,
+                          ZC_ASSERT_NONNULL(callSpan).clone());
+                    }
+                    auto receiverParameter =
+                        checkedModule.semanticTypes().get(receiver.parameterType);
+                    if (!receiverParameter.is<type::SemanticTypeLookup>() ||
+                        !receiverParameter.get<type::SemanticTypeLookup>()
+                             .data()
+                             .is<type::semantic::ReferenceTypeData>() ||
+                        receiverParameter.get<type::SemanticTypeLookup>()
+                                .data()
+                                .get<type::semantic::ReferenceTypeData>()
+                                .mutability != expectedMutability ||
+                        (!erasedReceiver && receiverParameter.get<type::SemanticTypeLookup>()
+                                                    .data()
+                                                    .get<type::semantic::ReferenceTypeData>()
+                                                    .referent != receiver.sourceType)) {
+                      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                           ir::IrFailureKind::InvalidFact, module,
+                                                           registries, ordinal + 2);
+                    }
+                    if (receiver.sourceNode != receiverNode ||
+                        (!erasedReceiver &&
+                         receiver.sourceType !=
+                             facts.nodeTypes().entries()[receiverTypeSlot].value) ||
+                        receiver.adjustment != zc::none || mode != expectedMode ||
+                        adjustment.source != receiver.sourceType ||
+                        adjustment.destination != receiver.parameterType ||
+                        adjustment.steps.size() != 1 || adjustment.steps[0] != expectedStep) {
+                      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                           ir::IrFailureKind::InvalidFact, module,
+                                                           registries, ordinal + 2);
+                    }
+                    zc::Vector<checker::checked::ReceiverAdjustmentStep> steps;
+                    steps.add(expectedStep);
+                    zc::Vector<HirDirectCallArgument> callArguments;
+                    const auto argumentNodes = tree.list(arguments);
+                    for (size_t index = 0; index < argumentNodes.size(); ++index) {
+                      const auto argument = argumentNodes[index];
+                      auto argumentTypeIndex = factIndex(facts.nodeTypes(), argument);
+                      auto literalIndex = factIndex(facts.literals(), argument);
+                      auto argumentSpan = bound.parsedModule().spanFor(tree.node(argument).range);
+                      // A field-projection argument on the receiver local
+                      // (`cell.echo(cell.value)`) lowers through a local+field
+                      // carrier rather than a literal constant. The two `cell`
+                      // identifiers are distinct AST nodes, so the match is by
+                      // owner-local binding, not by NodeId.
+                      const ast::NodeId argumentObject(
+                          tree.node(argument).payload.words[ast::kMemberExpressionObjectWord]);
+                      const bool isReceiverFieldArgument =
+                          tree.contains(argument) &&
+                          tree.node(argument).kind == ast::SyntaxKind::MemberExpression &&
+                          resolvedOwnerLocal(bound.bindings(), argumentObject) == receiverBinding;
+                      if (isReceiverFieldArgument) {
+                        auto argumentMemberIndex = factIndex(facts.members(), argument);
+                        if (argumentTypeIndex == zc::none || argumentMemberIndex == zc::none ||
+                            argumentSpan == zc::none) {
+                          return rejectHir<HirModuleCandidate>(
+                              ir::IrFailurePhase::HirConstruction,
+                              ir::IrFailureKind::MissingRequiredFact, module, registries,
+                              ordinal + 2);
+                        }
+                        size_t argumentTypeSlot = 0;
+                        size_t argumentMemberSlot = 0;
+                        ZC_IF_SOME(value, argumentTypeIndex) { argumentTypeSlot = value; }
+                        ZC_IF_SOME(value, argumentMemberIndex) { argumentMemberSlot = value; }
+                        const auto argumentType =
+                            facts.nodeTypes().entries()[argumentTypeSlot].value;
+                        const auto& argumentMember =
+                            facts.members().entries()[argumentMemberSlot].value;
+                        const auto& checkedArgument = invocation.arguments[index];
+                        if (checkedArgument.sourceNode != argument ||
+                            checkedArgument.sourceType != argumentType ||
+                            checkedArgument.parameterType != argumentType ||
+                            checkedArgument.adjustment != zc::none ||
+                            argumentMember.node != argument ||
+                            argumentMember.memberType != argumentType ||
+                            argumentMember.receiverType != receiver.sourceType ||
+                            argumentMember.adjustment != zc::none) {
+                          return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                               ir::IrFailureKind::InvalidFact,
+                                                               module, registries, ordinal + 2);
+                        }
+                        zc::Maybe<checker::checked::CanonicalConstValue> noValue;
+                        zc::Maybe<identity::CallableParameterKey> noParameter;
+                        zc::Maybe<HirLocalId> receiverLocal = hirLocalId(1);
+                        callArguments.add(HirDirectCallArgument{
+                            argumentType, zc::mv(noValue), zc::mv(noParameter),
+                            zc::mv(receiverLocal), argumentMember.member, zc::none,
+                            ZC_ASSERT_NONNULL(argumentSpan).clone()});
+                        continue;
+                      }
+                      // A field-comparison argument on the receiver local
+                      // (`cell.compare(cell.value > 0)`) lowers through a
+                      // local+field+operator+literal carrier: the caller computes
+                      // the comparison at runtime and passes the bool result.
+                      if (tree.contains(argument) &&
+                          tree.node(argument).kind == ast::SyntaxKind::BinaryExpr) {
+                        const auto syntaxOp = static_cast<ast::BinaryOperatorKind>(
+                            tree.node(argument).payload.words[ast::kBinaryExprOpWord]);
+                        auto operatorKind = checker::OperatorKind::fromBinary(syntaxOp);
+                        if (operatorKind != zc::none) {
+                          const auto& variant = ZC_ASSERT_NONNULL(operatorKind).variant();
+                          if (variant.is<checker::PrimitiveOperation>()) {
+                            const auto operation = variant.get<checker::PrimitiveOperation>();
+                            if (operation == checker::PrimitiveOperation::Eq ||
+                                operation == checker::PrimitiveOperation::Ne ||
+                                operation == checker::PrimitiveOperation::Lt ||
+                                operation == checker::PrimitiveOperation::Le ||
+                                operation == checker::PrimitiveOperation::Gt ||
+                                operation == checker::PrimitiveOperation::Ge) {
+                              const ast::NodeId left(
+                                  tree.node(argument).payload.words[ast::kBinaryExprLhsWord]);
+                              const ast::NodeId right(
+                                  tree.node(argument).payload.words[ast::kBinaryExprRhsWord]);
+                              if (tree.contains(left) && tree.contains(right)) {
+                                auto isReceiverField = [&](ast::NodeId operand) {
+                                  if (!tree.contains(operand) ||
+                                      tree.node(operand).kind !=
+                                          ast::SyntaxKind::MemberExpression) {
+                                    return false;
+                                  }
+                                  const ast::NodeId fieldObject(
+                                      tree.node(operand)
+                                          .payload.words[ast::kMemberExpressionObjectWord]);
+                                  return resolvedOwnerLocal(bound.bindings(), fieldObject) ==
+                                         receiverBinding;
+                                };
+                                const bool leftField = isReceiverField(left);
+                                const bool rightField = isReceiverField(right);
+                                if (leftField != rightField) {
+                                  const ast::NodeId fieldOperand = leftField ? left : right;
+                                  const ast::NodeId literalOperand = leftField ? right : left;
+                                  if (isScalarLiteral(tree.node(literalOperand).kind)) {
+                                    auto argumentMemberIndex =
+                                        factIndex(facts.members(), fieldOperand);
+                                    auto comparisonLiteralIndex =
+                                        factIndex(facts.literals(), literalOperand);
+                                    if (argumentTypeIndex != zc::none &&
+                                        argumentMemberIndex != zc::none &&
+                                        comparisonLiteralIndex != zc::none &&
+                                        argumentSpan != zc::none) {
+                                      size_t argumentTypeSlot = 0;
+                                      size_t argumentMemberSlot = 0;
+                                      size_t comparisonLiteralSlot = 0;
+                                      ZC_IF_SOME(value, argumentTypeIndex) {
+                                        argumentTypeSlot = value;
+                                      }
+                                      ZC_IF_SOME(value, argumentMemberIndex) {
+                                        argumentMemberSlot = value;
+                                      }
+                                      ZC_IF_SOME(value, comparisonLiteralIndex) {
+                                        comparisonLiteralSlot = value;
+                                      }
+                                      const auto comparisonType =
+                                          facts.nodeTypes().entries()[argumentTypeSlot].value;
+                                      const auto& comparisonMember =
+                                          facts.members().entries()[argumentMemberSlot].value;
+                                      const auto& comparisonLiteral =
+                                          facts.literals().entries()[comparisonLiteralSlot].value;
+                                      const auto& checkedArgument = invocation.arguments[index];
+                                      if (checkedArgument.sourceNode == argument &&
+                                          checkedArgument.sourceType == comparisonType &&
+                                          checkedArgument.parameterType == comparisonType &&
+                                          checkedArgument.adjustment == zc::none &&
+                                          comparisonMember.node == fieldOperand &&
+                                          comparisonMember.receiverType == receiver.sourceType &&
+                                          comparisonMember.adjustment == zc::none &&
+                                          comparisonLiteral.node == literalOperand) {
+                                        zc::Maybe<identity::CallableParameterKey> noParameter;
+                                        zc::Maybe<HirLocalId> receiverLocal = hirLocalId(1);
+                                        callArguments.add(HirDirectCallArgument{
+                                            comparisonType, comparisonLiteral.literal.clone(),
+                                            zc::mv(noParameter), zc::mv(receiverLocal),
+                                            comparisonMember.member, operation,
+                                            ZC_ASSERT_NONNULL(argumentSpan).clone()});
+                                        continue;
+                                      }
                                     }
                                   }
                                 }
@@ -10582,51 +10646,52 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                           }
                         }
                       }
+                      if (!tree.contains(argument) || !isScalarLiteral(tree.node(argument).kind) ||
+                          argumentTypeIndex == zc::none || literalIndex == zc::none ||
+                          argumentSpan == zc::none) {
+                        return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                             ir::IrFailureKind::MissingRequiredFact,
+                                                             module, registries, ordinal + 2);
+                      }
+                      size_t argumentTypeSlot = 0;
+                      size_t literalSlot = 0;
+                      ZC_IF_SOME(value, argumentTypeIndex) { argumentTypeSlot = value; }
+                      ZC_IF_SOME(value, literalIndex) { literalSlot = value; }
+                      const auto argumentType = facts.nodeTypes().entries()[argumentTypeSlot].value;
+                      const auto& checkedArgument = invocation.arguments[index];
+                      const auto& literal = facts.literals().entries()[literalSlot].value;
+                      if (checkedArgument.sourceNode != argument ||
+                          checkedArgument.sourceType != argumentType ||
+                          checkedArgument.parameterType != argumentType ||
+                          checkedArgument.adjustment != zc::none || literal.node != argument ||
+                          literal.type != argumentType ||
+                          !sameSpan(literal.sourceSpan, ZC_ASSERT_NONNULL(argumentSpan))) {
+                        return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                             ir::IrFailureKind::InvalidFact, module,
+                                                             registries, ordinal + 2);
+                      }
+                      callArguments.add(HirDirectCallArgument{
+                          argumentType, literal.literal.clone(),
+                          zc::Maybe<identity::CallableParameterKey>(), zc::none, zc::none, zc::none,
+                          ZC_ASSERT_NONNULL(argumentSpan).clone()});
                     }
-                    if (!tree.contains(argument) || !isScalarLiteral(tree.node(argument).kind) ||
-                        argumentTypeIndex == zc::none || literalIndex == zc::none ||
-                        argumentSpan == zc::none) {
-                      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                                           ir::IrFailureKind::MissingRequiredFact,
-                                                           module, registries, ordinal + 2);
-                    }
-                    size_t argumentTypeSlot = 0;
-                    size_t literalSlot = 0;
-                    ZC_IF_SOME(value, argumentTypeIndex) { argumentTypeSlot = value; }
-                    ZC_IF_SOME(value, literalIndex) { literalSlot = value; }
-                    const auto argumentType = facts.nodeTypes().entries()[argumentTypeSlot].value;
-                    const auto& checkedArgument = invocation.arguments[index];
-                    const auto& literal = facts.literals().entries()[literalSlot].value;
-                    if (checkedArgument.sourceNode != argument ||
-                        checkedArgument.sourceType != argumentType ||
-                        checkedArgument.parameterType != argumentType ||
-                        checkedArgument.adjustment != zc::none || literal.node != argument ||
-                        literal.type != argumentType ||
-                        !sameSpan(literal.sourceSpan, ZC_ASSERT_NONNULL(argumentSpan))) {
-                      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                                           ir::IrFailureKind::InvalidFact, module,
-                                                           registries, ordinal + 2);
-                    }
-                    callArguments.add(HirDirectCallArgument{
-                        argumentType, literal.literal.clone(),
-                        zc::Maybe<identity::CallableParameterKey>(), zc::none, zc::none, zc::none,
-                        ZC_ASSERT_NONNULL(argumentSpan).clone()});
+                    receiverCall = HirReceiverCallExpression{
+                        HirNodeId(),
+                        HirNodeId(),
+                        member.member,
+                        invocation.calleeType,
+                        receiver.sourceType,
+                        receiver.parameterType,
+                        mode,
+                        zc::mv(steps),
+                        invocation.resultType,
+                        zc::mv(callArguments),
+                        ZC_ASSERT_NONNULL(callSpan).clone(),
+                        liveErase
+                            ? zc::Maybe<identity::DefId>(
+                                  selected.get<checker::checked::DynMethodCallable>().interface)
+                            : zc::Maybe<identity::DefId>()};
                   }
-                  receiverCall = HirReceiverCallExpression{
-                      HirNodeId(),
-                      HirNodeId(),
-                      member.member,
-                      invocation.calleeType,
-                      receiver.sourceType,
-                      receiver.parameterType,
-                      mode,
-                      zc::mv(steps),
-                      invocation.resultType,
-                      zc::mv(callArguments),
-                      ZC_ASSERT_NONNULL(callSpan).clone(),
-                      liveErase ? zc::Maybe<identity::DefId>(
-                                      selected.get<checker::checked::DynMethodCallable>().interface)
-                                : zc::Maybe<identity::DefId>()};
                 }
               }
             }
