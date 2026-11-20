@@ -339,6 +339,48 @@ task.zom. Do not add a non-compiling task.zom to the distribution: the
 `core-library-install-consumer` ctest compiles the installed core and
 would fail, taking down every native run.
 
+### Keystone execution map for resolving B1 and B2
+
+Both rails are prerequisite compiler work; the G2 checker already
+admits the shapes and records the facts, so this is lowering work, not
+new admission. Each rail lands red-first.
+
+B2 (Move-receiver body) anchors:
+
+- Explicit drain: `compiler/hir/build/hir-builder.cc:10254-10263`
+  intercepts `ReceiverMode::Move` and returns
+  `UnsupportedSourceConstruct`. Removing it requires a real Move
+  receiver-call shape, not just dropping the guard.
+- The borrowed-call return shapes immediately below (`returnsReceiverCall`
+  / `returnsParameterReceiverCall`, from ~10264) handle Shared and
+  Mutable receivers; add a Move counterpart that carries the
+  MoveValue adjustment the checker already produced.
+- MIR receiver lowering then needs a Move arm alongside its Shared/
+  Mutable handling. The drain corpus
+  `move_self_generic_call_hir_drain_neg_69.zom` is the red-first
+  fixture: flip it from an expected drain to an accepted ground-generic
+  self call, keeping the drain test for any still-unsupported form.
+
+B1 (inherent-method this.field) anchors:
+
+- The trait-impl rail works since commit 0a7c99bd via
+  `enclosingImplementation` and `enclosingMethodReceiver`
+  (`compiler/checker/body/body-checker.cc:2404,2425`); inherent methods
+  resolve through `MemberSignatureScope` (e.g. body-checker.cc:1868,
+  2502, 4337) and do not get the same field-read resolution.
+- Mirror the 0a7c99bd change on the inherent path: extend the enclosing
+  receiver resolver so an inherent class method learns its owner nominal,
+  and move the HIR verifier signature lookup in lockstep (the two gates
+  must change together or the builder emits a shape the verifier
+  rejects). Red-first fixture: an inherent class method returning
+  `this.field`, modeled on the trait-impl `impl Get for Pt` case that
+  already passes.
+
+Ordering: B2 is the harder and semantically load-bearing rail; land it
+first with its own ztests, then B1, then task.zom validates both at
+once. Do not widen either gate without its paired producer and
+verifier.
+
 ### Distribution wiring inventory (apply once B1/B2 are resolved)
 
 Ten edit points across three files, not the six originally estimated:
