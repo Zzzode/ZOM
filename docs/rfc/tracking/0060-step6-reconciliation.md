@@ -101,8 +101,18 @@ block); it never requires the argument to be a literal. A call
 `__zom_task_spawn(f, x)` with `x: i64` a local is therefore admitted by
 the checker.
 
-The constancy restriction exists in two lowering layers:
+The constancy restriction exists in three lowering layers, not two; the
+HIR wall is the largest because the pending shape stores a concrete
+literal struct:
 
+- HIR classifier: `hir-builder.cc:1090-1097` looks the argument up in
+  `facts.literals()` and calls `rejectTaskCapability()` when it is not
+  a literal. The pending shape
+  `TaskSpawnInitializerReturn` (`hir-pending.h:1078-1083`) holds a
+  concrete `HirScalarLiteralExpression argument`, so admitting a
+  reference requires generalizing that field, its classifier, and the
+  HIR lowerer that emits the argument node at the fixed seven-node
+  stride.
 - MIR: `recursive-mir-builder.cc:569` lowers the spawn argument with
   `lowerScalarLiteral`, which only accepts
   `HirScalarLiteralExpression`; a local reference fails the cast and
@@ -139,16 +149,21 @@ constancy rule, and the runtime ABI takes the value identically whether
 it came from a literal or a local. The correct fix is to make lowering
 match the contract:
 
-1. MIR: in the pending-spawn terminator path, accept a scalar literal
+1. HIR: generalize `TaskSpawnInitializerReturn.argument` from a concrete
+   `HirScalarLiteralExpression` to a tagged literal/local/parameter
+   argument, accept the reference cases in the classifier, and emit the
+   matching HIR reference record at the same stride node. The seven-node
+   stride is unchanged because the argument is still one node.
+2. MIR: in the pending-spawn terminator path, accept a scalar literal
    as today, and additionally accept an unprojected i64 local or
    parameter reference through the existing place-use helpers.
    Projected, aggregate, float, and wrong-width operands keep failing
    closed.
-2. LIR: replace the constant-only gate with a gate accepting a constant
+3. LIR: replace the constant-only gate with a gate accepting a constant
    or an unprojected i64 place-use; `lirOperandFor` already covers both.
-3. Red-first ztests at the MIR and LIR level using a local-argument
-   spawn module, plus a fail-closed test that a projected or
-   non-i64 operand still returns none.
+4. Red-first ztests at the HIR, MIR, and LIR level using a
+   local-argument spawn module, plus a fail-closed test that a projected
+   or non-i64 operand still returns none.
 
 ## 5. Deviation R3: fail-close matrix names the wrong diagnostic code
 
