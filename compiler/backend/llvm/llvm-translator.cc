@@ -283,7 +283,13 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
     ::llvm::ArrayRef<::llvm::Type*> paramTypeRef(paramTypes.begin(), paramTypes.size());
     ::llvm::FunctionType* functionType =
         ::llvm::FunctionType::get(candidateReturn, paramTypeRef, /*isVarArg=*/false);
-    llvmFunctions.add(::llvm::Function::Create(functionType, ::llvm::GlobalValue::ExternalLinkage,
+    // Internal LIR functions (for example a spawn entry thunk) map to LLVM
+    // internal linkage so their symbols stay out of the export set; every
+    // other function keeps the external linkage the module entry requires.
+    const auto llvmLinkage = candidate.linkage() == lir::FunctionLinkage::Internal
+                                 ? ::llvm::GlobalValue::InternalLinkage
+                                 : ::llvm::GlobalValue::ExternalLinkage;
+    llvmFunctions.add(::llvm::Function::Create(functionType, llvmLinkage,
                                                candidate.symbolName().cStr(), llvmModule.get()));
   }
 

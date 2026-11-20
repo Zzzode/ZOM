@@ -8429,12 +8429,14 @@ zc::Maybe<Module> MirToLirLowering::lowerTaskSpawnModule(
                          zc::mv(lirParameters), zc::mv(lirLocals), zc::mv(lirBlocks)));
 
   // The thunk lowers independently as the second module function; the
-  // FunctionSymbolAddr above resolves its ordinal.
+  // FunctionSymbolAddr above resolves its ordinal. It is address-taken only
+  // inside this module, so mark it internal: its symbol must not enter the
+  // export set or two spawn modules could present duplicate definitions.
   auto thunkModule = lowerGeneralScalarFunction(thunk, semanticTypes);
   if (thunkModule == zc::none) { return zc::none; }
   auto thunkFunctions = ZC_REQUIRE_NONNULL(thunkModule).takeFunctions();
   if (thunkFunctions.size() != 1) { return zc::none; }
-  functions.add(zc::mv(thunkFunctions[0]));
+  functions.add(zc::mv(thunkFunctions[0]).withLinkage(FunctionLinkage::Internal));
 
   return Module(zc::mv(functions));
 }
