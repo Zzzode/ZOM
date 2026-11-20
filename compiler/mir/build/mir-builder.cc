@@ -1184,7 +1184,17 @@ zc::Maybe<RecursiveFunctionProduct> buildReceiverFieldReturn(
   ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope, receiver.sourceSpan.clone());
 
   zc::Vector<MirProjection> projections;
-  projections.add(MirProjection::dereference(receiver.type, projection.receiverType));
+  // A borrowed Shared/Mutable receiver is a reference, so the field read starts
+  // with a dereference. A by-value Move receiver is the owner nominal itself,
+  // so the projection is a single field step with no dereference, matching the
+  // ordinary by-value parameter field return.
+  auto receiverLookup = lctx.semanticTypes.get(receiver.type);
+  const bool byValueReceiver =
+      receiverLookup.is<type::SemanticTypeLookup>() &&
+      receiverLookup.get<type::SemanticTypeLookup>().data().is<type::semantic::NominalTypeData>();
+  if (!byValueReceiver) {
+    projections.add(MirProjection::dereference(receiver.type, projection.receiverType));
+  }
   projections.add(MirProjection::field(projection.field, projection.receiverType, projection.type));
   auto returnOperand = placeUse(proofs, copyMarker,
                                 MirPlace(ZC_ASSERT_NONNULL(MirLocalId::fromOrdinal(1)),

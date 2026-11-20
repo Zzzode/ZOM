@@ -2486,6 +2486,7 @@ zc::Maybe<EnclosingMethodReceiver> enclosingMethodReceiver(const BodyCheckingInp
   zc::Maybe<identity::SemanticTypeId> receiverReferenceType;
   zc::Maybe<identity::SemanticTypeId> receiverType;
   bool receiverMutable = false;
+  bool moveReceiver = false;
   for (const auto& signature : input.signatureFacts.signatures()) {
     if (signature.definition != ZC_ASSERT_NONNULL(methodDefinition)) { continue; }
     if (!signature.payload.variant().is<signature::CallableSignature>()) { continue; }
@@ -2493,10 +2494,12 @@ zc::Maybe<EnclosingMethodReceiver> enclosingMethodReceiver(const BodyCheckingInp
     if (callable.receiver == zc::none || receiverType != zc::none) { return zc::none; }
     const auto& receiverSignature = ZC_ASSERT_NONNULL(callable.receiver);
     if ((receiverSignature.mode != signature::ReceiverMode::Shared &&
-         receiverSignature.mode != signature::ReceiverMode::Mutable) ||
+         receiverSignature.mode != signature::ReceiverMode::Mutable &&
+         receiverSignature.mode != signature::ReceiverMode::Move) ||
         receiverSignature.parameter != ZC_ASSERT_NONNULL(receiverAuthority).key()) {
       return zc::none;
     }
+    moveReceiver = receiverSignature.mode == signature::ReceiverMode::Move;
     receiverMutable = receiverSignature.mode == signature::ReceiverMode::Mutable;
     if (ownerType == zc::none) {
       if (!signature.scope.variant().is<signature::MemberSignatureScope>()) { return zc::none; }
@@ -2510,15 +2513,21 @@ zc::Maybe<EnclosingMethodReceiver> enclosingMethodReceiver(const BodyCheckingInp
       ownerType = interned.get<type::SemanticTypeInterned>().id;
       ownerDefinition = scope.owner;
     }
-    auto referenceAdmitted = input.semanticTypes.canonicalizeClosed(type::semantic::TypeData(
-        type::semantic::ReferenceTypeData{receiverMutable ? type::semantic::Mutability::Mutable
-                                                          : type::semantic::Mutability::Const,
-                                          ZC_ASSERT_NONNULL(ownerType)}));
-    if (!referenceAdmitted.is<type::semantic::CanonicalTypeData>()) { return zc::none; }
-    auto referenceInterned = input.semanticTypes.intern(
-        zc::mv(referenceAdmitted).get<type::semantic::CanonicalTypeData>());
-    if (!referenceInterned.is<type::SemanticTypeInterned>()) { return zc::none; }
-    receiverReferenceType = referenceInterned.get<type::SemanticTypeInterned>().id;
+    if (moveReceiver) {
+      // A Move receiver is consumed by value, so the implicit `this` carries
+      // the owner nominal type itself rather than a reference wrapping it.
+      receiverReferenceType = ownerType;
+    } else {
+      auto referenceAdmitted = input.semanticTypes.canonicalizeClosed(type::semantic::TypeData(
+          type::semantic::ReferenceTypeData{receiverMutable ? type::semantic::Mutability::Mutable
+                                                            : type::semantic::Mutability::Const,
+                                            ZC_ASSERT_NONNULL(ownerType)}));
+      if (!referenceAdmitted.is<type::semantic::CanonicalTypeData>()) { return zc::none; }
+      auto referenceInterned = input.semanticTypes.intern(
+          zc::mv(referenceAdmitted).get<type::semantic::CanonicalTypeData>());
+      if (!referenceInterned.is<type::SemanticTypeInterned>()) { return zc::none; }
+      receiverReferenceType = referenceInterned.get<type::SemanticTypeInterned>().id;
+    }
     receiverType = ownerType;
   }
   if (receiverType == zc::none || receiverReferenceType == zc::none ||
@@ -2528,9 +2537,11 @@ zc::Maybe<EnclosingMethodReceiver> enclosingMethodReceiver(const BodyCheckingInp
   auto referenceLookup = input.semanticTypes.get(ZC_ASSERT_NONNULL(receiverReferenceType));
   if (!referenceLookup.is<type::SemanticTypeLookup>()) { return zc::none; }
   const auto& referenceData = referenceLookup.get<type::SemanticTypeLookup>().data();
-  if (!referenceData.is<type::semantic::ReferenceTypeData>() ||
-      (referenceData.get<type::semantic::ReferenceTypeData>().mutability ==
-       type::semantic::Mutability::Mutable) != receiverMutable) {
+  if (moveReceiver) {
+    if (!referenceData.is<type::semantic::NominalTypeData>()) { return zc::none; }
+  } else if (!referenceData.is<type::semantic::ReferenceTypeData>() ||
+             (referenceData.get<type::semantic::ReferenceTypeData>().mutability ==
+              type::semantic::Mutability::Mutable) != receiverMutable) {
     return zc::none;
   }
   return EnclosingMethodReceiver{
@@ -6543,8 +6554,9 @@ zc::Maybe<ConcreteMethodCallShape> concreteMethodCallShape(
         // mutable place is always shareable); a mutable receiver requires a
         // `mut` local. The one genuine error -- mutable receiver on an
         // immutable `let` -- is reported as ZOM4024 by the caller once the rest
-        // of the call resolves. Move and by-value receivers stay outside this
-        // slice.
+        // of the call resolves. A Move receiver consumes the local by value,
+        // so it needs no borrow permission and is admitted alongside the
+        // borrowed rails.
         ZC_IF_SOME(receiver, callable.receiver) {
           if (receiver.mode == signature::ReceiverMode::Mutable) {
             if (!receiverLocalIsMutable) {
@@ -6555,7 +6567,8 @@ zc::Maybe<ConcreteMethodCallShape> concreteMethodCallShape(
               if (immutableReceiver != nullptr) *immutableReceiver = receiverNode;
               return zc::none;
             }
-          } else if (receiver.mode != signature::ReceiverMode::Shared) {
+          } else if (receiver.mode != signature::ReceiverMode::Shared &&
+                     receiver.mode != signature::ReceiverMode::Move) {
             return zc::none;
           }
           receiverMode = receiver.mode;
@@ -6586,17 +6599,25 @@ zc::Maybe<ConcreteMethodCallShape> concreteMethodCallShape(
   }
   if (!deferredMember) return zc::none;
 
-  const auto receiverMutability =
-      ZC_ASSERT_NONNULL(receiverMode) == signature::ReceiverMode::Mutable
-          ? type::semantic::Mutability::Mutable
-          : type::semantic::Mutability::Const;
-  auto canonicalReceiver = input.semanticTypes.canonicalizeClosed(
-      type::semantic::TypeData(type::semantic::ReferenceTypeData{
-          receiverMutability, ZC_ASSERT_NONNULL(receiverSourceType)}));
-  if (!canonicalReceiver.is<type::semantic::CanonicalTypeData>()) return zc::none;
-  auto receiverParameter = input.semanticTypes.intern(
-      zc::mv(canonicalReceiver).get<type::semantic::CanonicalTypeData>());
-  if (!receiverParameter.is<type::SemanticTypeInterned>()) return zc::none;
+  zc::Maybe<identity::SemanticTypeId> receiverParameterType;
+  if (ZC_ASSERT_NONNULL(receiverMode) == signature::ReceiverMode::Move) {
+    // A Move receiver is consumed by value: its parameter is the owner local's
+    // nominal type itself, not a reference wrapping it.
+    receiverParameterType = ZC_ASSERT_NONNULL(receiverSourceType);
+  } else {
+    const auto receiverMutability =
+        ZC_ASSERT_NONNULL(receiverMode) == signature::ReceiverMode::Mutable
+            ? type::semantic::Mutability::Mutable
+            : type::semantic::Mutability::Const;
+    auto canonicalReceiver = input.semanticTypes.canonicalizeClosed(
+        type::semantic::TypeData(type::semantic::ReferenceTypeData{
+            receiverMutability, ZC_ASSERT_NONNULL(receiverSourceType)}));
+    if (!canonicalReceiver.is<type::semantic::CanonicalTypeData>()) return zc::none;
+    auto receiverParameter = input.semanticTypes.intern(
+        zc::mv(canonicalReceiver).get<type::semantic::CanonicalTypeData>());
+    if (!receiverParameter.is<type::SemanticTypeInterned>()) return zc::none;
+    receiverParameterType = receiverParameter.get<type::SemanticTypeInterned>().id;
+  }
 
   zc::Vector<identity::SemanticTypeId> canonicalParameters;
   for (const auto parameter : parameters) canonicalParameters.add(parameter);
@@ -6612,7 +6633,7 @@ zc::Maybe<ConcreteMethodCallShape> concreteMethodCallShape(
     return ConcreteMethodCallShape{receiverNode,
                                    method,
                                    ZC_ASSERT_NONNULL(receiverSourceType),
-                                   receiverParameter.get<type::SemanticTypeInterned>().id,
+                                   ZC_ASSERT_NONNULL(receiverParameterType),
                                    interned.get<type::SemanticTypeInterned>().id,
                                    ZC_ASSERT_NONNULL(success),
                                    ZC_ASSERT_NONNULL(receiverMode),

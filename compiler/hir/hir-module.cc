@@ -7073,24 +7073,35 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
                                               ir::IrFailureKind::InvalidFact, module, registries,
                                               index + 1);
         }
-        // The receiver parameter carries a reference to the owner, either shared
-        // or mutable; its referent must equal the projection's receiver type.
+        // The receiver parameter is either a reference to the owner (shared or
+        // mutable), whose referent must equal the projection's receiver type,
+        // or a by-value Move receiver carrying the owner nominal itself.
         auto receiverLookup = semanticTypes.get(receiver.type);
-        if (!receiverLookup.is<type::SemanticTypeLookup>() ||
-            !receiverLookup.get<type::SemanticTypeLookup>()
-                 .data()
-                 .is<type::semantic::ReferenceTypeData>()) {
+        if (!receiverLookup.is<type::SemanticTypeLookup>()) {
           return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
                                               ir::IrFailureKind::InvalidFact, module, registries,
                                               index + 1);
         }
-        const auto& receiverReference = receiverLookup.get<type::SemanticTypeLookup>()
-                                            .data()
-                                            .get<type::semantic::ReferenceTypeData>();
-        if (receiverReference.referent != projection.receiverType) {
-          return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
-                                              ir::IrFailureKind::InvalidFact, module, registries,
-                                              index + 1);
+        const auto& receiverParamData = receiverLookup.get<type::SemanticTypeLookup>().data();
+        if (receiverParamData.is<type::semantic::NominalTypeData>()) {
+          if (receiver.type != projection.receiverType) {
+            return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                                ir::IrFailureKind::InvalidFact, module, registries,
+                                                index + 1);
+          }
+        } else {
+          if (!receiverParamData.is<type::semantic::ReferenceTypeData>()) {
+            return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                                ir::IrFailureKind::InvalidFact, module, registries,
+                                                index + 1);
+          }
+          const auto& receiverReference =
+              receiverParamData.get<type::semantic::ReferenceTypeData>();
+          if (receiverReference.referent != projection.receiverType) {
+            return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                                ir::IrFailureKind::InvalidFact, module, registries,
+                                                index + 1);
+          }
         }
         // A field READ copies the projected value out and is sound through both
         // shared and mutable receivers; no mutability gate applies here. The
@@ -7219,7 +7230,8 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
             (ZC_ASSERT_NONNULL(callable.receiver).mode !=
                  checker::signature::ReceiverMode::Shared &&
              ZC_ASSERT_NONNULL(callable.receiver).mode !=
-                 checker::signature::ReceiverMode::Mutable) ||
+                 checker::signature::ReceiverMode::Mutable &&
+             ZC_ASSERT_NONNULL(callable.receiver).mode != checker::signature::ReceiverMode::Move) ||
             ZC_ASSERT_NONNULL(callable.receiver).parameter != receiver.key ||
             expectedVisibility == zc::none || expectedLinkage == zc::none ||
             !sameVisibility(function.visibility, ZC_ASSERT_NONNULL(expectedVisibility)) ||

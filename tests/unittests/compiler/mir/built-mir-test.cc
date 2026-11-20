@@ -1713,15 +1713,16 @@ ZC_TEST("A second move of a joined task handle stays rejected after B2") {
   ZC_EXPECT(probe.mirModuleCount() == 0);
 }
 
-// RFC 0066 step-6 B1 red probes. The non-generic Shared-receiver field read
-// already compiles (`inherent_method_receiver_field_read_pos_01`), so B1 is
-// the combination a Move-receiver method body needs: a generic owner nominal
-// and a by-value Move `this`, each read through `this.field`. The probes
-// isolate the two walls (generic owner, Move receiver) and their combination
-// (the task.zom join shape). Each currently fails at the body checker with
-// the method capability code ZOM4125 and publishes no HIR or MIR. B1 flips
-// them to a clean compile while keeping zero internal incidents.
-ZC_TEST("B1 baseline: an inherent Move-receiver this.field body drains at the checker") {
+// RFC 0066 step-6 B1 probes. The non-generic Shared-receiver field read
+// already compiles (`inherent_method_receiver_field_read_pos_01`). B1 opens
+// the two walls a Move-receiver method body meets: a by-value Move `this` and
+// a generic owner nominal, each read through `this.field`, plus their
+// combination (the task.zom join shape). The non-generic Move half is the
+// phase-1 green case below. The two generic cases still fail at the body
+// checker with ZOM4125 because the receiver resolver builds a closed
+// empty-args nominal and cannot match the owner's generic parameters; they
+// are the phase-2 red target. Every probe asserts zero internal incidents.
+ZC_TEST("B1: an inherent Move-receiver this.field body compiles by value") {
   constexpr zc::StringPtr source =
       "struct Task {\n"
       "    handle: i64,\n"
@@ -1734,13 +1735,16 @@ ZC_TEST("B1 baseline: an inherent Move-receiver this.field body drains at the ch
       "}\n"_zc;
   MirPipelineProbe probe(source);
 
+  // The by-value Move receiver resolves this.field through the nominal
+  // receiver parameter (no reference wrapper), and the full pipeline publishes
+  // both modules with no diagnostic and no internal incident.
   ZC_EXPECT(probe.parsed());
   ZC_EXPECT(probe.bound());
-  ZC_EXPECT(!probe.checked());
-  ZC_EXPECT(probe.diagnosticCount(diagnostics::DiagID::MethodCallSemanticsUnavailable) >= 1);
+  ZC_EXPECT(probe.checked());
+  ZC_EXPECT(probe.diagnosticCodes().size() == 0);
   ZC_EXPECT(probe.incidentCount() == 0);
-  ZC_EXPECT(probe.hirModuleCount() == 0);
-  ZC_EXPECT(probe.mirModuleCount() == 0);
+  ZC_EXPECT(probe.hirModuleCount() == 1);
+  ZC_EXPECT(probe.mirModuleCount() == 1);
 }
 
 ZC_TEST("B1 baseline: a generic inherent this.field body drains at the checker") {
