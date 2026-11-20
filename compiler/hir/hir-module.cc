@@ -18555,14 +18555,19 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
           }
         }
       }
+      const bool moveReceiverCall =
+          ZC_ASSERT_NONNULL(receiverCall).receiverMode == checker::checked::ReceiverMode::Move;
       const bool sharedReceiverCall =
           ZC_ASSERT_NONNULL(receiverCall).receiverMode == checker::checked::ReceiverMode::Shared;
-      const auto expectedReceiverMode = sharedReceiverCall
-                                            ? checker::checked::ReceiverMode::Shared
-                                            : checker::checked::ReceiverMode::Mutable;
+      const auto expectedReceiverMode =
+          moveReceiverCall ? checker::checked::ReceiverMode::Move
+                           : (sharedReceiverCall ? checker::checked::ReceiverMode::Shared
+                                                 : checker::checked::ReceiverMode::Mutable);
       const auto expectedReceiverStep =
-          sharedReceiverCall ? checker::checked::ReceiverAdjustmentStep::BorrowShared
-                             : checker::checked::ReceiverAdjustmentStep::BorrowMutable;
+          moveReceiverCall
+              ? checker::checked::ReceiverAdjustmentStep::MoveValue
+              : (sharedReceiverCall ? checker::checked::ReceiverAdjustmentStep::BorrowShared
+                                    : checker::checked::ReceiverAdjustmentStep::BorrowMutable);
       const auto expectedReceiverMutability = sharedReceiverCall
                                                   ? type::semantic::Mutability::Const
                                                   : type::semantic::Mutability::Mutable;
@@ -18608,19 +18613,33 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
                                             index + 1);
       }
       auto receiverParameter = semanticTypes.get(ZC_ASSERT_NONNULL(receiverCall).receiverType);
-      if (!receiverParameter.is<type::SemanticTypeLookup>() ||
-          !receiverParameter.get<type::SemanticTypeLookup>()
-               .data()
-               .is<type::semantic::ReferenceTypeData>() ||
-          receiverParameter.get<type::SemanticTypeLookup>()
-                  .data()
-                  .get<type::semantic::ReferenceTypeData>()
-                  .mutability != expectedReceiverMutability ||
-          (!devirtualizedErase &&
-           receiverParameter.get<type::SemanticTypeLookup>()
-                   .data()
-                   .get<type::semantic::ReferenceTypeData>()
-                   .referent != ZC_ASSERT_NONNULL(receiverCall).receiverSourceType)) {
+      if (moveReceiverCall) {
+        // A Move receiver is consumed by value: its parameter is the ground
+        // nominal itself, identical to the receiver source type, with no
+        // reference wrapper.
+        if (!receiverParameter.is<type::SemanticTypeLookup>() ||
+            !receiverParameter.get<type::SemanticTypeLookup>()
+                 .data()
+                 .is<type::semantic::NominalTypeData>() ||
+            ZC_ASSERT_NONNULL(receiverCall).receiverType !=
+                ZC_ASSERT_NONNULL(receiverCall).receiverSourceType) {
+          return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                              ir::IrFailureKind::InvalidFact, module, registries,
+                                              index + 1);
+        }
+      } else if (!receiverParameter.is<type::SemanticTypeLookup>() ||
+                 !receiverParameter.get<type::SemanticTypeLookup>()
+                      .data()
+                      .is<type::semantic::ReferenceTypeData>() ||
+                 receiverParameter.get<type::SemanticTypeLookup>()
+                         .data()
+                         .get<type::semantic::ReferenceTypeData>()
+                         .mutability != expectedReceiverMutability ||
+                 (!devirtualizedErase &&
+                  receiverParameter.get<type::SemanticTypeLookup>()
+                          .data()
+                          .get<type::semantic::ReferenceTypeData>()
+                          .referent != ZC_ASSERT_NONNULL(receiverCall).receiverSourceType)) {
         return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
                                             ir::IrFailureKind::InvalidFact, module, registries,
                                             index + 1);

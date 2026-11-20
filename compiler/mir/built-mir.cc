@@ -3427,6 +3427,108 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
               const bool hasAggregateInitializer = aggregate != zc::none;
               const bool hasScalarInitializer =
                   !hasAggregateInitializer && scalarInitializer != zc::none;
+              if (call.receiverMode == checker::checked::ReceiverMode::Move) {
+                // RFC 0066 step-6 B2: a Move receiver is consumed by value, so
+                // there is no borrow temporary and no BorrowCreation: the
+                // aggregate-initialized user local is passed directly as the
+                // call's sole move operand. The HIR builder admits only a
+                // zero-argument inherent method on an initialized owner local,
+                // so anything else here is a cross-stage contract failure.
+                if (!hasAggregateInitializer || call.arguments.size() != 0 ||
+                    call.receiverAdjustments.size() != 1 ||
+                    call.receiverAdjustments[0] !=
+                        checker::checked::ReceiverAdjustmentStep::MoveValue ||
+                    call.receiverType != call.receiverSourceType || definition == zc::none) {
+                  return rejectMir<BuiltMirCandidate>(ir::IrFailurePhase::MirConstruction,
+                                                      ir::IrFailureKind::InvalidFact, module,
+                                                      declaration.definition, identities,
+                                                      static_cast<uint32_t>(pending.size() + 1));
+                }
+                auto receiver = localReferenceFor(hirModule, call.receiver);
+                ZC_IF_SOME(reference, receiver) {
+                  if (local.local != reference.local || local.type != call.receiverSourceType ||
+                      reference.type != call.receiverSourceType ||
+                      reference.category != hir::HirValueCategory::Place ||
+                      call.resultType != declaration.resultType) {
+                    return rejectMir<BuiltMirCandidate>(ir::IrFailurePhase::MirConstruction,
+                                                        ir::IrFailureKind::InvalidFact, module,
+                                                        declaration.definition, identities,
+                                                        static_cast<uint32_t>(pending.size() + 1));
+                  }
+                  zc::Vector<MirSourceScope> moveScopes;
+                  zc::Maybe<MirSourceScopeId> noParent;
+                  moveScopes.add(
+                      MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+                  zc::Vector<MirLocalDeclaration> moveLocals;
+                  moveLocals.add(MirLocalDeclaration{localId(1), MirLocalKind::UserLocal,
+                                                     local.type, scopeId(1),
+                                                     local.sourceSpan.clone()});
+                  moveLocals.add(MirLocalDeclaration{localId(2), MirLocalKind::Temporary,
+                                                     call.resultType, scopeId(1),
+                                                     call.sourceSpan.clone()});
+                  zc::Vector<MirStatement> moveEntryStatements;
+                  moveEntryStatements.add(
+                      MirStatement::storageLive(localId(1), local.sourceSpan.clone()));
+                  zc::Vector<MirNominalAggregateElement> moveElements;
+                  for (const auto& element : ZC_ASSERT_NONNULL(aggregate).elements) {
+                    moveElements.add(MirNominalAggregateElement{
+                        element.field, MirOperand::constant(element.type, element.value.clone())});
+                  }
+                  zc::Vector<MirProjection> initializerProjections;
+                  moveEntryStatements.add(MirStatement::assign(
+                      MirPlace(localId(1), local.type, zc::mv(initializerProjections), local.type),
+                      MirRvalue::nominalAggregate(ZC_ASSERT_NONNULL(aggregate).definition,
+                                                  ZC_ASSERT_NONNULL(aggregate).type,
+                                                  zc::mv(moveElements)),
+                      MirInitializationKind::Initialize,
+                      ZC_ASSERT_NONNULL(aggregate).sourceSpan.clone()));
+                  moveEntryStatements.add(
+                      MirStatement::storageLive(localId(2), call.sourceSpan.clone()));
+                  zc::Vector<MirProjection> movedReceiverProjections;
+                  zc::Vector<MirOperand> moveArguments;
+                  moveArguments.add(MirOperand::move(MirPlace(
+                      localId(1), local.type, zc::mv(movedReceiverProjections), local.type)));
+                  zc::Vector<MirProjection> moveResultProjections;
+                  zc::Maybe<MirBlockId> noUnwind;
+                  auto moveCallTerminator =
+                      MirTerminator::call(MirCallableIdentity::source(call.callee),
+                                          zc::mv(moveArguments), MirCallEffect::noActivation(),
+                                          MirPlace(localId(2), call.resultType,
+                                                   zc::mv(moveResultProjections), call.resultType),
+                                          blockId(2), zc::mv(noUnwind), call.sourceSpan.clone());
+                  zc::Vector<MirProjection> moveReturnProjections;
+                  auto moveReturnOperand =
+                      placeUse(proofs, copy,
+                               MirPlace(localId(2), call.resultType, zc::mv(moveReturnProjections),
+                                        call.resultType));
+                  if (moveReturnOperand == zc::none) {
+                    return rejectMir<BuiltMirCandidate>(ir::IrFailurePhase::MirConstruction,
+                                                        ir::IrFailureKind::InvalidFact, module,
+                                                        declaration.definition, identities,
+                                                        static_cast<uint32_t>(pending.size() + 1));
+                  }
+                  zc::Vector<MirStatement> moveContinuationStatements;
+                  zc::Vector<MirBasicBlock> moveBlocks;
+                  moveBlocks.add(MirBasicBlock{blockId(1), scopeId(1), zc::mv(moveEntryStatements),
+                                               zc::mv(moveCallTerminator)});
+                  moveBlocks.add(MirBasicBlock{
+                      blockId(2), scopeId(1), zc::mv(moveContinuationStatements),
+                      MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(moveReturnOperand)),
+                                                 returnStatement.sourceSpan.clone())});
+                  MirFunction moveFunction{declaration.definition,
+                                           MirFunctionKind::Function,
+                                           identity::DefinitionKind::Function,
+                                           declaration.resultType,
+                                           declaration.sourceSpan.clone(),
+                                           zc::mv(moveScopes),
+                                           zc::mv(moveLocals),
+                                           zc::mv(moveBlocks)};
+                  zc::Array<uint8_t> moveOwnerKey;
+                  ZC_IF_SOME(key, definition) { moveOwnerKey = key.key().encode(); }
+                  pending.add(PendingMirFunction{zc::mv(moveFunction), zc::mv(moveOwnerKey)});
+                  continue;
+                }
+              }
               if (hasAggregateInitializer || hasScalarInitializer) {
                 auto receiver = localReferenceFor(hirModule, call.receiver);
                 ZC_IF_SOME(reference, receiver) {
