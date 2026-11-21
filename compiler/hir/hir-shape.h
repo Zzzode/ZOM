@@ -236,6 +236,12 @@ struct FunctionReturnShape final {
   // the implicit shared receiver parameter to a zero-argument method of the same
   // owner. The call node is `value`; the callee member is derived from it.
   bool returnsReceiverSelfCall = false;
+  // Single-statement inherent-method shape:
+  // `return <free-fn>(this.<field>);` returning a direct call to an ordinary
+  // same-module function whose sole by-value argument is one field projected
+  // off the implicit receiver parameter. The call node is `value`; the
+  // receiver-field argument is derived from its sole argument node.
+  bool returnsReceiverFieldCall = false;
   // Two-statement mutating-method shape: `this.<field> = <scalar literal>;`
   // followed by `return this.<field>;` through the mutable receiver. The write
   // statement, its assignment, and the written literal nodes are carried for

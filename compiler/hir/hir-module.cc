@@ -7278,6 +7278,163 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
         continue;
       }
     }
+    // Receiver-field direct-call method shape: an inherent method whose body is
+    // the single statement `return <name>(this.<field>);`. Four node ids:
+    // function, body, return, and the direct call. The call has one by-value
+    // argument that is a field projection off the implicit receiver parameter
+    // (a parameter carrier paired with one field). The branch is self-contained:
+    // it validates the source shape, the receiver-keyed member and place facts,
+    // the checked direct-call fact, and the method header before advancing past
+    // four nodes.
+    {
+      zc::Maybe<const HirDirectCallExpression&> callRecord;
+      for (const auto& candidateCall : candidate.impl->calls) {
+        if (candidateCall.node != returnStatement.value) { continue; }
+        if (callRecord != zc::none) {
+          return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                              ir::IrFailureKind::InvalidFact, module, registries,
+                                              index + 1);
+        }
+        callRecord = candidateCall;
+      }
+      if (function.receiver != zc::none && callRecord != zc::none) {
+        const auto& call = ZC_ASSERT_NONNULL(callRecord);
+        const auto& receiver = ZC_ASSERT_NONNULL(function.receiver);
+        const auto callNodeId = hirId(expectedFunction + 3);
+        if (function.node != hirId(expectedFunction) || block.node != hirId(expectedFunction + 1) ||
+            returnStatement.node != hirId(expectedFunction + 2) ||
+            returnStatement.value != callNodeId || call.node != callNodeId ||
+            function.body != block.node || block.statements.size() != 1 ||
+            block.statements[0] != returnStatement.node ||
+            returnStatement.resultType != function.resultType ||
+            call.resultType != function.resultType || call.arguments.size() != 1) {
+          return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                              ir::IrFailureKind::InvalidFact, module, registries,
+                                              index + 1);
+        }
+        const auto& argument = call.arguments[0];
+        if (argument.value != zc::none || argument.local != zc::none ||
+            argument.comparisonOperation != zc::none || argument.parameter == zc::none ||
+            argument.field == zc::none || ZC_ASSERT_NONNULL(argument.parameter) != receiver.key) {
+          return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                              ir::IrFailureKind::InvalidFact, module, registries,
+                                              index + 1);
+        }
+        auto sourceDefinitionIndex = definitionIndex(definitions, function.definition);
+        if (sourceDefinitionIndex == zc::none) {
+          return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                              ir::IrFailureKind::MissingRequiredFact, module,
+                                              registries, index + 1);
+        }
+        size_t sourceDefinitionSlot = 0;
+        ZC_IF_SOME(value, sourceDefinitionIndex) { sourceDefinitionSlot = value; }
+        const auto& sourceDefinition = definitions.definitions()[sourceDefinitionSlot];
+        const auto& tree = bound.tree();
+        if (sourceDefinition.record.kind() != identity::DefinitionKind::Method ||
+            !hasExecutableBody(sourceDefinition, definitions) ||
+            !definitionBelongsToModule(sourceDefinition, definitions) ||
+            !sourceDefinition.site.value().is<binder::DeclarationDefinitionSite>() ||
+            !tree.contains(sourceDefinition.node) ||
+            tree.node(sourceDefinition.node).kind != ast::SyntaxKind::MethodDecl) {
+          return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                              ir::IrFailureKind::InvalidFact, module, registries,
+                                              index + 1);
+        }
+        auto sourceShape = functionReturnShape(tree, tree.node(sourceDefinition.node));
+        if (sourceShape == zc::none || !ZC_ASSERT_NONNULL(sourceShape).returnsReceiverFieldCall) {
+          return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                              ir::IrFailureKind::InvalidFact, module, registries,
+                                              index + 1);
+        }
+        const auto& source = ZC_ASSERT_NONNULL(sourceShape);
+        if (!tree.contains(source.value) ||
+            tree.node(source.value).kind != ast::SyntaxKind::CallExpression) {
+          return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                              ir::IrFailureKind::InvalidFact, module, registries,
+                                              index + 1);
+        }
+        const ast::NodeList sourceArguments{
+            tree.node(source.value).payload.words[ast::kCallExpressionArgsFirstWord],
+            tree.node(source.value).payload.words[ast::kCallExpressionArgsSizeWord]};
+        if (!tree.contains(sourceArguments) || sourceArguments.size != 1) {
+          return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                              ir::IrFailureKind::InvalidFact, module, registries,
+                                              index + 1);
+        }
+        const ast::NodeId fieldArgument = tree.list(sourceArguments)[0];
+        // The argument carrier must match the checker member and place facts:
+        // one field projection off the receiver parameter naming the same field.
+        auto memberIndex = factIndex(facts.members(), fieldArgument);
+        auto placeIndex = factIndex(facts.places(), fieldArgument);
+        auto fieldTypeIndex = factIndex(facts.nodeTypes(), fieldArgument);
+        if (memberIndex == zc::none || placeIndex == zc::none || fieldTypeIndex == zc::none) {
+          return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                              ir::IrFailureKind::MissingRequiredFact, module,
+                                              registries, index + 1);
+        }
+        size_t memberSlot = 0;
+        size_t placeSlot = 0;
+        size_t fieldTypeSlot = 0;
+        ZC_IF_SOME(value, memberIndex) { memberSlot = value; }
+        ZC_IF_SOME(value, placeIndex) { placeSlot = value; }
+        ZC_IF_SOME(value, fieldTypeIndex) { fieldTypeSlot = value; }
+        const auto& memberFact = facts.members().entries()[memberSlot].value;
+        const auto& placeFact = facts.places().entries()[placeSlot].value;
+        if (memberFact.node != fieldArgument ||
+            memberFact.member != ZC_ASSERT_NONNULL(argument.field) ||
+            memberFact.memberType != argument.type ||
+            facts.nodeTypes().entries()[fieldTypeSlot].value != argument.type ||
+            !placeFact.root.variant().is<checker::checked::CallableParameterPlaceRoot>() ||
+            placeFact.projections.size() != 1 ||
+            !placeFact.projections[0].variant().is<checker::checked::FieldProjection>() ||
+            placeFact.projections[0].variant().get<checker::checked::FieldProjection>().field !=
+                ZC_ASSERT_NONNULL(argument.field)) {
+          return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                              ir::IrFailureKind::InvalidFact, module, registries,
+                                              index + 1);
+        }
+        auto rootAuthority = registries.callableParameter(
+            placeFact.root.variant().get<checker::checked::CallableParameterPlaceRoot>().parameter);
+        if (rootAuthority == zc::none || ZC_ASSERT_NONNULL(rootAuthority).key() != receiver.key) {
+          return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                              ir::IrFailureKind::InvalidFact, module, registries,
+                                              index + 1);
+        }
+        // The checked call must be a receiver-less direct call whose sole
+        // argument is the receiver-field node.
+        auto checkedCallIndex = factIndex(facts.calls(), source.value);
+        if (checkedCallIndex == zc::none) {
+          return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                              ir::IrFailureKind::MissingRequiredFact, module,
+                                              registries, index + 1);
+        }
+        size_t checkedCallSlot = 0;
+        ZC_IF_SOME(value, checkedCallIndex) { checkedCallSlot = value; }
+        const auto& invocation = facts.calls().entries()[checkedCallSlot].value.invocation;
+        if (!invocation.selected.variant().is<checker::checked::DirectCallable>() ||
+            invocation.receiver != zc::none || invocation.receiverMode != zc::none ||
+            invocation.arguments.size() != 1 ||
+            invocation.arguments[0].sourceNode != fieldArgument ||
+            invocation.arguments[0].sourceType != argument.type ||
+            invocation.arguments[0].parameterType != argument.type ||
+            invocation.arguments[0].adjustment != zc::none ||
+            invocation.resultType != function.resultType ||
+            call.callee !=
+                invocation.selected.variant().get<checker::checked::DirectCallable>().callee) {
+          return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                              ir::IrFailureKind::InvalidFact, module, registries,
+                                              index + 1);
+        }
+        if (!typeExists(receiver.type, semanticTypes) ||
+            !typeExists(argument.type, semanticTypes)) {
+          return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                              ir::IrFailureKind::InvalidFact, module, registries,
+                                              index + 1);
+        }
+        nextFunction += 4;
+        continue;
+      }
+    }
     // By-value struct parameter field-return shape: a free function whose body
     // is the single statement `return <ordinary-parameter>.<field>;`. Four node
     // ids: function, body, return, parameter field projection. The projection

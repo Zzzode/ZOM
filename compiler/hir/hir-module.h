@@ -314,13 +314,15 @@ struct HirLocalBorrowExpression final {
 ///
 /// An argument is a scalar constant (`value` populated), a reference to a
 /// function parameter lowered to a place operand (`parameter` populated), an
-/// owner-local by-value aggregate (`local` populated, `field` unset), or a
-/// field projection on an owner local (`local` and `field` both populated).
-/// Exactly one carrier is populated; the argument kind is discriminated by
-/// which. A constant lowers to a `MirOperand::constant`; a parameter reference
-/// lowers to a copy/move place-use of the caller's parameter local; a local
-/// carrier lowers to a copy/move place-use, optionally through one field
-/// projection.
+/// owner-local by-value aggregate (`local` populated, `field` unset), a
+/// field projection on an owner local (`local` and `field` both populated), or
+/// a field projection off an implicit method receiver (`parameter` and `field`
+/// both populated, with `parameter` naming the receiver key). Exactly one
+/// carrier is populated; the argument kind is discriminated by which. A
+/// constant lowers to a `MirOperand::constant`; a parameter reference lowers
+/// to a copy/move place-use of the caller's parameter local, optionally
+/// through one field projection when `field` is set; a local carrier lowers
+/// to a copy/move place-use, optionally through one field projection.
 ///
 /// A field-comparison argument (`local`, `field`, `comparisonOperation`, and
 /// `value` all populated) lowers to a runtime comparison of the field value
@@ -334,8 +336,9 @@ struct HirDirectCallArgument final {
   // Populated for an owner-local by-value aggregate argument or a field
   // projection on that local: the caller local whose value the call copies.
   zc::Maybe<HirLocalId> local;
-  // Populated for a field-projection argument: the field of the `local`
-  // carrier whose value the call copies. Only populated when `local` is set.
+  // Populated for a field-projection argument. With `local` it is a field of
+  // that owner local; with `parameter` (and `local` unset) it is a field of
+  // the implicit method receiver whose key `parameter` names.
   zc::Maybe<identity::DefId> field;
   // Populated for a field-comparison argument: the relational operator applied
   // to the `field` value and the `value` literal. Only populated when `local`,

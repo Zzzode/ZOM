@@ -41,9 +41,10 @@ void lowerDirectCallReturnFunction(PendingFunctionDeclaration&& function, HirFnC
   const HirNodeId callId = ctx.allocNode(function.returnValueNode);
 
   ctx.addFunction(HirFunctionDeclaration{
-      functionId, function.definition, function.resultType, zc::mv(function.parameters), zc::none,
-      function.visibility.clone(), function.linkage, function.declarationSpan.clone(), bodyId,
-      zc::none, returnsErrorUnwrapCall, zc::mv(errorUnwrapTagType), zc::mv(errorUnwrapBoolType)});
+      functionId, function.definition, function.resultType, zc::mv(function.parameters),
+      zc::mv(function.receiver), function.visibility.clone(), function.linkage,
+      function.declarationSpan.clone(), bodyId, zc::none, returnsErrorUnwrapCall,
+      zc::mv(errorUnwrapTagType), zc::mv(errorUnwrapBoolType)});
   zc::Vector<HirNodeId> statements;
   statements.add(returnId);
   ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});

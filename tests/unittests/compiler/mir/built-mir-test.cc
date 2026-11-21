@@ -1791,6 +1791,61 @@ ZC_TEST("B1: the generic Move-receiver task join shape compiles by value") {
   ZC_EXPECT(probe.mirModuleCount() == 1);
 }
 
+// R2 C1+C2 keystone: a Move-receiver method whose body returns a direct call
+// taking a receiver-field place as its sole by-value argument. This is the
+// `return __zom_task_join(this.handle);` shape from core task.zom, exercised
+// with an ordinary free function because the intrinsic is core-private. The
+// field is a scalar i64 copied out of the by-value receiver parameter.
+ZC_TEST("R2: a Move method returns a direct call over a receiver-field argument") {
+  constexpr zc::StringPtr source =
+      "fn helper(handle: i64) -> i64 { return handle; }\n"
+      "\n"
+      "struct Task {\n"
+      "    handle: i64,\n"
+      "    fn join(#[zom::param::move] this) -> i64 { return helper(this.handle); }\n"
+      "}\n"
+      "\n"
+      "fn entry() -> i64 {\n"
+      "    let task = Task { handle: 0 };\n"
+      "    return task.join();\n"
+      "}\n"_zc;
+  MirPipelineProbe probe(source);
+
+  ZC_EXPECT(probe.parsed());
+  ZC_EXPECT(probe.bound());
+  ZC_EXPECT(probe.checked());
+  ZC_EXPECT(probe.diagnosticCodes().size() == 0);
+  ZC_EXPECT(probe.incidentCount() == 0);
+  ZC_EXPECT(probe.hirModuleCount() == 1);
+  ZC_EXPECT(probe.mirModuleCount() == 1);
+}
+
+// The same receiver-field direct-call carrier is mode-independent: a shared
+// receiver method also lowers the projected field as a by-value call argument.
+ZC_TEST("R2: a Shared method returns a direct call over a receiver-field argument") {
+  constexpr zc::StringPtr source =
+      "fn helper(handle: i64) -> i64 { return handle; }\n"
+      "\n"
+      "struct Box {\n"
+      "    value: i64,\n"
+      "    fn get(this) -> i64 { return helper(this.value); }\n"
+      "}\n"
+      "\n"
+      "fn entry() -> i64 {\n"
+      "    let box = Box { value: 0 };\n"
+      "    return box.get();\n"
+      "}\n"_zc;
+  MirPipelineProbe probe(source);
+
+  ZC_EXPECT(probe.parsed());
+  ZC_EXPECT(probe.bound());
+  ZC_EXPECT(probe.checked());
+  ZC_EXPECT(probe.diagnosticCodes().size() == 0);
+  ZC_EXPECT(probe.incidentCount() == 0);
+  ZC_EXPECT(probe.hirModuleCount() == 1);
+  ZC_EXPECT(probe.mirModuleCount() == 1);
+}
+
 }  // namespace
 
 // Structural verifier mutation tests (RFC 0048 Phase 4).
