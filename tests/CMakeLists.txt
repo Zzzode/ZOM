@@ -970,6 +970,8 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/write-binary-return-consumer/Zom.toml::write_binary_return_consumer::write_binary_return_consumer::5"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/nested-block-return-consumer/Zom.toml::nested_block_return_consumer::nested_block_return_consumer::41"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/task-spawn-consumer/Zom.toml::task_spawn_consumer::task_spawn_consumer::42"
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/conditional-consumer/Zom.toml::conditional_consumer::conditional_consumer"
       --reject-case

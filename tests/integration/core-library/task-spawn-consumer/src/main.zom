@@ -1,0 +1,17 @@
+// RFC 0060 freestanding task: spawn a same-module i64 entry with a
+// non-literal i64 argument, then consume the handle once through the
+// Move-receiver join. The entry doubles its argument, so the program
+// exits 42.
+import core::task::{Task};
+
+fn compute(x: i64) -> i64 {
+    let doubled: i64 = x + x;
+    return doubled;
+}
+
+fn entry() -> i64 {
+    let seed: i64 = 21;
+    let task = spawn compute(seed);
+    let answer = task.join();
+    return answer;
+}
