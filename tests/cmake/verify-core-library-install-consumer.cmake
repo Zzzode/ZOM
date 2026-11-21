@@ -36,7 +36,8 @@ set(
   "core/marker.zom"
   "core/math.zom"
   "core/ordering.zom"
-  "core/prelude.zom")
+  "core/prelude.zom"
+  "core/task.zom")
 list(SORT ZOM_EXPECTED_CORE_FILES)
 if(NOT ZOM_INSTALLED_CORE_FILES STREQUAL ZOM_EXPECTED_CORE_FILES)
   message(FATAL_ERROR "Installed core source file set differs: ${ZOM_INSTALLED_CORE_FILES}")
