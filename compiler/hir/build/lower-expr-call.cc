@@ -232,13 +232,23 @@ void lowerTaskSpawnInitializerFunction(PendingFunctionDeclaration&& function, Hi
   HirTaskSpawnExpression spawn = zc::mv(shape.spawn);
   HirLocalBinding local = zc::mv(shape.local);
   HirScalarLiteralExpression returnedLiteral = zc::mv(shape.returnedLiteral);
+  const bool isOwnerLocalForm = shape.ownerLocalArgument != zc::none;
 
-  // Fixed source-preorder stride: function F, block F+1, local F+2, spawn
-  // initializer F+3, argument F+4, return F+5, returned literal F+6. Node F+4
-  // is a scalar literal expression or a parameter reference depending on which
-  // spawn argument form the checker admitted.
+  // Seven-node stride (literal or parameter argument): function F, block F+1,
+  // task local F+2, spawn F+3, argument F+4, return F+5, returned literal F+6.
+  // The owner-local form prepends a seed local plus its literal initializer,
+  // giving a nine-node stride: function F, block F+1, seed local F+2, seed
+  // literal F+3, task local F+4, spawn F+5, argument local reference F+6,
+  // return F+7, returned literal F+8.
   const HirNodeId functionId = ctx.allocNode(function.sourceNode);
   const HirNodeId bodyId = ctx.allocNode(function.bodyNode);
+
+  HirNodeId seedLocalId;
+  HirNodeId seedLiteralId;
+  if (isOwnerLocalForm) {
+    seedLocalId = ctx.allocNode(ast::NodeId());
+    seedLiteralId = ctx.allocNode(ast::NodeId());
+  }
   const HirNodeId localId = ctx.allocNode(ast::NodeId());
   const HirNodeId spawnId = ctx.allocNode(ast::NodeId());
   const HirNodeId argumentId = ctx.allocNode(ast::NodeId());
@@ -250,12 +260,27 @@ void lowerTaskSpawnInitializerFunction(PendingFunctionDeclaration&& function, Hi
                                          function.visibility.clone(), function.linkage,
                                          function.declarationSpan.clone(), bodyId, zc::none});
   zc::Vector<HirNodeId> statements;
+  if (isOwnerLocalForm) {
+    const auto& seedLocal = ZC_ASSERT_NONNULL(shape.ownerLocalSeed);
+    const auto& seedLiteral = ZC_ASSERT_NONNULL(shape.ownerLocalSeedLiteral);
+    statements.add(seedLocalId);
+    ctx.addLocal(HirLocalBinding{seedLocalId, seedLocal.local, seedLocal.type, seedLiteralId,
+                                 seedLocal.sourceSpan.clone(),
+                                 ZC_ASSERT_NONNULL(seedLocal.initializerSpan).clone()});
+    ctx.addExpression(HirScalarLiteralExpression{seedLiteralId, seedLiteral.type,
+                                                 seedLiteral.value.clone(), seedLiteral.category,
+                                                 seedLiteral.sourceSpan.clone()});
+  }
   statements.add(localId);
   statements.add(returnId);
   ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});
   ctx.addLocal(HirLocalBinding{localId, local.local, local.type, spawnId, local.sourceSpan.clone(),
                                ZC_ASSERT_NONNULL(local.initializerSpan).clone()});
-  if (shape.parameterArgument != zc::none) {
+  if (isOwnerLocalForm) {
+    const auto& argument = ZC_ASSERT_NONNULL(shape.ownerLocalArgument);
+    ctx.addLocalReference(HirLocalReferenceExpression{
+        argumentId, argument.local, argument.type, argument.category, argument.sourceSpan.clone()});
+  } else if (shape.parameterArgument != zc::none) {
     const auto& argument = ZC_ASSERT_NONNULL(shape.parameterArgument);
     ctx.addParameterReference(
         HirParameterReferenceExpression{argumentId, argument.parameter.clone(), argument.type,

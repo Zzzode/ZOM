@@ -1141,22 +1141,34 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           HirTaskSpawnExpression spawnExpression{
               HirNodeId(), taskCallee,           spawnFact.entryCallee,
               HirNodeId(), spawnFact.handleType, spawnFact.sourceSpan.clone()};
+          // Classify the i64 spawn argument before assigning local ordinals: a
+          // callable parameter, an owner local (which adds a leading seed
+          // local), or a scalar literal. The role contract pins the carrier to
+          // i64 and the checker already admitted the argument fact.
+          const auto argumentParamId =
+              resolvedCallableParameter(bound.bindings(), spawnFact.argumentNode);
+          const auto argumentOwnerBinding =
+              argumentParamId == zc::none
+                  ? resolvedOwnerLocal(bound.bindings(), spawnFact.argumentNode)
+                  : zc::Maybe<binder::OwnerLocalBindingId>{zc::none};
+          const auto argumentLiteralSlot = factIndex(facts.literals(), spawnFact.argumentNode);
+          const bool isOwnerLocalForm = argumentParamId == zc::none &&
+                                        argumentOwnerBinding != zc::none &&
+                                        argumentLiteralSlot == zc::none;
+          // The owner-local form numbers the seed as local 1 and the task
+          // handle as local 2; every other form keeps the handle as local 1.
+          const HirLocalId handleLocalId = isOwnerLocalForm ? hirLocalId(2) : hirLocalId(1);
           HirLocalBinding spawnLocal{HirNodeId(),
-                                     hirLocalId(1),
+                                     handleLocalId,
                                      spawnFact.handleType,
                                      HirNodeId(),
                                      ZC_ASSERT_NONNULL(patternSpanMaybe).clone(),
                                      ZC_ASSERT_NONNULL(initializerSpanMaybe).clone()};
-          // The i64 spawn argument is either a callable parameter reference or
-          // a scalar literal. The checker admitted it as an ordinary argument
-          // fact and the role contract pins the carrier to i64. A parameter is
-          // resolved through the same registry the join rail uses; otherwise a
-          // literal fact is required. Any other operand stays on the
-          // fail-closed capability drain.
           zc::Maybe<HirScalarLiteralExpression> literalArgument;
           zc::Maybe<HirParameterReferenceExpression> parameterArgument;
-          const auto argumentParamId =
-              resolvedCallableParameter(bound.bindings(), spawnFact.argumentNode);
+          zc::Maybe<HirLocalReferenceExpression> ownerLocalArgument;
+          zc::Maybe<HirLocalBinding> ownerLocalSeed;
+          zc::Maybe<HirScalarLiteralExpression> ownerLocalSeedLiteral;
           if (argumentParamId != zc::none) {
             const auto argumentEntry =
                 registries.callableParameter(ZC_ASSERT_NONNULL(argumentParamId));
@@ -1181,8 +1193,59 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             parameterArgument = HirParameterReferenceExpression{
                 HirNodeId(), ZC_ASSERT_NONNULL(argumentEntry).key().clone(), argumentType,
                 HirValueCategory::Place, ZC_ASSERT_NONNULL(argumentSpanMaybe).clone()};
+          } else if (isOwnerLocalForm) {
+            // Recover the seed let binding in the body whose owner-local
+            // binding matches the argument, then require a literal initializer.
+            const ast::NodeList bodyStatements{
+                tree.node(shape.body).payload.words[ast::kBlockStmtStmtsFirstWord],
+                tree.node(shape.body).payload.words[ast::kBlockStmtStmtsSizeWord]};
+            if (!tree.contains(bodyStatements)) { return rejectTaskCapability(); }
+            zc::Maybe<ast::NodeId> seedDeclarator;
+            for (const ast::NodeId statement : tree.list(bodyStatements)) {
+              auto declaratorMaybe = localDeclarator(tree, statement);
+              if (declaratorMaybe == zc::none) { continue; }
+              const ast::NodeId declarator = ZC_ASSERT_NONNULL(declaratorMaybe);
+              const ast::NodeId pattern(
+                  tree.node(declarator).payload.words[ast::kVariableDeclaratorPatternWord]);
+              // A pattern node binds through the inventory helper rather than
+              // the expression-oriented owner-local resolver.
+              if (tree.contains(pattern) &&
+                  ownerLocalBindingForPattern(bound.definitions(), pattern, tree) ==
+                      argumentOwnerBinding) {
+                seedDeclarator = declarator;
+                break;
+              }
+            }
+            if (seedDeclarator == zc::none) { return rejectTaskCapability(); }
+            const ast::NodeId seedPattern(tree.node(ZC_ASSERT_NONNULL(seedDeclarator))
+                                              .payload.words[ast::kVariableDeclaratorPatternWord]);
+            const ast::NodeId seedInit(tree.node(ZC_ASSERT_NONNULL(seedDeclarator))
+                                           .payload.words[ast::kVariableDeclaratorInitWord]);
+            const auto seedLiteralSlot = factIndex(facts.literals(), seedInit);
+            auto seedPatternSpan = bound.parsedModule().spanFor(tree.node(seedPattern).range);
+            auto seedInitSpan = bound.parsedModule().spanFor(tree.node(seedInit).range);
+            if (seedLiteralSlot == zc::none || seedPatternSpan == zc::none ||
+                seedInitSpan == zc::none) {
+              return rejectTaskCapability();
+            }
+            const auto& seedLiteral =
+                facts.literals().entries()[ZC_ASSERT_NONNULL(seedLiteralSlot)].value;
+            auto argumentSpanMaybe =
+                bound.parsedModule().spanFor(tree.node(spawnFact.argumentNode).range);
+            if (argumentSpanMaybe == zc::none) { return rejectTaskCapability(); }
+            ownerLocalSeed = HirLocalBinding{HirNodeId(),
+                                             hirLocalId(1),
+                                             seedLiteral.type,
+                                             HirNodeId(),
+                                             ZC_ASSERT_NONNULL(seedPatternSpan).clone(),
+                                             ZC_ASSERT_NONNULL(seedInitSpan).clone()};
+            ownerLocalSeedLiteral = HirScalarLiteralExpression{
+                HirNodeId(), seedLiteral.type, seedLiteral.literal.clone(), HirValueCategory::Value,
+                seedLiteral.sourceSpan.clone()};
+            ownerLocalArgument = HirLocalReferenceExpression{
+                HirNodeId(), hirLocalId(1), seedLiteral.type, HirValueCategory::Place,
+                ZC_ASSERT_NONNULL(argumentSpanMaybe).clone()};
           } else {
-            const auto argumentLiteralSlot = factIndex(facts.literals(), spawnFact.argumentNode);
             if (argumentLiteralSlot == zc::none) { return rejectTaskCapability(); }
             const auto& argumentLiteral =
                 facts.literals().entries()[ZC_ASSERT_NONNULL(argumentLiteralSlot)].value;
@@ -1198,7 +1261,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               shape.returnStatement, shape.value, zc::none,
               TaskSpawnInitializerReturn{zc::mv(spawnExpression), zc::mv(spawnLocal),
                                          zc::mv(literalArgument), zc::mv(parameterArgument),
-                                         zc::mv(spawnReturned)}});
+                                         zc::mv(ownerLocalArgument), zc::mv(ownerLocalSeed),
+                                         zc::mv(ownerLocalSeedLiteral), zc::mv(spawnReturned)}});
           continue;
         }
       }

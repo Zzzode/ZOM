@@ -1248,13 +1248,12 @@ ZC_TEST("TaskIntrinsicFacts.NestedJoinIsRejectedAtBodyAdmission") {
             checked::CheckerErrorId::FunctionBodySemanticsUnavailable());
 }
 
-// RFC 0060 R2 W4b: a parameter i64 spawn argument now lowers end to end; an
-// owner-local i64 argument is admitted checker source but still outside the
-// HIR lowering contract (no owner-local task argument shape yet), so the HIR
-// builder drains the owner as a capability rejection (ZOM4099), never as an
-// internal invariant. A binary-expression argument is rejected even earlier by
-// the checker argument carrier.
-ZC_TEST("TaskIntrinsicFacts.OwnerLocalSpawnArgumentDrainsAsCapabilityRejection") {
+// RFC 0060 R2 W4b: a parameter or owner-local i64 spawn argument now lowers end
+// to end, but a non-identifier argument (a binary expression) is legal source
+// the body slice cannot lower yet, so the checker drains it as a ZOM4099
+// function-body capability rejection rather than an internal invariant. No
+// task fact is published, which keeps the HIR task initializer contract closed.
+ZC_TEST("TaskIntrinsicFacts.NonIdentifierSpawnArgumentDrainsAsCapabilityRejection") {
   const zc::StringPtr kProbeSource =
       "module task;\n"
       "\n"
@@ -1266,26 +1265,17 @@ ZC_TEST("TaskIntrinsicFacts.OwnerLocalSpawnArgumentDrainsAsCapabilityRejection")
       "fn compute(x: i64) -> i64 { return x * 2; }\n"
       "fn run() -> i64 {\n"
       "  let seed: i64 = 21;\n"
-      "  let task: Task<i64> = __zom_task_spawn(compute, seed);\n"
+      "  let task: Task<i64> = __zom_task_spawn(compute, seed + 1);\n"
       "  return 0;\n"
       "}\n"_zc;
   driver::CoreSourceInput taskCore{zc::heapString("core.task"_zc),
                                    zc::heapString("core/task.zom"_zc),
                                    zc::heapArray<zc::byte>(kProbeSource.asBytes())};
   GenericNominalFixture fixture(""_zc, zc::mv(taskCore));
-  const auto& facts = fixture.adoptVerifiedFacts();
-  ZC_REQUIRE(facts.taskSpawns().entries().size() == 1);
-  auto dispatchFacts = fixture.buildDispatchFacts(facts);
-  auto candidate = fixture.buildHirCandidate(dispatchFacts);
-  ZC_EXPECT(candidate.isCapabilityRejected());
-  ZC_EXPECT(!candidate.isIrInvariantRejected());
-  ZC_EXPECT(!candidate.isIdentityInvariantRejected());
-  if (candidate.isCapabilityRejected()) {
-    for (const auto& failure : candidate.capabilityFailures().facts()) {
-      ZC_EXPECT(failure.phase() == ir::IrFailurePhase::HirConstruction);
-      ZC_EXPECT(failure.kind() == ir::IrFailureKind::UnsupportedSourceConstruct);
-    }
-  }
+  auto rejection = fixture.runVerifiedSourceRejection();
+  ZC_REQUIRE(rejection.failures.size() == 1);
+  ZC_EXPECT(rejection.failures[0].diagnostic ==
+            checked::CheckerErrorId::FunctionBodySemanticsUnavailable());
 }
 
 // RFC 0066 G4: only an ordinary module-level function may be the task
@@ -1662,6 +1652,61 @@ ZC_TEST("TaskIntrinsicFacts.TaskSpawnWithParameterArgumentLowersToPlaceOperand")
   // The non-literal i64 argument lowers to an unprojected place operand (Copy
   // when a Copy marker proof exists, Move otherwise), never a constant. The LIR
   // task-spawn slice admits both place kinds.
+  ZC_EXPECT(spawn.argument.kind() == mir::MirOperandKind::Copy ||
+            spawn.argument.kind() == mir::MirOperandKind::Move);
+  ZC_EXPECT(spawn.argument.kind() != mir::MirOperandKind::Constant);
+  ZC_EXPECT(spawn.argument.place().projections().size() == 0);
+  ZC_EXPECT(spawn.entry.isSourceFor(spawnFact.entryCallee));
+}
+
+// RFC 0060 R2 W4b: a spawn whose i64 argument is an owner local (the shape the
+// parameter-free module entry must use) lowers through the same task rail. The
+// seed is an extra leading local and the argument is a local reference in HIR
+// and an unprojected Copy/Move place operand in MIR.
+ZC_TEST("TaskIntrinsicFacts.TaskSpawnWithOwnerLocalArgumentLowersToPlaceOperand") {
+  const zc::StringPtr kSpawnCoreSource =
+      "module task;\n"
+      "\n"
+      "class Task<T> { handle: i64, }\n"
+      "\n"
+      "#[zom::intrinsic(role = task_spawn)]\n"
+      "fn __zom_task_spawn(entry: fn(i64) -> i64, argument: i64) -> Task<i64>;\n"
+      "\n"
+      "fn compute(x: i64) -> i64 { return x * 2; }\n"
+      "fn run() -> i64 {\n"
+      "  let seed: i64 = 21;\n"
+      "  let task: Task<i64> = __zom_task_spawn(compute, seed);\n"
+      "  return 0;\n"
+      "}\n"_zc;
+  driver::CoreSourceInput taskCore{zc::heapString("core.task"_zc),
+                                   zc::heapString("core/task.zom"_zc),
+                                   zc::heapArray<zc::byte>(kSpawnCoreSource.asBytes())};
+  GenericNominalFixture fixture(""_zc, zc::mv(taskCore));
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_REQUIRE(facts.taskSpawns().entries().size() == 1);
+  const auto& spawnFact = facts.taskSpawns().entries()[0].value;
+  auto dispatchFacts = fixture.buildDispatchFacts(facts);
+  auto hirResult = fixture.buildVerifiedHir(dispatchFacts);
+  ZC_REQUIRE(hirResult.isVerified());
+  const auto& hirModule = hirResult.verifiedValue();
+  ZC_REQUIRE(hirModule.taskSpawns().size() == 1);
+  const auto& spawnHir = hirModule.taskSpawns()[0];
+  bool argumentIsLocalReference = false;
+  for (const auto& reference : hirModule.localReferences()) {
+    if (reference.node == spawnHir.argument) { argumentIsLocalReference = true; }
+  }
+  ZC_EXPECT(argumentIsLocalReference);
+  auto mirResult = fixture.buildMirCandidate(hirResult.verifiedValue());
+  ZC_REQUIRE(mirResult.isVerified());
+  const auto& candidate = mirResult.verifiedValue();
+  const mir::MirFunction* runFunction = nullptr;
+  for (const auto& function : candidate.functions) {
+    for (const auto& block : function.blocks) {
+      if (block.terminator.kind() == mir::MirTerminatorKind::TaskSpawn) { runFunction = &function; }
+    }
+  }
+  ZC_REQUIRE(runFunction != nullptr);
+  const auto& spawn = runFunction->blocks[0].terminator.taskSpawnValue();
   ZC_EXPECT(spawn.argument.kind() == mir::MirOperandKind::Copy ||
             spawn.argument.kind() == mir::MirOperandKind::Move);
   ZC_EXPECT(spawn.argument.kind() != mir::MirOperandKind::Constant);

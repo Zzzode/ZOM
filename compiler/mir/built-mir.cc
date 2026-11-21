@@ -3257,8 +3257,16 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
   // but the spawn-argument literal has no left-hand counterpart because the
   // TaskSpawn terminator is not a counted HIR value node. Each spawn therefore
   // leaves the right-hand sum one node high; credit the left-hand sum by one.
+  // An owner-local spawn argument is a local reference rather than a pooled
+  // literal or parameter reference, so it contributes no right-hand node; its
+  // seed literal is counted by the sequential term instead. Exclude those
+  // spawns from the credit to avoid balancing a node that is not on the RHS.
+  int64_t ownerLocalSpawnCount = 0;
+  for (const auto& spawn : hirModule.taskSpawns()) {
+    if (localReferenceFor(hirModule, spawn.argument) != zc::none) { ++ownerLocalSpawnCount; }
+  }
   const int64_t taskSpawnArgumentLiteralBalance =
-      static_cast<int64_t>(hirModule.taskSpawns().size());
+      static_cast<int64_t>(hirModule.taskSpawns().size()) - ownerLocalSpawnCount;
   const int64_t lhsChecksum =
       static_cast<int64_t>(hirModule.declarations().size() + hirModule.functions().size() +
                            hirModule.conditionals().size() * 2 +

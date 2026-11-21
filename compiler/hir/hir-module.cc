@@ -1372,13 +1372,35 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
       const auto verifierSpawnSlot = factIndex(facts.taskSpawns(), taskInitializerNode);
       if (verifyTree.contains(taskInitializerNode) &&
           (verifierJoinSlot != zc::none || verifierSpawnSlot != zc::none)) {
+        // A spawn whose i64 argument is an owner local prepends a seed local and
+        // its literal initializer, shifting every later node by two and using a
+        // nine-node stride. A join, a literal argument, and a parameter argument
+        // keep the seven-node stride. The form is decided from the frozen spawn
+        // fact's argument node: not a parameter, not a literal, hence an owner
+        // local.
+        size_t taskOffset = 0;
+        bool isOwnerLocalSpawn = false;
+        if (verifierSpawnSlot != zc::none) {
+          const auto& probeSpawnFact =
+              facts.taskSpawns().entries()[ZC_ASSERT_NONNULL(verifierSpawnSlot)].value;
+          const auto probeParameter =
+              resolvedCallableParameter(bound.bindings(), probeSpawnFact.argumentNode);
+          const auto probeLiteral = factIndex(facts.literals(), probeSpawnFact.argumentNode);
+          if (probeParameter == zc::none && probeLiteral == zc::none &&
+              resolvedOwnerLocal(bound.bindings(), probeSpawnFact.argumentNode) != zc::none) {
+            isOwnerLocalSpawn = true;
+            taskOffset = 2;
+          }
+        }
         const HirNodeId baseId = hirId(expectedFunction);
         const HirNodeId blockId = hirId(expectedFunction + 1);
-        const HirNodeId localId = hirId(expectedFunction + 2);
-        const HirNodeId taskId = hirId(expectedFunction + 3);
-        const HirNodeId operandId = hirId(expectedFunction + 4);
-        const HirNodeId returnId = hirId(expectedFunction + 5);
-        const HirNodeId resultId = hirId(expectedFunction + 6);
+        const HirNodeId seedLocalId = hirId(expectedFunction + 2);
+        const HirNodeId seedLiteralId = hirId(expectedFunction + 3);
+        const HirNodeId localId = hirId(expectedFunction + 2 + taskOffset);
+        const HirNodeId taskId = hirId(expectedFunction + 3 + taskOffset);
+        const HirNodeId operandId = hirId(expectedFunction + 4 + taskOffset);
+        const HirNodeId returnId = hirId(expectedFunction + 5 + taskOffset);
+        const HirNodeId resultId = hirId(expectedFunction + 6 + taskOffset);
         const auto rejectTask = [&]() {
           return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
                                               ir::IrFailureKind::InvalidFact, module, registries,
@@ -1395,10 +1417,25 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
         const auto callSlot = factIndex(facts.calls(), taskInitializerNode);
         if (taskLocal == nullptr || taskReturn == nullptr || callSlot == zc::none ||
             function.node != baseId || block.node != blockId || function.body != blockId ||
-            block.statements.size() != 2 || block.statements[0] != localId ||
-            block.statements[1] != returnId || taskLocal->local != hirLocalId(1) ||
             taskLocal->initializer != taskId || taskReturn->value != resultId ||
             taskReturn->resultType != function.resultType) {
+          return rejectTask();
+        }
+        if (isOwnerLocalSpawn) {
+          // Three block statements: seed local, task local, return. The seed is
+          // local 1 and the task handle is local 2.
+          const HirLocalBinding* seedLocal = nullptr;
+          for (const auto& candidate : candidate.impl->locals) {
+            if (candidate.node == seedLocalId) { seedLocal = &candidate; }
+          }
+          if (seedLocal == nullptr || block.statements.size() != 3 ||
+              block.statements[0] != seedLocalId || block.statements[1] != localId ||
+              block.statements[2] != returnId || seedLocal->local != hirLocalId(1) ||
+              seedLocal->initializer != seedLiteralId || taskLocal->local != hirLocalId(2)) {
+            return rejectTask();
+          }
+        } else if (block.statements.size() != 2 || block.statements[0] != localId ||
+                   block.statements[1] != returnId || taskLocal->local != hirLocalId(1)) {
           return rejectTask();
         }
         const auto& taskCall =
@@ -1469,12 +1506,32 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
               taskLocal->type != spawnFact.handleType) {
             return rejectTask();
           }
-          // The i64 spawn argument is either a scalar literal or a parameter
-          // reference. Cross-check each against its own frozen fact family; the
-          // seven-node stride is identical, only node F+4's pool differs.
+          // Cross-check the i64 spawn argument against its frozen fact family.
+          // The owner-local, parameter, and literal forms use different record
+          // pools but share the operand node id; only the owner-local form
+          // shifts the stride.
           const auto argumentParameter =
               resolvedCallableParameter(bound.bindings(), spawnFact.argumentNode);
-          if (argumentParameter != zc::none) {
+          if (isOwnerLocalSpawn) {
+            const auto argumentTypeSlot = factIndex(facts.nodeTypes(), spawnFact.argumentNode);
+            if (argumentTypeSlot == zc::none) { return rejectTask(); }
+            const auto argumentType =
+                facts.nodeTypes().entries()[ZC_ASSERT_NONNULL(argumentTypeSlot)].value;
+            const HirLocalReferenceExpression* argumentRecord = nullptr;
+            for (const auto& candidate : candidate.impl->localReferences) {
+              if (candidate.node == operandId) { argumentRecord = &candidate; }
+            }
+            const HirScalarLiteralExpression* seedRecord = nullptr;
+            for (const auto& candidate : candidate.impl->expressions) {
+              if (candidate.node == seedLiteralId) { seedRecord = &candidate; }
+            }
+            if (argumentRecord == nullptr || seedRecord == nullptr ||
+                argumentRecord->local != hirLocalId(1) ||
+                argumentRecord->category != HirValueCategory::Place ||
+                argumentRecord->type != argumentType || seedRecord->type != argumentType) {
+              return rejectTask();
+            }
+          } else if (argumentParameter != zc::none) {
             const auto argumentAuthority =
                 registries.callableParameter(ZC_ASSERT_NONNULL(argumentParameter));
             const HirParameterReferenceExpression* argumentRecord = nullptr;
@@ -1503,7 +1560,7 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
             }
           }
         }
-        nextFunction += 7;
+        nextFunction += 7 + taskOffset;
         continue;
       }
     }
