@@ -12403,6 +12403,29 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
                   argument, argumentTypeId, value.parameters[index], zc::mv(noAdjustment)});
               continue;
             }
+            // The task_spawn value argument is an i64 read of an unprojected
+            // place: an owner local or a callable parameter. The role contract
+            // pins the carrier to i64 and the task MIR/LIR lowering admits a
+            // Copy/Move place, so admit it as an ordinary argument fact instead
+            // of routing it through the general direct-call local drain, whose
+            // scalar owner-local carrier is i32/bool-only. A projected,
+            // non-identifier, or non-i64 place stays on the fail-closed rail.
+            const bool isOwnerLocalIdentifier =
+                isIdentifierArgument &&
+                resolvedOwnerLocal(input.boundModule.bindings(), argument) != zc::none;
+            const bool isTaskSpawnValueArgument =
+                directCallIntrinsicRole != zc::none &&
+                ZC_ASSERT_NONNULL(directCallIntrinsicRole) == ast::CoreIntrinsicRole::TaskSpawn &&
+                index == 1 && isIdentifierArgument && hasArgumentType &&
+                argumentTypeId == value.parameters[index] &&
+                isI64Type(input.semanticTypes, argumentTypeId) &&
+                (isParameterArgument || isOwnerLocalIdentifier);
+            if (isTaskSpawnValueArgument) {
+              zc::Maybe<checked::CoercionAdjustment> noAdjustment;
+              checkedArguments.add(checked::CheckedArgumentFact{
+                  argument, argumentTypeId, value.parameters[index], zc::mv(noAdjustment)});
+              continue;
+            }
             if (isLocalOrGlobalArgument && hasArgumentType &&
                 argumentTypeId == value.parameters[index] &&
                 !isByValueStructLocalArgument(input, argument, argumentTypeId) &&
