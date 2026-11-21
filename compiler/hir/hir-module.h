@@ -16,6 +16,10 @@
 #include "zc/core/string.h"
 #include "zc/core/vector.h"
 
+namespace zomlang::compiler::checker::signature {
+class IntrinsicRoleRegistry;
+}  // namespace zomlang::compiler::checker::signature
+
 namespace zomlang::compiler::mir {
 class BuiltMirBuilder;
 class BuiltMirVerifier;
@@ -761,14 +765,16 @@ private:
 class HirBuilder final {
 public:
   ZC_NODISCARD static ir::IrOperationResult<HirModuleCandidate> build(
-      VerifiedCheckedModule&& checkedModule, type::SemanticTypeStore& semanticTypes);
+      VerifiedCheckedModule&& checkedModule, type::SemanticTypeStore& semanticTypes,
+      const checker::signature::IntrinsicRoleRegistry* intrinsicRoleRegistry = nullptr);
 };
 
 /// \brief Sole publisher of immutable NodeId-free HIR modules.
 class HirVerifier final {
 public:
   ZC_NODISCARD static ir::IrOperationResult<VerifiedHirModule> verify(
-      HirModuleCandidate&& candidate);
+      HirModuleCandidate&& candidate,
+      const checker::signature::IntrinsicRoleRegistry* intrinsicRoleRegistry = nullptr);
 };
 
 }  // namespace zomlang::compiler::hir
