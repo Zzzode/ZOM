@@ -532,27 +532,41 @@ Landed:
    non-constant operand acceptance (commit 4f20100c), both red-first.
 2. R3 RFC 0060 matrix correction (commit d0ddd863) and this
    reconciliation doc.
+3. Prerequisite keystone (section 8 blockers B1+B2) plus the C1+C2
+   receiver-field direct-call keystone. B1/B2 and the generic Move
+   `this.field` self type landed across de96dd93, 79c5e3f0, e60898af,
+   7b8e0e7f, and b5ca4609; see section 10.
+5. `core/src/core/task.zom` and the ten distribution edit points
+   (commit 172c60e3), validated by both core install ctests.
+6. Distribution digest: the sibling `SHA256SUMS` carrier was chosen
+   (see `0060-distribution-digest-decision.md`) and implemented with
+   runtime verification (commit f35d7bed).
 
 Remaining, in dependency order:
 
-3. Prerequisite keystone (section 8 blockers B1+B2): inherent-method
-   `this.field` lowering and Move-receiver HIR/MIR lowering, each
-   red-first. Without these task.zom cannot compile.
 4. HIR pending-shape generalization plus the MIR spawn-argument widening
    as one testable slice (the LIR half is already done; HIR+MIR have no
    isolated test driver and are only reachable through the full
    pipeline once task.zom and the parser desugaring exist).
-5. `core/src/core/task.zom` plus the ten distribution edit points in
-   section 8, validated by `core-library-install-consumer`.
-6. Distribution digest carrier: one-page decision record choosing
-   between a `Zom.toml [distribution]` section and a sibling checksum
-   manifest, then implementation with reproducible verification. No
-   digest mechanism exists in the tree today.
 7. Parser desugaring and surface adjustment per section 6, then the
    consumer fixture and its `--run-case` entry.
 8. zomc spawn dispatch arm per section 7.
 9. Closure gate: full `ctest` excluding the cgroup-gated sandbox
    integration, `run-repo-lint.sh`, and dual-channel corpus parity.
+
+### Recorded deviation: task `join` result type
+
+RFC 0066 spells `join(#[zom::param::move] this) -> T`, but the
+implementation spells it `-> i64` (commit 172c60e3). The body checker
+validates generic method bodies once against the open parametric self,
+so an `i64` intrinsic return cannot unify with an open `T` (ZOM4009).
+At the only admitted `Task<i64>` instantiation the observed type is
+identical and the runtime ABI is i64-only. The full rationale, the
+alternative (per-instantiation body checking), and its cost are in
+`0066-task-join-return-type-decision.md`. No other RFC 0066 declaration
+changed: the `class Task<T>` shape, the Move receiver, the
+`impl !Copy for Task<i64>;` negative impl, and both body-less
+intrinsics match the RFC.
 
 Acceptance from the milestone authorization maps directly: real
 `zomc run` task case with JUnit evidence (items 7-9), reproducible
