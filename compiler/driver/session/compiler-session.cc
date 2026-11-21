@@ -535,6 +535,10 @@ struct CompilerSession::Impl {
   zc::Maybe<checker::signature::VerifiedMarkerPolicyRegistry> markerPolicies;
   zc::Maybe<core::VerifiedCoreStandardMarkerAuthority> standardMarkerAuthority;
   zc::Vector<checker::signature::VerifiedSignatureFacts> signatureFacts;
+  // Session-scoped role -> intrinsic DefId map. Occupied while core modules are
+  // signature-checked and read by later body/HIR stages when a user `spawn`
+  // keyword resolves to the core task intrinsic without a user-visible name.
+  checker::signature::IntrinsicRoleRegistry intrinsicRoleRegistry;
   zc::Vector<checker::cross_module::ImportedSignatureView> importedSignatureViews;
   zc::Vector<checker::body::VerifiedBodyFactRequirementInventory> bodyRequirements;
   zc::Vector<VerifiedModuleInterface> moduleInterfaces;
@@ -3193,7 +3197,10 @@ bool CompilerSession::checkSources() {
     // One session-scoped intrinsic role registry is shared by every module
     // build so a role occupied in two different modules is a conflict rather
     // than admitted independently by per-module tables.
-    checker::signature::IntrinsicRoleRegistry intrinsicRoleRegistry;
+    // Reuse the session-scoped registry; reset so a re-run does not retain
+    // role occupations from the previous compilation.
+    impl->intrinsicRoleRegistry.reset();
+    auto& intrinsicRoleRegistry = impl->intrinsicRoleRegistry;
     for (const auto moduleIndex : checkerFactModuleIndices) {
       const auto& boundView = checkerModules[moduleIndex];
       ZC_IF_SOME(shapes, stagedMarkerShapes) {
@@ -3338,7 +3345,7 @@ bool CompilerSession::checkSources() {
           const auto factIndex = checkerFactIndexByModule[moduleIndex];
           auto inventoryResult = checker::body::BodyFactRequirementInventoryBuilder::build(
               {boundView.boundModule(), checkerAuthority, *impl->semanticTypeStore,
-               &stagedSignatureFacts[factIndex]});
+               &stagedSignatureFacts[factIndex], &impl->intrinsicRoleRegistry});
           if (!inventoryResult.is<checker::body::VerifiedBodyFactRequirementInventory>()) {
             auto rejected =
                 zc::mv(inventoryResult).get<checker::checked::CheckedFactsInvariantRejected>();
@@ -3369,7 +3376,8 @@ bool CompilerSession::checkSources() {
                     ZC_ASSERT_NONNULL(stagedStandardMarkerAuthority),
                     stagedSignatureFacts[factIndex], stagedImportedSignatureViews[factIndex],
                     coherence, *impl->semanticTypeStore, inventory,
-                    crateEntry.key().semanticOptions(), impl->langOpts.experimentalCaptures},
+                    crateEntry.key().semanticOptions(), &impl->intrinsicRoleRegistry,
+                    impl->langOpts.experimentalCaptures},
                 factStoreBrands);
             if (bodyResult.is<checker::checked::CheckedFactsSourceRejected>()) {
               auto rejected =

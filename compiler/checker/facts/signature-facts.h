@@ -257,6 +257,22 @@ public:
     return zc::none;
   }
 
+  /// \brief Returns the definition occupying `role`, or none when no module in
+  /// this session has declared an intrinsic with that role. Lets later stages
+  /// (body checking, HIR) resolve a compiler-known intrinsic to its canonical
+  /// DefId without going through user-visible name binding.
+  ZC_NODISCARD zc::Maybe<identity::DefId> ownerOf(ast::CoreIntrinsicRole role) const noexcept {
+    const auto ordinal = static_cast<size_t>(role);
+    if (ordinal == 0 || ordinal >= kRoleCount) { return zc::none; }
+    return ownerByRole[ordinal];
+  }
+
+  /// \brief Clears every role occupation. Used when the owning session re-runs
+  /// source checking so roles from a prior compilation do not leak into the next.
+  void reset() noexcept {
+    for (auto& owner : ownerByRole) { owner = zc::none; }
+  }
+
 private:
   static constexpr size_t kRoleCount = 3;
   // Indexed by the ast enum ordinal; slot 0 (None) stays unused.

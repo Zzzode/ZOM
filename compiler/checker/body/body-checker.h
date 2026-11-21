@@ -80,6 +80,11 @@ struct BodyFactRequirementInventoryBuildInput final {
   /// intrinsic calls (spawn/join). Null when the caller cannot supply them; in
   /// that case no Spawn/Join requirement is generated.
   const signature::VerifiedSignatureFacts* signatureFacts = nullptr;
+  /// \brief Session-scoped role -> intrinsic DefId registry. Lets a user-module
+  /// `spawn` keyword resolve to the core task_spawn intrinsic through compiler
+  /// metadata rather than a user-visible name. Null in tests that drive the
+  /// inventory without a session.
+  const signature::IntrinsicRoleRegistry* intrinsicRoleRegistry = nullptr;
 };
 
 /// \brief Walks the verified AST and binder publication to generate exact fact requirements.
@@ -101,6 +106,10 @@ struct BodyCheckingInput final {
   type::SemanticTypeStore& semanticTypes;
   const VerifiedBodyFactRequirementInventory& requirements;
   const identity::SemanticCompilerOptionsKey& semanticOptions;
+  /// \brief Session-scoped role -> intrinsic DefId registry used to resolve a
+  /// user `spawn` keyword to the core task_spawn intrinsic without a
+  /// user-visible name. Null in focused tests that construct the input directly.
+  const signature::IntrinsicRoleRegistry* intrinsicRoleRegistry = nullptr;
   /// \brief RFC 0058 flagged single-Copy-scalar capture gate. Session-scoped
   /// and never canonicalized; when false every capture requirement drains.
   bool experimentalCaptures = false;
