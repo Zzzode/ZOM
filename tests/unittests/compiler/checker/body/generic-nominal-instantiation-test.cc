@@ -1248,11 +1248,13 @@ ZC_TEST("TaskIntrinsicFacts.NestedJoinIsRejectedAtBodyAdmission") {
             checked::CheckerErrorId::FunctionBodySemanticsUnavailable());
 }
 
-// RFC 0066 G4: the spawn shape accepts only a literal i64 argument. A
-// parameter argument is admitted checker source but outside the lowering
-// contract, so the HIR builder drains the owner as a capability rejection
-// (ZOM4099), never as an internal invariant.
-ZC_TEST("TaskIntrinsicFacts.NonLiteralSpawnArgumentDrainsAsCapabilityRejection") {
+// RFC 0060 R2 W4b: a parameter i64 spawn argument now lowers end to end; an
+// owner-local i64 argument is admitted checker source but still outside the
+// HIR lowering contract (no owner-local task argument shape yet), so the HIR
+// builder drains the owner as a capability rejection (ZOM4099), never as an
+// internal invariant. A binary-expression argument is rejected even earlier by
+// the checker argument carrier.
+ZC_TEST("TaskIntrinsicFacts.OwnerLocalSpawnArgumentDrainsAsCapabilityRejection") {
   const zc::StringPtr kProbeSource =
       "module task;\n"
       "\n"
@@ -1262,7 +1264,8 @@ ZC_TEST("TaskIntrinsicFacts.NonLiteralSpawnArgumentDrainsAsCapabilityRejection")
       "fn __zom_task_spawn(entry: fn(i64) -> i64, argument: i64) -> Task<i64>;\n"
       "\n"
       "fn compute(x: i64) -> i64 { return x * 2; }\n"
-      "fn run(seed: i64) -> i64 {\n"
+      "fn run() -> i64 {\n"
+      "  let seed: i64 = 21;\n"
       "  let task: Task<i64> = __zom_task_spawn(compute, seed);\n"
       "  return 0;\n"
       "}\n"_zc;
@@ -1599,6 +1602,71 @@ ZC_TEST("TaskIntrinsicFacts.TaskSpawnLowersToMirTaskSpawnTerminator") {
     if (byte == static_cast<uint8_t>(mir::MirTerminatorKind::TaskSpawn)) { spawnTagEncoded = true; }
   }
   ZC_EXPECT(spawnTagEncoded);
+}
+
+// RFC 0060 R2 W4: a spawn whose i64 argument is a user local rather than a
+// literal must lower through the same task rail. The role contract only
+// requires an i64 argument, so the argument is materialized as a local
+// reference in HIR and an unprojected Copy operand in MIR, never rejected as
+// an internal invariant.
+ZC_TEST("TaskIntrinsicFacts.TaskSpawnWithParameterArgumentLowersToPlaceOperand") {
+  const zc::StringPtr kSpawnCoreSource =
+      "module task;\n"
+      "\n"
+      "class Task<T> { handle: i64, }\n"
+      "\n"
+      "#[zom::intrinsic(role = task_spawn)]\n"
+      "fn __zom_task_spawn(entry: fn(i64) -> i64, argument: i64) -> Task<i64>;\n"
+      "\n"
+      "fn compute(x: i64) -> i64 { return x * 2; }\n"
+      "fn run(seed: i64) -> i64 {\n"
+      "  let task: Task<i64> = __zom_task_spawn(compute, seed);\n"
+      "  return 0;\n"
+      "}\n"_zc;
+  driver::CoreSourceInput taskCore{zc::heapString("core.task"_zc),
+                                   zc::heapString("core/task.zom"_zc),
+                                   zc::heapArray<zc::byte>(kSpawnCoreSource.asBytes())};
+  GenericNominalFixture fixture(""_zc, zc::mv(taskCore));
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_REQUIRE(facts.taskSpawns().entries().size() == 1);
+  const auto& spawnFact = facts.taskSpawns().entries()[0].value;
+  auto dispatchFacts = fixture.buildDispatchFacts(facts);
+  auto hirResult = fixture.buildVerifiedHir(dispatchFacts);
+  ZC_REQUIRE(hirResult.isVerified());
+  const auto& hirModule = hirResult.verifiedValue();
+  ZC_REQUIRE(hirModule.taskSpawns().size() == 1);
+  const auto& spawnHir = hirModule.taskSpawns()[0];
+  // The non-literal i64 argument is materialized as a parameter reference, not a
+  // scalar literal expression.
+  bool argumentIsParameterReference = false;
+  for (const auto& reference : hirModule.parameterReferences()) {
+    if (reference.node == spawnHir.argument) { argumentIsParameterReference = true; }
+  }
+  ZC_EXPECT(argumentIsParameterReference);
+  bool argumentIsLiteral = false;
+  for (const auto& literal : hirModule.expressions()) {
+    if (literal.node == spawnHir.argument) { argumentIsLiteral = true; }
+  }
+  ZC_EXPECT(!argumentIsLiteral);
+  auto mirResult = fixture.buildMirCandidate(hirResult.verifiedValue());
+  ZC_REQUIRE(mirResult.isVerified());
+  const auto& candidate = mirResult.verifiedValue();
+  const mir::MirFunction* runFunction = nullptr;
+  for (const auto& function : candidate.functions) {
+    for (const auto& block : function.blocks) {
+      if (block.terminator.kind() == mir::MirTerminatorKind::TaskSpawn) { runFunction = &function; }
+    }
+  }
+  ZC_REQUIRE(runFunction != nullptr);
+  const auto& spawn = runFunction->blocks[0].terminator.taskSpawnValue();
+  // The non-literal i64 argument lowers to an unprojected place operand (Copy
+  // when a Copy marker proof exists, Move otherwise), never a constant. The LIR
+  // task-spawn slice admits both place kinds.
+  ZC_EXPECT(spawn.argument.kind() == mir::MirOperandKind::Copy ||
+            spawn.argument.kind() == mir::MirOperandKind::Move);
+  ZC_EXPECT(spawn.argument.kind() != mir::MirOperandKind::Constant);
+  ZC_EXPECT(spawn.argument.place().projections().size() == 0);
+  ZC_EXPECT(spawn.entry.isSourceFor(spawnFact.entryCallee));
 }
 
 }  // namespace zomlang::compiler::checker::body

@@ -1078,7 +1078,11 @@ struct TaskJoinInitializerReturn {
 struct TaskSpawnInitializerReturn {
   HirTaskSpawnExpression spawn;
   HirLocalBinding local;
-  HirScalarLiteralExpression argument;
+  // The i64 spawn argument is either a scalar literal constant or a reference
+  // to a callable parameter; exactly one is set. The seven-node source-preorder
+  // stride and the literal trailing return are shared by both forms.
+  zc::Maybe<HirScalarLiteralExpression> literalArgument;
+  zc::Maybe<HirParameterReferenceExpression> parameterArgument;
   HirScalarLiteralExpression returnedLiteral;
 };
 

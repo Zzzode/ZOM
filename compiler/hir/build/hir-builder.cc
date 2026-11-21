@@ -1130,21 +1130,11 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             continue;
           }
           const auto& spawnFact = facts.taskSpawns().entries()[ZC_ASSERT_NONNULL(spawnSlot)].value;
-          const auto argumentLiteralSlot = factIndex(facts.literals(), spawnFact.argumentNode);
           const auto returnedLiteralSlot = factIndex(facts.literals(), shape.value);
-          // The spawn shape accepts only a literal i64 argument and a literal
-          // trailing return. Any other admitted operand or return form is an
-          // unsupported lowering shape, not fact corruption.
-          if (argumentLiteralSlot == zc::none || returnedLiteralSlot == zc::none) {
-            return rejectTaskCapability();
-          }
-          const auto& argumentLiteral =
-              facts.literals().entries()[ZC_ASSERT_NONNULL(argumentLiteralSlot)].value;
+          // The trailing return stays a literal in both spawn argument shapes.
+          if (returnedLiteralSlot == zc::none) { return rejectTaskCapability(); }
           const auto& returnedLiteral =
               facts.literals().entries()[ZC_ASSERT_NONNULL(returnedLiteralSlot)].value;
-          HirScalarLiteralExpression spawnArgument{
-              HirNodeId(), argumentLiteral.type, argumentLiteral.literal.clone(),
-              HirValueCategory::Value, argumentLiteral.sourceSpan.clone()};
           HirScalarLiteralExpression spawnReturned{
               HirNodeId(), returnedLiteral.type, returnedLiteral.literal.clone(),
               HirValueCategory::Value, returnedLiteral.sourceSpan.clone()};
@@ -1157,6 +1147,49 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                      HirNodeId(),
                                      ZC_ASSERT_NONNULL(patternSpanMaybe).clone(),
                                      ZC_ASSERT_NONNULL(initializerSpanMaybe).clone()};
+          // The i64 spawn argument is either a callable parameter reference or
+          // a scalar literal. The checker admitted it as an ordinary argument
+          // fact and the role contract pins the carrier to i64. A parameter is
+          // resolved through the same registry the join rail uses; otherwise a
+          // literal fact is required. Any other operand stays on the
+          // fail-closed capability drain.
+          zc::Maybe<HirScalarLiteralExpression> literalArgument;
+          zc::Maybe<HirParameterReferenceExpression> parameterArgument;
+          const auto argumentParamId =
+              resolvedCallableParameter(bound.bindings(), spawnFact.argumentNode);
+          if (argumentParamId != zc::none) {
+            const auto argumentEntry =
+                registries.callableParameter(ZC_ASSERT_NONNULL(argumentParamId));
+            auto argumentSpanMaybe =
+                bound.parsedModule().spanFor(tree.node(spawnFact.argumentNode).range);
+            if (argumentEntry == zc::none || argumentSpanMaybe == zc::none) {
+              return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                   ir::IrFailureKind::InvalidFact, module,
+                                                   registries, ordinal + 2);
+            }
+            const auto argumentPosition = ZC_ASSERT_NONNULL(argumentEntry).record().position();
+            const auto argumentOrdinal = argumentPosition.ordinal();
+            if (argumentPosition.kind() != identity::CallableParameterPositionKind::Ordinary ||
+                argumentOrdinal == zc::none ||
+                ZC_ASSERT_NONNULL(argumentOrdinal) >= taskCallable.parameters.size()) {
+              return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                   ir::IrFailureKind::InvalidFact, module,
+                                                   registries, ordinal + 2);
+            }
+            const auto argumentType =
+                taskCallable.parameters[ZC_ASSERT_NONNULL(argumentOrdinal)].type;
+            parameterArgument = HirParameterReferenceExpression{
+                HirNodeId(), ZC_ASSERT_NONNULL(argumentEntry).key().clone(), argumentType,
+                HirValueCategory::Place, ZC_ASSERT_NONNULL(argumentSpanMaybe).clone()};
+          } else {
+            const auto argumentLiteralSlot = factIndex(facts.literals(), spawnFact.argumentNode);
+            if (argumentLiteralSlot == zc::none) { return rejectTaskCapability(); }
+            const auto& argumentLiteral =
+                facts.literals().entries()[ZC_ASSERT_NONNULL(argumentLiteralSlot)].value;
+            literalArgument = HirScalarLiteralExpression{
+                HirNodeId(), argumentLiteral.type, argumentLiteral.literal.clone(),
+                HirValueCategory::Value, argumentLiteral.sourceSpan.clone()};
+          }
           pendingFunctions.add(PendingFunctionDeclaration{
               definition.definition, definition.node, taskCallable.success, zc::mv(taskParameters),
               zc::none, zc::mv(taskVisibility), taskLinkage, definition.source.clone(),
@@ -1164,7 +1197,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               ZC_ASSERT_NONNULL(valueSpanMaybe).clone(), zc::mv(taskOrderingKey), shape.body,
               shape.returnStatement, shape.value, zc::none,
               TaskSpawnInitializerReturn{zc::mv(spawnExpression), zc::mv(spawnLocal),
-                                         zc::mv(spawnArgument), zc::mv(spawnReturned)}});
+                                         zc::mv(literalArgument), zc::mv(parameterArgument),
+                                         zc::mv(spawnReturned)}});
           continue;
         }
       }

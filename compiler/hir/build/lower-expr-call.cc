@@ -231,11 +231,12 @@ void lowerTaskSpawnInitializerFunction(PendingFunctionDeclaration&& function, Hi
   auto& shape = function.shape.get<TaskSpawnInitializerReturn>();
   HirTaskSpawnExpression spawn = zc::mv(shape.spawn);
   HirLocalBinding local = zc::mv(shape.local);
-  HirScalarLiteralExpression argument = zc::mv(shape.argument);
   HirScalarLiteralExpression returnedLiteral = zc::mv(shape.returnedLiteral);
 
   // Fixed source-preorder stride: function F, block F+1, local F+2, spawn
-  // initializer F+3, argument literal F+4, return F+5, returned literal F+6.
+  // initializer F+3, argument F+4, return F+5, returned literal F+6. Node F+4
+  // is a scalar literal expression or a parameter reference depending on which
+  // spawn argument form the checker admitted.
   const HirNodeId functionId = ctx.allocNode(function.sourceNode);
   const HirNodeId bodyId = ctx.allocNode(function.bodyNode);
   const HirNodeId localId = ctx.allocNode(ast::NodeId());
@@ -254,8 +255,16 @@ void lowerTaskSpawnInitializerFunction(PendingFunctionDeclaration&& function, Hi
   ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});
   ctx.addLocal(HirLocalBinding{localId, local.local, local.type, spawnId, local.sourceSpan.clone(),
                                ZC_ASSERT_NONNULL(local.initializerSpan).clone()});
-  ctx.addExpression(HirScalarLiteralExpression{argumentId, argument.type, argument.value.clone(),
-                                               argument.category, argument.sourceSpan.clone()});
+  if (shape.parameterArgument != zc::none) {
+    const auto& argument = ZC_ASSERT_NONNULL(shape.parameterArgument);
+    ctx.addParameterReference(
+        HirParameterReferenceExpression{argumentId, argument.parameter.clone(), argument.type,
+                                        argument.category, argument.sourceSpan.clone()});
+  } else {
+    const auto& argument = ZC_ASSERT_NONNULL(shape.literalArgument);
+    ctx.addExpression(HirScalarLiteralExpression{argumentId, argument.type, argument.value.clone(),
+                                                 argument.category, argument.sourceSpan.clone()});
+  }
   ctx.addTaskSpawn(HirTaskSpawnExpression{spawnId, spawn.callee, spawn.entryCallee, argumentId,
                                           spawn.resultType, spawn.sourceSpan.clone()});
   ctx.addReturn(

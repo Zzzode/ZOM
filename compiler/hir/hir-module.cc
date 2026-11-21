@@ -1449,37 +1449,58 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
           for (const auto& candidate : candidate.impl->taskSpawns) {
             if (candidate.node == taskId) { spawnRecord = &candidate; }
           }
-          const auto argumentLiteralSlot = factIndex(facts.literals(), spawnFact.argumentNode);
           const auto returnedLiteralSlot =
               factIndex(facts.literals(), ZC_ASSERT_NONNULL(sourceShapeMaybe).value);
-          if (spawnRecord == nullptr || argumentLiteralSlot == zc::none ||
-              returnedLiteralSlot == zc::none) {
-            return rejectTask();
-          }
-          const auto& argumentLiteral =
-              facts.literals().entries()[ZC_ASSERT_NONNULL(argumentLiteralSlot)].value;
+          if (spawnRecord == nullptr || returnedLiteralSlot == zc::none) { return rejectTask(); }
           const auto& returnedLiteral =
               facts.literals().entries()[ZC_ASSERT_NONNULL(returnedLiteralSlot)].value;
-          const HirScalarLiteralExpression* argumentRecord = nullptr;
           const HirScalarLiteralExpression* returnedRecord = nullptr;
           for (const auto& candidate : candidate.impl->expressions) {
-            if (candidate.node == operandId) { argumentRecord = &candidate; }
             if (candidate.node == resultId) { returnedRecord = &candidate; }
           }
-          if (argumentRecord == nullptr || returnedRecord == nullptr ||
-              spawnRecord->callee != expectedCallee ||
+          if (returnedRecord == nullptr || spawnRecord->callee != expectedCallee ||
               spawnRecord->entryCallee != spawnFact.entryCallee ||
               spawnRecord->argument != operandId ||
               spawnRecord->resultType != spawnFact.handleType ||
               !sameSpan(spawnRecord->sourceSpan, spawnFact.sourceSpan) ||
-              !sameConstant(argumentRecord->value, argumentLiteral.literal, module, registries,
-                            semanticTypes) ||
-              argumentRecord->type != argumentLiteral.type ||
               !sameConstant(returnedRecord->value, returnedLiteral.literal, module, registries,
                             semanticTypes) ||
               returnedRecord->type != returnedLiteral.type ||
               taskLocal->type != spawnFact.handleType) {
             return rejectTask();
+          }
+          // The i64 spawn argument is either a scalar literal or a parameter
+          // reference. Cross-check each against its own frozen fact family; the
+          // seven-node stride is identical, only node F+4's pool differs.
+          const auto argumentParameter =
+              resolvedCallableParameter(bound.bindings(), spawnFact.argumentNode);
+          if (argumentParameter != zc::none) {
+            const auto argumentAuthority =
+                registries.callableParameter(ZC_ASSERT_NONNULL(argumentParameter));
+            const HirParameterReferenceExpression* argumentRecord = nullptr;
+            for (const auto& candidate : candidate.impl->parameterReferences) {
+              if (candidate.node == operandId) { argumentRecord = &candidate; }
+            }
+            if (argumentAuthority == zc::none || argumentRecord == nullptr ||
+                argumentRecord->parameter != ZC_ASSERT_NONNULL(argumentAuthority).key() ||
+                argumentRecord->category != HirValueCategory::Place) {
+              return rejectTask();
+            }
+          } else {
+            const auto argumentLiteralSlot = factIndex(facts.literals(), spawnFact.argumentNode);
+            if (argumentLiteralSlot == zc::none) { return rejectTask(); }
+            const auto& argumentLiteral =
+                facts.literals().entries()[ZC_ASSERT_NONNULL(argumentLiteralSlot)].value;
+            const HirScalarLiteralExpression* argumentRecord = nullptr;
+            for (const auto& candidate : candidate.impl->expressions) {
+              if (candidate.node == operandId) { argumentRecord = &candidate; }
+            }
+            if (argumentRecord == nullptr ||
+                !sameConstant(argumentRecord->value, argumentLiteral.literal, module, registries,
+                              semanticTypes) ||
+                argumentRecord->type != argumentLiteral.type) {
+              return rejectTask();
+            }
           }
         }
         nextFunction += 7;
