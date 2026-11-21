@@ -110,6 +110,24 @@ observable behavior. The `__zom_` reservation preserves the documented
 keyword-only invariant: a user cannot name the intrinsic directly, and the
 compiler-synthesized reference is the only one that can bind.
 
+### Industry practice note (auditable justification)
+
+Placing the keyword-to-intrinsic resolution in the name-binding layer rather
+than the syntax layer follows the standard front-end separation used by Rust,
+Swift, and C++: the parser produces a context-free syntax tree and performs no
+symbol resolution, while name binding maps syntax to canonical definitions using
+the full module/visibility graph. Rust desugars `?`, `async`, and format macros
+to ordinary calls to library/core macros and lang items whose resolution is
+carried by the resolver and `#[lang = "..."]` items, not by parser-side symbol
+tables; Swift resolves compiler-known declarations through the lookup layer; C++
+binds compiler builtins and operator functions in semantic analysis. The common
+invariant is that the parser never needs a session or a cross-module graph, so
+parsing stays pure, replayable, and independent of import order. Reserving a
+synthesis marker (`__zom_`) and resolving it in the binder keeps ZOM aligned
+with that boundary: the parser only emits syntax, and the single place that
+understands cross-package visibility and intrinsic roles decides the canonical
+target.
+
 ## Follow-on scope confirmed during the investigation
 
 - HIR: add a non-literal spawn initializer shape whose argument is a local
