@@ -484,7 +484,8 @@ HirModuleCandidate::HirModuleCandidate(HirModuleCandidate&&) noexcept = default;
 HirModuleCandidate& HirModuleCandidate::operator=(HirModuleCandidate&&) noexcept = default;
 
 ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
-    VerifiedCheckedModule&& checkedModule, type::SemanticTypeStore& semanticTypes) {
+    VerifiedCheckedModule&& checkedModule, type::SemanticTypeStore& semanticTypes,
+    const checker::signature::IntrinsicRoleRegistry* intrinsicRoleRegistry) {
   const auto module = checkedModule.module();
   const auto registries = checkedModule.retainIdentityAuthority();
   const auto& facts = checkedModule.checkedFacts();
@@ -1054,21 +1055,43 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                  ir::IrFailureKind::MissingRequiredFact, module,
                                                  registries, ordinal + 2);
           }
-          const auto callSlot = factIndex(facts.calls(), taskCallNode);
-          if (callSlot == zc::none) {
+          const bool isKeywordSpawn =
+              tree.node(taskCallNode).kind == ast::SyntaxKind::SpawnExpression;
+          zc::Maybe<identity::DefId> resolvedTaskCallee;
+          if (isKeywordSpawn) {
+            // A keyword spawn/join has no intrinsic call fact; the intrinsic
+            // DefId is read from the session role registry.
+            if (intrinsicRoleRegistry == nullptr) {
+              return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                   ir::IrFailureKind::InvalidFact, module,
+                                                   registries, ordinal + 2);
+            }
+            const auto role = joinSlot != zc::none ? ast::CoreIntrinsicRole::TaskJoin
+                                                   : ast::CoreIntrinsicRole::TaskSpawn;
+            resolvedTaskCallee = intrinsicRoleRegistry->ownerOf(role);
+          } else {
+            const auto callSlot = factIndex(facts.calls(), taskCallNode);
+            if (callSlot == zc::none) {
+              return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                   ir::IrFailureKind::InvalidFact, module,
+                                                   registries, ordinal + 2);
+            }
+            const auto& taskInvocation =
+                facts.calls().entries()[ZC_ASSERT_NONNULL(callSlot)].value.invocation;
+            if (!taskInvocation.selected.variant().is<checker::checked::DirectCallable>()) {
+              return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                   ir::IrFailureKind::InvalidFact, module,
+                                                   registries, ordinal + 2);
+            }
+            resolvedTaskCallee =
+                taskInvocation.selected.variant().get<checker::checked::DirectCallable>().callee;
+          }
+          if (resolvedTaskCallee == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::InvalidFact, module, registries,
                                                  ordinal + 2);
           }
-          const auto& taskInvocation =
-              facts.calls().entries()[ZC_ASSERT_NONNULL(callSlot)].value.invocation;
-          if (!taskInvocation.selected.variant().is<checker::checked::DirectCallable>()) {
-            return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                                 ir::IrFailureKind::InvalidFact, module, registries,
-                                                 ordinal + 2);
-          }
-          const identity::DefId taskCallee =
-              taskInvocation.selected.variant().get<checker::checked::DirectCallable>().callee;
+          const identity::DefId taskCallee = ZC_ASSERT_NONNULL(resolvedTaskCallee);
           zc::Array<uint8_t> taskOrderingKey = definition.key.encode();
           if (joinSlot != zc::none) {
             const auto& joinFact = facts.taskJoins().entries()[ZC_ASSERT_NONNULL(joinSlot)].value;

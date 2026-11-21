@@ -3643,7 +3643,8 @@ bool CompilerSession::checkSources() {
     }
 
     auto hirCandidate =
-        hir::HirBuilder::build(zc::mv(checkedModule).takeVerified(), *impl->semanticTypeStore);
+        hir::HirBuilder::build(zc::mv(checkedModule).takeVerified(), *impl->semanticTypeStore,
+                               &impl->intrinsicRoleRegistry);
     if (hirCandidate.isCapabilityRejected()) {
       return rejectIrCapability(hirCandidate.capabilityFailures());
     }
@@ -3654,7 +3655,8 @@ bool CompilerSession::checkSources() {
       return rejectIrInvariant(hirCandidate.invariantFailures());
     }
 
-    auto verifiedHir = hir::HirVerifier::verify(zc::mv(hirCandidate).takeVerified());
+    auto verifiedHir =
+        hir::HirVerifier::verify(zc::mv(hirCandidate).takeVerified(), &impl->intrinsicRoleRegistry);
     if (verifiedHir.isCapabilityRejected()) {
       return rejectIrCapability(verifiedHir.capabilityFailures());
     }

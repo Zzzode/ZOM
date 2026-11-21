@@ -911,7 +911,9 @@ zc::Maybe<zc::String> VerifiedHirModule::dump() const {
   return zc::str(output.releaseAsArray());
 }
 
-ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&& candidate) {
+ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(
+    HirModuleCandidate&& candidate,
+    const checker::signature::IntrinsicRoleRegistry* intrinsicRoleRegistry) {
   const auto module = candidate.impl->checkedModule.module();
   const auto registries = candidate.impl->checkedModule.retainIdentityAuthority();
   const auto& semanticTypes = candidate.impl->checkedModule.semanticTypes();
@@ -1414,11 +1416,13 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
         for (const auto& candidate : candidate.impl->returns) {
           if (candidate.node == returnId) { taskReturn = &candidate; }
         }
+        const bool isKeywordTaskNode =
+            verifyTree.node(taskInitializerNode).kind == ast::SyntaxKind::SpawnExpression;
         const auto callSlot = factIndex(facts.calls(), taskInitializerNode);
-        if (taskLocal == nullptr || taskReturn == nullptr || callSlot == zc::none ||
-            function.node != baseId || block.node != blockId || function.body != blockId ||
-            taskLocal->initializer != taskId || taskReturn->value != resultId ||
-            taskReturn->resultType != function.resultType) {
+        if (taskLocal == nullptr || taskReturn == nullptr ||
+            (!isKeywordTaskNode && callSlot == zc::none) || function.node != baseId ||
+            block.node != blockId || function.body != blockId || taskLocal->initializer != taskId ||
+            taskReturn->value != resultId || taskReturn->resultType != function.resultType) {
           return rejectTask();
         }
         if (isOwnerLocalSpawn) {
@@ -1438,13 +1442,25 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
                    block.statements[1] != returnId || taskLocal->local != hirLocalId(1)) {
           return rejectTask();
         }
-        const auto& taskCall =
-            facts.calls().entries()[ZC_ASSERT_NONNULL(callSlot)].value.invocation;
-        if (!taskCall.selected.variant().is<checker::checked::DirectCallable>()) {
-          return rejectTask();
+        zc::Maybe<identity::DefId> expectedCallee;
+        if (isKeywordTaskNode) {
+          // A keyword task node has no intrinsic call fact; the expected
+          // intrinsic callee is the role registry occupant.
+          if (intrinsicRoleRegistry == nullptr) { return rejectTask(); }
+          const auto role = verifierJoinSlot != zc::none ? ast::CoreIntrinsicRole::TaskJoin
+                                                         : ast::CoreIntrinsicRole::TaskSpawn;
+          expectedCallee = intrinsicRoleRegistry->ownerOf(role);
+        } else {
+          const auto& taskCall =
+              facts.calls().entries()[ZC_ASSERT_NONNULL(callSlot)].value.invocation;
+          if (!taskCall.selected.variant().is<checker::checked::DirectCallable>()) {
+            return rejectTask();
+          }
+          expectedCallee =
+              taskCall.selected.variant().get<checker::checked::DirectCallable>().callee;
         }
-        const identity::DefId expectedCallee =
-            taskCall.selected.variant().get<checker::checked::DirectCallable>().callee;
+        if (expectedCallee == zc::none) { return rejectTask(); }
+        const identity::DefId expectedCalleeDef = ZC_ASSERT_NONNULL(expectedCallee);
         if (verifierJoinSlot != zc::none) {
           const auto& joinFact =
               facts.taskJoins().entries()[ZC_ASSERT_NONNULL(verifierJoinSlot)].value;
@@ -1468,7 +1484,7 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
           }
           const auto handleAuthority =
               registries.callableParameter(ZC_ASSERT_NONNULL(handleParameter));
-          if (handleAuthority == zc::none || joinRecord->callee != expectedCallee ||
+          if (handleAuthority == zc::none || joinRecord->callee != expectedCalleeDef ||
               joinRecord->handle != operandId || joinRecord->resultType != joinFact.resultType ||
               !sameSpan(joinRecord->sourceSpan, joinFact.sourceSpan) ||
               handleRecord->parameter != ZC_ASSERT_NONNULL(handleAuthority).key() ||
@@ -1495,7 +1511,7 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
           for (const auto& candidate : candidate.impl->expressions) {
             if (candidate.node == resultId) { returnedRecord = &candidate; }
           }
-          if (returnedRecord == nullptr || spawnRecord->callee != expectedCallee ||
+          if (returnedRecord == nullptr || spawnRecord->callee != expectedCalleeDef ||
               spawnRecord->entryCallee != spawnFact.entryCallee ||
               spawnRecord->argument != operandId ||
               spawnRecord->resultType != spawnFact.handleType ||
