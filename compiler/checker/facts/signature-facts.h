@@ -244,16 +244,21 @@ public:
   IntrinsicRoleRegistry() = default;
   ZC_DISALLOW_COPY_AND_MOVE(IntrinsicRoleRegistry);
 
-  /// \brief Records `owner` as the occupant of `role`.
+  /// \brief Records `owner` as the occupant of `role` together with the
+  /// intrinsic's ground success type. The semantic type store is session-owned
+  /// and shared by every module build, so a type id interned while checking the
+  /// core component stays valid for an importer that cannot name the
+  /// non-exported intrinsic directly.
   /// \return The canonical id of the declaration that already occupied the
   /// role, or none when this is the first occupant.
-  ZC_NODISCARD zc::Maybe<identity::DefId> occupy(ast::CoreIntrinsicRole role,
-                                                 identity::DefId owner) {
+  ZC_NODISCARD zc::Maybe<identity::DefId> occupy(ast::CoreIntrinsicRole role, identity::DefId owner,
+                                                 identity::SemanticTypeId handleType) {
     const auto ordinal = static_cast<size_t>(role);
     // Slot 0 is the ast None value; the two task roles occupy slots 1 and 2.
     if (ordinal == 0 || ordinal >= kRoleCount) { return zc::none; }
     if (ownerByRole[ordinal] != zc::none) { return ownerByRole[ordinal]; }
     ownerByRole[ordinal] = owner;
+    handleTypeByRole[ordinal] = handleType;
     return zc::none;
   }
 
@@ -267,16 +272,29 @@ public:
     return ownerByRole[ordinal];
   }
 
+  /// \brief Returns the ground success type recorded when `role` was occupied.
+  /// This is the only type-level channel for an unannotated keyword spawn
+  /// binding, whose intrinsic declaration is not exported into the importer's
+  /// signature view. Returns none when the role is unoccupied.
+  ZC_NODISCARD zc::Maybe<identity::SemanticTypeId> handleTypeOf(
+      ast::CoreIntrinsicRole role) const noexcept {
+    const auto ordinal = static_cast<size_t>(role);
+    if (ordinal == 0 || ordinal >= kRoleCount) { return zc::none; }
+    return handleTypeByRole[ordinal];
+  }
+
   /// \brief Clears every role occupation. Used when the owning session re-runs
   /// source checking so roles from a prior compilation do not leak into the next.
   void reset() noexcept {
     for (auto& owner : ownerByRole) { owner = zc::none; }
+    for (auto& handleType : handleTypeByRole) { handleType = zc::none; }
   }
 
 private:
   static constexpr size_t kRoleCount = 3;
   // Indexed by the ast enum ordinal; slot 0 (None) stays unused.
   zc::Maybe<identity::DefId> ownerByRole[kRoleCount];
+  zc::Maybe<identity::SemanticTypeId> handleTypeByRole[kRoleCount];
 };
 
 struct CallableSignature final {

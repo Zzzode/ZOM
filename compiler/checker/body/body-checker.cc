@@ -193,6 +193,19 @@ zc::Maybe<ast::NodeId> callFormSpawnInnerCall(const ast::Tree& tree, ast::NodeId
   return inner;
 }
 
+// True when `callNode` is the ordinary entry call nested inside an admitted
+// zero-modifier keyword spawn (`spawn f(a)`). The task whitelist pre-pass and
+// the TaskSpawnFact own entry/argument validation; this recognizes only the
+// structural containment so the generic direct-call rail can widen exactly the
+// spawn entry's i64 argument carrier without touching unrelated callers.
+bool isCallFormSpawnInnerCall(const ast::Tree& tree, ast::NodeId callNode) {
+  bool found = false;
+  ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node&) {
+    if (callFormSpawnInnerCall(tree, node) == callNode) { found = true; }
+  });
+  return found;
+}
+
 // A pattern inside a match arm is covered by the arm's exhaustiveness fact, not
 // by a standalone pattern fact. The body-checker only produces pattern facts
 // for identifier patterns in variable declarators, so match-arm patterns must
@@ -455,6 +468,18 @@ zc::Maybe<ast::CoreIntrinsicRole> callableIntrinsicRole(
   return result;
 }
 
+/// \brief Resolves the canonical handle type returned by the session-registered
+/// task_spawn intrinsic, or none when the role is unoccupied. An unannotated
+/// keyword spawn binding (`let h = spawn f(a);`) has no declared annotation,
+/// and the non-exported intrinsic is absent from the importer's signature
+/// view, so the ground success type (`Task<i64>` under the current role
+/// contract) recorded on the registry at occupation time is the only
+/// canonical source for the handle node type.
+zc::Maybe<identity::SemanticTypeId> taskSpawnIntrinsicHandleType(const BodyCheckingInput& input) {
+  if (input.intrinsicRoleRegistry == nullptr) { return zc::none; }
+  return input.intrinsicRoleRegistry->handleTypeOf(ast::CoreIntrinsicRole::TaskSpawn);
+}
+
 /// \brief Constructs the canonical error-union type `success | raises` for a
 /// raising call. Flattens nested unions, sorts alternatives by their canonical
 /// key encoding, and deduplicates. Returns none when canonicalization fails.
@@ -661,6 +686,15 @@ zc::Maybe<identity::SemanticTypeId> unannotatedBinaryInitializerType(
     const BodyCheckingInput& input, ast::NodeId binary,
     zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes, unsigned depth);
 
+/// \brief Resolves the success type of a role-registered task-join method-call
+/// initializer without reading any node-type fact. Defined after
+/// concreteMethodCallShape; the method-call production arm recomputes and
+/// verifies the same success type independently. Every other method-call
+/// initializer returns none, preserving its existing capability-drain stage.
+zc::Maybe<identity::SemanticTypeId> taskJoinInitializerType(
+    const BodyCheckingInput& input, ast::NodeId callNode,
+    zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes);
+
 zc::Maybe<identity::SemanticTypeId> ownerLocalReferenceType(
     const BodyCheckingInput& input, ast::NodeId node,
     zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes) {
@@ -708,7 +742,7 @@ zc::Maybe<identity::SemanticTypeId> ownerLocalReferenceType(
         }
       }
       for (const auto& entry : nodeTypes) {
-        if (entry.key == initializerNode) return entry.value;
+        if (entry.key == initializerNode) { return entry.value; }
       }
       // The initializer's node type is not yet produced. A primitive-binary
       // initializer is typed one stage after a bare identifier reference. An
@@ -716,12 +750,24 @@ zc::Maybe<identity::SemanticTypeId> ownerLocalReferenceType(
       // unannotated binding derive the binary's result structurally from its
       // operand leaves, so an earlier reference resolves before the binary's own
       // node-type fact exists. The binary production independently recomputes
-      // and verifies the same result type, so the two agree. A non-binary
-      // initializer is always typed before its uses in schema preorder, so this
-      // fallback is reached only for the binary case.
+      // and verifies the same result type, so the two agree.
       if (tree.contains(initializerNode) &&
           tree.node(initializerNode).kind == ast::SyntaxKind::BinaryExpr) {
         return unannotatedBinaryInitializerType(input, initializerNode, nodeTypes, 0);
+      }
+      // A concrete method-call initializer (`let a = receiver.method(..)`)
+      // produces its NodeType fact at the method-call production stage, which
+      // runs after the deferred identifier-reference stage. The role-registered
+      // task-join method needs the structural fallback because its answer local
+      // is read by the trailing return before that stage; the method-call
+      // production arm independently recomputes and verifies the same success
+      // type. Ordinary method-call initializers deliberately keep the existing
+      // stage ordering so their capability drain stays projected at the call
+      // expression rather than moving to the function definition.
+      if (tree.contains(initializerNode) &&
+          tree.node(initializerNode).kind == ast::SyntaxKind::CallExpression) {
+        auto joinType = taskJoinInitializerType(input, initializerNode, nodeTypes);
+        if (joinType != zc::none) { return joinType; }
       }
       return zc::none;
     }
@@ -6411,6 +6457,74 @@ NarrowMoveSelfGuard narrowMoveSelfGuard(const BodyCheckingInput& input,
   return NarrowMoveSelfGuard{true, zc::mv(substitutions)};
 }
 
+/// \brief Resolves a nominal's signature from the module's own verified facts,
+/// falling back to the imported-signature lookup view. A nominal imported by a
+/// user package (for example the core `Task<i64>` handle) has no entry in the
+/// local facts; its verified `SemanticSignature` rides the requester-scoped
+/// imported view instead. Both surfaces carry the same payload type.
+const signature::NominalSignature* lookupNominalSignature(const BodyCheckingInput& input,
+                                                          identity::DefId nominalDefinition) {
+  for (const auto& semanticSignature : input.signatureFacts.signatures()) {
+    if (semanticSignature.definition != nominalDefinition ||
+        !semanticSignature.payload.variant().is<signature::NominalSignature>()) {
+      continue;
+    }
+    return &semanticSignature.payload.variant().get<signature::NominalSignature>();
+  }
+  auto imported = input.importedSignatures.lookupDefinition(nominalDefinition);
+  if (imported != zc::none &&
+      ZC_ASSERT_NONNULL(imported).payload.variant().is<signature::NominalSignature>()) {
+    return &ZC_ASSERT_NONNULL(imported).payload.variant().get<signature::NominalSignature>();
+  }
+  return nullptr;
+}
+
+/// \brief Resolves a member's callable signature whose member scope is owned by
+/// `owner`, from local facts first and the imported lookup view second.
+const signature::CallableSignature* lookupMemberCallable(const BodyCheckingInput& input,
+                                                         identity::DefId member,
+                                                         identity::DefId owner) {
+  for (const auto& semanticSignature : input.signatureFacts.signatures()) {
+    if (semanticSignature.definition != member ||
+        !semanticSignature.scope.variant().is<signature::MemberSignatureScope>() ||
+        !semanticSignature.payload.variant().is<signature::CallableSignature>()) {
+      continue;
+    }
+    if (semanticSignature.scope.variant().get<signature::MemberSignatureScope>().owner != owner) {
+      continue;
+    }
+    return &semanticSignature.payload.variant().get<signature::CallableSignature>();
+  }
+  auto imported = input.importedSignatures.lookupDefinition(member);
+  if (imported != zc::none &&
+      ZC_ASSERT_NONNULL(imported).scope.variant().is<signature::MemberSignatureScope>() &&
+      ZC_ASSERT_NONNULL(imported).payload.variant().is<signature::CallableSignature>() &&
+      ZC_ASSERT_NONNULL(imported).scope.variant().get<signature::MemberSignatureScope>().owner ==
+          owner) {
+    return &ZC_ASSERT_NONNULL(imported).payload.variant().get<signature::CallableSignature>();
+  }
+  return nullptr;
+}
+
+/// \brief True when `candidate` is a method declaration carrying `memberName`.
+/// A locally defined member is matched through the bound definition inventory;
+/// an imported member is absent from that inventory but its canonical identity
+/// record exposes the same declared name and definition kind.
+bool memberIsNamedMethod(const BodyCheckingInput& input, identity::DefId candidate,
+                         zc::StringPtr memberName) {
+  for (const auto& definition : input.boundModule.definitions().definitions()) {
+    if (definition.definition == candidate &&
+        definition.record.kind() == identity::DefinitionKind::Method &&
+        definition.record.name() == memberName) {
+      return true;
+    }
+  }
+  auto entry = input.identities.definition(candidate);
+  return entry != zc::none &&
+         ZC_ASSERT_NONNULL(entry).record().kind() == identity::DefinitionKind::Method &&
+         ZC_ASSERT_NONNULL(entry).record().name() == memberName;
+}
+
 /// RFC 0066 G2: lowering shape for the one admitted generic handle-method call,
 /// `receiver.moveMethod(...)` where `receiver` is an owner local of a ground
 /// generic nominal (for example `Task<i64>::join`). The zero-generic
@@ -6448,58 +6562,35 @@ zc::Maybe<ConcreteMethodCallShape> concreteMoveSelfMethodCallShape(
     return zc::none;
   }
   const auto receiverSourceType = ownerLocalReferenceType(input, receiverNode, nodeTypes);
-  if (receiverSourceType == zc::none) return zc::none;
+  if (receiverSourceType == zc::none) { return zc::none; }
 
   const auto memberName =
       tree.ident(ast::IdentId(member.payload.words[ast::kMemberExpressionPropertyWord]));
+  const auto* nominalFacts = lookupNominalSignature(input, nominal.definition);
+  if (nominalFacts == nullptr) { return zc::none; }
   zc::Maybe<identity::DefId> selected;
   zc::Maybe<identity::SemanticTypeId> selectedSuccess;
   zc::Vector<identity::SemanticTypeId> selectedParameters;
-  for (const auto& nominalSignature : input.signatureFacts.signatures()) {
-    if (nominalSignature.definition != nominal.definition ||
-        !nominalSignature.payload.variant().is<signature::NominalSignature>()) {
-      continue;
+  for (const auto candidate : nominalFacts->members) {
+    if (!memberIsNamedMethod(input, candidate, memberName)) { continue; }
+    if (selected != zc::none) { return zc::none; }
+    const auto* callable = lookupMemberCallable(input, candidate, nominal.definition);
+    if (callable == nullptr) { continue; }
+    auto guard = narrowMoveSelfGuard(input, *callable, *nominalFacts, nominal);
+    if (!guard.admitted) { continue; }
+    auto substitutedSuccess = type::semantic::substituteType(input.semanticTypes, callable->success,
+                                                             guard.substitutions.asPtr());
+    if (!substitutedSuccess.is<identity::SemanticTypeId>()) { continue; }
+    zc::Vector<identity::SemanticTypeId> substitutedParameters;
+    for (const auto& parameter : callable->parameters) {
+      auto substituted = type::semantic::substituteType(input.semanticTypes, parameter.type,
+                                                        guard.substitutions.asPtr());
+      if (!substituted.is<identity::SemanticTypeId>()) { return zc::none; }
+      substitutedParameters.add(substituted.get<identity::SemanticTypeId>());
     }
-    const auto& nominalFacts =
-        nominalSignature.payload.variant().get<signature::NominalSignature>();
-    for (const auto candidate : nominalFacts.members) {
-      bool namedMethod = false;
-      for (const auto& definition : input.boundModule.definitions().definitions()) {
-        if (definition.definition == candidate &&
-            definition.record.kind() == identity::DefinitionKind::Method &&
-            definition.record.name() == memberName) {
-          namedMethod = true;
-        }
-      }
-      if (!namedMethod) continue;
-      if (selected != zc::none) return zc::none;
-      for (const auto& methodSignature : input.signatureFacts.signatures()) {
-        if (methodSignature.definition != candidate ||
-            !methodSignature.scope.variant().is<signature::MemberSignatureScope>() ||
-            !methodSignature.payload.variant().is<signature::CallableSignature>()) {
-          continue;
-        }
-        const auto& scope = methodSignature.scope.variant().get<signature::MemberSignatureScope>();
-        const auto& callable =
-            methodSignature.payload.variant().get<signature::CallableSignature>();
-        if (scope.owner != nominal.definition) { continue; }
-        auto guard = narrowMoveSelfGuard(input, callable, nominalFacts, nominal);
-        if (!guard.admitted) { continue; }
-        auto substitutedSuccess = type::semantic::substituteType(
-            input.semanticTypes, callable.success, guard.substitutions.asPtr());
-        if (!substitutedSuccess.is<identity::SemanticTypeId>()) { continue; }
-        zc::Vector<identity::SemanticTypeId> substitutedParameters;
-        for (const auto& parameter : callable.parameters) {
-          auto substituted = type::semantic::substituteType(input.semanticTypes, parameter.type,
-                                                            guard.substitutions.asPtr());
-          if (!substituted.is<identity::SemanticTypeId>()) { return zc::none; }
-          substitutedParameters.add(substituted.get<identity::SemanticTypeId>());
-        }
-        selected = candidate;
-        selectedSuccess = substitutedSuccess.get<identity::SemanticTypeId>();
-        selectedParameters = zc::mv(substitutedParameters);
-      }
-    }
+    selected = candidate;
+    selectedSuccess = substitutedSuccess.get<identity::SemanticTypeId>();
+    selectedParameters = zc::mv(substitutedParameters);
   }
   if (selected == zc::none || selectedSuccess == zc::none ||
       arguments.size != selectedParameters.size()) {
@@ -6515,7 +6606,7 @@ zc::Maybe<ConcreteMethodCallShape> concreteMoveSelfMethodCallShape(
     }
     deferredMember = true;
   }
-  if (!deferredMember) return zc::none;
+  if (!deferredMember) { return zc::none; }
 
   // A Move receiver is consumed by value: its parameter type is the ground
   // nominal itself, not a reference wrapping it.
@@ -6583,7 +6674,7 @@ zc::Maybe<ConcreteMethodCallShape> concreteMethodCallShape(
   }
   const bool receiverLocalIsMutable = isMutableOwnerLocal(input.boundModule, receiverNode);
   const auto receiverSourceType = ownerLocalReferenceType(input, receiverNode, nodeTypes);
-  if (receiverSourceType == zc::none) return zc::none;
+  if (receiverSourceType == zc::none) { return zc::none; }
   auto receiverLookup = input.semanticTypes.get(ZC_ASSERT_NONNULL(receiverSourceType));
   if (!receiverLookup.is<type::SemanticTypeLookup>() ||
       !receiverLookup.get<type::SemanticTypeLookup>()
@@ -6732,6 +6823,26 @@ zc::Maybe<ConcreteMethodCallShape> concreteMethodCallShape(
                                    zc::Maybe<identity::DefId>()};
   }
   ZC_UNREACHABLE
+}
+
+zc::Maybe<identity::SemanticTypeId> taskJoinInitializerType(
+    const BodyCheckingInput& input, ast::NodeId callNode,
+    zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes) {
+  if (input.intrinsicRoleRegistry == nullptr) { return zc::none; }
+  // The imported join method carries a per-module DefId, so role ownership
+  // cannot be compared by DefId across the module boundary. The task handle
+  // nominal type (Task<i64>) is interned in the session-owned store and is
+  // therefore stable: a move-self call whose receiver has that exact type is
+  // the role-registered join, and every ordinary receiver method falls through
+  // to its existing capability-drain stage.
+  auto handleType = input.intrinsicRoleRegistry->handleTypeOf(ast::CoreIntrinsicRole::TaskSpawn);
+  if (handleType == zc::none) { return zc::none; }
+  auto shape = concreteMethodCallShape(input, callNode, nodeTypes, nullptr);
+  if (shape == zc::none ||
+      ZC_ASSERT_NONNULL(shape).receiverSourceType != ZC_ASSERT_NONNULL(handleType)) {
+    return zc::none;
+  }
+  return ZC_ASSERT_NONNULL(shape).success;
 }
 
 /// \brief True when the given implementation authority declares a method with
@@ -8754,10 +8865,12 @@ struct JoinOnceHandle {
 // any node-type fact: a `let`/`mut` declarator annotation or a callable
 // parameter annotation. Unannotated and pattern-leaf bindings have no
 // join-once-visible nominal type and contribute nothing.
-zc::Maybe<identity::SemanticTypeId> joinOnceLocalDeclaredType(const BodyCheckingInput& input,
-                                                              binder::OwnerLocalBindingId binding) {
-  const auto& tree = input.boundModule.tree();
-  for (const auto& local : input.boundModule.definitions().ownerLocalBindings()) {
+zc::Maybe<identity::SemanticTypeId> resolveLocalBindingDeclaredType(
+    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
+    const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
+    binder::OwnerLocalBindingId binding) {
+  const auto& tree = boundModule.tree();
+  for (const auto& local : boundModule.definitions().ownerLocalBindings()) {
     if (local.binding != binding) continue;
     const auto& site = local.site.value();
     if (site.is<binder::PatternBindingSite>()) {
@@ -8769,8 +8882,7 @@ zc::Maybe<identity::SemanticTypeId> joinOnceLocalDeclaredType(const BodyChecking
       const ast::NodeId annotation(
           tree.node(patternSite.introducer).payload.words[ast::kVariableDeclaratorTyWord]);
       if (!tree.contains(annotation)) return zc::none;
-      return signature::resolveClosedSourceType(input.boundModule, input.identities,
-                                                input.semanticTypes, annotation);
+      return signature::resolveClosedSourceType(boundModule, identities, semanticTypes, annotation);
     }
     const auto& declarationSiteValue = site.get<binder::DeclarationDefinitionSite>();
     if (!tree.contains(declarationSiteValue.node) ||
@@ -8780,50 +8892,42 @@ zc::Maybe<identity::SemanticTypeId> joinOnceLocalDeclaredType(const BodyChecking
     const ast::NodeId annotation(
         tree.node(declarationSiteValue.node).payload.words[ast::kFunctionParameterDeclTyWord]);
     if (!tree.contains(annotation)) return zc::none;
-    return signature::resolveClosedSourceType(input.boundModule, input.identities,
-                                              input.semanticTypes, annotation);
+    return signature::resolveClosedSourceType(boundModule, identities, semanticTypes, annotation);
   }
   return zc::none;
+}
+
+zc::Maybe<identity::SemanticTypeId> joinOnceLocalDeclaredType(const BodyCheckingInput& input,
+                                                              binder::OwnerLocalBindingId binding) {
+  return resolveLocalBindingDeclaredType(input.boundModule, input.identities, input.semanticTypes,
+                                         binding);
+}
+
+zc::Maybe<identity::SemanticTypeId> joinOnceLocalDeclaredTypeForInventory(
+    const BodyFactRequirementInventoryBuildInput& buildInput, binder::OwnerLocalBindingId binding) {
+  return resolveLocalBindingDeclaredType(buildInput.boundModule, buildInput.identities,
+                                         buildInput.semanticTypes, binding);
 }
 
 // True when the nominal defines a member of this name whose only callable
 // signature carries a Move receiver. The join-once obligation follows the
 // source shape, so it deliberately does not apply the G2 ground-argument
 // admission guard; a call the body checker later drains still joins a handle.
+// An imported nominal (for example the core Task handle) is reached through
+// the imported-signature view via the same lookup helpers as the lowering
+// shape.
 bool nominalDeclaresMoveSelfMember(const BodyCheckingInput& input,
                                    identity::DefId nominalDefinition, zc::StringPtr memberName) {
+  const auto* nominalFacts = lookupNominalSignature(input, nominalDefinition);
+  if (nominalFacts == nullptr) { return false; }
   bool found = false;
-  for (const auto& nominalSignature : input.signatureFacts.signatures()) {
-    if (nominalSignature.definition != nominalDefinition ||
-        !nominalSignature.payload.variant().is<signature::NominalSignature>()) {
-      continue;
-    }
-    const auto& nominalFacts =
-        nominalSignature.payload.variant().get<signature::NominalSignature>();
-    for (const auto candidate : nominalFacts.members) {
-      bool namedMethod = false;
-      for (const auto& definition : input.boundModule.definitions().definitions()) {
-        if (definition.definition == candidate &&
-            definition.record.kind() == identity::DefinitionKind::Method &&
-            definition.record.name() == memberName) {
-          namedMethod = true;
-        }
-      }
-      if (!namedMethod) continue;
-      for (const auto& methodSignature : input.signatureFacts.signatures()) {
-        if (methodSignature.definition != candidate ||
-            !methodSignature.scope.variant().is<signature::MemberSignatureScope>() ||
-            !methodSignature.payload.variant().is<signature::CallableSignature>()) {
-          continue;
-        }
-        const auto& callable =
-            methodSignature.payload.variant().get<signature::CallableSignature>();
-        if (callable.receiver == zc::none) continue;
-        if (ZC_ASSERT_NONNULL(callable.receiver).mode != signature::ReceiverMode::Move) continue;
-        if (found) return false;
-        found = true;
-      }
-    }
+  for (const auto candidate : nominalFacts->members) {
+    if (!memberIsNamedMethod(input, candidate, memberName)) { continue; }
+    const auto* callable = lookupMemberCallable(input, candidate, nominalDefinition);
+    if (callable == nullptr || callable->receiver == zc::none) { continue; }
+    if (ZC_ASSERT_NONNULL(callable->receiver).mode != signature::ReceiverMode::Move) { continue; }
+    if (found) { return false; }
+    found = true;
   }
   return found;
 }
@@ -8832,36 +8936,55 @@ bool nominalDeclaresMoveSelfMember(const BodyCheckingInput& input,
 // Such a nominal is a join-once handle type: every local of this type is in
 // scope of the obligation even when the body never reaches a join call.
 bool nominalHasMoveSelfMember(const BodyCheckingInput& input, identity::DefId nominalDefinition) {
-  for (const auto& semanticSignature : input.signatureFacts.signatures()) {
-    if (semanticSignature.definition != nominalDefinition ||
-        !semanticSignature.payload.variant().is<signature::NominalSignature>()) {
-      continue;
-    }
-    const auto& nominalFacts =
-        semanticSignature.payload.variant().get<signature::NominalSignature>();
-    for (const auto candidate : nominalFacts.members) {
-      for (const auto& methodSignature : input.signatureFacts.signatures()) {
-        if (methodSignature.definition != candidate ||
-            !methodSignature.payload.variant().is<signature::CallableSignature>()) {
-          continue;
-        }
-        const auto& callable =
-            methodSignature.payload.variant().get<signature::CallableSignature>();
-        if (callable.receiver != zc::none &&
-            ZC_ASSERT_NONNULL(callable.receiver).mode == signature::ReceiverMode::Move) {
-          return true;
-        }
-      }
+  const auto* nominalFacts = lookupNominalSignature(input, nominalDefinition);
+  if (nominalFacts == nullptr) { return false; }
+  for (const auto candidate : nominalFacts->members) {
+    const auto* callable = lookupMemberCallable(input, candidate, nominalDefinition);
+    if (callable != nullptr && callable->receiver != zc::none &&
+        ZC_ASSERT_NONNULL(callable->receiver).mode == signature::ReceiverMode::Move) {
+      return true;
     }
   }
   return false;
 }
 
+// Resolves the join-once-visible type of an owner local binding: a declared
+// annotation when present, or the task_spawn intrinsic's ground success type
+// for an unannotated binding whose initializer is an admitted keyword spawn
+// (`let h = spawn f(a);`). Every other unannotated binding contributes
+// nothing.
+zc::Maybe<identity::SemanticTypeId> joinOnceHandleType(const BodyCheckingInput& input,
+                                                       binder::OwnerLocalBindingId binding) {
+  auto declaredType = joinOnceLocalDeclaredType(input, binding);
+  if (declaredType != zc::none) { return declaredType; }
+  const auto& tree = input.boundModule.tree();
+  for (const auto& local : input.boundModule.definitions().ownerLocalBindings()) {
+    if (local.binding != binding || !local.site.value().is<binder::PatternBindingSite>()) {
+      continue;
+    }
+    const auto& patternSite = local.site.value().get<binder::PatternBindingSite>();
+    if (!tree.contains(patternSite.introducer) ||
+        tree.node(patternSite.introducer).kind != ast::SyntaxKind::VariableDeclarator) {
+      return zc::none;
+    }
+    const ast::NodeId initializer(
+        tree.node(patternSite.introducer).payload.words[ast::kVariableDeclaratorInitWord]);
+    if (tree.contains(initializer) &&
+        tree.node(initializer).kind == ast::SyntaxKind::SpawnExpression &&
+        callFormSpawnInnerCall(tree, initializer) != zc::none) {
+      return taskSpawnIntrinsicHandleType(input);
+    }
+    return zc::none;
+  }
+  return zc::none;
+}
+
 // Resolves the join-once handle nominal behind an owner local binding, or none
-// when the binding has no nominal declared type carrying a Move-self member.
+// when the binding has no join-once-visible nominal type carrying a Move-self
+// member.
 zc::Maybe<identity::DefId> joinOnceHandleNominal(const BodyCheckingInput& input,
                                                  binder::OwnerLocalBindingId binding) {
-  const auto declaredType = joinOnceLocalDeclaredType(input, binding);
+  const auto declaredType = joinOnceHandleType(input, binding);
   if (declaredType == zc::none) return zc::none;
   auto lookup = input.semanticTypes.get(ZC_ASSERT_NONNULL(declaredType));
   if (!lookup.is<type::SemanticTypeLookup>()) return zc::none;
@@ -9040,7 +9163,7 @@ zc::Vector<JoinOnceViolation> collectJoinOnceViolations(const BodyCheckingInput&
     if (!tree.contains(receiver) || tree.node(receiver).kind != ast::SyntaxKind::IdentExpr) return;
     const auto binding = resolvedOwnerLocal(boundModule.bindings(), receiver);
     if (binding == zc::none) return;
-    const auto declaredType = joinOnceLocalDeclaredType(input, ZC_ASSERT_NONNULL(binding));
+    const auto declaredType = joinOnceHandleType(input, ZC_ASSERT_NONNULL(binding));
     if (declaredType == zc::none) return;
     auto lookup = input.semanticTypes.get(ZC_ASSERT_NONNULL(declaredType));
     if (!lookup.is<type::SemanticTypeLookup>()) return;
@@ -9625,6 +9748,30 @@ bool buildTaskIntrinsicFacts(const BodyCheckingInput& input,
     if (tree.node(node).kind != ast::SyntaxKind::CallExpression) { return false; }
     const auto& call = tree.node(node);
     const ast::NodeId calleeNode(call.payload.words[ast::kCallExpressionCalleeWord]);
+    // RFC 0060 R2 W6: the method-form task join (`let answer = handle.join();`)
+    // has no intrinsic role in this module. The inventory publishes its Join
+    // requirement from the imported move-self member contract; satisfy it with
+    // a TaskJoinFact whose handle is the receiver owner local. The call shape
+    // is resolved through the same move-self admission as the production arm,
+    // so the fact and the later Call fact describe one lowering.
+    if (requirement.group == checked::CheckedFactGroup::Join && tree.contains(calleeNode) &&
+        tree.node(calleeNode).kind == ast::SyntaxKind::MemberExpression) {
+      auto methodShape = concreteMethodCallShape(input, node, nodeTypes, nullptr);
+      if (methodShape == zc::none ||
+          ZC_ASSERT_NONNULL(methodShape).receiverMode != signature::ReceiverMode::Move) {
+        return false;
+      }
+      const auto resultType = nodeType(node);
+      auto methodSpan = parsedModule.spanFor(call.range);
+      if (resultType == zc::none || methodSpan == zc::none) { return false; }
+      taskJoins.add(checked::TaskJoinFactMap::Entry{
+          node,
+          checked::TaskJoinFact{node, ZC_ASSERT_NONNULL(methodShape).receiverNode,
+                                ZC_ASSERT_NONNULL(resultType),
+                                zc::mv(ZC_ASSERT_NONNULL(methodSpan))},
+          zc::Array<uint8_t>()});
+      continue;
+    }
     const auto callee = resolvedDefinition(boundModule.bindings(), calleeNode);
     if (callee == zc::none) return false;
     const auto role = callableIntrinsicRole(input.signatureFacts, ZC_ASSERT_NONNULL(callee));
@@ -10038,6 +10185,148 @@ VerifiedBodyFactRequirementInventory::definitionRequirements() const noexcept {
 zc::ArrayPtr<const checked::CaptureFactRequirement>
 VerifiedBodyFactRequirementInventory::captureRequirements() const noexcept {
   return impl->captureRequirementValues.asPtr();
+}
+
+/// \brief Recognizes the method-form task join the inventory must publish a
+/// Join requirement for: `handle.join()` where `handle` is an owner local
+/// whose declared type is a nominal carrying a Move-self member. The
+/// join-once obligation and the move-self lowering shape apply the same
+/// contract; this mirrors them without depending on body-stage node-type
+/// facts. Returns the receiver's owner-local binding, or none for every other
+/// member call.
+bool inventoryNominalDeclaresMoveSelfMember(
+    const BodyFactRequirementInventoryBuildInput& buildInput, identity::DefId nominalDefinition,
+    zc::StringPtr memberName) {
+  const signature::NominalSignature* nominalFacts = nullptr;
+  for (const auto& semanticSignature : buildInput.signatureFacts->signatures()) {
+    if (semanticSignature.definition == nominalDefinition &&
+        semanticSignature.payload.variant().is<signature::NominalSignature>()) {
+      nominalFacts = &semanticSignature.payload.variant().get<signature::NominalSignature>();
+      break;
+    }
+  }
+  if (nominalFacts == nullptr) {
+    auto imported = buildInput.importedSignatures->lookupDefinition(nominalDefinition);
+    if (imported != zc::none &&
+        ZC_ASSERT_NONNULL(imported).payload.variant().is<signature::NominalSignature>()) {
+      nominalFacts =
+          &ZC_ASSERT_NONNULL(imported).payload.variant().get<signature::NominalSignature>();
+    }
+  }
+  if (nominalFacts == nullptr) { return false; }
+
+  auto isNamedMethod = [&](identity::DefId candidate) -> bool {
+    for (const auto& definition : buildInput.boundModule.definitions().definitions()) {
+      if (definition.definition == candidate &&
+          definition.record.kind() == identity::DefinitionKind::Method &&
+          definition.record.name() == memberName) {
+        return true;
+      }
+    }
+    auto entry = buildInput.identities.definition(candidate);
+    return entry != zc::none &&
+           ZC_ASSERT_NONNULL(entry).record().kind() == identity::DefinitionKind::Method &&
+           ZC_ASSERT_NONNULL(entry).record().name() == memberName;
+  };
+  auto moveSelfCallable = [&](identity::DefId candidate) -> const signature::CallableSignature* {
+    for (const auto& semanticSignature : buildInput.signatureFacts->signatures()) {
+      if (semanticSignature.definition == candidate &&
+          semanticSignature.scope.variant().is<signature::MemberSignatureScope>() &&
+          semanticSignature.payload.variant().is<signature::CallableSignature>()) {
+        return &semanticSignature.payload.variant().get<signature::CallableSignature>();
+      }
+    }
+    auto imported = buildInput.importedSignatures->lookupDefinition(candidate);
+    if (imported != zc::none &&
+        ZC_ASSERT_NONNULL(imported).scope.variant().is<signature::MemberSignatureScope>() &&
+        ZC_ASSERT_NONNULL(imported).payload.variant().is<signature::CallableSignature>()) {
+      return &ZC_ASSERT_NONNULL(imported).payload.variant().get<signature::CallableSignature>();
+    }
+    return nullptr;
+  };
+
+  bool found = false;
+  for (const auto candidate : nominalFacts->members) {
+    if (!isNamedMethod(candidate)) { continue; }
+    const auto* callable = moveSelfCallable(candidate);
+    if (callable == nullptr || callable->receiver == zc::none) { continue; }
+    if (ZC_ASSERT_NONNULL(callable->receiver).mode != signature::ReceiverMode::Move) { continue; }
+    if (found) { return false; }
+    found = true;
+  }
+  return found;
+}
+
+zc::Maybe<binder::OwnerLocalBindingId> inventoryTaskJoinReceiver(
+    const BodyFactRequirementInventoryBuildInput& buildInput, ast::NodeId callNode) {
+  const auto& boundModule = buildInput.boundModule;
+  const auto& tree = boundModule.tree();
+  if (!tree.contains(callNode) || tree.node(callNode).kind != ast::SyntaxKind::CallExpression) {
+    return zc::none;
+  }
+  const auto& call = tree.node(callNode);
+  const ast::NodeId callee(call.payload.words[ast::kCallExpressionCalleeWord]);
+  if (!tree.contains(callee) || tree.node(callee).kind != ast::SyntaxKind::MemberExpression) {
+    return zc::none;
+  }
+  const auto& member = tree.node(callee);
+  if (static_cast<ast::MemberAccessKind>(member.payload.words[ast::kMemberExpressionAccessWord]) !=
+      ast::MemberAccessKind::Dot) {
+    return zc::none;
+  }
+  const ast::NodeId receiver(member.payload.words[ast::kMemberExpressionObjectWord]);
+  if (!tree.contains(receiver) || tree.node(receiver).kind != ast::SyntaxKind::IdentExpr) {
+    return zc::none;
+  }
+  const auto binding = resolvedOwnerLocal(boundModule.bindings(), receiver);
+  if (binding == zc::none) { return zc::none; }
+  // The Move-self member walk needs signature facts (local or imported). A
+  // focused test that supplies neither still gets every ordinary requirement;
+  // only the task join requirement is skipped.
+  if (buildInput.signatureFacts == nullptr || buildInput.importedSignatures == nullptr) {
+    return zc::none;
+  }
+  const auto declaredType =
+      joinOnceLocalDeclaredTypeForInventory(buildInput, ZC_ASSERT_NONNULL(binding));
+  // An unannotated keyword spawn binding (`let h = spawn f(a);`) has no
+  // declared annotation; its handle type is the task_spawn intrinsic's ground
+  // success type recorded on the session role registry, mirroring the
+  // join-once handle-type fallback used by the body checker.
+  zc::Maybe<identity::SemanticTypeId> handleType = declaredType;
+  if (handleType == zc::none && buildInput.intrinsicRoleRegistry != nullptr) {
+    const auto& tree = buildInput.boundModule.tree();
+    for (const auto& local : buildInput.boundModule.definitions().ownerLocalBindings()) {
+      if (local.binding != ZC_ASSERT_NONNULL(binding) ||
+          !local.site.value().is<binder::PatternBindingSite>()) {
+        continue;
+      }
+      const auto& patternSite = local.site.value().get<binder::PatternBindingSite>();
+      if (!tree.contains(patternSite.introducer) ||
+          tree.node(patternSite.introducer).kind != ast::SyntaxKind::VariableDeclarator) {
+        break;
+      }
+      const ast::NodeId initializer(
+          tree.node(patternSite.introducer).payload.words[ast::kVariableDeclaratorInitWord]);
+      if (tree.contains(initializer) &&
+          tree.node(initializer).kind == ast::SyntaxKind::SpawnExpression &&
+          callFormSpawnInnerCall(tree, initializer) != zc::none) {
+        handleType =
+            buildInput.intrinsicRoleRegistry->handleTypeOf(ast::CoreIntrinsicRole::TaskSpawn);
+      }
+      break;
+    }
+  }
+  if (handleType == zc::none) { return zc::none; }
+  auto lookup = buildInput.semanticTypes.get(ZC_ASSERT_NONNULL(handleType));
+  if (!lookup.is<type::SemanticTypeLookup>()) { return zc::none; }
+  const auto& typeData = lookup.get<type::SemanticTypeLookup>().data();
+  if (!typeData.is<type::semantic::NominalTypeData>()) { return zc::none; }
+  const auto memberName =
+      tree.ident(ast::IdentId(member.payload.words[ast::kMemberExpressionPropertyWord]));
+  const bool moveself = inventoryNominalDeclaresMoveSelfMember(
+      buildInput, typeData.get<type::semantic::NominalTypeData>().definition, memberName);
+  if (!moveself) { return zc::none; }
+  return binding;
 }
 
 BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::build(
@@ -10504,6 +10793,14 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
                   addNodeRequirement(nodeRequirements, CheckedFactGroup::Join, node, key);
                 }
               }
+            }
+            // RFC 0060 R2 W6: the method-form task join
+            // (`let answer = handle.join();`) has no intrinsic role in this
+            // module; the Task nominal and its Move-self join arrive through
+            // the imported-signature view. Publish the Join requirement the
+            // body checker's method-form TaskJoinFact satisfies.
+            if (inventoryTaskJoinReceiver(buildInput, node) != zc::none) {
+              addNodeRequirement(nodeRequirements, CheckedFactGroup::Join, node, key);
             }
           }
         }
@@ -11347,9 +11644,12 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
   };
   zc::Vector<PendingGenericCall> pendingGenericCalls;
   // Pre-pass: produce the NodeType (task handle type) on admitted keyword spawn
-  // nodes. Such a node has no generic production site; its type is the declared
-  // type of the owning let binding. This satisfies the NodeType requirement the
-  // inventory adds, and buildTaskIntrinsicFacts reads it as the handle type.
+  // nodes. Such a node has no generic production site. An annotated binding
+  // contributes the declared type; an unannotated binding
+  // (`let h = spawn f(a);`) takes the ground success type of the
+  // session-registered task_spawn intrinsic. This satisfies the NodeType
+  // requirement the inventory adds, and buildTaskIntrinsicFacts reads it as
+  // the handle type.
   ast::visitTreePreOrder(
       input.boundModule.tree(), input.boundModule.tree().root(),
       [&](ast::NodeId spawnNode, const ast::Node&) {
@@ -11357,6 +11657,7 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
         if (factEntry(nodeTypes.asPtr(), spawnNode) != zc::none) { return; }
         auto handleType = ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
                                                             input.semanticTypes, spawnNode);
+        if (handleType == zc::none) { handleType = taskSpawnIntrinsicHandleType(input); }
         if (handleType == zc::none) { return; }
         nodeTypes.add(checked::NodeTypeMap::Entry{spawnNode, ZC_ASSERT_NONNULL(handleType),
                                                   zc::Array<uint8_t>()});
@@ -12454,13 +12755,23 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
             zc::Maybe<identity::SemanticTypeId> deferredLocalType;
             if (isLocalOrGlobalArgument && argumentType == zc::none) {
               deferredLocalType = ownerLocalReferenceType(input, argument, nodeTypes.asPtr());
+              // RFC 0060 R2 W6: the i64 owner-local value argument of the entry
+              // call nested in a keyword spawn resolves through the same
+              // unprojected-place task carrier as the intrinsic value argument;
+              // its node-type fact is still pending at this stage, so the
+              // deferred resolution is kept rather than reset.
+              const bool isKeywordSpawnI64Local =
+                  deferredLocalType != zc::none &&
+                  isCallFormSpawnInnerCall(input.boundModule.tree(), site.node) &&
+                  isI64Type(input.semanticTypes, ZC_ASSERT_NONNULL(deferredLocalType));
               if (deferredLocalType != zc::none &&
                   (isByValueStructLocalArgument(input, argument,
                                                 ZC_ASSERT_NONNULL(deferredLocalType)) ||
                    isScalarOwnerLocalArgument(input, argument,
                                               ZC_ASSERT_NONNULL(deferredLocalType)) ||
                    isExistentialOwnerLocalArgument(input, argument,
-                                                   ZC_ASSERT_NONNULL(deferredLocalType)))) {
+                                                   ZC_ASSERT_NONNULL(deferredLocalType)) ||
+                   isKeywordSpawnI64Local)) {
                 argumentType = zc::Maybe<const checked::NodeTypeMap::Entry&>{};
               } else {
                 deferredLocalType = zc::none;
@@ -12523,6 +12834,26 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
                 isI64Type(input.semanticTypes, argumentTypeId) &&
                 (isParameterArgument || isOwnerLocalIdentifier);
             if (isTaskSpawnValueArgument) {
+              zc::Maybe<checked::CoercionAdjustment> noAdjustment;
+              checkedArguments.add(checked::CheckedArgumentFact{
+                  argument, argumentTypeId, value.parameters[index], zc::mv(noAdjustment)});
+              continue;
+            }
+            // RFC 0060 R2 W6: the single value argument of the ordinary entry
+            // call nested in a keyword spawn (`spawn f(seed)`) is lowered by
+            // the task-spawn HIR/MIR/LIR rail as an unprojected Copy/Move
+            // place, exactly like the two-argument intrinsic's value carrier.
+            // The general direct-call owner-local carrier admits i32/bool only,
+            // so the i64 widening is scoped to the admitted spawn containment
+            // and leaves every unrelated direct call on its existing drain.
+            const bool isKeywordSpawnValueArgument =
+                directCallIntrinsicRole == zc::none &&
+                isCallFormSpawnInnerCall(input.boundModule.tree(), site.node) && index == 0 &&
+                isIdentifierArgument && hasArgumentType &&
+                argumentTypeId == value.parameters[index] &&
+                isI64Type(input.semanticTypes, argumentTypeId) &&
+                (isParameterArgument || isOwnerLocalIdentifier);
+            if (isKeywordSpawnValueArgument) {
               zc::Maybe<checked::CoercionAdjustment> noAdjustment;
               checkedArguments.add(checked::CheckedArgumentFact{
                   argument, argumentTypeId, value.parameters[index], zc::mv(noAdjustment)});
