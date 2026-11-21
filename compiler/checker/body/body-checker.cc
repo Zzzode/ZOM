@@ -168,6 +168,31 @@ bool subtreeContains(const ast::Tree& tree, ast::NodeId root, ast::NodeId target
   return contains;
 }
 
+// RFC 0060 R2: the admitted keyword spawn is a zero-modifier, no-priority
+// `spawn f(a)` whose body is an ExpressionStatement wrapping a single
+// CallExpression. Returns that inner call node, or none for block/modifier
+// spawns and any non-call body. Mirrors the surface-admission structural gate
+// so the checker and ownership layer admit exactly the same shape.
+zc::Maybe<ast::NodeId> callFormSpawnInnerCall(const ast::Tree& tree, ast::NodeId spawnNode) {
+  if (!tree.contains(spawnNode) || tree.node(spawnNode).kind != ast::SyntaxKind::SpawnExpression) {
+    return zc::none;
+  }
+  const auto& spawn = tree.node(spawnNode);
+  if (spawn.payload.words[ast::kSpawnExpressionModFlagsWord] != 0 ||
+      spawn.payload.words[ast::kSpawnExpressionPriorityWord] != 0) {
+    return zc::none;
+  }
+  const ast::NodeId body(spawn.payload.words[ast::kSpawnExpressionBodyWord]);
+  if (!tree.contains(body) || tree.node(body).kind != ast::SyntaxKind::ExpressionStatement) {
+    return zc::none;
+  }
+  const ast::NodeId inner(tree.node(body).payload.words[ast::kExpressionStatementExpressionWord]);
+  if (!tree.contains(inner) || tree.node(inner).kind != ast::SyntaxKind::CallExpression) {
+    return zc::none;
+  }
+  return inner;
+}
+
 // A pattern inside a match arm is covered by the arm's exhaustiveness fact, not
 // by a standalone pattern fact. The body-checker only produces pattern facts
 // for identifier patterns in variable declarators, so match-arm patterns must
@@ -9399,22 +9424,37 @@ zc::Maybe<BodyCheckingResult> rejectTaskIntrinsicWhitelistViolations(
   zc::Vector<TaskWhitelistViolation> violations;
   for (const auto& requirement : input.requirements.nodeRequirements()) {
     if (requirement.group != checked::CheckedFactGroup::Spawn) continue;
-    const ast::NodeId callNode = requirement.node;
-    if (!tree.contains(callNode) || tree.node(callNode).kind != ast::SyntaxKind::CallExpression) {
+    const ast::NodeId spawnNode = requirement.node;
+    if (!tree.contains(spawnNode)) { continue; }
+    // The node the violation is attached to: the intrinsic call for the
+    // two-argument form, or the SpawnExpression for the keyword form.
+    ast::NodeId violationNode = spawnNode;
+    ast::NodeId entryArg;
+    if (tree.node(spawnNode).kind == ast::SyntaxKind::SpawnExpression) {
+      // Keyword form: the entry function is the sole inner call's callee.
+      const auto innerCallNode = callFormSpawnInnerCall(tree, spawnNode);
+      if (innerCallNode == zc::none) { continue; }
+      const auto& innerCall = tree.node(ZC_ASSERT_NONNULL(innerCallNode));
+      const ast::NodeList innerArgs{innerCall.payload.words[ast::kCallExpressionArgsFirstWord],
+                                    innerCall.payload.words[ast::kCallExpressionArgsSizeWord]};
+      if (!tree.contains(innerArgs) || tree.list(innerArgs).size() != 1) { continue; }
+      entryArg = tree.list(innerArgs)[0];
+    } else if (tree.node(spawnNode).kind == ast::SyntaxKind::CallExpression) {
+      const auto& call = tree.node(spawnNode);
+      const ast::NodeId calleeNode(call.payload.words[ast::kCallExpressionCalleeWord]);
+      const auto callee = resolvedDefinition(boundModule.bindings(), calleeNode);
+      if (callee == zc::none) continue;
+      const auto role = callableIntrinsicRole(input.signatureFacts, ZC_ASSERT_NONNULL(callee));
+      if (role == zc::none || ZC_ASSERT_NONNULL(role) != ast::CoreIntrinsicRole::TaskSpawn) {
+        continue;
+      }
+      const ast::NodeList arguments{call.payload.words[ast::kCallExpressionArgsFirstWord],
+                                    call.payload.words[ast::kCallExpressionArgsSizeWord]};
+      if (!tree.contains(arguments) || tree.list(arguments).size() != 2) continue;
+      entryArg = tree.list(arguments)[0];
+    } else {
       continue;
     }
-    const auto& call = tree.node(callNode);
-    const ast::NodeId calleeNode(call.payload.words[ast::kCallExpressionCalleeWord]);
-    const auto callee = resolvedDefinition(boundModule.bindings(), calleeNode);
-    if (callee == zc::none) continue;
-    const auto role = callableIntrinsicRole(input.signatureFacts, ZC_ASSERT_NONNULL(callee));
-    if (role == zc::none || ZC_ASSERT_NONNULL(role) != ast::CoreIntrinsicRole::TaskSpawn) {
-      continue;
-    }
-    const ast::NodeList arguments{call.payload.words[ast::kCallExpressionArgsFirstWord],
-                                  call.payload.words[ast::kCallExpressionArgsSizeWord]};
-    if (!tree.contains(arguments) || tree.list(arguments).size() != 2) continue;
-    const ast::NodeId entryArg = tree.list(arguments)[0];
     // A module-level function entry binds as an ordinary definition; a closure
     // expression entry has no skeleton binding and instead resolves through the
     // separate closure-definition rail keyed at its expression node.
@@ -9427,7 +9467,7 @@ zc::Maybe<BodyCheckingResult> rejectTaskIntrinsicWhitelistViolations(
     auto entryView = resolveTaskEntryView(boundModule, ZC_ASSERT_NONNULL(entryDef));
     if (entryView == zc::none) { continue; }
     const auto& entry = ZC_ASSERT_NONNULL(entryView);
-    auto owner = enclosingBodyOwner(boundModule, callNode);
+    auto owner = enclosingBodyOwner(boundModule, violationNode);
     if (owner == zc::none) continue;
 
     // Defense in depth: intrinsics cannot be exported, so a cross-module entry
@@ -9437,7 +9477,9 @@ zc::Maybe<BodyCheckingResult> rejectTaskIntrinsicWhitelistViolations(
     const bool violates = !sameModuleKey(entry.moduleKey, currentModuleKey) ||
                           entryCapturesEnclosingLocal(input, entry) ||
                           entryBodyContainsUnsafe(tree, entry.node);
-    if (violates) { violations.add(TaskWhitelistViolation{callNode, ZC_ASSERT_NONNULL(owner)}); }
+    if (violates) {
+      violations.add(TaskWhitelistViolation{violationNode, ZC_ASSERT_NONNULL(owner)});
+    }
   }
 
   if (violations.empty()) return zc::none;
@@ -9543,9 +9585,44 @@ bool buildTaskIntrinsicFacts(const BodyCheckingInput& input,
       continue;
     }
     const ast::NodeId node = requirement.node;
-    if (!tree.contains(node) || tree.node(node).kind != ast::SyntaxKind::CallExpression) {
-      return false;
+    if (!tree.contains(node)) { return false; }
+
+    // RFC 0060 R2: a keyword `spawn f(a)` is keyed on the SpawnExpression node.
+    // Its one-argument inner call supplies the entry function and the i64
+    // argument; the task_spawn intrinsic DefId comes from the session role
+    // registry rather than a user-visible intrinsic call node.
+    if (tree.node(node).kind == ast::SyntaxKind::SpawnExpression) {
+      if (requirement.group != checked::CheckedFactGroup::Spawn) { return false; }
+      if (input.intrinsicRoleRegistry == nullptr) { return false; }
+      const auto intrinsicDefId =
+          input.intrinsicRoleRegistry->ownerOf(ast::CoreIntrinsicRole::TaskSpawn);
+      if (intrinsicDefId == zc::none) { return false; }
+      const auto innerCallNode = callFormSpawnInnerCall(tree, node);
+      if (innerCallNode == zc::none) { return false; }
+      const auto& innerCall = tree.node(ZC_ASSERT_NONNULL(innerCallNode));
+      const ast::NodeId innerCallee(innerCall.payload.words[ast::kCallExpressionCalleeWord]);
+      const auto entryDef = resolvedDefinition(boundModule.bindings(), innerCallee);
+      if (entryDef == zc::none) { return false; }
+      const ast::NodeList innerArgs{innerCall.payload.words[ast::kCallExpressionArgsFirstWord],
+                                    innerCall.payload.words[ast::kCallExpressionArgsSizeWord]};
+      if (!tree.contains(innerArgs) || tree.list(innerArgs).size() != 1) { return false; }
+      const ast::NodeId valueArg = tree.list(innerArgs)[0];
+      const auto handleType = nodeType(node);
+      const auto valueType = nodeType(valueArg);
+      auto span = parsedModule.spanFor(tree.node(node).range);
+      if (handleType == zc::none || valueType == zc::none || span == zc::none ||
+          !isI64Type(input.semanticTypes, ZC_ASSERT_NONNULL(valueType))) {
+        return false;
+      }
+      taskSpawns.add(checked::TaskSpawnFactMap::Entry{
+          node,
+          checked::TaskSpawnFact{node, ZC_ASSERT_NONNULL(entryDef), valueArg,
+                                 ZC_ASSERT_NONNULL(handleType), zc::mv(ZC_ASSERT_NONNULL(span))},
+          zc::Array<uint8_t>()});
+      continue;
     }
+
+    if (tree.node(node).kind != ast::SyntaxKind::CallExpression) { return false; }
     const auto& call = tree.node(node);
     const ast::NodeId calleeNode(call.payload.words[ast::kCallExpressionCalleeWord]);
     const auto callee = resolvedDefinition(boundModule.bindings(), calleeNode);
@@ -10291,6 +10368,16 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
     }
     ZC_IF_SOME(sourceSpan, span) {
       checked::CheckedNodeKey key{static_cast<uint32_t>(syntax.kind), ordinal, sourceSpan.clone()};
+      // RFC 0060 R2: an admitted keyword spawn (`spawn f(a)`) is owned by the
+      // dedicated task fact path rather than the generic production-site flow.
+      // Record its NodeType and Spawn requirements and skip the production site
+      // so it cannot drain as an unsupported construct. The inner call and its
+      // operands are still traversed and admitted through their own nodes.
+      if (callFormSpawnInnerCall(tree, node) != zc::none) {
+        addNodeRequirement(nodeRequirements, CheckedFactGroup::NodeType, node, key);
+        addNodeRequirement(nodeRequirements, CheckedFactGroup::Spawn, node, key);
+        return;
+      }
       if (isExpression(syntax.kind)) {
         // A for-in collection ArrayLiteral has no declared type; its element
         // types are produced by the scalar-literal pre-pass and the for-in
@@ -11259,6 +11346,21 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
     zc::Vector<identity::SemanticTypeId> arguments;
   };
   zc::Vector<PendingGenericCall> pendingGenericCalls;
+  // Pre-pass: produce the NodeType (task handle type) on admitted keyword spawn
+  // nodes. Such a node has no generic production site; its type is the declared
+  // type of the owning let binding. This satisfies the NodeType requirement the
+  // inventory adds, and buildTaskIntrinsicFacts reads it as the handle type.
+  ast::visitTreePreOrder(
+      input.boundModule.tree(), input.boundModule.tree().root(),
+      [&](ast::NodeId spawnNode, const ast::Node&) {
+        if (callFormSpawnInnerCall(input.boundModule.tree(), spawnNode) == zc::none) { return; }
+        if (factEntry(nodeTypes.asPtr(), spawnNode) != zc::none) { return; }
+        auto handleType = ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
+                                                            input.semanticTypes, spawnNode);
+        if (handleType == zc::none) { return; }
+        nodeTypes.add(checked::NodeTypeMap::Entry{spawnNode, ZC_ASSERT_NONNULL(handleType),
+                                                  zc::Array<uint8_t>()});
+      });
   // Pre-pass: produce NodeType facts on IdentifierPattern nodes inside
   // tuple-variant EnumPattern arms. The main production loop resolves
   // IdentifierReference sites through ownerLocalReferenceType, which reads
