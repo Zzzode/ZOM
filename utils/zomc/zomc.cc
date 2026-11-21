@@ -1674,6 +1674,32 @@ private:
       } else if (functions.size() == 1) {
         lir = lowerStandaloneFunction(functions[0]);
       } else if (functions.size() == 2) {
+        // RFC 0066 G4-4: a two-block task-spawn caller whose entry block ends in
+        // a TaskSpawn terminator, paired with the entry thunk function. Detect
+        // the unique TaskSpawn caller before the direct-call classification.
+        // lowerTaskSpawnModule self-validates every shape constraint (two
+        // blocks, Source thunk identity, constant or unprojected-place i64
+        // argument, Return continuation) and returns none for anything else, so
+        // a decline leaves `lir` unset for the call ladders below.
+        {
+          zc::Maybe<size_t> spawnCallerIndex;
+          for (size_t index = 0; index < functions.size(); ++index) {
+            const auto& spawnCandidate = functions[index];
+            if (!spawnCandidate.blocks.empty() &&
+                spawnCandidate.blocks[0].terminator.kind() == mir::MirTerminatorKind::TaskSpawn) {
+              if (spawnCallerIndex != zc::none) {
+                spawnCallerIndex = zc::none;
+                break;
+              }
+              spawnCallerIndex = index;
+            }
+          }
+          ZC_IF_SOME(spawnCaller, spawnCallerIndex) {
+            const size_t thunkIndex = spawnCaller == 0 ? 1 : 0;
+            lir = lir::MirToLirLowering::lowerTaskSpawnModule(functions[spawnCaller],
+                                                              functions[thunkIndex], types);
+          }
+        }
         // Two functions: identify the unique direct-call caller/callee pair by
         // block count. The caller is a `Function` with two blocks (entry Call,
         // continuation Return); the callee is a Method with one block (the
@@ -1728,8 +1754,12 @@ private:
         }
         ZC_IF_SOME(caller, callerIndex) {
           ZC_IF_SOME(callee, calleeIndex) {
-            lir =
-                lir::MirToLirLowering::lowerCallModule(functions[caller], functions[callee], types);
+            // Guarded like every later ladder entry so a module already lowered
+            // by the TaskSpawn arm above is never replaced by a none result.
+            if (lir == zc::none) {
+              lir = lir::MirToLirLowering::lowerCallModule(functions[caller], functions[callee],
+                                                           types);
+            }
             if (lir == zc::none) {
               lir = lir::MirToLirLowering::lowerCallModuleWithArgument(functions[caller],
                                                                        functions[callee], types);
