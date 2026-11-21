@@ -943,6 +943,198 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
       size_t rootSlot = 0;
       FunctionReturnShape shape = zc::mv(bodyShape).orDefault(FunctionReturnShape{});
       ZC_IF_SOME(index, rootPosition) { rootSlot = index; }
+      // RFC 0060 R2 W6: the combined keyword-spawn plus method-join caller.
+      // One owner carries both a TaskSpawn fact and a TaskJoin fact; the join
+      // consumes the spawn handle owner local and the trailing return reads the
+      // answer local. Detection is fact-driven and runs before the single-task
+      // branch so a combined owner never routes through the one-local shape.
+      {
+        const auto combinedMaybe =
+            ownedCombinedTaskCallNodes(tree, bound.definitions(), facts, definition.definition);
+        if (combinedMaybe != zc::none) {
+          const auto combinedNodes = ZC_ASSERT_NONNULL(combinedMaybe);
+          const auto combinedSpawnSlot = factIndex(facts.taskSpawns(), combinedNodes.spawn);
+          const auto combinedJoinSlot = factIndex(facts.taskJoins(), combinedNodes.join);
+          const auto combinedSpawnPattern =
+              letPatternForInitializer(tree, shape.body, combinedNodes.spawn);
+          const auto combinedJoinPattern =
+              letPatternForInitializer(tree, shape.body, combinedNodes.join);
+          if (combinedSpawnSlot != zc::none && combinedJoinSlot != zc::none &&
+              combinedSpawnPattern != zc::none && combinedJoinPattern != zc::none) {
+            loweredTaskCalls.add(combinedNodes.spawn);
+            loweredTaskCalls.add(combinedNodes.join);
+            const auto rejectCombined = [&]() {
+              return rejectHirCapability<HirModuleCandidate>(
+                  definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
+                  definition.source.clone());
+            };
+            if (!signaturePtr->payload.variant().is<checker::signature::CallableSignature>()) {
+              return rejectCombined();
+            }
+            const auto& combinedCallable =
+                signaturePtr->payload.variant().get<checker::signature::CallableSignature>();
+            if (!signaturePtr->scope.variant()
+                     .is<checker::signature::ModuleDefinitionSignatureScope>() ||
+                signaturePtr->definitionKind != identity::DefinitionKind::Function ||
+                combinedCallable.receiver != zc::none || combinedCallable.raises != zc::none ||
+                combinedCallable.abi != zc::none) {
+              return rejectCombined();
+            }
+            const auto& root = signatures.roots[rootSlot];
+            auto combinedVisibility = visibility(root.visibility);
+            auto combinedLinkage = linkage(combinedCallable);
+            if (combinedVisibility == zc::none || combinedLinkage == zc::none ||
+                root.canonicalDefinition != definition.definition || root.sourceModule != module ||
+                !sameSpan(signaturePtr->declarationSpan, definition.source)) {
+              return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                   ir::IrFailureKind::InvalidFact, module,
+                                                   registries, ordinal + 2);
+            }
+            const auto& spawnFact =
+                facts.taskSpawns().entries()[ZC_ASSERT_NONNULL(combinedSpawnSlot)].value;
+            const auto& joinFact =
+                facts.taskJoins().entries()[ZC_ASSERT_NONNULL(combinedJoinSlot)].value;
+            // The admitted slice accepts only the owner-local i64 spawn
+            // argument: the seed let binding and its literal are recovered from
+            // the AST exactly like the standalone owner-local spawn shape.
+            const auto argumentParamId =
+                resolvedCallableParameter(bound.bindings(), spawnFact.argumentNode);
+            const auto argumentOwnerBinding =
+                resolvedOwnerLocal(bound.bindings(), spawnFact.argumentNode);
+            const auto argumentLiteralSlot = factIndex(facts.literals(), spawnFact.argumentNode);
+            if (argumentParamId != zc::none || argumentOwnerBinding == zc::none ||
+                argumentLiteralSlot != zc::none) {
+              return rejectCombined();
+            }
+            const ast::NodeList combinedBodyStatements{
+                tree.node(shape.body).payload.words[ast::kBlockStmtStmtsFirstWord],
+                tree.node(shape.body).payload.words[ast::kBlockStmtStmtsSizeWord]};
+            if (!tree.contains(combinedBodyStatements)) { return rejectCombined(); }
+            zc::Maybe<ast::NodeId> seedDeclarator;
+            for (const ast::NodeId statementNode : tree.list(combinedBodyStatements)) {
+              auto declaratorMaybe = localDeclarator(tree, statementNode);
+              if (declaratorMaybe == zc::none) { continue; }
+              const ast::NodeId declaratorNode = ZC_ASSERT_NONNULL(declaratorMaybe);
+              const ast::NodeId patternNode(
+                  tree.node(declaratorNode).payload.words[ast::kVariableDeclaratorPatternWord]);
+              if (tree.contains(patternNode) &&
+                  ownerLocalBindingForPattern(bound.definitions(), patternNode, tree) ==
+                      argumentOwnerBinding) {
+                seedDeclarator = declaratorNode;
+                break;
+              }
+            }
+            if (seedDeclarator == zc::none) { return rejectCombined(); }
+            const ast::NodeId seedPatternNode(
+                tree.node(ZC_ASSERT_NONNULL(seedDeclarator))
+                    .payload.words[ast::kVariableDeclaratorPatternWord]);
+            const ast::NodeId seedInitNode(tree.node(ZC_ASSERT_NONNULL(seedDeclarator))
+                                               .payload.words[ast::kVariableDeclaratorInitWord]);
+            const auto seedLiteralSlot = factIndex(facts.literals(), seedInitNode);
+            if (seedLiteralSlot == zc::none) { return rejectCombined(); }
+            const auto& seedLiteral =
+                facts.literals().entries()[ZC_ASSERT_NONNULL(seedLiteralSlot)].value;
+            // The keyword spawn and the method-form join intrinsic are both
+            // resolved from the session role registry; neither has a call fact.
+            if (intrinsicRoleRegistry == nullptr) {
+              return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                   ir::IrFailureKind::InvalidFact, module,
+                                                   registries, ordinal + 2);
+            }
+            const auto spawnCallee =
+                intrinsicRoleRegistry->ownerOf(ast::CoreIntrinsicRole::TaskSpawn);
+            const auto joinCallee =
+                intrinsicRoleRegistry->ownerOf(ast::CoreIntrinsicRole::TaskJoin);
+            if (spawnCallee == zc::none || joinCallee == zc::none) {
+              return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                   ir::IrFailureKind::InvalidFact, module,
+                                                   registries, ordinal + 2);
+            }
+            auto combinedBodySpan = bound.parsedModule().spanFor(tree.node(shape.body).range);
+            auto combinedReturnSpan =
+                bound.parsedModule().spanFor(tree.node(shape.returnStatement).range);
+            auto combinedValueSpan = bound.parsedModule().spanFor(tree.node(shape.value).range);
+            auto spawnPatternSpan = bound.parsedModule().spanFor(
+                tree.node(ZC_ASSERT_NONNULL(combinedSpawnPattern)).range);
+            auto spawnInitSpan = bound.parsedModule().spanFor(tree.node(combinedNodes.spawn).range);
+            auto joinPatternSpan = bound.parsedModule().spanFor(
+                tree.node(ZC_ASSERT_NONNULL(combinedJoinPattern)).range);
+            auto joinInitSpan = bound.parsedModule().spanFor(tree.node(combinedNodes.join).range);
+            auto seedPatternSpan = bound.parsedModule().spanFor(tree.node(seedPatternNode).range);
+            auto seedInitSpan = bound.parsedModule().spanFor(tree.node(seedInitNode).range);
+            auto argumentSpan =
+                bound.parsedModule().spanFor(tree.node(spawnFact.argumentNode).range);
+            if (combinedBodySpan == zc::none || combinedReturnSpan == zc::none ||
+                combinedValueSpan == zc::none || spawnPatternSpan == zc::none ||
+                spawnInitSpan == zc::none || joinPatternSpan == zc::none ||
+                joinInitSpan == zc::none || seedPatternSpan == zc::none ||
+                seedInitSpan == zc::none || argumentSpan == zc::none) {
+              return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                   ir::IrFailureKind::MissingRequiredFact, module,
+                                                   registries, ordinal + 2);
+            }
+            // Local numbering: seed 1, spawn handle 2, join answer 3.
+            HirLocalBinding seedLocal{HirNodeId(),
+                                      hirLocalId(1),
+                                      seedLiteral.type,
+                                      HirNodeId(),
+                                      ZC_ASSERT_NONNULL(seedPatternSpan).clone(),
+                                      ZC_ASSERT_NONNULL(seedInitSpan).clone()};
+            HirScalarLiteralExpression seedLiteralExpr{
+                HirNodeId(), seedLiteral.type, seedLiteral.literal.clone(), HirValueCategory::Value,
+                seedLiteral.sourceSpan.clone()};
+            HirLocalBinding handleLocal{HirNodeId(),
+                                        hirLocalId(2),
+                                        spawnFact.handleType,
+                                        HirNodeId(),
+                                        ZC_ASSERT_NONNULL(spawnPatternSpan).clone(),
+                                        ZC_ASSERT_NONNULL(spawnInitSpan).clone()};
+            HirLocalReferenceExpression spawnArgument{HirNodeId(), hirLocalId(1), seedLiteral.type,
+                                                      HirValueCategory::Place,
+                                                      ZC_ASSERT_NONNULL(argumentSpan).clone()};
+            HirTaskSpawnExpression spawnExpr{HirNodeId(),           ZC_ASSERT_NONNULL(spawnCallee),
+                                             spawnFact.entryCallee, HirNodeId(),
+                                             spawnFact.handleType,  spawnFact.sourceSpan.clone()};
+            HirLocalBinding answerLocal{HirNodeId(),
+                                        hirLocalId(3),
+                                        joinFact.resultType,
+                                        HirNodeId(),
+                                        ZC_ASSERT_NONNULL(joinPatternSpan).clone(),
+                                        ZC_ASSERT_NONNULL(joinInitSpan).clone()};
+            HirLocalReferenceExpression joinHandle{HirNodeId(), hirLocalId(2), spawnFact.handleType,
+                                                   HirValueCategory::Place,
+                                                   ZC_ASSERT_NONNULL(joinInitSpan).clone()};
+            HirTaskJoinExpression joinExpr{HirNodeId(), ZC_ASSERT_NONNULL(joinCallee), HirNodeId(),
+                                           joinFact.resultType, joinFact.sourceSpan.clone()};
+            HirLocalReferenceExpression answerReference{
+                HirNodeId(), hirLocalId(3), joinFact.resultType, HirValueCategory::Place,
+                ZC_ASSERT_NONNULL(combinedValueSpan).clone()};
+            CombinedTaskJoinPart joinPart{zc::mv(joinExpr), zc::mv(answerLocal), zc::mv(joinHandle),
+                                          zc::mv(answerReference)};
+            HirTaskSpawnExpression pendingSpawn{
+                HirNodeId(), ZC_ASSERT_NONNULL(spawnCallee), spawnFact.entryCallee,
+                HirNodeId(), spawnFact.handleType,           spawnFact.sourceSpan.clone()};
+            HirScalarLiteralExpression pendingReturned{
+                HirNodeId(), seedLiteral.type, seedLiteral.literal.clone(), HirValueCategory::Value,
+                ZC_ASSERT_NONNULL(combinedValueSpan).clone()};
+            zc::Vector<HirParameter> noParameters;
+            zc::Array<uint8_t> combinedOrderingKey = definition.key.encode();
+            pendingFunctions.add(PendingFunctionDeclaration{
+                definition.definition, definition.node, combinedCallable.success,
+                zc::mv(noParameters), zc::none, zc::mv(ZC_ASSERT_NONNULL(combinedVisibility)),
+                zc::mv(ZC_ASSERT_NONNULL(combinedLinkage)), definition.source.clone(),
+                ZC_ASSERT_NONNULL(combinedBodySpan).clone(),
+                ZC_ASSERT_NONNULL(combinedReturnSpan).clone(),
+                ZC_ASSERT_NONNULL(combinedValueSpan).clone(), zc::mv(combinedOrderingKey),
+                shape.body, shape.returnStatement, shape.value, zc::none,
+                TaskSpawnInitializerReturn{zc::mv(pendingSpawn), zc::mv(handleLocal), zc::none,
+                                           zc::none, zc::mv(spawnArgument), zc::mv(seedLocal),
+                                           zc::mv(seedLiteralExpr), zc::mv(pendingReturned),
+                                           zc::mv(joinPart)}});
+            continue;
+          }
+        }
+      }
       // RFC 0066 G4: a task intrinsic call admitted only as the initializer of
       // one local (`let h = __zom_task_spawn(..);` / `let a =
       // __zom_task_join(..);`). Detection is purely fact-driven and independent
@@ -1282,10 +1474,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               ZC_ASSERT_NONNULL(bodySpanMaybe).clone(), ZC_ASSERT_NONNULL(returnSpanMaybe).clone(),
               ZC_ASSERT_NONNULL(valueSpanMaybe).clone(), zc::mv(taskOrderingKey), shape.body,
               shape.returnStatement, shape.value, zc::none,
-              TaskSpawnInitializerReturn{zc::mv(spawnExpression), zc::mv(spawnLocal),
-                                         zc::mv(literalArgument), zc::mv(parameterArgument),
-                                         zc::mv(ownerLocalArgument), zc::mv(ownerLocalSeed),
-                                         zc::mv(ownerLocalSeedLiteral), zc::mv(spawnReturned)}});
+              TaskSpawnInitializerReturn{
+                  zc::mv(spawnExpression), zc::mv(spawnLocal), zc::mv(literalArgument),
+                  zc::mv(parameterArgument), zc::mv(ownerLocalArgument), zc::mv(ownerLocalSeed),
+                  zc::mv(ownerLocalSeedLiteral), zc::mv(spawnReturned), zc::none}});
           continue;
         }
       }
@@ -16726,7 +16918,11 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
     }
     if (value.shape.is<TaskSpawnInitializerReturn>()) {
       auto fnCtx = makeFnCtx();
-      lowerTaskSpawnInitializerFunction(zc::mv(value), fnCtx);
+      if (value.shape.get<TaskSpawnInitializerReturn>().joinPart != zc::none) {
+        lowerCombinedTaskSpawnJoinFunction(zc::mv(value), fnCtx);
+      } else {
+        lowerTaskSpawnInitializerFunction(zc::mv(value), fnCtx);
+      }
       continue;
     }
     if (value.shape.is<DiscardedReceiverCall>()) {

@@ -727,6 +727,12 @@ struct FunctionReturnShape final {
   // facts. Only bool-literal matches admit a guard; integer matches do not.
   bool hasMatchGuard = false;
   ast::NodeId matchGuard{};
+  // RFC 0060 R2 W6 combined spawn-join caller: a leading owner-local seed let,
+  // a keyword `spawn` handle let, a method-form `join` answer let, and a
+  // trailing local-reference return. The HIR builder's task branch owns the
+  // lowering; this flag only routes the otherwise-unclassified four-statement
+  // body through that branch with body/return/value populated.
+  bool isCombinedTaskSpawnJoin = false;
 };
 
 zc::Maybe<ast::NodeId> statementItem(const ast::Tree& tree, ast::NodeId statement);
@@ -782,6 +788,12 @@ SequentialLocalShape filterDeadSequentialBindings(const SequentialLocalShape& sh
 // references to earlier bindings. Returns none for every other body.
 zc::Maybe<LeadingLocalConditionalShape> leadingLocalConditionalShape(const ast::Tree& tree,
                                                                      ast::NodeId body);
+
+/// \brief Tree-only classifier for the four-statement combined keyword-spawn
+/// plus method-join caller (`let seed = <lit>; let h = spawn f(seed);
+/// let a = h.join(); return a;`). Returns none for every other body.
+zc::Maybe<FunctionReturnShape> combinedTaskSpawnJoinShape(const ast::Tree& tree, ast::NodeId body,
+                                                          const ast::NodeList& statements);
 
 zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
                                                    const ast::Node& function);

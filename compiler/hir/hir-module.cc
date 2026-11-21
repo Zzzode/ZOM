@@ -1368,6 +1368,135 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(
     // owned by this executable definition, matching the builder's rail.
     if (sourceShapeMaybe != zc::none) {
       const auto& verifyTree = bound.tree();
+      // RFC 0060 R2 W6: the combined keyword-spawn plus method-join caller.
+      // Its fixed twelve-node stride and three-local block differ from the
+      // single-task seven/nine-node shape, so it is verified first and consumes
+      // the whole function via `continue`. Detection is fact-driven through the
+      // same shared helper the builder uses.
+      {
+        const auto combinedMaybe =
+            detail::ownedCombinedTaskCallNodes(verifyTree, definitions, facts, function.definition);
+        if (combinedMaybe != zc::none) {
+          const auto combinedNodes = ZC_ASSERT_NONNULL(combinedMaybe);
+          const auto combinedSpawnSlot = factIndex(facts.taskSpawns(), combinedNodes.spawn);
+          const auto combinedJoinSlot = factIndex(facts.taskJoins(), combinedNodes.join);
+          const auto combinedSpawnPattern = letPatternForInitializer(
+              verifyTree, ZC_ASSERT_NONNULL(sourceShapeMaybe).body, combinedNodes.spawn);
+          const auto combinedJoinPattern = letPatternForInitializer(
+              verifyTree, ZC_ASSERT_NONNULL(sourceShapeMaybe).body, combinedNodes.join);
+          if (combinedSpawnSlot != zc::none && combinedJoinSlot != zc::none &&
+              combinedSpawnPattern != zc::none && combinedJoinPattern != zc::none) {
+            const auto& spawnFact =
+                facts.taskSpawns().entries()[ZC_ASSERT_NONNULL(combinedSpawnSlot)].value;
+            const auto& joinFact =
+                facts.taskJoins().entries()[ZC_ASSERT_NONNULL(combinedJoinSlot)].value;
+            const auto rejectCombined = [&]() {
+              return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                                  ir::IrFailureKind::InvalidFact, module,
+                                                  registries, index + 1);
+            };
+            if (intrinsicRoleRegistry == nullptr) { return rejectCombined(); }
+            const auto expectedSpawnCallee =
+                intrinsicRoleRegistry->ownerOf(ast::CoreIntrinsicRole::TaskSpawn);
+            const auto expectedJoinCallee =
+                intrinsicRoleRegistry->ownerOf(ast::CoreIntrinsicRole::TaskJoin);
+            if (expectedSpawnCallee == zc::none || expectedJoinCallee == zc::none) {
+              return rejectCombined();
+            }
+            // Twelve-node stride ids: function F, block F+1, seed local F+2,
+            // seed literal F+3, handle local F+4, spawn F+5, spawn argument F+6,
+            // answer local F+7, join F+8, join handle F+9, return F+10, answer
+            // reference F+11.
+            const HirNodeId functionId = hirId(expectedFunction);
+            const HirNodeId blockId = hirId(expectedFunction + 1);
+            const HirNodeId seedLocalId = hirId(expectedFunction + 2);
+            const HirNodeId seedLiteralId = hirId(expectedFunction + 3);
+            const HirNodeId handleLocalId = hirId(expectedFunction + 4);
+            const HirNodeId spawnId = hirId(expectedFunction + 5);
+            const HirNodeId spawnArgumentId = hirId(expectedFunction + 6);
+            const HirNodeId answerLocalId = hirId(expectedFunction + 7);
+            const HirNodeId joinId = hirId(expectedFunction + 8);
+            const HirNodeId joinHandleId = hirId(expectedFunction + 9);
+            const HirNodeId returnId = hirId(expectedFunction + 10);
+            const HirNodeId answerReferenceId = hirId(expectedFunction + 11);
+
+            const HirLocalBinding* seedLocal = nullptr;
+            const HirLocalBinding* handleLocal = nullptr;
+            const HirLocalBinding* answerLocal = nullptr;
+            for (const auto& candidate : candidate.impl->locals) {
+              if (candidate.node == seedLocalId) { seedLocal = &candidate; }
+              if (candidate.node == handleLocalId) { handleLocal = &candidate; }
+              if (candidate.node == answerLocalId) { answerLocal = &candidate; }
+            }
+            const HirReturnStatement* combinedReturn = nullptr;
+            for (const auto& candidate : candidate.impl->returns) {
+              if (candidate.node == returnId) { combinedReturn = &candidate; }
+            }
+            const HirTaskSpawnExpression* spawnRecord = nullptr;
+            for (const auto& candidate : candidate.impl->taskSpawns) {
+              if (candidate.node == spawnId) { spawnRecord = &candidate; }
+            }
+            const HirTaskJoinExpression* joinRecord = nullptr;
+            for (const auto& candidate : candidate.impl->taskJoins) {
+              if (candidate.node == joinId) { joinRecord = &candidate; }
+            }
+            const HirScalarLiteralExpression* seedLiteralRecord = nullptr;
+            for (const auto& candidate : candidate.impl->expressions) {
+              if (candidate.node == seedLiteralId) { seedLiteralRecord = &candidate; }
+            }
+            const HirLocalReferenceExpression* spawnArgumentRecord = nullptr;
+            const HirLocalReferenceExpression* joinHandleRecord = nullptr;
+            const HirLocalReferenceExpression* answerReferenceRecord = nullptr;
+            for (const auto& localReference : candidate.impl->localReferences) {
+              if (localReference.node == spawnArgumentId) { spawnArgumentRecord = &localReference; }
+              if (localReference.node == joinHandleId) { joinHandleRecord = &localReference; }
+              if (localReference.node == answerReferenceId) {
+                answerReferenceRecord = &localReference;
+              }
+            }
+            const auto spawnArgumentTypeSlot = factIndex(facts.nodeTypes(), spawnFact.argumentNode);
+            if (seedLocal == nullptr || handleLocal == nullptr || answerLocal == nullptr ||
+                combinedReturn == nullptr || spawnRecord == nullptr || joinRecord == nullptr ||
+                seedLiteralRecord == nullptr || spawnArgumentRecord == nullptr ||
+                joinHandleRecord == nullptr || answerReferenceRecord == nullptr ||
+                spawnArgumentTypeSlot == zc::none) {
+              return rejectCombined();
+            }
+            const auto spawnArgumentType =
+                facts.nodeTypes().entries()[ZC_ASSERT_NONNULL(spawnArgumentTypeSlot)].value;
+            if (function.node != functionId || block.node != blockId || function.body != blockId ||
+                block.statements.size() != 4 || block.statements[0] != seedLocalId ||
+                block.statements[1] != handleLocalId || block.statements[2] != answerLocalId ||
+                block.statements[3] != returnId || seedLocal->local != hirLocalId(1) ||
+                seedLocal->initializer != seedLiteralId || handleLocal->local != hirLocalId(2) ||
+                handleLocal->initializer != spawnId || answerLocal->local != hirLocalId(3) ||
+                answerLocal->initializer != joinId || combinedReturn->value != answerReferenceId ||
+                combinedReturn->resultType != function.resultType ||
+                spawnRecord->callee != ZC_ASSERT_NONNULL(expectedSpawnCallee) ||
+                spawnRecord->entryCallee != spawnFact.entryCallee ||
+                spawnRecord->argument != spawnArgumentId ||
+                spawnRecord->resultType != spawnFact.handleType ||
+                joinRecord->callee != ZC_ASSERT_NONNULL(expectedJoinCallee) ||
+                joinRecord->handle != joinHandleId ||
+                joinRecord->resultType != joinFact.resultType ||
+                spawnArgumentRecord->local != hirLocalId(1) ||
+                spawnArgumentRecord->type != spawnArgumentType ||
+                joinHandleRecord->local != hirLocalId(2) ||
+                joinHandleRecord->type != spawnFact.handleType ||
+                answerReferenceRecord->local != hirLocalId(3) ||
+                answerReferenceRecord->type != joinFact.resultType ||
+                seedLiteralRecord->type != spawnArgumentType) {
+              return rejectCombined();
+            }
+            if (!sameSpan(spawnRecord->sourceSpan, spawnFact.sourceSpan) ||
+                !sameSpan(joinRecord->sourceSpan, joinFact.sourceSpan)) {
+              return rejectCombined();
+            }
+            nextFunction += 12;
+            continue;
+          }
+        }
+      }
       const ast::NodeId taskInitializerNode =
           detail::ownedTaskCallNode(verifyTree, definitions, facts, function.definition);
       const auto verifierJoinSlot = factIndex(facts.taskJoins(), taskInitializerNode);
