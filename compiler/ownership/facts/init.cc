@@ -364,6 +364,18 @@ bool hasCompleteInitializationPlans(const mir::MirFunction& function,
       const MirEventKey initialization{
           MirLocation{function.owner, MirPoint::edge(block.id, 0, call.normalTarget)}, 0};
       if (!hasInitializationPlan(overlay, initialization, call.destination)) return false;
+    } else if (block.terminator.kind() == mir::MirTerminatorKind::TaskSpawn) {
+      ++expectedPlans;
+      const auto& spawn = block.terminator.taskSpawnValue();
+      const MirEventKey initialization{
+          MirLocation{function.owner, MirPoint::edge(block.id, 0, spawn.normalTarget)}, 0};
+      if (!hasInitializationPlan(overlay, initialization, spawn.destination)) return false;
+    } else if (block.terminator.kind() == mir::MirTerminatorKind::TaskJoin) {
+      ++expectedPlans;
+      const auto& join = block.terminator.taskJoinValue();
+      const MirEventKey initialization{
+          MirLocation{function.owner, MirPoint::edge(block.id, 0, join.normalTarget)}, 0};
+      if (!hasInitializationPlan(overlay, initialization, join.destination)) return false;
     }
   }
   return overlay.logicalDropPlans.size() == expectedPlans;
@@ -670,6 +682,14 @@ zc::Vector<mir::MirBlockId> terminatorSuccessors(const mir::MirTerminator& termi
   }
   if (terminator.kind() == mir::MirTerminatorKind::CodePointerCall) {
     successors.add(terminator.codePointerCallValue().normalTarget);
+    return successors;
+  }
+  if (terminator.kind() == mir::MirTerminatorKind::TaskSpawn) {
+    successors.add(terminator.taskSpawnValue().normalTarget);
+    return successors;
+  }
+  if (terminator.kind() == mir::MirTerminatorKind::TaskJoin) {
+    successors.add(terminator.taskJoinValue().normalTarget);
     return successors;
   }
   if (terminator.kind() == mir::MirTerminatorKind::Goto) {
