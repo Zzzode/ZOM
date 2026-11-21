@@ -564,17 +564,26 @@ zc::Maybe<MirFunction> buildRecursiveFunction(const VerifiedHirModule& hirModule
         if (task.kind == PendingTask::Kind::Spawn) {
           const auto* spawn = findRecord(hirModule.taskSpawns(), task.taskNode);
           if (spawn == nullptr) return zc::none;
-          // The i64 spawn argument is either a parameter reference (a Copy
-          // place-use) or a scalar literal constant. The LIR task-spawn slice
-          // admits both; a projected or otherwise unsupported place fails
-          // closed through the lowerer returning none.
+          // The i64 spawn argument is a parameter reference, an owner-local
+          // reference (a Copy/Move place-use), or a scalar literal constant.
+          // The LIR task-spawn slice admits every place form; a projected or
+          // otherwise unsupported place fails closed through the lowerer
+          // returning none.
           zc::Maybe<MirOperand> argumentOperand;
           const auto* paramArgument = findRecord(hirModule.parameterReferences(), spawn->argument);
+          const auto* localArgument = findRecord(hirModule.localReferences(), spawn->argument);
           if (paramArgument != nullptr) {
             if (copyMarker == zc::none) { return zc::none; }
             argumentOperand =
                 lowerParameterReference(*paramArgument, declaration, isMethod, paramArgument->type,
                                         proofs, ZC_ASSERT_NONNULL(copyMarker));
+          } else if (localArgument != nullptr) {
+            if (copyMarker == zc::none) { return zc::none; }
+            auto sourceLocal = findUserLocal(localArgument->local);
+            if (sourceLocal == zc::none) { return zc::none; }
+            argumentOperand =
+                lowerLocalReference(*localArgument, ZC_ASSERT_NONNULL(sourceLocal),
+                                    localArgument->type, proofs, ZC_ASSERT_NONNULL(copyMarker));
           } else {
             const auto* argument = findRecord(hirModule.expressions(), spawn->argument);
             if (argument == nullptr) { return zc::none; }
