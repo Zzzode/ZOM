@@ -144,3 +144,88 @@ target.
   caller. The `!Copy`/Move consumption of an unjoined `Task<i64>` handle must be
   checked before choosing the spawn-only form; this is the first verification
   step of the implementation, not assumed here.
+
+## Revision 2026-11-21: deeper binder evidence reverses the Option A/B ranking
+
+The original decision chose Option A (parser desugar to a synthesized
+`__zom_task_spawn` name plus a binder role-resolution hook). Implementing W4
+first and then tracing the binder name-resolution pipeline in depth produced
+new evidence that was not available when the record was written:
+
+1. The red fixture fails entirely in the **checker**, not the binder. Both
+   diagnostics on `spawn compute(seed)` are checker-stage
+   (`ZOM4095 ConcurrencySemanticsUnavailable`,
+   `ZOM4098 ExpressionStatementSemanticsUnavailable`). The binder already
+   succeeds because the only names the expression mentions, `compute` and
+   `seed`, are same-module locals it binds normally. No private cross-package
+   name is ever required to bind.
+2. Every cross-package name the binder can produce is gated on export
+   visibility. `MaterializedExportSurfaceVerifier` rejects any import whose
+   target is absent from the dependency export surface, and the checker's
+   imported-signature view only admits `ExplicitImport`, `NamespaceImport`, or
+   `Prelude` origins, each carrying authorization records. There is **no
+   existing channel** through which a non-exported core definition is visible to
+   a user package. Making the non-exported `__zom_task_spawn` bindable in the
+   binder therefore requires opening a deliberate hole in the name-visibility
+   security invariant and threading a synthetic binding through the surface,
+   graph, metadata, and stable-codec layers plus their verifiers. The original
+   "lower migration debt" rationale for Option A does not survive this finding.
+3. The intrinsic role already crosses packages as signature metadata in the
+   canonical overload header (`Maybe<CoreIntrinsicRole> intrinsicRole`), which
+   is distinct from name binding: it is compiler metadata, not a user-visible
+   name.
+4. The session already owns the exact mechanism this needs.
+   `compiler-session.cc:3193-3196` constructs one session-scoped
+   `checker::signature::IntrinsicRoleRegistry` shared by every module build;
+   when the core task module is built it occupies `TaskSpawn -> core DefId`, so
+   by the time a user package is built the registry already holds the mapping.
+   It is currently a function-local with only an `occupy` writer and no reader,
+   and the role is also persisted on each `CallableSignature`. Promoting it to a
+   session member and adding a role reader reaches the intrinsic `DefId`
+   without touching name visibility, the export-surface verifier, the
+   imported-signature authorization origins, or any stable binding codec. This
+   is the intended use of a table whose documented purpose is cross-module
+   unique intrinsic ownership, not a security hole.
+
+### Revised option B (now recommended): handle SpawnExpression in the checker
+
+Keep the existing `SpawnExpression` node; do not desugar in the parser and do
+not synthesize any `__zom_` name in a user module.
+
+- Parser/lexer/binder: unchanged. The binder keeps binding only the same-module
+  entry function and argument identifiers, which it already does. No
+  `__zom_` lexical reservation is needed because the user can never write that
+  name and the compiler never emits it into a user module.
+- Session: promote `IntrinsicRoleRegistry` to a session member, add a
+  role-to-DefId reader, and pass a read view to the body checker and HIR
+  builder (both run inside the session pipeline).
+- Checker: on encountering a zero-modifier call-form `SpawnExpression`, read
+  the inner one-argument call `f(a)`, resolve the entry `DefId` from the
+  existing binding of `f`, read the `TaskSpawn` intrinsic `DefId` from the role
+  registry, and publish the same `TaskSpawnFact` the two-argument
+  intrinsic-call path publishes, taking the intrinsic callee from the registry
+  rather than a call fact.
+- HIR: add a `SpawnExpression` entry to the task branch that builds the existing
+  `HirTaskSpawnExpression`/`TaskSpawnInitializerReturn` records from the task
+  fact and the role registry, reusing the W4 literal/parameter/owner-local
+  argument machinery. MIR and LIR are unchanged.
+
+Cost relative to Option A: a parallel checker/HIR reading path over
+`SpawnExpression`, confined to the task rail, plus the small registry
+promotion. Benefit relative to Option A: the binder name-visibility security
+boundary, the stable binding codec, the export-surface verifier, and the
+imported-signature authorization are all untouched, and the private intrinsic
+name never enters a user module's name space — which satisfies the "users never
+write `__zom_`" external contract more strongly than Option A, while removing
+the parser/lexer/spec work and any visibility-invariant exemption. The
+observable behavior (what the user writes and what the program does) is
+identical.
+
+This revision is raised as a decision fork because it reverses the
+binder-direction recommendation Tech Lead accepted in message TL 623, whose
+premise (a desugared name the binder must resolve) does not hold under the
+revised approach, and because the session-scoped role registry (finding 4) was
+not known when either the original record or TL 623 was written. The two
+options are otherwise comparable in size; B is selected on the narrower security
+footprint and reuse of an existing purpose-built registry.
+
