@@ -89,6 +89,24 @@ bool isScalarLiteral(ast::SyntaxKind kind) noexcept {
 
 zc::Maybe<ast::NodeId> statementItem(const ast::Tree& tree, ast::NodeId statement);
 
+// RFC 0060 R2: the only spawn surface admitted into lowering is a
+// zero-modifier, no-priority call form (`spawn f(a)`). Block, detached,
+// blocking, and priority-qualified spawns stay on the existing concurrency
+// rejection. This is a purely structural gate; entry identity, argument type,
+// and the intrinsic role are validated (and still fail-closed) in the body
+// checker and HIR stages.
+bool isAdmittedCallFormSpawn(const ast::Tree& tree, const ast::Node& spawn) {
+  const uint32_t modFlags = spawn.payload.words[ast::kSpawnExpressionModFlagsWord];
+  const uint32_t priority = spawn.payload.words[ast::kSpawnExpressionPriorityWord];
+  if (modFlags != 0 || priority != 0) { return false; }
+  const ast::NodeId body(spawn.payload.words[ast::kSpawnExpressionBodyWord]);
+  if (!tree.contains(body) || tree.node(body).kind != ast::SyntaxKind::ExpressionStatement) {
+    return false;
+  }
+  const ast::NodeId inner(tree.node(body).payload.words[ast::kExpressionStatementExpressionWord]);
+  return tree.contains(inner) && tree.node(inner).kind == ast::SyntaxKind::CallExpression;
+}
+
 bool isAdmittedExpressionStatement(const ast::Tree& tree, const ast::Node& statement) {
   const ast::NodeId expression(statement.payload.words[ast::kExpressionStatementExpressionWord]);
   if (!tree.contains(expression)) { return false; }
@@ -1075,7 +1093,9 @@ SurfaceAdmissionResult SurfaceAdmissionBuilder::admit(
     bool rejected = false;
     if (syntax.kind == ast::SyntaxKind::SpawnExpression) {
       kind = SurfaceSyntaxKind::Spawn;
-      rejected = true;
+      // Admit only the zero-modifier call form; every other spawn surface
+      // (block/detached/blocking/priority) keeps the concurrency rejection.
+      rejected = !isAdmittedCallFormSpawn(boundModule.tree(), syntax);
     } else if (syntax.kind == ast::SyntaxKind::SuspendStatement) {
       kind = SurfaceSyntaxKind::Suspend;
       rejected = true;
@@ -1125,6 +1145,14 @@ SurfaceAdmissionResult SurfaceAdmissionBuilder::admit(
       ZC_IF_SOME(value, span) {
         insertFailure(failures, SurfaceFailure{kind, value.clone(), ordinal});
       }
+    }
+    // An admitted call-form spawn owns its inner call statement; skip the
+    // subtree so the body ExpressionStatement is not separately rejected as an
+    // unsupported free-function call. The body checker still validates the
+    // full AST. Rejected spawns fall through and surface their inner nodes.
+    if (syntax.kind == ast::SyntaxKind::SpawnExpression &&
+        isAdmittedCallFormSpawn(boundModule.tree(), syntax)) {
+      return;
     }
     if (syntax.kind == ast::SyntaxKind::UnsafeBlockExpr) return;
     // A labeled statement wrapping an admitted loop: traverse into the loop
