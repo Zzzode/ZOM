@@ -1875,5 +1875,135 @@ ZC_TEST("Task spawn lowerer rejects a projected runtime argument") {
             zc::none);
 }
 
+// RFC 0060 W6: the combined spawn-join caller MIR. Local 1 is the i64 seed
+// initialized in the entry block, local 2 is the spawned handle, and local 3 is
+// the join answer. The three blocks chain TaskSpawn -> TaskJoin -> Return of
+// the answer slot, matching the production recursive MIR builder shape.
+mir::MirFunction combinedTaskSpawnJoinCallerMir(identity::DefId owner, identity::DefId thunkOwner,
+                                                identity::SemanticTypeId i64) {
+  zc::Vector<mir::MirSourceScope> scopes;
+  zc::Maybe<mir::MirSourceScopeId> noParent;
+  scopes.add(mir::MirSourceScope{mirScope(1), zc::mv(noParent), span()});
+  zc::Vector<mir::MirLocalDeclaration> locals;
+  locals.add(mir::MirLocalDeclaration{mirLocal(1), mir::MirLocalKind::UserLocal, i64, mirScope(1),
+                                      span()});
+  locals.add(mir::MirLocalDeclaration{mirLocal(2), mir::MirLocalKind::UserLocal, i64, mirScope(1),
+                                      span()});
+  locals.add(mir::MirLocalDeclaration{mirLocal(3), mir::MirLocalKind::UserLocal, i64, mirScope(1),
+                                      span()});
+  zc::Vector<mir::MirStatement> entryStatements;
+  entryStatements.add(mir::MirStatement::storageLive(mirLocal(1), span()));
+  entryStatements.add(mir::MirStatement::assign(
+      place(mirLocal(1), i64),
+      mir::MirRvalue::use(mir::MirOperand::constant(i64, integerConstant(21))),
+      mir::MirInitializationKind::Initialize, span()));
+  entryStatements.add(mir::MirStatement::storageLive(mirLocal(2), span()));
+  entryStatements.add(mir::MirStatement::storageLive(mirLocal(3), span()));
+  auto spawn = mir::MirTerminator::taskSpawn(mir::MirCallableIdentity::source(thunkOwner),
+                                             mir::MirOperand::copy(place(mirLocal(1), i64)),
+                                             place(mirLocal(2), i64), mirBlock(2), span());
+  zc::Vector<mir::MirBasicBlock> blocks;
+  blocks.add(mir::MirBasicBlock{mirBlock(1), mirScope(1), zc::mv(entryStatements), zc::mv(spawn)});
+  auto join = mir::MirTerminator::taskJoin(mir::MirOperand::move(place(mirLocal(2), i64)),
+                                           place(mirLocal(3), i64), mirBlock(3), span());
+  blocks.add(
+      mir::MirBasicBlock{mirBlock(2), mirScope(1), zc::Vector<mir::MirStatement>(), zc::mv(join)});
+  auto ret =
+      mir::MirTerminator::returnValue(mir::MirOperand::copy(place(mirLocal(3), i64)), span());
+  blocks.add(
+      mir::MirBasicBlock{mirBlock(3), mirScope(1), zc::Vector<mir::MirStatement>(), zc::mv(ret)});
+  return mir::MirFunction{owner,
+                          mir::MirFunctionKind::Function,
+                          identity::DefinitionKind::Function,
+                          i64,
+                          span(),
+                          zc::mv(scopes),
+                          zc::mv(locals),
+                          zc::mv(blocks)};
+}
+
+ZC_TEST("Combined spawn-join lowerer emits the spawn, join, and return blocks") {
+  TestSemanticTypeContext types;
+  const auto i64 = types.internPrimitive(type::semantic::PrimitiveKind::I64);
+  const auto callerOwner = testDefinition(0);
+  const auto thunkOwner = testDefinition(3);
+  auto caller = combinedTaskSpawnJoinCallerMir(callerOwner, thunkOwner, i64);
+  auto thunk = taskThunkMir(thunkOwner, i64);
+
+  auto lowered =
+      MirToLirLowering::lowerCombinedTaskSpawnJoinModule(caller, thunk, types.semanticTypes());
+  ZC_REQUIRE(lowered != zc::none);
+  const auto& module = ZC_REQUIRE_NONNULL(lowered);
+  ZC_REQUIRE(module.functions().size() == 2);
+
+  const auto& lirCaller = module.functions()[0];
+  // A parameter-free caller folds to the reserved runtime entry so the module
+  // is natively runnable.
+  ZC_EXPECT(lirCaller.symbolName() == "zom.module_init"_zc);
+  ZC_EXPECT(lirCaller.linkage() == FunctionLinkage::External);
+  ZC_REQUIRE(lirCaller.blocks().size() == 3);
+
+  // Block 1: the seed assign, then the synthesized thunk-address statement,
+  // then the runtime spawn extern call.
+  const auto& entry = lirCaller.blocks()[0];
+  ZC_REQUIRE(entry.statements().size() == 2);
+  ZC_EXPECT(entry.statements()[0].kind() == StatementKind::Assign);
+  ZC_EXPECT(entry.statements()[0].destinationOrdinal() == 1);
+  ZC_EXPECT(entry.statements()[1].kind() == StatementKind::FunctionSymbolAddr);
+  ZC_EXPECT(entry.statements()[1].destinationOrdinal() == 4);
+  ZC_EXPECT(entry.statements()[1].functionSymbolOrdinal() == 2);
+  const auto& spawnCall = entry.terminator();
+  ZC_EXPECT(spawnCall.kind() == TerminatorKind::ExternCall);
+  ZC_EXPECT(spawnCall.externSymbol() == "__zom_task_spawn"_zc);
+  ZC_REQUIRE(spawnCall.callArguments().size() == 2);
+  ZC_EXPECT(spawnCall.callArguments()[1].localOrdinal() == 1);
+  ZC_EXPECT(spawnCall.callDestinationOrdinal() == 2);
+  ZC_EXPECT(spawnCall.callNormalTarget().ordinal() == 2);
+
+  // Block 2: the moved handle feeds the runtime join entry, answering local 3.
+  const auto& joinBlock = lirCaller.blocks()[1];
+  ZC_EXPECT(joinBlock.statements().size() == 0);
+  const auto& joinCall = joinBlock.terminator();
+  ZC_EXPECT(joinCall.kind() == TerminatorKind::ExternCall);
+  ZC_EXPECT(joinCall.externSymbol() == "__zom_task_join"_zc);
+  ZC_REQUIRE(joinCall.callArguments().size() == 1);
+  ZC_EXPECT(joinCall.callArguments()[0].localOrdinal() == 2);
+  ZC_EXPECT(joinCall.callDestinationOrdinal() == 3);
+  ZC_EXPECT(joinCall.callNormalTarget().ordinal() == 3);
+
+  // Block 3: return the answer slot the join block initialized.
+  const auto& returnBlock = lirCaller.blocks()[2];
+  ZC_EXPECT(returnBlock.terminator().kind() == TerminatorKind::ReturnLocal);
+  ZC_EXPECT(returnBlock.terminator().returnLocalOrdinal() == 3);
+
+  // The synthesized thunk slot is the highest ordinal and carries a pointer.
+  ZC_REQUIRE(lirCaller.locals().size() == 4);
+  ZC_EXPECT(lirCaller.locals()[3].ordinal() == 4);
+  ZC_EXPECT(lirCaller.locals()[3].carrier().kind() == ValueTypeKind::Pointer);
+  ZC_EXPECT(module.functions()[1].linkage() == FunctionLinkage::Internal);
+
+  ZC_EXPECT(LirStructuralVerifier::verify(module) == zc::none);
+  auto presented = zc::heapArray<const mir::MirFunction*>(2);
+  presented[0] = &caller;
+  presented[1] = &thunk;
+  ZC_EXPECT(TranslationValidator::validate(presented.asPtr(), module, types.semanticTypes()) ==
+            zc::none);
+}
+
+ZC_TEST("Combined spawn-join lowerer rejects the standalone two-block spawn shape") {
+  TestSemanticTypeContext types;
+  const auto i64 = types.internPrimitive(type::semantic::PrimitiveKind::I64);
+  const auto callerOwner = testDefinition(0);
+  const auto thunkOwner = testDefinition(3);
+  auto standaloneCaller = taskSpawnCallerMir(callerOwner, thunkOwner, i64);
+  auto thunk = taskThunkMir(thunkOwner, i64);
+
+  // The combined lowerer admits exactly the three-block spawn-join-return
+  // chain; a two-block module fails closed rather than emitting a join-less
+  // module under the combined contract.
+  ZC_EXPECT(MirToLirLowering::lowerCombinedTaskSpawnJoinModule(standaloneCaller, thunk,
+                                                               types.semanticTypes()) == zc::none);
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::lir

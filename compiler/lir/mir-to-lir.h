@@ -721,6 +721,22 @@ public:
       const mir::MirFunction& caller, const mir::MirFunction& thunk,
       const type::SemanticTypeStore& semanticTypes);
 
+  /// \brief Lowers an RFC 0060 combined spawn-join caller and its entry thunk
+  /// to a two-function LIR module.
+  ///
+  /// The caller is the three-block shape `let seed; let handle = spawn
+  /// thunk(seed); let answer = handle.join(); return answer`. Block one
+  /// materializes the thunk address in the synthesized pointer slot and calls
+  /// `__zom_task_spawn`; block two calls `__zom_task_join` on the moved handle
+  /// and lands the i64 answer in its destination slot; block three returns that
+  /// slot. The thunk lowers as the second module function through the general
+  /// scalar translator. A parameter-free caller folds to `zom.module_init`, so
+  /// the module is natively runnable.
+  /// \return The two-function module, or none when outside the admitted shape.
+  ZC_NODISCARD static zc::Maybe<Module> lowerCombinedTaskSpawnJoinModule(
+      const mir::MirFunction& caller, const mir::MirFunction& thunk,
+      const type::SemanticTypeStore& semanticTypes);
+
   /// \brief Lowers a by-value aggregate call to a two-function LIR module.
   ///
   /// Admits the verified pair: a caller

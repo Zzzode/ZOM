@@ -1698,6 +1698,13 @@ private:
             const size_t thunkIndex = spawnCaller == 0 ? 1 : 0;
             lir = lir::MirToLirLowering::lowerTaskSpawnModule(functions[spawnCaller],
                                                               functions[thunkIndex], types);
+            // RFC 0060: the three-block combined spawn-join caller (spawn,
+            // join, return) has its own module-level lowerer; the standalone
+            // two-block shape above declines it on block count.
+            if (lir == zc::none) {
+              lir = lir::MirToLirLowering::lowerCombinedTaskSpawnJoinModule(
+                  functions[spawnCaller], functions[thunkIndex], types);
+            }
           }
         }
         // Two functions: identify the unique direct-call caller/callee pair by
