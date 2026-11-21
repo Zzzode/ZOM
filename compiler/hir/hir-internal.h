@@ -340,6 +340,20 @@ ast::NodeId ownedTaskCallNode(const ast::Tree& tree,
                               const checker::checked::VerifiedCheckedFacts& facts,
                               identity::DefId owner);
 
+/// \brief The two task nodes of the RFC 0060 R2 combined spawn-join caller:
+/// one keyword TaskSpawn fact and one method-form TaskJoin fact owned by the
+/// same executable definition. Both ids are invalid when the owner is not a
+/// combined caller; a single-task owner still routes through
+/// ownedTaskCallNode. Detection is fact-driven and shared by the builder and
+/// verifier so neither rail re-derives the shape from the generic classifier.
+struct CombinedTaskCallNodes final {
+  ast::NodeId spawn;
+  ast::NodeId join;
+};
+zc::Maybe<CombinedTaskCallNodes> ownedCombinedTaskCallNodes(
+    const ast::Tree& tree, const binder::ImmutableDefinitionInventory& definitions,
+    const checker::checked::VerifiedCheckedFacts& facts, identity::DefId owner);
+
 zc::Maybe<identity::DefId> resolvedDefinition(const binder::ImmutableBindingMetadata& bindings,
                                               ast::NodeId node);
 

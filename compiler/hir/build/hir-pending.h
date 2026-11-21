@@ -1075,6 +1075,18 @@ struct TaskJoinInitializerReturn {
 /// the i64 argument is one scalar-literal node. The trailing literal is the
 /// returned value; the spawned handle local is bound but not read in this
 /// slice. The lowering helper assigns the fixed seven-node stride.
+/// RFC 0060 R2 W6: the local-handle join half of a combined spawn-join caller.
+/// The join consumes the spawn handle owner local by value and writes the i64
+/// answer into its own owner local; the trailing return reads that local. The
+/// handle is a local reference rather than the parameter reference the
+/// standalone TaskJoinInitializerReturn uses.
+struct CombinedTaskJoinPart {
+  HirTaskJoinExpression join;
+  HirLocalBinding answerLocal;
+  HirLocalReferenceExpression joinHandle;
+  HirLocalReferenceExpression answerReference;
+};
+
 struct TaskSpawnInitializerReturn {
   HirTaskSpawnExpression spawn;
   HirLocalBinding local;
@@ -1089,6 +1101,11 @@ struct TaskSpawnInitializerReturn {
   zc::Maybe<HirLocalBinding> ownerLocalSeed;
   zc::Maybe<HirScalarLiteralExpression> ownerLocalSeedLiteral;
   HirScalarLiteralExpression returnedLiteral;
+  // Set only for the combined spawn-join caller. When present the materializer
+  // emits the multi-block task shape (spawn then join) and a local-reference
+  // return instead of the trailing literal; unset for the standalone spawn
+  // shape.
+  zc::Maybe<CombinedTaskJoinPart> joinPart;
 };
 
 struct ReceiverCallReturn {

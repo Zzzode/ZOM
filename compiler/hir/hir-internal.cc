@@ -711,6 +711,28 @@ ast::NodeId ownedTaskCallNode(const ast::Tree& tree,
   return ast::NodeId{};
 }
 
+zc::Maybe<CombinedTaskCallNodes> ownedCombinedTaskCallNodes(
+    const ast::Tree& tree, const binder::ImmutableDefinitionInventory& definitions,
+    const checker::checked::VerifiedCheckedFacts& facts, identity::DefId owner) {
+  ast::NodeId spawn;
+  ast::NodeId join;
+  for (const auto& entry : facts.taskSpawns().entries()) {
+    if (enclosingExecutableDefinition(tree, definitions, entry.value.node) == owner) {
+      if (spawn) { return zc::none; }
+      spawn = entry.value.node;
+    }
+  }
+  for (const auto& entry : facts.taskJoins().entries()) {
+    const auto joinOwner = enclosingExecutableDefinition(tree, definitions, entry.value.node);
+    if (joinOwner == owner) {
+      if (join) { return zc::none; }
+      join = entry.value.node;
+    }
+  }
+  if (!spawn || !join) { return zc::none; }
+  return CombinedTaskCallNodes{spawn, join};
+}
+
 zc::Maybe<identity::DefId> resolvedDefinition(const binder::ImmutableBindingMetadata& bindings,
                                               ast::NodeId node) {
   zc::Maybe<identity::DefId> result;

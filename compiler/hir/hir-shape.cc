@@ -2192,6 +2192,84 @@ zc::Maybe<LeadingLocalConditionalShape> leadingLocalConditionalShape(const ast::
   return shape;
 }
 
+// Recognizes the four-statement combined spawn-join body and returns its
+// FunctionReturnShape. Tree-only structural check:
+//   let seed = <literal>;
+//   let handle = spawn <call>;
+//   let answer = handle.join();
+//   return answer;
+// The zero-modifier call-form spawn contract and the Move-self join contract
+// are enforced upstream; here the coarse node kinds only claim the layout.
+zc::Maybe<FunctionReturnShape> combinedTaskSpawnJoinShape(const ast::Tree& tree, ast::NodeId body,
+                                                          const ast::NodeList& statements) {
+  zc::Vector<ast::NodeId> letNodes;
+  for (size_t index = 0; index < 3; ++index) {
+    auto item = statementItem(tree, tree.list(statements)[index]);
+    if (item == zc::none) { return zc::none; }
+    ast::NodeId letStatement;
+    ZC_IF_SOME(value, item) { letStatement = value; }
+    if (tree.node(letStatement).kind != ast::SyntaxKind::LetStmt) { return zc::none; }
+    auto declarator = localDeclarator(tree, letStatement);
+    if (declarator == zc::none) { return zc::none; }
+    letNodes.add(ZC_ASSERT_NONNULL(declarator));
+  }
+  auto returnItem = statementItem(tree, tree.list(statements)[3]);
+  if (returnItem == zc::none) { return zc::none; }
+  ast::NodeId returnStatement;
+  ZC_IF_SOME(value, returnItem) { returnStatement = value; }
+  if (tree.node(returnStatement).kind != ast::SyntaxKind::ReturnStmt) { return zc::none; }
+  const ast::NodeId returnValue(
+      tree.node(returnStatement).payload.words[ast::kReturnStmtValueWord]);
+  if (!tree.contains(returnValue) || tree.node(returnValue).kind != ast::SyntaxKind::IdentExpr) {
+    return zc::none;
+  }
+
+  const auto initializerOf = [&](ast::NodeId declarator) -> ast::NodeId {
+    return ast::NodeId(tree.node(declarator).payload.words[ast::kVariableDeclaratorInitWord]);
+  };
+  const ast::NodeId seedInit = initializerOf(letNodes[0]);
+  const ast::NodeId spawnInit = initializerOf(letNodes[1]);
+  const ast::NodeId joinInit = initializerOf(letNodes[2]);
+  if (!tree.contains(seedInit) || !isScalarLiteral(tree.node(seedInit).kind)) { return zc::none; }
+  if (!tree.contains(spawnInit) || tree.node(spawnInit).kind != ast::SyntaxKind::SpawnExpression) {
+    return zc::none;
+  }
+  if (!tree.contains(joinInit) || tree.node(joinInit).kind != ast::SyntaxKind::CallExpression) {
+    return zc::none;
+  }
+  // The join initializer's callee must be a dot member access on the spawn
+  // handle binding, and the trailing return must read the answer binding.
+  const ast::NodeId joinCallee(tree.node(joinInit).payload.words[ast::kCallExpressionCalleeWord]);
+  if (!tree.contains(joinCallee) ||
+      tree.node(joinCallee).kind != ast::SyntaxKind::MemberExpression) {
+    return zc::none;
+  }
+  const auto& joinMember = tree.node(joinCallee);
+  if (static_cast<ast::MemberAccessKind>(
+          joinMember.payload.words[ast::kMemberExpressionAccessWord]) !=
+      ast::MemberAccessKind::Dot) {
+    return zc::none;
+  }
+  const ast::NodeId joinReceiver(joinMember.payload.words[ast::kMemberExpressionObjectWord]);
+  const ast::NodeId handlePattern(
+      tree.node(letNodes[1]).payload.words[ast::kVariableDeclaratorPatternWord]);
+  const ast::NodeId answerPattern(
+      tree.node(letNodes[2]).payload.words[ast::kVariableDeclaratorPatternWord]);
+  if (!tree.contains(joinReceiver) || !matchesLocalReference(tree, handlePattern, joinReceiver) ||
+      !matchesLocalReference(tree, answerPattern, returnValue)) {
+    return zc::none;
+  }
+
+  FunctionReturnShape shape{};
+  shape.body = body;
+  shape.returnStatement = returnStatement;
+  shape.value = returnValue;
+  shape.returnsLocal = true;
+  shape.localReference = returnValue;
+  shape.isCombinedTaskSpawnJoin = true;
+  return shape;
+}
+
 zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
                                                    const ast::Node& function) {
   const bool isMethod = function.kind == ast::SyntaxKind::MethodDecl;
@@ -2375,6 +2453,17 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
     return shape;
   }
   if (statements.empty()) return zc::none;
+  // RFC 0060 R2 W6: the combined keyword-spawn plus method-join caller. The
+  // four-statement body (`let seed = <lit>; let h = spawn f(seed);
+  // let a = h.join(); return a;`) matches no existing sequential classifier
+  // because its initializers are a spawn expression and a method call, so it is
+  // recognized here structurally and routed to the dedicated HIR task branch.
+  // The checker task facts remain the semantic gate; this only claims the tree
+  // layout with body/return/value populated.
+  if (!isMethod && !isDestructor && !isClosure && statements.size == 4) {
+    auto combined = combinedTaskSpawnJoinShape(tree, body, statements);
+    if (combined != zc::none) { return combined; }
+  }
   // An inherent method is admitted only for a single flat return statement,
   // with parameter arities matching the lowered shapes exactly so the
   // capability drain keeps every other body on ZOM4099:
