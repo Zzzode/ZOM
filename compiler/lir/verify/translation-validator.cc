@@ -701,10 +701,31 @@ zc::Maybe<TranslationFinding> validatePair(uint32_t functionIndex, const MirFunc
     uint32_t thunkSlotOrdinal = 0;
   };
   zc::Maybe<TaskSpawnExternCall> taskSpawnExternCall;
-  if (!folded && mir.blocks.size() == 2 &&
+  if (!folded && (mir.blocks.size() == 2 || mir.blocks.size() == 3) &&
       mir.blocks[0].terminator.kind() == mir::MirTerminatorKind::TaskSpawn) {
     const auto& spawn = mir.blocks[0].terminator.taskSpawnValue();
-    if (spawn.destination.projections().size() == 0) {
+    // The three-block combined shape chains a TaskJoin continuation and a
+    // Return of the join answer; the two-block standalone shape ends in a
+    // direct return. Any other block-three topology stays on the generic
+    // rejection path.
+    bool combinedShape = true;
+    if (mir.blocks.size() == 3) {
+      if (mir.blocks[1].terminator.kind() != mir::MirTerminatorKind::TaskJoin ||
+          mir.blocks[2].terminator.kind() != mir::MirTerminatorKind::Return) {
+        combinedShape = false;
+      } else {
+        const auto& join = mir.blocks[1].terminator.taskJoinValue();
+        const auto& returnValue = mir.blocks[2].terminator.returnValue().value;
+        if (join.handle.kind() != mir::MirOperandKind::Move ||
+            join.handle.place().local() != spawn.destination.local() ||
+            join.normalTarget != mir.blocks[2].id || spawn.normalTarget != mir.blocks[1].id ||
+            returnValue == zc::none ||
+            ZC_ASSERT_NONNULL(returnValue).place().local() != join.destination.local()) {
+          combinedShape = false;
+        }
+      }
+    }
+    if (combinedShape && spawn.destination.projections().size() == 0) {
       taskSpawnExternCall = TaskSpawnExternCall{spawn.destination.local().ordinal(),
                                                 static_cast<uint32_t>(mir.locals.size()) + 1};
     }
@@ -1783,11 +1804,15 @@ zc::Maybe<TranslationFinding> validatePair(uint32_t functionIndex, const MirFunc
       if (actual.ordinal() != source.id.ordinal()) {
         return fault(TranslationFaultKind::SlotSetMismatch, functionIndex);
       }
-      // The spawn destination holds the opaque i64 handle regardless of its
-      // nominal MIR type; every other local uses its own resolved carrier.
+      // The spawn destination holds the opaque i64 TCB handle regardless of
+      // its nominal MIR type (production MIR types it Task<i64>; the freestanding
+      // runtime ABI carries the handle in a 64-bit integer slot). The LIR
+      // producer forces the Bit64 carrier at the boundary, so the physical
+      // carrier is derived from the runtime contract, not from the nominal
+      // semantic type. Every other local uses its own resolved carrier.
       ValueType expected;
       if (source.id.ordinal() == task.handleOrdinal) {
-        auto handle = integerCarrier(source.type, types);
+        auto handle = ValueType::integer(IntegerBitWidth::Bit64);
         if (handle == zc::none) {
           return fault(TranslationFaultKind::SlotSetMismatch, functionIndex);
         }
@@ -1843,17 +1868,47 @@ zc::Maybe<TranslationFinding> validatePair(uint32_t functionIndex, const MirFunc
     uint32_t lirStatement = 0;
 
     if (taskSpawnExternCall != zc::none && b == 0) {
-      // The spawn entry block has no MIR statement counterpart for the
-      // synthesized thunk-address materialization: its only LIR statement is a
-      // FunctionSymbolAddr into the synthesized pointer slot, followed by the
-      // ExternCall terminator. The continuation block uses the generic path.
+      // The spawn entry block lowers each seed Use-assign one to one onto its
+      // destination slot; StorageLive carries no LIR effect. The synthesized
+      // thunk-address materialization has no MIR statement counterpart, so it
+      // is the final LIR statement, followed by the ExternCall terminator. The
+      // continuation blocks use the generic path.
       const auto& task = ZC_ASSERT_NONNULL(taskSpawnExternCall);
       const auto& spawn = mirBlock.terminator.taskSpawnValue();
       const auto statements = lirBlock.statements();
       const Terminator& terminator = lirBlock.terminator();
-      if (statements.size() != 1 || statements[0].kind() != StatementKind::FunctionSymbolAddr ||
-          statements[0].destinationOrdinal() != task.thunkSlotOrdinal ||
-          statements[0].functionSymbolOrdinal() != 2) {
+      uint32_t expectedAssigns = 0;
+      for (const auto& mirStatement : mirBlock.statements) {
+        if (mirStatement.kind() != mir::MirStatementKind::Assign) { continue; }
+        const auto& assignment = mirStatement.assignmentValue();
+        if (assignment.destination.projections().size() != 0 ||
+            assignment.value.kind() != mir::MirRvalueKind::Use) {
+          return fault(TranslationFaultKind::EffectMismatch, functionIndex, b + 1, b + 1,
+                       expectedAssigns);
+        }
+        const uint32_t destinationOrdinal = assignment.destination.local().ordinal();
+        if (expectedAssigns >= statements.size() ||
+            statements[expectedAssigns].kind() != StatementKind::Assign ||
+            statements[expectedAssigns].destinationOrdinal() != destinationOrdinal) {
+          return fault(TranslationFaultKind::EffectMismatch, functionIndex, b + 1, b + 1,
+                       expectedAssigns);
+        }
+        const ValueType* destinationCarrier = lirSlotCarrier(lir, destinationOrdinal);
+        if (destinationCarrier == nullptr) {
+          return fault(TranslationFaultKind::SlotSetMismatch, functionIndex, b + 1, b + 1,
+                       expectedAssigns);
+        }
+        if (!sameConstant(statements[expectedAssigns].value(), assignment.value.useValue().operand,
+                          *destinationCarrier)) {
+          return fault(TranslationFaultKind::ConstantMismatch, functionIndex, b + 1, b + 1,
+                       expectedAssigns);
+        }
+        ++expectedAssigns;
+      }
+      if (statements.size() != expectedAssigns + 1 ||
+          statements[expectedAssigns].kind() != StatementKind::FunctionSymbolAddr ||
+          statements[expectedAssigns].destinationOrdinal() != task.thunkSlotOrdinal ||
+          statements[expectedAssigns].functionSymbolOrdinal() != 2) {
         return fault(TranslationFaultKind::EffectMismatch, functionIndex, b + 1, b + 1);
       }
       if (terminator.kind() != TerminatorKind::ExternCall ||

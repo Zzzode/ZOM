@@ -8449,6 +8449,195 @@ zc::Maybe<Module> MirToLirLowering::lowerTaskSpawnModule(
   return Module(zc::mv(functions));
 }
 
+zc::Maybe<Module> MirToLirLowering::lowerCombinedTaskSpawnJoinModule(
+    const mir::MirFunction& caller, const mir::MirFunction& thunk,
+    const type::SemanticTypeStore& semanticTypes) {
+  // RFC 0060 W6: a three-block combined spawn-join caller plus its ordinary
+  // entry thunk. As in the standalone spawn lowerer, the thunk identity is not
+  // a MIR operand, so one LIR pointer slot beyond the MIR local range is
+  // synthesized and populated by a FunctionSymbolAddr resolving the thunk's
+  // function ordinal. The spawn block calls the runtime spawn entry, the join
+  // block consumes the moved handle through the runtime join entry, and the
+  // final block returns the answer slot.
+  if (caller.kind != mir::MirFunctionKind::Function || caller.blocks.size() != 3 ||
+      caller.sourceScopes.size() != 1) {
+    return zc::none;
+  }
+  const auto& entryMirBlock = caller.blocks[0];
+  const auto& joinMirBlock = caller.blocks[1];
+  const auto& returnMirBlock = caller.blocks[2];
+  if (entryMirBlock.terminator.kind() != mir::MirTerminatorKind::TaskSpawn ||
+      joinMirBlock.terminator.kind() != mir::MirTerminatorKind::TaskJoin ||
+      returnMirBlock.terminator.kind() != mir::MirTerminatorKind::Return) {
+    return zc::none;
+  }
+  const auto& spawn = entryMirBlock.terminator.taskSpawnValue();
+  const auto& join = joinMirBlock.terminator.taskJoinValue();
+  const bool argumentIsConstant = spawn.argument.kind() == mir::MirOperandKind::Constant;
+  const bool argumentIsUnprojectedPlace = (spawn.argument.kind() == mir::MirOperandKind::Copy ||
+                                           spawn.argument.kind() == mir::MirOperandKind::Move) &&
+                                          spawn.argument.place().projections().size() == 0;
+  if (spawn.entry.kind() != mir::MirCallableIdentityKind::Source ||
+      !spawn.entry.isSourceFor(thunk.owner) ||
+      !(argumentIsConstant || argumentIsUnprojectedPlace) ||
+      spawn.destination.projections().size() != 0) {
+    return zc::none;
+  }
+  // The join is the single Linear consumption of the spawned handle and writes
+  // an unprojected answer slot; the two terminators chain through dense block
+  // edges and the final return reads the answer slot itself.
+  if (join.handle.kind() != mir::MirOperandKind::Move ||
+      join.handle.place().projections().size() != 0 || join.destination.projections().size() != 0 ||
+      join.handle.place().local() != spawn.destination.local() ||
+      spawn.normalTarget != joinMirBlock.id || join.normalTarget != returnMirBlock.id) {
+    return zc::none;
+  }
+  const auto& returned = returnMirBlock.terminator.returnValue().value;
+  if (returned == zc::none || ZC_ASSERT_NONNULL(returned).place().projections().size() != 0 ||
+      ZC_ASSERT_NONNULL(returned).place().local() != join.destination.local()) {
+    return zc::none;
+  }
+  auto i64Maybe = ValueType::integer(IntegerBitWidth::Bit64);
+  if (i64Maybe == zc::none) { return zc::none; }
+  const ValueType i64Carrier = ZC_REQUIRE_NONNULL(i64Maybe);
+  const ValueType pointerCarrier = ValueType::pointer(0);
+
+  // Dense one-based MIR locals with a leading parameter run.
+  size_t parameterCount = 0;
+  while (parameterCount < caller.locals.size() &&
+         caller.locals[parameterCount].kind == mir::MirLocalKind::Parameter) {
+    ++parameterCount;
+  }
+  for (size_t i = 0; i < caller.locals.size(); ++i) {
+    if (caller.locals[i].id.ordinal() != i + 1) { return zc::none; }
+  }
+  const uint32_t handleOrdinal = spawn.destination.local().ordinal();
+  const uint32_t answerOrdinal = join.destination.local().ordinal();
+  if (handleOrdinal == 0 || handleOrdinal > caller.locals.size() || answerOrdinal == 0 ||
+      answerOrdinal > caller.locals.size()) {
+    return zc::none;
+  }
+  const uint32_t thunkSlotOrdinal = static_cast<uint32_t>(caller.locals.size()) + 1;
+
+  zc::Vector<Local> lirParameters;
+  for (size_t i = 0; i < parameterCount; ++i) {
+    auto carrier = scalarCarrierFor(caller.locals[i].type, semanticTypes);
+    if (carrier == zc::none) { return zc::none; }
+    lirParameters.add(Local(caller.locals[i].id.ordinal(), ZC_REQUIRE_NONNULL(carrier)));
+  }
+  zc::Vector<Local> lirLocals;
+  for (size_t i = parameterCount; i < caller.locals.size(); ++i) {
+    // The spawn destination is the opaque i64 TCB address no matter its nominal
+    // Task<i64> MIR type; every other local keeps its own resolved carrier.
+    ValueType carrier = i64Carrier;
+    if (caller.locals[i].id != spawn.destination.local()) {
+      auto resolved = scalarCarrierFor(caller.locals[i].type, semanticTypes);
+      if (resolved == zc::none) { return zc::none; }
+      carrier = ZC_REQUIRE_NONNULL(resolved);
+    }
+    lirLocals.add(Local(caller.locals[i].id.ordinal(), carrier));
+  }
+  // The synthesized thunk-address slot: one beyond the MIR local range.
+  lirLocals.add(Local(thunkSlotOrdinal, pointerCarrier));
+
+  // Resolves the declared carrier of one MIR local ordinal across the
+  // parameter and local slot runs.
+  auto declaredCarrier = [&](uint32_t ordinal) -> zc::Maybe<ValueType> {
+    for (const auto& parameter : lirParameters) {
+      if (parameter.ordinal() == ordinal) { return parameter.carrier(); }
+    }
+    for (const auto& local : lirLocals) {
+      if (local.ordinal() == ordinal) { return local.carrier(); }
+    }
+    return zc::none;
+  };
+
+  // Block 1: lower the seed initializers the recursive builder emitted before
+  // the spawn (StorageLive carries no LIR effect; each Use assign maps one to
+  // one onto its destination slot), materialize the thunk address, then invoke
+  // the runtime spawn entry. The task-handle and answer locals are written by
+  // the task terminators on their normal edges, so the block has no assigns for
+  // them.
+  zc::Vector<Statement> entryStatements;
+  for (const auto& statement : entryMirBlock.statements) {
+    if (statement.kind() == mir::MirStatementKind::StorageLive) { continue; }
+    if (statement.kind() != mir::MirStatementKind::Assign) { return zc::none; }
+    const auto& assignment = statement.assignmentValue();
+    if (assignment.destination.projections().size() != 0 ||
+        assignment.value.kind() != mir::MirRvalueKind::Use) {
+      return zc::none;
+    }
+    const uint32_t destinationOrdinal = assignment.destination.local().ordinal();
+    auto destinationCarrier = declaredCarrier(destinationOrdinal);
+    if (destinationCarrier == zc::none) { return zc::none; }
+    auto seedOperand =
+        lirOperandFor(assignment.value.useValue().operand, ZC_ASSERT_NONNULL(destinationCarrier));
+    if (seedOperand == zc::none) { return zc::none; }
+    entryStatements.add(
+        Statement::assign(destinationOrdinal, zc::mv(ZC_REQUIRE_NONNULL(seedOperand))));
+  }
+  // The thunk is the second function of this module.
+  entryStatements.add(Statement::functionSymbolAddr(thunkSlotOrdinal, /*functionOrdinal=*/2));
+  zc::Vector<Operand> spawnArguments;
+  spawnArguments.add(Operand::localUse(thunkSlotOrdinal));
+  auto argumentOperand = lirOperandFor(spawn.argument, i64Carrier);
+  if (argumentOperand == zc::none) { return zc::none; }
+  spawnArguments.add(zc::mv(ZC_REQUIRE_NONNULL(argumentOperand)));
+  zc::Vector<ValueType> spawnParameterCarriers;
+  spawnParameterCarriers.add(pointerCarrier);
+  spawnParameterCarriers.add(i64Carrier);
+  auto spawnTarget = LirBlockId::fromOrdinal(spawn.normalTarget.ordinal());
+  if (spawnTarget == zc::none) { return zc::none; }
+  auto spawnExternCall = Terminator::externCall(
+      zc::heapString("__zom_task_spawn"), handleOrdinal, zc::mv(spawnArguments), i64Carrier,
+      zc::mv(spawnParameterCarriers), ZC_REQUIRE_NONNULL(spawnTarget));
+  if (spawnExternCall == zc::none) { return zc::none; }
+  auto entryId = LirBlockId::fromOrdinal(entryMirBlock.id.ordinal());
+  if (entryId == zc::none) { return zc::none; }
+  zc::Vector<BasicBlock> lirBlocks;
+  lirBlocks.add(BasicBlock(ZC_REQUIRE_NONNULL(entryId), zc::mv(entryStatements),
+                           ZC_ASSERT_NONNULL(zc::mv(spawnExternCall))));
+
+  // Block 2: the runtime join entry consumes the moved handle and writes the
+  // i64 answer into the join destination, then continues to the return block.
+  zc::Vector<Operand> joinArguments;
+  joinArguments.add(Operand::localUse(handleOrdinal));
+  zc::Vector<ValueType> joinParameterCarriers;
+  joinParameterCarriers.add(i64Carrier);
+  auto joinTarget = LirBlockId::fromOrdinal(join.normalTarget.ordinal());
+  if (joinTarget == zc::none) { return zc::none; }
+  auto joinExternCall = Terminator::externCall(
+      zc::heapString("__zom_task_join"), answerOrdinal, zc::mv(joinArguments), i64Carrier,
+      zc::mv(joinParameterCarriers), ZC_REQUIRE_NONNULL(joinTarget));
+  if (joinExternCall == zc::none) { return zc::none; }
+  auto joinBlockId = LirBlockId::fromOrdinal(joinMirBlock.id.ordinal());
+  if (joinBlockId == zc::none) { return zc::none; }
+  lirBlocks.add(BasicBlock(ZC_REQUIRE_NONNULL(joinBlockId), zc::Vector<Statement>(),
+                           ZC_ASSERT_NONNULL(zc::mv(joinExternCall))));
+
+  // Block 3: return the answer slot the join block initialized.
+  auto returnBlockId = LirBlockId::fromOrdinal(returnMirBlock.id.ordinal());
+  if (returnBlockId == zc::none) { return zc::none; }
+  lirBlocks.add(BasicBlock(ZC_REQUIRE_NONNULL(returnBlockId), zc::Vector<Statement>(),
+                           Terminator::returnLocal(answerOrdinal)));
+
+  zc::Vector<Function> functions;
+  functions.add(Function(caller.owner, moduleEntrySymbol(parameterCount), i64Carrier,
+                         zc::mv(lirParameters), zc::mv(lirLocals), zc::mv(lirBlocks)));
+
+  // The thunk lowers independently as the second module function; the
+  // FunctionSymbolAddr above resolves its ordinal. It is address-taken only
+  // inside this module, so mark it internal: its symbol must not enter the
+  // export set or two spawn modules could present duplicate definitions.
+  auto thunkModule = lowerGeneralScalarFunction(thunk, semanticTypes);
+  if (thunkModule == zc::none) { return zc::none; }
+  auto thunkFunctions = ZC_REQUIRE_NONNULL(thunkModule).takeFunctions();
+  if (thunkFunctions.size() != 1) { return zc::none; }
+  functions.add(zc::mv(thunkFunctions[0]).withLinkage(FunctionLinkage::Internal));
+
+  return Module(zc::mv(functions));
+}
+
 zc::Maybe<Module> MirToLirLowering::lowerCallChainModule(
     const mir::MirFunction& entry, const mir::MirFunction& middle, const mir::MirFunction& leaf,
     const type::SemanticTypeStore& semanticTypes) {
