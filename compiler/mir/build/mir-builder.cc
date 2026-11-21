@@ -3276,21 +3276,30 @@ zc::Maybe<RecursiveFunctionProduct> buildDirectCallReturn(
 
   detail::MirFnCtx ctx;
   const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  // An inherent method carries its implicit receiver as the leading parameter
+  // local, ahead of the ordinary parameters. A receiver-field call argument
+  // projects one field off that local.
+  zc::Maybe<MirLocalId> receiverLocal;
+  zc::Maybe<identity::CallableParameterKey> receiverKey;
+  ZC_IF_SOME(receiver, declaration.receiver) {
+    receiverLocal = ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope,
+                                     receiver.sourceSpan.clone());
+    receiverKey = receiver.key.clone();
+  }
+  const uint32_t receiverCount = declaration.receiver != zc::none ? 1u : 0u;
   zc::Vector<MirLocalId> parameterLocals;
   for (size_t p = 0; p < declaration.parameters.size(); ++p) {
     parameterLocals.add(ctx.declareLocal(MirLocalKind::Parameter, declaration.parameters[p].type,
                                          scope, declaration.parameters[p].sourceSpan.clone()));
   }
+  const uint32_t totalParameterCount =
+      static_cast<uint32_t>(declaration.parameters.size()) + receiverCount;
   const MirLocalId temporaryLocal = ctx.declareLocal(
       MirLocalKind::Temporary, declaration.resultType, scope, call.sourceSpan.clone());
-  if (temporaryLocal.ordinal() != static_cast<uint32_t>(declaration.parameters.size() + 1)) {
-    return zc::none;
-  }
+  if (temporaryLocal.ordinal() != totalParameterCount + 1) { return zc::none; }
   const MirLocalId resultLocal = ctx.declareLocal(
       MirLocalKind::FunctionResult, declaration.resultType, scope, sourceReturn.sourceSpan.clone());
-  if (resultLocal.ordinal() != static_cast<uint32_t>(declaration.parameters.size() + 2)) {
-    return zc::none;
-  }
+  if (resultLocal.ordinal() != totalParameterCount + 2) { return zc::none; }
 
   // Block 1: storage-live the call-result temporary, then call into block 2.
   (void)ctx.beginBlock(scope);
@@ -3300,6 +3309,41 @@ zc::Maybe<RecursiveFunctionProduct> buildDirectCallReturn(
     if (argument.value != zc::none) {
       arguments.add(MirOperand::constant(argument.type, ZC_ASSERT_NONNULL(argument.value).clone()));
     } else if (argument.parameter != zc::none) {
+      // A receiver-field argument projects one field off the leading receiver
+      // parameter local. An ordinary parameter argument is a bare place-use.
+      if (argument.field != zc::none) {
+        if (receiverLocal == zc::none || receiverKey == zc::none ||
+            ZC_ASSERT_NONNULL(receiverKey) != ZC_ASSERT_NONNULL(argument.parameter) ||
+            declaration.receiver == zc::none) {
+          return zc::none;
+        }
+        const auto& receiver = ZC_ASSERT_NONNULL(declaration.receiver);
+        auto receiverTypeLookup = lctx.semanticTypes.get(receiver.type);
+        if (!receiverTypeLookup.is<type::SemanticTypeLookup>()) { return zc::none; }
+        const auto& receiverTypeData = receiverTypeLookup.get<type::SemanticTypeLookup>().data();
+        zc::Vector<MirProjection> fieldProjections;
+        if (receiverTypeData.is<type::semantic::NominalTypeData>()) {
+          // A by-value Move receiver is the owner nominal itself: one field step.
+          fieldProjections.add(MirProjection::field(ZC_ASSERT_NONNULL(argument.field),
+                                                    receiver.type, argument.type));
+        } else if (receiverTypeData.is<type::semantic::ReferenceTypeData>()) {
+          // A borrowed Shared/Mutable receiver is a reference: dereference it to
+          // the owner nominal, then step the field, matching the receiver-field
+          // return projection.
+          const auto referent = receiverTypeData.get<type::semantic::ReferenceTypeData>().referent;
+          fieldProjections.add(MirProjection::dereference(receiver.type, referent));
+          fieldProjections.add(
+              MirProjection::field(ZC_ASSERT_NONNULL(argument.field), referent, argument.type));
+        } else {
+          return zc::none;
+        }
+        auto fieldOperand = placeUse(proofs, copyMarker,
+                                     MirPlace(ZC_ASSERT_NONNULL(receiverLocal), receiver.type,
+                                              zc::mv(fieldProjections), argument.type));
+        if (fieldOperand == zc::none) return zc::none;
+        arguments.add(zc::mv(ZC_ASSERT_NONNULL(fieldOperand)));
+        continue;
+      }
       auto paramIndex = parameterIndexFor(declaration, ZC_ASSERT_NONNULL(argument.parameter));
       if (paramIndex == zc::none) return zc::none;
       zc::Vector<MirProjection> projections;
@@ -6211,7 +6255,7 @@ zc::Maybe<RecursiveFunctionProduct> strategyCallThenLocalArithmetic(const Loweri
 /// codegen-identical error-propagate form `return g(args)?!;`.
 zc::Maybe<RecursiveFunctionProduct> strategyDirectCall(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
-  if (lctx.statementCount != 1 || lctx.hasReceiver || lctx.hasUnsafeBlock) return zc::none;
+  if (lctx.statementCount != 1 || lctx.hasUnsafeBlock) return zc::none;
   // The forced-unwrap (`!!`) variant shares the HIR call carrier but lowers
   // through a dedicated 4-block trap CFG; keep it on the legacy rail.
   if (lctx.declaration.returnsErrorUnwrapCall) return zc::none;
@@ -6222,6 +6266,22 @@ zc::Maybe<RecursiveFunctionProduct> strategyDirectCall(const LoweringContext& lc
   if (call == zc::none) return zc::none;
   const auto& sourceCall = ZC_ASSERT_NONNULL(call);
   if (sourceCall.resultType != lctx.declaration.resultType) return zc::none;
+  // A method reaches this strategy only through the receiver-field direct-call
+  // shape: every argument must be a field projection off the implicit receiver
+  // parameter. Any other carrier on a receiver-bearing declaration keeps its
+  // capability drain rather than lowering through the free-function rail.
+  if (lctx.hasReceiver) {
+    if (lctx.declaration.receiver == zc::none) { return zc::none; }
+    const auto& receiverKey = ZC_ASSERT_NONNULL(lctx.declaration.receiver).key;
+    if (sourceCall.arguments.size() != 1) { return zc::none; }
+    for (const auto& argument : sourceCall.arguments) {
+      if (argument.value != zc::none || argument.local != zc::none ||
+          argument.comparisonOperation != zc::none || argument.parameter == zc::none ||
+          argument.field == zc::none || ZC_ASSERT_NONNULL(argument.parameter) != receiverKey) {
+        return zc::none;
+      }
+    }
+  }
   return buildDirectCallReturn(lctx, sourceCall, sourceReturn);
 }
 

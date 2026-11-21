@@ -2706,6 +2706,41 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
         }
       }
     }
+    // The receiver-field direct-call tail: `return <name>(this.<field>);` where
+    // `<name>` is an ordinary same-module free function (an IdentExpr callee),
+    // with no type arguments and exactly one by-value argument that is a dot
+    // projection off the implicit receiver. Ordinary parameters, multiple
+    // arguments, and non-receiver-field operands keep future shapes.
+    if (tree.node(value).kind == ast::SyntaxKind::CallExpression && hasReceiver &&
+        ordinaryCount == 0) {
+      const ast::NodeId directCallee(
+          tree.node(value).payload.words[ast::kCallExpressionCalleeWord]);
+      const ast::NodeList directTypeArguments{
+          tree.node(value).payload.words[ast::kCallExpressionTypeArgsFirstWord],
+          tree.node(value).payload.words[ast::kCallExpressionTypeArgsSizeWord]};
+      const ast::NodeList directArguments{
+          tree.node(value).payload.words[ast::kCallExpressionArgsFirstWord],
+          tree.node(value).payload.words[ast::kCallExpressionArgsSizeWord]};
+      if (tree.contains(directCallee) &&
+          tree.node(directCallee).kind == ast::SyntaxKind::IdentExpr &&
+          tree.contains(directTypeArguments) && directTypeArguments.empty() &&
+          tree.contains(directArguments) && directArguments.size == 1) {
+        const ast::NodeId fieldArgument(tree.list(directArguments)[0]);
+        if (tree.contains(fieldArgument) &&
+            tree.node(fieldArgument).kind == ast::SyntaxKind::MemberExpression &&
+            static_cast<ast::MemberAccessKind>(
+                tree.node(fieldArgument).payload.words[ast::kMemberExpressionAccessWord]) ==
+                ast::MemberAccessKind::Dot) {
+          const ast::NodeId fieldObject(
+              tree.node(fieldArgument).payload.words[ast::kMemberExpressionObjectWord]);
+          if (tree.contains(fieldObject) &&
+              tree.node(fieldObject).kind == ast::SyntaxKind::ThisExpr) {
+            shape.returnsReceiverFieldCall = true;
+            return shape;
+          }
+        }
+      }
+    }
     return zc::none;
   }
   if (statements.size == 1) {

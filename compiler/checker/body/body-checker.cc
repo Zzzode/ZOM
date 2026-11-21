@@ -12326,6 +12326,23 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
                 input.boundModule.tree().node(argument).kind == ast::SyntaxKind::IdentExpr;
             const bool isLocalOrGlobalArgument =
                 isIdentifierArgument && !isLiteralArgument && !isParameterArgument;
+            // A receiver-field place (`this.<field>`) read inside a method body
+            // and passed by value as a direct-call argument. Its member and
+            // place facts root at the receiver parameter with one field
+            // projection. The node-type fact is produced by the
+            // OwnerLocalFieldReference rail in a later stage, so when it is not
+            // published yet the argument type is resolved directly from the
+            // field shape, mirroring the deferred owner-local carrier.
+            auto receiverFieldShape =
+                (input.boundModule.tree().contains(argument) &&
+                 input.boundModule.tree().node(argument).kind == ast::SyntaxKind::MemberExpression)
+                    ? thisReceiverFieldShape(input, argument)
+                    : zc::Maybe<ThisReceiverFieldShape>{zc::none};
+            const bool isReceiverFieldArgument = receiverFieldShape != zc::none;
+            zc::Maybe<identity::SemanticTypeId> receiverFieldType;
+            if (isReceiverFieldArgument && argumentType == zc::none) {
+              receiverFieldType = ZC_ASSERT_NONNULL(receiverFieldShape).fieldType;
+            }
             // A reference to an aggregate- or scalar-initialized owner local is
             // scheduled after this direct-call site (a deferred local reference
             // at stage 2), so its node-type fact does not exist yet. Resolve its
@@ -12358,16 +12375,18 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
               auto variantShape = enumVariantValueShape(input, argument);
               ZC_IF_SOME(shape, variantShape) { enumVariantType = shape.enumType; }
             }
-            const bool hasArgumentType = argumentType != zc::none ||
-                                         deferredLocalType != zc::none ||
-                                         enumVariantType != zc::none;
+            const bool hasArgumentType =
+                argumentType != zc::none || deferredLocalType != zc::none ||
+                receiverFieldType != zc::none || enumVariantType != zc::none;
             const auto argumentTypeId =
-                argumentType != zc::none
-                    ? ZC_ASSERT_NONNULL(argumentType).value
-                    : (deferredLocalType != zc::none
-                           ? ZC_ASSERT_NONNULL(deferredLocalType)
-                           : (enumVariantType != zc::none ? ZC_ASSERT_NONNULL(enumVariantType)
-                                                          : identity::SemanticTypeId{}));
+                argumentType != zc::none ? ZC_ASSERT_NONNULL(argumentType).value
+                                         : (deferredLocalType != zc::none
+                                                ? ZC_ASSERT_NONNULL(deferredLocalType)
+                                                : (receiverFieldType != zc::none
+                                                       ? ZC_ASSERT_NONNULL(receiverFieldType)
+                                                       : (enumVariantType != zc::none
+                                                              ? ZC_ASSERT_NONNULL(enumVariantType)
+                                                              : identity::SemanticTypeId{})));
             // The task_spawn entry argument is a same-module function value
             // named by an identifier. Its function type already matches the
             // declared entry parameter and the TaskSpawnFact carries the entry
@@ -12402,7 +12421,7 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
                   rejectUnsupportedDirectCallArgument(site, input, factStoreBrands, calleeNode);
               if (capability != zc::none) { return zc::mv(ZC_ASSERT_NONNULL(capability)); }
             }
-            if ((!isLiteralArgument && !isParameterArgument &&
+            if ((!isLiteralArgument && !isParameterArgument && !isReceiverFieldArgument &&
                  !(isLocalOrGlobalArgument && hasArgumentType) && enumVariantType == zc::none) ||
                 !hasArgumentType || (isLiteralArgument && literal == zc::none)) {
               // A call argument whose shape the direct-call slice does not
@@ -12452,6 +12471,30 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
                                          site.key.schemaPreorder, zc::none, site.node,
                                          site.key.sourceSpan.clone(), factPath(site.primaryGroup));
                 }
+              }
+              zc::Maybe<checked::CoercionAdjustment> noAdjustment;
+              checkedArguments.add(checked::CheckedArgumentFact{
+                  argument, argumentTypeId, value.parameters[index], zc::mv(noAdjustment)});
+              continue;
+            }
+            if (receiverFieldType != zc::none) {
+              // The receiver-field node-type fact is produced in a later stage;
+              // its type was resolved from the field shape above. This slice
+              // admits an exact-type scalar copy out of the receiver place, so a
+              // parameter disagreement is an ordinary type error rather than a
+              // coercion.
+              if (argumentTypeId != value.parameters[index]) {
+                ZC_IF_SOME(callOwner, enclosingBodyOwner(input.boundModule, site.node)) {
+                  ZC_IF_SOME(callOwnerOrdinal, definitionPreorder(input.boundModule, callOwner)) {
+                    return attachRecoveryLedger(
+                        rejectTypeMismatch(site, callOwnerOrdinal, value.parameters[index],
+                                           argumentTypeId),
+                        input, factStoreBrands);
+                  }
+                }
+                return rejectInvariant(signature::CheckerInvariantKind::InvalidFact, module,
+                                       site.key.schemaPreorder, zc::none, site.node,
+                                       site.key.sourceSpan.clone(), factPath(site.primaryGroup));
               }
               zc::Maybe<checked::CoercionAdjustment> noAdjustment;
               checkedArguments.add(checked::CheckedArgumentFact{

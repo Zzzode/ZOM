@@ -613,3 +613,54 @@ to compose; no new type machinery is expected because B1 established the
 parametric self type end to end. The reconnaissance probes were
 throwaway and reverted, so the tree stays green; proper red-first probes
 are created inside the implementing slice.
+
+### C1+C2 landed (2026-11-21)
+
+The receiver-field-as-call-argument rail now compiles end to end. Two
+directed probes in `built-mir-test.cc` (a Move-receiver method and a
+Shared-receiver method, each `return helper(this.<field>);`) are green
+with zero diagnostics and zero incidents, one HIR and one MIR module.
+
+C1 (checker): the direct-call argument admission in
+`BodyChecker::check` gains a receiver-field carrier. Because the
+receiver-field node-type fact is produced by the
+`OwnerLocalFieldReference` rail in a later stage, the argument type is
+resolved directly from `thisReceiverFieldShape` when the node-type entry
+is still absent, mirroring the deferred owner-local carrier. An exact
+type match is required; a disagreement is an ordinary `ZOM4009`
+mismatch. The fail-closed drain for every other unadmitted operand is
+unchanged.
+
+C2 (HIR) and MIR:
+
+- `FunctionReturnShape` gains `returnsReceiverFieldCall`, recognized in
+  the method classifier for a sole `return <free-fn>(this.<field>);`
+  (an IdentExpr callee, no type arguments, one dot-projection argument).
+- The HIR builder materializes that argument as a
+  `HirDirectCallArgument` pairing the receiver parameter key with one
+  field, cross-checked against the checker member and place facts. A new
+  self-contained verifier arm validates the source shape, the
+  receiver-keyed place, and the receiver-less direct call fact over a
+  fixed four-node stride.
+- `lowerDirectCallReturnFunction` now propagates the method receiver
+  instead of dropping it; free-function shapes still carry a none
+  receiver, so they are byte-identical.
+- The MIR `strategyDirectCall` gate admits a receiver-bearing method
+  only when every argument is a receiver-field projection, and
+  `buildDirectCallReturn` declares the receiver as the leading
+  parameter local. A by-value Move receiver needs one field step; a
+  borrowed Shared/Mutable receiver dereferences to the owner nominal
+  first and then steps the field, matching the B1 receiver-field
+  projection.
+
+The new `HirDirectCallArgument` carrier (parameter plus field) is
+narrow: the strategy and verifier reject any other receiver-bearing
+argument shape, so unrelated method calls keep their capability drains.
+Shared/Mutable behavior is extended, not re-routed; the B1
+`return this.field` path and the free-function direct-call path are
+untouched.
+
+Verification: `built-mir-test` 94/94, `hir-module-test` 157/157,
+body-checker 24/24, generic-nominal-instantiation 27/27, marker-proof
+15/15, and the `neg_69` (still ZOM4099) / `neg_70` (still ZOM4095) plus
+closed receiver-field lit cases green.
