@@ -1,9 +1,10 @@
 # Core Distribution Digest Carrier: Decision Record
 
-Date: 2026-11-20. Status: decided, implementation deferred behind the
-task.zom method-lowering blockers (see
-`0060-step6-reconciliation.md` section 8). Branch:
-`rfc0060-task-runtime`, local only.
+Date: 2026-11-20. Status: decided and implemented 2026-11-21 (step 6).
+Branch: `rfc0060-task-runtime`, local only. The check-in is
+`core/SHA256SUMS`, materialized and installed through
+`cmake/utils/core-library.cmake`, and verified by
+`tests/cmake/verify-core-source-install.cmake`.
 
 ## Question
 
@@ -101,3 +102,24 @@ incomplete installs, and build drift. It does not provide adversarial
 tamper-evidence: an attacker who can replace the sources can also
 replace the manifest. Signed, externally anchored trust is a separate
 design and is explicitly out of scope for this slice.
+
+## Implementation (2026-11-21)
+
+- `core/SHA256SUMS` is checked in and regenerated with the exact
+  reproduction command above from the `core/` package root.
+- `cmake/utils/core-library.cmake` materializes the manifest into the
+  build tree and installs it next to `Zom.toml`; the custom command
+  depends on it so an edited source or manifest re-runs the copy.
+- `tests/cmake/verify-core-source-install.cmake` adds a runtime
+  verifier. It parses every line against the fixed
+  `<64 lowercase hex>  <path>` shape, rejects malformed lines, absolute
+  or `..`-escaping paths, and duplicate paths, hashes each named file
+  with CMake `file(SHA256 ...)` and requires a byte-exact match, then
+  independently globs the installed core set (excluding the manifest
+  itself) and requires its path set to equal the manifest's. A missing,
+  extra, or altered file therefore fails the install test.
+- The consumer install script globs only `src/`, so the manifest at the
+  core root is outside its exact-file-set assertion and needs no change.
+- `core-source-install-layout` and `core-library-install-consumer` both
+  pass with the digest present, proving the checked-in manifest matches
+  the shipped bytes and the installed file set.
