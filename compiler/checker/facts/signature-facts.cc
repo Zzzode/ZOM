@@ -9325,7 +9325,7 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
                   }
                   const auto range = tree.node(definition.node).range;
                   const auto astRole = astRoleFromCanonical(ZC_ASSERT_NONNULL(canonicalRole));
-                  auto priorOwner = roleRegistry.occupy(astRole, definition.definition);
+                  auto priorOwner = roleRegistry.occupy(astRole, definition.definition, success);
                   if (priorOwner != zc::none) {
                     ZC_IF_SOME(failure, signatureSourceFailure(
                                             SignatureSourceDiagnostic::IntrinsicRoleConflict,

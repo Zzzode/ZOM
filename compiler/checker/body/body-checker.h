@@ -80,6 +80,12 @@ struct BodyFactRequirementInventoryBuildInput final {
   /// intrinsic calls (spawn/join). Null when the caller cannot supply them; in
   /// that case no Spawn/Join requirement is generated.
   const signature::VerifiedSignatureFacts* signatureFacts = nullptr;
+  /// \brief Optional requester-scoped imported signature view. Supplies the
+  /// nominal and method signatures of an imported handle type (for example the
+  /// core `Task<i64>` move-self `join`) whose definitions are absent from the
+  /// module's own signature facts. Null in focused tests that use only local
+  /// definitions.
+  const cross_module::ImportedSignatureView* importedSignatures = nullptr;
   /// \brief Session-scoped role -> intrinsic DefId registry. Lets a user-module
   /// `spawn` keyword resolve to the core task_spawn intrinsic through compiler
   /// metadata rather than a user-visible name. Null in tests that drive the
