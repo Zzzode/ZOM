@@ -1,0 +1,49 @@
+// Freestanding task spawn/join support.
+//
+// A `Task<i64>` is an owned, non-Copy handle to a concurrently running task.
+// The handle is produced by the spawn intrinsic and consumed exactly once by
+// the Move-receiver `join` method, which blocks until the task finishes and
+// yields its i64 result.
+//
+// The first runtime slice admits one handle width (i64). The TCB address is
+// the handle value; it is never exposed as a user-named field. The spawn and
+// join operations are compiler-backed intrinsics declared below and kept
+// private to the core package: user code reaches them only through the
+// `spawn` keyword surface and the `Task` wrapper defined here.
+module task;
+
+import marker::{Copy};
+
+// The owned task handle. Generic in the result type `T` to match the spawn
+// intrinsic's `Task<i64>` signature; the admitted handle width in this slice
+// is the i64 field below.
+export class Task<T> {
+  private handle: i64,
+
+  // Consume the handle exactly once and block for the task result.
+  //
+  // The receiver is Move so the one-shot join obligation is enforced by the
+  // ownership system. The body forwards the i64 handle field to the join
+  // intrinsic. The result is the concrete i64 handle width; see
+  // 0066-task-join-return-type-decision.md for why this is spelled `-> i64`
+  // rather than the RFC's open `-> T` in the i64-only slice.
+  public fn join(#[zom::param::move] this) -> i64 {
+    return __zom_task_join(this.handle);
+  }
+}
+
+// A `Task<i64>` is consumed by move and must never be implicitly copied.
+impl !Copy for Task<i64>;
+
+// Compiler-supplied body. The declaration is the single source of truth for
+// the signature; the role id, not the name, is how the compiler selects it.
+// Module-level privacy stays implicit: there is no export, so these cannot be
+// named outside the core package.
+
+// Spawn a task running `entry` with one i64 argument and return its handle.
+#[zom::intrinsic(role = task_spawn)]
+fn __zom_task_spawn(entry: fn(i64) -> i64, argument: i64) -> Task<i64>;
+
+// Block on a task handle and return its i64 result.
+#[zom::intrinsic(role = task_join)]
+fn __zom_task_join(handle: i64) -> i64;

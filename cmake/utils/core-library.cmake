@@ -14,6 +14,7 @@ set(ZOMCORE_BUILD_MARKER "${ZOMCORE_BUILD_ROOT}/src/core/marker.zom")
 set(ZOMCORE_BUILD_PRELUDE "${ZOMCORE_BUILD_ROOT}/src/core/prelude.zom")
 set(ZOMCORE_BUILD_MATH "${ZOMCORE_BUILD_ROOT}/src/core/math.zom")
 set(ZOMCORE_BUILD_ORDERING "${ZOMCORE_BUILD_ROOT}/src/core/ordering.zom")
+set(ZOMCORE_BUILD_TASK "${ZOMCORE_BUILD_ROOT}/src/core/task.zom")
 
 add_custom_command(
   OUTPUT
@@ -23,6 +24,7 @@ add_custom_command(
     "${ZOMCORE_BUILD_PRELUDE}"
     "${ZOMCORE_BUILD_MATH}"
     "${ZOMCORE_BUILD_ORDERING}"
+    "${ZOMCORE_BUILD_TASK}"
   COMMAND
     "${CMAKE_COMMAND}" -E rm -rf "${ZOMCORE_BUILD_ROOT}"
   COMMAND
@@ -51,6 +53,10 @@ add_custom_command(
     "${CMAKE_COMMAND}" -E copy_if_different
     "${ZOMCORE_SOURCE_ROOT}/src/core/ordering.zom"
     "${ZOMCORE_BUILD_ORDERING}"
+  COMMAND
+    "${CMAKE_COMMAND}" -E copy_if_different
+    "${ZOMCORE_SOURCE_ROOT}/src/core/task.zom"
+    "${ZOMCORE_BUILD_TASK}"
   DEPENDS
     "${ZOMCORE_SOURCE_ROOT}/Zom.toml"
     "${ZOMCORE_SOURCE_ROOT}/src/core.zom"
@@ -58,6 +64,7 @@ add_custom_command(
     "${ZOMCORE_SOURCE_ROOT}/src/core/prelude.zom"
     "${ZOMCORE_SOURCE_ROOT}/src/core/math.zom"
     "${ZOMCORE_SOURCE_ROOT}/src/core/ordering.zom"
+    "${ZOMCORE_SOURCE_ROOT}/src/core/task.zom"
   COMMENT "Materializing the source-backed core library"
   VERBATIM)
 
@@ -69,7 +76,8 @@ add_custom_target(
     "${ZOMCORE_BUILD_MARKER}"
     "${ZOMCORE_BUILD_PRELUDE}"
     "${ZOMCORE_BUILD_MATH}"
-    "${ZOMCORE_BUILD_ORDERING}")
+    "${ZOMCORE_BUILD_ORDERING}"
+    "${ZOMCORE_BUILD_TASK}")
 
 install(
   FILES "${ZOMCORE_SOURCE_ROOT}/Zom.toml"
@@ -83,4 +91,5 @@ install(
     "${ZOMCORE_SOURCE_ROOT}/src/core/prelude.zom"
     "${ZOMCORE_SOURCE_ROOT}/src/core/math.zom"
     "${ZOMCORE_SOURCE_ROOT}/src/core/ordering.zom"
+    "${ZOMCORE_SOURCE_ROOT}/src/core/task.zom"
   DESTINATION "${CMAKE_INSTALL_DATADIR}/zom/core/src/core")
