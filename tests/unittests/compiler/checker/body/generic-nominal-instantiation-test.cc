@@ -998,6 +998,42 @@ ZC_TEST("JoinOnceObligation.NonDominatedJoinIsRejected") {
   ZC_EXPECT(failure.notes[0].diagnostic == checked::CheckerNoteId::TaskJoinNotDominatedNote());
 }
 
+// RFC 0060: a handle that reaches scope end with no join at all silently leaks
+// the task mapping (the runtime only reclaims it in join). The join-once
+// pre-pass rejects it as ZOM4095 with the unjoined note before body facts are
+// produced, rather than letting it fall through to the HIR capability drain.
+ZC_TEST("JoinOnceObligation.UnjoinedHandleIsRejected") {
+  GenericNominalFixture fixture(
+      "class RecoveryOwner {}\n"
+      "struct Task<T> {\n"
+      "  public fn join(#[zom::param::move] this) -> i64;\n"
+      "}\n"
+      "fn entry() -> i64 {\n"
+      "  let task: Task<i64>;\n"
+      "  return 0;\n"
+      "}\n"_zc);
+  auto rejection = runJoinOnceRejection(fixture);
+  const auto& failure = soleJoinOnceFailure(rejection);
+  ZC_EXPECT(failure.notes[0].diagnostic == checked::CheckerNoteId::TaskJoinUnjoinedNote());
+}
+
+// RFC 0060: a discarded keyword spawn has no handle binding, so its task can
+// never be joined. The join-once pre-pass rejects the expression-statement
+// spawn structurally, before the spawn whitelist or fact production runs.
+ZC_TEST("JoinOnceObligation.AnonymousSpawnIsRejected") {
+  GenericNominalFixture fixture(
+      "fn compute(x: i64) -> i64 {\n"
+      "  return x;\n"
+      "}\n"
+      "fn entry() -> i64 {\n"
+      "  spawn compute(21);\n"
+      "  return 0;\n"
+      "}\n"_zc);
+  auto rejection = runJoinOnceRejection(fixture);
+  const auto& failure = soleJoinOnceFailure(rejection);
+  ZC_EXPECT(failure.notes[0].diagnostic == checked::CheckerNoteId::TaskSpawnAnonymousNote());
+}
+
 // RFC 0066 G3c: same-module spawn/join calls inside the trusted core module
 // drive the production BodyChecker producer, not a codec-only wire. A full
 // session cannot observe these facts because HIR rejects the body-less

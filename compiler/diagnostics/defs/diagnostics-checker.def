@@ -281,6 +281,12 @@ DIAG(4145, TaskJoinRepeatedNote, kNote,
 DIAG(4146, TaskJoinNotDominatedNote, kNote,
      "the join does not dominate every exit of the function; the task handle could leave without being joined",
      0)
+DIAG(4148, TaskJoinUnjoinedNote, kNote,
+     "the task handle is never joined before it leaves scope, but a task handle must be joined exactly once",
+     0)
+DIAG(4149, TaskSpawnAnonymousNote, kNote,
+     "this spawned task has no handle binding, so its result can never be joined; bind it to a local and join that handle",
+     0)
 // RFC 0066 G3c temporary spawn whitelist. A task_spawn entry must be a
 // same-module, non-capturing i64-to-i64 function whose body contains no unsafe
 // block, and every spawn/join carrier is i64. This note names the whitelist
