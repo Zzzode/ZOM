@@ -1258,7 +1258,33 @@ ZC_TEST("TaskIntrinsicFacts.SpawnCapturingClosureEntryIsWhitelistRejected") {
   expectSingleSpawnWhitelistRejection(fixture);
 }
 
-// RFC 0066 G4: the checker owns task-call admission. A join nested inside
+// RFC 0066 G3c: the admitted entry is a plain fn(i64) -> i64. A generic entry
+// (open type parameters) does not satisfy that contract even when its ground
+// instantiation would, so the whitelist rejects it with ZOM4095 and the ZOM4147
+// note rather than admitting a shape the lowering cannot consume.
+ZC_TEST("TaskIntrinsicFacts.SpawnGenericEntryIsWhitelistRejected") {
+  const zc::StringPtr kGenericEntrySource =
+      "module task;\n"
+      "\n"
+      "class Task<T> { handle: i64, }\n"
+      "\n"
+      "#[zom::intrinsic(role = task_spawn)]\n"
+      "fn __zom_task_spawn(entry: fn(i64) -> i64, argument: i64) -> Task<i64>;\n"
+      "\n"
+      "fn compute<T>(x: i64) -> i64 {\n"
+      "  return x;\n"
+      "}\n"
+      "fn run() -> i64 {\n"
+      "  let task: Task<i64> = __zom_task_spawn(compute, 21);\n"
+      "  return 0;\n"
+      "}\n"_zc;
+  driver::CoreSourceInput taskCore{zc::heapString("core.task"_zc),
+                                   zc::heapString("core/task.zom"_zc),
+                                   zc::heapArray<zc::byte>(kGenericEntrySource.asBytes())};
+  GenericNominalFixture fixture(""_zc, zc::mv(taskCore));
+  expectSingleSpawnWhitelistRejection(fixture);
+}
+
 // another expression has no single-local initializer position, so the body
 // production rail rejects it as ZOM4099 through the verified source-rejection
 // rail; no task fact is ever published for it, which is what keeps the HIR

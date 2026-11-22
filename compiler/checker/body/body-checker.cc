@@ -9676,7 +9676,18 @@ zc::Maybe<BodyCheckingResult> rejectTaskIntrinsicWhitelistViolations(
     }
     if (entryDef == zc::none) { continue; }
     auto entryView = resolveTaskEntryView(boundModule, ZC_ASSERT_NONNULL(entryDef));
-    if (entryView == zc::none) { continue; }
+    if (entryView == zc::none) {
+      // The entry resolves to a definition whose body is not published in this
+      // module: an imported callee, or a definition without a lowerable local
+      // body. The spawn contract requires a same-module entry, so reject it as a
+      // whitelist violation instead of silently admitting a shape the lowering
+      // cannot consume.
+      auto importedOwner = enclosingBodyOwner(boundModule, violationNode);
+      if (importedOwner != zc::none) {
+        violations.add(TaskWhitelistViolation{violationNode, ZC_ASSERT_NONNULL(importedOwner)});
+      }
+      continue;
+    }
     const auto& entry = ZC_ASSERT_NONNULL(entryView);
     auto owner = enclosingBodyOwner(boundModule, violationNode);
     if (owner == zc::none) continue;
@@ -9693,7 +9704,9 @@ zc::Maybe<BodyCheckingResult> rejectTaskIntrinsicWhitelistViolations(
       if (!semanticSignature.payload.variant().is<signature::CallableSignature>()) { continue; }
       const auto& callable =
           semanticSignature.payload.variant().get<signature::CallableSignature>();
-      if (callable.receiver == zc::none && callable.parameters.size() == 1 &&
+      if (callable.receiver == zc::none && callable.genericParameters.size() == 0 &&
+          callable.raises == zc::none && callable.abi == zc::none &&
+          callable.parameters.size() == 1 &&
           isI64Type(input.semanticTypes, callable.parameters[0].type) &&
           isI64Type(input.semanticTypes, callable.success)) {
         entrySignatureIsI64 = true;
