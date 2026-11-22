@@ -104,7 +104,15 @@ bool isAdmittedCallFormSpawn(const ast::Tree& tree, const ast::Node& spawn) {
     return false;
   }
   const ast::NodeId inner(tree.node(body).payload.words[ast::kExpressionStatementExpressionWord]);
-  return tree.contains(inner) && tree.node(inner).kind == ast::SyntaxKind::CallExpression;
+  if (!tree.contains(inner) || tree.node(inner).kind != ast::SyntaxKind::CallExpression) {
+    return false;
+  }
+  // The admitted spawn form passes exactly one i64 argument; a zero- or
+  // multi-argument call stays on the concurrency rejection like every other
+  // unadmitted spawn surface.
+  const ast::NodeList innerArgs{tree.node(inner).payload.words[ast::kCallExpressionArgsFirstWord],
+                                tree.node(inner).payload.words[ast::kCallExpressionArgsSizeWord]};
+  return tree.contains(innerArgs) && tree.list(innerArgs).size() == 1;
 }
 
 bool isAdmittedExpressionStatement(const ast::Tree& tree, const ast::Node& statement) {

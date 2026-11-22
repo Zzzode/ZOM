@@ -1,0 +1,14 @@
+// RFC 0060 fail-close matrix: the admitted spawn form passes exactly one i64
+// argument. A multi-argument call is not the admitted form and stays on the
+// concurrency rejection as ZOM4095, never an internal compiler error.
+import core::task::{Task};
+
+fn compute(x: i64, y: i64) -> i64 {
+    return x + y;
+}
+
+fn entry() -> i64 {
+    let task = spawn compute(1, 2);
+    let answer = task.join();
+    return answer;
+}

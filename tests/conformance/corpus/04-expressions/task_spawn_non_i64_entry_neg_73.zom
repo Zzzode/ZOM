@@ -1,0 +1,14 @@
+// RFC 0060 fail-close matrix: the spawned entry must be an i64-to-i64 callable.
+// A non-i64 parameter is a spawn-contract violation rejected by the whitelist
+// pre-pass as ZOM4095 with the ZOM4147 note, never an internal compiler error.
+import core::task::{Task};
+
+fn compute(x: i32) -> i64 {
+    return 1;
+}
+
+fn entry() -> i64 {
+    let task = spawn compute(1);
+    let answer = task.join();
+    return answer;
+}
