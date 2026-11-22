@@ -84,6 +84,14 @@ ZOM_TASK_THUNK int64_t guardPageThunk(int64_t /*ignored*/) {
   return 0;  // Unreachable.
 }
 
+// Terminates the task by executing an illegal instruction (`ud2`). The trap is
+// process-wide: the whole process dies by SIGILL before join can read the
+// result slot, matching the guard-page fault contract.
+ZOM_TASK_THUNK int64_t trapThunk(int64_t /*ignored*/) {
+  __builtin_trap();
+  return 0;  // Unreachable.
+}
+
 // Current virtual-memory footprint in KiB from /proc/self/status (VmSize).
 // Returns 0 if the value cannot be read. Parsed line by line so a field count
 // or unit change cannot desynchronize a fixed-arity fscanf loop.
@@ -134,6 +142,15 @@ ZC_TEST("TaskRuntime.GuardPageFaultTerminatesTheProcess") {
   // SIGSEGV before join can return.
   ZC_EXPECT_SIGNAL(SIGSEGV, {
     const int64_t task = __zom_task_spawn(&guardPageThunk, 0);
+    (void)__zom_task_join(task);
+  });
+}
+
+ZC_TEST("TaskRuntime.TaskTrapTerminatesTheProcess") {
+  // A task body that executes an illegal instruction kills the whole process by
+  // SIGILL; the join never reads the result slot.
+  ZC_EXPECT_SIGNAL(SIGILL, {
+    const int64_t task = __zom_task_spawn(&trapThunk, 0);
     (void)__zom_task_join(task);
   });
 }
