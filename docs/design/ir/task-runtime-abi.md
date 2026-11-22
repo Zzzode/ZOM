@@ -78,8 +78,9 @@ with `exit`.
 
 The clone flags request `VM|FS|FILES|SIGHAND|THREAD|SYSVSEM` plus
 `CHILD_SETTID|CHILD_CLEARTID`. With `CLONE_THREAD`, the task shares the address
-space (so the result store is visible to the joiner); the distinct signal-handler
-and file tables keep it isolated from sibling tasks.
+space (so the result store is visible to the joiner); `CLONE_FILES` and
+`CLONE_SIGHAND` share the file table and signal dispositions with the creating
+process, so a fault or signal in a task is process-wide rather than isolated.
 
 ## Race-free join and reclamation
 
