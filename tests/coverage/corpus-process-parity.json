@@ -1,6 +1,6 @@
 {
   "corpusRoot": "tests/conformance/corpus",
-  "count": 1189,
+  "count": 1193,
   "irChannel": true,
   "outputs": {
     "02-lexical/bigint_suffix_neg_01.zom": {
@@ -1650,6 +1650,22 @@
     "04-expressions/task_join_repeated_neg_70.zom": {
       "exitCode": 1,
       "sha256": "806d8d0311745362597585afb81984bf3b8dd054ca6d35abde41f54c12d49e3e"
+    },
+    "04-expressions/task_join_unjoined_neg_71.zom": {
+      "exitCode": 1,
+      "sha256": "d9e9133152b632f533d8d437b01df17a39c83f9bada98e9dca73479bbbf59ca7"
+    },
+    "04-expressions/task_spawn_anonymous_neg_72.zom": {
+      "exitCode": 1,
+      "sha256": "be3569aa8935ac033ed929dc6b71b922b16c8a5b36f0e0520a1865417cb747a3"
+    },
+    "04-expressions/task_spawn_arity_neg_74.zom": {
+      "exitCode": 1,
+      "sha256": "d17723ba46feddce1ea4e6423efb6e2a33974a6ec4a4e680f8af29c75543f810"
+    },
+    "04-expressions/task_spawn_non_i64_entry_neg_73.zom": {
+      "exitCode": 1,
+      "sha256": "b2a3abc2a61873a706b7474eaf4aa8e7415fa50dbdcd99e75c26f419fb17b822"
     },
     "04-expressions/template-literals.zom": {
       "exitCode": 1,
