@@ -1,0 +1,5 @@
+section: "04-expressions keyword spawn expression"
+covers_rule: "spawnExpr, callExpr"
+expected: "ACCEPT"
+notes:
+  - "The parser accepts the spawn call form regardless of entry signature; the checker whitelist rejects a non-i64 entry as ZOM4095 with the ZOM4147 note."
