@@ -190,6 +190,13 @@ zc::Maybe<ast::NodeId> callFormSpawnInnerCall(const ast::Tree& tree, ast::NodeId
   if (!tree.contains(inner) || tree.node(inner).kind != ast::SyntaxKind::CallExpression) {
     return zc::none;
   }
+  // The admitted spawn form passes exactly one i64 argument. A zero- or
+  // multi-argument call is not the admitted form; treating it as one would let
+  // fact production reject a source the surface already admitted, so the
+  // structural gate declines it here and the surface rejection stays in charge.
+  const ast::NodeList innerArgs{tree.node(inner).payload.words[ast::kCallExpressionArgsFirstWord],
+                                tree.node(inner).payload.words[ast::kCallExpressionArgsSizeWord]};
+  if (!tree.contains(innerArgs) || tree.list(innerArgs).size() != 1) { return zc::none; }
   return inner;
 }
 
@@ -9632,14 +9639,17 @@ zc::Maybe<BodyCheckingResult> rejectTaskIntrinsicWhitelistViolations(
     ast::NodeId violationNode = spawnNode;
     ast::NodeId entryArg;
     if (tree.node(spawnNode).kind == ast::SyntaxKind::SpawnExpression) {
-      // Keyword form: the entry function is the sole inner call's callee.
+      // Keyword form: the entry function is the sole inner call's callee, and
+      // exactly one i64 argument follows it.
       const auto innerCallNode = callFormSpawnInnerCall(tree, spawnNode);
       if (innerCallNode == zc::none) { continue; }
       const auto& innerCall = tree.node(ZC_ASSERT_NONNULL(innerCallNode));
       const ast::NodeList innerArgs{innerCall.payload.words[ast::kCallExpressionArgsFirstWord],
                                     innerCall.payload.words[ast::kCallExpressionArgsSizeWord]};
       if (!tree.contains(innerArgs) || tree.list(innerArgs).size() != 1) { continue; }
-      entryArg = tree.list(innerArgs)[0];
+      const ast::NodeId innerCallee(innerCall.payload.words[ast::kCallExpressionCalleeWord]);
+      if (!tree.contains(innerCallee)) { continue; }
+      entryArg = innerCallee;
     } else if (tree.node(spawnNode).kind == ast::SyntaxKind::CallExpression) {
       const auto& call = tree.node(spawnNode);
       const ast::NodeId calleeNode(call.payload.words[ast::kCallExpressionCalleeWord]);
@@ -9671,13 +9681,32 @@ zc::Maybe<BodyCheckingResult> rejectTaskIntrinsicWhitelistViolations(
     auto owner = enclosingBodyOwner(boundModule, violationNode);
     if (owner == zc::none) continue;
 
+    // The admitted spawn entry is a plain i64-to-i64 callable. A non-i64
+    // parameter or result is a spawn-contract violation, not a lowering
+    // concern: reject it here as a whitelist failure so fact production never
+    // sees a shape it can only decline as an internal invariant. Functional
+    // and closure entries both publish a callable signature keyed by the entry
+    // definition, so one lookup covers both; a missing signature fails closed.
+    bool entrySignatureIsI64 = false;
+    for (const auto& semanticSignature : input.signatureFacts.signatures()) {
+      if (semanticSignature.definition != ZC_ASSERT_NONNULL(entryDef)) { continue; }
+      if (!semanticSignature.payload.variant().is<signature::CallableSignature>()) { continue; }
+      const auto& callable =
+          semanticSignature.payload.variant().get<signature::CallableSignature>();
+      if (callable.receiver == zc::none && callable.parameters.size() == 1 &&
+          isI64Type(input.semanticTypes, callable.parameters[0].type) &&
+          isI64Type(input.semanticTypes, callable.success)) {
+        entrySignatureIsI64 = true;
+      }
+    }
+
     // Defense in depth: intrinsics cannot be exported, so a cross-module entry
     // by name is already unreachable; reject it anyway. A capturing closure or
     // an entry body containing an unsafe block violates the temporary
     // whitelist RFC 0062's Send/Sync derivation will later replace.
-    const bool violates = !sameModuleKey(entry.moduleKey, currentModuleKey) ||
-                          entryCapturesEnclosingLocal(input, entry) ||
-                          entryBodyContainsUnsafe(tree, entry.node);
+    const bool violates =
+        !entrySignatureIsI64 || !sameModuleKey(entry.moduleKey, currentModuleKey) ||
+        entryCapturesEnclosingLocal(input, entry) || entryBodyContainsUnsafe(tree, entry.node);
     if (violates) {
       violations.add(TaskWhitelistViolation{violationNode, ZC_ASSERT_NONNULL(owner)});
     }

@@ -1,0 +1,19 @@
+// RUN: cd %corpus && ! %zomc compile --check 04-expressions/task_spawn_non_i64_entry_neg_73.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0060 fail-close matrix: a spawned entry whose parameter is not i64 does
+// not satisfy the i64-to-i64 spawn contract. The whitelist pre-pass rejects it
+// as ZOM4095 with the ZOM4147 note before any body fact is produced, never as an
+// internal compiler error.
+
+// CHECK-LITERAL: Error [ZOM4095]: this concurrency construct is not supported yet
+// CHECK-LITERAL:   --> conformance/04-expressions/task_spawn_non_i64_entry_neg_73.zom:11:16
+// CHECK-LITERAL:    |
+// CHECK-LITERAL: 11 |     let task = spawn compute(1);
+// CHECK-LITERAL:    |                ^~~~~~~~~~~~~~~~
+// CHECK-LITERAL: Note [ZOM4147]: the spawned entry does not satisfy the task spawn whitelist: a same-module, non-capturing i64-to-i64 function with no unsafe block is required
+// CHECK-LITERAL:   --> conformance/04-expressions/task_spawn_non_i64_entry_neg_73.zom:11:16
+// CHECK-LITERAL:    |
+// CHECK-LITERAL: 11 |     let task = spawn compute(1);
+// CHECK-LITERAL:    |                ^
+// CHECK-LITERAL: 1 error generated.
