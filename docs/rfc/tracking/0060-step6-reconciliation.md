@@ -678,3 +678,40 @@ Verification: `built-mir-test` 94/94, `hir-module-test` 157/157,
 body-checker 24/24, generic-nominal-instantiation 27/27, marker-proof
 15/15, and the `neg_69` (still ZOM4099) / `neg_70` (still ZOM4095) plus
 closed receiver-field lit cases green.
+
+## 11. Recorded deviation: implemented lowering subset of the task forms
+
+The RFC's guide-level examples show a three-statement caller with a literal
+spawn argument (`let task = spawn compute(21); let answer = task.join(); return
+answer;`). The current production lowering admits a narrower shape, and the
+specification (`docs/spec/chapters/15-concurrency.md` section 15.3) describes
+exactly that narrower shape rather than the RFC guide sketch.
+
+The only caller shape lowered to executable code is the four-statement
+combined form with an owner-local seed argument:
+
+```zom
+fn entry() -> i64 {
+    let seed: i64 = 21;
+    let task = spawn compute(seed);
+    let answer = task.join();
+    return answer;
+}
+```
+
+Admitted by the checker but not yet lowered (fail-closed `ZOM4099`): a literal
+spawn argument, a parameter spawn argument, more than one spawn/join pair in a
+function, and a spawn/join pair inside a method body. Zero-argument spawn is not
+admitted at the language surface; only the exactly-one-argument call form is,
+so the RFC's "zero- and one-argument" admission and acceptance wording describes
+design intent, not the current slice. The runtime's zero-argument two-word ABI
+path is exercised directly by the runtime integration test, not through the
+language surface.
+
+`Task<i64>` as a callable parameter is rejected with `ZOM4095`; as a function
+return type or aggregate field it is not currently nameable and is rejected by
+ordinary type-name resolution (`ZOM4120`) or a later capability drain. These
+signature positions are not part of the admitted let/join local pair.
+
+These gaps are the remaining work for full RFC 0060 conformance; they are
+capability limits of the current lowering, not language-level guarantees.

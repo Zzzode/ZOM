@@ -10,20 +10,22 @@ executable semantics on Linux x86-64.
 Exactly one spawn form reaches executable semantics: a zero-modifier
 single-argument call-form spawn whose entry is a same-module, non-capturing
 `fn(i64) -> i64` with no unsafe block, joined exactly once through the
-Move-receiver `Task<i64>::join` method. Every other spelling is either
-rejected by the parser or fails closed with the single concurrency
-diagnostic `ZOM4095` and a condition-specific note. Capture transfer,
-scheduling, cancellation, wake events, synchronization primitives, a general
-memory model, and multi-width or multi-argument tasks are not part of the
-current contract.
+Move-receiver `Task<i64>::join` method, in the four-statement seed shape
+described in section 15.3. Every other spelling is either rejected by the
+parser, rejected by surface admission or the checker with `ZOM4095`, or admitted
+by the checker but not yet lowered (`ZOM4099`). Capture transfer, scheduling,
+cancellation, wake events, synchronization primitives, a general memory model,
+and multi-width or multi-argument tasks are not part of the current contract.
 
 ## 15.2 Spawn Expressions
 
 ### 15.2.1 Grammar
 
 ```ebnf
-SpawnExpression ::= 'spawn' SpawnModifier*
-                    (SpawnBlockBody | AssignmentExpression)
+SpawnStatement ::= 'spawn' SpawnModifierList? (SpawnBlockStatement | Expression) ';'?
+SpawnExpression ::= 'spawn' SpawnModifierList? (SpawnBlockStatement | AssignmentExpression)
+
+SpawnModifierList ::= SpawnModifier+
 
 SpawnModifier ::= 'detached'
                 | 'blocking'
@@ -31,7 +33,7 @@ SpawnModifier ::= 'detached'
 
 SpawnPriority ::= 'high' | 'low'
 
-SpawnBlockBody ::= BlockStatement
+SpawnBlockStatement ::= '{' StatementList? Expression? '}'
 ```
 
 Modifiers are contextual identifiers after `spawn`. They are separated by
@@ -72,9 +74,11 @@ body and expression bodies that do not satisfy the ordinary expression grammar.
 
 ## 15.3 Admitted Spawn And Join
 
-A spawn expression with no modifiers whose body is a single assignment
-expression that is a call of a module-level function, with exactly one `i64`
-argument, is the admitted spawn form:
+The admitted spawn form is a zero-modifier keyword spawn whose inner call names
+a same-module `fn(i64) -> i64` and passes exactly one `i64` argument. The
+argument is currently a local bound from a literal initializer, and the spawn
+and its single `join` are consecutive statements followed by a return of the
+join result:
 
 ```zom
 import core::task::{Task};
@@ -84,11 +88,19 @@ fn compute(x: i64) -> i64 {
 }
 
 fn entry() -> i64 {
-    let task = spawn compute(21);
+    let seed: i64 = 21;
+    let task = spawn compute(seed);
     let answer = task.join();
     return answer;
 }
 ```
+
+Only this four-statement shape is lowered to executable code in the current
+slice. A spawn whose argument is a literal or a parameter, more than one spawn
+in a function, and a spawn inside a method body are admitted by the checker but
+not yet lowered; they fail closed with the capability diagnostic `ZOM4099`
+rather than producing code. A spawn whose argument form is not the admitted
+one is a compiler capability limit, not a language-level guarantee.
 
 The expression produces a `Task<i64>` handle. A `Task<i64>` is owned, not
 `Copy`, and `Linear`: it is consumed exactly once by its Move-receiver `join`
@@ -98,8 +110,8 @@ non-capturing `fn(i64) -> i64` whose body contains no unsafe block.
 
 A spawn whose result is discarded does not bind a handle and cannot be joined;
 it is rejected. A bound `Task<i64>` that reaches the end of its scope without a
-straight-line `join` is rejected, as is a second `join`, a `join` on only one
-conditional branch, and a `join` that does not dominate every return.
+straight-line `join` is rejected, as is a second `join`, a `join` in a
+conditional or match branch, and a `join` that does not dominate every return.
 
 The task runs as a physical OS thread. The handle names a per-task
 control block and stack mapping; its layout and the join completion protocol
@@ -109,19 +121,28 @@ pthread or libc startup link.
 
 ## 15.4 Retained And Rejected Concurrency Forms
 
-Concurrency forms are rejected in one of three ways.
+Concurrency forms are rejected at one of four stages.
 
 - The parser rejects `async`, `await`, and malformed modifier calls with
   registered parser diagnostics. These keywords never produce concurrency AST
   nodes.
-- The checker rejects a `spawn` that is not the admitted form with `ZOM4095`.
-  This covers `detached`, `blocking`, and `priority(...)` modifiers, a block
-  body, more than one argument, a non-`i64` argument or result, an entry that
-  is capturing, cross-module, or contains an unsafe block, and any non-`Task`
-  use of the handle such as a parameter, return type, or aggregate field. Each
-  rejection carries a note naming the failed condition.
-- The checker rejects an un-joined or double-joined handle and a discarded
-  anonymous spawn with `ZOM4095` and the corresponding join-obligation note.
+- Surface admission rejects a `spawn` that is not the admitted call form with
+  `ZOM4095`: the `detached`, `blocking`, and `priority(...)` modifiers, a block
+  body, and a call with zero or more than one argument. These rejections carry
+  no note.
+- The checker whitelist rejects a spawn entry that is not a receiverless,
+  same-module, non-capturing `fn(i64) -> i64` with no unsafe block with
+  `ZOM4095` and the `ZOM4147` note. A spawn argument whose value type is not
+  `i64` is an ordinary argument-type mismatch reported as `ZOM4009`.
+- The checker join-once pre-pass rejects an un-joined, repeated, branch-only,
+  non-dominating, or escaping handle, and a discarded anonymous spawn, with
+  `ZOM4095` and a condition-specific `ZOM4140`-`ZOM4149` note.
+
+A `Task<i64>` used as a callable parameter is a join-once handle crossing a
+call boundary and is rejected with `ZOM4095`. A `Task<i64>` named in other
+signature positions (a function return type or an aggregate field) is not
+currently admitted as a user-named type and is rejected by ordinary type-name
+resolution (`ZOM4120`) or a later capability drain.
 
 `suspend;` and `suspend until <expr>;` parse into `SuspendStatement` but carry
 no scheduling semantics and are rejected before any body fact is produced.
@@ -169,18 +190,23 @@ interpret a rejected spelling as concurrency semantics.
 
 ## 15.7 Conformance
 
-The conformance corpus and integration fixtures cover:
+The conformance corpus, unit tests, and integration fixtures cover:
 
-- the admitted zero-modifier single-`i64` spawn and its one `join`, executed
-  natively with an asserted exit code on Linux x86-64;
-- rejection of an un-joined handle, a repeated join, a conditional-only join, a
-  non-dominating join, a discarded anonymous spawn, and a handle that escapes
-  as a parameter, return value, or aggregate field;
-- rejection of non-`i64` width, multi-argument spawn, block-body spawn, the
-  `detached`/`blocking`/`priority(high|low)` modifiers, and unsafe or
-  cross-module entries, each with its `ZOM4095` note;
+- the admitted zero-modifier single-`i64` spawn in the four-statement seed
+  shape, executed natively with an asserted exit code on Linux x86-64;
+- rejection of an un-joined handle, a repeated join, a discarded anonymous
+  spawn, a non-`i64` entry, and a multi-argument spawn, each asserted by a
+  conformance fixture;
+- join-once rejections for a parameter handle, a returned handle, a
+  field-stored handle, a conditional-only join, and a non-dominating join,
+  asserted by checker unit tests;
+- rejection of an unsafe or capturing spawn entry with the `ZOM4147` note,
+  asserted by checker unit tests;
+- an i32-to-i32 entry rejected with `ZOM4095` and the `ZOM4147` note, asserted
+  by the native-run reject case;
 - the runtime abort on induced spawn failure, the task-stack guard-page fault,
-  and the trampoline stack-alignment probe in the privileged integration lane;
+  the task illegal-instruction trap, and the trampoline stack-alignment probe,
+  asserted by the runtime integration tests; and
 - block and expression spawn bodies and modifier AST retention in the grammar
-  runner; and
-- bare and `until` suspend statements and the reserved `async`/`await` forms.
+  runner, and bare and `until` suspend statements and the reserved
+  `async`/`await` forms.
