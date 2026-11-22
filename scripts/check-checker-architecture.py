@@ -405,6 +405,15 @@ ACCEPTED_CHECKER_DIAGNOSTICS = (
     (4147, "TaskSpawnWhitelistNote", "kNote",
      "the spawned entry does not satisfy the task spawn whitelist: a same-module, non-capturing i64-to-i64 function with no unsafe block is required",
      0),
+    # RFC 0060 join-once obligation notes. The head diagnostic stays ZOM4095;
+    # these notes name the never-joined handle and the discarded anonymous
+    # spawn conditions the join-once pre-pass rejects.
+    (4148, "TaskJoinUnjoinedNote", "kNote",
+     "the task handle is never joined before it leaves scope, but a task handle must be joined exactly once",
+     0),
+    (4149, "TaskSpawnAnonymousNote", "kNote",
+     "this spawned task has no handle binding, so its result can never be joined; bind it to a local and join that handle",
+     0),
 )
 
 REMOVED_CHECKER_DIAGNOSTIC_CODES = (4027, 4034, 4042, 4043, 4053)
@@ -1025,7 +1034,7 @@ def check_diagnostic_registry(files: dict[Path, str], errors: list[str]) -> None
             expected_errors.append(("ERROR", name))
         elif code == 4023:
             expected_warnings.append(("WARNING", name))
-        elif 4071 <= code <= 4076 or code == 4094 or code == 4140 or 4142 <= code <= 4147:
+        elif 4071 <= code <= 4076 or code == 4094 or code == 4140 or 4142 <= code <= 4149:
             expected_notes.append(("NOTE", name))
     expected_ownership = expected_errors + expected_warnings + expected_notes
     if actual_ownership != expected_ownership:

@@ -8838,7 +8838,9 @@ enum class JoinOnceCondition : uint8_t {
   Returned,
   StoredInField,
   Repeated,
-  NotDominated
+  NotDominated,
+  Unjoined,
+  AnonymousSpawn
 };
 
 struct JoinOnceViolation {
@@ -9096,6 +9098,10 @@ checked::CheckerNoteId joinOnceNoteId(JoinOnceCondition condition) {
       return checked::CheckerNoteId::TaskJoinRepeatedNote();
     case JoinOnceCondition::NotDominated:
       return checked::CheckerNoteId::TaskJoinNotDominatedNote();
+    case JoinOnceCondition::Unjoined:
+      return checked::CheckerNoteId::TaskJoinUnjoinedNote();
+    case JoinOnceCondition::AnonymousSpawn:
+      return checked::CheckerNoteId::TaskSpawnAnonymousNote();
   }
   ZC_UNREACHABLE
 }
@@ -9123,6 +9129,16 @@ zc::Vector<JoinOnceViolation> collectJoinOnceViolations(const BodyCheckingInput&
   // is a join-once handle, including locals that never reach a join call. The
   // parameter, return, and field escape shapes fail closed on their own.
   zc::Vector<JoinOnceHandle> handles;
+  // Bindings of handles already carrying a non-unjoined violation (parameter
+  // crossing, return, or field-storage escape). A never-joined handle with one
+  // of these keeps its precise escape note instead of a redundant unjoined one.
+  zc::Vector<binder::OwnerLocalBindingId> escapeFlaggedBindings;
+  auto markEscape = [&](binder::OwnerLocalBindingId binding) {
+    for (const auto& existing : escapeFlaggedBindings) {
+      if (existing == binding) { return; }
+    }
+    escapeFlaggedBindings.add(binding);
+  };
   for (const auto& local : boundModule.definitions().ownerLocalBindings()) {
     if (joinOnceHandleNominal(input, local.binding) == zc::none) continue;
     const auto owner = enclosingBodyOwner(boundModule, local.node);
@@ -9195,6 +9211,7 @@ zc::Vector<JoinOnceViolation> collectJoinOnceViolations(const BodyCheckingInput&
       }
       const auto parameterNode = local.site.value().get<binder::DeclarationDefinitionSite>().node;
       addViolation(JoinOnceCondition::Parameter, handle.bindingNode, parameterNode, handle.owner);
+      markEscape(handle.binding);
     }
 
     // Join calls on this handle, in tree preorder.
@@ -9250,6 +9267,7 @@ zc::Vector<JoinOnceViolation> collectJoinOnceViolations(const BodyCheckingInput&
       for (const auto returnStmt : returnStmts) {
         if (subtreeContains(tree, returnStmt, node)) {
           addViolation(JoinOnceCondition::Returned, returnStmt, returnStmt, owner);
+          markEscape(binding);
           return;
         }
       }
@@ -9261,6 +9279,7 @@ zc::Vector<JoinOnceViolation> collectJoinOnceViolations(const BodyCheckingInput&
         if (parentKind == ast::SyntaxKind::StructLiteralExpr ||
             parentKind == ast::SyntaxKind::ObjectLiteralExpr) {
           addViolation(JoinOnceCondition::StoredInField, parent, parent, owner);
+          markEscape(binding);
           return;
         }
         if (parentKind == ast::SyntaxKind::AssignmentExpr) {
@@ -9272,6 +9291,7 @@ zc::Vector<JoinOnceViolation> collectJoinOnceViolations(const BodyCheckingInput&
         }
         if (parentKind == ast::SyntaxKind::CallExpression) {
           addViolation(JoinOnceCondition::Parameter, parent, parent, owner);
+          markEscape(binding);
           return;
         }
         current = parent;
@@ -9338,6 +9358,64 @@ zc::Vector<JoinOnceViolation> collectJoinOnceViolations(const BodyCheckingInput&
       }
     }
   }
+
+  // A bound handle whose only problem is that it is never joined gets the
+  // unjoined note. Handles already carrying a parameter, return, or
+  // field-storage escape keep that more precise note; conditional, repeated,
+  // and dominated joins cannot occur on a zero-call handle.
+  for (const auto& handle : handles) {
+    bool hasJoin = false;
+    for (const auto& site : callSites) {
+      if (site.binding == handle.binding && site.owner == handle.owner) {
+        hasJoin = true;
+        break;
+      }
+    }
+    if (hasJoin) { continue; }
+    bool escapeFlagged = false;
+    for (const auto& flagged : escapeFlaggedBindings) {
+      if (flagged == handle.binding) {
+        escapeFlagged = true;
+        break;
+      }
+    }
+    if (!escapeFlagged) {
+      addViolation(JoinOnceCondition::Unjoined, handle.bindingNode, handle.bindingNode,
+                   handle.owner);
+    }
+  }
+
+  // A zero-modifier keyword spawn whose result is discarded (an expression
+  // statement rather than a let initializer) publishes no handle, so its task
+  // can never be joined. Collect the spawn nodes that initialize an owner
+  // local; every other call-form spawn in an executable body is anonymous.
+  zc::Vector<ast::NodeId> boundSpawns;
+  for (const auto& local : boundModule.definitions().ownerLocalBindings()) {
+    if (!local.site.value().is<binder::PatternBindingSite>()) { continue; }
+    const auto& patternSite = local.site.value().get<binder::PatternBindingSite>();
+    if (!tree.contains(patternSite.introducer) ||
+        tree.node(patternSite.introducer).kind != ast::SyntaxKind::VariableDeclarator) {
+      continue;
+    }
+    const ast::NodeId initializer(
+        tree.node(patternSite.introducer).payload.words[ast::kVariableDeclaratorInitWord]);
+    if (tree.contains(initializer) &&
+        tree.node(initializer).kind == ast::SyntaxKind::SpawnExpression) {
+      boundSpawns.add(initializer);
+    }
+  }
+  ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node& syntax) {
+    if (syntax.kind != ast::SyntaxKind::SpawnExpression ||
+        callFormSpawnInnerCall(tree, node) == zc::none) {
+      return;
+    }
+    for (const auto& bound : boundSpawns) {
+      if (bound == node) { return; }
+    }
+    const auto owner = enclosingBodyOwner(boundModule, node);
+    if (owner == zc::none) { return; }
+    addViolation(JoinOnceCondition::AnonymousSpawn, node, node, ZC_ASSERT_NONNULL(owner));
+  });
 
   // Emitter ordinals must be globally ordered by owner preorder and then by
   // the primary node's tree preorder; the rejection builder assigns item

@@ -1,0 +1,14 @@
+// RFC 0060 fail-close matrix: a task handle bound but never joined would leak
+// its task mapping (the runtime reclaims it only in join). The join-once
+// pre-pass rejects it as ZOM4095 with the unjoined note before body facts are
+// produced, rather than letting it drain as an unsupported construct.
+import core::task::{Task};
+
+fn compute(x: i64) -> i64 {
+    return x + x;
+}
+
+fn entry() -> i64 {
+    let task = spawn compute(21);
+    return 0;
+}

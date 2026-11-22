@@ -1,0 +1,19 @@
+// RUN: cd %corpus && ! %zomc compile --check 04-expressions/task_join_unjoined_neg_71.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0060 fail-close matrix: a task handle bound but never joined leaves its
+// task mapping un-reclaimed at scope end. The checker join-once pre-pass
+// rejects it as ZOM4095 with the unjoined note ZOM4148 before any body fact is
+// produced, never as an internal compiler error.
+
+// CHECK-LITERAL: Error [ZOM4095]: this concurrency construct is not supported yet
+// CHECK-LITERAL:   --> conformance/04-expressions/task_join_unjoined_neg_71.zom:12:9
+// CHECK-LITERAL:    |
+// CHECK-LITERAL: 12 |     let task = spawn compute(21);
+// CHECK-LITERAL:    |         ^~~~
+// CHECK-LITERAL: Note [ZOM4148]: the task handle is never joined before it leaves scope, but a task handle must be joined exactly once
+// CHECK-LITERAL:   --> conformance/04-expressions/task_join_unjoined_neg_71.zom:12:9
+// CHECK-LITERAL:    |
+// CHECK-LITERAL: 12 |     let task = spawn compute(21);
+// CHECK-LITERAL:    |         ^
+// CHECK-LITERAL: 1 error generated.

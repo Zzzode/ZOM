@@ -1,0 +1,13 @@
+// RFC 0060 fail-close matrix: a discarded keyword spawn publishes no handle,
+// so its task can never be joined. The join-once pre-pass rejects the
+// expression-statement spawn as ZOM4095 with the anonymous-spawn note.
+import core::task::{Task};
+
+fn compute(x: i64) -> i64 {
+    return x + x;
+}
+
+fn entry() -> i64 {
+    spawn compute(21);
+    return 0;
+}

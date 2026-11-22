@@ -1,0 +1,19 @@
+// RUN: cd %corpus && ! %zomc compile --check 04-expressions/task_spawn_anonymous_neg_72.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0060 fail-close matrix: a discarded keyword spawn publishes no handle,
+// so its task can never be joined. The checker join-once pre-pass rejects the
+// expression-statement spawn as ZOM4095 with the anonymous-spawn note ZOM4149
+// before any body fact is produced.
+
+// CHECK-LITERAL: Error [ZOM4095]: this concurrency construct is not supported yet
+// CHECK-LITERAL:   --> conformance/04-expressions/task_spawn_anonymous_neg_72.zom:11:5
+// CHECK-LITERAL:    |
+// CHECK-LITERAL: 11 |     spawn compute(21);
+// CHECK-LITERAL:    |     ^~~~~~~~~~~~~~~~~
+// CHECK-LITERAL: Note [ZOM4149]: this spawned task has no handle binding, so its result can never be joined; bind it to a local and join that handle
+// CHECK-LITERAL:   --> conformance/04-expressions/task_spawn_anonymous_neg_72.zom:11:5
+// CHECK-LITERAL:    |
+// CHECK-LITERAL: 11 |     spawn compute(21);
+// CHECK-LITERAL:    |     ^
+// CHECK-LITERAL: 1 error generated.
