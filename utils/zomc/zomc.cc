@@ -2550,15 +2550,15 @@ private:
     }
     zc::Array<zc::byte> entryBytes = ZC_REQUIRE_NONNULL(zc::mv(entryBytesMaybe));
     zc::Array<zc::byte> linkerBytes = ZC_REQUIRE_NONNULL(zc::mv(linkerBytesMaybe));
-    // The freestanding task runtime is linked only when the build exposed its
-    // object path. A non-task program keeps its original two-object link plan
-    // byte-for-byte; a task-bearing program additionally links this object and
-    // requires its two __zom_ runtime symbols. The object is bundled into the
+    // The freestanding task runtime object is linked whenever the build exposed
+    // its path, for every native-run program, and its two __zom_ runtime symbols
+    // are required in the inspection profile. The object is bundled into the
     // compiler and extracted into the run root, so it joins objectRecords as an
     // ObjectArtifact exactly like the entry object: the verifier's
     // RuntimeObject channel is restricted to sysroot-resident inputs and cannot
-    // address a run-root file. The inspection profile still enforces the runtime
-    // ABI through the required-symbol and unresolved-domain checks.
+    // address a run-root file. The inspection profile enforces the runtime ABI
+    // through the required-symbol and unresolved-domain checks. A program that
+    // uses no task operations simply carries the unused task object and symbols.
 #if defined(ZOM_RUNTIME_TASK_OBJECT)
     auto taskBytesMaybe = readAbsoluteBytes(ZOM_RUNTIME_TASK_OBJECT ""_zc);
     if (taskBytesMaybe == zc::none) {
