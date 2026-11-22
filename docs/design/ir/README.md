@@ -111,6 +111,7 @@ The live IR pipeline enforces these rules:
 | [Lowering And Verification](lowering-and-verification.md) | Candidate-to-capability pattern, failure algebra, and atomic session publication |
 | [Lowerable Constructs](lowerable-constructs.md) | The construct-by-construct admission inventory from source to native execution |
 | [Link Publication Transaction](link-publication-transaction.md) | Recoverable publication and executable inspection |
+| [Freestanding Task Runtime ABI](task-runtime-abi.md) | The admitted spawn/join lowering chain, TCB and stack layout, trampoline, and clear-TID futex join protocol |
 | [Debugging And Dumps](debugging-and-dumps.md) | Available inspection surfaces, native checks, and missing dump support |
 
 The addition criteria for a new IR note are that the repository contains a
