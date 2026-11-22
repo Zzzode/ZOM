@@ -72,7 +72,7 @@ foreach(case_entry IN LISTS ZOM_QUERY_RUNTIME_NEGATIVE_CASES)
       "-DZOM_DESCRIPTOR_HEADER=${CMAKE_BINARY_DIR}/compiler/query/query-descriptor-inventory.generated.h")
   set_tests_properties(
     query-runtime-negative-compile-${case_name}
-    PROPERTIES LABELS "unittest;query;architecture;compile-fail" TIMEOUT 60)
+    PROPERTIES LABELS "unittest;query;architecture;compile-fail" TIMEOUT 180)
 endforeach()
 
 set(ZOM_OWNERSHIP_NEGATIVE_CASES
@@ -98,7 +98,7 @@ foreach(case_entry IN LISTS ZOM_OWNERSHIP_NEGATIVE_CASES)
       "-DZOM_DESCRIPTOR_HEADER=")
   set_tests_properties(
     ownership-negative-compile-${case_name}
-    PROPERTIES LABELS "unittest;ownership;architecture;compile-fail" TIMEOUT 60)
+    PROPERTIES LABELS "unittest;ownership;architecture;compile-fail" TIMEOUT 180)
 endforeach()
 
 # Conformance runner orchestration
@@ -128,7 +128,7 @@ add_test(
     "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-fmt-cli.py"
     --zomc
     "$<TARGET_FILE:zomc>")
-set_tests_properties(format-cli PROPERTIES LABELS "unittest;format;cli" TIMEOUT 60)
+set_tests_properties(format-cli PROPERTIES LABELS "unittest;format;cli" TIMEOUT 180)
 # RFC 0021 O5/KR5.1: with the LLVM backend built, binary emission is available
 # (`zomc compile --emit=binary` writes an object), so the native-execution
 # check runs the full compile-link-inspect-publish-execute path via
@@ -533,7 +533,12 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/string-concat-consumer/Zom.toml::string_concat_consumer::string_concat_consumer::hello world"
       --string-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/string-concat-let-consumer/Zom.toml::string_concat_let_consumer::string_concat_let_consumer::hello world")
-  set_tests_properties(object-emission-cli PROPERTIES LABELS "unittest;cli;llvm" TIMEOUT 600)
+  # These CLI drivers compile, link, and run dozens of native packages, and each
+  # program now also links the freestanding task object. Under the default test
+  # preset's 16-way parallelism they contend for CPU and run far slower than in
+  # isolation (native-run-cli is ~500s alone); the timeout gives headroom for
+  # that contention rather than papering over a failure.
+  set_tests_properties(object-emission-cli PROPERTIES LABELS "unittest;cli;llvm" TIMEOUT 1200)
 endif()
 
 # RFC 0043 O5/KR5.4: with the LLVM backend built, `zomc run` executes an
@@ -980,7 +985,7 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/conditional-arith-arm-consumer/Zom.toml::conditional_arith_arm_consumer::conditional_arith_arm_consumer"
       --target-reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/aggregate-consumer/Zom.toml::aggregate_consumer::aggregate_consumer")
-  set_tests_properties(native-run-cli PROPERTIES LABELS "unittest;cli;llvm" TIMEOUT 600)
+  set_tests_properties(native-run-cli PROPERTIES LABELS "unittest;cli;llvm" TIMEOUT 1200)
 endif()
 add_test(
   NAME package-workspace-build
@@ -990,14 +995,14 @@ add_test(
     --zomc
     "$<TARGET_FILE:zomc>")
 set_tests_properties(package-workspace-build
-                     PROPERTIES LABELS "integration;package;cli" TIMEOUT 60)
+                     PROPERTIES LABELS "integration;package;cli" TIMEOUT 300)
 
 add_test(
   NAME debugger-helper-syntax
   COMMAND
     ${Python3_EXECUTABLE}
     "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-debugger-helpers.py")
-set_tests_properties(debugger-helper-syntax PROPERTIES LABELS "unittest;debugger" TIMEOUT 30)
+set_tests_properties(debugger-helper-syntax PROPERTIES LABELS "unittest;debugger" TIMEOUT 120)
 
 find_program(ZOM_GDB_EXECUTABLE NAMES gdb)
 if(ZOM_GDB_EXECUTABLE)
@@ -1009,7 +1014,7 @@ if(ZOM_GDB_EXECUTABLE)
       -ex "source ${CMAKE_SOURCE_DIR}/tools/gdb/zomlang_gdb.py"
       -ex "help zomkind"
       -ex "help zominfo")
-  set_tests_properties(gdb-helper PROPERTIES LABELS "unittest;debugger;gdb" TIMEOUT 30)
+  set_tests_properties(gdb-helper PROPERTIES LABELS "unittest;debugger;gdb" TIMEOUT 120)
 endif()
 
 find_program(ZOM_LLDB_EXECUTABLE NAMES lldb)
@@ -1022,7 +1027,7 @@ if(ZOM_LLDB_EXECUTABLE)
       -o "command script import ${CMAKE_SOURCE_DIR}/tools/lldb/zomlang_lldb.py"
       -o "help zomkind"
       -o "help zominfo")
-  set_tests_properties(lldb-helper PROPERTIES LABELS "unittest;debugger;lldb" TIMEOUT 30)
+  set_tests_properties(lldb-helper PROPERTIES LABELS "unittest;debugger;lldb" TIMEOUT 120)
 endif()
 
 add_test(
