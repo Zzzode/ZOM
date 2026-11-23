@@ -8,14 +8,14 @@ review-manager: rfc
 required-owners: [lexer-parser, binder-checker, ir-backend, runtime-memory, spec-audit, verification]
 approvers: [lexer-parser, binder-checker, ir-backend, runtime-memory, spec-audit, verification]
 created: 2026-11-16
-updated: 2026-11-16
+updated: 2026-11-23
 area: language
 requires: [25, 56, 60]
 supersedes: []
 superseded-by: []
 discussion: docs/rfc/tracking/0066-declaration-level-task-intrinsics-review.md#discussion-record
 decision: docs/rfc/tracking/0066-declaration-level-task-intrinsics-review.md#decision-record
-implementation: TBD
+implementation: docs/rfc/tracking/0066-declaration-level-task-intrinsics-review.md#implementation-tracker
 tracking-issue: docs/rfc/tracking/0066-declaration-level-task-intrinsics-review.md#review-tracker
 ---
 

@@ -8,7 +8,7 @@ review-manager: rfc
 required-owners: [concurrency, ir-backend, binder-checker, runtime-memory, spec-audit, verification]
 approvers: [concurrency, ir-backend, binder-checker, runtime-memory, spec-audit, verification]
 created: 2026-11-14
-updated: 2026-11-15
+updated: 2026-11-23
 area: runtime
 requires: [7, 21, 43, 57]
 supersedes: []
@@ -902,3 +902,4 @@ unversioned names mean there is no codec epoch to unwind.
 | 2026-11-15 | REVIEW | Round-1 findings folded in: corrected trampoline alignment to the musl pre-push/pop/direct-call contract with an explicit instruction sequence; pinned pointer handles with one TCB-plus-stack mapping; moved join enforcement to a checker fact with local-only verifiers; shrank the slice to i64-only pending an LIR cast carrier; specified the full ExternCall IR contract (tags 0x0c, MIR 0x08/0x09, faults 0x13/0x0a, linkage field, binder thunk identity); folded spawn-failure abort into `__zom_task_spawn`; pinned the privileged non-sandbox test lane and concrete parity commands. |
 | 2026-11-15 | ACCEPTED | All six required owners approved after focused re-reviews. The round-2 ExternCall arity defect (zero-arg spawn must still pass the fixed two-argument ABI with a zero constant) was fixed and approved in round 3; every other BLOCKER/MAJOR/NIT was resolved against verified source. The concurrency pillar RFCs 0060-0065 are now all ACCEPTED. |
 | 2026-11-15 | IMPLEMENTING | Implementation started on branch rfc0060-task-runtime. Slice 1 is the freestanding runtime (runtime/syscall stubs, runtime/task TCB/mapping/trampoline and the two `__zom_` symbols) with a privileged integration test, before any compiler IR changes. |
+| 2026-11-23 | IMPLEMENTING | Slices 1-4 complete and mapped to landed commits and tests in the implementation tracker: freestanding runtime, checker facts and join-once, task IR lowering across HIR/MIR/LIR/LLVM (RFC 0066 G4), and native `zomc run` end to end. The admitted spawn/join runs natively, malformed shapes fail closed as `ZOM4095`, and spec, design note, and parity match the code. Remaining, not part of the first accepted slice: slice-5 follow-ups, matrix rows proven by unit tests but lacking dedicated conformance fixtures, and HIR lowering currently limited to the four-statement owner-local seed shape. |
