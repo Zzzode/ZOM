@@ -65,10 +65,10 @@ remain open and are not part of the first accepted slice: (1) slice 5
 follow-ups below - the seccomp clone/futex policy is complete, while the LIR
 cast carrier, the RFC 0062 generic marker, and the detached leader-exit switch
 keep the prerequisites recorded there; (2) the HIR combined-task shape now
-admits the literal and parameter spawn argument forms, while multiple task pairs
-in one function and task operations inside a method body still drain `ZOM4099`
-with the walls recorded there. The RFC stays IMPLEMENTING until these are
-resolved.
+admits the literal and parameter spawn argument forms and a receiverless method
+body, while multiple task pairs in one function still drains `ZOM4099`
+with their walls recorded there; task operations inside a receiverless method
+body are now Complete. The RFC stays IMPLEMENTING until these are resolved.
 
 Matrix-fixture progress (2026-11-23): the non-i64 argument-width rows now have
 dedicated conformance fixtures asserting `ZOM4009` - a raw pointer
@@ -173,37 +173,43 @@ declares. Status per shape:
   return block. Prerequisite: an N-pair generalization of the HIR pair model and
   the LIR module lowerer together (the checker task facts already support
   repetition).
-- **Task operations inside a method body**: still `ZOM4099`. Wall: the tree
-  shape classifier claims the combined layout only for non-methods, and the HIR
-  combined branch requires a module-scope signature root, rejecting
-  `MemberSignatureScope`; a method also takes its parameter list from
-  `kMethodDeclParamsIdWord`. Prerequisite: admit `Method` definitions in the
-  fact-driven combined branch with member-scope visibility and linkage; a
-  receiverless method then lowers through the same LIR path to
-  `zom.module_init`.
+- **Task operations inside a receiverless method body**: Complete. The tree
+  shape classifier claims the combined layout for methods too, the HIR
+  receiver-borrowed pre-gate admits a combined-task method body, and the
+  fact-driven combined branch resolves method visibility and linkage from the
+  member signature scope and reads the parameter list from
+  `kMethodDeclParamsIdWord`. Integration fixture `task-spawn-method-consumer`
+  runs to exit 42 through `zomc run`, verified with
+  `tests/tools/check-native-run.py` over the method case, the literal case, the
+  original owner-local case, and the spawn reject case (exit 0). A
+  receiver-taking method keeps its drain: the combined branch rejects any
+  non-receiverless callable.
 
 ### Slice 5 follow-ups (2026-11-23)
 
 - **seccomp clone/futex policy**: Complete. The runtime-phase filter admits
   x86-64 syscalls 56 (clone) and 202 (futex), and AArch64 220/98, all with
   `ArgumentPolicy::None`; the bootstrap phase is unchanged so its posture does
-  not widen. `linux-sandbox-policy-test` asserts clone and futex are admitted on
-  both architectures and re-baselines the two runtime drift hashes (bootstrap
-  hashes unchanged); 4/4 passed.
-- **LIR cast carrier and width widening**: Not closed. The admitted slice is
-  i64-only and needs no cast; widening the handle width requires a cast carrier
-  (a LIR cast statement, LLVM lowering, and a validator rule) that does not
-  exist (LIR opcode `0x0c` is free). Prerequisite: its own LIR-cast slice with
+  not widen. Command:
+  `build-sanitizer/tests/unittests/compiler/driver/package-linux-sandbox-policy-test`
+  (4/4 passed; also `ctest --preset default -R package-linux-sandbox-policy-test`),
+  which asserts clone and futex are admitted on both architectures and
+  re-baselines the two runtime drift hashes.
+- **LIR cast carrier and width widening**: Not reachable within the accepted
+  contract. RFC 0060 accepts exactly one handle width (`i64`), and no admitted
+  source construct needs a cast, so there is no in-scope behavior to close; LIR
+  has no cast statement (opcode `0x0c` is free). Prerequisite: an RFC-level
+  scope change admitting multi-width handles, then its own LIR-cast slice with a
   validator rule, LLVM translation, and a native test.
-- **RFC 0062 generic marker replacing `impl !Copy for Task<i64>;`**: Not closed.
-  Prerequisite: the RFC 0062 generic and conditional marker grammar plus marker
-  builder generic parameters; the concrete negative impl remains the accepted
-  stand-in until then.
-- **Detach leader-exit switch**: Not closed as a behavior switch. The worker
-  exit already uses `SYS_exit` (60) in the trampoline, so a spawned task never
-  tears down its siblings; the remaining case is a detached leader exit, which
-  needs detached-spawn admission (the `detached` modifier is `ZOM4095` today).
-  Prerequisite: detached-spawn admission plus its no-join obligation.
+- **RFC 0062 generic marker replacing `impl !Copy for Task<i64>;`**: Not
+  reachable within this RFC. Prerequisite: RFC 0062's generic and conditional
+  marker grammar plus marker-builder generic parameters; the concrete negative
+  impl remains the accepted stand-in until then.
+- **Detach leader-exit switch**: Not reachable within the accepted contract. The
+  worker exit already uses `SYS_exit` (60) in the trampoline, so a spawned task
+  never tears down its siblings, and detached spawn itself is rejected
+  (`ZOM4095`), so there is no detached-leader exit to switch yet. Prerequisite:
+  detached-spawn admission plus its no-join obligation.
 
 Batch boundary gate (2026-11-23): full `ctest --preset default` over 325 tests,
 100% passed, ctest process exit 0, log `/tmp/zom-w6/g1-ctest-gate.log`, total
@@ -211,6 +217,13 @@ Batch boundary gate (2026-11-23): full `ctest --preset default` over 325 tests,
 `/tmp/zom-w6/g1-repolint.log`. The `native-run-cli` case list now includes
 `task-spawn-literal-consumer` beside `task-spawn-consumer`, and the sandbox
 policy test re-baselined only the two runtime drift hashes.
+
+Batch boundary gate after the method slice (2026-11-23): full
+`ctest --preset default` over 325 tests, 100% passed, ctest process exit 0, log
+`/tmp/zom-w6/g1-method-ctest.log`, total 1308.83s; `scripts/run-repo-lint.sh`
+exit 0, log `/tmp/zom-w6/g1-method-repolint.log`. The `native-run-cli` case list
+now runs the owner-local, literal, and receiverless-method task fixtures to exit
+42 and still rejects the spawn reject case.
 
 | Slice | Change | Status | Verification |
 |---|---|---|---|

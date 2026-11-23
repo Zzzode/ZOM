@@ -979,6 +979,8 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/task-spawn-consumer/Zom.toml::task_spawn_consumer::task_spawn_consumer::42"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/task-spawn-literal-consumer/Zom.toml::task_spawn_literal_consumer::task_spawn_literal_consumer::42"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/task-spawn-method-consumer/Zom.toml::task_spawn_method_consumer::task_spawn_method_consumer::42"
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/conditional-consumer/Zom.toml::conditional_consumer::conditional_consumer"
       --reject-case

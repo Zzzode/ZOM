@@ -111,13 +111,15 @@ fn entry() -> i64 {
 
 Natively executable programs keep the two-function module shape: the
 argument-less spawn caller becomes the reserved entry and the spawned entry is
-the module's second function. A parameter-taking caller is admitted through the
-frontend, the checked facts, and the semantic HIR, but it does not reach
-executable code because it lowers to a parameterized symbol rather than the
-reserved entry, and no module lowering covers a program with a separate entry
-function. More than one spawn in a function and a spawn inside a method body are
-admitted by the checker but not yet lowered; they fail closed with the
-capability diagnostic `ZOM4099` rather than producing code. A spawn whose
+the module's second function. A receiverless inherent method body with this
+combined shape takes the same path and lowers to the reserved entry. A
+parameter-taking caller is admitted through the frontend, the checked facts, and
+the semantic HIR, but it does not reach executable code because it lowers to a
+parameterized symbol rather than the reserved entry, and no module lowering
+covers a program with a separate entry function. More than one spawn in a
+function and a spawn inside a method that takes a receiver are admitted by the
+checker but not yet lowered; they fail closed with the capability diagnostic
+`ZOM4099` rather than producing code. A spawn whose
 argument form is not one of the three admitted forms, or whose body layout is
 not the combined shape, is a compiler capability limit, not a language-level
 guarantee.
@@ -216,6 +218,8 @@ The conformance corpus, unit tests, and integration fixtures cover:
   owner-local seed, executed natively with an asserted exit code on Linux
   x86-64;
 - the admitted literal-argument spawn in the same combined shape, executed
+  natively with an asserted exit code on Linux x86-64;
+- the same combined shape inside a receiverless inherent method body, executed
   natively with an asserted exit code on Linux x86-64;
 - rejection of an un-joined handle, a repeated join, a discarded anonymous
   spawn, a non-`i64` entry, and a multi-argument spawn, each asserted by a

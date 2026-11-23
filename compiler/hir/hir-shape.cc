@@ -2461,8 +2461,10 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
   // sequential classifier because its initializers are a spawn expression and a
   // method call, so it is recognized here structurally and routed to the
   // dedicated HIR task branch. The checker task facts remain the semantic gate;
-  // this only claims the tree layout with body/return/value populated.
-  if (!isMethod && !isDestructor && !isClosure && (statements.size == 3 || statements.size == 4)) {
+  // this only claims the tree layout with body/return/value populated. A method
+  // body with this exact statement sequence takes the same claim: it is the
+  // same lowering once the member's visibility and linkage are resolved.
+  if (!isDestructor && !isClosure && (statements.size == 3 || statements.size == 4)) {
     auto combined = combinedTaskSpawnJoinShape(tree, body, statements);
     if (combined != zc::none) { return combined; }
   }
