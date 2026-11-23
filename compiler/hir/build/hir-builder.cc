@@ -994,16 +994,22 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 facts.taskSpawns().entries()[ZC_ASSERT_NONNULL(combinedSpawnSlot)].value;
             const auto& joinFact =
                 facts.taskJoins().entries()[ZC_ASSERT_NONNULL(combinedJoinSlot)].value;
-            // The admitted slice accepts only the owner-local i64 spawn
-            // argument: the seed let binding and its literal are recovered from
-            // the AST exactly like the standalone owner-local spawn shape.
+            // The spawn argument is one of three forms: a scalar literal, a
+            // callable parameter reference, or an owner local whose seed let
+            // carries the literal. The checker already admitted the argument
+            // fact; this only recovers the matching HIR expression.
             const auto argumentParamId =
                 resolvedCallableParameter(bound.bindings(), spawnFact.argumentNode);
             const auto argumentOwnerBinding =
-                resolvedOwnerLocal(bound.bindings(), spawnFact.argumentNode);
+                argumentParamId == zc::none
+                    ? resolvedOwnerLocal(bound.bindings(), spawnFact.argumentNode)
+                    : zc::Maybe<binder::OwnerLocalBindingId>{zc::none};
             const auto argumentLiteralSlot = factIndex(facts.literals(), spawnFact.argumentNode);
-            if (argumentParamId != zc::none || argumentOwnerBinding == zc::none ||
-                argumentLiteralSlot != zc::none) {
+            const bool isParameterForm = argumentParamId != zc::none;
+            const bool isOwnerLocalForm = !isParameterForm && argumentOwnerBinding != zc::none;
+            const bool isLiteralForm =
+                !isParameterForm && !isOwnerLocalForm && argumentLiteralSlot != zc::none;
+            if (!isParameterForm && !isOwnerLocalForm && !isLiteralForm) {
               return rejectCombined();
             }
             const ast::NodeList combinedBodyStatements{
@@ -1011,29 +1017,53 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 tree.node(shape.body).payload.words[ast::kBlockStmtStmtsSizeWord]};
             if (!tree.contains(combinedBodyStatements)) { return rejectCombined(); }
             zc::Maybe<ast::NodeId> seedDeclarator;
-            for (const ast::NodeId statementNode : tree.list(combinedBodyStatements)) {
-              auto declaratorMaybe = localDeclarator(tree, statementNode);
-              if (declaratorMaybe == zc::none) { continue; }
-              const ast::NodeId declaratorNode = ZC_ASSERT_NONNULL(declaratorMaybe);
-              const ast::NodeId patternNode(
-                  tree.node(declaratorNode).payload.words[ast::kVariableDeclaratorPatternWord]);
-              if (tree.contains(patternNode) &&
-                  ownerLocalBindingForPattern(bound.definitions(), patternNode, tree) ==
-                      argumentOwnerBinding) {
-                seedDeclarator = declaratorNode;
-                break;
+            if (isOwnerLocalForm) {
+              for (const ast::NodeId statementNode : tree.list(combinedBodyStatements)) {
+                auto declaratorMaybe = localDeclarator(tree, statementNode);
+                if (declaratorMaybe == zc::none) { continue; }
+                const ast::NodeId declaratorNode = ZC_ASSERT_NONNULL(declaratorMaybe);
+                const ast::NodeId patternNode(
+                    tree.node(declaratorNode).payload.words[ast::kVariableDeclaratorPatternWord]);
+                if (tree.contains(patternNode) &&
+                    ownerLocalBindingForPattern(bound.definitions(), patternNode, tree) ==
+                        argumentOwnerBinding) {
+                  seedDeclarator = declaratorNode;
+                  break;
+                }
               }
+              if (seedDeclarator == zc::none) { return rejectCombined(); }
             }
-            if (seedDeclarator == zc::none) { return rejectCombined(); }
-            const ast::NodeId seedPatternNode(
-                tree.node(ZC_ASSERT_NONNULL(seedDeclarator))
-                    .payload.words[ast::kVariableDeclaratorPatternWord]);
-            const ast::NodeId seedInitNode(tree.node(ZC_ASSERT_NONNULL(seedDeclarator))
-                                               .payload.words[ast::kVariableDeclaratorInitWord]);
-            const auto seedLiteralSlot = factIndex(facts.literals(), seedInitNode);
-            if (seedLiteralSlot == zc::none) { return rejectCombined(); }
-            const auto& seedLiteral =
-                facts.literals().entries()[ZC_ASSERT_NONNULL(seedLiteralSlot)].value;
+            zc::Maybe<HirScalarLiteralExpression> seedLiteralExpr;
+            zc::Maybe<HirLocalBinding> seedLocal;
+            zc::Maybe<identity::SourceSpan> seedPatternSpan;
+            zc::Maybe<identity::SourceSpan> seedInitSpan;
+            if (isOwnerLocalForm) {
+              const ast::NodeId seedPatternNode(
+                  tree.node(ZC_ASSERT_NONNULL(seedDeclarator))
+                      .payload.words[ast::kVariableDeclaratorPatternWord]);
+              const ast::NodeId seedInitNode(tree.node(ZC_ASSERT_NONNULL(seedDeclarator))
+                                                 .payload.words[ast::kVariableDeclaratorInitWord]);
+              const auto seedLiteralSlot = factIndex(facts.literals(), seedInitNode);
+              if (seedLiteralSlot == zc::none) { return rejectCombined(); }
+              const auto& seedLiteral =
+                  facts.literals().entries()[ZC_ASSERT_NONNULL(seedLiteralSlot)].value;
+              seedPatternSpan = bound.parsedModule().spanFor(tree.node(seedPatternNode).range);
+              seedInitSpan = bound.parsedModule().spanFor(tree.node(seedInitNode).range);
+              if (seedPatternSpan == zc::none || seedInitSpan == zc::none) {
+                return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                     ir::IrFailureKind::MissingRequiredFact, module,
+                                                     registries, ordinal + 2);
+              }
+              seedLocal = HirLocalBinding{HirNodeId(),
+                                          hirLocalId(1),
+                                          seedLiteral.type,
+                                          HirNodeId(),
+                                          ZC_ASSERT_NONNULL(seedPatternSpan).clone(),
+                                          ZC_ASSERT_NONNULL(seedInitSpan).clone()};
+              seedLiteralExpr = HirScalarLiteralExpression{
+                  HirNodeId(), seedLiteral.type, seedLiteral.literal.clone(),
+                  HirValueCategory::Value, seedLiteral.sourceSpan.clone()};
+            }
             // The keyword spawn and the method-form join intrinsic are both
             // resolved from the session role registry; neither has a call fact.
             if (intrinsicRoleRegistry == nullptr) {
@@ -1060,77 +1090,131 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             auto joinPatternSpan = bound.parsedModule().spanFor(
                 tree.node(ZC_ASSERT_NONNULL(combinedJoinPattern)).range);
             auto joinInitSpan = bound.parsedModule().spanFor(tree.node(combinedNodes.join).range);
-            auto seedPatternSpan = bound.parsedModule().spanFor(tree.node(seedPatternNode).range);
-            auto seedInitSpan = bound.parsedModule().spanFor(tree.node(seedInitNode).range);
             auto argumentSpan =
                 bound.parsedModule().spanFor(tree.node(spawnFact.argumentNode).range);
             if (combinedBodySpan == zc::none || combinedReturnSpan == zc::none ||
                 combinedValueSpan == zc::none || spawnPatternSpan == zc::none ||
                 spawnInitSpan == zc::none || joinPatternSpan == zc::none ||
-                joinInitSpan == zc::none || seedPatternSpan == zc::none ||
-                seedInitSpan == zc::none || argumentSpan == zc::none) {
+                joinInitSpan == zc::none || argumentSpan == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
                                                    registries, ordinal + 2);
             }
-            // Local numbering: seed 1, spawn handle 2, join answer 3.
-            HirLocalBinding seedLocal{HirNodeId(),
-                                      hirLocalId(1),
-                                      seedLiteral.type,
-                                      HirNodeId(),
-                                      ZC_ASSERT_NONNULL(seedPatternSpan).clone(),
-                                      ZC_ASSERT_NONNULL(seedInitSpan).clone()};
-            HirScalarLiteralExpression seedLiteralExpr{
-                HirNodeId(), seedLiteral.type, seedLiteral.literal.clone(), HirValueCategory::Value,
-                seedLiteral.sourceSpan.clone()};
+            // Local numbering: the owner-local form seeds local 1, so the
+            // handle is local 2 and the answer local 3; every other form keeps
+            // the handle as local 1 and the answer as local 2.
+            const HirLocalId handleOrdinal = isOwnerLocalForm ? hirLocalId(2) : hirLocalId(1);
+            const HirLocalId answerOrdinal = isOwnerLocalForm ? hirLocalId(3) : hirLocalId(2);
+            zc::Maybe<HirScalarLiteralExpression> literalArgument;
+            zc::Maybe<HirParameterReferenceExpression> parameterArgument;
+            zc::Maybe<HirLocalReferenceExpression> ownerLocalArgument;
+            if (isParameterForm) {
+              const auto argumentEntry =
+                  registries.callableParameter(ZC_ASSERT_NONNULL(argumentParamId));
+              if (argumentEntry == zc::none) {
+                return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                     ir::IrFailureKind::InvalidFact, module,
+                                                     registries, ordinal + 2);
+              }
+              const auto argumentPosition = ZC_ASSERT_NONNULL(argumentEntry).record().position();
+              const auto argumentOrdinal = argumentPosition.ordinal();
+              if (argumentPosition.kind() != identity::CallableParameterPositionKind::Ordinary ||
+                  argumentOrdinal == zc::none ||
+                  ZC_ASSERT_NONNULL(argumentOrdinal) >= combinedCallable.parameters.size()) {
+                return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                     ir::IrFailureKind::InvalidFact, module,
+                                                     registries, ordinal + 2);
+              }
+              parameterArgument = HirParameterReferenceExpression{
+                  HirNodeId(), ZC_ASSERT_NONNULL(argumentEntry).key().clone(),
+                  combinedCallable.parameters[ZC_ASSERT_NONNULL(argumentOrdinal)].type,
+                  HirValueCategory::Place, ZC_ASSERT_NONNULL(argumentSpan).clone()};
+            } else if (isOwnerLocalForm) {
+              ownerLocalArgument = HirLocalReferenceExpression{
+                  HirNodeId(), hirLocalId(1), ZC_ASSERT_NONNULL(seedLocal).type,
+                  HirValueCategory::Place, ZC_ASSERT_NONNULL(argumentSpan).clone()};
+            } else {
+              const auto& argumentLiteral =
+                  facts.literals().entries()[ZC_ASSERT_NONNULL(argumentLiteralSlot)].value;
+              literalArgument = HirScalarLiteralExpression{
+                  HirNodeId(), argumentLiteral.type, argumentLiteral.literal.clone(),
+                  HirValueCategory::Value, argumentLiteral.sourceSpan.clone()};
+            }
             HirLocalBinding handleLocal{HirNodeId(),
-                                        hirLocalId(2),
+                                        handleOrdinal,
                                         spawnFact.handleType,
                                         HirNodeId(),
                                         ZC_ASSERT_NONNULL(spawnPatternSpan).clone(),
                                         ZC_ASSERT_NONNULL(spawnInitSpan).clone()};
-            HirLocalReferenceExpression spawnArgument{HirNodeId(), hirLocalId(1), seedLiteral.type,
-                                                      HirValueCategory::Place,
-                                                      ZC_ASSERT_NONNULL(argumentSpan).clone()};
             HirTaskSpawnExpression spawnExpr{HirNodeId(),           ZC_ASSERT_NONNULL(spawnCallee),
                                              spawnFact.entryCallee, HirNodeId(),
                                              spawnFact.handleType,  spawnFact.sourceSpan.clone()};
             HirLocalBinding answerLocal{HirNodeId(),
-                                        hirLocalId(3),
+                                        answerOrdinal,
                                         joinFact.resultType,
                                         HirNodeId(),
                                         ZC_ASSERT_NONNULL(joinPatternSpan).clone(),
                                         ZC_ASSERT_NONNULL(joinInitSpan).clone()};
-            HirLocalReferenceExpression joinHandle{HirNodeId(), hirLocalId(2), spawnFact.handleType,
+            HirLocalReferenceExpression joinHandle{HirNodeId(), handleOrdinal, spawnFact.handleType,
                                                    HirValueCategory::Place,
                                                    ZC_ASSERT_NONNULL(joinInitSpan).clone()};
             HirTaskJoinExpression joinExpr{HirNodeId(), ZC_ASSERT_NONNULL(joinCallee), HirNodeId(),
                                            joinFact.resultType, joinFact.sourceSpan.clone()};
             HirLocalReferenceExpression answerReference{
-                HirNodeId(), hirLocalId(3), joinFact.resultType, HirValueCategory::Place,
+                HirNodeId(), answerOrdinal, joinFact.resultType, HirValueCategory::Place,
                 ZC_ASSERT_NONNULL(combinedValueSpan).clone()};
             CombinedTaskJoinPart joinPart{zc::mv(joinExpr), zc::mv(answerLocal), zc::mv(joinHandle),
                                           zc::mv(answerReference)};
             HirTaskSpawnExpression pendingSpawn{
                 HirNodeId(), ZC_ASSERT_NONNULL(spawnCallee), spawnFact.entryCallee,
                 HirNodeId(), spawnFact.handleType,           spawnFact.sourceSpan.clone()};
-            HirScalarLiteralExpression pendingReturned{
-                HirNodeId(), seedLiteral.type, seedLiteral.literal.clone(), HirValueCategory::Value,
-                ZC_ASSERT_NONNULL(combinedValueSpan).clone()};
-            zc::Vector<HirParameter> noParameters;
+            // The callable's own parameter list is carried into the HIR
+            // declaration so a parameter-argument spawn resolves its slot.
+            zc::Vector<HirParameter> combinedParameters(combinedCallable.parameters.size());
+            const ast::NodeId combinedParameterListNode(
+                tree.node(definition.node).payload.words[ast::kFunctionDeclParamsIdWord]);
+            if (!tree.contains(combinedParameterListNode) ||
+                tree.node(combinedParameterListNode).kind !=
+                    ast::SyntaxKind::FunctionParameterList) {
+              return rejectCombined();
+            }
+            {
+              const auto& parameterList = tree.node(combinedParameterListNode);
+              const ast::NodeList parameterNodes{
+                  parameterList.payload.words[ast::kFunctionParameterListParamsFirstWord],
+                  parameterList.payload.words[ast::kFunctionParameterListParamsSizeWord]};
+              if (!tree.contains(parameterNodes) ||
+                  parameterNodes.size != combinedCallable.parameters.size()) {
+                return rejectCombined();
+              }
+              for (size_t index = 0; index < combinedCallable.parameters.size(); ++index) {
+                const auto parameterNode = tree.list(parameterNodes)[index];
+                const auto& parameter = combinedCallable.parameters[index];
+                if (!tree.contains(parameterNode) ||
+                    tree.node(parameterNode).kind != ast::SyntaxKind::FunctionParameterDecl ||
+                    parameter.hasDefault ||
+                    !typeExists(parameter.type, checkedModule.semanticTypes())) {
+                  return rejectCombined();
+                }
+                auto parameterSpan = bound.parsedModule().spanFor(tree.node(parameterNode).range);
+                if (parameterSpan == zc::none) { return rejectCombined(); }
+                combinedParameters.add(HirParameter{parameter.parameter.clone(), parameter.type,
+                                                    ZC_ASSERT_NONNULL(parameterSpan).clone()});
+              }
+            }
             zc::Array<uint8_t> combinedOrderingKey = definition.key.encode();
             pendingFunctions.add(PendingFunctionDeclaration{
                 definition.definition, definition.node, combinedCallable.success,
-                zc::mv(noParameters), zc::none, zc::mv(ZC_ASSERT_NONNULL(combinedVisibility)),
+                zc::mv(combinedParameters), zc::none, zc::mv(ZC_ASSERT_NONNULL(combinedVisibility)),
                 zc::mv(ZC_ASSERT_NONNULL(combinedLinkage)), definition.source.clone(),
                 ZC_ASSERT_NONNULL(combinedBodySpan).clone(),
                 ZC_ASSERT_NONNULL(combinedReturnSpan).clone(),
                 ZC_ASSERT_NONNULL(combinedValueSpan).clone(), zc::mv(combinedOrderingKey),
                 shape.body, shape.returnStatement, shape.value, zc::none,
-                TaskSpawnInitializerReturn{zc::mv(pendingSpawn), zc::mv(handleLocal), zc::none,
-                                           zc::none, zc::mv(spawnArgument), zc::mv(seedLocal),
-                                           zc::mv(seedLiteralExpr), zc::mv(pendingReturned),
-                                           zc::mv(joinPart)}});
+                TaskSpawnInitializerReturn{zc::mv(pendingSpawn), zc::mv(handleLocal),
+                                           zc::mv(literalArgument), zc::mv(parameterArgument),
+                                           zc::mv(ownerLocalArgument), zc::mv(seedLocal),
+                                           zc::mv(seedLiteralExpr), zc::none, zc::mv(joinPart)}});
             continue;
           }
         }

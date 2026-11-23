@@ -10,10 +10,11 @@ executable semantics on Linux x86-64.
 Exactly one spawn form reaches executable semantics: a zero-modifier
 single-argument call-form spawn whose entry is a same-module, non-capturing
 `fn(i64) -> i64` with no unsafe block, joined exactly once through the
-Move-receiver `Task<i64>::join` method, in the four-statement seed shape
-described in section 15.3. Every other spelling is either rejected by the
-parser, rejected by surface admission or the checker with `ZOM4095`, or admitted
-by the checker but not yet lowered (`ZOM4099`). Capture transfer, scheduling,
+Move-receiver `Task<i64>::join` method, in the combined shape described in
+section 15.3. The spawn argument may be a scalar literal, a callable parameter,
+or an owner-local seed. Every other spelling is either rejected by the parser,
+rejected by surface admission or the checker with `ZOM4095`, or admitted by the
+checker but not yet lowered (`ZOM4099`). Capture transfer, scheduling,
 cancellation, wake events, synchronization primitives, a general memory model,
 and multi-width or multi-argument tasks are not part of the current contract.
 
@@ -95,12 +96,31 @@ fn entry() -> i64 {
 }
 ```
 
-Only this four-statement shape is lowered to executable code in the current
-slice. A spawn whose argument is a literal or a parameter, more than one spawn
-in a function, and a spawn inside a method body are admitted by the checker but
-not yet lowered; they fail closed with the capability diagnostic `ZOM4099`
-rather than producing code. A spawn whose argument form is not the admitted
-one is a compiler capability limit, not a language-level guarantee.
+Only this combined shape is lowered to executable code in the current slice.
+The argument may be a scalar literal, a callable parameter, or an owner local
+seeded by a leading `let`; the leading seed statement is then omitted, giving
+the three-statement form
+
+```zom
+fn entry() -> i64 {
+    let task = spawn compute(21);
+    let answer = task.join();
+    return answer;
+}
+```
+
+Natively executable programs keep the two-function module shape: the
+argument-less spawn caller becomes the reserved entry and the spawned entry is
+the module's second function. A parameter-taking caller is admitted through the
+frontend, the checked facts, and the semantic HIR, but it does not reach
+executable code because it lowers to a parameterized symbol rather than the
+reserved entry, and no module lowering covers a program with a separate entry
+function. More than one spawn in a function and a spawn inside a method body are
+admitted by the checker but not yet lowered; they fail closed with the
+capability diagnostic `ZOM4099` rather than producing code. A spawn whose
+argument form is not one of the three admitted forms, or whose body layout is
+not the combined shape, is a compiler capability limit, not a language-level
+guarantee.
 
 The expression produces a `Task<i64>` handle. A `Task<i64>` is owned, not
 `Copy`, and `Linear`: it is consumed exactly once by its Move-receiver `join`
@@ -192,8 +212,11 @@ interpret a rejected spelling as concurrency semantics.
 
 The conformance corpus, unit tests, and integration fixtures cover:
 
-- the admitted zero-modifier single-`i64` spawn in the four-statement seed
-  shape, executed natively with an asserted exit code on Linux x86-64;
+- the admitted zero-modifier single-`i64` spawn in the combined shape with an
+  owner-local seed, executed natively with an asserted exit code on Linux
+  x86-64;
+- the admitted literal-argument spawn in the same combined shape, executed
+  natively with an asserted exit code on Linux x86-64;
 - rejection of an un-joined handle, a repeated join, a discarded anonymous
   spawn, a non-`i64` entry, and a multi-argument spawn, each asserted by a
   conformance fixture;
