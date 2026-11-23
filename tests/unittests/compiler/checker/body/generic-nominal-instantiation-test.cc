@@ -259,30 +259,8 @@ public:
     identityAuthority = session.materializeCheckerIdentityAuthority();
     ZC_REQUIRE(identityAuthority != zc::none);
     const auto& identities = ZC_REQUIRE_NONNULL(identityAuthority);
-    zc::Maybe<identity::DefinitionKey> copyKey;
-    zc::Maybe<identity::DefinitionKey> linearKey;
-    identity::DefId copyDefId;
-    identity::DefId linearDefId;
-    for (const auto& boundModule : identities.modules()) {
-      for (const auto& definition : boundModule.definitions().definitions()) {
-        if (definition.record.name() == "Copy"_zc) {
-          ZC_REQUIRE(copyKey == zc::none);
-          copyKey = definition.key.clone();
-          copyDefId = definition.definition;
-        } else if (definition.record.name() == "Linear"_zc) {
-          ZC_REQUIRE(linearKey == zc::none);
-          linearKey = definition.key.clone();
-          linearDefId = definition.definition;
-        }
-      }
-    }
-    ZC_REQUIRE(copyKey != zc::none);
-    ZC_REQUIRE(linearKey != zc::none);
-    ZC_REQUIRE(copyDefId.isValid());
-    ZC_REQUIRE(linearDefId.isValid());
-    auto authority = driver::core::VerifiedCoreStandardMarkerAuthority::from(
-        session.getSemanticContextBrand(), contextFingerprint().clone(), copyDefId,
-        zc::mv(ZC_REQUIRE_NONNULL(copyKey)), linearDefId, zc::mv(ZC_REQUIRE_NONNULL(linearKey)));
+    auto authority = driver::core_library_test::standardMarkerAuthority(
+        identities, session.getSemanticContextBrand(), contextFingerprint().clone());
     ZC_REQUIRE(authority != zc::none);
     markerAuthority = zc::mv(ZC_REQUIRE_NONNULL(authority));
     ZC_REQUIRE(driver::core_library_test::userBoundModuleCount(identities) == 1);

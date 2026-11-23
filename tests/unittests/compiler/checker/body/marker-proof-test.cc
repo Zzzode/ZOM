@@ -7,6 +7,7 @@
 
 #include "compiler/checker/body/body-checker.h"
 #include "compiler/checker/checker-identity-authority.h"
+#include "compiler/driver/core/marker-authority.h"
 #include "compiler/driver/interface/coherence-builder.h"
 #include "compiler/driver/interface/imported-signature-view-projector.h"
 #include "compiler/driver/interface/module-interface.h"
@@ -14,6 +15,7 @@
 #include "compiler/driver/package/source-record.h"
 #include "compiler/driver/session/compiler-session.h"
 #include "compiler/ownership/admission/surface-admission.h"
+#include "compiler/source/core-distribution.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
 #include "zc/core/time.h"
@@ -30,6 +32,7 @@ enum GenericChoice<T> { Single(T), Pair(T, T), Empty }
 struct GenericContainers<T> { fixed: [T; 4]; dynamic: T[]; }
 struct NestedBox<T> { value: GenericBox<T>; }
 struct PlainStruct { value: i32; }
+struct PointerHolder { value: *const i32; }
 enum PlainEnum { Value(i32), Empty }
 interface LocalBehavior { fn act(); }
 impl LocalBehavior for PlainStruct {}
@@ -251,30 +254,8 @@ public:
     identityAuthority = session.materializeCheckerIdentityAuthority();
     ZC_REQUIRE(identityAuthority != zc::none);
     const auto& identities = ZC_REQUIRE_NONNULL(identityAuthority);
-    zc::Maybe<identity::DefinitionKey> copyKey;
-    zc::Maybe<identity::DefinitionKey> linearKey;
-    identity::DefId copyDefId;
-    identity::DefId linearDefId;
-    for (const auto& boundModule : identities.modules()) {
-      for (const auto& definition : boundModule.definitions().definitions()) {
-        if (definition.record.name() == "Copy"_zc) {
-          ZC_REQUIRE(copyKey == zc::none);
-          copyKey = definition.key.clone();
-          copyDefId = definition.definition;
-        } else if (definition.record.name() == "Linear"_zc) {
-          ZC_REQUIRE(linearKey == zc::none);
-          linearKey = definition.key.clone();
-          linearDefId = definition.definition;
-        }
-      }
-    }
-    ZC_REQUIRE(copyKey != zc::none);
-    ZC_REQUIRE(linearKey != zc::none);
-    ZC_REQUIRE(copyDefId.isValid());
-    ZC_REQUIRE(linearDefId.isValid());
-    auto authority = driver::core::VerifiedCoreStandardMarkerAuthority::from(
-        session.getSemanticContextBrand(), contextFingerprint().clone(), copyDefId,
-        zc::mv(ZC_REQUIRE_NONNULL(copyKey)), linearDefId, zc::mv(ZC_REQUIRE_NONNULL(linearKey)));
+    auto authority = driver::core_library_test::standardMarkerAuthority(
+        identities, session.getSemanticContextBrand(), contextFingerprint().clone());
     ZC_REQUIRE(authority != zc::none);
     markerAuthority = zc::mv(ZC_REQUIRE_NONNULL(authority));
     ZC_REQUIRE(driver::core_library_test::userBoundModuleCount(identities) == 1);
@@ -318,25 +299,9 @@ public:
       ZC_REQUIRE(authorityOwner != zc::none);
       ZC_REQUIRE(markerShapeInventory().shape(authorityMarker) ==
                  signature::InterfaceMarkerShape::ClosedMarker);
-      zc::Vector<signature::MarkerStructuralSubject> structuralSubjects;
-      structuralSubjects.add(signature::MarkerStructuralSubject::Tuple);
-      structuralSubjects.add(signature::MarkerStructuralSubject::Object);
-      structuralSubjects.add(signature::MarkerStructuralSubject::FixedArray);
-      structuralSubjects.add(signature::MarkerStructuralSubject::NominalStruct);
-      structuralSubjects.add(signature::MarkerStructuralSubject::NominalEnum);
-      zc::Vector<signature::PrimitiveKind> builtinPrimitives;
-      builtinPrimitives.add(signature::PrimitiveKind::I32);
-      zc::Vector<signature::MarkerPolicyReferenceConfiguration> referenceRequirements;
-      referenceRequirements.add(signature::MarkerPolicyReferenceConfiguration{
-          type::semantic::Mutability::Const, key.clone()});
-      zc::Vector<type::semantic::Mutability> rawPointerMutabilities;
-      rawPointerMutabilities.add(type::semantic::Mutability::Const);
-      rawPointerMutabilities.add(type::semantic::Mutability::Mutable);
-      zc::Vector<signature::MarkerPolicyConfigurationEntry> policyEntries;
-      policyEntries.add(signature::MarkerPolicyConfigurationEntry{
-          key.clone(), zc::mv(structuralSubjects), zc::mv(builtinPrimitives),
-          zc::mv(referenceRequirements), zc::mv(rawPointerMutabilities)});
-      auto configuration = signature::MarkerPolicyConfiguration::from(zc::mv(policyEntries));
+      auto configuration = driver::core::buildMarkerPolicyConfiguration(
+          ZC_REQUIRE_NONNULL(source::core::initialCoreMarkerPolicyTemplate()),
+          ZC_REQUIRE_NONNULL(markerAuthority));
       ZC_REQUIRE(configuration != zc::none);
       ZC_IF_SOME(value, configuration) {
         zc::Vector<identity::ModuleId> authorizedPreludeModules;
@@ -967,11 +932,9 @@ ZC_TEST("MarkerProofEngine proves configured arrays and references structurally"
 
   auto referenceResult = fixture.prove(reference);
   const auto& referenceEvidence = structuralEvidence(referenceResult);
-  ZC_REQUIRE(referenceEvidence.components.size() == 1);
-  ZC_EXPECT(referenceEvidence.components[0].componentType == i32);
-  ZC_REQUIRE(referenceEvidence.components[0].path.size() == 1);
-  ZC_EXPECT(
-      referenceEvidence.components[0].path[0].variant().is<signature::ReferenceReferentStep>());
+  // The Copy policy admits a shared reference unconditionally, so proving
+  // `&T: Copy` never descends into the referent.
+  ZC_EXPECT(referenceEvidence.components.empty());
 
   ZC_EXPECT(fixture.prove(mutableReference).is<MarkerProofUnsatisfied>());
 }
@@ -988,6 +951,66 @@ ZC_TEST("MarkerProofEngine proves configured raw pointers") {
   const auto& mutableEvidence = structuralEvidence(mutableResult);
   ZC_EXPECT(constEvidence.components.empty());
   ZC_EXPECT(mutableEvidence.components.empty());
+}
+
+ZC_TEST("MarkerProofEngine proves Send and Sync structurally and refuses raw pointers") {
+  MarkerProofFixture fixture(kMarkerProofSource);
+  const auto send = fixture.coreDefinition("Send"_zc);
+  const auto sync = fixture.coreDefinition("Sync"_zc);
+  const auto copy = fixture.coreDefinition("Copy"_zc);
+  const auto i32 = fixture.primitive(type::semantic::PrimitiveKind::I32);
+  const auto plainStruct = fixture.nominal("PlainStruct"_zc);
+  const auto constPointer = fixture.rawPointer(type::semantic::Mutability::Const, i32);
+  const auto mutablePointer = fixture.rawPointer(type::semantic::Mutability::Mutable, i32);
+  const auto sharedReference = fixture.reference(type::semantic::Mutability::Const, plainStruct);
+  const auto exclusiveReference =
+      fixture.reference(type::semantic::Mutability::Mutable, plainStruct);
+  const auto pair = fixture.tuple(i32, plainStruct);
+
+  for (const auto marker : {send, sync}) {
+    auto structResult = fixture.prove(marker, plainStruct);
+    const auto& structEvidence = structuralEvidence(structResult);
+    ZC_REQUIRE(structEvidence.components.size() == 1);
+    ZC_EXPECT(structEvidence.components[0].componentType == i32);
+    ZC_EXPECT(fixture.prove(marker, i32).is<MarkerProofPositive>());
+    ZC_EXPECT(fixture.prove(marker, pair).is<MarkerProofPositive>());
+    ZC_EXPECT(fixture.prove(marker, constPointer).is<MarkerProofUnsatisfied>());
+    ZC_EXPECT(fixture.prove(marker, mutablePointer).is<MarkerProofUnsatisfied>());
+    auto sharedResult = fixture.prove(marker, sharedReference);
+    const auto& sharedEvidence = structuralEvidence(sharedResult);
+    ZC_REQUIRE(sharedEvidence.components.size() == 1);
+    ZC_REQUIRE(sharedEvidence.components[0].path.size() == 1);
+    ZC_EXPECT(
+        sharedEvidence.components[0].path[0].variant().is<signature::ReferenceReferentStep>());
+    ZC_EXPECT(fixture.prove(marker, exclusiveReference).is<MarkerProofUnsatisfied>());
+  }
+
+  // Copy keeps both raw-pointer mutabilities inside its policy, which is why
+  // Send and Sync cannot reuse the Copy template.
+  ZC_EXPECT(fixture.prove(copy, constPointer).is<MarkerProofPositive>());
+  ZC_EXPECT(fixture.prove(copy, mutablePointer).is<MarkerProofPositive>());
+  ZC_EXPECT(fixture.prove(copy, exclusiveReference).is<MarkerProofUnsatisfied>());
+}
+
+ZC_TEST("MarkerProofEngine derives shared-reference Send and Sync from the referent marker") {
+  MarkerProofFixture fixture(kMarkerProofSource);
+  const auto send = fixture.coreDefinition("Send"_zc);
+  const auto sync = fixture.coreDefinition("Sync"_zc);
+  const auto plainStruct = fixture.nominal("PlainStruct"_zc);
+  const auto pointerHolder = fixture.nominal("PointerHolder"_zc);
+  const auto sharedPlain = fixture.reference(type::semantic::Mutability::Const, plainStruct);
+  const auto sharedHolder = fixture.reference(type::semantic::Mutability::Const, pointerHolder);
+
+  // T: Sync holds, so &T is both Send and Sync.
+  ZC_EXPECT(fixture.prove(sync, plainStruct).is<MarkerProofPositive>());
+  ZC_EXPECT(fixture.prove(send, sharedPlain).is<MarkerProofPositive>());
+  ZC_EXPECT(fixture.prove(sync, sharedPlain).is<MarkerProofPositive>());
+
+  // A raw-pointer component is neither Send nor Sync, so &T is neither either.
+  ZC_EXPECT(fixture.prove(send, pointerHolder).is<MarkerProofUnsatisfied>());
+  ZC_EXPECT(fixture.prove(sync, pointerHolder).is<MarkerProofUnsatisfied>());
+  ZC_EXPECT(fixture.prove(send, sharedHolder).is<MarkerProofUnsatisfied>());
+  ZC_EXPECT(fixture.prove(sync, sharedHolder).is<MarkerProofUnsatisfied>());
 }
 
 ZC_TEST("MarkerProofEngine rejects an unknown marker identity") {

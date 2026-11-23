@@ -1385,7 +1385,8 @@ ZC_TEST("CompilerSession admits contextual callable names into the frozen bindin
     callableParameters += inventory.callableParameters().size();
   }
   ZC_EXPECT(userDefinitions == 15);
-  ZC_EXPECT(coreDefinitions == 2);
+  // The core marker module declares Copy, Linear, Send, and Sync.
+  ZC_EXPECT(coreDefinitions == 4);
   ZC_EXPECT(genericParameters == 2);
   ZC_EXPECT(callableParameters == 10);
 }

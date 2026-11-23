@@ -8,14 +8,14 @@ review-manager: rfc
 required-owners: [lexer-parser, binder-checker, concurrency, ir-backend, runtime-memory, spec-audit, verification]
 approvers: [lexer-parser, binder-checker, concurrency, ir-backend, runtime-memory, spec-audit, verification]
 created: 2026-11-14
-updated: 2026-11-14
+updated: 2026-11-23
 area: language
 requires: [7, 24, 60, 61]
 supersedes: []
 superseded-by: []
 discussion: docs/rfc/tracking/0062-send-sync-markers-structured-scope-review.md#discussion-record
 decision: docs/rfc/tracking/0062-send-sync-markers-structured-scope-review.md#decision-record
-implementation: TBD
+implementation: docs/rfc/tracking/0062-send-sync-markers-structured-scope-review.md#implementation-tracker
 tracking-issue: docs/rfc/tracking/0062-send-sync-markers-structured-scope-review.md#review-tracker
 ---
 
@@ -547,3 +547,4 @@ in `compiler/hir/hir-module.h`), a builder entry, a structural verifier, and a
 | 2026-11-14 | DRAFT | Initial marker and structured-scope draft under the RFC 0061 roadmap. |
 | 2026-11-14 | REVIEW | Review tracker created; routed to the seven required owners. |
 | 2026-11-14 | ACCEPTED | Three review rounds; all seven owners approved after the full rewrite and targeted fixes. Implementation remains gated on RFCs 0060/0061 and RFC 0007 region facts for borrowed capture. |
+| 2026-11-23 | ACCEPTED | Implementation slice 1 landed: four-role marker authority, `Send`/`Sync` core interfaces, `Send` policy template with derived `Sync` policy, and proof-engine coverage. The tracker records the D-450 selection measurement and the remaining slices 2-7. |

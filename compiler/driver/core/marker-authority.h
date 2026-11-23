@@ -25,11 +25,20 @@
 
 namespace zomlang::compiler::driver::core {
 
-/// \brief Final core-specific authority for the standard Copy and Linear markers.
+/// \brief One standard marker discovered by name in the checked core modules.
+struct CoreStandardMarkerBinding final {
+  source::core::CoreSemanticRole role;
+  identity::DefId definition;
+  identity::DefinitionKey key;
+};
+
+/// \brief Final core-specific authority for the four standard concurrency and
+/// ownership markers.
 ///
 /// Constructed after core modules have been checked through the normal pipeline:
-/// the Copy and Linear definition identities are discovered by name in the checked
-/// core module interfaces, then sealed into this authority for the body checker.
+/// the `Copy`, `Linear`, `Send`, and `Sync` definition identities are discovered
+/// by name in the checked core module interfaces, then sealed into this
+/// role-keyed authority for the body checker and the ownership overlay.
 class VerifiedCoreStandardMarkerAuthority final {
 public:
   ~VerifiedCoreStandardMarkerAuthority() noexcept(false);
@@ -37,17 +46,26 @@ public:
   VerifiedCoreStandardMarkerAuthority& operator=(VerifiedCoreStandardMarkerAuthority&&) noexcept;
   ZC_DISALLOW_COPY(VerifiedCoreStandardMarkerAuthority);
 
+  /// \brief Seal one binding for each of the four standard roles.
+  ///
+  /// \return `zc::none` unless the bindings carry exactly `Copy`, `Linear`,
+  ///         `Send`, and `Sync` once each, with valid and pairwise distinct
+  ///         definition identities and keys.
   ZC_NODISCARD static zc::Maybe<VerifiedCoreStandardMarkerAuthority> from(
       identity::SemanticContextBrand context, identity::ContextFingerprint&& fingerprint,
-      identity::DefId copyDefId, identity::DefinitionKey&& copyDefKey, identity::DefId linearDefId,
-      identity::DefinitionKey&& linearDefKey);
+      zc::Vector<CoreStandardMarkerBinding>&& bindings);
 
   ZC_NODISCARD identity::SemanticContextBrand context() const noexcept;
   ZC_NODISCARD const identity::ContextFingerprint& fingerprint() const noexcept;
-  ZC_NODISCARD identity::DefId copy() const noexcept;
-  ZC_NODISCARD identity::DefId linear() const noexcept;
-  ZC_NODISCARD const identity::DefinitionKey& copyKey() const noexcept;
-  ZC_NODISCARD const identity::DefinitionKey& linearKey() const noexcept;
+
+  /// \brief The definition identity sealed for one standard role.
+  /// \pre `role` is one of the four standard roles.
+  ZC_NODISCARD identity::DefId definition(source::core::CoreSemanticRole role) const noexcept;
+
+  /// \brief The definition key sealed for one standard role.
+  /// \pre `role` is one of the four standard roles.
+  ZC_NODISCARD const identity::DefinitionKey& key(
+      source::core::CoreSemanticRole role) const noexcept;
 
 private:
   struct Impl;
@@ -55,11 +73,14 @@ private:
   zc::Own<Impl> impl;
 };
 
-/// \brief Builds the checker marker policy configuration from the core policy template
-/// and the resolved Copy and Linear definition keys.
+/// \brief Builds the checker marker policy configuration from the core policy
+/// template and the sealed standard-marker authority.
+///
+/// Each template entry contributes its role policy. The `Sync` policy is not a
+/// separate template entry: it is derived from the `Send` policy with the marker
+/// identity swapped, so a single rule governs both `&T: Send` and `&T: Sync`.
 ZC_NODISCARD zc::Maybe<checker::signature::MarkerPolicyConfiguration>
 buildMarkerPolicyConfiguration(const source::core::CoreStandardMarkerPolicyTemplate& policyTemplate,
-                               const identity::DefinitionKey& copyKey,
-                               const identity::DefinitionKey& linearKey);
+                               const VerifiedCoreStandardMarkerAuthority& authority);
 
 }  // namespace zomlang::compiler::driver::core

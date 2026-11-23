@@ -398,12 +398,13 @@ zc::Maybe<MarkerProofInput> MarkerProofInput::from(const body::BodyCheckingInput
       bodyInput.coherence.markerPolicyRegistryRevision().digest() != policy.revision().digest()) {
     return zc::none;
   }
-  const auto copy = standardMarkers.copy();
-  const auto linear = standardMarkers.linear();
-  if (!copy.isValid() || !linear.isValid() || copy == linear ||
-      bodyInput.identities.definition(copy) == zc::none ||
-      bodyInput.identities.definition(linear) == zc::none) {
-    return zc::none;
+  for (const auto role :
+       {source::core::CoreSemanticRole::Copy, source::core::CoreSemanticRole::Linear,
+        source::core::CoreSemanticRole::Send, source::core::CoreSemanticRole::Sync}) {
+    const auto definition = standardMarkers.definition(role);
+    if (!definition.isValid() || bodyInput.identities.definition(definition) == zc::none) {
+      return zc::none;
+    }
   }
   SemanticTypeInterningCapability componentInterner(
       zc::heap<SemanticTypeInterningCapability::Impl>(bodyInput.semanticTypes));

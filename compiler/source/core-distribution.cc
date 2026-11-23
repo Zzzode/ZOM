@@ -30,7 +30,8 @@ constexpr uint64_t kMaximumPolicyPointerRules = 2;
 constexpr uint64_t kMaximumCorePolicyTemplateBytes = 4096;
 
 bool isCoreRole(CoreSemanticRole role) {
-  return role == CoreSemanticRole::Copy || role == CoreSemanticRole::Linear;
+  return role == CoreSemanticRole::Copy || role == CoreSemanticRole::Linear ||
+         role == CoreSemanticRole::Send || role == CoreSemanticRole::Sync;
 }
 
 bool isStructuralSubject(CoreMarkerStructuralSubject subject) {
@@ -302,7 +303,27 @@ CoreStandardMarkerPolicyTemplate& CoreStandardMarkerPolicyTemplate::operator=(
 
 zc::Maybe<CoreStandardMarkerPolicyTemplate> CoreStandardMarkerPolicyTemplate::from(
     zc::Vector<CoreMarkerPolicyTemplateEntry>&& entries) {
-  if (entries.size() != 1 || entries[0].role != CoreSemanticRole::Copy) { return zc::none; }
+  // The accepted template always carries exactly the Copy policy and the Send
+  // policy; Sync is derived from Send when the checker configuration is built.
+  if (entries.size() != 2 || entries[0].role != CoreSemanticRole::Copy ||
+      entries[1].role != CoreSemanticRole::Send) {
+    return zc::none;
+  }
+  const auto copyRules = entries[0].policy.referenceRules();
+  if (copyRules.size() != 1 || copyRules[0].mutability != type::semantic::Mutability::Const ||
+      copyRules[0].rule.kind() != CoreMarkerReferenceTemplateRuleKind::Unconditional ||
+      copyRules[0].rule.requiredRole() != zc::none ||
+      entries[0].policy.rawPointerMutabilities().size() != 2) {
+    return zc::none;
+  }
+  const auto sendRules = entries[1].policy.referenceRules();
+  if (sendRules.size() != 1 || sendRules[0].mutability != type::semantic::Mutability::Const ||
+      sendRules[0].rule.kind() != CoreMarkerReferenceTemplateRuleKind::Requires ||
+      sendRules[0].rule.requiredRole() == zc::none ||
+      ZC_ASSERT_NONNULL(sendRules[0].rule.requiredRole()) != CoreSemanticRole::Sync ||
+      entries[1].policy.rawPointerMutabilities().size() != 0) {
+    return zc::none;
+  }
   zc::Vector<zc::Array<uint8_t>> records(entries.size());
   uint8_t previous = 0;
   for (const auto& entry : entries) {
@@ -402,12 +423,39 @@ zc::Maybe<CoreStandardMarkerPolicyTemplate> initialCoreMarkerPolicyTemplate() {
   pointers.add(type::semantic::Mutability::Const);
   pointers.add(type::semantic::Mutability::Mutable);
 
-  auto policy = CoreMarkerPolicyTemplate::from(zc::mv(subjects), zc::mv(primitives),
-                                               zc::mv(references), zc::mv(pointers));
-  if (policy == zc::none) { return zc::none; }
-  zc::Vector<CoreMarkerPolicyTemplateEntry> entries(1);
+  const auto cloneSubjects = [](const zc::Vector<CoreMarkerStructuralSubject>& source) {
+    zc::Vector<CoreMarkerStructuralSubject> copy(source.size());
+    for (const auto value : source) { copy.add(value); }
+    return zc::mv(copy);
+  };
+  const auto clonePrimitives = [](const zc::Vector<type::semantic::PrimitiveKind>& source) {
+    zc::Vector<type::semantic::PrimitiveKind> copy(source.size());
+    for (const auto value : source) { copy.add(value); }
+    return zc::mv(copy);
+  };
+
+  auto copyPolicy = CoreMarkerPolicyTemplate::from(
+      cloneSubjects(subjects), clonePrimitives(primitives), zc::mv(references), zc::mv(pointers));
+  if (copyPolicy == zc::none) { return zc::none; }
+
+  // A shared reference is Send only when its pointee is Sync. An exclusive
+  // reference is never Send, so the Send policy carries no Mutable rule. Raw
+  // pointers stay outside the Send and Sync policies, which is why a heap
+  // array needs an explicit positive impl instead of structural derivation.
+  zc::Vector<CoreMarkerReferenceTemplateEntry> sendReferences(1);
+  sendReferences.add(CoreMarkerReferenceTemplateEntry{
+      type::semantic::Mutability::Const,
+      CoreMarkerReferenceTemplateRule::required(CoreSemanticRole::Sync)});
+  zc::Vector<type::semantic::Mutability> sendPointers(0);
+  auto sendPolicy = CoreMarkerPolicyTemplate::from(zc::mv(subjects), zc::mv(primitives),
+                                                   zc::mv(sendReferences), zc::mv(sendPointers));
+  if (sendPolicy == zc::none) { return zc::none; }
+
+  zc::Vector<CoreMarkerPolicyTemplateEntry> entries(2);
   entries.add(
-      CoreMarkerPolicyTemplateEntry{CoreSemanticRole::Copy, zc::mv(ZC_ASSERT_NONNULL(policy))});
+      CoreMarkerPolicyTemplateEntry{CoreSemanticRole::Copy, zc::mv(ZC_ASSERT_NONNULL(copyPolicy))});
+  entries.add(
+      CoreMarkerPolicyTemplateEntry{CoreSemanticRole::Send, zc::mv(ZC_ASSERT_NONNULL(sendPolicy))});
   return CoreStandardMarkerPolicyTemplate::from(zc::mv(entries));
 }
 

@@ -4929,8 +4929,10 @@ ZC_TEST("Ownership marker proof construction records a positive Copy decision") 
   const auto& function = overlay.functions()[0];
   ZC_REQUIRE(function.logicalDropPlans.size() == 1);
   const auto cellType = function.logicalDropPlans[0].root.resultType();
-  const auto copyMarker = fixture.overlayInput().body.standardMarkers.copy();
-  const auto linearMarker = fixture.overlayInput().body.standardMarkers.linear();
+  const auto copyMarker =
+      fixture.overlayInput().body.standardMarkers.definition(source::core::CoreSemanticRole::Copy);
+  const auto linearMarker = fixture.overlayInput().body.standardMarkers.definition(
+      source::core::CoreSemanticRole::Linear);
 
   bool foundCopyPositive = false;
   bool foundLinearUnsatisfied = false;
@@ -4965,8 +4967,10 @@ ZC_TEST("Ownership marker proof construction records a positive Linear decision"
   const auto& function = overlay.functions()[0];
   ZC_REQUIRE(function.logicalDropPlans.size() == 1);
   const auto cellType = function.logicalDropPlans[0].root.resultType();
-  const auto copyMarker = fixture.overlayInput().body.standardMarkers.copy();
-  const auto linearMarker = fixture.overlayInput().body.standardMarkers.linear();
+  const auto copyMarker =
+      fixture.overlayInput().body.standardMarkers.definition(source::core::CoreSemanticRole::Copy);
+  const auto linearMarker = fixture.overlayInput().body.standardMarkers.definition(
+      source::core::CoreSemanticRole::Linear);
 
   // Cell has no explicit Copy impl, so Copy is derived structurally: the i32
   // field is Copy+ (builtin), therefore Cell is Copy+ via structural proof.
@@ -5009,8 +5013,10 @@ ZC_TEST("Ownership descendant query tree enumerates aggregate field descendants"
   ZC_REQUIRE(aggregate.elements.size() == 2);
   const auto i32Type = aggregate.elements[0].operand.constantValue().type;
   const auto boolType = aggregate.elements[1].operand.constantValue().type;
-  const auto copyMarker = fixture.overlayInput().body.standardMarkers.copy();
-  const auto linearMarker = fixture.overlayInput().body.standardMarkers.linear();
+  const auto copyMarker =
+      fixture.overlayInput().body.standardMarkers.definition(source::core::CoreSemanticRole::Copy);
+  const auto linearMarker = fixture.overlayInput().body.standardMarkers.definition(
+      source::core::CoreSemanticRole::Linear);
 
   // The descendant query tree must emit Copy and Linear queries for every node:
   // the Pair root, the i32 field, and the bool field.

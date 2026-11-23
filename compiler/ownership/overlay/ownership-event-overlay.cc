@@ -2003,8 +2003,8 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
   auto proofInput = checker::marker::MarkerProofInput::from(input.body);
   if (proofInput == zc::none) return zc::none;
   checker::marker::MarkerProofEngine proofs(zc::mv(ZC_ASSERT_NONNULL(proofInput)));
-  const auto copy = input.body.standardMarkers.copy();
-  const auto linear = input.body.standardMarkers.linear();
+  const auto copy = input.body.standardMarkers.definition(source::core::CoreSemanticRole::Copy);
+  const auto linear = input.body.standardMarkers.definition(source::core::CoreSemanticRole::Linear);
   if (!copy.isValid() || !linear.isValid() || copy == linear) return zc::none;
   zc::Vector<FunctionEventOverlay> functions;
   for (const auto& function : builtMir.functions()) {
@@ -2505,8 +2505,8 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> reconstructExpectedFunctions(
   auto proofInput = checker::marker::MarkerProofInput::from(input.body);
   if (proofInput == zc::none) return zc::none;
   checker::marker::MarkerProofEngine proofs(zc::mv(ZC_ASSERT_NONNULL(proofInput)));
-  const auto copy = input.body.standardMarkers.copy();
-  const auto linear = input.body.standardMarkers.linear();
+  const auto copy = input.body.standardMarkers.definition(source::core::CoreSemanticRole::Copy);
+  const auto linear = input.body.standardMarkers.definition(source::core::CoreSemanticRole::Linear);
   if (!copy.isValid() || !linear.isValid() || copy == linear) return zc::none;
   zc::Vector<FunctionEventOverlay> functions;
   for (const auto& function : builtMir.functions()) {

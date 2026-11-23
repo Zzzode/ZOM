@@ -1849,7 +1849,7 @@ void accumulateNodeBalance(const hir::VerifiedHirModule& module, hir::HirNodeId 
 
 bool validBuiltMirInput(const hir::VerifiedHirModule& hirModule,
                         const checker::body::BodyCheckingInput& body) {
-  const auto copy = body.standardMarkers.copy();
+  const auto copy = body.standardMarkers.definition(source::core::CoreSemanticRole::Copy);
   return copy.isValid() && body.boundModule.semanticContext() == hirModule.semanticContext() &&
          body.boundModule.module() == hirModule.module() &&
          body.identities.semanticContext() == hirModule.semanticContext() &&
@@ -2803,7 +2803,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                         firstDefinition(hirModule), identities, 0);
   }
   checker::marker::MarkerProofEngine proofs(zc::mv(ZC_ASSERT_NONNULL(proofInput)));
-  const auto copy = input.body.standardMarkers.copy();
+  const auto copy = input.body.standardMarkers.definition(source::core::CoreSemanticRole::Copy);
   const auto borrowCapability = hirModule.borrowEvidenceCapability();
   const auto evidence = borrowCapability.lookup(hirModule.borrowEvidenceLease());
   size_t uninitializedLocalReturnCount = 0;
