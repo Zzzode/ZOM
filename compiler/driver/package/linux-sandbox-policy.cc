@@ -179,6 +179,17 @@ zc::Array<SyscallRule> rules(LinuxSandboxArchitecture architecture, LinuxSandbox
         architecture == LinuxSandboxArchitecture::X86_64 ? numbersX86[index] : numbersArm[index],
         policy});
   }
+  if (phase == LinuxSandboxFilterPhase::Runtime) {
+    // RFC 0060 task runtime: the freestanding spawn/join TU calls clone(2) and
+    // futex(2), so a runtime-phase task program must reach them. Both are
+    // admitted without argument restrictions because neither widens the file,
+    // descriptor, or memory surface the rules above constrain, and the
+    // bootstrap phase never runs the task runtime, so its posture is unchanged.
+    result.add(SyscallRule{architecture == LinuxSandboxArchitecture::X86_64 ? 56U : 220U,
+                           ArgumentPolicy::None});
+    result.add(SyscallRule{architecture == LinuxSandboxArchitecture::X86_64 ? 202U : 98U,
+                           ArgumentPolicy::None});
+  }
   return result.releaseAsArray();
 }
 
