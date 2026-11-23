@@ -1114,6 +1114,7 @@ enum class SignatureSourceDiagnostic : uint16_t {
   GenericMarkerInterfaceNotAllowed = 4090,
   PositiveMarkerImplRequiresUnsafe = 4091,
   ExplicitImplConflictsWithBuiltinMarker = 4092,
+  ConcurrencySemanticsUnavailable = 4095,
   FunctionBodySemanticsUnavailable = 4099,
   BinaryOperatorSemanticsUnavailable = 4103,
   ModuleInitializerSemanticsUnavailable = 4104,

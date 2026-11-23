@@ -20,6 +20,7 @@
 #include "compiler/binder/metadata/definition-inventory.h"
 #include "compiler/binder/metadata/immutable-definition-inventory.h"
 #include "compiler/checker/checker-identity-authority.h"
+#include "compiler/checker/facts/cross-module-facts.h"
 #include "compiler/checker/facts/scalar-literal-facts.h"
 #include "compiler/driver/query/module-graph/materialized-module-graph-query.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
@@ -1232,13 +1233,17 @@ public:
                     type::SemanticTypeStore& semanticTypes,
                     zc::ArrayPtr<const identity::GenericParameterId> genericParameters,
                     zc::Vector<SignatureSourceFailureRef>& sink,
-                    zc::Maybe<identity::DefId> contextualInterface = zc::none)
+                    zc::Maybe<identity::DefId> contextualInterface = zc::none,
+                    zc::Maybe<identity::SemanticTypeId> taskHandleType = zc::none,
+                    const cross_module::ImportedSignatureView* importedSignatures = nullptr)
       : boundModule(boundModule),
         identities(identities),
         semanticTypes(semanticTypes),
         genericParameters(genericParameters),
         sink(sink),
-        contextualInterface(zc::mv(contextualInterface)) {}
+        contextualInterface(zc::mv(contextualInterface)),
+        taskHandleType(zc::mv(taskHandleType)),
+        importedSignatures(importedSignatures) {}
 
   zc::Maybe<BuiltSourceType> build(ast::NodeId node) {
     const auto& tree = boundModule.tree();
@@ -1489,6 +1494,14 @@ private:
     if (!tree.contains(segments) || segments.size == 0) { return; }
     const auto firstName = tree.identList(segments)[0];
     if (!tree.contains(firstName)) { return; }
+    if (namesTaskHandle(node)) {
+      ZC_IF_SOME(failure,
+                 signatureSourceFailure(SignatureSourceDiagnostic::ConcurrencySemanticsUnavailable,
+                                        boundModule, node, node)) {
+        sink.add(zc::mv(failure));
+      }
+      return;
+    }
     auto failure = signatureSourceFailure(SignatureSourceDiagnostic::TypeNameUnresolved,
                                           boundModule, node, node);
     if (failure == zc::none) { return; }
@@ -1499,6 +1512,61 @@ private:
           SignatureSourceArgument(SignatureIdentifierDisplayArg{zc::mv(ZC_ASSERT_NONNULL(name))}));
       sink.add(zc::mv(value));
     }
+  }
+
+  /// \brief True when `node` instantiates the task handle the core intrinsic
+  /// introduced.
+  ///
+  /// An imported type annotation has no node-level binding target, so the name
+  /// is resolved through this module's recorded import bindings. The
+  /// instantiated nominal type is then compared with the spawn intrinsic's
+  /// ground handle type; anything that does not resolve to that exact type is
+  /// left to the ordinary unresolved-name path. Only the return- and
+  /// field-position builders carry a handle type, so every other position is
+  /// untouched.
+  bool namesTaskHandle(ast::NodeId node) {
+    if (taskHandleType == zc::none || importedSignatures == nullptr) return false;
+    const auto& tree = boundModule.tree();
+    const auto& syntax = tree.node(node);
+    const ast::NodeId path(syntax.payload.words[ast::kNamedTypeExprPathWord]);
+    if (!tree.contains(path) || tree.node(path).kind != ast::SyntaxKind::ModulePath ||
+        tree.node(path).payload.words[ast::kModulePathRootWord] != 0) {
+      return false;
+    }
+    const ast::IdentList segments{tree.node(path).payload.words[ast::kModulePathSegmentsFirstWord],
+                                  tree.node(path).payload.words[ast::kModulePathSegmentsSizeWord]};
+    if (!tree.contains(segments) || segments.size != 1) return false;
+    const auto name = tree.ident(tree.identList(segments)[0]);
+    zc::Maybe<identity::DefId> imported;
+    for (const auto& fact : boundModule.resolvedImports()) {
+      if (fact.binding.localNamespace() != identity::DefinitionNamespace::Type ||
+          fact.binding.localName().text() != name) {
+        continue;
+      }
+      if (!fact.canonicalTarget.value().is<binder::DefinitionBindingTarget>()) continue;
+      // The handle is reachable only through an import the requester's verified
+      // imported view authorizes, so an unverified binding cannot name it.
+      if (importedSignatures->authorization(
+              binder::BindingTarget::semanticImport(fact.binding.clone())) == zc::none) {
+        continue;
+      }
+      // Two definitions under one local name cannot identify the handle.
+      if (imported != zc::none) return false;
+      imported = fact.canonicalTarget.value().get<binder::DefinitionBindingTarget>().definition;
+    }
+    if (imported == zc::none) return false;
+    identity::DefId definition;
+    ZC_IF_SOME(value, imported) { definition = value; }
+    const ast::NodeList arguments{syntax.payload.words[ast::kNamedTypeExprArgsFirstWord],
+                                  syntax.payload.words[ast::kNamedTypeExprArgsSizeWord]};
+    if (!tree.contains(arguments)) return false;
+    auto built = buildNamedDefinition(definition, arguments);
+    if (built == zc::none) return false;
+    bool matches = false;
+    ZC_IF_SOME(value, built) {
+      ZC_IF_SOME(expected, taskHandleType) { matches = value.type == expected; }
+    }
+    return matches;
   }
 
   template <typename DataBuilder, typename PatternBuilder>
@@ -2560,6 +2628,15 @@ private:
   zc::ArrayPtr<const identity::GenericParameterId> genericParameters;
   zc::Vector<SignatureSourceFailureRef>& sink;
   zc::Maybe<identity::DefId> contextualInterface;
+  /// \brief Ground success type of the core task-spawn intrinsic when the caller
+  /// has one. Only the return- and field-position builders receive it, so a task
+  /// handle reaching either position is reported as a concurrency gap while
+  /// every other position keeps the unresolved-name diagnostic.
+  zc::Maybe<identity::SemanticTypeId> taskHandleType;
+  /// \brief Requester-scoped imported signature view used to authorize the
+  /// import binding that names the handle. Null means no cross-module
+  /// resolution on this builder.
+  const cross_module::ImportedSignatureView* importedSignatures;
   // Stack of type alias definitions currently being resolved on this builder,
   // used to detect recursive alias cycles (A = B, B = A).
   zc::Vector<identity::DefId> visitingAliases;
@@ -8776,8 +8853,14 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
         }
         zc::Vector<identity::GenericParameterId> genericParameterIds =
             zc::mv(ZC_ASSERT_NONNULL(ownerGenericValues).identities);
+        zc::Maybe<identity::SemanticTypeId> fieldTaskHandleType;
+        if (input.intrinsicRoleRegistry != nullptr) {
+          fieldTaskHandleType =
+              input.intrinsicRoleRegistry->handleTypeOf(ast::CoreIntrinsicRole::TaskSpawn);
+        }
         SourceTypeBuilder typeBuilder(input.boundModule, input.identities, input.semanticTypes,
-                                      genericParameterIds.asPtr(), sourceFailures);
+                                      genericParameterIds.asPtr(), sourceFailures, zc::none,
+                                      fieldTaskHandleType, input.importedSignatures);
         const ast::NodeId typeNode(syntax.payload.words[ast::kFieldDeclTyWord]);
         auto builtType = typeBuilder.build(typeNode);
         if (builtType == zc::none) {
@@ -9256,9 +9339,14 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
           zc::mv(ZC_ASSERT_NONNULL(callableParameterValues));
       zc::Maybe<identity::SemanticTypeId> returnSemanticType;
       if (tree.contains(returnType)) {
+        zc::Maybe<identity::SemanticTypeId> taskHandleType;
+        if (input.intrinsicRoleRegistry != nullptr) {
+          taskHandleType =
+              input.intrinsicRoleRegistry->handleTypeOf(ast::CoreIntrinsicRole::TaskSpawn);
+        }
         SourceTypeBuilder typeBuilder(input.boundModule, input.identities, input.semanticTypes,
-                                      visibleGenericParameters, sourceFailures,
-                                      contextualInterface);
+                                      visibleGenericParameters, sourceFailures, contextualInterface,
+                                      taskHandleType, input.importedSignatures);
         auto builtReturn = typeBuilder.build(returnType);
         if (builtReturn == zc::none) {
           if (!sourceFailures.empty()) { continue; }

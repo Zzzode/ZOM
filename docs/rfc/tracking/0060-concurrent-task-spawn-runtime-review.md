@@ -60,18 +60,14 @@ Reconciliation (2026-11-23): slices 1-4 are Complete and map to landed commits
 and tests (column 4). The ACCEPTED first slice is delivered end to end: `zomc
 run` executes an admitted spawn/join to a real exit code, the fail-close matrix
 rejects malformed shapes with `ZOM4095` instead of an internal error, and the
-spec, design note, and parity snapshot match the implementation. Three items
+spec, design note, and parity snapshot match the implementation. Two items
 remain open and are not part of the first accepted slice: (1) slice 5 follow-ups
-below, owned by concurrency/ir-backend, closed by their own reviews; (2) the
-fail-close matrix rows that are proven by checker unit tests but lack a dedicated
-conformance fixture (capturing entry, raw pointer, aggregate, and Task as a
-return/aggregate-field type, which is currently rejected by ordinary type
-resolution `ZOM4120` rather than `ZOM4095`), owned by spec-audit/verifier, closed
-by adding the fixtures; (3) the HIR admits only the four-statement owner-local
-seed lowering shape, so literal/parameter spawn arguments, multiple task pairs in
-one function, and task operations inside a method body drain `ZOM4099`, owned by
-ir-backend, closed by widening the HIR combined shape. The RFC stays
-IMPLEMENTING until these are resolved.
+below, owned by concurrency/ir-backend, closed by their own reviews; (2) the HIR
+admits only the four-statement owner-local seed lowering shape, so
+literal/parameter spawn arguments, multiple task pairs in one function, and task
+operations inside a method body drain `ZOM4099`, owned by ir-backend, closed by
+widening the HIR combined shape. The RFC stays IMPLEMENTING until these are
+resolved.
 
 Matrix-fixture progress (2026-11-23): the non-i64 argument-width rows now have
 dedicated conformance fixtures asserting `ZOM4009` - a raw pointer
@@ -86,9 +82,10 @@ walks stopped descending into nested closure bodies (a closure literal's
 internal `return` is its own callable's exit, not the spawn caller's); verified
 with `lit tests/conformance/runners/diagnostics --filter=task_` exit 0 and
 `check-ast-coverage.py` exit 0, plus `body-generic-nominal-instantiation-test`
-32/32. The Task-as-return or aggregate-field row still reports `ZOM4120` (the
+32/32. The Task-as-return or aggregate-field row still reported `ZOM4120` (the
 imported generic handle is not nameable in those positions), so closing it as
-`ZOM4095` first requires resolving the imported type there.
+`ZOM4095` first required resolving the imported type there; the 2b-2 record below
+delivers that.
 
 Boundary gate after the matrix-fixture work (2026-11-23): full
 `ctest --preset default` over 325 tests, 100% passed, ctest process exit 0, log
@@ -99,7 +96,8 @@ module bindings and does not consult the imported signature view, so the checker
 emits `ZOM4120` before the body checker's join-once pre-pass runs. Closing it as
 `ZOM4095` needs the signature-fact type resolver to fall back to the imported
 view for these positions, which is a protected-area change with broad
-regression surface and needs its own red-first slice.
+regression surface and needs its own red-first slice; delivered as 2b-1/2b-2
+below.
 
 2b-1 plumbing (2026-11-23): red evidence saved at
 `/tmp/zom-w6/2b-red/current-output.log` - a `class Holder { task: Task<i64>, }`
@@ -114,6 +112,32 @@ projector, or resolution logic changed: the two red cases still report
 default` 325/325 100% passed, ctest process exit 0, log
 `/tmp/zom-w6/gate-ctest-2b1.log`, total 1121.84s (the lit diagnostics lane is
 part of that run, so every diagnostic expectation is byte-identical).
+
+2b-2 handle-position diagnostics (2026-11-23): both red cases now report
+`ZOM4095` at the same spans the red evidence recorded - the `class Holder { task:
+Task<i64>, }` field at 3:11 and `fn make() -> Task<i64>` at 2:14 - instead of
+`ZOM4120`. The signature type builder resolves an otherwise-unresolved named type
+through this module's recorded import bindings (`resolvedImports()`), requires
+that binding to be authorized by the requester's verified imported signature view
+(`ImportedSignatureView::authorization` on the semantic-import target), and
+compares the instantiated nominal type with the spawn intrinsic's recorded ground
+handle type (`IntrinsicRoleRegistry::handleTypeOf(TaskSpawn)`); any name, kind, or
+type-argument mismatch falls back to `ZOM4120`. Only the return-type and
+field-type builders receive the handle type, so a parameter annotation and every
+other unresolved position keep `ZOM4120`: the position discrimination is
+capability-scoped rather than AST-parent-scoped. No projector change was needed
+because signature failures map through `static_cast<DiagID>`. New conformance
+fixtures: `task_handle_field_return_neg_79` (field and return, two `ZOM4095`) and
+`task_handle_param_neg_80` (parameter, `ZOM4120`). Before/after on the two red
+cases: 2 `ZOM4120` -> 2 `ZOM4095` at identical spans; every other existing
+diagnostic is byte-identical (the full lit lanes are part of the gate). The two
+diagnostics expectation files are hand-written with a `REGEN-SKIP` marker because
+the snapshot generator drops the `04-expressions/` segment when it normalizes a
+corpus-relative diagnostic path. Verified with full `ctest --preset default`:
+325/325 100% passed, ctest process exit 0, log
+`/tmp/zom-w6/2b2-ctest-final2.log`, total 1248.25s (the diagnostics lane runs 283
+checks, all green, including the two new fixtures), and
+`scripts/run-repo-lint.sh` exit 0, log `/tmp/zom-w6/2b2-repolint.log`.
 
 | Slice | Change | Status | Verification |
 |---|---|---|---|

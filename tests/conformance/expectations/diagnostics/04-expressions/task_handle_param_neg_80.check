@@ -1,0 +1,17 @@
+// RUN: cd %corpus && ! %zomc compile --check 04-expressions/task_handle_param_neg_80.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+// REGEN-SKIP: hand-written path patterns; a corpus-relative diagnostic path
+// needs the literal `04-expressions/` segment, which the snapshot generator
+// drops when it normalizes the path.
+
+// RFC 0060 handle transport: only return and aggregate field positions name a
+// concurrency gap. A handle annotation in a parameter position keeps the
+// ordinary unresolved-name diagnostic (ZOM4120), pinning the position
+// discrimination.
+
+// CHECK-LITERAL: Error [ZOM4120]: cannot find type `Task` in this scope
+// CHECK:   --> {{.*}}04-expressions/task_handle_param_neg_80.zom:7:15
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 7 | fn take(task: Task<i64>) -> i64 {
+// CHECK-LITERAL:   |               ^~~~~~~~~
+// CHECK-LITERAL: 1 error generated.

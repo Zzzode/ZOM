@@ -1,0 +1,13 @@
+// RFC 0060 handle transport: only return and aggregate field positions name a
+// concurrency gap. A handle annotation in a parameter position keeps the
+// ordinary unresolved-name diagnostic (ZOM4120), so this fixture pins the
+// position discrimination.
+import core::task::{Task};
+
+fn take(task: Task<i64>) -> i64 {
+    return 0;
+}
+
+fn entry() -> i64 {
+    return 0;
+}

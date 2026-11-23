@@ -1,0 +1,69 @@
+// RUN: %zomc compile --dump-ast %corpus/04-expressions/task_handle_field_return_neg_79.zom | %FileCheck %s
+
+
+// CHECK: SourceFile #27 @5:1..17:1 file_name="task_handle_field_return_neg_79.zom"
+// CHECK-NEXT:   module: null
+// CHECK-NEXT:   statements:
+// CHECK-NEXT:     StatementListItem #4 @5:1..5:27
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         ImportDeclaration #3 @5:1..5:27 alias=null
+// CHECK-NEXT:           path:
+// CHECK-NEXT:             ModulePath #2 @5:8..5:18 segments=["core", "task"] root=Relative
+// CHECK-NEXT:           specifiers:
+// CHECK-NEXT:             ImportSpecifier #1 @5:21..5:25 name="Task" alias=null
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #11 @7:1..9:2
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         ClassDecl #10 @7:1..9:2 name="Holder"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           base_ty: null
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #9 @7:14..9:2 nmembers=1
+// CHECK-NEXT:               members:
+// CHECK-NEXT:                 FieldDecl #8 @8:5..8:21 name="task" is_mut=false is_static=false visibility=Default
+// CHECK-NEXT:                   ty:
+// CHECK-NEXT:                     NamedTypeExpr #7 @8:11..8:20
+// CHECK-NEXT:                       path:
+// CHECK-NEXT:                         ModulePath #6 @8:11..8:15 segments=["Task"] root=Relative
+// CHECK-NEXT:                       args:
+// CHECK-NEXT:                         PredefinedTypeExpr #5 @8:16..8:19 kind=I64
+// CHECK-NEXT:                   init: null
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #18 @11:1..12:2
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         FunctionDecl #17 @11:1..12:2 name="make" body_form=Block intrinsic_role=None
+// CHECK-NEXT:           params_id:
+// CHECK-NEXT:             FunctionParameterList #12 @11:8..11:10 nparams=0
+// CHECK-NEXT:               params: []
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ret_ty:
+// CHECK-NEXT:             NamedTypeExpr #15 @11:14..11:23
+// CHECK-NEXT:               path:
+// CHECK-NEXT:                 ModulePath #14 @11:14..11:18 segments=["Task"] root=Relative
+// CHECK-NEXT:               args:
+// CHECK-NEXT:                 PredefinedTypeExpr #13 @11:19..11:22 kind=I64
+// CHECK-NEXT:           raises_ty: null
+// CHECK-NEXT:           body:
+// CHECK-NEXT:             BlockStmt #16 @11:24..12:2
+// CHECK-NEXT:               stmts: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #26 @14:1..16:2
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         FunctionDecl #25 @14:1..16:2 name="entry" body_form=Block intrinsic_role=None
+// CHECK-NEXT:           params_id:
+// CHECK-NEXT:             FunctionParameterList #19 @14:9..14:11 nparams=0
+// CHECK-NEXT:               params: []
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ret_ty:
+// CHECK-NEXT:             PredefinedTypeExpr #20 @14:15..14:18 kind=I64
+// CHECK-NEXT:           raises_ty: null
+// CHECK-NEXT:           body:
+// CHECK-NEXT:             BlockStmt #24 @14:19..16:2
+// CHECK-NEXT:               stmts:
+// CHECK-NEXT:                 StatementListItem #23 @15:5..15:14
+// CHECK-NEXT:                   item:
+// CHECK-NEXT:                     ReturnStmt #22 @15:5..15:14
+// CHECK-NEXT:                       value:
+// CHECK-NEXT:                         IntLiteral #21 @15:12..15:13 base=10 value="0"
+// CHECK-NEXT:                   attrs: null
+// CHECK-NEXT:       attrs: null

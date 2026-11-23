@@ -1,0 +1,5 @@
+section: "04-expressions task handle field and return positions"
+covers_rule: "namedTypeExpr, classDecl, functionDecl"
+expected: "ACCEPT"
+notes:
+  - "The parser accepts a task handle annotation in an aggregate field and a function return type; the checker reports the handle as a concurrency-semantics gap (ZOM4095) in both positions."
