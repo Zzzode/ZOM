@@ -1392,6 +1392,36 @@ The package generated-oracle gate authenticates the runtime
 by the compilation-unit cutover. The generator and its catalog therefore move
 atomically with that native caller and retain no prior digest.
 
+### Selection measurement (2026-11-23)
+
+Measured against the task table below to choose the next executable slice.
+Of 47 rows, 17 are Complete. Exactly three non-Complete rows have every
+dependency Complete: `R25-07` and `R25-08` (both umbrella "In progress" rows)
+and `R25-12G`. Each remaining item of those rows is gated by a row or RFC that
+is not complete:
+
+- `R25-07`: "general signature publication beyond the authorized declaration-only
+  surface" is a scope change of the RFC-authorized declaration surface rather
+  than a bounded slice; "diagnostic provenance" waits for `R25-09C`, which is
+  blocked by `R25-07`, `R25-08`, and `R25-09A`; "complete verification" waits for
+  `R25-05`/`R25-05G`/`R25-07T`, all blocked.
+- `R25-08`: "production ownership proof publication" is gated by RFC 0007
+  (`IMPLEMENTING`) and the RFC 0013 publication deferral; the "remaining
+  contextual consumer migration" has no bounded target left to measure - the
+  fixed compilation-unit key and the package-only semantic root key are absent
+  from `compiler/` and `tests/`, `compiler/query` holds no package-resolver
+  dependency, and binder/checker reference `query::DatabaseRevision` but never
+  the query database directly.
+- `R25-12G`: RFC 0023 is `IMPLEMENTING`, and its tracker still marks the
+  workspace/editor-input, IDE-query, partial-semantics, RFC 0022, facade, and
+  initial-feature items Pending, so the required "named production foundation
+  complete" precondition is not met.
+
+No other row is executable: every remaining row lists an incomplete dependency.
+Selecting a slice inside `R25-07`/`R25-08` therefore needs one of their gating
+rows (RFC 0007 publication, `R25-05`/`R25-07T` verification, or `R25-09C`
+diagnostic provenance) to land first.
+
 | Task ID | Owner | Exact paths | Depends on | Outcome | Native evidence | State |
 |---|---|---|---|---|---|---|
 | `R25-00` | `task-router` | `AGENTS.md`<br>`.codex/subagents/README.md`<br>`.codex/subagents/manifest.yaml`<br>`.codex/subagents/task-router.md`<br>`.codex/subagents/rfc.md`<br>`.codex/subagents/lexer-parser.md`<br>`.codex/subagents/binder-checker.md`<br>`.codex/subagents/module-system.md`<br>`.codex/subagents/error-system.md`<br>`.codex/subagents/concurrency.md`<br>`.codex/subagents/ir-backend.md`<br>`.codex/subagents/runtime-memory.md`<br>`.codex/subagents/tooling-lsp.md`<br>`.codex/subagents/spec-audit.md`<br>`.codex/subagents/verification.md` | None | Freeze one primary owner and every mandatory review gate for each RFC 0025 path without granting product implementation authority. | `python3 scripts/check-rfc.py`<br>`python3 scripts/check-no-internal-versioning.py --check`<br>`git diff --check` | Complete |

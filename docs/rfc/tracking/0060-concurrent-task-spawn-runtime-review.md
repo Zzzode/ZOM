@@ -56,6 +56,26 @@ Status: IMPLEMENTING on branch `rfc0060-task-runtime`. Slices follow the RFC
 Implementation Plan order. Each slice is independently verifiable and keeps
 all not-yet-admitted shapes on `ZOM4095`.
 
+### Status convergence evidence (2026-11-23)
+
+`python3 scripts/check-rfc.py` reports zero findings for RFC 0060 and RFC 0066
+(`python3 scripts/check-rfc.py 2>&1 | grep -E '0060|0066'` prints nothing; the
+global run exits 1 only for the unrelated RFCs 0048, 0054, 0057, and 0059). The
+RFC 0060 `implementation:` field points here, and this tracker maps every slice
+to a landed commit and a runnable test.
+
+### Remaining items (2026-11-23)
+
+Every open item below carries an owner and the prerequisite that blocks it.
+Nothing on this table is closed without a landable slice behind it.
+
+| Item | Owner | Prerequisite / wall |
+|---|---|---|
+| Lowering more than one spawn/join pair in one function | ir-backend | The combined detector, HIR pair model, and LIR module lowerer each model exactly one pair (`ownedCombinedTaskCallNodes`, the twelve-node verifier stride, the single spawn+join+return chain); an N-pair generalization of the HIR pair model and the LIR module lowerer must land together. |
+| Slice 5b: LIR cast carrier and multi-width handles | ir-backend | An RFC-level scope change admitting more than the `i64` handle width; LIR has no cast statement (opcode `0x0c` free). |
+| Slice 5c: RFC 0062 generic marker replacing `impl !Copy for Task<i64>;` | rfc / binder-checker | RFC 0062's generic and conditional marker grammar plus marker-builder generic parameters. |
+| Slice 5d: detached leader-exit switch | concurrency | Detached-spawn admission plus its no-join obligation; detached spawn is `ZOM4095` today and the worker exit already uses `SYS_exit` (60). |
+
 Reconciliation (2026-11-23): slices 1-4 are Complete and map to landed commits
 and tests (column 4). The ACCEPTED first slice is delivered end to end: `zomc
 run` executes an admitted spawn/join to a real exit code, the fail-close matrix
