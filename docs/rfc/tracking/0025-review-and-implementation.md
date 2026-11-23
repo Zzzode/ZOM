@@ -1639,3 +1639,102 @@ blocked by `R25-12G`.
   0025 rather than line fixes, and that pass should state the `R25-03` versus
   `R27-29` relationship explicitly so neither row reads as contradicting the
   other. Recorded here rather than fixed under a diagnostics authorization.
+
+### Blocking closure measurement (2026-11-23)
+
+Row-level evidence for the selection above. Line numbers refer to this
+revision of the table, and every non-Complete row is listed with the
+dependency that keeps it open.
+
+| Row | Line | State | Unresolved dependency (line, state) |
+|---|---|---|---|
+| `R25-02C` | 1436 | Blocked | `R25-09C` (L1454, Open) |
+| `R25-04A` | 1442 | In progress | `R25-08` (L1450, In progress) |
+| `R25-05G` | 1443 | Blocked | `R25-04A` (L1442, In progress) |
+| `R25-05M` | 1444 | Blocked | `R25-04A` (L1442, In progress); `R25-08T` (L1459, Blocked); `R25-09B` (L1457, Blocked); `R25-09E` (L1455, Blocked); `R25-11` (L1460, Blocked) |
+| `R25-05` | 1445 | Blocked | `R25-04A` (L1442, In progress); `R25-05G` (L1443, Blocked); `R25-05M` (L1444, Blocked) |
+| `R25-07` | 1448 | In progress | none - dependency-closed |
+| `R25-08` | 1450 | In progress | none - dependency-closed |
+| `R25-07T` | 1451 | Blocked | `R25-02C` (L1436, Blocked); `R25-05` (L1445, Blocked); `R25-08` (L1450, In progress); `R25-08T` (L1459, Blocked) |
+| `R25-05I` | 1452 | Blocked | `R25-05` (L1445, Blocked); `R25-07T` (L1451, Blocked) |
+| `R25-09A` | 1453 | Blocked | `R25-08` (L1450, In progress) |
+| `R25-09C` | 1454 | Open | `R25-07` (L1448, In progress); `R25-08` (L1450, In progress); `R25-09A` (L1453, Blocked) |
+| `R25-09E` | 1455 | Blocked | `R25-09C` (L1454, Open) |
+| `R25-09D` | 1456 | Blocked | `R25-02C` (L1436, Blocked); `R25-07T` (L1451, Blocked); `R25-09E` (L1455, Blocked) |
+| `R25-09B` | 1457 | Blocked | `R25-09A` (L1453, Blocked); `R25-10` (L1458, Blocked) |
+| `R25-10` | 1458 | Blocked | `R25-09A` (L1453, Blocked) |
+| `R25-08T` | 1459 | Blocked | `R25-08` (L1450, In progress); `R25-09A` (L1453, Blocked); `R25-09B` (L1457, Blocked); `R25-10` (L1458, Blocked) |
+| `R25-11` | 1460 | Blocked | `R25-04A` (L1442, In progress); `R25-08` (L1450, In progress); `R25-09A` (L1453, Blocked); `R25-09E` (L1455, Blocked); `R25-10` (L1458, Blocked) |
+| `R25-12G` | 1461 | Externally blocked | none - dependency-closed |
+| `R25-12` | 1462 | Blocked | `R25-05I` (L1452, Blocked); `R25-09A` (L1453, Blocked); `R25-11` (L1460, Blocked); `R25-12G` (L1461, Externally blocked) |
+| `R25-12A` | 1463 | Blocked | `R25-12` (L1462, Blocked) |
+| `R25-13B` | 1464 | Blocked | `R25-08` (L1450, In progress); `R25-09A` (L1453, Blocked); `R25-10` (L1458, Blocked) |
+| `R25-13M` | 1465 | Blocked | `R25-07` (L1448, In progress); `R25-09A` (L1453, Blocked); `R25-11` (L1460, Blocked) |
+| `R25-13R` | 1466 | Blocked | `R25-04A` (L1442, In progress); `R25-08` (L1450, In progress); `R25-10` (L1458, Blocked) |
+| `R25-13C` | 1467 | Blocked | `R25-04A` (L1442, In progress); `R25-08` (L1450, In progress) |
+| `R25-13T` | 1468 | Blocked | `R25-12` (L1462, Blocked); `R25-12A` (L1463, Blocked) |
+| `R25-13V` | 1469 | Blocked | `R25-13B` (L1464, Blocked); `R25-13M` (L1465, Blocked); `R25-13R` (L1466, Blocked); `R25-13C` (L1467, Blocked); `R25-13T` (L1468, Blocked) |
+| `R25-13` | 1470 | Blocked | `R25-09B` (L1457, Blocked); `R25-09C` (L1454, Open); `R25-09D` (L1456, Blocked); `R25-13V` (L1469, Blocked) |
+| `R25-14` | 1471 | Blocked | `R25-02C` (L1436, Blocked); `R25-04A` (L1442, In progress); `R25-05` (L1445, Blocked); `R25-05G` (L1443, Blocked); `R25-05I` (L1452, Blocked); `R25-05M` (L1444, Blocked); `R25-07` (L1448, In progress); `R25-07T` (L1451, Blocked); `R25-08` (L1450, In progress); `R25-08T` (L1459, Blocked); `R25-09A` (L1453, Blocked); `R25-09B` (L1457, Blocked); `R25-09C` (L1454, Open); `R25-09D` (L1456, Blocked); `R25-09E` (L1455, Blocked); `R25-10` (L1458, Blocked); `R25-11` (L1460, Blocked); `R25-12` (L1462, Blocked); `R25-13` (L1470, Blocked) |
+| `R25-14C` | 1472 | Blocked | `R25-14` (L1471, Blocked) |
+| `R25-15` | 1473 | Blocked | `R25-02C` (L1436, Blocked); `R25-04A` (L1442, In progress); `R25-05G` (L1443, Blocked); `R25-05I` (L1452, Blocked); `R25-05M` (L1444, Blocked); `R25-05` (L1445, Blocked); `R25-07` (L1448, In progress); `R25-07T` (L1451, Blocked); `R25-08` (L1450, In progress); `R25-08T` (L1459, Blocked); `R25-09A` (L1453, Blocked); `R25-09B` (L1457, Blocked); `R25-09C` (L1454, Open); `R25-09D` (L1456, Blocked); `R25-09E` (L1455, Blocked); `R25-10` (L1458, Blocked); `R25-11` (L1460, Blocked); `R25-12G` (L1461, Externally blocked); `R25-12` (L1462, Blocked); `R25-12A` (L1463, Blocked); `R25-13B` (L1464, Blocked); `R25-13M` (L1465, Blocked); `R25-13R` (L1466, Blocked); `R25-13C` (L1467, Blocked); `R25-13T` (L1468, Blocked); `R25-13V` (L1469, Blocked); `R25-13` (L1470, Blocked); `R25-14` (L1471, Blocked); `R25-14C` (L1472, Blocked) |
+
+The three dependency-closed rows, item by item:
+
+- `R25-07` (L1448, In progress). Its status cell names four remaining items.
+  - "General signature publication beyond the authorized declaration-only
+    surface" is not a bounded slice. The accepted RFC 0025 revision ends the
+    initial core at declaration-only final-interface and library publication,
+    and its architecture gate rejects any core body-checker, checked-module,
+    HIR/MIR, ownership-overlay, or backend producer (2026-07-25 peripheral
+    owner rejection entry, L333-L365; the declaration-only sentence is
+    L354-L357). Executing it requires an RFC 0025 scope
+    revision with the named owner reviews, not an implementation slice.
+  - "Diagnostic provenance" waits for `R25-09C` (L1454). That row's remaining
+    blockers are `R25-07` (L1448), `R25-08` (L1450), and `R25-09A` (L1453), and
+    `R25-09A` itself waits for `R25-08` (L1450). Its RFC 0042 `R42-16` and RFC
+    0029 `R29-14` conditions are already met: `R29-14` is Complete at
+    `docs/rfc/tracking/0029-review-and-implementation.md` L303.
+  - "Remaining contextual consumer migration": measured below, no residue
+    remains.
+  - "Complete verification" waits for `R25-05` (L1445), `R25-05G` (L1443), and
+    `R25-07T` (L1451), all Blocked.
+- `R25-08` (L1450, In progress). Its status cell names two remaining items.
+  - "Production ownership proof publication" is gated by RFC 0007
+    (`IMPLEMENTING`; AGENTS.md L214) and the RFC 0013 publication deferral
+    (AGENTS.md L229): the Built MIR ownership overlay for general region
+    liveness stays fail-closed and no slice may publish verified ownership
+    facts until its complete proof contract exists.
+  - "Remaining contextual consumer migration": measured below, no residue
+    remains.
+- `R25-12G` (L1461, Externally blocked). Its status cell says RFC 0023
+  "remains `REVIEW`"; that clause is stale, because RFC 0023's frontmatter is
+  `IMPLEMENTING`. The substantive precondition still fails: RFC 0023's tracker
+  keeps the workspace and editor-input, IDE query family, partial semantics,
+  RFC 0022 integration, IDE facade, and initial language feature rows Pending
+  (L188-L194), so the named production foundation is incomplete.
+
+Residue measurements for the "remaining contextual consumer migration" item,
+run against this revision:
+
+- `grep -rn 'CompilationUnitKey\|compilationUnitKey\|kCompilationUnit'
+  compiler/ tests/` returns only the contextual key family
+  (`ContextualCompilationUnitKey` and its membership domain); no fixed
+  compilation-unit key survives.
+- `grep -rn 'PackageSemanticRoot\|packageSemanticRoot' compiler/ tests/`
+  returns nothing.
+- `grep -rn 'driver/package\|package/manifest' compiler/query` returns
+  nothing, so the query layer holds no package-resolver dependency.
+- `grep -rn 'query/query-database.h' compiler/binder compiler/checker` returns
+  one descriptor header, `compiler/binder/graph/module-skeleton-query.h`, which
+  needs `query::SemanticDescriptorMetadata` and `query::QueryContext` to define
+  its descriptors and holds no database handle.
+- `grep -rn 'DatabaseRevision' compiler/binder compiler/checker` returns 18
+  references and no query-database access.
+
+Conclusion: the minimal unlock set for RFC 0025 is one of (a) an RFC 0025
+scope revision admitting signature publication beyond the declaration-only
+surface, (b) RFC 0007 ownership proof publication reaching verified ownership
+facts, or (c) the `R25-09C` diagnostic provenance chain, which itself waits on
+`R25-07`, `R25-08`, and `R25-09A`. None of them is executable from this
+branch's current state, so no RFC 0025 implementation slice was started.
