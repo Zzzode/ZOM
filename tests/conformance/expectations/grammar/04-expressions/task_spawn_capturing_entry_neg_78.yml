@@ -1,0 +1,5 @@
+section: "04-expressions keyword spawn expression"
+covers_rule: "spawnExpr, callExpr, functionExpr"
+expected: "ACCEPT"
+notes:
+  - "The parser accepts a closure-literal spawn entry; the checker whitelist rejects its capturing condition as ZOM4095 with the ZOM4147 note."

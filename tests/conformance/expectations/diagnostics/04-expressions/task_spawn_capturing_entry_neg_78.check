@@ -1,0 +1,18 @@
+// RUN: cd %corpus && ! %zomc compile --check 04-expressions/task_spawn_capturing_entry_neg_78.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0060 fail-close matrix: a spawned entry that captures an enclosing
+// local is rejected as ZOM4095 with the whitelist note ZOM4147. The closure
+// literal's internal return is inside its own callable and does not count as
+// the spawn caller exit, so the reject is the whitelist note, not a
+// join-once dominance note.
+
+// CHECK-LITERAL: Error [ZOM4095]: this concurrency construct is not supported yet
+// CHECK-LITERAL:   --> conformance/04-expressions/task_spawn_capturing_entry_neg_78.zom:10:16
+// CHECK-LITERAL: 10 |     let task = spawn (fn(x: i64) -> i64 { return x + base; })(21);
+// CHECK-LITERAL:    |                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// CHECK-LITERAL: Note [ZOM4147]: the spawned entry does not satisfy the task spawn whitelist: a same-module, non-capturing i64-to-i64 function with no unsafe block is required
+// CHECK-LITERAL:   --> conformance/04-expressions/task_spawn_capturing_entry_neg_78.zom:10:16
+// CHECK-LITERAL: 10 |     let task = spawn (fn(x: i64) -> i64 { return x + base; })(21);
+// CHECK-LITERAL:    |                ^
+// CHECK-LITERAL: 1 error generated.
