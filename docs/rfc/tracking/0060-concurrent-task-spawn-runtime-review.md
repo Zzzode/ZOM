@@ -90,6 +90,17 @@ with `lit tests/conformance/runners/diagnostics --filter=task_` exit 0 and
 imported generic handle is not nameable in those positions), so closing it as
 `ZOM4095` first requires resolving the imported type there.
 
+Boundary gate after the matrix-fixture work (2026-11-23): full
+`ctest --preset default` over 325 tests, 100% passed, ctest process exit 0, log
+`/tmp/zom-w6/gate-ctest-G2.log`, total 1084.72s. The row still open in this
+group is Task-as-return or aggregate-field (`ZOM4120`): signature-fact type
+resolution resolves a parameter or return annotation only against the local
+module bindings and does not consult the imported signature view, so the checker
+emits `ZOM4120` before the body checker's join-once pre-pass runs. Closing it as
+`ZOM4095` needs the signature-fact type resolver to fall back to the imported
+view for these positions, which is a protected-area change with broad
+regression surface and needs its own red-first slice.
+
 | Slice | Change | Status | Verification |
 |---|---|---|---|
 | 1 | Freestanding `runtime/syscall/` raw stubs and `runtime/task/` (TCB, one mmap+mprotect mapping, asm trampoline, `__zom_task_spawn`/`__zom_task_join`), CMake freestanding OBJECT target, no compiler changes | Complete | `task-runtime-integration` privileged ztest (computed result, two-word zero-arg ABI, alignment probe, multi-task determinism, guard-page SIGSEGV, setrlimit abort exit 70, illegal-instruction trap); see the Slice 1 record below |
