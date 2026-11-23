@@ -1,0 +1,13 @@
+// RUN: cd %corpus && ! %zomc compile --check 04-expressions/task_spawn_raw_pointer_arg_neg_75.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0060 fail-close matrix: a raw-pointer argument to the spawned call where
+// the entry requires an i64 is an ordinary argument-type mismatch reported as
+// ZOM4009, never a task fact or an internal compiler error.
+
+// CHECK-LITERAL: Error [ZOM4009]: Type mismatch: expected i64, got *const i64
+// CHECK-LITERAL:   --> conformance/04-expressions/task_spawn_raw_pointer_arg_neg_75.zom:13:22
+// CHECK-LITERAL:    |
+// CHECK-LITERAL: 13 |     let task = spawn compute(p);
+// CHECK-LITERAL:    |                      ^~~~~~~~~~
+// CHECK-LITERAL: 1 error generated.

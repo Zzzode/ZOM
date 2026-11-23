@@ -1,0 +1,16 @@
+// RFC 0060 fail-close matrix: a raw pointer argument used where the spawn
+// contract requires an i64 is an ordinary argument-type mismatch (ZOM4009),
+// enforced by the call type check before any task fact is produced.
+import core::task::{Task};
+
+fn compute(x: i64) -> i64 {
+    return x;
+}
+
+fn entry() -> i64 {
+    let seed: i64 = 21;
+    let p: *i64 = unsafe { null };
+    let task = spawn compute(p);
+    let answer = task.join();
+    return answer;
+}

@@ -1,0 +1,19 @@
+// RFC 0060 fail-close matrix: a struct aggregate argument used where the spawn
+// contract requires an i64 is an ordinary argument-type mismatch (ZOM4009).
+import core::task::{Task};
+
+struct Pair {
+    a: i64,
+    b: i64,
+}
+
+fn compute(x: i64) -> i64 {
+    return x;
+}
+
+fn entry() -> i64 {
+    let pair: Pair = Pair { a: 1, b: 2 };
+    let task = spawn compute(pair);
+    let answer = task.join();
+    return answer;
+}

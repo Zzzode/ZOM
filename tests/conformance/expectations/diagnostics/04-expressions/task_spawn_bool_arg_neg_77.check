@@ -1,0 +1,12 @@
+// RUN: cd %corpus && ! %zomc compile --check 04-expressions/task_spawn_bool_arg_neg_77.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0060 fail-close matrix: a bool argument to the spawned call where the
+// entry requires an i64 is an ordinary argument-type mismatch reported as
+// ZOM4009, never a task fact or an internal compiler error.
+
+// CHECK-LITERAL: Error [ZOM4009]: Type mismatch: expected i64, got bool
+// CHECK-LITERAL:   --> conformance/04-expressions/task_spawn_bool_arg_neg_77.zom:11:22
+// CHECK-LITERAL: 11 |     let task = spawn compute(flag);
+// CHECK-LITERAL:    |                      ^~~~~~~~~~~~~
+// CHECK-LITERAL: 1 error generated.

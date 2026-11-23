@@ -1,0 +1,5 @@
+section: "04-expressions keyword spawn expression"
+covers_rule: "spawnExpr, callExpr, unaryExpr"
+expected: "ACCEPT"
+notes:
+  - "The parser accepts the spawn call with a raw-pointer argument; the ordinary call type check rejects the i64-mismatch as ZOM4009 before any task fact is produced."
