@@ -1,0 +1,13 @@
+// RFC 0060 fail-close matrix: a spawned entry that captures an enclosing local
+// violates the non-capturing whitelist condition and is rejected as ZOM4095 with
+// the ZOM4147 note, before any task fact is produced. A closure literal entry's
+// internal return is inside its own callable and must not be read as the spawn
+// caller's exit.
+import core::task::{Task};
+
+fn entry() -> i64 {
+    let base: i64 = 7;
+    let task = spawn (fn(x: i64) -> i64 { return x + base; })(21);
+    let answer = task.join();
+    return answer;
+}

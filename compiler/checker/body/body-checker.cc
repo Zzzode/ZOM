@@ -9115,6 +9115,31 @@ checked::CheckerNoteId joinOnceNoteId(JoinOnceCondition condition) {
 
 // Collects every join-once violation in the module. A module with no Move-self
 // method call on an owner local contributes nothing.
+// \brief True when `node` sits inside a function-expression or lambda body
+// nested between it and `root`.
+//
+// A closure literal inside the analysed function body is a separate callable
+// with its own returns and references. The join-once dominance and escape
+// walks must not treat a closure body's `return` (or a handle reference inside
+// it) as the enclosing function's exit, or a spawn whose callee is a closure
+// literal reports a spurious not-dominated/returned violation and masks the
+// whitelist rejection of that entry.
+bool insideNestedClosure(const ast::Tree& tree, zc::ArrayPtr<const ast::NodeId> parents,
+                         ast::NodeId node, ast::NodeId root) {
+  ast::NodeId current = node;
+  while (current && current != root) {
+    const auto parent = parents[current.value];
+    if (!parent) break;
+    const auto parentKind = tree.node(parent).kind;
+    if (parentKind == ast::SyntaxKind::FunctionExpression ||
+        parentKind == ast::SyntaxKind::LambdaExpression) {
+      return true;
+    }
+    current = parent;
+  }
+  return false;
+}
+
 zc::Vector<JoinOnceViolation> collectJoinOnceViolations(const BodyCheckingInput& input,
                                                         zc::ArrayPtr<const ast::NodeId> parents,
                                                         zc::ArrayPtr<const uint32_t> preorders) {
@@ -9253,7 +9278,10 @@ zc::Vector<JoinOnceViolation> collectJoinOnceViolations(const BodyCheckingInput&
 
     zc::Vector<ast::NodeId> returnStmts;
     ast::visitTreePreOrder(tree, block, [&](ast::NodeId node, const ast::Node& syntax) {
-      if (syntax.kind == ast::SyntaxKind::ReturnStmt) returnStmts.add(node);
+      if (syntax.kind == ast::SyntaxKind::ReturnStmt &&
+          !insideNestedClosure(tree, parents, node, block)) {
+        returnStmts.add(node);
+      }
     });
 
     // Every non-join reference of the binding is a potential escape: a return,
@@ -9350,7 +9378,10 @@ zc::Vector<JoinOnceViolation> collectJoinOnceViolations(const BodyCheckingInput&
                 ast::NodeId found;
                 ast::visitTreePreOrder(
                     tree, statement, [&](ast::NodeId child, const ast::Node& childSyntax) {
-                      if (!found && childSyntax.kind == ast::SyntaxKind::ReturnStmt) found = child;
+                      if (!found && childSyntax.kind == ast::SyntaxKind::ReturnStmt &&
+                          !insideNestedClosure(tree, parents, child, statement)) {
+                        found = child;
+                      }
                     });
                 return found;
               }();

@@ -79,15 +79,16 @@ dedicated conformance fixtures asserting `ZOM4009` - a raw pointer
 (`task_spawn_aggregate_arg_neg_76`), and a bool
 (`task_spawn_bool_arg_neg_77`) - verified with `lit
 tests/conformance/runners/diagnostics --filter=...` exit 0 and
-`check-ast-coverage.py` exit 0. A capturing entry is proven by the checker unit
-test `SpawnCapturingClosureEntryIsWhitelistRejected` (direct intrinsic form);
-its keyword-spawn conformance form currently surfaces the join-once
-not-dominated note (`ZOM4146`) ahead of the whitelist note because the
-closure-callee handle confuses the join-once receiver walk, so a clean
-conformance fixture for that row waits on fixing that walk. The Task-as-return
-or aggregate-field row still reports `ZOM4120` (the imported generic handle is
-not nameable in those positions), so closing it as `ZOM4095` first requires
-resolving the imported type there.
+`check-ast-coverage.py` exit 0. A capturing entry is rejected as `ZOM4095`
+with the whitelist note `ZOM4147` by the conformance fixture
+`task_spawn_capturing_entry_neg_78` after the join-once dominance and escape
+walks stopped descending into nested closure bodies (a closure literal's
+internal `return` is its own callable's exit, not the spawn caller's); verified
+with `lit tests/conformance/runners/diagnostics --filter=task_` exit 0 and
+`check-ast-coverage.py` exit 0, plus `body-generic-nominal-instantiation-test`
+32/32. The Task-as-return or aggregate-field row still reports `ZOM4120` (the
+imported generic handle is not nameable in those positions), so closing it as
+`ZOM4095` first requires resolving the imported type there.
 
 | Slice | Change | Status | Verification |
 |---|---|---|---|
