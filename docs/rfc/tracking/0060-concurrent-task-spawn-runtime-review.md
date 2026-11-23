@@ -101,6 +101,20 @@ emits `ZOM4120` before the body checker's join-once pre-pass runs. Closing it as
 view for these positions, which is a protected-area change with broad
 regression surface and needs its own red-first slice.
 
+2b-1 plumbing (2026-11-23): red evidence saved at
+`/tmp/zom-w6/2b-red/current-output.log` - a `class Holder { task: Task<i64>, }`
+field reports `ZOM4120` at 3:11 and `fn make() -> Task<i64>` reports `ZOM4120`
+at 2:14 (it should be `ZOM4095`). The plumbing slice threads the requester
+imported signature view into `SignatureFactsBuildInput` (`const
+cross_module::ImportedSignatureView* importedSignatures`, null-safe) and builds
+that view before the module's signature facts inside the SCC-ordered Phase-2
+loop, so it is available for the 2b-2 resolver change. No diagnostic code,
+projector, or resolution logic changed: the two red cases still report
+`ZOM4120`, and existing output is unchanged. Verified with full `ctest --preset
+default` 325/325 100% passed, ctest process exit 0, log
+`/tmp/zom-w6/gate-ctest-2b1.log`, total 1121.84s (the lit diagnostics lane is
+part of that run, so every diagnostic expectation is byte-identical).
+
 | Slice | Change | Status | Verification |
 |---|---|---|---|
 | 1 | Freestanding `runtime/syscall/` raw stubs and `runtime/task/` (TCB, one mmap+mprotect mapping, asm trampoline, `__zom_task_spawn`/`__zom_task_join`), CMake freestanding OBJECT target, no compiler changes | Complete | `task-runtime-integration` privileged ztest (computed result, two-word zero-arg ABI, alignment probe, multi-task determinism, guard-page SIGSEGV, setrlimit abort exit 70, illegal-instruction trap); see the Slice 1 record below |
