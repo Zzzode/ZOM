@@ -14,9 +14,9 @@
 
 #include "compiler/driver/package/linux-sandbox-policy.h"
 
+#include "compiler/identity/crypto/sha256.h"
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"
-#include "compiler/identity/crypto/sha256.h"
 
 namespace zomlang::compiler::driver::package {
 namespace {
@@ -91,6 +91,12 @@ ZC_TEST("Linux sandbox runtime filter is architecture-bound and default-trap") {
     auto program = generateLinuxSandboxFilter(architecture, LinuxSandboxFilterPhase::Runtime);
     auto exitCall = input(architecture, number(architecture, 60, 93));
     ZC_EXPECT(evaluate(program, exitCall) == kAllow);
+    // RFC 0060: the task runtime calls clone(2) and futex(2); both are admitted
+    // by the runtime filter in either architecture.
+    auto cloneCall = input(architecture, number(architecture, 56, 220));
+    ZC_EXPECT(evaluate(program, cloneCall) == kAllow);
+    auto futexCall = input(architecture, number(architecture, 202, 98));
+    ZC_EXPECT(evaluate(program, futexCall) == kAllow);
     auto socketCall = input(architecture, number(architecture, 41, 198));
     ZC_EXPECT(evaluate(program, socketCall) == kTrap);
     exitCall.architecture = auditArchitecture(architecture == LinuxSandboxArchitecture::X86_64
@@ -199,9 +205,9 @@ ZC_TEST("Linux sandbox generated filter bytes have stable drift hashes") {
                                             LinuxSandboxFilterPhase::Runtime};
   const zc::StringPtr expected[][2] = {
       {"98dbe2df91eedb4cd8c805e239558cde4deabd3ab0d37dbda75e1d6dad22466e"_zc,
-       "0a3a652806873f8018139385f0d52614e45c744045560cb16dec84198a81b0e7"_zc},
+       "1da9ccc3a4ae96114565f7777597ee85c9b7480a08d7fcc28ebf16fd9b9bb9f5"_zc},
       {"bc73026ef01827a882538ffd7405b1bbda5ff3ace08d15c06cbdbe80d9f4033b"_zc,
-       "e5442959710b82f7cef71c704b98feb1855d5cc444f60815277a1adcaa70df4f"_zc},
+       "b8519038271a0233c729d315651eb8e59adf6c1a81e1b884f79860feaaa2b8b6"_zc},
   };
   for (size_t architectureIndex = 0; architectureIndex < zc::size(architectures);
        ++architectureIndex) {
