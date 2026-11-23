@@ -715,12 +715,22 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
     // ordinary parameters, so the receiver-borrowed gate does not apply.
     const auto expectedNodeKind =
         isDestructor ? ast::SyntaxKind::DestructorDecl : ast::SyntaxKind::MethodDecl;
+    auto methodShape = tree.contains(definition.node)
+                           ? functionReturnShape(tree, tree.node(definition.node))
+                           : zc::Maybe<FunctionReturnShape>{};
+    // A receiverless method whose body is the combined spawn-join shape is
+    // admitted here: the task fact branch owns its lowering and rejects a
+    // non-receiverless method itself, so this gate only needs to stop draining
+    // it before that branch runs.
+    bool isCombinedTaskBody = false;
+    ZC_IF_SOME(shape, methodShape) { isCombinedTaskBody = shape.isCombinedTaskSpawnJoin; }
     const bool admitted = tree.contains(definition.node) &&
                           tree.node(definition.node).kind == expectedNodeKind &&
                           definition.site.value().is<binder::DeclarationDefinitionSite>() &&
-                          functionReturnShape(tree, tree.node(definition.node)) != zc::none &&
+                          methodShape != zc::none &&
                           (isDestructor || methodReceiverIsBorrowed(definition.definition) ||
-                           methodReceiverIsMove(definition.definition) || isImplMethod(definition));
+                           methodReceiverIsMove(definition.definition) ||
+                           isImplMethod(definition) || isCombinedTaskBody);
     if (!admitted) {
       return rejectHirCapability<HirModuleCandidate>(definition.definition, registries,
                                                      ir::IrFailureKind::UnsupportedSourceConstruct,
@@ -973,22 +983,41 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             }
             const auto& combinedCallable =
                 signaturePtr->payload.variant().get<checker::signature::CallableSignature>();
-            if (!signaturePtr->scope.variant()
-                     .is<checker::signature::ModuleDefinitionSignatureScope>() ||
-                signaturePtr->definitionKind != identity::DefinitionKind::Function ||
-                combinedCallable.receiver != zc::none || combinedCallable.raises != zc::none ||
-                combinedCallable.abi != zc::none) {
-              return rejectCombined();
+            // A free function takes its visibility from the module-scope
+            // signature root; a method takes it from the enclosing nominal's
+            // member scope. Both are receiverless in this shape.
+            zc::Maybe<HirVisibility> combinedVisibility;
+            if (isMethod) {
+              if (!signaturePtr->scope.variant().is<checker::signature::MemberSignatureScope>() ||
+                  signaturePtr->definitionKind != identity::DefinitionKind::Method ||
+                  combinedCallable.receiver != zc::none ||
+                  !definitionBelongsToModule(definition, bound.definitions())) {
+                return rejectCombined();
+              }
+              const auto& memberScope =
+                  signaturePtr->scope.variant().get<checker::signature::MemberSignatureScope>();
+              combinedVisibility = memberVisibility(memberScope.visibility, module);
+            } else {
+              if (!signaturePtr->scope.variant()
+                       .is<checker::signature::ModuleDefinitionSignatureScope>() ||
+                  signaturePtr->definitionKind != identity::DefinitionKind::Function ||
+                  combinedCallable.receiver != zc::none) {
+                return rejectCombined();
+              }
+              const auto& root = signatures.roots[rootSlot];
+              if (root.canonicalDefinition != definition.definition ||
+                  root.sourceModule != module) {
+                return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                     ir::IrFailureKind::InvalidFact, module,
+                                                     registries, ordinal + 2);
+              }
+              combinedVisibility = visibility(root.visibility);
             }
-            const auto& root = signatures.roots[rootSlot];
-            auto combinedVisibility = visibility(root.visibility);
             auto combinedLinkage = linkage(combinedCallable);
-            if (combinedVisibility == zc::none || combinedLinkage == zc::none ||
-                root.canonicalDefinition != definition.definition || root.sourceModule != module ||
+            if (combinedCallable.raises != zc::none || combinedCallable.abi != zc::none ||
+                combinedVisibility == zc::none || combinedLinkage == zc::none ||
                 !sameSpan(signaturePtr->declarationSpan, definition.source)) {
-              return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                                   ir::IrFailureKind::InvalidFact, module,
-                                                   registries, ordinal + 2);
+              return rejectCombined();
             }
             const auto& spawnFact =
                 facts.taskSpawns().entries()[ZC_ASSERT_NONNULL(combinedSpawnSlot)].value;
@@ -1172,7 +1201,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             // declaration so a parameter-argument spawn resolves its slot.
             zc::Vector<HirParameter> combinedParameters(combinedCallable.parameters.size());
             const ast::NodeId combinedParameterListNode(
-                tree.node(definition.node).payload.words[ast::kFunctionDeclParamsIdWord]);
+                tree.node(definition.node)
+                    .payload.words[isMethod ? ast::kMethodDeclParamsIdWord
+                                            : ast::kFunctionDeclParamsIdWord]);
             if (!tree.contains(combinedParameterListNode) ||
                 tree.node(combinedParameterListNode).kind !=
                     ast::SyntaxKind::FunctionParameterList) {

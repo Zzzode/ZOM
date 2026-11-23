@@ -1,0 +1,18 @@
+// RFC 0060 method-body task operations: a receiverless inherent method body
+// takes the same combined spawn-join shape as a free function, so the method
+// lowers to the reserved entry symbol. The entry doubles its argument, so the
+// program exits 42.
+import core::task::{Task};
+
+fn compute(x: i64) -> i64 {
+    let doubled: i64 = x + x;
+    return doubled;
+}
+
+class Runner {
+    public fn run() -> i64 {
+        let task = spawn compute(21);
+        let answer = task.join();
+        return answer;
+    }
+}
