@@ -169,7 +169,7 @@ with        yield
 ### Concurrency Keywords
 
 ```
-spawn       suspend     actor       channel     generator
+spawn       scope       suspend     actor       channel     generator
 ```
 
 Some reserved words are reserved for future language design. If a reserved word has no grammar rule

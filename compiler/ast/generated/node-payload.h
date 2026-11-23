@@ -374,6 +374,9 @@ constexpr uint32_t kMatchArmExprPatternWord = 0;
 constexpr uint32_t kMatchArmExprGuardWord = 1;
 constexpr uint32_t kMatchArmExprBodyWord = 2;
 
+constexpr uint32_t kScopeExpressionPayloadWordCount = 1;
+constexpr uint32_t kScopeExpressionBodyWord = 0;
+
 constexpr uint32_t kDynTypeExprPayloadWordCount = 3;
 constexpr uint32_t kDynTypeExprPrincipalWord = 0;
 constexpr uint32_t kDynTypeExprMarkersIdWord = 1;

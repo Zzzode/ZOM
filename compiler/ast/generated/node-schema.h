@@ -67,8 +67,8 @@ struct NodeSchemaEntry final {
 };
 
 constexpr uint8_t kNodeSchemaNoWord = 0xff;
-constexpr const char* kAstSchemaFingerprint = "287d67c6fdef8efc1f6bd9f67d551d616b57b07e2b36f98f6d9163864b2a0894";
-constexpr uint32_t kAstSchemaVariantCount = 135;
+constexpr const char* kAstSchemaFingerprint = "f918283a7bc10ecea7770d318b22294d68262b057a58f310543a21c94cf0bb73";
+constexpr uint32_t kAstSchemaVariantCount = 136;
 
 constexpr NodeSchemaEnumValue kAttributePathLeadingEnumValues[] = {
   {0, "None"},
@@ -601,6 +601,10 @@ constexpr NodeSchemaFieldEntry kMatchArmExprFields[] = {
   {"body", NodeSchemaFieldStorage::NodeId, 2, kNodeSchemaNoWord, false, "Expression", nullptr, nullptr, 0},
 };
 
+constexpr NodeSchemaFieldEntry kScopeExpressionFields[] = {
+  {"body", NodeSchemaFieldStorage::NodeId, 0, kNodeSchemaNoWord, false, "BlockStmt", nullptr, nullptr, 0},
+};
+
 constexpr NodeSchemaFieldEntry kDynTypeExprFields[] = {
   {"principal", NodeSchemaFieldStorage::NodeId, 0, kNodeSchemaNoWord, false, "TypeExpr", nullptr, nullptr, 0},
   {"markers_id", NodeSchemaFieldStorage::NodeId, 1, kNodeSchemaNoWord, true, "DynTypeMarkerList", nullptr, nullptr, 0},
@@ -1052,6 +1056,7 @@ constexpr NodeSchemaEntry kNodeSchemaEntries[] = {
   {SyntaxKind::CaptureList, "CaptureList", kCaptureListFields, 2},
   {SyntaxKind::MatchExpr, "MatchExpr", kMatchExprFields, 2},
   {SyntaxKind::MatchArmExpr, "MatchArmExpr", kMatchArmExprFields, 3},
+  {SyntaxKind::ScopeExpression, "ScopeExpression", kScopeExpressionFields, 1},
   {SyntaxKind::DynTypeExpr, "DynTypeExpr", kDynTypeExprFields, 3},
   {SyntaxKind::FixedArrayTypeExpr, "FixedArrayTypeExpr", kFixedArrayTypeExprFields, 2},
   {SyntaxKind::SliceArrayTypeExpr, "SliceArrayTypeExpr", kSliceArrayTypeExprFields, 1},
@@ -1191,75 +1196,76 @@ constexpr const NodeSchemaEntry* lookupNodeSchema(SyntaxKind kind) noexcept {
     case SyntaxKind::CaptureList: return &kNodeSchemaEntries[63];
     case SyntaxKind::MatchExpr: return &kNodeSchemaEntries[64];
     case SyntaxKind::MatchArmExpr: return &kNodeSchemaEntries[65];
-    case SyntaxKind::DynTypeExpr: return &kNodeSchemaEntries[66];
-    case SyntaxKind::FixedArrayTypeExpr: return &kNodeSchemaEntries[67];
-    case SyntaxKind::SliceArrayTypeExpr: return &kNodeSchemaEntries[68];
-    case SyntaxKind::OptionalTypeExpr: return &kNodeSchemaEntries[69];
-    case SyntaxKind::NamedTypeExpr: return &kNodeSchemaEntries[70];
-    case SyntaxKind::PredefinedTypeExpr: return &kNodeSchemaEntries[71];
-    case SyntaxKind::FunctionTypeExpr: return &kNodeSchemaEntries[72];
-    case SyntaxKind::UnionTypeExpr: return &kNodeSchemaEntries[73];
-    case SyntaxKind::IntersectionTypeExpr: return &kNodeSchemaEntries[74];
-    case SyntaxKind::ArrayTypeExpr: return &kNodeSchemaEntries[75];
-    case SyntaxKind::DynTypeMarkerList: return &kNodeSchemaEntries[76];
-    case SyntaxKind::TypeQueryExpr: return &kNodeSchemaEntries[77];
-    case SyntaxKind::ObjectTypeExpr: return &kNodeSchemaEntries[78];
-    case SyntaxKind::TupleTypeExpr: return &kNodeSchemaEntries[79];
-    case SyntaxKind::AssociatedTypeProjectionExpr: return &kNodeSchemaEntries[80];
-    case SyntaxKind::ReferenceTypeExpr: return &kNodeSchemaEntries[81];
-    case SyntaxKind::RawPointerTypeExpr: return &kNodeSchemaEntries[82];
-    case SyntaxKind::DynTypeAssocBinding: return &kNodeSchemaEntries[83];
-    case SyntaxKind::DynTypeAssocBindingList: return &kNodeSchemaEntries[84];
-    case SyntaxKind::SuspendStatement: return &kNodeSchemaEntries[85];
-    case SyntaxKind::BlockStmt: return &kNodeSchemaEntries[86];
-    case SyntaxKind::IfStmt: return &kNodeSchemaEntries[87];
-    case SyntaxKind::MatchStmt: return &kNodeSchemaEntries[88];
-    case SyntaxKind::WhileStmt: return &kNodeSchemaEntries[89];
-    case SyntaxKind::ForStmt: return &kNodeSchemaEntries[90];
-    case SyntaxKind::BreakStmt: return &kNodeSchemaEntries[91];
-    case SyntaxKind::ReturnStmt: return &kNodeSchemaEntries[92];
-    case SyntaxKind::StatementListItem: return &kNodeSchemaEntries[93];
-    case SyntaxKind::MatchArmStmt: return &kNodeSchemaEntries[94];
-    case SyntaxKind::LetStmt: return &kNodeSchemaEntries[95];
-    case SyntaxKind::ModuleDeclaration: return &kNodeSchemaEntries[96];
-    case SyntaxKind::ExpressionStatement: return &kNodeSchemaEntries[97];
-    case SyntaxKind::EmptyStatement: return &kNodeSchemaEntries[98];
-    case SyntaxKind::LabeledStatement: return &kNodeSchemaEntries[99];
-    case SyntaxKind::ForInStatement: return &kNodeSchemaEntries[100];
-    case SyntaxKind::DoWhileStatement: return &kNodeSchemaEntries[101];
-    case SyntaxKind::ContinueStatement: return &kNodeSchemaEntries[102];
-    case SyntaxKind::VariableDeclaratorList: return &kNodeSchemaEntries[103];
-    case SyntaxKind::VariableDeclarator: return &kNodeSchemaEntries[104];
-    case SyntaxKind::StandaloneImplDecl: return &kNodeSchemaEntries[105];
-    case SyntaxKind::MarkerImpl: return &kNodeSchemaEntries[106];
-    case SyntaxKind::WhereClause: return &kNodeSchemaEntries[107];
-    case SyntaxKind::FunctionDecl: return &kNodeSchemaEntries[108];
-    case SyntaxKind::ClassDecl: return &kNodeSchemaEntries[109];
-    case SyntaxKind::StructDecl: return &kNodeSchemaEntries[110];
-    case SyntaxKind::GenericParams: return &kNodeSchemaEntries[111];
-    case SyntaxKind::FunctionParameterDecl: return &kNodeSchemaEntries[112];
-    case SyntaxKind::FunctionParameterList: return &kNodeSchemaEntries[113];
-    case SyntaxKind::ImplIfaceList: return &kNodeSchemaEntries[114];
-    case SyntaxKind::ClassMemberList: return &kNodeSchemaEntries[115];
-    case SyntaxKind::InterfaceDecl: return &kNodeSchemaEntries[116];
-    case SyntaxKind::ErrorDecl: return &kNodeSchemaEntries[117];
-    case SyntaxKind::AliasDecl: return &kNodeSchemaEntries[118];
-    case SyntaxKind::MethodDecl: return &kNodeSchemaEntries[119];
-    case SyntaxKind::FieldDecl: return &kNodeSchemaEntries[120];
-    case SyntaxKind::AssociatedTypeDecl: return &kNodeSchemaEntries[121];
-    case SyntaxKind::GenericTypeParam: return &kNodeSchemaEntries[122];
-    case SyntaxKind::ConstructorDecl: return &kNodeSchemaEntries[123];
-    case SyntaxKind::DestructorDecl: return &kNodeSchemaEntries[124];
-    case SyntaxKind::ClassConstDecl: return &kNodeSchemaEntries[125];
-    case SyntaxKind::TypeParameterBoundList: return &kNodeSchemaEntries[126];
-    case SyntaxKind::AssociatedTypeBoundList: return &kNodeSchemaEntries[127];
-    case SyntaxKind::SourceFile: return &kNodeSchemaEntries[128];
-    case SyntaxKind::ModulePath: return &kNodeSchemaEntries[129];
-    case SyntaxKind::ImportDeclaration: return &kNodeSchemaEntries[130];
-    case SyntaxKind::ExportDeclaration: return &kNodeSchemaEntries[131];
-    case SyntaxKind::ImportSpecifier: return &kNodeSchemaEntries[132];
-    case SyntaxKind::ExportSpecifier: return &kNodeSchemaEntries[133];
-    case SyntaxKind::ObjectTypeMember: return &kNodeSchemaEntries[134];
+    case SyntaxKind::ScopeExpression: return &kNodeSchemaEntries[66];
+    case SyntaxKind::DynTypeExpr: return &kNodeSchemaEntries[67];
+    case SyntaxKind::FixedArrayTypeExpr: return &kNodeSchemaEntries[68];
+    case SyntaxKind::SliceArrayTypeExpr: return &kNodeSchemaEntries[69];
+    case SyntaxKind::OptionalTypeExpr: return &kNodeSchemaEntries[70];
+    case SyntaxKind::NamedTypeExpr: return &kNodeSchemaEntries[71];
+    case SyntaxKind::PredefinedTypeExpr: return &kNodeSchemaEntries[72];
+    case SyntaxKind::FunctionTypeExpr: return &kNodeSchemaEntries[73];
+    case SyntaxKind::UnionTypeExpr: return &kNodeSchemaEntries[74];
+    case SyntaxKind::IntersectionTypeExpr: return &kNodeSchemaEntries[75];
+    case SyntaxKind::ArrayTypeExpr: return &kNodeSchemaEntries[76];
+    case SyntaxKind::DynTypeMarkerList: return &kNodeSchemaEntries[77];
+    case SyntaxKind::TypeQueryExpr: return &kNodeSchemaEntries[78];
+    case SyntaxKind::ObjectTypeExpr: return &kNodeSchemaEntries[79];
+    case SyntaxKind::TupleTypeExpr: return &kNodeSchemaEntries[80];
+    case SyntaxKind::AssociatedTypeProjectionExpr: return &kNodeSchemaEntries[81];
+    case SyntaxKind::ReferenceTypeExpr: return &kNodeSchemaEntries[82];
+    case SyntaxKind::RawPointerTypeExpr: return &kNodeSchemaEntries[83];
+    case SyntaxKind::DynTypeAssocBinding: return &kNodeSchemaEntries[84];
+    case SyntaxKind::DynTypeAssocBindingList: return &kNodeSchemaEntries[85];
+    case SyntaxKind::SuspendStatement: return &kNodeSchemaEntries[86];
+    case SyntaxKind::BlockStmt: return &kNodeSchemaEntries[87];
+    case SyntaxKind::IfStmt: return &kNodeSchemaEntries[88];
+    case SyntaxKind::MatchStmt: return &kNodeSchemaEntries[89];
+    case SyntaxKind::WhileStmt: return &kNodeSchemaEntries[90];
+    case SyntaxKind::ForStmt: return &kNodeSchemaEntries[91];
+    case SyntaxKind::BreakStmt: return &kNodeSchemaEntries[92];
+    case SyntaxKind::ReturnStmt: return &kNodeSchemaEntries[93];
+    case SyntaxKind::StatementListItem: return &kNodeSchemaEntries[94];
+    case SyntaxKind::MatchArmStmt: return &kNodeSchemaEntries[95];
+    case SyntaxKind::LetStmt: return &kNodeSchemaEntries[96];
+    case SyntaxKind::ModuleDeclaration: return &kNodeSchemaEntries[97];
+    case SyntaxKind::ExpressionStatement: return &kNodeSchemaEntries[98];
+    case SyntaxKind::EmptyStatement: return &kNodeSchemaEntries[99];
+    case SyntaxKind::LabeledStatement: return &kNodeSchemaEntries[100];
+    case SyntaxKind::ForInStatement: return &kNodeSchemaEntries[101];
+    case SyntaxKind::DoWhileStatement: return &kNodeSchemaEntries[102];
+    case SyntaxKind::ContinueStatement: return &kNodeSchemaEntries[103];
+    case SyntaxKind::VariableDeclaratorList: return &kNodeSchemaEntries[104];
+    case SyntaxKind::VariableDeclarator: return &kNodeSchemaEntries[105];
+    case SyntaxKind::StandaloneImplDecl: return &kNodeSchemaEntries[106];
+    case SyntaxKind::MarkerImpl: return &kNodeSchemaEntries[107];
+    case SyntaxKind::WhereClause: return &kNodeSchemaEntries[108];
+    case SyntaxKind::FunctionDecl: return &kNodeSchemaEntries[109];
+    case SyntaxKind::ClassDecl: return &kNodeSchemaEntries[110];
+    case SyntaxKind::StructDecl: return &kNodeSchemaEntries[111];
+    case SyntaxKind::GenericParams: return &kNodeSchemaEntries[112];
+    case SyntaxKind::FunctionParameterDecl: return &kNodeSchemaEntries[113];
+    case SyntaxKind::FunctionParameterList: return &kNodeSchemaEntries[114];
+    case SyntaxKind::ImplIfaceList: return &kNodeSchemaEntries[115];
+    case SyntaxKind::ClassMemberList: return &kNodeSchemaEntries[116];
+    case SyntaxKind::InterfaceDecl: return &kNodeSchemaEntries[117];
+    case SyntaxKind::ErrorDecl: return &kNodeSchemaEntries[118];
+    case SyntaxKind::AliasDecl: return &kNodeSchemaEntries[119];
+    case SyntaxKind::MethodDecl: return &kNodeSchemaEntries[120];
+    case SyntaxKind::FieldDecl: return &kNodeSchemaEntries[121];
+    case SyntaxKind::AssociatedTypeDecl: return &kNodeSchemaEntries[122];
+    case SyntaxKind::GenericTypeParam: return &kNodeSchemaEntries[123];
+    case SyntaxKind::ConstructorDecl: return &kNodeSchemaEntries[124];
+    case SyntaxKind::DestructorDecl: return &kNodeSchemaEntries[125];
+    case SyntaxKind::ClassConstDecl: return &kNodeSchemaEntries[126];
+    case SyntaxKind::TypeParameterBoundList: return &kNodeSchemaEntries[127];
+    case SyntaxKind::AssociatedTypeBoundList: return &kNodeSchemaEntries[128];
+    case SyntaxKind::SourceFile: return &kNodeSchemaEntries[129];
+    case SyntaxKind::ModulePath: return &kNodeSchemaEntries[130];
+    case SyntaxKind::ImportDeclaration: return &kNodeSchemaEntries[131];
+    case SyntaxKind::ExportDeclaration: return &kNodeSchemaEntries[132];
+    case SyntaxKind::ImportSpecifier: return &kNodeSchemaEntries[133];
+    case SyntaxKind::ExportSpecifier: return &kNodeSchemaEntries[134];
+    case SyntaxKind::ObjectTypeMember: return &kNodeSchemaEntries[135];
     default: return nullptr;
   }
 }

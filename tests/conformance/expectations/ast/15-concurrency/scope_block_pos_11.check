@@ -1,0 +1,56 @@
+// RUN: %zomc compile --dump-ast %corpus/15-concurrency/scope_block_pos_11.zom | %FileCheck %s
+
+
+// CHECK: SourceFile #21 @1:1..7:1 file_name="scope_block_pos_11.zom"
+// CHECK-NEXT:   module: null
+// CHECK-NEXT:   statements:
+// CHECK-NEXT:     StatementListItem #20 @1:1..6:2
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         FunctionDecl #19 @1:1..6:2 name="main" body_form=Block intrinsic_role=None
+// CHECK-NEXT:           params_id:
+// CHECK-NEXT:             FunctionParameterList #1 @1:8..1:10 nparams=0
+// CHECK-NEXT:               params: []
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ret_ty: null
+// CHECK-NEXT:           raises_ty: null
+// CHECK-NEXT:           body:
+// CHECK-NEXT:             BlockStmt #18 @1:11..6:2
+// CHECK-NEXT:               stmts:
+// CHECK-NEXT:                 StatementListItem #17 @2:5..5:7
+// CHECK-NEXT:                   item:
+// CHECK-NEXT:                     LetStmt #16 @2:5..5:7 kind=Let
+// CHECK-NEXT:                       declarations:
+// CHECK-NEXT:                         VariableDeclaratorList #15 @2:9..5:6 n_decls=1
+// CHECK-NEXT:                           decls:
+// CHECK-NEXT:                             VariableDeclarator #14 @2:9..5:6
+// CHECK-NEXT:                               pattern:
+// CHECK-NEXT:                                 IdentifierPattern #2 @2:9..2:10 name="v"
+// CHECK-NEXT:                                   ty: null
+// CHECK-NEXT:                               ty: null
+// CHECK-NEXT:                               init:
+// CHECK-NEXT:                                 ScopeExpression #13 @2:13..5:6
+// CHECK-NEXT:                                   body:
+// CHECK-NEXT:                                     BlockStmt #12 @2:19..5:6
+// CHECK-NEXT:                                       stmts:
+// CHECK-NEXT:                                         StatementListItem #8 @3:9..3:19
+// CHECK-NEXT:                                           item:
+// CHECK-NEXT:                                             LetStmt #7 @3:9..3:19 kind=Let
+// CHECK-NEXT:                                               declarations:
+// CHECK-NEXT:                                                 VariableDeclaratorList #6 @3:13..3:18 n_decls=1
+// CHECK-NEXT:                                                   decls:
+// CHECK-NEXT:                                                     VariableDeclarator #5 @3:13..3:18
+// CHECK-NEXT:                                                       pattern:
+// CHECK-NEXT:                                                         IdentifierPattern #3 @3:13..3:14 name="x"
+// CHECK-NEXT:                                                           ty: null
+// CHECK-NEXT:                                                       ty: null
+// CHECK-NEXT:                                                       init:
+// CHECK-NEXT:                                                         IntLiteral #4 @3:17..3:18 base=10 value="1"
+// CHECK-NEXT:                                           attrs: null
+// CHECK-NEXT:                                         StatementListItem #11 @4:9..4:10
+// CHECK-NEXT:                                           item:
+// CHECK-NEXT:                                             ExpressionStatement #10 @4:9..4:10
+// CHECK-NEXT:                                               expression:
+// CHECK-NEXT:                                                 IdentExpr #9 @4:9..4:10 name="x"
+// CHECK-NEXT:                                           attrs: null
+// CHECK-NEXT:                   attrs: null
+// CHECK-NEXT:       attrs: null

@@ -210,7 +210,33 @@ The recursive parser emits registered parser diagnostics for these forms. The
 grammar conformance runner also rejects them. No checker or runtime phase may
 interpret a rejected spelling as concurrency semantics.
 
-## 15.7 Conformance
+## 15.7 Scope Expressions
+
+### 15.7.1 Grammar
+
+```
+ScopeExpression ::= 'scope' ScopeBlock
+ScopeBlock ::= '{' StatementList? Expression? '}'
+```
+
+`scope` is a hard keyword. The block is value-bearing: a final expression
+without a trailing semicolon is the value of the scope expression, and the same
+shape is shared with `SpawnBlockStatement`.
+
+### 15.7.2 AST Contract
+
+`ScopeExpression` carries one `BlockStmt` body. The node is produced at the
+`scope` keyword and spans the whole expression.
+
+### 15.7.3 Implemented Semantics
+
+The parser accepts the form and publishes the node. Type checking of the scope
+value, the child-join obligation, IR lowering, and runtime scope semantics are
+not implemented yet, so a scope expression currently reaches the checker's
+unsupported-expression drain and is rejected there with `ZOM4098`. No phase
+may interpret a scope as concurrency semantics before those stages land.
+
+## 15.8 Conformance
 
 The conformance corpus, unit tests, and integration fixtures cover:
 

@@ -517,6 +517,7 @@ struct Parser::Impl {
                                          size_t end) const;
 
   ast::NodeId parseSpawnExpression(ParserSyntaxFactory& builder, size_t start, size_t end) const;
+  ast::NodeId parseScopeExpression(ParserSyntaxFactory& builder, size_t start, size_t end) const;
 
   ast::NodeId parseCastExpression(ParserSyntaxFactory& builder, size_t start, size_t asIndex,
                                   size_t end) const;

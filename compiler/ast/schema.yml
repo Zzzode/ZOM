@@ -791,6 +791,13 @@ variants:
     fields:
       - {name: stmts, type: NodeList, cast: StatementListItem}
 
+  - id: 0x09D
+    name: ScopeExpression
+    bases: [Expression]
+    doc:  "scope { StatementList? Expression? } structured concurrency scope"
+    fields:
+      - {name: body, type: NodeId, cast: BlockStmt}
+
   - id: 0x0E3
     name: IfStmt
     doc:  "if (cond) then [else else_]"
@@ -1221,6 +1228,7 @@ derived:
       - CastExpression
       - LambdaExpression
       - SpawnExpression
+      - ScopeExpression
       - StructLiteralExpr
       # Literal expressions count as expressions
       - ErrorDefaultExpr

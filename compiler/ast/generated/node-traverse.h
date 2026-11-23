@@ -627,6 +627,14 @@ void visitMatchArmExprChildNodeIds(const Tree& tree, const Node& node, Fn&& fn) 
 }
 
 template <typename Fn>
+void visitScopeExpressionChildNodeIds(const Tree& tree, const Node& node, Fn&& fn) {
+  {
+    const NodeId child(node.payload.words[kScopeExpressionBodyWord]);
+    if (tree.contains(child)) { fn(child); }
+  }
+}
+
+template <typename Fn>
 void visitDynTypeExprChildNodeIds(const Tree& tree, const Node& node, Fn&& fn) {
   {
     const NodeId child(node.payload.words[kDynTypeExprPrincipalWord]);
@@ -1553,6 +1561,9 @@ void visitChildNodeIds(const Tree& tree, const Node& node, Fn&& fn) {
       return;
     case SyntaxKind::MatchArmExpr:
       visitMatchArmExprChildNodeIds(tree, node, fn);
+      return;
+    case SyntaxKind::ScopeExpression:
+      visitScopeExpressionChildNodeIds(tree, node, fn);
       return;
     case SyntaxKind::DynTypeExpr:
       visitDynTypeExprChildNodeIds(tree, node, fn);

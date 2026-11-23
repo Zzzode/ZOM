@@ -490,6 +490,9 @@ SpawnModifier ::= 'detached'
                 | 'blocking'
                 | 'priority' '(' ('high' | 'low') ')'
 
+ScopeExpression ::= 'scope' ScopeBlock
+ScopeBlock ::= '{' StatementList? Expression? '}'
+
 SuspendStatement ::= 'suspend' ';'
                    | 'suspend' 'until' Expression ';'
 
@@ -595,6 +598,7 @@ PrimaryExpression ::= 'this'
                    | StructLiteral
                    | FunctionExpression
                    | SpawnExpression
+                   | ScopeExpression
                    | UnsafeBlockExpression
                    | MatchExpression
                    | '(' Expression ')'
