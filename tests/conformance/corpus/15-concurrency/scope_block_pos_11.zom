@@ -1,0 +1,6 @@
+fn main() {
+    let v = scope {
+        let x = 1;
+        x
+    };
+}

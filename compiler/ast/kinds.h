@@ -153,6 +153,11 @@ enum class SyntaxKind {
   FalseKeyword,  // false
   NullKeyword,   // null
 
+  // Structured concurrency scope. Appended after the keyword run rather than
+  // sorted into it so every existing kind keeps its numeric value: canonical
+  // tree encodings and the identities derived from them stay stable.
+  ScopeKeyword,  // scope
+
   // ================================================================================
   // OPERATORS
   // ================================================================================
@@ -279,9 +284,9 @@ enum class SyntaxKind {
 
   // Token ranges
   FirstKeyword = AbstractKeyword,
-  LastKeyword = NullKeyword,
+  LastKeyword = ScopeKeyword,
   FirstReservedWord = AbstractKeyword,
-  LastReservedWord = NullKeyword,
+  LastReservedWord = ScopeKeyword,
   FirstBinaryOperator = LessThan,
   LastBinaryOperator = QuestionDot,
   FirstPunctuation = LeftParen,

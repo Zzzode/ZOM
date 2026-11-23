@@ -262,6 +262,18 @@ ast::NodeId Parser::Impl::parseSpawnExpression(ParserSyntaxFactory& builder, siz
   return builder.makeSpawnExpression(rangeFor(start, end), modFlags, priority, body);
 }
 
+ast::NodeId Parser::Impl::parseScopeExpression(ParserSyntaxFactory& builder, size_t start,
+                                               size_t end) const {
+  const size_t openBrace = start + 1;
+  if (openBrace >= end || kindAt(openBrace) != ast::SyntaxKind::LeftBrace) {
+    diagnosticEngine.report<diagnostics::DiagID::ExpectedToken>(diagnosticLoc(openBrace), "{"_zc);
+    return ast::NodeId();
+  }
+  const ast::NodeId body = parseBlock(builder, openBrace, end, true);
+  if (!body) { return ast::NodeId(); }
+  return builder.makeScopeExpression(rangeFor(start, end), body);
+}
+
 ast::NodeId Parser::Impl::parseCastExpression(ParserSyntaxFactory& builder, size_t start,
                                               size_t asIndex, size_t end) const {
   size_t typeStart = asIndex + 1;
@@ -1095,6 +1107,10 @@ Parser::Impl::ExpressionParseResult Parser::Impl::parsePrimaryExpressionAt(
 
   if (kindAt(start) == ast::SyntaxKind::SpawnKeyword) {
     return {parseSpawnExpression(builder, start, limit), limit};
+  }
+
+  if (kindAt(start) == ast::SyntaxKind::ScopeKeyword) {
+    return {parseScopeExpression(builder, start, limit), limit};
   }
 
   if (kindAt(start) == ast::SyntaxKind::FnKeyword) {

@@ -208,6 +208,8 @@ constexpr zc::StringPtr getStaticTextForTokenKindImpl(ast::SyntaxKind kind) {
       return "yield"_zc;
     case ast::SyntaxKind::SpawnKeyword:
       return "spawn"_zc;
+    case ast::SyntaxKind::ScopeKeyword:
+      return "scope"_zc;
     case ast::SyntaxKind::SuspendKeyword:
       return "suspend"_zc;
     case ast::SyntaxKind::StaticKeyword:

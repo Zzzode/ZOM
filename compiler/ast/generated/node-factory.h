@@ -516,6 +516,12 @@ public:
     return static_cast<Derived*>(this)->makeTypedNode(SyntaxKind::MatchArmExpr, zc::mv(range), payload);
   }
 
+  NodeId makeScopeExpression(source::SourceRange range, NodeId body) {
+    NodePayload payload;
+    payload.words[kScopeExpressionBodyWord] = body.value;
+    return static_cast<Derived*>(this)->makeTypedNode(SyntaxKind::ScopeExpression, zc::mv(range), payload);
+  }
+
   NodeId makeDynTypeExpr(source::SourceRange range, NodeId principal, NodeId markers_id, NodeId assoc_bindings_id) {
     NodePayload payload;
     payload.words[kDynTypeExprPrincipalWord] = principal.value;

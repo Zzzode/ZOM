@@ -243,6 +243,7 @@ ast::SyntaxKind getKeywordKind(zc::ArrayPtr<const zc::byte> text) {
   if (text == "satisfies"_zcb) return ast::SyntaxKind::SatisfiesKeyword;
   if (text == "set"_zcb) return ast::SyntaxKind::SetKeyword;
   if (text == "spawn"_zcb) return ast::SyntaxKind::SpawnKeyword;
+  if (text == "scope"_zcb) return ast::SyntaxKind::ScopeKeyword;
   if (text == "static"_zcb) return ast::SyntaxKind::StaticKeyword;
   if (text == "str"_zcb) return ast::SyntaxKind::StrKeyword;
   if (text == "struct"_zcb) return ast::SyntaxKind::StructKeyword;

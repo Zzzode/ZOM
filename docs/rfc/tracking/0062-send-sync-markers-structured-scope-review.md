@@ -253,3 +253,36 @@ hashes move because `core::marker` now declares four interfaces instead of two,
 which shifts the definition slots that HIR and MIR records embed; the
 accept/reject decision and the rendered diagnostics of every retained corpus
 source are byte-identical.
+
+### Slice 5a: scope syntax landed (2026-11-24)
+
+The parser now accepts `scope { StatementList? Expression? }` and publishes a
+`ScopeExpression` node carrying a `BlockStmt` body. The keyword was appended to
+the end of the keyword run instead of being sorted into it, because every
+existing kind keeps its numeric value that way and the canonical tree bytes and
+the identities derived from them stay stable. The node id is `0x09D`, inside the
+generated Expression range `0x280-0x2bf`; an id outside that range is rejected
+by `verifySchema` as `InvalidAstSchema` because the generated `isExprKind`
+predicate is a numeric range check.
+
+Five-way alignment: `ZomLexer.g4` gains `SCOPE`, chapter 02 lists `scope` in the
+concurrency keyword table, chapter 17 gains `ScopeExpression` and `ScopeBlock`,
+and chapter 15.7 states exactly what is implemented: the parser accepts the
+form, and type checking, the join obligation, IR lowering, and runtime scope
+semantics are not implemented yet, so a scope reaches the checker's
+unsupported-expression drain and is rejected with `ZOM4098`.
+
+Evidence: `conformance-ast` case
+`15-concurrency/scope_block_pos_11.check` passes (parses to
+`ScopeExpression -> BlockStmt`); `conformance-grammar` passes with no scope
+entry, because that runner requires full-frontend acceptance and a positive
+grammar entry therefore lands with the checker slice. `zomc compile --check` on
+a scope sample reports `ZOM4098`, not an internal error.
+
+Open conflict recorded for adjudication: the RFC's diagnostic table allocates
+`ZOM4137-ZOM4144`, but this branch already uses `4137-4139` for RFC 0066
+intrinsic errors and `4140-4149` for RFC 0066 task join/spawn notes
+(`compiler/diagnostics/defs/diagnostics-checker.def`). The proposed resolution
+is to move the four scope codes to `ZOM4150-ZOM4153` and record the correction
+in this tracker; the implemented code is unchanged because the syntax slice
+emits no new code.

@@ -590,6 +590,7 @@ REQUIRE: 'require';
 // -- Concurrency -------------------------------------------------------------
 SUSPEND : 'suspend';
 SPAWN   : 'spawn';
+SCOPE   : 'scope';
 
 // -- Marker Type Names --------------------------------------------------------
 // Marker names remain ordinary identifiers. The parser and semantic phases
