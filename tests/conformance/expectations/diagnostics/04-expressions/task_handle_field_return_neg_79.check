@@ -1,0 +1,23 @@
+// RUN: cd %corpus && ! %zomc compile --check 04-expressions/task_handle_field_return_neg_79.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+// REGEN-SKIP: hand-written path patterns; a corpus-relative diagnostic path
+// needs the literal `04-expressions/` segment, which the snapshot generator
+// drops when it normalizes the path.
+
+// RFC 0060 handle transport: the task handle is a Move-self nominal type that
+// no signature position can carry yet. A handle annotation in an aggregate
+// field or a function return type is reported as a concurrency-semantics gap
+// (ZOM4095) instead of an unresolved name, even though the handle is reached
+// only through an import.
+
+// CHECK-LITERAL: Error [ZOM4095]: this concurrency construct is not supported yet
+// CHECK:   --> {{.*}}04-expressions/task_handle_field_return_neg_79.zom:8:11
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 8 |     task: Task<i64>,
+// CHECK-LITERAL:   |           ^~~~~~~~~
+// CHECK-LITERAL: Error [ZOM4095]: this concurrency construct is not supported yet
+// CHECK:   --> {{.*}}04-expressions/task_handle_field_return_neg_79.zom:11:14
+// CHECK-LITERAL:    |
+// CHECK-LITERAL: 11 | fn make() -> Task<i64> {
+// CHECK-LITERAL:    |              ^~~~~~~~~
+// CHECK-LITERAL: 2 errors generated.

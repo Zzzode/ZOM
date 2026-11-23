@@ -1,0 +1,16 @@
+// RFC 0060 handle transport: the task handle is a Move-self nominal type that
+// no signature position can carry yet. A handle annotation in a return or
+// aggregate field position is a concurrency-semantics gap (ZOM4095), never an
+// unresolved name, even though the handle is reached through an import.
+import core::task::{Task};
+
+class Holder {
+    task: Task<i64>,
+}
+
+fn make() -> Task<i64> {
+}
+
+fn entry() -> i64 {
+    return 0;
+}
