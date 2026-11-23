@@ -1,0 +1,14 @@
+// RFC 0060 fail-close matrix: a bool argument used where the spawn contract
+// requires an i64 is an ordinary argument-type mismatch (ZOM4009).
+import core::task::{Task};
+
+fn compute(x: i64) -> i64 {
+    return x;
+}
+
+fn entry() -> i64 {
+    let flag: bool = true;
+    let task = spawn compute(flag);
+    let answer = task.join();
+    return answer;
+}

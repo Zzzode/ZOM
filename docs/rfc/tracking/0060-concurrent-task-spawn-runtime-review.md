@@ -73,6 +73,22 @@ one function, and task operations inside a method body drain `ZOM4099`, owned by
 ir-backend, closed by widening the HIR combined shape. The RFC stays
 IMPLEMENTING until these are resolved.
 
+Matrix-fixture progress (2026-11-23): the non-i64 argument-width rows now have
+dedicated conformance fixtures asserting `ZOM4009` - a raw pointer
+(`task_spawn_raw_pointer_arg_neg_75`), a struct aggregate
+(`task_spawn_aggregate_arg_neg_76`), and a bool
+(`task_spawn_bool_arg_neg_77`) - verified with `lit
+tests/conformance/runners/diagnostics --filter=...` exit 0 and
+`check-ast-coverage.py` exit 0. A capturing entry is proven by the checker unit
+test `SpawnCapturingClosureEntryIsWhitelistRejected` (direct intrinsic form);
+its keyword-spawn conformance form currently surfaces the join-once
+not-dominated note (`ZOM4146`) ahead of the whitelist note because the
+closure-callee handle confuses the join-once receiver walk, so a clean
+conformance fixture for that row waits on fixing that walk. The Task-as-return
+or aggregate-field row still reports `ZOM4120` (the imported generic handle is
+not nameable in those positions), so closing it as `ZOM4095` first requires
+resolving the imported type there.
+
 | Slice | Change | Status | Verification |
 |---|---|---|---|
 | 1 | Freestanding `runtime/syscall/` raw stubs and `runtime/task/` (TCB, one mmap+mprotect mapping, asm trampoline, `__zom_task_spawn`/`__zom_task_join`), CMake freestanding OBJECT target, no compiler changes | Complete | `task-runtime-integration` privileged ztest (computed result, two-word zero-arg ABI, alignment probe, multi-task determinism, guard-page SIGSEGV, setrlimit abort exit 70, illegal-instruction trap); see the Slice 1 record below |
