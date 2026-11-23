@@ -49,6 +49,10 @@ namespace zomlang::compiler::checker {
 class CheckerIdentityAuthority;
 }
 
+namespace zomlang::compiler::checker::cross_module {
+class ImportedSignatureView;
+}
+
 namespace zomlang::compiler::checker::signature {
 
 /// \brief Resolves one closed source type under the bound module's verified identities.
@@ -1360,6 +1364,12 @@ struct SignatureFactsBuildInput final {
   /// Null for standalone single-module callers, which get a builder-local
   /// table with the same per-module conflict contract.
   IntrinsicRoleRegistry* intrinsicRoleRegistry = nullptr;
+  /// \brief Requester-scoped imported signature view of this module's
+  /// dependencies, built before the module's own signature facts in dependency
+  /// order. Null for callers that do not have it (the core discovery phase and
+  /// standalone fixtures); the type resolver treats a null view as "no imported
+  /// fallback", so the value is optional and does not change existing output.
+  const cross_module::ImportedSignatureView* importedSignatures = nullptr;
 };
 
 using SignatureFactsBuildResult = zc::OneOf<VerifiedSignatureFacts, SignatureFactsSourceRejected,

@@ -3206,10 +3206,30 @@ bool CompilerSession::checkSources() {
       const auto& boundView = checkerModules[moduleIndex];
       ZC_IF_SOME(shapes, stagedMarkerShapes) {
         ZC_IF_SOME(policies, stagedMarkerPolicies) {
+          // Build this module's imported view before its signature facts. The
+          // module graph is SCC-ordered, so every imported dependency's
+          // interface is already staged, and the view is built from exactly the
+          // same interface set as after the facts, so it is byte-identical. The
+          // signature builder treats a null view as "no imported fallback", so
+          // threading it changes no existing diagnostic; it only makes the view
+          // available for the task-handle signature resolution.
+          zc::Vector<VerifiedInterfaceSource> interfaceSources(stagedModuleInterfaces.size());
+          for (size_t index = 0; index < stagedModuleInterfaces.size(); ++index) {
+            interfaceSources.add(VerifiedInterfaceSource{stagedModuleInterfaces[index]});
+          }
+          auto imported = ImportedSignatureViewProjector::build(
+              boundView, interfaceSources.asPtr(), *impl->semanticTypeStore, checkerAuthority);
+          if (imported == zc::none) {
+            return rejectOne(boundView.module(),
+                             checker::signature::CheckerInvariantKind::ViewMismatch,
+                             checker::signature::CheckerInvariantStage::Signature, 0);
+          }
+          ZC_IF_SOME(view, imported) { stagedImportedSignatureViews.add(zc::mv(view)); }
+          const auto& importedViewForFacts = stagedImportedSignatureViews.back();
           auto signatureResult = checker::signature::SignatureFactsBuilder::build(
-              checker::signature::SignatureFactsBuildInput{boundView, *impl->semanticTypeStore,
-                                                           shapes, policies, checkerAuthority,
-                                                           &intrinsicRoleRegistry});
+              checker::signature::SignatureFactsBuildInput{
+                  boundView, *impl->semanticTypeStore, shapes, policies, checkerAuthority,
+                  &intrinsicRoleRegistry, &importedViewForFacts});
           if (signatureResult.is<checker::signature::SignatureFactsSourceRejected>()) {
             if (!impl->collectSemanticDiagnostics(
                     checker::projectSignatureSourceDiagnostics(
@@ -3228,18 +3248,6 @@ bool CompilerSession::checkSources() {
           stagedSignatureFacts.add(
               zc::mv(signatureResult).get<checker::signature::VerifiedSignatureFacts>());
 
-          zc::Vector<VerifiedInterfaceSource> interfaceSources(stagedModuleInterfaces.size());
-          for (size_t index = 0; index < stagedModuleInterfaces.size(); ++index) {
-            interfaceSources.add(VerifiedInterfaceSource{stagedModuleInterfaces[index]});
-          }
-          auto imported = ImportedSignatureViewProjector::build(
-              boundView, interfaceSources.asPtr(), *impl->semanticTypeStore, checkerAuthority);
-          if (imported == zc::none) {
-            return rejectOne(boundView.module(),
-                             checker::signature::CheckerInvariantKind::ViewMismatch,
-                             checker::signature::CheckerInvariantStage::Signature, 0);
-          }
-          ZC_IF_SOME(view, imported) { stagedImportedSignatureViews.add(zc::mv(view)); }
           const auto& signatures = stagedSignatureFacts.back();
           const auto& importedView = stagedImportedSignatureViews.back();
           auto borrowResult = checker::borrow::BorrowInterfaceBuilder::build(
