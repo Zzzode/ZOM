@@ -3112,10 +3112,13 @@ bool CompilerSession::checkSources() {
       }
     }
 
-    // Phase 2: discover Copy and Linear by name in core's checked interfaces,
-    // then build the standard marker authority and the real policy registry.
+    // Phase 2: discover Copy, Linear, Send, and Sync by name in core's checked
+    // interfaces, then build the standard marker authority and the real policy
+    // registry.
     zc::Maybe<identity::DefId> copyDefId;
     zc::Maybe<identity::DefId> linearDefId;
+    zc::Maybe<identity::DefId> sendDefId;
+    zc::Maybe<identity::DefId> syncDefId;
     for (const auto& interface : phaseOneInterfaces) {
       for (const auto& binding : interface.exportedBindings()) {
         if (binding.name.nameSpace() != binder::Namespace::Type) { continue; }
@@ -3126,35 +3129,52 @@ bool CompilerSession::checkSources() {
             copyDefId = defId;
           } else if (binding.name.name().text() == "Linear"_zc) {
             linearDefId = defId;
+          } else if (binding.name.name().text() == "Send"_zc) {
+            sendDefId = defId;
+          } else if (binding.name.name().text() == "Sync"_zc) {
+            syncDefId = defId;
           }
         }
       }
     }
-    if (copyDefId == zc::none || linearDefId == zc::none) {
+    if (copyDefId == zc::none || linearDefId == zc::none || sendDefId == zc::none ||
+        syncDefId == zc::none) {
       return impl->recordCoreIncident(core::CoreSessionInvariantKind::CoreMarkerNotFound);
     }
     auto copyDefinition = checkerAuthority.definition(ZC_ASSERT_NONNULL(copyDefId));
     auto linearDefinition = checkerAuthority.definition(ZC_ASSERT_NONNULL(linearDefId));
-    if (copyDefinition == zc::none || linearDefinition == zc::none) {
+    auto sendDefinition = checkerAuthority.definition(ZC_ASSERT_NONNULL(sendDefId));
+    auto syncDefinition = checkerAuthority.definition(ZC_ASSERT_NONNULL(syncDefId));
+    if (copyDefinition == zc::none || linearDefinition == zc::none || sendDefinition == zc::none ||
+        syncDefinition == zc::none) {
       return impl->recordCoreIncident(core::CoreSessionInvariantKind::CoreMarkerNotFound);
     }
+    zc::Vector<core::CoreStandardMarkerBinding> standardMarkerBindings(4);
+    standardMarkerBindings.add(core::CoreStandardMarkerBinding{
+        source::core::CoreSemanticRole::Copy, ZC_ASSERT_NONNULL(copyDefId),
+        ZC_ASSERT_NONNULL(copyDefinition).key().clone()});
+    standardMarkerBindings.add(core::CoreStandardMarkerBinding{
+        source::core::CoreSemanticRole::Linear, ZC_ASSERT_NONNULL(linearDefId),
+        ZC_ASSERT_NONNULL(linearDefinition).key().clone()});
+    standardMarkerBindings.add(core::CoreStandardMarkerBinding{
+        source::core::CoreSemanticRole::Send, ZC_ASSERT_NONNULL(sendDefId),
+        ZC_ASSERT_NONNULL(sendDefinition).key().clone()});
+    standardMarkerBindings.add(core::CoreStandardMarkerBinding{
+        source::core::CoreSemanticRole::Sync, ZC_ASSERT_NONNULL(syncDefId),
+        ZC_ASSERT_NONNULL(syncDefinition).key().clone()});
     stagedStandardMarkerAuthority = core::VerifiedCoreStandardMarkerAuthority::from(
-        impl->contextBrand, fingerprint.clone(), ZC_ASSERT_NONNULL(copyDefId),
-        ZC_ASSERT_NONNULL(copyDefinition).key().clone(), ZC_ASSERT_NONNULL(linearDefId),
-        ZC_ASSERT_NONNULL(linearDefinition).key().clone());
+        impl->contextBrand, fingerprint.clone(), zc::mv(standardMarkerBindings));
     if (stagedStandardMarkerAuthority == zc::none) {
       return impl->recordCoreIncident(core::CoreSessionInvariantKind::CoreAuthorityRejected);
     }
 
     // Build the real marker policy configuration from the policy template and
-    // the resolved Copy and Linear definition keys.
+    // the resolved standard-marker definitions.
     zc::Maybe<source::core::CoreStandardMarkerPolicyTemplate> policyTemplate =
         source::core::initialCoreMarkerPolicyTemplate();
     if (policyTemplate == zc::none) { return false; }
     auto markerConfiguration = core::buildMarkerPolicyConfiguration(
-        ZC_ASSERT_NONNULL(policyTemplate),
-        ZC_ASSERT_NONNULL(stagedStandardMarkerAuthority).copyKey(),
-        ZC_ASSERT_NONNULL(stagedStandardMarkerAuthority).linearKey());
+        ZC_ASSERT_NONNULL(policyTemplate), ZC_ASSERT_NONNULL(stagedStandardMarkerAuthority));
     if (markerConfiguration == zc::none) { return false; }
 
     zc::Vector<identity::ModuleId> authorizedPreludeModules;
@@ -3169,11 +3189,15 @@ bool CompilerSession::checkSources() {
       addAuthorizedModule(edge.dependency());
     }
     {
-      auto copyOwner = checkerAuthority.module(ZC_ASSERT_NONNULL(copyDefinition).record().module());
-      if (copyOwner != zc::none) { addAuthorizedModule(ZC_ASSERT_NONNULL(copyOwner).handle()); }
-      auto linearOwner =
-          checkerAuthority.module(ZC_ASSERT_NONNULL(linearDefinition).record().module());
-      if (linearOwner != zc::none) { addAuthorizedModule(ZC_ASSERT_NONNULL(linearOwner).handle()); }
+      const auto& authority = ZC_ASSERT_NONNULL(stagedStandardMarkerAuthority);
+      for (const auto role :
+           {source::core::CoreSemanticRole::Copy, source::core::CoreSemanticRole::Linear,
+            source::core::CoreSemanticRole::Send, source::core::CoreSemanticRole::Sync}) {
+        const auto definition = checkerAuthority.definition(authority.definition(role));
+        if (definition == zc::none) { continue; }
+        const auto owner = checkerAuthority.module(ZC_ASSERT_NONNULL(definition).record().module());
+        if (owner != zc::none) { addAuthorizedModule(ZC_ASSERT_NONNULL(owner).handle()); }
+      }
     }
     {
       auto policyResult = checker::signature::MarkerPolicyRegistryBuilder::build(

@@ -1,7 +1,7 @@
 // Marker interfaces that control ownership and move semantics.
 //
 // A marker interface declares no required members. Its sole purpose is to
-// opt a type into a compiler behavior. The two markers below are recognized
+// opt a type into a compiler behavior. The four markers below are recognized
 // by name during type checking: the compiler looks them up in the checked
 // `core::marker` module and builds the marker policy from their definitions.
 module marker;
@@ -32,3 +32,29 @@ export interface Copy {}
 //   impl Linear for FileHandle {}
 //
 export interface Linear {}
+
+// Types whose values may move across a task boundary.
+//
+// A value of a `Send` type can be transferred to another task: after the move
+// the originating task can no longer name it. A shared reference `&T` is `Send`
+// only when `T` is `Sync`, an exclusive reference `&mut T` is never `Send`, and
+// raw pointers are not `Send`. A heap array therefore needs an explicit
+// positive impl, exactly as it does for `Sync`.
+//
+//   struct Job { id: i64 }
+//   impl Send for Job {}
+//
+export interface Send {}
+
+// Types whose shared references may cross a task boundary.
+//
+// `T` is `Sync` when `&T` can be used by two tasks at once without data races.
+// Structural derivation holds only while no field can be mutated through a
+// shared reference; a type that mutates through `&T` must carry an explicit
+// negative impl or a conditioned positive impl. A capturing closure is never
+// `Sync`.
+//
+//   struct Config { limit: i64 }
+//   impl Sync for Config {}
+//
+export interface Sync {}

@@ -4,13 +4,13 @@
 // re-exported here are available without an explicit `import` declaration.
 //
 // The prelude re-exports the marker interfaces from `core::marker` so that
-// user code can write `Copy` and `Linear` directly, without qualifying
-// them as `core::marker::Copy` and `core::marker::Linear`.
+// user code can write `Copy`, `Linear`, `Send`, and `Sync` directly, without
+// qualifying them as `core::marker::<name>`.
 //
 // To use a prelude name explicitly, import it like any other module:
 //
-//   import core::prelude::{Copy, Linear};
+//   import core::prelude::{Copy, Send};
 //
 module prelude;
 
-export core::marker::{Copy, Linear};
+export core::marker::{Copy, Linear, Send, Sync};

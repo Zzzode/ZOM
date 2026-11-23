@@ -2847,7 +2847,9 @@ ZC_TEST("Contextual identity authority transaction commits complete readiness at
   ZC_EXPECT(!first.hasRetainedValue<NamedItemProvenanceQuery>(alphaQueryKey));
   ZC_EXPECT(alpha.value().encode().asPtr() ==
             firstInventory.value().entries()[0].record().encode().asPtr());
-  ZC_REQUIRE(state.definitionKeys().size() == 3);
+  // The staged core marker module declares Copy, Linear, Send, and Sync, so the
+  // ledger carries those four definition keys plus the user module's Alpha.
+  ZC_REQUIRE(state.definitionKeys().size() == 5);
   ZC_EXPECT(containsStableDefinition(state.definitionKeys(),
                                      stableDefinition(semanticModule(), alphaKey)));
   auto firstAuthorityMetadata = first.metadata<ActiveDefinitionAuthorityInput>(alphaQueryKey);

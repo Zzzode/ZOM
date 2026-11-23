@@ -29,12 +29,14 @@ inline zc::Vector<CoreSourceInput> coreSourceInputs() {
   inputs.add(CoreSourceInput{
       zc::heapString("core.marker"_zc), zc::heapString("core/marker.zom"_zc),
       zc::heapArray<zc::byte>(
-          zc::StringPtr("module marker;\n\nexport interface Copy {}\nexport interface Linear {}\n")
+          zc::StringPtr("module marker;\n\nexport interface Copy {}\nexport interface Linear {}\n"
+                        "export interface Send {}\nexport interface Sync {}\n")
               .asBytes())});
   inputs.add(CoreSourceInput{
       zc::heapString("core.prelude"_zc), zc::heapString("core/prelude.zom"_zc),
       zc::heapArray<zc::byte>(
-          zc::StringPtr("module prelude;\n\nexport core::marker::{Copy, Linear};\n").asBytes())});
+          zc::StringPtr("module prelude;\n\nexport core::marker::{Copy, Linear, Send, Sync};\n")
+              .asBytes())});
   return inputs;
 }
 
@@ -42,6 +44,45 @@ inline zc::Vector<CoreSourceInput> coreSourceInputs() {
 inline void installCoreSources(CompilerSession& session) {
   auto inputs = coreSourceInputs();
   ZC_REQUIRE(session.installCoreSources(zc::mv(inputs)));
+}
+
+/// \brief Seals the four standard marker definitions discovered by name in the
+/// session's checked core modules.
+///
+/// \return `zc::none` when a name is missing or two definitions claim one name.
+inline zc::Maybe<core::VerifiedCoreStandardMarkerAuthority> standardMarkerAuthority(
+    const checker::CheckerIdentityAuthority& identities, identity::SemanticContextBrand context,
+    identity::ContextFingerprint&& fingerprint) {
+  struct Slot final {
+    source::core::CoreSemanticRole role;
+    zc::StringPtr name;
+    zc::Maybe<identity::DefId> definition;
+    zc::Maybe<identity::DefinitionKey> key;
+  };
+  Slot slots[4] = {
+      {source::core::CoreSemanticRole::Copy, "Copy"_zc, zc::none, zc::none},
+      {source::core::CoreSemanticRole::Linear, "Linear"_zc, zc::none, zc::none},
+      {source::core::CoreSemanticRole::Send, "Send"_zc, zc::none, zc::none},
+      {source::core::CoreSemanticRole::Sync, "Sync"_zc, zc::none, zc::none},
+  };
+  for (const auto& boundModule : identities.modules()) {
+    for (const auto& definition : boundModule.definitions().definitions()) {
+      for (auto& slot : slots) {
+        if (definition.record.name() != slot.name) continue;
+        if (slot.definition != zc::none) return zc::none;
+        slot.definition = definition.definition;
+        slot.key = definition.key.clone();
+      }
+    }
+  }
+  zc::Vector<core::CoreStandardMarkerBinding> bindings(4);
+  for (auto& slot : slots) {
+    if (slot.definition == zc::none || slot.key == zc::none) return zc::none;
+    bindings.add(core::CoreStandardMarkerBinding{slot.role, ZC_ASSERT_NONNULL(slot.definition),
+                                                 zc::mv(ZC_ASSERT_NONNULL(slot.key))});
+  }
+  return core::VerifiedCoreStandardMarkerAuthority::from(context, zc::mv(fingerprint),
+                                                         zc::mv(bindings));
 }
 
 /// \brief Returns the verified standard marker authority after successful checking.

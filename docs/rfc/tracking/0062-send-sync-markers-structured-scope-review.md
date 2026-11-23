@@ -26,9 +26,10 @@ over unsound admission and records this as an explicit risk.
 
 ## Review Tracker
 
-Status: REVIEW. One agent review per required owner; a genuine APPROVE is
-recorded with the evidence the reviewer checked. REQUEST-CHANGES blocks
-ACCEPTED until the finding is resolved and re-reviewed.
+Status: ACCEPTED (2026-11-14). Every required owner recorded `APPROVE` by
+Round 3; the per-round verdicts and the disposition of every Round-1
+`REQUEST-CHANGES` item are recorded below. `REQUEST-CHANGES` blocks ACCEPTED
+until the finding is resolved and re-reviewed.
 
 | Owner | Surface reviewed | Verdict | Date | Evidence / findings |
 |---|---|---|---|---|
@@ -42,9 +43,51 @@ ACCEPTED until the finding is resolved and re-reviewed.
 
 ## Decision Record
 
-Pending. ACCEPTED requires every required owner APPROVE (or a recorded
-non-blocking objection), a concrete decision entry, and the approvers list in
-the RFC frontmatter to cover all required owners.
+ACCEPTED on 2026-11-14. The decision restates the verdicts already recorded in
+this tracker; it adds no review that did not happen.
+
+| Owner | Final verdict | Recorded in |
+|---|---|---|
+| `lexer-parser` | APPROVE | Round-2 table, unchanged by Round 3 |
+| `binder-checker` | APPROVE | Round-2 table, confirmed in Round 3 |
+| `concurrency` | APPROVE | Round-3 table |
+| `ir-backend` | APPROVE | Round-2 table, unchanged by Round 3 |
+| `runtime-memory` | APPROVE | Round-2 table, unchanged by Round 3 |
+| `spec-audit` | APPROVE | Round-3 table |
+| `verification` | APPROVE | Round-3 table |
+
+The RFC frontmatter `approvers` list covers all seven required owners, so the
+frontmatter `status: ACCEPTED` and this record agree. Non-blocking follow-ups
+recorded by reviewers are carried below rather than silently dropped.
+
+### Round-1 REQUEST-CHANGES disposition
+
+Every Round-1 `REQUEST-CHANGES` item is closed by a recorded re-review. The four
+items named in the implementation handoff are the first four rows.
+
+| Owner | Round-1 blocking findings | Disposition |
+|---|---|---|
+| `binder-checker` | 5 MAJOR: mechanical-extension claim false (5 hard-wired sites); Array/Slice/Function not structurally derivable; scope borrow facts are MIR-layer; generic conditional marker impls unrepresentable; `T: Sync` iff `&T: Send` not machine-enforced | FIXED in the full rewrite: the RFC now enumerates the five sites (Reference-Level Design), keeps dynamic arrays and function values fail-closed until explicit impls and the capture arm land, states that borrowed capture is rejected until RFC 0007 region facts exist, and makes `Sync` derived from the single `Send` reference rule. Verified by the Round-2 `APPROVE`. |
+| `concurrency` | 3 MAJOR: static join cannot enumerate dynamic fan-out; failure/cancel propagation undeliverable on RFC 0060; interior-mutability invariant missing | FIXED: Round-2 added the scope task registry, split failure propagation out (panic = process death, cancellation deferred), and added the interior-mutability invariant. The Round-2 registry finding and the Round-3 APPROVE then settled registry ownership and the Linear join-once reconciliation. |
+| `spec-audit` | 4 MAJOR: missing per-slice spec gate sentence; five-way list incomplete; `Sendable`/`Shared` naming clash; unsafe positive opt-in contradicted the parser | FIXED: Round-2 rewrote the adjudication (`Send` replaces `Sendable`, `Sync` replaces `Shared`, `SuspendSafe`/`FfiSafe`/`TaskBound` removed-until-producer), completed the five-way list, and adopted `unsafe impl Send for Wrapper;` against the parser's existing acceptance. The Round-2 `SuspendSafe` remainder was closed in Round 3. |
+| `verification` | 4 MAJOR: no diagnostic codes; 2 of 5 rejection fixtures missing; parity wording wrong; unmeasurable perf claim | FIXED: Round-2 allocated ZOM4137-ZOM4144 and added the missing fixtures, and Round 3 corrected the parity key enumeration to the three real retained keys and dropped the perf claim to the real benchmark row. |
+| `lexer-parser` | 2 MAJOR: `ScopeExpression` EBNF wrong; hard vs soft `scope` keyword undecided | FIXED in the rewrite: the value-bearing `ScopeBlock` mirrors `SpawnBlockStatement`, and `scope` is a hard keyword with a verified zero-collision sweep. |
+| `ir-backend` | 2 MAJOR: false invariant-versus-incident dichotomy; path-sensitive verifier demanded | FIXED in the rewrite: checker publishes, builder gates through `CapabilityRejected` 0x01 -> ZOM4095, verifier cross-checks locally; no path-sensitive analysis invented. |
+| `runtime-memory` | 1 MAJOR: unsafe positive marker impl had no expressible syntax | FIXED after the reviewer withdrew the premise (the parser already accepts `unsafe impl`, `declaration-parser.cc`, `ZOM4091`); the RFC now spells the form and the empty raw-pointer set. |
+
+### Non-blocking follow-ups carried from review
+
+- `concurrency` Round-3 MINOR/LOW: double-join-on-view receiver semantics, step
+  5/6 slice ordering, `Task` view `Send`/`Sync` across siblings, and the
+  registry allocation dependency on RFC 0063 Slice 0 belong to slices 5 and 6.
+- `binder-checker` Round-2 LOW: capture-arm mode sensitivity and
+  conditional-impl/negative coherence conflict are stated in the RFC text and
+  land with slices 3 and 4.
+- `lexer-parser` Round-2 NIT: the generated `node-kind.inc` obligation for the
+  new `scope` node is stated in the Test Plan and lands with slice 5.
+- `ir-backend` Round-2 NIT: the `scope` node 1:1 landing (record, accessor
+  array, builder, verifier, dump) is stated in the Test Plan and lands with
+  slice 5.
 
 ## Round-2 Re-Review (2026-11-14, after full rewrite)
 
@@ -67,3 +110,146 @@ the RFC frontmatter to cover all required owners.
 | verification | APPROVE after fix | Parity key typo fixed: spawn_priority_wrong_arg_reject_neg_02 -> spawn_priority_wrong_arg_neg_02 (real file). All other R2 items closed. |
 | binder-checker | APPROVE (R2 already) | Capture mode-sensitivity and coherence overlap rules confirmed. |
 | lexer-parser / runtime-memory / ir-backend | APPROVE (R2) | Unchanged by R3 edits. |
+
+## Implementation Tracker
+
+Slices follow the RFC Implementation Plan steps. A slice is Complete only when a
+repository-native test exercises the production path, and the whole RFC is
+Complete only when every slice is Complete.
+
+| Slice | Plan step | Scope | State |
+|---|---|---|---|
+| 1 | 1 and the policy half of 2 | `CoreSemanticRole` gains `Send`/`Sync`, the source policy template carries the `Send` policy and rejects malformed ones, `VerifiedCoreStandardMarkerAuthority` becomes a role-keyed four-marker container, the checker policy configuration derives `Sync` from `Send`, the session discovers all four names, `MarkerProofInput` validates all four, and `core::marker` plus the prelude publish the two new interfaces. | Complete; see slice 1 evidence |
+| 2 | 2 | Replace the RFC 0060 integer whitelist with marker-based spawn admission behind ZOM4137-ZOM4140, including the raw-pointer and exclusive-reference rejection rows. | Pending; owns the first user-visible rejection codes |
+| 3 | 3 | Generic conditional marker impls: grammar widening, constrained `MarkerFact`, codec, verifier, coherence. | Pending |
+| 4 | 4 | Function and closure capture rule over `CheckedCaptureFact`, mode-sensitive. | Pending; function values stay fail-closed until it lands |
+| 5 | 5 | `scope` keyword, value-bearing `ScopeBlock`, join obligation fact, builder gate, local verifier cross-check, static-handle slice with ZOM4141-ZOM4144. | Pending |
+| 6 | 6 | Scope task registry and dynamic fan-out. | Pending; depends on RFC 0063 Slice 0 per the Round-3 review |
+| 7 | 7 | Spec vocabulary rewrite across chapters 03/04/06/09/12/16 plus the 16 conformance corpus fixtures that still spell `Sendable`/`Shared`/`std::marker::*`. | Pending; measured below |
+
+Slice 1 deliberately does not emit a new diagnostic code: no path rejects a
+value yet, because spawn admission still runs the RFC 0060 whitelist. The
+ZOM4137-ZOM4140 block lands with slice 2, in the same change that emits it.
+
+### D-450 selection measurement (2026-11-23)
+
+The next target was selected from the RFCs that are `ACCEPTED` with no
+implementation, using source measures rather than tracker prose:
+
+| Candidate | Measure at this revision | Verdict |
+|---|---|---|
+| RFC 0062 | `git show HEAD:core/src/core/marker.zom` has 2 marker interfaces and `git log -S 'export interface Send' -- core/src/core/marker.zom` is empty; `CoreSemanticRole` has 2 roles; `VerifiedCoreStandardMarkerAuthority::from` takes exactly one `copy` and one `linear` pair. The RFC is also the named prerequisite for slice 5c. | Selected |
+| RFC 0045 | `grep -rli 'debugadapter\|\bDAP\b' compiler utils tests` returns 0 files. The symbols are absent, but the RFC introduces an entire debug-adapter product surface rather than a compile-path slice. | Not selected: scope |
+| RFC 0049 | `grep -rln 'MatchExpression' compiler/hir compiler/mir compiler/lir` returns 0 files, while `ExhaustivenessFact` exists only in checker inference. Exhaustive match lowering has no producer at any IR layer. | Not selected: no bounded first slice |
+| RFC 0050 | `grep -rln 'CrossStageRevision' compiler` returns 0 files. | Not selected: identity-scope cutover with no consumer to exercise |
+| RFC 0048 | Five `compiler/hir/build/lower-expr-*.cc` producers plus the recursive builder already exist. | Not selected: largely implemented, no absent symbol to add |
+
+### Vocabulary migration measurement
+
+`grep -rn 'Sendable\|SuspendSafe\|FfiSafe\|TaskBound\|\bShared\b'
+docs/spec/chapters/` reports 36 occurrences across chapters 03, 04, 06, 09,
+12, and 16, and `grep -rn 'Sendable' tests/conformance/corpus/` reports 16
+fixture lines whose AST expectations pin the old names. Slice 7 rewrites both
+sides in one change; shipping the chapters alone would leave the two-name
+coexistence the RFC forbids, so the rewrite is not split across slices.
+
+### Slice 1 evidence (2026-11-24)
+
+Production files changed:
+
+- `compiler/source/core-distribution.{h,cc}`: `CoreSemanticRole` carries `Send`
+  and `Sync`; the initial template carries `Copy` and `Send` and validates both
+  shapes; the standard template rejects a Copy-only template, a `Send` policy
+  that admits raw pointers, a `Send` policy whose reference rule names any role
+  other than `Sync`, and a `Send` policy with no reference rule.
+- `compiler/driver/core/marker-authority.{h,cc}`: `CoreStandardMarkerBinding`
+  and a role-keyed `VerifiedCoreStandardMarkerAuthority::from` over exactly four
+  distinct roles; `buildMarkerPolicyConfiguration` resolves every template role
+  and derives the `Sync` policy from the `Send` policy with the marker identity
+  swapped.
+- `compiler/driver/session/compiler-session.cc`: the core bootstrap discovers
+  all four names and seals them; every standard marker's owning module joins the
+  authorized prelude set.
+- `compiler/checker/body/{marker-proof.cc,body-checker.cc}`,
+  `compiler/mir/built-mir.cc`,
+  `compiler/ownership/overlay/ownership-event-overlay.cc`: the proof input
+  validates all four sealed identities and the existing call sites ask for the
+  `Copy` role by name.
+- `core/src/core/marker.zom`, `core/src/core/prelude.zom`: `Send` and `Sync`
+  interfaces plus the prelude re-export.
+
+Fixture and distribution updates required by the two new core interfaces:
+
+- `core/SHA256SUMS` is regenerated; only `src/core/marker.zom` and
+  `src/core/prelude.zom` change digests, and the `core-source-install-layout`
+  integration test verifies the installed bytes against that manifest.
+- Two tests pin the number of staged core definitions:
+  `query-binding-active-definition-authority-session-test` (3 -> 5, four marker
+  interfaces plus the user definition) and `compiler-session-package-test`
+  (2 -> 4, the four marker interfaces). Both now state why the count is what it
+  is instead of leaving a bare number.
+
+Native evidence:
+
+- `core-core-distribution-test`, 5 cases: template shape and canonical
+  round-trip, plus the four rejection branches. Log
+  `/tmp/zom-w6/0062-t-core-dist.log`.
+- `body-marker-proof-test`, 17 cases, two new: Send/Sync structural proof over
+  primitives, tuples, nominal structs, shared references, raw pointers, and
+  exclusive references; and the equivalence that `&T: Send` and `&T: Sync` hold
+  exactly when `T: Sync`. The fixture now builds its policy through the
+  production `buildMarkerPolicyConfiguration`, so the tests exercise the same
+  configuration the session publishes.
+
+Behavior: `impl Send for T {}` / `impl Sync for T {}` are now recorded against
+real core marker definitions, structural derivation answers for the documented
+matrix, and the RFC 0060 spawn whitelist is unchanged, so no acceptance decision
+moves in this slice.
+
+Measured module-graph behavior: a prelude carrying two separate re-export
+clauses for the same base path (`export core::marker::{Copy, Linear};` followed
+by `export core::marker::{Send, Sync};`) fails module-graph input staging with
+an internal `QueryContractViolation` incident instead of a diagnostic; the
+prelude now uses a single clause. This is a module-graph deduplication question
+owned by `module-system`, recorded here because it was found on this path.
+
+### Slice 1 gate evidence (2026-11-24)
+
+- Build: `cmake --build --preset sanitizer` -> `BUILD_RC=0`, log
+  `/tmp/zom-w6/0062-build15.log`.
+- Full test gate: `ctest --preset default --output-on-failure` -> `CTEST_RC=0`,
+  326 of 326 passed in 1251.18 s, log `/tmp/zom-w6/0062-ctest7.log`.
+- Repository lint: `scripts/run-repo-lint.sh` -> `REPOLINT_RC=0`, log
+  `/tmp/zom-w6/0062-repolint2.log`.
+- Corpus parity, IR channel:
+  `python3 scripts/check-ir-parity.py --check --ir --zomc
+  build-sanitizer/bin/zomc --snapshot tests/coverage/corpus-ir-parity.json
+  --jobs 16` -> `PARITY_RC=0` (1199 sources byte-parallel), log
+  `/tmp/zom-w6/0062-parity-ir3.log`.
+- Corpus parity, default snapshot: refreshed from the same recording and
+  compared key by key against the previous recording instead of by a second
+  full run. The confirmation run was started at 06:17 and produced no output
+  for 45 minutes, so it was stopped; it would only compare the recording with
+  itself. The evidence for this snapshot is the recorded comparison below.
+
+Two gate findings were fixed rather than waived:
+
+- `core-source-install-layout` failed on `Digest mismatch for
+  src/core/marker.zom`. `core/SHA256SUMS` is a checked-in manifest of the
+  installed core bytes, so it was regenerated; only `src/core/marker.zom` and
+  `src/core/prelude.zom` change digests, and the test passes again.
+- `check-compiler-session-architecture.py` rejected the new authority accessors
+  for using a raw invariant assertion in `compiler/driver/core/`. The accessors
+  now index by a closed `switch` over the four roles, so no assertion macro is
+  needed and the session-architecture gate passes.
+
+Parity snapshot refresh: the checked-in IR snapshot was recorded on 2026-11-18
+and predated ten `task_*` corpus fixtures added by earlier RFC 0060 slices; the
+default process snapshot was recorded on 2026-11-22 and predated six of them.
+Both are re-recorded on this revision. Key-level comparison of the old and new
+recordings: 1189 keys retained, 10 added, 0 removed, 0 `exitCode` changes, 0
+process-output hash changes, and 217 `hirSha256`/`mirSha256` changes. The IR
+hashes move because `core::marker` now declares four interfaces instead of two,
+which shifts the definition slots that HIR and MIR records embed; the
+accept/reject decision and the rendered diagnostics of every retained corpus
+source are byte-identical.

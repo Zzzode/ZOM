@@ -3264,7 +3264,8 @@ zc::Maybe<checked::MarkerEvidence> copyEvidence(const BodyCheckingInput& input,
   if (proofInput == zc::none) return zc::none;
   ZC_IF_SOME(value, proofInput) {
     marker::MarkerProofEngine engine(zc::mv(value));
-    auto proof = engine.prove(input.standardMarkers.copy(), subject);
+    auto proof = engine.prove(
+        input.standardMarkers.definition(source::core::CoreSemanticRole::Copy), subject);
     if (!proof.is<marker::MarkerProofPositive>()) return zc::none;
     return zc::mv(proof).get<marker::MarkerProofPositive>().proof.evidence;
   }
@@ -13299,9 +13300,10 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
                 zc::Array<uint8_t>()});
             markerObligations.add(checked::MarkerObligationFactMap::Entry{
                 site.node,
-                checked::MarkerObligationFact{site.node, value.elementType,
-                                              input.standardMarkers.copy(),
-                                              checked::Polarity::Positive, zc::mv(copy)},
+                checked::MarkerObligationFact{
+                    site.node, value.elementType,
+                    input.standardMarkers.definition(source::core::CoreSemanticRole::Copy),
+                    checked::Polarity::Positive, zc::mv(copy)},
                 zc::Array<uint8_t>()});
           }
         }

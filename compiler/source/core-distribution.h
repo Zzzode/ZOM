@@ -31,7 +31,7 @@ class CanonicalEncoder;
 namespace zomlang::compiler::source::core {
 
 /// \brief Closed semantic roles authenticated by the compiler core distribution.
-enum class CoreSemanticRole : uint8_t { Copy = 0x01, Linear = 0x02 };
+enum class CoreSemanticRole : uint8_t { Copy = 0x01, Linear = 0x02, Send = 0x03, Sync = 0x04 };
 
 /// \brief Closed structural-subject tags carried by the core marker policy template.
 enum class CoreMarkerStructuralSubject : uint8_t {
@@ -115,6 +115,12 @@ struct CoreMarkerPolicyTemplateEntry final {
 };
 
 /// \brief Immutable accepted role-keyed policy template and its domain revision.
+///
+/// The template carries the `Copy` policy and the `Send` policy. The `Sync`
+/// policy is not a separate source: it is derived from the `Send` policy at
+/// configuration time so that one entry governs both `&T: Send` and `&T: Sync`,
+/// which is what makes the `T: Sync` iff `&T: Send` equivalence structural
+/// rather than a duplicated table row.
 class CoreStandardMarkerPolicyTemplate final {
 public:
   ZC_NODISCARD static zc::Maybe<CoreStandardMarkerPolicyTemplate> from(
