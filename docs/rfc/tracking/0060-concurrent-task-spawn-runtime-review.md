@@ -56,13 +56,30 @@ Status: IMPLEMENTING on branch `rfc0060-task-runtime`. Slices follow the RFC
 Implementation Plan order. Each slice is independently verifiable and keeps
 all not-yet-admitted shapes on `ZOM4095`.
 
+Reconciliation (2026-11-23): slices 1-4 are Complete and map to landed commits
+and tests (column 4). The ACCEPTED first slice is delivered end to end: `zomc
+run` executes an admitted spawn/join to a real exit code, the fail-close matrix
+rejects malformed shapes with `ZOM4095` instead of an internal error, and the
+spec, design note, and parity snapshot match the implementation. Three items
+remain open and are not part of the first accepted slice: (1) slice 5 follow-ups
+below, owned by concurrency/ir-backend, closed by their own reviews; (2) the
+fail-close matrix rows that are proven by checker unit tests but lack a dedicated
+conformance fixture (capturing entry, raw pointer, aggregate, and Task as a
+return/aggregate-field type, which is currently rejected by ordinary type
+resolution `ZOM4120` rather than `ZOM4095`), owned by spec-audit/verifier, closed
+by adding the fixtures; (3) the HIR admits only the four-statement owner-local
+seed lowering shape, so literal/parameter spawn arguments, multiple task pairs in
+one function, and task operations inside a method body drain `ZOM4099`, owned by
+ir-backend, closed by widening the HIR combined shape. The RFC stays
+IMPLEMENTING until these are resolved.
+
 | Slice | Change | Status | Verification |
 |---|---|---|---|
-| 1 | Freestanding `runtime/syscall/` raw stubs and `runtime/task/` (TCB, one mmap+mprotect mapping, asm trampoline, `__zom_task_spawn`/`__zom_task_join`), CMake freestanding OBJECT target, no compiler changes | In progress | Privileged ztest: spawn/join returns computed i64, alignment-asserting body, guard-page SIGSEGV death, setrlimit abort exit 70 |
-| 2 | Concrete `impl !Copy for Task<i64>;`, checker whitelist and spawn/join facts with codecs, join-obligation check, note-refined ZOM4095 | Pending | ztest + diagnostics lit lane per matrix |
-| 3 | Binder thunk identity, HIR nodes with local fact cross-checks, MIR 0x08/0x09 with codec and 11 ownership walker arms, LIR ExternCall 0x0c + linkage field + faults 0x13/0x0a, LLVM lazy extern | Pending | ztest builder/verifier, check-ir-architecture gates |
-| 4 | Native `zomc run` end-to-end admitted spawn/join, conformance triplets, parity re-record, spec chapter 15 rewrite | Pending | native-run exit code, parity --jobs 16 --ir, check-rfc/spec alignment |
-| 5 | Follow-ups: seccomp clone/futex policy extension, LIR cast carrier and width widening, RFC 0062 generic marker replacing the concrete impl, detach leader-exit switch | Pending | Separate reviews; not part of the first accepted slice |
+| 1 | Freestanding `runtime/syscall/` raw stubs and `runtime/task/` (TCB, one mmap+mprotect mapping, asm trampoline, `__zom_task_spawn`/`__zom_task_join`), CMake freestanding OBJECT target, no compiler changes | Complete | `task-runtime-integration` privileged ztest (computed result, two-word zero-arg ABI, alignment probe, multi-task determinism, guard-page SIGSEGV, setrlimit abort exit 70, illegal-instruction trap); see the Slice 1 record below |
+| 2 | Concrete `impl !Copy for Task<i64>;`, checker whitelist and spawn/join facts with codecs, join-obligation check, note-refined ZOM4095 | Complete | `body-generic-nominal-instantiation-test` (join-once conditions, spawn/join facts, whitelist, `impl !Copy` negative marker ztest) and diagnostics lit fixtures `task_join_repeated_neg_70`, `task_join_unjoined_neg_71`, `task_spawn_anonymous_neg_72`, `task_spawn_non_i64_entry_neg_73`, `task_spawn_arity_neg_74` |
+| 3 | Binder thunk identity, HIR nodes with local fact cross-checks, MIR 0x08/0x09 with codec and 11 ownership walker arms, LIR ExternCall 0x0c + linkage field + faults 0x13/0x0a, LLVM lazy extern | Complete | RFC 0066 G4 slices: `hir-module-test`, `built-mir-test`, `instance-fixpoint-test`, `lir-translation-validator-test`, `llvm-translation-test`; see `0066-g4-handoff.md` |
+| 4 | Native `zomc run` end-to-end admitted spawn/join, conformance triplets, parity re-record, spec chapter 15 rewrite | Complete | `native-run-cli` runs `task-spawn-consumer` to exit 42; corpus parity 1193 sources byte-parallel; spec chapter 15 rewritten to the lowered subset |
+| 5 | Follow-ups: seccomp clone/futex policy extension, LIR cast carrier and width widening, RFC 0062 generic marker replacing the concrete impl, detach leader-exit switch | Pending (not part of the first accepted slice) | Owner: concurrency / ir-backend. Each needs its own review and lands separately; none is required for the admitted i64 spawn/join slice |
 
 ### Slice 1: Freestanding Task Runtime (2026-11-15)
 
