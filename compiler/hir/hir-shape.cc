@@ -2192,18 +2192,22 @@ zc::Maybe<LeadingLocalConditionalShape> leadingLocalConditionalShape(const ast::
   return shape;
 }
 
-// Recognizes the four-statement combined spawn-join body and returns its
-// FunctionReturnShape. Tree-only structural check:
-//   let seed = <literal>;
+// Recognizes the combined spawn-join body and returns its FunctionReturnShape.
+// Tree-only structural check; the seed statement is optional:
+//   [let seed = <initializer>;]
 //   let handle = spawn <call>;
 //   let answer = handle.join();
 //   return answer;
-// The zero-modifier call-form spawn contract and the Move-self join contract
-// are enforced upstream; here the coarse node kinds only claim the layout.
+// The zero-modifier call-form spawn contract, the spawn argument form (literal,
+// parameter, or owner local), and the Move-self join contract are enforced by
+// the checker facts and the HIR builder; here the coarse node kinds only claim
+// the layout.
 zc::Maybe<FunctionReturnShape> combinedTaskSpawnJoinShape(const ast::Tree& tree, ast::NodeId body,
                                                           const ast::NodeList& statements) {
+  if (statements.size != 3 && statements.size != 4) return zc::none;
+  const size_t base = statements.size == 4 ? 1 : 0;
   zc::Vector<ast::NodeId> letNodes;
-  for (size_t index = 0; index < 3; ++index) {
+  for (size_t index = 0; index < base + 2; ++index) {
     auto item = statementItem(tree, tree.list(statements)[index]);
     if (item == zc::none) { return zc::none; }
     ast::NodeId letStatement;
@@ -2213,7 +2217,7 @@ zc::Maybe<FunctionReturnShape> combinedTaskSpawnJoinShape(const ast::Tree& tree,
     if (declarator == zc::none) { return zc::none; }
     letNodes.add(ZC_ASSERT_NONNULL(declarator));
   }
-  auto returnItem = statementItem(tree, tree.list(statements)[3]);
+  auto returnItem = statementItem(tree, tree.list(statements)[base + 2]);
   if (returnItem == zc::none) { return zc::none; }
   ast::NodeId returnStatement;
   ZC_IF_SOME(value, returnItem) { returnStatement = value; }
@@ -2227,10 +2231,8 @@ zc::Maybe<FunctionReturnShape> combinedTaskSpawnJoinShape(const ast::Tree& tree,
   const auto initializerOf = [&](ast::NodeId declarator) -> ast::NodeId {
     return ast::NodeId(tree.node(declarator).payload.words[ast::kVariableDeclaratorInitWord]);
   };
-  const ast::NodeId seedInit = initializerOf(letNodes[0]);
-  const ast::NodeId spawnInit = initializerOf(letNodes[1]);
-  const ast::NodeId joinInit = initializerOf(letNodes[2]);
-  if (!tree.contains(seedInit) || !isScalarLiteral(tree.node(seedInit).kind)) { return zc::none; }
+  const ast::NodeId spawnInit = initializerOf(letNodes[base]);
+  const ast::NodeId joinInit = initializerOf(letNodes[base + 1]);
   if (!tree.contains(spawnInit) || tree.node(spawnInit).kind != ast::SyntaxKind::SpawnExpression) {
     return zc::none;
   }
@@ -2252,9 +2254,9 @@ zc::Maybe<FunctionReturnShape> combinedTaskSpawnJoinShape(const ast::Tree& tree,
   }
   const ast::NodeId joinReceiver(joinMember.payload.words[ast::kMemberExpressionObjectWord]);
   const ast::NodeId handlePattern(
-      tree.node(letNodes[1]).payload.words[ast::kVariableDeclaratorPatternWord]);
+      tree.node(letNodes[base]).payload.words[ast::kVariableDeclaratorPatternWord]);
   const ast::NodeId answerPattern(
-      tree.node(letNodes[2]).payload.words[ast::kVariableDeclaratorPatternWord]);
+      tree.node(letNodes[base + 1]).payload.words[ast::kVariableDeclaratorPatternWord]);
   if (!tree.contains(joinReceiver) || !matchesLocalReference(tree, handlePattern, joinReceiver) ||
       !matchesLocalReference(tree, answerPattern, returnValue)) {
     return zc::none;
@@ -2454,13 +2456,13 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
   }
   if (statements.empty()) return zc::none;
   // RFC 0060 R2 W6: the combined keyword-spawn plus method-join caller. The
-  // four-statement body (`let seed = <lit>; let h = spawn f(seed);
-  // let a = h.join(); return a;`) matches no existing sequential classifier
-  // because its initializers are a spawn expression and a method call, so it is
-  // recognized here structurally and routed to the dedicated HIR task branch.
-  // The checker task facts remain the semantic gate; this only claims the tree
-  // layout with body/return/value populated.
-  if (!isMethod && !isDestructor && !isClosure && statements.size == 4) {
+  // body is `let h = spawn f(arg); let a = h.join(); return a;` with an
+  // optional leading `let seed = <initializer>;`, which matches no existing
+  // sequential classifier because its initializers are a spawn expression and a
+  // method call, so it is recognized here structurally and routed to the
+  // dedicated HIR task branch. The checker task facts remain the semantic gate;
+  // this only claims the tree layout with body/return/value populated.
+  if (!isMethod && !isDestructor && !isClosure && (statements.size == 3 || statements.size == 4)) {
     auto combined = combinedTaskSpawnJoinShape(tree, body, statements);
     if (combined != zc::none) { return combined; }
   }

@@ -61,12 +61,13 @@ and tests (column 4). The ACCEPTED first slice is delivered end to end: `zomc
 run` executes an admitted spawn/join to a real exit code, the fail-close matrix
 rejects malformed shapes with `ZOM4095` instead of an internal error, and the
 spec, design note, and parity snapshot match the implementation. Two items
-remain open and are not part of the first accepted slice: (1) slice 5 follow-ups
-below, owned by concurrency/ir-backend, closed by their own reviews; (2) the HIR
-admits only the four-statement owner-local seed lowering shape, so
-literal/parameter spawn arguments, multiple task pairs in one function, and task
-operations inside a method body drain `ZOM4099`, owned by ir-backend, closed by
-widening the HIR combined shape. The RFC stays IMPLEMENTING until these are
+remain open and are not part of the first accepted slice: (1) slice 5
+follow-ups below - the seccomp clone/futex policy is complete, while the LIR
+cast carrier, the RFC 0062 generic marker, and the detached leader-exit switch
+keep the prerequisites recorded there; (2) the HIR combined-task shape now
+admits the literal and parameter spawn argument forms, while multiple task pairs
+in one function and task operations inside a method body still drain `ZOM4099`
+with the walls recorded there. The RFC stays IMPLEMENTING until these are
 resolved.
 
 Matrix-fixture progress (2026-11-23): the non-i64 argument-width rows now have
@@ -139,13 +140,85 @@ corpus-relative diagnostic path. Verified with full `ctest --preset default`:
 checks, all green, including the two new fixtures), and
 `scripts/run-repo-lint.sh` exit 0, log `/tmp/zom-w6/2b2-repolint.log`.
 
+### Group 1: HIR widening (2026-11-23)
+
+The combined spawn-join body now admits the literal and parameter spawn argument
+forms in addition to the owner-local seed form. The tree shape classifier claims
+a three- or four-statement layout (the seed `let` is optional), the HIR builder
+recovers the argument form from the checker task facts (callable parameter, owner
+local with seed, or scalar literal), the HIR verifier checks the ten-node stride
+for the literal/parameter forms and the twelve-node stride for the owner-local
+form, and the LIR combined lowerer emits whichever argument record the form
+declares. Status per shape:
+
+- **Literal spawn argument** (`let task = spawn compute(21); let answer =
+  task.join(); return answer;`): Complete. Integration fixture
+  `task-spawn-literal-consumer` runs to exit 42 through `zomc run`, verified with
+  `tests/tools/check-native-run.py` over the new case, the existing
+  `task-spawn-consumer` case, and the spawn reject case (exit 0).
+- **Parameter spawn argument** (`fn run(n: i64) { let task = spawn twice(n);
+  ... }`): frontend, HIR, and MIR complete - the shape no longer drains
+  `ZOM4099` and `zomc compile --check` is clean. Native execution is not
+  reachable yet: a parameter-taking caller lowers to symbol `zom.caller` rather
+  than `zom.module_init` (`moduleEntrySymbol`), and the task module lowerers run
+  only for a module with exactly two MIR functions, so a runnable program would
+  need entry -> spawner -> thunk (three functions), which no module lowerer
+  covers. Prerequisite: general multi-function module lowering / entry-point
+  selection, the RFC 0043 gap already recorded in `AGENTS.md` item 4.
+- **Multiple task pairs in one function**: still `ZOM4099`. Wall: the combined
+  detector admits exactly one spawn and one join per owner
+  (`ownedCombinedTaskCallNodes`), the HIR builder and verifier model one pair,
+  and the LIR combined lowerer emits exactly one spawn + join + return block
+  chain; the natural `return a + b` tail also needs an arithmetic assign in the
+  return block. Prerequisite: an N-pair generalization of the HIR pair model and
+  the LIR module lowerer together (the checker task facts already support
+  repetition).
+- **Task operations inside a method body**: still `ZOM4099`. Wall: the tree
+  shape classifier claims the combined layout only for non-methods, and the HIR
+  combined branch requires a module-scope signature root, rejecting
+  `MemberSignatureScope`; a method also takes its parameter list from
+  `kMethodDeclParamsIdWord`. Prerequisite: admit `Method` definitions in the
+  fact-driven combined branch with member-scope visibility and linkage; a
+  receiverless method then lowers through the same LIR path to
+  `zom.module_init`.
+
+### Slice 5 follow-ups (2026-11-23)
+
+- **seccomp clone/futex policy**: Complete. The runtime-phase filter admits
+  x86-64 syscalls 56 (clone) and 202 (futex), and AArch64 220/98, all with
+  `ArgumentPolicy::None`; the bootstrap phase is unchanged so its posture does
+  not widen. `linux-sandbox-policy-test` asserts clone and futex are admitted on
+  both architectures and re-baselines the two runtime drift hashes (bootstrap
+  hashes unchanged); 4/4 passed.
+- **LIR cast carrier and width widening**: Not closed. The admitted slice is
+  i64-only and needs no cast; widening the handle width requires a cast carrier
+  (a LIR cast statement, LLVM lowering, and a validator rule) that does not
+  exist (LIR opcode `0x0c` is free). Prerequisite: its own LIR-cast slice with
+  validator rule, LLVM translation, and a native test.
+- **RFC 0062 generic marker replacing `impl !Copy for Task<i64>;`**: Not closed.
+  Prerequisite: the RFC 0062 generic and conditional marker grammar plus marker
+  builder generic parameters; the concrete negative impl remains the accepted
+  stand-in until then.
+- **Detach leader-exit switch**: Not closed as a behavior switch. The worker
+  exit already uses `SYS_exit` (60) in the trampoline, so a spawned task never
+  tears down its siblings; the remaining case is a detached leader exit, which
+  needs detached-spawn admission (the `detached` modifier is `ZOM4095` today).
+  Prerequisite: detached-spawn admission plus its no-join obligation.
+
+Batch boundary gate (2026-11-23): full `ctest --preset default` over 325 tests,
+100% passed, ctest process exit 0, log `/tmp/zom-w6/g1-ctest-gate.log`, total
+1172.54s; `scripts/run-repo-lint.sh` exit 0, log
+`/tmp/zom-w6/g1-repolint.log`. The `native-run-cli` case list now includes
+`task-spawn-literal-consumer` beside `task-spawn-consumer`, and the sandbox
+policy test re-baselined only the two runtime drift hashes.
+
 | Slice | Change | Status | Verification |
 |---|---|---|---|
 | 1 | Freestanding `runtime/syscall/` raw stubs and `runtime/task/` (TCB, one mmap+mprotect mapping, asm trampoline, `__zom_task_spawn`/`__zom_task_join`), CMake freestanding OBJECT target, no compiler changes | Complete | `task-runtime-integration` privileged ztest (computed result, two-word zero-arg ABI, alignment probe, multi-task determinism, guard-page SIGSEGV, setrlimit abort exit 70, illegal-instruction trap); see the Slice 1 record below |
 | 2 | Concrete `impl !Copy for Task<i64>;`, checker whitelist and spawn/join facts with codecs, join-obligation check, note-refined ZOM4095 | Complete | `body-generic-nominal-instantiation-test` (join-once conditions, spawn/join facts, whitelist, `impl !Copy` negative marker ztest) and diagnostics lit fixtures `task_join_repeated_neg_70`, `task_join_unjoined_neg_71`, `task_spawn_anonymous_neg_72`, `task_spawn_non_i64_entry_neg_73`, `task_spawn_arity_neg_74` |
 | 3 | Binder thunk identity, HIR nodes with local fact cross-checks, MIR 0x08/0x09 with codec and 11 ownership walker arms, LIR ExternCall 0x0c + linkage field + faults 0x13/0x0a, LLVM lazy extern | Complete | RFC 0066 G4 slices: `hir-module-test`, `built-mir-test`, `instance-fixpoint-test`, `lir-translation-validator-test`, `llvm-translation-test`; see `0066-g4-handoff.md` |
 | 4 | Native `zomc run` end-to-end admitted spawn/join, conformance triplets, parity re-record, spec chapter 15 rewrite | Complete | `native-run-cli` runs `task-spawn-consumer` to exit 42; corpus parity 1193 sources byte-parallel; spec chapter 15 rewritten to the lowered subset |
-| 5 | Follow-ups: seccomp clone/futex policy extension, LIR cast carrier and width widening, RFC 0062 generic marker replacing the concrete impl, detach leader-exit switch | Pending (not part of the first accepted slice) | Owner: concurrency / ir-backend. Each needs its own review and lands separately; none is required for the admitted i64 spawn/join slice |
+| 5 | Follow-ups: seccomp clone/futex policy extension, LIR cast carrier and width widening, RFC 0062 generic marker replacing the concrete impl, detach leader-exit switch | Partial (2026-11-23): the seccomp clone/futex policy is complete; the LIR cast carrier, the RFC 0062 generic marker, and the detached leader exit are not closed and carry explicit prerequisites in the slice 5 record | `linux-sandbox-policy-test` 4/4 (clone/futex admitted on both architectures, runtime drift hashes re-baselined); the other three keep their recorded walls |
 
 ### Slice 1: Freestanding Task Runtime (2026-11-15)
 

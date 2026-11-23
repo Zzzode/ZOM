@@ -1100,7 +1100,9 @@ struct TaskSpawnInitializerReturn {
   zc::Maybe<HirLocalReferenceExpression> ownerLocalArgument;
   zc::Maybe<HirLocalBinding> ownerLocalSeed;
   zc::Maybe<HirScalarLiteralExpression> ownerLocalSeedLiteral;
-  HirScalarLiteralExpression returnedLiteral;
+  // The standalone spawn shape returns this literal; the combined spawn-join
+  // shape returns the join answer local instead and leaves it unset.
+  zc::Maybe<HirScalarLiteralExpression> returnedLiteral;
   // Set only for the combined spawn-join caller. When present the materializer
   // emits the multi-block task shape (spawn then join) and a local-reference
   // return instead of the trailing literal; unset for the standalone spawn

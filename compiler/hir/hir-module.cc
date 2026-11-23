@@ -1403,22 +1403,31 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(
             if (expectedSpawnCallee == zc::none || expectedJoinCallee == zc::none) {
               return rejectCombined();
             }
-            // Twelve-node stride ids: function F, block F+1, seed local F+2,
-            // seed literal F+3, handle local F+4, spawn F+5, spawn argument F+6,
-            // answer local F+7, join F+8, join handle F+9, return F+10, answer
-            // reference F+11.
+            // The spawn argument form fixes the stride. The owner-local form
+            // inserts a seed local and its literal (twelve nodes); the literal
+            // and parameter forms have ten: function F, block F+1, handle local
+            // F+2, spawn F+3, spawn argument F+4, answer local F+5, join F+6,
+            // join handle F+7, return F+8, answer reference F+9. The owner-local
+            // form shifts every node from the handle onward by two.
+            const auto probeParameter =
+                resolvedCallableParameter(bound.bindings(), spawnFact.argumentNode);
+            const auto probeLiteral = factIndex(facts.literals(), spawnFact.argumentNode);
+            const bool isParameterForm = probeParameter != zc::none;
+            const bool isOwnerSeedForm = !isParameterForm && probeLiteral == zc::none;
+            const bool isLiteralForm = !isParameterForm && !isOwnerSeedForm;
+            const size_t nodeBase = isOwnerSeedForm ? 4 : 2;
             const HirNodeId functionId = hirId(expectedFunction);
             const HirNodeId blockId = hirId(expectedFunction + 1);
             const HirNodeId seedLocalId = hirId(expectedFunction + 2);
             const HirNodeId seedLiteralId = hirId(expectedFunction + 3);
-            const HirNodeId handleLocalId = hirId(expectedFunction + 4);
-            const HirNodeId spawnId = hirId(expectedFunction + 5);
-            const HirNodeId spawnArgumentId = hirId(expectedFunction + 6);
-            const HirNodeId answerLocalId = hirId(expectedFunction + 7);
-            const HirNodeId joinId = hirId(expectedFunction + 8);
-            const HirNodeId joinHandleId = hirId(expectedFunction + 9);
-            const HirNodeId returnId = hirId(expectedFunction + 10);
-            const HirNodeId answerReferenceId = hirId(expectedFunction + 11);
+            const HirNodeId handleLocalId = hirId(expectedFunction + nodeBase);
+            const HirNodeId spawnId = hirId(expectedFunction + nodeBase + 1);
+            const HirNodeId spawnArgumentId = hirId(expectedFunction + nodeBase + 2);
+            const HirNodeId answerLocalId = hirId(expectedFunction + nodeBase + 3);
+            const HirNodeId joinId = hirId(expectedFunction + nodeBase + 4);
+            const HirNodeId joinHandleId = hirId(expectedFunction + nodeBase + 5);
+            const HirNodeId returnId = hirId(expectedFunction + nodeBase + 6);
+            const HirNodeId answerReferenceId = hirId(expectedFunction + nodeBase + 7);
 
             const HirLocalBinding* seedLocal = nullptr;
             const HirLocalBinding* handleLocal = nullptr;
@@ -1454,24 +1463,31 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(
                 answerReferenceRecord = &localReference;
               }
             }
+            const HirParameterReferenceExpression* spawnParameterRecord = nullptr;
+            if (isParameterForm) {
+              for (const auto& parameterReference : candidate.impl->parameterReferences) {
+                if (parameterReference.node == spawnArgumentId) {
+                  spawnParameterRecord = &parameterReference;
+                }
+              }
+            }
+            const HirScalarLiteralExpression* spawnLiteralRecord = nullptr;
+            if (isLiteralForm) {
+              for (const auto& expression : candidate.impl->expressions) {
+                if (expression.node == spawnArgumentId) { spawnLiteralRecord = &expression; }
+              }
+            }
             const auto spawnArgumentTypeSlot = factIndex(facts.nodeTypes(), spawnFact.argumentNode);
-            if (seedLocal == nullptr || handleLocal == nullptr || answerLocal == nullptr ||
-                combinedReturn == nullptr || spawnRecord == nullptr || joinRecord == nullptr ||
-                seedLiteralRecord == nullptr || spawnArgumentRecord == nullptr ||
-                joinHandleRecord == nullptr || answerReferenceRecord == nullptr ||
-                spawnArgumentTypeSlot == zc::none) {
+            if ((isOwnerSeedForm && (seedLocal == nullptr || seedLiteralRecord == nullptr ||
+                                     spawnArgumentRecord == nullptr)) ||
+                handleLocal == nullptr || answerLocal == nullptr || combinedReturn == nullptr ||
+                spawnRecord == nullptr || joinRecord == nullptr || joinHandleRecord == nullptr ||
+                answerReferenceRecord == nullptr || spawnArgumentTypeSlot == zc::none) {
               return rejectCombined();
             }
             const auto spawnArgumentType =
                 facts.nodeTypes().entries()[ZC_ASSERT_NONNULL(spawnArgumentTypeSlot)].value;
             if (function.node != functionId || block.node != blockId || function.body != blockId ||
-                block.statements.size() != 4 || block.statements[0] != seedLocalId ||
-                block.statements[1] != handleLocalId || block.statements[2] != answerLocalId ||
-                block.statements[3] != returnId || seedLocal->local != hirLocalId(1) ||
-                seedLocal->initializer != seedLiteralId || handleLocal->local != hirLocalId(2) ||
-                handleLocal->initializer != spawnId || answerLocal->local != hirLocalId(3) ||
-                answerLocal->initializer != joinId || combinedReturn->value != answerReferenceId ||
-                combinedReturn->resultType != function.resultType ||
                 spawnRecord->callee != ZC_ASSERT_NONNULL(expectedSpawnCallee) ||
                 spawnRecord->entryCallee != spawnFact.entryCallee ||
                 spawnRecord->argument != spawnArgumentId ||
@@ -1479,20 +1495,59 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(
                 joinRecord->callee != ZC_ASSERT_NONNULL(expectedJoinCallee) ||
                 joinRecord->handle != joinHandleId ||
                 joinRecord->resultType != joinFact.resultType ||
-                spawnArgumentRecord->local != hirLocalId(1) ||
-                spawnArgumentRecord->type != spawnArgumentType ||
-                joinHandleRecord->local != hirLocalId(2) ||
+                handleLocal->initializer != spawnId || answerLocal->initializer != joinId ||
+                combinedReturn->value != answerReferenceId ||
+                combinedReturn->resultType != function.resultType ||
                 joinHandleRecord->type != spawnFact.handleType ||
-                answerReferenceRecord->local != hirLocalId(3) ||
-                answerReferenceRecord->type != joinFact.resultType ||
-                seedLiteralRecord->type != spawnArgumentType) {
+                answerReferenceRecord->type != joinFact.resultType) {
               return rejectCombined();
+            }
+            if (isOwnerSeedForm) {
+              // Seed local 1, handle local 2, answer local 3; four statements.
+              if (block.statements.size() != 4 || block.statements[0] != seedLocalId ||
+                  block.statements[1] != handleLocalId || block.statements[2] != answerLocalId ||
+                  block.statements[3] != returnId || seedLocal->local != hirLocalId(1) ||
+                  seedLocal->initializer != seedLiteralId || handleLocal->local != hirLocalId(2) ||
+                  answerLocal->local != hirLocalId(3) ||
+                  spawnArgumentRecord->local != hirLocalId(1) ||
+                  spawnArgumentRecord->type != spawnArgumentType ||
+                  joinHandleRecord->local != hirLocalId(2) ||
+                  answerReferenceRecord->local != hirLocalId(3) ||
+                  seedLiteralRecord->type != spawnArgumentType) {
+                return rejectCombined();
+              }
+            } else {
+              // Handle local 1, answer local 2; three statements. A parameter
+              // argument resolves through its callable parameter; a literal
+              // argument is a value expression of the same i64 type.
+              if (block.statements.size() != 3 || block.statements[0] != handleLocalId ||
+                  block.statements[1] != answerLocalId || block.statements[2] != returnId ||
+                  handleLocal->local != hirLocalId(1) || answerLocal->local != hirLocalId(2) ||
+                  joinHandleRecord->local != hirLocalId(1) ||
+                  answerReferenceRecord->local != hirLocalId(2)) {
+                return rejectCombined();
+              }
+              if (isParameterForm) {
+                if (spawnParameterRecord == nullptr ||
+                    spawnParameterRecord->type != spawnArgumentType) {
+                  return rejectCombined();
+                }
+                const auto argumentParameter =
+                    registries.callableParameter(ZC_ASSERT_NONNULL(probeParameter));
+                if (argumentParameter == zc::none ||
+                    spawnParameterRecord->parameter != ZC_ASSERT_NONNULL(argumentParameter).key()) {
+                  return rejectCombined();
+                }
+              } else if (spawnLiteralRecord == nullptr ||
+                         spawnLiteralRecord->type != spawnArgumentType) {
+                return rejectCombined();
+              }
             }
             if (!sameSpan(spawnRecord->sourceSpan, spawnFact.sourceSpan) ||
                 !sameSpan(joinRecord->sourceSpan, joinFact.sourceSpan)) {
               return rejectCombined();
             }
-            nextFunction += 12;
+            nextFunction += isOwnerSeedForm ? 12 : 10;
             continue;
           }
         }

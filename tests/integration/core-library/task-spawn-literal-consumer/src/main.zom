@@ -1,0 +1,15 @@
+// RFC 0060 literal spawn argument: the spawn argument is a scalar literal, so
+// the body has no leading seed local. The entry doubles its argument, so the
+// program exits 42.
+import core::task::{Task};
+
+fn compute(x: i64) -> i64 {
+    let doubled: i64 = x + x;
+    return doubled;
+}
+
+fn entry() -> i64 {
+    let task = spawn compute(21);
+    let answer = task.join();
+    return answer;
+}
