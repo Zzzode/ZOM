@@ -590,3 +590,37 @@ on this host), `bash scripts/run-repo-lint.sh`, and one record plus one
 byte-parallel check of both corpus parity channels over 1189 sources with the
 coverage JSON backed up first. Iteration between slices uses directed
 ztest/lit gates only.
+
+## G4 closure (2026-11-23)
+
+All four G4 slices (G4-1 HIR task nodes, G4-2 MIR TaskSpawn/TaskJoin with
+codec, ownership, and mono arms, G4-3 LIR ExternCall, G4-4 LLVM lazy extern,
+entry thunk, link registration, and native evidence) are landed and verified at
+branch `rfc0060-task-runtime`, commit `c9a2c795`. The per-slice implementation
+records above are the change-level evidence; this section records the
+capability-to-test mapping and the boundary gate.
+
+Each capability has a project-native passing case in the full suite:
+
+| Capability | Native test |
+|---|---|
+| HIR task nodes, fact cross-check, stride, capability drains | `hir-module-test` (shards 0-7) |
+| MIR TaskSpawn/TaskJoin terminators, codec, ownership walker arms | `built-mir-test` |
+| Monomorphization terminator clone (`substituteTerminator`) | `instance-fixpoint-test` (`MonoTaskTerminator.*`) |
+| LIR ExternCall, carriers, translation bijection, faults 0x13/0x0a | `lir-translation-validator-test` |
+| LLVM lazy extern, thunk address, private linkage | `llvm-translation-test` |
+| Checker admission and join-once | `body-generic-nominal-instantiation-test` |
+| Physical spawn/join, abort, guard, trap, alignment | `task-runtime-integration` |
+| Object emission and native execution | `object-emission-cli`, `native-run-cli` |
+
+Native evidence (real execution, not build-only): `zomc run` of
+`tests/integration/core-library/task-spawn-consumer` exits 42, executing a
+spawned thread that doubles its argument and a Move-receiver join that returns
+the result. This consumer is registered in `native-run-cli` and was the
+step-6 work that G4-4 deferred; it now runs in the boundary gate.
+
+Boundary gate at HEAD `c9a2c795`: full `ctest --preset default` 325/325 100%
+passed with the ctest process exit code 0 (log
+`/tmp/zom-w6/gate-ctest-FINAL3.log`, total 1305s), `run-repo-lint.sh` 42/42,
+and a byte-parallel corpus parity check over 1193 sources. Working tree clean.
+Local commits only, not pushed.
