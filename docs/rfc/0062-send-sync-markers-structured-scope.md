@@ -335,7 +335,13 @@ three-layer division the IR failure algebra requires:
 ### Diagnostic code allocation
 
 New codes occupy the first free checker block after `ZOM4149`, so every
-fail-close row has a stable, coverage-checked code:
+fail-close row has a stable, coverage-checked code. `ZOM4157
+ScopeChildNotJoined` is registered, emitted, and asserted; it fires when the join
+obligation is not satisfied on scope exit. The other seven rows remain reserved
+until their emitting slices land. Per D-476 the registry in
+`compiler/checker/checker-source-diagnostics.def` is authoritative: a landed code
+keeps its number, and an unlanded plan that claims the same number is
+renumbered.
 
 | Code | Name | Emitted for |
 |---|---|---|
@@ -547,5 +553,5 @@ in `compiler/hir/hir-module.h`), a builder entry, a structural verifier, and a
 | 2026-11-14 | DRAFT | Initial marker and structured-scope draft under the RFC 0061 roadmap. |
 | 2026-11-14 | REVIEW | Review tracker created; routed to the seven required owners. |
 | 2026-11-14 | ACCEPTED | Three review rounds; all seven owners approved after the full rewrite and targeted fixes. Implementation remains gated on RFCs 0060/0061 and RFC 0007 region facts for borrowed capture. |
-| 2026-11-24 | ACCEPTED | Diagnostic allocation corrected: the original `ZOM4150-ZOM4157` block is occupied by RFC 0066 intrinsic errors (`4137-4139`) and task join/spawn notes (`4140-4149`), so the eight codes move to `ZOM4150-ZOM4157` and are reserved until their emitting slices land. |
+| 2026-11-24 | ACCEPTED | Diagnostic allocation recorded against the registry: the block is `ZOM4150-ZOM4157`, immediately after the intrinsic errors `ZOM4137-ZOM4139` and the task join/spawn notes `ZOM4140-ZOM4149`, all of which stay with RFC 0066. `ZOM4157 ScopeChildNotJoined` is landed, emitted, and asserted by `scope_child_not_joined_neg_17.zom` and `scope_child_joined_pos_18.zom`; the remaining seven codes stay reserved until their emitting slices land. RFC 0064's async/await block moved to `ZOM4174-ZOM4182` because it had claimed `ZOM4153-ZOM4160` and `ZOM4170`, which this registry owns. |
 | 2026-11-23 | ACCEPTED | Implementation slice 1 landed: four-role marker authority, `Send`/`Sync` core interfaces, `Send` policy template with derived `Sync` policy, and proof-engine coverage. The tracker records the D-450 selection measurement and the remaining slices 2-7. |
