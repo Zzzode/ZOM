@@ -391,11 +391,16 @@ void CrateKey::encode(CanonicalEncoder& encoder) const {
   compilationValue.encode(encoder);
 }
 
-zc::Array<uint8_t> CrateKey::encode() const {
-  CanonicalEncoder encoder;
-  encode(encoder);
-  return encoder.finish();
+zc::ArrayPtr<const uint8_t> CrateKey::encodedBytes() const {
+  if (encodedBytesCache == zc::none) {
+    CanonicalEncoder encoder;
+    encode(encoder);
+    encodedBytesCache = encoder.finish();
+  }
+  return ZC_ASSERT_NONNULL(encodedBytesCache).asPtr();
 }
+
+zc::Array<uint8_t> CrateKey::encode() const { return zc::heapArray(encodedBytes()); }
 
 zc::Maybe<CrateKey> projectToolchainCoreCrate(const CrateKey& consumer) {
   if (!isUserPackage(consumer.unit()) ||

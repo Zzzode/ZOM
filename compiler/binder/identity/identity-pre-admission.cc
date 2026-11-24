@@ -5,10 +5,10 @@
 
 #include "compiler/binder/identity/identity-pre-admission.h"
 
-#include "zc/core/debug.h"
-#include "zc/core/one-of.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
+#include "zc/core/debug.h"
+#include "zc/core/one-of.h"
 
 namespace zomlang::compiler::binder {
 
@@ -91,9 +91,9 @@ bool lessBytes(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> rig
 }
 
 bool sameModule(const identity::ModuleKey& left, const identity::ModuleKey& right) {
-  const auto leftBytes = left.encode();
-  const auto rightBytes = right.encode();
-  return leftBytes.asPtr() == rightBytes.asPtr();
+  // Compare the keys' canonical bytes without materializing a fresh owning copy
+  // per comparison: each key object encodes at most once.
+  return left.encodedBytes() == right.encodedBytes();
 }
 
 int comparePath(zc::ArrayPtr<const uint32_t> left, zc::ArrayPtr<const uint32_t> right) noexcept {

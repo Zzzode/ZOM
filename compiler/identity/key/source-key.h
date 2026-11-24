@@ -16,12 +16,13 @@
 
 #include <cstdint>
 
+#include "compiler/identity/key/crate-key.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
+#include "zc/core/memory.h"
 #include "zc/core/one-of.h"
 #include "zc/core/string.h"
 #include "zc/core/vector.h"
-#include "compiler/identity/key/crate-key.h"
 
 namespace zomlang::compiler::identity {
 
@@ -160,12 +161,19 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const ModulePathSegment> path() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
+  /// \brief Returns this key's canonical bytes, encoding them at most once.
+  ///
+  /// The key is immutable, so its encoding is a pure function of its fields: a
+  /// changed revision is a different key object and can never observe a stale
+  /// cached encoding.
+  ZC_NODISCARD zc::ArrayPtr<const uint8_t> encodedBytes() const;
 
 private:
   ModuleKey(CrateKey&& crate, zc::Vector<ModulePathSegment>&& canonicalPath) noexcept;
 
   CrateKey crateValue;
   zc::Vector<ModulePathSegment> pathValue;
+  mutable zc::Maybe<zc::Array<uint8_t>> encodedBytesCache;
 };
 
 }  // namespace zomlang::compiler::identity

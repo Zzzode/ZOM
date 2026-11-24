@@ -21,6 +21,7 @@
 #include "compiler/identity/crypto/sha256.h"
 #include "compiler/identity/key/compilation-unit-key.h"
 #include "zc/core/common.h"
+#include "zc/core/memory.h"
 
 namespace zomlang::compiler::identity {
 
@@ -167,6 +168,12 @@ public:
   ZC_NODISCARD const SemanticCompilerOptionsKey& semanticOptions() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
+  /// \brief Returns this key's canonical bytes, encoding them at most once.
+  ///
+  /// The key is immutable, so its encoding is a pure function of its fields: a
+  /// changed revision is a different key object and can never observe a stale
+  /// cached encoding.
+  ZC_NODISCARD zc::ArrayPtr<const uint8_t> encodedBytes() const;
 
 private:
   CrateKey(CompilationUnitIdentity&& unit, CrateTargetKind kind, TargetName&& targetName,
@@ -176,6 +183,7 @@ private:
   CrateTargetKind kindValue;
   TargetName targetNameValue;
   CompilationConfigKey compilationValue;
+  mutable zc::Maybe<zc::Array<uint8_t>> encodedBytesCache;
 };
 
 /// \brief Derives the unique unversioned toolchain-core crate required by one user crate.
