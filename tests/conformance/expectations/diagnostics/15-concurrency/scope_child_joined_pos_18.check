@@ -1,0 +1,10 @@
+// RUN: cd %corpus && ! %zomc compile --check 15-concurrency/scope_child_joined_pos_18.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0062 scope join obligation: the child is joined inside its scope, so the
+// obligation is satisfied and ZOM4157 must not appear. Lowering is a later
+// slice, so the function keeps its capability rejection.
+
+// CHECK-NOT: ZOM4157
+// CHECK-LITERAL: Error [ZOM4099]: this function body uses a construct the compiler cannot generate code for yet
+// CHECK-LITERAL: 1 error generated.

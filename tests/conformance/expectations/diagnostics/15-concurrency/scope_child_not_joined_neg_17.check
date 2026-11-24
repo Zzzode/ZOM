@@ -1,0 +1,14 @@
+// RUN: cd %corpus && ! %zomc compile --check 15-concurrency/scope_child_not_joined_neg_17.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0062 scope join obligation: a task spawned inside a scope must be joined
+// inside that scope. The child here is never joined, so exactly one ZOM4157 is
+// reported at the handle, with no note and no HIR capability drain.
+
+// CHECK-LITERAL: Error [ZOM4157]: a task spawned inside this scope is not joined before the scope completes
+// CHECK-LITERAL:   --> conformance/15-concurrency/scope_child_not_joined_neg_17.zom:12:13
+// CHECK-LITERAL:    |
+// CHECK-LITERAL: 12 |         let task = spawn compute(21);
+// CHECK-LITERAL:    |             ^~~~
+// CHECK-LITERAL: 1 error generated.
+// CHECK-NOT: ZOM4157

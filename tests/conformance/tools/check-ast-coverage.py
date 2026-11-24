@@ -118,6 +118,8 @@ ALLOWED_AST_WITHOUT_GRAMMAR_CHECKS = {
     Path("15-concurrency/scope_block_pos_11.check"),
     Path("15-concurrency/scope_body_type_mismatch_neg_14.check"),
     Path("15-concurrency/scope_value_annotation_neg_16.check"),
+    Path("15-concurrency/scope_child_not_joined_neg_17.check"),
+    Path("15-concurrency/scope_child_joined_pos_18.check"),
 }
 
 
