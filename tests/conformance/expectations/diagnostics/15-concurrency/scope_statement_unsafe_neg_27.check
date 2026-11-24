@@ -1,0 +1,12 @@
+// RUN: cd %corpus && ! %zomc compile --check 15-concurrency/scope_statement_unsafe_neg_27.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0062 statement-position scope: a statement scope nested inside an unsafe
+// block has no lowered form, because the recursive unsafe-body rail has no
+// statement-scope coverage. The definition stays unclaimed and the enclosing
+// body is rejected at the capability boundary, so the rejection is the
+// capability code rather than an internal incident.
+
+// CHECK-LITERAL: Error [ZOM4099]: this function body uses a construct the compiler cannot generate code for yet
+// CHECK-LITERAL: 1 error generated.
+// CHECK-NOT: internal compiler error
