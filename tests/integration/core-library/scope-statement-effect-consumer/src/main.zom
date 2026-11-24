@@ -1,0 +1,12 @@
+// RFC 0062 statement-position scope: a `scope { ... };` statement contributes no
+// value, so its body's binding and its write to the enclosing mutable local are
+// spliced into the enclosing body in source order. The write is visible to the
+// following `return`, so the entry exits with 6.
+fn entry() -> i64 {
+    mut acc: i64 = 0;
+    scope {
+        let step: i64 = 6;
+        acc = step;
+    };
+    return acc;
+}

@@ -1,6 +1,7 @@
-// RFC 0062 scope lowering: a scope in statement position has no lowered form
-// until the scope task registry lands, so the enclosing body is rejected at the
-// capability boundary. It is never interpreted as a plain block.
+// RFC 0062 statement-position scope: the block's trailing expression is a value
+// the statement form would have to drop, and the body slice has no drop for it.
+// The definition stays unclaimed, so the enclosing body is rejected at the
+// capability boundary and the scope is never interpreted as a plain block.
 fn entry() -> i64 {
     scope {
         let x: i64 = 1;

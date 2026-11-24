@@ -987,6 +987,12 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/scope-computed-value-consumer/Zom.toml::scope_computed_value_consumer::scope_computed_value_consumer::3"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/scope-call-initializer-consumer/Zom.toml::scope_call_initializer_consumer::scope_call_initializer_consumer::6"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/scope-statement-effect-consumer/Zom.toml::scope_statement_effect_consumer::scope_statement_effect_consumer::6"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/scope-nested-statement-consumer/Zom.toml::scope_nested_statement_consumer::scope_nested_statement_consumer::4"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/scope-mixed-position-consumer/Zom.toml::scope_mixed_position_consumer::scope_mixed_position_consumer::3"
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/conditional-consumer/Zom.toml::conditional_consumer::conditional_consumer"
       --reject-case
