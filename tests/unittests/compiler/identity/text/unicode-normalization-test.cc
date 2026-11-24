@@ -14,10 +14,10 @@
 
 #include "compiler/identity/text/unicode-normalization.h"
 
+#include "compiler/identity/canonical/canonical-encoder.h"
 #include "unicode-normalization-conformance-data.h"
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"
-#include "compiler/identity/canonical/canonical-encoder.h"
 
 namespace zomlang::compiler::identity {
 namespace {
@@ -46,6 +46,15 @@ void expectCaseFold(zc::StringPtr input, zc::StringPtr expected) {
 }
 
 }  // namespace
+
+ZC_TEST("NFC answers pure ASCII without the decomposition passes") {
+  // ASCII code points are starters with combining class zero and no canonical
+  // decomposition, so NFC is the identity on them.
+  expectNormalization("x86_64"_zc, "x86_64"_zc);
+  expectNormalization("zom.hir.module"_zc, "zom.hir.module"_zc);
+  expectNormalization(""_zc, ""_zc);
+  expectNormalization("~!@#$%^&*()_+"_zc, "~!@#$%^&*()_+"_zc);
+}
 
 ZC_TEST("NFC composes canonical Latin and Hangul sequences") {
   expectNormalization("\x65\xCC\x81"_zc, "\xC3\xA9"_zc);
