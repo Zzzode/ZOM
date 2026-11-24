@@ -1,6 +1,6 @@
 {
   "corpusRoot": "tests/conformance/corpus",
-  "count": 1206,
+  "count": 1210,
   "irChannel": true,
   "outputs": {
     "02-lexical/bigint_suffix_neg_01.zom": {
@@ -4939,6 +4939,12 @@
       "exitCode": 1,
       "sha256": "c7faff5d9fc2169694331b03e66f7b53f8bb8ea92fd091de6b8641f674602452"
     },
+    "15-concurrency/scope_call_initializer_pos_21.zom": {
+      "exitCode": 0,
+      "hirSha256": "bd239ae6738ac7157634aa52f08f3625bfbf14808c9152d60268ef8eb9920519",
+      "mirSha256": "98ad05a01e379acf3a3e74d0ef28c9f3dcb33b40f31a806c74ac109d0f6e77dd",
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
     "15-concurrency/scope_child_joined_pos_18.zom": {
       "exitCode": 1,
       "sha256": "b562363c3d4998faa54387925f0ef85d80be4b05d268f52f98e7f81420b91061"
@@ -4947,11 +4953,25 @@
       "exitCode": 1,
       "sha256": "e286ecf2492bd2de2cb86ac8b6419dec15b9d3037d030859a4835aebf2431c42"
     },
+    "15-concurrency/scope_computed_value_pos_20.zom": {
+      "exitCode": 0,
+      "hirSha256": "a944234cfb14c05007a94457ac6df2914e34e9abe0d369b108592a9335a37ce3",
+      "mirSha256": "7d56554017c853c9629f7071cc090201eee76727990a48d2e740361920f52da1",
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
     "15-concurrency/scope_literal_value_pos_12.zom": {
       "exitCode": 0,
       "hirSha256": "f843920ccc3ef1e6da918bd6eda883fc36ccf072a51e25fd2e1b457efa439548",
       "mirSha256": "f3b856c23f0f110518158fbab8a9634c80bf7b14b1509f39fc0fe95129ee28ad",
       "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
+    "15-concurrency/scope_nested_neg_23.zom": {
+      "exitCode": 1,
+      "sha256": "847be476f57f3c4790c9eb2dc58e47eb54ae184d565122e52b26fb405b5686dd"
+    },
+    "15-concurrency/scope_statement_position_neg_22.zom": {
+      "exitCode": 1,
+      "sha256": "4f2ec2a74e4f71492ebd822bc9660ac9cb194628decb4794ee6543e329b8227a"
     },
     "15-concurrency/scope_value_annotation_neg_16.zom": {
       "exitCode": 1,
@@ -4959,7 +4979,7 @@
     },
     "15-concurrency/scope_value_unsupported_neg_19.zom": {
       "exitCode": 1,
-      "sha256": "2edd6a8b5778a957765f2f5fe5193a57c499cd7b0c0972460e9b90348e229657"
+      "sha256": "02c707ce73a8c12545c5534cb2902c13b12b8ff4222136573f18dcb176cbca3a"
     },
     "15-concurrency/spawn_block_pos_01.zom": {
       "exitCode": 1,
