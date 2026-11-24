@@ -219,3 +219,86 @@ raised, not absorbed.
   because one worker holds it for three consecutive passes. Fixing the 15 s
   fixed cost — or letting one process serve several dumps — buys back the
   whole curve; another per-source skip rule buys back almost nothing.
+
+### 2026-11 — fixed compile cost attribution (15 s per corpus case)
+
+Bounded investigation, no production code changed. Builds: `build-parity`
+(Debug, no sanitizers) and `build-sanitizer`. Inputs: one-module packages with
+`fn entry() -> i64 { return 0; }`. All numbers are wall clock of one
+`zomc compile` invocation through `tests/tools/run-zomc-package.py`.
+
+**Stage table, 10-line module.** `--dump-ast` stops after parsing; the phase
+shares come from `perf record -F 199 -g` on the full `--check` run, translated
+by the measured wall clock.
+
+| Stage | parity build | sanitizer build |
+|---|---|---|
+| whole invocation | 3.28 s | 15.3 s |
+| parse (`--dump-ast`) | 0.13 s (4%) | 0.37 s (2%) |
+| `parseSources` phase (parse + canonical parsed-source encode/hash/receipt) | 0.41 s (13%) | 1.9 s |
+| `bindSources` phase | 2.23 s (70%) | 10.4 s |
+| `checkSources` phase | 0.41 s (13%) | 1.9 s |
+
+Inside `bindSources`, the inclusive shares of the whole process are
+`VerifyBoundModule::provide` 64%, `MaterializeModuleSkeleton::provide` 32%,
+`MaterializeOwnerBody::provide` 24%, `ModuleBindingAllocationPlanQuery::provide`
+12%, `BindModuleSkeleton::provide` 11%. The work under those frames is
+canonical identity: `ModuleKey::encode` 18%, `CrateKey::encode` 18%,
+`admit` 17%, `encodeByteString` 15%, `sha256` 15% (self `compress` 7%),
+`CompilationConfigKey::encode` 13%, `normalizeNfc` 13%,
+`CanonicalTargetSpecificationKey::encode` 11%, plus decode 10-13% and
+`CanonicalParsedModule`/`CanonicalParsedSource`/`CheckerIdentityAuthority`
+clones 9-10%. Self time is dominated by SHA-256 compression and byte-vector
+construction for the canonical buffers. The sanitizer build is 4.5x the parity
+build on the same work.
+
+**Scaling in top-level declaration count** (one module, N empty interfaces plus
+the same 3-line function, parity build):
+
+| decls | 0 | 5 | 10 | 25 | 50 | 100 | 200 | 400 |
+|---|---|---|---|---|---|---|---|---|
+| wall | 3.28 s | 3.52 s | 3.98 s | 5.68 s | 10.7 s | 28.0 s | 93.9 s | 356 s |
+
+The curve fits `t ≈ 3.3 s + 2.3 ms x n^2` within 8% at every point, i.e. a
+fixed intercept plus a quadratic term in declaration count. At n=100 the shares
+move to `CrateKey::encode` 31%, `ModuleKey::encode` 22%,
+`NamedDefinitionInventory::decodeCanonical` 18%, `encodeByteString` 17%,
+`sha256` 16%, `NamedItemProvenanceQuery::provide` 14%: per-declaration demands
+re-encode and re-decode a key that itself contains the whole module inventory.
+
+**Hypothesis test: "every module re-binds and re-checks the prelude."**
+Falsified. Adding `import core::prelude::{Copy, Linear};` to the 3-line module
+costs 3.43 s and `import core::task::{Task};` costs 3.38 s, against 3.36 s with
+no import at all: binding additional core modules is not measurable, and the
+profile contains no query for another module. The cost is a function of the
+declaration count of the module being compiled, not of the crates it imports.
+
+**Root cause.** Every query demand on the incremental layer recomputes
+canonical identity for the same inputs: it normalizes names (NFC), encodes
+`CrateKey`/`ModuleKey`/`CompilationConfigKey`/`CanonicalTargetSpecificationKey`,
+hashes the buffer, decodes the stored value, and clones the result. The number
+of demands scales with the declaration count of the module, and each encoded
+key grows with that same count, which is the quadratic term.
+
+**Candidate fixes** (all touch protected surfaces; none implemented):
+
+1. One process serves the parity sweep's three dumps per source. Change surface:
+   a CLI/driver mode that emits check + HIR + MIR from one invocation.
+   Effect: removes two of three invocations per clean source, cutting the
+   69-minute cross-check pass to roughly a third. Risk: the emitted bytes must
+   stay identical; the dumps must stay read-only after checking.
+2. Memoize canonical key encoding/hashing per (key, revision) inside the query
+   layer. Change surface: identity/query internals, the widest option.
+   Effect: attacks `CrateKey`/`ModuleKey`/`CompilationConfigKey`/target-spec encodes,
+   18-31% at every size, and the quadratic term. Risk: cache invalidation on
+   revision change and determinism of the memoized bytes.
+3. Memoize NFC normalization per identifier text, or skip it for ASCII names.
+   Change surface: identity internals; small. Effect: 8-13% of both sizes.
+   Risk: low, provided the memo key is the exact text and the result is a value.
+4. Share one decoded `NamedDefinitionInventory` per module revision instead of
+   decoding per declaration. Change surface: binder/query internals.
+   Effect: 18% at n=100. Risk: medium; the decoded view must be immutable.
+
+Evidence logs: `/tmp/w6-scope-lowering/m7/perf.data` (n=0),
+`perf100.data` (n=100), `scale.log`, `perf-heritage.log`, `perf-dispatch.log`,
+`imp0.log`/`imp1.log`/`imp2.log`.
