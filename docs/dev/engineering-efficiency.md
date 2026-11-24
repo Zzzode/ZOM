@@ -194,3 +194,28 @@ raised, not absorbed.
   embedded markers in `check-identity-architecture.py`, not only the generator
   schema and the golden `ztest`s — grep the new field name across `scripts/`
   before calling the slice done.
+
+### 2026-11 — RFC 0062 statement-position scope: parity cost decomposition
+
+- **E6 — the parity bill is a fixed per-invocation checker cost, not one heavy
+  source.** A `--record` + `--check` pair over 1213 corpus sources cost 14 min
+  51 s on the non-sanitizer build and 69 min 6 s on the sanitizer build (84 min
+  total). Measured stage costs on the sanitizer build, `compile` invocations
+  through the package runner:
+
+  | Source | `--dump-ast` | `--check` | `--dump-hir` | `--dump-mir` | `--dump-dispatch` |
+  |---|---|---|---|---|---|
+  | `15-concurrency/scope_block_pos_11` (10 lines, clean) | 0.37 s | 15.4 s | 15.1 s | 15.2 s | 15.3 s |
+  | `09-interfaces/interface_heritage_over_255_pos_33` (257 lines) | 1.0 s | 941 s | 830 s | 855 s | 813 s |
+
+  `zomc --version` is 77 ms, so the roughly 15 s every clean module pays is
+  post-parse binder/checker work that does not scale with the source: the
+  smallest clean positive costs the same as any other clean positive. The
+  parity tool runs up to three full invocations per source (`--check`, plus
+  `--dump-hir` and `--dump-mir` for clean sources), so 1213 sources x 3 x 15 s
+  / 16 workers is about 57 min of the 69 min; JSON comparison is milliseconds
+  and the process pool absorbs the scheduling wait. The heritage source adds
+  44 min of single-core time (about 4% of the pool's CPU) but sets the tail
+  because one worker holds it for three consecutive passes. Fixing the 15 s
+  fixed cost — or letting one process serve several dumps — buys back the
+  whole curve; another per-source skip rule buys back almost nothing.
