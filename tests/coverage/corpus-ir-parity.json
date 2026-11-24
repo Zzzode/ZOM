@@ -1,6 +1,6 @@
 {
   "corpusRoot": "tests/conformance/corpus",
-  "count": 1204,
+  "count": 1206,
   "irChannel": true,
   "outputs": {
     "02-lexical/bigint_suffix_neg_01.zom": {
@@ -4930,8 +4930,10 @@
       "sha256": "2199174df2ecfa0e895b13359b16fc82793c6ed288d9b697451fc6a3d46f6eac"
     },
     "15-concurrency/scope_block_pos_11.zom": {
-      "exitCode": 1,
-      "sha256": "d70126466093b3bbde3e97ece8deb640bbc7c5b5bc1006d70b22982af566bb0e"
+      "exitCode": 0,
+      "hirSha256": "591853ca9bd7da72a2e5d3752c26893bd35dc0979259af79ff7b141fef6b7bab",
+      "mirSha256": "caf2876af5e6b5d0e5ab10a902b5debfda33b759f6237069e1d2e544d5066a1b",
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
     },
     "15-concurrency/scope_body_type_mismatch_neg_14.zom": {
       "exitCode": 1,
@@ -4945,9 +4947,19 @@
       "exitCode": 1,
       "sha256": "e286ecf2492bd2de2cb86ac8b6419dec15b9d3037d030859a4835aebf2431c42"
     },
+    "15-concurrency/scope_literal_value_pos_12.zom": {
+      "exitCode": 0,
+      "hirSha256": "f843920ccc3ef1e6da918bd6eda883fc36ccf072a51e25fd2e1b457efa439548",
+      "mirSha256": "f3b856c23f0f110518158fbab8a9634c80bf7b14b1509f39fc0fe95129ee28ad",
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
     "15-concurrency/scope_value_annotation_neg_16.zom": {
       "exitCode": 1,
       "sha256": "c381e9a189e38735679904b77f9e6aff813ccd0441862fc72e928c4dc18f2c23"
+    },
+    "15-concurrency/scope_value_unsupported_neg_19.zom": {
+      "exitCode": 1,
+      "sha256": "2edd6a8b5778a957765f2f5fe5193a57c499cd7b0c0972460e9b90348e229657"
     },
     "15-concurrency/spawn_block_pos_01.zom": {
       "exitCode": 1,
