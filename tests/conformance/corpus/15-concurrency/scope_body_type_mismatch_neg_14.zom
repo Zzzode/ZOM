@@ -1,0 +1,10 @@
+// RFC 0062 scope body analysis: the surface gate admits a scope expression, so
+// the checker analyses its block and reports the ordinary type mismatch inside
+// it. Before the admission fix this module was rejected as a whole with
+// ZOM4098 at the surface gate and the mismatch was never reported.
+fn main() {
+    let v = scope {
+        let bad: i64 = true;
+        bad
+    };
+}

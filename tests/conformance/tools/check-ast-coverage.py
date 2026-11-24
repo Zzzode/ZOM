@@ -116,6 +116,7 @@ ALLOWED_AST_WITHOUT_GRAMMAR_CHECKS = {
     # acceptance and every scope source currently stops at the HIR capability
     # drain ZOM4098. The grammar entry lands with the checking slice.
     Path("15-concurrency/scope_block_pos_11.check"),
+    Path("15-concurrency/scope_body_type_mismatch_neg_14.check"),
 }
 
 

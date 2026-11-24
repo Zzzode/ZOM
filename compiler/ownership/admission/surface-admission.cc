@@ -118,6 +118,11 @@ bool isAdmittedCallFormSpawn(const ast::Tree& tree, const ast::Node& spawn) {
 bool isAdmittedExpressionStatement(const ast::Tree& tree, const ast::Node& statement) {
   const ast::NodeId expression(statement.payload.words[ast::kExpressionStatementExpressionWord]);
   if (!tree.contains(expression)) { return false; }
+  // RFC 0062: a `scope` expression statement is admitted structurally. Its
+  // body block is validated by the checker (which types it as a nested
+  // statement scope) and lowered by a later slice, so the surface gate must not
+  // reject the whole module and hide every other diagnostic for it.
+  if (tree.node(expression).kind == ast::SyntaxKind::ScopeExpression) return true;
   if (tree.node(expression).kind == ast::SyntaxKind::SpawnExpression) return true;
   // A standalone receiver method call statement whose result is discarded (a
   // unit-returning effect call). Callee shape and argument type matching are
@@ -1163,6 +1168,12 @@ SurfaceAdmissionResult SurfaceAdmissionBuilder::admit(
       return;
     }
     if (syntax.kind == ast::SyntaxKind::UnsafeBlockExpr) return;
+    // A `scope` expression is admitted as a unit: its body is a nested
+    // statement scope, so the trailing expression is the block's value rather
+    // than a standalone expression statement, and the inner statements are
+    // checked by the checker and lowered by a later slice. Matches the unsafe
+    // block skip above.
+    if (syntax.kind == ast::SyntaxKind::ScopeExpression) return;
     // A labeled statement wrapping an admitted loop: traverse into the loop
     // (which has its own body-skip suppression) and skip the label node.
     if (syntax.kind == ast::SyntaxKind::LabeledStatement) {

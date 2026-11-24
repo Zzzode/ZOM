@@ -230,11 +230,16 @@ shape is shared with `SpawnBlockStatement`.
 
 ### 15.7.3 Implemented Semantics
 
-The parser accepts the form and publishes the node. Type checking of the scope
-value, the child-join obligation, IR lowering, and runtime scope semantics are
-not implemented yet, so a scope expression currently reaches the checker's
-unsupported-expression drain and is rejected there with `ZOM4098`. No phase
-may interpret a scope as concurrency semantics before those stages land.
+The parser accepts the form and publishes the node. The surface admission gate
+admits the expression, so the checker analyses the enclosing function instead of
+rejecting the whole module: diagnostics inside the block, including an ordinary
+type mismatch such as `let bad: i64 = true;`, are reported normally.
+
+Still not implemented: the scope value type (the trailing expression, or unit),
+the child-join obligation, IR lowering, and runtime scope semantics. A scope
+whose body has no checker error therefore reaches the HIR capability drain and
+is rejected with `ZOM4099`. No phase may interpret a scope as concurrency
+semantics before those stages land.
 
 ## 15.8 Conformance
 
