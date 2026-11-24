@@ -803,3 +803,99 @@ its meaning, message, and fixtures are untouched. RFC 0065 claims
 `ZOM4173-ZOM4181`, which collided with `ZOM4173 ThreadDirectedSignalUnsupported`;
 a whole-tree scan of every `ZOM41xx` claim caught it before the gate run, and the
 block shifted by one.
+
+### Slice 5l: IR parity snapshot refreshed (2026-11-24)
+
+The snapshot was last recorded at 1200 keys in slice 5a. Slices 5f, 5g, and 5i
+added four corpus sources, and `diff_snapshots` treats a source present in the
+build but absent from the snapshot as `added in new build`, so the parity gate
+was failing for a reason unrelated to compiler output. The refresh is therefore
+required, and the delta separates the corpus growth from any behaviour change.
+
+Recording, `python3 -I scripts/check-ir-parity.py --record --ir
+--zomc build-parity/bin/zomc --snapshot tests/coverage/corpus-ir-parity.json
+--jobs 16`: `PARITY_RECORD_RC=0`, 1204 sources.
+
+Delta against the previous snapshot, compared key by key offline:
+
+| Class | Count |
+|---|---|
+| Added keys | 4 (`scope_body_type_mismatch_neg_14`, `scope_value_annotation_neg_16`, `scope_child_not_joined_neg_17`, `scope_child_joined_pos_18`) |
+| Removed keys | 0 |
+| Retained keys with a changed `exitCode` | 0 |
+| Retained keys with a changed `hirSha256` or `mirSha256` | 0 |
+| Retained keys with a changed process `sha256` | 1, `15-concurrency/scope_block_pos_11.zom` |
+
+The one changed retained key is the intended effect of slice 5d: that source
+moved from the surface rejection `ZOM4098` to the HIR capability drain
+`ZOM4099`, with `exitCode` still 1 and no IR channel because the module is
+rejected before IR publication. Slice 5d predicted exactly this and nothing
+else.
+
+Cross-build verification, `python3 -I scripts/check-ir-parity.py --check --ir
+--zomc build-sanitizer/bin/zomc --snapshot tests/coverage/corpus-ir-parity.json
+--jobs 16`: `PARITY_FINAL_RC=0`, "corpus parity check passed (1204 sources
+byte-parallel)", 3600 s wall clock. The run happened twice, once before and once
+after the `ZOM4183` registration of slice 5m, and both times the sanitizer build
+reproduced the recorded snapshot byte for byte, which is the evidence that
+adding an unemitted registry row changes no emitted output.
+
+Two sources dominate the wall clock on both runs:
+`09-interfaces/interface_heritage_over_255_pos_33.zom` takes about ten minutes
+per sanitizer build. That is the known quadratic heritage cost, not a hang.
+
+### Slice 5m: ZOM4099 name conflict resolved as ZOM4183 (2026-11-24)
+
+An audit of every `ZOM4xxx` allocation in `docs/rfc/*.md`, using
+`ZOM(4\d{3})\s+([A-Z][A-Za-z]{6,})` and counting only assignment-shaped
+occurrences, found 136 occurrences and one remaining conflict after the D-476
+renumbering: `ZOM4099` was written as both `FunctionBodySemanticsUnavailable`
+(the registry and the compiler) and `CopyImplConflictsWithLogicalDrop` (RFC 0005
+line 1327, RFC 0015 lines 1212 and 1240, RFC 0024 line 439).
+
+Per D-476 the registry wins, and a landed code keeps its number. `ZOM4099` is
+landed and emitted with the function-body meaning, so the planned
+`Copy`/deinitializer rejection moved to the first number above every existing
+claim. RFC 0065 claims `ZOM4161-ZOM4168`, `ZOM4171`, `ZOM4172`, and `ZOM4173`,
+RFC 0063 claims `ZOM4169`, and RFC 0064 now claims `ZOM4174-ZOM4182`, so the
+allocation is `ZOM4183`.
+
+Changes:
+
+- `compiler/diagnostics/defs/diagnostics-checker.def` registers
+  `DIAG(4183, CopyImplConflictsWithLogicalDrop, kError, "A type with a
+  deinitializer cannot implement Copy", 0)` with a comment stating why the
+  number is what it is and a `Tracking:` line pointing at the RFC 0024 record.
+- `tests/coverage/diagnostic-reservations.json` reserves the name, so the
+  coverage gate counts it as reserved rather than emitted.
+- RFC 0005, RFC 0015, and RFC 0024 replace every occurrence, not only the
+  name-adjacent ones: 23 bare-code references in RFC 0015 and RFC 0024 also
+  meant this rule. Two sentences that justified the number as "following the
+  `ZOM4096-ZOM4098` range" were rewritten, because that justification is now
+  false.
+- Each RFC's status history records that `ZOM4099` is actually
+  `FunctionBodySemanticsUnavailable`, and RFC 0015's history states that its
+  earlier row's `ZOM4099` referred to this same rule.
+
+The diagnostic contract is unchanged: severity error, `Signature` stage,
+`SignatureClassification` producer, the same message, zero arguments, no notes,
+`None` recovery, the same primary node and span, and the same suppression order
+relative to `ZOM4091`, `ZOM4092`, and marker conflicts.
+
+Gates after the change, on the rebuilt `sanitizer` and parity builds:
+
+| Gate | Result |
+|---|---|
+| `check-diagnostic-coverage.py --check` | 262 defined, 225 emitted, 37 tracked reservations |
+| `check-checker-architecture.py --check` | single canonical production rail |
+| `check-english-only.py --check` | passed, 6264 candidates |
+| `check-format.py` | all changed files formatted correctly |
+| `run-repo-lint.sh` | `REPOLINT_RC=0`, 42 checks |
+| Full suite | `ctest --preset default -j 12` → 326/326, `CTEST_EXIT=0`, 1629.68 s |
+| Directed subset | 37/37, `DIRECTED_EXIT=0`, 882.73 s |
+| Parity cross-build | `PARITY_FINAL_RC=0`, 1204 sources byte-parallel |
+| RFC audit re-run | 0 conflicts |
+
+`ZOM4099` still prints "this function body uses a construct the compiler cannot
+generate code for yet" under both builds, and no source emits `ZOM4183` until
+its emitting slice lands.
