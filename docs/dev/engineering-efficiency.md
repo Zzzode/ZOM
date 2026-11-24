@@ -302,3 +302,76 @@ key grows with that same count, which is the quadratic term.
 Evidence logs: `/tmp/w6-scope-lowering/m7/perf.data` (n=0),
 `perf100.data` (n=100), `scale.log`, `perf-heritage.log`, `perf-dispatch.log`,
 `imp0.log`/`imp1.log`/`imp2.log`.
+
+### 2026-11 — canonical identity encode caching and NFC ASCII fast path
+
+Approved fix 2 + 3 of the attribution above, landed as one change. No key
+composition, dump content, or diagnostic changed; only the identity/query
+encode path.
+
+**What changed.**
+
+1. `CrateKey` and `ModuleKey` cache their canonical bytes: `encodedBytes()`
+   encodes once per key object and returns the cached buffer, and `encode()`
+   returns an owning copy of it. A key is immutable and its encoding is a pure
+   function of its fields, so a changed revision is a different key object and
+   can never observe a stale entry. The `sameModule`/`belongsTo` helpers compare
+   `encodedBytes()` instead of materializing a fresh owning copy per comparison.
+2. `normalizeNfcImpl` answers pure-ASCII input directly. Every ASCII code point
+   is a starter with combining class zero and no canonical decomposition, so
+   NFC is the identity on ASCII and the decomposition, reordering, and
+   composition passes are skipped. That is where the 8-13% `normalizeNfc` share
+   went: the hot inputs are target component names such as `x86_64`, `linux`,
+   and `gnu`, re-normalized about a hundred thousand times per compile.
+
+**Encode calls, 3-line module, temporary counters (saved patch, not
+committed).** `ModuleKey::encode()` 107,271 to 19,654; `ModuleKey::encode()`
+nested 123,498 to 36,346; `CrateKey::encode()` nested 170,327 to 80,433;
+`CrateKey::encode()` 13,129 to 10,224. `normalizeNfc` stays at about 115,000
+calls but each is now an ASCII scan.
+
+**Byte identity.** The fixed canonical codec vector tests for `CrateKey`,
+`ModuleKey`, and `SourceFileKey` assert exact encoded bytes and pass unchanged.
+The temporary counter dump also printed the SHA-256 of the first 40 encoded
+`CrateKey`/`ModuleKey` byte arrays per site: the distinct set is nine keys with
+identical digests and identical lengths before and after
+(`/tmp/w6-scope-lowering/m7/kd-before-set.txt` vs `kd-after-set.txt`).
+Full-corpus `check-ir-parity.py --check --ir --zomc build-sanitizer/bin/zomc`
+against the pre-change snapshot is recorded with the change.
+
+**Scaling, eight points, same fixtures, parity build.**
+
+| decls | 0 | 5 | 10 | 25 | 50 | 100 | 200 | 400 |
+|---|---|---|---|---|---|---|---|---|
+| before | 3.28 s | 3.52 s | 3.98 s | 5.68 s | 10.7 s | 28.0 s | 93.9 s | 356 s |
+| after | 2.69 s | 2.65 s | 2.95 s | 4.31 s | 8.06 s | 21.1 s | 71.3 s | 268 s |
+
+Fitting `t = a + b n + c n^2` over the 0/200/400 points: the intercept falls
+from 3.28 s to 2.69 s, the quadratic coefficient from 2.15 ms to 1.60 ms, and
+the linear coefficient is unchanged (23 ms per declaration). The shape stays
+quadratic: the change removes repeated encoding of the same key *object*, while
+the verification path still rebuilds keys per declaration, so each new object
+still pays one encode. Ratios are unchanged (`t(100)/t(25)` is 4.9 before and
+after), which is why a time-ratio guard cannot catch a constant-factor
+regression of this work.
+
+Sanitizer build, 3-line module: 15.4 s to 10.9 s.
+
+**Invalidation evidence.** `key/source-key-test.cc` and `key/crate-key-test.cc`
+pin the contract: a repeat request returns the same buffer; an owning `encode()`
+copy does not alias the cache, so mutating the copy leaves the cached bytes
+intact; a clone re-encodes to the same bytes from a different buffer; and a
+different key keeps its own bytes while the first key's cache is unchanged.
+
+**Not done.** Fix 4 (one decoded `NamedDefinitionInventory` per module
+revision) is untouched. The residual quadratic term is the per-declaration
+verification that rebuilds keys, so the next measurement should decide between
+sharing the decoded inventory and making the comparison structural instead of
+byte-based.
+
+**Proposed regression guard (needs approval, not wired).** A time-ratio CI
+assertion cannot catch a constant-factor regression here, so the proposal is
+count-based: a debug-only encode-miss counter owned by the `CompilerSession`,
+surfaced through a stable `zomc compile --dump-encode-stats` flag, asserted by a
+CTest case that compiles a fixed fixture and bounds misses per declaration. The
+deterministic part already landed is the unit-test contract above.
