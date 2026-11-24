@@ -240,10 +240,21 @@ The value of a scope expression is its block's trailing expression type, and
 disagrees with the binding annotation is an ordinary type mismatch reported at
 the scope.
 
-Still not implemented: the child-join obligation, IR lowering, and runtime scope
-semantics. A scope whose body has no checker error therefore reaches the HIR
-capability drain and is rejected with `ZOM4099`. No phase may interpret a scope
-as concurrency semantics before those stages land.
+A task spawned inside a scope block must be joined inside that block. The
+checker counts joins of the handle in straight-line scope code and reports
+`ZOM4157` at the handle when the count is not exactly one, and at the escaping
+reference when the handle is read outside the scope or across a `return`, struct
+literal, object literal, assignment, or call. The obligation is lexical, derived
+from the AST parent chain and the binder's handle inventory, so no checker region
+is consulted. Until a scope registry exists that can join the remaining children
+at scope exit, the checker requires the explicit join inside the scope; this is
+stricter than the final rule, which rejects only a handle that escapes the scope
+without entering the registry.
+
+Still not implemented: IR lowering and runtime scope semantics. A scope whose
+body has no checker error therefore reaches the HIR capability drain and is
+rejected with `ZOM4099`. No phase may interpret a scope as concurrency semantics
+before those stages land.
 
 ## 15.8 Conformance
 
@@ -271,4 +282,8 @@ The conformance corpus, unit tests, and integration fixtures cover:
   asserted by the runtime integration tests; and
 - block and expression spawn bodies and modifier AST retention in the grammar
   runner, and bare and `until` suspend statements and the reserved
-  `async`/`await` forms.
+  `async`/`await` forms; and
+- the scope form in the grammar runner and the AST runner, the scope body typed
+  as a nested statement scope, the scope value taken from the block's trailing
+  expression, and the child-join obligation in both the satisfied and the
+  unjoined shape.
