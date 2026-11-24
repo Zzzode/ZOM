@@ -75,6 +75,16 @@ items named in the implementation handoff are the first four rows.
 | `ir-backend` | 2 MAJOR: false invariant-versus-incident dichotomy; path-sensitive verifier demanded | FIXED in the rewrite: checker publishes, builder gates through `CapabilityRejected` 0x01 -> ZOM4095, verifier cross-checks locally; no path-sensitive analysis invented. |
 | `runtime-memory` | 1 MAJOR: unsafe positive marker impl had no expressible syntax | FIXED after the reviewer withdrew the premise (the parser already accepts `unsafe impl`, `declaration-parser.cc`, `ZOM4091`); the RFC now spells the form and the empty raw-pointer set. |
 
+### Checkable follow-ups
+
+- [ ] When the capability gate can lower a scope (slice 5 checking plus lowering),
+  delete the `15-concurrency/scope_block_pos_11.check` entry from
+  `ALLOWED_AST_WITHOUT_GRAMMAR_CHECKS` in
+  `tests/conformance/tools/check-ast-coverage.py` and add the grammar
+  expectation `tests/conformance/expectations/grammar/15-concurrency/scope_block_pos_11.yml`.
+  Reverse verification recorded 2026-11-24: removing the entry makes the gate
+  fail with exactly that one case, so the exemption masks nothing else.
+
 ### Non-blocking follow-ups carried from review
 
 - `concurrency` Round-3 MINOR/LOW: double-join-on-view receiver semantics, step
@@ -431,3 +441,27 @@ Cross-build verification: the refreshed snapshot, recorded by the
 non-sanitizer binary, reproduces byte-parallel under the sanitizer binary that
 `tests/coverage` gates use (`PARITY_RC=0`, 1200 sources, 3486 s; the wall clock
 includes concurrent local builds that shared the host).
+
+A one-line experiment confirmed that expression-kind membership is not the only
+gate: adding `ScopeExpression` to `isExpression`, rebuilding, and re-running the
+three probes changed nothing. The requirement pipeline still publishes no
+`NodeType` or `Spawn` requirement for anything inside a scope body, so the
+checker pre-passes never see a scope child. The experiment was reverted; the
+missing piece is descent plus statement typing, not a membership entry.
+
+The AST coverage gate needs one explicit exemption for the same reason: the
+grammar runner requires full-frontend acceptance, and every scope source stops
+at the HIR drain. The exemption is reversible and was reverse-verified on
+2026-11-24 by deleting the entry and re-running the gate:
+
+```bash
+python3 -I tests/conformance/tools/check-ast-coverage.py   # entry removed
+# AST conformance coverage check failed.
+# AST checks without grammar expectation or explicit allowlist (1):
+#   - 15-concurrency/scope_block_pos_11.check      (exit 1)
+```
+
+Exactly one case fails, so the exemption covers nothing else. With the entry
+restored the gate reports 1200 corpus inputs, 1204 AST expectations, 1122
+grammar verdicts, 81 explicit AST-only checks, and 4 explicit extras. The
+removal checklist item lives under "Checkable follow-ups".
