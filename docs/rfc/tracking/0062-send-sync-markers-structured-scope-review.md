@@ -597,59 +597,42 @@ channel of `15-concurrency/scope_block_pos_11.zom` changes from `ZOM4098` to
 `ZOM4099` because a body with no checker error now reaches the HIR drain. Every
 other key keeps its recorded channel; no source without `scope` changes
 behaviour.
+### Slice 5f: scope body typed with a unit value (2026-11-24)
 
-### Slice 5f: scope value type attempt hit a checker ICE (2026-11-24)
+A scope body is now a nested statement scope. `ScopeExpression` joins the
+expression classification, is classified as its own value production
+(`BodyProductionKind::ScopeValue`), and carries a `NodeType` requirement, so the
+checker types the block's statements and reports ordinary diagnostics inside it.
 
-The next change after the admission slice is the scope value type: classify
-`ScopeExpression` as a value production (`BodyProductionKind::ScopeValue`), add
-it to `isExpression` so the node gets a `NodeType` requirement, and type it from
-the block's trailing expression, or unit, in a reverse-order loop that mirrors
-the unsafe-block loop.
+Step 1 value rule: the scope value is unit. The tail-expression value is the next
+step and is deliberately not implemented here.
 
-That attempt builds but fails at run time with a checker-phase internal incident
-(`incident: 5e7b22d0356dcf86536294f234ff085e`, the same fingerprint for every
-scope source tried, including `15-concurrency/scope_block_pos_11.zom`). The
-change was reverted, so the tree keeps the admission slice and its green gates.
+The situs of the earlier internal compiler error is the production-site stage
+loop. Its fallback branch hands every site whose type is not yet produced to the
+scalar-literal emitter, and that emitter rejects a node kind it does not handle
+with a Body-stage `MissingRequiredFact` invariant (incident
+`5e7b22d0356dcf86536294f234ff085e`). Producing the scope's unit type inside that
+same loop, in a dedicated `ScopeValue` branch, keeps the emitter away from the
+scope node and removes the incident. Producing it afterwards, in a separate
+reverse-order loop, is what failed: the stage loop had already reached the site.
 
-Two candidate causes, in order of likelihood:
+Probes, run as
+`python3 -I tests/tools/run-zomc-package.py --zomc <binary> compile --check <file>`,
+with `build-parity/bin/zomc` and `build-sanitizer/bin/zomc` agreeing:
 
-1. The `NodeType` requirement for the scope node and the fact produced by the
-   new loop disagree on the checked-node key, so the fact-count gate reports a
-   missing or additional fact. The key is built from
-   `(kind, schemaPreorder, span)` in the requirement walk and reused verbatim as
-   `site.key` by the loop, so the mismatch would come from the scope node being
-   visited twice or skipped by one of the two walks.
-2. The block's trailing `x` is not the last `StatementListItem` after the
-   binder rewrites the block, so the loop takes the unit branch for a source
-   that has a trailing expression, and a later consumer rejects the fact.
+| Probe | Before | After |
+|---|---|---|
+| `15-concurrency/scope_block_pos_11.zom` | incident | `ZOM4099`, rc=1 |
+| `let v: bool = scope { let x: i64 = 1; x };` | incident | `ZOM4009`, expected bool, got unit, rc=1 |
+| `let v: i64 = scope { let x: i64 = 1; };` | incident | `ZOM4009`, expected i64, got unit, rc=1 |
+| `15-concurrency/scope_body_type_mismatch_neg_14.zom` | `ZOM4009` | unchanged |
+| `let v = scope { let bad: i64 = true; bad };` | `ZOM4009` | unchanged |
 
-A third attempt tested the first candidate mechanism directly:
-`addOperatorRequirements` returns `false` for every kind it does not handle, and
-the requirement walk turns that `false` into an `InvalidFact` invariant, so the
-scope kind now returns `true` there (it carries no operator). The incident
-survives, so that was not the cause; the change was reverted again.
+Regression: the directed subset
+`ctest --preset default -R "ownership|surface|conformance-ast|conformance-grammar|conformance-diagnostics"`
+passes 37/37 (`DIRECTED_EXIT=0`) on the sanitizer tree.
 
-Next step: dump the incident descriptor with the temporary instrumentation used
-in slice 5e (a debug print of the requirement group, the checked-node key, and
-the produced fact key for the scope node), decide between a requirement/fact key
-mismatch and a consumer that rejects the fact, and only then re-land the value
-typing with a regression case that asserts the value type through an annotated
-binding (`let v: bool = scope { ... x };` must report `ZOM4009` with
-`expected bool, got i64`).
-
-Gate evidence for the admission slice: `ctest --preset default -R
-"ownership|surface|conformance-ast|conformance-grammar|conformance-diagnostics"`
-reports 37/37 passed (`DIRECTED_CTEST_EXIT=0`, 746 s), and the confirmation run of
-`conformance-ast` plus `conformance-diagnostics` after adding the new corpus case
-reports `LIT_CONFIRM_EXIT=0` (752 s). The new diagnostics case was first verified
-with the same command the lit runner uses plus `tests/tools/filecheck.py`, then
-through the suite.
-
-A fourth attempt instrumented `rejectInvariant` (the body checker's single
-invariant choke point) and re-applied the value typing: no debug line printed
-before the incident, so the rejection does not come from the body checker's own
-invariant helper. It comes from the checked-facts layer that consumes the
-produced facts, which narrows the next step to `checked-facts.cc`: verify
-whether the scope node's `NodeType` requirement and the produced entry are
-compared there, and what the verifier requires of a fact on a node whose kind is
-neither a literal nor a registered operator. The change was reverted again.
+Next step for the value rule: replace the unit branch with the block's trailing
+expression type (unit when the block has no trailing expression), and add a case
+`let v: bool = scope { let x: i64 = 1; x };` that must report `ZOM4009` with
+`expected bool, got i64`.
