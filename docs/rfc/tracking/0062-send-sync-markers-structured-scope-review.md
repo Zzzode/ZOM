@@ -531,3 +531,25 @@ Next steps for the vertical slice, in order:
 3. Only then add scope body typing: classify `ScopeExpression` as a production,
    type its block as a nested statement scope, and take the value from the
    trailing expression or unit.
+
+The suppression has a code location. The annotated-local conformance loop
+(`compiler/checker/body/body-checker.cc`, the loop that compares
+`ownerLocalInitializerDeclaredType` against the initializer's node type) emits
+the mismatch only through `ZC_IF_SOME(initializerSite, initializerProductionSite)`
+and silently `continue`s when the initializer has no production site:
+
+```cpp
+const auto initializerProductionSite =
+    productionSite(input.requirements.impl->productionSiteValues.asPtr(), initializer);
+ZC_IF_SOME(owner, ...) { ZC_IF_SOME(ownerOrdinal, ...) {
+  ZC_IF_SOME(initializerSite, initializerProductionSite) {
+    return attachRecoveryLedger(rejectTypeMismatch(initializerSite, ownerOrdinal, ...));
+  }}}
+```
+
+So the module reports success because the diagnostic is dropped at a silent
+skip, not because the type comparison failed. A `scope` anywhere in the module
+makes the initializer lack a production site; a bare block does not. The next
+change is therefore to find why the production-site set loses entries when a
+`ScopeExpression` is present, restore them, and then give `ScopeExpression` its
+own production so its block is typed as a nested statement scope.
