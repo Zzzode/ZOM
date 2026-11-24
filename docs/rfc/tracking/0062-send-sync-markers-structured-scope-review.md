@@ -374,3 +374,44 @@ and one added key, `15-concurrency/scope_block_pos_11.zom`.
 
 Recording used the non-sanitizer binary named above (858 s, 1200 sources); the
 committed snapshot is `tests/coverage/corpus-ir-parity.json`.
+
+### Slice 5c checker wall (2026-11-24)
+
+The checker treats a `scope` body as opaque, so no scope obligation can fire
+before statement typing reaches the block. Three probes against the
+non-sanitizer binary show the same cause from three directions:
+
+| Probe | Result |
+|---|---|
+| `scope { let x: i64 = true; }` | only the HIR drain `ZOM4098`; no `ZOM4009` |
+| `scope { let task = spawn compute(true); }` with a non-i64 entry | only `ZOM4098`; the RFC 0060 whitelist never runs |
+| `scope { let task = spawn compute(21); }` | only `ZOM4098`; no join-once obligation |
+
+The mechanism is location-specific. `isExpression`
+(`compiler/checker/body/body-checker.cc`) enumerates the expression kinds that
+produce node requirements and does not list `ScopeExpression`, so the body
+produces no requirements: no node types, no `Spawn` requirement, and therefore
+no join-once handle (that analysis keys on the typed handle local). The same
+absence explains why the join obligation cannot be re-derived structurally: the
+whitelist itself is driven by the `Spawn` requirement group, and duplicating its
+admission logic in a new AST walk would put a second admission rail beside the
+one the IR contract requires the builder to consume.
+
+A prototype of the scope-child analysis was implemented, built, and probed
+during this slice; it stayed inert for exactly this reason, and it was reverted
+rather than landed as unreachable code.
+
+Two paths forward, both feature-sized:
+
+- **Option A: type scope bodies in the checker.** Add `ScopeExpression` to the
+  expression classification, walk the body block as a nested statement scope,
+  and thread the block's value (the trailing expression, or unit). Every
+  existing checker mechanism then applies inside the scope unchanged: the
+  whitelist, the join-once handle tracking, and the marker proofs, so `ZOM4157`
+  becomes enforceable with RFC semantics and the rest of slices 2 and 4 unblock.
+  Cost is the nested-statement typing mechanism, which lives only in
+  `body-checker.cc` and needs its own test ladder; it changes no existing
+  source because no corpus source contains `scope`.
+- **Option B: keep scope bodies opaque.** `ZOM4157` stays reserved, slice 5
+  stays blocked, and the syntax landed in slice 5a remains parse-only. No new
+  mechanism, no drift, but the RFC's join obligation stays unimplemented.
