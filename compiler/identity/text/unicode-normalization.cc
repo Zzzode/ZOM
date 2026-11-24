@@ -14,9 +14,9 @@
 
 #include "compiler/identity/text/unicode-normalization.h"
 
+#include "compiler/identity/text/unicode-normalization-data.h"
 #include "zc/core/encoding.h"
 #include "zc/core/vector.h"
-#include "compiler/identity/text/unicode-normalization-data.h"
 
 namespace zomlang::compiler::identity {
 namespace {
@@ -203,6 +203,22 @@ zc::Vector<char32_t> composeCanonical(zc::Maybe<zc::MemoryResource&> resource,
 
 zc::Maybe<zc::String> normalizeNfcImpl(zc::Maybe<zc::MemoryResource&> resource,
                                        zc::StringPtr input) {
+  // NFC leaves ASCII unchanged: every ASCII code point is a starter with
+  // combining class zero and no canonical decomposition. Answering ASCII input
+  // directly skips the decomposition, reordering, and composition passes.
+  bool ascii = true;
+  for (const char value : input) {
+    if (static_cast<unsigned char>(value) >= 0x80) {
+      ascii = false;
+      break;
+    }
+  }
+  if (ascii) {
+    if (resource != zc::none) {
+      return zc::resourceHeapString(ZC_ASSERT_NONNULL(resource), input.cStr(), input.size());
+    }
+    return zc::heapString(input);
+  }
   auto decoded = [&] {
     ZC_IF_SOME(value, resource) { return zc::encodeUtf32(value, input); }
     return zc::encodeUtf32(input);
@@ -254,8 +270,9 @@ zc::Maybe<zc::String> fullCaseFold(zc::StringPtr input) {
       const auto values =
           UNICODE_CASE_FOLD_SCALARS.slice(entry.offset, entry.offset + entry.length);
       for (uint32_t value : values) { folded.add(static_cast<char32_t>(value)); }
+    } else {
+      folded.add(codePoint);
     }
-    else { folded.add(codePoint); }
   }
   auto encoded = zc::decodeUtf32(folded.asPtr());
   if (encoded == zc::none) { return zc::none; }

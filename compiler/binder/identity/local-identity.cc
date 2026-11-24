@@ -5,9 +5,9 @@
 
 #include "compiler/binder/identity/local-identity.h"
 
-#include "zc/core/one-of.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
+#include "zc/core/one-of.h"
 
 namespace zomlang::compiler::binder {
 namespace {
@@ -280,8 +280,8 @@ bool StableBodyOwnerKey::operator==(const StableBodyOwnerKey& other) const {
     return impl->owner.get<identity::DefinitionKey>() ==
            other.impl->owner.get<identity::DefinitionKey>();
   }
-  return impl->owner.get<identity::ModuleKey>().encode().asPtr() ==
-         other.impl->owner.get<identity::ModuleKey>().encode().asPtr();
+  return impl->owner.get<identity::ModuleKey>().encodedBytes() ==
+         other.impl->owner.get<identity::ModuleKey>().encodedBytes();
 }
 
 OwnerLocalBindingKey::OwnerLocalBindingKey(

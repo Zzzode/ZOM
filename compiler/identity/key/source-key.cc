@@ -223,9 +223,7 @@ bool SourceFileKey::sameAs(const SourceFileKey& other) const {
 }
 
 bool SourceFileKey::belongsTo(const CrateKey& crate) const {
-  auto owner = crateValue.encode();
-  auto candidate = crate.encode();
-  return owner.asPtr() == candidate.asPtr();
+  return crateValue.encodedBytes() == crate.encodedBytes();
 }
 
 void SourceFileKey::encode(CanonicalEncoder& encoder) const {
@@ -311,10 +309,15 @@ void ModuleKey::encode(CanonicalEncoder& encoder) const {
   for (const auto& segment : pathValue) { segment.encode(encoder); }
 }
 
-zc::Array<uint8_t> ModuleKey::encode() const {
-  CanonicalEncoder encoder;
-  encode(encoder);
-  return encoder.finish();
+zc::ArrayPtr<const uint8_t> ModuleKey::encodedBytes() const {
+  if (encodedBytesCache == zc::none) {
+    CanonicalEncoder encoder;
+    encode(encoder);
+    encodedBytesCache = encoder.finish();
+  }
+  return ZC_ASSERT_NONNULL(encodedBytesCache).asPtr();
 }
+
+zc::Array<uint8_t> ModuleKey::encode() const { return zc::heapArray(encodedBytes()); }
 
 }  // namespace zomlang::compiler::identity
