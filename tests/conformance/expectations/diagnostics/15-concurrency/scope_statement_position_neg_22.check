@@ -1,0 +1,11 @@
+// RUN: cd %corpus && ! %zomc compile --check 15-concurrency/scope_statement_position_neg_22.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0062 scope lowering: a scope in statement position has no lowered form
+// until the scope task registry lands. The enclosing body is rejected at the
+// capability boundary and the scope is never treated as a plain block, so the
+// rejection is the capability code rather than an internal incident.
+
+// CHECK-LITERAL: Error [ZOM4099]: this function body uses a construct the compiler cannot generate code for yet
+// CHECK-LITERAL: 1 error generated.
+// CHECK-NOT: internal compiler error

@@ -703,6 +703,13 @@ zc::Maybe<identity::SemanticTypeId> taskJoinInitializerType(
     const BodyCheckingInput& input, ast::NodeId callNode,
     zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes);
 
+/// \brief Resolves the type a scope expression produces without reading the
+/// scope's own node-type fact. Defined after ownerLocalReferenceType because it
+/// recurses through it for an identifier-valued scope.
+zc::Maybe<identity::SemanticTypeId> scopeValueType(
+    const BodyCheckingInput& input, ast::NodeId scopeNode,
+    zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes);
+
 zc::Maybe<identity::SemanticTypeId> ownerLocalReferenceType(
     const BodyCheckingInput& input, ast::NodeId node,
     zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes) {
@@ -762,6 +769,12 @@ zc::Maybe<identity::SemanticTypeId> ownerLocalReferenceType(
       if (tree.contains(initializerNode) &&
           tree.node(initializerNode).kind == ast::SyntaxKind::BinaryExpr) {
         return unannotatedBinaryInitializerType(input, initializerNode, nodeTypes, 0);
+      }
+      // A scope initializer's local has the type the scope produces, which the
+      // scope's own production arm resolves the same way.
+      if (tree.contains(initializerNode) &&
+          tree.node(initializerNode).kind == ast::SyntaxKind::ScopeExpression) {
+        return scopeValueType(input, initializerNode, nodeTypes);
       }
       // A concrete method-call initializer (`let a = receiver.method(..)`)
       // produces its NodeType fact at the method-call production stage, which
@@ -849,6 +862,61 @@ zc::Maybe<identity::SemanticTypeId> ownerLocalReferenceType(
   return zc::none;
 }
 
+/// \brief Resolves the type a scope expression produces without reading the
+/// scope's own node-type fact: unit when the block has no trailing expression,
+/// otherwise the trailing expression's type. The tail's own site may run after
+/// the scope, so a missing fact is resolved structurally from the same leaves
+/// the reference and binary productions use; those productions independently
+/// recompute and verify the same type, so the two agree. Returns none when the
+/// trailing expression's type cannot be resolved at all, which leaves the
+/// consumer unproduced and drains at the capability boundary rather than
+/// silently typing the scope as unit.
+zc::Maybe<identity::SemanticTypeId> scopeValueType(
+    const BodyCheckingInput& input, ast::NodeId scopeNode,
+    zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes) {
+  const auto& tree = input.boundModule.tree();
+  if (!tree.contains(scopeNode) || tree.node(scopeNode).kind != ast::SyntaxKind::ScopeExpression) {
+    return zc::none;
+  }
+  const ast::NodeId body(tree.node(scopeNode).payload.words[ast::kScopeExpressionBodyWord]);
+  if (!tree.contains(body) || tree.node(body).kind != ast::SyntaxKind::BlockStmt) return zc::none;
+  const auto& block = tree.node(body);
+  const ast::NodeList statements{block.payload.words[ast::kBlockStmtStmtsFirstWord],
+                                 block.payload.words[ast::kBlockStmtStmtsSizeWord]};
+  ast::NodeId tailExpression;
+  if (tree.contains(statements) && statements.size != 0) {
+    ast::NodeId tailItem = tree.list(statements)[statements.size - 1];
+    if (tree.contains(tailItem) && tree.node(tailItem).kind == ast::SyntaxKind::StatementListItem) {
+      tailItem = ast::NodeId(tree.node(tailItem).payload.words[ast::kStatementListItemItemWord]);
+    }
+    if (tree.contains(tailItem) &&
+        tree.node(tailItem).kind == ast::SyntaxKind::ExpressionStatement) {
+      tailExpression =
+          ast::NodeId(tree.node(tailItem).payload.words[ast::kExpressionStatementExpressionWord]);
+    }
+  }
+  if (!tree.contains(tailExpression)) {
+    // A block with no trailing expression produces unit.
+    auto admitted = input.semanticTypes.canonicalizeClosed(type::semantic::TypeData(
+        type::semantic::PrimitiveTypeData{type::semantic::PrimitiveKind::Unit}));
+    if (admitted.is<identity::IdentityInvariant>()) { return zc::none; }
+    auto interned =
+        input.semanticTypes.intern(zc::mv(admitted.get<type::semantic::CanonicalTypeData>()));
+    if (interned.is<identity::IdentityInvariant>()) { return zc::none; }
+    return interned.get<type::SemanticTypeInterned>().id;
+  }
+  for (const auto& entry : nodeTypes) {
+    if (entry.key == tailExpression) return entry.value;
+  }
+  if (tree.node(tailExpression).kind == ast::SyntaxKind::IdentExpr) {
+    return ownerLocalReferenceType(input, tailExpression, nodeTypes);
+  }
+  if (tree.node(tailExpression).kind == ast::SyntaxKind::BinaryExpr) {
+    return unannotatedBinaryInitializerType(input, tailExpression, nodeTypes, 0);
+  }
+  return zc::none;
+}
+
 bool dependsOnStructuredLocalInitializer(const BodyCheckingInput& input, ast::NodeId node) {
   const auto& tree = input.boundModule.tree();
   zc::Vector<ast::NodeId> visited;
@@ -878,17 +946,30 @@ bool dependsOnStructuredLocalInitializer(const BodyCheckingInput& input, ast::No
 }
 
 bool dependsOnDirectCallLocalInitializer(const BodyCheckingInput& input, ast::NodeId node) {
-  const auto binding = resolvedOwnerLocal(input.boundModule.bindings(), node);
-  if (binding == zc::none) return false;
-  ZC_IF_SOME(value, binding) {
-    auto initializer = ownerLocalInitializer(input.boundModule, value);
-    ZC_IF_SOME(initializerNode, initializer) {
-      const auto& tree = input.boundModule.tree();
-      return tree.contains(initializerNode) &&
-             tree.node(initializerNode).kind == ast::SyntaxKind::CallExpression;
+  const auto& tree = input.boundModule.tree();
+  zc::Vector<ast::NodeId> visited;
+  ast::NodeId current = node;
+  while (true) {
+    const auto binding = resolvedOwnerLocal(input.boundModule.bindings(), current);
+    if (binding == zc::none) return false;
+    binder::OwnerLocalBindingId bindingValue;
+    ZC_IF_SOME(value, binding) { bindingValue = value; }
+    const auto initializer = ownerLocalInitializer(input.boundModule, bindingValue);
+    if (initializer == zc::none) return false;
+    ast::NodeId initializerNode;
+    ZC_IF_SOME(value, initializer) { initializerNode = value; }
+    if (!tree.contains(initializerNode)) return false;
+    if (tree.node(initializerNode).kind == ast::SyntaxKind::CallExpression) { return true; }
+    // A copy of a call-initialized local (`let x = f(); let v = x;`) depends on
+    // the same later stage, so the chain is followed rather than stopping at the
+    // first non-call initializer.
+    if (tree.node(initializerNode).kind != ast::SyntaxKind::IdentExpr) return false;
+    for (const auto seen : visited) {
+      if (seen == initializerNode) return false;
     }
+    visited.add(initializerNode);
+    current = initializerNode;
   }
-  return false;
 }
 
 // Returns true when `node` is an IdentifierReference whose binding's
@@ -15365,62 +15446,10 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
         ZC_IF_SOME(value, shape) { producedType = value.functionType; }
       } else if (site.production == BodyProductionKind::ScopeValue) {
         // RFC 0062: a scope's value is its block's trailing expression type, or
-        // unit when the block has no trailing expression. The tail site is a
-        // child, so its fact is not produced yet when the stage loop reaches the
-        // scope; resolve it directly instead of relying on the fact map. The
-        // scalar-literal emitter is never consulted for a scope node, which is
-        // what an earlier attempt got wrong.
-        const auto& scopeTree = input.boundModule.tree();
-        const ast::NodeId scopeBody(
-            scopeTree.node(site.node).payload.words[ast::kScopeExpressionBodyWord]);
-        ast::NodeId tailExpression;
-        if (scopeTree.contains(scopeBody) &&
-            scopeTree.node(scopeBody).kind == ast::SyntaxKind::BlockStmt) {
-          const auto& scopeBlock = scopeTree.node(scopeBody);
-          const ast::NodeList scopeStatements{
-              scopeBlock.payload.words[ast::kBlockStmtStmtsFirstWord],
-              scopeBlock.payload.words[ast::kBlockStmtStmtsSizeWord]};
-          if (scopeTree.contains(scopeStatements) && scopeStatements.size != 0) {
-            ast::NodeId tailItem = scopeTree.list(scopeStatements)[scopeStatements.size - 1];
-            if (scopeTree.contains(tailItem) &&
-                scopeTree.node(tailItem).kind == ast::SyntaxKind::StatementListItem) {
-              tailItem = ast::NodeId(
-                  scopeTree.node(tailItem).payload.words[ast::kStatementListItemItemWord]);
-            }
-            if (scopeTree.contains(tailItem) &&
-                scopeTree.node(tailItem).kind == ast::SyntaxKind::ExpressionStatement) {
-              tailExpression = ast::NodeId(
-                  scopeTree.node(tailItem).payload.words[ast::kExpressionStatementExpressionWord]);
-            }
-          }
-        }
-        zc::Maybe<identity::SemanticTypeId> scopeValue;
-        if (scopeTree.contains(tailExpression)) {
-          ZC_IF_SOME(tailEntry, factEntry(nodeTypes.asPtr(), tailExpression)) {
-            scopeValue = tailEntry.value;
-          }
-          if (scopeValue == zc::none &&
-              scopeTree.node(tailExpression).kind == ast::SyntaxKind::IdentExpr) {
-            scopeValue = ownerLocalReferenceType(input, tailExpression, nodeTypes.asPtr());
-          }
-        }
-        if (scopeValue == zc::none) {
-          auto admitted = input.semanticTypes.canonicalizeClosed(type::semantic::TypeData(
-              type::semantic::PrimitiveTypeData{type::semantic::PrimitiveKind::Unit}));
-          if (admitted.is<identity::IdentityInvariant>()) {
-            return rejectInvariant(signature::CheckerInvariantKind::InvalidFact, module,
-                                   site.key.schemaPreorder, zc::none, site.node,
-                                   site.key.sourceSpan.clone(), factPath(site.primaryGroup));
-          }
-          auto interned =
-              input.semanticTypes.intern(zc::mv(admitted.get<type::semantic::CanonicalTypeData>()));
-          if (interned.is<identity::IdentityInvariant>()) {
-            return rejectInvariant(signature::CheckerInvariantKind::InvalidFact, module,
-                                   site.key.schemaPreorder, zc::none, site.node,
-                                   site.key.sourceSpan.clone(), factPath(site.primaryGroup));
-          }
-          scopeValue = interned.get<type::SemanticTypeInterned>().id;
-        }
+        // unit when the block has no trailing expression. scopeValueType
+        // resolves the tail directly instead of reading the fact map, because
+        // the tail site is a child and the stage loop reaches the scope first.
+        auto scopeValue = scopeValueType(input, site.node, nodeTypes.asPtr());
         ZC_IF_SOME(value, scopeValue) { producedType = value; }
       } else {
         // Scalar literals inside struct-literal fields are produced by the

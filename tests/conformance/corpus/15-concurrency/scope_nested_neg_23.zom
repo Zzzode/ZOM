@@ -1,0 +1,14 @@
+// RFC 0062 scope lowering: a nested scope has no lowered form until the scope
+// task registry lands. The outer scope body leaves the whole definition
+// unclaimed, so the enclosing body is rejected at the capability boundary
+// rather than spliced as a plain block.
+fn entry() -> i64 {
+    let v = scope {
+        let inner: i64 = scope {
+            let y: i64 = 1;
+            y
+        };
+        inner
+    };
+    return v;
+}

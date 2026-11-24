@@ -251,23 +251,27 @@ at scope exit, the checker requires the explicit join inside the scope; this is
 stricter than the final rule, which rejects only a handle that escapes the scope
 without entering the registry.
 
-A scope in a value position lowers into the enclosing function body when its
-block consists of one or more `let` statements whose initializer is a scalar
-literal, followed by a trailing expression that is a scalar literal or an
-identifier naming one of those bindings. The block's bindings become ordinary
+A scope in a value position lowers into the enclosing function body. Each
+leading statement of the block must be a `let` whose initializer is a scalar
+literal or a call to an identifier; the block's trailing expression is
+classified by the same rules as any other binding initializer, so a scalar
+literal, an identifier naming one of the block's bindings, and a primitive
+binary over those bindings all lower. The block's bindings become ordinary
 locals of the enclosing body under their own binder identity, the trailing
 expression initializes the local the scope is bound to, and the scope adds no
-runtime effect, so a function of that shape reaches code generation and executes
+runtime effect. A function of that shape reaches code generation and executes
 natively on Linux x86-64 under `zomc run`, with its returned `i32` as the
-process exit status.
+process exit status. A called value is admitted only in the call-then-computed
+form the body slice lowers: `scope { let x: T = f(); x }`, which only copies the
+called local, stays outside every lowering.
 
 Not implemented, and failing closed with `ZOM4099`: a scope in statement
-position, a block outside the shape above (a computed trailing value, a binding
-initializer that is not a scalar literal, a nested scope, no leading binding),
-and runtime scope semantics. The dynamic fan-out registry, the scope-exit child
-join, and capture transfer remain blocked on the RFC 0063 slice that admits a
-dynamic task registry. No phase may interpret a scope as concurrency semantics
-before those stages land.
+position, a nested scope, a block outside the shape above (a binding initializer
+that is neither a scalar literal nor a call, no leading binding), and runtime
+scope semantics. The dynamic fan-out registry, the scope-exit child join, and
+capture transfer remain blocked on the RFC 0063 slice that admits a dynamic task
+registry. No phase may interpret a scope as concurrency semantics before those
+stages land.
 
 ## 15.8 Conformance
 
@@ -302,7 +306,12 @@ The conformance corpus, unit tests, and integration fixtures cover:
   unjoined shape;
 - a value-position scope with an identifier value, executed natively with an
   asserted exit code on Linux x86-64;
+- a value-position scope with a computed value, executed natively with an
+  asserted exit code on Linux x86-64;
+- a value-position scope whose leading binding is call-initialized and feeds the
+  computed value, executed natively with an asserted exit code on Linux x86-64;
 - a value-position scope with a literal value, compiled by the conformance
   runner; and
-- a value-position scope outside the admitted block shape, rejected with the
-  capability diagnostic by the conformance runner.
+- a value-position scope outside the admitted block shape, a statement-position
+  scope, and a nested scope, each rejected with the capability diagnostic by the
+  conformance runner.

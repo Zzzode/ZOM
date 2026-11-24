@@ -1,0 +1,14 @@
+// RFC 0062 scope value: a scope body's leading binding may be initialized by a
+// call. The call feeds the block's computed trailing value, so the body lands in
+// the call-then-arithmetic lowering and the entry exits with 5 + 1.
+fn produce() -> i64 {
+    return 5;
+}
+
+fn entry() -> i64 {
+    let v = scope {
+        let x: i64 = produce();
+        x + 1
+    };
+    return v;
+}

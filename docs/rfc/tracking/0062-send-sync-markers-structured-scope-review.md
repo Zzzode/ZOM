@@ -1014,3 +1014,97 @@ Remaining capability gaps, all measured fail-closed:
   binding reports `ZOM4009` rather than reaching the capability boundary. That
   is a checker typing gap for a trailing computed expression, independent of
   lowering.
+
+### Slice 5o: scope value covers computed and call-initialized bodies (2026-11-24)
+
+Slice 5n admitted one body shape: leading `let` statements initialized by a
+scalar literal and a trailing literal or identifier. Two widenings landed here,
+and the checker gap that slice 5n recorded is closed.
+
+**HIR shape.** `scopeValueBindings` no longer hard-codes the literal kind: each
+leading binding is classified as a scalar literal or as a direct call to an
+identifier, and the block's trailing expression is spliced in as the initializer
+of the binding the scope initializes, so the existing classification chain
+admits every initializer form the body slice already lowers (literal,
+identifier, primitive binary, cast, conditional, match). The chain's reference
+scan is now bounded by the binding stream length rather than the statement
+index, because a scope body contributes several bindings at one statement.
+
+**Checker.** The scope's value type is resolved by one helper,
+`scopeValueType` in `compiler/checker/body/body-checker.cc`, used by the
+`ScopeValue` production and by `ownerLocalReferenceType` for a local whose
+initializer is a scope. The tail's own site runs after the scope, so a missing
+fact resolves structurally through the same leaves the reference and binary
+productions use (identifier reference, one-level unannotated binary), and the
+scope's value no longer falls back to unit when the tail has a type. A block
+with no trailing expression still produces unit. `expectedLiteralType` reaches
+the same helper through `ownerLocalReferenceType`, so a literal beside a
+scope-initialized local is anchored to the local's type instead of defaulting to
+`i32`. `dependsOnDirectCallLocalInitializer` now follows an identifier chain the
+way the cast predicate does, so a copy of a call-initialized local depends on
+the same later stage.
+
+Acceptance evidence, `build-sanitizer` binary. The baseline column is the same
+probe against the `HEAD` sources of both changed files (rebuilt, then the
+working-tree files restored and rebuilt):
+
+| Probe | Baseline (`HEAD`) | After |
+|---|---|---|
+| `compile --check`, `scope { let x: i64 = 2; x + 1 }` | exit `1`, `ZOM4009` | exit `0`, no diagnostic |
+| `zomc run`, same source | no program produced | exit `3` |
+| `compile --check`, `scope { let x: i64 = produce(); x + 1 }` | exit `1`, `ZOM4009` | exit `0`, no diagnostic |
+| `zomc run`, same source | no program produced | exit `6` |
+| `compile --check`, scope-valued local consumed by a later binary (`let w = v + 1`) | exit `1`, `ZOM4099` | exit `0`, no diagnostic |
+| `zomc run`, same source | no program produced | exit `4` |
+| `compile --check`, statement-position scope | exit `1`, `ZOM4099` | exit `1`, `ZOM4099`, no incident |
+| `compile --check`, nested scope | exit `1`, `ZOM4099` | exit `1`, `ZOM4099`, no incident |
+
+Checker gap from slice 5n, closed: `scope { let x: i32 = 1; x + 1 }` no longer
+types the scope as unit. The scope-value type is the trailing expression's type,
+resolved structurally when the tail's fact is not yet produced, and the
+enclosing binding therefore checks against `i32` instead of `unit`. The baseline
+rows above are that gap: both computed-value probes reported `ZOM4009` before
+the change and the later-binary probe drained earlier still.
+
+Call-initialized bodies, measured boundary: the exact form
+`scope { let x: i64 = f(); x }` stays at `ZOM4099`. The blocker is not the scope
+lowering: the body slice admits a called value only as the first statement of
+its call-then-arithmetic shape, and a plain copy of a called local drains
+identically without any scope. Measured control,
+`fn f() -> i64 { return 5; } fn entry() -> i64 { let x: i64 = f(); let v = x; return v; }`,
+`compile --check` exits `1` with `ZOM4099` at the reference. The admitted
+call-initialized scope body therefore puts the call under the block's computed
+trailing value, which is what `scope_call_initializer_pos_21.zom` and the
+`scope-call-initializer-consumer` fixture exercise.
+
+New coverage:
+
+- `scope_computed_value_pos_20.zom` and `scope_call_initializer_pos_21.zom`
+  conformance positives, with regenerated AST expectations and clean-`--check`
+  diagnostics expectations.
+- `scope_statement_position_neg_22.zom` and `scope_nested_neg_23.zom` negatives
+  pinning the fail-closed boundary of both forms.
+- `scope-computed-value-consumer` and `scope-call-initializer-consumer` native
+  run cases registered in `native-run-cli` with asserted exit codes.
+
+Directed evidence: `lit -v .../expectations/ast/15-concurrency` 33/33,
+`lit -v .../expectations/diagnostics/15-concurrency` 11/11, and
+`bash run_tests.sh 15-concurrency` `ALL PASSED` with all eleven scope sources
+`PASS ... rule=scope_expr`. Milestone gates: `ctest --preset default -j 12`
+326/326 with `CTEST_EXIT=0` and `run-repo-lint.sh` `REPOLINT_RC=0`.
+
+Parity: the snapshot is re-recorded because the corpus gained four sources and
+one source's comment moved its diagnostic lines. Recording, `--record --ir
+--zomc build-parity/bin/zomc --snapshot tests/coverage/corpus-ir-parity.json
+--jobs 16`: `PARITY_RECORD_RC=0`, 1210 sources; delta compared key by key
+offline is four added keys, no removed keys, no retained key with a changed exit
+code, and one retained key with a changed process digest
+(`scope_value_unsupported_neg_19.zom`, exit `1` before and after).
+Cross-build verification, `--check --ir --zomc build-sanitizer/bin/zomc`:
+`PARITY_FINAL_RC=0`, "corpus parity check passed (1210 sources byte-parallel)".
+
+Remaining gaps, unchanged in kind: statement-position scope and nested scope are
+rejected at the capability boundary rather than lowered; the dynamic fan-out
+registry, the scope-exit child join, and capture transfer remain blocked on the
+RFC 0063 Slice 0 dynamic task registry; and a scope body whose only use of a
+called value is a copy stays outside the call slice described above.
