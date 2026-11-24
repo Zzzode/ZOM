@@ -8,7 +8,7 @@ review-manager: rfc
 required-owners: [rfc, task-router, binder-checker, module-system, error-system, ir-backend, runtime-memory, spec-audit, verification]
 approvers: [rfc, task-router, binder-checker, module-system, error-system, ir-backend, runtime-memory, spec-audit, verification]
 created: 2026-07-25
-updated: 2026-07-27
+updated: 2026-11-24
 area: compiler
 requires: [4, 5, 7, 8, 11, 12, 15, 17, 18]
 supersedes: []
@@ -436,7 +436,7 @@ rejected before explicit marker publication:
 
 | Diagnostic | Stage | Message | Primary |
 |---|---|---|---|
-| `ZOM4099 CopyImplConflictsWithLogicalDrop` | `Signature` | `A type with a deinitializer cannot implement Copy` | complete marker-impl `impl` token span |
+| `ZOM4183 CopyImplConflictsWithLogicalDrop` | `Signature` | `A type with a deinitializer cannot implement Copy` | complete marker-impl `impl` token span |
 
 The diagnostic has error severity, zero display arguments, no notes, `None`
 recovery, and `SignatureClassification` producer. Its `primaryNode` is the
@@ -458,21 +458,22 @@ diagnostic root, signature stage `0x01`,
 Parser rejection suppresses every checker diagnostic for the declaration. A
 failed interface signature, including `ZOM4090`, suppresses all dependent impl
 diagnostics. For an admitted interface signature, `ZOM4088` or `ZOM4089`
-precedes and suppresses `ZOM4091`, `ZOM4092`, and `ZOM4099`; `ZOM4091`
-precedes and suppresses `ZOM4092` and `ZOM4099`; `ZOM4092` precedes and
-suppresses `ZOM4099`; and `ZOM4099` precedes and suppresses marker
+precedes and suppresses `ZOM4091`, `ZOM4092`, and `ZOM4183`; `ZOM4091`
+precedes and suppresses `ZOM4092` and `ZOM4183`; `ZOM4092` precedes and
+suppresses `ZOM4183`; and `ZOM4183` precedes and suppresses marker
 `ZOM4054` orphan checking and local `ZOM4017` conflict checking. An invalid
 deinitializer signature never establishes a direct declared deinitializer for
 this rule and its earlier source rejection suppresses dependent marker
-publication. A rejected `ZOM4099` occurrence publishes no marker fact,
+publication. A rejected `ZOM4183` occurrence publishes no marker fact,
 module-interface marker entry, or coherence input. Negative `Copy` evidence is
 unaffected. A mismatched stage, producer, node, span, provenance, ordinal,
 recovery handle, note list, precedence result, or retained publication is an
 invalid checked fact. The rule identifies `Copy` only through
 `VerifiedStandardMarkerAuthority`; a local interface named `Copy` does not
 trigger it.
-`ZOM4099` follows RFC 0022's reserved `ZOM4096-ZOM4098` range and does not
-reuse any registered or active-review diagnostic ID.
+`ZOM4183` is registered in `compiler/diagnostics/defs/diagnostics-checker.def`
+and reserves no other diagnostic's number; it does not reuse any registered or
+active-review diagnostic ID.
 
 `Linear` has no policy entry. It remains explicit-only. A negative explicit
 fact continues to win before policy proof. The compiler distribution must
@@ -760,7 +761,7 @@ or revision helpers.
 
 `SignatureCheckingInput` receives
 `const VerifiedStandardMarkerAuthority&` so source marker classification can
-apply `ZOM4099` to the exact standard `Copy` identity before publishing
+apply `ZOM4183` to the exact standard `Copy` identity before publishing
 explicit facts. Its verifier binds the authority to the same context,
 fingerprint, frozen definitions, marker shapes, and policy registry used by
 signature construction.
@@ -990,7 +991,7 @@ No adapter, dual path, deprecation marker, fallback, or negotiation is added.
   and candidate-carried expected revision with the two independent verifier
   inputs in this RFC.
 - In the same transaction, replace RFC 0005 and RFC 0015 marker-policy,
-  evidence-tag, raw-pointer, direct-deinitializer, `ZOM4099`, proof, and
+  evidence-tag, raw-pointer, direct-deinitializer, `ZOM4183`, proof, and
   canonical-vector clauses with the complete schema and vectors in this RFC.
 - Replace RFC 0007's normative ownership-overlay input, builder, verifier, and
   proof-construction APIs with the complete body-input contract in this RFC.
@@ -1029,7 +1030,7 @@ queries. No runtime service, network access, or persistent cache is added.
   reference, and raw pointer as specified, and rejects mutable-reference and
   omitted-subject automatic `Copy`.
 - A nominal type with a direct declared deinitializer is never automatically
-  `Copy`, and positive explicit standard-`Copy` evidence emits `ZOM4099` and
+  `Copy`, and positive explicit standard-`Copy` evidence emits `ZOM4183` and
   publishes no fact.
 - Authority rejects missing, equal, foreign, wrong-shape, wrong-policy, stale,
   and cross-context inputs.
@@ -1074,7 +1075,7 @@ queries. No runtime service, network access, or persistent cache is added.
 6. Inject configured preludes through incremental resolution and graph
    verification.
 7. Implement and independently verify standard-marker authority.
-8. Add signature authority, direct-deinitializer exclusion, and `ZOM4099`,
+8. Add signature authority, direct-deinitializer exclusion, and `ZOM4183`,
    then replace body and proof inputs and all callers. Add the paired
    `tests/conformance/corpus/09-interfaces/copy_impl_deinitializer_conflict_neg_34.zom`
    and
@@ -1118,7 +1119,7 @@ and
 `tests/conformance/expectations/diagnostics/09-interfaces/copy_impl_deinitializer_conflict_neg_34.check`
 files through the registered diagnostics runner and real
 `zomc compile --syntax-only` workflow. The `.check` file asserts the exact
-`ZOM4099` headline and rejects `ZOM4054` and `ZOM4017` for the same occurrence;
+`ZOM4183` headline and rejects `ZOM4054` and `ZOM4017` for the same occurrence;
 unit mutation cases cover every earlier suppression edge. These are native
 semantic tests over the real package/session workflow. No unattached corpus
 file is used as semantic evidence.
@@ -1212,3 +1213,4 @@ None
 | 2026-07-25 | IMPLEMENTING | Began the dependency-ordered implementation with the exact standard prelude source and relocatable build/install distribution layout; production admission and marker authority remain pending. |
 | 2026-07-25 | IMPLEMENTING | Synchronized the accepted RFC 0025 unversioned source-backed core distribution, role seed, bootstrap, authority, prelude, diagnostics, and installation replacement from exact proposal SHA-256 `4f4085c176a9f391115e12170da93af899e350fa92440d5a51577692faf8bad0`; prior package-backed evidence remains historical and implementation completion is tracked only by the RFC 0025 R25 tasks. |
 | 2026-07-27 | IMPLEMENTING | Synchronized configured-Prelude input authority, stable request derivation, unique resolution, and final-snapshot Binder reconstruction with accepted RFC 0026. |
+| 2026-11-24 | IMPLEMENTING | Corrected the planned `Copy`/deinitializer rejection from `ZOM4099` to `ZOM4183`, because the registry assigns `ZOM4099` to `FunctionBodySemanticsUnavailable` and `CopyImplConflictsWithLogicalDrop` appeared in no compiler source. `ZOM4183` is registered in `diagnostics-checker.def` with a reservation tracking this RFC; severity, message, stage, producer, provenance, and suppression order are unchanged. |

@@ -8,7 +8,7 @@ review-manager: rfc
 required-owners: [rfc, lexer-parser, binder-checker, module-system, error-system, spec-audit, verification]
 approvers: [rfc, lexer-parser, binder-checker, module-system, error-system, spec-audit, verification]
 created: 2026-07-16
-updated: 2026-07-25
+updated: 2026-11-24
 area: language
 requires: [4, 5, 8, 9, 11, 13, 14]
 supersedes: []
@@ -1139,7 +1139,7 @@ Source reconstruction and classification operate independently on every RFC
 0018 implementation occurrence. A failed interface signature, an ordinary
 braced occurrence targeting a marker-only interface (`ZOM4088`), a bodyless
 occurrence targeting a behavior interface (`ZOM4089`), or a marker occurrence
-rejected by `ZOM4091`, `ZOM4092`, or `ZOM4099` emits only its earlier source
+rejected by `ZOM4091`, `ZOM4092`, or `ZOM4183` emits only its earlier source
 diagnostic and is removed. Each successfully classified ordinary occurrence enters the
 ordinary temporary header sequence; each successfully classified marker
 occurrence enters the marker temporary header sequence. One occurrence in both
@@ -1166,7 +1166,7 @@ orphan test.
 
 Within signature verification, input lineage and source reconstruction run
 first, followed by interface-kind classification, `ZOM4091`, `ZOM4092`,
-`ZOM4099`, explicit-marker `ZOM4054`, and local survivor conflicts in that
+`ZOM4183`, explicit-marker `ZOM4054`, and local survivor conflicts in that
 order. Only
 unique survivors construct candidate impl heads, the candidate marker map, and
 verified signature facts. Module-interface verification follows. Global coherence
@@ -1208,7 +1208,7 @@ appends `ZOM4092` after `ZOM4091`.
 
 A positive source implementation of RFC 0024's verified standard `Copy`
 definition for a nominal subject with a direct owned
-`DefinitionKind::Destructor` emits `ZOM4099
+`DefinitionKind::Destructor` emits `ZOM4183
 CopyImplConflictsWithLogicalDrop`, with message
 `A type with a deinitializer cannot implement Copy`. It has error severity,
 signature stage, `SignatureClassification` producer, zero display arguments,
@@ -1223,8 +1223,8 @@ schema-preorder fields equal the independently verified index of that
 `MarkerImpl` declaration. The rejected occurrence publishes no marker fact,
 module-interface marker entry, or coherence input. A local interface named
 `Copy` does not trigger this rule.
-`CheckerErrorId` appends `ZOM4099` after the RFC 0022-reserved
-`ZOM4096-ZOM4098` range.
+`CheckerErrorId` appends `ZOM4183` after the highest checker code this RFC
+allocates.
 
 RFC 0005 `CheckerDiagnosticProducer` appends
 `SignatureClassification = 0x15` after RFC 0014
@@ -1237,7 +1237,7 @@ RFC 0005 `CheckerDiagnosticProducer` appends
 | `ZOM4090 GenericMarkerInterfaceNotAllowed` | `Signature`, `SignatureClassification` | first generic-parameter node and its complete source span | `None`; no notes |
 | `ZOM4091 PositiveMarkerImplRequiresUnsafe` | `Signature`, `SignatureClassification` | complete source occurrence and its `impl` token span | `None`; no notes |
 | `ZOM4092 ExplicitImplConflictsWithBuiltinMarker` | `Signature`, `SignatureClassification` | `MarkerImpl` declaration node and its complete source span | `None`; no notes |
-| `ZOM4099 CopyImplConflictsWithLogicalDrop` | `Signature`, `SignatureClassification` | `MarkerImpl` declaration node through `IdentitySyntaxSite(source.site)` and its exact `impl` token span | `None`; no notes |
+| `ZOM4183 CopyImplConflictsWithLogicalDrop` | `Signature`, `SignatureClassification` | `MarkerImpl` declaration node through `IdentitySyntaxSite(source.site)` and its exact `impl` token span | `None`; no notes |
 
 All six have error severity, no display arguments, and `itemOrdinal = 0`.
 `ZOM4091` uses the complete RFC 0017 occurrence and provenance contract above.
@@ -1249,9 +1249,9 @@ schema-preorder index is `siteSchemaPreorder`; and `itemOrdinal` is zero.
 Parser rejection suppresses every checker row for that declaration. A failed
 interface signature, including `ZOM4090`, suppresses all dependent impl rows.
 For an admitted interface signature, `ZOM4088` or `ZOM4089` interface-kind
-classification precedes and suppresses `ZOM4091`, `ZOM4092`, and `ZOM4099`;
-`ZOM4091` precedes and suppresses `ZOM4092` and `ZOM4099`; `ZOM4092`
-precedes and suppresses `ZOM4099`; and `ZOM4099` precedes and suppresses
+classification precedes and suppresses `ZOM4091`, `ZOM4092`, and `ZOM4183`;
+`ZOM4091` precedes and suppresses `ZOM4092` and `ZOM4183`; `ZOM4092`
+precedes and suppresses `ZOM4183`; and `ZOM4183` precedes and suppresses
 `ZOM4054` orphan checking and `ZOM4017` conflict checking. A failed
 deinitializer signature does not establish a direct declared deinitializer and
 suppresses dependent publication. A mismatched stage, producer, node, span,
@@ -1364,7 +1364,7 @@ never a substitute.
 Marker headers remain a canonically sorted temporary sequence until the final
 tree-local admission substage completes. They sort by complete `MarkerFactKey`,
 expanded `ImplKey`, and canonical source order of the complete
-`IdentitySyntaxSiteKey`. That substage applies `ZOM4092`, then `ZOM4099`, then
+`IdentitySyntaxSiteKey`. That substage applies `ZOM4092`, then `ZOM4183`, then
 the marker orphan predicate, and removes every rejected header. Every remaining same-key group
 with more than one survivor emits `ZOM4017` for every occurrence after the
 first, with exactly one `ZOM4071` note at the first survivor, and publishes no
@@ -1464,7 +1464,7 @@ Every singleton ordinary survivor group requires exactly one entry under its
 shared authority in `SortedMap<ImplId, ImplHead>`. An ordinary occurrence
 removed by source classification or belonging to a survivor-conflict group
 authorizes no entry. Every marker header that survives the complete final
-tree-local admission sequence -- `ZOM4092`, `ZOM4099`, marker `ZOM4054`, and
+tree-local admission sequence -- `ZOM4092`, `ZOM4183`, marker `ZOM4054`, and
 local same-key `ZOM4017` -- and is the unique remaining header for its key
 requires
 exactly one entry under its shared authority in the independently filtered
@@ -2340,7 +2340,7 @@ signature publication or accept an unbound policy revision from a package.
   unique facts, publish only that map through frozen module interfaces, and
   prove that compiler-generated proof facts never undergo an orphan test. Omit
   one final survivor and require `MissingRequiredFact`; publish a fact for a
-  `ZOM4092`, `ZOM4099`, marker-orphan, or local-conflict rejection and require
+  `ZOM4092`, `ZOM4183`, marker-orphan, or local-conflict rejection and require
   `AdditionalFact`, including a whole rejected same-key group. Replace both a
   survivor key and payload and require rejection against the independently
   reconstructed survivor map.
@@ -2403,7 +2403,7 @@ signature publication or accept an unbound policy revision from a package.
   both candidate insertion orders.
 - Lit tests: exact structured messages for `ZOM4019`, `ZOM4028`, `ZOM4029`,
   and `ZOM4081` without source-string payloads; exact primary spans and
-  messages for `ZOM2100-ZOM2104`, `ZOM4088-ZOM4092`, and `ZOM4099`; and the combined-invalid
+  messages for `ZOM2100-ZOM2104`, `ZOM4088-ZOM4092`, and `ZOM4183`; and the combined-invalid
   marker declaration proving earliest-source parser precedence.
 - AST conformance: positive ordinary, valid unsafe positive short and qualified
   marker, and negative marker dumps prove the singular generated fields; a
@@ -2470,5 +2470,6 @@ None
 | 2026-07-17 | IMPLEMENTING | Began implementation of the accepted checker-codec contract through the implementation tracker. |
 | 2026-07-18 | IMPLEMENTING | Synchronized the accepted RFC 0018 occurrence bridge, per-occurrence mixed-form classification, post-classification ordinary and marker survivor streams, and occurrence-specific diagnostic lineage. |
 | 2026-07-20 | LANDED | The implementation, RFC records, architecture guidance, and complete verification evidence landed on `develop` through commits `0bba7e34`, `f86b5660`, and `76e73196`. |
-| 2026-07-25 | LANDED | Synchronized RFC 0024's accepted marker reference and raw-pointer policy, policy-subject evidence, standard configuration vectors, deinitializer exclusion, ZOM4099, and body-only proof-input authority; production implementation remains tracked by RFC 0024. |
+| 2026-07-25 | LANDED | Synchronized RFC 0024's accepted marker reference and raw-pointer policy, policy-subject evidence, standard configuration vectors, deinitializer exclusion, ZOM4183, and body-only proof-input authority; production implementation remains tracked by RFC 0024. |
 | 2026-07-25 | LANDED | Synchronized RFC 0025's accepted core-scoped marker bootstrap, independent whole-session revisions, byte-equal core-role projection, and consumer lineage at proposal SHA-256 `4f4085c176a9f391115e12170da93af899e350fa92440d5a51577692faf8bad0`; replacement implementation evidence remains owned by the named R25 tasks. |
+| 2026-11-24 | LANDED | Corrected the planned `Copy`/deinitializer rejection from `ZOM4099` to `ZOM4183`. `ZOM4099` is registered as `FunctionBodySemanticsUnavailable`, and the planned name appeared in no compiler source. The earlier row's `ZOM4099` referred to this same rule and now reads `ZOM4183`; the diagnostic contract, stage, producer, provenance, and suppression order are unchanged. |

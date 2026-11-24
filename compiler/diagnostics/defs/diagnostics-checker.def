@@ -321,3 +321,10 @@ DIAG(4156, DynamicScopeFanOutUnsupported, kError,
      "a dynamically sized set of spawned tasks is not supported yet", 0)
 DIAG(4157, ScopeChildNotJoined, kError,
      "a task spawned inside this scope is not joined before the scope completes", 0)
+// ZOM4183 is the planned signature-stage rejection of a positive standard
+// `Copy` implementation on a subject with a direct deinitializer (RFC 0005,
+// RFC 0015, RFC 0024). It takes this number because those RFCs had written it
+// as ZOM4099, which the registry assigns to FunctionBodySemanticsUnavailable.
+// Tracking: docs/rfc/tracking/0024-review-and-implementation.md
+DIAG(4183, CopyImplConflictsWithLogicalDrop, kError,
+     "A type with a deinitializer cannot implement Copy", 0)
