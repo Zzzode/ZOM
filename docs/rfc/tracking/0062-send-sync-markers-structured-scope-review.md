@@ -357,3 +357,20 @@ child, so the code fires only when a handle escapes the scope without entering
 the registry, which requires the registry from slice 6 plus the HIR join set
 cross-checked by the verifier. The slice therefore stays blocked on the registry
 slice rather than on the keyword, which is why the syntax landed first.
+
+### Slice 5a parity refresh (2026-11-24)
+
+Adding `ScopeExpression` to `compiler/ast/schema.yml` is an identity change for
+every module, not only for scope sources: `ParsedModuleReceipt::compute`
+(`compiler/binder/graph/parsed-module.h`) hashes the parser schema digest and the
+AST schema dump, so the `parsed` receipt of every module moves and the HIR and
+MIR dumps that embed it move with it. The refresh is therefore expected, and the
+evidence separates the identity movement from a behaviour change: comparing the
+previous snapshot with the newly recorded one over the 1199 retained keys shows
+zero `exitCode` changes and zero process-channel `sha256` changes, exactly the
+217 accepted sources changing `hirSha256` and `mirSha256` (the same 217 records
+that carry IR fields), the 982 rejected sources keeping their record unchanged,
+and one added key, `15-concurrency/scope_block_pos_11.zom`.
+
+Recording used the non-sanitizer binary named above (858 s, 1200 sources); the
+committed snapshot is `tests/coverage/corpus-ir-parity.json`.
