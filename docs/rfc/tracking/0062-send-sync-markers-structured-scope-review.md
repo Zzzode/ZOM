@@ -636,3 +636,11 @@ mismatch and a consumer that rejects the fact, and only then re-land the value
 typing with a regression case that asserts the value type through an annotated
 binding (`let v: bool = scope { ... x };` must report `ZOM4009` with
 `expected bool, got i64`).
+
+Gate evidence for the admission slice: `ctest --preset default -R
+"ownership|surface|conformance-ast|conformance-grammar|conformance-diagnostics"`
+reports 37/37 passed (`DIRECTED_CTEST_EXIT=0`, 746 s), and the confirmation run of
+`conformance-ast` plus `conformance-diagnostics` after adding the new corpus case
+reports `LIT_CONFIRM_EXIT=0` (752 s). The new diagnostics case was first verified
+with the same command the lit runner uses plus `tests/tools/filecheck.py`, then
+through the suite.
