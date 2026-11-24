@@ -895,6 +895,12 @@ zc::Maybe<identity::SemanticTypeId> scopeValueType(
           ast::NodeId(tree.node(tailItem).payload.words[ast::kExpressionStatementExpressionWord]);
     }
   }
+  // A trailing assignment (`scope { acc = 1; }`) is a statement whose value is
+  // discarded, so the block produces unit rather than the assignment's type.
+  if (tree.contains(tailExpression) &&
+      tree.node(tailExpression).kind == ast::SyntaxKind::AssignmentExpr) {
+    tailExpression = ast::NodeId();
+  }
   if (!tree.contains(tailExpression)) {
     // A block with no trailing expression produces unit.
     auto admitted = input.semanticTypes.canonicalizeClosed(type::semantic::TypeData(
