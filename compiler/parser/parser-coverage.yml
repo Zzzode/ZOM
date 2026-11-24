@@ -250,6 +250,8 @@ productions:
   CharacterLiteralCharacter: {status: lexical}
   SourceFile: {status: direct, parser: buildEventStream, ast: [SourceFile]}
   SliceType: {status: inlined, parser: parseBracketedType, parent: AtomType, ast: [SliceArrayTypeExpr]}
+  ScopeBlock: {status: inlined, parser: parseBlock, parent: ScopeExpression}
+  ScopeExpression: {status: direct, parser: parseScopeExpression, ast: [ScopeExpression]}
   SpawnBlockStatement: {status: inlined, parser: parseBlock, parent: SpawnExpression}
   SpawnExpression: {status: direct, parser: parseSpawnExpression, ast: [SpawnExpression]}
   SpawnModifier: {status: inlined, parser: parseSpawnExpression, parent: SpawnExpression}
