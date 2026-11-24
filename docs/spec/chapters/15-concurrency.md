@@ -233,14 +233,17 @@ shape is shared with `SpawnBlockStatement`.
 The parser accepts the form and publishes the node. The surface admission gate
 admits the expression, and the checker types the block as a nested statement
 scope, so diagnostics inside the block, including an ordinary type mismatch such
-as `let bad: i64 = true;`, are reported normally. The value of a scope
-expression is `unit`; the trailing-expression value is not implemented yet.
+as `let bad: i64 = true;`, are reported normally.
 
-Still not implemented: the trailing-expression value rule, the child-join
-obligation, IR lowering, and runtime scope semantics. A scope whose body has no
-checker error therefore reaches the HIR capability drain and is rejected with
-`ZOM4099`. No phase may interpret a scope as concurrency
-semantics before those stages land.
+The value of a scope expression is its block's trailing expression type, and
+`unit` when the block has no trailing expression. A scope whose value type
+disagrees with the binding annotation is an ordinary type mismatch reported at
+the scope.
+
+Still not implemented: the child-join obligation, IR lowering, and runtime scope
+semantics. A scope whose body has no checker error therefore reaches the HIR
+capability drain and is rejected with `ZOM4099`. No phase may interpret a scope
+as concurrency semantics before those stages land.
 
 ## 15.8 Conformance
 
