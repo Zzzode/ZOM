@@ -1,6 +1,6 @@
 {
   "corpusRoot": "tests/conformance/corpus",
-  "count": 1213,
+  "count": 1214,
   "irChannel": true,
   "outputs": {
     "02-lexical/bigint_suffix_neg_01.zom": {
@@ -4990,6 +4990,10 @@
     "15-concurrency/scope_statement_position_neg_22.zom": {
       "exitCode": 1,
       "sha256": "66567290c41653f4d42ce34c06f3f4bc2c70b56191f71eee7df87c04c6cd3cc1"
+    },
+    "15-concurrency/scope_statement_unsafe_neg_27.zom": {
+      "exitCode": 1,
+      "sha256": "b624c7efeab80324b6662d4d902524c990fb4643163569873dc1feb4f184b191"
     },
     "15-concurrency/scope_value_annotation_neg_16.zom": {
       "exitCode": 1,
