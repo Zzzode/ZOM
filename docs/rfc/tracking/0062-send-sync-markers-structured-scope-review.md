@@ -644,3 +644,12 @@ reports 37/37 passed (`DIRECTED_CTEST_EXIT=0`, 746 s), and the confirmation run 
 reports `LIT_CONFIRM_EXIT=0` (752 s). The new diagnostics case was first verified
 with the same command the lit runner uses plus `tests/tools/filecheck.py`, then
 through the suite.
+
+A fourth attempt instrumented `rejectInvariant` (the body checker's single
+invariant choke point) and re-applied the value typing: no debug line printed
+before the incident, so the rejection does not come from the body checker's own
+invariant helper. It comes from the checked-facts layer that consumes the
+produced facts, which narrows the next step to `checked-facts.cc`: verify
+whether the scope node's `NodeType` requirement and the produced entry are
+compared there, and what the verifier requires of a fact on a node whose kind is
+neither a literal nor a registered operator. The change was reverted again.
