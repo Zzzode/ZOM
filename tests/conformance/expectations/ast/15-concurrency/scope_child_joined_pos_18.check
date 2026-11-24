@@ -1,0 +1,111 @@
+// RUN: %zomc compile --dump-ast %corpus/15-concurrency/scope_child_joined_pos_18.zom | %FileCheck %s
+
+
+// CHECK: SourceFile #45 @4:1..17:1 file_name="scope_child_joined_pos_18.zom"
+// CHECK-NEXT:   module: null
+// CHECK-NEXT:   statements:
+// CHECK-NEXT:     StatementListItem #4 @4:1..4:27
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         ImportDeclaration #3 @4:1..4:27 alias=null
+// CHECK-NEXT:           path:
+// CHECK-NEXT:             ModulePath #2 @4:8..4:18 segments=["core", "task"] root=Relative
+// CHECK-NEXT:           specifiers:
+// CHECK-NEXT:             ImportSpecifier #1 @4:21..4:25 name="Task" alias=null
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #14 @6:1..8:2
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         FunctionDecl #13 @6:1..8:2 name="compute" body_form=Block intrinsic_role=None
+// CHECK-NEXT:           params_id:
+// CHECK-NEXT:             FunctionParameterList #7 @6:11..6:19 nparams=1
+// CHECK-NEXT:               params:
+// CHECK-NEXT:                 FunctionParameterDecl #6 @6:12..6:18 name="x"
+// CHECK-NEXT:                   ty:
+// CHECK-NEXT:                     PredefinedTypeExpr #5 @6:15..6:18 kind=I64
+// CHECK-NEXT:                   default_: null
+// CHECK-NEXT:                   attrs: null
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ret_ty:
+// CHECK-NEXT:             PredefinedTypeExpr #8 @6:23..6:26 kind=I64
+// CHECK-NEXT:           raises_ty: null
+// CHECK-NEXT:           body:
+// CHECK-NEXT:             BlockStmt #12 @6:27..8:2
+// CHECK-NEXT:               stmts:
+// CHECK-NEXT:                 StatementListItem #11 @7:5..7:14
+// CHECK-NEXT:                   item:
+// CHECK-NEXT:                     ReturnStmt #10 @7:5..7:14
+// CHECK-NEXT:                       value:
+// CHECK-NEXT:                         IdentExpr #9 @7:12..7:13 name="x"
+// CHECK-NEXT:                   attrs: null
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #44 @10:1..16:2
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         FunctionDecl #43 @10:1..16:2 name="entry" body_form=Block intrinsic_role=None
+// CHECK-NEXT:           params_id:
+// CHECK-NEXT:             FunctionParameterList #15 @10:9..10:11 nparams=0
+// CHECK-NEXT:               params: []
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ret_ty:
+// CHECK-NEXT:             PredefinedTypeExpr #16 @10:15..10:18 kind=I64
+// CHECK-NEXT:           raises_ty: null
+// CHECK-NEXT:           body:
+// CHECK-NEXT:             BlockStmt #42 @10:19..16:2
+// CHECK-NEXT:               stmts:
+// CHECK-NEXT:                 StatementListItem #38 @11:5..14:7
+// CHECK-NEXT:                   item:
+// CHECK-NEXT:                     ExpressionStatement #37 @11:5..14:7
+// CHECK-NEXT:                       expression:
+// CHECK-NEXT:                         ScopeExpression #36 @11:5..14:6
+// CHECK-NEXT:                           body:
+// CHECK-NEXT:                             BlockStmt #35 @11:11..14:6
+// CHECK-NEXT:                               stmts:
+// CHECK-NEXT:                                 StatementListItem #26 @12:9..12:38
+// CHECK-NEXT:                                   item:
+// CHECK-NEXT:                                     LetStmt #25 @12:9..12:38 kind=Let
+// CHECK-NEXT:                                       declarations:
+// CHECK-NEXT:                                         VariableDeclaratorList #24 @12:13..12:37 n_decls=1
+// CHECK-NEXT:                                           decls:
+// CHECK-NEXT:                                             VariableDeclarator #23 @12:13..12:37
+// CHECK-NEXT:                                               pattern:
+// CHECK-NEXT:                                                 IdentifierPattern #17 @12:13..12:17 name="task"
+// CHECK-NEXT:                                                   ty: null
+// CHECK-NEXT:                                               ty: null
+// CHECK-NEXT:                                               init:
+// CHECK-NEXT:                                                 SpawnExpression #22 @12:20..12:37 mod_flags=0 priority=None
+// CHECK-NEXT:                                                   body:
+// CHECK-NEXT:                                                     ExpressionStatement #21 @12:26..12:37
+// CHECK-NEXT:                                                       expression:
+// CHECK-NEXT:                                                         CallExpression #20 @12:26..12:37
+// CHECK-NEXT:                                                           callee:
+// CHECK-NEXT:                                                             IdentExpr #18 @12:26..12:33 name="compute"
+// CHECK-NEXT:                                                           type_args: []
+// CHECK-NEXT:                                                           args:
+// CHECK-NEXT:                                                             IntLiteral #19 @12:34..12:36 base=10 value="21"
+// CHECK-NEXT:                                   attrs: null
+// CHECK-NEXT:                                 StatementListItem #34 @13:9..13:34
+// CHECK-NEXT:                                   item:
+// CHECK-NEXT:                                     LetStmt #33 @13:9..13:34 kind=Let
+// CHECK-NEXT:                                       declarations:
+// CHECK-NEXT:                                         VariableDeclaratorList #32 @13:13..13:33 n_decls=1
+// CHECK-NEXT:                                           decls:
+// CHECK-NEXT:                                             VariableDeclarator #31 @13:13..13:33
+// CHECK-NEXT:                                               pattern:
+// CHECK-NEXT:                                                 IdentifierPattern #27 @13:13..13:19 name="answer"
+// CHECK-NEXT:                                                   ty: null
+// CHECK-NEXT:                                               ty: null
+// CHECK-NEXT:                                               init:
+// CHECK-NEXT:                                                 CallExpression #30 @13:22..13:33
+// CHECK-NEXT:                                                   callee:
+// CHECK-NEXT:                                                     MemberExpression #29 @13:22..13:31 property="join" access=Dot
+// CHECK-NEXT:                                                       object:
+// CHECK-NEXT:                                                         IdentExpr #28 @13:22..13:26 name="task"
+// CHECK-NEXT:                                                   type_args: []
+// CHECK-NEXT:                                                   args: []
+// CHECK-NEXT:                                   attrs: null
+// CHECK-NEXT:                   attrs: null
+// CHECK-NEXT:                 StatementListItem #41 @15:5..15:14
+// CHECK-NEXT:                   item:
+// CHECK-NEXT:                     ReturnStmt #40 @15:5..15:14
+// CHECK-NEXT:                       value:
+// CHECK-NEXT:                         IntLiteral #39 @15:12..15:13 base=10 value="0"
+// CHECK-NEXT:                   attrs: null
+// CHECK-NEXT:       attrs: null

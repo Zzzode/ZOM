@@ -8849,7 +8849,11 @@ enum class JoinOnceCondition : uint8_t {
   Repeated,
   NotDominated,
   Unjoined,
-  AnonymousSpawn
+  AnonymousSpawn,
+  // RFC 0062: a spawn child of a `scope` block that the scope cannot account
+  // for, either because nothing joins it inside the scope or because the handle
+  // leaves the scope.
+  ScopeChild
 };
 
 struct JoinOnceViolation {
@@ -9109,6 +9113,10 @@ checked::CheckerNoteId joinOnceNoteId(JoinOnceCondition condition) {
       return checked::CheckerNoteId::TaskJoinNotDominatedNote();
     case JoinOnceCondition::Unjoined:
       return checked::CheckerNoteId::TaskJoinUnjoinedNote();
+    case JoinOnceCondition::ScopeChild:
+      // ZOM4157 carries the whole obligation in its own message; the scope
+      // rejection is emitted without a note.
+      return checked::CheckerNoteId::TaskJoinUnjoinedNote();
     case JoinOnceCondition::AnonymousSpawn:
       return checked::CheckerNoteId::TaskSpawnAnonymousNote();
   }
@@ -9140,6 +9148,22 @@ bool insideNestedClosure(const ast::Tree& tree, zc::ArrayPtr<const ast::NodeId> 
     current = parent;
   }
   return false;
+}
+
+// RFC 0062: the nearest `scope` block between `node` and `boundary`, or an
+// invalid NodeId when the node sits outside every scope of that body. A scope
+// child carries the scope join obligation instead of the function-level
+// join-once obligation.
+ast::NodeId enclosingScope(const ast::Tree& tree, zc::ArrayPtr<const ast::NodeId> parents,
+                           ast::NodeId node, ast::NodeId boundary) {
+  ast::NodeId current = node;
+  while (current && current != boundary) {
+    const auto parent = parents[current.value];
+    if (!parent) break;
+    if (tree.node(parent).kind == ast::SyntaxKind::ScopeExpression) return parent;
+    current = parent;
+  }
+  return ast::NodeId();
 }
 
 zc::Vector<JoinOnceViolation> collectJoinOnceViolations(const BodyCheckingInput& input,
@@ -9277,6 +9301,62 @@ zc::Vector<JoinOnceViolation> collectJoinOnceViolations(const BodyCheckingInput&
     const auto bodyBlock = joinOnceOwnerBodyBlock(boundModule, owner);
     if (bodyBlock == zc::none) continue;
     const ast::NodeId block = ZC_ASSERT_NONNULL(bodyBlock);
+
+    // RFC 0062: a handle bound inside a `scope` block belongs to that scope. The
+    // scope accounts for a child only when the child is joined once inside the
+    // scope and the handle never leaves it; anything else is ZOM4157. The
+    // function-level arms below would accept a join outside the scope or a use
+    // that resumes after the scope ends, so scope handles take this dedicated
+    // walk and skip every generic arm.
+    const ast::NodeId scopeNode = enclosingScope(tree, parents, handle.bindingNode, block);
+    if (scopeNode) {
+      const auto scope = scopeNode;
+      const JoinOnceCallSite* straightJoinInScope = nullptr;
+      size_t straightJoinInScopeCount = 0;
+      for (const auto& site : callSites) {
+        if (site.binding != binding || site.owner != owner) continue;
+        if (!subtreeContains(tree, scope, site.call)) continue;
+        if (joinOnceControlAncestor(tree, parents, site.call, scope)) continue;
+        straightJoinInScope = &site;
+        ++straightJoinInScopeCount;
+      }
+
+      ast::NodeId escapeNode;
+      ast::visitTreePreOrder(tree, block, [&](ast::NodeId node, const ast::Node& syntax) {
+        if (escapeNode || syntax.kind != ast::SyntaxKind::IdentExpr) return;
+        const auto resolvedBinding = resolvedOwnerLocal(boundModule.bindings(), node);
+        if (resolvedBinding == zc::none || ZC_ASSERT_NONNULL(resolvedBinding) != binding) return;
+        if (straightJoinInScope != nullptr && straightJoinInScope->receiverIdent == node) return;
+        if (!subtreeContains(tree, scope, node)) {
+          escapeNode = node;
+          return;
+        }
+        ast::NodeId current = node;
+        while (current && current != scope) {
+          const auto parent = parents[current.value];
+          if (!parent || parent == scope) break;
+          const auto parentKind = tree.node(parent).kind;
+          if (parentKind == ast::SyntaxKind::ReturnStmt ||
+              parentKind == ast::SyntaxKind::StructLiteralExpr ||
+              parentKind == ast::SyntaxKind::ObjectLiteralExpr ||
+              parentKind == ast::SyntaxKind::AssignmentExpr ||
+              parentKind == ast::SyntaxKind::CallExpression) {
+            escapeNode = node;
+            return;
+          }
+          current = parent;
+        }
+      });
+
+      if (straightJoinInScopeCount != 1) {
+        addViolation(JoinOnceCondition::ScopeChild, handle.bindingNode, scope, owner);
+        markEscape(binding);
+      } else if (escapeNode) {
+        addViolation(JoinOnceCondition::ScopeChild, escapeNode, scope, owner);
+        markEscape(binding);
+      }
+      continue;
+    }
 
     zc::Vector<ast::NodeId> returnStmts;
     ast::visitTreePreOrder(tree, block, [&](ast::NodeId node, const ast::Node& syntax) {
@@ -9515,14 +9595,18 @@ zc::Maybe<BodyCheckingResult> rejectJoinOnceViolations(
       ZC_IF_SOME(primarySpan, parsedModule.spanFor(tree.node(violation.primaryNode).range)) {
         ZC_IF_SOME(noteSpan, parsedModule.spanFor(tree.node(violation.noteNode).range)) {
           zc::Vector<checked::CheckerNoteRef> notes;
-          zc::Vector<checked::CheckerDisplayArgument> noNoteArguments;
-          zc::Maybe<identity::DefId> noCause;
-          notes.add(checked::CheckerNoteRef{joinOnceNoteId(violation.condition), zc::mv(noteSpan),
-                                            zc::mv(noNoteArguments), zc::mv(noCause)});
+          if (violation.condition != JoinOnceCondition::ScopeChild) {
+            zc::Vector<checked::CheckerDisplayArgument> noNoteArguments;
+            zc::Maybe<identity::DefId> noCause;
+            notes.add(checked::CheckerNoteRef{joinOnceNoteId(violation.condition), zc::mv(noteSpan),
+                                              zc::mv(noNoteArguments), zc::mv(noCause)});
+          }
           zc::Vector<checked::CheckerDisplayArgument> arguments;
           zc::Maybe<checked::TypeErrorId> noRecovery;
           checked::CheckerFailureRef failure{
-              checked::CheckerErrorId::ConcurrencySemanticsUnavailable(),
+              violation.condition == JoinOnceCondition::ScopeChild
+                  ? checked::CheckerErrorId::ScopeChildNotJoined()
+                  : checked::CheckerErrorId::ConcurrencySemanticsUnavailable(),
               checked::CheckerDiagnosticStage::Body,
               violation.primaryNode,
               zc::mv(primarySpan),

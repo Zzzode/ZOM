@@ -1,0 +1,16 @@
+// RFC 0062 scope join obligation: the child spawned inside this scope is
+// joined inside it, so ZOM4157 does not fire. Lowering a well-formed scope is
+// a later slice, so the source keeps its current capability rejection.
+import core::task::{Task};
+
+fn compute(x: i64) -> i64 {
+    return x;
+}
+
+fn entry() -> i64 {
+    scope {
+        let task = spawn compute(21);
+        let answer = task.join();
+    };
+    return 0;
+}

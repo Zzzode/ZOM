@@ -68,6 +68,7 @@ CHECKER_ERROR(DestructuringBindingSemanticsUnavailable)
 CHECKER_ERROR(TypeExpressionSemanticsUnavailable)
 CHECKER_ERROR(FunctionBodySemanticsUnavailable)
 CHECKER_ERROR(ConcurrencySemanticsUnavailable)
+CHECKER_ERROR(ScopeChildNotJoined)
 
 CHECKER_WARNING(CheckerUnreachableMatchArm)
 

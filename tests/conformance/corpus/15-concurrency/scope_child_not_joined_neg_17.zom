@@ -1,0 +1,16 @@
+// RFC 0062 scope join obligation: a task spawned inside a scope must be joined
+// inside that scope. An unjoined child is rejected with ZOM4157 at the handle,
+// once, before any HIR capability drain.
+import core::task::{Task};
+
+fn compute(x: i64) -> i64 {
+    return x;
+}
+
+fn entry() -> i64 {
+    scope {
+        let task = spawn compute(21);
+        let value = 1;
+    };
+    return 0;
+}

@@ -143,10 +143,6 @@
     {
       "diagnostic": "DynamicScopeFanOutUnsupported",
       "tracking": "docs/rfc/tracking/0062-send-sync-markers-structured-scope-review.md"
-    },
-    {
-      "diagnostic": "ScopeChildNotJoined",
-      "tracking": "docs/rfc/tracking/0062-send-sync-markers-structured-scope-review.md"
     }
   ]
 }
