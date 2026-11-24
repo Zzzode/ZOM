@@ -122,6 +122,76 @@ zc::Maybe<zc::Vector<SequentialLocalBinding>> scopeValueBindings(const ast::Tree
   return bindings;
 }
 
+// RFC 0062 statement-position scope: a `scope { ... };` statement contributes
+// no value, so it lowers by splicing its body's statements into the enclosing
+// body in source order. Bindings declared inside the block join the enclosing
+// binding stream and assignments to enclosing mutable locals are emitted in
+// order, which is what makes their effect visible to the statements that
+// follow. The block is admitted when it does not end in a bare value
+// expression: a trailing value would have to be dropped, and the body slice has
+// no drop for it. A nested statement-position scope is expanded recursively; a
+// nested value-position scope is admitted by the binding chain that already
+// handles one. Anything else stays unclaimed, so a statement-position scope
+// never degrades into a plain block.
+zc::Maybe<zc::Vector<ast::NodeId>> expandedStatementList(const ast::Tree& tree,
+                                                         const ast::NodeList& statements,
+                                                         size_t depth, bool& spliced) {
+  if (depth > 32) return zc::none;
+  zc::Vector<ast::NodeId> expanded;
+  for (size_t index = 0; index < statements.size; ++index) {
+    const ast::NodeId statement(tree.list(statements)[index]);
+    ast::NodeId item = statement;
+    if (tree.contains(statement) &&
+        tree.node(statement).kind == ast::SyntaxKind::StatementListItem) {
+      item = ast::NodeId(tree.node(statement).payload.words[ast::kStatementListItemItemWord]);
+    }
+    if (!tree.contains(item) || tree.node(item).kind != ast::SyntaxKind::ExpressionStatement) {
+      expanded.add(statement);
+      continue;
+    }
+    const ast::NodeId expression(
+        tree.node(item).payload.words[ast::kExpressionStatementExpressionWord]);
+    if (!tree.contains(expression) ||
+        tree.node(expression).kind != ast::SyntaxKind::ScopeExpression) {
+      expanded.add(statement);
+      continue;
+    }
+    const ast::NodeId body(tree.node(expression).payload.words[ast::kScopeExpressionBodyWord]);
+    if (!tree.contains(body) || tree.node(body).kind != ast::SyntaxKind::BlockStmt) {
+      return zc::none;
+    }
+    const auto& scopeBlock = tree.node(body);
+    const ast::NodeList scopeStatements{scopeBlock.payload.words[ast::kBlockStmtStmtsFirstWord],
+                                        scopeBlock.payload.words[ast::kBlockStmtStmtsSizeWord]};
+    if (!tree.contains(scopeStatements)) return zc::none;
+    if (scopeStatements.size != 0) {
+      const ast::NodeId last(tree.list(scopeStatements)[scopeStatements.size - 1]);
+      ast::NodeId lastItem = last;
+      if (tree.contains(last) && tree.node(last).kind == ast::SyntaxKind::StatementListItem) {
+        lastItem = ast::NodeId(tree.node(last).payload.words[ast::kStatementListItemItemWord]);
+      }
+      if (tree.contains(lastItem) &&
+          tree.node(lastItem).kind == ast::SyntaxKind::ExpressionStatement) {
+        const ast::NodeId lastExpression(
+            tree.node(lastItem).payload.words[ast::kExpressionStatementExpressionWord]);
+        if (tree.contains(lastExpression) &&
+            tree.node(lastExpression).kind != ast::SyntaxKind::AssignmentExpr) {
+          // A trailing value in a statement-position scope would have to be
+          // dropped; the body slice has no drop for it.
+          return zc::none;
+        }
+      }
+    }
+    auto inner = expandedStatementList(tree, scopeStatements, depth + 1, spliced);
+    if (inner == zc::none) return zc::none;
+    spliced = true;
+    ZC_IF_SOME(values, inner) {
+      for (const auto value : values) { expanded.add(value); }
+    }
+  }
+  return expanded;
+}
+
 // Returns true when the syntactic binary operator is one of the six relational
 // comparisons supported as a conditional condition. Strict identity operators
 // and every arithmetic, bitwise, or logical operator are excluded.
@@ -1116,27 +1186,43 @@ zc::Maybe<SequentialLocalShape> sequentialLocalShape(const ast::Tree& tree, ast:
   const ast::NodeList statements{block.payload.words[ast::kBlockStmtStmtsFirstWord],
                                  block.payload.words[ast::kBlockStmtStmtsSizeWord]};
   if (!tree.contains(statements) || statements.size < 2) return zc::none;
-  const size_t bindingCount = statements.size - 1;
+  // A statement-position scope contributes no value, so its body's statements
+  // are spliced into the body in source order before classification.
+  bool statementScopeSpliced = false;
+  auto expanded = expandedStatementList(tree, statements, 0, statementScopeSpliced);
+  if (expanded == zc::none) return zc::none;
+  zc::Vector<ast::NodeId> statements_;
+  ZC_IF_SOME(values, expanded) { statements_ = zc::mv(values); }
+  if (statements_.size() < 2) return zc::none;
+  const size_t bindingCount = statements_.size() - 1;
   SequentialLocalShape shape{};
   shape.body = body;
+  shape.statementScopeExpanded = statementScopeSpliced;
   for (size_t index = 0; index < bindingCount; ++index) {
     // A tuple-destructure let (`let (a, b) = (e0, e1);`) expands into one
     // sequential binding per sub-pattern, reusing the literal-initializer
     // path for each element.
-    auto tupleBindings = tryTupleDestructureBindings(tree, tree.list(statements)[index]);
+    auto tupleBindings = tryTupleDestructureBindings(tree, statements_[index]);
     if (tupleBindings != zc::none) {
       for (auto& binding : ZC_ASSERT_NONNULL(tupleBindings)) {
         shape.bindings.add(zc::mv(binding));
       }
       continue;
     }
-    auto declaratorNode = localDeclarator(tree, tree.list(statements)[index]);
+    auto declaratorNode = localDeclarator(tree, statements_[index]);
     if (declaratorNode == zc::none) {
       // A non-declaration statement between the bindings and the return is a
       // plain scalar assignment: `mut s = 0; s = 41;`. Bindings and writes keep
-      // source order, so a binding may not follow a write.
-      if (shape.localWrites.size() != 0 || index + 1 >= statements.size) { return zc::none; }
-      auto writeStatement = statementItem(tree, tree.list(statements)[index]);
+      // source order, so a binding may not follow a write. A body spliced from
+      // statement-position scopes admits any number of writes: each scope
+      // contributes its own effects, and the sequential rail emits them in
+      // source order. A raw body keeps the single-trailing-write bound of the
+      // single-local write arm that claims it instead.
+      if ((shape.localWrites.size() != 0 && !statementScopeSpliced) ||
+          index + 1 >= statements_.size()) {
+        return zc::none;
+      }
+      auto writeStatement = statementItem(tree, statements_[index]);
       if (writeStatement == zc::none) { return zc::none; }
       ast::NodeId statement;
       ZC_IF_SOME(writeItemValue, writeStatement) { statement = writeItemValue; }
@@ -1695,7 +1781,7 @@ zc::Maybe<SequentialLocalShape> sequentialLocalShape(const ast::Tree& tree, ast:
         castInnerIsLocal, castReferencedLocal, ternaryCondNode, ternaryThenNode, ternaryElseNode,
         ternaryConditionIsLocal, ternaryConditionIsLiteral, matchHasDefaultArm});
   }
-  auto returnItem = statementItem(tree, tree.list(statements)[statements.size - 1]);
+  auto returnItem = statementItem(tree, statements_[statements_.size() - 1]);
   if (returnItem == zc::none) return zc::none;
   ast::NodeId returnNode;
   ZC_IF_SOME(value, returnItem) { returnNode = value; }
@@ -4869,6 +4955,9 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
     // separate single-local binary rail.
     if (sequential != zc::none) {
       bool routeToSequential = false;
+      // Set when the shape's statement list was expanded from statement-position
+      // scopes. Such a body is consumed only by the sequential rail.
+      bool statementScopeExpanded = false;
       // Set when this sequential body is wrapped in an unsafe block whose only
       // content is the benign trailing return. The recursive MIR builder
       // structurally lowers every component and emits the child-scope
@@ -4887,6 +4976,7 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
         // operation is representable in the admitted leaves, and the router
         // already drops the marker for non-literal multi-statement bodies.
         bool writtenFlatBinaryReturn = false;
+        statementScopeExpanded = shape.statementScopeExpanded;
         if (!shape.localWrites.empty() &&
             tree.node(shape.returnValue).kind == ast::SyntaxKind::BinaryExpr) {
           const auto& writtenBinary = tree.node(shape.returnValue);
@@ -4943,25 +5033,38 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
             tree.node(shape.returnValue).kind == ast::SyntaxKind::IdentExpr &&
             !matchesLocalReference(tree, shape.bindings[0].pattern, shape.returnValue) &&
             (bodyUnwrappedFromNestedBlock || !shape.localWrites.empty());
-        routeToSequential =
-            !literalTrappedInUnsafe &&
-            (shape.bindings.size() >= 2 || shape.returnsLiteral || writtenFlatBinaryReturn ||
-             singleBindingReturnsParameter ||
-             // A benign single-binding body wrapped in an unsafe block routes
-             // here so the recursive MIR builder can emit the scope boundaries;
-             // the single-local strategy table arm models no unsafe scope.
-             (shape.bindings.size() == 1 &&
-              (recursiveUnsafeSafe ||
-               shape.bindings[0].initializerKind == SequentialInitializerKind::PrimitiveBinary ||
-               shape.bindings[0].initializerKind == SequentialInitializerKind::PrimitiveUnary ||
-               shape.bindings[0].initializerKind == SequentialInitializerKind::Cast ||
-               shape.bindings[0].initializerKind == SequentialInitializerKind::Ternary ||
-               shape.bindings[0].initializerKind == SequentialInitializerKind::FoldedStringConcat ||
-               shape.bindings[0].initializerKind ==
-                   SequentialInitializerKind::FoldedLiteralArithmetic ||
-               shape.bindings[0].initializerKind == SequentialInitializerKind::FoldedLiteralUnary ||
-               isComparisonReturnSyntax(tree, shape.returnValue) ||
-               isNestedBinaryReturnSyntax(tree, shape.returnValue))));
+        if (statementScopeExpanded) {
+          // A body whose statements were spliced out of a statement-position
+          // scope has no other consumer: the classifiers below read the raw
+          // statement list, where the scope statement stands in for the
+          // statements it contributes. The expanded shape is admitted, so it
+          // routes here. An enclosing unsafe block keeps draining: the
+          // recursive unsafe-body rail has no statement-scope coverage, and a
+          // capability gap is the honest report.
+          routeToSequential = unsafeBlock == zc::none;
+        } else {
+          routeToSequential =
+              !literalTrappedInUnsafe &&
+              (shape.bindings.size() >= 2 || shape.returnsLiteral || writtenFlatBinaryReturn ||
+               singleBindingReturnsParameter ||
+               // A benign single-binding body wrapped in an unsafe block routes
+               // here so the recursive MIR builder can emit the scope boundaries;
+               // the single-local strategy table arm models no unsafe scope.
+               (shape.bindings.size() == 1 &&
+                (recursiveUnsafeSafe ||
+                 shape.bindings[0].initializerKind == SequentialInitializerKind::PrimitiveBinary ||
+                 shape.bindings[0].initializerKind == SequentialInitializerKind::PrimitiveUnary ||
+                 shape.bindings[0].initializerKind == SequentialInitializerKind::Cast ||
+                 shape.bindings[0].initializerKind == SequentialInitializerKind::Ternary ||
+                 shape.bindings[0].initializerKind ==
+                     SequentialInitializerKind::FoldedStringConcat ||
+                 shape.bindings[0].initializerKind ==
+                     SequentialInitializerKind::FoldedLiteralArithmetic ||
+                 shape.bindings[0].initializerKind ==
+                     SequentialInitializerKind::FoldedLiteralUnary ||
+                 isComparisonReturnSyntax(tree, shape.returnValue) ||
+                 isNestedBinaryReturnSyntax(tree, shape.returnValue))));
+        }
       }
       if (routeToSequential) {
         FunctionReturnShape shape{};
@@ -4974,6 +5077,11 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
         shape.unsafeBlock =
             recursiveUnsafeSafe ? zc::mv(sequentialUnsafeBlock) : zc::mv(unsafeBlock);
         return shape;
+      }
+      if (statementScopeExpanded) {
+        // An expanded body that did not route here stays unclaimed: no
+        // classifier below can read a statement-position scope.
+        return zc::none;
       }
     }
   }
