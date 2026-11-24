@@ -120,16 +120,16 @@ Complete only when every slice is Complete.
 | Slice | Plan step | Scope | State |
 |---|---|---|---|
 | 1 | 1 and the policy half of 2 | `CoreSemanticRole` gains `Send`/`Sync`, the source policy template carries the `Send` policy and rejects malformed ones, `VerifiedCoreStandardMarkerAuthority` becomes a role-keyed four-marker container, the checker policy configuration derives `Sync` from `Send`, the session discovers all four names, `MarkerProofInput` validates all four, and `core::marker` plus the prelude publish the two new interfaces. | Complete; see slice 1 evidence |
-| 2 | 2 | Replace the RFC 0060 integer whitelist with marker-based spawn admission behind ZOM4137-ZOM4140, including the raw-pointer and exclusive-reference rejection rows. | Pending; owns the first user-visible rejection codes |
+| 2 | 2 | Replace the RFC 0060 integer whitelist with marker-based spawn admission behind ZOM4150-ZOM4153, including the raw-pointer and exclusive-reference rejection rows. | Pending; owns the first user-visible rejection codes |
 | 3 | 3 | Generic conditional marker impls: grammar widening, constrained `MarkerFact`, codec, verifier, coherence. | Pending |
 | 4 | 4 | Function and closure capture rule over `CheckedCaptureFact`, mode-sensitive. | Pending; function values stay fail-closed until it lands |
-| 5 | 5 | `scope` keyword, value-bearing `ScopeBlock`, join obligation fact, builder gate, local verifier cross-check, static-handle slice with ZOM4141-ZOM4144. | Pending |
+| 5 | 5 | `scope` keyword, value-bearing `ScopeBlock`, join obligation fact, builder gate, local verifier cross-check, static-handle slice with ZOM4154-ZOM4157. | Pending |
 | 6 | 6 | Scope task registry and dynamic fan-out. | Pending; depends on RFC 0063 Slice 0 per the Round-3 review |
 | 7 | 7 | Spec vocabulary rewrite across chapters 03/04/06/09/12/16 plus the 16 conformance corpus fixtures that still spell `Sendable`/`Shared`/`std::marker::*`. | Pending; measured below |
 
 Slice 1 deliberately does not emit a new diagnostic code: no path rejects a
 value yet, because spawn admission still runs the RFC 0060 whitelist. The
-ZOM4137-ZOM4140 block lands with slice 2, in the same change that emits it.
+ZOM4150-ZOM4153 block lands with slice 2, in the same change that emits it.
 
 ### D-450 selection measurement (2026-11-23)
 
@@ -279,10 +279,11 @@ entry, because that runner requires full-frontend acceptance and a positive
 grammar entry therefore lands with the checker slice. `zomc compile --check` on
 a scope sample reports `ZOM4098`, not an internal error.
 
-Open conflict recorded for adjudication: the RFC's diagnostic table allocates
+Diagnostic allocation corrected: the RFC table originally allocated
 `ZOM4137-ZOM4144`, but this branch already uses `4137-4139` for RFC 0066
 intrinsic errors and `4140-4149` for RFC 0066 task join/spawn notes
-(`compiler/diagnostics/defs/diagnostics-checker.def`). The proposed resolution
-is to move the four scope codes to `ZOM4150-ZOM4153` and record the correction
-in this tracker; the implemented code is unchanged because the syntax slice
-emits no new code.
+(`compiler/diagnostics/defs/diagnostics-checker.def`). The eight codes now live
+at `ZOM4150-ZOM4157`, are defined in the checker catalog, and are reserved in
+`tests/coverage/diagnostic-reservations.json` until their emitting slices land.
+`check-diagnostic-coverage.py --check` reports 261 defined, 224 emitted, and 37
+reserved.

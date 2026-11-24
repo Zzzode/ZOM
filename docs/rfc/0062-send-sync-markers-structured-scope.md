@@ -291,18 +291,18 @@ Semantics:
    in reverse spawn order and joins only entries still in `registered`, skipping
    consumed ones. A temporary handle produced inside a loop body is moved into
    the registry at the semicolon, so its intrusive node is owned by the registry
-   and never dangles. `ZOM4144 ScopeChildNotJoined` fires at compile time when a
+   and never dangles. `ZOM4157 ScopeChildNotJoined` fires at compile time when a
    handle escapes the scope without entering the registry (for example it is
    returned or stored outside), because such a task has no owner that can join
    it; a correctly registered task never triggers it because exit joins the full
    set. This is an explicit runtime/object addition, not a pure HIR
    transformation. The first slice admits statically named handles registered and
-   joined as above and drains unregistered dynamic fan-out with `ZOM4143` until
+   joined as above and drains unregistered dynamic fan-out with `ZOM4156` until
    the registry's loop-collection path lands.
 4. **Borrowed captures.** The checker today has no lifetime/borrow fact group;
    the existing `LoanFact` is a MIR-layer artifact keyed on MIR points, and
    consuming MIR facts in the checker would violate the pipeline contract.
-   Therefore borrowed captures are conservatively rejected (`ZOM4141`) until
+   Therefore borrowed captures are conservatively rejected (`ZOM4154`) until
    RFC 0007 publishes checker-visible region facts; the lifetime-encloses-scope
    check then activates with no grammar change. Move captures are unaffected.
 5. **Failure behavior is split across slices.** This slice guarantees only
@@ -334,34 +334,34 @@ three-layer division the IR failure algebra requires:
 
 ### Diagnostic code allocation
 
-New codes start at the first free checker id after `ZOM4136`, in a dedicated
-block so every fail-close row has a stable, coverage-checked code:
+New codes occupy the first free checker block after `ZOM4149`, so every
+fail-close row has a stable, coverage-checked code:
 
 | Code | Name | Emitted for |
 |---|---|---|
-| ZOM4137 | CrossTaskMoveNotSend | moved value whose type is not `Send` |
-| ZOM4138 | CrossTaskShareNotSync | shared reference whose pointee is not `Sync` |
-| ZOM4139 | CrossTaskRawPointerForbidden | raw pointer of either mutability crossing |
-| ZOM4140 | CrossTaskExclusiveReferenceForbidden | `&mut T` crossing a task boundary |
-| ZOM4141 | ScopeBorrowNotEnclosing | borrow whose referent does not enclose the scope |
-| ZOM4142 | CaptureOutsideScope | borrowed capture with no enclosing scope |
-| ZOM4143 | DynamicScopeFanOutUnsupported | non-static spawn set before the registry lands |
-| ZOM4144 | ScopeChildNotJoined | join obligation not satisfied on scope exit |
+| ZOM4150 | CrossTaskMoveNotSend | moved value whose type is not `Send` |
+| ZOM4151 | CrossTaskShareNotSync | shared reference whose pointee is not `Sync` |
+| ZOM4152 | CrossTaskRawPointerForbidden | raw pointer of either mutability crossing |
+| ZOM4153 | CrossTaskExclusiveReferenceForbidden | `&mut T` crossing a task boundary |
+| ZOM4154 | ScopeBorrowNotEnclosing | borrow whose referent does not enclose the scope |
+| ZOM4155 | CaptureOutsideScope | borrowed capture with no enclosing scope |
+| ZOM4156 | DynamicScopeFanOutUnsupported | non-static spawn set before the registry lands |
+| ZOM4157 | ScopeChildNotJoined | join obligation not satisfied on scope exit |
 
 ### Fail-close matrix
 
 | Shape | Behavior | Code |
 |---|---|---|
 | Owned `Send` value moved into spawn | admitted | none |
-| Non-`Send` owned value moved | rejected | ZOM4137 |
+| Non-`Send` owned value moved | rejected | ZOM4150 |
 | `&T` crossing with `T: Sync` inside a scope (once region facts land) | admitted | none |
-| `&T` crossing with `T: !Sync` | rejected | ZOM4138 |
-| Borrowed capture before region facts exist | rejected | ZOM4141 |
-| Borrowed capture outside any scope | rejected | ZOM4142 |
-| Raw pointer crossing | rejected | ZOM4139 |
-| `&mut T` crossing | rejected | ZOM4140 |
-| Dynamic fan-out before the registry slice | rejected | ZOM4143 |
-| Scope with an un-joined child | rejected | ZOM4144 |
+| `&T` crossing with `T: !Sync` | rejected | ZOM4151 |
+| Borrowed capture before region facts exist | rejected | ZOM4154 |
+| Borrowed capture outside any scope | rejected | ZOM4155 |
+| Raw pointer crossing | rejected | ZOM4152 |
+| `&mut T` crossing | rejected | ZOM4153 |
+| Dynamic fan-out before the registry slice | rejected | ZOM4156 |
+| Scope with an un-joined child | rejected | ZOM4157 |
 
 ### Adjudication of the existing Sendable and Shared vocabulary
 
@@ -485,14 +485,14 @@ the implementation tracker rather than asserted informally.
    marker matrix ztests.
 2. Add `Send`/`Sync` definitions, the empty raw-pointer policy, and the
    single-source reference rule; replace the RFC 0060 whitelist behind the
-   ZOM4137-ZOM4140 diagnostics.
+   ZOM4150-ZOM4153 diagnostics.
 3. Add generic conditional marker impls: grammar, constrained fact, codec,
    verifier, coherence; container marker ztests.
 4. Add the function/closure capture rule; keep it fail-closed until the capture
    arm lands.
 5. Add the `scope` keyword and value-bearing scope block, join obligation fact,
    builder capability gate, local verifier cross-check, and the static-handle
-   slice with ZOM4141-ZOM4144.
+   slice with ZOM4154-ZOM4157.
 6. Add the scope task registry and admit dynamic fan-out.
 7. Rewrite the marker spec vocabulary across the six chapters; conformance,
    parity, spec-alignment, review.
@@ -504,8 +504,8 @@ the implementation tracker rather than asserted informally.
 - Unit: marker-proof ztests for each structural subject, negative precedence,
   raw-pointer and `&mut` rejection, the equivalence matrix, conditional-impl
   coherence, and the capture conjunction.
-- Lit: one FileCheck per diagnostic ZOM4137-ZOM4144, each asserting the exact
-  concrete code (for example `CHECK: Error [ZOM4137]:`, never a `ZOM41xx`
+- Lit: one FileCheck per diagnostic ZOM4150-ZOM4157, each asserting the exact
+  concrete code (for example `CHECK: Error [ZOM4150]:`, never a `ZOM41xx`
   wildcard, which FileCheck treats as a literal) plus
   `CHECK-NOT: internal compiler error`.
 - Conformance: positive move and static-scope fixtures; a negative fixture per
@@ -547,4 +547,5 @@ in `compiler/hir/hir-module.h`), a builder entry, a structural verifier, and a
 | 2026-11-14 | DRAFT | Initial marker and structured-scope draft under the RFC 0061 roadmap. |
 | 2026-11-14 | REVIEW | Review tracker created; routed to the seven required owners. |
 | 2026-11-14 | ACCEPTED | Three review rounds; all seven owners approved after the full rewrite and targeted fixes. Implementation remains gated on RFCs 0060/0061 and RFC 0007 region facts for borrowed capture. |
+| 2026-11-24 | ACCEPTED | Diagnostic allocation corrected: the original `ZOM4150-ZOM4157` block is occupied by RFC 0066 intrinsic errors (`4137-4139`) and task join/spawn notes (`4140-4149`), so the eight codes move to `ZOM4150-ZOM4157` and are reserved until their emitting slices land. |
 | 2026-11-23 | ACCEPTED | Implementation slice 1 landed: four-role marker authority, `Send`/`Sync` core interfaces, `Send` policy template with derived `Sync` policy, and proof-engine coverage. The tracker records the D-450 selection measurement and the remaining slices 2-7. |

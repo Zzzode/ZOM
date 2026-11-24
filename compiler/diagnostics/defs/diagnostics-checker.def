@@ -296,3 +296,28 @@ DIAG(4149, TaskSpawnAnonymousNote, kNote,
 DIAG(4147, TaskSpawnWhitelistNote, kNote,
      "the spawned entry does not satisfy the task spawn whitelist: a same-module, non-capturing i64-to-i64 function with no unsafe block is required",
      0)
+
+// RFC 0062 cross-task markers and structured scope. These eight diagnostics are
+// reserved until their emitting slices land.
+// Tracking: docs/rfc/tracking/0062-send-sync-markers-structured-scope-review.md
+// The codes start at the
+// first free checker id after ZOM4149; the RFC's original 4137-4144 block is
+// occupied by RFC 0066 intrinsic errors (4137-4139) and task join/spawn notes
+// (4140-4149), so the RFC records the renumbering and these numbers are the
+// current allocation.
+DIAG(4150, CrossTaskMoveNotSend, kError,
+     "the moved value is not Send, so it cannot cross a task boundary", 0)
+DIAG(4151, CrossTaskShareNotSync, kError,
+     "the shared reference is not Sync, so it cannot cross a task boundary", 0)
+DIAG(4152, CrossTaskRawPointerForbidden, kError,
+     "a raw pointer cannot cross a task boundary", 0)
+DIAG(4153, CrossTaskExclusiveReferenceForbidden, kError,
+     "an exclusive reference cannot cross a task boundary", 0)
+DIAG(4154, ScopeBorrowNotEnclosing, kError,
+     "the borrowed value is not created before the scope and does not enclose it", 0)
+DIAG(4155, CaptureOutsideScope, kError,
+     "a task captures a borrowed value outside any enclosing scope", 0)
+DIAG(4156, DynamicScopeFanOutUnsupported, kError,
+     "a dynamically sized set of spawned tasks is not supported yet", 0)
+DIAG(4157, ScopeChildNotJoined, kError,
+     "a task spawned inside this scope is not joined before the scope completes", 0)

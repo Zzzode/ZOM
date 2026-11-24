@@ -1,33 +1,152 @@
 {
   "reservations": [
-    {"diagnostic": "CircularImport", "tracking": "docs/rfc/tracking/0026-review-and-implementation.md"},
-    {"diagnostic": "CircularReexport", "tracking": "docs/rfc/tracking/0026-review-and-implementation.md"},
-    {"diagnostic": "ImportMemberNotFound", "tracking": "docs/rfc/tracking/0004-review-and-implementation.md"},
-    {"diagnostic": "ReexportMemberNotFound", "tracking": "docs/rfc/tracking/0004-review-and-implementation.md"},
-    {"diagnostic": "ImportTargetNotVisible", "tracking": "docs/rfc/tracking/0004-review-and-implementation.md"},
-    {"diagnostic": "ReexportTargetNotVisible", "tracking": "docs/rfc/tracking/0004-review-and-implementation.md"},
-    {"diagnostic": "RedeclareParameter", "tracking": "docs/rfc/tracking/0004-review-and-implementation.md"},
-    {"diagnostic": "ContextualSelfOutsideType", "tracking": "docs/rfc/tracking/0014-review-and-implementation.md"},
-    {"diagnostic": "CheckerUnreachableMatchArm", "tracking": "docs/rfc/tracking/0005-review-and-implementation.md"},
-    {"diagnostic": "ObjectSafetyCauseHere", "tracking": "docs/rfc/tracking/0005-review-and-implementation.md"},
-    {"diagnostic": "AssociatedTypeCandidateHere", "tracking": "docs/rfc/tracking/0005-review-and-implementation.md"},
-    {"diagnostic": "PreviousAssociatedBindingHere", "tracking": "docs/rfc/tracking/0005-review-and-implementation.md"},
-    {"diagnostic": "AliasCycleMemberHere", "tracking": "docs/rfc/tracking/0005-review-and-implementation.md"},
-    {"diagnostic": "OperatorMethodDeclaredHere", "tracking": "docs/rfc/tracking/0005-review-and-implementation.md"},
-    {"diagnostic": "BorrowClosureContractUnexpressible", "tracking": "docs/rfc/tracking/0013-review-and-implementation.md"},
-    {"diagnostic": "PackageSourceUnavailable", "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"},
-    {"diagnostic": "PackageSignatureInvalid", "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"},
-    {"diagnostic": "PackageDigestMismatch", "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"},
-    {"diagnostic": "PackageReleaseEquivocation", "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"},
-    {"diagnostic": "PackageVersionConflict", "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"},
-    {"diagnostic": "PackageFeatureInvalid", "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"},
-    {"diagnostic": "PackageDependencyCycle", "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"},
-    {"diagnostic": "PackageLockInvalid", "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"},
-    {"diagnostic": "PackageDependencyLibraryMissing", "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"},
-    {"diagnostic": "PackageLockUpdateFailed", "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"},
-    {"diagnostic": "PackageTrustConfigurationInvalid", "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"},
-    {"diagnostic": "PackageVcsSelectorEquivocation", "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"},
-    {"diagnostic": "PackageRequirementIntroducedHere", "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"},
-    {"diagnostic": "PackageDependencyEdgeHere", "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"}
+    {
+      "diagnostic": "CircularImport",
+      "tracking": "docs/rfc/tracking/0026-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "CircularReexport",
+      "tracking": "docs/rfc/tracking/0026-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "ImportMemberNotFound",
+      "tracking": "docs/rfc/tracking/0004-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "ReexportMemberNotFound",
+      "tracking": "docs/rfc/tracking/0004-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "ImportTargetNotVisible",
+      "tracking": "docs/rfc/tracking/0004-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "ReexportTargetNotVisible",
+      "tracking": "docs/rfc/tracking/0004-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "RedeclareParameter",
+      "tracking": "docs/rfc/tracking/0004-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "ContextualSelfOutsideType",
+      "tracking": "docs/rfc/tracking/0014-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "CheckerUnreachableMatchArm",
+      "tracking": "docs/rfc/tracking/0005-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "ObjectSafetyCauseHere",
+      "tracking": "docs/rfc/tracking/0005-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "AssociatedTypeCandidateHere",
+      "tracking": "docs/rfc/tracking/0005-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "PreviousAssociatedBindingHere",
+      "tracking": "docs/rfc/tracking/0005-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "AliasCycleMemberHere",
+      "tracking": "docs/rfc/tracking/0005-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "OperatorMethodDeclaredHere",
+      "tracking": "docs/rfc/tracking/0005-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "BorrowClosureContractUnexpressible",
+      "tracking": "docs/rfc/tracking/0013-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "PackageSourceUnavailable",
+      "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "PackageSignatureInvalid",
+      "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "PackageDigestMismatch",
+      "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "PackageReleaseEquivocation",
+      "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "PackageVersionConflict",
+      "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "PackageFeatureInvalid",
+      "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "PackageDependencyCycle",
+      "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "PackageLockInvalid",
+      "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "PackageDependencyLibraryMissing",
+      "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "PackageLockUpdateFailed",
+      "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "PackageTrustConfigurationInvalid",
+      "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "PackageVcsSelectorEquivocation",
+      "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "PackageRequirementIntroducedHere",
+      "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "PackageDependencyEdgeHere",
+      "tracking": "docs/rfc/tracking/0012-review-and-implementation.md"
+    },
+    {
+      "diagnostic": "CrossTaskMoveNotSend",
+      "tracking": "docs/rfc/tracking/0062-send-sync-markers-structured-scope-review.md"
+    },
+    {
+      "diagnostic": "CrossTaskShareNotSync",
+      "tracking": "docs/rfc/tracking/0062-send-sync-markers-structured-scope-review.md"
+    },
+    {
+      "diagnostic": "CrossTaskRawPointerForbidden",
+      "tracking": "docs/rfc/tracking/0062-send-sync-markers-structured-scope-review.md"
+    },
+    {
+      "diagnostic": "CrossTaskExclusiveReferenceForbidden",
+      "tracking": "docs/rfc/tracking/0062-send-sync-markers-structured-scope-review.md"
+    },
+    {
+      "diagnostic": "ScopeBorrowNotEnclosing",
+      "tracking": "docs/rfc/tracking/0062-send-sync-markers-structured-scope-review.md"
+    },
+    {
+      "diagnostic": "CaptureOutsideScope",
+      "tracking": "docs/rfc/tracking/0062-send-sync-markers-structured-scope-review.md"
+    },
+    {
+      "diagnostic": "DynamicScopeFanOutUnsupported",
+      "tracking": "docs/rfc/tracking/0062-send-sync-markers-structured-scope-review.md"
+    },
+    {
+      "diagnostic": "ScopeChildNotJoined",
+      "tracking": "docs/rfc/tracking/0062-send-sync-markers-structured-scope-review.md"
+    }
   ]
 }
