@@ -69,6 +69,7 @@ enum class BodyProductionKind : uint8_t {
   LiteralArithmeticFold = 0x2b,
   LiteralUnaryFold = 0x2c,
   ClosureValue = 0x2d,
+  ScopeValue = 0x2e,
   Unsupported = 0x17
 };
 
@@ -10054,6 +10055,7 @@ bool isExpression(ast::SyntaxKind kind) noexcept {
     case ast::SyntaxKind::PostfixExpression:
     case ast::SyntaxKind::CastExpression:
     case ast::SyntaxKind::LambdaExpression:
+    case ast::SyntaxKind::ScopeExpression:
     case ast::SyntaxKind::SpawnExpression:
     case ast::SyntaxKind::StructLiteralExpr:
     case ast::SyntaxKind::SuperExpr:
@@ -10098,6 +10100,7 @@ bool hasCapture(zc::ArrayPtr<const checked::CaptureFactRequirement> requirements
 bool addOperatorRequirements(const ast::Node& syntax, ast::NodeId node,
                              const checked::CheckedNodeKey& key,
                              zc::Vector<checked::NodeFactRequirement>& requirements) {
+  if (syntax.kind == ast::SyntaxKind::ScopeExpression) return true;
   if (syntax.kind == ast::SyntaxKind::UnaryExpression) {
     auto operation = OperatorKind::fromUnary(
         static_cast<ast::UnaryOperatorKind>(syntax.payload.words[ast::kUnaryExpressionOpWord]));
@@ -11358,6 +11361,9 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
         }
         case ast::SyntaxKind::UnsafeBlockExpr:
           production = BodyProductionKind::UnsafeBlock;
+          break;
+        case ast::SyntaxKind::ScopeExpression:
+          production = BodyProductionKind::ScopeValue;
           break;
         case ast::SyntaxKind::CastExpression: {
           // Admit an integer `as` cast whose inner expression is a scalar
@@ -15273,6 +15279,25 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
                                  site.key.sourceSpan.clone(), factPath(site.primaryGroup));
         }
         ZC_IF_SOME(value, shape) { producedType = value.functionType; }
+      } else if (site.production == BodyProductionKind::ScopeValue) {
+        // RFC 0062 step 1: the scope value type is unit. The tail-expression
+        // value lands in a later step. Producing it here keeps the literal
+        // emitter from being asked about a non-literal node.
+        auto admitted = input.semanticTypes.canonicalizeClosed(type::semantic::TypeData(
+            type::semantic::PrimitiveTypeData{type::semantic::PrimitiveKind::Unit}));
+        if (admitted.is<identity::IdentityInvariant>()) {
+          return rejectInvariant(signature::CheckerInvariantKind::InvalidFact, module,
+                                 site.key.schemaPreorder, zc::none, site.node,
+                                 site.key.sourceSpan.clone(), factPath(site.primaryGroup));
+        }
+        auto interned =
+            input.semanticTypes.intern(zc::mv(admitted.get<type::semantic::CanonicalTypeData>()));
+        if (interned.is<identity::IdentityInvariant>()) {
+          return rejectInvariant(signature::CheckerInvariantKind::InvalidFact, module,
+                                 site.key.schemaPreorder, zc::none, site.node,
+                                 site.key.sourceSpan.clone(), factPath(site.primaryGroup));
+        }
+        producedType = interned.get<type::SemanticTypeInterned>().id;
       } else {
         // Scalar literals inside struct-literal fields are produced by the
         // pre-pass so their types are available when buildStructLiteral runs.
