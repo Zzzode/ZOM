@@ -716,3 +716,67 @@ The five entries and their comment are gone from
 scope case to both runners. `ZomParser.g4` is consumed only by the ANTLR oracle;
 the production parser is hand-written, so this change does not move the IR
 channel and needs no parity refresh.
+
+### Slice 5i: child-join obligation (2026-11-24)
+
+A handle spawned inside a scope block must be joined inside that block. The
+obligation is lexical: `enclosingScope` walks the AST parent chain from the
+handle's spawn site to the nearest enclosing `ScopeExpression`, and the joins are
+counted in that scope's subtree that are not under a control ancestor. The count
+must be exactly one. A second pass walks the whole body for `IdentExpr`
+references to the binding and marks the first reference that either sits outside
+the scope or sits under a `return`, struct literal, object literal, assignment,
+or call. A
+short straight-line join count and an escaping reference both report
+`ZOM4157 ScopeChildNotJoined` — at the handle for the count, at the escaping
+reference for the escape. No checker region is consulted; regions are needed only
+for the borrowed-capture rows that wait on RFC 0007.
+
+The count rule is deliberately stricter than the RFC end state. RFC 0062 §5 makes
+`ZOM4157` fire when a handle escapes the scope without entering the registry,
+because scope exit joins whatever is still registered. No registry exists yet —
+slice 6 waits on RFC 0063 Slice 0 — so nothing can join an unjoined child at
+exit, and the checker rejects the unjoined child instead of accepting it. When
+the registry lands, the count rule relaxes to the escape-only rule and the
+negative fixture flips to a positive one.
+
+Probes, `run-zomc-package.py --zomc build-sanitizer/bin/zomc compile --check`,
+with `build-parity/bin/zomc` agreeing:
+
+| Probe | Result |
+|---|---|
+| `scope_child_not_joined_neg_17.zom` | one `ZOM4157` at 12:13, rc=1 |
+| `scope_child_joined_pos_18.zom` | no `ZOM4157`; `ZOM4099` only, rc=1 |
+
+The pair is asserted by conformance fixtures with diagnostics expectations and
+now, after slice 5h, grammar expectations as well.
+
+### Slice 5j: ZOM4152 and ZOM4153 reachability (2026-11-24)
+
+Both codes are structurally unreachable on the current spawn carrier, and each
+for a different reason. The probes below pass a forbidden value into a spawn
+entry whose signature is the only shape the whitelist admits, `i64 -> i64`:
+
+| Probe | Result |
+|---|---|
+| `fn entry(ptr: *const i64)` then `spawn compute(ptr)` in a scope | `ZOM4009` expected i64, got `*const i64`, at the call; no `ZOM4152` |
+| `let value: i64 = 1;` then `spawn compute(&mut value)` in a scope | `ZOM4099` capability drain at the call; no `ZOM4153` |
+
+`ZOM4152 CrossTaskRawPointerForbidden` is unreachable because the argument
+carrier types every spawn argument as `i64`: a raw pointer is rejected by the
+ordinary argument type check `ZOM4009` before any crossing predicate runs.
+`ZOM4153 CrossTaskExclusiveReferenceForbidden` is unreachable for the same
+typing reason plus a lowering reason: `&mut` in a spawn argument has no
+expression carrier, so the body drains with `ZOM4099` first.
+
+Trigger condition for both: a spawn argument carrier that is not `i64` — a
+general argument lowering, and for `&mut` also the RFC 0007 region facts that
+give a borrow a carrier. When either lands, the crossing check needs its own
+producer and a negative fixture in the same slice. The whitelist semantics stay
+unchanged until then; widening it to make these codes reachable would be the
+implementation driving the admission rule instead of the reverse.
+
+Consequence for the reserved block: only `ZOM4157` is emitted, and the other
+seven codes stay reserved. Their reverse-verification condition is
+`check-diagnostic-coverage.py` reporting them as reserved with an emitting slice
+named here.
