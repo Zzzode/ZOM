@@ -1715,6 +1715,7 @@ primaryExpr
     | NEW typeExpr LPAREN expressionList? RPAREN                                          # exprNew
     | IMPORT LPAREN expression RPAREN                                                     # exprImportCall
     | SPAWN spawnModifierList? ( spawnBlockBody | assignmentExpr )                        # exprSpawn
+    | SCOPE LBRACE statement* expression? RBRACE                                          # exprScope
     | functionExpression                                                                  # exprFunction
     | lambdaExpr                                                                          # exprLambda
     | objectLiteral                                                                       # exprObjectLiteral

@@ -77,13 +77,35 @@ items named in the implementation handoff are the first four rows.
 
 ### Checkable follow-ups
 
-- [ ] When the capability gate can lower a scope (slice 5 checking plus lowering),
-  delete the `15-concurrency/scope_block_pos_11.check` entry from
-  `ALLOWED_AST_WITHOUT_GRAMMAR_CHECKS` in
-  `tests/conformance/tools/check-ast-coverage.py` and add the grammar
-  expectation `tests/conformance/expectations/grammar/15-concurrency/scope_block_pos_11.yml`.
-  Reverse verification recorded 2026-11-24: removing the entry makes the gate
-  fail with exactly that one case, so the exemption masks nothing else.
+- [x] Scope AST-only exemptions removed 2026-11-24. `ZomParser.g4` gained
+  `| SCOPE LBRACE statement* expression? RBRACE # exprScope` in `primaryExpr`,
+  mirroring `unsafeBlockExpr`, and the five scope sources gained grammar
+  expectations under `tests/conformance/expectations/grammar/15-concurrency/`
+  with `covers_rule: "scope_expr"` and `expected: "ACCEPT"`. The five entries in
+  `ALLOWED_AST_WITHOUT_GRAMMAR_CHECKS` and their comment are deleted, so the
+  explicit AST-only count drops from 85 to 80.
+  Reason (measured 2026-11-24): the blocker was the missing `ZomParser.g4`
+  production, not lowering. The lexer grammar declares `SCOPE`, but `primaryExpr`
+  listed no scope alternative, so the ANTLR oracle rejected every scope source
+  and the grammar runner could only report `FAIL (rejected)`. The earlier wording
+  of this item said the grammar entry lands with the checking slice; checking
+  landed in slices 5f and 5g and the exemption was still required, which is
+  what proved the blocker was the grammar and not the checker.
+  Evidence, `build-sanitizer` binary unless named:
+  - Grammar runner filtered to the five cases:
+    `bash run_tests.sh "15-concurrency/scope"` → `SCOPE_GRAMMAR_RC=0`,
+    `TOTAL: 5/5 passed, 0 failed`, each case `PASS … rule=scope_expr`.
+  - Full grammar gate: `ctest --preset default -R conformance-grammar` →
+    `GRAMMAR_EXIT=0`, `100% tests passed out of 1`.
+  - Forward: `check-ast-coverage.py` with the exemptions removed →
+    `ASTCOV_RC=0`, "1204 corpus inputs, 1208 AST expectations, 1127 grammar
+    verdicts, 80 explicit AST-only checks, 4 explicit extras".
+  - Reverse: deleting `scope_block_pos_11.yml` alone →
+    `ASTCOV_REVERSE_RC=1`, failure set exactly
+    `15-concurrency/scope_block_pos_11.check`; restoring the file →
+    `ASTCOV_RESTORED_RC=0` with 80 AST-only checks again. So the grammar
+    expectation is what closes each case, and no second case hid behind the
+    exemptions.
 
 ### Non-blocking follow-ups carried from review
 
@@ -669,3 +691,28 @@ expectation and the matching AST-only exemption.
 
 Next step: the child-join obligation, which needs checker-visible scope regions
 per the RFC, and then IR lowering.
+
+### Slice 5h: grammar accepts the scope form (2026-11-24)
+
+The ANTLR oracle is the last place that rejected scope. `ZomLexer.g4` already
+declares `SCOPE`, and chapters 15 and 17 already state
+`ScopeExpression ::= 'scope' ScopeBlock`, but `primaryExpr` in `ZomParser.g4`
+had no scope alternative, so the grammar runner reported every scope source as
+`FAIL (rejected)`. The production is now
+`| SCOPE LBRACE statement* expression? RBRACE # exprScope`, placed next to
+`# exprSpawn` and shaped like `unsafeBlockExpr`, whose body shape is identical.
+
+Grammar evidence, `build-sanitizer` binary:
+
+| Command | Result |
+|---|---|
+| `bash run_tests.sh "15-concurrency/scope"` | `SCOPE_GRAMMAR_RC=0`, `TOTAL: 5/5 passed, 0 failed`, each case `PASS … rule=scope_expr` |
+| `ctest --preset default -R conformance-grammar` | `GRAMMAR_EXIT=0`, `100% tests passed out of 1` |
+| `check-ast-coverage.py` after removing the five exemptions | `ASTCOV_RC=0`, 1204 corpus inputs, 1208 AST expectations, 1127 grammar verdicts, 80 AST-only checks |
+| Reverse: one grammar expectation deleted | `ASTCOV_REVERSE_RC=1`, failure set exactly `15-concurrency/scope_block_pos_11.check`; restored → `ASTCOV_RESTORED_RC=0` |
+
+The five entries and their comment are gone from
+`ALLOWED_AST_WITHOUT_GRAMMAR_CHECKS`, so the AST coverage gate now holds every
+scope case to both runners. `ZomParser.g4` is consumed only by the ANTLR oracle;
+the production parser is hand-written, so this change does not move the IR
+channel and needs no parity refresh.

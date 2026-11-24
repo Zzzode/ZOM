@@ -111,15 +111,6 @@ ALLOWED_AST_WITHOUT_GRAMMAR_CHECKS = {
     Path("09-interfaces/interface-member-tags.check"),
     Path("09-interfaces/interface-modifiers-optional.check"),
     Path("13-modules/import-export.check"),
-    # The scope expression parses into `ScopeExpression` plus its block, which
-    # the AST runner proves, but the grammar runner requires full-frontend
-    # acceptance and every scope source currently stops at the HIR capability
-    # drain ZOM4098. The grammar entry lands with the checking slice.
-    Path("15-concurrency/scope_block_pos_11.check"),
-    Path("15-concurrency/scope_body_type_mismatch_neg_14.check"),
-    Path("15-concurrency/scope_value_annotation_neg_16.check"),
-    Path("15-concurrency/scope_child_not_joined_neg_17.check"),
-    Path("15-concurrency/scope_child_joined_pos_18.check"),
 }
 
 
