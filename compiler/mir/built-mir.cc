@@ -7231,7 +7231,27 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
       ZC_IF_SOME(returnStatement, finalReturn) {
         returnsRootLocal = localFieldProjectionFor(hirModule, returnStatement.value) == zc::none;
       }
-      if (block.statements.size() >= 4 && returnsRootLocal) {
+      // The single-local write rail below models one storage: the local bound by
+      // the first statement, written by every middle statement, read by the
+      // return. A body that writes one local and returns another is a different
+      // source shape (a multi-binding body with writes), not a broken invariant,
+      // so the rail must decline it rather than report an internal incident; the
+      // remaining rails and the capability drain handle those bodies.
+      bool singleLocalWriteBody = block.statements.size() >= 4 && returnsRootLocal;
+      if (singleLocalWriteBody) {
+        auto firstLocal = localFor(hirModule, block.statements[0]);
+        auto lastReturn = returnFor(hirModule, block.statements[block.statements.size() - 1]);
+        bool firstLocalIsReturned = false;
+        ZC_IF_SOME(local, firstLocal) {
+          ZC_IF_SOME(returnStatement, lastReturn) {
+            ZC_IF_SOME(reference, localReferenceFor(hirModule, returnStatement.value)) {
+              firstLocalIsReturned = local.local == reference.local;
+            }
+          }
+        }
+        singleLocalWriteBody = firstLocalIsReturned;
+      }
+      if (singleLocalWriteBody) {
         auto sourceLocal = localFor(hirModule, block.statements[0]);
         auto sourceReturn = returnFor(hirModule, block.statements[block.statements.size() - 1]);
         auto definition = identities.definition(declaration.definition);
@@ -7558,9 +7578,13 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
             }
           }
         }
-        return rejectMir<BuiltMirCandidate>(
-            ir::IrFailurePhase::MirConstruction, ir::IrFailureKind::InvalidFact, module,
-            declaration.definition, identities, static_cast<uint32_t>(pending.size() + 1));
+        // No rail above claimed this four-or-more-statement body. The HIR body
+        // is verified, so the source is valid and a dedicated lowering simply
+        // does not exist yet: report the capability gap (ZOM4099) rather than an
+        // internal incident.
+        return rejectMirCapability<BuiltMirCandidate>(ir::IrFailureKind::UnsupportedSourceConstruct,
+                                                      declaration.definition, identities,
+                                                      declaration.sourceSpan.clone());
       }
       if (block.statements.size() == 3) {
         auto sourceLocal = localFor(hirModule, block.statements[0]);
