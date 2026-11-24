@@ -149,6 +149,13 @@ struct SequentialLocalShape final {
   // The zero-based index of the returned local, or none when the return names a
   // parameter.
   zc::Maybe<size_t> returnsLocal;
+  // True when the statement list was expanded from one or more
+  // statement-position scopes (`scope { ... };`). Such a body is consumable
+  // only by the sequential rail: every other classifier reads the raw statement
+  // list, where the scope statement stands in for the statements it
+  // contributes. The expansion also lifts the single-write bound, because each
+  // scope contributes its own effects.
+  bool statementScopeExpanded = false;
   // True when the return value is a scalar literal independent of every
   // leading binding (`let b = 7; return 2;`). The leading bindings stay in
   // the lowered body even when the return itself reads none of them.
