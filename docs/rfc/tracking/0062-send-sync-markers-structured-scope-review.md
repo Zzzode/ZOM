@@ -465,3 +465,35 @@ Exactly one case fails, so the exemption covers nothing else. With the entry
 restored the gate reports 1200 corpus inputs, 1204 AST expectations, 1122
 grammar verdicts, 81 explicit AST-only checks, and 4 explicit extras. The
 removal checklist item lives under "Checkable follow-ups".
+
+The short-circuit is sharper than "no requirements inside the body": in a body
+that contains a `scope`, no other checker diagnostic is reported at all. A
+source with `let bad: i64 = true;` on the statement before an empty `scope`
+reports only `ZOM4098` for the scope, while the same source with an empty bare
+block reports `ZOM4009` for the mismatch and nothing else. So the presence of a
+scope suppresses the entire body analysis of that function, which is why the
+whitelist, the join-once obligation, and ordinary type errors are all silent
+together. The first concrete step of Option A is therefore to trace where
+`UnsupportedExpressionStatement` is raised before the body pass and make that
+path admit a scope whose body the checker types; only then can the scope
+obligation be emitted.
+
+### Gate evidence (2026-11-24)
+
+Every number below comes from a run whose log and exit code were kept.
+
+| Gate | Command | Result |
+|---|---|---|
+| Build | `cmake --build --preset sanitizer -j 16` | `BUILD_RC=0` |
+| Full suite | `ctest --preset default` | `CTEST_EXIT=0`, 326/326 passed, 1399 s |
+| Repo lint | `bash scripts/run-repo-lint.sh` | `REPOLINT_RC=0`, 42 checks |
+| Parity record | `check-ir-parity.py --record --ir --zomc build-parity/bin/zomc --snapshot <new>` | 1200 sources, 858 s |
+| Parity cross-build | `check-ir-parity.py --check --ir --zomc build-sanitizer/bin/zomc --snapshot tests/coverage/corpus-ir-parity.json` | `PARITY_RC=0`, 1200 sources byte-parallel, 3486 s |
+| Diagnostics | `check-diagnostic-coverage.py --check` | 261 defined, 224 emitted, 37 reserved |
+| Format | `check-format.py --path <changed file>` | clean |
+| English-only | `check-english-only.py --check` | clean |
+| AST coverage | `check-ast-coverage.py` plus the reverse verification above | clean, exemption exact |
+
+The first full suite run reported 283/284 with `conformance-ast-coverage` as the
+single failure; that gate is the AST-only exemption recorded above, and the
+second full run after the fix passed all 326 tests.
