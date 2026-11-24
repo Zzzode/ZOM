@@ -553,3 +553,47 @@ makes the initializer lack a production site; a bare block does not. The next
 change is therefore to find why the production-site set loses entries when a
 `ScopeExpression` is present, restore them, and then give `ScopeExpression` its
 own production so its block is typed as a nested statement scope.
+
+### Slice 5e: scope body analysis landed (2026-11-24)
+
+Root cause: `SurfaceAdmissionBuilder::admit` (`compiler/ownership/admission/`)
+runs before the checker over each bound module and rejects the *whole module*
+with `SurfaceSyntaxKind::ExpressionStatement` -> `ZOM4098` when any expression
+statement is unadmitted. A `ScopeExpression` was unadmitted both as a statement
+and as the trailing expression of its own block, so every diagnostic for that
+module was suppressed at the surface gate, not lost by the checker.
+
+The fix admits a `scope` expression statement and skips the interior of the
+scope in the surface walk, exactly like the existing unsafe-block skip: the
+block is a nested statement scope whose trailing expression is its value, the
+checker types it, and lowering stays a later slice.
+
+Probe commands, exit codes, and diagnostic sets (all run as
+`python3 -I tests/tools/run-zomc-package.py --zomc build-parity/bin/zomc compile --check <file>`;
+the harness mirrors the compiler exit status):
+
+| Probe | Before | After |
+|---|---|---|
+| `let v = scope { let bad: i64 = true; bad };` | `ZOM4098`, rc=1 | `ZOM4009 Type mismatch: expected i64, got bool`, rc=1 |
+| type error in `a`, empty `scope` in `b` | `ZOM4098`, rc=1 | `ZOM4009`, rc=1 |
+| type error in `a`, bare block in `b` | `ZOM4009`, rc=1 | `ZOM4009`, rc=1 (unchanged) |
+| type error in `a`, no block in `b` | `ZOM4009`, rc=1 | `ZOM4009`, rc=1 (unchanged) |
+| non-i64 spawn entry inside a scope | `ZOM4098`, rc=1 | `ZOM4095` + `ZOM4148`, rc=1 |
+| unjoined child inside a scope | `ZOM4098`, rc=1 | `ZOM4095` + `ZOM4148`, rc=1 |
+| valid scope `15-concurrency/scope_block_pos_11.zom` | `ZOM4098`, rc=1 | `ZOM4099`, rc=1 |
+| non-i64 spawn entry outside any scope | `ZOM4095` + `ZOM4147` | unchanged |
+
+Two consequences for the remaining slices. First, the checker now reaches the
+scope body, so the child-join obligation and the spawn whitelist are live again
+inside a scope; the join-once pre-pass already reports `ZOM4148` there, and the
+dedicated `ZOM4157` still waits on the registry semantics. Second, the valid
+scope's capability drain moved from `ZOM4098` (surface) to `ZOM4099` (HIR), so
+chapter 15.7 and the slice 5b note that name `ZOM4098` were corrected.
+
+Parity impact, recorded here because the snapshot is refreshed at slice
+closure: the corpus gains `15-concurrency/scope_body_type_mismatch_neg_14.zom`
+(one new key, a diagnostics expectation asserting `ZOM4009`), and the process
+channel of `15-concurrency/scope_block_pos_11.zom` changes from `ZOM4098` to
+`ZOM4099` because a body with no checker error now reaches the HIR drain. Every
+other key keeps its recorded channel; no source without `scope` changes
+behaviour.
