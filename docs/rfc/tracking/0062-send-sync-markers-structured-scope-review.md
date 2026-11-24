@@ -155,7 +155,7 @@ Complete only when every slice is Complete.
 | 2 | 2 | Replace the RFC 0060 integer whitelist with marker-based spawn admission behind ZOM4150-ZOM4153, including the raw-pointer and exclusive-reference rejection rows. | Blocked on the RFC 0060 non-i64 task carrier; see the slice 2 wall |
 | 3 | 3 | Generic conditional marker impls: grammar widening, constrained `MarkerFact`, codec, verifier, coherence. | Pending |
 | 4 | 4 | Function and closure capture rule over `CheckedCaptureFact`, mode-sensitive. | Pending; function values stay fail-closed until it lands |
-| 5 | 5 | `scope` keyword, value-bearing `ScopeBlock`, join obligation fact, builder gate, local verifier cross-check, static-handle slice with ZOM4154-ZOM4157. | Syntax Complete (slice 5a); checking and lowering Blocked on a nested-block body shape and the scope registry; see the slice 5b wall |
+| 5 | 5 | `scope` keyword, value-bearing `ScopeBlock`, join obligation fact, builder gate, local verifier cross-check, static-handle slice with ZOM4154-ZOM4157. | Syntax Complete (slice 5a), checking Complete (slice 5e), join obligation Complete (slice 5i); value-position lowering Complete (slice 5n); statement-position lowering and the scope registry remain open |
 | 6 | 6 | Scope task registry and dynamic fan-out. | Pending; depends on RFC 0063 Slice 0 per the Round-3 review |
 | 7 | 7 | Spec vocabulary rewrite across chapters 03/04/06/09/12/16 plus the 16 conformance corpus fixtures that still spell `Sendable`/`Shared`/`std::marker::*`. | Pending; measured below |
 
@@ -899,3 +899,118 @@ Gates after the change, on the rebuilt `sanitizer` and parity builds:
 `ZOM4099` still prints "this function body uses a construct the compiler cannot
 generate code for yet" under both builds, and no source emits `ZOM4183` until
 its emitting slice lands.
+
+### Slice 5n: scope value lowers and executes (2026-11-24)
+
+Until this slice, no HIR body shape claimed a `ScopeExpression`, so every scope
+source that passed the checker drained at the capability boundary with
+`ZOM4099`. The drain was not scope-specific masking of a lowering that already
+existed; it was the absence of any lowering.
+
+The value-position form now lowers. `sequentialLocalShape` admits a binding whose
+initializer is a `ScopeExpression` when the scope body is one or more
+`let <ident>: <ty> = <scalar literal>;` statements followed by a trailing scalar
+literal or an identifier naming one of those bindings
+(`scopeValueBindings` in `compiler/hir/hir-shape.cc`). The body's bindings are
+spliced into the enclosing binding stream ahead of the binding the scope
+initializes, each keeping its own declarator, pattern, and binder identity, and
+the scope's value node becomes that binding's initializer: a `LocalReference`
+for an identifier value and a `Literal` for a literal value. The scope therefore
+reaches HIR, MIR, and LIR as the desugared statement chain the shape already
+supports, and introduces no runtime effect.
+
+Two properties the splice must not break, both measured:
+
+- Shadowing stays lexical. HIR locals are keyed by binder `OwnerLocalBindingId`,
+  not by name, so an inner binding that shadows an enclosing one gets its own
+  slot, and a later reference to the enclosing name still resolves to that name.
+  `fn entry() -> i32 { let x: i32 = 1; let v = scope { let x: i32 = 2; x }; return x; }`
+  exits 1, so the outer `x` survives the splice with the inner value's slot
+  separate.
+- Name resolution inside the shape is unambiguous. The shape resolves the
+  trailing identifier by name, so a second inner binding carrying the same name
+  is treated as unclaimed rather than selecting a binding the binder resolves
+  differently. The binder rejects two same-block bindings with one name
+  (`ZOM3028`), so this guard is defensive; measured on
+  `let x: i32 = 1; let x: i32 = 2; x` the binder reports `ZOM3028` and the shape
+  never runs.
+
+Acceptance evidence, `build-sanitizer` binary. The baseline column is the same
+probe run against the `hir-shape.cc` of `HEAD` (`git show
+HEAD:compiler/hir/hir-shape.cc`, rebuilt, then the working-tree file restored
+and rebuilt), so before and after are the same sources and the same commands:
+
+| Probe | Baseline (`HEAD`) | After |
+|---|---|---|
+| identifier-value scope, `zomc run` | no program was produced: exit `1` with `ZOM4099` before linking | the program ran and the process exited `1`, the value the scope produced |
+| identifier-value scope, `compile --check` | exit `1`, `ZOM4099` | exit `0`, no diagnostic |
+| literal-value scope, `zomc run` | exit `1`, `ZOM4099` before linking | exit `7` |
+| literal-value scope, `compile --check` | exit `1`, `ZOM4099` | exit `0`, no diagnostic |
+
+| Command | Result |
+|---|---|
+| `zomc run --manifest-path tests/integration/core-library/scope-value-consumer/Zom.toml --package scope_value_consumer --bin scope_value_consumer` | exit `1`, the value the scope produced |
+| the same package with the scope body's binding literal changed to `7` and then `0` | exit `7` and exit `0`, so the exit status tracks the scope value |
+| `zomc run` on the literal-value corpus source | exit `7` |
+| `python3 tests/tools/run-zomc-package.py --zomc build-sanitizer/bin/zomc compile --check tests/conformance/corpus/15-concurrency/scope_block_pos_11.zom` | exit `0`, no diagnostic |
+| the same command on `scope_literal_value_pos_12.zom` | exit `0`, no diagnostic |
+| the same command on `scope_value_unsupported_neg_19.zom` | exit `1`, `ZOM4099`, no incident |
+| the same command on `scope_child_joined_pos_18.zom` | exit `1`, `ZOM4099` (statement-position scope stays fail-closed) |
+| `lit -v tests/conformance/expectations/diagnostics/15-concurrency` | 7/7 |
+| `lit -v tests/conformance/expectations/ast/15-concurrency` | 29/29 |
+| `bash run_tests.sh 15-concurrency` | `ALL PASSED`, all seven scope sources `PASS … rule=scope_expr` |
+| `ctest --preset default -j 12` | 326/326, `CTEST_EXIT=0` |
+| `run-repo-lint.sh` | `REPOLINT_RC=0`, all checks passed |
+
+The parity snapshot is re-recorded because the corpus gained two sources and one
+source changed behaviour. Recording, `python3 -I scripts/check-ir-parity.py
+--record --ir --zomc build-parity/bin/zomc --snapshot
+tests/coverage/corpus-ir-parity.json --jobs 16`: `PARITY_RECORD_RC=0`, 1206
+sources. Delta against the previous snapshot, compared key by key offline:
+
+| Class | Count |
+|---|---|
+| Added keys | 2 (`scope_literal_value_pos_12`, `scope_value_unsupported_neg_19`) |
+| Removed keys | 0 |
+| Retained keys with a changed `exitCode` | 1, `15-concurrency/scope_block_pos_11.zom`, `1` to `0` |
+| Retained keys with a changed IR `sha256` | 0 |
+
+The single changed key is the intended effect: that source now compiles cleanly
+instead of draining `ZOM4099`, and no other corpus source moved.
+
+Cross-build verification, `python3 -I scripts/check-ir-parity.py --check --ir
+--zomc build-sanitizer/bin/zomc --snapshot tests/coverage/corpus-ir-parity.json
+--jobs 16`: `PARITY_FINAL_RC=0`, "corpus parity check passed (1206 sources
+byte-parallel)".
+
+The negative set is unchanged: an escaping handle and an unjoined child still
+report `ZOM4157`, and `scope_body_type_mismatch_neg_14` and
+`scope_value_annotation_neg_16` still report `ZOM4009`.
+
+New coverage:
+
+- `tests/integration/core-library/scope-value-consumer/` runs natively with an
+  asserted exit code and is registered in `native-run-cli`.
+- `scope_block_pos_11.zom` becomes a value-position scope in a runnable entry
+  instead of a unit-returning `main`; its AST expectation was regenerated and a
+  diagnostics expectation now pins a clean `--check`.
+- `scope_literal_value_pos_12.zom` covers the literal value arm.
+- `scope_value_unsupported_neg_19.zom` pins the capability boundary: a block
+  whose binding initializer is itself a local reference is rejected with
+  `ZOM4099` and never lowered as a plain block.
+
+Remaining capability gaps, all measured fail-closed:
+
+- A scope in statement position (`scope { let task = spawn …; task.join(); };`)
+  has no lowering, so `scope_child_joined_pos_18.zom` still drains `ZOM4099`.
+- The dynamic fan-out registry, the scope-exit child join, and capture transfer
+  are blocked on the RFC 0063 Slice 0 dynamic task registry, per the Round-3
+  review.
+- A block outside the admitted shape fails closed: a computed trailing value, a
+  binding initializer that is not a scalar literal, a nested scope, or no
+  leading binding.
+- A checker observation worth recording: a scope whose trailing expression is a
+  binary (`scope { let x: i32 = 1; x + 1 }`) is typed `unit`, so the enclosing
+  binding reports `ZOM4009` rather than reaching the capability boundary. That
+  is a checker typing gap for a trailing computed expression, independent of
+  lowering.

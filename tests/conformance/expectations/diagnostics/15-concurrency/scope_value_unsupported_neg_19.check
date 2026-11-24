@@ -1,0 +1,12 @@
+// RUN: cd %corpus && ! %zomc compile --check 15-concurrency/scope_value_unsupported_neg_19.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0062 scope value: a scope body whose binding initializer is itself a
+// local reference is outside the admitted flattening shape. The enclosing
+// function body is rejected at the capability boundary with ZOM4099, never
+// lowered as if the scope were a plain block, and never reported as an
+// internal compiler incident.
+
+// CHECK-LITERAL: Error [ZOM4099]: this function body uses a construct the compiler cannot generate code for yet
+// CHECK-LITERAL: 1 error generated.
+// CHECK-NOT: internal compiler error

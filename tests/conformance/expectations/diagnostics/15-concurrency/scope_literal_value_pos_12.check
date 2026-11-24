@@ -1,0 +1,9 @@
+// RUN: cd %corpus && %zomc compile --check 15-concurrency/scope_literal_value_pos_12.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0062 scope value: the scope's value is its block's trailing expression.
+// A trailing scalar literal binds the enclosing local to that literal while the
+// block's leading binding still joins the enclosing body, so the body lowers
+// through HIR, MIR, and LIR and the compiler exits 0.
+
+// CHECK-NOT: Error
