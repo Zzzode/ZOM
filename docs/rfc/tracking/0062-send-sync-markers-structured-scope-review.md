@@ -120,10 +120,10 @@ Complete only when every slice is Complete.
 | Slice | Plan step | Scope | State |
 |---|---|---|---|
 | 1 | 1 and the policy half of 2 | `CoreSemanticRole` gains `Send`/`Sync`, the source policy template carries the `Send` policy and rejects malformed ones, `VerifiedCoreStandardMarkerAuthority` becomes a role-keyed four-marker container, the checker policy configuration derives `Sync` from `Send`, the session discovers all four names, `MarkerProofInput` validates all four, and `core::marker` plus the prelude publish the two new interfaces. | Complete; see slice 1 evidence |
-| 2 | 2 | Replace the RFC 0060 integer whitelist with marker-based spawn admission behind ZOM4150-ZOM4153, including the raw-pointer and exclusive-reference rejection rows. | Pending; owns the first user-visible rejection codes |
+| 2 | 2 | Replace the RFC 0060 integer whitelist with marker-based spawn admission behind ZOM4150-ZOM4153, including the raw-pointer and exclusive-reference rejection rows. | Blocked on the RFC 0060 non-i64 task carrier; see the slice 2 wall |
 | 3 | 3 | Generic conditional marker impls: grammar widening, constrained `MarkerFact`, codec, verifier, coherence. | Pending |
 | 4 | 4 | Function and closure capture rule over `CheckedCaptureFact`, mode-sensitive. | Pending; function values stay fail-closed until it lands |
-| 5 | 5 | `scope` keyword, value-bearing `ScopeBlock`, join obligation fact, builder gate, local verifier cross-check, static-handle slice with ZOM4154-ZOM4157. | Pending |
+| 5 | 5 | `scope` keyword, value-bearing `ScopeBlock`, join obligation fact, builder gate, local verifier cross-check, static-handle slice with ZOM4154-ZOM4157. | Syntax Complete (slice 5a); checking and lowering Blocked on a nested-block body shape and the scope registry; see the slice 5b wall |
 | 6 | 6 | Scope task registry and dynamic fan-out. | Pending; depends on RFC 0063 Slice 0 per the Round-3 review |
 | 7 | 7 | Spec vocabulary rewrite across chapters 03/04/06/09/12/16 plus the 16 conformance corpus fixtures that still spell `Sendable`/`Shared`/`std::marker::*`. | Pending; measured below |
 
@@ -287,3 +287,73 @@ at `ZOM4150-ZOM4157`, are defined in the checker catalog, and are reserved in
 `tests/coverage/diagnostic-reservations.json` until their emitting slices land.
 `check-diagnostic-coverage.py --check` reports 261 defined, 224 emitted, and 37
 reserved.
+
+### Parity feedback loop (2026-11-24)
+
+Parity runs against a local non-sanitizer `zomc` so the feedback loop does not
+pay the ASan/UBSan slowdown. `cmake --preset debug` does not produce one on this
+host: the preset inherits no compiler, CMake selects `/usr/bin/c++` (GCC 12.2),
+and that compiler is rejected by the project's own version guard. The working
+recipe mirrors the `sanitizer` preset with sanitizers off and an explicit
+clang plus the LLVM backend the sanitizer build enables:
+
+```bash
+cmake -S . -B build-parity -G Ninja \
+  -DCMAKE_CXX_COMPILER=/usr/bin/clang++ -DCMAKE_C_COMPILER=/usr/bin/clang \
+  -DCMAKE_BUILD_TYPE=Debug \
+  -DZOM_ENABLE_ADDRESS_SANITIZER=OFF -DZOM_ENABLE_UNDEFINED_SANITIZER=OFF \
+  -DZOM_ENABLE_PERFORMANCE_TESTS=OFF \
+  -DLLVM_DIR=$HOME/toolchains/llvm22/lib/cmake/llvm -DZOM_ENABLE_LLVM_BACKEND=ON \
+  -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=/home/linuxbrew/.linuxbrew/bin/ld"
+cmake --build build-parity --target zomc -j 16
+```
+
+The binary is `build-parity/bin/zomc` (clang, no `-fsanitize`), and the parity
+command names both the binary and the snapshot explicitly:
+
+```bash
+python3 -I scripts/check-ir-parity.py --check --ir \
+  --zomc build-parity/bin/zomc \
+  --snapshot tests/coverage/corpus-ir-parity.json --jobs 16
+```
+
+Measured on one corpus source through the package harness, the sanitizer binary
+takes 19.9 s and the non-sanitizer binary takes 4.4 s, so the loop is about
+4.5x shorter per source.
+
+### Slice 2 measured wall (2026-11-24)
+
+Marker-based spawn admission cannot replace the RFC 0060 integer whitelist
+before the task carrier widens past i64. The pre-pass
+`rejectTaskIntrinsicWhitelistViolations` (`compiler/checker/body/body-checker.cc`)
+admits a spawn only when the entry signature is exactly one i64 parameter to an
+i64 result, and the ordinary argument conformance runs before any task fact, so
+every value that crosses a task boundary today is i64 and provably `Send`.
+`ZOM4152` and `ZOM4153` are therefore unreachable by construction:
+`tests/conformance/corpus/04-expressions/task_spawn_raw_pointer_arg_neg_75.zom`
+is an argument-type mismatch (`ZOM4009`), never a task admission rejection.
+Removing the i64 requirement without a non-i64 carrier emits `ZOM4150`-`ZOM4153`
+correctly but hands HIR a value shape it cannot lower, which is the
+checker-widening-before-lowering failure mode this repository has already paid
+for. Slice 2 is blocked on the RFC 0060 carrier widening, not on marker work.
+
+### Slice 5b measured wall (2026-11-24)
+
+Probes against the non-sanitizer binary localize what the scope slice still
+needs. None of the three shapes below reaches HIR today:
+
+| Probe | Result | Blocking layer |
+|---|---|---|
+| `fn main() { scope { let x = 1; }; }` | `ZOM4098` at the `scope` keyword | HIR builder: expression statements have no lowering for `ScopeExpression` |
+| `fn main() { let v = scope { let x = 1; x }; }` | `ZOM4098` at the trailing `x` | HIR builder: a block's trailing expression has no lowering |
+| `fn main() { { let x = 1; } }` | `ZOM4099` at the function | HIR builder: a bare nested block statement has no shape |
+
+A bare nested block already drains generically, so the scope slice is not a
+small arm on an existing block path: it needs a body shape that carries a nested
+statement block, and the value form additionally needs a block trailing
+expression. `ZOM4157` is also not a simple "handle was never joined" check: per
+RFC 0062 section "The scope expression" the scope exit joins every registered
+child, so the code fires only when a handle escapes the scope without entering
+the registry, which requires the registry from slice 6 plus the HIR join set
+cross-checked by the verifier. The slice therefore stays blocked on the registry
+slice rather than on the keyword, which is why the syntax landed first.
