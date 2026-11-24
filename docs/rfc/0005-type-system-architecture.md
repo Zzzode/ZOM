@@ -8,7 +8,7 @@ review-manager: rfc
 required-owners: [rfc, lexer-parser, binder-checker, error-system, module-system, ir-backend, runtime-memory, concurrency, spec-audit, verification]
 approvers: [rfc, lexer-parser, binder-checker, error-system, module-system, ir-backend, runtime-memory, concurrency, spec-audit, verification]
 created: 2026-07-05
-updated: 2026-07-25
+updated: 2026-11-24
 area: compiler
 requires: [1, 2, 3, 4, 11]
 supersedes: []
@@ -1324,7 +1324,7 @@ Before automatic proof for a nominal struct or enum, producer and verifier
 independently inspect verified signatures for a direct owned
 `DefinitionKind::Destructor`; its presence returns `Unsatisfied`. A positive
 source implementation of RFC 0024's exact standard `Copy` definition for such
-a subject emits `ZOM4099 CopyImplConflictsWithLogicalDrop` with headline
+a subject emits `ZOM4183 CopyImplConflictsWithLogicalDrop` with headline
 `A type with a deinitializer cannot implement Copy`, zero arguments, no notes,
 `None` recovery, and no marker publication. RFC 0015 owns its exact
 `IdentitySyntaxSite` provenance, `CheckerEmitterOrdinal`, and suppression
@@ -2991,3 +2991,4 @@ None
 | 2026-07-18 | IMPLEMENTING | Synchronized the accepted RFC 0018 later overlay for occurrence-owned source reconstruction, post-classification survivor publication, and occurrence-free semantic coherence identity. No implementation completion is inferred. |
 | 2026-07-25 | IMPLEMENTING | Synchronized RFC 0024 standard-marker authority in signature and body inputs and added the policy-subject evidence variant required by the complete Copy policy. |
 | 2026-07-25 | IMPLEMENTING | Synchronized the accepted RFC 0025 core bootstrap and final-interface split, exhaustive imported interface and binding-surface revision sums, whole-session marker lineage, failure mapping, and one-step codec cutover at proposal SHA-256 `4f4085c176a9f391115e12170da93af899e350fa92440d5a51577692faf8bad0`. |
+| 2026-11-24 | IMPLEMENTING | Corrected the planned `Copy`/deinitializer rejection from `ZOM4099` to `ZOM4183`. The registry assigns `ZOM4099` to `FunctionBodySemanticsUnavailable`, which is what the compiler emits, and `CopyImplConflictsWithLogicalDrop` existed in no source file. `ZOM4183` is registered in `diagnostics-checker.def` with a reservation pointing at the RFC 0024 tracking record; the rule itself is unchanged. |
