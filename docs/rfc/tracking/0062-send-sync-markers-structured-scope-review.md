@@ -597,3 +597,35 @@ channel of `15-concurrency/scope_block_pos_11.zom` changes from `ZOM4098` to
 `ZOM4099` because a body with no checker error now reaches the HIR drain. Every
 other key keeps its recorded channel; no source without `scope` changes
 behaviour.
+
+### Slice 5f: scope value type attempt hit a checker ICE (2026-11-24)
+
+The next change after the admission slice is the scope value type: classify
+`ScopeExpression` as a value production (`BodyProductionKind::ScopeValue`), add
+it to `isExpression` so the node gets a `NodeType` requirement, and type it from
+the block's trailing expression, or unit, in a reverse-order loop that mirrors
+the unsafe-block loop.
+
+That attempt builds but fails at run time with a checker-phase internal incident
+(`incident: 5e7b22d0356dcf86536294f234ff085e`, the same fingerprint for every
+scope source tried, including `15-concurrency/scope_block_pos_11.zom`). The
+change was reverted, so the tree keeps the admission slice and its green gates.
+
+Two candidate causes, in order of likelihood:
+
+1. The `NodeType` requirement for the scope node and the fact produced by the
+   new loop disagree on the checked-node key, so the fact-count gate reports a
+   missing or additional fact. The key is built from
+   `(kind, schemaPreorder, span)` in the requirement walk and reused verbatim as
+   `site.key` by the loop, so the mismatch would come from the scope node being
+   visited twice or skipped by one of the two walks.
+2. The block's trailing `x` is not the last `StatementListItem` after the
+   binder rewrites the block, so the loop takes the unit branch for a source
+   that has a trailing expression, and a later consumer rejects the fact.
+
+Next step: dump the incident descriptor for one scope source with the temporary
+instrumentation used in slice 5e (a debug print of the requirement group and the
+produced fact key), decide which of the two causes holds, and only then re-land
+the value typing with a regression case that asserts the value type through an
+annotated binding (`let v: bool = scope { ... x };` must report `ZOM4009` with
+`expected bool, got i64`).
