@@ -155,7 +155,7 @@ Complete only when every slice is Complete.
 | 2 | 2 | Replace the RFC 0060 integer whitelist with marker-based spawn admission behind ZOM4150-ZOM4153, including the raw-pointer and exclusive-reference rejection rows. | Blocked on the RFC 0060 non-i64 task carrier; see the slice 2 wall |
 | 3 | 3 | Generic conditional marker impls: grammar widening, constrained `MarkerFact`, codec, verifier, coherence. | Pending |
 | 4 | 4 | Function and closure capture rule over `CheckedCaptureFact`, mode-sensitive. | Pending; function values stay fail-closed until it lands |
-| 5 | 5 | `scope` keyword, value-bearing `ScopeBlock`, join obligation fact, builder gate, local verifier cross-check, static-handle slice with ZOM4154-ZOM4157. | Syntax Complete (slice 5a), checking Complete (slice 5e), join obligation Complete (slice 5i); value-position lowering Complete (slice 5n); statement-position lowering and the scope registry remain open |
+| 5 | 5 | `scope` keyword, value-bearing `ScopeBlock`, join obligation fact, builder gate, local verifier cross-check, static-handle slice with ZOM4154-ZOM4157. | Syntax Complete (slice 5a), checking Complete (slice 5e), join obligation Complete (slice 5i); value-position lowering Complete (slice 5n); statement-position lowering Complete (slice 5p); the scope registry remains open |
 | 6 | 6 | Scope task registry and dynamic fan-out. | Pending; depends on RFC 0063 Slice 0 per the Round-3 review |
 | 7 | 7 | Spec vocabulary rewrite across chapters 03/04/06/09/12/16 plus the 16 conformance corpus fixtures that still spell `Sendable`/`Shared`/`std::marker::*`. | Pending; measured below |
 
@@ -1108,3 +1108,104 @@ rejected at the capability boundary rather than lowered; the dynamic fan-out
 registry, the scope-exit child join, and capture transfer remain blocked on the
 RFC 0063 Slice 0 dynamic task registry; and a scope body whose only use of a
 called value is a copy stays outside the call slice described above.
+
+### Slice 5p: statement-position scope lowers and executes (2026-11-25)
+
+Slice 5n lowered a scope only in value position. Slice 5p lowers the effect-only
+statement form: a `scope { ... };` statement contributes no value, so its block's
+statements are spliced into the enclosing body in source order, with bindings
+joining the enclosing binding stream and writes to enclosing mutable locals
+emitted where they stand.
+
+Shape rules, all in `hir-shape.cc`:
+
+- `expandedStatementList` walks the body's statement list and replaces each
+  statement-position `scope` statement with its block's statements, recursing
+  into nested statement-position scopes (depth cap 32).
+- A statement-position block is admitted when it does not end in a bare value
+  expression. A trailing value would have to be dropped, and the body slice has
+  no drop for it; a trailing assignment is a statement, so it is admitted.
+- The expansion lifts the single-trailing-write bound for spliced bodies only. A
+  raw body keeps the bound of the single-local write arm that claims it, so
+  plain bodies keep exactly the classification they had before.
+- `SequentialLocalShape::statementScopeExpanded` marks a spliced body. Such a
+  body routes to the sequential rail unconditionally, because every other
+  classifier reads the raw statement list, where the scope statement stands in
+  for the statements it contributes. A spliced body that does not route drains
+  at the capability boundary, so it is never misread as a plain block, and a
+  spliced body inside an unsafe block stays drained because the recursive
+  unsafe-body rail has no statement-scope coverage.
+
+Checker: `scopeValueType` treats a block whose trailing statement is an
+assignment as producing `unit`. The block's value is discarded, so the
+assignment's own type never becomes the scope's type. Before the change the
+assignment node carried a required node-type fact that no production site
+produced, and a body whose statement scope ends in a write drained as an
+internal incident (`5e7b22d0`).
+
+MIR: two legacy rails in `built-mir.cc` reported an internal incident for valid
+source. The single-local write rail assumed the local bound by the first
+statement is the returned local; the four-or-more-statement fallback reported
+`InvalidFact` for any body no rail claimed. Both are source-shape conditions, so
+the first declines the rail and the second drains as
+`UnsupportedSourceConstruct` (ZOM4099). A multi-binding body with writes
+(`let x: i64 = 2; let v: i64 = x + 1; mut acc: i64 = 3; acc = 7; return acc;`)
+reported incident `9ae682fa` before the change and reports ZOM4099 after it. The
+same incident reproduces on the unmodified `HEAD` binary with that scope-free
+control, so it predates this slice.
+
+| Probe | Baseline (`HEAD`) | After |
+|---|---|---|
+| `zomc run`, `mut acc: i64 = 0; scope { let step: i64 = 6; acc = step; }; return acc;` | no program produced, `ZOM4099` | exit `6` |
+| `zomc run`, nested statement scopes writing `acc` from `b`, then from `a` | no program produced, `ZOM4099` | exit `4` |
+| `zomc run`, value-position scope feeding a statement-position write | no program produced, `ZOM4099` | exit `3` |
+| `compile --check`, `mut acc: i64 = 0; scope { acc = 6; }; return acc;` | exit `1`, `ZOM4099` | exit `0`, no diagnostic |
+| `compile --check`, statement scope with an empty block | exit `1`, `ZOM4099` | exit `0`, no diagnostic |
+| `compile --check`, statement scope whose block ends in a bare value | exit `1`, `ZOM4099` | exit `1`, `ZOM4099`, no incident |
+| `compile --check`, statement scope inside an unsafe block | exit `1`, `ZOM4099` | exit `1`, `ZOM4099`, no incident |
+| `compile --check`, `let x: i64 = 2; let v: i64 = x + 1; mut acc: i64 = 3; acc = 7; return acc;` | exit `1`, internal incident `9ae682fa` | exit `1`, `ZOM4099`, no incident |
+
+New coverage:
+
+- `scope_statement_effect_pos_24.zom`, `scope_statement_nested_pos_25.zom`, and
+  `scope_mixed_position_pos_26.zom` conformance positives with regenerated AST
+  expectations, clean-`--check` diagnostics expectations, and grammar verdicts.
+- `scope_statement_position_neg_22.zom` stays a negative: the source shape is a
+  statement-position block ending in a bare value, which the slice rejects
+  because a dropped value has no lowering. Its comment and diagnostics
+  expectation now state that reason instead of "no lowered form yet".
+- `scope-statement-effect-consumer`, `scope-nested-statement-consumer`, and
+  `scope-mixed-position-consumer` native run cases registered in
+  `native-run-cli` with asserted exit codes `6`, `4`, and `3`.
+
+Directed evidence: `bash run_tests.sh 15-concurrency` `ALL PASSED`,
+`lit -v -j 8 --timeout=90 .../expectations/ast/15-concurrency` 36/36, and the
+same invocation over `.../expectations/diagnostics/15-concurrency` 14/14. The
+`--timeout=90` flag is required: it is what the CTest registration
+(`conformance-diagnostics`) passes, and one `zomc compile --check` under the
+sanitizer build costs roughly 18 s per corpus case on this host, so a bare
+`lit` run falls back to the config's `maxIndividualTestTime = 20` and times out
+on whichever cases happen to contend. That marginality is a property of the
+ad-hoc invocation and of the host, not of these cases.
+
+Milestone gates: `ctest --preset default -j 12` 326/326 with `CTEST_EXIT=0`
+(log `/tmp/w6-scope-lowering/m7/ctest-full.log`), `python3
+scripts/check-format.py` clean, and `python3 scripts/check-english-only.py
+--check` passed.
+
+Parity: the snapshot is re-recorded because the corpus gained three sources and
+one source's comment moved. Recording, `--record --ir --zomc
+build-parity/bin/zomc --snapshot tests/coverage/corpus-ir-parity.json --jobs
+16`: `PARITY_RECORD_RC=0`, 1213 sources; delta compared key by key offline is
+three added keys
+(`scope_mixed_position_pos_26.zom`, `scope_statement_effect_pos_24.zom`,
+`scope_statement_nested_pos_25.zom`), no removed keys, no retained key with a
+changed exit code, and one retained key with a changed source digest only
+(`scope_statement_position_neg_22.zom`, whose comment was rewritten).
+
+Remaining gaps: a nested scope in value position, a statement-position block
+that ends in a bare value, and a statement-position scope inside an unsafe block
+stay rejected at the capability boundary; the dynamic fan-out registry, the
+scope-exit child join, and capture transfer remain blocked on the RFC 0063
+Slice 0 dynamic task registry; and a scope body whose only use of a called value
+is a copy stays outside the call slice described above.
