@@ -623,9 +623,16 @@ Two candidate causes, in order of likelihood:
    binder rewrites the block, so the loop takes the unit branch for a source
    that has a trailing expression, and a later consumer rejects the fact.
 
-Next step: dump the incident descriptor for one scope source with the temporary
-instrumentation used in slice 5e (a debug print of the requirement group and the
-produced fact key), decide which of the two causes holds, and only then re-land
-the value typing with a regression case that asserts the value type through an
-annotated binding (`let v: bool = scope { ... x };` must report `ZOM4009` with
+A third attempt tested the first candidate mechanism directly:
+`addOperatorRequirements` returns `false` for every kind it does not handle, and
+the requirement walk turns that `false` into an `InvalidFact` invariant, so the
+scope kind now returns `true` there (it carries no operator). The incident
+survives, so that was not the cause; the change was reverted again.
+
+Next step: dump the incident descriptor with the temporary instrumentation used
+in slice 5e (a debug print of the requirement group, the checked-node key, and
+the produced fact key for the scope node), decide between a requirement/fact key
+mismatch and a consumer that rejects the fact, and only then re-land the value
+typing with a regression case that asserts the value type through an annotated
+binding (`let v: bool = scope { ... x };` must report `ZOM4009` with
 `expected bool, got i64`).
