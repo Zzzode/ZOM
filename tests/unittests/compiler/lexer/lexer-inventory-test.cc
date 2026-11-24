@@ -69,6 +69,7 @@ ZC_TEST("LexerInventoryTest.StaticTokenSpellingsRoundTripThroughLexer") {
       ast::SyntaxKind::AwaitKeyword,
       ast::SyntaxKind::YieldKeyword,
       ast::SyntaxKind::SpawnKeyword,
+      ast::SyntaxKind::ScopeKeyword,
       ast::SyntaxKind::SuspendKeyword,
       ast::SyntaxKind::StaticKeyword,
       ast::SyntaxKind::GlobalKeyword,
