@@ -414,6 +414,11 @@ ACCEPTED_CHECKER_DIAGNOSTICS = (
     (4149, "TaskSpawnAnonymousNote", "kNote",
      "this spawned task has no handle binding, so its result can never be joined; bind it to a local and join that handle",
      0),
+    # RFC 0062 scope child-join obligation. The scope forms its own lexical unit,
+    # so it reports its own code instead of the join-once head diagnostic.
+    (4157, "ScopeChildNotJoined", "kError",
+     "a task spawned inside this scope is not joined before the scope completes",
+     0),
 )
 
 REMOVED_CHECKER_DIAGNOSTIC_CODES = (4027, 4034, 4042, 4043, 4053)
@@ -1029,7 +1034,7 @@ def check_diagnostic_registry(files: dict[Path, str], errors: list[str]) -> None
         if severity == "kError" and (
             4001 <= code <= 4055 or 4077 <= code <= 4081 or code == 4103 or code == 4124
             or code == 4125 or code == 4126 or code == 4099 or code == 4095 or code == 4093
-            or 4131 <= code <= 4136
+            or 4131 <= code <= 4136 or code == 4157
         ):
             expected_errors.append(("ERROR", name))
         elif code == 4023:
