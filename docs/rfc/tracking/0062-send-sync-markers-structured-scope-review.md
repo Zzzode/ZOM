@@ -415,3 +415,19 @@ Two paths forward, both feature-sized:
 - **Option B: keep scope bodies opaque.** `ZOM4157` stays reserved, slice 5
   stays blocked, and the syntax landed in slice 5a remains parse-only. No new
   mechanism, no drift, but the RFC's join obligation stays unimplemented.
+
+### Slice 5a repo gates (2026-11-24)
+
+The syntax slice landed before its repo gates ran, and the first full
+`run-repo-lint.sh` pass after it reported two gaps: the lexer architecture check
+required a static-token round-trip case for `ScopeKeyword` in
+`tests/unittests/compiler/lexer/lexer-inventory-test.cc`, and the parser
+coverage check required production entries for `ScopeBlock` and
+`ScopeExpression` in `compiler/parser/parser-coverage.yml`. Both are fixed in
+`3731ccbe`; the inventory case passes and the parser coverage check now reports
+248 syntactic productions.
+
+Cross-build verification: the refreshed snapshot, recorded by the
+non-sanitizer binary, reproduces byte-parallel under the sanitizer binary that
+`tests/coverage` gates use (`PARITY_RC=0`, 1200 sources, 3486 s; the wall clock
+includes concurrent local builds that shared the host).
