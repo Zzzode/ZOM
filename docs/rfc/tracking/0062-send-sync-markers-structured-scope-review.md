@@ -636,3 +636,36 @@ Next step for the value rule: replace the unit branch with the block's trailing
 expression type (unit when the block has no trailing expression), and add a case
 `let v: bool = scope { let x: i64 = 1; x };` that must report `ZOM4009` with
 `expected bool, got i64`.
+
+### Slice 5g: scope value from the trailing expression (2026-11-24)
+
+The value rule is now the block's trailing expression type, with unit when the
+block has no trailing expression. The tail site is a child of the scope, so its
+fact does not exist yet when the production-site stage loop reaches the scope
+site; the `ScopeValue` branch therefore resolves the tail type directly, from the
+fact map first and from the owner-local annotation for an identifier tail. The
+scalar-literal emitter is never consulted for a scope node, which keeps the
+producer-side decision established in slice 5f.
+
+Probes, run as
+`python3 -I tests/tools/run-zomc-package.py --zomc <binary> compile --check <file>`
+with `build-parity/bin/zomc` and `build-sanitizer/bin/zomc` agreeing:
+
+| Probe | Result |
+|---|---|
+| `let v: i64 = scope { let x: i64 = 1; x };` | `ZOM4099` only, no type error, rc=1 |
+| `let v: bool = scope { let x: i64 = 1; x };` | `ZOM4009`, expected bool, got i64, rc=1 |
+| `15-concurrency/scope_block_pos_11.zom` | `ZOM4099`, no incident, rc=1 |
+| `15-concurrency/scope_body_type_mismatch_neg_14.zom` | `ZOM4009`, unchanged |
+
+Regression: the directed subset
+`ctest --preset default -R "ownership|surface|conformance-ast|conformance-grammar|conformance-diagnostics"`
+passes 37/37 (`DIRECTED_EXIT=0`), and `run-repo-lint.sh` reports 42 checks passed
+(`REPOLINT_RC=0`).
+
+Coverage: the corpus gains `15-concurrency/scope_value_annotation_neg_16.zom`,
+which asserts `ZOM4009` with `expected bool, got i64` at the scope, with an AST
+expectation and the matching AST-only exemption.
+
+Next step: the child-join obligation, which needs checker-visible scope regions
+per the RFC, and then IR lowering.
