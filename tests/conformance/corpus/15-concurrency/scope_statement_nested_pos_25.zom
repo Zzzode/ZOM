@@ -1,0 +1,16 @@
+// RFC 0062 nested statement-position scopes: each `scope { ... };` statement
+// contributes no value and is expanded where it stands, so the inner block's
+// statements precede the outer block's statements. The outer write is the last
+// write to the enclosing mutable local and the following `return` reads it.
+fn entry() -> i64 {
+    mut acc: i64 = 0;
+    scope {
+        let a: i64 = 4;
+        scope {
+            let b: i64 = 5;
+            acc = b;
+        };
+        acc = a;
+    };
+    return acc;
+}

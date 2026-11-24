@@ -1,0 +1,16 @@
+// RFC 0062 nested statement-position scopes: the inner `scope` writes `acc`
+// from its own binding, then the outer block writes it again from its binding.
+// Both scopes are expanded in source order, so the outer write wins and the
+// entry exits with 4.
+fn entry() -> i64 {
+    mut acc: i64 = 0;
+    scope {
+        let a: i64 = 4;
+        scope {
+            let b: i64 = 5;
+            acc = b;
+        };
+        acc = a;
+    };
+    return acc;
+}

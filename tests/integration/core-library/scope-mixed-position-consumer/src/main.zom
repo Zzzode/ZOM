@@ -1,0 +1,16 @@
+// RFC 0062 mixed value and statement positions: the value-position scope
+// initializes `v`, the statement-position scope reads that value into its own
+// binding and writes it back to the enclosing mutable local. Both scope forms
+// lower in one body, so the entry exits with 3.
+fn entry() -> i64 {
+    mut acc: i64 = 0;
+    let v = scope {
+        let x: i64 = 3;
+        x
+    };
+    scope {
+        let w: i64 = v;
+        acc = w;
+    };
+    return acc;
+}
