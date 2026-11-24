@@ -1,0 +1,10 @@
+// RFC 0062 scope value: the scope's value is its block's computed trailing
+// expression. The leading binding joins the enclosing body, the trailing
+// arithmetic lowers alongside it, and the entry exits with the result (3).
+fn entry() -> i64 {
+    let v = scope {
+        let x: i64 = 2;
+        x + 1
+    };
+    return v;
+}

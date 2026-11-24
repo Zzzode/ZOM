@@ -983,6 +983,10 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/task-spawn-method-consumer/Zom.toml::task_spawn_method_consumer::task_spawn_method_consumer::42"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/scope-value-consumer/Zom.toml::scope_value_consumer::scope_value_consumer::1"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/scope-computed-value-consumer/Zom.toml::scope_computed_value_consumer::scope_computed_value_consumer::3"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/scope-call-initializer-consumer/Zom.toml::scope_call_initializer_consumer::scope_call_initializer_consumer::6"
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/conditional-consumer/Zom.toml::conditional_consumer::conditional_consumer"
       --reject-case

@@ -1,0 +1,17 @@
+// RFC 0062 scope value: a scope body's leading binding may be initialized by a
+// call rather than a scalar literal. The binding keeps its own call fact and
+// becomes an ordinary local of the enclosing body, and the block's trailing
+// expression computes over it. The call must feed the computed value: the body
+// slice admits a called value only in its call-then-arithmetic form, so a body
+// that only copies the called local stays outside every lowering.
+fn produce() -> i64 {
+    return 5;
+}
+
+fn entry() -> i64 {
+    let v = scope {
+        let x: i64 = produce();
+        x + 1
+    };
+    return v;
+}

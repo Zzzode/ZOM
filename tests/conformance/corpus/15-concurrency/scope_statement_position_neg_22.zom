@@ -1,0 +1,10 @@
+// RFC 0062 scope lowering: a scope in statement position has no lowered form
+// until the scope task registry lands, so the enclosing body is rejected at the
+// capability boundary. It is never interpreted as a plain block.
+fn entry() -> i64 {
+    scope {
+        let x: i64 = 1;
+        x
+    };
+    return 0;
+}

@@ -1,0 +1,8 @@
+// RUN: cd %corpus && %zomc compile --check 15-concurrency/scope_computed_value_pos_20.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0062 scope value: a scope's value is its block's trailing expression, so a
+// computed trailing value is classified like any other initializer and lowers
+// through HIR, MIR, and LIR. The compiler exits 0.
+
+// CHECK-NOT: Error

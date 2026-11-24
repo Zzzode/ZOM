@@ -1,0 +1,11 @@
+// RUN: cd %corpus && ! %zomc compile --check 15-concurrency/scope_nested_neg_23.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0062 scope lowering: a nested scope has no lowered form until the scope
+// task registry lands. The outer body leaves the whole definition unclaimed, so
+// the enclosing function is rejected at the capability boundary instead of the
+// inner scope being spliced as a plain block.
+
+// CHECK-LITERAL: Error [ZOM4099]: this function body uses a construct the compiler cannot generate code for yet
+// CHECK-LITERAL: 1 error generated.
+// CHECK-NOT: internal compiler error

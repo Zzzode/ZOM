@@ -1,0 +1,11 @@
+// RFC 0062 scope value: the scope's value is its block's trailing expression,
+// so a computed trailing value is classified like any other initializer. The
+// block's leading binding joins the enclosing body and the arithmetic over it
+// lowers through HIR, MIR, and LIR.
+fn entry() -> i64 {
+    let v = scope {
+        let x: i64 = 2;
+        x + 1
+    };
+    return v;
+}
