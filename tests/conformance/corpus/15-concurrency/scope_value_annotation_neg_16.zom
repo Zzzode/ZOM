@@ -1,0 +1,10 @@
+// RFC 0062 scope value rule: the value of a scope expression is its block's
+// trailing expression type. Here the trailing expression is an i64 reference,
+// so the scope value is i64 and the bool annotation is a type mismatch. Before
+// the value rule landed the scope value was unit, and the diagnostic said unit.
+fn main() {
+    let v: bool = scope {
+        let x: i64 = 1;
+        x
+    };
+}

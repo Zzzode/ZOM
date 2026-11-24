@@ -1,0 +1,14 @@
+// RUN: cd %corpus && ! %zomc compile --check 15-concurrency/scope_value_annotation_neg_16.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0062 scope value rule: a scope expression's value is its block's trailing
+// expression type, so an i64 trailing reference against a bool annotation is an
+// ordinary type mismatch. Before the value rule landed the scope value was unit
+// and this diagnostic said unit instead of i64.
+
+// CHECK-LITERAL: Error [ZOM4009]: Type mismatch: expected bool, got i64
+// CHECK-LITERAL:   --> conformance/15-concurrency/scope_value_annotation_neg_16.zom:6:19
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 6 |     let v: bool = scope {
+// CHECK-LITERAL:   |                   ^~~~~~~
+// CHECK-LITERAL: 1 error generated.
