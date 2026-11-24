@@ -497,3 +497,37 @@ Every number below comes from a run whose log and exit code were kept.
 The first full suite run reported 283/284 with `conformance-ast-coverage` as the
 single failure; that gate is the AST-only exemption recorded above, and the
 second full run after the fix passed all 326 tests.
+
+### Slice 5d: scope suppresses checker diagnostics module-wide (2026-11-24)
+
+Directed probes for the Option A vertical slice, all run through
+`python3 -I tests/tools/run-zomc-package.py --zomc build-parity/bin/zomc compile --check <file>`:
+
+| Source | Diagnostics |
+|---|---|
+| `fn a() { let bad: i64 = true; }` and `fn b() { scope { }; }` | `ZOM4098` for the scope only (exit 1) |
+| same, `b` uses a bare block `{ }` | `ZOM4009` for `bad` (exit 1) |
+| same, `a` calls an undefined function | `ZOM3001` for the call (binder stops first) |
+| `let bad: i64 = true;` before an empty `scope` in one function | `ZOM4098` only |
+
+So a single `scope` anywhere in the module suppresses every checker source
+diagnostic for that module while the checker itself reports success: the
+pipeline reaches HIR, which then drains `ZOM4098`. A binder-stage error still
+reports because the pipeline stops at bind. Replacing the scope with a bare
+block does not suppress anything, so the suppression is specific to
+`ScopeExpression` and not to "any unsupported statement".
+
+Next steps for the vertical slice, in order:
+
+1. Determine what `BodyChecker::check` returns for the two-function probe. The
+   three candidate outcomes have different fixes: `CheckedFactsCandidate` means
+   the checker really skipped the body work, a source rejection means the
+   diagnostics were dropped downstream, and an invariant rejection means the
+   module reported success on a failed fact gate.
+2. If the checker skipped the body work, find the module-wide gate that trips on
+   `ScopeExpression`. The annotation conformance loop runs over
+   `ownerLocalBindings()` and is not scope-aware, so the gate is upstream of it:
+   either the production-site classification or the requirement inventory.
+3. Only then add scope body typing: classify `ScopeExpression` as a production,
+   type its block as a nested statement scope, and take the value from the
+   trailing expression or unit.
