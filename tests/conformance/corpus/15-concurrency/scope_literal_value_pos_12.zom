@@ -1,0 +1,10 @@
+// RFC 0062 scope value: the scope's value is its block's trailing expression,
+// so a trailing scalar literal binds the enclosing local to that literal while
+// the block's leading binding still joins the enclosing body.
+fn entry() -> i32 {
+    let v = scope {
+        let x: i32 = 1;
+        7
+    };
+    return v;
+}

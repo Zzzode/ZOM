@@ -251,9 +251,22 @@ at scope exit, the checker requires the explicit join inside the scope; this is
 stricter than the final rule, which rejects only a handle that escapes the scope
 without entering the registry.
 
-Still not implemented: IR lowering and runtime scope semantics. A scope whose
-body has no checker error therefore reaches the HIR capability drain and is
-rejected with `ZOM4099`. No phase may interpret a scope as concurrency semantics
+A scope in a value position lowers into the enclosing function body when its
+block consists of one or more `let` statements whose initializer is a scalar
+literal, followed by a trailing expression that is a scalar literal or an
+identifier naming one of those bindings. The block's bindings become ordinary
+locals of the enclosing body under their own binder identity, the trailing
+expression initializes the local the scope is bound to, and the scope adds no
+runtime effect, so a function of that shape reaches code generation and executes
+natively on Linux x86-64 under `zomc run`, with its returned `i32` as the
+process exit status.
+
+Not implemented, and failing closed with `ZOM4099`: a scope in statement
+position, a block outside the shape above (a computed trailing value, a binding
+initializer that is not a scalar literal, a nested scope, no leading binding),
+and runtime scope semantics. The dynamic fan-out registry, the scope-exit child
+join, and capture transfer remain blocked on the RFC 0063 slice that admits a
+dynamic task registry. No phase may interpret a scope as concurrency semantics
 before those stages land.
 
 ## 15.8 Conformance
@@ -286,4 +299,10 @@ The conformance corpus, unit tests, and integration fixtures cover:
 - the scope form in the grammar runner and the AST runner, the scope body typed
   as a nested statement scope, the scope value taken from the block's trailing
   expression, and the child-join obligation in both the satisfied and the
-  unjoined shape.
+  unjoined shape;
+- a value-position scope with an identifier value, executed natively with an
+  asserted exit code on Linux x86-64;
+- a value-position scope with a literal value, compiled by the conformance
+  runner; and
+- a value-position scope outside the admitted block shape, rejected with the
+  capability diagnostic by the conformance runner.

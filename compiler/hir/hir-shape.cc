@@ -52,6 +52,64 @@ zc::Maybe<ast::NodeId> localDeclarator(const ast::Tree& tree, ast::NodeId statem
 
 namespace {
 
+// RFC 0062 scope value: flatten `scope { let x: T = <literal>; x }` into the
+// enclosing binding stream. The scope introduces no runtime effect in this
+// slice — no registry, no per-scope drop — so its body's leading scalar
+// bindings join the enclosing body in source order and the scope's value is the
+// body's trailing expression, read exactly like any other binding initializer.
+//
+// Admitted shape, deliberately narrow: one or more `let <ident>: <ty> = <scalar
+// literal>;` statements followed by a trailing expression that is a scalar
+// literal or an identifier naming one of those bindings. Any other body stays
+// unclaimed and keeps draining at the capability boundary, so a scope never
+// silently degrades into a plain block.
+zc::Maybe<zc::Vector<SequentialLocalBinding>> scopeValueBindings(const ast::Tree& tree,
+                                                                 ast::NodeId scopeNode,
+                                                                 ast::NodeId& valueNode) {
+  if (!tree.contains(scopeNode) || tree.node(scopeNode).kind != ast::SyntaxKind::ScopeExpression) {
+    return zc::none;
+  }
+  const ast::NodeId body(tree.node(scopeNode).payload.words[ast::kScopeExpressionBodyWord]);
+  if (!tree.contains(body) || tree.node(body).kind != ast::SyntaxKind::BlockStmt) return zc::none;
+  const auto& block = tree.node(body);
+  const ast::NodeList statements{block.payload.words[ast::kBlockStmtStmtsFirstWord],
+                                 block.payload.words[ast::kBlockStmtStmtsSizeWord]};
+  if (!tree.contains(statements) || statements.size < 2) return zc::none;
+  const size_t bindingCount = statements.size - 1;
+  zc::Vector<SequentialLocalBinding> bindings;
+  for (size_t index = 0; index < bindingCount; ++index) {
+    auto declaratorMaybe = localDeclarator(tree, tree.list(statements)[index]);
+    if (declaratorMaybe == zc::none) return zc::none;
+    ast::NodeId declarator;
+    ZC_IF_SOME(value, declaratorMaybe) { declarator = value; }
+    const ast::NodeId pattern(
+        tree.node(declarator).payload.words[ast::kVariableDeclaratorPatternWord]);
+    const ast::NodeId initializer(
+        tree.node(declarator).payload.words[ast::kVariableDeclaratorInitWord]);
+    if (!isScalarLiteral(tree.node(initializer).kind)) return zc::none;
+    SequentialLocalBinding binding{};
+    binding.declarator = declarator;
+    binding.pattern = pattern;
+    binding.initializer = initializer;
+    binding.initializerKind = SequentialInitializerKind::Literal;
+    bindings.add(zc::mv(binding));
+  }
+  auto tailItem = statementItem(tree, tree.list(statements)[statements.size - 1]);
+  if (tailItem == zc::none) return zc::none;
+  ast::NodeId tailStatement;
+  ZC_IF_SOME(value, tailItem) { tailStatement = value; }
+  if (tree.node(tailStatement).kind != ast::SyntaxKind::ExpressionStatement) return zc::none;
+  const ast::NodeId tail(
+      tree.node(tailStatement).payload.words[ast::kExpressionStatementExpressionWord]);
+  if (!tree.contains(tail)) return zc::none;
+  if (tree.node(tail).kind != ast::SyntaxKind::IdentExpr &&
+      !isScalarLiteral(tree.node(tail).kind)) {
+    return zc::none;
+  }
+  valueNode = tail;
+  return bindings;
+}
+
 // Returns true when the syntactic binary operator is one of the six relational
 // comparisons supported as a conditional condition. Strict identity operators
 // and every arithmetic, bitwise, or logical operator are excluded.
@@ -1129,6 +1187,11 @@ zc::Maybe<SequentialLocalShape> sequentialLocalShape(const ast::Tree& tree, ast:
     const ast::NodeId initializer(
         tree.node(declarator).payload.words[ast::kVariableDeclaratorInitWord]);
     if (!tree.contains(initializer)) return zc::none;
+    // The node the binding stream records as this binding's initializer. A
+    // scope-valued binding is rewritten to the scope's own value expression, so
+    // downstream consumers see the desugared `let v = <value>` form instead of
+    // an expression node that carries no checked fact of its own.
+    ast::NodeId bindingInitializer(initializer);
     SequentialInitializerKind kind;
     size_t referencedLocal = 0;
     zc::Maybe<SequentialBinaryOperand> leftOperand;
@@ -1144,6 +1207,14 @@ zc::Maybe<SequentialLocalShape> sequentialLocalShape(const ast::Tree& tree, ast:
     bool ternaryConditionIsLocal = false;
     bool ternaryConditionIsLiteral = false;
     bool matchHasDefaultArm = false;
+    // RFC 0062 scope initializer: the scope body's leading scalar bindings are
+    // spliced into this binding stream and the scope's value becomes this
+    // binding's initializer. Populated only when the initializer is an admitted
+    // `scope` expression.
+    zc::Vector<SequentialLocalBinding> scopeBindings;
+    bool hasScopeBindings = false;
+    bool scopeValueIsLiteral = false;
+    size_t scopeValueLocal = 0;
     if (isScalarLiteral(tree.node(initializer).kind)) {
       kind = SequentialInitializerKind::Literal;
     } else if (tree.node(initializer).kind == ast::SyntaxKind::StructLiteralExpr ||
@@ -1598,11 +1669,46 @@ zc::Maybe<SequentialLocalShape> sequentialLocalShape(const ast::Tree& tree, ast:
       } else {
         return zc::none;
       }
+    } else if (tree.node(initializer).kind == ast::SyntaxKind::ScopeExpression) {
+      // RFC 0062: `let v = scope { let x: T = <literal>; x };` lowers by
+      // splicing the scope body's bindings here and binding `v` to the scope's
+      // value. The scope adds no runtime effect in this slice, so the flattened
+      // form is the whole lowering; an unadmitted body stays unclaimed.
+      ast::NodeId scopeValue;
+      auto flattened = scopeValueBindings(tree, initializer, scopeValue);
+      if (flattened == zc::none) return zc::none;
+      ZC_IF_SOME(value, flattened) { scopeBindings = zc::mv(value); }
+      if (isScalarLiteral(tree.node(scopeValue).kind)) {
+        kind = SequentialInitializerKind::Literal;
+        scopeValueIsLiteral = true;
+      } else {
+        kind = SequentialInitializerKind::LocalReference;
+        // The tail names one of the scope body's own bindings. The binder
+        // rejects two same-block bindings that share a name (`ZOM3028`), so at
+        // most one inner binding can carry it; the second match is treated as
+        // unclaimed rather than silently picking a binding the binder resolves
+        // differently.
+        bool resolved = false;
+        for (size_t inner = 0; inner < scopeBindings.size(); ++inner) {
+          if (!matchesLocalReference(tree, scopeBindings[inner].pattern, scopeValue)) continue;
+          if (resolved) return zc::none;
+          scopeValueLocal = inner;
+          resolved = true;
+        }
+        if (!resolved) return zc::none;
+      }
+      hasScopeBindings = true;
+      bindingInitializer = scopeValue;
     } else {
       return zc::none;
     }
+    if (hasScopeBindings) {
+      const size_t baseIndex = shape.bindings.size();
+      for (auto& inner : scopeBindings) { shape.bindings.add(zc::mv(inner)); }
+      if (!scopeValueIsLiteral) { referencedLocal = baseIndex + scopeValueLocal; }
+    }
     shape.bindings.add(SequentialLocalBinding{
-        declarator, pattern, initializer, kind, referencedLocal, zc::mv(leftOperand),
+        declarator, pattern, bindingInitializer, kind, referencedLocal, zc::mv(leftOperand),
         zc::mv(rightOperand), zc::mv(unaryOperation), zc::mv(unaryOperand), castInnerNode,
         castInnerIsLocal, castReferencedLocal, ternaryCondNode, ternaryThenNode, ternaryElseNode,
         ternaryConditionIsLocal, ternaryConditionIsLiteral, matchHasDefaultArm});

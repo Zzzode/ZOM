@@ -1,0 +1,12 @@
+// RFC 0062 scope value lowering: `scope` in a value position contributes its
+// body's leading bindings to the enclosing function body and yields the body's
+// trailing expression. The scope introduces no runtime effect, so this entry
+// folds to the reserved no-argument i32 `zom.module_init` shape and exits with
+// the value the scope produced.
+fn entry() -> i32 {
+    let v = scope {
+        let x: i32 = 1;
+        x
+    };
+    return v;
+}

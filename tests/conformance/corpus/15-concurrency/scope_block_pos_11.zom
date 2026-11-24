@@ -1,6 +1,11 @@
-fn main() {
+// RFC 0062 scope value: the scope body's leading binding and its trailing
+// value join the enclosing function body, and the scope's value becomes the
+// initializer of the enclosing local. The scope introduces no runtime effect,
+// so the body lowers as the desugared `let x: i32 = 1; let v = x;` chain.
+fn entry() -> i32 {
     let v = scope {
-        let x = 1;
+        let x: i32 = 1;
         x
     };
+    return v;
 }

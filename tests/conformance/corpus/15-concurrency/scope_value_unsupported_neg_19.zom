@@ -1,0 +1,14 @@
+// RFC 0062 scope value: the admitted body shape is one or more
+// `let <ident>: <ty> = <scalar literal>;` statements followed by a trailing
+// scalar literal or an identifier naming one of those bindings. A body whose
+// binding initializer is itself a local reference stays at the capability
+// boundary: the enclosing function body is rejected with the capability code
+// instead of being lowered as if the scope were a plain block.
+fn entry() -> i32 {
+    let v = scope {
+        let x: i32 = 1;
+        let y: i32 = x;
+        y
+    };
+    return v;
+}
