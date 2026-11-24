@@ -14,10 +14,10 @@
 
 #include "compiler/identity/key/crate-key.h"
 
-#include "zc/core/encoding.h"
-#include "zc/ztest/test.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
+#include "zc/core/encoding.h"
+#include "zc/ztest/test.h"
 
 namespace zomlang::compiler::identity {
 namespace {
@@ -177,6 +177,31 @@ void expectDigest(zc::ArrayPtr<const uint8_t> bytes, zc::StringPtr expected) {
 }
 
 }  // namespace
+
+ZC_TEST("CrateKey encodes its canonical bytes at most once per key object") {
+  auto key = crate("a"_zc);
+  const auto first = key.encodedBytes();
+  const auto second = key.encodedBytes();
+  // The cache answers a repeat request with the same buffer.
+  ZC_EXPECT(first.begin() == second.begin());
+  ZC_EXPECT(first == second);
+
+  // An owning copy carries the same bytes without aliasing the cache.
+  auto copy = key.encode();
+  ZC_EXPECT(copy.asPtr() == first);
+  if (copy.size() != 0) {
+    copy[0] = static_cast<uint8_t>(copy[0] ^ 0xFFU);
+    ZC_EXPECT(key.encodedBytes()[0] != copy[0]);
+    ZC_EXPECT(key.encodedBytes() == first);
+  }
+
+  // A clone is a different key object at its own revision: it re-encodes and
+  // reproduces the same canonical bytes, never a stale cache entry.
+  auto clone = key.clone();
+  const auto cloned = clone.encodedBytes();
+  ZC_EXPECT(cloned == first);
+  ZC_EXPECT(cloned.begin() != first.begin());
+}
 
 ZC_TEST("CrateKey passes the fixed composite codec vector") {
   auto key = crate("a"_zc);
