@@ -1,0 +1,15 @@
+// RFC 0062 statement-position scope: the recursive unsafe-body rail has no
+// statement-scope coverage, so a statement scope nested inside an unsafe block
+// leaves the definition unclaimed and the enclosing body is rejected at the
+// capability boundary rather than lowered.
+fn entry() -> i64 {
+    mut acc: i64 = 0;
+    let v = unsafe {
+        scope {
+            let x: i64 = 2;
+            acc = x;
+        };
+        acc
+    };
+    return v;
+}
