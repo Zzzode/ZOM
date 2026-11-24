@@ -780,3 +780,26 @@ Consequence for the reserved block: only `ZOM4157` is emitted, and the other
 seven codes stay reserved. Their reverse-verification condition is
 `check-diagnostic-coverage.py` reporting them as reserved with an emitting slice
 named here.
+
+### Slice 5k: D-476 code-conflict ruling (2026-11-24)
+
+RFC 0062 assigned `ZOM4150-ZOM4157` and RFC 0064 independently assigned
+`ZOM4153-ZOM4160` plus `ZOM4170` to async/await, so `ZOM4154`, `ZOM4155`,
+`ZOM4156`, and `ZOM4157` each had two headline sentences. D-476 rules the
+registry authoritative: a landed code keeps its number and an unlanded plan is
+renumbered. `ZOM4157 ScopeChildNotJoined` is landed, emitted, and asserted, so
+RFC 0064's unlanded block moved to the free range above every current claim:
+`ZOM4153`->`ZOM4174`, `ZOM4154`->`ZOM4175`, `ZOM4155`->`ZOM4176`,
+`ZOM4156`->`ZOM4177`, `ZOM4157`->`ZOM4178`, `ZOM4158`->`ZOM4179`,
+`ZOM4159`->`ZOM4180`, `ZOM4160`->`ZOM4181`, `ZOM4170`->`ZOM4182`. RFC 0064
+records the reason in its status history, and RFC 0062's status history now
+states the allocation as it actually is instead of the earlier sentence that
+called the block both occupied and the destination.
+
+No landed semantic changed: the only emitted code in the block is `ZOM4157`, and
+its meaning, message, and fixtures are untouched. RFC 0065 claims
+`ZOM4161-ZOM4168`, `ZOM4171`, `ZOM4172`, and `ZOM4173`, and RFC 0063 claims
+`ZOM4169`, so the new block starts at `ZOM4174`. The first attempt used
+`ZOM4173-ZOM4181`, which collided with `ZOM4173 ThreadDirectedSignalUnsupported`;
+a whole-tree scan of every `ZOM41xx` claim caught it before the gate run, and the
+block shifted by one.

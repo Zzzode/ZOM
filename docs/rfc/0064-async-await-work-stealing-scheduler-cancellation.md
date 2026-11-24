@@ -8,7 +8,7 @@ review-manager: rfc
 required-owners: [lexer-parser, binder-checker, concurrency, ir-backend, runtime-memory, spec-audit, verification]
 approvers: [lexer-parser, binder-checker, concurrency, ir-backend, runtime-memory, spec-audit, verification]
 created: 2026-11-14
-updated: 2026-11-14
+updated: 2026-11-24
 area: language
 requires: [7, 56, 60, 61, 62, 63]
 supersedes: []
@@ -158,7 +158,7 @@ waker or `Ready(value)` at completion. A compiler-generated poll always register
 a waker before returning `Pending`, enforced as an internal invariant because only
 the compiler produces it. A user-provided `Future` impl that returns `Pending`
 without registering a waker is a user-reachable violation reported by a checker
-fact with source diagnostic `ZOM4158`, not an internal incident, because `Future`
+fact with source diagnostic `ZOM4179`, not an internal incident, because `Future`
 is an implementable interface.
 
 ### Waker lifetime protocol
@@ -193,10 +193,10 @@ the canonical order, and modifiers such as `pub` follow the canonical (possibly
 empty) `ModifierList`. The first slice requires a block body; the abstract `;`
 form is not accepted because an async free function has no bodyless/trait-declaration
 consumer yet, so no unimplemented alternative is added. Class/struct/interface
-methods are rejected in slice one with `ZOM4159`.
+methods are rejected in slice one with `ZOM4180`.
 
 The declared return type `T` is rewritten to `Future<T>`; an explicit `Future<T>`
-return on an async function is double-wrap rejection `ZOM4154`. The body compiles
+return on an async function is double-wrap rejection `ZOM4175`. The body compiles
 to a generated frame struct holding the variables live across each suspension
 point and a state discriminant, plus a generated `poll`. Because every HIR/MIR
 function owner must resolve through `identities.definition(owner)` and nominal
@@ -254,7 +254,7 @@ conjunction; `MarkerObligationFact` already accepts arbitrary marker definition 
 The frame struct remains a pure HIR lowering artifact outside the marker authority,
 which also avoids issuing synthetic branded ids merely to run a marker proof. Any
 non-`Send` member of the frame-resident set makes the future non-`Send`; spawning
-such a future onto the global injector is `ZOM4155`.
+such a future onto the global injector is `ZOM4176`.
 
 ### Heap frames, self-reference, and the ownership prerequisite
 
@@ -267,7 +267,7 @@ expressible today. The prerequisites are stated explicitly:
 - Heap-anchored, self-referential loans are part of the RFC 0007 ownership overlay
   (region liveness and capture/escape boundaries). Until that capability lands, an
   async function containing a borrow that lives across a suspension point is
-  capability-rejected (`ZOM4160`), not an internal compiler error. Async functions
+  capability-rejected (`ZOM4181`), not an internal compiler error. Async functions
   that only move owned values across suspension points are admitted first.
 - Frame destruction on cancellation uses RFC 0007 drop glue; until drop
   elaboration lands, future cancellation is gated by the same readiness point and a
@@ -296,8 +296,8 @@ union stays on the outer function and is not folded into `Poll`, so `poll` remai
 `Poll<T>` and the raises clause describes what the completed future can propagate.
 At an `await`, the awaited future's error propagates through the enclosing
 function's existing `?!`/`!!` rules; cancellation is delivered as a distinct
-cancellation error through the same union with code `ZOM4157`. A synchronous
-function cannot `await` (`ZOM4156`), preserving one-directional coloring.
+cancellation error through the same union with code `ZOM4178`. A synchronous
+function cannot `await` (`ZOM4177`), preserving one-directional coloring.
 
 ### The M:N scheduler and the closed park/wake protocol
 
@@ -360,7 +360,7 @@ exit, or the suspension point at which a cancelled token is observed) is destroy
 through the waker-cell protocol; this destruction is the consuming operation that
 discharges the future's `Linear` obligation. There is no implicit "drop anywhere":
 an un-awaited future that reaches the end of its scope without `await`, scope-join,
-or a token-driven cancellation point is `ZOM4170`, so the cancellation rule and the
+or a token-driven cancellation point is `ZOM4182`, so the cancellation rule and the
 discard error no longer conflict. Detached tasks carry independent tokens and are
 joined or cancelled through their own scope.
 
@@ -378,7 +378,7 @@ completion.
 completion future the async side awaits; a channel send from a blocking task wakes
 the async receiver through the same waker path. The pool capacity is a test-visible
 runtime knob so exhaustion is deterministically reachable; exceeding it raises
-`ZOM4153` rather than spawning unbounded threads. The worker count is likewise an
+`ZOM4174` rather than spawning unbounded threads. The worker count is likewise an
 explicit runtime override (environment-driven default) so results can be compared
 across fixed worker counts.
 
@@ -401,15 +401,15 @@ state, valid discriminant transitions), not a parallel verifier.
 | Shape | Behavior before its slice | Code |
 |---|---|---|
 | `async fn` / `await` source | parser rejection as today | existing reserved diagnostic |
-| Explicit `Future<T>` async return | rejected | ZOM4154 |
-| Non-`Send` future on global spawn | rejected | ZOM4155 |
-| `await` in a synchronous function | rejected | ZOM4156 |
-| Cancellation observed at suspension | cancellation error | ZOM4157 |
-| User future Pending without waker | rejected | ZOM4158 |
-| Async method in slice one | rejected | ZOM4159 |
-| Cross-suspension self-borrow before RFC 0007 | capability rejection | ZOM4160 |
-| Blocking pool exhaustion | raises | ZOM4153 |
-| Discarded un-awaited future (Linear obligation) | rejected | ZOM4170 |
+| Explicit `Future<T>` async return | rejected | ZOM4175 |
+| Non-`Send` future on global spawn | rejected | ZOM4176 |
+| `await` in a synchronous function | rejected | ZOM4177 |
+| Cancellation observed at suspension | cancellation error | ZOM4178 |
+| User future Pending without waker | rejected | ZOM4179 |
+| Async method in slice one | rejected | ZOM4180 |
+| Cross-suspension self-borrow before RFC 0007 | capability rejection | ZOM4181 |
+| Blocking pool exhaustion | raises | ZOM4174 |
+| Discarded un-awaited future (Linear obligation) | rejected | ZOM4182 |
 
 ## Repository Impact
 
@@ -496,7 +496,7 @@ make every claim reproducible.
 - A scope with one failing child cancels siblings at their next suspension points
   and surfaces the first error; a detached task is unaffected.
 - A blocking task communicates through a channel to an awaiting task end to end, and
-  pool exhaustion raises ZOM4153 deterministically via the capacity knob.
+  pool exhaustion raises ZOM4174 deterministically via the capacity knob.
 - Every fail-close row has a compile-fail fixture with its code and no internal
   incident; the park/wake and inbox logic have deterministic ztests; the soak CTest
   reports zero lost tasks or deadlocks across its fixed repetitions;
@@ -525,8 +525,8 @@ make every claim reproducible.
 - Unit: ztests for discriminant transitions, poll readiness, the park/wake
   double-check generation logic (including the inbox-before-recheck order),
   steal-half, inbox drain, and token propagation.
-- Lit: one FileCheck per ZOM4153-ZOM4160 and ZOM4170, each asserting the exact
-  concrete code (for example `CHECK: Error [ZOM4158]:`, never a `ZOM41xx` literal
+- Lit: one FileCheck per diagnostic in `ZOM4174-ZOM4182`, each asserting the exact
+  concrete code (for example `CHECK: Error [ZOM4179]:`, never a `ZOM41xx` literal
   wildcard) plus `CHECK-NOT: internal compiler error`.
 - Conformance: single-task, single-worker interleaving, the 1/2/4/8-worker matrix,
   cancellation trees, blocking bridge, and a negative per matrix row.
@@ -554,3 +554,4 @@ make every claim reproducible.
 | 2026-11-14 | DRAFT | Initial async/await, scheduler, and cancellation draft. |
 | 2026-11-14 | REVIEW | Review tracker created; routed to the seven required owners. |
 | 2026-11-14 | ACCEPTED | Three review rounds; all seven owners approved after the frame-resident Send proof, synthesized identity design, and MPSC inbox/park-wake fixes. Gated on RFC 0063 allocator and RFC 0007 heap-anchored loans for self-borrowing frames. |
+| 2026-11-24 | ACCEPTED | Async/await codes renumbered from `ZOM4153-ZOM4160` and `ZOM4170` to `ZOM4174-ZOM4182`. The original codes collided with RFC 0062's task and scope codes `ZOM4150-ZOM4157`, of which `ZOM4157 ScopeChildNotJoined` is already landed and emitted. Per D-476 the registry in `compiler/checker/checker-source-diagnostics.def` is authoritative and a landed code keeps its number, so the unlanded async block moves above every current claim. Fields are unchanged: `ZOM4153`->`ZOM4174` blocking pool exhaustion, `ZOM4154`->`ZOM4175` double-wrap return, `ZOM4155`->`ZOM4176` non-`Send` future on global spawn, `ZOM4156`->`ZOM4177` await in a synchronous function, `ZOM4157`->`ZOM4178` cancellation observed at suspension, `ZOM4158`->`ZOM4179` Pending without waker, `ZOM4159`->`ZOM4180` async method in slice one, `ZOM4160`->`ZOM4181` cross-suspension self-borrow, `ZOM4170`->`ZOM4182` discarded un-awaited future. RFC 0065 claims `ZOM4161-ZOM4168`, `ZOM4171`, `ZOM4172`, and `ZOM4173`, and RFC 0063 claims `ZOM4169`, so `ZOM4174` is the first number above every existing claim. |
