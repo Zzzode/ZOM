@@ -1653,7 +1653,7 @@
     },
     "04-expressions/task_handle_param_neg_80.zom": {
       "exitCode": 1,
-      "sha256": "c3fb30b563596fcc43061f03b22cc967d07bd9b1350b85f71405a06259e78d83"
+      "sha256": "b1b6557dbf64b13e8e948c7b138b9b7770b66a635122cd5d314f77d4e305b083"
     },
     "04-expressions/task_join_repeated_neg_70.zom": {
       "exitCode": 1,
