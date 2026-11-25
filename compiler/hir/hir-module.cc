@@ -9831,6 +9831,41 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(
                                                 ir::IrFailureKind::MissingRequiredFact, module,
                                                 registries, index + 1);
           }
+          // A destructure arm lowers to a positional payload extraction off the
+          // scrutinee parameter (the same arm the two-arm destructure carrier
+          // builds) instead of a scalar literal.
+          auto verifyChainedValue = [&](HirNodeId valueId, ast::NodeId valueNode,
+                                        const identity::SourceSpan& valueSpan) -> bool {
+            if (source.isMatchEnumDestructure) {
+              // Same check the two-arm destructure carrier applies, including
+              // the duplicate-node rejection.
+              zc::Maybe<const HirParameterFieldProjectionExpression&> projection;
+              for (const auto& candidateProjection : candidate.impl->parameterFieldProjections) {
+                if (candidateProjection.node != valueId) continue;
+                if (projection != zc::none) return false;
+                projection = candidateProjection;
+              }
+              if (projection == zc::none) return false;
+              const auto& value = ZC_ASSERT_NONNULL(projection);
+              return value.type == function.resultType &&
+                     value.category == HirValueCategory::Place && value.fieldIndex != 0 &&
+                     sameSpan(value.sourceSpan, valueSpan);
+            }
+            auto literalIndex = factIndex(facts.literals(), valueNode);
+            if (literalIndex == zc::none) return false;
+            size_t literalSlot = 0;
+            ZC_IF_SOME(value, literalIndex) { literalSlot = value; }
+            const auto& literalFact = facts.literals().entries()[literalSlot].value;
+            for (const auto& expression : candidate.impl->expressions) {
+              if (expression.node != valueId) continue;
+              return expression.type == function.resultType &&
+                     expression.category == HirValueCategory::Value &&
+                     sameConstant(expression.value, literalFact.literal, module, registries,
+                                  semanticTypes) &&
+                     sameSpan(expression.sourceSpan, valueSpan);
+            }
+            return false;
+          };
           // Per-arm validation: equality operands, comparison record, then-arm.
           for (size_t armIndex = 0; armIndex < armCount; ++armIndex) {
             const uint32_t armBase = 2u + 4u * static_cast<uint32_t>(armIndex);
@@ -9908,29 +9943,16 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(
                                                   ir::IrFailureKind::MissingRequiredFact, module,
                                                   registries, index + 1);
             }
-            // Then arm: literal return value.
-            const auto thenLiteralNode = source.matchChainedThenValues[armIndex];
-            auto thenLiteralIndex = factIndex(facts.literals(), thenLiteralNode);
-            auto thenSpan = bound.parsedModule().spanFor(tree.node(thenLiteralNode).range);
-            if (thenLiteralIndex == zc::none || thenSpan == zc::none) {
+            // Then arm: a scalar literal, or a payload extraction when the
+            // arms destructure a tuple variant.
+            const auto thenValueNode = source.matchChainedThenValues[armIndex];
+            auto thenSpan = bound.parsedModule().spanFor(tree.node(thenValueNode).range);
+            if (thenSpan == zc::none) {
               return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
                                                   ir::IrFailureKind::MissingRequiredFact, module,
                                                   registries, index + 1);
             }
-            size_t thenLiteralSlot = 0;
-            ZC_IF_SOME(value, thenLiteralIndex) { thenLiteralSlot = value; }
-            const auto& thenLiteralFact = facts.literals().entries()[thenLiteralSlot].value;
-            bool thenOk = false;
-            for (const auto& expression : candidate.impl->expressions) {
-              if (expression.node != thenId) continue;
-              thenOk = expression.type == function.resultType &&
-                       expression.category == HirValueCategory::Value &&
-                       sameConstant(expression.value, thenLiteralFact.literal, module, registries,
-                                    semanticTypes) &&
-                       sameSpan(expression.sourceSpan, ZC_ASSERT_NONNULL(thenSpan));
-              break;
-            }
-            if (!thenOk) {
+            if (!verifyChainedValue(thenId, thenValueNode, ZC_ASSERT_NONNULL(thenSpan))) {
               return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
                                                   ir::IrFailureKind::InvalidFact, module,
                                                   registries, index + 1);
@@ -9951,28 +9973,15 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(
           // Else arm: default literal return value.
           const uint32_t elseOffset = 2u + 4u * static_cast<uint32_t>(armCount);
           const auto elseId = hirId(expectedFunction + elseOffset);
-          auto elseLiteralIndex = factIndex(facts.literals(), source.matchChainedElseValue);
           auto elseSpan =
               bound.parsedModule().spanFor(tree.node(source.matchChainedElseValue).range);
-          if (elseLiteralIndex == zc::none || elseSpan == zc::none) {
+          if (elseSpan == zc::none) {
             return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
                                                 ir::IrFailureKind::MissingRequiredFact, module,
                                                 registries, index + 1);
           }
-          size_t elseLiteralSlot = 0;
-          ZC_IF_SOME(value, elseLiteralIndex) { elseLiteralSlot = value; }
-          const auto& elseLiteralFact = facts.literals().entries()[elseLiteralSlot].value;
-          bool elseOk = false;
-          for (const auto& expression : candidate.impl->expressions) {
-            if (expression.node != elseId) continue;
-            elseOk = expression.type == function.resultType &&
-                     expression.category == HirValueCategory::Value &&
-                     sameConstant(expression.value, elseLiteralFact.literal, module, registries,
-                                  semanticTypes) &&
-                     sameSpan(expression.sourceSpan, ZC_ASSERT_NONNULL(elseSpan));
-            break;
-          }
-          if (!elseOk) {
+          if (!verifyChainedValue(elseId, source.matchChainedElseValue,
+                                  ZC_ASSERT_NONNULL(elseSpan))) {
             return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
                                                 ir::IrFailureKind::InvalidFact, module, registries,
                                                 index + 1);

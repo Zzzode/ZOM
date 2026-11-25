@@ -244,9 +244,9 @@ See [Ch.07 Patterns](07-patterns.md) for the full pattern syntax.
 
 The parser accepts the full `MatchStatement` grammar above. The ownership
 surface admits only the following bounded match shapes for semantic lowering
-today. The scrutinee must be a bare identifier (a parameter or local resolved
-downstream), and every arm body must tail a scalar-literal `return` — either
-`return <literal>;` directly or a block holding exactly that statement:
+today. The scrutinee must be a parameter of the enclosing callable, and every
+arm body must tail a `return` of a scalar value — a scalar literal for the
+literal shapes, and the bound payload for the destructure shape:
 
 - **Bool scrutinee.** Two literal-pattern arms, one `when true =>` and one
   `when false =>`; or one literal-pattern arm plus one `default =>` arm.
@@ -254,11 +254,10 @@ downstream), and every arm body must tail a scalar-literal `return` — either
   one `default =>` arm covering the open integer domain.
 - **Enum scrutinee.** Two qualified unit-variant pattern arms
   (`when Color.Red =>`, `when Color.Green =>`) on the same enum type.
-- **Enum tuple-variant destructure.** Two qualified tuple-variant pattern arms
-  on the same enum type, each binding exactly one payload value
-  (`when Result.Ok(value) => { return value; }`). The arm body extracts the
-  bound payload; three or more destructuring arms are outside the admitted
-  shape today.
+- **Enum tuple-variant destructure.** Two or more qualified tuple-variant
+  pattern arms on the same enum type, each binding exactly one payload value
+  (`when Result.Ok(value) => { return value; }`); each arm body returns its
+  bound payload.
 - **Guard.** A guard is admitted only on the `when true` arm of a
   bool-with-default match, and must be a single binary expression whose one
   operand is a bare identifier and whose other operand is a scalar literal

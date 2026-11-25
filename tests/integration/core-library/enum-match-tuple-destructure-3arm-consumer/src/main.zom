@@ -1,0 +1,20 @@
+// Three-arm enum tuple-variant destructure: the chained conditional carrier
+// extracts each arm's payload from the scrutinee parameter, the same extraction
+// the two-arm carrier performs. This shape is admitted by the frontend and
+// carries verified HIR and MIR; no backend ladder emits it yet, so the object
+// selector must fail closed and leave no object on disk.
+enum Tri { A(i32), B(i32), C(i32) }
+
+fn pick(t: Tri) -> i32 {
+  match t {
+    when Tri.A(v) => {
+      return v;
+    }
+    when Tri.B(v) => {
+      return v;
+    }
+    when Tri.C(v) => {
+      return v;
+    }
+  }
+}

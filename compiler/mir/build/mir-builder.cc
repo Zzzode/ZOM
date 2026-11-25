@@ -5295,12 +5295,32 @@ zc::Maybe<RecursiveFunctionProduct> buildChainedConditionalReturn(const Lowering
 
   // Walk the nested conditional chain to extract N entries (equality + then
   // literal) and one else literal.
+  // One arm value: a scalar literal, or (for a tuple-variant destructure arm)
+  // a positional payload extraction off the scrutinee parameter.
+  struct ChainedValue {
+    const hir::HirScalarLiteralExpression* literal = nullptr;
+    const hir::HirParameterFieldProjectionExpression* projection = nullptr;
+  };
   struct ChainedEntry {
     const hir::HirPrimitiveBinaryExpression* equality;
-    const hir::HirScalarLiteralExpression* thenLiteral;
+    ChainedValue thenValue;
+  };
+  const auto resolveValue = [&](hir::HirNodeId node) -> zc::Maybe<ChainedValue> {
+    if (auto expression = expressionFor(hirModule, node); expression != zc::none) {
+      if (ZC_ASSERT_NONNULL(expression).type != declaration.resultType) return zc::none;
+      return ChainedValue{&ZC_ASSERT_NONNULL(expression), nullptr};
+    }
+    if (auto projection = parameterFieldProjectionFor(hirModule, node); projection != zc::none) {
+      if (ZC_ASSERT_NONNULL(projection).type != declaration.resultType ||
+          ZC_ASSERT_NONNULL(projection).fieldIndex == 0) {
+        return zc::none;
+      }
+      return ChainedValue{nullptr, &ZC_ASSERT_NONNULL(projection)};
+    }
+    return zc::none;
   };
   zc::Vector<ChainedEntry> entries;
-  const hir::HirScalarLiteralExpression* elseLiteral = nullptr;
+  zc::Maybe<ChainedValue> elseValue;
   hir::HirNodeId currentNode = ZC_ASSERT_NONNULL(sourceReturn).value;
   while (true) {
     auto conditional = conditionalFor(hirModule, currentNode);
@@ -5317,21 +5337,19 @@ zc::Maybe<RecursiveFunctionProduct> buildChainedConditionalReturn(const Lowering
     if (comparison == zc::none || ZC_ASSERT_NONNULL(comparison) != MirComparisonOperator::Eq) {
       return zc::none;
     }
-    auto thenLiteral = expressionFor(hirModule, conditionalValue.thenReturnValue);
-    if (thenLiteral == zc::none) return zc::none;
-    if (ZC_ASSERT_NONNULL(thenLiteral).type != declaration.resultType) return zc::none;
-    entries.add(ChainedEntry{&comparisonValue, &ZC_ASSERT_NONNULL(thenLiteral)});
-    // The else branch is either another conditional (inner chain) or a literal
+    auto thenValue = resolveValue(conditionalValue.thenReturnValue);
+    if (thenValue == zc::none) return zc::none;
+    entries.add(ChainedEntry{&comparisonValue, ZC_ASSERT_NONNULL(thenValue)});
+    // The else branch is either another conditional (inner chain) or a value
     // (final else).
-    auto elseExpr = expressionFor(hirModule, conditionalValue.elseReturnValue);
-    if (elseExpr != zc::none) {
-      if (ZC_ASSERT_NONNULL(elseExpr).type != declaration.resultType) return zc::none;
-      elseLiteral = &ZC_ASSERT_NONNULL(elseExpr);
+    auto resolvedElse = resolveValue(conditionalValue.elseReturnValue);
+    if (resolvedElse != zc::none) {
+      elseValue = ZC_ASSERT_NONNULL(resolvedElse);
       break;
     }
     currentNode = conditionalValue.elseReturnValue;
   }
-  if (entries.size() < 2 || elseLiteral == nullptr) return zc::none;
+  if (entries.size() < 2 || elseValue == zc::none) return zc::none;
 
   const size_t armCount = entries.size();
   detail::MirFnCtx ctx;
@@ -5357,6 +5375,29 @@ zc::Maybe<RecursiveFunctionProduct> buildChainedConditionalReturn(const Lowering
     }
   }
 
+  const auto armValueSpan = [&](const ChainedValue& value) -> const identity::SourceSpan& {
+    return value.literal != nullptr ? value.literal->sourceSpan : value.projection->sourceSpan;
+  };
+  // A literal arm initializes the result from a constant; a destructure arm
+  // extracts the payload at the projected field index from the scrutinee
+  // parameter, exactly like the two-arm destructure carrier.
+  const auto armRvalue = [&](const ChainedValue& value) -> zc::Maybe<MirRvalue> {
+    if (value.literal != nullptr) {
+      return MirRvalue::use(
+          MirOperand::constant(value.literal->type, value.literal->value.clone()));
+    }
+    const auto& projection = *value.projection;
+    auto parameterIndex = parameterIndexFor(declaration, projection.parameter);
+    if (parameterIndex == zc::none) return zc::none;
+    zc::Vector<MirProjection> projections;
+    auto operand =
+        placeUse(proofs, copyMarker,
+                 MirPlace(parameterLocals[ZC_ASSERT_NONNULL(parameterIndex)],
+                          projection.receiverType, zc::mv(projections), projection.receiverType));
+    if (operand == zc::none) return zc::none;
+    return MirRvalue::extractField(zc::mv(ZC_ASSERT_NONNULL(operand)), projection.fieldIndex,
+                                   projection.type);
+  };
   // Block layout (1-indexed ordinals):
   // Block 2k+1 (k=0..N-1): entry k — k=0 has StorageLive(result) plus
   //   StorageLive for every condition temp, then Assign(temp_k = Comparison);
@@ -5420,26 +5461,27 @@ zc::Maybe<RecursiveFunctionProduct> buildChainedConditionalReturn(const Lowering
 
     // Block 2k+2: then arm k.
     (void)ctx.beginBlock(scope);
+    auto rvalue = armRvalue(entry.thenValue);
+    if (rvalue == zc::none) return zc::none;
+    const auto& valueSpan = armValueSpan(entry.thenValue);
     zc::Vector<MirProjection> projections;
     ctx.appendStatement(MirStatement::assign(
         MirPlace(resultLocal, declaration.resultType, zc::mv(projections), declaration.resultType),
-        MirRvalue::use(
-            MirOperand::constant(entry.thenLiteral->type, entry.thenLiteral->value.clone())),
-        MirInitializationKind::Initialize, entry.thenLiteral->sourceSpan.clone()));
-    ctx.terminateBlock(MirTerminator::gotoTarget(blockId(joinBlockOrdinal),
-                                                 entry.thenLiteral->sourceSpan.clone()));
+        zc::mv(ZC_ASSERT_NONNULL(rvalue)), MirInitializationKind::Initialize, valueSpan.clone()));
+    ctx.terminateBlock(MirTerminator::gotoTarget(blockId(joinBlockOrdinal), valueSpan.clone()));
   }
 
   // Block 2N+1: else arm.
   (void)ctx.beginBlock(scope);
   {
+    auto rvalue = armRvalue(ZC_ASSERT_NONNULL(elseValue));
+    if (rvalue == zc::none) return zc::none;
+    const auto& valueSpan = armValueSpan(ZC_ASSERT_NONNULL(elseValue));
     zc::Vector<MirProjection> projections;
     ctx.appendStatement(MirStatement::assign(
         MirPlace(resultLocal, declaration.resultType, zc::mv(projections), declaration.resultType),
-        MirRvalue::use(MirOperand::constant(elseLiteral->type, elseLiteral->value.clone())),
-        MirInitializationKind::Initialize, elseLiteral->sourceSpan.clone()));
-    ctx.terminateBlock(
-        MirTerminator::gotoTarget(blockId(joinBlockOrdinal), elseLiteral->sourceSpan.clone()));
+        zc::mv(ZC_ASSERT_NONNULL(rvalue)), MirInitializationKind::Initialize, valueSpan.clone()));
+    ctx.terminateBlock(MirTerminator::gotoTarget(blockId(joinBlockOrdinal), valueSpan.clone()));
   }
 
   // Block 2N+2: join.

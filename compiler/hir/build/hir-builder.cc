@@ -3668,6 +3668,66 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                  ir::IrFailureKind::InvalidFact, module, registries,
                                                  ordinal + 2);
           }
+          // A destructure arm's value is the pattern binding, not a literal: the
+          // lowered arm is a positional payload extraction off the scrutinee
+          // parameter (payload at aggregate index 1), the same arm the two-arm
+          // destructure carrier builds.
+          zc::Maybe<identity::DefId> destructureEnum;
+          if (shape.isMatchEnumDestructure) {
+            if (shape.matchDestructureBindings.size() != shape.matchChainedLiterals.size() + 1) {
+              return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                   ir::IrFailureKind::MissingRequiredFact, module,
+                                                   registries, ordinal + 2);
+            }
+            auto typeLookup = semanticTypes.get(operandType);
+            if (!typeLookup.is<type::SemanticTypeLookup>() ||
+                !typeLookup.get<type::SemanticTypeLookup>()
+                     .data()
+                     .is<type::semantic::NominalTypeData>()) {
+              return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                   ir::IrFailureKind::InvalidFact, module,
+                                                   registries, ordinal + 2);
+            }
+            destructureEnum = typeLookup.get<type::SemanticTypeLookup>()
+                                  .data()
+                                  .get<type::semantic::NominalTypeData>()
+                                  .definition;
+          }
+          auto chainedArm =
+              [&](ast::NodeId valueNode, size_t bindingIndex, identity::SemanticTypeId resultType,
+                  const identity::SourceSpan& armSpan) -> zc::Maybe<PendingConditionalArm> {
+            if (destructureEnum != zc::none) {
+              if (bindingIndex >= shape.matchDestructureBindings.size()) { return zc::none; }
+              // The arm returns its own pattern binding; anything else is a
+              // shape the carrier does not claim.
+              const auto bindingNode = shape.matchDestructureBindings[bindingIndex];
+              if (!tree.contains(valueNode) || !tree.contains(bindingNode) ||
+                  tree.node(valueNode).kind != ast::SyntaxKind::IdentExpr ||
+                  tree.node(bindingNode).kind != ast::SyntaxKind::IdentifierPattern ||
+                  tree.node(valueNode).payload.words[ast::kIdentExprNameWord] !=
+                      tree.node(bindingNode).payload.words[ast::kIdentifierPatternNameWord]) {
+                return zc::none;
+              }
+              auto projection = PendingConditionalArmParameterFieldProjection{
+                  ZC_ASSERT_NONNULL(parameterKey).clone(), operandType,
+                  ZC_ASSERT_NONNULL(destructureEnum), resultType, 1};
+              return PendingConditionalArm{zc::none,   zc::none,        zc::none,
+                                           resultType, armSpan.clone(), zc::none,
+                                           valueNode,  zc::none,        zc::mv(projection)};
+            }
+            auto literalIndex = factIndex(facts.literals(), valueNode);
+            if (literalIndex == zc::none) { return zc::none; }
+            size_t literalSlot = 0;
+            ZC_IF_SOME(index, literalIndex) { literalSlot = index; }
+            const auto& literalFact = facts.literals().entries()[literalSlot].value;
+            return PendingConditionalArm{literalFact.literal.clone(),
+                                         zc::none,
+                                         zc::none,
+                                         resultType,
+                                         armSpan.clone(),
+                                         zc::none,
+                                         valueNode};
+          };
           zc::Vector<PendingChainedConditionalReturn::Entry> entries;
           for (size_t armIndex = 0; armIndex < shape.matchChainedLiterals.size(); ++armIndex) {
             const auto literalNode = shape.matchChainedLiterals[armIndex];
@@ -3707,42 +3767,39 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                          checker::PrimitiveOperation::Eq,
                                          ZC_ASSERT_NONNULL(conditionSpan).clone(),
                                          false};
-            auto thenLiteralIndex = factIndex(facts.literals(), thenValueNode);
             auto thenSpan = bound.parsedModule().spanFor(tree.node(thenValueNode).range);
-            if (thenLiteralIndex == zc::none || thenSpan == zc::none) {
+            if (thenSpan == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
                                                    registries, ordinal + 2);
             }
-            size_t thenLiteralSlot = 0;
-            ZC_IF_SOME(index, thenLiteralIndex) { thenLiteralSlot = index; }
-            const auto& thenLiteralFact = facts.literals().entries()[thenLiteralSlot].value;
-            auto thenArm = PendingConditionalArm{
-                thenLiteralFact.literal.clone(),     zc::none, zc::none,     thenType,
-                ZC_ASSERT_NONNULL(thenSpan).clone(), zc::none, thenValueNode};
-            entries.add(
-                PendingChainedConditionalReturn::Entry{zc::mv(equalityCondition), zc::mv(thenArm)});
+            auto thenArm =
+                chainedArm(thenValueNode, armIndex, thenType, ZC_ASSERT_NONNULL(thenSpan));
+            if (thenArm == zc::none) {
+              return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                   ir::IrFailureKind::MissingRequiredFact, module,
+                                                   registries, ordinal + 2);
+            }
+            entries.add(PendingChainedConditionalReturn::Entry{zc::mv(equalityCondition),
+                                                               zc::mv(ZC_ASSERT_NONNULL(thenArm))});
           }
-          auto elseLiteralIndex = factIndex(facts.literals(), shape.matchChainedElseValue);
           auto elseSpan =
               bound.parsedModule().spanFor(tree.node(shape.matchChainedElseValue).range);
-          if (elseLiteralIndex == zc::none || elseSpan == zc::none) {
+          if (elseSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
                                                  registries, ordinal + 2);
           }
-          size_t elseLiteralSlot = 0;
-          ZC_IF_SOME(index, elseLiteralIndex) { elseLiteralSlot = index; }
-          const auto& elseLiteralFact = facts.literals().entries()[elseLiteralSlot].value;
-          auto elseArm = PendingConditionalArm{elseLiteralFact.literal.clone(),
-                                               zc::none,
-                                               zc::none,
-                                               elseType,
-                                               ZC_ASSERT_NONNULL(elseSpan).clone(),
-                                               zc::none,
-                                               shape.matchChainedElseValue};
-          auto chainedReturn = PendingChainedConditionalReturn{
-              zc::mv(entries), zc::mv(elseArm), valueSpanValue.clone(), shape.matchStatement};
+          auto elseArm = chainedArm(shape.matchChainedElseValue, shape.matchChainedLiterals.size(),
+                                    elseType, ZC_ASSERT_NONNULL(elseSpan));
+          if (elseArm == zc::none) {
+            return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                                 ir::IrFailureKind::MissingRequiredFact, module,
+                                                 registries, ordinal + 2);
+          }
+          auto chainedReturn =
+              PendingChainedConditionalReturn{zc::mv(entries), zc::mv(ZC_ASSERT_NONNULL(elseArm)),
+                                              valueSpanValue.clone(), shape.matchStatement};
           pendingFunctions.add(PendingFunctionDeclaration{
               definition.definition, definition.node, callable.success, zc::mv(parameters),
               zc::mv(conditionalReceiver), zc::mv(visibilityValue), linkageValue,

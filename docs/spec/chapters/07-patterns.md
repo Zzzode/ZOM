@@ -168,8 +168,9 @@ today:
 - **Qualified unit enum patterns** (`when Color.Red =>`) as the two arms of an
   admitted enum `match` statement.
 - **Qualified tuple-variant destructure patterns** (`when Result.Ok(value) =>`)
-  as two arms binding exactly one payload value each on the same enum type, as
-  recorded in [Ch.05 §Admitted match shapes](05-statements.md#admitted-match-shapes).
+  as two or more arms binding exactly one payload value each on the same enum
+  type, as recorded in
+  [Ch.05 §Admitted match shapes](05-statements.md#admitted-match-shapes).
 - **The bounded match guard** — a single binary expression whose one operand is
   a bare identifier and whose other operand is a scalar literal — on the
   `when true` arm of a bool-with-default `match` statement.
