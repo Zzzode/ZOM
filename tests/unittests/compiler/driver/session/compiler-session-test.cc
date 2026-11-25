@@ -494,6 +494,32 @@ ZC_TEST("CompilerSessionTest.CanonicalEncodeMissesStayBoundedPerDeclaration") {
   ZC_EXPECT(misses <= kMissBound);
 }
 
+ZC_TEST("CompilerSessionTest.ImportedTypeNameResolvesInCallableSignature") {
+  // A callable parameter type may name a type imported from another module of
+  // the same package. Before the imported-signature rail this reported ZOM4120
+  // (`cannot find type Kind`), because the binder records node bindings only
+  // inside declaration and member bodies and the signature resolver scanned
+  // local definitions only.
+  auto session =
+      packageSession("import app::child::{Kind};\nfn pick(k: Kind) -> i64 { return 0; }\n"_zc,
+                     "module child;\nexport enum Kind { Small, Large }\n"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_REQUIRE(session->checkSources());
+  ZC_EXPECT(!session->hasDiagnosticErrors());
+}
+
+ZC_TEST("CompilerSessionTest.UnimportedTypeNameStaysUnresolvedInCallableSignature") {
+  // The imported-name rail resolves only names an authorized import introduces;
+  // a name with no import keeps the ordinary unresolved-name diagnostic.
+  auto session = packageSession("fn pick(k: Kind) -> i64 { return 0; }\n"_zc,
+                                "module child;\nexport enum Kind { Small, Large }\n"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::TypeNameUnresolved) == 1);
+}
+
 ZC_TEST("CompilerSessionTest.CheckerPreflightMaterializesSourceBackedCoreBootstrapInterfaces") {
   auto session = packageSession("let main = 0;\n"_zc);
 

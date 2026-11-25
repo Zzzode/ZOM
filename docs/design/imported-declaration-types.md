@@ -1,0 +1,210 @@
+# Imported Types In Declaration Positions
+
+Status: work decomposition and wall map. Measured 2026-11-25 on branch
+`rfc0060-task-runtime`. This is not an RFC and defines no new contract: it records
+what the compiler does today, which layers must change to admit an imported type
+name in a callable signature, and the evidence for every claim.
+
+Milestone: RFC 0060 tracking section 11 names `Task<i64>` as a callable parameter
+as remaining work. That item is one instance of the general capability described
+here: a callable signature that names a type defined by another module.
+
+## 1. Baseline
+
+A type imported from another module resolves in a body annotation but not in a
+callable signature:
+
+| Probe | Source | Before |
+|---|---|---|
+| Body annotation | `let o: Ordering = 5;` | ZOM4009 type mismatch naming `core::core::core::ordering::Ordering` |
+| Callable parameter | `fn pick(o: Ordering) -> i64 { return 0; }` | ZOM4120 `cannot find type Ordering` |
+| Callable return | `fn make() -> Ordering { return 0; }` | ZOM4120 `cannot find type Ordering` |
+| Call parameter | `fn entry() -> i64 { let o: Ordering = Ordering::Less; return pick(o); }` | ZOM4120 at the signature first |
+
+Cause: the binder records node bindings only inside detached declaration and
+member bodies. `SourceTypeBuilder::resolvedDefinition`
+(`compiler/checker/facts/signature-facts.cc`) therefore sees no node binding for a
+signature-header type path, and its fallback scans the module's own definitions
+only. The one import-aware lookup in that file was `namesTaskHandle`, a
+task-handle-specific capability gate, not a general rule.
+
+Reproduce with `zomc compile --check --manifest-path <package>/Zom.toml --package
+<pkg> --bin <bin>`, where the packages are the probes in section 6.
+
+## 2. The consumer chain
+
+Widening the name resolver alone is not sufficient. Each increment of the change
+below advances exactly one consumer, and each consumer rejects a foreign nominal
+with its own descriptor.
+
+### 2.1 Borrow interface
+
+Site: `compiler/checker/borrow/borrow-interface.cc`, `findSignature`.
+
+`BorrowInterfaceBuilder::classifyType` requires every nominal reachable from a
+signature to have a signature record, and `findSignature` searched only
+`input.definitions` (this module's signatures) and `input.supportDefinitions`.
+
+Failure descriptor observed with the resolver rail only:
+
+```
+domain checker, stage Signature (0x01), kind MissingRequiredFact (0x02), producer 0x01
+incident dd0442c0257ec06fd7dd0d56fc338d63
+site: TypeDataTag::Nominal arm -> findSignature returned none
+```
+
+Change: `BorrowInterfaceBuildInput` carries the requester-scoped
+`ImportedSignatureView`; `findSignature` falls back to `lookupDefinition` and then
+`supportDefinition`; the builder rejects an input whose view does not match the
+sealed `importedSignatureViewRevision`, the module, the context, or the
+fingerprint (`InputReceiptMismatch`).
+
+### 2.2 Module interface verifier
+
+Site: `compiler/driver/interface/module-interface.cc`, structural field 16.
+
+The verifier independently rebuilds the borrow surface and compares revisions with
+the one the session published. The rebuild did not receive the imported view, so
+the two surfaces diverged as soon as a signature named an imported type.
+
+Failure descriptor observed after 2.1:
+
+```
+domain driver, stage Verification (0x03), kind InvalidProjection (0x04), producer 0x101
+incident b001ef0531e14d9a693851dd32d4d138
+site: module-interface.cc borrow-surface rebuild revision comparison (field 16)
+```
+
+Change: the rebuild receives the same view.
+
+### 2.3 Checked-module assembly
+
+Site: `compiler/hir/checked-module.cc`, `validateImportedInterfaces`.
+
+Failure descriptor observed after 2.2:
+
+```
+domain ir, phase CheckedModuleAssembly (0x01), kind InvalidFact (0x04), producer 0x01
+incident 8aba0ef03aca3d594ae9ab1af0f0faa2
+site: validateImportedInterfaces rejected, structural field path {1}
+```
+
+This descriptor was the same shape as an unrelated pre-existing defect: the
+validator required the imported view's module records in strictly increasing
+encoded-module-key order while the view seals them in record-byte order, whose
+leading component is the authorization origin. That defect is fixed independently
+(commit `84f41447`, `fix(hir): validate imported module sets without a key-order
+rule`), and the assembly wall disappeared with it. This is the one place where the
+map initially attributed a failure to the widening that did not belong to it.
+
+### 2.4 Body checker
+
+Site: `compiler/checker/body/body-checker.cc`, `rejectMethodCallCapability`
+reached from the `OwnerLocalFieldReference` arm.
+
+Failure descriptor observed on a body that constructs an imported enum value:
+
+```
+domain checker, stage Body (0x03), kind MissingRequiredFact (0x02), producer 0x01
+incident 5e7b22d0356dcf86536294f234ff085e
+site: BodyChecker::check -> rejectMethodCallCapability -> rejectInvariant
+```
+
+Root cause: `enumVariantValueShape` reads the enum's kind, its variants, and the
+variant discriminant from `input.boundModule.definitions()`, so a foreign enum
+never classifies and the site falls through to the last-resort invariant. A local
+enum with the same source shape is clean. This layer is **not** part of the landed
+change; section 4 explains why it cannot be closed locally.
+
+## 3. Excluded hypotheses
+
+1. **"The resolver is the only defect."** Excluded: with the resolver rail in
+   place the failure moved through three further descriptors (2.1, 2.2, 2.3)
+   instead of passing, so name resolution was necessary but not sufficient.
+2. **"Foreign nominals cannot be interned or published at all."** Excluded:
+   `core::task` publishes `Task<i64>` as its own return type, a body annotation
+   `let o: Ordering = 5;` builds the foreign nominal and reports a clean ZOM4009
+   naming it, and the module-interface projection already carries foreign
+   definition references through `supportDefinitions`. Interning and encoding
+   work; the declaration *positions* lacked consumers.
+3. **"The checked-module failure belongs to the widening."** Excluded: the same
+   descriptor (`8aba0ef0...`) reproduces on the unmodified compiler with a package
+   that imports a core type and never uses it. It is the module-order rule, fixed
+   separately; after that fix the widening reached parameter/return positions with
+   no checked-module change.
+4. **"The remaining body failure has the same cause."** Excluded: the body failure
+   is a foreign-enum-variant classification gap whose blocker is the discriminant
+   contract (section 4), not the view threading. Fixing the view threading does not
+   move it.
+
+## 4. Remaining gap: cross-module enum variant values
+
+`signature::EnumVariantSignature::discriminant` carries only an *explicit* integer
+discriminant (`A = 10`). An *implicit* variant value is derived at the use site
+from the declaring module's AST source order; the imported nominal signature lists
+variants sorted by canonical digest, which is not source order. A requester
+therefore cannot recover the value from the published interface, and using the
+published order would silently produce wrong values.
+
+Closing it needs a decision, not a patch:
+
+- **Option A (recommended).** Publish the resolved discriminant (or the source
+  ordinal) in the signature/interface contract, with both verifiers extended. This
+  is a protected-contract change and needs authorization.
+- Option B. Change the cross-module representation of enum variant values.
+
+## 5. Slices and acceptance
+
+Each slice flips a named probe from one diagnostic code to another; "implemented a
+layer" is not acceptance. Full-corpus IR parity (1214 sources, byte-identical) and
+"a foreign nominal is never treated as a local nominal" are hard gates for every
+slice.
+
+| Slice | Probe | Expected flip | State |
+|---|---|---|---|
+| S1 signature rail | `fn pick(o: Ordering) -> i64 { return 0; }` | ZOM4120 -> compiles (`--check` exit 0) | landed |
+| S2 return position | `fn make() -> Ordering { return 0; }` | ZOM4120 -> ZOM4009 naming the imported type | landed |
+| S3 call site | `pick(o)` with an imported argument | ZOM4120 -> ZOM4125 (capability drain at the call) | landed |
+| S4 enum value construction | `let o: Ordering = Ordering::Less;` | internal compiler error -> a diagnostic | blocked on section 4 |
+| S5 task handle as parameter | `fn take(task: Task<i64>) -> i64` | ZOM4120 -> ZOM4095 (concurrency unavailable) | landed |
+
+S5 is the fail-closed companion of S1: the imported-name rail would otherwise have
+admitted `Task<i64>` as an ordinary nominal type in a parameter position, which
+the i64-only task slice does not support. The task handle capability gate now runs
+in parameter, return, and field positions alike, so the handle is declined as a
+concurrency gap everywhere and never treated as a local nominal. The fixture
+`04-expressions/task_handle_param_neg_80` pins that flip.
+
+The landed change covers S1-S3 and S5 and is the three increments in
+`docs/design/imported-declaration-types/`:
+
+| Increment | Files | sha256 |
+|---|---|---|
+| `increment-1-signature-import-rail.patch` | `signature-facts.cc` | `5d30d15e494660ae2543de4e515200eaedfdc1bd75e5e5ffffcf9cc95dc18d7c` |
+| `increment-2-borrow-view.patch` | + `borrow-interface.{h,cc}`, `compiler-session.cc` | `bafa58c123da5fdcd324a62d8512023d58625c89c425e35e734b26e54c2f566d` |
+| `increment-3-interface-rebuild.patch` | + `module-interface.cc` (this is the landed change) | `7df4b5eaa76e67963a0886b8a188414fc850ebb40741f2cbcec34f2e5a1147bf` |
+
+The increments are cumulative: increment 2 contains increment 1, increment 3
+contains increment 2. They are kept because each one is the smallest state that
+flipped one wall, and because the wall descriptors in section 2 were measured at
+those exact states.
+
+## 6. Probes
+
+Package shape used by every probe: `Zom.toml` with `[package]` and one `[[bin]]`
+whose `path` is `src/main.zom`; run `zomc compile --check --manifest-path
+<pkg>/Zom.toml --package <pkg> --bin <pkg>`.
+
+| Probe | Source |
+|---|---|
+| parameter | `import core::ordering::{Ordering};` + `fn pick(o: Ordering) -> i64 { return 0; }` + `fn entry() -> i64 { return 0; }` |
+| return | same import + `fn make() -> Ordering { return 0; }` + `fn entry() -> i64 { return 0; }` |
+| call | same import + `fn pick(o: Ordering) -> i64 { return 0; }` + `fn entry() -> i64 { let o: Ordering = Ordering::Less; return pick(o); }` |
+| enum value | same import + `fn entry() -> i64 { let o: Ordering = Ordering::Less; return 0; }` |
+| user module | `[lib]` crate `app`, `src/lib.zom` = `import app::child::{Kind};` + `fn pick(k: Kind) -> i64 { return 0; }`, `src/child.zom` = `module child;` + `export enum Kind { Small, Large }` |
+
+The user-module probe is the regression fixture in
+`CompilerSessionTest.ImportedTypeNameResolvesInCallableSignature`
+(`tests/unittests/compiler/driver/session/compiler-session-test.cc`), with
+`CompilerSessionTest.UnimportedTypeNameStaysUnresolvedInCallableSignature` as the
+fail-closed companion: a name with no import still reports ZOM4120.

@@ -4,14 +4,15 @@
 // needs the literal `04-expressions/` segment, which the snapshot generator
 // drops when it normalizes the path.
 
-// RFC 0060 handle transport: only return and aggregate field positions name a
-// concurrency gap. A handle annotation in a parameter position keeps the
-// ordinary unresolved-name diagnostic (ZOM4120), pinning the position
-// discrimination.
+// RFC 0060 handle transport: the task handle is a Move-self nominal type that
+// no signature position can carry yet. A handle annotation in a parameter, an
+// aggregate field, or a return type is reported as a concurrency-semantics gap
+// (ZOM4095) instead of an unresolved name, even though the handle is reached
+// only through an import.
 
-// CHECK-LITERAL: Error [ZOM4120]: cannot find type `Task` in this scope
-// CHECK:   --> {{.*}}04-expressions/task_handle_param_neg_80.zom:7:15
+// CHECK-LITERAL: Error [ZOM4095]: this concurrency construct is not supported yet
+// CHECK:   --> {{.*}}04-expressions/task_handle_param_neg_80.zom:8:15
 // CHECK-LITERAL:   |
-// CHECK-LITERAL: 7 | fn take(task: Task<i64>) -> i64 {
+// CHECK-LITERAL: 8 | fn take(task: Task<i64>) -> i64 {
 // CHECK-LITERAL:   |               ^~~~~~~~~
 // CHECK-LITERAL: 1 error generated.

@@ -5,18 +5,18 @@
 
 #pragma once
 
+#include "compiler/checker/checker-identity-authority.h"
+#include "compiler/checker/facts/cross-module-facts.h"
+#include "compiler/checker/facts/signature-facts.h"
+#include "compiler/identity/crypto/sha256.h"
+#include "compiler/identity/key/definition-key.h"
+#include "compiler/identity/semantic/context-fingerprint.h"
+#include "compiler/type/semantic-type-store.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/memory.h"
 #include "zc/core/one-of.h"
 #include "zc/core/vector.h"
-#include "compiler/checker/checker-identity-authority.h"
-#include "compiler/checker/facts/cross-module-facts.h"
-#include "compiler/checker/facts/signature-facts.h"
-#include "compiler/identity/key/definition-key.h"
-#include "compiler/identity/semantic/context-fingerprint.h"
-#include "compiler/identity/crypto/sha256.h"
-#include "compiler/type/semantic-type-store.h"
 
 namespace zomlang::compiler::checker::borrow {
 
@@ -153,6 +153,16 @@ struct BorrowInterfaceBuildInput final {
   zc::ArrayPtr<const signature::SemanticSignature> supportDefinitions;
   const CheckerIdentityAuthority& identities;
   const type::SemanticTypeStore& semanticTypes;
+  /// \brief Requester-scoped imported signature view of this module's
+  /// dependencies.
+  ///
+  /// A signature may name a type imported from another module, and the borrowed
+  /// shape of that nominal lives in the verified imported view rather than in
+  /// this module's own signature records. Null means the caller has no view (the
+  /// core discovery phase and standalone fixtures), so a foreign nominal stays
+  /// missing exactly as before; non-null must be the view whose revision is
+  /// `importedSignatureViewRevision`.
+  const cross_module::ImportedSignatureView* importedSignatures = nullptr;
 };
 
 using BorrowInterfaceBuildResult =
