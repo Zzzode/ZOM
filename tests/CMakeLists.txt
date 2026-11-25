@@ -508,6 +508,8 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/dyn-erase-read-consumer/Zom.toml::dyn_erase_read_consumer::dyn_erase_read_consumer"
       --reject-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/enum-match-tuple-destructure-3arm-consumer/Zom.toml::enum_match_tuple_destructure_3arm_consumer::enum_match_tuple_destructure_3arm_consumer"
+      --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/enum-match-nonexhaustive-consumer/Zom.toml::enum_match_nonexhaustive_consumer::enum_match_nonexhaustive_consumer"
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/bool-match-nonexhaustive-consumer/Zom.toml::bool_match_nonexhaustive_consumer::bool_match_nonexhaustive_consumer"
