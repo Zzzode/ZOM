@@ -308,6 +308,18 @@ const SIGNATURE6: unit = ();
         span()};
   }
 
+  SemanticSignature enumVariantSignature(EnumVariantDiscriminant discriminant) const {
+    return SemanticSignature{
+        definition(identity::DefinitionKind::EnumVariant),
+        identity::DefinitionKind::EnumVariant,
+        SignatureScope(EnclosedSignatureScope{definition(identity::DefinitionKind::Class)}),
+        zc::Vector<SignatureModifier>(),
+        zc::Vector<NormalizedAttributeFact>(),
+        SemanticSignaturePayload(
+            EnumVariantSignature{zc::Vector<identity::SemanticTypeId>(), zc::mv(discriminant)}),
+        span()};
+  }
+
   zc::Vector<SemanticSignature> completeSignatures() const {
     zc::Vector<SemanticSignature> result;
     result.add(functionSignature("value"_zc, false, unitType));
@@ -345,14 +357,10 @@ const SIGNATURE6: unit = ();
             zc::Vector<identity::DefId>(), zc::mv(noDefault)}),
         span()});
 
-    zc::Maybe<CanonicalInteger> noDiscriminant;
-    result.add(SemanticSignature{
-        definition(identity::DefinitionKind::EnumVariant), identity::DefinitionKind::EnumVariant,
-        SignatureScope(EnclosedSignatureScope{definition(identity::DefinitionKind::Class)}),
-        zc::Vector<SignatureModifier>(), zc::Vector<NormalizedAttributeFact>(),
-        SemanticSignaturePayload(
-            EnumVariantSignature{zc::Vector<identity::SemanticTypeId>(), zc::mv(noDiscriminant)}),
-        span()});
+    // Signature5 is the only variant of SignatureEnum, so the declaring module
+    // resolves its discriminant to the zero-based source index 0.
+    result.add(enumVariantSignature(EnumVariantDiscriminant{
+        CanonicalInteger{IntegerSign::NonNegative, zc::heapArray<uint8_t>(0)}, false}));
 
     zc::Maybe<CanonicalConstValue> constantValue = CanonicalConstValue::integer(
         CanonicalInteger{IntegerSign::NonNegative, zc::heapArray<uint8_t>(0)});
@@ -435,7 +443,7 @@ const SIGNATURE6: unit = ();
             boundModule().parsedModule().receipt(), boundModule().bindingSurface().revision(),
             *policyRevision, sourceSignatureCensus.asPtr(), sourceImplCensus.asPtr(),
             expected.asPtr(), noImpls.asPtr(), noMarkers.asPtr(), session.semanticTypes(),
-            session.identityAuthority()});
+            session.identityAuthority(), &boundModule().tree(), &boundModule().definitions()});
   }
 
   SignatureFactsVerificationResult verify(SignatureFactsCandidate&& candidate) const {
@@ -494,15 +502,15 @@ const identity::IdentityInvariant& identityFailure(const SignatureFactsVerificat
   return rejected.failures[0].variant().get<identity::IdentityInvariant>();
 }
 
-// Drives the production SignatureFactsBuilder over a real source module so the
-// non-canonical `declaredFields` metadata can be observed against the canonical
-// digest-sorted `fields`. The struct's stored fields are named so that the
-// canonical digest order does not coincide with source order; the tests refuse
-// to pass unless that reordering actually happens, so they stay falsifiable
-// rather than trivially green.
-class DeclaredFieldOrderFixture final {
+// Drives the production SignatureFactsBuilder over a real source module and
+// exposes the published facts. The declared-field tests use a struct whose
+// field names make the canonical digest order differ from source order; the
+// enum tests use a variant list with the same property. Both refuse to pass
+// unless that reordering actually happens, so they stay falsifiable rather than
+// trivially green.
+class SourceFactsFixture final {
 public:
-  explicit DeclaredFieldOrderFixture(zc::StringPtr sourceText) : session(sourceText) {
+  explicit SourceFactsFixture(zc::StringPtr sourceText) : session(sourceText) {
     const auto& identities = session.identityAuthority();
     zc::Vector<ownership::AdmittedBoundModule> admitted(identities.modules().size());
     zc::Vector<MarkerShapeModuleInput> shapeInputs(identities.modules().size());
@@ -655,7 +663,8 @@ public:
             bound.parsedModule().source(), bound.parsedModule().contentDigest(),
             bound.parsedModule().receipt(), bound.bindingSurface().revision(), policies->revision(),
             census.asPtr(), noImplCensus.asPtr(), requirements.asPtr(), noImpls.asPtr(),
-            noMarkers.asPtr(), session.semanticTypes(), session.identityAuthority()});
+            noMarkers.asPtr(), session.semanticTypes(), session.identityAuthority(), &bound.tree(),
+            &bound.definitions()});
   }
 
   tests::checker_fixture::CheckerAuthoritySession session;
@@ -842,6 +851,33 @@ ZC_TEST("SignatureFactsVerifier.VerifiesAndRejectsAuthorityBackedSignatures") {
             identity::IdentityInvariantKind::InvalidHandle);
   ZC_EXPECT(identityFailure(invalidTypeResult).phase() ==
             identity::IdentityAllocationPhase::SemanticType);
+
+  // A published variant discriminant is re-derived from the declaration, so a
+  // record that disagrees with the source is rejected instead of published and
+  // later compared against the wrong constant. SignatureEnum.Signature5 is the
+  // only variant, so its value is the source index 0 and it has no written
+  // discriminant.
+  auto discriminantValue = fixture.completeSignatures();
+  for (auto& signature : discriminantValue) {
+    if (signature.definitionKind != identity::DefinitionKind::EnumVariant) continue;
+    zc::Array<uint8_t> one = zc::heapArray<uint8_t>(1);
+    one[0] = 1;
+    signature = fixture.enumVariantSignature(
+        EnumVariantDiscriminant{CanonicalInteger{IntegerSign::NonNegative, zc::mv(one)}, false});
+    break;
+  }
+  auto discriminantValueResult = fixture.verify(fixture.candidate(zc::mv(discriminantValue)));
+  ZC_EXPECT(checkerFailure(discriminantValueResult).kind == CheckerInvariantKind::InvalidFact);
+
+  auto discriminantOrigin = fixture.completeSignatures();
+  for (auto& signature : discriminantOrigin) {
+    if (signature.definitionKind != identity::DefinitionKind::EnumVariant) continue;
+    signature = fixture.enumVariantSignature(EnumVariantDiscriminant{
+        CanonicalInteger{IntegerSign::NonNegative, zc::heapArray<uint8_t>(0)}, true});
+    break;
+  }
+  auto discriminantOriginResult = fixture.verify(fixture.candidate(zc::mv(discriminantOrigin)));
+  ZC_EXPECT(checkerFailure(discriminantOriginResult).kind == CheckerInvariantKind::InvalidFact);
 }
 
 ZC_TEST("SignatureFactsCanonicalCodec.EncodesClosedMarkerInterfacesWithoutTypeStore") {
@@ -1462,7 +1498,7 @@ ZC_TEST("SignatureFactsCanonicalCodec.RejectsCyclicFirstOrderUnification") {
 }
 
 ZC_TEST("SignatureFactsBuilder retains declared field order as a permutation of canonical fields") {
-  DeclaredFieldOrderFixture fixture(kDeclaredOrderSource);
+  SourceFactsFixture fixture(kDeclaredOrderSource);
   const auto& nominal = fixture.nominal();
 
   // Canonical `fields` and non-canonical `declaredFields` describe the same set.
@@ -1507,8 +1543,8 @@ ZC_TEST("SignatureFactsBuilder retains declared field order as a permutation of 
 }
 
 ZC_TEST("SignatureFactsCanonicalCodec ignores declared field order in the canonical encoding") {
-  DeclaredFieldOrderFixture declared(kDeclaredOrderSource);
-  DeclaredFieldOrderFixture reordered(kReorderedDeclaredOrderSource);
+  SourceFactsFixture declared(kDeclaredOrderSource);
+  SourceFactsFixture reordered(kReorderedDeclaredOrderSource);
 
   // Precondition: the two modules genuinely differ in declaration order, so a
   // matching canonical encoding proves the encoder ignores `declaredFields`
@@ -1536,14 +1572,100 @@ ZC_TEST("SignatureFactsCanonicalCodec ignores declared field order in the canoni
   }
 }
 
+// The published discriminant is the value the declaring module resolved from
+// source: a written literal where the source has one, the zero-based source
+// position otherwise. Importers cannot re-derive either value, because the
+// canonical variant list is sorted by identity digest. This test therefore pins
+// both the values and the fact that the digest order really differs from source
+// order, so it cannot pass by accident.
+ZC_TEST("SignatureFactsBuilder publishes source-order enum variant discriminants") {
+  // The variant names are chosen so the canonical digest order differs from
+  // source order; the test asserts that this really happens, so it cannot pass
+  // by coincidence.
+  SourceFactsFixture fixture(R"zom(class RecoveryOwner {}
+enum Order { zulu, alpha, mike, bravo, quebec, delta }
+enum Explicit { echo = 10, foxtrot }
+)zom"_zc);
+  const auto& facts = fixture.signatureFacts();
+
+  struct Published final {
+    zc::StringPtr name;
+    uint64_t value;
+    bool explicitValue;
+  };
+  const Published expected[] = {{"zulu"_zc, 0, false},   {"alpha"_zc, 1, false},
+                                {"mike"_zc, 2, false},   {"bravo"_zc, 3, false},
+                                {"quebec"_zc, 4, false}, {"delta"_zc, 5, false},
+                                {"echo"_zc, 10, true},   {"foxtrot"_zc, 1, false}};
+  auto publishedValue = [](const SemanticSignature& signature) -> zc::Maybe<uint64_t> {
+    if (!signature.payload.variant().is<EnumVariantSignature>()) return zc::none;
+    const auto& discriminant = signature.payload.variant().get<EnumVariantSignature>().discriminant;
+    if (discriminant.value.magnitude.size() > 8) return zc::none;
+    uint64_t magnitude = 0;
+    for (const uint8_t byte : discriminant.value.magnitude.asPtr()) {
+      magnitude = (magnitude << 8) | byte;
+    }
+    return magnitude;
+  };
+  size_t checked = 0;
+  for (const auto& signature : facts.signatures()) {
+    if (!signature.payload.variant().is<EnumVariantSignature>()) continue;
+    const auto& discriminant = signature.payload.variant().get<EnumVariantSignature>().discriminant;
+    const auto name = fixture.fieldName(signature.definition);
+    for (const auto& value : expected) {
+      if (value.name != name) continue;
+      auto magnitude = publishedValue(signature);
+      ZC_REQUIRE(magnitude != zc::none);
+      ZC_EXPECT(ZC_ASSERT_NONNULL(magnitude) == value.value);
+      ZC_EXPECT(discriminant.value.sign == IntegerSign::NonNegative);
+      ZC_EXPECT(discriminant.explicitValue == value.explicitValue);
+      ++checked;
+    }
+  }
+  ZC_EXPECT(checked == 8);
+
+  // The published nominal signature lists variants in canonical digest order. If
+  // that order were still source order, the test would pass without exercising
+  // the reason the value has to be published at all.
+  bool sawNominal = false;
+  zc::Vector<uint64_t> digestOrder;
+  for (const auto& signature : facts.signatures()) {
+    if (!signature.payload.variant().is<NominalSignature>()) continue;
+    const auto& nominal = signature.payload.variant().get<NominalSignature>();
+    if (nominal.variants.size() != 6) continue;
+    bool isOrder = false;
+    for (const auto variant : nominal.variants) {
+      if (fixture.fieldName(variant) == "zulu"_zc) isOrder = true;
+    }
+    if (!isOrder) continue;
+    sawNominal = true;
+    for (const auto variant : nominal.variants) {
+      uint64_t value = 0;
+      for (const auto& candidate : facts.signatures()) {
+        if (candidate.definition != variant) continue;
+        auto magnitude = publishedValue(candidate);
+        if (magnitude != zc::none) { value = ZC_ASSERT_NONNULL(magnitude); }
+      }
+      digestOrder.add(value);
+    }
+  }
+  ZC_EXPECT(sawNominal);
+  ZC_REQUIRE(digestOrder.size() == 6);
+  bool digestOrderIsSourceOrder = true;
+  for (size_t index = 0; index < digestOrder.size(); ++index) {
+    if (digestOrder[index] != index) digestOrderIsSourceOrder = false;
+  }
+  ZC_EXPECT(!digestOrderIsSourceOrder);
+}
+
 ZC_TEST("SignatureFactsVerifier accepts a faithful declared field permutation") {
-  DeclaredFieldOrderFixture fixture(kDeclaredOrderSource);
+  SourceFactsFixture fixture(kDeclaredOrderSource);
   auto accepted = fixture.verifyWithDeclaredFields(zc::Vector<identity::DefId>(), false);
   ZC_EXPECT(accepted.is<VerifiedSignatureFacts>());
 }
 
 ZC_TEST("SignatureFactsVerifier fail-closes on a declared field set that is not a permutation") {
-  DeclaredFieldOrderFixture fixture(kDeclaredOrderSource);
+  SourceFactsFixture fixture(kDeclaredOrderSource);
   const auto& fields = fixture.nominal().fields;
   ZC_REQUIRE(fields.size() >= 2);
 
@@ -1601,7 +1723,7 @@ const InterfaceSignature* findInterfaceSignature(
 // Before the heritage name was resolved outside detached bodies this source
 // failed signature (and marker-shape) publication as a compiler invariant.
 ZC_TEST("SignatureFactsBuilder publishes a safe interface inheriting a local parent") {
-  DeclaredFieldOrderFixture fixture(kSafeInheritanceSource);
+  SourceFactsFixture fixture(kSafeInheritanceSource);
   const auto& facts = fixture.signatureFacts();
 
   const InterfaceSignature* base = findInterfaceSignature(facts, fixture.session, "Base"_zc);
