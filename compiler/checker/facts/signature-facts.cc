@@ -979,6 +979,61 @@ zc::Maybe<const binder::DefinitionFact&> findDefinitionFact(
 zc::Maybe<identity::DefId> resolvedDefinitionAtNode(
     const binder::ImmutableBindingMetadata& metadata, ast::NodeId node);
 
+/// \brief Zero-based source index of `variant` among its enum's variants.
+///
+/// The declaring module owns the variant list, so only it can map a variant to
+/// the position that decides an implicit discriminant.
+zc::Maybe<uint64_t> enumVariantSourceIndex(const ast::Tree& tree,
+                                           const binder::ImmutableDefinitionInventory& definitions,
+                                           identity::DefId owner, identity::DefId variant) {
+  zc::Maybe<ast::NodeId> ownerNode;
+  for (const auto& candidate : definitions.definitions()) {
+    if (candidate.definition == owner) {
+      ownerNode = candidate.node;
+      break;
+    }
+  }
+  if (ownerNode == zc::none) return zc::none;
+  ZC_IF_SOME(node, ownerNode) {
+    if (!tree.contains(node) || tree.node(node).kind != ast::SyntaxKind::EnumDeclaration) {
+      return zc::none;
+    }
+    const ast::NodeId variantListId(
+        tree.node(node).payload.words[ast::kEnumDeclarationVariantsIdWord]);
+    if (!tree.contains(variantListId)) return zc::none;
+    const auto& variantList = tree.node(variantListId);
+    if (variantList.kind != ast::SyntaxKind::EnumVariantList) return zc::none;
+    const ast::NodeList variants{variantList.payload.words[ast::kEnumVariantListVariantsFirstWord],
+                                 variantList.payload.words[ast::kEnumVariantListVariantsSizeWord]};
+    if (!tree.contains(variants)) return zc::none;
+    for (size_t index = 0; index < variants.size; ++index) {
+      auto definition = definitions.definitionAt(tree.list(variants)[index]);
+      if (definition == zc::none) continue;
+      ZC_IF_SOME(value, definition) {
+        if (value == variant) return static_cast<uint64_t>(index);
+      }
+    }
+  }
+  return zc::none;
+}
+
+/// \brief Encode a non-negative integer as a canonical big-endian magnitude.
+///
+/// Zero is the empty magnitude: the canonical form trims leading zero bytes, so
+/// a zero value carries none.
+CanonicalInteger canonicalIntegerForIndex(uint64_t value) {
+  zc::Vector<uint8_t> littleEndian;
+  while (value != 0) {
+    littleEndian.add(static_cast<uint8_t>(value & 0xff));
+    value >>= 8;
+  }
+  auto magnitude = zc::heapArray<uint8_t>(littleEndian.size());
+  for (size_t index = 0; index < littleEndian.size(); ++index) {
+    magnitude[index] = littleEndian[littleEndian.size() - index - 1];
+  }
+  return CanonicalInteger{IntegerSign::NonNegative, zc::mv(magnitude)};
+}
+
 zc::Maybe<const binder::ScopeRecord&> findScope(const binder::ImmutableBindingMetadata& metadata,
                                                 binder::ScopeId scope) {
   for (const auto& value : metadata.scopes()) {
@@ -4170,13 +4225,8 @@ SemanticSignaturePayload SemanticSignaturePayload::clone() const {
   }
   if (value.is<EnumVariantSignature>()) {
     const auto& source = value.get<EnumVariantSignature>();
-    zc::Maybe<CanonicalInteger> discriminant;
-    ZC_IF_SOME(integerValue, source.discriminant) {
-      discriminant = CanonicalInteger{integerValue.sign,
-                                      zc::heapArray<uint8_t>(integerValue.magnitude.asPtr())};
-    }
-    return SemanticSignaturePayload(
-        EnumVariantSignature{clonePlainVector(source.payload.asPtr()), zc::mv(discriminant)});
+    return SemanticSignaturePayload(EnumVariantSignature{clonePlainVector(source.payload.asPtr()),
+                                                         source.discriminant.clone()});
   }
   ZC_UNREACHABLE
 }
@@ -5565,15 +5615,9 @@ private:
       const auto& variant = value.get<EnumVariantSignature>();
       encoder.encodeUint8(0x07);
       if (!encodeTypeSequence(encoder, variant.payload.asPtr(), ordinal)) return false;
-      if (variant.discriminant == zc::none) {
-        encoder.encodeNone();
-        return true;
-      }
-      encoder.encodeSome();
-      ZC_IF_SOME(discriminant, variant.discriminant) {
-        return encodeInteger(encoder, discriminant);
-      }
-      return false;
+      if (!encodeInteger(encoder, variant.discriminant.value)) return false;
+      encoder.encodeBool(variant.discriminant.explicitValue);
+      return true;
     }
     ZC_UNREACHABLE
   }
@@ -6640,6 +6684,69 @@ bool scopeGraphIsValid(zc::ArrayPtr<const SemanticSignature> signatures) {
   return true;
 }
 
+/// \brief True when an enum variant's published discriminant is the one its
+/// declaration implies.
+///
+/// The producer derives the value from source: a written `= N` literal, or the
+/// variant's zero-based position among the enum's variants. The verifier
+/// re-derives it instead of trusting the record, so a record that carries a
+/// different value (or claims the wrong origin) is rejected rather than
+/// published and later used to compare against the wrong constant.
+bool variantDiscriminantAgreesWithSource(const SemanticSignature& signature,
+                                         const SignatureFactsVerificationInput& input) {
+  if (!signature.payload.variant().is<EnumVariantSignature>()) return true;
+  if (input.syntax == nullptr || input.definitions == nullptr) return true;
+  const auto& published = signature.payload.variant().get<EnumVariantSignature>().discriminant;
+  const auto& definitions = *input.definitions;
+  const auto& tree = *input.syntax;
+  // Locate the variant's declaration and its owning enum.
+  ast::NodeId variantNode;
+  identity::DefId owner;
+  bool resolved = false;
+  for (const auto& definition : definitions.definitions()) {
+    if (definition.definition != signature.definition) continue;
+    variantNode = definition.node;
+    auto ownerOf = enclosingDefinitionOwner(definition, definitions, input.identities);
+    if (ownerOf == zc::none) return false;
+    ZC_IF_SOME(value, ownerOf) { owner = value; }
+    resolved = true;
+    break;
+  }
+  if (!resolved) return false;
+  auto sourceIndex = enumVariantSourceIndex(tree, definitions, owner, signature.definition);
+  if (sourceIndex == zc::none) return false;
+  if (!tree.contains(variantNode)) return false;
+  // The value the source implies.
+  CanonicalInteger expected = canonicalIntegerForIndex(ZC_ASSERT_NONNULL(sourceIndex));
+  bool expectedExplicit = false;
+  const auto& syntax = tree.node(variantNode);
+  ast::NodeId discriminantNode;
+  if (syntax.kind == ast::SyntaxKind::UnitVariant) {
+    discriminantNode = ast::NodeId(syntax.payload.words[ast::kUnitVariantDiscriminantWord]);
+  } else if (syntax.kind == ast::SyntaxKind::TupleVariant) {
+    discriminantNode = ast::NodeId(syntax.payload.words[ast::kTupleVariantDiscriminantWord]);
+  } else {
+    return false;
+  }
+  if (tree.contains(discriminantNode)) {
+    auto written = scalar_literal::integerLiteralNodeValue(tree, discriminantNode);
+    if (written == zc::none) return false;
+    ZC_IF_SOME(value, written) {
+      expected = CanonicalInteger{value.sign, zc::heapArray<uint8_t>(value.magnitude.asPtr())};
+    }
+    expectedExplicit = true;
+  }
+  if (published.explicitValue != expectedExplicit) return false;
+  if (published.value.sign != expected.sign) return false;
+  const auto& left = published.value.magnitude;
+  const auto& right = expected.magnitude;
+  if (left.size() != right.size()) return false;
+  for (size_t index = 0; index < left.size(); ++index) {
+    if (left[index] != right[index]) return false;
+  }
+  return true;
+}
+
 bool attributesAgreeWithPayload(const SemanticSignature& signature) {
   if (signature.attributes.empty()) return true;
   const auto& payload = signature.payload.variant();
@@ -7557,6 +7664,10 @@ SignatureFactsVerificationResult SignatureFactsVerifier::verify(
                                            input.source);
     for (size_t index = 0; index < candidate.signatures.size(); ++index) {
       if (!attributesAgreeWithPayload(candidate.signatures[index])) {
+        return reject(checkerInvariant(CheckerInvariantKind::InvalidFact, candidate.module,
+                                       static_cast<uint32_t>(index)));
+      }
+      if (!variantDiscriminantAgreesWithSource(candidate.signatures[index], input)) {
         return reject(checkerInvariant(CheckerInvariantKind::InvalidFact, candidate.module,
                                        static_cast<uint32_t>(index)));
       }
@@ -9035,13 +9146,13 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
               checkerInvariant(CheckerInvariantKind::InvalidFact, module, definition.node.value));
         }
         if (variantTypeRejected) { continue; }
-        zc::Maybe<CanonicalInteger> discriminant;
+        zc::Maybe<CanonicalInteger> writtenDiscriminant;
         if (tree.contains(discriminantNode)) {
           // Only integer-literal discriminants (`A = 10`) are admitted; a
           // general const expression keeps the ZOM4128 drain until the enum
           // surface evaluates them.
-          discriminant = scalar_literal::integerLiteralNodeValue(tree, discriminantNode);
-          if (discriminant == zc::none) {
+          writtenDiscriminant = scalar_literal::integerLiteralNodeValue(tree, discriminantNode);
+          if (writtenDiscriminant == zc::none) {
             auto failure = signatureSourceFailure(
                 SignatureSourceDiagnostic::EnumDiscriminantSemanticsUnavailable, input.boundModule,
                 definition.node, definition.node);
@@ -9053,13 +9164,32 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
             continue;
           }
         }
+        // The variant's resolved discriminant travels with the signature: a
+        // written value where the source has one, otherwise its zero-based
+        // source order. An importer cannot re-derive either, because the
+        // canonical variant list is sorted by identity digest.
+        auto sourceIndex = enumVariantSourceIndex(tree, input.boundModule.definitions(),
+                                                  ownerDefinition, definition.definition);
+        if (sourceIndex == zc::none) {
+          return buildReject(
+              checkerInvariant(CheckerInvariantKind::InvalidFact, module, definition.node.value));
+        }
+        EnumVariantDiscriminant resolvedDiscriminant = EnumVariantDiscriminant{
+            canonicalIntegerForIndex(ZC_ASSERT_NONNULL(sourceIndex)), false};
+        if (writtenDiscriminant != zc::none) {
+          ZC_IF_SOME(value, writtenDiscriminant) {
+            resolvedDiscriminant = EnumVariantDiscriminant{
+                CanonicalInteger{value.sign, zc::heapArray<uint8_t>(value.magnitude.asPtr())},
+                true};
+          }
+        }
         SignatureScope variantScope(EnclosedSignatureScope{ownerDefinition});
         built.add(
             BuiltSignature{SemanticSignature{definition.definition, definitionKind,
                                              zc::mv(variantScope), zc::Vector<SignatureModifier>(),
                                              zc::Vector<NormalizedAttributeFact>(),
                                              SemanticSignaturePayload(EnumVariantSignature{
-                                                 zc::mv(payload), zc::mv(discriminant)}),
+                                                 zc::mv(payload), zc::mv(resolvedDiscriminant)}),
                                              bound.source.clone()},
                            SignatureDefinitionRequirement{definition.definition, definitionKind,
                                                           zc::Array<uint8_t>()},
@@ -10393,7 +10523,8 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
           input.boundModule.parsedModule().receipt(), input.boundModule.bindingSurface().revision(),
           input.markerPolicies.revision(), sourceSignatureCensus.asPtr(), sourceImplCensus.asPtr(),
           requirements.asPtr(), implRequirements.asPtr(), markerRequirements.asPtr(),
-          input.semanticTypes, input.identities});
+          input.semanticTypes, input.identities, &input.boundModule.tree(),
+          &input.boundModule.definitions()});
 }
 
 }  // namespace zomlang::compiler::checker::signature

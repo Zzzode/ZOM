@@ -20,6 +20,7 @@
 #include "compiler/ast/node-id.h"
 #include "compiler/binder/graph/parsed-module.h"
 #include "compiler/binder/metadata/binding-metadata.h"
+#include "compiler/binder/metadata/immutable-definition-inventory.h"
 #include "compiler/checker/operator-kind.h"
 #include "compiler/diagnostics/core/diagnostic-ids.h"
 #include "compiler/identity/diagnostics/identity-invariant.h"
@@ -405,9 +406,32 @@ struct ValueSignature final {
   zc::Maybe<ExternAbi> abi;
 };
 
+/// \brief One enum variant's discriminant value and where the value came from.
+///
+/// The declaring module resolves every variant to a value: a written
+/// discriminant (`A = 10`) contributes its literal, and a variant without one
+/// contributes its zero-based source order among the enum's variants. Both
+/// rules are decided by the defining module's AST. An importer cannot re-derive
+/// them, because the canonical variant list is sorted by identity digest rather
+/// than by source order, so the resolved value travels with the signature.
+///
+/// `explicitValue` records which rule produced `value`, so a verifier can
+/// demand the written spelling exactly where the source has one instead of
+/// accepting any value the producer chose.
+struct EnumVariantDiscriminant final {
+  CanonicalInteger value;
+  bool explicitValue;
+
+  ZC_NODISCARD EnumVariantDiscriminant clone() const {
+    return EnumVariantDiscriminant{
+        CanonicalInteger{value.sign, zc::heapArray<uint8_t>(value.magnitude.asPtr())},
+        explicitValue};
+  }
+};
+
 struct EnumVariantSignature final {
   zc::Vector<identity::SemanticTypeId> payload;
-  zc::Maybe<CanonicalInteger> discriminant;
+  EnumVariantDiscriminant discriminant;
 };
 
 /// \brief Closed canonical semantic-signature payload.
@@ -1058,6 +1082,17 @@ struct SignatureFactsVerificationInput final {
   zc::ArrayPtr<const MarkerFactRequirement> requiredMarkerFacts;
   const type::SemanticTypeStore& semanticTypes;
   const CheckerIdentityAuthority& identities;
+  /// \brief The module's verified syntax, used to re-derive facts the producer
+  /// computed from source rather than from another fact.
+  ///
+  /// An enum variant's resolved discriminant is such a fact: the declaring
+  /// module derives it from the declaration (a written value, or the variant's
+  /// source position). The verifier must not simply trust the published value,
+  /// so it re-derives each one from this syntax and rejects a disagreement.
+  /// Null for callers without verified syntax; those then skip the
+  /// re-derivation instead of accepting an unverified value.
+  const ast::Tree* syntax = nullptr;
+  const binder::ImmutableDefinitionInventory* definitions = nullptr;
 };
 
 /// \brief Immutable verified signatures, impl heads, and explicit marker facts.
