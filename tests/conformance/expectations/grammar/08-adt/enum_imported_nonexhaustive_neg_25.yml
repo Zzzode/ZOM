@@ -1,0 +1,5 @@
+section: "Ch.05 Enum match exhaustiveness"
+covers_rule: "matchStmt, enumPattern"
+expected: "ACCEPT"
+notes:
+  - "Syntax is valid; the match is over an imported enum, so the diagnostics runner checks that the published variant list produces ZOM4022 with a source-spellable definition path."
