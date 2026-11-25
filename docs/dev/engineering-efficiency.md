@@ -369,9 +369,26 @@ verification that rebuilds keys, so the next measurement should decide between
 sharing the decoded inventory and making the comparison structural instead of
 byte-based.
 
-**Proposed regression guard (needs approval, not wired).** A time-ratio CI
-assertion cannot catch a constant-factor regression here, so the proposal is
-count-based: a debug-only encode-miss counter owned by the `CompilerSession`,
-surfaced through a stable `zomc compile --dump-encode-stats` flag, asserted by a
-CTest case that compiles a fixed fixture and bounds misses per declaration. The
-deterministic part already landed is the unit-test contract above.
+**Regression guard (landed).** A time-ratio assertion cannot catch a
+constant-factor regression here, so the guard is count-based and library-only.
+`compiler/identity/encode-statistics.h` exposes `noteCanonicalEncodeMiss()`,
+`canonicalEncodeMissCount()`, and `resetCanonicalEncodeMissCount()`; the whole
+surface exists only in builds without `NDEBUG`, and a release object file
+contains no symbol for it. It is test-only: no production path reads the
+counter, and there is no CLI flag, so no external contract carries it. The
+`CrateKey` and `ModuleKey` `encodedBytes()` miss branches record one miss each.
+`session-compiler-session-test` compiles a fixed thirteen-declaration fixture in
+process and asserts the miss count stays under twice the measured baseline:
+19,935 misses measured on 2026-11-25 (about 1,533 per declaration), bound
+39,870. The factor of two is headroom for unrelated pipeline changes that shift
+the fixed part of the count slightly; it is small enough that a per-declaration
+re-encoding regression crosses it long before it shows up as recovered latency.
+Value-level invariants (same buffer on repeat, no aliasing from the owning copy,
+clone/other-key independence) stay in the key unit tests.
+
+**Closure and reopening condition.** n=400 costs 268 s; the real corpus module
+peak is 14 top-level declarations (p99 = 7, median 1), so at this stage the
+residual is acceptable. The quadratic coefficient (1.60 ms per declaration
+squared) and the intercept (2.69 s) are pinned by the guard bound above. Reopen
+this work when a real module enters the 100-or-more-declaration range, or when
+the debug encode-miss counter grows substantially for real sources.
