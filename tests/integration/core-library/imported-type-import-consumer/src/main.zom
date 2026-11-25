@@ -1,0 +1,11 @@
+// Importing an exported type from another module must not disturb checked-module
+// assembly: the imported signature view then holds the explicitly imported
+// module next to the automatic prelude, and the view's canonical record order is
+// dominated by the authorization origin, not by the module key. The import is
+// deliberately unused, so the program keeps the reserved no-argument entry shape
+// and exits 42.
+import core::ordering::{Ordering};
+
+fn entry() -> i64 {
+    return 42;
+}
