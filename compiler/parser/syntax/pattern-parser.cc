@@ -519,6 +519,20 @@ ast::NodeId Parser::Impl::parsePatternRange(ParserSyntaxFactory& builder, size_t
   // to find the identifier path end, then checking for a trailing `(...)`.
   if (kindAt(start) == ast::SyntaxKind::Identifier) {
     const size_t pathEnd = findTypePathEnd(start, end);
+    // A9: an enum pattern names the variant with `.`, while a variant value is
+    // constructed with `::`. The path scanner accepts both separators, so the
+    // `::` spelling is rejected here with the correct form named, and the
+    // pattern recovers as the variant name so the arm still carries a node.
+    for (size_t index = start + 1; index < pathEnd; ++index) {
+      if (kindAt(index) != ast::SyntaxKind::ColonColon) { continue; }
+      if (!shouldSuppressDiagnostic(start)) {
+        diagnosticEngine.report<diagnostics::DiagID::EnumPatternRequiresDotForm>(
+            tokenAt(start).getLocation(), tokenAt(start).getValue(),
+            tokenAt(pathEnd - 1).getValue());
+      }
+      return builder.makeIdentifierPattern(rangeFor(start, end), internIdent(builder, pathEnd - 1),
+                                           ast::NodeId());
+    }
     if (pathEnd > start && pathEnd < end && kindAt(pathEnd) == ast::SyntaxKind::LeftParen &&
         rangeIsWrapped(pathEnd, end, ast::SyntaxKind::LeftParen, ast::SyntaxKind::RightParen)) {
       zc::Vector<ast::NodeId> args;

@@ -254,6 +254,11 @@ downstream), and every arm body must tail a scalar-literal `return` — either
   one `default =>` arm covering the open integer domain.
 - **Enum scrutinee.** Two qualified unit-variant pattern arms
   (`when Color.Red =>`, `when Color.Green =>`) on the same enum type.
+- **Enum tuple-variant destructure.** Two qualified tuple-variant pattern arms
+  on the same enum type, each binding exactly one payload value
+  (`when Result.Ok(value) => { return value; }`). The arm body extracts the
+  bound payload; three or more destructuring arms are outside the admitted
+  shape today.
 - **Guard.** A guard is admitted only on the `when true` arm of a
   bool-with-default match, and must be a single binary expression whose one
   operand is a bare identifier and whose other operand is a scalar literal
@@ -261,10 +266,9 @@ downstream), and every arm body must tail a scalar-literal `return` — either
   keeping the four-block diamond CFG.
 
 Every other pattern form — identifier patterns, tuple, array, object, and type
-patterns, string-literal patterns, and tuple-variant destructuring
-(`when Success(value) =>`) — parses but has no admitted semantic contract yet
-and is rejected with `ZOM4096` (control-flow syntax has no admitted semantic
-contract). The bool shape lowers to the same conditional path as a bare-
+patterns, and string-literal patterns — parses but has no admitted semantic
+contract yet and is rejected with `ZOM4096` (control-flow syntax has no admitted
+semantic contract). The bool shape lowers to the same conditional path as a bare-
 parameter `if`, the integer shape to the equality conditional path, and the
 enum shape to the equality conditional path with the variant discriminant as
 the comparison literal.

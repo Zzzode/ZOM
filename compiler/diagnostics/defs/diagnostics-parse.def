@@ -146,3 +146,8 @@ DIAG(2110, InvalidIntrinsicArgument, kError,
 DIAG(2111, IntrinsicRequiresBodylessFunction, kError,
      "an intrinsic attribute is valid only on a body-less module-level function without a receiver",
      0)
+// A9: an enum pattern is named with '.', while a variant value is constructed
+// with '::'. The two spellings are not interchangeable, so the parser names the
+// correct form instead of accepting a pattern no construction site produces.
+DIAG(2112, EnumPatternRequiresDotForm, kError,
+     "enum pattern must use the '.' form (e.g. {0}.{1}), not '::' qualified", 2)
