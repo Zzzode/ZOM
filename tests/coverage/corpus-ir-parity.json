@@ -1,6 +1,6 @@
 {
   "corpusRoot": "tests/conformance/corpus",
-  "count": 1214,
+  "count": 1215,
   "irChannel": true,
   "outputs": {
     "02-lexical/bigint_suffix_neg_01.zom": {
@@ -283,11 +283,11 @@
     },
     "03-types/class_null_initializer_neg_09.zom": {
       "exitCode": 1,
-      "sha256": "0127dedd8fe86075cb3d5515266a6d71e9292e6461e241b4201737be59fe8137"
+      "sha256": "929ea6924d601b4cd35ce8b271ef436b1b60583b87b71d7dd8c121814baf3197"
     },
     "03-types/dyn_argument_erasure_missing_impl_neg_52.zom": {
       "exitCode": 1,
-      "sha256": "d367b64e550d7fd613ffd88d9db6afcfd6271174277969004f9a9ac14fda091d"
+      "sha256": "a9572a12b3935246b6777615a29284948300cca8a44175a38fa02fe9b8d5f770"
     },
     "03-types/dyn_associated_type_binding_marker_pos_34.zom": {
       "exitCode": 1,
@@ -303,19 +303,19 @@
     },
     "03-types/dyn_associated_type_default_pos_12.zom": {
       "exitCode": 1,
-      "sha256": "0b176613865921a69d0bbff168d459662890fa6916f67a3329608f488f6e812e"
+      "sha256": "8c075f7cb9f007900805bf682b4423fad0ecd64269925ce60732d8ec49b19096"
     },
     "03-types/dyn_concrete_erasure_missing_impl_neg_49.zom": {
       "exitCode": 1,
-      "sha256": "5c6a49cf2e93e110128aecd59fe679e52c800aaae4230dc7d1425c8ec84449f7"
+      "sha256": "a6ed9e20d63e7c025fc9f2505a8fe6fda96caa81f4b8fb44a3affd73950658af"
     },
     "03-types/dyn_concrete_erasure_unrelated_neg_50.zom": {
       "exitCode": 1,
-      "sha256": "c9368f52ea3bf807d12122b4420b0f2c6e27603cfc8c08314f236964e298c68e"
+      "sha256": "9747be3c93c37244c4a92e1635104fb02ddf6d3937eb43a0eafe7696365f9879"
     },
     "03-types/dyn_duplicate_associated_type_binding_neg_31.zom": {
       "exitCode": 1,
-      "sha256": "2aa13c5b8f8cc46dfbc6efdab77f4ee541b0778c53db28eae3223d1f4b63b418"
+      "sha256": "7e87af35802bfa8fefe6d1b81726c6242a751b559d3f53f09b896c02f5a51dc0"
     },
     "03-types/dyn_erasure_pos_03.zom": {
       "exitCode": 1,
@@ -323,11 +323,11 @@
     },
     "03-types/dyn_gat_not_allowed_neg_01.zom": {
       "exitCode": 1,
-      "sha256": "9b9460ff130efd618b7d09acee14d27d9c4cd651e75597b45f2de81fac078b49"
+      "sha256": "1e074f3c6631dfd8a50a5b1344129e982c464baa3666c2f1394ec7ecd2717d19"
     },
     "03-types/dyn_generic_erasure_unsupported_neg_51.zom": {
       "exitCode": 1,
-      "sha256": "7d264767e6b3057dc64cd9b5e9623174395fde70cbd333a1f4e35176b7f9e69f"
+      "sha256": "8aad0f87eb0412d4b189dd73923c36c6d0fd17ddfcf88a3529b9b724c1548108"
     },
     "03-types/dyn_generic_interface_args_pos_35.zom": {
       "exitCode": 1,
@@ -339,7 +339,7 @@
     },
     "03-types/dyn_generic_method_neg_01.zom": {
       "exitCode": 1,
-      "sha256": "1f040c95ea13595140757460807ab65d1ecd4f26bb7ee5aed58ddf0425110e3d"
+      "sha256": "c84ca442a68af3a6fa04b69dcee332b673941498a25cac1164bd1f4416056c03"
     },
     "03-types/dyn_identity_return_pos_57.zom": {
       "exitCode": 1,
@@ -351,15 +351,15 @@
     },
     "03-types/dyn_inherited_assoc_type_binding_head_neg_43.zom": {
       "exitCode": 1,
-      "sha256": "d8ad62c0995515f81b60c3e5c4b93df813612d51f3bdb7887daf7cfec340ba98"
+      "sha256": "85fcb1c9eae5bb2136046cfc6db58ea042684deef84930c3fb3627487686cd13"
     },
     "03-types/dyn_inherited_associated_type_binding_mismatch_neg_30.zom": {
       "exitCode": 1,
-      "sha256": "23f4313e22166592ccc64d67a3065b994292ccc82db39c8770fabe357973b99c"
+      "sha256": "0da8ce3aba2972170381735c41e7fbfa07437a0b737b4d592c1865f99c70cfe5"
     },
     "03-types/dyn_inherited_associated_type_binding_pos_29.zom": {
       "exitCode": 1,
-      "sha256": "11b28909e6f7b4f0a52192ac1f4e7c094f576128a9f433fc94ec738bc1e1adcd"
+      "sha256": "f22f804a2eb87e2fa8a16df01750d8297cba9c7b0d1181579509e346039eb866"
     },
     "03-types/dyn_inherited_method_call_pos_15.zom": {
       "exitCode": 1,
@@ -403,11 +403,11 @@
     },
     "03-types/dyn_move_self_neg_01.zom": {
       "exitCode": 1,
-      "sha256": "19ff934cb9620ff2c6a32f4e30558d0000be950fccae32804ffe7f69bf466faa"
+      "sha256": "65013ba042ac361be01c799c56313c8519982a6ae4eced7717a19312fa4f2c17"
     },
     "03-types/dyn_null_initializer_neg_07.zom": {
       "exitCode": 1,
-      "sha256": "bee14c7c06ad8e24bdd069483cf5af2cdd2cd2a253a4e8b64bd6b1f611b995f5"
+      "sha256": "d3bf0ca665079df915dd70135357c24d460d559a60c0460f325e8e13a4e957f4"
     },
     "03-types/dyn_object_safe_method_pos_04.zom": {
       "exitCode": 1,
@@ -415,11 +415,11 @@
     },
     "03-types/dyn_principal_not_interface_neg_44.zom": {
       "exitCode": 1,
-      "sha256": "647a6de2c8929fb9dd5d2c5b5df6f5340f14f1cc7015ac491447ffa1c9f6aafd"
+      "sha256": "3c22fa3b528d3744ae3f29fea3623f60a803db184c5f6f6107fe810e4b5a922f"
     },
     "03-types/dyn_return_erasure_missing_impl_neg_54.zom": {
       "exitCode": 1,
-      "sha256": "505a8c47716fc18b4e376100605dff3afcc9fa90392d6d345bf280be3ba13c6e"
+      "sha256": "c2e4af777c206826673091f69d32e55aa554058dbf457aee4e44ae60335ed6b3"
     },
     "03-types/dyn_return_erasure_pos_53.zom": {
       "exitCode": 1,
@@ -427,23 +427,23 @@
     },
     "03-types/dyn_return_erasure_unrelated_neg_56.zom": {
       "exitCode": 1,
-      "sha256": "6b3c362a151c39de2015a1092864afe45cb89482d01f24cd6543776259989c40"
+      "sha256": "b55812d2756b9523645c9025a0c2463bf6ba5139f758963b6d108987739afe33"
     },
     "03-types/dyn_return_generic_erasure_unsupported_neg_55.zom": {
       "exitCode": 1,
-      "sha256": "8503a9ea4a399a6cf96c252ec1d0a65b184d410042715dc17899946e838b1d40"
+      "sha256": "515d1f06d3c22754fd52d33d62bd411ad80ded40eeeeda4740d6b209ab913e5a"
     },
     "03-types/dyn_self_return_neg_01.zom": {
       "exitCode": 1,
-      "sha256": "0044f676e23828d201db506515f3388608eeec4eb72a7dfa3412105d3d18d60b"
+      "sha256": "54d752be9fc28f2c11e0148be411f29e1e81a87c15bfc9299f282c88980a2e29"
     },
     "03-types/dyn_static_method_neg_01.zom": {
       "exitCode": 1,
-      "sha256": "11cffbb4b8a04c391f44ef93106303d36ab281cc4cb5183b8179dfc7f5793154"
+      "sha256": "81415545ffba1f6e1738b416cf8ded87d777615ac0b7afe58f7f7772a8d0bb39"
     },
     "03-types/dyn_super_not_object_safe_neg_01.zom": {
       "exitCode": 1,
-      "sha256": "b7ed39e5e979482f06a88370347f7aaab9cda3a0cce7ea42d2bd5ccb871b9072"
+      "sha256": "f28d99021b7197eaa27045d3f3082ea95738634682a696b1e142f998380c76a8"
     },
     "03-types/dyn_type_as_bound_neg_46.zom": {
       "exitCode": 1,
@@ -455,19 +455,19 @@
     },
     "03-types/dyn_unbound_associated_type_neg_01.zom": {
       "exitCode": 1,
-      "sha256": "9e38ad77ab8e237ca371ec13fbd35ae36d4f87b20da15a5dc761b9e9dfcb93db"
+      "sha256": "e7d5b4ba2007382a5b6921624528d65bb0255dc6e993329d678f99aaf3200bc1"
     },
     "03-types/dyn_unknown_assoc_type_binding_method_neg_42.zom": {
       "exitCode": 1,
-      "sha256": "736d93baff7266630c4916d8d2cc84e51181073033d4368b547cd93ca0a1cf84"
+      "sha256": "7199641135da95a5b94a2b832b05d2a090fbc159ad181a3bf79cd28be838a59d"
     },
     "03-types/dyn_unknown_associated_type_binding_neg_28.zom": {
       "exitCode": 1,
-      "sha256": "3e5b20cffc57384676353c4e9efe189012c59e63b556afcd390647bbc299e133"
+      "sha256": "b17fb95385a55ebd08c3620271fac683bb549cfde56c0978a89822e8e1150dc2"
     },
     "03-types/dyn_unsized_parameter_neg_01.zom": {
       "exitCode": 1,
-      "sha256": "43418a2f61f7587e42cae87e6aff9944de433f5e920f570f6fe1cd01c6012d14"
+      "sha256": "2623ea70081a56866c2ba0aa6dcae0d93dfb1f82495aeb315ece17a711ff2bb7"
     },
     "03-types/dyn_upcast_pos_05.zom": {
       "exitCode": 1,
@@ -593,11 +593,11 @@
     },
     "03-types/nullable_class_initializer_pos_10.zom": {
       "exitCode": 1,
-      "sha256": "2fcbfafb59359f81e7e502f3c819494c73f7f38e6d61b8cb7ee3848b4cdfc26d"
+      "sha256": "7e778f12fcf4de11d54858ed74d5c2edaa6d9207dc6c2d30980554b4f766b23b"
     },
     "03-types/nullable_dyn_initializer_pos_08.zom": {
       "exitCode": 1,
-      "sha256": "89bee5fb41e37e0d8e13e692acc33799941ae323f12a91b8c009b6b5e81687ca"
+      "sha256": "ed7830cfb977e4637c223ae8d4c7d024e62db7216f5a581d7493aef54a0b8d87"
     },
     "03-types/nullable_initializer_pos_02.zom": {
       "exitCode": 1,
@@ -1665,7 +1665,7 @@
     },
     "04-expressions/task_spawn_aggregate_arg_neg_76.zom": {
       "exitCode": 1,
-      "sha256": "ad25a7a3770b9cc185f19e33c7097c9d36e509d40525dbef9b2b4b44696b5851"
+      "sha256": "66fb312ccddf43714e7db902ebecf89308da530ead52036dd2e81b892bb935ea"
     },
     "04-expressions/task_spawn_anonymous_neg_72.zom": {
       "exitCode": 1,
@@ -3367,7 +3367,7 @@
     },
     "07-patterns/enum_coloncol_reject_neg_01.zom": {
       "exitCode": 1,
-      "sha256": "dfb5b9bdf9680a2d56fcdc25be95b77f0b20545ad35c4ebbc5a505aaacb77fa4"
+      "sha256": "af8af4feb9242df8cb7ca3fcbba1ed285b3c1063b1bb33ffb407f0d34f4c0f55"
     },
     "07-patterns/enum_pat_period_pos_01.zom": {
       "exitCode": 1,
@@ -3600,6 +3600,10 @@
       "hirSha256": "bc4351fb01b33669dc65faf89299a9c0c71426cbacc4033fa12159aeb6d97064",
       "mirSha256": "884d845e328aa749e34cf2431c4062cae071a4e41973a36228ed3b69fc2491fa",
       "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
+    "08-adt/enum_imported_nonexhaustive_neg_25.zom": {
+      "exitCode": 1,
+      "sha256": "46a5e3b4408a0fe87dd1aa3d65c4494a2ff39cd66cd4cc1f73f3029289ccc836"
     },
     "08-adt/enum_mixed_variants_edge_10.zom": {
       "exitCode": 0,
@@ -3867,7 +3871,7 @@
     },
     "08-adt/struct_literal_missing_field_capability_neg_28.zom": {
       "exitCode": 1,
-      "sha256": "669ea215aa8da47ec10799808acbc2589e76659762d84735e5dbc3ebf0f59429"
+      "sha256": "ffa767a3072c1ae939940b2e1d79034d19da0abc50d3c236d2f225f315e3e817"
     },
     "08-adt/struct_literal_unknown_field_capability_neg_27.zom": {
       "exitCode": 1,
@@ -3891,7 +3895,7 @@
     },
     "09-interfaces/assoc_type_bound_not_interface_neg_44.zom": {
       "exitCode": 1,
-      "sha256": "1e5a4910a891a449c4b4d8cb70179274129aba6d22093cf9d5617b822411b9dd"
+      "sha256": "453074fbe0919d46e9f08404764074a84eea4c1ff62760aebc95790e82119f3e"
     },
     "09-interfaces/assoc_type_bound_unresolved_neg_43.zom": {
       "exitCode": 1,
@@ -3935,7 +3939,7 @@
     },
     "09-interfaces/duplicate_interface_bound_neg_47.zom": {
       "exitCode": 1,
-      "sha256": "45ea2259fb8e72ad3b6dd37eafe3e462f1d68ab3a20f7cd5b8d430fd24bfba26"
+      "sha256": "8a959dc28e92953c14f6b4aae76f0d052c3de358a2385be46fcbc0481c1037b4"
     },
     "09-interfaces/empty_interface_edge_01.zom": {
       "exitCode": 0,
@@ -4097,11 +4101,11 @@
     },
     "09-interfaces/impl_assoc_type_missing_neg_42.zom": {
       "exitCode": 1,
-      "sha256": "027f1837e548577ef4f64c4dc2e0722c832c7460f6ae439cf2dcbb9d959414cb"
+      "sha256": "5c00d9846a7b74dbb574a4754cfeb593a23432588a1910fa28f308ba2ea9011a"
     },
     "09-interfaces/impl_assoc_type_not_member_neg_41.zom": {
       "exitCode": 1,
-      "sha256": "50e70718e64f9afff8ab9a825d5b8829b3e19ef2b8812d3159cd133461ece49d"
+      "sha256": "c7c9b018f881612fba9d44490f62b28cb2759a0c791a331c937012bc5ceade48"
     },
     "09-interfaces/impl_generic_assoc_type_neg_48.zom": {
       "exitCode": 1,
@@ -4171,11 +4175,11 @@
     },
     "09-interfaces/interface_heritage_parent_duplicate_neg_37.zom": {
       "exitCode": 1,
-      "sha256": "80b9fe80dc520348f867635e2d11be213d9713950486abf599f2e66528694065"
+      "sha256": "1d517b2c4cfe17935efba689182acde5d2a7ec0b16e99b1c8876d99a8f0532a6"
     },
     "09-interfaces/interface_heritage_parent_noninterface_neg_36.zom": {
       "exitCode": 1,
-      "sha256": "a98fee4a9117dc993d42ad6e6729550ffb4ea4acd394eb48f8c4c8d275052fb6"
+      "sha256": "40b6c313b47744ae39f6d1e3c9652b7cebfd602364891c54fa63e753987672cf"
     },
     "09-interfaces/interface_heritage_parent_type_parameter_neg_38.zom": {
       "exitCode": 1,
@@ -4295,7 +4299,7 @@
     },
     "11-error/error_propagate_outside_raises_neg_11.zom": {
       "exitCode": 1,
-      "sha256": "00c6c96e55a340a16b3482337554cdfe73eb59c891471230d20a7a4567009800"
+      "sha256": "00b3f5586aec397917ff7d5c22cec29138081689d746062087316b8848be9b48"
     },
     "11-error/error_union_construct_pos_15.zom": {
       "exitCode": 0,
@@ -4489,7 +4493,7 @@
     },
     "12-generics/generic_bound_non_interface_capability_neg_10.zom": {
       "exitCode": 1,
-      "sha256": "0aea07961b4075bdf4daeeeacd53c82a117fabf52f01090f4dc158605ec01529"
+      "sha256": "f7ba6a309f4ef80985b1e205c697555363764df9fc2fdc452ca27968b0acec0a"
     },
     "12-generics/generic_bound_primitive_capability_neg_09.zom": {
       "exitCode": 1,
