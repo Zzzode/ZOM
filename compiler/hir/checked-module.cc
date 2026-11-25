@@ -13,14 +13,6 @@
 namespace zomlang::compiler::hir {
 namespace {
 
-bool lessBytes(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> right) noexcept {
-  const size_t shared = left.size() < right.size() ? left.size() : right.size();
-  for (size_t index = 0; index < shared; ++index) {
-    if (left[index] != right[index]) return left[index] < right[index];
-  }
-  return left.size() < right.size();
-}
-
 identity::IdentityInvariant invalidIdentity(identity::IdentityAllocationPhase phase,
                                             uint32_t ordinal) {
   zc::Maybe<zc::Array<uint8_t>> noKey;
@@ -189,17 +181,16 @@ bool validateImportedInterfaces(const CheckedModuleBuildInput& input,
   }
   if (expected.size() != input.importedSignatures.modules().size()) return false;
 
-  zc::Array<uint8_t> previousKey;
-  bool hasPrevious = false;
   for (const auto& imported : input.importedSignatures.modules()) {
     if (imported.sourceModule() == input.boundModule.module()) return false;
-    auto key = input.identities.module(imported.sourceModule());
-    if (key == zc::none) return false;
-    zc::Array<uint8_t> currentKey;
-    ZC_IF_SOME(value, key) { currentKey = value.key().encode(); }
-    if (hasPrevious && !lessBytes(previousKey.asPtr(), currentKey.asPtr())) return false;
-    previousKey = zc::mv(currentKey);
-    hasPrevious = true;
+    // The imported view seals its module records in the canonical order of the
+    // sealed record bytes, which are dominated by the authorization origin
+    // (explicit import, namespace import, prelude) rather than by the module
+    // key. A key-order rule here would reject every view that holds both a
+    // prelude module and an explicitly imported one, so this validator checks
+    // the module set, the per-module revisions, and the identity authority and
+    // leaves record order to the view that owns it.
+    if (input.identities.module(imported.sourceModule()) == zc::none) { return false; }
 
     bool found = false;
     for (auto& entry : expected) {
