@@ -2116,6 +2116,35 @@ zc::Maybe<NominalFieldShape> nominalFieldShape(const BodyCheckingInput& input,
   return zc::none;
 }
 
+/// \brief Reads a variant's resolved discriminant as the u64 this slice admits.
+///
+/// The declaring module resolved it: a written value for `A = 10`, the
+/// zero-based source order otherwise. A value that is negative or wider than
+/// u64 is outside the admitted slice and declines the shape.
+zc::Maybe<uint64_t> resolvedVariantDiscriminant(
+    const signature::EnumVariantDiscriminant& discriminant) {
+  if (discriminant.value.magnitude.size() > 8 ||
+      discriminant.value.sign != signature::IntegerSign::NonNegative) {
+    return zc::none;
+  }
+  uint64_t value = 0;
+  for (const uint8_t byte : discriminant.value.magnitude.asPtr()) { value = (value << 8) | byte; }
+  return value;
+}
+
+/// \brief Resolves a definition's signature from the requester's imported view.
+///
+/// A definition the requester imported by name belongs to the module's lookup
+/// surface; a definition reached only through another published signature (an
+/// enum variant, a field) belongs to its support surface. Both are published
+/// facts of the imported module, so a cross-module reference must consult both
+/// before concluding the definition is unpublished.
+zc::Maybe<const signature::SemanticSignature&> importedDefinitionSignature(
+    const BodyCheckingInput& input, identity::DefId definition) {
+  ZC_IF_SOME(value, input.importedSignatures.lookupDefinition(definition)) { return value; }
+  return input.importedSignatures.supportDefinition(definition);
+}
+
 /// \brief Shape of a qualified enum variant access such as `Color::Red`. The
 /// enum type is the nominal type of the enum definition; the variant is the
 /// resolved enum variant definition; the discriminant is the variant's
@@ -2151,91 +2180,84 @@ zc::Maybe<EnumVariantValueShape> enumVariantValueShape(const BodyCheckingInput& 
   const auto baseDefinition = resolvedDefinition(input.boundModule.bindings(), object);
   if (baseDefinition == zc::none) return zc::none;
   const auto enumDefId = ZC_ASSERT_NONNULL(baseDefinition);
+  // The enum may live in another module. Its kind, its variant identities, and
+  // each variant's resolved discriminant come from the session-wide identity
+  // authority and the requester's verified imported view, never from a local
+  // declaration scan, which sees only this module's definitions.
+  auto enumRecord = input.identities.definition(enumDefId);
+  if (enumRecord == zc::none) return zc::none;
   bool baseIsEnum = false;
-  for (const auto& definition : input.boundModule.definitions().definitions()) {
-    if (definition.definition == enumDefId) {
-      baseIsEnum = definition.record.kind() == identity::DefinitionKind::Enum;
-      break;
-    }
+  ZC_IF_SOME(record, enumRecord) {
+    baseIsEnum = record.record().kind() == identity::DefinitionKind::Enum;
   }
   if (!baseIsEnum) return zc::none;
   const auto propertyName =
       tree.ident(ast::IdentId(member.payload.words[ast::kMemberExpressionPropertyWord]));
-  zc::Maybe<identity::DefId> variant;
+  zc::Maybe<const signature::NominalSignature&> nominalSignature;
   for (const auto& signature : input.signatureFacts.signatures()) {
     if (signature.definition != enumDefId ||
         !signature.payload.variant().is<signature::NominalSignature>()) {
       continue;
     }
-    const auto& nominal = signature.payload.variant().get<signature::NominalSignature>();
+    if (nominalSignature != zc::none) return zc::none;
+    nominalSignature = signature.payload.variant().get<signature::NominalSignature>();
+  }
+  if (nominalSignature == zc::none) {
+    ZC_IF_SOME(imported, importedDefinitionSignature(input, enumDefId)) {
+      if (!imported.payload.variant().is<signature::NominalSignature>()) return zc::none;
+      nominalSignature = imported.payload.variant().get<signature::NominalSignature>();
+    }
+  }
+  if (nominalSignature == zc::none) return zc::none;
+  zc::Maybe<identity::DefId> variant;
+  ZC_IF_SOME(nominal, nominalSignature) {
     for (const auto candidate : nominal.variants) {
-      for (const auto& definition : input.boundModule.definitions().definitions()) {
-        if (definition.definition != candidate || definition.record.name() != propertyName) {
-          continue;
-        }
-        if (definition.record.kind() != identity::DefinitionKind::EnumVariant) return zc::none;
+      auto candidateRecord = input.identities.definition(candidate);
+      if (candidateRecord == zc::none) return zc::none;
+      ZC_IF_SOME(entry, candidateRecord) {
+        if (entry.record().name() != propertyName) continue;
+        if (entry.record().kind() != identity::DefinitionKind::EnumVariant) return zc::none;
         if (variant != zc::none) return zc::none;
         variant = candidate;
       }
     }
   }
   if (variant == zc::none) return zc::none;
-  // Resolve the source-order discriminant from the enum's AST node. The
-  // variants list in the nominal signature is sorted by canonical digest, so
-  // the discriminant for a unit variant without an explicit discriminant is
-  // its source declaration order, not its index in the sorted list.
-  uint64_t discriminant = 0;
-  for (const auto& definition : input.boundModule.definitions().definitions()) {
-    if (definition.definition != enumDefId) continue;
-    const auto& enumNode = tree.node(definition.node);
-    if (enumNode.kind != ast::SyntaxKind::EnumDeclaration) return zc::none;
-    const ast::NodeId variantListId(enumNode.payload.words[ast::kEnumDeclarationVariantsIdWord]);
-    if (!tree.contains(variantListId)) return zc::none;
-    const auto& variantList = tree.node(variantListId);
-    if (variantList.kind != ast::SyntaxKind::EnumVariantList) return zc::none;
-    const ast::NodeList variantNodes{
-        variantList.payload.words[ast::kEnumVariantListVariantsFirstWord],
-        variantList.payload.words[ast::kEnumVariantListVariantsSizeWord]};
-    if (!tree.contains(variantNodes)) return zc::none;
-    bool found = false;
-    for (size_t sourceIndex = 0; sourceIndex < variantNodes.size; ++sourceIndex) {
-      const ast::NodeId variantNodeId = tree.list(variantNodes)[sourceIndex];
-      if (!tree.contains(variantNodeId)) continue;
-      const auto& variantNode = tree.node(variantNodeId);
-      if (variantNode.kind != ast::SyntaxKind::UnitVariant &&
-          variantNode.kind != ast::SyntaxKind::TupleVariant) {
-        continue;
-      }
-      const auto variantNodeDef = input.boundModule.definitions().definitionAt(variantNodeId);
-      if (variantNodeDef == zc::none) continue;
-      if (ZC_ASSERT_NONNULL(variantNodeDef) != ZC_ASSERT_NONNULL(variant)) continue;
-      discriminant = static_cast<uint64_t>(sourceIndex);
-      found = true;
-      break;
-    }
-    if (!found) return zc::none;
-    break;
-  }
-  // A unit variant (empty payload) is the only admitted shape in this slice.
+  // A unit variant (empty payload) is the only admitted shape in this slice,
+  // and its discriminant is the value the declaring module resolved: the
+  // written literal for `Red = 10`, the zero-based source order otherwise. The
+  // canonical variant list is sorted by identity digest, so the source order is
+  // not recoverable here and must not be guessed.
+  zc::Maybe<uint64_t> discriminantValue;
+  auto takeVariantSignature = [&](const signature::EnumVariantSignature& variantSignature) -> bool {
+    if (variantSignature.payload.size() != 0) return false;
+    auto resolved = resolvedVariantDiscriminant(variantSignature.discriminant);
+    if (resolved == zc::none) return false;
+    if (discriminantValue != zc::none) return false;
+    discriminantValue = ZC_ASSERT_NONNULL(resolved);
+    return true;
+  };
   for (const auto& signature : input.signatureFacts.signatures()) {
     if (signature.definition != ZC_ASSERT_NONNULL(variant) ||
         !signature.payload.variant().is<signature::EnumVariantSignature>()) {
       continue;
     }
-    const auto& variantSignature =
-        signature.payload.variant().get<signature::EnumVariantSignature>();
-    if (variantSignature.payload.size() != 0) return zc::none;
-    ZC_IF_SOME(explicitDiscriminant, variantSignature.discriminant) {
-      // An explicit discriminant (`Red = 10`) overrides the zero-based index.
-      // The magnitude is big-endian and bounded to u64 by the literal parser.
-      if (explicitDiscriminant.magnitude.size() > 8) return zc::none;
-      uint64_t explicitValue = 0;
-      for (const uint8_t byte : explicitDiscriminant.magnitude.asPtr()) {
-        explicitValue = (explicitValue << 8) | byte;
-      }
-      discriminant = explicitValue;
+    if (!takeVariantSignature(signature.payload.variant().get<signature::EnumVariantSignature>())) {
+      return zc::none;
     }
   }
+  if (discriminantValue == zc::none) {
+    ZC_IF_SOME(imported, importedDefinitionSignature(input, ZC_ASSERT_NONNULL(variant))) {
+      if (!imported.payload.variant().is<signature::EnumVariantSignature>()) return zc::none;
+      if (!takeVariantSignature(
+              imported.payload.variant().get<signature::EnumVariantSignature>())) {
+        return zc::none;
+      }
+    }
+  }
+  if (discriminantValue == zc::none) return zc::none;
+  uint64_t discriminant = 0;
+  ZC_IF_SOME(value, discriminantValue) { discriminant = value; }
   auto admitted = input.semanticTypes.canonicalizeClosed(
       type::semantic::TypeData(type::semantic::NominalTypeData{enumDefId, {}}));
   if (!admitted.is<type::semantic::CanonicalTypeData>()) return zc::none;
@@ -2247,12 +2269,15 @@ zc::Maybe<EnumVariantValueShape> enumVariantValueShape(const BodyCheckingInput& 
 }
 
 /// \brief Resolves an enum variant pattern `Enum.Variant` in a match arm.
+///
 /// The ModulePath must have exactly two segments: the enum name and the
-/// variant name. The enum definition is looked up by name in the bound
-/// module's definitions (the binder does not produce node bindings for
-/// ModulePath segments inside patterns); the variant is resolved through the
-/// enum's nominal signature. The discriminant is the variant's explicit
-/// integer discriminant when declared, otherwise its zero-based source index.
+/// variant name. The binder produces no node binding for those segments, so the
+/// enum is resolved by name: first among this module's declarations, then among
+/// the published nominal signatures of the modules this one imported. The
+/// variant is resolved through the enum's nominal signature, and its
+/// discriminant is the value the declaring module published with that
+/// variant's signature: the written literal when declared, otherwise its
+/// zero-based source index.
 zc::Maybe<EnumVariantValueShape> enumPatternVariantShape(const BodyCheckingInput& input,
                                                          ast::NodeId patternNode) {
   const auto& tree = input.boundModule.tree();
@@ -2270,89 +2295,142 @@ zc::Maybe<EnumVariantValueShape> enumPatternVariantShape(const BodyCheckingInput
   const auto enumName = tree.ident(segmentIds[0]);
   const auto variantName = tree.ident(segmentIds[1]);
   zc::Maybe<identity::DefId> enumDefId;
+  bool enumIsLocal = true;
   for (const auto& definition : input.boundModule.definitions().definitions()) {
     if (definition.record.kind() != identity::DefinitionKind::Enum) continue;
     if (definition.record.name() != enumName) continue;
     if (enumDefId != zc::none) return zc::none;
     enumDefId = definition.definition;
   }
+  if (enumDefId == zc::none) {
+    // The enum may live in another module. The binder binds no path segment of
+    // a pattern, so the only authority for a foreign enum name is the
+    // requester's verified imported surface: a published nominal signature of a
+    // module this module imported. Two such modules make the name ambiguous.
+    enumIsLocal = false;
+    for (const auto& module : input.importedSignatures.modules()) {
+      for (const auto& signature : module.lookupDefinitions()) {
+        if (!signature.payload.variant().is<signature::NominalSignature>()) continue;
+        auto record = input.identities.definition(signature.definition);
+        if (record == zc::none) return zc::none;
+        bool matches = false;
+        ZC_IF_SOME(entry, record) {
+          matches = entry.record().kind() == identity::DefinitionKind::Enum &&
+                    entry.record().name() == enumName;
+        }
+        if (!matches) continue;
+        if (enumDefId != zc::none) return zc::none;
+        enumDefId = signature.definition;
+      }
+    }
+  }
   if (enumDefId == zc::none) return zc::none;
   // Find the variant by name in the enum's nominal signature. The variants
   // list is sorted by canonical digest, so the discriminant for a unit
   // variant without an explicit discriminant is its source declaration order,
-  // not its index in the sorted list. Resolve the source order from the enum's
-  // AST node.
-  zc::Maybe<identity::DefId> variant;
-  uint64_t discriminant = 0;
+  // not its index in the sorted list.
+  zc::Maybe<const signature::NominalSignature&> nominalSignature;
   for (const auto& signature : input.signatureFacts.signatures()) {
     if (signature.definition != ZC_ASSERT_NONNULL(enumDefId) ||
         !signature.payload.variant().is<signature::NominalSignature>()) {
       continue;
     }
-    const auto& nominal = signature.payload.variant().get<signature::NominalSignature>();
+    if (nominalSignature != zc::none) return zc::none;
+    nominalSignature = signature.payload.variant().get<signature::NominalSignature>();
+  }
+  if (nominalSignature == zc::none) {
+    ZC_IF_SOME(imported, importedDefinitionSignature(input, ZC_ASSERT_NONNULL(enumDefId))) {
+      if (!imported.payload.variant().is<signature::NominalSignature>()) return zc::none;
+      nominalSignature = imported.payload.variant().get<signature::NominalSignature>();
+    }
+  }
+  if (nominalSignature == zc::none) return zc::none;
+  zc::Maybe<identity::DefId> variant;
+  uint64_t discriminant = 0;
+  ZC_IF_SOME(nominal, nominalSignature) {
     for (const auto candidate : nominal.variants) {
-      for (const auto& definition : input.boundModule.definitions().definitions()) {
-        if (definition.definition != candidate || definition.record.name() != variantName) {
-          continue;
-        }
-        if (definition.record.kind() != identity::DefinitionKind::EnumVariant) return zc::none;
-        if (variant != zc::none) return zc::none;
-        variant = candidate;
+      auto record = input.identities.definition(candidate);
+      if (record == zc::none) return zc::none;
+      bool matches = false;
+      ZC_IF_SOME(entry, record) {
+        matches = entry.record().kind() == identity::DefinitionKind::EnumVariant &&
+                  entry.record().name() == variantName;
       }
+      if (!matches) continue;
+      if (variant != zc::none) return zc::none;
+      variant = candidate;
     }
   }
   if (variant == zc::none) return zc::none;
-  // Resolve the source-order discriminant from the enum's AST node.
-  for (const auto& definition : input.boundModule.definitions().definitions()) {
-    if (definition.definition != ZC_ASSERT_NONNULL(enumDefId)) continue;
-    const auto& enumNode = tree.node(definition.node);
-    if (enumNode.kind != ast::SyntaxKind::EnumDeclaration) return zc::none;
-    const ast::NodeId variantListId(enumNode.payload.words[ast::kEnumDeclarationVariantsIdWord]);
-    if (!tree.contains(variantListId)) return zc::none;
-    const auto& variantList = tree.node(variantListId);
-    if (variantList.kind != ast::SyntaxKind::EnumVariantList) return zc::none;
-    const ast::NodeList variantNodes{
-        variantList.payload.words[ast::kEnumVariantListVariantsFirstWord],
-        variantList.payload.words[ast::kEnumVariantListVariantsSizeWord]};
-    if (!tree.contains(variantNodes)) return zc::none;
-    bool found = false;
-    for (size_t sourceIndex = 0; sourceIndex < variantNodes.size; ++sourceIndex) {
-      const ast::NodeId variantNodeId = tree.list(variantNodes)[sourceIndex];
-      if (!tree.contains(variantNodeId)) continue;
-      const auto& variantNode = tree.node(variantNodeId);
-      if (variantNode.kind != ast::SyntaxKind::UnitVariant &&
-          variantNode.kind != ast::SyntaxKind::TupleVariant) {
-        continue;
+  // A local enum resolves the source-order discriminant from its AST node. A
+  // foreign enum takes the value its declaring module published with the
+  // variant's signature, which the tail below reads.
+  if (enumIsLocal) {
+    for (const auto& definition : input.boundModule.definitions().definitions()) {
+      if (definition.definition != ZC_ASSERT_NONNULL(enumDefId)) continue;
+      const auto& enumNode = tree.node(definition.node);
+      if (enumNode.kind != ast::SyntaxKind::EnumDeclaration) return zc::none;
+      const ast::NodeId variantListId(enumNode.payload.words[ast::kEnumDeclarationVariantsIdWord]);
+      if (!tree.contains(variantListId)) return zc::none;
+      const auto& variantList = tree.node(variantListId);
+      if (variantList.kind != ast::SyntaxKind::EnumVariantList) return zc::none;
+      const ast::NodeList variantNodes{
+          variantList.payload.words[ast::kEnumVariantListVariantsFirstWord],
+          variantList.payload.words[ast::kEnumVariantListVariantsSizeWord]};
+      if (!tree.contains(variantNodes)) return zc::none;
+      bool found = false;
+      for (size_t sourceIndex = 0; sourceIndex < variantNodes.size; ++sourceIndex) {
+        const ast::NodeId variantNodeId = tree.list(variantNodes)[sourceIndex];
+        if (!tree.contains(variantNodeId)) continue;
+        const auto& variantNode = tree.node(variantNodeId);
+        if (variantNode.kind != ast::SyntaxKind::UnitVariant &&
+            variantNode.kind != ast::SyntaxKind::TupleVariant) {
+          continue;
+        }
+        const auto variantNodeDef = input.boundModule.definitions().definitionAt(variantNodeId);
+        if (variantNodeDef == zc::none) continue;
+        if (ZC_ASSERT_NONNULL(variantNodeDef) != ZC_ASSERT_NONNULL(variant)) continue;
+        discriminant = static_cast<uint64_t>(sourceIndex);
+        found = true;
+        break;
       }
-      const auto variantNodeDef = input.boundModule.definitions().definitionAt(variantNodeId);
-      if (variantNodeDef == zc::none) continue;
-      if (ZC_ASSERT_NONNULL(variantNodeDef) != ZC_ASSERT_NONNULL(variant)) continue;
-      discriminant = static_cast<uint64_t>(sourceIndex);
-      found = true;
+      if (!found) return zc::none;
       break;
     }
-    if (!found) return zc::none;
-    break;
   }
-  // Resolve the variant's payload field types and optional explicit discriminant.
+  // Resolve the variant's payload field types and its resolved discriminant. A
+  // local variant publishes its own signature; a foreign variant carries the
+  // one its declaring module published.
   zc::Vector<identity::SemanticTypeId> payload;
+  bool discriminantResolved = false;
+  auto takeVariantSignature = [&](const signature::EnumVariantSignature& variantSignature) {
+    for (const auto field : variantSignature.payload.asPtr()) { payload.add(field); }
+    auto resolved = resolvedVariantDiscriminant(variantSignature.discriminant);
+    if (resolved == zc::none) return false;
+    discriminant = ZC_ASSERT_NONNULL(resolved);
+    return true;
+  };
   for (const auto& signature : input.signatureFacts.signatures()) {
     if (signature.definition != ZC_ASSERT_NONNULL(variant) ||
         !signature.payload.variant().is<signature::EnumVariantSignature>()) {
       continue;
     }
-    const auto& variantSignature =
-        signature.payload.variant().get<signature::EnumVariantSignature>();
-    for (const auto field : variantSignature.payload.asPtr()) { payload.add(field); }
-    ZC_IF_SOME(explicitDiscriminant, variantSignature.discriminant) {
-      if (explicitDiscriminant.magnitude.size() > 8) return zc::none;
-      uint64_t explicitValue = 0;
-      for (const uint8_t byte : explicitDiscriminant.magnitude.asPtr()) {
-        explicitValue = (explicitValue << 8) | byte;
+    if (!takeVariantSignature(signature.payload.variant().get<signature::EnumVariantSignature>())) {
+      return zc::none;
+    }
+    discriminantResolved = true;
+  }
+  if (!discriminantResolved) {
+    ZC_IF_SOME(imported, importedDefinitionSignature(input, ZC_ASSERT_NONNULL(variant))) {
+      if (!imported.payload.variant().is<signature::EnumVariantSignature>()) return zc::none;
+      if (!takeVariantSignature(
+              imported.payload.variant().get<signature::EnumVariantSignature>())) {
+        return zc::none;
       }
-      discriminant = explicitValue;
+      discriminantResolved = true;
     }
   }
+  if (!discriminantResolved) return zc::none;
   auto admitted = input.semanticTypes.canonicalizeClosed(
       type::semantic::TypeData(type::semantic::NominalTypeData{ZC_ASSERT_NONNULL(enumDefId), {}}));
   if (!admitted.is<type::semantic::CanonicalTypeData>()) return zc::none;
@@ -2483,7 +2561,8 @@ zc::Maybe<EnumVariantConstructionShape> enumVariantConstructionShape(const BodyC
     if (!found) return zc::none;
     break;
   }
-  // An explicit discriminant (`Ok = 10`) overrides the zero-based index.
+  // The variant signature carries the resolved discriminant: the written value
+  // for `Ok = 10`, the zero-based source order otherwise.
   for (const auto& signature : input.signatureFacts.signatures()) {
     if (signature.definition != ZC_ASSERT_NONNULL(variant) ||
         !signature.payload.variant().is<signature::EnumVariantSignature>()) {
@@ -2491,14 +2570,9 @@ zc::Maybe<EnumVariantConstructionShape> enumVariantConstructionShape(const BodyC
     }
     const auto& variantSignature =
         signature.payload.variant().get<signature::EnumVariantSignature>();
-    ZC_IF_SOME(explicitDiscriminant, variantSignature.discriminant) {
-      if (explicitDiscriminant.magnitude.size() > 8) return zc::none;
-      uint64_t explicitValue = 0;
-      for (const uint8_t byte : explicitDiscriminant.magnitude.asPtr()) {
-        explicitValue = (explicitValue << 8) | byte;
-      }
-      discriminant = explicitValue;
-    }
+    auto resolved = resolvedVariantDiscriminant(variantSignature.discriminant);
+    if (resolved == zc::none) return zc::none;
+    discriminant = ZC_ASSERT_NONNULL(resolved);
   }
   auto admitted = input.semanticTypes.canonicalizeClosed(
       type::semantic::TypeData(type::semantic::NominalTypeData{enumDefId, {}}));
@@ -11141,12 +11215,11 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
           if (tree.contains(object) && tree.node(object).kind == ast::SyntaxKind::IdentExpr) {
             const auto baseDefinition = resolvedDefinition(boundModule.bindings(), object);
             if (baseDefinition != zc::none) {
-              for (const auto& definition : boundModule.definitions().definitions()) {
-                if (definition.definition == ZC_ASSERT_NONNULL(baseDefinition) &&
-                    definition.record.kind() == identity::DefinitionKind::Enum) {
-                  isEnumVariant = true;
-                  break;
-                }
+              // The enum may be defined by another module: its kind is an
+              // identity fact owned by the session, not a local declaration.
+              ZC_IF_SOME(record,
+                         buildInput.identities.definition(ZC_ASSERT_NONNULL(baseDefinition))) {
+                isEnumVariant = record.record().kind() == identity::DefinitionKind::Enum;
               }
             }
           }
@@ -11323,11 +11396,12 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
             if (tree.contains(object) && tree.node(object).kind == ast::SyntaxKind::IdentExpr) {
               const auto baseDefinition = resolvedDefinition(boundModule.bindings(), object);
               if (baseDefinition != zc::none) {
-                for (const auto& definition : boundModule.definitions().definitions()) {
-                  if (definition.definition == ZC_ASSERT_NONNULL(baseDefinition) &&
-                      definition.record.kind() == identity::DefinitionKind::Enum) {
+                // An imported enum is an enum too; its kind comes from the
+                // identity authority rather than this module's declarations.
+                ZC_IF_SOME(record,
+                           buildInput.identities.definition(ZC_ASSERT_NONNULL(baseDefinition))) {
+                  if (record.record().kind() == identity::DefinitionKind::Enum) {
                     production = BodyProductionKind::EnumVariantValue;
-                    break;
                   }
                 }
               }
@@ -15967,11 +16041,19 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
         const auto& data = lookup.get<type::SemanticTypeLookup>().data();
         if (data.is<type::semantic::NominalTypeData>()) {
           const auto& nominal = data.get<type::semantic::NominalTypeData>();
-          for (const auto& definition : input.boundModule.definitions().definitions()) {
-            if (definition.definition == nominal.definition &&
-                definition.record.kind() == identity::DefinitionKind::Enum) {
+          // The enum may be declared in another module, so its kind comes from
+          // the session-wide identity authority rather than this module's
+          // declaration scan.
+          auto record = input.identities.definition(nominal.definition);
+          if (record == zc::none) {
+            return rejectInvariant(signature::CheckerInvariantKind::MissingRequiredFact, module,
+                                   site.key.schemaPreorder, zc::none, site.node,
+                                   site.key.sourceSpan.clone(),
+                                   factPath(CheckedFactGroup::NodeType));
+          }
+          ZC_IF_SOME(entry, record) {
+            if (entry.record().kind() == identity::DefinitionKind::Enum) {
               enumDef = nominal.definition;
-              break;
             }
           }
         }
@@ -16080,12 +16162,42 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
       // covered set. A match that leaves a variant uncovered is unsound: the
       // scrutinee can reach a variant with no arm.
       zc::Vector<checked::PatternConstructor> missing;
+      zc::Maybe<const signature::NominalSignature&> scrutineeSignature;
       for (const auto& signature : input.signatureFacts.signatures()) {
         if (signature.definition != ZC_ASSERT_NONNULL(enumDef) ||
             !signature.payload.variant().is<signature::NominalSignature>()) {
           continue;
         }
-        const auto& nominal = signature.payload.variant().get<signature::NominalSignature>();
+        if (scrutineeSignature != zc::none) {
+          return rejectInvariant(signature::CheckerInvariantKind::InvalidFact, module,
+                                 site.key.schemaPreorder, zc::none, site.node,
+                                 site.key.sourceSpan.clone(),
+                                 factPath(CheckedFactGroup::Exhaustiveness));
+        }
+        scrutineeSignature = signature.payload.variant().get<signature::NominalSignature>();
+      }
+      if (scrutineeSignature == zc::none) {
+        // A foreign enum's variant list is part of its published signature, the
+        // same record `enumPatternVariantShape` resolved the arm patterns from.
+        ZC_IF_SOME(imported, importedDefinitionSignature(input, ZC_ASSERT_NONNULL(enumDef))) {
+          if (!imported.payload.variant().is<signature::NominalSignature>()) {
+            return rejectInvariant(signature::CheckerInvariantKind::InvalidFact, module,
+                                   site.key.schemaPreorder, zc::none, site.node,
+                                   site.key.sourceSpan.clone(),
+                                   factPath(CheckedFactGroup::Exhaustiveness));
+          }
+          scrutineeSignature = imported.payload.variant().get<signature::NominalSignature>();
+        }
+      }
+      if (scrutineeSignature == zc::none) {
+        // Without the variant list the closed domain is unknown, so the match
+        // cannot be admitted as exhaustive.
+        return rejectInvariant(signature::CheckerInvariantKind::MissingRequiredFact, module,
+                               site.key.schemaPreorder, zc::none, site.node,
+                               site.key.sourceSpan.clone(),
+                               factPath(CheckedFactGroup::Exhaustiveness));
+      }
+      ZC_IF_SOME(nominal, scrutineeSignature) {
         for (const auto candidate : nominal.variants) {
           bool isCovered = false;
           for (const auto& constructor : covered) {

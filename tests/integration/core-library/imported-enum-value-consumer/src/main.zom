@@ -1,0 +1,12 @@
+// A cross-module enum value: this module constructs a variant of the imported
+// `core::ordering` enum. The variant's discriminant comes from the value the
+// declaring module published, so the binding needs no local declaration scan.
+// The trailing scalar local is the admitted initializer shape shared with
+// `enum-value-consumer`; the enum binding under test is never read.
+import core::ordering::{Ordering};
+
+fn entry() -> i32 {
+    let o: Ordering = Ordering::Less;
+    let r: i32 = 42;
+    return r;
+}

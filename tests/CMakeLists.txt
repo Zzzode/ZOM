@@ -398,6 +398,12 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/enum-discriminants-consumer/Zom.toml::enum_discriminants_consumer::enum_discriminants_consumer"
       --case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/enum-explicit-match-consumer/Zom.toml::enum_explicit_match_consumer::enum_explicit_match_consumer"
+      --case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/imported-enum-value-consumer/Zom.toml::imported_enum_value_consumer::imported_enum_value_consumer"
+      --case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/imported-enum-match-consumer/Zom.toml::imported_enum_match_consumer::imported_enum_match_consumer"
+      --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/enum-tuple-variants-consumer/Zom.toml::enum_tuple_variants_consumer::enum_tuple_variants_consumer"
       --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/enum-direct-return-consumer/Zom.toml::enum_direct_return_consumer::enum_direct_return_consumer"
@@ -873,6 +879,12 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/enum-value-consumer/Zom.toml::enum_value_consumer::enum_value_consumer::41"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/enum-discriminants-consumer/Zom.toml::enum_discriminants_consumer::enum_discriminants_consumer::41"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/enum-explicit-match-consumer/Zom.toml::enum_explicit_match_consumer::enum_explicit_match_consumer::42"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/imported-enum-value-consumer/Zom.toml::imported_enum_value_consumer::imported_enum_value_consumer::42"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/imported-enum-match-consumer/Zom.toml::imported_enum_match_consumer::imported_enum_match_consumer::42"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/enum-tuple-variants-consumer/Zom.toml::enum_tuple_variants_consumer::enum_tuple_variants_consumer::41"
       --run-case

@@ -1,0 +1,17 @@
+// A cross-module enum match: this module constructs a variant of the imported
+// `core::ordering` enum, passes it by value to a function whose parameter is
+// the imported enum type, and matches it through the discriminants the
+// declaring module published. `Ordering::Equal` is the second source variant,
+// so its arm must return 42; a mismatched or absent discriminant comparison
+// falls through to the final arm and returns 7.
+import core::ordering::{Ordering};
+
+fn classify(o: Ordering) -> i32 {
+    match (o) {
+        when Ordering.Less => return 41;
+        when Ordering.Equal => return 42;
+        when Ordering.Greater => return 7;
+    }
+}
+
+fn entry() -> i32 { return classify(Ordering::Equal); }
