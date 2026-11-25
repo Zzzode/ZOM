@@ -86,17 +86,21 @@ void appendDefinition(zc::Vector<char>& output, identity::DefId definition,
   }
   ZC_IF_SOME(record, lookup) {
     const auto& module = record.record().module();
-    const auto& unit = module.crate().unit();
-    if (unit.kind() == identity::CompilationUnitKind::UserPackage) {
-      append(output, escaped(unit.userPackage().name()));
-    } else {
-      append(output, "core"_zc);
-    }
-    append(output, "::"_zc);
-    append(output, escaped(module.crate().targetName()));
-    for (const auto& segment : module.path()) {
+    // A type is named the way source names it: crate root first, then the
+    // module path below that root, then the enclosing owners and the
+    // definition. The crate's target name IS the root module's name, and the
+    // canonical module path repeats it as its first segment, so printing both
+    // (or prefixing the compilation unit) would produce a path that no source
+    // spelling can name -- `m3::app::app::child::Kind` for a package `m3`
+    // whose crate `app` declares module `child`.
+    const auto targetName = module.crate().targetName();
+    append(output, escaped(targetName));
+    const auto path = module.path();
+    size_t first = 0;
+    if (path.size() != 0 && path[0].text() == targetName) { first = 1; }
+    for (size_t index = first; index < path.size(); ++index) {
       append(output, "::"_zc);
-      append(output, escaped(segment.text()));
+      append(output, escaped(path[index].text()));
     }
     for (const auto& owner : record.record().owners()) {
       append(output, "::"_zc);

@@ -129,7 +129,7 @@ ZC_TEST("CheckerSourceDiagnosticProjector.RendersEveryStructuredDisplayVariant")
 
   checked::CheckerDisplayArgument definitionArgument(
       checked::DefinitionDisplayArg{fixture.renderDefinition()});
-  ZC_EXPECT(fixture.render(definitionArgument) == "app::app::app::RecoveryOwner"_zc);
+  ZC_EXPECT(fixture.render(definitionArgument) == "app::RecoveryOwner"_zc);
 
   checked::CheckerDisplayArgument identifierArgument(
       checked::IdentifierDisplayArg{identifier("value"_zc)});
@@ -166,7 +166,7 @@ ZC_TEST("CheckerSourceDiagnosticProjector.RendersEveryStructuredDisplayVariant")
   checked::CheckerDisplayArgument patternsArgument(checked::PatternsDisplayArg{zc::mv(patterns)});
   ZC_EXPECT(fixture.render(patternsArgument) ==
             "_, 7, (..arity=2), {left,right}, union[1]: i32, "
-            "app::app::app::RecoveryOwner, app::app::app::RecoveryOwner"_zc);
+            "app::RecoveryOwner, app::RecoveryOwner"_zc);
 }
 
 ZC_TEST("CheckerDisplayArgumentCodec.DiscriminatesAndValidatesPrimitiveTypePayload") {
@@ -275,9 +275,8 @@ ZC_TEST("CheckerSourceDiagnosticProjector.RendersAggregateCanonicalValues") {
 
   zc::Vector<signature::CanonicalConstValue> payload;
   payload.add(integer(4));
-  ZC_EXPECT(literal(signature::CanonicalConstValue::enumeration(fixture.renderDefinition(),
-                                                                zc::mv(payload))) ==
-            "app::app::app::RecoveryOwner(4)"_zc);
+  ZC_EXPECT(literal(signature::CanonicalConstValue::enumeration(
+                fixture.renderDefinition(), zc::mv(payload))) == "app::RecoveryOwner(4)"_zc);
 }
 
 ZC_TEST("CheckerSourceDiagnosticProjector.RendersEveryPrimitiveSpelling") {
@@ -368,7 +367,7 @@ ZC_TEST("CheckerSourceDiagnosticProjector.RendersEveryStructuredSemanticType") {
   nominalArguments.add(i32);
   ZC_EXPECT(renderType(type::semantic::TypeData(type::semantic::NominalTypeData{
                 fixture.renderDefinition(), zc::mv(nominalArguments)})) ==
-            "app::app::app::RecoveryOwner<i32>"_zc);
+            "app::RecoveryOwner<i32>"_zc);
 
   zc::Vector<identity::SemanticTypeId> unionAlternatives;
   unionAlternatives.add(i32);

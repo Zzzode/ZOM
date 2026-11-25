@@ -1,0 +1,10 @@
+// RUN: cd %corpus && ! %zomc compile --check 08-adt/enum_imported_nonexhaustive_neg_25.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// A match over an imported enum is exhaustive-checked against the variant list
+// the declaring module published, and the missing variant is named with a path
+// a source can spell: the crate target name once, then the module path below
+// the crate root, then the definition.
+
+// CHECK-LITERAL: Error [ZOM4022]: Non-exhaustive match; missing patterns: core::ordering::Ordering::Greater
+// CHECK-LITERAL:   --> conformance/08-adt/enum_imported_nonexhaustive_neg_25.zom:4:5

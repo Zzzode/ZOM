@@ -266,10 +266,13 @@ imported enums, so neither is a cross-module defect:
 - a match whose scrutinee is a local expression rather than a callable parameter
   drains as ZOM4099; the carriers match only parameter scrutinees.
 
-A remaining defect in this area: a nonexhaustive call on a foreign enum renders
-its definition path with repeated unit prefixes
-(`core::core::core::ordering::Ordering::Greater`). The identification is correct,
-so the diagnostic is actionable; the rendering is a separate fix.
+Checker diagnostics now name a definition the way source spells it. The
+projector used to print the compilation unit, the crate target name, and then
+the canonical module path, which already repeats that target name, so a foreign
+variant rendered as `core::core::core::ordering::Ordering::Greater`. The path is
+now `core::ordering::Ordering::Greater`, and the conformance case
+`08-adt/enum_imported_nonexhaustive_neg_25` pins it together with the
+cross-module exhaustiveness rejection itself.
 
 ### 5.2 Landed increments
 

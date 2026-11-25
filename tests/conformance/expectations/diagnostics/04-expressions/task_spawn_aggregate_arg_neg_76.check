@@ -5,7 +5,7 @@
 // where the entry requires an i64 is an ordinary argument-type mismatch reported
 // as ZOM4009, never a task fact or an internal compiler error.
 
-// CHECK-LITERAL: Error [ZOM4009]: Type mismatch: expected i64, got conformance::conformance::conformance::Pair
+// CHECK-LITERAL: Error [ZOM4009]: Type mismatch: expected i64, got conformance::Pair
 // CHECK-LITERAL:   --> conformance/04-expressions/task_spawn_aggregate_arg_neg_76.zom:16:22
 // CHECK-LITERAL: 16 |     let task = spawn compute(pair);
 // CHECK-LITERAL:    |                      ^~~~~~~~~~~~~
