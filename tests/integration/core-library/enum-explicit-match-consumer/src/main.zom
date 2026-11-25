@@ -1,0 +1,15 @@
+// Explicit discriminants (10/20/30) differ from the variants' source order
+// (0/1/2), so the match arm can only be selected when the constructed value and
+// the arm's pattern carry the same written value. A pattern that used the
+// source index instead would fall through to the final arm and return 3.
+enum Color { Red = 10, Green = 20, Blue = 30 }
+
+fn classify(c: Color) -> i32 {
+    match (c) {
+        when Color.Red => return 1;
+        when Color.Green => return 42;
+        when Color.Blue => return 3;
+    }
+}
+
+fn entry() -> i32 { return classify(Color::Green); }

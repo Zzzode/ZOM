@@ -425,12 +425,21 @@ struct MarkerProofEngine::Impl final {
         semanticTypes(input.impl->semanticTypes),
         componentInterner(zc::mv(input.impl->componentInterner)) {}
 
+  // A definition's signature is local, part of an imported module's lookup
+  // surface (a definition the requester imported by name), or part of its
+  // support surface (a definition reached only through another published
+  // signature). A definition carrying more than one of those records is
+  // ambiguous and fails closed; a foreign nominal type must resolve here, so
+  // the structural marker proof cannot restrict itself to the support surface.
   zc::Maybe<const SemanticSignature&> signature(identity::DefId definition) const {
     auto local = localSignature(localSignatures, definition);
-    auto imported = importedSignatures.supportDefinition(definition);
-    if (local != zc::none && imported != zc::none) return zc::none;
+    auto lookup = importedSignatures.lookupDefinition(definition);
+    auto support = importedSignatures.supportDefinition(definition);
+    if (local != zc::none && (lookup != zc::none || support != zc::none)) return zc::none;
+    if (lookup != zc::none && support != zc::none) return zc::none;
     ZC_IF_SOME(value, local) { return value; }
-    ZC_IF_SOME(value, imported) { return value; }
+    ZC_IF_SOME(value, lookup) { return value; }
+    ZC_IF_SOME(value, support) { return value; }
     return zc::none;
   }
 

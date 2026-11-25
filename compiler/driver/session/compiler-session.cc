@@ -234,6 +234,32 @@ enum class SemanticContextResourceFailure : uint8_t {
   SemanticTypeStoreUnavailable = 4,
 };
 
+/// \brief Appends one definition authorized by an imported module, keeping the
+/// list free of duplicates.
+void appendImportedDefinition(identity::DefId definition,
+                              zc::Vector<identity::DefId>& definitions) {
+  for (const auto existing : definitions) {
+    if (existing == definition) return;
+  }
+  definitions.add(definition);
+}
+
+/// \brief Collects every definition the requester may reference through its
+/// imported modules: the modules' lookup surfaces (definitions imported by
+/// name) and their support surfaces (definitions reached only through another
+/// published signature, such as an enum variant or a field).
+void collectImportedDefinitions(const checker::cross_module::ImportedSignatureView& imported,
+                                zc::Vector<identity::DefId>& definitions) {
+  for (const auto& module : imported.modules()) {
+    for (const auto& definition : module.lookupDefinitions()) {
+      appendImportedDefinition(definition.definition, definitions);
+    }
+    for (const auto& definition : module.supportDefinitions()) {
+      appendImportedDefinition(definition.definition, definitions);
+    }
+  }
+}
+
 class CompilerSessionSemanticContextResources final
     : public module_graph_query::ModuleGraphIdentityMaterializationResources {
 public:
@@ -3417,18 +3443,8 @@ bool CompilerSession::checkSources() {
               auto rejected =
                   zc::mv(bodyResult).get<checker::checked::CheckedFactsSourceRejected>();
               zc::Vector<identity::DefId> importedDefinitions;
-              for (const auto& importedModule : stagedImportedSignatureViews[factIndex].modules()) {
-                for (const auto& definition : importedModule.lookupDefinitions()) {
-                  bool duplicate = false;
-                  for (const auto existing : importedDefinitions) {
-                    if (existing == definition.definition) {
-                      duplicate = true;
-                      break;
-                    }
-                  }
-                  if (!duplicate) { importedDefinitions.add(definition.definition); }
-                }
-              }
+              collectImportedDefinitions(stagedImportedSignatureViews[factIndex],
+                                         importedDefinitions);
               zc::Vector<identity::ImplId> coherentImpls(coherence.implHeads().size());
               for (const auto& implementation : coherence.implHeads()) {
                 coherentImpls.add(implementation.impl);
@@ -3480,18 +3496,8 @@ bool CompilerSession::checkSources() {
             }
             auto candidate = zc::mv(bodyResult).get<checker::checked::CheckedFactsCandidate>();
             zc::Vector<identity::DefId> importedDefinitions;
-            for (const auto& module : stagedImportedSignatureViews[factIndex].modules()) {
-              for (const auto& definition : module.lookupDefinitions()) {
-                bool duplicate = false;
-                for (const auto existing : importedDefinitions) {
-                  if (existing == definition.definition) {
-                    duplicate = true;
-                    break;
-                  }
-                }
-                if (!duplicate) { importedDefinitions.add(definition.definition); }
-              }
-            }
+            collectImportedDefinitions(stagedImportedSignatureViews[factIndex],
+                                       importedDefinitions);
             zc::Vector<identity::ImplId> coherentImpls(coherence.implHeads().size());
             for (const auto& implementation : coherence.implHeads()) {
               coherentImpls.add(implementation.impl);

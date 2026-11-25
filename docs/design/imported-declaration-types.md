@@ -110,11 +110,11 @@ incident 5e7b22d0356dcf86536294f234ff085e
 site: BodyChecker::check -> rejectMethodCallCapability -> rejectInvariant
 ```
 
-Root cause: `enumVariantValueShape` reads the enum's kind, its variants, and the
+Root cause: `enumVariantValueShape` read the enum's kind, its variants, and the
 variant discriminant from `input.boundModule.definitions()`, so a foreign enum
-never classifies and the site falls through to the last-resort invariant. A local
-enum with the same source shape is clean. This layer is **not** part of the landed
-change; section 4 explains why it cannot be closed locally.
+never classified and the site fell through to the last-resort invariant. A local
+enum with the same source shape was clean. Section 4 records the contract that
+closes this layer and the further consumer layers it exposed.
 
 ## 3. Excluded hypotheses
 
@@ -137,21 +137,66 @@ change; section 4 explains why it cannot be closed locally.
    contract (section 4), not the view threading. Fixing the view threading does not
    move it.
 
-## 4. Remaining gap: cross-module enum variant values
+## 4. Cross-module enum variant values
 
-`signature::EnumVariantSignature::discriminant` carries only an *explicit* integer
-discriminant (`A = 10`). An *implicit* variant value is derived at the use site
-from the declaring module's AST source order; the imported nominal signature lists
-variants sorted by canonical digest, which is not source order. A requester
-therefore cannot recover the value from the published interface, and using the
-published order would silently produce wrong values.
+The original gap: `signature::EnumVariantSignature::discriminant` carried only an
+*explicit* integer discriminant (`A = 10`). An *implicit* variant value was derived
+at the use site from the declaring module's AST source order, and the imported
+nominal signature lists variants sorted by canonical digest, which is not source
+order. A requester therefore could not recover the value from the published
+interface, and using the published order would have produced wrong values.
 
-Closing it needs a decision, not a patch:
+### 4.1 The discriminant contract
 
-- **Option A (recommended).** Publish the resolved discriminant (or the source
-  ordinal) in the signature/interface contract, with both verifiers extended. This
-  is a protected-contract change and needs authorization.
-- Option B. Change the cross-module representation of enum variant values.
+`signature::EnumVariantSignature::discriminant` is now a
+`signature::EnumVariantDiscriminant{CanonicalInteger value; bool explicitValue;}`.
+The declaring module's producer resolves the value once:
+
+- a written literal (`A = 10`) is the value, with `explicitValue = true`;
+- a variant with no written literal takes its zero-based **source index**, with
+  `explicitValue = false`.
+
+The flag is part of the encoded record, so an interface distinguishes a value that
+was written from one that was derived. `SignatureFactsVerifier` re-derives both
+fields from the declaring module's own syntax and definition inventory and rejects
+a disagreement as `InvalidFact`, so a published value that contradicts the source
+cannot leave the declaring module. The canonical variant list stays digest-sorted;
+nothing re-derives a value from that order.
+
+`CanonicalInteger` is arbitrary precision (`sign: NonNegative`, big-endian
+magnitude, leading zeros trimmed, zero = empty magnitude). This slice admits a
+value only when it is non-negative and fits in eight bytes; anything else declines
+the shape and drains as a capability gap rather than guessing.
+
+### 4.2 Consumer layers
+
+Closing the contract exposed five consumers that resolved definitions by scanning
+the requester's local declarations. Each is a separate, measured flip; none of them
+is a relaxation of a fail-closed check — a definition that cannot be resolved on
+the imported surface still drains or rejects.
+
+| Consumer | Site | Symptom before | Resolution authority |
+|---|---|---|---|
+| value construction | `enumVariantValueShape` | `5e7b22d0` (Checker/Body/MissingRequiredFact) | identity authority for the enum kind and the variant name; imported view for the nominal and variant signatures |
+| match pattern | `enumPatternVariantShape` | `5e7b22d0` | imported lookup surface for the enum name; identity authority for the variant name; published discriminant for the value |
+| match exhaustiveness | the `Exhaustiveness` pre-pass | `787f03f6` (Checker/Verification/InvalidFact) | identity authority for the scrutinee's enum kind; published nominal signature for the closed variant list |
+| marker proof | `MarkerProofEngine::Impl::signature` | `75d7b72e` (Ir/ProofValidation/InvalidOwnershipProof) | local facts, imported lookup surface, then imported support surface |
+| verifier authorization | `collectImportedDefinitions` | `787f03f6` | lookup **and** support surfaces of every imported module |
+
+The marker-proof layer matters because an enum value is a non-scalar place whose
+`Copy`/`Linear` proof is structural: the proof walks the enum's members, which for
+a foreign enum exist only in the published signature. The verifier layer matters
+because the checked-facts verifier authorizes every referenced definition against
+the requester's imported surface; before this change that surface listed only the
+lookup records, so a variant reached through the enum's published signature was
+treated as foreign.
+
+Both the lookup and the support surface are published facts of an imported module.
+Where a resolution consults all three records (local, lookup, support) at once,
+as the marker proof does, more than one record for the same definition is
+treated as ambiguous and fails closed; the body-checker query prefers the lookup
+record and falls back to the support record, the same order the module interface
+already uses to find a signature.
 
 ## 5. Slices and acceptance
 
@@ -165,8 +210,10 @@ slice.
 | S1 signature rail | `fn pick(o: Ordering) -> i64 { return 0; }` | ZOM4120 -> compiles (`--check` exit 0) | landed |
 | S2 return position | `fn make() -> Ordering { return 0; }` | ZOM4120 -> ZOM4009 naming the imported type | landed |
 | S3 call site | `pick(o)` with an imported argument | ZOM4120 -> ZOM4125 (capability drain at the call) | landed |
-| S4 enum value construction | `let o: Ordering = Ordering::Less;` | internal compiler error -> a diagnostic | blocked on section 4 |
+| S4 enum value construction | `let o: Ordering = Ordering::Less;` | internal compiler error -> ZOM4099 -> compiles (`--check` exit 0) | landed |
 | S5 task handle as parameter | `fn take(task: Task<i64>) -> i64` | ZOM4120 -> ZOM4095 (concurrency unavailable) | landed |
+| S6 foreign enum match | `match (o) { when Ordering.Less => ... }` over `core::ordering` | internal compiler error -> compiles and runs (`zomc run` exit 42) | landed |
+| S7 foreign exhaustiveness | a match on a foreign enum that omits a variant | silently accepted (empty published list) -> nonexhaustive-match rejection | landed |
 
 S5 is the fail-closed companion of S1: the imported-name rail would otherwise have
 admitted `Task<i64>` as an ordinary nominal type in a parameter position, which
@@ -175,19 +222,71 @@ in parameter, return, and field positions alike, so the handle is declined as a
 concurrency gap everywhere and never treated as a local nominal. The fixture
 `04-expressions/task_handle_param_neg_80` pins that flip.
 
-The landed change covers S1-S3 and S5 and is the three increments in
-`docs/design/imported-declaration-types/`:
+### 5.1 Runtime acceptance for enum values
+
+The language has no enum-to-integer conversion, so a program can observe a variant
+value only through a `match` arm. The closing evidence is therefore split:
+
+- the **value** is pinned where it is produced: the signature-facts ztests assert
+  the published discriminant for an implicit variant equals its zero-based source
+  index (on a six-variant enum whose digest order provably differs) and that an
+  explicit literal is preserved; the signature verifier rejects a tampered value
+  and a tampered `explicitValue` flag;
+- the **flow to native code** is pinned by three run cases that execute through
+  `zomc run`:
+  - `enum-explicit-match-consumer` — `enum Color { Red = 10, Green = 20,
+    Blue = 30 }`, matching `Color::Green` returns 42; a pattern using the source
+    index (1) instead of the written value (20) would fall through to the final
+    arm and return 3.
+  - `imported-enum-value-consumer` — constructs `Ordering::Less` from
+    `core::ordering`, keeps the binding unread, and returns 42 through the
+    trailing scalar local, mirroring the admitted `enum-value-consumer` shape.
+  - `imported-enum-match-consumer` — constructs `Ordering::Equal` in the
+    consuming module, passes it by value to a function whose parameter is the
+    imported enum type, and matches it; the `Equal` arm returns 42, while a value
+    that disagreed with the published patterns would fall through to the final
+    arm and return 7.
+
+The cross-module arm constants and the constructed value come from the same
+published record, so these run cases prove flow and agreement rather than
+independent recomputation; the absolute value is pinned by the producer and
+verifier tests above.
+
+Passing an enum-typed *owner local* as a call argument is still a capability gap
+(ZOM4125): the by-value argument carrier admits closed nominal structs only. A
+literal constructor argument (`classify(Ordering::Equal)`) is admitted, which is
+what the run cases use.
+
+Two adjacent gaps are outside this change and behave identically for local and
+imported enums, so neither is a cross-module defect:
+
+- a function whose *only* local is an unread enum binding is not claimed by any
+  backend ladder (`no backend slice generates code for its shape yet`); the run
+  fixtures therefore keep the admitted two-local shape;
+- a match whose scrutinee is a local expression rather than a callable parameter
+  drains as ZOM4099; the carriers match only parameter scrutinees.
+
+A remaining defect in this area: a nonexhaustive call on a foreign enum renders
+its definition path with repeated unit prefixes
+(`core::core::core::ordering::Ordering::Greater`). The identification is correct,
+so the diagnostic is actionable; the rendering is a separate fix.
+
+### 5.2 Landed increments
+
+The S1-S3 and S5 change is the first three increments in
+`docs/design/imported-declaration-types/`; S4, S6, and S7 are the fourth:
 
 | Increment | Files | sha256 |
 |---|---|---|
 | `increment-1-signature-import-rail.patch` | `signature-facts.cc` | `5d30d15e494660ae2543de4e515200eaedfdc1bd75e5e5ffffcf9cc95dc18d7c` |
 | `increment-2-borrow-view.patch` | + `borrow-interface.{h,cc}`, `compiler-session.cc` | `bafa58c123da5fdcd324a62d8512023d58625c89c425e35e734b26e54c2f566d` |
-| `increment-3-interface-rebuild.patch` | + `module-interface.cc` (this is the landed change) | `7df4b5eaa76e67963a0886b8a188414fc850ebb40741f2cbcec34f2e5a1147bf` |
+| `increment-3-interface-rebuild.patch` | + `module-interface.cc` | `7df4b5eaa76e67963a0886b8a188414fc850ebb40741f2cbcec34f2e5a1147bf` |
+| `increment-4-imported-enum-values.patch` | + `signature-facts.{h,cc}`, `body-checker.cc`, `marker-proof.cc`, `compiler-session.cc`, enum fixtures, `tests/CMakeLists.txt` | `54c5c87a5cb0173db97bfa7b36544467d3656c534228f22811685c9e378d16fc` |
 
 The increments are cumulative: increment 2 contains increment 1, increment 3
-contains increment 2. They are kept because each one is the smallest state that
-flipped one wall, and because the wall descriptors in section 2 were measured at
-those exact states.
+contains increment 2, and increment 4 contains increment 3. They are kept because
+each one is the smallest state that flipped one wall, and because the wall
+descriptors in sections 2 and 4.2 were measured at those exact states.
 
 ## 6. Probes
 
@@ -201,6 +300,9 @@ whose `path` is `src/main.zom`; run `zomc compile --check --manifest-path
 | return | same import + `fn make() -> Ordering { return 0; }` + `fn entry() -> i64 { return 0; }` |
 | call | same import + `fn pick(o: Ordering) -> i64 { return 0; }` + `fn entry() -> i64 { let o: Ordering = Ordering::Less; return pick(o); }` |
 | enum value | same import + `fn entry() -> i64 { let o: Ordering = Ordering::Less; return 0; }` |
+| foreign enum match | same import + `fn classify(o: Ordering) -> i32 { match (o) { when Ordering.Less => return 41; when Ordering.Equal => return 42; when Ordering.Greater => return 7; } }` + `fn entry() -> i32 { return classify(Ordering::Equal); }`; `zomc run` must exit 42 |
+| foreign exhaustiveness | the same match with the `Greater` arm removed; `--check` must report ZOM4022 naming the missing variant |
+| explicit local discriminants | `enum Color { Red = 10, Green = 20, Blue = 30 }` + `fn classify(c: Color) -> i32 { match (c) { when Color.Red => return 1; when Color.Green => return 42; when Color.Blue => return 3; } }` + `fn entry() -> i32 { return classify(Color::Green); }`; `zomc run` must exit 42, not the source-index fall-through 3 |
 | user module | `[lib]` crate `app`, `src/lib.zom` = `import app::child::{Kind};` + `fn pick(k: Kind) -> i64 { return 0; }`, `src/child.zom` = `module child;` + `export enum Kind { Small, Large }` |
 
 The user-module probe is the regression fixture in

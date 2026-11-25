@@ -61,6 +61,13 @@ slice into its own independent full closeout.
    working tree is clean, a new session/context with continuity carried by the
    memory notes is faster than an unbounded single session whose history makes
    every code lookup a re-grep.
+6. **Attribute a wall only after a local twin probe.** When a probe on the new
+   axis — a cross-module reference, a new type origin, an imported capability —
+   drains or crashes, run the same source with the local equivalent before
+   claiming the new axis caused it. A local twin that fails identically proves
+   the wall belongs to a different rail, and an unchanged local twin doubles as
+   the fail-closed control. Mis-attribution costs a rebuild cycle and, worse,
+   puts a pre-existing gap in the delivery report as new work.
 
 ---
 
@@ -392,3 +399,38 @@ residual is acceptable. The quadratic coefficient (1.60 ms per declaration
 squared) and the intercept (2.69 s) are pinned by the guard bound above. Reopen
 this work when a real module enters the 100-or-more-declaration range, or when
 the debug encode-miss counter grows substantially for real sources.
+
+### 2026-11 — cross-module enum discriminants
+
+**Gate cost.** Seven incremental sanitizer builds (the fact-struct header change
+rebuilt ~190 targets each time, roughly 3 minutes per build), two full `ctest`
+runs at 326 tests / 18.1 minutes each, one failing parity check, one parity
+record, and one parity re-check at 1214 sources each. The two `ctest` runs were
+the mid-change and final passes of the same tree; only the final one counts as
+evidence.
+
+**E6 — incident descriptors by debugger, not by brute force.** The standalone
+fingerprint decoder did not finish a single lookup within 120 seconds. A gdb
+breakpoint on `BoundedIncidentSet::add` printing `domainValue`, `phaseValue`,
+`kindValue`, and `producerValue` resolves one incident in well under a minute and
+does not depend on a side script staying in sync with the registry. Use the
+breakpoint first; treat the brute-force decoder as a fallback.
+
+**E7 — a contract header change is a wide rebuild.** `signature-facts.h` is
+included across the checker and driver, so every edit to the new
+`EnumVariantDiscriminant` record rebuilt the graph. Four rebuilds were spent on
+the same end state because consumer edits and the contract edit were interleaved.
+Batch the contract edit with all consumer edits, then rebuild once, then probe.
+
+**C5 — two "cross-module walls" were pre-existing local walls.** An unread
+enum-typed binding as a function's only local, and a match whose scrutinee is a
+local expression, both fail identically for a local enum and for an imported one.
+Each was first read as a cross-module capability gap, and each cost a probe,
+a fixture rewrite, and a rebuild cycle. The local-twin probe (rule 2.6) settles
+the attribution in one run.
+
+**D5 — duplicated imported-definition collection.** The requester's imported
+definition list was built twice inside `checkSources` with identical dedup loops,
+and the checked-facts verifier authorized only the lookup surface. Both sites now
+call one helper over the lookup and support surfaces, so a later change to either
+surface cannot leave the producer and the verifier disagreeing.
