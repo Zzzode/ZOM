@@ -202,6 +202,14 @@ zc::Maybe<const signature::SemanticSignature&> findSignature(
   for (const auto& candidate : input.supportDefinitions) {
     if (candidate.definition == definition) { return candidate; }
   }
+  // A definition this module does not own is a verified import: its nominal
+  // shape and field records live in the requester-scoped imported view, which
+  // is the only authority for a foreign definition.
+  if (input.importedSignatures != nullptr) {
+    auto imported = input.importedSignatures->lookupDefinition(definition);
+    if (imported != zc::none) { return imported; }
+    return input.importedSignatures->supportDefinition(definition);
+  }
   return zc::none;
 }
 
@@ -508,10 +516,21 @@ VerifiedBorrowInterfaceSurface VerifiedBorrowInterfaceSurface::clone() const {
 }
 
 BorrowInterfaceBuildResult BorrowInterfaceBuilder::build(const BorrowInterfaceBuildInput& input) {
+  // A supplied imported view must be the exact requester capability whose
+  // revision the caller sealed into the input; anything else would let the
+  // classifier read another module's signatures.
+  const bool importedViewMismatch =
+      input.importedSignatures != nullptr &&
+      (input.importedSignatures->semanticContext() != input.semanticContext ||
+       input.importedSignatures->requester() != input.module ||
+       input.importedSignatures->contextFingerprint().digest() !=
+           input.contextFingerprint.digest() ||
+       input.importedSignatures->revision().digest() !=
+           input.importedSignatureViewRevision.digest());
   if (!input.semanticContext.isValid() || !input.module.belongsTo(input.semanticContext) ||
       input.identities.semanticContext() != input.semanticContext ||
       input.identities.module(input.module) == zc::none ||
-      input.semanticTypes.context() != input.semanticContext) {
+      input.semanticTypes.context() != input.semanticContext || importedViewMismatch) {
     zc::Vector<signature::CheckerVerificationFailure> failures;
     failures.add(signature::CheckerVerificationFailure(checkerFailure(
         input, signature::CheckerInvariantKind::InputReceiptMismatch, zc::none, zc::none, 0)));

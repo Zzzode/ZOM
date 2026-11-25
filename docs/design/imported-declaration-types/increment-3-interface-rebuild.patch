@@ -1,0 +1,252 @@
+diff --git a/compiler/checker/borrow/borrow-interface.cc b/compiler/checker/borrow/borrow-interface.cc
+index e08f695cf..d6912273a 100644
+--- a/compiler/checker/borrow/borrow-interface.cc
++++ b/compiler/checker/borrow/borrow-interface.cc
+@@ -202,6 +202,14 @@ zc::Maybe<const signature::SemanticSignature&> findSignature(
+   for (const auto& candidate : input.supportDefinitions) {
+     if (candidate.definition == definition) { return candidate; }
+   }
++  // A definition this module does not own is a verified import: its nominal
++  // shape and field records live in the requester-scoped imported view, which
++  // is the only authority for a foreign definition.
++  if (input.importedSignatures != nullptr) {
++    auto imported = input.importedSignatures->lookupDefinition(definition);
++    if (imported != zc::none) { return imported; }
++    return input.importedSignatures->supportDefinition(definition);
++  }
+   return zc::none;
+ }
+ 
+@@ -508,10 +516,21 @@ VerifiedBorrowInterfaceSurface VerifiedBorrowInterfaceSurface::clone() const {
+ }
+ 
+ BorrowInterfaceBuildResult BorrowInterfaceBuilder::build(const BorrowInterfaceBuildInput& input) {
++  // A supplied imported view must be the exact requester capability whose
++  // revision the caller sealed into the input; anything else would let the
++  // classifier read another module's signatures.
++  const bool importedViewMismatch =
++      input.importedSignatures != nullptr &&
++      (input.importedSignatures->semanticContext() != input.semanticContext ||
++       input.importedSignatures->requester() != input.module ||
++       input.importedSignatures->contextFingerprint().digest() !=
++           input.contextFingerprint.digest() ||
++       input.importedSignatures->revision().digest() !=
++           input.importedSignatureViewRevision.digest());
+   if (!input.semanticContext.isValid() || !input.module.belongsTo(input.semanticContext) ||
+       input.identities.semanticContext() != input.semanticContext ||
+       input.identities.module(input.module) == zc::none ||
+-      input.semanticTypes.context() != input.semanticContext) {
++      input.semanticTypes.context() != input.semanticContext || importedViewMismatch) {
+     zc::Vector<signature::CheckerVerificationFailure> failures;
+     failures.add(signature::CheckerVerificationFailure(checkerFailure(
+         input, signature::CheckerInvariantKind::InputReceiptMismatch, zc::none, zc::none, 0)));
+diff --git a/compiler/checker/borrow/borrow-interface.h b/compiler/checker/borrow/borrow-interface.h
+index 7c9a3bfa4..bd07b1d7b 100644
+--- a/compiler/checker/borrow/borrow-interface.h
++++ b/compiler/checker/borrow/borrow-interface.h
+@@ -5,18 +5,18 @@
+ 
+ #pragma once
+ 
+-#include "zc/core/array.h"
+-#include "zc/core/common.h"
+-#include "zc/core/memory.h"
+-#include "zc/core/one-of.h"
+-#include "zc/core/vector.h"
+ #include "compiler/checker/checker-identity-authority.h"
+ #include "compiler/checker/facts/cross-module-facts.h"
+ #include "compiler/checker/facts/signature-facts.h"
++#include "compiler/identity/crypto/sha256.h"
+ #include "compiler/identity/key/definition-key.h"
+ #include "compiler/identity/semantic/context-fingerprint.h"
+-#include "compiler/identity/crypto/sha256.h"
+ #include "compiler/type/semantic-type-store.h"
++#include "zc/core/array.h"
++#include "zc/core/common.h"
++#include "zc/core/memory.h"
++#include "zc/core/one-of.h"
++#include "zc/core/vector.h"
+ 
+ namespace zomlang::compiler::checker::borrow {
+ 
+@@ -153,6 +153,16 @@ struct BorrowInterfaceBuildInput final {
+   zc::ArrayPtr<const signature::SemanticSignature> supportDefinitions;
+   const CheckerIdentityAuthority& identities;
+   const type::SemanticTypeStore& semanticTypes;
++  /// \brief Requester-scoped imported signature view of this module's
++  /// dependencies.
++  ///
++  /// A signature may name a type imported from another module, and the borrowed
++  /// shape of that nominal lives in the verified imported view rather than in
++  /// this module's own signature records. Null means the caller has no view (the
++  /// core discovery phase and standalone fixtures), so a foreign nominal stays
++  /// missing exactly as before; non-null must be the view whose revision is
++  /// `importedSignatureViewRevision`.
++  const cross_module::ImportedSignatureView* importedSignatures = nullptr;
+ };
+ 
+ using BorrowInterfaceBuildResult =
+diff --git a/compiler/checker/facts/signature-facts.cc b/compiler/checker/facts/signature-facts.cc
+index 19c095bb7..18d3c6abd 100644
+--- a/compiler/checker/facts/signature-facts.cc
++++ b/compiler/checker/facts/signature-facts.cc
+@@ -1494,14 +1494,7 @@ private:
+     if (!tree.contains(segments) || segments.size == 0) { return; }
+     const auto firstName = tree.identList(segments)[0];
+     if (!tree.contains(firstName)) { return; }
+-    if (namesTaskHandle(node)) {
+-      ZC_IF_SOME(failure,
+-                 signatureSourceFailure(SignatureSourceDiagnostic::ConcurrencySemanticsUnavailable,
+-                                        boundModule, node, node)) {
+-        sink.add(zc::mv(failure));
+-      }
+-      return;
+-    }
++    if (rejectTaskHandleInSignature(node)) { return; }
+     auto failure = signatureSourceFailure(SignatureSourceDiagnostic::TypeNameUnresolved,
+                                           boundModule, node, node);
+     if (failure == zc::none) { return; }
+@@ -1514,6 +1507,25 @@ private:
+     }
+   }
+ 
++  /// \brief Emit ZOM4095 when a signature position names the task handle, and
++  /// report whether it did.
++  ///
++  /// The i64-only task slice admits the handle only in the positions the
++  /// spawn/join rail produces, so a signature that spells it must be declined
++  /// as unavailable rather than resolved as an ordinary nominal type. Every
++  /// position that can reach the name runs this gate before resolution, which
++  /// is what keeps an imported `Task<i64>` out of the general import rail
++  /// below.
++  bool rejectTaskHandleInSignature(ast::NodeId node) {
++    if (!namesTaskHandle(node)) { return false; }
++    ZC_IF_SOME(failure,
++               signatureSourceFailure(SignatureSourceDiagnostic::ConcurrencySemanticsUnavailable,
++                                      boundModule, node, node)) {
++      sink.add(zc::mv(failure));
++    }
++    return true;
++  }
++
+   /// \brief True when `node` instantiates the task handle the core intrinsic
+   /// introduced.
+   ///
+@@ -1685,6 +1697,51 @@ private:
+       }
+       result = definition.identity;
+     }
++    if (result != zc::none) return result;
++    return resolvedImportedDefinition(node);
++  }
++
++  /// \brief Resolve a bare relative single-segment type path through this
++  /// module's verified import bindings.
++  ///
++  /// The binder records node bindings only inside detached declaration and
++  /// member bodies, so a callable signature header has no node binding for an
++  /// imported type name and no local definition to fall back to. The import
++  /// binding is then the only authority, and it is consulted under the same
++  /// terms the task-handle rail established: the name must be introduced by a
++  /// single Type-namespace import, its canonical target must be a definition,
++  /// and the requester's verified imported view must authorize that binding.
++  /// Anything else stays unresolved and reports ZOM4120 through the caller.
++  zc::Maybe<identity::DefId> resolvedImportedDefinition(ast::NodeId node) const {
++    if (importedSignatures == nullptr) return zc::none;
++    const auto& tree = boundModule.tree();
++    const auto& syntax = tree.node(node);
++    const ast::IdentList segments{syntax.payload.words[ast::kModulePathSegmentsFirstWord],
++                                  syntax.payload.words[ast::kModulePathSegmentsSizeWord]};
++    if (!tree.contains(segments) || segments.size != 1) return zc::none;
++    const auto name = tree.ident(tree.identList(segments)[0]);
++    zc::Maybe<identity::DefId> result;
++    for (const auto& fact : boundModule.resolvedImports()) {
++      if (fact.binding.localNamespace() != identity::DefinitionNamespace::Type ||
++          fact.binding.localName().text() != name) {
++        continue;
++      }
++      if (!fact.canonicalTarget.value().is<binder::DefinitionBindingTarget>()) continue;
++      // An import the requester's verified imported view does not authorize
++      // cannot name the type, so it is skipped rather than trusted.
++      if (importedSignatures->authorization(
++              binder::BindingTarget::semanticImport(fact.binding.clone())) == zc::none) {
++        continue;
++      }
++      const auto definition =
++          fact.canonicalTarget.value().get<binder::DefinitionBindingTarget>().definition;
++      // Two imports cannot share one local name, but a resolved inventory that
++      // shows two distinct targets for the name is ambiguous, not a winner.
++      ZC_IF_SOME(existing, result) {
++        if (existing != definition) return zc::none;
++      }
++      result = definition;
++    }
+     return result;
+   }
+ 
+@@ -1760,6 +1817,10 @@ private:
+                       TypeKeyPattern::interfaceSelf(interface));
+       }
+     }
++    // The task-handle capability gate runs before resolution: once an imported
++    // name resolves, the handle would otherwise be admitted as an ordinary
++    // nominal type instead of being declined as unavailable.
++    if (rejectTaskHandleInSignature(node)) return zc::none;
+     auto resolved = resolvedTarget(path);
+     if (resolved == zc::none) {
+       ZC_IF_SOME(parameter, resolvedCurrentGenericParameter(path)) {
+@@ -3085,8 +3146,18 @@ zc::Maybe<SourceCallableParametersBuildResult> buildCallableParameters(
+   }
+ 
+   zc::Vector<SignatureSourceFailureRef> listFailures;
++  // The task handle is a capability gate in every signature position, not only
++  // in returns and fields: the i64-only task slice admits the handle only where
++  // the spawn/join rail produces it, so a parameter that names it must be
++  // declined as a concurrency gap rather than admitted as an ordinary nominal.
++  zc::Maybe<identity::SemanticTypeId> parameterTaskHandleType;
++  if (input.intrinsicRoleRegistry != nullptr) {
++    parameterTaskHandleType =
++        input.intrinsicRoleRegistry->handleTypeOf(ast::CoreIntrinsicRole::TaskSpawn);
++  }
+   SourceTypeBuilder typeBuilder(input.boundModule, input.identities, input.semanticTypes,
+-                                genericParameters, listFailures, contextualInterface);
++                                genericParameters, listFailures, contextualInterface,
++                                parameterTaskHandleType, input.importedSignatures);
+   zc::Vector<ParameterSignature> parameters(entries.size());
+   for (const auto& entry : entries) {
+     if (!tree.contains(entry.node) ||
+diff --git a/compiler/driver/interface/module-interface.cc b/compiler/driver/interface/module-interface.cc
+index 5477d1537..30c47c810 100644
+--- a/compiler/driver/interface/module-interface.cc
++++ b/compiler/driver/interface/module-interface.cc
+@@ -1687,7 +1687,7 @@ ModuleInterfaceBuildResult ModuleInterfaceVerifier::build(ModuleInterfaceBuildIn
+           input.boundModule.semanticContext(), fingerprint, module, input.signatureFacts.revision(),
+           input.importedSignatures.revision(), input.signatureFacts.signatures(),
+           zc::ArrayPtr<const checker::signature::SemanticSignature>(), input.identities,
+-          input.semanticTypes});
++          input.semanticTypes, &input.importedSignatures});
+   if (!rebuiltBorrowSurface.is<checker::borrow::VerifiedBorrowInterfaceSurface>() ||
+       rebuiltBorrowSurface.get<checker::borrow::VerifiedBorrowInterfaceSurface>()
+               .revision()
+diff --git a/compiler/driver/session/compiler-session.cc b/compiler/driver/session/compiler-session.cc
+index 7f323e129..5922775be 100644
+--- a/compiler/driver/session/compiler-session.cc
++++ b/compiler/driver/session/compiler-session.cc
+@@ -3078,7 +3078,7 @@ bool CompilerSession::checkSources() {
+                   impl->contextBrand, fingerprint, boundView.module(), signatures.revision(),
+                   importedView.revision(), signatures.signatures(),
+                   zc::ArrayPtr<const checker::signature::SemanticSignature>(),
+-                  retainedCheckerAuthority, *impl->semanticTypeStore});
++                  retainedCheckerAuthority, *impl->semanticTypeStore, &importedView});
+           if (borrowResult.is<checker::borrow::BorrowInterfaceSourceRejected>()) {
+             if (!impl->collectSemanticDiagnostics(
+                     checker::borrow::projectBorrowSignatureFailures(
+@@ -3279,7 +3279,7 @@ bool CompilerSession::checkSources() {
+                   impl->contextBrand, fingerprint, boundView.module(), signatures.revision(),
+                   importedView.revision(), signatures.signatures(),
+                   zc::ArrayPtr<const checker::signature::SemanticSignature>(),
+-                  retainedCheckerAuthority, *impl->semanticTypeStore});
++                  retainedCheckerAuthority, *impl->semanticTypeStore, &importedView});
+           if (borrowResult.is<checker::borrow::BorrowInterfaceSourceRejected>()) {
+             if (!impl->collectSemanticDiagnostics(
+                     checker::borrow::projectBorrowSignatureFailures(

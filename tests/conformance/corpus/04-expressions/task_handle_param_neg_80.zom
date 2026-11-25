@@ -1,7 +1,8 @@
-// RFC 0060 handle transport: only return and aggregate field positions name a
-// concurrency gap. A handle annotation in a parameter position keeps the
-// ordinary unresolved-name diagnostic (ZOM4120), so this fixture pins the
-// position discrimination.
+// RFC 0060 handle transport: the task handle is a Move-self nominal type that
+// no signature position can carry yet. A handle annotation in a parameter, an
+// aggregate field, or a return type is reported as a concurrency-semantics gap
+// (ZOM4095) instead of an unresolved name, even though the handle is reached
+// only through an import.
 import core::task::{Task};
 
 fn take(task: Task<i64>) -> i64 {

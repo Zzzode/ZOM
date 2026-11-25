@@ -1687,7 +1687,7 @@ ModuleInterfaceBuildResult ModuleInterfaceVerifier::build(ModuleInterfaceBuildIn
           input.boundModule.semanticContext(), fingerprint, module, input.signatureFacts.revision(),
           input.importedSignatures.revision(), input.signatureFacts.signatures(),
           zc::ArrayPtr<const checker::signature::SemanticSignature>(), input.identities,
-          input.semanticTypes});
+          input.semanticTypes, &input.importedSignatures});
   if (!rebuiltBorrowSurface.is<checker::borrow::VerifiedBorrowInterfaceSurface>() ||
       rebuiltBorrowSurface.get<checker::borrow::VerifiedBorrowInterfaceSurface>()
               .revision()

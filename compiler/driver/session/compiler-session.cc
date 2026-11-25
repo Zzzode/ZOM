@@ -3078,7 +3078,7 @@ bool CompilerSession::checkSources() {
                   impl->contextBrand, fingerprint, boundView.module(), signatures.revision(),
                   importedView.revision(), signatures.signatures(),
                   zc::ArrayPtr<const checker::signature::SemanticSignature>(),
-                  retainedCheckerAuthority, *impl->semanticTypeStore});
+                  retainedCheckerAuthority, *impl->semanticTypeStore, &importedView});
           if (borrowResult.is<checker::borrow::BorrowInterfaceSourceRejected>()) {
             if (!impl->collectSemanticDiagnostics(
                     checker::borrow::projectBorrowSignatureFailures(
@@ -3279,7 +3279,7 @@ bool CompilerSession::checkSources() {
                   impl->contextBrand, fingerprint, boundView.module(), signatures.revision(),
                   importedView.revision(), signatures.signatures(),
                   zc::ArrayPtr<const checker::signature::SemanticSignature>(),
-                  retainedCheckerAuthority, *impl->semanticTypeStore});
+                  retainedCheckerAuthority, *impl->semanticTypeStore, &importedView});
           if (borrowResult.is<checker::borrow::BorrowInterfaceSourceRejected>()) {
             if (!impl->collectSemanticDiagnostics(
                     checker::borrow::projectBorrowSignatureFailures(

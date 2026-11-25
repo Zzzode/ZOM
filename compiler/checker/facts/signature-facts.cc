@@ -1494,14 +1494,7 @@ private:
     if (!tree.contains(segments) || segments.size == 0) { return; }
     const auto firstName = tree.identList(segments)[0];
     if (!tree.contains(firstName)) { return; }
-    if (namesTaskHandle(node)) {
-      ZC_IF_SOME(failure,
-                 signatureSourceFailure(SignatureSourceDiagnostic::ConcurrencySemanticsUnavailable,
-                                        boundModule, node, node)) {
-        sink.add(zc::mv(failure));
-      }
-      return;
-    }
+    if (rejectTaskHandleInSignature(node)) { return; }
     auto failure = signatureSourceFailure(SignatureSourceDiagnostic::TypeNameUnresolved,
                                           boundModule, node, node);
     if (failure == zc::none) { return; }
@@ -1512,6 +1505,25 @@ private:
           SignatureSourceArgument(SignatureIdentifierDisplayArg{zc::mv(ZC_ASSERT_NONNULL(name))}));
       sink.add(zc::mv(value));
     }
+  }
+
+  /// \brief Emit ZOM4095 when a signature position names the task handle, and
+  /// report whether it did.
+  ///
+  /// The i64-only task slice admits the handle only in the positions the
+  /// spawn/join rail produces, so a signature that spells it must be declined
+  /// as unavailable rather than resolved as an ordinary nominal type. Every
+  /// position that can reach the name runs this gate before resolution, which
+  /// is what keeps an imported `Task<i64>` out of the general import rail
+  /// below.
+  bool rejectTaskHandleInSignature(ast::NodeId node) {
+    if (!namesTaskHandle(node)) { return false; }
+    ZC_IF_SOME(failure,
+               signatureSourceFailure(SignatureSourceDiagnostic::ConcurrencySemanticsUnavailable,
+                                      boundModule, node, node)) {
+      sink.add(zc::mv(failure));
+    }
+    return true;
   }
 
   /// \brief True when `node` instantiates the task handle the core intrinsic
@@ -1685,6 +1697,51 @@ private:
       }
       result = definition.identity;
     }
+    if (result != zc::none) return result;
+    return resolvedImportedDefinition(node);
+  }
+
+  /// \brief Resolve a bare relative single-segment type path through this
+  /// module's verified import bindings.
+  ///
+  /// The binder records node bindings only inside detached declaration and
+  /// member bodies, so a callable signature header has no node binding for an
+  /// imported type name and no local definition to fall back to. The import
+  /// binding is then the only authority, and it is consulted under the same
+  /// terms the task-handle rail established: the name must be introduced by a
+  /// single Type-namespace import, its canonical target must be a definition,
+  /// and the requester's verified imported view must authorize that binding.
+  /// Anything else stays unresolved and reports ZOM4120 through the caller.
+  zc::Maybe<identity::DefId> resolvedImportedDefinition(ast::NodeId node) const {
+    if (importedSignatures == nullptr) return zc::none;
+    const auto& tree = boundModule.tree();
+    const auto& syntax = tree.node(node);
+    const ast::IdentList segments{syntax.payload.words[ast::kModulePathSegmentsFirstWord],
+                                  syntax.payload.words[ast::kModulePathSegmentsSizeWord]};
+    if (!tree.contains(segments) || segments.size != 1) return zc::none;
+    const auto name = tree.ident(tree.identList(segments)[0]);
+    zc::Maybe<identity::DefId> result;
+    for (const auto& fact : boundModule.resolvedImports()) {
+      if (fact.binding.localNamespace() != identity::DefinitionNamespace::Type ||
+          fact.binding.localName().text() != name) {
+        continue;
+      }
+      if (!fact.canonicalTarget.value().is<binder::DefinitionBindingTarget>()) continue;
+      // An import the requester's verified imported view does not authorize
+      // cannot name the type, so it is skipped rather than trusted.
+      if (importedSignatures->authorization(
+              binder::BindingTarget::semanticImport(fact.binding.clone())) == zc::none) {
+        continue;
+      }
+      const auto definition =
+          fact.canonicalTarget.value().get<binder::DefinitionBindingTarget>().definition;
+      // Two imports cannot share one local name, but a resolved inventory that
+      // shows two distinct targets for the name is ambiguous, not a winner.
+      ZC_IF_SOME(existing, result) {
+        if (existing != definition) return zc::none;
+      }
+      result = definition;
+    }
     return result;
   }
 
@@ -1760,6 +1817,10 @@ private:
                       TypeKeyPattern::interfaceSelf(interface));
       }
     }
+    // The task-handle capability gate runs before resolution: once an imported
+    // name resolves, the handle would otherwise be admitted as an ordinary
+    // nominal type instead of being declined as unavailable.
+    if (rejectTaskHandleInSignature(node)) return zc::none;
     auto resolved = resolvedTarget(path);
     if (resolved == zc::none) {
       ZC_IF_SOME(parameter, resolvedCurrentGenericParameter(path)) {
@@ -3085,8 +3146,18 @@ zc::Maybe<SourceCallableParametersBuildResult> buildCallableParameters(
   }
 
   zc::Vector<SignatureSourceFailureRef> listFailures;
+  // The task handle is a capability gate in every signature position, not only
+  // in returns and fields: the i64-only task slice admits the handle only where
+  // the spawn/join rail produces it, so a parameter that names it must be
+  // declined as a concurrency gap rather than admitted as an ordinary nominal.
+  zc::Maybe<identity::SemanticTypeId> parameterTaskHandleType;
+  if (input.intrinsicRoleRegistry != nullptr) {
+    parameterTaskHandleType =
+        input.intrinsicRoleRegistry->handleTypeOf(ast::CoreIntrinsicRole::TaskSpawn);
+  }
   SourceTypeBuilder typeBuilder(input.boundModule, input.identities, input.semanticTypes,
-                                genericParameters, listFailures, contextualInterface);
+                                genericParameters, listFailures, contextualInterface,
+                                parameterTaskHandleType, input.importedSignatures);
   zc::Vector<ParameterSignature> parameters(entries.size());
   for (const auto& entry : entries) {
     if (!tree.contains(entry.node) ||
