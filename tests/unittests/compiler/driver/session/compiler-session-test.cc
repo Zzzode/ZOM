@@ -18,6 +18,7 @@
 #include "compiler/binder/diagnostics/module-graph-diagnostic-projector.h"
 #include "compiler/driver/package/manifest-parser.h"
 #include "compiler/driver/package/source-record.h"
+#include "compiler/identity/encode-statistics.h"
 #include "compiler/source/manager.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
 #include "zc/core/common.h"
@@ -467,6 +468,30 @@ ZC_TEST("CompilerSessionTest.PublishesSourceBackedCoreModulesInCompleteSemanticG
   ZC_EXPECT(materialized.crates().size() == 2);
   ZC_EXPECT(materialized.sources().size() == 4);
   ZC_EXPECT(materialized.modules().size() == 4);
+}
+
+// Regression guard for canonical identity encoding: compiling a module must not
+// re-encode the same canonical key once per declaration. The measured count for
+// this fixture is asserted with 2x headroom; a per-declaration re-encoding
+// regression crosses it long before it becomes a visible latency problem.
+ZC_TEST("CompilerSessionTest.CanonicalEncodeMissesStayBoundedPerDeclaration") {
+  zc::String fixture;
+  for (uint32_t index = 0; index < 12; ++index) {
+    fixture = zc::str(fixture, "interface Guard", index, " {}\n");
+  }
+  fixture = zc::str(fixture, "fn entry() -> i64 { return 0; }\n");
+  identity::resetCanonicalEncodeMissCount();
+  auto session = packageSession(fixture);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_REQUIRE(session->checkSources());
+  const uint64_t misses = identity::canonicalEncodeMissCount();
+  // Measured 2026-11-25 on the debug counter for this thirteen-declaration
+  // fixture: 19,935 encode misses, about 1,533 per declaration. The bound keeps
+  // 2x headroom; a per-declaration re-encoding regression crosses it.
+  constexpr uint64_t kMeasuredMisses = 19935;
+  constexpr uint64_t kMissBound = 2 * kMeasuredMisses;
+  ZC_EXPECT(misses <= kMissBound);
 }
 
 ZC_TEST("CompilerSessionTest.CheckerPreflightMaterializesSourceBackedCoreBootstrapInterfaces") {

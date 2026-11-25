@@ -16,6 +16,7 @@
 
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
+#include "compiler/identity/encode-statistics.h"
 
 namespace zomlang::compiler::identity {
 namespace {
@@ -393,6 +394,7 @@ void CrateKey::encode(CanonicalEncoder& encoder) const {
 
 zc::ArrayPtr<const uint8_t> CrateKey::encodedBytes() const {
   if (encodedBytesCache == zc::none) {
+    noteCanonicalEncodeMiss();
     CanonicalEncoder encoder;
     encode(encoder);
     encodedBytesCache = encoder.finish();
