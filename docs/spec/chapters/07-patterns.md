@@ -149,6 +149,11 @@ match (event) {
 }
 ```
 
+A qualified variant pattern names the enum and the variant with `.`, as in
+`when Color.Red =>`. The `::` form constructs a variant value (`Color::Red`)
+and is not a pattern spelling: the parser rejects it with `ZOM2112` and names
+the `.` form to use.
+
 ## Admitted Pattern Surface
 
 The parser accepts the full pattern grammar above. The ownership surface
@@ -162,16 +167,16 @@ today:
   statement.
 - **Qualified unit enum patterns** (`when Color.Red =>`) as the two arms of an
   admitted enum `match` statement.
+- **Qualified tuple-variant destructure patterns** (`when Result.Ok(value) =>`)
+  as two arms binding exactly one payload value each on the same enum type, as
+  recorded in [Ch.05 §Admitted match shapes](05-statements.md#admitted-match-shapes).
 - **The bounded match guard** — a single binary expression whose one operand is
   a bare identifier and whose other operand is a scalar literal — on the
   `when true` arm of a bool-with-default `match` statement.
 
 Every other pattern form — identifier patterns in `match` position, tuple,
-array, object, and type patterns, string-literal patterns, and tuple-variant
-destructuring (`when Success(value) =>`) — parses but has no admitted semantic
-contract yet and is rejected with `ZOM4096` (control-flow syntax has no
-admitted semantic contract). Tuple-variant destructuring in particular requires
-aggregate-value infrastructure the pipeline does not have yet; the
-`Result::Ok(41)` construction form is admitted as a dead-erased binding (see
-[Ch.10 §Tuple Variant Construction](10-enumerations.md#tuple-variant-construction)),
-but destructuring a tuple variant in a `match` arm is not.
+array, object, and type patterns, and string-literal patterns — parses but has
+no admitted semantic contract yet and is rejected with `ZOM4096` (control-flow
+syntax has no admitted semantic contract). The `Result::Ok(41)` construction
+form is admitted as a dead-erased binding (see
+[Ch.10 §Tuple Variant Construction](10-enumerations.md#tuple-variant-construction)).

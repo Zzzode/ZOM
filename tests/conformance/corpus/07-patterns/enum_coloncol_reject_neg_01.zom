@@ -1,4 +1,12 @@
-enum Color { Red, Green, Blue }
-match (c) {
-    when Color::Red => { print("red"); }
+enum Color { Red, Green }
+
+fn pick(c: Color) -> i32 {
+    match (c) {
+        when Color::Red => return 1;
+        when Color.Green => return 2;
+    }
+}
+
+fn entry() -> i32 {
+    return pick(Color::Red);
 }
