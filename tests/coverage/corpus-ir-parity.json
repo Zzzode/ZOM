@@ -1,6 +1,6 @@
 {
   "corpusRoot": "tests/conformance/corpus",
-  "count": 1215,
+  "count": 1216,
   "irChannel": true,
   "outputs": {
     "02-lexical/bigint_suffix_neg_01.zom": {
@@ -3370,6 +3370,10 @@
       "hirSha256": "e2c53752de26e601cc6545229e9c813fdfa9b62d315c88e4e0f559f7b3e95cd4",
       "mirSha256": "87cd35a70dfc533aaa5b0e4e453aa66c7732874e0d4738fe7270f122d9d9249a",
       "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    },
+    "07-patterns/enum_pat_overqualified_capability_neg_01.zom": {
+      "exitCode": 1,
+      "sha256": "ea612b17c43bc39a8432d42d1f59a6a1e5fc230be4dbff170ae2e46611ad32aa"
     },
     "07-patterns/enum_pat_period_reject_neg_01.zom": {
       "exitCode": 1,
