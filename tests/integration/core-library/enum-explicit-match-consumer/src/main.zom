@@ -6,9 +6,9 @@ enum Color { Red = 10, Green = 20, Blue = 30 }
 
 fn classify(c: Color) -> i32 {
     match (c) {
-        when Color.Red => return 1;
-        when Color.Green => return 42;
-        when Color.Blue => return 3;
+        when Color::Red => return 1;
+        when Color::Green => return 42;
+        when Color::Blue => return 3;
     }
 }
 

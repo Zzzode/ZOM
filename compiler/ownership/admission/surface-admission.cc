@@ -827,7 +827,7 @@ bool isAdmittedMatchGuard(const ast::Tree& tree, ast::NodeId guard) {
 // Structurally admits a match statement: `match (b) { when true => return
 // <lit>; when false => return <lit>; }` (block-bodied arms are also admitted)
 // or `match (x) { when <int> => return <lit>; default => return <lit>; }` or
-// `match (c) { when Color.Red => return <lit>; ... }` with N (>= 2) enum arms.
+// `match (c) { when Color::Red => return <lit>; ... }` with N (>= 2) enum arms.
 // The scrutinee is a bare identifier (a bool, integer, or enum parameter
 // reference); each arm pattern is a bool literal (one true, one false, no
 // duplicates, or a single literal arm whose uncovered counterpart the checker
@@ -898,9 +898,9 @@ bool isAdmittedMatchStatement(const ast::Tree& tree, ast::NodeId node) {
       if (sawDefault) return false;
       sawDefault = true;
     } else if (tree.node(pattern).kind == ast::SyntaxKind::EnumPattern) {
-      // An enum variant pattern. Unit-variant patterns (e.g., `Color.Red`)
+      // An enum variant pattern. Unit-variant patterns (e.g., `Color::Red`)
       // are admitted when the scrutinee is an enum type. Tuple-variant
-      // patterns (e.g., `Result.Ok(v)`) are admitted when the payload is a
+      // patterns (e.g., `Result::Ok(v)`) are admitted when the payload is a
       // single IdentifierPattern; the variant resolution and type matching
       // are checker decisions. Mixing unit and tuple variants is rejected.
       const uint32_t argsSize = tree.node(pattern).payload.words[ast::kEnumPatternArgsSizeWord];

@@ -1,9 +1,0 @@
-// RUN: ! %zomc compile --dump-ast %corpus/07-patterns/enum_coloncol_reject_neg_01.zom 2>&1 | %FileCheck %s
-
-
-// CHECK-LITERAL: Error [ZOM2112]: enum pattern must use the '.' form (e.g. Color.Red), not '::' qualified
-// CHECK-LITERAL:   --> conformance/enum_coloncol_reject_neg_01.zom:5:14
-// CHECK-LITERAL:   |
-// CHECK-LITERAL: 5 |         when Color::Red => return 1;
-// CHECK-LITERAL:   |              ^
-// CHECK-LITERAL: 1 error generated.

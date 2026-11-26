@@ -1,0 +1,4 @@
+section: "§4.7 EnumPatternColonColonForm"
+covers_rule: "patEnumCall, patEnumBare"
+expected: "ACCEPT"
+notes: []

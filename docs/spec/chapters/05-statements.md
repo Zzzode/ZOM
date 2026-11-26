@@ -253,10 +253,10 @@ literal shapes, and the bound payload for the destructure shape:
 - **Integer scrutinee.** One or more integer literal-pattern arms plus exactly
   one `default =>` arm covering the open integer domain.
 - **Enum scrutinee.** Two qualified unit-variant pattern arms
-  (`when Color.Red =>`, `when Color.Green =>`) on the same enum type.
+  (`when Color::Red =>`, `when Color::Green =>`) on the same enum type.
 - **Enum tuple-variant destructure.** Two or more qualified tuple-variant
   pattern arms on the same enum type, each binding exactly one payload value
-  (`when Result.Ok(value) => { return value; }`); each arm body returns its
+  (`when Result::Ok(value) => { return value; }`); each arm body returns its
   bound payload.
 - **Guard.** A guard is admitted only on the `when true` arm of a
   bool-with-default match, and must be a single binary expression whose one

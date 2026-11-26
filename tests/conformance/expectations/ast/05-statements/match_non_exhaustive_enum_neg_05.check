@@ -22,7 +22,7 @@
 // CHECK-NEXT:       attrs: null
 // CHECK-NEXT:     StatementListItem #23 @6:1..10:2
 // CHECK-NEXT:       item:
-// CHECK-NEXT:         FunctionDecl #22 @6:1..10:2 name="f"
+// CHECK-NEXT:         FunctionDecl #22 @6:1..10:2 name="f" body_form=Block intrinsic_role=None
 // CHECK-NEXT:           params_id:
 // CHECK-NEXT:             FunctionParameterList #11 @6:5..6:16 nparams=1
 // CHECK-NEXT:               params:
@@ -47,17 +47,17 @@
 // CHECK-NEXT:                       scrutinee:
 // CHECK-NEXT:                         IdentExpr #18 @7:12..7:13 name="r"
 // CHECK-NEXT:                       arms:
-// CHECK-NEXT:                         MatchArmStmt #17 @8:9..8:33
+// CHECK-NEXT:                         MatchArmStmt #17 @8:9..8:34
 // CHECK-NEXT:                           pattern:
-// CHECK-NEXT:                             EnumPattern #15 @8:14..8:26
+// CHECK-NEXT:                             EnumPattern #15 @8:14..8:27
 // CHECK-NEXT:                               path:
-// CHECK-NEXT:                                 ModulePath #14 @8:14..8:23 segments=["Result", "Ok"] root=Relative
+// CHECK-NEXT:                                 ModulePath #14 @8:14..8:24 segments=["Result", "Ok"] root=Relative
 // CHECK-NEXT:                               args:
-// CHECK-NEXT:                                 IdentifierPattern #13 @8:24..8:25 name="v"
+// CHECK-NEXT:                                 IdentifierPattern #13 @8:25..8:26 name="v"
 // CHECK-NEXT:                                   ty: null
 // CHECK-NEXT:                           guard: null
 // CHECK-NEXT:                           body:
-// CHECK-NEXT:                             BlockStmt #16 @8:30..8:33
+// CHECK-NEXT:                             BlockStmt #16 @8:31..8:34
 // CHECK-NEXT:                               stmts: []
 // CHECK-NEXT:                   attrs: null
 // CHECK-NEXT:       attrs: null

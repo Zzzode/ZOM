@@ -6,10 +6,10 @@ fn fetch() -> Result {
 
 fn entry(r: Result) -> i32 {
   match r {
-    when Result.Ok(v) => {
+    when Result::Ok(v) => {
       return v;
     }
-    when Result.Err(e) => {
+    when Result::Err(e) => {
       return e;
     }
   }

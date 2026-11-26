@@ -6161,7 +6161,7 @@ ZC_TEST("HIR pipeline lowers a two-variant enum match return") {
   HirPipelineFixture fixture(
       "enum Color { Red, Green }\n"
       "fn matchEnum(c: Color) -> i32 {\n"
-      "  match (c) { when Color.Red => return 41; when Color.Green => return 7; }\n"
+      "  match (c) { when Color::Red => return 41; when Color::Green => return 7; }\n"
       "}"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);

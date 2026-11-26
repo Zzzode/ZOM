@@ -4599,7 +4599,7 @@ ZC_TEST("ParserTest.ParseMatchWithEnumPatternVariants") {
 
   auto bufferId = sourceManager->addMemBufferCopy(
       zc::str("match (result) { when Ok(value) => { return value; } "
-              "when Result.Err() => { return 0; } when is i32 => { return 1; } "
+              "when Result::Err() => { return 0; } when is i32 => { return 1; } "
               "when (value + 1) => { return 2; } }")
           .asBytes(),
       "test.zom");

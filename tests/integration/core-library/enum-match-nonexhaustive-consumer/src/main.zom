@@ -5,8 +5,8 @@ enum Color { Red, Green, Blue }
 
 fn matchEnum(c: Color) -> i32 {
     match (c) {
-        when Color.Red => return 41;
-        when Color.Green => return 7;
+        when Color::Red => return 41;
+        when Color::Green => return 7;
     }
 }
 fn entry() -> i32 { let v = matchEnum(Color::Red); return v; }

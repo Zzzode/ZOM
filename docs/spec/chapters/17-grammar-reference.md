@@ -657,7 +657,7 @@ ArrayPattern ::= '[' PatternList? ']'
 IsPattern ::= 'is' TypeExpression
 ExpressionPattern ::= Expression
 EnumPattern ::= PropertyName TuplePattern
-              | TypeReference '.' PropertyName TuplePattern?
+              | TypeReference '::' PropertyName TuplePattern?
 ```
 
 ## Module System Grammar (Authoritative)

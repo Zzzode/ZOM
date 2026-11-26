@@ -212,7 +212,7 @@ slice.
 | S3 call site | `pick(o)` with an imported argument | ZOM4120 -> ZOM4125 (capability drain at the call) | landed |
 | S4 enum value construction | `let o: Ordering = Ordering::Less;` | internal compiler error -> ZOM4099 -> compiles (`--check` exit 0) | landed |
 | S5 task handle as parameter | `fn take(task: Task<i64>) -> i64` | ZOM4120 -> ZOM4095 (concurrency unavailable) | landed |
-| S6 foreign enum match | `match (o) { when Ordering.Less => ... }` over `core::ordering` | internal compiler error -> compiles and runs (`zomc run` exit 42) | landed |
+| S6 foreign enum match | `match (o) { when Ordering::Less => ... }` over `core::ordering` | internal compiler error -> compiles and runs (`zomc run` exit 42) | landed |
 | S7 foreign exhaustiveness | a match on a foreign enum that omits a variant | silently accepted (empty published list) -> nonexhaustive-match rejection | landed |
 
 S5 is the fail-closed companion of S1: the imported-name rail would otherwise have
@@ -303,9 +303,9 @@ whose `path` is `src/main.zom`; run `zomc compile --check --manifest-path
 | return | same import + `fn make() -> Ordering { return 0; }` + `fn entry() -> i64 { return 0; }` |
 | call | same import + `fn pick(o: Ordering) -> i64 { return 0; }` + `fn entry() -> i64 { let o: Ordering = Ordering::Less; return pick(o); }` |
 | enum value | same import + `fn entry() -> i64 { let o: Ordering = Ordering::Less; return 0; }` |
-| foreign enum match | same import + `fn classify(o: Ordering) -> i32 { match (o) { when Ordering.Less => return 41; when Ordering.Equal => return 42; when Ordering.Greater => return 7; } }` + `fn entry() -> i32 { return classify(Ordering::Equal); }`; `zomc run` must exit 42 |
+| foreign enum match | same import + `fn classify(o: Ordering) -> i32 { match (o) { when Ordering::Less => return 41; when Ordering::Equal => return 42; when Ordering::Greater => return 7; } }` + `fn entry() -> i32 { return classify(Ordering::Equal); }`; `zomc run` must exit 42 |
 | foreign exhaustiveness | the same match with the `Greater` arm removed; `--check` must report ZOM4022 naming the missing variant |
-| explicit local discriminants | `enum Color { Red = 10, Green = 20, Blue = 30 }` + `fn classify(c: Color) -> i32 { match (c) { when Color.Red => return 1; when Color.Green => return 42; when Color.Blue => return 3; } }` + `fn entry() -> i32 { return classify(Color::Green); }`; `zomc run` must exit 42, not the source-index fall-through 3 |
+| explicit local discriminants | `enum Color { Red = 10, Green = 20, Blue = 30 }` + `fn classify(c: Color) -> i32 { match (c) { when Color::Red => return 1; when Color::Green => return 42; when Color::Blue => return 3; } }` + `fn entry() -> i32 { return classify(Color::Green); }`; `zomc run` must exit 42, not the source-index fall-through 3 |
 | user module | `[lib]` crate `app`, `src/lib.zom` = `import app::child::{Kind};` + `fn pick(k: Kind) -> i64 { return 0; }`, `src/child.zom` = `module child;` + `export enum Kind { Small, Large }` |
 
 The user-module probe is the regression fixture in

@@ -3,7 +3,7 @@ enum Color { Red, Green }
 fn pick(c: Color) -> i32 {
     match (c) {
         when Color::Red => return 1;
-        when Color.Green => return 2;
+        when Color::Green => return 2;
     }
 }
 

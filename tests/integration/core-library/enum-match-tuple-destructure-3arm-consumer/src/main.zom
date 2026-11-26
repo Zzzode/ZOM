@@ -7,13 +7,13 @@ enum Tri { A(i32), B(i32), C(i32) }
 
 fn pick(t: Tri) -> i32 {
   match t {
-    when Tri.A(v) => {
+    when Tri::A(v) => {
       return v;
     }
-    when Tri.B(v) => {
+    when Tri::B(v) => {
       return v;
     }
-    when Tri.C(v) => {
+    when Tri::C(v) => {
       return v;
     }
   }
