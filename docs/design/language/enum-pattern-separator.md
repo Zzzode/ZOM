@@ -79,16 +79,30 @@ These are measured today and are not fixed by the separator rule.
    `enumPatternVariantShape` requires exactly two path segments
    (`compiler/checker/body/body-checker.cc`), and the exhaustiveness pre-pass
    converts a missing shape into `MissingRequiredFact` instead of a capability
-   drain. Probe: `when Inner.Color.Red => ...` exits 1 with incident
-   `5e7b22d0` (Checker / Body / MissingRequiredFact). This predates the
-   separator change and is unchanged by it; it becomes easier to reach because
-   `core::ordering::Ordering::Less` now looks like the natural spelling.
-2. **The qualified record-variant pattern has no separator rule.** A brace form
+   drain. Probe: `when Inner::Color::Red => ...` exits 1 with
+
+   ```
+   error: internal compiler error
+   note: phase: checker
+   note: incident: 5e7b22d0356dcf86536294f234ff085e
+   ```
+
+   This predates the separator change. The dot spelling of the same path is now
+   caught earlier, at parse time, by `ZOM2113`; the double-colon spelling reaches
+   the checker. It is easier to reach now because a qualified enum name such as
+   `core::ordering::Ordering::Less` looks like the natural way to write an
+   imported variant.
+2. **The `ZOM2113` hint names only the first path segment.** `{0}` is the token
+   that starts the pattern, so `when Inner.Color.Red =>` suggests `Inner::Red`,
+   dropping `Color`. The hint is exact for the two-segment form, which is the
+   only form the checker resolves today; it is wrong once a multi-segment path
+   can resolve, and it should then name the full prefix.
+3. **The qualified record-variant pattern has no separator rule.** A brace form
    with a type path (`Shape.Rect { w, h }`) parses with either separator and
    then drains as unsupported. RFC 0049 item 3 owns that construct; when it
    lands it must choose one separator, and `::` is the choice consistent with
    this note.
-3. **A root-qualified pattern is unreachable.** `::Color::Red` does not parse,
+4. **A root-qualified pattern is unreachable.** `::Color::Red` does not parse,
    because pattern parsing requires an identifier as the first pattern token.
 
 ## Verification
