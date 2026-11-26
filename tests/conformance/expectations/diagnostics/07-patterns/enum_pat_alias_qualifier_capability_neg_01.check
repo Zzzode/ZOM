@@ -1,0 +1,15 @@
+// RUN: cd %corpus && ! %zomc compile --check 07-patterns/enum_pat_alias_qualifier_capability_neg_01.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// A qualifier that names a type alias is legal source this slice does not
+// resolve. Neither "cannot find the type" nor "no such member" would be true,
+// so the arm is declined as a capability gap at the match statement instead of
+// reaching the missing-fact invariant.
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: incident
+// CHECK-LITERAL: Error [ZOM4099]: this function body uses a construct the compiler cannot generate code for yet
+// CHECK-LITERAL:   --> conformance/07-patterns/enum_pat_alias_qualifier_capability_neg_01.zom:10:5
+// CHECK-LITERAL: 10 |     match (c) {
+// CHECK-LITERAL:    |     ^~~~~~~~~~~
+// CHECK-LITERAL: 1 error generated.

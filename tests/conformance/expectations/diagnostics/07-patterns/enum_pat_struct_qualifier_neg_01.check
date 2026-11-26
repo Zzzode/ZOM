@@ -1,0 +1,15 @@
+// RUN: cd %corpus && ! %zomc compile --check 07-patterns/enum_pat_struct_qualifier_neg_01.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// A qualifier that names a struct carries members but no variants. The arm
+// names a member that does not exist, and the diagnostic says so against the
+// struct type. It must not claim the type cannot be found, and it must not
+// reach the missing-fact invariant.
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: incident
+// CHECK-LITERAL: Error [ZOM4037]: No member named `Red` exists in type conformance::Point
+// CHECK-LITERAL:   --> conformance/07-patterns/enum_pat_struct_qualifier_neg_01.zom:11:14
+// CHECK-LITERAL: 11 |         when Point::Red => { return 1; }
+// CHECK-LITERAL:    |              ^~~~~~~~~~
+// CHECK-LITERAL: 1 error generated.

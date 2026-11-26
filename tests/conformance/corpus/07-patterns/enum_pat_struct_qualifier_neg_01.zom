@@ -1,0 +1,14 @@
+// A pattern qualifier may name a struct. A struct has members but no variants,
+// so the arm names a member that does not exist, and the diagnostic names both
+// the member and the struct type. It must not claim that the type cannot be
+// found, because the type is declared in this file.
+struct Point { x: i32 }
+
+enum Color { Red, Green }
+
+fn pick(c: Color) -> i32 {
+    match (c) {
+        when Point::Red => { return 1; }
+        when Color::Green => { return 2; }
+    }
+}

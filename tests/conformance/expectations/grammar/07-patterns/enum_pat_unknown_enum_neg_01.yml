@@ -1,0 +1,5 @@
+section: "Ch.07 Enum pattern qualification"
+covers_rule: "enumPatternPath, patEnumBare"
+expected: "ACCEPT"
+notes:
+  - "Syntax accepts any qualifier; a qualifier that names no enum is a checker error (ZOM4120), not a parse error."

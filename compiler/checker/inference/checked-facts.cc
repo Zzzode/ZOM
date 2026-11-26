@@ -2869,6 +2869,10 @@ bool validArgumentSchema(const CheckerFailureRef& failure) {
       // Owner locals have no DefId; the offending binding is named by its
       // source identifier.
       return argumentKinds(arguments, Kind::Identifier);
+    case DiagID::TypeNameUnresolved:
+      // The unresolved name has no DefId by definition; the qualifier is named
+      // by its source identifier.
+      return argumentKinds(arguments, Kind::Identifier);
     case DiagID::CannotMutateSharedReceiver:
       // The offending place is the implicit receiver keyword; no display
       // arguments are needed.
@@ -3077,8 +3081,17 @@ bool validDiagnosticProduction(const CheckerFailureRef& failure) {
     case DiagID::CannotDereferenceType:
       return matches(Stage::Body, Producer::Dereference, Class::InvalidOperation, true);
     case DiagID::MemberNotFound:
+      // A member lookup fails either at a call site or while resolving a match
+      // arm's enum pattern; both report the same name-resolution error at the
+      // stage that performed the lookup.
+      return matches(Stage::Body, Producer::Call, Class::InvalidOperation, true) ||
+             matches(Stage::Exhaustiveness, Producer::Exhaustiveness, Class::InvalidOperation,
+                     true);
     case DiagID::MethodCallSemanticsUnavailable:
       return matches(Stage::Body, Producer::Call, Class::InvalidOperation, true);
+    case DiagID::TypeNameUnresolved:
+      return matches(Stage::Exhaustiveness, Producer::Exhaustiveness, Class::InvalidOperation,
+                     true);
     case DiagID::ConcurrencySemanticsUnavailable:
       // RFC 0066 G2b join-once failures originate at a Move-self method call
       // rejected by the AST-structural pre-pass.

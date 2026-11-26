@@ -1,0 +1,91 @@
+// RUN: %zomc compile --dump-ast %corpus/07-patterns/enum_pat_struct_qualifier_neg_01.zom | %FileCheck %s
+
+
+// CHECK: SourceFile #36 @5:1..15:1 file_name="enum_pat_struct_qualifier_neg_01.zom"
+// CHECK-NEXT:   module: null
+// CHECK-NEXT:   statements:
+// CHECK-NEXT:     StatementListItem #5 @5:1..5:24
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         StructDecl #4 @5:1..5:24 name="Point"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #3 @5:14..5:24 nmembers=1
+// CHECK-NEXT:               members:
+// CHECK-NEXT:                 FieldDecl #2 @5:16..5:22 name="x" is_mut=false is_static=false visibility=Default
+// CHECK-NEXT:                   ty:
+// CHECK-NEXT:                     PredefinedTypeExpr #1 @5:19..5:22 kind=I32
+// CHECK-NEXT:                   init: null
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #10 @7:1..7:26
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         EnumDeclaration #9 @7:1..7:26 name="Color"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           variants_id:
+// CHECK-NEXT:             EnumVariantList #8 @7:12..7:26 nvars=2
+// CHECK-NEXT:               variants:
+// CHECK-NEXT:                 UnitVariant #6 @7:14..7:18 name="Red"
+// CHECK-NEXT:                   discriminant: null
+// CHECK-NEXT:                 UnitVariant #7 @7:19..7:24 name="Green"
+// CHECK-NEXT:                   discriminant: null
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #35 @9:1..14:2
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         FunctionDecl #34 @9:1..14:2 name="pick" body_form=Block intrinsic_role=None
+// CHECK-NEXT:           params_id:
+// CHECK-NEXT:             FunctionParameterList #14 @9:8..9:18 nparams=1
+// CHECK-NEXT:               params:
+// CHECK-NEXT:                 FunctionParameterDecl #13 @9:9..9:17 name="c"
+// CHECK-NEXT:                   ty:
+// CHECK-NEXT:                     NamedTypeExpr #12 @9:12..9:17
+// CHECK-NEXT:                       path:
+// CHECK-NEXT:                         ModulePath #11 @9:12..9:17 segments=["Color"] root=Relative
+// CHECK-NEXT:                       args: []
+// CHECK-NEXT:                   default_: null
+// CHECK-NEXT:                   attrs: null
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ret_ty:
+// CHECK-NEXT:             PredefinedTypeExpr #15 @9:22..9:25 kind=I32
+// CHECK-NEXT:           raises_ty: null
+// CHECK-NEXT:           body:
+// CHECK-NEXT:             BlockStmt #33 @9:26..14:2
+// CHECK-NEXT:               stmts:
+// CHECK-NEXT:                 StatementListItem #32 @10:5..13:6
+// CHECK-NEXT:                   item:
+// CHECK-NEXT:                     MatchStmt #31 @10:5..13:6
+// CHECK-NEXT:                       scrutinee:
+// CHECK-NEXT:                         IdentExpr #30 @10:12..10:13 name="c"
+// CHECK-NEXT:                       arms:
+// CHECK-NEXT:                         MatchArmStmt #22 @11:9..11:41
+// CHECK-NEXT:                           pattern:
+// CHECK-NEXT:                             EnumPattern #17 @11:14..11:24
+// CHECK-NEXT:                               path:
+// CHECK-NEXT:                                 ModulePath #16 @11:14..11:24 segments=["Point", "Red"] root=Relative
+// CHECK-NEXT:                               args: []
+// CHECK-NEXT:                           guard: null
+// CHECK-NEXT:                           body:
+// CHECK-NEXT:                             BlockStmt #21 @11:28..11:41
+// CHECK-NEXT:                               stmts:
+// CHECK-NEXT:                                 StatementListItem #20 @11:30..11:39
+// CHECK-NEXT:                                   item:
+// CHECK-NEXT:                                     ReturnStmt #19 @11:30..11:39
+// CHECK-NEXT:                                       value:
+// CHECK-NEXT:                                         IntLiteral #18 @11:37..11:38 base=10 value="1"
+// CHECK-NEXT:                                   attrs: null
+// CHECK-NEXT:                         MatchArmStmt #29 @12:9..12:43
+// CHECK-NEXT:                           pattern:
+// CHECK-NEXT:                             EnumPattern #24 @12:14..12:26
+// CHECK-NEXT:                               path:
+// CHECK-NEXT:                                 ModulePath #23 @12:14..12:26 segments=["Color", "Green"] root=Relative
+// CHECK-NEXT:                               args: []
+// CHECK-NEXT:                           guard: null
+// CHECK-NEXT:                           body:
+// CHECK-NEXT:                             BlockStmt #28 @12:30..12:43
+// CHECK-NEXT:                               stmts:
+// CHECK-NEXT:                                 StatementListItem #27 @12:32..12:41
+// CHECK-NEXT:                                   item:
+// CHECK-NEXT:                                     ReturnStmt #26 @12:32..12:41
+// CHECK-NEXT:                                       value:
+// CHECK-NEXT:                                         IntLiteral #25 @12:39..12:40 base=10 value="2"
+// CHECK-NEXT:                                   attrs: null
+// CHECK-NEXT:                   attrs: null
+// CHECK-NEXT:       attrs: null

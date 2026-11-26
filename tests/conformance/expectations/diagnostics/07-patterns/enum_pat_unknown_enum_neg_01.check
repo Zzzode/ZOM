@@ -1,0 +1,14 @@
+// RUN: cd %corpus && ! %zomc compile --check 07-patterns/enum_pat_unknown_enum_neg_01.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// A pattern qualifier that names no enum is a source error, not a compiler
+// limitation and not an internal fault. The exhaustiveness pre-pass reports the
+// unresolved name at the pattern that wrote it.
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: incident
+// CHECK-LITERAL: Error [ZOM4120]: cannot find type `Nope` in this scope
+// CHECK-LITERAL:   --> conformance/07-patterns/enum_pat_unknown_enum_neg_01.zom:10:14
+// CHECK-LITERAL: 10 |         when Nope::Red => { return 1; }
+// CHECK-LITERAL:    |              ^~~~~~~~~
+// CHECK-LITERAL: 1 error generated.

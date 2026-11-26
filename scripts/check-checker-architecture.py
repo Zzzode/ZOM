@@ -1034,7 +1034,7 @@ def check_diagnostic_registry(files: dict[Path, str], errors: list[str]) -> None
         if severity == "kError" and (
             4001 <= code <= 4055 or 4077 <= code <= 4081 or code == 4103 or code == 4124
             or code == 4125 or code == 4126 or code == 4099 or code == 4095 or code == 4093
-            or 4131 <= code <= 4136 or code == 4157
+            or 4131 <= code <= 4136 or code == 4157 or code == 4120
         ):
             expected_errors.append(("ERROR", name))
         elif code == 4023:

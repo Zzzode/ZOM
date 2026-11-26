@@ -39,6 +39,26 @@ the match statement — `ZOM4099` in a free or trait function, `ZOM4125` inside
 an inherent method — instead of reaching the checker's missing-fact invariant,
 which would surface as an internal compiler error.
 
+A two-segment path whose name does not resolve is a source error, not a
+missing capability, so it is reported as one at the pattern that wrote it:
+
+```zom
+when Nope::Red => { }     // error: cannot find type `Nope` in this scope
+when Color::Blue => { }   // error: No member named `Blue` exists in type conformance::Color
+```
+
+The qualifier resolves the way the resolver resolves every enum name — this
+module's declarations first, then the published nominal signatures of imported
+modules. When nothing in scope carries the name, the arm reports `ZOM4120`. When
+the name resolves to an enum that declares no such variant, or to a struct or
+class, the arm reports `ZOM4037` against that type.
+
+A qualifier this slice cannot analyse is drained as a capability gap instead of
+reported, because neither message would be true: a type alias, a type parameter,
+an interface, and a name that two imported modules both publish. The slice does
+not resolve any of them yet, and the fix a user would write — a qualified path
+such as `core::ordering::Ordering::Less` — is itself drained.
+
 ## Why `::`
 
 The language already gives `.` a specific meaning: projection out of a value or
@@ -82,23 +102,14 @@ fixtures, three unit-test or benchmark sources, and documentation.
 
 These are measured today and are not fixed by the separator rule.
 
-1. **A two-segment enum pattern whose name does not resolve is an internal
-   compiler error.** `when Nope::Red =>` names no enum and `when Color::Blue =>`
-   names no variant of `Color`; both reach the missing-fact invariant in the
-   exhaustiveness pre-pass and surface as incident `5e7b22d0`
-   (Checker / Body / MissingRequiredFact). Legal source should report an
-   unresolved enum or variant as a diagnostic. The over-qualified shape in
-   Current Rule is drained from the same branch; these two are deliberately left
-   on the invariant so one change does not alter two outcomes, and they are the
-   next step.
-2. **The qualified record-variant pattern has no separator rule.** A brace form
+1. **The qualified record-variant pattern has no separator rule.** A brace form
    with a type path (`Shape.Rect { w, h }`) parses with either separator and
    then drains as unsupported. RFC 0049 item 3 owns that construct; when it
    lands it must choose one separator, and `::` is the choice consistent with
    this note.
-3. **A root-qualified pattern is unreachable.** `::Color::Red` does not parse,
+2. **A root-qualified pattern is unreachable.** `::Color::Red` does not parse,
    because pattern parsing requires an identifier as the first pattern token.
-4. **The grammar oracle and the parser disagree on mixed separators.** The
+3. **The grammar oracle and the parser disagree on mixed separators.** The
    parsed path accepts `.` and `::` interchangeably, and the parser rejects any
    enum-shaped path that contains a `.` wherever it appears, so
    `Inner::Color.Red` reports `ZOM2113`. The ANTLR reject alternatives require
@@ -119,6 +130,13 @@ These are measured today and are not fixed by the separator rule.
   pins the over-qualified path: the diagnostics expectation asserts `ZOM4099` at
   the match statement and `CHECK-NOT`s both an internal compiler error and an
   incident fingerprint.
+- `tests/conformance/corpus/07-patterns/enum_pat_unknown_enum_neg_01.zom`,
+  `enum_pat_unknown_variant_neg_01.zom`, and `enum_pat_struct_qualifier_neg_01.zom`
+  pin the reported misses: each diagnostics expectation asserts its code and
+  location, the source line, the caret, and `CHECK-NOT`s both an internal
+  compiler error and an incident fingerprint.
+- `tests/conformance/corpus/07-patterns/enum_pat_alias_qualifier_capability_neg_01.zom`
+  pins the capability path a qualifier takes when this slice cannot analyse it.
 - The remaining corpus and integration fixtures that spelled the dot form were
   respelled; the native exit codes they assert (42, 41, 40) and the reject cases
   are unchanged.

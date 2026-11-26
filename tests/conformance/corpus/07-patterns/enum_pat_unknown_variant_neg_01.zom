@@ -1,0 +1,13 @@
+// A pattern member names a variant of the enum its qualifier resolved to. When
+// the enum declares no such variant, the arm names nothing the scrutinee can
+// match against, and the exhaustiveness pre-pass reports the missing member
+// (ZOM4037) against the enum type. The arm must never reach the missing-fact
+// invariant, which would surface as an internal compiler error.
+enum Color { Red, Green }
+
+fn pick(c: Color) -> i32 {
+    match (c) {
+        when Color::Blue => { return 1; }
+        when Color::Green => { return 2; }
+    }
+}

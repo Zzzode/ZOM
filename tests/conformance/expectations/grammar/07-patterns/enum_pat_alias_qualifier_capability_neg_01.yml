@@ -1,0 +1,5 @@
+section: "Ch.07 Enum pattern qualification"
+covers_rule: "enumPatternPath, patEnumBare"
+expected: "ACCEPT"
+notes:
+  - "Syntax accepts an alias as a qualifier; resolving it through the alias is a body-slice capability gap (ZOM4099), not a parse error."

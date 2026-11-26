@@ -2158,6 +2158,39 @@ struct EnumVariantValueShape final {
   zc::Vector<identity::SemanticTypeId> payload;
 };
 
+/// \brief Interns the closed nominal type of a resolved enum definition.
+///
+/// Returns none when the semantic type store cannot canonicalize the nominal
+/// type, which leaves every caller on the checker invariant.
+zc::Maybe<identity::SemanticTypeId> internEnumNominalType(const BodyCheckingInput& input,
+                                                          identity::DefId enumDefinition) {
+  auto admitted = input.semanticTypes.canonicalizeClosed(
+      type::semantic::TypeData(type::semantic::NominalTypeData{enumDefinition, {}}));
+  if (!admitted.is<type::semantic::CanonicalTypeData>()) return zc::none;
+  auto interned =
+      input.semanticTypes.intern(zc::mv(admitted).get<type::semantic::CanonicalTypeData>());
+  if (!interned.is<type::SemanticTypeInterned>()) return zc::none;
+  return zc::Maybe<identity::SemanticTypeId>(interned.get<type::SemanticTypeInterned>().id);
+}
+
+/// \brief Finds a struct or class declaration this module that carries \p name.
+///
+/// Both kinds have members but no variants, so a variant path qualified by one
+/// of them names a member that does not exist. Every other declaration kind is
+/// left to the caller, because a type alias, a type parameter, or an interface
+/// can carry a variant path a later slice will resolve.
+zc::Maybe<identity::DefId> nonEnumMemberOwner(const BodyCheckingInput& input, zc::StringPtr name) {
+  for (const auto& definition : input.boundModule.definitions().definitions()) {
+    const auto kind = definition.record.kind();
+    if (kind != identity::DefinitionKind::Struct && kind != identity::DefinitionKind::Class) {
+      continue;
+    }
+    if (definition.record.name() != name) continue;
+    return zc::Maybe<identity::DefId>(definition.definition);
+  }
+  return zc::none;
+}
+
 /// \brief Resolves a qualified enum variant access `Enum::Variant`. The base
 /// identifier must resolve to an enum definition and the member must name a
 /// unit variant (empty payload) of that enum. The enum type is interned as a
@@ -2258,17 +2291,50 @@ zc::Maybe<EnumVariantValueShape> enumVariantValueShape(const BodyCheckingInput& 
   if (discriminantValue == zc::none) return zc::none;
   uint64_t discriminant = 0;
   ZC_IF_SOME(value, discriminantValue) { discriminant = value; }
-  auto admitted = input.semanticTypes.canonicalizeClosed(
-      type::semantic::TypeData(type::semantic::NominalTypeData{enumDefId, {}}));
-  if (!admitted.is<type::semantic::CanonicalTypeData>()) return zc::none;
-  auto interned =
-      input.semanticTypes.intern(zc::mv(admitted).get<type::semantic::CanonicalTypeData>());
-  if (!interned.is<type::SemanticTypeInterned>()) return zc::none;
-  return EnumVariantValueShape{
-      interned.get<type::SemanticTypeInterned>().id, ZC_ASSERT_NONNULL(variant), discriminant, {}};
+  ZC_IF_SOME(enumType, internEnumNominalType(input, enumDefId)) {
+    return EnumVariantValueShape{enumType, ZC_ASSERT_NONNULL(variant), discriminant, {}};
+  }
+  return zc::none;
 }
 
-/// \brief Resolves an enum variant pattern `Enum.Variant` in a match arm.
+/// \brief Why an enum pattern did not resolve to a variant shape.
+///
+/// The resolver has many ways not to produce a shape. Three of them describe
+/// the source and are reported, one is drained as a capability gap, and the
+/// rest mean the resolved facts disagree with each other and stay on the
+/// checker invariant.
+enum class EnumPatternMiss : uint8_t {
+  kContract = 0,
+  /// Nothing in scope carries the qualifier's name.
+  kUnknownQualifier = 1,
+  /// The qualifier names a declaration with members but no variants, or names
+  /// an enum that declares no such variant.
+  kUnknownMember = 2,
+  /// The qualifier names a declaration this slice cannot analyse - a type
+  /// alias, a type parameter, an imported non-enum nominal. Neither "cannot
+  /// find" nor "no such member" states anything true about it.
+  kNonEnumQualifier = 3,
+  /// The qualifier names more than one enum. The user fixes this by writing a
+  /// qualified path, which the slice does not resolve yet, so it is a
+  /// capability gap rather than an error the arm can describe.
+  kAmbiguousQualifier = 4
+};
+
+/// \brief Outcome of resolving an enum variant pattern against checked facts.
+///
+/// `shape` is present exactly when the pattern names a variant the body slice
+/// can lower. Otherwise `miss` says why. For the reported misses `name` carries
+/// the offending source name and `enumType` the type it was looked up in: the
+/// qualifier alone for `kUnknownQualifier`, the member plus the type for
+/// `kUnknownMember`.
+struct EnumPatternResolution final {
+  zc::Maybe<EnumVariantValueShape> shape;
+  EnumPatternMiss miss = EnumPatternMiss::kContract;
+  zc::Maybe<identity::SemanticIdentifier> name;
+  zc::Maybe<identity::SemanticTypeId> enumType;
+};
+
+/// \brief Resolves an enum variant pattern `Enum::Variant` in a match arm.
 ///
 /// The ModulePath must have exactly two segments: the enum name and the
 /// variant name. The binder produces no node binding for those segments, so the
@@ -2278,28 +2344,38 @@ zc::Maybe<EnumVariantValueShape> enumVariantValueShape(const BodyCheckingInput& 
 /// discriminant is the value the declaring module published with that
 /// variant's signature: the written literal when declared, otherwise its
 /// zero-based source index.
-zc::Maybe<EnumVariantValueShape> enumPatternVariantShape(const BodyCheckingInput& input,
-                                                         ast::NodeId patternNode) {
+EnumPatternResolution resolveEnumPatternVariant(const BodyCheckingInput& input,
+                                                ast::NodeId patternNode) {
+  EnumPatternResolution resolution;
   const auto& tree = input.boundModule.tree();
   if (!tree.contains(patternNode) || tree.node(patternNode).kind != ast::SyntaxKind::EnumPattern) {
-    return zc::none;
+    return resolution;
   }
   const ast::NodeId path(tree.node(patternNode).payload.words[ast::kEnumPatternPathWord]);
   if (!tree.contains(path) || tree.node(path).kind != ast::SyntaxKind::ModulePath) {
-    return zc::none;
+    return resolution;
   }
   const ast::IdentList segments{tree.node(path).payload.words[ast::kModulePathSegmentsFirstWord],
                                 tree.node(path).payload.words[ast::kModulePathSegmentsSizeWord]};
-  if (!tree.contains(segments) || segments.size != 2) { return zc::none; }
+  if (!tree.contains(segments) || segments.size != 2) { return resolution; }
   const auto segmentIds = tree.identList(segments);
   const auto enumName = tree.ident(segmentIds[0]);
   const auto variantName = tree.ident(segmentIds[1]);
   zc::Maybe<identity::DefId> enumDefId;
+  // Set when the qualifier names a declaration that is not an enum, which tells
+  // the miss apart from a name that appears nowhere.
+  bool qualifierNamedByOtherDeclaration = false;
   bool enumIsLocal = true;
   for (const auto& definition : input.boundModule.definitions().definitions()) {
-    if (definition.record.kind() != identity::DefinitionKind::Enum) continue;
     if (definition.record.name() != enumName) continue;
-    if (enumDefId != zc::none) return zc::none;
+    if (definition.record.kind() != identity::DefinitionKind::Enum) {
+      qualifierNamedByOtherDeclaration = true;
+      continue;
+    }
+    if (enumDefId != zc::none) {
+      resolution.miss = EnumPatternMiss::kAmbiguousQualifier;
+      return resolution;
+    }
     enumDefId = definition.definition;
   }
   if (enumDefId == zc::none) {
@@ -2312,19 +2388,58 @@ zc::Maybe<EnumVariantValueShape> enumPatternVariantShape(const BodyCheckingInput
       for (const auto& signature : module.lookupDefinitions()) {
         if (!signature.payload.variant().is<signature::NominalSignature>()) continue;
         auto record = input.identities.definition(signature.definition);
-        if (record == zc::none) return zc::none;
+        if (record == zc::none) return resolution;
         bool matches = false;
         ZC_IF_SOME(entry, record) {
-          matches = entry.record().kind() == identity::DefinitionKind::Enum &&
-                    entry.record().name() == enumName;
+          matches = entry.record().name() == enumName;
+          // Only an enum of that name is a candidate for the variant lookup; a
+          // nominal of another kind only proves the name exists.
+          qualifierNamedByOtherDeclaration =
+              qualifierNamedByOtherDeclaration ||
+              (matches && entry.record().kind() != identity::DefinitionKind::Enum);
         }
         if (!matches) continue;
-        if (enumDefId != zc::none) return zc::none;
+        if (ZC_ASSERT_NONNULL(record).record().kind() != identity::DefinitionKind::Enum) continue;
+        if (enumDefId != zc::none) {
+          resolution.miss = EnumPatternMiss::kAmbiguousQualifier;
+          return resolution;
+        }
         enumDefId = signature.definition;
       }
     }
   }
-  if (enumDefId == zc::none) return zc::none;
+  if (enumDefId == zc::none) {
+    // A qualifier that names a struct or class has members but no variants, so
+    // the arm names a member that does not exist and the diagnostic can state
+    // that precisely. Any other declaration kind may legitimately carry the
+    // variant path a later slice resolves, so it is a capability gap: claiming
+    // the name is unknown would be false.
+    if (qualifierNamedByOtherDeclaration) {
+      ZC_IF_SOME(memberOwner, nonEnumMemberOwner(input, enumName)) {
+        ZC_IF_SOME(enumType, internEnumNominalType(input, memberOwner)) {
+          auto name = identity::SemanticIdentifier::fromSource(variantName);
+          ZC_IF_SOME(offending, name) {
+            resolution.miss = EnumPatternMiss::kUnknownMember;
+            resolution.name = zc::Maybe<identity::SemanticIdentifier>(zc::mv(offending));
+            resolution.enumType = zc::Maybe<identity::SemanticTypeId>(enumType);
+            return resolution;
+          }
+        }
+      }
+      // Either the qualifier names a kind this slice cannot analyse, or the
+      // member-owner type does not intern. Both are declined, not faulted.
+      resolution.miss = EnumPatternMiss::kNonEnumQualifier;
+      return resolution;
+    }
+    // Nothing in scope carries the name, so the qualifier is a source error the
+    // user can fix rather than a disagreement between resolved facts.
+    auto name = identity::SemanticIdentifier::fromSource(enumName);
+    ZC_IF_SOME(offending, name) {
+      resolution.miss = EnumPatternMiss::kUnknownQualifier;
+      resolution.name = zc::Maybe<identity::SemanticIdentifier>(zc::mv(offending));
+    }
+    return resolution;
+  }
   // Find the variant by name in the enum's nominal signature. The variants
   // list is sorted by canonical digest, so the discriminant for a unit
   // variant without an explicit discriminant is its source declaration order,
@@ -2335,33 +2450,46 @@ zc::Maybe<EnumVariantValueShape> enumPatternVariantShape(const BodyCheckingInput
         !signature.payload.variant().is<signature::NominalSignature>()) {
       continue;
     }
-    if (nominalSignature != zc::none) return zc::none;
+    if (nominalSignature != zc::none) return resolution;
     nominalSignature = signature.payload.variant().get<signature::NominalSignature>();
   }
   if (nominalSignature == zc::none) {
     ZC_IF_SOME(imported, importedDefinitionSignature(input, ZC_ASSERT_NONNULL(enumDefId))) {
-      if (!imported.payload.variant().is<signature::NominalSignature>()) return zc::none;
+      if (!imported.payload.variant().is<signature::NominalSignature>()) return resolution;
       nominalSignature = imported.payload.variant().get<signature::NominalSignature>();
     }
   }
-  if (nominalSignature == zc::none) return zc::none;
+  if (nominalSignature == zc::none) return resolution;
   zc::Maybe<identity::DefId> variant;
   uint64_t discriminant = 0;
   ZC_IF_SOME(nominal, nominalSignature) {
     for (const auto candidate : nominal.variants) {
       auto record = input.identities.definition(candidate);
-      if (record == zc::none) return zc::none;
+      if (record == zc::none) return resolution;
       bool matches = false;
       ZC_IF_SOME(entry, record) {
         matches = entry.record().kind() == identity::DefinitionKind::EnumVariant &&
                   entry.record().name() == variantName;
       }
       if (!matches) continue;
-      if (variant != zc::none) return zc::none;
+      if (variant != zc::none) return resolution;
       variant = candidate;
     }
   }
-  if (variant == zc::none) return zc::none;
+  if (variant == zc::none) {
+    // The enum resolved and declares no such variant. Naming the member and the
+    // enum needs the enum's closed nominal type, so the miss is only a source
+    // error when that type interns; otherwise it stays on the invariant.
+    ZC_IF_SOME(enumType, internEnumNominalType(input, ZC_ASSERT_NONNULL(enumDefId))) {
+      auto name = identity::SemanticIdentifier::fromSource(variantName);
+      ZC_IF_SOME(offending, name) {
+        resolution.miss = EnumPatternMiss::kUnknownMember;
+        resolution.name = zc::Maybe<identity::SemanticIdentifier>(zc::mv(offending));
+        resolution.enumType = zc::Maybe<identity::SemanticTypeId>(enumType);
+      }
+    }
+    return resolution;
+  }
   // A local enum resolves the source-order discriminant from its AST node. A
   // foreign enum takes the value its declaring module published with the
   // variant's signature, which the tail below reads.
@@ -2369,15 +2497,15 @@ zc::Maybe<EnumVariantValueShape> enumPatternVariantShape(const BodyCheckingInput
     for (const auto& definition : input.boundModule.definitions().definitions()) {
       if (definition.definition != ZC_ASSERT_NONNULL(enumDefId)) continue;
       const auto& enumNode = tree.node(definition.node);
-      if (enumNode.kind != ast::SyntaxKind::EnumDeclaration) return zc::none;
+      if (enumNode.kind != ast::SyntaxKind::EnumDeclaration) return resolution;
       const ast::NodeId variantListId(enumNode.payload.words[ast::kEnumDeclarationVariantsIdWord]);
-      if (!tree.contains(variantListId)) return zc::none;
+      if (!tree.contains(variantListId)) return resolution;
       const auto& variantList = tree.node(variantListId);
-      if (variantList.kind != ast::SyntaxKind::EnumVariantList) return zc::none;
+      if (variantList.kind != ast::SyntaxKind::EnumVariantList) return resolution;
       const ast::NodeList variantNodes{
           variantList.payload.words[ast::kEnumVariantListVariantsFirstWord],
           variantList.payload.words[ast::kEnumVariantListVariantsSizeWord]};
-      if (!tree.contains(variantNodes)) return zc::none;
+      if (!tree.contains(variantNodes)) return resolution;
       bool found = false;
       for (size_t sourceIndex = 0; sourceIndex < variantNodes.size; ++sourceIndex) {
         const ast::NodeId variantNodeId = tree.list(variantNodes)[sourceIndex];
@@ -2394,7 +2522,7 @@ zc::Maybe<EnumVariantValueShape> enumPatternVariantShape(const BodyCheckingInput
         found = true;
         break;
       }
-      if (!found) return zc::none;
+      if (!found) return resolution;
       break;
     }
   }
@@ -2416,29 +2544,26 @@ zc::Maybe<EnumVariantValueShape> enumPatternVariantShape(const BodyCheckingInput
       continue;
     }
     if (!takeVariantSignature(signature.payload.variant().get<signature::EnumVariantSignature>())) {
-      return zc::none;
+      return resolution;
     }
     discriminantResolved = true;
   }
   if (!discriminantResolved) {
     ZC_IF_SOME(imported, importedDefinitionSignature(input, ZC_ASSERT_NONNULL(variant))) {
-      if (!imported.payload.variant().is<signature::EnumVariantSignature>()) return zc::none;
+      if (!imported.payload.variant().is<signature::EnumVariantSignature>()) return resolution;
       if (!takeVariantSignature(
               imported.payload.variant().get<signature::EnumVariantSignature>())) {
-        return zc::none;
+        return resolution;
       }
       discriminantResolved = true;
     }
   }
-  if (!discriminantResolved) return zc::none;
-  auto admitted = input.semanticTypes.canonicalizeClosed(
-      type::semantic::TypeData(type::semantic::NominalTypeData{ZC_ASSERT_NONNULL(enumDefId), {}}));
-  if (!admitted.is<type::semantic::CanonicalTypeData>()) return zc::none;
-  auto interned =
-      input.semanticTypes.intern(zc::mv(admitted).get<type::semantic::CanonicalTypeData>());
-  if (!interned.is<type::SemanticTypeInterned>()) return zc::none;
-  return EnumVariantValueShape{interned.get<type::SemanticTypeInterned>().id,
-                               ZC_ASSERT_NONNULL(variant), discriminant, zc::mv(payload)};
+  if (!discriminantResolved) return resolution;
+  ZC_IF_SOME(enumType, internEnumNominalType(input, ZC_ASSERT_NONNULL(enumDefId))) {
+    resolution.shape =
+        EnumVariantValueShape{enumType, ZC_ASSERT_NONNULL(variant), discriminant, zc::mv(payload)};
+  }
+  return resolution;
 }
 
 /// \brief True when an `EnumPattern` names its variant through a path longer
@@ -8912,6 +9037,49 @@ checked::CheckedFactsSourceRejected rejectCannotMutateImmutableVariable(
                                              zc::Vector<checked::FrozenRecoveryLedger>()};
 }
 
+// ZOM4120 / ZOM4037: an enum pattern names nothing that exists. An unknown
+// qualifier is an unresolved type name; an unknown member is a member lookup
+// against the enum the qualifier resolved to, so it names both the member and
+// the enum. Both are reported at the exhaustiveness stage because that is where
+// the arm pattern was resolved, and both point at the pattern that named it,
+// matching the checked-facts projector contract (Identifier for the qualifier,
+// Identifier and Type for the member).
+checked::CheckedFactsSourceRejected rejectEnumPatternName(const BodyProductionSite& site,
+                                                          uint32_t ownerPreorder,
+                                                          const EnumPatternResolution& resolution,
+                                                          ast::NodeId patternNode,
+                                                          identity::SourceSpan patternSpan) {
+  zc::Vector<checked::CheckerDisplayArgument> arguments;
+  ZC_IF_SOME(name, resolution.name) {
+    arguments.add(checked::CheckerDisplayArgument(checked::IdentifierDisplayArg{name.clone()}));
+    if (resolution.miss == EnumPatternMiss::kUnknownMember) {
+      ZC_IF_SOME(enumType, resolution.enumType) {
+        zc::Maybe<identity::SemanticIdentifier> noAlias;
+        arguments.add(
+            checked::CheckerDisplayArgument(checked::TypeDisplayArg{enumType, zc::mv(noAlias)}));
+      }
+    }
+  }
+  const auto diagnostic = resolution.miss == EnumPatternMiss::kUnknownQualifier
+                              ? checked::CheckerErrorId::TypeNameUnresolved()
+                              : checked::CheckerErrorId::MemberNotFound();
+  zc::Vector<checked::CheckerNoteRef> notes;
+  zc::Maybe<checked::TypeErrorId> noRecovery;
+  zc::Vector<checked::CheckerFailureRef> failures;
+  failures.add(checked::CheckerFailureRef{
+      diagnostic, checked::CheckerDiagnosticStage::Exhaustiveness, patternNode, zc::mv(patternSpan),
+      zc::mv(arguments), zc::mv(notes), checked::CheckerDiagnosticProducer::Exhaustiveness,
+      checked::CheckerRecoveryPolicy(
+          checked::CreateRootRecoveryPolicy{checked::CheckerRecoveryClass::InvalidOperation, true}),
+      checked::CheckerEmitterOrdinal{
+          static_cast<uint8_t>(checked::CheckerDiagnosticStage::Exhaustiveness), ownerPreorder,
+          site.key.schemaPreorder, 0},
+      zc::mv(noRecovery)});
+  return checked::CheckedFactsSourceRejected{zc::mv(failures),
+                                             zc::Vector<checked::CheckerAdvisoryRef>(),
+                                             zc::Vector<checked::FrozenRecoveryLedger>()};
+}
+
 /// \brief Rejects the bounded conditional-local-write diamond's definite
 /// assignment violations in one batch: ZOM4024 for every extra immutable write
 /// on an arm path, and ZOM4093 (with a ZOM4094 note at the binding) for the
@@ -12110,9 +12278,8 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
       const uint32_t argsSize =
           input.boundModule.tree().node(pattern).payload.words[ast::kEnumPatternArgsSizeWord];
       if (argsSize == 0) continue;
-      auto shape = enumPatternVariantShape(input, pattern);
-      if (shape == zc::none) continue;
-      ZC_IF_SOME(value, shape) {
+      auto resolution = resolveEnumPatternVariant(input, pattern);
+      ZC_IF_SOME(value, resolution.shape) {
         if (value.payload.size() != argsSize) continue;
         const ast::NodeList args{
             input.boundModule.tree().node(pattern).payload.words[ast::kEnumPatternArgsFirstWord],
@@ -16109,15 +16276,34 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
             input.boundModule.tree().node(pattern).kind != ast::SyntaxKind::EnumPattern) {
           continue;
         }
-        auto shape = enumPatternVariantShape(input, pattern);
-        if (shape == zc::none) {
+        auto resolution = resolveEnumPatternVariant(input, pattern);
+        if (resolution.shape == zc::none) {
+          // A qualifier or member that names nothing is a source error the user
+          // can fix, so it is reported as a name-resolution diagnostic at the
+          // stage that performed the lookup instead of reaching the
+          // missing-fact invariant.
+          if (resolution.miss == EnumPatternMiss::kUnknownQualifier ||
+              resolution.miss == EnumPatternMiss::kUnknownMember) {
+            ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, pattern)) {
+              ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
+                auto patternSpan = input.boundModule.parsedModule().spanFor(
+                    input.boundModule.tree().node(pattern).range);
+                if (patternSpan == zc::none) { patternSpan = site.key.sourceSpan.clone(); }
+                return attachRecoveryLedger(
+                    rejectEnumPatternName(site, ownerOrdinal, resolution, pattern,
+                                          zc::mv(ZC_ASSERT_NONNULL(patternSpan))),
+                    input, factStoreBrands);
+              }
+            }
+          }
           // A qualified path of three or more segments is legal source the
-          // variant resolver cannot name. Drain the owning definition as
-          // ZOM4125 inside an inherent method or ZOM4099 otherwise, before the
-          // missing-fact invariant turns it into an internal compiler error. A
-          // two-segment path whose name does not resolve keeps the invariant,
-          // and a site with no resolvable owner keeps it too.
-          if (enumPatternPathIsOverQualified(input.boundModule.tree(), pattern)) {
+          // variant resolver cannot name, and a wrong name with no resolvable
+          // body owner cannot carry a diagnostic. Drain both as a capability
+          // gap: ZOM4125 inside an inherent method, ZOM4099 otherwise. Every
+          // other miss is a disagreement between resolved facts and stays on
+          // the missing-fact invariant.
+          const bool sourceError = resolution.miss != EnumPatternMiss::kContract;
+          if (sourceError || enumPatternPathIsOverQualified(input.boundModule.tree(), pattern)) {
             ZC_IF_SOME(drained, drainUnsupportedBodyConstruct(site, input, factStoreBrands)) {
               return zc::mv(drained);
             }
@@ -16127,7 +16313,7 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
                                  site.key.sourceSpan.clone(),
                                  factPath(CheckedFactGroup::Exhaustiveness));
         }
-        ZC_IF_SOME(value, shape) {
+        ZC_IF_SOME(value, resolution.shape) {
           // Produce the NodeType fact on the EnumPattern node so the HIR
           // builder and verifier can validate the comparison operand types.
           nodeTypes.add(checked::NodeTypeMap::Entry{pattern, value.enumType, zc::Array<uint8_t>()});
@@ -16208,7 +16394,7 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
       }
       if (scrutineeSignature == zc::none) {
         // A foreign enum's variant list is part of its published signature, the
-        // same record `enumPatternVariantShape` resolved the arm patterns from.
+        // same record `resolveEnumPatternVariant` resolved the arm patterns from.
         ZC_IF_SOME(imported, importedDefinitionSignature(input, ZC_ASSERT_NONNULL(enumDef))) {
           if (!imported.payload.variant().is<signature::NominalSignature>()) {
             return rejectInvariant(signature::CheckerInvariantKind::InvalidFact, module,

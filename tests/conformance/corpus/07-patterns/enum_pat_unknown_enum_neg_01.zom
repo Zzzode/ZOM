@@ -1,0 +1,13 @@
+// A pattern qualifier names an enum. When no declaration and no imported
+// nominal signature carries that name, the arm names nothing the scrutinee can
+// match against, and the exhaustiveness pre-pass reports an unresolved type
+// name (ZOM4120). The arm must never reach the missing-fact invariant, which
+// would surface as an internal compiler error.
+enum Color { Red, Green }
+
+fn pick(c: Color) -> i32 {
+    match (c) {
+        when Nope::Red => { return 1; }
+        when Color::Green => { return 2; }
+    }
+}
