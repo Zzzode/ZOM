@@ -2441,6 +2441,25 @@ zc::Maybe<EnumVariantValueShape> enumPatternVariantShape(const BodyCheckingInput
                                ZC_ASSERT_NONNULL(variant), discriminant, zc::mv(payload)};
 }
 
+/// \brief True when an `EnumPattern` names its variant through a path longer
+/// than the two segments (`Enum::Variant`) the variant resolver accepts.
+///
+/// The parser accepts any number of qualified segments, so `Inner::Color::Red`
+/// is legal source the resolver cannot name. Separating that shape from a
+/// two-segment path that failed to resolve keeps an unresolved or ambiguous
+/// name on the missing-fact invariant while the over-qualified shape becomes a
+/// capability gap.
+bool enumPatternPathIsOverQualified(const ast::Tree& tree, ast::NodeId patternNode) {
+  if (!tree.contains(patternNode) || tree.node(patternNode).kind != ast::SyntaxKind::EnumPattern) {
+    return false;
+  }
+  const ast::NodeId path(tree.node(patternNode).payload.words[ast::kEnumPatternPathWord]);
+  if (!tree.contains(path) || tree.node(path).kind != ast::SyntaxKind::ModulePath) { return false; }
+  const ast::IdentList segments{tree.node(path).payload.words[ast::kModulePathSegmentsFirstWord],
+                                tree.node(path).payload.words[ast::kModulePathSegmentsSizeWord]};
+  return tree.contains(segments) && segments.size > 2;
+}
+
 /// \brief Shape of an enum tuple-variant construction such as `Result::Ok(41)`.
 /// The enum definition is the resolved enum; the enum type is its nominal
 /// type; the variant is the resolved tuple-variant definition; the
@@ -16092,6 +16111,17 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
         }
         auto shape = enumPatternVariantShape(input, pattern);
         if (shape == zc::none) {
+          // A qualified path of three or more segments is legal source the
+          // variant resolver cannot name. Drain the owning definition as
+          // ZOM4125 inside an inherent method or ZOM4099 otherwise, before the
+          // missing-fact invariant turns it into an internal compiler error. A
+          // two-segment path whose name does not resolve keeps the invariant,
+          // and a site with no resolvable owner keeps it too.
+          if (enumPatternPathIsOverQualified(input.boundModule.tree(), pattern)) {
+            ZC_IF_SOME(drained, drainUnsupportedBodyConstruct(site, input, factStoreBrands)) {
+              return zc::mv(drained);
+            }
+          }
           return rejectInvariant(signature::CheckerInvariantKind::MissingRequiredFact, module,
                                  site.key.schemaPreorder, zc::none, pattern,
                                  site.key.sourceSpan.clone(),

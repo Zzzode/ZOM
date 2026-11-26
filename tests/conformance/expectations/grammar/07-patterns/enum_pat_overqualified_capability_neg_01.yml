@@ -1,0 +1,5 @@
+section: "Ch.07 Enum pattern qualification"
+covers_rule: "enumPatternPath, patEnumBare"
+expected: "ACCEPT"
+notes:
+  - "Syntax accepts a path of any length; the checker declines the over-qualified shape as a capability gap (ZOM4099)."

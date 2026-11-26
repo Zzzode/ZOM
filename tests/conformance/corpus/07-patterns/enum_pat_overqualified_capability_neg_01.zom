@@ -1,0 +1,12 @@
+// A qualified enum pattern path longer than `Enum::Variant` is legal source the
+// checker cannot resolve. It must be reported as a capability gap rather than
+// reaching the missing-fact invariant, which surfaces as an internal compiler
+// error. Syntax is accepted; the body slice declines the shape.
+enum Color { Red, Green }
+
+fn pick(c: Color) -> i32 {
+    match (c) {
+        when Inner::Color::Red => { return 1; }
+        when Inner::Color::Green => { return 2; }
+    }
+}

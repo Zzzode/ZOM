@@ -1,0 +1,14 @@
+// RUN: cd %corpus && ! %zomc compile --check 07-patterns/enum_pat_overqualified_capability_neg_01.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// A qualified enum pattern path longer than `Enum::Variant` is legal source the
+// variant resolver cannot name. The body slice declines it as a capability gap
+// at the match statement, and the run must not surface an internal compiler
+// error or an incident fingerprint.
+
+// CHECK-LITERAL: Error [ZOM4099]: this function body uses a construct the compiler cannot generate code for yet
+// CHECK-LITERAL:   --> conformance/07-patterns/enum_pat_overqualified_capability_neg_01.zom:8:5
+// CHECK-LITERAL: 8 |     match (c) {
+// CHECK-LITERAL: 1 error generated.
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: incident
