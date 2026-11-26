@@ -5,7 +5,7 @@ enum Result {
 
 fn f(r: Result) -> unit {
     match (r) {
-        when Result.Ok(v) => { }
-        when Result.Err(e) => { }
+        when Result::Ok(v) => { }
+        when Result::Err(e) => { }
     }
 }

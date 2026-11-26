@@ -1,0 +1,4 @@
+section: "§4.7 EnumPatternPeriodRejection"
+covers_rule: "patEnumPeriod"
+expected: "REJECT"
+notes: []

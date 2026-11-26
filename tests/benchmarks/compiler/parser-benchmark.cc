@@ -96,10 +96,10 @@ fn sum(values: [i32]) -> i32 {
 
 fn handle(message: Message) -> unit {
   match (message) {
-    when Message.Quit(code) => { }
-    when Message.Move(value) => { }
-    when Message.Write(text) => { }
-    when Message.ChangeColor(red, green, blue) => { }
+    when Message::Quit(code) => { }
+    when Message::Move(value) => { }
+    when Message::Write(text) => { }
+    when Message::ChangeColor(red, green, blue) => { }
   }
 }
 

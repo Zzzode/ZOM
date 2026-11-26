@@ -26,40 +26,40 @@
 // CHECK-NEXT:           scrutinee:
 // CHECK-NEXT:             IdentExpr #38 @2:8..2:13 name="value"
 // CHECK-NEXT:           arms:
-// CHECK-NEXT:             MatchArmStmt #23 @3:5..3:62
+// CHECK-NEXT:             MatchArmStmt #23 @3:5..3:63
 // CHECK-NEXT:               pattern:
-// CHECK-NEXT:                 EnumPattern #16 @3:10..3:45
+// CHECK-NEXT:                 EnumPattern #16 @3:10..3:46
 // CHECK-NEXT:                   path:
-// CHECK-NEXT:                     ModulePath #15 @3:10..3:20 segments=["Shape", "Pair"] root=Relative
+// CHECK-NEXT:                     ModulePath #15 @3:10..3:21 segments=["Shape", "Pair"] root=Relative
 // CHECK-NEXT:                   args:
-// CHECK-NEXT:                     TuplePattern #10 @3:21..3:27
+// CHECK-NEXT:                     TuplePattern #10 @3:22..3:28
 // CHECK-NEXT:                       pats:
-// CHECK-NEXT:                         IdentifierPattern #8 @3:22..3:23 name="a"
+// CHECK-NEXT:                         IdentifierPattern #8 @3:23..3:24 name="a"
 // CHECK-NEXT:                           ty: null
-// CHECK-NEXT:                         IdentifierPattern #9 @3:25..3:26 name="b"
+// CHECK-NEXT:                         IdentifierPattern #9 @3:26..3:27 name="b"
 // CHECK-NEXT:                           ty: null
-// CHECK-NEXT:                     ArrayPattern #14 @3:29..3:44
+// CHECK-NEXT:                     ArrayPattern #14 @3:30..3:45
 // CHECK-NEXT:                       pats:
-// CHECK-NEXT:                         IdentifierPattern #11 @3:30..3:31 name="c"
+// CHECK-NEXT:                         IdentifierPattern #11 @3:31..3:32 name="c"
 // CHECK-NEXT:                           ty: null
-// CHECK-NEXT:                         IdentifierPattern #12 @3:33..3:34 name="d"
+// CHECK-NEXT:                         IdentifierPattern #12 @3:34..3:35 name="d"
 // CHECK-NEXT:                           ty: null
 // CHECK-NEXT:                       rest:
-// CHECK-NEXT:                         RestPattern #13 @3:36..3:43 binding="rest"
+// CHECK-NEXT:                         RestPattern #13 @3:37..3:44 binding="rest"
 // CHECK-NEXT:               guard: null
 // CHECK-NEXT:               body:
-// CHECK-NEXT:                 BlockStmt #22 @3:49..3:62
+// CHECK-NEXT:                 BlockStmt #22 @3:50..3:63
 // CHECK-NEXT:                   stmts:
-// CHECK-NEXT:                     StatementListItem #21 @3:51..3:60
+// CHECK-NEXT:                     StatementListItem #21 @3:52..3:61
 // CHECK-NEXT:                       item:
-// CHECK-NEXT:                         ExpressionStatement #20 @3:51..3:60
+// CHECK-NEXT:                         ExpressionStatement #20 @3:52..3:61
 // CHECK-NEXT:                           expression:
-// CHECK-NEXT:                             CallExpression #19 @3:51..3:59
+// CHECK-NEXT:                             CallExpression #19 @3:52..3:60
 // CHECK-NEXT:                               callee:
-// CHECK-NEXT:                                 IdentExpr #17 @3:51..3:56 name="print"
+// CHECK-NEXT:                                 IdentExpr #17 @3:52..3:57 name="print"
 // CHECK-NEXT:                               type_args: []
 // CHECK-NEXT:                               args:
-// CHECK-NEXT:                                 IdentExpr #18 @3:57..3:58 name="a"
+// CHECK-NEXT:                                 IdentExpr #18 @3:58..3:59 name="a"
 // CHECK-NEXT:                       attrs: null
 // CHECK-NEXT:             MatchArmStmt #37 @4:5..4:59
 // CHECK-NEXT:               pattern:

@@ -6,6 +6,6 @@ match (x) {
   when [a, b] => { return 2; }
   when is i32 => { return 3; }
   when (x + 1) => { return 4; }
-  when Result.Ok(v) => { return v; }
+  when Result::Ok(v) => { return v; }
   default => { return 0; }
 }

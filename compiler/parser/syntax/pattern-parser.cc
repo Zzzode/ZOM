@@ -515,26 +515,33 @@ ast::NodeId Parser::Impl::parsePatternRange(ParserSyntaxFactory& builder, size_t
     return builder.makeArrayPattern(rangeFor(start, end), builder.makeList(pats.asPtr()), rest);
   }
 
-  // Detect enum patterns (e.g., `Some(x)`, `Module.Ok(val)`) by forward-scanning
+  // Detect enum patterns (e.g., `Some(x)`, `Module::Ok(val)`) by forward-scanning
   // to find the identifier path end, then checking for a trailing `(...)`.
   if (kindAt(start) == ast::SyntaxKind::Identifier) {
     const size_t pathEnd = findTypePathEnd(start, end);
-    // A9: an enum pattern names the variant with `.`, while a variant value is
-    // constructed with `::`. The path scanner accepts both separators, so the
-    // `::` spelling is rejected here with the correct form named, and the
-    // pattern recovers as the variant name so the arm still carries a node.
-    for (size_t index = start + 1; index < pathEnd; ++index) {
-      if (kindAt(index) != ast::SyntaxKind::ColonColon) { continue; }
-      if (!shouldSuppressDiagnostic(start)) {
-        diagnosticEngine.report<diagnostics::DiagID::EnumPatternRequiresDotForm>(
-            tokenAt(start).getLocation(), tokenAt(start).getValue(),
-            tokenAt(pathEnd - 1).getValue());
+    const bool enumCallShape =
+        pathEnd > start && pathEnd < end && kindAt(pathEnd) == ast::SyntaxKind::LeftParen &&
+        rangeIsWrapped(pathEnd, end, ast::SyntaxKind::LeftParen, ast::SyntaxKind::RightParen);
+    const bool enumUnitShape = pathEnd > start && pathEnd == end;
+    // A9: an enum pattern names the variant with `::`, the separator the variant
+    // construction form uses. The path scanner accepts both separators, so the
+    // `.` spelling is rejected here with the correct form named, and the pattern
+    // recovers as the variant name so the arm still carries a node. The scan is
+    // scoped to the two enum shapes: a struct pattern's type path
+    // (`Shape.Rect { ... }`) is a different construct with its own rule.
+    if (enumCallShape || enumUnitShape) {
+      for (size_t index = start + 1; index < pathEnd; ++index) {
+        if (kindAt(index) != ast::SyntaxKind::Period) { continue; }
+        if (!shouldSuppressDiagnostic(start)) {
+          diagnosticEngine.report<diagnostics::DiagID::EnumPatternRequiresColonColonForm>(
+              tokenAt(start).getLocation(), tokenAt(start).getValue(),
+              tokenAt(pathEnd - 1).getValue());
+        }
+        return builder.makeIdentifierPattern(rangeFor(start, end),
+                                             internIdent(builder, pathEnd - 1), ast::NodeId());
       }
-      return builder.makeIdentifierPattern(rangeFor(start, end), internIdent(builder, pathEnd - 1),
-                                           ast::NodeId());
     }
-    if (pathEnd > start && pathEnd < end && kindAt(pathEnd) == ast::SyntaxKind::LeftParen &&
-        rangeIsWrapped(pathEnd, end, ast::SyntaxKind::LeftParen, ast::SyntaxKind::RightParen)) {
+    if (enumCallShape) {
       zc::Vector<ast::NodeId> args;
       const size_t listEnd = end - 1;
       TokenCursor cursor = tokenCursorAt(pathEnd + 1);
@@ -551,12 +558,12 @@ ast::NodeId Parser::Impl::parsePatternRange(ParserSyntaxFactory& builder, size_t
       return builder.makeEnumPattern(rangeFor(start, end), makeModulePath(builder, start, pathEnd),
                                      builder.makeList(args.asPtr()));
     }
-    // A unit enum pattern (e.g., `Color.Red`) has a qualified path that
+    // A unit enum pattern (e.g., `Color::Red`) has a qualified path that
     // extends to the end of the pattern range with no trailing `(...)`.
     // A bare identifier (e.g., `value` in `const value = 1`) is a simple
     // identifier pattern, not an enum pattern, so require at least one path
     // separator to distinguish the two.
-    if (pathEnd > start && pathEnd == end) {
+    if (enumUnitShape) {
       bool hasSeparator = false;
       for (size_t i = start + 1; i < pathEnd; ++i) {
         if (isModulePathSeparatorAt(i, pathEnd)) {

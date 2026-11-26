@@ -3365,13 +3365,15 @@
       "exitCode": 1,
       "sha256": "57cd6276518e53a9fd19aeb4b3e47d0bbd84e55db75526e8fc292e1c1e12a759"
     },
-    "07-patterns/enum_coloncol_reject_neg_01.zom": {
-      "exitCode": 1,
-      "sha256": "af8af4feb9242df8cb7ca3fcbba1ed285b3c1063b1bb33ffb407f0d34f4c0f55"
+    "07-patterns/enum_pat_coloncol_pos_01.zom": {
+      "exitCode": 0,
+      "hirSha256": "e2c53752de26e601cc6545229e9c813fdfa9b62d315c88e4e0f559f7b3e95cd4",
+      "mirSha256": "87cd35a70dfc533aaa5b0e4e453aa66c7732874e0d4738fe7270f122d9d9249a",
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
     },
-    "07-patterns/enum_pat_period_pos_01.zom": {
+    "07-patterns/enum_pat_period_reject_neg_01.zom": {
       "exitCode": 1,
-      "sha256": "160c69912f8e1e1dabc862cc0b9613b586a084e23d6aef425132c3f18df89e95"
+      "sha256": "c6f9ea3dd3f22146827c9aa1799ea38abfb8ee25b0b98855573266137486f005"
     },
     "07-patterns/expr_pat_pos_12.zom": {
       "exitCode": 1,
@@ -3411,7 +3413,7 @@
     },
     "07-patterns/pattern_cursor_nested_pos_01.zom": {
       "exitCode": 1,
-      "sha256": "b2f31e85a884dfa929f633403799c0555259ec9384b847d6a0d22a10461df255"
+      "sha256": "e9b16bb2b0585958784a752a9462a75682e8586e4445c35bd5dde2a47da9b13e"
     },
     "07-patterns/rest_ellipsis_only_edge_01.zom": {
       "exitCode": 1,

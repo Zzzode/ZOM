@@ -8,9 +8,9 @@ import core::ordering::{Ordering};
 
 fn classify(o: Ordering) -> i32 {
     match (o) {
-        when Ordering.Less => return 41;
-        when Ordering.Equal => return 42;
-        when Ordering.Greater => return 7;
+        when Ordering::Less => return 41;
+        when Ordering::Equal => return 42;
+        when Ordering::Greater => return 7;
     }
 }
 

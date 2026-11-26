@@ -2,7 +2,7 @@ import core::ordering::{Ordering};
 
 fn classify(o: Ordering) -> i32 {
     match (o) {
-        when Ordering.Less => return 1;
-        when Ordering.Equal => return 2;
+        when Ordering::Less => return 1;
+        when Ordering::Equal => return 2;
     }
 }

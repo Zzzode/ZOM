@@ -218,7 +218,7 @@ bool isCallFormSpawnInnerCall(const ast::Tree& tree, ast::NodeId callNode) {
 // by a standalone pattern fact. The body-checker only produces pattern facts
 // for identifier patterns in variable declarators, so match-arm patterns must
 // not enter the requirement/production inventory at all. Sub-patterns of an
-// EnumPattern (e.g. `v` in `Result.Ok(v)`) are also covered by the arm's
+// EnumPattern (e.g. `v` in `Result::Ok(v)`) are also covered by the arm's
 // exhaustiveness fact, so they are recognized here too.
 bool isMatchArmPattern(const ast::Tree& tree, ast::NodeId node) {
   bool found = false;

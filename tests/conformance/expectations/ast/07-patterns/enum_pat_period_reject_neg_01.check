@@ -1,0 +1,9 @@
+// RUN: ! %zomc compile --dump-ast %corpus/07-patterns/enum_pat_period_reject_neg_01.zom 2>&1 | %FileCheck %s
+
+
+// CHECK-LITERAL: Error [ZOM2113]: enum pattern must use the '::' form (e.g. Result::Err), not '.' qualified
+// CHECK-LITERAL:   --> conformance/enum_pat_period_reject_neg_01.zom:4:10
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 4 |     when Result.Err(msg) => { print(msg); }
+// CHECK-LITERAL:   |          ^
+// CHECK-LITERAL: 1 error generated.

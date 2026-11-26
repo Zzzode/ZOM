@@ -149,10 +149,12 @@ match (event) {
 }
 ```
 
-A qualified variant pattern names the enum and the variant with `.`, as in
-`when Color.Red =>`. The `::` form constructs a variant value (`Color::Red`)
-and is not a pattern spelling: the parser rejects it with `ZOM2112` and names
-the `.` form to use.
+A qualified variant pattern names the enum and the variant with `::`, as in
+`when Color::Red =>`, the same separator the variant construction form uses, so
+a pattern and a construction of the same variant read identically. The `.`
+spelling names a projection elsewhere in the language (member access, and an
+associated type such as `Self.Output`), so it is not a pattern spelling: the
+parser rejects it with `ZOM2113` and names the `::` form to use.
 
 ## Admitted Pattern Surface
 
@@ -165,9 +167,9 @@ today:
   [Ch.05 §Admitted match shapes](05-statements.md#admitted-match-shapes).
 - **The wildcard pattern** as the `default =>` arm of an admitted `match`
   statement.
-- **Qualified unit enum patterns** (`when Color.Red =>`) as the two arms of an
+- **Qualified unit enum patterns** (`when Color::Red =>`) as the two arms of an
   admitted enum `match` statement.
-- **Qualified tuple-variant destructure patterns** (`when Result.Ok(value) =>`)
+- **Qualified tuple-variant destructure patterns** (`when Result::Ok(value) =>`)
   as two or more arms binding exactly one payload value each on the same enum
   type, as recorded in
   [Ch.05 §Admitted match shapes](05-statements.md#admitted-match-shapes).

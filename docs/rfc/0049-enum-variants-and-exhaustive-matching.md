@@ -116,8 +116,8 @@ enum Shape {
 
 fn area(shape: Shape) -> f64 {
     match (shape) {
-        when Shape.Empty => { return 0.0; }
-        when Shape.Circle(r) => { return 3.14159 * r * r; }
+        when Shape::Empty => { return 0.0; }
+        when Shape::Circle(r) => { return 3.14159 * r * r; }
         when Shape.Rect { w, h } => { return f64(w) * f64(h); }
     }
 }
@@ -130,7 +130,7 @@ if let Shape.Rect { w, h } = shape {
     return w;
 }
 
-let Shape.Circle(r) = shape else {
+let Shape::Circle(r) = shape else {
     return 0;
 };
 ```

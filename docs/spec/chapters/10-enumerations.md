@@ -133,9 +133,12 @@ fn handleMessage(message: Message) {
 
 The destructuring forms above (`when Text(content) =>`, `when Click { x, y } =>`)
 parse but have no admitted semantic contract through the ownership surface yet.
-The only admitted enum `match` shape today is two qualified unit-variant
-pattern arms (`when Color.Red =>`, `when Color.Green =>`) on the same enum
-type, as documented in [Ch.05 §Admitted match shapes](05-statements.md#admitted-match-shapes).
-Tuple-variant and struct-variant destructuring are rejected with `ZOM4096`
-(control-flow syntax has no admitted semantic contract) until the
-aggregate-value infrastructure lands.
+The admitted enum `match` shapes today are two qualified unit-variant pattern
+arms (`when Color::Red =>`, `when Color::Green =>`) on the same enum type, and
+two or more qualified tuple-variant destructure arms binding exactly one
+payload value each (`when Result::Ok(value) => { return value; }`), as
+documented in
+[Ch.05 §Admitted match shapes](05-statements.md#admitted-match-shapes).
+Struct-variant destructuring is rejected with `ZOM4096` (control-flow syntax
+has no admitted semantic contract) until the aggregate-value infrastructure
+lands.

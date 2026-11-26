@@ -327,7 +327,7 @@ variants:
 
   - id: 0x04B
     name: EnumPattern
-    doc:  "Enum variant pattern such as Result.Ok(value)"
+    doc:  "Enum variant pattern such as Result::Ok(value)"
     fields:
       - {name: path, type: NodeId, cast: ModulePath}
       - {name: args, type: NodeList, cast: Pattern}

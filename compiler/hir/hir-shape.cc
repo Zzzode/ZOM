@@ -846,10 +846,10 @@ zc::Maybe<FunctionReturnShape> matchReturnShape(const ast::Tree& tree, ast::Node
       if (sawDefault) return zc::none;
       sawDefault = true;
     } else if (tree.node(pattern).kind == ast::SyntaxKind::EnumPattern) {
-      // An enum variant pattern. Unit-variant patterns (e.g., `Color.Red`)
+      // An enum variant pattern. Unit-variant patterns (e.g., `Color::Red`)
       // lower to the equality conditional path; the variant discriminant is
       // read from the checker's literal fact by the builder. Tuple-variant
-      // patterns (e.g., `Result.Ok(v)`) carry payload bindings that require
+      // patterns (e.g., `Result::Ok(v)`) carry payload bindings that require
       // downcast + field extraction; the IdentifierPattern inside the single
       // payload arg is recorded for the builder. Mixing unit and tuple
       // variants in one match is rejected.
