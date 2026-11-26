@@ -91,27 +91,34 @@ These are measured today and are not fixed by the separator rule.
    caught earlier, at parse time, by `ZOM2113`; the double-colon spelling reaches
    the checker. It is easier to reach now because a qualified enum name such as
    `core::ordering::Ordering::Less` looks like the natural way to write an
-   imported variant.
-2. **The `ZOM2113` hint names only the first path segment.** `{0}` is the token
-   that starts the pattern, so `when Inner.Color.Red =>` suggests `Inner::Red`,
-   dropping `Color`. The hint is exact for the two-segment form, which is the
-   only form the checker resolves today; it is wrong once a multi-segment path
-   can resolve, and it should then name the full prefix.
-3. **The qualified record-variant pattern has no separator rule.** A brace form
+   imported variant, and because the `ZOM2113` hint for a multi-segment path now
+   names exactly that spelling. Fixing this belongs to the checker: the
+   exhaustiveness pre-pass must drain the owning definition as a capability gap
+   instead of raising an invariant.
+2. **The qualified record-variant pattern has no separator rule.** A brace form
    with a type path (`Shape.Rect { w, h }`) parses with either separator and
    then drains as unsupported. RFC 0049 item 3 owns that construct; when it
    lands it must choose one separator, and `::` is the choice consistent with
    this note.
-4. **A root-qualified pattern is unreachable.** `::Color::Red` does not parse,
+3. **A root-qualified pattern is unreachable.** `::Color::Red` does not parse,
    because pattern parsing requires an identifier as the first pattern token.
+4. **The grammar oracle and the parser disagree on mixed separators.** The
+   parsed path accepts `.` and `::` interchangeably, and the parser rejects any
+   enum-shaped path that contains a `.` wherever it appears, so
+   `Inner::Color.Red` reports `ZOM2113`. The ANTLR reject alternatives require
+   the first separator to be `.`, so the oracle accepts that spelling. No corpus
+   source uses a mixed path; pinning one would require the grammar to carry a
+   lookahead predicate, which the grammar does not express today.
 
 ## Verification
 
 - `tests/conformance/corpus/07-patterns/enum_pat_coloncol_pos_01.zom` accepts
   both a unit and a tuple variant written with `::`.
 - `tests/conformance/corpus/07-patterns/enum_pat_period_reject_neg_01.zom`
-  mixes one accepted `::` arm with one rejected `.` arm and pins exactly one
-  `ZOM2113`.
+  mixes an accepted `::` arm with two rejected `.` arms, one of them qualified
+  to three segments, and pins the exact `ZOM2113` text for both. Because the
+  two-segment text is identical before and after the corrected hint, the
+  three-segment arm is what makes a regression in the hint building visible.
 - The remaining corpus and integration fixtures that spelled the dot form were
   respelled; the native exit codes they assert (42, 41, 40) and the reject cases
   are unchanged.

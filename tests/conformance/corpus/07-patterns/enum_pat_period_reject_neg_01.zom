@@ -2,4 +2,5 @@ enum Result { Ok(i32), Err(str) }
 match (r) {
     when Result::Ok(v) => { print(v); }
     when Result.Err(msg) => { print(msg); }
+    when Outer.Result.Ok(v) => { print(v); }
 }

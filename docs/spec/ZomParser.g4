@@ -401,10 +401,9 @@ options {
             "variance 'out' not supported on type parameters");
     }
     /** A9-REJECT: enum pattern `.`-qualified form not valid; use `::`. */
-    static boolean rejectEnumPeriod(String path, Object parser) {
+    static boolean rejectEnumPeriod(Object parser) {
         throw new org.antlr.v4.runtime.misc.ParseCancellationException(
-            "enum pattern must use '::' form (e.g. Color::Red), not '.' qualified: "
-            + path);
+            "enum pattern must use '::' form (e.g. Color::Red), not '.' qualified");
     }
 /* Reject compact >> / >>> at a generic parameter declaration boundary. */
 static boolean rejectCompactClose(String token, Object parser) {
@@ -1824,12 +1823,13 @@ pattern
     // patExpression and be accepted. The call form spells the argument list out
     // rather than reusing tupleLiteral, because tupleLiteral requires a comma
     // and a single-payload pattern such as `Result.Ok(v)` would slip past.
-    | path=identifier PERIOD propertyName ( PERIOD propertyName )*
+    | identifier PERIOD propertyName ( PERIOD propertyName )*
       LPAREN pattern ( COMMA pattern )* COMMA? RPAREN
-      { rejectEnumPeriod($path.text, this); }
+      { rejectEnumPeriod(this); }
                                           # patEnumPeriodCall
-    | path=identifier PERIOD propertyName ( PERIOD propertyName )*
-      { rejectEnumPeriod($path.text, this); }
+    | identifier PERIOD propertyName
+      ( PERIOD propertyName )*
+      { rejectEnumPeriod(this); }
                                           # patEnumPeriod
     | LPAREN pattern ( COMMA pattern )* COMMA? RPAREN
       { checkRestPatternLast(_localctx, "tuple", this) }?                                 # patTuple
