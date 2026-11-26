@@ -1,0 +1,5 @@
+section: "Ch.07 Enum pattern qualification"
+covers_rule: "enumPatternPath, patEnumBare"
+expected: "ACCEPT"
+notes:
+  - "Syntax accepts any member name; a member the enum does not declare is a checker error (ZOM4037), not a parse error."

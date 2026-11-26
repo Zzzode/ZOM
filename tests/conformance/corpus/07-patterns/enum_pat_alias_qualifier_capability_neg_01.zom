@@ -1,0 +1,14 @@
+// A pattern qualifier may name a type alias. Aliases are legal source the body
+// slice does not resolve yet, so the arm is declined as a capability gap. It
+// must not claim that the alias cannot be found, and it must not reach the
+// missing-fact invariant, which would surface as an internal compiler error.
+enum Color { Red, Green }
+
+alias MyColor = Color;
+
+fn pick(c: Color) -> i32 {
+    match (c) {
+        when MyColor::Red => { return 1; }
+        when Color::Green => { return 2; }
+    }
+}

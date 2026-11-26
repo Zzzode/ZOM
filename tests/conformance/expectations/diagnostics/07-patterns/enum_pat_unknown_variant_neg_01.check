@@ -1,0 +1,14 @@
+// RUN: cd %corpus && ! %zomc compile --check 07-patterns/enum_pat_unknown_variant_neg_01.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// A pattern member the enum does not declare is a source error, not a compiler
+// limitation and not an internal fault. The diagnostic names both the member
+// and the enum it was looked up in, at the pattern that wrote it.
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: incident
+// CHECK-LITERAL: Error [ZOM4037]: No member named `Blue` exists in type conformance::Color
+// CHECK-LITERAL:   --> conformance/07-patterns/enum_pat_unknown_variant_neg_01.zom:10:14
+// CHECK-LITERAL: 10 |         when Color::Blue => { return 1; }
+// CHECK-LITERAL:    |              ^~~~~~~~~~~
+// CHECK-LITERAL: 1 error generated.

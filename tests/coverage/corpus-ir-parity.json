@@ -1,6 +1,6 @@
 {
   "corpusRoot": "tests/conformance/corpus",
-  "count": 1216,
+  "count": 1220,
   "irChannel": true,
   "outputs": {
     "02-lexical/bigint_suffix_neg_01.zom": {
@@ -3365,6 +3365,10 @@
       "exitCode": 1,
       "sha256": "57cd6276518e53a9fd19aeb4b3e47d0bbd84e55db75526e8fc292e1c1e12a759"
     },
+    "07-patterns/enum_pat_alias_qualifier_capability_neg_01.zom": {
+      "exitCode": 1,
+      "sha256": "2f8987e1d5d78492ef0d350c7d3366a4807049166d2cf81c8d71d0fe677f0579"
+    },
     "07-patterns/enum_pat_coloncol_pos_01.zom": {
       "exitCode": 0,
       "hirSha256": "e2c53752de26e601cc6545229e9c813fdfa9b62d315c88e4e0f559f7b3e95cd4",
@@ -3378,6 +3382,18 @@
     "07-patterns/enum_pat_period_reject_neg_01.zom": {
       "exitCode": 1,
       "sha256": "6d96b0cd268ebd050f9fe68bc1cba23784aec4b13a3170a99bac57c2ecb5145a"
+    },
+    "07-patterns/enum_pat_struct_qualifier_neg_01.zom": {
+      "exitCode": 1,
+      "sha256": "d595abb65c1d04f3742ded32eced0e41c9f73fd024a089632cc8b54ba4aed0f9"
+    },
+    "07-patterns/enum_pat_unknown_enum_neg_01.zom": {
+      "exitCode": 1,
+      "sha256": "b4249f28f2a7beb30bde304dbcd8a56bc7c15fa87f17fea74bdb0e6e453ce6bf"
+    },
+    "07-patterns/enum_pat_unknown_variant_neg_01.zom": {
+      "exitCode": 1,
+      "sha256": "f9bd31cd729c4bd81e66ad47ba1babe0c65ae74f1092de4b129737e892a6ed8b"
     },
     "07-patterns/expr_pat_pos_12.zom": {
       "exitCode": 1,

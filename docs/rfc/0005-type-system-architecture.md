@@ -2546,6 +2546,7 @@ or zero when the row says `0`.
 | `ZOM4035` | Error, Body | `Call` | explicit type-argument list node | 0 | `CreateRoot(InvalidOperation, true)` |
 | `ZOM4036` | Error, Body | `Call` | call argument-list node | 0 | `CreateRoot(TypeMismatch, true)` |
 | `ZOM4037` | Error, Body | `Call` | member-name node | 0 | `CreateRoot(InvalidOperation, true)` |
+| `ZOM4037` | Error, Exhaustiveness | `Exhaustiveness` | enum-pattern member node | 0 | `CreateRoot(InvalidOperation, true)` |
 | `ZOM4038` | Error, Body | `Index` | index operand node | 0 | `CreateRoot(InvalidOperation, true)` |
 | `ZOM4039` | Error, Body | `Index` | tuple-index operand node | 0 | `CreateRoot(InvalidOperation, true)` |
 | `ZOM4040` | Error, Body | `Index` | tuple-index operand node | 0 | `CreateRoot(InvalidOperation, true)` |
@@ -2566,6 +2567,16 @@ or zero when the row says `0`.
 | `ZOM4079` | Error, ConstantEvaluation | `Constant` | disallowed constant-expression node | 0 | `CreateRoot(InvalidOperation, false)` |
 | `ZOM4080` | Error, ConstantEvaluation | `Constant` | first constant declaration node in canonical cycle order | cycle index in canonical dependency order | `CreateRoot(InvalidTypeExpression, false)` |
 | `ZOM4081` | Error, ConstantEvaluation | `Constant` | failing unary or binary operator node | operation index in expression schema preorder | `CreateRoot(InvalidOperation, false)` |
+| `ZOM4120` | Error, Exhaustiveness | `Exhaustiveness` | enum-pattern qualifier node | 0 | `CreateRoot(InvalidOperation, true)` |
+
+Two codes have more than one accepted production. `ZOM4037` reports a member
+lookup at a call site as Error, Body, `Call`, and a match-arm member lookup as
+Error, Exhaustiveness, `Exhaustiveness`; the stage and the producer together
+select the production, and any other pair is rejected. `ZOM4120` reports an
+unresolved type name from signature checking under its own production, which is
+documented with the signature diagnostics, and from the exhaustiveness pre-pass
+under the body production above; the qualifier of an enum pattern that names no
+declaration in scope is the only body shape that emits it.
 
 The attached RFC 0005 notes are:
 

@@ -178,7 +178,7 @@ the imported surface still drains or rejects.
 | Consumer | Site | Symptom before | Resolution authority |
 |---|---|---|---|
 | value construction | `enumVariantValueShape` | `5e7b22d0` (Checker/Body/MissingRequiredFact) | identity authority for the enum kind and the variant name; imported view for the nominal and variant signatures |
-| match pattern | `enumPatternVariantShape` | `5e7b22d0` | imported lookup surface for the enum name; identity authority for the variant name; published discriminant for the value |
+| match pattern | `resolveEnumPatternVariant` | `5e7b22d0` | imported lookup surface for the enum name; identity authority for the variant name; published discriminant for the value |
 | match exhaustiveness | the `Exhaustiveness` pre-pass | `787f03f6` (Checker/Verification/InvalidFact) | identity authority for the scrutinee's enum kind; published nominal signature for the closed variant list |
 | marker proof | `MarkerProofEngine::Impl::signature` | `75d7b72e` (Ir/ProofValidation/InvalidOwnershipProof) | local facts, imported lookup surface, then imported support surface |
 | verifier authorization | `collectImportedDefinitions` | `787f03f6` | lookup **and** support surfaces of every imported module |
