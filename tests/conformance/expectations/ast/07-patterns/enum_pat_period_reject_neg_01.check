@@ -6,4 +6,9 @@
 // CHECK-LITERAL:   |
 // CHECK-LITERAL: 4 |     when Result.Err(msg) => { print(msg); }
 // CHECK-LITERAL:   |          ^
-// CHECK-LITERAL: 1 error generated.
+// CHECK-LITERAL: Error [ZOM2113]: enum pattern must use the '::' form (e.g. Outer::Result::Ok), not '.' qualified
+// CHECK-LITERAL:   --> conformance/enum_pat_period_reject_neg_01.zom:5:10
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 5 |     when Outer.Result.Ok(v) => { print(v); }
+// CHECK-LITERAL:   |          ^
+// CHECK-LITERAL: 2 errors generated.

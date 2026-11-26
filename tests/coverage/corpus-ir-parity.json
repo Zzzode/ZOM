@@ -3373,7 +3373,7 @@
     },
     "07-patterns/enum_pat_period_reject_neg_01.zom": {
       "exitCode": 1,
-      "sha256": "c6f9ea3dd3f22146827c9aa1799ea38abfb8ee25b0b98855573266137486f005"
+      "sha256": "6d96b0cd268ebd050f9fe68bc1cba23784aec4b13a3170a99bac57c2ecb5145a"
     },
     "07-patterns/expr_pat_pos_12.zom": {
       "exitCode": 1,

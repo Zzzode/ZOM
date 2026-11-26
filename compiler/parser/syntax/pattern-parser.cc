@@ -533,9 +533,17 @@ ast::NodeId Parser::Impl::parsePatternRange(ParserSyntaxFactory& builder, size_t
       for (size_t index = start + 1; index < pathEnd; ++index) {
         if (kindAt(index) != ast::SyntaxKind::Period) { continue; }
         if (!shouldSuppressDiagnostic(start)) {
+          // The hint names the whole corrected path, not just its first token:
+          // `Inner.Color.Red` must suggest `Inner::Color::Red`, so every
+          // identifier before the variant joins with the separator the
+          // construction form uses.
+          zc::String qualifier = zc::str(tokenAt(start).getValue());
+          for (size_t segment = start + 1; segment + 1 < pathEnd; ++segment) {
+            if (kindAt(segment) != ast::SyntaxKind::Identifier) { continue; }
+            qualifier = zc::str(qualifier, "::", tokenAt(segment).getValue());
+          }
           diagnosticEngine.report<diagnostics::DiagID::EnumPatternRequiresColonColonForm>(
-              tokenAt(start).getLocation(), tokenAt(start).getValue(),
-              tokenAt(pathEnd - 1).getValue());
+              tokenAt(start).getLocation(), zc::mv(qualifier), tokenAt(pathEnd - 1).getValue());
         }
         return builder.makeIdentifierPattern(rangeFor(start, end),
                                              internIdent(builder, pathEnd - 1), ast::NodeId());
