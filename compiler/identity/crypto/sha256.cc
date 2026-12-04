@@ -105,6 +105,9 @@ struct Sha256Hasher::Impl final {
     for (size_t index = 0; index < 8; ++index) { state[index] = kInitialState[index]; }
   }
 
+  bool update(zc::ArrayPtr<const uint8_t> input);
+  zc::Maybe<Sha256Digest> finish();
+
   uint32_t state[8];
   uint8_t tail[64] = {};
   size_t tailSize = 0;
@@ -126,63 +129,65 @@ Sha256Hasher::~Sha256Hasher() noexcept(false) = default;
 Sha256Hasher::Sha256Hasher(Sha256Hasher&&) noexcept = default;
 Sha256Hasher& Sha256Hasher::operator=(Sha256Hasher&&) noexcept = default;
 
-bool Sha256Hasher::update(zc::ArrayPtr<const uint8_t> input) {
-  if (!impl->valid || impl->finished || input.size() > (~uint64_t{0}) / 8 ||
-      impl->totalBytes > (~uint64_t{0}) / 8 - input.size()) {
-    impl->valid = false;
+bool Sha256Hasher::update(zc::ArrayPtr<const uint8_t> input) { return impl->update(input); }
+
+zc::Maybe<Sha256Digest> Sha256Hasher::finish() { return impl->finish(); }
+
+bool Sha256Hasher::Impl::update(zc::ArrayPtr<const uint8_t> input) {
+  if (!valid || finished || input.size() > (~uint64_t{0}) / 8 ||
+      totalBytes > (~uint64_t{0}) / 8 - input.size()) {
+    valid = false;
     return false;
   }
-  impl->totalBytes += input.size();
+  totalBytes += input.size();
 
   size_t offset = 0;
-  if (impl->tailSize != 0) {
-    const size_t required = 64 - impl->tailSize;
+  if (tailSize != 0) {
+    const size_t required = 64 - tailSize;
     const size_t copied = input.size() < required ? input.size() : required;
-    for (size_t index = 0; index < copied; ++index) {
-      impl->tail[impl->tailSize + index] = input[index];
-    }
-    impl->tailSize += copied;
+    for (size_t index = 0; index < copied; ++index) { tail[tailSize + index] = input[index]; }
+    tailSize += copied;
     offset += copied;
-    if (impl->tailSize == 64) {
-      compress(zc::arrayPtr(impl->state), zc::arrayPtr(impl->tail));
-      impl->tailSize = 0;
+    if (tailSize == 64) {
+      compress(zc::arrayPtr(state), zc::arrayPtr(tail));
+      tailSize = 0;
     }
   }
   while (input.size() - offset >= 64) {
-    compress(zc::arrayPtr(impl->state), input.slice(offset, offset + 64));
+    compress(zc::arrayPtr(state), input.slice(offset, offset + 64));
     offset += 64;
   }
-  while (offset < input.size()) { impl->tail[impl->tailSize++] = input[offset++]; }
+  while (offset < input.size()) { tail[tailSize++] = input[offset++]; }
   return true;
 }
 
-zc::Maybe<Sha256Digest> Sha256Hasher::finish() {
-  if (!impl->valid || impl->finished) { return zc::none; }
-  impl->finished = true;
+zc::Maybe<Sha256Digest> Sha256Hasher::Impl::finish() {
+  if (!valid || finished) { return zc::none; }
+  finished = true;
 
-  uint8_t tail[128] = {};
-  for (size_t index = 0; index < impl->tailSize; ++index) { tail[index] = impl->tail[index]; }
-  tail[impl->tailSize] = 0x80;
-  const size_t tailSize = impl->tailSize < 56 ? 64 : 128;
-  uint64_t bitLength = impl->totalBytes * 8;
+  uint8_t finalBlocks[128] = {};
+  for (size_t index = 0; index < tailSize; ++index) { finalBlocks[index] = tail[index]; }
+  finalBlocks[tailSize] = 0x80;
+  const size_t finalSize = tailSize < 56 ? 64 : 128;
+  uint64_t bitLength = totalBytes * 8;
   for (size_t index = 0; index < 8; ++index) {
-    tail[tailSize - 1 - index] = static_cast<uint8_t>(bitLength);
+    finalBlocks[finalSize - 1 - index] = static_cast<uint8_t>(bitLength);
     bitLength >>= 8;
   }
-  compress(zc::arrayPtr(impl->state), zc::arrayPtr(tail, tailSize).first(64));
-  if (tailSize == 128) {
-    compress(zc::arrayPtr(impl->state), zc::arrayPtr(tail, tailSize).slice(64, 128));
+  compress(zc::arrayPtr(state), zc::arrayPtr(finalBlocks, finalSize).first(64));
+  if (finalSize == 128) {
+    compress(zc::arrayPtr(state), zc::arrayPtr(finalBlocks, finalSize).slice(64, 128));
   }
 
   Sha256Digest result;
   for (size_t index = 0; index < 8; ++index) {
-    writeUint32(zc::arrayPtr(result.value).slice(index * 4, index * 4 + 4), impl->state[index]);
+    writeUint32(zc::arrayPtr(result.value).slice(index * 4, index * 4 + 4), state[index]);
   }
   return result;
 }
 
 zc::Maybe<Sha256Digest> sha256(zc::ArrayPtr<const uint8_t> input) {
-  Sha256Hasher hasher;
+  Sha256Hasher::Impl hasher;
   if (!hasher.update(input)) { return zc::none; }
   return hasher.finish();
 }

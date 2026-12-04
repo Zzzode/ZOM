@@ -29,10 +29,13 @@ set(IDENTITY_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/key/source-key.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/semantic/context-fingerprint.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/semantic/semantic-version.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/crypto/sha256.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/crypto/overload-header-digest.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/text/unicode-normalization.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/text/unicode-normalization-data.cc)
 
+add_library(compiler_sha256 STATIC crypto/sha256.cc)
+target_include_directories(compiler_sha256 PRIVATE ${INCLUDE_DIRS})
+target_link_libraries(compiler_sha256 PUBLIC zc)
+
 add_library(identity STATIC ${IDENTITY_SRC})
-target_link_libraries(identity PUBLIC zc lexer basic)
+target_link_libraries(identity PUBLIC zc lexer basic compiler_sha256)
