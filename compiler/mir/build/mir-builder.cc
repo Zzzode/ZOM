@@ -8594,7 +8594,6 @@ zc::Maybe<RecursiveFunctionProduct> tryBuildRecursiveFunction(
     if (product != zc::none) return product;
   }
   return zc::none;
-  return zc::none;
 }
 
 }  // namespace zomlang::compiler::mir

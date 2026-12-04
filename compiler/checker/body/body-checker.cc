@@ -24,6 +24,17 @@ namespace {
 
 using checked::CheckedFactGroup;
 
+// Shape probes use the type when it is available. Local annotations are
+// checked with their diagnostics before any body facts are produced.
+zc::Maybe<identity::SemanticTypeId> probeSourceType(
+    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
+    const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
+    ast::NodeId syntax, const cross_module::ImportedSignatureView* importedSignatures) {
+  return signature::resolveSourceType(boundModule, identities, semanticTypes, syntax,
+                                      importedSignatures)
+      .type;
+}
+
 enum class BodyProductionKind : uint8_t {
   NullLiteral = 0x01,
   BoolLiteral = 0x02,
@@ -681,7 +692,7 @@ zc::Maybe<ast::NodeId> ownerLocalInitializer(
 zc::Maybe<identity::SemanticTypeId> ownerLocalInitializerDeclaredType(
     const driver::module_graph_query::CheckerBoundModuleView& boundModule,
     const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
-    ast::NodeId initializer);
+    ast::NodeId initializer, const cross_module::ImportedSignatureView* importedSignatures);
 
 /// \brief Structurally derives the result type of a primitive-binary
 /// initializer for an unannotated local, without reading any node-type fact.
@@ -728,7 +739,8 @@ zc::Maybe<identity::SemanticTypeId> ownerLocalReferenceType(
       // `let a: dyn I = c` flow as the concrete type, fabricating a second
       // erasure or accepting an unsound dyn-to-concrete move.
       auto declared = ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
-                                                        input.semanticTypes, initializerNode);
+                                                        input.semanticTypes, initializerNode,
+                                                        &input.importedSignatures);
       if (declared != zc::none) { return declared; }
       // A tuple-destructure sub-binding (`let (a, b) = (e0, e1);`) has the
       // tuple literal as its initializer, but the sub-binding's type is the
@@ -808,8 +820,8 @@ zc::Maybe<identity::SemanticTypeId> ownerLocalReferenceType(
       const ast::NodeId annotation(
           tree.node(parameterNode).payload.words[ast::kFunctionParameterDeclTyWord]);
       if (!tree.contains(annotation)) return zc::none;
-      return signature::resolveClosedSourceType(input.boundModule, input.identities,
-                                                input.semanticTypes, annotation);
+      return probeSourceType(input.boundModule, input.identities, input.semanticTypes, annotation,
+                             &input.importedSignatures);
     }
     for (const auto& local : input.boundModule.definitions().ownerLocalBindings()) {
       if (local.binding != value || !local.site.value().is<binder::PatternBindingSite>()) {
@@ -855,8 +867,8 @@ zc::Maybe<identity::SemanticTypeId> ownerLocalReferenceType(
       const ast::NodeId annotation(
           tree.node(site.introducer).payload.words[ast::kVariableDeclaratorTyWord]);
       if (!tree.contains(annotation)) return zc::none;
-      return signature::resolveClosedSourceType(input.boundModule, input.identities,
-                                                input.semanticTypes, annotation);
+      return probeSourceType(input.boundModule, input.identities, input.semanticTypes, annotation,
+                             &input.importedSignatures);
     }
   }
   return zc::none;
@@ -1030,7 +1042,7 @@ bool isAnnotatedOwnerLocalInitializer(
 zc::Maybe<identity::SemanticTypeId> ownerLocalInitializerDeclaredType(
     const driver::module_graph_query::CheckerBoundModuleView& boundModule,
     const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
-    ast::NodeId initializer) {
+    ast::NodeId initializer, const cross_module::ImportedSignatureView* importedSignatures) {
   const auto& tree = boundModule.tree();
   for (const auto& local : boundModule.definitions().ownerLocalBindings()) {
     if (!local.site.value().is<binder::PatternBindingSite>()) continue;
@@ -1045,7 +1057,7 @@ zc::Maybe<identity::SemanticTypeId> ownerLocalInitializerDeclaredType(
     }
     const ast::NodeId annotation(declarator.payload.words[ast::kVariableDeclaratorTyWord]);
     if (!tree.contains(annotation)) return zc::none;
-    return signature::resolveClosedSourceType(boundModule, identities, semanticTypes, annotation);
+    return probeSourceType(boundModule, identities, semanticTypes, annotation, importedSignatures);
   }
   return zc::none;
 }
@@ -1081,7 +1093,7 @@ zc::Maybe<const type::semantic::ExistentialTypeData&> erasableExistentialType(
 zc::Maybe<identity::SemanticTypeId> functionReturnType(
     const driver::module_graph_query::CheckerBoundModuleView& boundModule,
     const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
-    identity::DefId function) {
+    identity::DefId function, const cross_module::ImportedSignatureView* importedSignatures) {
   const auto& tree = boundModule.tree();
   zc::Maybe<ast::NodeId> functionNode;
   for (const auto& definition : boundModule.definitions().definitions()) {
@@ -1097,8 +1109,8 @@ zc::Maybe<identity::SemanticTypeId> functionReturnType(
   const ast::NodeId returnAnnotation(
       tree.node(ZC_ASSERT_NONNULL(functionNode)).payload.words[ast::kFunctionDeclRetTyWord]);
   if (!tree.contains(returnAnnotation)) { return zc::none; }
-  return signature::resolveClosedSourceType(boundModule, identities, semanticTypes,
-                                            returnAnnotation);
+  return probeSourceType(boundModule, identities, semanticTypes, returnAnnotation,
+                         importedSignatures);
 }
 
 // Resolves the return type of a direct call's callee, or none when the callee
@@ -1106,7 +1118,7 @@ zc::Maybe<identity::SemanticTypeId> functionReturnType(
 zc::Maybe<identity::SemanticTypeId> directCallReturnType(
     const driver::module_graph_query::CheckerBoundModuleView& boundModule,
     const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
-    ast::NodeId callNode) {
+    ast::NodeId callNode, const cross_module::ImportedSignatureView* importedSignatures) {
   const auto& tree = boundModule.tree();
   if (!tree.contains(callNode) || tree.node(callNode).kind != ast::SyntaxKind::CallExpression) {
     return zc::none;
@@ -1117,7 +1129,8 @@ zc::Maybe<identity::SemanticTypeId> directCallReturnType(
   }
   auto callable = resolvedDefinition(boundModule.bindings(), callee);
   if (callable == zc::none) { return zc::none; }
-  return functionReturnType(boundModule, identities, semanticTypes, ZC_ASSERT_NONNULL(callable));
+  return functionReturnType(boundModule, identities, semanticTypes, ZC_ASSERT_NONNULL(callable),
+                            importedSignatures);
 }
 
 // Statically decides whether an identifier initializer already carries the
@@ -1136,7 +1149,8 @@ zc::Maybe<identity::SemanticTypeId> directCallReturnType(
 bool isIdentityExistentialInitializer(
     const driver::module_graph_query::CheckerBoundModuleView& boundModule,
     const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
-    ast::NodeId node, identity::SemanticTypeId declared, unsigned depth) {
+    ast::NodeId node, identity::SemanticTypeId declared, unsigned depth,
+    const cross_module::ImportedSignatureView* importedSignatures) {
   constexpr unsigned kMaxChainDepth = 64;
   if (depth > kMaxChainDepth) { return false; }
   const auto& tree = boundModule.tree();
@@ -1156,7 +1170,7 @@ bool isIdentityExistentialInitializer(
             tree.node(entry.node).payload.words[ast::kFunctionParameterDeclTyWord]);
         if (!tree.contains(annotation)) { return false; }
         auto parameterType =
-            signature::resolveClosedSourceType(boundModule, identities, semanticTypes, annotation);
+            probeSourceType(boundModule, identities, semanticTypes, annotation, importedSignatures);
         return parameterType != zc::none && ZC_ASSERT_NONNULL(parameterType) == declared;
       }
     }
@@ -1172,18 +1186,19 @@ bool isIdentityExistentialInitializer(
     const auto initializer = ownerLocalInitializer(boundModule, ownerLocal);
     if (initializer == zc::none) { return false; }
     const ast::NodeId initializerNode = ZC_ASSERT_NONNULL(initializer);
-    auto annotated =
-        ownerLocalInitializerDeclaredType(boundModule, identities, semanticTypes, initializerNode);
+    auto annotated = ownerLocalInitializerDeclaredType(boundModule, identities, semanticTypes,
+                                                       initializerNode, importedSignatures);
     if (annotated != zc::none) { return ZC_ASSERT_NONNULL(annotated) == declared; }
     if (!tree.contains(initializerNode)) { return false; }
     const auto& initializerSyntax = tree.node(initializerNode);
     if (initializerSyntax.kind == ast::SyntaxKind::IdentExpr) {
       return isIdentityExistentialInitializer(boundModule, identities, semanticTypes,
-                                              initializerNode, declared, depth + 1);
+                                              initializerNode, declared, depth + 1,
+                                              importedSignatures);
     }
     if (initializerSyntax.kind == ast::SyntaxKind::CallExpression) {
-      auto returnType =
-          directCallReturnType(boundModule, identities, semanticTypes, initializerNode);
+      auto returnType = directCallReturnType(boundModule, identities, semanticTypes,
+                                             initializerNode, importedSignatures);
       return returnType != zc::none && ZC_ASSERT_NONNULL(returnType) == declared;
     }
   }
@@ -1197,7 +1212,8 @@ bool isIdentityExistentialInitializer(
 bool isIdentityExistentialReturn(
     const driver::module_graph_query::CheckerBoundModuleView& boundModule,
     const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
-    ast::NodeId node, identity::SemanticTypeId declared, unsigned depth) {
+    ast::NodeId node, identity::SemanticTypeId declared, unsigned depth,
+    const cross_module::ImportedSignatureView* importedSignatures) {
   constexpr unsigned kMaxChainDepth = 64;
   if (depth > kMaxChainDepth) { return false; }
   const auto& tree = boundModule.tree();
@@ -1205,10 +1221,11 @@ bool isIdentityExistentialReturn(
   const auto& syntax = tree.node(node);
   if (syntax.kind == ast::SyntaxKind::IdentExpr) {
     return isIdentityExistentialInitializer(boundModule, identities, semanticTypes, node, declared,
-                                            depth);
+                                            depth, importedSignatures);
   }
   if (syntax.kind == ast::SyntaxKind::CallExpression) {
-    auto returnType = directCallReturnType(boundModule, identities, semanticTypes, node);
+    auto returnType =
+        directCallReturnType(boundModule, identities, semanticTypes, node, importedSignatures);
     return returnType != zc::none && ZC_ASSERT_NONNULL(returnType) == declared;
   }
   return false;
@@ -3204,8 +3221,8 @@ StructLiteralBuildResult buildStructLiteral(
   const ast::NodeList properties{literal.payload.words[ast::kStructLiteralExprPropertiesFirstWord],
                                  literal.payload.words[ast::kStructLiteralExprPropertiesSizeWord]};
   if (!tree.contains(typeSyntax) || !tree.contains(properties)) return zc::none;
-  const auto type = signature::resolveClosedSourceType(input.boundModule, input.identities,
-                                                       input.semanticTypes, typeSyntax);
+  const auto type = probeSourceType(input.boundModule, input.identities, input.semanticTypes,
+                                    typeSyntax, &input.importedSignatures);
   if (type == zc::none) return zc::none;
   auto lookup = input.semanticTypes.get(ZC_ASSERT_NONNULL(type));
   if (!lookup.is<type::SemanticTypeLookup>()) return zc::none;
@@ -3360,12 +3377,25 @@ struct ArrayLiteralShape final {
   zc::Vector<checked::AggregateElementFact> elements;
 };
 
-/// \brief Resolves an array literal against its binding annotation and builds
-/// the per-element aggregate facts. Returns none when the literal is not an
-/// array-literal-initialized owner local, the annotation is not a fixed array
-/// type, the element count mismatches, or any element is not a scalar literal
-/// of the element type.
-zc::Maybe<ArrayLiteralShape> buildArrayLiteral(
+struct ArrayLiteralElementMismatch final {
+  ast::NodeId element;
+  uint32_t index;
+  identity::SemanticTypeId expected;
+  identity::SemanticTypeId actual;
+};
+
+struct ArrayLiteralLengthMismatch final {
+  identity::SemanticTypeId expected;
+  identity::SemanticTypeId elementType;
+  uint32_t actualLength;
+};
+
+using ArrayLiteralBuildResult =
+    zc::OneOf<ArrayLiteralShape, ArrayLiteralElementMismatch, ArrayLiteralLengthMismatch>;
+
+/// \brief Builds an annotated fixed-array literal or reports a type mismatch.
+/// Returns none for literal shapes outside the admitted scalar-element subset.
+zc::Maybe<ArrayLiteralBuildResult> buildArrayLiteral(
     const BodyCheckingInput& input, ast::NodeId node,
     zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes) {
   const auto& tree = input.boundModule.tree();
@@ -3379,15 +3409,14 @@ zc::Maybe<ArrayLiteralShape> buildArrayLiteral(
 
   // The array type comes from the binding annotation, not from the literal
   // itself (array literals carry no type syntax).
-  auto declared = ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
-                                                    input.semanticTypes, node);
+  auto declared = ownerLocalInitializerDeclaredType(
+      input.boundModule, input.identities, input.semanticTypes, node, &input.importedSignatures);
   if (declared == zc::none) return zc::none;
   auto lookup = input.semanticTypes.get(ZC_ASSERT_NONNULL(declared));
   if (!lookup.is<type::SemanticTypeLookup>()) return zc::none;
   const auto& data = lookup.get<type::SemanticTypeLookup>().data();
   if (!data.is<type::semantic::FixedArrayTypeData>()) return zc::none;
   const auto& array = data.get<type::semantic::FixedArrayTypeData>();
-  if (array.length != elems.size) return zc::none;
 
   zc::Vector<checked::AggregateElementFact> elements(elems.size);
   for (uint32_t index = 0; index < elems.size; ++index) {
@@ -3401,14 +3430,22 @@ zc::Maybe<ArrayLiteralShape> buildArrayLiteral(
     }
     if (elementType == zc::none) return zc::none;
     ZC_IF_SOME(value, elementType) {
-      if (value.value != array.element) return zc::none;
+      if (value.value != array.element) {
+        return ArrayLiteralBuildResult(
+            ArrayLiteralElementMismatch{element, index, array.element, value.value});
+      }
       zc::Maybe<identity::DefId> noField;
       zc::Maybe<checked::CoercionAdjustment> noAdjustment;
       elements.add(checked::AggregateElementFact{element, zc::mv(noField), index, value.value,
                                                  array.element, zc::mv(noAdjustment)});
     }
   }
-  return ArrayLiteralShape{ZC_ASSERT_NONNULL(declared), array.element, zc::mv(elements)};
+  if (array.length != elems.size) {
+    return ArrayLiteralBuildResult(
+        ArrayLiteralLengthMismatch{ZC_ASSERT_NONNULL(declared), array.element, elems.size});
+  }
+  return ArrayLiteralBuildResult(
+      ArrayLiteralShape{ZC_ASSERT_NONNULL(declared), array.element, zc::mv(elements)});
 }
 
 struct TupleLiteralShape final {
@@ -4577,8 +4614,8 @@ zc::Maybe<BinaryInitializerTypeMismatch> binaryInitializerTypeMismatch(
   auto comparison = scalarComparisonOperation(binaryOperator);
   auto arithmetic = scalarArithmeticOperation(binaryOperator);
   if (comparison == zc::none && arithmetic == zc::none) return zc::none;
-  auto declaredType = ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
-                                                        input.semanticTypes, node);
+  auto declaredType = ownerLocalInitializerDeclaredType(
+      input.boundModule, input.identities, input.semanticTypes, node, &input.importedSignatures);
   if (declaredType == zc::none) return zc::none;
   const ast::NodeId left(syntax.payload.words[ast::kBinaryExprLhsWord]);
   const ast::NodeId right(syntax.payload.words[ast::kBinaryExprRhsWord]);
@@ -5118,10 +5155,11 @@ bool primitiveBinaryLacksReferenceOperand(
   // annotation supplies the closed primitive type, so the shape validator can
   // resolve it. When the binary is a comparison in a condition position, the
   // literal NodeType facts supply the operand type.
-  if (allLiterals && (ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
-                                                        input.semanticTypes, node) != zc::none ||
-                      (scalarComparisonOperation(binaryOperator) != zc::none &&
-                       isConditionPosition(input.boundModule, node)))) {
+  if (allLiterals &&
+      (ownerLocalInitializerDeclaredType(input.boundModule, input.identities, input.semanticTypes,
+                                         node, &input.importedSignatures) != zc::none ||
+       (scalarComparisonOperation(binaryOperator) != zc::none &&
+        isConditionPosition(input.boundModule, node)))) {
     return false;
   }
   return true;
@@ -5415,8 +5453,8 @@ zc::Maybe<PrimitiveBinaryOperationShape> primitiveBinaryOperationShape(
   const bool literalVsLiteralCondition =
       literalVsLiteral && comparison != zc::none && isConditionPosition(input.boundModule, node);
   if (literalVsLiteral && !literalVsLiteralCondition) {
-    auto declaredType = ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
-                                                          input.semanticTypes, node);
+    auto declaredType = ownerLocalInitializerDeclaredType(
+        input.boundModule, input.identities, input.semanticTypes, node, &input.importedSignatures);
     if (declaredType == zc::none) return zc::none;
   }
   // Derive the shared operand type from a reference operand, then from a
@@ -5446,8 +5484,9 @@ zc::Maybe<PrimitiveBinaryOperationShape> primitiveBinaryOperationShape(
     if (literalVsLiteralCondition) {
       ZC_IF_SOME(entry, factEntry(nodeTypes, left)) { operandType = entry.value; }
     } else {
-      operandType = ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
-                                                      input.semanticTypes, node);
+      operandType =
+          ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
+                                            input.semanticTypes, node, &input.importedSignatures);
     }
   }
   if (operandType == zc::none) { return zc::none; }
@@ -5557,8 +5596,8 @@ zc::Maybe<PrimitiveBinaryOperationShape> primitiveBinaryOperationShape(
   // When the binary is an owner-local initializer, its result type must match the
   // local's declared annotation type; a mismatch (e.g. `let x: bool = a + b`)
   // fails closed here.
-  auto declaredType = ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
-                                                        input.semanticTypes, node);
+  auto declaredType = ownerLocalInitializerDeclaredType(
+      input.boundModule, input.identities, input.semanticTypes, node, &input.importedSignatures);
   ZC_IF_SOME(declared, declaredType) {
     if (declared != resultType) return zc::none;
   }
@@ -5841,8 +5880,9 @@ zc::Maybe<AdmittedScalarCapture> classifyCapturedScalar(const BodyCheckingInput&
   if (initializer == zc::none) { return zc::none; }
   // Only an explicitly annotated scalar local is admitted; inferring the
   // captured type keeps draining until the general capture layout lands.
-  auto declared = ownerLocalInitializerDeclaredType(
-      input.boundModule, input.identities, input.semanticTypes, ZC_ASSERT_NONNULL(initializer));
+  auto declared =
+      ownerLocalInitializerDeclaredType(input.boundModule, input.identities, input.semanticTypes,
+                                        ZC_ASSERT_NONNULL(initializer), &input.importedSignatures);
   if (declared == zc::none) { return zc::none; }
   const auto capturedType = ZC_ASSERT_NONNULL(declared);
   auto lookup = input.semanticTypes.get(capturedType);
@@ -6573,8 +6613,9 @@ resolveGenericDirectCall(const BodyCheckingInput& input, const BodyProductionSit
                                           typeArguments.size));
     }
     for (size_t index = 0; index < typeArguments.size; ++index) {
-      const auto resolved = signature::resolveClosedSourceType(
-          input.boundModule, input.identities, input.semanticTypes, typeArgumentNodes[index]);
+      const auto resolved =
+          probeSourceType(input.boundModule, input.identities, input.semanticTypes,
+                          typeArgumentNodes[index], &input.importedSignatures);
       if (resolved == zc::none) { return zc::none; }
       // Carrier admission happens only after argument conformance in the call
       // arm, so literal narrowing (ZOM4077) and mismatch (ZOM4009) take
@@ -7645,8 +7686,8 @@ zc::Maybe<identity::SemanticTypeId> expectedLiteralType(
   if (!tree.contains(literal)) return zc::none;
 
   // (a) Annotated owner-local initializer.
-  auto annotated = ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
-                                                     input.semanticTypes, literal);
+  auto annotated = ownerLocalInitializerDeclaredType(
+      input.boundModule, input.identities, input.semanticTypes, literal, &input.importedSignatures);
   if (annotated != zc::none) return annotated;
 
   // (b) Return value of the enclosing callable.
@@ -7673,8 +7714,30 @@ zc::Maybe<identity::SemanticTypeId> expectedLiteralType(
   zc::Maybe<identity::SemanticTypeId> argumentHint;
   zc::Maybe<identity::SemanticTypeId> assignmentHint;
   zc::Maybe<identity::SemanticTypeId> castHint;
+  zc::Maybe<identity::SemanticTypeId> arrayHint;
   zc::Maybe<identity::SemanticTypeId> fieldHint;
   ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node& syntax) {
+    if (arrayHint == zc::none && syntax.kind == ast::SyntaxKind::ArrayLiteral) {
+      const ast::NodeList elements{syntax.payload.words[ast::kArrayLiteralElemsFirstWord],
+                                   syntax.payload.words[ast::kArrayLiteralElemsSizeWord]};
+      if (tree.contains(elements)) {
+        for (const auto element : tree.list(elements)) {
+          if (element != literal) continue;
+          auto declared = ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
+                                                            input.semanticTypes, node,
+                                                            &input.importedSignatures);
+          ZC_IF_SOME(typeId, declared) {
+            auto elementOwner = lookupTypeData(input, typeId);
+            ZC_IF_SOME(data, elementOwner) {
+              if (data.is<type::semantic::FixedArrayTypeData>()) {
+                arrayHint = data.get<type::semantic::FixedArrayTypeData>().element;
+              }
+            }
+          }
+          break;
+        }
+      }
+    }
     // (g) Integer literal used as a struct-literal property value: the named
     // field's declared type after generic substitution. Resolving the nominal
     // type directly from its type syntax keeps this available in the struct
@@ -7694,8 +7757,9 @@ zc::Maybe<identity::SemanticTypeId> expectedLiteralType(
           if (propertyNode.payload.words[ast::kObjectPropertyShortFormWord] != 0) continue;
           const ast::NodeId value(propertyNode.payload.words[ast::kObjectPropertyValueWord]);
           if (value != literal) continue;
-          auto nominalType = signature::resolveClosedSourceType(input.boundModule, input.identities,
-                                                                input.semanticTypes, typeSyntax);
+          auto nominalType =
+              probeSourceType(input.boundModule, input.identities, input.semanticTypes, typeSyntax,
+                              &input.importedSignatures);
           ZC_IF_SOME(typeId, nominalType) {
             auto lookup = input.semanticTypes.get(typeId);
             if (lookup.is<type::SemanticTypeLookup>()) {
@@ -7718,8 +7782,8 @@ zc::Maybe<identity::SemanticTypeId> expectedLiteralType(
       if (castExpr == literal) {
         const ast::NodeId castTy(syntax.payload.words[ast::kCastExpressionTyWord]);
         if (tree.contains(castTy)) {
-          castHint = signature::resolveClosedSourceType(input.boundModule, input.identities,
-                                                        input.semanticTypes, castTy);
+          castHint = probeSourceType(input.boundModule, input.identities, input.semanticTypes,
+                                     castTy, &input.importedSignatures);
         }
       }
     }
@@ -7746,7 +7810,8 @@ zc::Maybe<identity::SemanticTypeId> expectedLiteralType(
             // literal. When the binary is the initializer of an annotated
             // let binding, the annotation supplies the expected type.
             otherType = ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
-                                                          input.semanticTypes, node);
+                                                          input.semanticTypes, node,
+                                                          &input.importedSignatures);
           }
           ZC_IF_SOME(type, otherType) {
             auto kind = primitiveKindOf(input.semanticTypes, type);
@@ -7852,6 +7917,7 @@ zc::Maybe<identity::SemanticTypeId> expectedLiteralType(
   if (argumentHint != zc::none) return argumentHint;
   if (assignmentHint != zc::none) return assignmentHint;
   if (castHint != zc::none) return castHint;
+  if (arrayHint != zc::none) return arrayHint;
   if (fieldHint != zc::none) return fieldHint;
   return zc::none;
 }
@@ -8683,6 +8749,55 @@ checked::CheckedFactsSourceRejected rejectAggregateLiteralField(
                                              zc::Vector<checked::FrozenRecoveryLedger>()};
 }
 
+checked::CheckedFactsSourceRejected rejectArrayElementTypeMismatch(
+    const BodyProductionSite& site, uint32_t ownerPreorder,
+    const ArrayLiteralElementMismatch& mismatch) {
+  zc::Vector<checked::CheckerDisplayArgument> arguments;
+  arguments.add(
+      checked::CheckerDisplayArgument(checked::TypeDisplayArg{mismatch.expected, zc::none}));
+  arguments.add(
+      checked::CheckerDisplayArgument(checked::TypeDisplayArg{mismatch.actual, zc::none}));
+  zc::Vector<checked::CheckerFailureRef> failures;
+  failures.add(checked::CheckerFailureRef{
+      checked::CheckerErrorId::ArrayElementTypeMismatch(),
+      checked::CheckerDiagnosticStage::Body,
+      site.node,
+      site.key.sourceSpan.clone(),
+      zc::mv(arguments),
+      {},
+      checked::CheckerDiagnosticProducer::Aggregate,
+      checked::CheckerRecoveryPolicy(
+          checked::CreateRootRecoveryPolicy{checked::CheckerRecoveryClass::TypeMismatch, true}),
+      checked::CheckerEmitterOrdinal{static_cast<uint8_t>(checked::CheckerDiagnosticStage::Body),
+                                     ownerPreorder, site.key.schemaPreorder, mismatch.index},
+      zc::none});
+  return checked::CheckedFactsSourceRejected{zc::mv(failures), {}, {}};
+}
+
+checked::CheckedFactsSourceRejected rejectConstantArithmeticFailure(const BodyProductionSite& site,
+                                                                    uint32_t ownerPreorder,
+                                                                    PrimitiveOperation operation) {
+  constexpr auto stage = checked::CheckerDiagnosticStage::ConstantEvaluation;
+  zc::Vector<checked::CheckerDisplayArgument> arguments;
+  arguments.add(
+      checked::CheckerDisplayArgument(checked::OperatorDisplayArg{OperatorKind(operation)}));
+  zc::Vector<checked::CheckerFailureRef> failures;
+  failures.add(checked::CheckerFailureRef{
+      checked::CheckerErrorId::ConstantArithmeticFailure(),
+      stage,
+      site.node,
+      site.key.sourceSpan.clone(),
+      zc::mv(arguments),
+      {},
+      checked::CheckerDiagnosticProducer::Constant,
+      checked::CheckerRecoveryPolicy(checked::CreateRootRecoveryPolicy{
+          checked::CheckerRecoveryClass::InvalidOperation, false}),
+      checked::CheckerEmitterOrdinal{static_cast<uint8_t>(stage), ownerPreorder,
+                                     site.key.schemaPreorder, 0},
+      zc::none});
+  return checked::CheckedFactsSourceRejected{zc::mv(failures), {}, {}};
+}
+
 checked::CheckedFactsSourceRejected rejectNonUnionErrorOperator(
     const BodyProductionSite& site, uint32_t ownerPreorder, identity::SemanticTypeId operandType,
     ast::PostfixOperatorKind operation) {
@@ -9231,7 +9346,8 @@ struct JoinOnceHandle {
 zc::Maybe<identity::SemanticTypeId> resolveLocalBindingDeclaredType(
     const driver::module_graph_query::CheckerBoundModuleView& boundModule,
     const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
-    binder::OwnerLocalBindingId binding) {
+    binder::OwnerLocalBindingId binding,
+    const cross_module::ImportedSignatureView* importedSignatures) {
   const auto& tree = boundModule.tree();
   for (const auto& local : boundModule.definitions().ownerLocalBindings()) {
     if (local.binding != binding) continue;
@@ -9245,7 +9361,8 @@ zc::Maybe<identity::SemanticTypeId> resolveLocalBindingDeclaredType(
       const ast::NodeId annotation(
           tree.node(patternSite.introducer).payload.words[ast::kVariableDeclaratorTyWord]);
       if (!tree.contains(annotation)) return zc::none;
-      return signature::resolveClosedSourceType(boundModule, identities, semanticTypes, annotation);
+      return probeSourceType(boundModule, identities, semanticTypes, annotation,
+                             importedSignatures);
     }
     const auto& declarationSiteValue = site.get<binder::DeclarationDefinitionSite>();
     if (!tree.contains(declarationSiteValue.node) ||
@@ -9255,7 +9372,7 @@ zc::Maybe<identity::SemanticTypeId> resolveLocalBindingDeclaredType(
     const ast::NodeId annotation(
         tree.node(declarationSiteValue.node).payload.words[ast::kFunctionParameterDeclTyWord]);
     if (!tree.contains(annotation)) return zc::none;
-    return signature::resolveClosedSourceType(boundModule, identities, semanticTypes, annotation);
+    return probeSourceType(boundModule, identities, semanticTypes, annotation, importedSignatures);
   }
   return zc::none;
 }
@@ -9263,13 +9380,14 @@ zc::Maybe<identity::SemanticTypeId> resolveLocalBindingDeclaredType(
 zc::Maybe<identity::SemanticTypeId> joinOnceLocalDeclaredType(const BodyCheckingInput& input,
                                                               binder::OwnerLocalBindingId binding) {
   return resolveLocalBindingDeclaredType(input.boundModule, input.identities, input.semanticTypes,
-                                         binding);
+                                         binding, &input.importedSignatures);
 }
 
 zc::Maybe<identity::SemanticTypeId> joinOnceLocalDeclaredTypeForInventory(
     const BodyFactRequirementInventoryBuildInput& buildInput, binder::OwnerLocalBindingId binding) {
   return resolveLocalBindingDeclaredType(buildInput.boundModule, buildInput.identities,
-                                         buildInput.semanticTypes, binding);
+                                         buildInput.semanticTypes, binding,
+                                         buildInput.importedSignatures);
 }
 
 // True when the nominal defines a member of this name whose only callable
@@ -9370,8 +9488,9 @@ zc::Maybe<identity::DefId> joinOnceParameterHandleNominal(const BodyCheckingInpu
   const ast::NodeId annotation(
       tree.node(parameterNode).payload.words[ast::kFunctionParameterDeclTyWord]);
   if (!tree.contains(annotation)) return zc::none;
-  const auto declaredType = signature::resolveClosedSourceType(input.boundModule, input.identities,
-                                                               input.semanticTypes, annotation);
+  const auto declaredType =
+      probeSourceType(input.boundModule, input.identities, input.semanticTypes, annotation,
+                      &input.importedSignatures);
   if (declaredType == zc::none) return zc::none;
   auto lookup = input.semanticTypes.get(ZC_ASSERT_NONNULL(declaredType));
   if (!lookup.is<type::SemanticTypeLookup>()) return zc::none;
@@ -10998,8 +11117,9 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
     if (!tree.contains(value)) return;
     auto owner = enclosingBodyOwner(boundModule, value);
     if (owner == zc::none) return;
-    auto returnType = functionReturnType(boundModule, buildInput.identities,
-                                         buildInput.semanticTypes, ZC_ASSERT_NONNULL(owner));
+    auto returnType =
+        functionReturnType(boundModule, buildInput.identities, buildInput.semanticTypes,
+                           ZC_ASSERT_NONNULL(owner), buildInput.importedSignatures);
     if (returnType == zc::none) return;
     if (erasableExistentialType(buildInput.semanticTypes, ZC_ASSERT_NONNULL(returnType)) ==
         zc::none) {
@@ -11277,11 +11397,13 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
       // coercion fact always agree (a mismatch either way fails the count gate).
       if (syntax.kind == ast::SyntaxKind::IdentExpr) {
         auto declaredType = ownerLocalInitializerDeclaredType(boundModule, buildInput.identities,
-                                                              buildInput.semanticTypes, node);
+                                                              buildInput.semanticTypes, node,
+                                                              buildInput.importedSignatures);
         ZC_IF_SOME(declared, declaredType) {
           if (erasableExistentialType(buildInput.semanticTypes, declared) != zc::none &&
               !isIdentityExistentialInitializer(boundModule, buildInput.identities,
-                                                buildInput.semanticTypes, node, declared, 0)) {
+                                                buildInput.semanticTypes, node, declared, 0,
+                                                buildInput.importedSignatures)) {
             addNodeRequirement(nodeRequirements, CheckedFactGroup::Coercion, node, key);
           }
         }
@@ -11294,7 +11416,8 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
           syntax.kind == ast::SyntaxKind::ObjectLiteralExpr ||
           syntax.kind == ast::SyntaxKind::NewExpression) {
         auto declaredType = ownerLocalInitializerDeclaredType(boundModule, buildInput.identities,
-                                                              buildInput.semanticTypes, node);
+                                                              buildInput.semanticTypes, node,
+                                                              buildInput.importedSignatures);
         ZC_IF_SOME(declared, declaredType) {
           if (erasableExistentialType(buildInput.semanticTypes, declared) != zc::none) {
             addNodeRequirement(nodeRequirements, CheckedFactGroup::Coercion, node, key);
@@ -11310,7 +11433,8 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
       for (const auto& info : erasableReturnValues) {
         if (info.node != node) continue;
         if (!isIdentityExistentialReturn(boundModule, buildInput.identities,
-                                         buildInput.semanticTypes, node, info.expectedType, 0)) {
+                                         buildInput.semanticTypes, node, info.expectedType, 0,
+                                         buildInput.importedSignatures)) {
           addNodeRequirement(nodeRequirements, CheckedFactGroup::Coercion, node, key);
         }
         break;
@@ -11421,7 +11545,8 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
             // `let c: dyn RedCheck = Color::Red;` records both the literal and
             // the erase.
             auto declaredType = ownerLocalInitializerDeclaredType(
-                boundModule, buildInput.identities, buildInput.semanticTypes, node);
+                boundModule, buildInput.identities, buildInput.semanticTypes, node,
+                buildInput.importedSignatures);
             ZC_IF_SOME(declared, declaredType) {
               if (erasableExistentialType(buildInput.semanticTypes, declared) != zc::none) {
                 addNodeRequirement(nodeRequirements, CheckedFactGroup::Coercion, node, key);
@@ -11713,7 +11838,8 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
                 !rightIsNested && !leftIsReceiverField && !rightIsReceiverField) {
               literalVsLiteralAnnotated =
                   ownerLocalInitializerDeclaredType(boundModule, buildInput.identities,
-                                                    buildInput.semanticTypes, node) != zc::none;
+                                                    buildInput.semanticTypes, node,
+                                                    buildInput.importedSignatures) != zc::none;
               if (!literalVsLiteralAnnotated && isComparison &&
                   isConditionPosition(boundModule, node)) {
                 literalVsLiteralCondition = true;
@@ -11807,8 +11933,9 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
           const ast::NodeId castExpr(syntax.payload.words[ast::kCastExpressionExprWord]);
           const ast::NodeId castTy(syntax.payload.words[ast::kCastExpressionTyWord]);
           if (tree.contains(castExpr) && tree.contains(castTy)) {
-            auto targetType = signature::resolveClosedSourceType(boundModule, buildInput.identities,
-                                                                 buildInput.semanticTypes, castTy);
+            auto targetType =
+                probeSourceType(boundModule, buildInput.identities, buildInput.semanticTypes,
+                                castTy, buildInput.importedSignatures);
             if (targetType != zc::none &&
                 integerPrimitiveKind(buildInput.semanticTypes, ZC_ASSERT_NONNULL(targetType)) !=
                     zc::none) {
@@ -12033,6 +12160,77 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
     return rejectInvariant(signature::CheckerInvariantKind::InputReceiptMismatch, module, 0);
   }
 
+  struct LocalAnnotation final {
+    ast::NodeId declarator;
+    identity::SemanticTypeId type;
+  };
+  zc::Vector<LocalAnnotation> annotations;
+  zc::Vector<signature::SignatureSourceFailureRef> annotationFailures;
+  const auto& annotationTree = input.boundModule.tree();
+  zc::Maybe<ast::NodeId> unresolvedAnnotation;
+  const auto checkAnnotations = [&](auto&& visit, ast::NodeId node, bool inBlock) -> void {
+    const auto& syntax = annotationTree.node(node);
+    inBlock |= syntax.kind == ast::SyntaxKind::BlockStmt;
+    if (inBlock && syntax.kind == ast::SyntaxKind::VariableDeclarator) {
+      const ast::NodeId typeSyntax(syntax.payload.words[ast::kVariableDeclaratorTyWord]);
+      if (annotationTree.contains(typeSyntax)) {
+        auto resolved =
+            signature::resolveSourceType(input.boundModule, input.identities, input.semanticTypes,
+                                         typeSyntax, &input.importedSignatures);
+        if (resolved.type != zc::none) {
+          annotations.add(LocalAnnotation{node, ZC_ASSERT_NONNULL(resolved.type)});
+        } else if (resolved.failures.empty()) {
+          unresolvedAnnotation = typeSyntax;
+        }
+        for (auto& failure : resolved.failures) { annotationFailures.add(zc::mv(failure)); }
+      }
+    }
+    ast::visitChildNodeIds(annotationTree, syntax,
+                           [&](ast::NodeId child) { visit(visit, child, inBlock); });
+  };
+  checkAnnotations(checkAnnotations, annotationTree.root(), false);
+  ZC_IF_SOME(node, unresolvedAnnotation) {
+    return rejectInvariant(signature::CheckerInvariantKind::InvalidFact, module, node.value);
+  }
+  if (!annotationFailures.empty()) {
+    return BodyTypeAnnotationsRejected{zc::mv(annotationFailures)};
+  }
+
+  const auto rejectInitializer =
+      [&](ast::NodeId initializer, identity::SemanticTypeId declared,
+          zc::Maybe<identity::SemanticTypeId> actual) -> BodyCheckingResult {
+    ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, initializer)) {
+      ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
+        for (const auto& requirement : input.requirements.nodeRequirements()) {
+          if (requirement.node != initializer || requirement.group != CheckedFactGroup::NodeType) {
+            continue;
+          }
+          const BodyProductionSite site{initializer, cloneNodeKey(requirement.key),
+                                        requirement.group, BodyProductionKind::Unsupported};
+          ZC_IF_SOME(type, actual) {
+            return attachRecoveryLedger(rejectTypeMismatch(site, ownerOrdinal, declared, type),
+                                        input, factStoreBrands);
+          }
+          ZC_IF_SOME(drained, drainUnsupportedBodyConstruct(site, input, factStoreBrands)) {
+            return zc::mv(drained);
+          }
+        }
+      }
+    }
+    return rejectInvariant(signature::CheckerInvariantKind::MissingRequiredFact, module,
+                           initializer.value, zc::none, initializer, zc::none,
+                           factPath(CheckedFactGroup::NodeType));
+  };
+  const auto spawnHandleType = taskSpawnIntrinsicHandleType(input);
+  for (const auto& annotation : annotations) {
+    const ast::NodeId initializer(
+        annotationTree.node(annotation.declarator).payload.words[ast::kVariableDeclaratorInitWord]);
+    if (spawnHandleType != annotation.type &&
+        callFormSpawnInnerCall(annotationTree, initializer) != zc::none) {
+      return rejectInitializer(initializer, annotation.type, spawnHandleType);
+    }
+  }
+
   // RFC 0055: pure straight-line classification of immutable-local writes,
   // rebuilt from the same bound module as the requirements inventory.
   const LocalWriteRegistry writeRegistry = buildLocalWriteRegistry(input.boundModule);
@@ -12234,20 +12432,14 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
   };
   zc::Vector<PendingGenericCall> pendingGenericCalls;
   // Pre-pass: produce the NodeType (task handle type) on admitted keyword spawn
-  // nodes. Such a node has no generic production site. An annotated binding
-  // contributes the declared type; an unannotated binding
-  // (`let h = spawn f(a);`) takes the ground success type of the
-  // session-registered task_spawn intrinsic. This satisfies the NodeType
-  // requirement the inventory adds, and buildTaskIntrinsicFacts reads it as
-  // the handle type.
+  // nodes from the session-registered task_spawn intrinsic's success type.
+  // These nodes have no generic production site.
   ast::visitTreePreOrder(
       input.boundModule.tree(), input.boundModule.tree().root(),
       [&](ast::NodeId spawnNode, const ast::Node&) {
         if (callFormSpawnInnerCall(input.boundModule.tree(), spawnNode) == zc::none) { return; }
         if (factEntry(nodeTypes.asPtr(), spawnNode) != zc::none) { return; }
-        auto handleType = ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
-                                                            input.semanticTypes, spawnNode);
-        if (handleType == zc::none) { handleType = taskSpawnIntrinsicHandleType(input); }
+        const auto handleType = taskSpawnIntrinsicHandleType(input);
         if (handleType == zc::none) { return; }
         nodeTypes.add(checked::NodeTypeMap::Entry{spawnNode, ZC_ASSERT_NONNULL(handleType),
                                                   zc::Array<uint8_t>()});
@@ -12433,7 +12625,8 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
         // is a concrete-to-dyn coercion, not a mismatch, when a unique
         // applicable impl exists.
         ZC_IF_SOME(declared, ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
-                                                               input.semanticTypes, site.node)) {
+                                                               input.semanticTypes, site.node,
+                                                               &input.importedSignatures)) {
           if (declared != value.type) {
             auto existentialRef = erasableExistentialType(input.semanticTypes, declared);
             bool erased = false;
@@ -12484,23 +12677,50 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
       if (site.production != BodyProductionKind::ArrayLiteral) continue;
       if (factEntry(nodeTypes.asPtr(), site.node) != zc::none) continue;
       auto built = buildArrayLiteral(input, site.node, nodeTypes.asPtr());
-      if (built == zc::none) {
+      ZC_IF_SOME(result, built) {
+        if (result.is<ArrayLiteralShape>()) {
+          auto& value = result.get<ArrayLiteralShape>();
+          aggregates.add(checked::AggregateFactMap::Entry{
+              site.node,
+              checked::CheckedAggregateFact{
+                  site.node, checked::AggregateKind(checked::ArrayAggregate{}), value.type,
+                  zc::mv(value.elements), site.key.sourceSpan.clone()},
+              zc::Array<uint8_t>()});
+          nodeTypes.add(checked::NodeTypeMap::Entry{site.node, value.type, zc::Array<uint8_t>()});
+          continue;
+        }
+        ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, site.node)) {
+          ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
+            if (result.is<ArrayLiteralElementMismatch>()) {
+              const auto& mismatch = result.get<ArrayLiteralElementMismatch>();
+              ZC_IF_SOME(elementSite,
+                         productionSite(input.requirements.impl->productionSiteValues.asPtr(),
+                                        mismatch.element)) {
+                return attachRecoveryLedger(
+                    rejectArrayElementTypeMismatch(elementSite, ownerOrdinal, mismatch), input,
+                    factStoreBrands);
+              }
+            } else {
+              const auto& mismatch = result.get<ArrayLiteralLengthMismatch>();
+              auto actual =
+                  internTypeData(input, type::semantic::TypeData(type::semantic::FixedArrayTypeData{
+                                            mismatch.elementType, mismatch.actualLength}));
+              ZC_IF_SOME(actualType, actual) {
+                return attachRecoveryLedger(
+                    rejectTypeMismatch(site, ownerOrdinal, mismatch.expected, actualType), input,
+                    factStoreBrands);
+              }
+            }
+          }
+        }
+      } else {
         ZC_IF_SOME(drained, drainUnsupportedBodyConstruct(site, input, factStoreBrands)) {
           return zc::mv(drained);
         }
-        return rejectInvariant(signature::CheckerInvariantKind::MissingRequiredFact, module,
-                               site.key.schemaPreorder, zc::none, site.node,
-                               site.key.sourceSpan.clone(), factPath(CheckedFactGroup::Aggregate));
       }
-      ZC_IF_SOME(value, built) {
-        aggregates.add(checked::AggregateFactMap::Entry{
-            site.node,
-            checked::CheckedAggregateFact{
-                site.node, checked::AggregateKind(checked::ArrayAggregate{}), value.type,
-                zc::mv(value.elements), site.key.sourceSpan.clone()},
-            zc::Array<uint8_t>()});
-        nodeTypes.add(checked::NodeTypeMap::Entry{site.node, value.type, zc::Array<uint8_t>()});
-      }
+      return rejectInvariant(signature::CheckerInvariantKind::MissingRequiredFact, module,
+                             site.key.schemaPreorder, zc::none, site.node,
+                             site.key.sourceSpan.clone(), factPath(CheckedFactGroup::Aggregate));
     }
     // Tuple literals ride the same pre-pass: scalar element types are already
     // produced above, so build the aggregate facts here and let the main stage
@@ -12530,8 +12750,6 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
   }
   for (uint8_t stage = 0; stage != 5; ++stage) {
     for (const auto& site : input.requirements.impl->productionSiteValues) {
-      if (site.production == BodyProductionKind::ErrorOperator ||
-          site.production == BodyProductionKind::DirectCall) {}
       bool deferredLocalReference = false;
       if (site.production == BodyProductionKind::IdentifierReference) {
         deferredLocalReference = dependsOnStructuredLocalInitializer(input, site.node) ||
@@ -12572,8 +12790,6 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
           (stage == 4 && !errorOperator)) {
         continue;
       }
-      if (site.production == BodyProductionKind::ErrorOperator ||
-          site.production == BodyProductionKind::DirectCall) {}
       if (site.production == BodyProductionKind::Unsupported) {
         if (input.boundModule.tree().node(site.node).kind == ast::SyntaxKind::IdentifierPattern) {
           continue;
@@ -12642,7 +12858,7 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
         if (input.boundModule.tree().node(site.node).kind == ast::SyntaxKind::ThisExpr) {
           zc::Maybe<ThisReceiverFieldShape> admittedThisField;
           const auto& tree = input.boundModule.tree();
-          for (size_t index = 0; index < tree.nodeCount(); ++index) {
+          for (size_t index = 1; index <= tree.nodeCount(); ++index) {
             const ast::NodeId candidate(static_cast<uint32_t>(index));
             if (!tree.contains(candidate) ||
                 tree.node(candidate).kind != ast::SyntaxKind::MemberExpression) {
@@ -12675,7 +12891,7 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
           // of an admitted `this.field` access produces the destruction-place
           // reference type.
           zc::Maybe<DestructorFieldShape> admittedDestructorField;
-          for (size_t index = 0; index < tree.nodeCount(); ++index) {
+          for (size_t index = 1; index <= tree.nodeCount(); ++index) {
             const ast::NodeId candidate(static_cast<uint32_t>(index));
             if (!tree.contains(candidate) ||
                 tree.node(candidate).kind != ast::SyntaxKind::MemberExpression) {
@@ -12708,7 +12924,7 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
           // self-call (`this.method()`) is typed as the enclosing receiver
           // reference; the call site supplies the typed call fact.
           zc::Maybe<identity::SemanticTypeId> admittedThisCallReceiver;
-          for (size_t index = 0; index < tree.nodeCount(); ++index) {
+          for (size_t index = 1; index <= tree.nodeCount(); ++index) {
             const ast::NodeId candidate(static_cast<uint32_t>(index));
             if (!tree.contains(candidate) ||
                 tree.node(candidate).kind != ast::SyntaxKind::CallExpression) {
@@ -12741,7 +12957,7 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
           // the destruction-place mutable reference; the call site supplies
           // the typed call fact.
           zc::Maybe<identity::SemanticTypeId> admittedDestructorCallReceiver;
-          for (size_t index = 0; index < tree.nodeCount(); ++index) {
+          for (size_t index = 1; index <= tree.nodeCount(); ++index) {
             const ast::NodeId candidate(static_cast<uint32_t>(index));
             if (!tree.contains(candidate) ||
                 tree.node(candidate).kind != ast::SyntaxKind::CallExpression) {
@@ -12831,9 +13047,9 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
         // primitive-binary path already performs the same comparison for
         // `let x: bool = a + b`; this extends it to a bare reference.
         ZC_IF_SOME(produced, producedType) {
-          ZC_IF_SOME(declared,
-                     ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
-                                                       input.semanticTypes, site.node)) {
+          ZC_IF_SOME(declared, ownerLocalInitializerDeclaredType(
+                                   input.boundModule, input.identities, input.semanticTypes,
+                                   site.node, &input.importedSignatures)) {
             if (declared != produced) {
               // A concrete initializer assigned to an annotated dyn
               // existential is a concrete-to-dyn coercion, not a mismatch,
@@ -13995,8 +14211,8 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
         const auto& castNode = input.boundModule.tree().node(site.node);
         const ast::NodeId castExpr(castNode.payload.words[ast::kCastExpressionExprWord]);
         const ast::NodeId castTy(castNode.payload.words[ast::kCastExpressionTyWord]);
-        auto targetType = signature::resolveClosedSourceType(input.boundModule, input.identities,
-                                                             input.semanticTypes, castTy);
+        auto targetType = probeSourceType(input.boundModule, input.identities, input.semanticTypes,
+                                          castTy, &input.importedSignatures);
         auto sourceType = factEntry(nodeTypes.asPtr(), castExpr);
         if (targetType == zc::none || sourceType == zc::none) {
           ZC_IF_SOME(drained, drainUnsupportedBodyConstruct(site, input, factStoreBrands)) {
@@ -14351,9 +14567,9 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
                                  site.key.schemaPreorder, zc::none, site.node,
                                  site.key.sourceSpan.clone(), factPath(site.primaryGroup));
         }
-        auto declared =
-            ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
-                                              input.semanticTypes, ZC_ASSERT_NONNULL(initializer));
+        auto declared = ownerLocalInitializerDeclaredType(
+            input.boundModule, input.identities, input.semanticTypes,
+            ZC_ASSERT_NONNULL(initializer), &input.importedSignatures);
         if (declared == zc::none) {
           return rejectInvariant(signature::CheckerInvariantKind::InvalidFact, module,
                                  site.key.schemaPreorder, zc::none, site.node,
@@ -14755,9 +14971,9 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
             // applicable impl exists. Mirrors the identifier-reference erasure
             // decision so `let a: dyn Animal = Dog { ... }` records the erase.
             ZC_IF_SOME(produced, producedType) {
-              ZC_IF_SOME(declared,
-                         ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
-                                                           input.semanticTypes, site.node)) {
+              ZC_IF_SOME(declared, ownerLocalInitializerDeclaredType(
+                                       input.boundModule, input.identities, input.semanticTypes,
+                                       site.node, &input.importedSignatures)) {
                 if (declared != produced) {
                   auto existentialRef = erasableExistentialType(input.semanticTypes, declared);
                   bool erased = false;
@@ -14802,32 +15018,15 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
           }
         }
       } else if (site.production == BodyProductionKind::ArrayLiteral) {
-        // Array literals are processed in the reverse-order pre-pass above so
-        // nested literals have their types available. When the pre-pass already
-        // produced the type, reuse it and skip re-building the aggregate facts.
-        ZC_IF_SOME(existing, factEntry(nodeTypes.asPtr(), site.node)) {
-          producedType = existing.value;
-        } else {
-          auto built = buildArrayLiteral(input, site.node, nodeTypes.asPtr());
-          if (built == zc::none) {
-            ZC_IF_SOME(drained, drainUnsupportedBodyConstruct(site, input, factStoreBrands)) {
-              return zc::mv(drained);
-            }
-            return rejectInvariant(signature::CheckerInvariantKind::MissingRequiredFact, module,
-                                   site.key.schemaPreorder, zc::none, site.node,
-                                   site.key.sourceSpan.clone(),
-                                   factPath(CheckedFactGroup::Aggregate));
-          }
-          ZC_IF_SOME(value, built) {
-            producedType = value.type;
-            aggregates.add(checked::AggregateFactMap::Entry{
-                site.node,
-                checked::CheckedAggregateFact{
-                    site.node, checked::AggregateKind(checked::ArrayAggregate{}), value.type,
-                    zc::mv(value.elements), site.key.sourceSpan.clone()},
-                zc::Array<uint8_t>()});
-          }
+        // The array pre-pass has already built the aggregate and type facts.
+        auto existing = factEntry(nodeTypes.asPtr(), site.node);
+        if (existing == zc::none) {
+          return rejectInvariant(signature::CheckerInvariantKind::MissingRequiredFact, module,
+                                 site.key.schemaPreorder, zc::none, site.node,
+                                 site.key.sourceSpan.clone(),
+                                 factPath(CheckedFactGroup::Aggregate));
         }
+        producedType = ZC_ASSERT_NONNULL(existing).value;
       } else if (site.production == BodyProductionKind::TupleLiteral) {
         // Tuple literals are processed in the reverse-order pre-pass above so
         // nested literals have their types available. When the pre-pass already
@@ -14868,12 +15067,6 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
         }
         ZC_IF_SOME(operandType, operandFact) {
           auto owner = enclosingBodyOwner(input.boundModule, site.node);
-          if (owner != zc::none) {
-            ZC_IF_SOME(ownerDef, owner) {
-              auto ownerEntry = input.identities.definition(ownerDef);
-              if (ownerEntry != zc::none) {}
-            }
-          }
           if (owner == zc::none) {
             return rejectInvariant(signature::CheckerInvariantKind::MissingRequiredFact, module,
                                    site.key.schemaPreorder, zc::none, site.node,
@@ -14995,9 +15188,9 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
           // identifier-reference erasure decisions so
           // `let c: dyn RedCheck = Color::Red;` records the erase.
           ZC_IF_SOME(produced, producedType) {
-            ZC_IF_SOME(declared,
-                       ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
-                                                         input.semanticTypes, site.node)) {
+            ZC_IF_SOME(declared, ownerLocalInitializerDeclaredType(
+                                     input.boundModule, input.identities, input.semanticTypes,
+                                     site.node, &input.importedSignatures)) {
               if (declared != produced) {
                 auto existentialRef = erasableExistentialType(input.semanticTypes, declared);
                 bool erased = false;
@@ -15123,9 +15316,9 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
         }
         // Resolve the array type from the binding annotation to validate the
         // index is in bounds and to obtain the element type.
-        auto declared =
-            ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
-                                              input.semanticTypes, ZC_ASSERT_NONNULL(initializer));
+        auto declared = ownerLocalInitializerDeclaredType(
+            input.boundModule, input.identities, input.semanticTypes,
+            ZC_ASSERT_NONNULL(initializer), &input.importedSignatures);
         if (declared == zc::none) {
           return rejectInvariant(signature::CheckerInvariantKind::InvalidFact, module,
                                  site.key.schemaPreorder, zc::none, site.node,
@@ -15279,9 +15472,9 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
         }
         // Resolve the array type from the binding annotation to obtain the
         // fixed array length.
-        auto declared =
-            ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
-                                              input.semanticTypes, ZC_ASSERT_NONNULL(initializer));
+        auto declared = ownerLocalInitializerDeclaredType(
+            input.boundModule, input.identities, input.semanticTypes,
+            ZC_ASSERT_NONNULL(initializer), &input.importedSignatures);
         if (declared == zc::none) {
           return rejectInvariant(signature::CheckerInvariantKind::InvalidFact, module,
                                  site.key.schemaPreorder, zc::none, site.node,
@@ -15386,8 +15579,8 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
         const auto& castNode = tree.node(site.node);
         const ast::NodeId castExpr(castNode.payload.words[ast::kCastExpressionExprWord]);
         const ast::NodeId castTy(castNode.payload.words[ast::kCastExpressionTyWord]);
-        auto targetType = signature::resolveClosedSourceType(input.boundModule, input.identities,
-                                                             input.semanticTypes, castTy);
+        auto targetType = probeSourceType(input.boundModule, input.identities, input.semanticTypes,
+                                          castTy, &input.importedSignatures);
         if (targetType == zc::none) {
           return rejectInvariant(signature::CheckerInvariantKind::InvalidFact, module,
                                  site.key.schemaPreorder, zc::none, site.node,
@@ -15560,14 +15753,25 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
                                  site.key.schemaPreorder, zc::none, site.node,
                                  site.key.sourceSpan.clone(), factPath(site.primaryGroup));
         }
-        auto folded = foldIntegerBinary(
-            static_cast<ast::BinaryOperatorKind>(binaryNode.payload.words[ast::kBinaryExprOpWord]),
-            ZC_ASSERT_NONNULL(leftValue), ZC_ASSERT_NONNULL(rightValue),
-            ZC_ASSERT_NONNULL(operandKind));
+        const auto syntax =
+            static_cast<ast::BinaryOperatorKind>(binaryNode.payload.words[ast::kBinaryExprOpWord]);
+        auto folded =
+            foldIntegerBinary(syntax, ZC_ASSERT_NONNULL(leftValue), ZC_ASSERT_NONNULL(rightValue),
+                              ZC_ASSERT_NONNULL(operandKind));
         if (folded == zc::none) {
-          // An operation the fold refuses (division by zero, an overflowing
-          // shift) is not a constant this slice can emit. It stays a
-          // capability drain rather than being folded to a wrong value.
+          if ((syntax == ast::BinaryOperatorKind::Div || syntax == ast::BinaryOperatorKind::Mod) &&
+              ZC_ASSERT_NONNULL(rightValue).magnitude.size() == 0) {
+            ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, site.node)) {
+              ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
+                return attachRecoveryLedger(
+                    rejectConstantArithmeticFailure(site, ownerOrdinal,
+                                                    syntax == ast::BinaryOperatorKind::Div
+                                                        ? PrimitiveOperation::Div
+                                                        : PrimitiveOperation::Rem),
+                    input, factStoreBrands);
+              }
+            }
+          }
           ZC_IF_SOME(drained, drainUnsupportedBodyConstruct(site, input, factStoreBrands)) {
             return zc::mv(drained);
           }
@@ -15971,50 +16175,30 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
     }
   }
 
-  // An annotated owner local (`let x: T = init`) binds to its annotation; the
-  // initializer must meet that annotation. Owner locals are bindings rather
-  // than materialized definitions, so the definition-type loop above never
-  // visits them. A mismatch is an ordinary type error (ZOM4009), matching the
-  // materialized-initializer rail; a selected concrete-to-dyn erasure at the
-  // initializer site coerces and is accepted.
-  for (const auto& local : input.boundModule.definitions().ownerLocalBindings()) {
-    if (!local.site.value().is<binder::PatternBindingSite>()) continue;
-    const auto& localSite = local.site.value().get<binder::PatternBindingSite>();
-    const auto& localTree = input.boundModule.tree();
-    if (!localTree.contains(localSite.introducer) ||
-        localTree.node(localSite.introducer).kind != ast::SyntaxKind::VariableDeclarator) {
-      continue;
-    }
-    const auto& declarator = localTree.node(localSite.introducer);
-    const ast::NodeId annotation(declarator.payload.words[ast::kVariableDeclaratorTyWord]);
+  // A local initializer must match its resolved annotation or have a selected
+  // concrete-to-dyn erasure at the initializer site.
+  for (const auto& annotation : annotations) {
+    const auto& declarator = annotationTree.node(annotation.declarator);
     const ast::NodeId initializer(declarator.payload.words[ast::kVariableDeclaratorInitWord]);
-    if (!localTree.contains(annotation) || !localTree.contains(initializer)) continue;
-    auto declaredType = ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
-                                                          input.semanticTypes, initializer);
+    if (!annotationTree.contains(initializer)) continue;
+    const auto declaredType = annotation.type;
     auto initializerType = factEntry(nodeTypes.asPtr(), initializer);
-    if (declaredType == zc::none || initializerType == zc::none) continue;
-    if (ZC_ASSERT_NONNULL(declaredType) == ZC_ASSERT_NONNULL(initializerType).value) continue;
+    if (initializerType == zc::none) {
+      return rejectInvariant(signature::CheckerInvariantKind::MissingRequiredFact, module,
+                             initializer.value, zc::none, initializer, zc::none,
+                             factPath(CheckedFactGroup::NodeType));
+    }
+    if (declaredType == ZC_ASSERT_NONNULL(initializerType).value) continue;
     bool erasedHere = false;
     for (const auto& erase : dynErases) {
-      if (erase.node == initializer && erase.existential == ZC_ASSERT_NONNULL(declaredType) &&
+      if (erase.node == initializer && erase.existential == declaredType &&
           erase.concrete == ZC_ASSERT_NONNULL(initializerType).value) {
         erasedHere = true;
         break;
       }
     }
     if (erasedHere) continue;
-    const auto initializerProductionSite =
-        productionSite(input.requirements.impl->productionSiteValues.asPtr(), initializer);
-    ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, initializer)) {
-      ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
-        ZC_IF_SOME(initializerSite, initializerProductionSite) {
-          return attachRecoveryLedger(
-              rejectTypeMismatch(initializerSite, ownerOrdinal, ZC_ASSERT_NONNULL(declaredType),
-                                 ZC_ASSERT_NONNULL(initializerType).value),
-              input, factStoreBrands);
-        }
-      }
-    }
+    return rejectInitializer(initializer, declaredType, ZC_ASSERT_NONNULL(initializerType).value);
   }
 
   const auto& tree = input.boundModule.tree();

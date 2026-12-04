@@ -1,0 +1,4 @@
+fn entry() -> i32 {
+    let values: [i32; 2] = [1, true];
+    return values[0];
+}

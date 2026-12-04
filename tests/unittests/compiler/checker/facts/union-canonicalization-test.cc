@@ -14,7 +14,7 @@
 
 // RFC 0005 canonical union and intersection member canonicalization. `buildSet`
 // and `buildOptional` in signature-facts.cc drive these results through the
-// public `resolveClosedSourceType` seam. Each case declares a parameter whose
+// public `resolveSourceType` entry point. Each case declares a parameter whose
 // annotation is the type under test, walks the bound module tree to the
 // annotation's union/intersection/optional node, resolves it, and asserts on
 // the interned semantic type's canonical key bytes -- never on diagnostic text.
@@ -47,15 +47,16 @@ zc::Maybe<zc::Array<uint8_t>> resolveKindKey(
   const auto& boundModule = fixture.boundModule();
   const auto& tree = boundModule.tree();
   zc::Maybe<ast::NodeId> selected;
-  for (uint32_t index = 0; index < tree.nodeCount(); ++index) {
+  for (uint32_t index = 1; index <= tree.nodeCount(); ++index) {
     const ast::NodeId node(index);
     if (!tree.contains(node) || tree.node(node).kind != kind) { continue; }
     selected = node;
     if (!outermost) { break; }
   }
   ZC_IF_SOME(node, selected) {
-    auto resolved = resolveClosedSourceType(boundModule, fixture.identityAuthority(),
-                                            fixture.semanticTypes(), node);
+    auto resolved =
+        resolveSourceType(boundModule, fixture.identityAuthority(), fixture.semanticTypes(), node)
+            .type;
     ZC_IF_SOME(id, resolved) {
       auto lookup = fixture.semanticTypes().get(id);
       if (!lookup.is<type::SemanticTypeLookup>()) { return zc::none; }

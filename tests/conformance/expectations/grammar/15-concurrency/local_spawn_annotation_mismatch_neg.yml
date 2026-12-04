@@ -1,0 +1,5 @@
+section: "15-concurrency task initializer annotation"
+covers_rule: "primaryExpr, letDeclaration"
+expected: "ACCEPT"
+notes:
+  - "The compiler checks the written annotation against the task handle type."

@@ -1,0 +1,3 @@
+// RUN: cd %corpus && ! %zomc compile --check 05-statements/local_annotation_nonconstant_length_neg.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+// CHECK: Error [ZOM4079]

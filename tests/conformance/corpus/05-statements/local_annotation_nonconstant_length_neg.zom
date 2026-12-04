@@ -1,0 +1,4 @@
+fn entry(value: i32) -> i32 {
+    let local: [i32; value];
+    return value;
+}

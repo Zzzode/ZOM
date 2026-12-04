@@ -1,0 +1,3 @@
+// RUN: cd %corpus && ! %zomc compile --check 12-generics/local_generic_annotation_mismatch_neg.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+// CHECK: Error [ZOM4009]

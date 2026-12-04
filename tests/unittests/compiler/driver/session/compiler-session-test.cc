@@ -633,6 +633,45 @@ ZC_TEST("CompilerSessionTest.ArrayIndexReturnUsesFunctionBodyUnavailableDiagnost
   ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::FunctionBodySemanticsUnavailable) == 1);
 }
 
+ZC_TEST("CompilerSessionTest.RejectsWrongFixedArrayElementTypeAtTheElement") {
+  auto session = packageSession(
+      "fn entry() -> i32 { let values: [i32; 2] = [1, true]; return values[0]; }\n"_zc);
+
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ArrayElementTypeMismatch) == 1);
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::FunctionBodySemanticsUnavailable) == 0);
+  ZC_EXPECT(session->getIncidents().empty());
+}
+
+ZC_TEST("CompilerSessionTest.RejectsWrongFixedArrayLiteralLength") {
+  auto session =
+      packageSession("fn entry() -> i32 { let values: [i32; 2] = [1]; return values[0]; }\n"_zc);
+
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::TypeCheckerTypeMismatch) == 1);
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::FunctionBodySemanticsUnavailable) == 0);
+  ZC_EXPECT(session->getIncidents().empty());
+}
+
+ZC_TEST("CompilerSessionTest.RejectsZeroDivisorInConstantArithmetic") {
+  const zc::StringPtr sources[] = {"fn entry() -> i32 { return 1 / 0; }\n"_zc,
+                                   "fn entry() -> i32 { return 1 % 0; }\n"_zc};
+  for (const auto source : sources) {
+    auto session = packageSession(source);
+    ZC_REQUIRE(session->parseSources());
+    ZC_REQUIRE(session->bindSources());
+    ZC_EXPECT(!session->checkSources());
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ConstantArithmeticFailure) == 1);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::FunctionBodySemanticsUnavailable) ==
+              0);
+    ZC_EXPECT(session->getIncidents().empty());
+  }
+}
+
 ZC_TEST("CompilerSessionTest.PublishesVerifiedOwnershipInputsForInitializedParameterReturn") {
   auto session = packageSession("fn identity(value: i32) -> i32 { return value; }\n"_zc);
 
@@ -2895,6 +2934,54 @@ ZC_TEST("CompilerSessionTest.PublishesVerifiedOwnershipInputsForParameterInitial
   ZC_EXPECT(session->getOwnershipCheckedMirModules().size() == 1);
 }
 
+ZC_TEST("CompilerSessionTest.RejectsInvalidLocalTypeWithOrWithoutInitializer") {
+  for (const auto source : {
+           "fn entry(value: i32) -> i32 { let x: [i32; value] = value; return value; }\n"_zc,
+           "fn entry(value: i32) -> i32 { let x: [i32; value]; return value; }\n"_zc,
+       }) {
+    auto session = packageSession(source);
+    ZC_REQUIRE(session->parseSources());
+    ZC_REQUIRE(session->bindSources());
+    ZC_EXPECT(!session->checkSources());
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ConstantExpressionNotAllowed) == 1);
+    ZC_EXPECT(session->getIncidents().empty());
+  }
+}
+
+ZC_TEST("CompilerSessionTest.RejectsGenericLocalInitializerMismatch") {
+  auto session =
+      packageSession("fn entry<T>(value: T) -> T { let local: T = true; return value; }\n"_zc);
+
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::TypeCheckerTypeMismatch) == 1);
+  ZC_EXPECT(session->getIncidents().empty());
+}
+
+ZC_TEST("CompilerSessionTest.RejectsWrongLocalTypeArgumentCount") {
+  auto session = packageSession(
+      "struct Box<T> { value: T, }\n"
+      "fn entry(value: i32) -> i32 { let x: Box<i32, i32>; return value; }\n"_zc);
+
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ExplicitTypeArgumentCountMismatch) == 1);
+  ZC_EXPECT(session->getIncidents().empty());
+}
+
+ZC_TEST("CompilerSessionTest.TypesLastMethodFieldReceiver") {
+  auto session =
+      packageSession("struct Cell { value: i32, fn get(this) -> i32 { return this.value; } }\n"_zc);
+
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(session->checkSources());
+  ZC_EXPECT(!session->hasDiagnosticErrors());
+  ZC_EXPECT(session->getIncidents().empty());
+}
+
 ZC_TEST("CompilerSessionTest.PublishesOwnershipInputsForLocalAliasReborrow") {
   auto session = packageSession(
       "fn reborrow(value: &i32) -> &i32 { let local = value; return &*local; }\n"_zc);
@@ -3297,10 +3384,9 @@ ZC_TEST("CompilerSessionTest.SuppressesReservedRootCycleAndRetainsIndependentFai
   ZC_EXPECT(!session->parseSources());
   ZC_EXPECT(session->hasVerifiedParsedSyntax());
   ZC_EXPECT(session->materializeModuleGraph() == zc::none);
+  ZC_EXPECT(diagnosticSize(*session) == 2);
   ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ToolchainModuleRootReserved) == 1);
   ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ImportModuleNotFound) == 1);
-  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CircularImport) == 0);
-  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CircularReexport) == 0);
   ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ModuleDeclarationNameMismatch) == 0);
   ZC_EXPECT(session->getIncidents().empty());
 }

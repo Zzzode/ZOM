@@ -1290,7 +1290,8 @@ public:
                     zc::Vector<SignatureSourceFailureRef>& sink,
                     zc::Maybe<identity::DefId> contextualInterface = zc::none,
                     zc::Maybe<identity::SemanticTypeId> taskHandleType = zc::none,
-                    const cross_module::ImportedSignatureView* importedSignatures = nullptr)
+                    const cross_module::ImportedSignatureView* importedSignatures = nullptr,
+                    bool lexicalTypeScope = false)
       : boundModule(boundModule),
         identities(identities),
         semanticTypes(semanticTypes),
@@ -1298,7 +1299,8 @@ public:
         sink(sink),
         contextualInterface(zc::mv(contextualInterface)),
         taskHandleType(zc::mv(taskHandleType)),
-        importedSignatures(importedSignatures) {}
+        importedSignatures(importedSignatures),
+        lexicalTypeScope(lexicalTypeScope) {}
 
   zc::Maybe<BuiltSourceType> build(ast::NodeId node) {
     const auto& tree = boundModule.tree();
@@ -1627,7 +1629,7 @@ private:
     const ast::NodeList arguments{syntax.payload.words[ast::kNamedTypeExprArgsFirstWord],
                                   syntax.payload.words[ast::kNamedTypeExprArgsSizeWord]};
     if (!tree.contains(arguments)) return false;
-    auto built = buildNamedDefinition(definition, arguments);
+    auto built = buildNamedDefinition(definition, arguments, node);
     if (built == zc::none) return false;
     bool matches = false;
     ZC_IF_SOME(value, built) {
@@ -1812,6 +1814,7 @@ private:
                                   syntax.payload.words[ast::kModulePathSegmentsSizeWord]};
     if (!tree.contains(segments) || segments.size != 1) return zc::none;
     const auto name = tree.ident(tree.identList(segments)[0]);
+    if (lexicalTypeScope) return lexicalGenericParameter(name, syntax.range);
     zc::Maybe<identity::GenericParameterId> result;
     for (const auto& entry : boundModule.definitions().genericParameters()) {
       if (entry.bindingName.text() != name) continue;
@@ -1829,9 +1832,70 @@ private:
     return result;
   }
 
+  zc::Maybe<identity::GenericParameterId> lexicalGenericParameter(zc::StringPtr name,
+                                                                  source::SourceRange use) const {
+    const auto& definitions = boundModule.definitions();
+    const auto& tree = boundModule.tree();
+    zc::Maybe<identity::GenericParameterId> result;
+    unsigned bestWidth = 0;
+    const auto consider = [&](ast::NodeId owner, identity::GenericParameterId parameter) {
+      const auto range = tree.node(owner).range;
+      if (!range.contains(use.getStart()) || !range.contains(use.getEnd())) return;
+      if (result == zc::none || range.getLength() < bestWidth) {
+        result = parameter;
+        bestWidth = range.getLength();
+      }
+    };
+    for (const auto& entry : definitions.genericParameters()) {
+      if (entry.bindingName.text() != name) continue;
+      ZC_IF_SOME(key, entry.record.owner().definitionKey()) {
+        for (const auto& definition : definitions.definitions()) {
+          if (definition.key == key) consider(definition.node, entry.parameter);
+        }
+      }
+      ZC_IF_SOME(key, entry.record.owner().implKey()) {
+        for (const auto& implementation : definitions.implAuthorities()) {
+          if (implementation.key != key) continue;
+          for (const auto& occurrence : definitions.impls()) {
+            if (occurrence.authority == implementation.implementation) {
+              consider(occurrence.node, entry.parameter);
+            }
+          }
+        }
+      }
+    }
+    return result;
+  }
+
+  void recordTypeArgumentCount(ast::NodeId site, size_t expected, size_t actual) {
+    ZC_IF_SOME(failure,
+               signatureSourceFailure(SignatureSourceDiagnostic::ExplicitTypeArgumentCountMismatch,
+                                      boundModule, site, site)) {
+      failure.arguments.add(SignatureSourceArgument(SignatureCountDisplayArg{expected}));
+      failure.arguments.add(SignatureSourceArgument(SignatureCountDisplayArg{actual}));
+      sink.add(zc::mv(failure));
+    }
+  }
+
   zc::Maybe<BuiltSourceType> buildGenericParameter(identity::GenericParameterId parameter,
-                                                   const ast::NodeList& arguments) {
-    if (arguments.size != 0) return zc::none;
+                                                   const ast::NodeList& arguments,
+                                                   ast::NodeId site) {
+    if (arguments.size != 0) {
+      if (lexicalTypeScope) recordTypeArgumentCount(site, 0, arguments.size);
+      return zc::none;
+    }
+    if (lexicalTypeScope) {
+      for (const auto& entry : boundModule.definitions().genericParameters()) {
+        if (entry.parameter != parameter) continue;
+        auto key = materializedGenericParameterKey(identities, entry);
+        ZC_IF_SOME(value, key) {
+          return intern(
+              type::semantic::TypeData(type::semantic::TypeParameterTypeData{value.clone()}),
+              TypeKeyPattern::typeParameter(zc::mv(value)));
+        }
+      }
+      return zc::none;
+    }
     for (size_t index = 0; index < genericParameters.size(); ++index) {
       if (genericParameters[index] != parameter) continue;
       zc::Maybe<const binder::MaterializedGenericParameterInventoryEntry&> inventoryEntry;
@@ -1879,31 +1943,40 @@ private:
     auto resolved = resolvedTarget(path);
     if (resolved == zc::none) {
       ZC_IF_SOME(parameter, resolvedCurrentGenericParameter(path)) {
-        return buildGenericParameter(parameter, arguments);
+        return buildGenericParameter(parameter, arguments, node);
       }
       auto localDefinition = resolvedDefinition(path);
       if (localDefinition == zc::none) {
         recordUnresolvedTypeName(node);
         return zc::none;
       }
-      ZC_IF_SOME(value, localDefinition) { return buildNamedDefinition(value, arguments); }
+      ZC_IF_SOME(value, localDefinition) { return buildNamedDefinition(value, arguments, node); }
       recordUnresolvedTypeName(node);
       return zc::none;
     }
     ZC_IF_SOME(target, resolved) {
       if (target.is<binder::GenericParameterBindingTarget>()) {
         return buildGenericParameter(target.get<binder::GenericParameterBindingTarget>().parameter,
-                                     arguments);
+                                     arguments, node);
       }
-      if (!target.is<binder::DefinitionBindingTarget>()) return zc::none;
+      if (!target.is<binder::DefinitionBindingTarget>()) {
+        if (lexicalTypeScope) {
+          ZC_IF_SOME(definition, resolvedImportedDefinition(path)) {
+            return buildNamedDefinition(definition, arguments, node);
+          }
+          recordUnresolvedTypeName(node);
+        }
+        return zc::none;
+      }
       return buildNamedDefinition(target.get<binder::DefinitionBindingTarget>().definition,
-                                  arguments);
+                                  arguments, node);
     }
     return zc::none;
   }
 
   zc::Maybe<BuiltSourceType> buildNamedDefinition(identity::DefId definition,
-                                                  const ast::NodeList& arguments) {
+                                                  const ast::NodeList& arguments,
+                                                  ast::NodeId site) {
     const auto& tree = boundModule.tree();
     auto record = identities.definition(definition);
     if (record == zc::none) return zc::none;
@@ -1911,6 +1984,16 @@ private:
     ZC_IF_SOME(value, record) { kind = value.record().kind(); }
     if (kind == identity::DefinitionKind::TypeParameter ||
         kind == identity::DefinitionKind::Parameter) {
+      return zc::none;
+    }
+    if (lexicalTypeScope && !checkNamedTypeArgumentCount(definition, arguments.size, site)) {
+      return zc::none;
+    }
+    // Alias expansion currently resolves the target syntax directly. A
+    // parameterized target requires substitution before its type can escape
+    // the alias declaration's scope.
+    if (lexicalTypeScope && kind == identity::DefinitionKind::TypeAlias && arguments.size != 0) {
+      recordSourceFailure(SignatureSourceDiagnostic::TypeExpressionSemanticsUnavailable, site, {});
       return zc::none;
     }
     zc::Vector<identity::SemanticTypeId> argumentTypes(arguments.size);
@@ -1968,6 +2051,58 @@ private:
                   TypeKeyPattern::nominal(definition, zc::mv(argumentPatterns)));
   }
 
+  bool checkNamedTypeArgumentCount(identity::DefId definition, size_t actual, ast::NodeId site) {
+    size_t total = 0;
+    size_t required = 0;
+    bool known = false;
+    const auto countParameters = [&](const auto& parameters) {
+      known = true;
+      total = parameters.size();
+      for (const auto& parameter : parameters) {
+        if (parameter.defaultType == zc::none) ++required;
+      }
+    };
+    if (importedSignatures != nullptr) {
+      ZC_IF_SOME(imported, importedSignatures->lookupDefinition(definition)) {
+        const auto& payload = imported.payload.variant();
+        if (payload.is<NominalSignature>()) {
+          countParameters(payload.get<NominalSignature>().genericParameters);
+        } else if (payload.is<InterfaceSignature>()) {
+          countParameters(payload.get<InterfaceSignature>().genericParameters);
+        } else if (payload.is<TypeAliasSignature>()) {
+          countParameters(payload.get<TypeAliasSignature>().genericParameters);
+        }
+      }
+    }
+    if (!known) {
+      const auto& inventory = boundModule.definitions();
+      ZC_IF_SOME(entry, inventory.definition(definition)) {
+        const auto& tree = boundModule.tree();
+        known = true;
+        for (const auto& parameter : inventory.genericParameters()) {
+          ZC_IF_SOME(owner, parameter.record.owner().definitionKey()) {
+            if (owner != entry.key()) continue;
+            ++total;
+            if (!tree.contains(
+                    ast::NodeId(tree.node(parameter.node)
+                                    .payload.words[ast::kGenericTypeParamDefaultTyWord]))) {
+              ++required;
+            }
+          }
+        }
+      }
+    }
+    if (!known || actual == total) return true;
+    if (actual < required || actual > total) {
+      recordTypeArgumentCount(site, actual < required ? required : total, actual);
+    } else {
+      // An omitted default needs substitution of earlier arguments before
+      // the nominal or interface instantiation can be interned.
+      recordSourceFailure(SignatureSourceDiagnostic::TypeExpressionSemanticsUnavailable, site, {});
+    }
+    return false;
+  }
+
   /// \brief Resolve a local definition to its declaration node, or none when it
   /// is not declared in the bound module (an imported definition).
   zc::Maybe<ast::NodeId> localDefinitionNode(identity::DefId definition) const {
@@ -2021,8 +2156,8 @@ private:
   }
 
   /// \brief Emit one source failure into the owning build's failure sink.
-  void recordObjectSafetyFailure(SignatureSourceDiagnostic diagnostic, ast::NodeId site,
-                                 zc::Vector<SignatureSourceArgument>&& arguments) {
+  void recordSourceFailure(SignatureSourceDiagnostic diagnostic, ast::NodeId site,
+                           zc::Vector<SignatureSourceArgument>&& arguments) {
     auto failure = signatureSourceFailure(diagnostic, boundModule, site, site);
     if (failure == zc::none) return;
     ZC_IF_SOME(value, failure) {
@@ -2047,7 +2182,7 @@ private:
     zc::Vector<SignatureSourceArgument> arguments;
     arguments.add(definitionArg(first));
     ZC_IF_SOME(value, second) { arguments.add(definitionArg(value)); }
-    recordObjectSafetyFailure(diagnostic, site, zc::mv(arguments));
+    recordSourceFailure(diagnostic, site, zc::mv(arguments));
     return true;
   }
 
@@ -2097,8 +2232,8 @@ private:
         arguments.add(definitionArg(interface));
         arguments.add(definitionArg(unsized.method));
         arguments.add(typeArg(unsized.type));
-        recordObjectSafetyFailure(SignatureSourceDiagnostic::DynUnsizedParameter, site,
-                                  zc::mv(arguments));
+        recordSourceFailure(SignatureSourceDiagnostic::DynUnsizedParameter, site,
+                            zc::mv(arguments));
         return true;
       }
     }
@@ -2132,8 +2267,8 @@ private:
     }
     zc::Vector<SignatureSourceArgument> arguments;
     arguments.add(definitionArg(ZC_ASSERT_NONNULL(definition)));
-    recordObjectSafetyFailure(SignatureSourceDiagnostic::DynPrincipalNotInterface, principalNode,
-                              zc::mv(arguments));
+    recordSourceFailure(SignatureSourceDiagnostic::DynPrincipalNotInterface, principalNode,
+                        zc::mv(arguments));
     return true;
   }
 
@@ -2187,8 +2322,8 @@ private:
             zc::Vector<SignatureSourceArgument> arguments;
             arguments.add(definitionArg(interfaceDef));
             arguments.add(definitionArg(super.interface));
-            recordObjectSafetyFailure(SignatureSourceDiagnostic::DynSuperNotObjectSafe, node,
-                                      zc::mv(arguments));
+            recordSourceFailure(SignatureSourceDiagnostic::DynSuperNotObjectSafe, node,
+                                zc::mv(arguments));
             return zc::none;
           }
         }
@@ -2222,8 +2357,8 @@ private:
             zc::Vector<SignatureSourceArgument> arguments;
             arguments.add(definitionArg(interfaceDef));
             arguments.add(definitionArg(associatedDef));
-            recordObjectSafetyFailure(SignatureSourceDiagnostic::DynUnassociatedType, node,
-                                      zc::mv(arguments));
+            recordSourceFailure(SignatureSourceDiagnostic::DynUnassociatedType, node,
+                                zc::mv(arguments));
             return zc::none;
           }
         }
@@ -2365,7 +2500,7 @@ private:
               isInheritedAssociatedName(interfaceNode, nameId)
                   ? SignatureSourceDiagnostic::DynInheritedAssociatedTypeBindingUnsupported
                   : SignatureSourceDiagnostic::DynUnknownAssociatedTypeBinding;
-          recordObjectSafetyFailure(diagnostic, bindingNode, zc::mv(arguments));
+          recordSourceFailure(diagnostic, bindingNode, zc::mv(arguments));
         }
         continue;
       }
@@ -2374,8 +2509,8 @@ private:
           zc::Vector<SignatureSourceArgument> arguments;
           arguments.add(definitionArg(associated));
           arguments.add(definitionArg(interfaceDef));
-          recordObjectSafetyFailure(SignatureSourceDiagnostic::DynDuplicateAssociatedTypeBinding,
-                                    bindingNode, zc::mv(arguments));
+          recordSourceFailure(SignatureSourceDiagnostic::DynDuplicateAssociatedTypeBinding,
+                              bindingNode, zc::mv(arguments));
           bindings.clear();
           return bindings;
         }
@@ -2753,6 +2888,7 @@ private:
   /// import binding that names the handle. Null means no cross-module
   /// resolution on this builder.
   const cross_module::ImportedSignatureView* importedSignatures;
+  bool lexicalTypeScope;
   // Stack of type alias definitions currently being resolved on this builder,
   // used to detect recursive alias cycles (A = B, B = A).
   zc::Vector<identity::DefId> visitingAliases;
@@ -3875,17 +4011,23 @@ zc::Maybe<identity::Sha256Digest> markerPolicyRegistryDigest(
 
 }  // namespace
 
-zc::Maybe<identity::SemanticTypeId> resolveClosedSourceType(
+SourceTypeResolution resolveSourceType(
     const driver::module_graph_query::CheckerBoundModuleView& boundModule,
     const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
-    ast::NodeId typeSyntax) {
-  zc::Vector<identity::GenericParameterId> noGenerics;
-  zc::Vector<SignatureSourceFailureRef> ignoredFailures;
-  SourceTypeBuilder builder(boundModule, identities, semanticTypes, noGenerics.asPtr(),
-                            ignoredFailures);
+    ast::NodeId typeSyntax, const cross_module::ImportedSignatureView* importedSignatures) {
+  SourceTypeResolution result;
+  SourceTypeBuilder builder(boundModule, identities, semanticTypes, {}, result.failures, zc::none,
+                            zc::none, importedSignatures, true);
   auto built = builder.build(typeSyntax);
-  ZC_IF_SOME(value, built) { return value.type; }
-  return zc::none;
+  ZC_IF_SOME(value, built) { result.type = value.type; }
+  if (result.type == zc::none && result.failures.empty()) {
+    ZC_IF_SOME(failure,
+               signatureSourceFailure(SignatureSourceDiagnostic::TypeExpressionSemanticsUnavailable,
+                                      boundModule, typeSyntax, typeSyntax)) {
+      result.failures.add(zc::mv(failure));
+    }
+  }
+  return result;
 }
 
 struct CanonicalConstValue::Impl final {
@@ -8378,6 +8520,7 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
             const auto& initializerSyntax = tree.node(initializer);
             zc::Maybe<SignatureSourceDiagnostic> initializerDiagnostic;
             zc::Vector<SignatureSourceArgument> initializerArguments;
+            auto diagnosticNode = initializer;
             if (initializerSyntax.kind == ast::SyntaxKind::BinaryExpr) {
               const ast::NodeId binLeft(initializerSyntax.payload.words[ast::kBinaryExprLhsWord]);
               const ast::NodeId binRight(initializerSyntax.payload.words[ast::kBinaryExprRhsWord]);
@@ -8435,6 +8578,49 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
                   }
                 }
               }
+            } else if (initializerSyntax.kind == ast::SyntaxKind::ArrayLiteral &&
+                       valueType == zc::none) {
+              const ast::NodeList elements{
+                  initializerSyntax.payload.words[ast::kArrayLiteralElemsFirstWord],
+                  initializerSyntax.payload.words[ast::kArrayLiteralElemsSizeWord]};
+              if (tree.contains(elements)) {
+                zc::Maybe<identity::SemanticTypeId> firstType;
+                zc::Vector<ast::SyntaxKind> seenKinds;
+                for (const auto element : tree.list(elements)) {
+                  if (!tree.contains(element)) break;
+                  const auto kind = tree.node(element).kind;
+                  if (!scalar_literal::isEmittableScalarLiteral(kind) ||
+                      kind == ast::SyntaxKind::NullLiteral) {
+                    break;
+                  }
+                  bool seen = false;
+                  for (const auto previous : seenKinds) {
+                    if (previous == kind) seen = true;
+                  }
+                  if (seen) continue;
+                  seenKinds.add(kind);
+                  auto elementKey = checkedNodeKey(input.boundModule, element);
+                  if (elementKey == zc::none) break;
+                  auto emitted =
+                      scalar_literal::FactEmitter::emit(scalar_literal::FactEmissionInput{
+                          context, module, tree, element, ZC_ASSERT_NONNULL(elementKey),
+                          input.boundModule.parsedModule().source(), input.identities,
+                          input.semanticTypes, zc::none});
+                  if (!emitted.is<scalar_literal::EmittedFacts>()) break;
+                  const auto elementType =
+                      emitted.get<scalar_literal::EmittedFacts>().nodeType.value;
+                  if (firstType != zc::none && ZC_ASSERT_NONNULL(firstType) != elementType) {
+                    initializerDiagnostic = SignatureSourceDiagnostic::ArrayElementTypeMismatch;
+                    initializerArguments.add(SignatureSourceArgument(
+                        SignatureTypeDisplayArg{ZC_ASSERT_NONNULL(firstType)}));
+                    initializerArguments.add(
+                        SignatureSourceArgument(SignatureTypeDisplayArg{elementType}));
+                    diagnosticNode = element;
+                    break;
+                  }
+                  firstType = elementType;
+                }
+              }
             }
             if (initializerDiagnostic == zc::none &&
                 !scalar_literal::isEmittableScalarLiteral(initializerSyntax.kind)) {
@@ -8443,7 +8629,7 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
             }
             ZC_IF_SOME(diagnostic, initializerDiagnostic) {
               auto failure = signatureSourceFailure(diagnostic, input.boundModule, definition.node,
-                                                    initializer);
+                                                    diagnosticNode);
               if (failure == zc::none) {
                 return buildReject(checkerInvariant(CheckerInvariantKind::InputReceiptMismatch,
                                                     module, initializer.value));
