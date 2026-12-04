@@ -1819,6 +1819,19 @@ SignatureFactsBuildResult buildSignatures(zc::StringPtr sourceText) {
   ZC_UNREACHABLE
 }
 
+ZC_TEST("SignatureFactsBuilder orders compound union patterns by their own canonical keys") {
+  auto result = buildSignatures(R"zom(class RecoveryOwner {}
+interface ArraySet<T> {
+    type Output;
+}
+struct ArrayReceiver {}
+impl ArraySet<[i32] | [bool]> for ArrayReceiver {
+    type Output = i32;
+}
+)zom"_zc);
+  ZC_EXPECT(result.is<VerifiedSignatureFacts>());
+}
+
 constexpr zc::StringPtr kUnknownAssociatedBindingSource = R"zom(class RecoveryOwner {}
 interface I {
     fn f(this);

@@ -32,15 +32,14 @@ using SubstituteTypeResult = zc::OneOf<identity::SemanticTypeId, identity::Ident
 
 /// \brief Substitutes generic type parameters through one closed semantic type.
 ///
-/// Walks every `TypeData` branch, replacing each `TypeParameter` leaf named by
-/// a substitution with its argument (recursively, so an argument may itself
-/// mention mapped parameters), rebuilding composite branches and re-interning
-/// them canonically. Types without a mapped parameter intern to their original
-/// id, so callers can compare ids before and after substitution.
+/// Replaces each mapped `TypeParameter` leaf with its argument in one pass.
+/// Replacement arguments may mention mapped parameters and are used as-is.
+/// Unchanged composite types retain their original id without re-interning.
+/// Changed sets and existential bounds are normalized before interning.
 ///
 /// \param store Session-owned canonical semantic type store.
 /// \param type Closed or parametric semantic type to substitute.
-/// \param substitutions Generic-parameter mappings applied left to right.
+/// \param substitutions Generic-parameter mappings, with the first match used for each leaf.
 /// \return The substituted canonical type id, or an identity invariant.
 ZC_NODISCARD SubstituteTypeResult
 substituteType(SemanticTypeStore& store, identity::SemanticTypeId type,

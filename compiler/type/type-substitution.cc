@@ -14,20 +14,21 @@
 
 #include "compiler/type/type-substitution.h"
 
+#include <algorithm>
+
 #include "compiler/type/semantic-type-data.h"
 #include "zc/core/vector.h"
 
 namespace zomlang::compiler::type::semantic {
-namespace {
 
-/// \brief Stack-local recursive substitution walker for one type tree.
+/// \brief Applies one simultaneous substitution to a closed semantic type.
 class SubstitutionWalker final {
 public:
   SubstitutionWalker(SemanticTypeStore& store, zc::ArrayPtr<const TypeSubstitution> substitutions)
-      : storeValue(store), substitutionsValue(substitutions) {}
+      : store(store), substitutions(substitutions) {}
 
   SubstituteTypeResult walk(identity::SemanticTypeId id) {
-    auto lookup = storeValue.get(id);
+    auto lookup = store.get(id);
     if (lookup.is<identity::IdentityInvariant>()) {
       return zc::mv(lookup.get<identity::IdentityInvariant>());
     }
@@ -38,192 +39,284 @@ public:
         return id;
       case TypeDataTag::TypeParameter: {
         const auto& parameter = data.get<TypeParameterTypeData>().parameter;
-        ZC_IF_SOME(argument, mapped(parameter, substitutionsValue)) {
-          // The argument may itself mention mapped parameters, so recurse.
-          return walk(argument);
+        for (const auto& candidate : substitutions) {
+          if (candidate.parameter != parameter) continue;
+          // Validate the mapped handle without applying the substitution to its contents.
+          auto argument = store.get(candidate.argument);
+          if (argument.is<identity::IdentityInvariant>()) {
+            return zc::mv(argument.get<identity::IdentityInvariant>());
+          }
+          return candidate.argument;
         }
         return id;
       }
-      case TypeDataTag::Tuple: {
-        zc::Vector<identity::SemanticTypeId> elements;
-        ZC_IF_SOME(failure, walkAll(data.get<TupleTypeData>().elements, elements)) {
-          return zc::mv(failure);
-        }
-        return rebuild(TypeData(TupleTypeData{zc::mv(elements)}));
-      }
+      case TypeDataTag::Tuple:
+        return rewriteTypes(id, data.get<TupleTypeData>().elements.asPtr(),
+                            [](auto&& elements) { return TupleTypeData{zc::mv(elements)}; });
       case TypeDataTag::Object: {
         zc::Vector<ObjectFieldData> fields;
-        for (const auto& field : data.get<ObjectTypeData>().fields) {
-          auto walked = walk(field.type);
-          if (walked.is<identity::IdentityInvariant>()) {
-            return zc::mv(walked.get<identity::IdentityInvariant>());
-          }
-          fields.add(ObjectFieldData{field.name.clone(), walked.get<identity::SemanticTypeId>(),
-                                     field.mutability, field.presence});
+        ZC_IF_SOME(failure, rewriteSequence(
+                                data.get<ObjectTypeData>().fields.asPtr(), fields,
+                                [](const auto& field) { return field.type; },
+                                [](const auto& field, auto type) {
+                                  return ObjectFieldData{field.name.clone(), type, field.mutability,
+                                                         field.presence};
+                                })) {
+          return zc::mv(failure);
         }
+        if (fields.empty()) return id;
         return rebuild(TypeData(ObjectTypeData{zc::mv(fields)}));
       }
-      case TypeDataTag::DynamicArray: {
-        auto element = walkOne(data.get<DynamicArrayTypeData>().element);
-        if (element.is<identity::IdentityInvariant>()) {
-          return zc::mv(element.get<identity::IdentityInvariant>());
-        }
-        return rebuild(TypeData(DynamicArrayTypeData{element.get<identity::SemanticTypeId>()}));
-      }
-      case TypeDataTag::Slice: {
-        auto element = walkOne(data.get<SliceTypeData>().element);
-        if (element.is<identity::IdentityInvariant>()) {
-          return zc::mv(element.get<identity::IdentityInvariant>());
-        }
-        return rebuild(TypeData(SliceTypeData{element.get<identity::SemanticTypeId>()}));
-      }
+      case TypeDataTag::DynamicArray:
+        return rewriteType(id, data.get<DynamicArrayTypeData>().element,
+                           [](auto element) { return DynamicArrayTypeData{element}; });
+      case TypeDataTag::Slice:
+        return rewriteType(id, data.get<SliceTypeData>().element,
+                           [](auto element) { return SliceTypeData{element}; });
       case TypeDataTag::FixedArray: {
         const auto& fixed = data.get<FixedArrayTypeData>();
-        auto element = walkOne(fixed.element);
-        if (element.is<identity::IdentityInvariant>()) {
-          return zc::mv(element.get<identity::IdentityInvariant>());
-        }
-        return rebuild(
-            TypeData(FixedArrayTypeData{element.get<identity::SemanticTypeId>(), fixed.length}));
+        return rewriteType(id, fixed.element,
+                           [&](auto element) { return FixedArrayTypeData{element, fixed.length}; });
       }
-      case TypeDataTag::Function: {
-        const auto& function = data.get<FunctionTypeData>();
-        zc::Vector<identity::SemanticTypeId> parameters;
-        ZC_IF_SOME(failure, walkAll(function.parameters, parameters)) { return zc::mv(failure); }
-        auto success = walkOne(function.success);
-        if (success.is<identity::IdentityInvariant>()) {
-          return zc::mv(success.get<identity::IdentityInvariant>());
-        }
-        zc::Maybe<identity::SemanticTypeId> raises;
-        ZC_IF_SOME(raisesType, function.raises) {
-          auto walked = walkOne(raisesType);
-          if (walked.is<identity::IdentityInvariant>()) {
-            return zc::mv(walked.get<identity::IdentityInvariant>());
-          }
-          raises = walked.get<identity::SemanticTypeId>();
-        }
-        return rebuild(TypeData(FunctionTypeData{
-            zc::mv(parameters), success.get<identity::SemanticTypeId>(), zc::mv(raises)}));
-      }
+      case TypeDataTag::Function:
+        return rewriteFunction(id, data.get<FunctionTypeData>());
       case TypeDataTag::Nominal: {
         const auto& nominal = data.get<NominalTypeData>();
-        zc::Vector<identity::SemanticTypeId> arguments;
-        ZC_IF_SOME(failure, walkAll(nominal.arguments, arguments)) { return zc::mv(failure); }
-        return rebuild(TypeData(NominalTypeData{nominal.definition, zc::mv(arguments)}));
+        return rewriteTypes(id, nominal.arguments.asPtr(), [&](auto&& arguments) {
+          return NominalTypeData{nominal.definition, zc::mv(arguments)};
+        });
       }
-      case TypeDataTag::Union: {
-        zc::Vector<identity::SemanticTypeId> alternatives;
-        ZC_IF_SOME(failure, walkAll(data.get<UnionTypeData>().alternatives, alternatives)) {
-          return zc::mv(failure);
-        }
-        return rebuild(TypeData(UnionTypeData{zc::mv(alternatives)}));
-      }
-      case TypeDataTag::Intersection: {
-        zc::Vector<identity::SemanticTypeId> conjuncts;
-        ZC_IF_SOME(failure, walkAll(data.get<IntersectionTypeData>().conjuncts, conjuncts)) {
-          return zc::mv(failure);
-        }
-        return rebuild(TypeData(IntersectionTypeData{zc::mv(conjuncts)}));
-      }
+      case TypeDataTag::Union:
+        return rewriteSet(id, data.get<UnionTypeData>().alternatives.asPtr(), true);
+      case TypeDataTag::Intersection:
+        return rewriteSet(id, data.get<IntersectionTypeData>().conjuncts.asPtr(), false);
       case TypeDataTag::Reference: {
         const auto& reference = data.get<ReferenceTypeData>();
-        auto referent = walkOne(reference.referent);
-        if (referent.is<identity::IdentityInvariant>()) {
-          return zc::mv(referent.get<identity::IdentityInvariant>());
-        }
-        return rebuild(TypeData(
-            ReferenceTypeData{reference.mutability, referent.get<identity::SemanticTypeId>()}));
+        return rewriteType(id, reference.referent, [&](auto referent) {
+          return ReferenceTypeData{reference.mutability, referent};
+        });
       }
       case TypeDataTag::RawPointer: {
         const auto& pointer = data.get<RawPointerTypeData>();
-        auto pointee = walkOne(pointer.pointee);
-        if (pointee.is<identity::IdentityInvariant>()) {
-          return zc::mv(pointee.get<identity::IdentityInvariant>());
-        }
-        return rebuild(TypeData(
-            RawPointerTypeData{pointer.mutability, pointee.get<identity::SemanticTypeId>()}));
+        return rewriteType(id, pointer.pointee, [&](auto pointee) {
+          return RawPointerTypeData{pointer.mutability, pointee};
+        });
       }
-      case TypeDataTag::Existential: {
-        const auto& existential = data.get<ExistentialTypeData>();
-        zc::Vector<identity::SemanticTypeId> principalArguments;
-        ZC_IF_SOME(failure, walkAll(existential.principal.arguments, principalArguments)) {
-          return zc::mv(failure);
-        }
-        ExistentialInterfaceData principal{existential.principal.definition,
-                                           zc::mv(principalArguments)};
-        zc::Vector<ExistentialInterfaceData> additional;
-        for (const auto& interface : existential.additionalInterfaces) {
-          zc::Vector<identity::SemanticTypeId> arguments;
-          ZC_IF_SOME(failure, walkAll(interface.arguments, arguments)) { return zc::mv(failure); }
-          additional.add(ExistentialInterfaceData{interface.definition, zc::mv(arguments)});
-        }
-        zc::Vector<AssociatedTypeBindingData> bindings;
-        for (const auto& binding : existential.associatedBindings) {
-          auto walked = walkOne(binding.type);
-          if (walked.is<identity::IdentityInvariant>()) {
-            return zc::mv(walked.get<identity::IdentityInvariant>());
-          }
-          bindings.add(AssociatedTypeBindingData{binding.associated,
-                                                 walked.get<identity::SemanticTypeId>()});
-        }
-        zc::Vector<identity::DefId> markers;
-        for (const auto marker : existential.markers) { markers.add(marker); }
-        return rebuild(TypeData(ExistentialTypeData{zc::mv(principal), zc::mv(additional),
-                                                    zc::mv(markers), zc::mv(bindings)}));
-      }
+      case TypeDataTag::Existential:
+        return rewriteExistential(id, data.get<ExistentialTypeData>());
       case TypeDataTag::InterfaceBound: {
         const auto& bound = data.get<InterfaceBoundTypeData>().interface;
-        zc::Vector<identity::SemanticTypeId> arguments;
-        ZC_IF_SOME(failure, walkAll(bound.arguments, arguments)) { return zc::mv(failure); }
-        return rebuild(TypeData(
-            InterfaceBoundTypeData{InterfaceInstantiation{bound.interface, zc::mv(arguments)}}));
+        return rewriteTypes(id, bound.arguments.asPtr(), [&](auto&& arguments) {
+          return InterfaceBoundTypeData{InterfaceInstantiation{bound.interface, zc::mv(arguments)}};
+        });
       }
     }
     ZC_UNREACHABLE
   }
 
 private:
-  static zc::Maybe<identity::SemanticTypeId> mapped(
-      const identity::GenericParameterKey& parameter,
-      zc::ArrayPtr<const TypeSubstitution> substitutions) {
-    for (const auto& candidate : substitutions) {
-      if (candidate.parameter == parameter) { return candidate.argument; }
+  using TypeId = identity::SemanticTypeId;
+  using Failure = zc::Maybe<identity::IdentityInvariant>;
+
+  template <typename Entry, typename ReadType, typename ReplaceType>
+  Failure rewriteSequence(zc::ArrayPtr<const Entry> inputs, zc::Vector<Entry>& outputs,
+                          ReadType readType, ReplaceType replaceType) {
+    for (size_t index = 0; index < inputs.size(); ++index) {
+      const auto& input = inputs[index];
+      const auto original = readType(input);
+      SubstituteTypeResult replacement = walk(original);
+      if (replacement.is<identity::IdentityInvariant>()) {
+        return zc::mv(replacement.get<identity::IdentityInvariant>());
+      }
+      const auto type = replacement.get<TypeId>();
+      if (outputs.empty()) {
+        if (type == original) continue;
+        outputs.reserve(inputs.size());
+        for (const auto& prefix : inputs.first(index)) {
+          outputs.add(replaceType(prefix, readType(prefix)));
+        }
+      }
+      outputs.add(replaceType(input, type));
     }
     return zc::none;
   }
 
-  SubstituteTypeResult walkOne(identity::SemanticTypeId id) { return walk(id); }
+  Failure walkAll(zc::ArrayPtr<const TypeId> inputs, zc::Vector<TypeId>& outputs) {
+    return rewriteSequence(
+        inputs, outputs, [](auto id) { return id; }, [](auto, auto type) { return type; });
+  }
 
-  zc::Maybe<identity::IdentityInvariant> walkAll(
-      zc::ArrayPtr<const identity::SemanticTypeId> inputs,
-      zc::Vector<identity::SemanticTypeId>& outputs) {
-    for (const auto input : inputs) {
-      auto walked = walk(input);
-      if (walked.is<identity::IdentityInvariant>()) {
-        return zc::mv(walked.get<identity::IdentityInvariant>());
-      }
-      outputs.add(walked.get<identity::SemanticTypeId>());
+  template <typename Build>
+  SubstituteTypeResult rewriteType(TypeId id, TypeId original, Build build) {
+    auto replacement = walk(original);
+    if (replacement.is<identity::IdentityInvariant>()) return replacement;
+    const auto type = replacement.get<TypeId>();
+    if (type == original) return id;
+    return rebuild(TypeData(build(type)));
+  }
+
+  template <typename Build>
+  SubstituteTypeResult rewriteTypes(TypeId id, zc::ArrayPtr<const TypeId> originals, Build build) {
+    zc::Vector<TypeId> replacements;
+    ZC_IF_SOME(failure, walkAll(originals, replacements)) { return zc::mv(failure); }
+    if (replacements.empty()) return id;
+    return rebuild(TypeData(build(zc::mv(replacements))));
+  }
+
+  SubstituteTypeResult rewriteFunction(TypeId id, const FunctionTypeData& function) {
+    zc::Vector<TypeId> parameters;
+    ZC_IF_SOME(failure, walkAll(function.parameters.asPtr(), parameters)) {
+      return zc::mv(failure);
     }
-    return zc::none;
+    auto success = walk(function.success);
+    if (success.is<identity::IdentityInvariant>()) return success;
+    const auto result = success.get<TypeId>();
+    bool changed = !parameters.empty() || result != function.success;
+
+    auto raises = function.raises;
+    ZC_IF_SOME(original, function.raises) {
+      auto replacement = walk(original);
+      if (replacement.is<identity::IdentityInvariant>()) return replacement;
+      const auto type = replacement.get<TypeId>();
+      changed |= type != original;
+      raises = type;
+    }
+    if (!changed) return id;
+    if (parameters.empty()) parameters.addAll(function.parameters.asPtr());
+    return rebuild(TypeData(FunctionTypeData{zc::mv(parameters), result, zc::mv(raises)}));
+  }
+
+  SubstituteTypeResult rewriteSet(TypeId id, zc::ArrayPtr<const TypeId> originals, bool isUnion) {
+    zc::Vector<TypeId> types;
+    ZC_IF_SOME(failure, walkAll(originals, types)) { return zc::mv(failure); }
+    if (types.empty()) return id;
+
+    const auto identityKind = isUnion ? PrimitiveKind::Never : PrimitiveKind::Any;
+    const auto absorbingKind = isUnion ? PrimitiveKind::Any : PrimitiveKind::Never;
+    struct Member final {
+      TypeId id;
+      zc::ArrayPtr<const uint8_t> key;
+    };
+    zc::Vector<Member> members;
+    const auto appendMember = [&](TypeId member, const SemanticTypeLookup& lookup) {
+      members.add(Member{member, lookup.key().bytes()});
+    };
+    for (const auto type : types) {
+      auto entry = store.get(type);
+      if (entry.is<identity::IdentityInvariant>()) {
+        return zc::mv(entry.get<identity::IdentityInvariant>());
+      }
+      const auto& lookup = entry.get<SemanticTypeLookup>();
+      const auto& data = lookup.data();
+      ZC_IF_SOME(kind, data.primitiveKind()) {
+        if (kind == absorbingKind) return type;
+        if (kind == identityKind) continue;
+      }
+      zc::ArrayPtr<const TypeId> nested;
+      if (isUnion && data.is<UnionTypeData>()) {
+        nested = data.get<UnionTypeData>().alternatives.asPtr();
+      } else if (!isUnion && data.is<IntersectionTypeData>()) {
+        nested = data.get<IntersectionTypeData>().conjuncts.asPtr();
+      } else {
+        appendMember(type, lookup);
+        continue;
+      }
+      // Every admitted nested set is already flat and contains only proper members.
+      for (const auto member : nested) {
+        auto nestedEntry = store.get(member);
+        if (nestedEntry.is<identity::IdentityInvariant>()) {
+          return zc::mv(nestedEntry.get<identity::IdentityInvariant>());
+        }
+        appendMember(member, nestedEntry.get<SemanticTypeLookup>());
+      }
+    }
+    if (members.empty()) return rebuild(TypeData(PrimitiveTypeData{identityKind}));
+    // zc provides no comparison sort for a mutable array view.
+    std::sort(members.begin(), members.end(), [](const auto& left, const auto& right) {
+      return std::lexicographical_compare(left.key.begin(), left.key.end(), right.key.begin(),
+                                          right.key.end());
+    });
+    types.clear();
+    for (const auto& member : members) {
+      if (types.empty() || types.back() != member.id) types.add(member.id);
+    }
+    if (types.size() == 1) return types[0];
+    if (isUnion) return rebuild(TypeData(UnionTypeData{zc::mv(types)}));
+    return rebuild(TypeData(IntersectionTypeData{zc::mv(types)}));
+  }
+
+  SubstituteTypeResult rewriteExistential(TypeId id, const ExistentialTypeData& existential) {
+    zc::Vector<TypeId> principal;
+    ZC_IF_SOME(failure, walkAll(existential.principal.arguments.asPtr(), principal)) {
+      return zc::mv(failure);
+    }
+    const auto cloneInterface = [](const ExistentialInterfaceData& interface) {
+      zc::Vector<TypeId> arguments;
+      arguments.addAll(interface.arguments.asPtr());
+      return ExistentialInterfaceData{interface.definition, zc::mv(arguments)};
+    };
+    const auto additional = existential.additionalInterfaces.asPtr();
+    zc::Vector<ExistentialInterfaceData> interfaces;
+    for (size_t index = 0; index < additional.size(); ++index) {
+      const auto& interface = additional[index];
+      zc::Vector<TypeId> arguments;
+      ZC_IF_SOME(failure, walkAll(interface.arguments.asPtr(), arguments)) {
+        return zc::mv(failure);
+      }
+      if (arguments.empty()) {
+        if (!interfaces.empty()) interfaces.add(cloneInterface(interface));
+        continue;
+      }
+      if (interfaces.empty()) {
+        interfaces.reserve(additional.size());
+        for (const auto& prefix : additional.first(index)) {
+          interfaces.add(cloneInterface(prefix));
+        }
+      }
+      interfaces.add(ExistentialInterfaceData{interface.definition, zc::mv(arguments)});
+    }
+    zc::Vector<AssociatedTypeBindingData> bindings;
+    ZC_IF_SOME(failure, rewriteSequence(
+                            existential.associatedBindings.asPtr(), bindings,
+                            [](const auto& binding) { return binding.type; },
+                            [](const auto& binding, auto type) {
+                              return AssociatedTypeBindingData{binding.associated, type};
+                            })) {
+      return zc::mv(failure);
+    }
+    const bool changed = !principal.empty() || !interfaces.empty() || !bindings.empty();
+    if (!changed) return id;
+    if (principal.empty()) principal.addAll(existential.principal.arguments.asPtr());
+    if (interfaces.empty()) {
+      for (const auto& interface : additional) interfaces.add(cloneInterface(interface));
+    }
+    if (bindings.empty()) bindings.addAll(existential.associatedBindings.asPtr());
+    zc::Vector<identity::DefId> markers;
+    markers.addAll(existential.markers.asPtr());
+    // Markers and associated binding names keep their already canonical order.
+    return intern(store.canonicalizeSubstitutedExistential(ExistentialTypeData{
+        ExistentialInterfaceData{existential.principal.definition, zc::mv(principal)},
+        zc::mv(interfaces), zc::mv(markers), zc::mv(bindings)}));
   }
 
   SubstituteTypeResult rebuild(TypeData&& data) {
-    auto canonical = storeValue.canonicalizeClosed(zc::mv(data));
+    return intern(store.canonicalizeClosed(zc::mv(data)));
+  }
+
+  SubstituteTypeResult intern(SemanticTypeAdmissionResult&& canonical) {
     if (canonical.is<identity::IdentityInvariant>()) {
       return zc::mv(canonical.get<identity::IdentityInvariant>());
     }
-    auto interned = storeValue.intern(zc::mv(canonical.get<CanonicalTypeData>()));
+    auto interned = store.intern(zc::mv(canonical.get<CanonicalTypeData>()));
     if (interned.is<identity::IdentityInvariant>()) {
       return zc::mv(interned.get<identity::IdentityInvariant>());
     }
     return interned.get<SemanticTypeInterned>().id;
   }
 
-  SemanticTypeStore& storeValue;
-  zc::ArrayPtr<const TypeSubstitution> substitutionsValue;
+  SemanticTypeStore& store;
+  zc::ArrayPtr<const TypeSubstitution> substitutions;
 };
-
-}  // namespace
 
 SubstituteTypeResult substituteType(SemanticTypeStore& store, identity::SemanticTypeId type,
                                     zc::ArrayPtr<const TypeSubstitution> substitutions) {

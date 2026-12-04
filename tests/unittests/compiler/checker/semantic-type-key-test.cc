@@ -5,9 +5,11 @@
 
 #include "compiler/identity/crypto/sha256.h"
 #include "compiler/type/semantic-type-store.h"
+#include "compiler/type/type-substitution.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
 #include "zc/core/encoding.h"
 #include "zc/core/memory.h"
+#include "zc/core/time.h"
 #include "zc/ztest/test.h"
 
 namespace zomlang::compiler::type::semantic {
@@ -72,9 +74,8 @@ public:
     ZC_FAIL_REQUIRE("semantic type test definition kind is not registered");
   }
 
-  const identity::GenericParameterKey& parameter() const {
-    ZC_IF_SOME(value, parameterKeyValue) { return value; }
-    ZC_FAIL_REQUIRE("semantic type test generic parameter is not registered");
+  const identity::GenericParameterKey& parameter(size_t index = 0) const {
+    return parameters[index];
   }
 
   zc::Vector<identity::DefId> orderedDefinitions(identity::DefinitionKind kind) const {
@@ -139,20 +140,23 @@ private:
     addDefinition(identity::DefinitionKind::Interface, 3);
     addDefinition(identity::DefinitionKind::AssociatedType, 4);
     addDefinition(identity::DefinitionKind::AssociatedType, 5);
-    auto parameterRecord = identity::GenericParameterIdentityRecord::type(
-        identity::StableGenericParameterOwnerKey::definition(definitions[0].key.clone()), 0);
-    const auto parameterKey = identity::GenericParameterKey::compute(parameterRecord);
-    auto admitted =
-        identitiesValue->internGenericParameter(contextValue, parameterKey, parameterRecord);
-    ZC_REQUIRE(admitted.is<identity::GenericParameterId>());
-    parameterKeyValue = parameterKey.clone();
+    for (uint32_t ordinal = 0; ordinal < 2; ++ordinal) {
+      auto parameterRecord = identity::GenericParameterIdentityRecord::type(
+          identity::StableGenericParameterOwnerKey::definition(definitions[0].key.clone()),
+          ordinal);
+      auto parameterKey = identity::GenericParameterKey::compute(parameterRecord);
+      auto admitted =
+          identitiesValue->internGenericParameter(contextValue, parameterKey, parameterRecord);
+      ZC_REQUIRE(admitted.is<identity::GenericParameterId>());
+      parameters.add(zc::mv(parameterKey));
+    }
   }
 
   identity::SemanticContextFactory factory;
   identity::SemanticContextBrand contextValue;
   zc::Own<identity::IdentityInternerSet> identitiesValue;
   zc::Vector<DefinitionEntry> definitions;
-  zc::Maybe<identity::GenericParameterKey> parameterKeyValue;
+  zc::Vector<identity::GenericParameterKey> parameters;
   zc::Own<type::SemanticTypeStore> semanticTypesValue;
 };
 
@@ -179,6 +183,18 @@ const SemanticTypeKey& keyFor(const StoreFixture& fixture, identity::SemanticTyp
   auto lookup = fixture.semanticTypes().get(id);
   ZC_REQUIRE(lookup.is<type::SemanticTypeLookup>());
   return lookup.get<type::SemanticTypeLookup>().key();
+}
+
+identity::Sha256Digest typeDigest(const StoreFixture& fixture, identity::SemanticTypeId id) {
+  auto digest = identity::sha256(keyFor(fixture, id).bytes());
+  return ZC_REQUIRE_NONNULL(digest);
+}
+
+identity::SemanticTypeId substituted(StoreFixture& fixture, identity::SemanticTypeId type,
+                                     zc::ArrayPtr<const TypeSubstitution> mappings) {
+  auto result = substituteType(fixture.semanticTypes(), type, mappings);
+  ZC_REQUIRE(result.is<identity::SemanticTypeId>());
+  return result.get<identity::SemanticTypeId>();
 }
 
 void expectExact(TypeData&& data, StoreFixture& fixture, zc::StringPtr expectedHex,
@@ -215,8 +231,10 @@ ZC_TEST("SemanticTypeKey.MatchesNormativeGoldenVectors") {
   const auto i32 = fixture.intern(TypeData(PrimitiveTypeData{PrimitiveKind::I32}));
   const auto null = fixture.intern(TypeData(PrimitiveTypeData{PrimitiveKind::Null}));
   expectExact(TypeData(UnionTypeData{typeIds(i32, null)}), fixture,
-              "7a6f6d2e73656d616e7469632d747970652d6b6579000a000000000000000201030113"_zc,
-              "95145d7b4eefcf1afa1074973dc414f8d268b3a79d86cbb7be2b761a3f40c844"_zc);
+              "7a6f6d2e73656d616e7469632d747970652d6b6579000a0000000000000002"
+              "edbd50f06b02d4d14baeb6b1f07fcf941d14b594724b927f96b3fae528fec5ed"
+              "8e4496f86975b322fb87f6896637ef1fb76d612fc60620dcb5f2d8e51ef603f6"_zc,
+              "42e735abe540d585817c10f7bd903f970c1d2f0f4448cea98687aab1368297fb"_zc);
 }
 
 ZC_TEST("SemanticTypeKey.CoversEveryClosedBranch") {
@@ -458,6 +476,152 @@ ZC_TEST("SemanticTypeKey.AcceptsSharedAcyclicSubgraphs") {
   auto admission =
       fixture.semanticTypes().canonicalizeClosed(TypeData(TupleTypeData{typeIds(left, right)}));
   ZC_EXPECT(admission.is<CanonicalTypeData>());
+}
+
+ZC_TEST("SemanticTypeKey.DeepSharedTupleKeysStaySmall") {
+  StoreFixture first;
+  StoreFixture second;
+  second.intern(TypeData(PrimitiveTypeData{PrimitiveKind::Null}));
+  auto left = first.intern(TypeData(PrimitiveTypeData{PrimitiveKind::I32}));
+  auto right = second.intern(TypeData(PrimitiveTypeData{PrimitiveKind::I32}));
+  ZC_REQUIRE(left != right);
+
+  const auto start = zc::systemPreciseMonotonicClock().now();
+  for (unsigned depth = 0; depth < 28; ++depth) {
+    const auto parent = first.intern(TypeData(TupleTypeData{typeIds(left, left)}));
+    ZC_EXPECT(parent == first.intern(TypeData(TupleTypeData{typeIds(left, left)})));
+    left = parent;
+    right = second.intern(TypeData(TupleTypeData{typeIds(right, right)}));
+    const auto leftKey = keyFor(first, left).bytes();
+    ZC_REQUIRE(leftKey.size() == 95);
+    ZC_EXPECT(leftKey == keyFor(second, right).bytes());
+  }
+  ZC_EXPECT(zc::systemPreciseMonotonicClock().now() - start < 500 * zc::MILLISECONDS);
+  ZC_EXPECT(first.semanticTypes().size() == 29);
+}
+
+ZC_TEST("SubstituteType.ReplacementArgumentsAreUsedSimultaneously") {
+  StoreFixture fixture;
+  const auto& t = fixture.parameter(0);
+  const auto& u = fixture.parameter(1);
+  const auto tType = fixture.intern(TypeData(TypeParameterTypeData{t.clone()}));
+  const auto uType = fixture.intern(TypeData(TypeParameterTypeData{u.clone()}));
+  const auto box = fixture.definition(identity::DefinitionKind::Class);
+  zc::Vector<identity::SemanticTypeId> arguments;
+  arguments.add(tType);
+  const auto boxOfT = fixture.intern(TypeData(NominalTypeData{box, zc::mv(arguments)}));
+
+  const TypeSubstitution self[] = {{t.clone(), tType}};
+  const auto size = fixture.semanticTypes().size();
+  ZC_EXPECT(substituted(fixture, tType, zc::arrayPtr(self)) == tType);
+  ZC_EXPECT(substituted(fixture, boxOfT, zc::arrayPtr(self)) == boxOfT);
+  ZC_EXPECT(fixture.semanticTypes().size() == size);
+
+  const TypeSubstitution recursive[] = {{t.clone(), boxOfT}};
+  ZC_EXPECT(substituted(fixture, tType, zc::arrayPtr(recursive)) == boxOfT);
+  const TypeSubstitution swapped[] = {{t.clone(), uType}, {u.clone(), tType}};
+  const auto pair = fixture.intern(TypeData(TupleTypeData{typeIds(tType, uType)}));
+  const auto reversePair = fixture.intern(TypeData(TupleTypeData{typeIds(uType, tType)}));
+  ZC_EXPECT(substituted(fixture, pair, zc::arrayPtr(swapped)) == reversePair);
+}
+
+ZC_TEST("SubstituteType.NormalizesUnionAndIntersectionMembers") {
+  StoreFixture fixture;
+  const auto& t = fixture.parameter(0);
+  const auto& u = fixture.parameter(1);
+  const auto tType = fixture.intern(TypeData(TypeParameterTypeData{t.clone()}));
+  const auto uType = fixture.intern(TypeData(TypeParameterTypeData{u.clone()}));
+  const auto i32 = fixture.intern(TypeData(PrimitiveTypeData{PrimitiveKind::I32}));
+  const auto boolean = fixture.intern(TypeData(PrimitiveTypeData{PrimitiveKind::Bool}));
+  const auto str = fixture.intern(TypeData(PrimitiveTypeData{PrimitiveKind::Str}));
+  const auto any = fixture.intern(TypeData(PrimitiveTypeData{PrimitiveKind::Any}));
+  const auto never = fixture.intern(TypeData(PrimitiveTypeData{PrimitiveKind::Never}));
+  const auto unionWithI32 = fixture.intern(TypeData(UnionTypeData{typeIds(i32, tType)}));
+  const auto intersectionWithI32 =
+      fixture.intern(TypeData(IntersectionTypeData{typeIds(i32, tType)}));
+
+  const TypeSubstitution toI32[] = {{t.clone(), i32}};
+  const TypeSubstitution toAny[] = {{t.clone(), any}};
+  const TypeSubstitution toNever[] = {{t.clone(), never}};
+  ZC_EXPECT(substituted(fixture, unionWithI32, zc::arrayPtr(toI32)) == i32);
+  ZC_EXPECT(substituted(fixture, unionWithI32, zc::arrayPtr(toAny)) == any);
+  ZC_EXPECT(substituted(fixture, unionWithI32, zc::arrayPtr(toNever)) == i32);
+  ZC_EXPECT(substituted(fixture, intersectionWithI32, zc::arrayPtr(toI32)) == i32);
+  ZC_EXPECT(substituted(fixture, intersectionWithI32, zc::arrayPtr(toAny)) == i32);
+  ZC_EXPECT(substituted(fixture, intersectionWithI32, zc::arrayPtr(toNever)) == never);
+
+  const auto nestedUnion = fixture.intern(TypeData(UnionTypeData{typeIds(boolean, str)}));
+  const auto nestedIntersection =
+      fixture.intern(TypeData(IntersectionTypeData{typeIds(boolean, str)}));
+  const TypeSubstitution unionMapping[] = {{t.clone(), nestedUnion}};
+  const TypeSubstitution intersectionMapping[] = {{t.clone(), nestedIntersection}};
+  auto unionMembers = typeIds(i32, boolean);
+  unionMembers.add(str);
+  auto intersectionMembers = typeIds(i32, boolean);
+  intersectionMembers.add(str);
+  const auto unionType = fixture.intern(TypeData(UnionTypeData{zc::mv(unionMembers)}));
+  const auto intersectionType =
+      fixture.intern(TypeData(IntersectionTypeData{zc::mv(intersectionMembers)}));
+  ZC_EXPECT(substituted(fixture, unionWithI32, zc::arrayPtr(unionMapping)) == unionType);
+  ZC_EXPECT(substituted(fixture, intersectionWithI32, zc::arrayPtr(intersectionMapping)) ==
+            intersectionType);
+
+  const auto tFirst =
+      compareBytes(keyFor(fixture, tType).bytes(), keyFor(fixture, uType).bytes()) < 0;
+  const auto first = tFirst ? tType : uType;
+  const auto second = tFirst ? uType : tType;
+  const auto parametric = fixture.intern(TypeData(UnionTypeData{typeIds(first, second)}));
+  const TypeSubstitution reversed[] = {{t.clone(), tFirst ? str : i32},
+                                       {u.clone(), tFirst ? i32 : str}};
+  const auto sorted = fixture.intern(TypeData(UnionTypeData{typeIds(i32, str)}));
+  ZC_EXPECT(substituted(fixture, parametric, zc::arrayPtr(reversed)) == sorted);
+  const TypeSubstitution allNever[] = {{t.clone(), never}, {u.clone(), never}};
+  ZC_EXPECT(substituted(fixture, parametric, zc::arrayPtr(allNever)) == never);
+}
+
+ZC_TEST("SubstituteType.ReordersAndDeduplicatesExistentialInterfaces") {
+  StoreFixture fixture;
+  const auto& t = fixture.parameter(0);
+  const auto& u = fixture.parameter(1);
+  const auto tType = fixture.intern(TypeData(TypeParameterTypeData{t.clone()}));
+  const auto uType = fixture.intern(TypeData(TypeParameterTypeData{u.clone()}));
+  const auto i32 = fixture.intern(TypeData(PrimitiveTypeData{PrimitiveKind::I32}));
+  const auto str = fixture.intern(TypeData(PrimitiveTypeData{PrimitiveKind::Str}));
+  const auto interface = fixture.definition(identity::DefinitionKind::Interface);
+  const auto associated = fixture.definition(identity::DefinitionKind::AssociatedType);
+  const auto instantiate = [&](identity::SemanticTypeId argument) {
+    zc::Vector<identity::SemanticTypeId> arguments;
+    arguments.add(argument);
+    return ExistentialInterfaceData{interface, zc::mv(arguments)};
+  };
+  const auto tFirst = typeDigest(fixture, tType) < typeDigest(fixture, uType);
+  zc::Vector<ExistentialInterfaceData> extra;
+  extra.add(instantiate(tFirst ? tType : uType));
+  extra.add(instantiate(tFirst ? uType : tType));
+  zc::Vector<AssociatedTypeBindingData> bindings;
+  bindings.add(AssociatedTypeBindingData{associated, tType});
+  const auto parametric = fixture.intern(
+      TypeData(ExistentialTypeData{instantiate(i32), zc::mv(extra), {}, zc::mv(bindings)}));
+
+  const TypeSubstitution collapsed[] = {{t.clone(), i32}, {u.clone(), i32}};
+  zc::Vector<AssociatedTypeBindingData> collapsedBindings;
+  collapsedBindings.add(AssociatedTypeBindingData{associated, i32});
+  const auto simple = fixture.intern(
+      TypeData(ExistentialTypeData{instantiate(i32), {}, {}, zc::mv(collapsedBindings)}));
+  ZC_EXPECT(substituted(fixture, parametric, zc::arrayPtr(collapsed)) == simple);
+
+  const auto boolean = fixture.intern(TypeData(PrimitiveTypeData{PrimitiveKind::Bool}));
+  const TypeSubstitution reordered[] = {{t.clone(), tFirst ? boolean : str},
+                                        {u.clone(), tFirst ? str : boolean}};
+  ZC_REQUIRE(typeDigest(fixture, str) < typeDigest(fixture, boolean));
+  zc::Vector<ExistentialInterfaceData> sorted;
+  sorted.add(instantiate(str));
+  sorted.add(instantiate(boolean));
+  zc::Vector<AssociatedTypeBindingData> sortedBindings;
+  sortedBindings.add(AssociatedTypeBindingData{associated, tFirst ? boolean : str});
+  const auto expected = fixture.intern(
+      TypeData(ExistentialTypeData{instantiate(i32), zc::mv(sorted), {}, zc::mv(sortedBindings)}));
+  ZC_EXPECT(substituted(fixture, parametric, zc::arrayPtr(reordered)) == expected);
 }
 
 }  // namespace zomlang::compiler::type::semantic

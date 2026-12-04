@@ -14,6 +14,8 @@
 
 #include "compiler/checker/facts/signature-facts.h"
 
+#include <algorithm>
+
 #include "compiler/ast/generated/node-accessors.h"
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/ast/generated/node-traverse.h"
@@ -2694,9 +2696,7 @@ private:
   }
 
   // One member of a union or intersection under construction: the built type
-  // together with its index-aligned key-pattern rail and its canonical key
-  // bytes. The two rails travel together so member-level canonicalization never
-  // desyncs the semantic type from its RFC 0015 impl-matching pattern.
+  // together with its RFC 0015 impl-matching pattern and canonical type key.
   struct BuiltSetMember final {
     BuiltSourceType value;
     zc::Array<uint8_t> key;
@@ -2708,11 +2708,8 @@ private:
   // in an intersection), sort and deduplicate members by canonical key bytes,
   // and reduce an empty set to Never/Any and a single member to that member.
   //
-  // Every surviving member is a whole original BuiltSetMember, so both the
-  // semantic-type and key-pattern rails stay aligned without destructuring the
-  // opaque TypeKeyPattern. Nested same-kind flattening is not performed here; a
-  // surviving nested member is re-rejected by the canonical encoder and fails
-  // closed, exactly as before this canonicalization existed.
+  // Both keys describe the same members. A nested set must already satisfy the
+  // closed semantic type encoder's admissibility rules.
   zc::Maybe<BuiltSourceType> canonicalizeSet(zc::Vector<BuiltSetMember>&& members, bool isUnion) {
     const auto identityKind = isUnion ? PrimitiveKind::Never : PrimitiveKind::Any;
     const auto annihilatorKind = isUnion ? PrimitiveKind::Any : PrimitiveKind::Never;
@@ -2749,11 +2746,27 @@ private:
     if (unique.size() == 0) return buildPrimitiveType(identityKind);
     if (unique.size() == 1) return zc::mv(unique[0].value);
     zc::Vector<identity::SemanticTypeId> types(unique.size());
-    zc::Vector<TypeKeyPattern> patterns(unique.size());
+    struct KeyedPattern final {
+      TypeKeyPattern pattern;
+      TypeKeyPatternKey key;
+    };
+    zc::Vector<KeyedPattern> orderedPatterns(unique.size());
     for (auto& member : unique) {
       types.add(member.value.type);
-      patterns.add(zc::mv(member.value.pattern));
+      // Pattern keys inline their children and have their own canonical order.
+      auto key =
+          SignatureFactsCanonicalCodec::makeTypeKeyPatternKey(member.value.pattern, identities);
+      if (key == zc::none) return zc::none;
+      orderedPatterns.add(
+          KeyedPattern{zc::mv(member.value.pattern), zc::mv(ZC_ASSERT_NONNULL(key))});
     }
+    // zc provides no comparison sort for a mutable array view.
+    std::sort(orderedPatterns.begin(), orderedPatterns.end(),
+              [](const auto& left, const auto& right) {
+                return lessBytes(left.key.bytes(), right.key.bytes());
+              });
+    zc::Vector<TypeKeyPattern> patterns(orderedPatterns.size());
+    for (auto& entry : orderedPatterns) { patterns.add(zc::mv(entry.pattern)); }
     if (isUnion) {
       return intern(type::semantic::TypeData(type::semantic::UnionTypeData{zc::mv(types)}),
                     TypeKeyPattern::unionOf(zc::mv(patterns)));

@@ -165,20 +165,21 @@ ZC_TEST("Optional never reduces to null") {
   }
 }
 
-// The RFC 0005 golden vector: `i32 | null` interns to the exact 35-byte key
-// (domain + NUL, Union tag, two-element sequence, Primitive(I32), Primitive(Null))
-// with the published SHA-256. `i32?` normalizes to the same union and key.
+// The RFC 0005 golden vector frames the two child key digests in canonical
+// member order. `i32?` normalizes to the same union and key.
 ZC_TEST("Union golden vector matches the RFC 0005 canonical key") {
   const auto expectedKey =
-      "7a6f6d2e73656d616e7469632d747970652d6b6579000a000000000000000201030113"_zc;
-  const auto expectedDigest = "95145d7b4eefcf1afa1074973dc414f8d268b3a79d86cbb7be2b761a3f40c844"_zc;
+      "7a6f6d2e73656d616e7469632d747970652d6b6579000a0000000000000002"
+      "edbd50f06b02d4d14baeb6b1f07fcf941d14b594724b927f96b3fae528fec5ed"
+      "8e4496f86975b322fb87f6896637ef1fb76d612fc60620dcb5f2d8e51ef603f6"_zc;
+  const auto expectedDigest = "42e735abe540d585817c10f7bd903f970c1d2f0f4448cea98687aab1368297fb"_zc;
 
   tests::checker_fixture::CheckerAuthoritySession unionFixture(
       withOwner("fn target(value: i32 | null) {}"_zc));
   auto unionKey = resolveKindKey(unionFixture, ast::SyntaxKind::UnionTypeExpr);
   ZC_REQUIRE(unionKey != zc::none);
   ZC_IF_SOME(bytes, unionKey) {
-    ZC_EXPECT(bytes.size() == 35);
+    ZC_EXPECT(bytes.size() == 95);
     ZC_EXPECT(zc::encodeHex(bytes.asPtr()) == expectedKey);
     auto digest = identity::sha256(bytes.asPtr());
     ZC_REQUIRE(digest != zc::none);
