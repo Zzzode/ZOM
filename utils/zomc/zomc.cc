@@ -45,6 +45,7 @@
 #include "compiler/identity/diagnostics/identity-diagnostic-projector.h"
 #include "compiler/ir/diagnostics/ir-capability-failure-projector.h"
 #include "compiler/ir/diagnostics/ir-diagnostic-projector.h"
+#include "compiler/ir/instance-identity.h"
 #include "compiler/ir/link/link-plan-codec.h"
 #include "compiler/ir/publication/executable-publication.h"
 #include "compiler/ir/target/host-execution-profile.h"
@@ -73,7 +74,6 @@
 // backend is built. These headers stay behind the flag so the frontend-only
 // build never references the isolation-wall shim or LIR lowering.
 #include "compiler/backend/llvm/llvm-translator.h"
-#include "compiler/ir/instance-identity.h"
 #include "compiler/lir/mir-to-lir.h"
 #include "compiler/lir/verify/lir-verification-failure.h"
 #include "compiler/lir/verify/lir-verifier.h"

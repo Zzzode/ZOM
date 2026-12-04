@@ -1,3 +1,12 @@
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING
+    AND (ZOM_ENABLE_ADDRESS_SANITIZER OR ZOM_ENABLE_LLVM_BACKEND)
+    AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$"
+    AND EXISTS "/home/linuxbrew/.linuxbrew/bin/ld")
+  # Prefer the fixed Binutils linker when available. GNU ld 2.40 can
+  # misrelax GOTPCRELX. Both GNU and Clang drivers accept -B on link commands.
+  add_link_options("-B/home/linuxbrew/.linuxbrew/bin")
+endif ()
+
 if (ZOM_ENABLE_ADDRESS_SANITIZER)
   add_compile_options(-fsanitize=address)
   add_link_options(-fsanitize=address)
