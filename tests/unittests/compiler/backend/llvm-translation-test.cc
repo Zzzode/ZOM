@@ -634,26 +634,27 @@ mir::MirFunction buildReceiverConditionalCallee(identity::DefId calleeOwner,
 //   bb2 then:  #3 = const thenValue; Goto(bb4)
 //   bb3 else:  #3 = const elseValue; Goto(bb4)
 //   bb4 join:  return move #3
-mir::MirFunction buildEqualityConditionalReturn(identity::DefId owner,
-                                                identity::SemanticTypeId boolType,
-                                                identity::SemanticTypeId i32, uint8_t thenValue,
-                                                uint8_t elseValue) {
+mir::MirFunction buildComparisonConditionalReturn(identity::DefId owner,
+                                                  identity::SemanticTypeId boolType,
+                                                  identity::SemanticTypeId integerType,
+                                                  mir::MirComparisonOperator op, uint8_t thenValue,
+                                                  uint8_t elseValue) {
   zc::Vector<mir::MirSourceScope> scopes;
   scopes.add(mir::MirSourceScope{scopeId(1), zc::none, span()});
 
   zc::Vector<mir::MirLocalDeclaration> locals;
-  locals.add(
-      mir::MirLocalDeclaration{localId(1), mir::MirLocalKind::Parameter, i32, scopeId(1), span()});
-  locals.add(
-      mir::MirLocalDeclaration{localId(2), mir::MirLocalKind::Parameter, i32, scopeId(1), span()});
-  locals.add(mir::MirLocalDeclaration{localId(3), mir::MirLocalKind::FunctionResult, i32,
+  locals.add(mir::MirLocalDeclaration{localId(1), mir::MirLocalKind::Parameter, integerType,
+                                      scopeId(1), span()});
+  locals.add(mir::MirLocalDeclaration{localId(2), mir::MirLocalKind::Parameter, integerType,
+                                      scopeId(1), span()});
+  locals.add(mir::MirLocalDeclaration{localId(3), mir::MirLocalKind::FunctionResult, integerType,
                                       scopeId(1), span()});
   locals.add(mir::MirLocalDeclaration{localId(4), mir::MirLocalKind::Temporary, boolType,
                                       scopeId(1), span()});
 
   zc::Vector<mir::MirBasicBlock> blocks;
 
-  // Entry: StorageLive(result), StorageLive(temp), temp = (a == b), SwitchInt(temp).
+  // Entry: StorageLive(result), StorageLive(temp), temp = compare(a, b), SwitchInt(temp).
   auto tempPlace = [&]() {
     return mir::MirPlace(localId(4), boolType, zc::Vector<mir::MirProjection>(), boolType);
   };
@@ -662,9 +663,9 @@ mir::MirFunction buildEqualityConditionalReturn(identity::DefId owner,
   entryStatements.add(mir::MirStatement::storageLive(localId(4), span()));
   entryStatements.add(mir::MirStatement::assign(
       tempPlace(),
-      mir::MirRvalue::comparison(mir::MirComparisonOperator::Eq,
-                                 mir::MirOperand::copy(resultPlace(localId(1), i32)),
-                                 mir::MirOperand::copy(resultPlace(localId(2), i32)), boolType),
+      mir::MirRvalue::comparison(op, mir::MirOperand::copy(resultPlace(localId(1), integerType)),
+                                 mir::MirOperand::copy(resultPlace(localId(2), integerType)),
+                                 boolType),
       mir::MirInitializationKind::Initialize, span()));
   zc::Vector<mir::MirSwitchIntArm> arms;
   arms.add(mir::MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true), blockId(2)});
@@ -676,8 +677,8 @@ mir::MirFunction buildEqualityConditionalReturn(identity::DefId owner,
   auto armBlock = [&](uint32_t id, uint8_t value) {
     zc::Vector<mir::MirStatement> statements;
     statements.add(mir::MirStatement::assign(
-        resultPlace(localId(3), i32),
-        mir::MirRvalue::use(mir::MirOperand::constant(i32, integerConstant(value))),
+        resultPlace(localId(3), integerType),
+        mir::MirRvalue::use(mir::MirOperand::constant(integerType, integerConstant(value))),
         mir::MirInitializationKind::Initialize, span()));
     return mir::MirBasicBlock{blockId(id), scopeId(1), zc::mv(statements),
                               mir::MirTerminator::gotoTarget(blockId(4), span())};
@@ -686,14 +687,15 @@ mir::MirFunction buildEqualityConditionalReturn(identity::DefId owner,
   blocks.add(armBlock(3, elseValue));
 
   zc::Vector<mir::MirStatement> joinStatements;
-  blocks.add(mir::MirBasicBlock{blockId(4), scopeId(1), zc::mv(joinStatements),
-                                mir::MirTerminator::returnValue(
-                                    mir::MirOperand::move(resultPlace(localId(3), i32)), span())});
+  blocks.add(
+      mir::MirBasicBlock{blockId(4), scopeId(1), zc::mv(joinStatements),
+                         mir::MirTerminator::returnValue(
+                             mir::MirOperand::move(resultPlace(localId(3), integerType)), span())});
 
   return mir::MirFunction{owner,
                           mir::MirFunctionKind::Function,
                           identity::DefinitionKind::Function,
-                          i32,
+                          integerType,
                           span(),
                           zc::mv(scopes),
                           zc::mv(locals),
@@ -711,7 +713,8 @@ ZC_TEST("Comparison-driven conditional lowers to a verified multi-block LLVM fun
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
   const auto owner = tests::testDefinition(0);
 
-  auto function = buildEqualityConditionalReturn(owner, boolType, i32, 3, 4);
+  auto function =
+      buildComparisonConditionalReturn(owner, boolType, i32, mir::MirComparisonOperator::Eq, 3, 4);
 
   auto lir =
       lir::MirToLirLowering::lowerEqualityConditionalReturn(function, typeContext.semanticTypes());
@@ -742,6 +745,42 @@ ZC_TEST("Comparison-driven conditional lowers to a verified multi-block LLVM fun
   ZC_EXPECT(object[1] == static_cast<uint8_t>('E'));
   ZC_EXPECT(object[2] == static_cast<uint8_t>('L'));
   ZC_EXPECT(object[3] == static_cast<uint8_t>('F'));
+}
+
+ZC_TEST("Integer ordering selects signed and unsigned LLVM predicates from MIR operand types") {
+  struct ComparisonCase {
+    mir::MirComparisonOperator mirOp;
+    zc::StringPtr signedIr;
+    zc::StringPtr unsignedIr;
+  };
+  const ComparisonCase cases[] = {
+      {mir::MirComparisonOperator::Lt, "icmp slt i32"_zc, "icmp ult i32"_zc},
+      {mir::MirComparisonOperator::Le, "icmp sle i32"_zc, "icmp ule i32"_zc},
+      {mir::MirComparisonOperator::Gt, "icmp sgt i32"_zc, "icmp ugt i32"_zc},
+      {mir::MirComparisonOperator::Ge, "icmp sge i32"_zc, "icmp uge i32"_zc},
+  };
+  tests::TestSemanticTypeContext typeContext;
+  const auto boolType = typeContext.internPrimitive(type::semantic::PrimitiveKind::Bool);
+  const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
+  const auto u32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::U32);
+  for (const auto& compare : cases) {
+    for (const auto type : {i32, u32}) {
+      auto function = buildComparisonConditionalReturn(tests::testDefinition(0), boolType, type,
+                                                       compare.mirOp, 3, 4);
+      auto lowered = lir::MirToLirLowering::lowerEqualityConditionalReturn(
+          function, typeContext.semanticTypes());
+      ZC_REQUIRE(lowered != zc::none);
+      const auto& module = ZC_REQUIRE_NONNULL(lowered);
+      ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
+      ZC_EXPECT(lir::TranslationValidator::validate(function, module,
+                                                    typeContext.semanticTypes()) == zc::none);
+
+      LlvmTranslator translator;
+      auto result = translator.translate(module);
+      ZC_REQUIRE(result.verified(), result.diagnostic());
+      ZC_EXPECT(result.textualIr().contains(type == u32 ? compare.unsignedIr : compare.signedIr));
+    }
+  }
 }
 
 // Build the verified one-block arithmetic MIR shape:
@@ -815,6 +854,39 @@ ZC_TEST(
   ZC_EXPECT(object[1] == static_cast<uint8_t>('E'));
   ZC_EXPECT(object[2] == static_cast<uint8_t>('L'));
   ZC_EXPECT(object[3] == static_cast<uint8_t>('F'));
+}
+
+ZC_TEST("Integer division and remainder select signed and unsigned LLVM operations from MIR") {
+  struct ArithmeticCase {
+    mir::MirArithmeticOperator mirOp;
+    zc::StringPtr signedIr;
+    zc::StringPtr unsignedIr;
+  };
+  const ArithmeticCase cases[] = {
+      {mir::MirArithmeticOperator::Div, "sdiv i32"_zc, "udiv i32"_zc},
+      {mir::MirArithmeticOperator::Rem, "srem i32"_zc, "urem i32"_zc},
+  };
+  tests::TestSemanticTypeContext typeContext;
+  const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
+  const auto u32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::U32);
+  for (const auto& arithmetic : cases) {
+    for (const auto type : {i32, u32}) {
+      auto function = buildArithmeticReturn(tests::testDefinition(60), type, arithmetic.mirOp);
+      auto lowered =
+          lir::MirToLirLowering::lowerArithmeticReturn(function, typeContext.semanticTypes());
+      ZC_REQUIRE(lowered != zc::none);
+      const auto& module = ZC_REQUIRE_NONNULL(lowered);
+      ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
+      ZC_EXPECT(lir::TranslationValidator::validate(function, module,
+                                                    typeContext.semanticTypes()) == zc::none);
+
+      LlvmTranslator translator;
+      auto result = translator.translate(module);
+      ZC_REQUIRE(result.verified(), result.diagnostic());
+      ZC_EXPECT(
+          result.textualIr().contains(type == u32 ? arithmetic.unsignedIr : arithmetic.signedIr));
+    }
+  }
 }
 
 // Build the verified four-block conditional whose then-arm returns a parameter:
@@ -3668,6 +3740,30 @@ lir::LirBlockId entryBlockId() {
   auto id = lir::LirBlockId::fromOrdinal(1);
   ZC_REQUIRE(id != zc::none);
   return ZC_REQUIRE_NONNULL(id);
+}
+
+ZC_TEST("NaN inequality emits an unordered LLVM comparison") {
+  const auto boolean = ZC_REQUIRE_NONNULL(lir::ValueType::integer(lir::IntegerBitWidth::Bit1));
+  const auto floating = ZC_REQUIRE_NONNULL(lir::ValueType::floating(lir::FloatFormat::Binary64));
+  const auto nan = ZC_REQUIRE_NONNULL(lir::FloatConstant::from(floating, 0x7ff8000000000000ULL));
+  zc::Vector<lir::Statement> statements;
+  statements.add(lir::Statement::compare(1, lir::ComparisonOp::Ne, lir::Operand::constant(nan),
+                                         lir::Operand::constant(nan)));
+  zc::Vector<lir::BasicBlock> blocks;
+  blocks.add(lir::BasicBlock(entryBlockId(), zc::mv(statements), lir::Terminator::returnLocal(1)));
+  zc::Vector<lir::Local> locals;
+  locals.add(lir::Local(1, boolean));
+  zc::Vector<lir::Function> functions;
+  functions.add(lir::Function(tests::testDefinition(0), zc::heapString("nan.inequality"), boolean,
+                              zc::Vector<lir::Local>(), zc::mv(locals), zc::mv(blocks)));
+  const lir::Module module(zc::mv(functions));
+  ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
+
+  LlvmTranslator translator;
+  auto result = translator.translate(module);
+  ZC_REQUIRE(result.verified(), result.diagnostic());
+  ZC_EXPECT(
+      result.textualIr().contains("fcmp une double 0x7FF8000000000000, 0x7FF8000000000000"_zc));
 }
 
 // Asserts the translation succeeded and the object bytes begin with the ELF

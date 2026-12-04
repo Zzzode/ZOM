@@ -1,0 +1,9 @@
+fn entry() -> i32 {
+  let high: u32 = 4294967295;
+  let remainder: u32 = high % 3;
+  if (remainder == 0) {
+    return 41;
+  } else {
+    return 7;
+  }
+}

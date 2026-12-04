@@ -1,0 +1,8 @@
+fn entry() -> i32 {
+  let high: u32 = 4294967295;
+  if (high > 127) {
+    return 41;
+  } else {
+    return 7;
+  }
+}

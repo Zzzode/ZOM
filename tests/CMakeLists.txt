@@ -912,6 +912,14 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/float-compare-consumer/Zom.toml::float_compare_consumer::float_compare_consumer::41"
       --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/float-nan-inequality-consumer/Zom.toml::float_nan_inequality_consumer::float_nan_inequality_consumer::41"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/unsigned-integer-ops-consumer/Zom.toml::unsigned_integer_ops_consumer::unsigned_compare::41"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/unsigned-integer-ops-consumer/Zom.toml::unsigned_integer_ops_consumer::unsigned_division::41"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/unsigned-integer-ops-consumer/Zom.toml::unsigned_integer_ops_consumer::unsigned_remainder::41"
+      --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/float-arith-cond-consumer/Zom.toml::float_arith_cond_consumer::float_arith_cond_consumer::41"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/float-cast-fold-consumer/Zom.toml::float_cast_fold_consumer::float_cast_fold_consumer::1"

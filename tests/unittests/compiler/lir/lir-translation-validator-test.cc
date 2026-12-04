@@ -787,6 +787,23 @@ ZC_TEST("Translation validator rejects a wrong comparison operator") {
             TranslationFaultKind::OperatorMismatch);
 }
 
+ZC_TEST("Translation validator rejects signed ordering of unsigned MIR operands") {
+  TestSemanticTypeContext types;
+  const auto u32 = types.internPrimitive(type::semantic::PrimitiveKind::U32);
+  const auto boolType = types.internPrimitive(type::semantic::PrimitiveKind::Bool);
+  const auto owner = testDefinition(23);
+  auto source = diamondMir(owner, u32, boolType, mir::MirComparisonOperator::Lt);
+  DiamondMutation mutation;
+  mutation.op = ComparisonOp::ULt;
+  ZC_EXPECT(TranslationValidator::validate(source, diamondLir(owner, mutation),
+                                           types.semanticTypes()) == zc::none);
+  mutation.op = ComparisonOp::Lt;
+  auto finding =
+      TranslationValidator::validate(source, diamondLir(owner, mutation), types.semanticTypes());
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == TranslationFaultKind::OperatorMismatch);
+}
+
 ZC_TEST("Translation validator rejects swapped branch polarity") {
   TestSemanticTypeContext types;
   const auto i32 = types.internPrimitive(type::semantic::PrimitiveKind::I32);

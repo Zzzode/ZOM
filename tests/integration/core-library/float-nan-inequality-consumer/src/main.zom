@@ -1,0 +1,9 @@
+fn entry() -> i32 {
+  let zero: f32 = 0.0;
+  let nan: f32 = zero / zero;
+  if (nan != nan) {
+    return 41;
+  } else {
+    return 7;
+  }
+}

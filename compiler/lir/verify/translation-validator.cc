@@ -17,6 +17,7 @@
 #include "compiler/checker/facts/signature-facts.h"
 #include "compiler/ir/instance-identity.h"
 #include "compiler/lir/lir-store.h"
+#include "compiler/lir/mir-operand-type.h"
 #include "compiler/mir/built-mir.h"
 #include "compiler/type/semantic-type-data.h"
 #include "compiler/type/semantic-type-store.h"
@@ -363,26 +364,32 @@ zc::Maybe<identity::SemanticTypeId> constantType(const mir::MirOperand& operand)
   return operand.constantValue().type;
 }
 
-ComparisonOp comparisonOp(mir::MirComparisonOperator op) noexcept {
-  switch (op) {
+ComparisonOp comparisonOp(const mir::MirComparisonRvalue& comparison,
+                          const type::SemanticTypeStore& types) {
+  switch (comparison.op) {
     case mir::MirComparisonOperator::Eq:
       return ComparisonOp::Eq;
     case mir::MirComparisonOperator::Ne:
       return ComparisonOp::Ne;
     case mir::MirComparisonOperator::Lt:
-      return ComparisonOp::Lt;
+      return isUnsignedIntegerOperand(comparison.left, types) ? ComparisonOp::ULt
+                                                              : ComparisonOp::Lt;
     case mir::MirComparisonOperator::Le:
-      return ComparisonOp::Le;
+      return isUnsignedIntegerOperand(comparison.left, types) ? ComparisonOp::ULe
+                                                              : ComparisonOp::Le;
     case mir::MirComparisonOperator::Gt:
-      return ComparisonOp::Gt;
+      return isUnsignedIntegerOperand(comparison.left, types) ? ComparisonOp::UGt
+                                                              : ComparisonOp::Gt;
     case mir::MirComparisonOperator::Ge:
-      return ComparisonOp::Ge;
+      return isUnsignedIntegerOperand(comparison.left, types) ? ComparisonOp::UGe
+                                                              : ComparisonOp::Ge;
   }
   return ComparisonOp::Eq;
 }
 
-ArithmeticOp arithmeticOp(mir::MirArithmeticOperator op) noexcept {
-  switch (op) {
+ArithmeticOp arithmeticOp(const mir::MirArithmeticRvalue& arithmetic,
+                          const type::SemanticTypeStore& types) {
+  switch (arithmetic.op) {
     case mir::MirArithmeticOperator::Add:
       return ArithmeticOp::Add;
     case mir::MirArithmeticOperator::Sub:
@@ -390,9 +397,11 @@ ArithmeticOp arithmeticOp(mir::MirArithmeticOperator op) noexcept {
     case mir::MirArithmeticOperator::Mul:
       return ArithmeticOp::Mul;
     case mir::MirArithmeticOperator::Div:
-      return ArithmeticOp::Div;
+      return isUnsignedIntegerOperand(arithmetic.left, types) ? ArithmeticOp::UDiv
+                                                              : ArithmeticOp::Div;
     case mir::MirArithmeticOperator::Rem:
-      return ArithmeticOp::Rem;
+      return isUnsignedIntegerOperand(arithmetic.left, types) ? ArithmeticOp::URem
+                                                              : ArithmeticOp::Rem;
     case mir::MirArithmeticOperator::Pow:
       return ArithmeticOp::Pow;
     case mir::MirArithmeticOperator::Shl:
@@ -2140,7 +2149,7 @@ zc::Maybe<TranslationFinding> validatePair(uint32_t functionIndex, const MirFunc
           lirBlock.statements()[0].fieldOffsetBytes() != 0 ||
           lirBlock.statements()[1].kind() != StatementKind::Arithmetic ||
           lirBlock.statements()[1].destinationOrdinal() != fieldArithmetic.resultOrdinal ||
-          lirBlock.statements()[1].arithmeticOp() != arithmeticOp(mArithmetic.op) ||
+          lirBlock.statements()[1].arithmeticOp() != arithmeticOp(mArithmetic, types) ||
           fieldOperand.isConstant() ||
           fieldOperand.localOrdinal() != fieldArithmetic.fieldOrdinal ||
           mField.kind() == mir::MirOperandKind::Constant ||
@@ -2164,7 +2173,7 @@ zc::Maybe<TranslationFinding> validatePair(uint32_t functionIndex, const MirFunc
           lirBlock.statements()[0].fieldIndex() != 0 ||
           lirBlock.statements()[1].kind() != StatementKind::Compare ||
           lirBlock.statements()[1].destinationOrdinal() != mir.locals[2].id.ordinal() ||
-          lirBlock.statements()[1].comparisonOp() != comparisonOp(mComparison.op) ||
+          lirBlock.statements()[1].comparisonOp() != comparisonOp(mComparison, types) ||
           lirBlock.statements()[1].left().isConstant() ||
           lirBlock.statements()[1].left().localOrdinal() != destructure.tagTempOrdinal ||
           !sameConstant(lirBlock.statements()[1].right(), mComparison.right,
@@ -2353,7 +2362,7 @@ zc::Maybe<TranslationFinding> validatePair(uint32_t functionIndex, const MirFunc
                                statementIndex);
                 }
                 const auto& comparison = assignment.value.comparisonValue();
-                if (actual.comparisonOp() != comparisonOp(comparison.op)) {
+                if (actual.comparisonOp() != comparisonOp(comparison, types)) {
                   return fault(TranslationFaultKind::OperatorMismatch, functionIndex, b + 1, b + 1,
                                statementIndex);
                 }
@@ -2506,7 +2515,7 @@ zc::Maybe<TranslationFinding> validatePair(uint32_t functionIndex, const MirFunc
                                statementIndex);
                 }
                 const auto& arithmetic = assignment.value.arithmeticValue();
-                if (actual.arithmeticOp() != arithmeticOp(arithmetic.op)) {
+                if (actual.arithmeticOp() != arithmeticOp(arithmetic, types)) {
                   return fault(TranslationFaultKind::OperatorMismatch, functionIndex, b + 1, b + 1,
                                statementIndex);
                 }

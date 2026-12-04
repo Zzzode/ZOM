@@ -528,8 +528,8 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
         if (statement.kind() == lir::StatementKind::Compare) {
           ::llvm::Value* left = loadOperand(statement.left(), target);
           ::llvm::Value* right = loadOperand(statement.right(), target);
-          // Float operands select ordered FCmp predicates (ZOM float
-          // comparisons are total-order); integer operands use signed ICmp.
+          // IEEE-754 inequality is true for unordered operands, including
+          // a NaN compared with itself. Other float comparisons are ordered.
           if (left->getType()->isFloatingPointTy()) {
             ::llvm::CmpInst::Predicate predicate = ::llvm::CmpInst::FCMP_OEQ;
             switch (statement.comparisonOp()) {
@@ -537,7 +537,7 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
                 predicate = ::llvm::CmpInst::FCMP_OEQ;
                 break;
               case lir::ComparisonOp::Ne:
-                predicate = ::llvm::CmpInst::FCMP_ONE;
+                predicate = ::llvm::CmpInst::FCMP_UNE;
                 break;
               case lir::ComparisonOp::Lt:
                 predicate = ::llvm::CmpInst::FCMP_OLT;
@@ -551,6 +551,12 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
               case lir::ComparisonOp::Ge:
                 predicate = ::llvm::CmpInst::FCMP_OGE;
                 break;
+              case lir::ComparisonOp::ULt:
+              case lir::ComparisonOp::ULe:
+              case lir::ComparisonOp::UGt:
+              case lir::ComparisonOp::UGe:
+                return LlvmTranslationResult::failure(
+                    zc::str("LLVM translation rejected an unsigned comparison on float operands"));
             }
             stored = ::llvm::CmpInst::Create(::llvm::Instruction::FCmp, predicate, left, right,
                                              "cmp", target);
@@ -574,6 +580,18 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
                 break;
               case lir::ComparisonOp::Ge:
                 predicate = ::llvm::CmpInst::ICMP_SGE;
+                break;
+              case lir::ComparisonOp::ULt:
+                predicate = ::llvm::CmpInst::ICMP_ULT;
+                break;
+              case lir::ComparisonOp::ULe:
+                predicate = ::llvm::CmpInst::ICMP_ULE;
+                break;
+              case lir::ComparisonOp::UGt:
+                predicate = ::llvm::CmpInst::ICMP_UGT;
+                break;
+              case lir::ComparisonOp::UGe:
+                predicate = ::llvm::CmpInst::ICMP_UGE;
                 break;
             }
             stored = ::llvm::CmpInst::Create(::llvm::Instruction::ICmp, predicate, left, right,
@@ -618,13 +636,17 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
               case lir::ArithmeticOp::Mul:
                 opcode = ::llvm::Instruction::Mul;
                 break;
-              // Signed division and remainder mirror the signed comparison
-              // predicates while the LIR integer carrier has no signedness.
               case lir::ArithmeticOp::Div:
                 opcode = ::llvm::Instruction::SDiv;
                 break;
               case lir::ArithmeticOp::Rem:
                 opcode = ::llvm::Instruction::SRem;
+                break;
+              case lir::ArithmeticOp::UDiv:
+                opcode = ::llvm::Instruction::UDiv;
+                break;
+              case lir::ArithmeticOp::URem:
+                opcode = ::llvm::Instruction::URem;
                 break;
               case lir::ArithmeticOp::Shl:
                 opcode = ::llvm::Instruction::Shl;

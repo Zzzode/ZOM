@@ -158,7 +158,9 @@ inline constexpr uint32_t kMaxCallArguments = 3;
 
 /// \brief Closed relational comparison operator for a LIR compare statement.
 ///
-/// Mirrors the six MIR relational operators. The result is a one-bit integer.
+/// The result is a one-bit integer. Eq and Ne are independent of integer
+/// signedness. Lt, Le, Gt, and Ge are signed for integers and ordered for
+/// floats. ULt, ULe, UGt, and UGe require integer operands.
 enum class ComparisonOp : uint8_t {
   Eq = 0x01,
   Ne = 0x02,
@@ -166,16 +168,18 @@ enum class ComparisonOp : uint8_t {
   Le = 0x04,
   Gt = 0x05,
   Ge = 0x06,
+  ULt = 0x07,
+  ULe = 0x08,
+  UGt = 0x09,
+  UGe = 0x0a,
 };
 
-/// \brief Closed integer arithmetic operator for a LIR arithmetic statement.
+/// \brief Closed arithmetic operator for a LIR arithmetic statement.
 ///
-/// Mirrors the twelve MIR arithmetic operators. The result shares the carrier
-/// width of both operands. Signedness is not part of the LIR integer carrier;
-/// the division/remainder and right-shift operators use the signed carrier
-/// convention already employed by the compare rail, and `UShr` is the logical
-/// shift. `Pow` has no direct integer machine operation and is never emitted by
-/// the admitted lowering shapes.
+/// The result shares the carrier of both operands. Div and Rem are signed for
+/// integers and use floating-point arithmetic for floats. UDiv and URem are
+/// unsigned integer operations. Shr is arithmetic and UShr is logical.
+/// Pow has no direct machine operation in the admitted lowering subset.
 enum class ArithmeticOp : uint8_t {
   Add = 0x01,
   Sub = 0x02,
@@ -189,6 +193,8 @@ enum class ArithmeticOp : uint8_t {
   BitAnd = 0x0a,
   BitOr = 0x0b,
   BitXor = 0x0c,
+  UDiv = 0x0d,
+  URem = 0x0e,
 };
 
 class Operand;
