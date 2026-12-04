@@ -911,8 +911,6 @@ diagnostics carrying expansion chains.
 - Unit tests (ztest, project-native):
   - substitution: a new or extended suite under
     `tests/unittests/compiler/type/` covering all 16 branches;
-  - inference lifecycle: `tests/unittests/compiler/checker/inference/`
-    alongside `inference-context-test.cc`;
   - dispatch evidence: `tests/unittests/compiler/checker/facts/dispatch-facts-test.cc`
     and `tests/unittests/compiler/checker/inference/checked-facts-test.cc`
     (codec contract oracles for the `GenericParameterKey` change);

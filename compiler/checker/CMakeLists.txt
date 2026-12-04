@@ -17,7 +17,6 @@ set(CHECKER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/scalar-literal-facts.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-facts.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/inference/checked-facts.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/inference/inference-context.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/inference/inference-recovery-context.cc
 )
 

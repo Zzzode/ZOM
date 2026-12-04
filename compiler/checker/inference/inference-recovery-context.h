@@ -7,12 +7,12 @@
 
 #include <cstdint>
 
+#include "compiler/checker/checker-identity-authority.h"
+#include "compiler/checker/inference/checked-facts.h"
 #include "zc/core/common.h"
 #include "zc/core/memory.h"
 #include "zc/core/one-of.h"
 #include "zc/core/vector.h"
-#include "compiler/checker/inference/checked-facts.h"
-#include "compiler/checker/checker-identity-authority.h"
 
 namespace zomlang::compiler::checker::inference {
 
@@ -77,8 +77,7 @@ enum class InferenceRecoveryInvariant : uint8_t {
   UnknownRecovery = 0x09,
   InvalidJoin = 0x0a,
   DuplicateJoinParent = 0x0b,
-  CanonicalLedgerRejected = 0x0c,
-  UnclosedInferenceContext = 0x0d
+  CanonicalLedgerRejected = 0x0c
 };
 
 /// \brief Testable issuance bound; production permits every representable non-wrapping slot.
@@ -101,8 +100,6 @@ struct InferenceRecoveryRecovered final {
 };
 
 class InferenceRecoveryContext;
-class InferenceContextToken;
-
 using InferenceRecoveryCreationResult =
     zc::OneOf<zc::Own<InferenceRecoveryContext>, InferenceRecoveryRejected>;
 using TypeErrorIssueResult = zc::OneOf<checked::TypeErrorId, InferenceRecoveryRejected>;
@@ -143,16 +140,10 @@ public:
   ZC_NODISCARD identity::RegistryBrand issuer() const noexcept;
 
 private:
-  ZC_NODISCARD bool claimInferenceContext() noexcept;
-  ZC_NODISCARD bool completeInferenceContext() noexcept;
-
   struct Impl;
   explicit InferenceRecoveryContext(zc::Own<Impl>&& impl) noexcept;
 
   zc::Own<Impl> impl;
-
-  friend class InferenceContextToken;
-  friend class InferenceContext;
 };
 
 }  // namespace zomlang::compiler::checker::inference
