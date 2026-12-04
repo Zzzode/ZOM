@@ -5,7 +5,7 @@ type: language
 status: DRAFT
 author: ZOM Compiler Team
 review-manager: ZOM Compiler Team
-required-owners: []
+required-owners: [rfc, runtime-memory, spec-audit, verification]
 approvers: []
 created: 2026-10-01
 updated: 2026-10-01
