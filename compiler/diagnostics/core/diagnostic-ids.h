@@ -26,7 +26,6 @@ enum class DiagID : uint32_t {
 #define DIAG(Code, Name, ...) Name = Code,
 #include "compiler/diagnostics/defs/diagnostics-binder.def"
 #include "compiler/diagnostics/defs/diagnostics-checker.def"
-#include "compiler/diagnostics/defs/diagnostics-common.def"
 #include "compiler/diagnostics/defs/diagnostics-lowering.def"
 #include "compiler/diagnostics/defs/diagnostics-module.def"
 #include "compiler/diagnostics/defs/diagnostics-package.def"

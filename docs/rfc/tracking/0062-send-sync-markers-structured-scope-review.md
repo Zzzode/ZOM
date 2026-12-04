@@ -314,11 +314,10 @@ a scope sample reports `ZOM4098`, not an internal error.
 Diagnostic allocation corrected: the RFC table originally allocated
 `ZOM4137-ZOM4144`, but this branch already uses `4137-4139` for RFC 0066
 intrinsic errors and `4140-4149` for RFC 0066 task join/spawn notes
-(`compiler/diagnostics/defs/diagnostics-checker.def`). The eight codes now live
-at `ZOM4150-ZOM4157`, are defined in the checker catalog, and are reserved in
-`tests/coverage/diagnostic-reservations.json` until their emitting slices land.
-`check-diagnostic-coverage.py --check` reports 261 defined, 224 emitted, and 37
-reserved.
+(`compiler/diagnostics/defs/diagnostics-checker.def`). This slice assigned
+`ZOM4150-ZOM4157` and recorded them as pending in the checker catalog.
+At this checkpoint the coverage gate reported 261 defined, 224 emitted, and
+37 pending.
 
 ### Parity feedback loop (2026-11-24)
 
@@ -776,10 +775,9 @@ producer and a negative fixture in the same slice. The whitelist semantics stay
 unchanged until then; widening it to make these codes reachable would be the
 implementation driving the admission rule instead of the reverse.
 
-Consequence for the reserved block: only `ZOM4157` is emitted, and the other
-seven codes stay reserved. Their reverse-verification condition is
-`check-diagnostic-coverage.py` reporting them as reserved with an emitting slice
-named here.
+The current compiler emits `ZOM4157`. RFC 0062 assigns `ZOM4150-ZOM4156`
+to the remaining work. Register each of these codes alongside its production
+emitter and behavioral assertions.
 
 ### Slice 5k: D-476 code-conflict ruling (2026-11-24)
 
@@ -862,12 +860,12 @@ allocation is `ZOM4183`.
 
 Changes:
 
-- `compiler/diagnostics/defs/diagnostics-checker.def` registers
+- This slice registered
   `DIAG(4183, CopyImplConflictsWithLogicalDrop, kError, "A type with a
   deinitializer cannot implement Copy", 0)` with a comment stating why the
   number is what it is and a `Tracking:` line pointing at the RFC 0024 record.
-- `tests/coverage/diagnostic-reservations.json` reserves the name, so the
-  coverage gate counts it as reserved rather than emitted.
+- Its production emitter is part of the RFC 0024 signature-stage work. Keep
+  the planned allocation in the RFC until that emitter and its test land.
 - RFC 0005, RFC 0015, and RFC 0024 replace every occurrence, not only the
   name-adjacent ones: 23 bare-code references in RFC 0015 and RFC 0024 also
   meant this rule. Two sentences that justified the number as "following the

@@ -39,10 +39,10 @@ SnapshotDiagnosticLocation location(SnapshotRange range) {
   return SnapshotDiagnosticLocation::source(zc::heapArray<uint8_t>(identity), range);
 }
 
-zc::Array<SnapshotDiagnostic> oneWarning() {
+zc::Array<SnapshotDiagnostic> oneNote() {
   zc::Vector<SnapshotDiagnostic> facts(1);
   facts.add(SnapshotDiagnostic::project(
-      diagnostics::DiagID::CheckerUnreachableMatchArm, location(SnapshotRange{4, 9, true}),
+      diagnostics::DiagID::ValueMovedHere, location(SnapshotRange{4, 9, true}),
       zc::heapArray<zc::String>(0).asPtr(), zc::Array<SnapshotDiagnosticRelated>()));
   return facts.releaseAsArray();
 }
@@ -55,11 +55,11 @@ zc::Array<SnapshotDiagnostic> oneError() {
   return facts.releaseAsArray();
 }
 
-ZC_TEST("SemanticSnapshot published arm exposes source identity and warnings") {
+ZC_TEST("SemanticSnapshot published arm exposes source identity and notes") {
   const uint8_t keyBytes[] = {0x01, 0x02, 0x03};
   auto snapshot = SemanticSnapshot::published(
       zc::arrayPtr(keyBytes), 42, DocumentVersion::initial(7), zc::Array<SnapshotToken>(),
-      zc::Array<SnapshotOutlineEntry>(), oneWarning());
+      zc::Array<SnapshotOutlineEntry>(), oneNote());
   ZC_EXPECT(snapshot.kind() == SemanticSnapshot::Kind::Published);
   ZC_EXPECT(snapshot.isPublished());
   ZC_EXPECT(!snapshot.isSourceRejected());
@@ -70,7 +70,7 @@ ZC_TEST("SemanticSnapshot published arm exposes source identity and warnings") {
   ZC_EXPECT(snapshot.tokens().size() == 0);
   ZC_EXPECT(snapshot.outline().size() == 0);
   ZC_EXPECT(snapshot.diagnostics().size() == 1);
-  ZC_EXPECT(snapshot.diagnostics()[0].severity() == diagnostics::DiagSeverity::kWarning);
+  ZC_EXPECT(snapshot.diagnostics()[0].severity() == diagnostics::DiagSeverity::kNote);
 }
 
 ZC_TEST("SemanticSnapshot published arm owns a copy of the source key bytes") {

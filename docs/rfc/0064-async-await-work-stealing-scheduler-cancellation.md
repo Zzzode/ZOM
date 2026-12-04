@@ -530,8 +530,8 @@ make every claim reproducible.
   wildcard) plus `CHECK-NOT: internal compiler error`.
 - Conformance: single-task, single-worker interleaving, the 1/2/4/8-worker matrix,
   cancellation trees, blocking bridge, and a negative per matrix row.
-- Diagnostic landing: each `DIAG` is added, emitted, and asserted in the same
-  slice; reserved-ahead codes go in `tests/coverage/diagnostic-reservations.json`.
+- Register each `DIAG` in the same slice as its production emitter and
+  behavioral assertions.
 - Native/object: a soak CTest of N=2048 logical tasks across W in {1,2,4,8}
   workers, R=50 repetitions, fixed seed, exact completion count N and zero hangs,
   registered with labels `integration;concurrency;soak` and TIMEOUT 600 in the

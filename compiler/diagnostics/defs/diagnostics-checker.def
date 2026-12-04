@@ -33,26 +33,14 @@ DIAG(4008, DynSuperNotObjectSafe, kError,
      "Interface {0} inherits object-unsafe interface {1} and cannot be used as dyn", 2)
 DIAG(4009, TypeCheckerTypeMismatch, kError, "Type mismatch: expected {0}, got {1}", 2)
 DIAG(4010, CannotUnifyTypes, kError, "Cannot unify {0} with {1} in {2}", 3)
-DIAG(4011, InfiniteType, kError, "Inference creates an infinite type involving {0}", 1)
-DIAG(4012, CannotCallNonFunction, kError, "Cannot call value of type {0}", 1)
 DIAG(4013, CheckerInvalidCast, kError, "Invalid cast from {0} to {1}", 2)
 DIAG(4014, CannotInferTypeParameter, kError,
      "Cannot infer type parameter {0}; provide explicit type arguments", 1)
-DIAG(4015, CannotInferNullInitializer, kError,
-     "Cannot infer type from null initializer without annotation", 0)
 DIAG(4016, ExplicitTypeArgumentCountMismatch, kError,
      "Expected {0} explicit type arguments, got {1}", 2)
 DIAG(4017, ConflictingImpl, kError, "Conflicting implementations of {0} for type {1}", 2)
 DIAG(4018, CheckerTraitNotImplemented, kError, "Type {0} does not implement {1}", 2)
-DIAG(4019, OperatorTraitSignatureMismatch, kError,
-     "Operator {0} implementation for {1} has an incompatible signature", 2)
-DIAG(4020, NoAssociatedTypeProjection, kError, "No associated type {0} is available for {1}", 2)
-DIAG(4021, AmbiguousAssociatedTypeProjection, kError,
-     "Associated type {0} is ambiguous for {1}; use a qualified projection", 2)
 DIAG(4022, CheckerNonExhaustiveMatch, kError, "Non-exhaustive match; missing patterns: {0}", 1)
-// Reserved by RFC 0005 until exhaustiveness advisory production lands.
-// Tracking: docs/rfc/tracking/0005-review-and-implementation.md
-DIAG(4023, CheckerUnreachableMatchArm, kWarning, "Unreachable match arm: pattern never matches", 0)
 DIAG(4024, CannotMutateImmutableVariable, kError, "Cannot mutate immutable definition {0}", 1)
 DIAG(4025, ErrorPropagateOutsideRaises, kError,
      "Error propagation produces {0}, which is not accepted by raises {1}", 2)
@@ -70,20 +58,11 @@ DIAG(4035, ExplicitTypeArgumentsRequireGenericCallee, kError,
      "Explicit type arguments require a generic callee", 0)
 DIAG(4036, CallArgumentCountMismatch, kError, "Expected {0} arguments, got {1}", 2)
 DIAG(4037, MemberNotFound, kError, "No member named {0} exists in type {1}", 2)
-DIAG(4038, IndexRequiresInteger, kError, "Array index must be an integer, got {0}", 1)
-DIAG(4039, TupleIndexRequiresIntegerLiteral, kError, "Tuple index must be an integer literal", 0)
-DIAG(4040, TupleIndexOutOfBounds, kError, "Tuple index is out of bounds", 0)
-DIAG(4041, CannotIndexType, kError, "Cannot index value of type {0}", 1)
-DIAG(4044, InvalidDynUpcast, kError, "Invalid dyn upcast from {0} to {1}", 2)
 DIAG(4045, ConditionMustBeBool, kError, "Condition must have type bool, got {0}", 1)
-DIAG(4046, MissingReturnValue, kError, "Missing return value of type {0}", 1)
-DIAG(4047, AggregateLiteralTargetRequired, kError,
-     "Aggregate literal requires a struct, class, or structural object target, got {0}", 1)
 DIAG(4048, UnknownStructField, kError, "Unknown field {0} in aggregate literal", 1)
 DIAG(4049, MissingStructField, kError, "Missing required field {0} in aggregate literal", 1)
 DIAG(4050, ArrayElementTypeMismatch, kError, "Array element type mismatch: expected {0}, got {1}",
      2)
-DIAG(4051, MatchGuardMustBeBool, kError, "Match guard must have type bool, got {0}", 1)
 DIAG(4052, RecursiveTypeAliasCycle, kError, "Recursive type alias cycle", 0)
 DIAG(4054, OrphanImpl, kError, "Cannot implement {0} for {1}: neither declaration is local", 2)
 DIAG(4055, DynDuplicateAssociatedTypeBinding, kError,
@@ -104,30 +83,15 @@ DIAG(4069, RawPointerBoundaryRequiresUnsafe, kError,
      "Raw pointer safe boundary requires unsafe acknowledgement", 0)
 DIAG(4070, MoveOutOfBorrow, kError, "Cannot move a value while it is borrowed", 0)
 
-// Reserved by RFC 0005 until source-failure producers attach these secondary facts.
-// Tracking: docs/rfc/tracking/0005-review-and-implementation.md
 DIAG(4071, PreviousImplHere, kNote, "Previous implementation is here", 0)
-DIAG(4072, ObjectSafetyCauseHere, kNote, "Object-safety failure originates here", 0)
-DIAG(4073, AssociatedTypeCandidateHere, kNote, "Candidate associated type is declared here", 0)
-DIAG(4074, PreviousAssociatedBindingHere, kNote, "Previous associated type binding is here", 0)
-DIAG(4075, AliasCycleMemberHere, kNote, "Type alias cycle continues here", 0)
-DIAG(4076, OperatorMethodDeclaredHere, kNote, "Operator method is declared here", 0)
 DIAG(4077, BodyLiteralOutOfRange, kError, "Literal {0} is not representable as {1}", 2)
-DIAG(4078, ConstantValueOutOfRange, kError, "Constant value for {0} is outside the required range",
-     1)
 DIAG(4079, ConstantExpressionNotAllowed, kError, "Expression is not allowed in a constant value", 0)
-DIAG(4080, ConstantDependencyCycle, kError,
-     "Constant definition {0} participates in a dependency cycle", 1)
 DIAG(4081, ConstantArithmeticFailure, kError, "Constant operation {0} is invalid for its operands",
      1)
 DIAG(4082, BorrowOutputRegionAmbiguous, kError, "Returned reference region cannot be inferred", 0)
 DIAG(4083, BorrowOutputRegionUnexpressible, kError,
      "Returned borrow relation requires an explicit region contract", 0)
 DIAG(4084, BorrowExternContractUnverified, kError, "Extern borrow relation is not verified", 0)
-// Reserved by RFC 0013 until closure borrow-contract validation lands.
-// Tracking: docs/rfc/tracking/0013-review-and-implementation.md
-DIAG(4085, BorrowClosureContractUnexpressible, kError,
-     "Body-local borrow-bearing closure requires an explicit region contract", 0)
 
 // A module-scope `let`/`mut` binding may omit its initializer under the
 // definite-assignment rule; that rule is specified but not implemented yet, so
@@ -297,34 +261,6 @@ DIAG(4147, TaskSpawnWhitelistNote, kNote,
      "the spawned entry does not satisfy the task spawn whitelist: a same-module, non-capturing i64-to-i64 function with no unsafe block is required",
      0)
 
-// RFC 0062 cross-task markers and structured scope. These eight diagnostics are
-// reserved until their emitting slices land.
-// Tracking: docs/rfc/tracking/0062-send-sync-markers-structured-scope-review.md
-// The codes start at the
-// first free checker id after ZOM4149; the RFC's original 4137-4144 block is
-// occupied by RFC 0066 intrinsic errors (4137-4139) and task join/spawn notes
-// (4140-4149), so the RFC records the renumbering and these numbers are the
-// current allocation.
-DIAG(4150, CrossTaskMoveNotSend, kError,
-     "the moved value is not Send, so it cannot cross a task boundary", 0)
-DIAG(4151, CrossTaskShareNotSync, kError,
-     "the shared reference is not Sync, so it cannot cross a task boundary", 0)
-DIAG(4152, CrossTaskRawPointerForbidden, kError,
-     "a raw pointer cannot cross a task boundary", 0)
-DIAG(4153, CrossTaskExclusiveReferenceForbidden, kError,
-     "an exclusive reference cannot cross a task boundary", 0)
-DIAG(4154, ScopeBorrowNotEnclosing, kError,
-     "the borrowed value is not created before the scope and does not enclose it", 0)
-DIAG(4155, CaptureOutsideScope, kError,
-     "a task captures a borrowed value outside any enclosing scope", 0)
-DIAG(4156, DynamicScopeFanOutUnsupported, kError,
-     "a dynamically sized set of spawned tasks is not supported yet", 0)
+// RFC 0062 structured scope join obligation.
 DIAG(4157, ScopeChildNotJoined, kError,
      "a task spawned inside this scope is not joined before the scope completes", 0)
-// ZOM4183 is the planned signature-stage rejection of a positive standard
-// `Copy` implementation on a subject with a direct deinitializer (RFC 0005,
-// RFC 0015, RFC 0024). It takes this number because those RFCs had written it
-// as ZOM4099, which the registry assigns to FunctionBodySemanticsUnavailable.
-// Tracking: docs/rfc/tracking/0024-review-and-implementation.md
-DIAG(4183, CopyImplConflictsWithLogicalDrop, kError,
-     "A type with a deinitializer cannot implement Copy", 0)

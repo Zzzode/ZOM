@@ -78,7 +78,6 @@ scripts/check-lit-exec-root.py
 scripts/check-core-library-architecture.py
 scripts/check-core-library-spec-alignment.py
 scripts/codegen/gen_core_library_inventory.py
-tests/coverage/diagnostic-reservations.json
 tests/coverage/rfc-0030-stable-binding-landing-files.txt
 scripts/run-rfc0016-coverage.py
 scripts/check-rfc0016-coverage.py

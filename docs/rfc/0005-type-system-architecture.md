@@ -2448,9 +2448,10 @@ or expanded nominal definition. Type and definition presentation never affects
 sorting or identity. Unit golden tests cover every display variant, control and
 bidi escaping, and truncation.
 
-The RFC 0005 source diagnostic registry is exact. Headlines and placeholder
-arity below replace the current `.def` rows during implementation; argument
-types follow table order. The final column is a compact production-order label:
+The tables specify the source diagnostic contract. Register a code alongside
+its production emitter and behavioral assertions. Headlines and placeholder
+arity follow the rows below, and argument types follow table order. The final
+column identifies the production-order rule.
 `RecoveryChild` means the exact `CreateRoot(..., true)` row in the production
 schema; `FirstAtNode` and `FirstObjectSafetyRule` name the selection rule;
 `Never` means recovery never suppresses the primary; and
@@ -2589,7 +2590,11 @@ or zero when the row says `0`.
 | `ZOM4081` | Error, ConstantEvaluation | `Constant` | failing unary or binary operator node | operation index in expression schema preorder | `CreateRoot(InvalidOperation, false)` |
 | `ZOM4120` | Error, Exhaustiveness | `Exhaustiveness` | enum-pattern qualifier node | 0 | `CreateRoot(InvalidOperation, true)` |
 
-Two codes have more than one accepted production. `ZOM4037` reports a member
+For module-scope arrays of scalar literals with incompatible types,
+`ZOM4050` comes from signature checking and points to the mismatching element.
+The checked-body production uses the array annotation as its expected type.
+
+`ZOM4037` reports a member
 lookup at a call site as Error, Body, `Call`, and a match-arm member lookup as
 Error, Exhaustiveness, `Exhaustiveness`; the stage and the producer together
 select the production, and any other pair is rejected. `ZOM4120` reports an

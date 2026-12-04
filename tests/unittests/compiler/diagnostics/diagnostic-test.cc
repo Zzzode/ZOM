@@ -31,38 +31,26 @@ ZC_TEST("DiagnosticTest.TypeCheckerDiagnosticIdsAreStable") {
   ZC_EXPECT(static_cast<uint32_t>(DiagID::DynSuperNotObjectSafe) == 4008);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::TypeCheckerTypeMismatch) == 4009);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::CannotUnifyTypes) == 4010);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::InfiniteType) == 4011);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::CannotCallNonFunction) == 4012);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::CheckerInvalidCast) == 4013);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::CannotInferTypeParameter) == 4014);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::CannotInferNullInitializer) == 4015);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::ExplicitTypeArgumentCountMismatch) == 4016);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::ConflictingImpl) == 4017);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::CheckerTraitNotImplemented) == 4018);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::OperatorTraitSignatureMismatch) == 4019);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::AmbiguousAssociatedTypeProjection) == 4021);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::NoAssociatedTypeProjection) == 4020);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::CheckerNonExhaustiveMatch) == 4022);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::CheckerUnreachableMatchArm) == 4023);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::CannotMutateImmutableVariable) == 4024);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::ErrorPropagateOutsideRaises) == 4025);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::ErrorUnwrapNonUnion) == 4026);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::UndefinedIdentifier) == 3001);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::SymbolNamespaceMismatch) == 3002);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::RedeclareVariable) == 3003);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::RedeclareParameter) == 3004);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::RedeclareFunction) == 3005);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::RedeclareClass) == 3006);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::RedeclareInterface) == 3007);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::RedeclareEnum) == 3008);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::RedeclareTypeAlias) == 3009);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::DuplicateIdentifier) == 3010);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::CircularImport) == 3011);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::ImportModuleNotFound) == 3012);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::ImportMemberNotFound) == 3013);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::CircularReexport) == 3014);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::ReexportModuleNotFound) == 3015);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::ReexportMemberNotFound) == 3016);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::ImportModuleAmbiguous) == 3023);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::ReexportModuleAmbiguous) == 3024);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::ModuleDeclarationNameMismatch) == 3026);
@@ -77,18 +65,10 @@ ZC_TEST("DiagnosticTest.TypeCheckerDiagnosticIdsAreStable") {
   ZC_EXPECT(static_cast<uint32_t>(DiagID::ExplicitTypeArgumentsRequireGenericCallee) == 4035);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::CallArgumentCountMismatch) == 4036);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::MemberNotFound) == 4037);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::IndexRequiresInteger) == 4038);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::TupleIndexRequiresIntegerLiteral) == 4039);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::TupleIndexOutOfBounds) == 4040);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::CannotIndexType) == 4041);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::InvalidDynUpcast) == 4044);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::ConditionMustBeBool) == 4045);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::MissingReturnValue) == 4046);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::AggregateLiteralTargetRequired) == 4047);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::UnknownStructField) == 4048);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::MissingStructField) == 4049);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::ArrayElementTypeMismatch) == 4050);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::MatchGuardMustBeBool) == 4051);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::RecursiveTypeAliasCycle) == 4052);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::OrphanImpl) == 4054);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::DynDuplicateAssociatedTypeBinding) == 4055);
@@ -106,15 +86,8 @@ ZC_TEST("DiagnosticTest.TypeCheckerDiagnosticIdsAreStable") {
   ZC_EXPECT(static_cast<uint32_t>(DiagID::RawPointerBoundaryRequiresUnsafe) == 4069);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::MoveOutOfBorrow) == 4070);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::PreviousImplHere) == 4071);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::ObjectSafetyCauseHere) == 4072);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::AssociatedTypeCandidateHere) == 4073);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::PreviousAssociatedBindingHere) == 4074);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::AliasCycleMemberHere) == 4075);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::OperatorMethodDeclaredHere) == 4076);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::BodyLiteralOutOfRange) == 4077);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::ConstantValueOutOfRange) == 4078);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::ConstantExpressionNotAllowed) == 4079);
-  ZC_EXPECT(static_cast<uint32_t>(DiagID::ConstantDependencyCycle) == 4080);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::ConstantArithmeticFailure) == 4081);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::MarkerInterfaceRequiresBodylessImpl) == 4088);
   ZC_EXPECT(static_cast<uint32_t>(DiagID::BehaviorInterfaceRequiresImplBody) == 4089);
@@ -195,7 +168,7 @@ ZC_TEST("DiagnosticTest.ActiveBinderAndBorrowDiagnosticIdsAreStable") {
     uint32_t code;
   };
   const Expected expected[] = {
-      {DiagID::ContextualSelfOutsideType, 3025},
+      {DiagID::ToolchainModuleRootReserved, 3027},
       {DiagID::BorrowOutputRegionAmbiguous, 4082},
       {DiagID::BorrowOutputRegionUnexpressible, 4083},
       {DiagID::BorrowExternContractUnverified, 4084},

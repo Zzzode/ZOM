@@ -650,9 +650,8 @@ the sanitizer build, through the existing performance gate.
   evidence is the deterministic tests plus audit. Soak/ring contention is measured
   by this new soak CTest, not the incremental-query or package-resolver perf
   harnesses, which cannot observe freestanding runtime contention.
-- Diagnostic landing: each `DIAG` is added, emitted, and asserted in the same
-  slice; codes reserved ahead of their emitter are listed in
-  `tests/coverage/diagnostic-reservations.json` with this tracker.
+- Register each `DIAG` in the same slice as its production emitter and
+  behavioral assertions.
 - Parity: `--jobs 16`, reviewed diff limited to new keys plus the two enumerated
   retained flips `15-concurrency/actor_reject_neg_06` and
   `channel_reject_neg_07`; any other retained-key change fails review.

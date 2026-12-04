@@ -44,12 +44,12 @@ ZC_TEST("SemanticDiagnosticFact projects stable source-qualified facts") {
 
   auto projected = projectSemanticDiagnosticFact(tests::test_identity_detail::module(),
                                                  SemanticDiagnosticDomain::Checker, owner().asPtr(),
-                                                 eventPath().asPtr(), DiagID::CannotCallNonFunction,
+                                                 eventPath().asPtr(), DiagID::CannotDereferenceType,
                                                  zc::mv(arguments), primary, zc::mv(related));
 
   ZC_REQUIRE(projected.is<SemanticDiagnosticFactProjection>());
   const auto& value = projected.get<SemanticDiagnosticFactProjection>();
-  ZC_EXPECT(value.fact.code() == DiagID::CannotCallNonFunction);
+  ZC_EXPECT(value.fact.code() == DiagID::CannotDereferenceType);
   ZC_EXPECT(value.fact.occurrence().isSemantic());
   ZC_EXPECT(value.fact.occurrence().semanticDomain() == SemanticDiagnosticDomain::Checker);
   ZC_EXPECT(value.fact.occurrence().semanticOwnerBytes() == owner().asPtr());
@@ -76,8 +76,7 @@ ZC_TEST("SemanticDiagnosticFact rejects incomplete owners") {
 
   auto invalidOwner = projectSemanticDiagnosticFact(
       tests::test_identity_detail::module(), SemanticDiagnosticDomain::Checker, emptyOwner,
-      eventPath().asPtr(), DiagID::CannotInferNullInitializer, zc::mv(arguments), primary,
-      zc::mv(related));
+      eventPath().asPtr(), DiagID::ErrorUnionEmpty, zc::mv(arguments), primary, zc::mv(related));
   ZC_REQUIRE(invalidOwner.is<SemanticDiagnosticProjectionFailure>());
   ZC_EXPECT(invalidOwner.get<SemanticDiagnosticProjectionFailure>() ==
             SemanticDiagnosticProjectionFailure::InvalidOwner);

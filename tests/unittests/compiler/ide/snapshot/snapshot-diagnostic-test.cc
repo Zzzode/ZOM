@@ -54,12 +54,12 @@ SnapshotDiagnostic project(diagnostics::DiagID code, SnapshotRange range,
                                      zc::Array<SnapshotDiagnosticRelated>());
 }
 
-ZC_TEST("SnapshotDiagnostic derives warning severity and carries a resolved range") {
+ZC_TEST("SnapshotDiagnostic derives note severity and carries a resolved range") {
   auto empty = noArguments();
-  auto projected = project(diagnostics::DiagID::CheckerUnreachableMatchArm,
-                           SnapshotRange{10, 24, true}, empty.asPtr());
-  ZC_EXPECT(projected.code() == diagnostics::DiagID::CheckerUnreachableMatchArm);
-  ZC_EXPECT(projected.severity() == diagnostics::DiagSeverity::kWarning);
+  auto projected =
+      project(diagnostics::DiagID::ValueMovedHere, SnapshotRange{10, 24, true}, empty.asPtr());
+  ZC_EXPECT(projected.code() == diagnostics::DiagID::ValueMovedHere);
+  ZC_EXPECT(projected.severity() == diagnostics::DiagSeverity::kNote);
   ZC_EXPECT(projected.primary().range().byteStart == 10);
   ZC_EXPECT(projected.primary().range().byteEnd == 24);
   ZC_EXPECT(projected.primary().range().isTokenRange);
@@ -90,8 +90,8 @@ ZC_TEST("SnapshotDiagnostic owns copies of the message arguments") {
 
 ZC_TEST("SnapshotDiagnostic clone reproduces an equal projection") {
   auto arguments = oneArgument("only"_zc);
-  auto projected = project(diagnostics::DiagID::CheckerUnreachableMatchArm,
-                           SnapshotRange{5, 8, false}, arguments.asPtr());
+  auto projected =
+      project(diagnostics::DiagID::ValueMovedHere, SnapshotRange{5, 8, false}, arguments.asPtr());
   auto copy = projected.clone();
   ZC_EXPECT(copy == projected);
   ZC_EXPECT(copy.arguments()[0] == "only"_zc);
@@ -99,24 +99,24 @@ ZC_TEST("SnapshotDiagnostic clone reproduces an equal projection") {
 
 ZC_TEST("SnapshotDiagnostic equality distinguishes every projected field") {
   auto empty = noArguments();
-  auto base = project(diagnostics::DiagID::CheckerUnreachableMatchArm, SnapshotRange{5, 8, true},
-                      empty.asPtr());
+  auto base =
+      project(diagnostics::DiagID::ValueMovedHere, SnapshotRange{5, 8, true}, empty.asPtr());
   // Different code.
   ZC_EXPECT(base != project(diagnostics::DiagID::InvalidCharacter, SnapshotRange{5, 8, true},
                             empty.asPtr()));
   // Different range.
-  ZC_EXPECT(base != project(diagnostics::DiagID::CheckerUnreachableMatchArm,
-                            SnapshotRange{6, 8, true}, empty.asPtr()));
+  ZC_EXPECT(base !=
+            project(diagnostics::DiagID::ValueMovedHere, SnapshotRange{6, 8, true}, empty.asPtr()));
   // Different token-range flag.
-  ZC_EXPECT(base != project(diagnostics::DiagID::CheckerUnreachableMatchArm,
-                            SnapshotRange{5, 8, false}, empty.asPtr()));
+  ZC_EXPECT(base != project(diagnostics::DiagID::ValueMovedHere, SnapshotRange{5, 8, false},
+                            empty.asPtr()));
   // Different arguments.
   auto oneArg = oneArgument("x"_zc);
-  ZC_EXPECT(base != project(diagnostics::DiagID::CheckerUnreachableMatchArm,
-                            SnapshotRange{5, 8, true}, oneArg.asPtr()));
+  ZC_EXPECT(base != project(diagnostics::DiagID::ValueMovedHere, SnapshotRange{5, 8, true},
+                            oneArg.asPtr()));
   // Same everything.
-  ZC_EXPECT(base == project(diagnostics::DiagID::CheckerUnreachableMatchArm,
-                            SnapshotRange{5, 8, true}, empty.asPtr()));
+  ZC_EXPECT(base ==
+            project(diagnostics::DiagID::ValueMovedHere, SnapshotRange{5, 8, true}, empty.asPtr()));
 }
 
 ZC_TEST("SnapshotDiagnostic preserves complete related information") {
