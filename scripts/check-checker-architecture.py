@@ -51,9 +51,6 @@ COHERENCE_BUILDER_HEADER = Path("compiler/driver/interface/coherence-builder.h")
 COHERENCE_BUILDER_SOURCE = Path("compiler/driver/interface/coherence-builder.cc")
 OPERATOR_KIND_HEADER = CHECKER_ROOT / "operator-kind.h"
 OPERATOR_KIND_SOURCE = CHECKER_ROOT / "operator-kind.cc"
-INFERENCE_CONTEXT_HEADER = CHECKER_ROOT / "inference/inference-context.h"
-INFERENCE_CONTEXT_SOURCE = CHECKER_ROOT / "inference/inference-context.cc"
-INFERENCE_RECOVERY_HEADER = CHECKER_ROOT / "inference/inference-recovery-context.h"
 CHECKER_CMAKE = CHECKER_ROOT / "CMakeLists.txt"
 DRIVER_CMAKE = Path("compiler/driver/CMakeLists.txt")
 SEMANTIC_TYPE_KEY_HEADER = TYPE_ROOT / "semantic-type-key.h"
@@ -84,6 +81,8 @@ REMOVED_CHECKER_FILES = {
         "decl-signature.h",
         "exhaustiveness.cc",
         "exhaustiveness.h",
+        "inference/inference-context.cc",
+        "inference/inference-context.h",
         "query-cycle-detector.cc",
         "query-cycle-detector.h",
         "trait-resolver.cc",
@@ -1118,41 +1117,6 @@ def check_checked_facts_codec(files: dict[Path, str], errors: list[str]) -> None
         errors.append(f"{BODY_CHECKER_SOURCE}: body producer owns a duplicate canonical record encoder")
 
 
-def check_inference_core(files: dict[Path, str], errors: list[str]) -> None:
-    header = files.get(INFERENCE_CONTEXT_HEADER, "")
-    source = files.get(INFERENCE_CONTEXT_SOURCE, "")
-    recovery = files.get(INFERENCE_RECOVERY_HEADER, "")
-    for marker in (
-        "class InferenceContextToken final",
-        "struct TypeVarTag final",
-        "using TypeVarId = identity::StoreHandle<TypeVarTag>",
-        "class InferenceType final",
-        "class InferenceContext final",
-    ):
-        if marker not in header:
-            errors.append(f"{INFERENCE_CONTEXT_HEADER}: missing inference core marker {marker}")
-    for marker in (
-        "InferenceContextToken::issue",
-        "InferenceContext::issueVariable",
-        "InferenceContext::addEquality",
-        "InferenceContext::solve",
-        "InferenceContext::materialize",
-        "InferenceContext::finish",
-        "InferenceContext destroyed before finish()",
-    ):
-        if marker not in source:
-            errors.append(f"{INFERENCE_CONTEXT_SOURCE}: missing inference lifecycle marker {marker}")
-    if "friend class InferenceContextToken;" not in recovery:
-        errors.append(
-            f"{INFERENCE_RECOVERY_HEADER}: recovery issuer is not exclusively shared with the inference token"
-        )
-    for path, text in files.items():
-        if path.suffix not in {".h", ".cc"} or path == INFERENCE_CONTEXT_HEADER:
-            continue
-        if re.search(r"\b(?:struct|class)\s+TypeVarTag\b", strip_cpp_comments_and_literals(text)):
-            errors.append(f"{path}: duplicate TypeVarTag owner is forbidden")
-
-
 def check_wiring(files: dict[Path, str], errors: list[str]) -> None:
     required = (
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-facts.cc"),
@@ -1162,7 +1126,6 @@ def check_wiring(files: dict[Path, str], errors: list[str]) -> None:
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/facts/coherence-facts.cc"),
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/checker-diagnostic-id.cc"),
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/operator-kind.cc"),
-        (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/inference/inference-context.cc"),
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/body/marker-proof.cc"),
         (DRIVER_CMAKE, "imported-signature-view-projector.cc"),
         (DRIVER_CMAKE, "module-interface.cc"),
@@ -1267,7 +1230,6 @@ def analyze(files: dict[Path, str]) -> list[str]:
     check_operator_closure(files, errors)
     check_type_key_pattern_closure(files, errors)
     check_diagnostic_registry(files, errors)
-    check_inference_core(files, errors)
     check_checked_facts_codec(files, errors)
     check_production_session(files, errors)
     check_rfc0015_interface_cutover(files, errors)
@@ -1752,22 +1714,6 @@ def run_self_test() -> int:
             files, CHECKED_FACTS_HEADER, "\nzc::Vector<zc::String> diagnosticArguments;\n"
         ),
         "retained Checker diagnostics must not contain diagnosticArguments",
-    )
-    failures += expect_rejection(
-        baseline,
-        "inference token removed",
-        lambda files: remove_once(
-            files, INFERENCE_CONTEXT_HEADER, "class InferenceContextToken final"
-        ),
-        "missing inference core marker class InferenceContextToken final",
-    )
-    failures += expect_rejection(
-        baseline,
-        "duplicate type variable owner",
-        lambda files: files.__setitem__(
-            injected, files.get(injected, "") + "\nstruct TypeVarTag final {};\n"
-        ),
-        "duplicate TypeVarTag owner is forbidden",
     )
     failures += expect_rejection(
         baseline,

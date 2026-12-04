@@ -256,8 +256,6 @@ struct InferenceRecoveryContext::Impl final {
   ContextState state = ContextState::Open;
   zc::Vector<ErrorRecord> errors;
   zc::Vector<JoinRecord> joins;
-  bool inferenceContextClaimed = false;
-  bool inferenceContextCompleted = false;
 };
 
 InferenceRecoveryCreationResult InferenceRecoveryContext::create(
@@ -418,9 +416,6 @@ InferenceRecoveryFinishResult InferenceRecoveryContext::finish() {
   if (impl->state != ContextState::Open) {
     return impl->reject(InferenceRecoveryInvariant::ContextClosed);
   }
-  if (impl->inferenceContextClaimed && !impl->inferenceContextCompleted) {
-    return impl->reject(InferenceRecoveryInvariant::UnclosedInferenceContext);
-  }
   impl->state = ContextState::Closed;
   if (impl->errors.size() == 0) { return InferenceRecoverySolved{}; }
 
@@ -507,20 +502,5 @@ identity::SemanticContextBrand InferenceRecoveryContext::semanticContext() const
 }
 
 identity::RegistryBrand InferenceRecoveryContext::issuer() const noexcept { return impl->issuer; }
-
-bool InferenceRecoveryContext::claimInferenceContext() noexcept {
-  if (impl->state != ContextState::Open || impl->inferenceContextClaimed) { return false; }
-  impl->inferenceContextClaimed = true;
-  return true;
-}
-
-bool InferenceRecoveryContext::completeInferenceContext() noexcept {
-  if (impl->state != ContextState::Open || !impl->inferenceContextClaimed ||
-      impl->inferenceContextCompleted) {
-    return false;
-  }
-  impl->inferenceContextCompleted = true;
-  return true;
-}
 
 }  // namespace zomlang::compiler::checker::inference
