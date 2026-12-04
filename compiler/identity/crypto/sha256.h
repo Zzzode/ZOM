@@ -47,7 +47,6 @@ public:
 private:
   uint8_t value[32] = {};
 
-  friend zc::Maybe<Sha256Digest> sha256(zc::ArrayPtr<const uint8_t> input);
   friend class Sha256Hasher;
 };
 
@@ -68,6 +67,8 @@ public:
 private:
   struct Impl;
   zc::Own<Impl> impl;
+
+  friend zc::Maybe<Sha256Digest> sha256(zc::ArrayPtr<const uint8_t> input);
 };
 
 /// \brief Computes the SHA-256 digest of one canonical byte sequence.

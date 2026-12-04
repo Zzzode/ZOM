@@ -29,7 +29,7 @@ add_custom_target(query-descriptor-inventory
 
 add_library(query STATIC ${QUERY_SRC} ${QUERY_DESCRIPTOR_GENERATED_HEADER})
 add_dependencies(query query-descriptor-inventory)
-target_link_libraries(query PUBLIC zc basic)
+target_link_libraries(query PUBLIC zc basic PRIVATE compiler_sha256)
 target_include_directories(query PUBLIC ${INCLUDE_DIRS})
 target_compile_options(query PUBLIC
   "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${QUERY_DESCRIPTOR_GENERATED_HEADER}>")
