@@ -114,7 +114,7 @@ ZOM is a modern systems programming language.
 
 | Layer | Choice |
 |---|---|
-| Language | C++20 (constexpr, concepts, Pimpl everywhere) |
+| Language | C++23 (constexpr, concepts, Pimpl everywhere) |
 | Build | CMake + `CMakePresets.json` — **always use presets, never bare `cmake`** |
 | Core library | `zc` — no `std::` unless `zc` has no substitute |
 | Unit tests | `ztest` (harness in-tree) — run with `ctest --preset default -L unittest` |
