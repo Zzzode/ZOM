@@ -5,6 +5,7 @@
 
 #include "compiler/binder/canonical/canonical-input-payload-digest.h"
 
+#include "zc/core/debug.h"
 namespace zomlang::compiler::binder {
 
 CanonicalInputPayloadDigest::CanonicalInputPayloadDigest(

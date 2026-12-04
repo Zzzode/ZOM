@@ -21,3 +21,7 @@ set(CHECKER_SRC
 )
 
 add_library(checker STATIC "${CHECKER_SRC}")
+target_sources(checker PRIVATE ../driver/core/marker-authority.cc)
+target_link_libraries(
+  checker PUBLIC binder core_distribution driver_module_graph type
+          PRIVATE surface_admission)

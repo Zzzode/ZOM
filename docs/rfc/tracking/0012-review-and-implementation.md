@@ -309,27 +309,16 @@ with tag, peeled commit where applicable, SPDX license, archive SHA-256,
 compile-policy inventory, zero local-patch digest, every admitted extracted
 path, byte size, per-file SHA-256, and a framed extracted-content SHA-256.
 
-The admitted trees live only under
-`compiler/driver/package/vendor/**`:
+The current package dependency trees are `thirdparty/tomlplusplus`,
+`thirdparty/libsodium`, `thirdparty/libarchive`, and `thirdparty/zstd`. Their
+portable C source lists contain the link closures required by the wrappers.
+The `driver_package` target links all four dependencies privately.
 
-- `toml++` v3.4.0 exposes its header-only include tree;
-- `Neargye/semver` v0.3.1 exposes its header-only include tree;
-- libsodium 1.0.22 exposes the portable `src/libsodium` tree without assembly
-  sources outside that tree;
-- libarchive 3.8.8 exposes the library source tree without tests or manual
-  pages; and
-- Zstandard 1.5.7 exposes only public headers plus common and decompression
-  sources.
-
-`tests/tools/check-vendored-dependencies.py` regenerates or
-verifies the canonical `vendor-manifest.json`. It rejects a missing license,
-missing dependency root, non-regular entry, missing file, added file, changed
-bytes, changed metadata, or non-canonical manifest rendering. The checker is a
-registered conformance test and a mandatory dependency of the driver target,
-so drift fails before driver compilation.
-
-The Zstandard, libsodium, and libarchive portable C source lists are now reduced
-to the direct wrapper link closures recorded below.
+`scripts/check-thirdparty.py` regenerates or verifies the canonical
+`thirdparty/third-party-manifest.json`. It rejects missing, additional, or
+altered source and license files and inconsistent manifest data. Repository
+lint runs the checker and its self-test. CMake validates inputs before building
+the third-party targets and reuses the integrity stamp while they are current.
 
 The first portable C boundary is now executable. `zom_vendor_zstd` compiles the
 exact twelve common and decompression C11 sources as a static library with
@@ -346,8 +335,8 @@ fragmentation, success bytes, trailing frames, truncation, compressed and
 working-memory limits, and typed source/sink failure forwarding. The complete
 sanitizer build and all 72 unit targets pass.
 
-The cryptographic boundary now compiles one exact 32-source portable libsodium
-closure as a static library. `SodiumRuntime` has explicit caller-owned
+The cryptographic boundary compiles the portable libsodium closure as a static
+library. `SodiumRuntime` has explicit caller-owned
 initialization, SHA-256, and Ed25519 verification; it exposes no singleton,
 secret-key, signing, key-generation, or generic primitive surface. Five
 sanitizer tests cover initialization, the accepted SHA-256 vector, accepted and
@@ -365,8 +354,8 @@ limits with overflow checks, rejects trailing tar bytes, and forwards typed
 source and destination failures without exposing libarchive state or text.
 Five sanitizer tests cover fragmented input, successful extraction, link and
 special-entry rejection, header/file/metadata limits, trailing data, and typed
-failure forwarding. The vendored dependency checker now freezes both exact C
-source closures in `vendor-manifest.json`. The complete sanitizer build, all
+failure forwarding. The third-party manifest records the exact C source
+closures. The complete sanitizer build, all
 115 unit tests, and the exact-current default matrix pass 1,209/1,209 with zero
 failures in 572.24 seconds; the complete grammar oracle passes in 572.10
 seconds.

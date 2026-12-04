@@ -63,8 +63,7 @@ def production_sources() -> dict[Path, str]:
         DRIVER_TEST: read(DRIVER_TEST),
     }
     compiler = ROOT / "compiler"
-    for directory, names, basenames in os.walk(compiler):
-        names[:] = [name for name in names if name != "vendor"]
+    for directory, _, basenames in os.walk(compiler):
         for basename in basenames:
             if not basename.endswith((".h", ".cc")):
                 continue

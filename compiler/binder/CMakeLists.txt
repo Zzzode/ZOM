@@ -10,7 +10,6 @@ set(BINDER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/graph/module-graph-revision.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/graph/module-graph-source-failure.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/graph/module-resolution.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/graph/module-skeleton-query.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/graph/parsed-module.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/surface/materialized-export-surface-verifier.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/surface/module-body-syntax.cc
@@ -43,3 +42,4 @@ set(BINDER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/stable/candidate/verifier.cc)
 
 add_library(binder STATIC ${BINDER_SRC})
+target_link_libraries(binder PUBLIC ast diagnostics identity parser query)

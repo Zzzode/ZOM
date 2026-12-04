@@ -12,13 +12,11 @@
 # License for the specific language governing permissions and limitations under
 # the License.
 
-add_library(trace OBJECT
+add_library(trace STATIC
   trace.cc
   trace.h
   trace-config.cc
   trace-config.h
 )
 
-target_link_libraries(trace PUBLIC zc)
-
-set_target_include_directories(trace)
+target_link_libraries(trace PUBLIC basic)

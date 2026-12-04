@@ -9,6 +9,7 @@
 
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/ast/generated/node-traverse.h"
+#include "zc/core/debug.h"
 #include "zc/core/string.h"
 
 namespace zomlang::compiler::binder {

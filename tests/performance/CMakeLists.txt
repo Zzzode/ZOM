@@ -31,7 +31,7 @@ add_custom_target(package-resolver-performance-fixture
 add_executable(package-resolver-performance-test package-resolver-performance.cc)
 add_dependencies(package-resolver-performance-test
                  package-resolver-performance-fixture)
-target_link_libraries(package-resolver-performance-test PRIVATE frontend ztest)
+target_link_libraries(package-resolver-performance-test PRIVATE driver_package ztest)
 target_include_directories(package-resolver-performance-test
                            PRIVATE ${ZOM_ROOT}/libraries ${ZOM_ROOT})
 target_compile_options(package-resolver-performance-test

@@ -14,14 +14,13 @@
 
 #include "compiler/driver/package/source-record.h"
 
-#include "sodium/crypto_sign_ed25519.h"
+#include "compiler/driver/package/registry-record.h"
+#include "compiler/identity/canonical/canonical-encoder.h"
 #include "source-archive-test-data.h"
 #include "zc/core/encoding.h"
 #include "zc/core/filesystem.h"
 #include "zc/core/time.h"
 #include "zc/ztest/test.h"
-#include "compiler/driver/package/registry-record.h"
-#include "compiler/identity/canonical/canonical-encoder.h"
 
 namespace zomlang::compiler::driver::package {
 namespace {
@@ -240,14 +239,14 @@ ZC_TEST("SourceRecordTest.BindsLocalAndVcsRecordsToVerifiedSnapshot") {
 }
 
 ZC_TEST("SourceRecordTest.VerifiesCompleteRegistryReleaseSignature") {
+  // OpenSSL signed the 398-byte canonical registry release message with the
+  // Ed25519 key from RFC 8032 test 1.
   auto publicBytes = decodeHex(
       "d75a980182b10ab7d54bfed3c964073a"
       "0ee172f3daa62325af021a68f707511a"_zc);
-  auto secretBytes = decodeHex(
-      "9d61b19deffd5a60ba844af492ec2cc4"
-      "4449c5697b326919703bac031cae7f60"
-      "d75a980182b10ab7d54bfed3c964073a"
-      "0ee172f3daa62325af021a68f707511a"_zc);
+  auto signatureBytes = decodeHex(
+      "9d6fd5c0f20ba0d719388f2e5bbcafa57bf6178fb540859e8f08ad44692a7c7c"
+      "5a46b864d6172aaa084f07a98de0cae5c9599b9c366dd49ffd1c5d371d283609"_zc);
   auto publicValue = Ed25519PublicKey::fromBytes(publicBytes.asPtr());
   zc::Vector<RegistryTrustedKey> keys;
   ZC_IF_SOME(value, publicValue) { keys.add(RegistryTrustedKey::from(zc::mv(value))); }
@@ -263,11 +262,7 @@ ZC_TEST("SourceRecordTest.VerifiesCompleteRegistryReleaseSignature") {
                                                   archiveDigest, sourceSnapshot, false, signingKey);
   bool verifiedRelease = false;
   ZC_IF_SOME(candidateValue, candidate) {
-    auto message = candidateValue.signedMessage();
-    zc::byte signatureBytes[crypto_sign_ed25519_BYTES];
-    ZC_REQUIRE(crypto_sign_ed25519_detached(signatureBytes, nullptr, message.begin(),
-                                            message.size(), secretBytes.begin()) == 0);
-    auto signature = requireSignature(zc::arrayPtr(signatureBytes));
+    auto signature = requireSignature(signatureBytes.asPtr());
     SodiumRuntime sodium;
     auto verified = zc::mv(candidateValue).verify(trustValue, zc::mv(signature), sodium);
     ZC_IF_SOME(value, verified) {

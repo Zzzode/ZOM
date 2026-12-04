@@ -4,9 +4,6 @@ add_library(backend_llvm STATIC
   ${CMAKE_CURRENT_SOURCE_DIR}/llvm-translator.cc
 )
 
-# ZOM public headers (repo root, libraries/) plus the ZOM-native LIR interface.
-target_include_directories(backend_llvm PRIVATE ${INCLUDE_DIRS})
-
 # LLVM headers and preprocessor definitions from find_package(LLVM CONFIG),
 # validated by the RFC 0016 gate. SYSTEM so LLVM's own warnings do not trip
 # -Werror in the ZOM build.
@@ -19,10 +16,10 @@ target_compile_definitions(backend_llvm PRIVATE ${ZOM_LLVM_DEFINITIONS_LIST})
 # to match the LLVM ABI while the rest of ZOM keeps RTTI.
 target_compile_options(backend_llvm PRIVATE -fno-rtti)
 
-# Link the resolved static component libraries (exported by the gate) plus zc
-# for the ZOM-native result/string types, and the minimal LLVM system deps.
+# Link the resolved static component libraries (exported by the gate) plus the ZOM-native
+# LIR interface, and the minimal LLVM system deps.
 target_link_libraries(backend_llvm
-  PUBLIC zc
+  PUBLIC lir
   PRIVATE ${ZOM_LLVM_RESOLVED_COMPONENT_LIBS} ${CMAKE_DL_LIBS} m)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

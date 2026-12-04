@@ -6,3 +6,4 @@ set(MONO_SRC
 )
 
 add_library(mono STATIC ${MONO_SRC})
+target_link_libraries(mono PUBLIC ownership)

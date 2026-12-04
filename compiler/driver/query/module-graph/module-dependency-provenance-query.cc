@@ -5,8 +5,6 @@
 
 #include "compiler/driver/query/module-graph/module-dependency-provenance-query.h"
 
-#include "zc/core/debug.h"
-#include "zc/core/map.h"
 #include "compiler/ast/generated/node-traverse.h"
 #include "compiler/ast/schema-verifier.h"
 #include "compiler/binder/graph/parsed-module.h"
@@ -15,6 +13,9 @@
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/parser/query/parse-source-query.h"
+#include "query-descriptor-inventory.generated.h"
+#include "zc/core/debug.h"
+#include "zc/core/map.h"
 
 namespace zomlang::compiler::driver::module_graph_query {
 namespace {
@@ -548,9 +549,7 @@ bool ModuleDependencyProvenanceMap::sameAs(const ModuleDependencyProvenanceMap& 
   return true;
 }
 
-zc::Array<uint8_t> ModuleDependencyProvenance::encodeKey(const Key& key) {
-  return key.encode();
-}
+zc::Array<uint8_t> ModuleDependencyProvenance::encodeKey(const Key& key) { return key.encode(); }
 
 zc::Maybe<ModuleDependencyProvenance::Key> ModuleDependencyProvenance::decodeKey(
     zc::ArrayPtr<const uint8_t> bytes) {
@@ -563,8 +562,7 @@ zc::Maybe<ModuleDependencyProvenance::Key> ModuleDependencyProvenance::decodeKey
   return zc::mv(ZC_ASSERT_NONNULL(key));
 }
 
-query::CapabilityProviderResult<ModuleDependencyProvenance>
-ModuleDependencyProvenance::provide(
+query::CapabilityProviderResult<ModuleDependencyProvenance> ModuleDependencyProvenance::provide(
     query::CapabilityQueryContext<ModuleDependencyProvenance>& context, const Key& key) {
   auto selected = context.get<SelectedModuleSource>(key);
   if (selected.isRuntimeFailure()) {
@@ -622,10 +620,9 @@ ModuleDependencyProvenance::provide(
         query::QueryRuntimeFailure::InvariantViolation);
   }
   auto owned = zc::heap<Capability>(zc::mv(ZC_ASSERT_NONNULL(candidate)));
-  auto witness =
-      query::CapabilityCandidateContract<ModuleDependencyProvenance>::encode(*owned);
-  return query::CapabilityProviderResult<ModuleDependencyProvenance>::candidate(
-      zc::mv(owned), zc::mv(witness));
+  auto witness = query::CapabilityCandidateContract<ModuleDependencyProvenance>::encode(*owned);
+  return query::CapabilityProviderResult<ModuleDependencyProvenance>::candidate(zc::mv(owned),
+                                                                                zc::mv(witness));
 }
 
 zc::Maybe<zc::Array<uint8_t>> ModuleDependencyProvenance::verify(
@@ -653,8 +650,7 @@ zc::Maybe<zc::Array<uint8_t>> ModuleDependencyProvenance::verify(
 
 namespace zomlang::compiler::query {
 
-using ModuleDependencyProvenanceDescriptor =
-    driver::module_graph_query::ModuleDependencyProvenance;
+using ModuleDependencyProvenanceDescriptor = driver::module_graph_query::ModuleDependencyProvenance;
 
 StableWitnessBytes CapabilityCandidateContract<ModuleDependencyProvenanceDescriptor>::encode(
     const ModuleDependencyProvenanceDescriptor::Capability& candidate) {
@@ -714,17 +710,16 @@ CapabilityRejectionCheck CapabilityFailureContract<ModuleDependencyProvenanceDes
 
 namespace {
 
-#define ZOM_R28_16A_SELECT_R28_16A(name, capabilityType)                                         \
-  static_assert(                                                                                 \
-      zc::isSameType<zomlang::compiler::driver::module_graph_query::name::Capability,     \
-                     zomlang::compiler::driver::module_graph_query::capabilityType>());          \
-  static_assert(zc::isSameType<                                                                  \
-                zomlang::compiler::driver::module_graph_query::name::FailureAlternatives, \
-                zomlang::compiler::query::CapabilityFailureList<                                 \
-                    zomlang::compiler::query::SourceRejection<                                   \
-                        zomlang::compiler::diagnostics::DiagnosticFact>,                         \
-                    zomlang::compiler::query::KeyRejection<                                      \
-                        zomlang::compiler::binder::BinderKeyFailure>>>())
+#define ZOM_R28_16A_SELECT_R28_16A(name, capabilityType)                                          \
+  static_assert(zc::isSameType<zomlang::compiler::driver::module_graph_query::name::Capability,   \
+                               zomlang::compiler::driver::module_graph_query::capabilityType>()); \
+  static_assert(                                                                                  \
+      zc::isSameType<zomlang::compiler::driver::module_graph_query::name::FailureAlternatives,    \
+                     zomlang::compiler::query::CapabilityFailureList<                             \
+                         zomlang::compiler::query::SourceRejection<                               \
+                             zomlang::compiler::diagnostics::DiagnosticFact>,                     \
+                         zomlang::compiler::query::KeyRejection<                                  \
+                             zomlang::compiler::binder::BinderKeyFailure>>>())
 #define ZOM_R28_16A_SELECT_M1(name, capabilityType)
 #define ZOM_R28_16A_SELECT_M2(name, capabilityType)
 #define ZOM_R28_16A_SELECT_M3(name, capabilityType)

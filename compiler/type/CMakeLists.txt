@@ -5,3 +5,4 @@ set(TYPE_SRC
 )
 
 add_library(type STATIC ${TYPE_SRC})
+target_link_libraries(type PUBLIC identity)

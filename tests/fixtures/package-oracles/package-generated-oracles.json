@@ -46,9 +46,9 @@
   ],
   "delegated": [
     {
-      "path": "compiler/driver/package/vendor/vendor-manifest.json",
-      "producer": "tests/tools/check-vendored-dependencies.py --write",
-      "checker": "tests/tools/check-vendored-dependencies.py --check"
+      "path": "thirdparty/third-party-manifest.json",
+      "producer": "scripts/check-thirdparty.py --write",
+      "checker": "scripts/check-thirdparty.py --check"
     },
     {
       "path": "build/generated/package-resolver-performance-edges.bin",

@@ -10,3 +10,4 @@ set(MIR_SRC
 )
 
 add_library(mir STATIC ${MIR_SRC})
+target_link_libraries(mir PUBLIC hir PRIVATE surface_admission)

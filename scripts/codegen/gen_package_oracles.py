@@ -20,7 +20,7 @@ ORACLE_ROOT = FIXTURES / "package-oracles"
 LOCK_PATH = FIXTURES / "Zom.lock.golden"
 PUBGRUB_PATH = FIXTURES / "pubgrub-scenarios.json"
 CATALOG_PATH = ORACLE_ROOT / "package-generated-oracles.json"
-VENDOR_CHECKER = ROOT / "tests/tools/check-vendored-dependencies.py"
+VENDOR_CHECKER = ROOT / "scripts/check-thirdparty.py"
 PUBGRUB_CHECKER = ROOT / "tests/tools/check-pubgrub-scenarios.py"
 RUNTIME_PRODUCERS = {
     "package-resolver-test": ROOT
@@ -505,9 +505,9 @@ def catalog(outputs: dict[Path, bytes]) -> bytes:
         "managed": managed,
         "delegated": [
             {
-                "path": "compiler/driver/package/vendor/vendor-manifest.json",
-                "producer": "tests/tools/check-vendored-dependencies.py --write",
-                "checker": "tests/tools/check-vendored-dependencies.py --check",
+                "path": "thirdparty/third-party-manifest.json",
+                "producer": "scripts/check-thirdparty.py --write",
+                "checker": "scripts/check-thirdparty.py --check",
             },
             {
                 "path": "build/generated/package-resolver-performance-edges.bin",

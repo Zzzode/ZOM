@@ -1525,7 +1525,7 @@ The native query test inventory and exact cutover tests are:
 - `tests/unittests/compiler/query/query-red-green-test.cc`;
 - `tests/unittests/compiler/query/CMakeLists.txt`; and
 - the generated build-tree
-  `tests/unittests/compiler/query/query-test-descriptor-inventory.generated.h`.
+  `tests/unittests/compiler/query/query-descriptor-inventory.generated.h`.
 
 All query-test descriptor types, including capability-only fixtures currently
 declared inside individual `.cc` files, move into

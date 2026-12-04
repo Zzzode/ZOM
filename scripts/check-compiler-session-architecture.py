@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
@@ -116,9 +117,13 @@ MATERIALIZED_MODULE_GRAPH_QUERY_HEADER = Path(
 MATERIALIZED_MODULE_GRAPH_QUERY_SOURCE = Path(
     "compiler/driver/query/module-graph/materialized-module-graph-query.cc"
 )
+MODULE_SKELETON_QUERY_SOURCE = Path(
+    "compiler/driver/query/module-graph/module-skeleton-query.cc"
+)
 QUERY_DATABASE_HEADER = Path("compiler/query/query-database.h")
 QUERY_DATABASE_SOURCE = Path("compiler/query/query-database.cc")
 DRIVER_CMAKE = Path("compiler/driver/CMakeLists.txt")
+PACKAGE_CMAKE = Path("compiler/driver/package/CMakeLists.txt")
 CLI_SOURCE = Path("utils/zomc/zomc.cc")
 THREAD_POOL_HEADER = Path("compiler/basic/thread-pool.h")
 THREAD_POOL_SOURCE = Path("compiler/basic/thread-pool.cc")
@@ -133,7 +138,6 @@ BINDING_INPUT_SOURCE = Path("compiler/binder/binding-input.cc")
 # CLI and the IDE workspace service share one verify-and-build entry point; the
 # required-presence check below keeps that ownership anchored to this file.
 VERIFIED_PACKAGE_INPUTS_SOURCE = Path("compiler/driver/package/verified-package-inputs.cc")
-VERIFIED_VENDOR_ROOT = Path("compiler/driver/package/vendor")
 
 EXPECTED_DRIVER_FILES = {
     DRIVER_CMAKE,
@@ -183,35 +187,21 @@ EXPECTED_DRIVER_FILES = {
     MODULE_GRAPH_QUERY_SOURCE,
     MATERIALIZED_MODULE_GRAPH_QUERY_HEADER,
     MATERIALIZED_MODULE_GRAPH_QUERY_SOURCE,
+    MODULE_SKELETON_QUERY_SOURCE,
 }
 
-DRIVER_BUILD_MARKER = (
-    "set(DRIVER_SRC\n"
-    "  session/compiler-session.cc\n"
-    "  diagnostics/module-interface-diagnostic-projector.cc\n"
-    "  graph/crate-graph.cc\n"
-    "  graph/module-discovery.cc\n"
-    "  interface/borrow-evidence.cc\n"
-    "  interface/coherence-builder.cc\n"
-    "  interface/imported-signature-view-projector.cc\n"
-    "  interface/module-interface.cc\n"
-    "  query/binding/active-definition-authority-query.cc\n"
-    "  query/binding/active-definition-authority-session.cc\n"
-    "  query/binding/active-identity-membership-query.cc\n"
-    "  query/binding/contextual-binding-key.cc\n"
-    "  query/binding/incremental-binding-query-adapter.cc\n"
-    "  query/binding/incremental-package-graph-query-input.cc\n"
-    "  query/binding/named-identity-inventory-query.cc\n"
-    "  query/binding/named-item-query.cc\n"
-    "  query/binding/owner-body-query.cc\n"
-    "  query/module-graph/incremental-module-resolution-query.cc\n"
-    "  query/module-graph/materialized-module-graph-query.cc\n"
-    "  query/module-graph/module-dependency-provenance-query.cc\n"
-    "  query/module-graph/module-graph-query.cc\n"
-    "  query/module-graph/module-graph-query-input.cc\n"
-    "  core/diagnostic-projector.cc\n"
-    "  core/marker-authority.cc)"
-)
+DRIVER_TARGET_SOURCES = {
+    "driver": {SESSION_SOURCE, CORE_ROOT / "diagnostic-projector.cc"},
+    "driver_interface": {
+        path for path in EXPECTED_DRIVER_FILES
+        if path.suffix == ".cc"
+        and path.relative_to(DRIVER_ROOT).parts[0] in {"diagnostics", "interface"}
+    },
+    "driver_module_graph": {MODULE_DISCOVERY_SOURCE} | {
+        path for path in EXPECTED_DRIVER_FILES
+        if path.suffix == ".cc" and (DRIVER_ROOT / "query") in path.parents
+    },
+}
 
 SESSION_HEADER_MARKERS = (
     "class CompilerSession",
@@ -366,10 +356,9 @@ def production_sources() -> dict[Path, str]:
         for suffix in ("*.h", "*.cc"):
             for path in base.rglob(suffix):
                 relative_path = relative(path)
-                if VERIFIED_VENDOR_ROOT in relative_path.parents:
-                    continue
                 result[relative_path] = path.read_text(encoding="utf-8")
-    result[DRIVER_CMAKE] = (ROOT / DRIVER_CMAKE).read_text(encoding="utf-8")
+    for path in (DRIVER_CMAKE, PACKAGE_CMAKE):
+        result[path] = (ROOT / path).read_text(encoding="utf-8")
     return result
 
 
@@ -678,11 +667,30 @@ def check_cli_root(
             errors.append(f"{path}: identity registry family must be claimed by CompilerSession")
 
 
+def static_library_sources(cmake: str, path: Path, target: str) -> set[Path]:
+    cmake = re.sub(r"(?m)#.*$", "", cmake)
+    library = re.search(rf"\badd_library\s*\(\s*{target}\s+STATIC\s+([^)]*)\)", cmake)
+    if library is None:
+        return set()
+    return {
+        Path(os.path.normpath(path.parent / source.removeprefix("${CMAKE_CURRENT_SOURCE_DIR}/")))
+        for source in library[1].split()
+    }
+
+
 def check_build_wiring(files: dict[Path, str], errors: list[str]) -> None:
     cmake = files.get(DRIVER_CMAKE, "")
-    for marker in (DRIVER_BUILD_MARKER,):
-        if marker not in cmake:
-            errors.append(f"{DRIVER_CMAKE}: missing direct driver build marker: {marker}")
+    for target, expected in DRIVER_TARGET_SOURCES.items():
+        actual = static_library_sources(cmake, DRIVER_CMAKE, target)
+        for source in sorted(expected - actual):
+            errors.append(f"{DRIVER_CMAKE}: {target} is missing source {source}")
+        for source in sorted(actual - expected):
+            errors.append(f"{DRIVER_CMAKE}: {target} has unexpected source {source}")
+    package_sources = static_library_sources(
+        files.get(PACKAGE_CMAKE, ""), PACKAGE_CMAKE, "driver_package"
+    )
+    if CRATE_GRAPH_SOURCE not in package_sources:
+        errors.append(f"{PACKAGE_CMAKE}: driver_package is missing source {CRATE_GRAPH_SOURCE}")
     if re.search(r"\bdriver\.cc\b", cmake):
         errors.append(f"{DRIVER_CMAKE}: forbidden driver.cc build input remains")
 
@@ -981,13 +989,13 @@ def run_self_test() -> int:
         baseline, baseline_stripped_sources,
         "missing crate graph wiring",
         lambda files: files.__setitem__(
-            DRIVER_CMAKE,
-            files[DRIVER_CMAKE].replace(
-                DRIVER_BUILD_MARKER,
-                "set(DRIVER_SRC compiler-session.cc)",
+            PACKAGE_CMAKE,
+            files[PACKAGE_CMAKE].replace(
+                "${CMAKE_CURRENT_SOURCE_DIR}/../graph/crate-graph.cc",
+                "",
             ),
         ),
-        "missing direct driver build marker",
+        "driver_package is missing source compiler/driver/graph/crate-graph.cc",
     )
     failures += expect_rejection(
         baseline, baseline_stripped_sources,

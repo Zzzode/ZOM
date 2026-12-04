@@ -16,3 +16,6 @@ set(PARSER_SRC
 )
 
 add_library(parser STATIC ${PARSER_SRC})
+target_link_libraries(
+  parser PUBLIC cst source_query_input
+         PRIVATE lexical trace)

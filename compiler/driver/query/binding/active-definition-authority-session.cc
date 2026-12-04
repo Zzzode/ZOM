@@ -5,18 +5,19 @@
 
 #include "compiler/driver/query/binding/active-definition-authority-session.h"
 
-#include "zc/core/encoding.h"
 #include "compiler/binder/graph/parsed-module.h"
 #include "compiler/binder/stable/definition/header-producer.h"
 #include "compiler/binder/stable/implementation/header-producer.h"
 #include "compiler/driver/query/binding/active-definition-authority-query.h"
+#include "compiler/driver/query/binding/named-identity-inventory-query.h"
 #include "compiler/driver/query/module-graph/module-graph-query-input.h"
 #include "compiler/driver/query/module-graph/module-graph-query.h"
-#include "compiler/driver/query/binding/named-identity-inventory-query.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/identity/crypto/sha256.h"
 #include "compiler/parser/query/parse-source-query.h"
+#include "query-descriptor-inventory.generated.h"
+#include "zc/core/encoding.h"
 
 namespace zomlang::compiler::driver::incremental_binding_query {
 namespace {
@@ -429,8 +430,8 @@ bool ContextualIdentityAuthorityInputVerifier::verify(
   auto decoded = ContextualIdentityAuthorityInputPayload::decodeCanonical(encoded.asPtr());
   auto graph =
       authorityStagingSnapshot.get<module_graph_query::ModuleGraph>(candidate.contextRoots());
-  auto scc = authorityStagingSnapshot.get<module_graph_query::ModuleGraphScc>(
-      candidate.contextRoots());
+  auto scc =
+      authorityStagingSnapshot.get<module_graph_query::ModuleGraphScc>(candidate.contextRoots());
   if (decoded == zc::none || ZC_ASSERT_NONNULL(decoded) != candidate || graph.isRuntimeFailure() ||
       scc.isRuntimeFailure() || graph.kind() != query::QueryValueKind::Value ||
       scc.kind() != query::QueryValueKind::Value || graph.value().modules().size() == 0 ||

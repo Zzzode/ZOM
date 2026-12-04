@@ -74,8 +74,8 @@ run "canonical header schema"      $PY scripts/generate-canonical-header-syntax-
 run "canonical header schema self-test" $PY scripts/generate-canonical-header-syntax-schema.py --self-test
 run "package generated oracles"    $PY scripts/codegen/gen_package_oracles.py --check
 run "package generated oracles self-test" $PY scripts/codegen/gen_package_oracles.py --self-test
-run "vendored dependencies"        $PY tests/tools/check-vendored-dependencies.py --check
-run "vendored dependencies self-test" $PY tests/tools/check-vendored-dependencies.py --self-test
+run "third-party integrity"        $PY scripts/check-thirdparty.py --check
+run "third-party integrity self-test" $PY scripts/check-thirdparty.py --self-test
 
 # Commit policies with dedicated behavior already covered by CI jobs
 # (check-english-only, check-diff-hygiene, check-internal-versioning,

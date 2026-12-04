@@ -68,8 +68,7 @@ foreach(case_entry IN LISTS ZOM_QUERY_RUNTIME_NEGATIVE_CASES)
       "-DZOM_NEGATIVE_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/compile-fail/query-runtime/${case_name}.cc"
       "-DZOM_FORBIDDEN_SYMBOL=${forbidden_symbol}"
       "-DZOM_SOURCE_ROOT=${CMAKE_SOURCE_DIR}"
-      "-DZOM_BINARY_ROOT=${CMAKE_BINARY_DIR}"
-      "-DZOM_DESCRIPTOR_HEADER=${CMAKE_BINARY_DIR}/compiler/query/query-descriptor-inventory.generated.h")
+      "-DZOM_BINARY_ROOT=${CMAKE_BINARY_DIR}")
   set_tests_properties(
     query-runtime-negative-compile-${case_name}
     PROPERTIES LABELS "unittest;query;architecture;compile-fail" TIMEOUT 180)
@@ -94,8 +93,7 @@ foreach(case_entry IN LISTS ZOM_OWNERSHIP_NEGATIVE_CASES)
       "-DZOM_NEGATIVE_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/compile-fail/ownership/${case_name}.cc"
       "-DZOM_FORBIDDEN_SYMBOL=${forbidden_symbol}"
       "-DZOM_SOURCE_ROOT=${CMAKE_SOURCE_DIR}"
-      "-DZOM_BINARY_ROOT=${CMAKE_BINARY_DIR}"
-      "-DZOM_DESCRIPTOR_HEADER=")
+      "-DZOM_BINARY_ROOT=${CMAKE_BINARY_DIR}")
   set_tests_properties(
     ownership-negative-compile-${case_name}
     PROPERTIES LABELS "unittest;ownership;architecture;compile-fail" TIMEOUT 180)

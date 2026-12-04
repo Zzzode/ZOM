@@ -10,13 +10,4 @@ set(IDE_SRC
 )
 
 add_library(ide STATIC ${IDE_SRC})
-target_link_libraries(ide PUBLIC identity diagnostics parser query)
-
-# The facade instantiates getCapability<ParseSourceQuery>, whose result decoder
-# static_asserts on the generated QueryDescriptorInventoryBinding. Attach the
-# generated inventory force-include to this target from here, so query's
-# CMakeLists never names ide: the edge is ide -> query-descriptor-inventory (a
-# codegen leaf), a build-order dependency with no link edge, so no cycle forms.
-add_dependencies(ide query-descriptor-inventory)
-target_compile_options(ide PRIVATE
-  "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${CMAKE_BINARY_DIR}/compiler/query/query-descriptor-inventory.generated.h>")
+target_link_libraries(ide PUBLIC parser PRIVATE source_query_input)

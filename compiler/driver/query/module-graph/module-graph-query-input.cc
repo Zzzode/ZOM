@@ -16,12 +16,27 @@
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/source/core-distribution.h"
+#include "query-descriptor-inventory.generated.h"
 #include "zc/core/debug.h"
 #include "zc/core/encoding.h"
 #include "zc/core/map.h"
 #include "zc/core/string.h"
 
 namespace zomlang::compiler::driver::module_graph_query {
+
+zc::Maybe<identity::source_query::CanonicalCompilationOptions> canonicalCompilationOptions(
+    const driver::package::VerifiedPackageCompilationRequest& request) {
+  identity::CanonicalEncoder hostEncoder;
+  request.hostTarget().encode(hostEncoder);
+  auto host = hostEncoder.finish();
+  identity::CanonicalEncoder targetEncoder;
+  request.target().encode(targetEncoder);
+  auto target = targetEncoder.finish();
+  return identity::source_query::CanonicalCompilationOptions::fromCanonicalSelections(
+      zc::mv(host), zc::mv(target), request.languageOptions().useUnicode,
+      request.languageOptions().allowDollarIdentifiers,
+      request.languageOptions().supportRegexLiterals);
+}
 namespace {
 
 constexpr zc::StringPtr kSelectedCatalogValueDomain = "zom.query.selected-module-catalog-value"_zc;
@@ -1004,8 +1019,7 @@ bool validateCompleteContextProducerSources(
       sources.packageRequest, sources.projectedCoreCrates);
   auto independentlyRooted =
       incremental_binding_query::PackageRootSetKey::fromVerified(sources.packageRequest);
-  auto expectedOptions =
-      identity::source_query::CanonicalCompilationOptions::fromVerified(sources.packageRequest);
+  auto expectedOptions = canonicalCompilationOptions(sources.packageRequest);
   if (independentlyProjected == zc::none || independentlyRooted == zc::none ||
       expectedOptions == zc::none || ZC_ASSERT_NONNULL(independentlyProjected) != contextRoots ||
       ZC_ASSERT_NONNULL(independentlyRooted) != sources.packageRootSet ||
@@ -1509,8 +1523,7 @@ bool CompleteCompilationContextAuthorityInputVerifier::verify(
       sources.packageRequest, sources.projectedCoreCrates);
   auto independentlyPackageRooted =
       incremental_binding_query::PackageRootSetKey::fromVerified(sources.packageRequest);
-  auto expectedOptions =
-      identity::source_query::CanonicalCompilationOptions::fromVerified(sources.packageRequest);
+  auto expectedOptions = canonicalCompilationOptions(sources.packageRequest);
   auto userRoots = cloneCrates(sources.userRootCrates);
   auto projectedCore = cloneCrates(sources.projectedCoreCrates);
   if (independentlyRooted == zc::none || independentlyPackageRooted == zc::none ||

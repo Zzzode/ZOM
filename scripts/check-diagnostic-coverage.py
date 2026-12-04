@@ -184,8 +184,6 @@ def load_emitted() -> set[str]:
     emitted: set[str] = set()
     for root in PRODUCTION_ROOTS:
         for path in source_files(root):
-            if "vendor" in path.relative_to(ROOT).parts:
-                continue
             text = path.read_text(errors="ignore")
             if REFERENCE_PATTERN.search(text):
                 emitted.update(production_references(text))

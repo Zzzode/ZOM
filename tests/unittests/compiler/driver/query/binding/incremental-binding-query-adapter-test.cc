@@ -15,6 +15,7 @@
 #include "compiler/ir/target/target-registry.h"
 #include "compiler/parser/query/effective-source-query.h"
 #include "compiler/parser/query/parse-source-query.h"
+#include "query-descriptor-inventory.generated.h"
 #include "zc/ztest/test.h"
 
 namespace zomlang::compiler::driver::incremental_binding_query {
@@ -316,7 +317,7 @@ CanonicalCompilationOptions compilationOptionsValue(
     const ir::TargetRegistrySnapshot& registry,
     package::SelectedLanguageOptions language = package::SelectedLanguageOptions{}) {
   auto request = compilationRequest(registry, language);
-  auto result = CanonicalCompilationOptions::fromVerified(request);
+  auto result = driver::module_graph_query::canonicalCompilationOptions(request);
   return zc::mv(ZC_REQUIRE_NONNULL(result));
 }
 
@@ -932,7 +933,7 @@ ZC_TEST("Incremental binding query backdates semantic inventory and tracks range
 ZC_TEST("Incremental binding query compilation options codec is exact bounded and closed") {
   auto registry = targetRegistry();
   auto request = compilationRequest(registry, package::SelectedLanguageOptions{false, true, false});
-  auto value = CanonicalCompilationOptions::fromVerified(request);
+  auto value = driver::module_graph_query::canonicalCompilationOptions(request);
   ZC_REQUIRE(value != zc::none);
   auto key = crateKey();
   auto otherKey = crateKey("incremental_binding_query_aux"_zc);
@@ -989,7 +990,7 @@ ZC_TEST("Incremental binding query compilation options codec is exact bounded an
 ZC_TEST("Incremental binding query compilation options backdate equals and replace changes") {
   auto registry = targetRegistry();
   auto firstRequest = compilationRequest(registry);
-  auto firstValue = CanonicalCompilationOptions::fromVerified(firstRequest);
+  auto firstValue = driver::module_graph_query::canonicalCompilationOptions(firstRequest);
   ZC_REQUIRE(firstValue != zc::none);
   auto database = queryTestDatabase();
   ZC_REQUIRE(registerIncrementalBindingQueryAdapter(database));
@@ -1013,7 +1014,7 @@ ZC_TEST("Incremental binding query compilation options backdate equals and repla
 
     auto changedRequest =
         compilationRequest(registry, package::SelectedLanguageOptions{false, false, true});
-    auto changedValue = CanonicalCompilationOptions::fromVerified(changedRequest);
+    auto changedValue = driver::module_graph_query::canonicalCompilationOptions(changedRequest);
     ZC_REQUIRE(changedValue != zc::none);
     ZC_IF_SOME(changedOptions, changedValue) {
       auto changedWrite = transaction(database);

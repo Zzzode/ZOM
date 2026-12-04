@@ -44,6 +44,7 @@ LINK_PUBLICATION_INTERNAL_ALLOWED = (
 MIR_HEADER = MIR_ROOT / "built-mir.h"
 MIR_SOURCE = MIR_ROOT / "built-mir.cc"
 MIR_CMAKE = MIR_ROOT / "CMakeLists.txt"
+MONO_CMAKE = Path("compiler/mono/CMakeLists.txt")
 COMPILER_CMAKE = Path("compiler/CMakeLists.txt")
 SESSION_HEADER = Path("compiler/driver/session/compiler-session.h")
 SESSION_SOURCE = Path("compiler/driver/session/compiler-session.cc")
@@ -169,6 +170,7 @@ def load_files() -> dict[Path, str]:
         COMPILER_CMAKE,
         IR_CMAKE,
         MIR_CMAKE,
+        MONO_CMAKE,
         CLI_SOURCE,
         ZOMC_CMAKE,
         RUNTIME_CMAKE,
@@ -379,26 +381,28 @@ def check_failure_contract(files: dict[Path, str], errors: list[str]) -> None:
     for source_name in (
         "ir-failure.cc",
         "ir-identity.cc",
-        "target-registry.cc",
     ):
         if source_name not in cmake:
             errors.append(f"{IR_CMAKE}: missing canonical IR source {source_name}")
+    if not re.search(
+        r"\badd_library\s*\(\s*target_registry\s+STATIC\s+[^)]*\btarget/target-registry\.cc\b",
+        cmake,
+    ):
+        errors.append(f"{IR_CMAKE}: target_registry must compile target/target-registry.cc")
 
 
 def check_wiring(files: dict[Path, str], errors: list[str]) -> None:
     cmake = files.get(COMPILER_CMAKE, "")
-    for marker in ("add_subdirectory(ir)", "$<TARGET_OBJECTS:ir>"):
-        if marker not in cmake:
-            errors.append(f"{COMPILER_CMAKE}: missing canonical IR wiring marker {marker}")
+    for target, target_path in (("ir", IR_CMAKE), ("mir", MIR_CMAKE), ("mono", MONO_CMAKE)):
+        if f"add_subdirectory({target})" not in cmake:
+            errors.append(f"{COMPILER_CMAKE}: missing {target} subdirectory")
+        if not re.search(
+            rf"\badd_library\s*\(\s*{target}\s+STATIC\b", files.get(target_path, "")
+        ):
+            errors.append(f"{target_path}: missing standalone static library {target}")
     for marker in ("add_subdirectory(irgen)", "$<TARGET_OBJECTS:irgen>"):
         if marker in cmake:
             errors.append(f"{COMPILER_CMAKE}: removed irgen wiring marker is forbidden: {marker}")
-    for marker in ("add_subdirectory(mir)", "$<TARGET_OBJECTS:mir>"):
-        if marker not in cmake:
-            errors.append(f"{COMPILER_CMAKE}: missing direct Built MIR wiring marker {marker}")
-    for marker in ("add_subdirectory(mono)", "$<TARGET_OBJECTS:mono>"):
-        if marker not in cmake:
-            errors.append(f"{COMPILER_CMAKE}: missing RFC 0056 monomorphization wiring marker {marker}")
 
 
 def check_cli_surface(files: dict[Path, str], errors: list[str]) -> None:
@@ -526,14 +530,20 @@ def run_self_test() -> int:
     failures += expect_rejection(
         baseline,
         "Built MIR CMake wiring removed",
-        lambda files: remove_once(files, COMPILER_CMAKE, "$<TARGET_OBJECTS:mir>"),
-        "missing direct Built MIR wiring marker",
+        lambda files: remove_once(files, COMPILER_CMAKE, "add_subdirectory(mir)"),
+        "missing mir subdirectory",
     )
     failures += expect_rejection(
         baseline,
         "mono CMake wiring removed",
-        lambda files: remove_once(files, COMPILER_CMAKE, "$<TARGET_OBJECTS:mono>"),
-        "missing RFC 0056 monomorphization wiring marker",
+        lambda files: remove_once(files, MONO_CMAKE, "add_library(mono STATIC"),
+        "missing standalone static library mono",
+    )
+    failures += expect_rejection(
+        baseline,
+        "target registry build owner removed",
+        lambda files: remove_once(files, IR_CMAKE, "target/target-registry.cc"),
+        "target_registry must compile target/target-registry.cc",
     )
     failures += expect_rejection(
         baseline,

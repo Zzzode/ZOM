@@ -17,6 +17,7 @@
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/identity/encode-statistics.h"
+#include "zc/core/debug.h"
 
 namespace zomlang::compiler::identity {
 namespace {

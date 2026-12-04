@@ -1852,7 +1852,7 @@ def check_module_resolution_key_architecture(
             errors.append(f"{MODULE_RESOLUTION_KEY_TEST}: missing RFC 0018 test marker {marker}")
     if not re.search(
         r"add_ztest_unit_tests_from_directory\s*\(\s*\$\{CMAKE_CURRENT_SOURCE_DIR\}"
-        r"\s+LIBRARIES\s+frontend\s*\)",
+        r"\s+LIBRARIES\s+identity\s*\)",
         test_cmake,
         re.DOTALL,
     ):

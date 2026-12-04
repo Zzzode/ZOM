@@ -2265,12 +2265,12 @@ therefore read-only by construction.
 
 ## Drawbacks And Risks
 
-The surface is larger than the current direct-source driver and requires a TOML
-frontend, SemVer and PubGrub libraries, cryptographic verification, secure
-archive handling, and extensive filesystem tests. Case-sensitive canonical
-paths can surprise users on case-insensitive hosts, but preserve cross-host
-identity. Build scripts add a substantial capability boundary and should land
-after manifest and resolver determinism are proven.
+The surface is larger than the current direct-source driver and requires TOML
+parsing, semantic version processing, a PubGrub resolver, cryptographic
+verification, secure archive handling, and extensive filesystem tests.
+Case-sensitive canonical paths can surprise users on case-insensitive hosts,
+but preserve cross-host identity. Build scripts add a substantial capability
+boundary and should land after manifest and resolver determinism are proven.
 
 ## Alternatives Considered
 
@@ -2352,38 +2352,32 @@ resolution, deterministic replay tests, credential redaction, and documented
 cache cleanup. Each failure path must retain canonical structural context
 without exposing secrets.
 
-The repository currently compiles in C++23 mode through the root
-`CMAKE_CXX_STANDARD`; this RFC does not change that build contract. Package code
-continues to obey the repository's C++20-compatible `zc` coding rules, while all
-targets and vendored dependencies are built and tested under the actual root
-C++23 mode. The PubGrub solver is a `zc`-based implementation, not an additional
-runtime dependency.
+Package C++ targets use the root C++23 standard and the repository's `zc`
+library. The package implementation includes its semantic version parser and
+ordering rules and its PubGrub solver.
 
 The dependency boundary is closed and has no system-library fallback:
 
 | Dependency | Pin | Link and admitted use |
 |---|---|---|
 | [`toml++`](https://github.com/marzer/tomlplusplus/releases/tag/v3.4.0) | `v3.4.0` | Vendored header-only; TOML 1.0 tokenization and parsing only |
-| [`Neargye/semver`](https://github.com/Neargye/semver/tree/v0.3.1) | `v0.3.1` | Vendored header-only; validated version parsing and primitive ordering only |
 | [`libsodium`](https://github.com/jedisct1/libsodium/releases/tag/1.0.22-RELEASE) | `1.0.22-RELEASE` | Vendored static library; SHA-256 and Ed25519 verification only |
 | [`libarchive`](https://github.com/libarchive/libarchive/releases/tag/v3.8.8) | `v3.8.8` | Vendored static library; streaming POSIX ustar reader only; every other format and compression filter disabled |
 | [`Zstandard`](https://github.com/facebook/zstd/releases/tag/v1.5.7) | `v1.5.7` | Vendored static library; single-frame streaming decoder with the RFC window bound |
 
-All source and license files live under
-`compiler/driver/package/vendor/<dependency>/**`. The driver
-CMake directory is the highest common scope of the C vendor targets, calls
-`enable_language(C)` there, and builds portable C11 static libraries with
-assembly disabled. C++ package targets retain the root C++23 mode. The driver
-does not call `find_package`, use a host copy, or enable libarchive's automatic
-compression discovery; libarchive receives already bounded decompressed bytes
-from the direct Zstandard wrapper. The driver target links only the admitted
-source inventories above. `tests/tools/check-vendored-dependencies.py` owns a
-checked manifest with the exact upstream archive URL, tag and commit, SPDX
-license identifier, archive SHA-256, extracted-content SHA-256, enabled-source
-inventory, compile options, and local patch digest. The manifest must be
-populated before implementation starts and CI rejects missing, additional, or
-changed content. No dependency may widen the RFC's accepted syntax or canonical
-encoding.
+The dependencies and their license files live under `thirdparty/`, where the
+shared CMake directory registers each library. The `driver_package` static
+library links the four dependencies privately. The C libraries use C11 with
+assembly disabled. Header paths use CMake `SYSTEM` includes, and
+the compiled dependencies use their own compile options. The archive reader
+receives bounded decompressed bytes from the direct Zstandard wrapper.
+
+`thirdparty/third-party-manifest.json` records upstream archive provenance,
+license identifiers, SHA-256 digests, retained source and header inventories,
+and compile options. `scripts/check-thirdparty.py` rejects missing, additional,
+or modified content. CMake validates the manifest before compilation through a
+stamp that is rebuilt when the manifest, checker, or inventoried inputs change.
+No dependency may widen the RFC's accepted syntax or canonical encoding.
 
 `SodiumRuntime` is a move-only Pimpl object owned by the process-root compiler
 services object and borrowed by package drivers. Its constructor calls
@@ -2517,9 +2511,8 @@ ctest --test-dir build-release -R '^performance-package-resolver$' --output-on-f
 
 ## Test Plan
 
-- Build: sanitizer configure and build for all driver, resolver, portable C
-  vendor, and Linux sandbox targets; the vendored-dependency manifest checker
-  runs before compilation.
+- Build: sanitizer configure and build for the driver and package targets,
+  including the third-party integrity stamp and Linux sandbox service.
 - Unit tests: manifest tables, path canonicalization, SemVer, PubGrub
   incompatibilities, feature fixed point, lock canonicalization, source records,
   registered-target selection/projection and RFC 0010 registry-revision oracle,

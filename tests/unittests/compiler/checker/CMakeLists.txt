@@ -1,7 +1,35 @@
-add_ztest_unit_tests_from_directory(
-  ${CMAKE_CURRENT_SOURCE_DIR}
-  LIBRARIES frontend
-)
+add_ztest_unit_test(body-body-checker-test body/body-checker-test.cc LIBRARIES driver)
+add_ztest_unit_test(
+  body-generic-nominal-instantiation-test body/generic-nominal-instantiation-test.cc
+  LIBRARIES driver)
+add_ztest_unit_test(body-marker-proof-test body/marker-proof-test.cc LIBRARIES driver)
+add_ztest_unit_test(
+  body-primitive-binary-operation-test body/primitive-binary-operation-test.cc
+  LIBRARIES driver)
+add_ztest_unit_test(borrow-borrow-interface-test borrow/borrow-interface-test.cc LIBRARIES driver)
+add_ztest_unit_test(
+  diagnostics-checker-diagnostic-id-test diagnostics/checker-diagnostic-id-test.cc
+  LIBRARIES checker)
+add_ztest_unit_test(
+  diagnostics-checker-diagnostic-projector-test diagnostics/checker-diagnostic-projector-test.cc
+  LIBRARIES checker)
+add_ztest_unit_test(
+  diagnostics-checker-source-diagnostic-projector-test diagnostics/checker-source-diagnostic-projector-test.cc
+  LIBRARIES driver)
+add_ztest_unit_test(facts-cross-module-facts-test facts/cross-module-facts-test.cc LIBRARIES checker)
+add_ztest_unit_test(facts-dispatch-facts-test facts/dispatch-facts-test.cc LIBRARIES driver)
+add_ztest_unit_test(facts-signature-facts-test facts/signature-facts-test.cc LIBRARIES driver)
+add_ztest_unit_test(
+  facts-union-canonicalization-test facts/union-canonicalization-test.cc
+  LIBRARIES driver)
+add_ztest_unit_test(inference-checked-facts-test inference/checked-facts-test.cc LIBRARIES driver)
+add_ztest_unit_test(
+  inference-inference-recovery-context-test inference/inference-recovery-context-test.cc
+  LIBRARIES driver)
+add_ztest_unit_test(operator-kind-test operator-kind-test.cc LIBRARIES checker)
+add_ztest_unit_test(semantic-type-data-test semantic-type-data-test.cc LIBRARIES type)
+add_ztest_unit_test(semantic-type-key-test semantic-type-key-test.cc LIBRARIES type)
+add_ztest_unit_test(semantic-type-store-test semantic-type-store-test.cc LIBRARIES type)
 
 set_tests_properties(body-body-checker-test PROPERTIES TIMEOUT 180)
 set_tests_properties(inference-checked-facts-test PROPERTIES TIMEOUT 180)
@@ -10,7 +38,3 @@ set_tests_properties(facts-signature-facts-test PROPERTIES TIMEOUT 900 RUN_SERIA
 set_tests_properties(body-marker-proof-test PROPERTIES TIMEOUT 600)
 set_tests_properties(body-primitive-binary-operation-test PROPERTIES TIMEOUT 600)
 set_tests_properties(body-generic-nominal-instantiation-test PROPERTIES TIMEOUT 600)
-
-target_link_libraries(body-marker-proof-test PRIVATE checker)
-target_link_libraries(body-primitive-binary-operation-test PRIVATE checker)
-target_link_libraries(body-generic-nominal-instantiation-test PRIVATE checker)

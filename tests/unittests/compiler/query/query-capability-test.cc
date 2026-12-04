@@ -168,7 +168,7 @@ graph_query::CompleteCompilationContextAuthority finalSealAuthority() {
   auto request = finalSealPackageRequest(registry);
   auto packageRoots = binding_query::PackageRootSetKey::fromVerified(request);
   auto policyTemplate = source::core::initialCoreMarkerPolicyTemplate();
-  auto options = source_query::CanonicalCompilationOptions::fromVerified(request);
+  auto options = driver::module_graph_query::canonicalCompilationOptions(request);
   ZC_REQUIRE(packageRoots != zc::none);
   ZC_REQUIRE(policyTemplate != zc::none);
   ZC_REQUIRE(options != zc::none);

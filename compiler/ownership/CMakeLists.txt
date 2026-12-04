@@ -5,7 +5,6 @@ set(OWNERSHIP_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/overlay/drop-elaborated-mir.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/ownership-source-diagnostic-projector.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/source-suppression.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/admission/surface-admission.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/inputs.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/flow.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/flow-subset.cc
@@ -27,3 +26,7 @@ set(OWNERSHIP_SRC
 )
 
 add_library(ownership STATIC ${OWNERSHIP_SRC})
+add_library(surface_admission STATIC admission/surface-admission.cc)
+target_link_libraries(surface_admission PUBLIC driver_module_graph)
+
+target_link_libraries(ownership PUBLIC mir PRIVATE surface_admission)

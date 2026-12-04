@@ -17,6 +17,7 @@
 #include "compiler/parser/parser.h"
 #include "compiler/source/core-distribution.h"
 #include "compiler/source/manager.h"
+#include "query-descriptor-inventory.generated.h"
 #include "tests/unittests/compiler/binder/graph/parsed-module-query-test-fixture.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"

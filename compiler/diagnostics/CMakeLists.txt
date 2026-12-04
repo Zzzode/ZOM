@@ -8,3 +8,4 @@ file(GLOB_RECURSE DIAGNOSTICS_SRC
 )
 
 add_library(diagnostics STATIC ${DIAGNOSTICS_SRC})
+target_link_libraries(diagnostics PUBLIC basic identity source)

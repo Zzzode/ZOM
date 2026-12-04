@@ -6,3 +6,4 @@ set(FORMAT_SRC
 )
 
 add_library(format STATIC ${FORMAT_SRC})
+target_link_libraries(format PUBLIC cst)

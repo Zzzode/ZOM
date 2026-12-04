@@ -10,6 +10,7 @@
 #include "compiler/ast/generated/node-traverse.h"
 #include "compiler/binder/canonical/canonical-header-verifier.h"
 #include "compiler/binder/metadata/definition-inventory.h"
+#include "zc/core/debug.h"
 #include "zc/core/string.h"
 
 namespace zomlang::compiler::binder {

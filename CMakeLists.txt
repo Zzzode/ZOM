@@ -26,6 +26,10 @@ set(ZOM_CMAKE_DIR ${ZOM_ROOT}/cmake)
 set(INCLUDE_DIRS ${ZOM_ROOT} ${ZOM_ROOT}/libraries)
 
 include(${ZOM_CMAKE_DIR}/utils/options.cmake)
+
+# Directory-scoped compiler flags apply only to the ZOM targets below.
+add_subdirectory(thirdparty)
+
 include(${ZOM_CMAKE_DIR}/utils/common.cmake)
 include(${ZOM_CMAKE_DIR}/utils/checks.cmake)
 include(${ZOM_CMAKE_DIR}/utils/functions.cmake)
@@ -39,7 +43,6 @@ if(ZOM_ENABLE_LLVM_BACKEND)
   include(${ZOM_CMAKE_DIR}/utils/llvm.cmake)
 endif()
 
-add_subdirectory(thirdparty)
 add_subdirectory(libraries)
 include(${ZOM_CMAKE_DIR}/utils/core-library.cmake)
 add_subdirectory(compiler)
