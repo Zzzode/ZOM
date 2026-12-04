@@ -471,9 +471,9 @@ recovery handle, note list, precedence result, or retained publication is an
 invalid checked fact. The rule identifies `Copy` only through
 `VerifiedStandardMarkerAuthority`; a local interface named `Copy` does not
 trigger it.
-`ZOM4183` is registered in `compiler/diagnostics/defs/diagnostics-checker.def`
-and reserves no other diagnostic's number; it does not reuse any registered or
-active-review diagnostic ID.
+Register the planned `ZOM4183` diagnostic in
+`compiler/diagnostics/defs/diagnostics-checker.def` in the same change as its
+signature-stage emitter and behavioral assertions.
 
 `Linear` has no policy entry. It remains explicit-only. A negative explicit
 fact continues to win before policy proof. The compiler distribution must

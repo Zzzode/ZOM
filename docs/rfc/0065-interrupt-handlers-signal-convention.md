@@ -531,8 +531,8 @@ deterministic exit codes.
 - Lit: one FileCheck per ZOM4161-ZOM4168, ZOM4171, and ZOM4172, each asserting the
   exact concrete code (for example `CHECK: Error [ZOM4166]:`, never a `ZOM41xx`
   literal wildcard) plus `CHECK-NOT: internal compiler error`.
-- Diagnostic landing: each `DIAG` is added, emitted, and asserted in the same
-  slice; reserved-ahead codes go in `tests/coverage/diagnostic-reservations.json`.
+- Register each `DIAG` in the same slice as its production emitter and
+  behavioral assertions.
 - Conformance: positive registration and graceful shutdown, plus a negative per
   matrix row.
 - Native/object: a new sandbox CTest driver (labels

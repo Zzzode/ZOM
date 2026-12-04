@@ -2859,8 +2859,6 @@ bool validArgumentSchema(const CheckerFailureRef& failure) {
       return argumentKinds(arguments, Kind::Definition, Kind::Definition);
     case DiagID::DynStaticMethod:
     case DiagID::MissingStructField:
-    case DiagID::ConstantValueOutOfRange:
-    case DiagID::ConstantDependencyCycle:
       return argumentKinds(arguments, Kind::Definition);
     case DiagID::CannotInferTypeParameter:
       // RFC 0056: the unresolved parameter is named by its parametric type.
@@ -2886,23 +2884,15 @@ bool validArgumentSchema(const CheckerFailureRef& failure) {
     case DiagID::CheckerInvalidCast:
     case DiagID::ErrorPropagateOutsideRaises:
     case DiagID::ArrayElementTypeMismatch:
-    case DiagID::InvalidDynUpcast:
     case DiagID::MatchScrutineePatternMismatch:
       return argumentKinds(arguments, Kind::Type, Kind::Type);
     case DiagID::CannotUnifyTypes:
       return argumentKinds(arguments, Kind::Type, Kind::Type, Kind::ConstraintContext);
-    case DiagID::InfiniteType:
-    case DiagID::CannotCallNonFunction:
     case DiagID::ErrorUnwrapNonUnion:
     case DiagID::CannotDereferenceType:
     case DiagID::PostfixUpdateRequiresNumeric:
     case DiagID::ErrorPropagateNonUnion:
-    case DiagID::IndexRequiresInteger:
-    case DiagID::CannotIndexType:
     case DiagID::ConditionMustBeBool:
-    case DiagID::MissingReturnValue:
-    case DiagID::AggregateLiteralTargetRequired:
-    case DiagID::MatchGuardMustBeBool:
       return argumentKinds(arguments, Kind::Type);
     case DiagID::ExplicitTypeArgumentCountMismatch:
     case DiagID::CallArgumentCountMismatch:
@@ -2914,11 +2904,6 @@ bool validArgumentSchema(const CheckerFailureRef& failure) {
       return argumentKinds(arguments, Kind::Type, Kind::Definition);
     case DiagID::GenericConcreteDynErasureUnsupported:
       return argumentKinds(arguments, Kind::Type, Kind::Definition);
-    case DiagID::OperatorTraitSignatureMismatch:
-      return argumentKinds(arguments, Kind::Operator, Kind::Type);
-    case DiagID::NoAssociatedTypeProjection:
-      return argumentKinds(arguments, Kind::Definition, Kind::Type);
-    case DiagID::AmbiguousAssociatedTypeProjection:
     case DiagID::MemberNotFound:
       return argumentKinds(arguments, Kind::Identifier, Kind::Type);
     case DiagID::CheckerNonExhaustiveMatch:
@@ -2943,11 +2928,8 @@ bool validArgumentSchema(const CheckerFailureRef& failure) {
       return argumentKinds(arguments, Kind::Literal, Kind::PrimitiveType);
     case DiagID::ConstantArithmeticFailure:
       return argumentKinds(arguments, Kind::Operator);
-    case DiagID::CannotInferNullInitializer:
     case DiagID::ErrorUnionEmpty:
     case DiagID::ExplicitTypeArgumentsRequireGenericCallee:
-    case DiagID::TupleIndexRequiresIntegerLiteral:
-    case DiagID::TupleIndexOutOfBounds:
     case DiagID::RecursiveTypeAliasCycle:
     case DiagID::ConstantExpressionNotAllowed:
       return argumentKinds(arguments);
@@ -3028,15 +3010,11 @@ bool validDiagnosticProduction(const CheckerFailureRef& failure) {
     case DiagID::TypeCheckerTypeMismatch:
     case DiagID::CannotUnifyTypes:
       return matches(Stage::Body, Producer::Inference, Class::TypeMismatch, true);
-    case DiagID::InfiniteType:
     case DiagID::CannotInferTypeParameter:
-    case DiagID::CannotInferNullInitializer:
       return matches(Stage::Body, Producer::Inference, Class::FailedInference, false);
-    case DiagID::CannotCallNonFunction:
     case DiagID::ExplicitTypeArgumentsRequireGenericCallee:
       return matches(Stage::Body, Producer::Call, Class::InvalidOperation, true);
     case DiagID::CheckerInvalidCast:
-    case DiagID::InvalidDynUpcast:
       return matches(Stage::Body, Producer::Cast, Class::InvalidOperation, true);
     case DiagID::ExplicitTypeArgumentCountMismatch:
     case DiagID::CallArgumentCountMismatch:
@@ -3051,11 +3029,6 @@ bool validDiagnosticProduction(const CheckerFailureRef& failure) {
       // the non-generic erasure slice; this is an unsupported operation, not a
       // failed trait obligation.
       return matches(Stage::Body, Producer::Obligation, Class::InvalidOperation, true);
-    case DiagID::OperatorTraitSignatureMismatch:
-      return matches(Stage::Body, Producer::Operator, Class::FailedObligation, true);
-    case DiagID::NoAssociatedTypeProjection:
-    case DiagID::AmbiguousAssociatedTypeProjection:
-      return matches(Stage::Body, Producer::Projection, Class::FailedProjection, true);
     case DiagID::CheckerNonExhaustiveMatch:
       return failure.stage == Stage::Exhaustiveness &&
              failure.producer == Producer::Exhaustiveness && hasNoRecoveryPolicy(failure);
@@ -3102,25 +3075,15 @@ bool validDiagnosticProduction(const CheckerFailureRef& failure) {
       return matches(Stage::Body, Producer::Call, Class::InvalidOperation, true);
     case DiagID::FunctionBodySemanticsUnavailable:
       return matches(Stage::Body, Producer::Inference, Class::InvalidOperation, true);
-    case DiagID::IndexRequiresInteger:
-    case DiagID::TupleIndexRequiresIntegerLiteral:
-    case DiagID::TupleIndexOutOfBounds:
-    case DiagID::CannotIndexType:
-      return matches(Stage::Body, Producer::Index, Class::InvalidOperation, true);
     case DiagID::ConditionMustBeBool:
     case DiagID::MatchScrutineePatternMismatch:
       return matches(Stage::Body, Producer::Condition, Class::TypeMismatch, true);
-    case DiagID::MissingReturnValue:
-      return matches(Stage::Body, Producer::Return, Class::TypeMismatch, true);
-    case DiagID::AggregateLiteralTargetRequired:
     case DiagID::UnknownStructField:
     case DiagID::MissingStructField:
     case DiagID::DuplicateStructField:
       return matches(Stage::Body, Producer::Aggregate, Class::InvalidOperation, true);
     case DiagID::ArrayElementTypeMismatch:
       return matches(Stage::Body, Producer::Aggregate, Class::TypeMismatch, true);
-    case DiagID::MatchGuardMustBeBool:
-      return matches(Stage::Exhaustiveness, Producer::Exhaustiveness, Class::TypeMismatch, true);
     case DiagID::RecursiveTypeAliasCycle:
       return matches(Stage::Signature, Producer::Alias, Class::InvalidTypeExpression, false);
     case DiagID::OrphanImpl:
@@ -3130,10 +3093,6 @@ bool validDiagnosticProduction(const CheckerFailureRef& failure) {
       return matches(Stage::Body, Producer::DynUse, Class::InvalidTypeExpression, true);
     case DiagID::BodyLiteralOutOfRange:
       return matches(Stage::Body, Producer::Constant, Class::FailedInference, true);
-    case DiagID::ConstantValueOutOfRange:
-    case DiagID::ConstantDependencyCycle:
-      return matches(Stage::ConstantEvaluation, Producer::Constant, Class::InvalidTypeExpression,
-                     false);
     case DiagID::ConstantExpressionNotAllowed:
     case DiagID::ConstantArithmeticFailure:
       return matches(Stage::ConstantEvaluation, Producer::Constant, Class::InvalidOperation, false);

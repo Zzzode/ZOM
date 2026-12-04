@@ -21,17 +21,11 @@ ZC_TEST("CheckerDiagnosticId.PartitionsTheRFC0005SourceRegistryBySeverity") {
   ZC_EXPECT(CheckerNoteId::fromDiagnosticId(diagnostics::DiagID::BodyLiteralOutOfRange) ==
             zc::none);
 
-  auto warning =
-      CheckerWarningId::fromDiagnosticId(diagnostics::DiagID::CheckerUnreachableMatchArm);
-  ZC_REQUIRE(warning != zc::none);
-  ZC_IF_SOME(value, warning) { ZC_EXPECT(value == CheckerWarningId::CheckerUnreachableMatchArm()); }
-  ZC_EXPECT(CheckerErrorId::fromDiagnosticId(diagnostics::DiagID::CheckerUnreachableMatchArm) ==
-            zc::none);
-
   auto note = CheckerNoteId::fromDiagnosticId(diagnostics::DiagID::PreviousImplHere);
   ZC_REQUIRE(note != zc::none);
   ZC_IF_SOME(value, note) { ZC_EXPECT(value == CheckerNoteId::PreviousImplHere()); }
   ZC_EXPECT(CheckerErrorId::fromDiagnosticId(diagnostics::DiagID::PreviousImplHere) == zc::none);
+  ZC_EXPECT(CheckerWarningId::fromDiagnosticId(diagnostics::DiagID::PreviousImplHere) == zc::none);
 }
 
 ZC_TEST("CheckerDiagnosticId.ExcludesDiagnosticsOwnedByOtherCheckerStages") {

@@ -521,10 +521,8 @@ the implementation tracker rather than asserted informally.
   native-run-cli CTest (`tests/CMakeLists.txt`, labels `unittest;cli;llvm`,
   TIMEOUT 600); a product symbol-table check (new tests/tools driver running
   `nm`/`readelf` over the linked object) asserts no pthread/libc symbols.
-- Diagnostic landing: each `DIAG` is added, emitted, and asserted in the same
-  slice that needs it; codes reserved ahead of their emitting slice are listed
-  in `tests/coverage/diagnostic-reservations.json` with this RFC's tracker so
-  `check-diagnostic-coverage.py` stays green.
+- Register each `DIAG` in the same slice as its production emitter and
+  behavioral assertions. Keep planned codes in this RFC and its tracker.
 - Parity: run the corpus parity tool with `--jobs 16`; the reviewed diff admits
   only new keys plus the explicitly enumerated flips. The known retained keys
   whose spawn diagnostics move from the whitelist to the marker gate are

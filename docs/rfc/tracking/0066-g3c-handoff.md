@@ -134,11 +134,9 @@ New note code ZOM4147 (next free code after `ZOM4146` at
    expression `... code == 4140 or 4142 <= code <= 4146` to include 4147, and
    add the row to the `ACCEPTED_CHECKER_DIAGNOSTICS` table (the ordered
    full-sequence compare).
-4. The new note is emitted, so it must be asserted by a test (the diagnostic
-   coverage gate at `scripts/check-diagnostic-coverage.py --check` fails on an
-   emitted-but-unasserted diagnostic). Do NOT add it to
-   `tests/coverage/diagnostic-reservations.json`; reservations are only for
-   codes with no producer.
+4. Land the note's definition with its production emitter and a behavioral
+   assertion. Run `scripts/check-diagnostic-coverage.py --check` to verify
+   coverage.
 
 Add one negative ztest per rejected whitelist condition through the
 `runVerifiedSourceRejection()` fixture helper, asserting the single

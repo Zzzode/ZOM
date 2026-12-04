@@ -15,31 +15,11 @@
 // RFC 0004 module-resolution diagnostics. Numeric values remain stable across
 // the binder/module ownership split.
 
-// CircularImport and CircularReexport are reserved until RFC 0026 R26-11 lands.
-// Tracking: docs/rfc/tracking/0026-review-and-implementation.md
-DIAG(3011, CircularImport, kError, "Circular import detected for module '{0}'", 1)
 DIAG(3012, ImportModuleNotFound, kError, "Cannot resolve module '{0}'", 1)
-// Reserved until the BindingInputVerifier publishes selected-member failures.
-// Tracking: docs/rfc/tracking/0004-review-and-implementation.md
-DIAG(3013, ImportMemberNotFound, kError, "Module '{0}' has no exported member '{1}'", 2)
-DIAG(3014, CircularReexport, kError, "Circular re-export detected for module '{0}'", 1)
 DIAG(3015, ReexportModuleNotFound, kError, "Cannot resolve module '{0}' for re-export", 1)
-// Reserved until the BindingInputVerifier publishes selected-member failures.
-// Tracking: docs/rfc/tracking/0004-review-and-implementation.md
-DIAG(3016, ReexportMemberNotFound, kError,
-     "Module '{0}' has no exported member '{1}' for re-export", 2)
-// Reserved until the BindingInputVerifier publishes visibility failures.
-// Tracking: docs/rfc/tracking/0004-review-and-implementation.md
-DIAG(3018, ImportTargetNotVisible, kError, "Import target is not visible from this module", 0)
-// Reserved until the BindingInputVerifier publishes visibility failures.
-// Tracking: docs/rfc/tracking/0004-review-and-implementation.md
-DIAG(3019, ReexportTargetNotVisible, kError,
-     "Re-export target is not visible from this module", 0)
 DIAG(3023, ImportModuleAmbiguous, kError, "Import path resolves to multiple modules", 0)
 DIAG(3024, ReexportModuleAmbiguous, kError, "Re-export path resolves to multiple modules", 0)
 DIAG(3026, ModuleDeclarationNameMismatch, kError,
      "Module declaration '{0}' does not match selected module '{1}'", 2)
-// Reserved by RFC 0025 until the package and module producers land in R25-02B.
-// Tracking: docs/rfc/tracking/0025-review-and-implementation.md
 DIAG(3027, ToolchainModuleRootReserved, kError,
      "Module root '{0}' is reserved by the compiler toolchain", 1)

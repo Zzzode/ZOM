@@ -278,14 +278,14 @@ Existing codes are reused and must not be duplicated:
 
 | Meaning | Code | State |
 |---|---|---|
-| Non-exhaustive match with uncovered witnesses | ZOM4022 `CheckerNonExhaustiveMatch` | Registered, reserved for this feature; gains its producer |
-| Unreachable match arm | ZOM4023 `CheckerUnreachableMatchArm` | Registered warning; gains its producer |
+| Non-exhaustive match with uncovered witnesses | ZOM4022 `CheckerNonExhaustiveMatch` | Produced by the checker |
+| Unreachable match arm | ZOM4023 `CheckerUnreachableMatchArm` | Planned warning |
 | Orphan impl for enum marker/interface impls | ZOM4054 `OrphanImpl` | Already produced by coherence |
 | Linear unconsumed / consumed twice in destructuring | ZOM4063 / ZOM4065 | Already produced on the ownership rail |
 
-New codes, allocated from sparse checker slots at implementation time and
-entered in `tests/coverage/diagnostic-reservations.json` before any test
-asserts them: pattern-in-irrefutable-position, pattern-refutable-needs-
+Allocate new codes from free checker slots and register them with their
+emitters and behavioral assertions. The planned codes cover
+pattern-in-irrefutable-position, pattern-refutable-needs-
 fallback, non-diverging `let ... else` block, record-pattern field mismatch,
 foreign-module construction of a `non_exhaustive` payload. Candidate slots
 include 4027/4034/4042/4043/4053/4067/4068/4086/4087; exact binding is part of
@@ -303,7 +303,7 @@ spawn-boundary code is added (ZOM4095 owns that rejection).
 | Match/variant HIR and MIR discriminant vocabulary | `compiler/hir/**`, `compiler/mir/**` (coordinated with RFC 0048) | ir-backend |
 | Destructuring move facts | `compiler/ownership/**` | ir-backend |
 | Module interface publication | `compiler/driver/interface/**` | module-system |
-| Diagnostics and reservations | `compiler/diagnostics/defs/**`, `tests/coverage/diagnostic-reservations.json` | error-system |
+| Diagnostics | `compiler/diagnostics/defs/**` | error-system |
 | Normative spec | chapters 03, 05, 06, 07, 10, 12, 13, 16, 22, 23 and `17-grammar-reference.md` | spec-audit |
 | Tests and gates | `tests/conformance/**`, `tests/unittests/**`, `scripts/` | verification |
 | RFC governance | `docs/rfc/README.md`, `scripts/check-rfc.py` | rfc |
