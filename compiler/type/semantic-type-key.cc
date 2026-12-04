@@ -14,8 +14,11 @@
 
 #include "compiler/type/semantic-type-key.h"
 
+#include <algorithm>
+
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/type/semantic-type-store.h"
+#include "zc/core/debug.h"
 #include "zc/core/vector.h"
 
 namespace zomlang::compiler::type::semantic {
@@ -78,7 +81,43 @@ public:
     append(output, "zom.semantic-type-key"_zc.asBytes());
     output.encodeUint8(0x00);
     if (!encode(output, data)) return zc::none;
-    return SemanticTypeKey(output.finish());
+    auto bytes = output.finish();
+    ZC_IF_SOME(digest, identity::sha256(bytes.asPtr())) {
+      return SemanticTypeKey(zc::mv(bytes), digest);
+    }
+    reject(identity::IdentityInvariantKind::InvalidClosedValue,
+           identity::IdentityAllocationPhase::SemanticType);
+    return zc::none;
+  }
+
+  bool normalizeAdditionalInterfaces(ExistentialTypeData& value) {
+    if (value.additionalInterfaces.empty()) return true;
+    auto principal = existentialInterfaceBytes(value.principal);
+    if (principal == zc::none) return false;
+    struct KeyedInterface final {
+      ExistentialInterfaceData interface;
+      zc::Array<uint8_t> bytes;
+    };
+    zc::Vector<KeyedInterface> sorted(value.additionalInterfaces.size());
+    for (auto& interface : value.additionalInterfaces) {
+      auto bytes = existentialInterfaceBytes(interface);
+      if (bytes == zc::none) return false;
+      if (ZC_ASSERT_NONNULL(bytes).asPtr() != ZC_ASSERT_NONNULL(principal).asPtr()) {
+        sorted.add(KeyedInterface{zc::mv(interface), zc::mv(ZC_ASSERT_NONNULL(bytes))});
+      }
+    }
+    // zc provides no comparison sort for a mutable array view.
+    std::sort(sorted.begin(), sorted.end(), [](const auto& left, const auto& right) {
+      return compareBytes(left.bytes.asPtr(), right.bytes.asPtr()) < 0;
+    });
+    value.additionalInterfaces.clear();
+    zc::ArrayPtr<const uint8_t> previous;
+    for (auto& entry : sorted) {
+      if (entry.bytes.asPtr() == previous) continue;
+      previous = entry.bytes.asPtr();
+      value.additionalInterfaces.add(zc::mv(entry.interface));
+    }
+    return true;
   }
 
   AdmissionFailure rejection() const noexcept {
@@ -206,35 +245,17 @@ private:
     return false;
   }
 
-  zc::Maybe<zc::Array<uint8_t>> typeBytes(identity::SemanticTypeId id) {
-    const auto validation = store.validateTypeForAdmission(id);
-    if (validation != zc::none) {
-      reject(validation, identity::IdentityAllocationPhase::SemanticType);
-      return zc::none;
-    }
-    for (const auto activeId : active) {
-      if (activeId == id) {
-        rejectNonCanonical();
-        return zc::none;
-      }
-    }
-    ZC_IF_SOME(data, store.typeDataForAdmission(id)) {
-      active.add(id);
-      identity::CanonicalEncoder output;
-      const auto valid = encode(output, data);
-      active.removeLast();
-      if (valid) return output.finish();
-    }
-    if (failure == zc::none) {
-      reject(identity::IdentityInvariantKind::InvalidHandle,
-             identity::IdentityAllocationPhase::SemanticType);
-    }
+  zc::Maybe<SemanticTypeLookup> typeForEncoding(identity::SemanticTypeId id) {
+    auto result = store.lookup(id);
+    if (result.is<SemanticTypeLookup>()) return result.get<SemanticTypeLookup>();
+    reject(result.get<identity::IdentityInvariantKind>(),
+           identity::IdentityAllocationPhase::SemanticType);
     return zc::none;
   }
 
   bool encodeType(identity::CanonicalEncoder& output, identity::SemanticTypeId id) {
-    ZC_IF_SOME(bytes, typeBytes(id)) {
-      append(output, bytes.asPtr());
+    ZC_IF_SOME(child, typeForEncoding(id)) {
+      output.encodeDigest(child.key().digestValue);
       return true;
     }
     return false;
@@ -252,35 +273,29 @@ private:
   bool encodeSet(identity::CanonicalEncoder& output,
                  zc::ArrayPtr<const identity::SemanticTypeId> values, bool isUnion) {
     if (values.size() < 2) return rejectClosedValue();
-    zc::Vector<zc::Array<uint8_t>> encoded;
+    output.encodeSequenceSize(values.size());
+    zc::ArrayPtr<const uint8_t> previous;
     for (const auto id : values) {
-      ZC_IF_SOME(child, store.typeDataForAdmission(id)) {
-        if ((isUnion && child.tag() == TypeDataTag::Union) ||
-            (!isUnion && child.tag() == TypeDataTag::Intersection)) {
+      ZC_IF_SOME(child, typeForEncoding(id)) {
+        const auto& data = child.data();
+        if ((isUnion && data.tag() == TypeDataTag::Union) ||
+            (!isUnion && data.tag() == TypeDataTag::Intersection)) {
           return rejectClosedValue();
         }
-        if (child.tag() == TypeDataTag::Primitive) {
-          const auto kind = child.get<PrimitiveTypeData>().kind;
-          if (!validPrimitive(kind) || kind == PrimitiveKind::Never || kind == PrimitiveKind::Any) {
+        ZC_IF_SOME(kind, data.primitiveKind()) {
+          if (kind == PrimitiveKind::Never || kind == PrimitiveKind::Any)
             return rejectClosedValue();
-          }
         }
-      } else {
-        const auto validation = store.validateTypeForAdmission(id);
-        reject(validation, identity::IdentityAllocationPhase::SemanticType);
-        return false;
-      }
-      ZC_IF_SOME(bytes, typeBytes(id)) {
-        if (encoded.size() != 0 && compareBytes(encoded.back().asPtr(), bytes.asPtr()) >= 0) {
+        const auto bytes = child.key().bytes();
+        if (previous.size() != 0 && compareBytes(previous, bytes) >= 0) {
           return rejectNonCanonical();
         }
-        encoded.add(zc::mv(bytes));
+        previous = bytes;
+        output.encodeDigest(child.key().digestValue);
       } else {
         return false;
       }
     }
-    output.encodeSequenceSize(encoded.size());
-    for (const auto& bytes : encoded) { append(output, bytes.asPtr()); }
     return true;
   }
 
@@ -406,7 +421,6 @@ private:
   }
 
   const SemanticTypeStore& store;
-  zc::Vector<identity::SemanticTypeId> active;
   zc::Maybe<AdmissionFailure> failure;
 };
 
@@ -435,6 +449,16 @@ SemanticTypeAdmissionResult SemanticTypeStore::canonicalizeClosed(semantic::Type
     return semantic::CanonicalTypeData(context(), zc::mv(data), zc::mv(value));
   }
 
+  const auto rejection = encoder.rejection();
+  return admissionInvariant(rejection.kind, rejection.phase);
+}
+
+SemanticTypeAdmissionResult SemanticTypeStore::canonicalizeSubstitutedExistential(
+    semantic::ExistentialTypeData&& data) const {
+  semantic::StoreBoundTypeEncoder encoder(*this);
+  if (encoder.normalizeAdditionalInterfaces(data)) {
+    return canonicalizeClosed(semantic::TypeData(zc::mv(data)));
+  }
   const auto rejection = encoder.rejection();
   return admissionInvariant(rejection.kind, rejection.phase);
 }

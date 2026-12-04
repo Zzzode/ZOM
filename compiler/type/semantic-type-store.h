@@ -25,6 +25,10 @@
 
 namespace zomlang::compiler::type {
 
+namespace semantic {
+class SubstitutionWalker;
+}
+
 using SemanticTypeId = identity::SemanticTypeId;
 
 /// \brief Successful canonical semantic type interning result.
@@ -83,9 +87,9 @@ public:
   ZC_NODISCARD identity::SemanticContextBrand context() const noexcept;
 
 private:
-  ZC_NODISCARD zc::Maybe<identity::IdentityInvariantKind> validateTypeForAdmission(
-      identity::SemanticTypeId id) const;
-  ZC_NODISCARD zc::Maybe<const semantic::TypeData&> typeDataForAdmission(
+  ZC_NODISCARD SemanticTypeAdmissionResult
+  canonicalizeSubstitutedExistential(semantic::ExistentialTypeData&& data) const;
+  ZC_NODISCARD zc::OneOf<SemanticTypeLookup, identity::IdentityInvariantKind> lookup(
       identity::SemanticTypeId id) const;
   ZC_NODISCARD zc::Maybe<identity::IdentityInvariantKind> validateDefinitionForAdmission(
       identity::DefId id) const;
@@ -100,6 +104,7 @@ private:
   zc::Own<Impl> impl;
 
   friend class semantic::StoreBoundTypeEncoder;
+  friend class semantic::SubstitutionWalker;
 };
 
 }  // namespace zomlang::compiler::type

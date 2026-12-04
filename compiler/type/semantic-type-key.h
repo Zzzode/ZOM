@@ -14,10 +14,11 @@
 
 #pragma once
 
+#include "compiler/identity/brand.h"
+#include "compiler/identity/crypto/sha256.h"
+#include "compiler/type/semantic-type-data.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
-#include "compiler/identity/brand.h"
-#include "compiler/type/semantic-type-data.h"
 
 namespace zomlang::compiler::type {
 
@@ -41,9 +42,11 @@ public:
   }
 
 private:
-  explicit SemanticTypeKey(zc::Array<uint8_t>&& bytes) noexcept : value(zc::mv(bytes)) {}
+  SemanticTypeKey(zc::Array<uint8_t>&& bytes, identity::Sha256Digest digest) noexcept
+      : value(zc::mv(bytes)), digestValue(digest) {}
 
   zc::Array<uint8_t> value;
+  identity::Sha256Digest digestValue;
 
   friend class StoreBoundTypeEncoder;
   friend class ::zomlang::compiler::type::SemanticTypeStore;

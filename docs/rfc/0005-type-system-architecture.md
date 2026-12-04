@@ -449,18 +449,21 @@ SemanticTypeStore {
 ```
 
 `CanonicalTypeData` has a private constructor. Only `TypeCanonicalizer`, which
-expands and validates all referenced handles against the store and the current
+validates all referenced handles against the store and the current
 verified signature views, may construct it. `TypeData`, parser nodes, decoded
 bytes, tests, and callers cannot cast or wrap an unchecked payload into
 `CanonicalTypeData`. The canonicalizer either returns the one normalized closed
 payload, a registered source failure for an invalid source type, or an invariant
 failure for malformed compiler-owned input.
 
-Canonicalization completes before the store's publication lock. `intern()` is
-linearizable at key-map insertion: concurrent requests for equal canonical keys
-return one ID, while the first successful insertion appends one immutable
-payload and key. Payload and key storage is append-only and address-stable, so a
-`Found` reference remains valid while another thread interns or the index grows.
+Canonicalization completes before the store's publication lock. `intern()`
+looks up the key digest under a shared lock and compares the complete key
+bytes on a hit. A miss is rechecked under the exclusive publication lock.
+Concurrent requests for equal keys return one ID, and a digest match with
+unequal key bytes is an identity invariant. The first successful insertion
+appends one immutable payload, key and digest. Payload and key storage is
+append-only and address-stable, so a `Found` reference remains valid while
+another thread interns or the index grows.
 `get()` is linearizable at handle validation and slot lookup. The implementation
 may shard the key index, but it cannot expose duplicate IDs, a partially
 initialized payload, a relocated reference, or hash iteration order.
@@ -679,10 +682,11 @@ valid parent revision.
 
 ### Canonical Structural Keys
 
-`TypeKeyNode` is the recursive encoding of the `TypeData` algebra above. Each
-child `SemanticTypeId` expands to its `TypeKeyNode`; each `DefId` expands to its
-RFC 0011 `DefinitionKey`; text uses the RFC 0011 strong scalar encoding.
-Sequences use RFC 0011 sequence framing. `SemanticTypeKey` is exactly:
+`TypeKeyNode` encodes one record of the `TypeData` algebra above. A child
+`SemanticTypeId` contributes the 32 raw SHA-256 digest bytes of its complete
+`SemanticTypeKey`, including its domain. Each `DefId` contributes its RFC 0011
+`DefinitionKey`. Text uses the RFC 0011 strong scalar encoding. Sequences use
+RFC 0011 sequence framing. `SemanticTypeKey` is exactly:
 
 ```text
 ASCII("zom.semantic-type-key")
@@ -690,11 +694,17 @@ ASCII("zom.semantic-type-key")
 Encode(TypeKeyNode)
 ```
 
-The domain prefix occurs once at the root, not before each child. The variant,
-primitive, mutability, and presence tags above are normative. Record fields
-encode in declaration order. Sorted records compare their complete unsigned
-encoded bytes and reject duplicates. The key never contains a local type slot,
-presentation name, object address, AST node, insertion ordinal, or target fact.
+The domain prefix occurs once in each key. The variant, primitive, mutability,
+and presence tags above are normative. Record fields encode in declaration
+order. Union and intersection members sort by complete child key bytes and
+reject duplicates. The key never contains a local type slot, presentation
+name, object address, AST node, insertion ordinal, or target fact.
+
+Every child already has an immutable key and digest when its parent is
+admitted. This orders the graph by construction and keeps the size of each
+key proportional to its immediate fields and edges, including when many
+paths in the graph share the same descendant. The store checks exact key
+bytes on a digest hit before granting a handle.
 
 Canonicalization rules include:
 
@@ -714,19 +724,29 @@ Canonicalization rules include:
   definition kind, invalid type-parameter ancestry, or recursive alias or
   structural payload without nominal indirection before interning.
 
-The non-empty golden vector is `i32 | null`. Its complete 35-byte key is:
+The non-empty golden vector is `i32 | null`. Its 95-byte key is:
 
 ```text
-7a6f6d2e73656d616e7469632d747970652d6b6579000a000000000000000201030113
+7a6f6d2e73656d616e7469632d747970652d6b6579000a0000000000000002
+edbd50f06b02d4d14baeb6b1f07fcf941d14b594724b927f96b3fae528fec5ed
+8e4496f86975b322fb87f6896637ef1fb76d612fc60620dcb5f2d8e51ef603f6
 ```
 
 Its SHA-256 is
-`95145d7b4eefcf1afa1074973dc414f8d268b3a79d86cbb7be2b761a3f40c844`.
+`42e735abe540d585817c10f7bd903f970c1d2f0f4448cea98687aab1368297fb`.
 The bytes are the domain and NUL, `Union = 0x0a`, a two-element sequence,
-`Primitive(I32) = 0x01 0x03`, and `Primitive(Null) = 0x01 0x13`.
+and the complete key digests for `Primitive(I32)` and `Primitive(Null)`.
 
 Semantic equality is equality of canonical payloads in one context. Subtyping
 and coercion are separate relations and never redefine identity.
+
+Generic substitution replaces every mapped parameter in the input type
+simultaneously. An argument may itself refer to a mapped parameter. The
+argument is used as supplied, and only input nodes are visited for replacement.
+An unchanged composite retains its identity. Changed union and intersection
+members follow the normalization rules above. Changed existential additional
+interfaces are sorted and deduplicated, with any duplicate of the principal
+removed. Marker and associated-definition keys keep their canonical order.
 
 ### Constraints And Solving
 

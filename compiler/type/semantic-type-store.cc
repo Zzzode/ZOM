@@ -38,7 +38,7 @@ struct StoredSemanticType final {
 struct SemanticTypeStoreData final {
   zc::Arena arena;
   zc::Vector<zc::Maybe<const StoredSemanticType&>> entries;
-  zc::HashMap<zc::ArrayPtr<const uint8_t>, identity::SemanticTypeId> idsByKey;
+  zc::HashMap<zc::ArrayPtr<const uint8_t>, identity::SemanticTypeId> idsByDigest;
 };
 
 identity::IdentityInvariant invariant(identity::IdentityInvariantKind kind,
@@ -86,17 +86,26 @@ SemanticTypeInternResult SemanticTypeStore::intern(semantic::CanonicalTypeData&&
     return invariant(identity::IdentityInvariantKind::ForeignContext,
                      identity::IdentityApiSite::RegistryMutation, 0, zc::mv(keyBytes));
   }
-  auto locked = impl->data.lockExclusive();
-  ZC_IF_SOME(existing, locked->idsByKey.find(canonical.keyValue.bytes())) {
+  const auto digest = canonical.keyValue.digestValue.bytes();
+  const auto checkedHit = [&](const SemanticTypeStoreData& data,
+                              identity::SemanticTypeId existing) -> SemanticTypeInternResult {
     const auto slot = identity::SemanticTypeTag::slot(existing);
-    if (slot >= locked->entries.size() ||
-        entryAt(*locked, slot).key.bytes() != canonical.keyValue.bytes()) {
+    // Equal child digests identify equal records within the store. Reject a
+    // digest collision before either record can contribute an ambiguous edge.
+    if (slot >= data.entries.size() ||
+        entryAt(data, slot).key.bytes() != canonical.keyValue.bytes()) {
       zc::Maybe<zc::Array<uint8_t>> keyBytes = zc::heapArray(canonical.keyValue.bytes());
       return invariant(identity::IdentityInvariantKind::DuplicateCanonicalKey,
                        identity::IdentityApiSite::RegistryMutation, slot, zc::mv(keyBytes));
     }
     return SemanticTypeInterned{existing};
+  };
+  {
+    auto locked = impl->data.lockShared();
+    ZC_IF_SOME(existing, locked->idsByDigest.find(digest)) { return checkedHit(*locked, existing); }
   }
+  auto locked = impl->data.lockExclusive();
+  ZC_IF_SOME(existing, locked->idsByDigest.find(digest)) { return checkedHit(*locked, existing); }
 
   if (locked->entries.size() > static_cast<uint64_t>(UINT32_MAX)) {
     zc::Maybe<zc::Array<uint8_t>> keyBytes = zc::heapArray(canonical.keyValue.bytes());
@@ -108,28 +117,21 @@ SemanticTypeInternResult SemanticTypeStore::intern(semantic::CanonicalTypeData&&
   auto& stored = locked->arena.allocate<StoredSemanticType>(zc::mv(canonical.dataValue),
                                                             zc::mv(canonical.keyValue));
   locked->entries.add(stored);
-  locked->idsByKey.insert(stored.key.bytes(), id);
+  locked->idsByDigest.insert(stored.key.digestValue.bytes(), id);
   return SemanticTypeInterned{id};
 }
 
-zc::Maybe<identity::IdentityInvariantKind> SemanticTypeStore::validateTypeForAdmission(
+zc::OneOf<SemanticTypeLookup, identity::IdentityInvariantKind> SemanticTypeStore::lookup(
     identity::SemanticTypeId id) const {
   if (!id.isValid()) { return identity::IdentityInvariantKind::InvalidHandle; }
   if (identity::SemanticTypeTag::context(id) != impl->context) {
     return identity::IdentityInvariantKind::ForeignContext;
   }
   auto locked = impl->data.lockShared();
-  if (identity::SemanticTypeTag::slot(id) >= locked->entries.size()) {
-    return identity::IdentityInvariantKind::SlotOutOfRange;
-  }
-  return zc::none;
-}
-
-zc::Maybe<const semantic::TypeData&> SemanticTypeStore::typeDataForAdmission(
-    identity::SemanticTypeId id) const {
-  if (validateTypeForAdmission(id) != zc::none) { return zc::none; }
-  auto locked = impl->data.lockShared();
-  return entryAt(*locked, identity::SemanticTypeTag::slot(id)).data;
+  const auto slot = identity::SemanticTypeTag::slot(id);
+  if (slot >= locked->entries.size()) { return identity::IdentityInvariantKind::SlotOutOfRange; }
+  const auto& entry = entryAt(*locked, slot);
+  return SemanticTypeLookup(entry.data, entry.key);
 }
 
 zc::Maybe<identity::IdentityInvariantKind> SemanticTypeStore::validateDefinitionForAdmission(
@@ -163,22 +165,13 @@ zc::Maybe<identity::IdentityInvariantKind> SemanticTypeStore::validateGenericPar
 }
 
 SemanticTypeLookupResult SemanticTypeStore::get(identity::SemanticTypeId id) const {
-  if (!id.isValid()) {
-    return invariant(identity::IdentityInvariantKind::InvalidHandle,
-                     identity::IdentityApiSite::HandleLookup, 0);
-  }
-  if (identity::SemanticTypeTag::context(id) != impl->context) {
-    return invariant(identity::IdentityInvariantKind::ForeignContext,
-                     identity::IdentityApiSite::HandleLookup, 0);
-  }
-  auto locked = impl->data.lockShared();
-  const auto slot = identity::SemanticTypeTag::slot(id);
-  if (slot >= locked->entries.size()) {
-    return invariant(identity::IdentityInvariantKind::SlotOutOfRange,
-                     identity::IdentityApiSite::HandleLookup, slot);
-  }
-  const auto& entry = entryAt(*locked, slot);
-  return SemanticTypeLookup(entry.data, entry.key);
+  auto result = lookup(id);
+  if (result.is<SemanticTypeLookup>()) return result.get<SemanticTypeLookup>();
+  const auto kind = result.get<identity::IdentityInvariantKind>();
+  const auto ordinal = kind == identity::IdentityInvariantKind::SlotOutOfRange
+                           ? identity::SemanticTypeTag::slot(id)
+                           : 0;
+  return invariant(kind, identity::IdentityApiSite::HandleLookup, ordinal);
 }
 
 SemanticTypeLookup::SemanticTypeLookup(const semantic::TypeData& data,
