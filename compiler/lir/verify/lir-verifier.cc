@@ -320,7 +320,14 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
               if (slotFinding != zc::none) return slotFinding;
               rightCarrier = operandSlotCarrier(function, right);
             }
-            if (*leftCarrier != *rightCarrier) {
+            const auto op = statement.comparisonOp();
+            const bool requiresUnsignedInteger = op == ComparisonOp::ULt ||
+                                                 op == ComparisonOp::ULe ||
+                                                 op == ComparisonOp::UGt || op == ComparisonOp::UGe;
+            if (*leftCarrier != *rightCarrier ||
+                (requiresUnsignedInteger &&
+                 (leftCarrier->kind() != ValueTypeKind::Integer ||
+                  leftCarrier->integerWidth() == IntegerBitWidth::Bit1))) {
               return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
                            statementIndex);
             }

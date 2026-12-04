@@ -889,6 +889,27 @@ ZC_TEST("LIR structural verifier rejects arithmetic into a one-bit destination")
   ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
 }
 
+ZC_TEST("LIR structural verifier rejects unsigned ordering of float operands") {
+  const auto floating = ZC_REQUIRE_NONNULL(ValueType::floating(FloatFormat::Binary64));
+  const auto boolean = carrier(IntegerBitWidth::Bit1);
+  zc::Vector<Local> parameters;
+  parameters.add(Local(1, floating));
+  parameters.add(Local(2, floating));
+  zc::Vector<Local> locals;
+  locals.add(Local(3, boolean));
+  zc::Vector<Statement> statements;
+  statements.add(
+      Statement::compare(3, ComparisonOp::ULt, Operand::localUse(1), Operand::localUse(2)));
+  zc::Vector<BasicBlock> blocks;
+  blocks.add(BasicBlock(blockId(1), zc::mv(statements), Terminator::returnLocal(3)));
+  zc::Vector<Function> functions;
+  functions.add(Function(tests::testDefinition(0), zc::heapString("float.unsigned.ordering"),
+                         boolean, zc::mv(parameters), zc::mv(locals), zc::mv(blocks)));
+  auto finding = LirStructuralVerifier::verify(Module(zc::mv(functions)));
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+}
+
 // Builds a two-function indirect-call module: the leaf (function ordinal 2) is
 // a one-parameter function returning its i32 parameter; the entry materializes
 // the leaf address into slot 1, calls through the pointer, and returns the

@@ -1,0 +1,9 @@
+fn entry() -> i32 {
+  let high: u32 = 4294967295;
+  let quotient: u32 = high / 2;
+  if (quotient == 2147483647) {
+    return 41;
+  } else {
+    return 7;
+  }
+}

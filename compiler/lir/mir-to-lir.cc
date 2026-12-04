@@ -16,6 +16,7 @@
 
 #include "compiler/checker/facts/signature-facts.h"
 #include "compiler/ir/instance-identity.h"
+#include "compiler/lir/mir-operand-type.h"
 #include "compiler/mir/built-mir.h"
 #include "compiler/mir/cfg-utils.h"
 #include "compiler/type/semantic-type-data.h"
@@ -291,20 +292,25 @@ zc::Maybe<ValueType> stringCarrierFor(identity::SemanticTypeId type,
 }
 
 /// \brief Maps a MIR relational operator to its LIR comparison operator.
-ComparisonOp lirComparisonOpFor(mir::MirComparisonOperator op) noexcept {
-  switch (op) {
+ComparisonOp lirComparisonOpFor(const mir::MirComparisonRvalue& comparison,
+                                const type::SemanticTypeStore& semanticTypes) {
+  switch (comparison.op) {
     case mir::MirComparisonOperator::Eq:
       return ComparisonOp::Eq;
     case mir::MirComparisonOperator::Ne:
       return ComparisonOp::Ne;
     case mir::MirComparisonOperator::Lt:
-      return ComparisonOp::Lt;
+      return isUnsignedIntegerOperand(comparison.left, semanticTypes) ? ComparisonOp::ULt
+                                                                      : ComparisonOp::Lt;
     case mir::MirComparisonOperator::Le:
-      return ComparisonOp::Le;
+      return isUnsignedIntegerOperand(comparison.left, semanticTypes) ? ComparisonOp::ULe
+                                                                      : ComparisonOp::Le;
     case mir::MirComparisonOperator::Gt:
-      return ComparisonOp::Gt;
+      return isUnsignedIntegerOperand(comparison.left, semanticTypes) ? ComparisonOp::UGt
+                                                                      : ComparisonOp::Gt;
     case mir::MirComparisonOperator::Ge:
-      return ComparisonOp::Ge;
+      return isUnsignedIntegerOperand(comparison.left, semanticTypes) ? ComparisonOp::UGe
+                                                                      : ComparisonOp::Ge;
   }
   return ComparisonOp::Eq;
 }
@@ -312,8 +318,9 @@ ComparisonOp lirComparisonOpFor(mir::MirComparisonOperator op) noexcept {
 /// \brief Maps a MIR arithmetic operator to its LIR arithmetic operator.
 /// \return The LIR operator, or none for exponentiation, which has no integer
 /// machine operation and stays outside the admitted lowering shapes.
-zc::Maybe<ArithmeticOp> lirArithmeticOpFor(mir::MirArithmeticOperator op) noexcept {
-  switch (op) {
+zc::Maybe<ArithmeticOp> lirArithmeticOpFor(const mir::MirArithmeticRvalue& arithmetic,
+                                           const type::SemanticTypeStore& semanticTypes) {
+  switch (arithmetic.op) {
     case mir::MirArithmeticOperator::Add:
       return ArithmeticOp::Add;
     case mir::MirArithmeticOperator::Sub:
@@ -321,9 +328,11 @@ zc::Maybe<ArithmeticOp> lirArithmeticOpFor(mir::MirArithmeticOperator op) noexce
     case mir::MirArithmeticOperator::Mul:
       return ArithmeticOp::Mul;
     case mir::MirArithmeticOperator::Div:
-      return ArithmeticOp::Div;
+      return isUnsignedIntegerOperand(arithmetic.left, semanticTypes) ? ArithmeticOp::UDiv
+                                                                      : ArithmeticOp::Div;
     case mir::MirArithmeticOperator::Rem:
-      return ArithmeticOp::Rem;
+      return isUnsignedIntegerOperand(arithmetic.left, semanticTypes) ? ArithmeticOp::URem
+                                                                      : ArithmeticOp::Rem;
     case mir::MirArithmeticOperator::Pow:
       return zc::none;
     case mir::MirArithmeticOperator::Shl:
@@ -1379,14 +1388,14 @@ zc::Maybe<Module> MirToLirLowering::lowerLocalFieldBinaryReturn(
                                          rightExtract.fieldIndex));
   if (resultAssignment.value.kind() == mir::MirRvalueKind::Arithmetic) {
     const auto& arithmetic = resultAssignment.value.arithmeticValue();
-    auto op = lirArithmeticOpFor(arithmetic.op);
+    auto op = lirArithmeticOpFor(arithmetic, semanticTypes);
     if (op == zc::none || arithmetic.resultType != resultLocal.type) { return zc::none; }
     statements.add(Statement::arithmetic(resultLocal.id.ordinal(), ZC_REQUIRE_NONNULL(op),
                                          Operand::localUse(leftLocal.id.ordinal()),
                                          Operand::localUse(rightLocal.id.ordinal())));
   } else if (resultAssignment.value.kind() == mir::MirRvalueKind::Comparison) {
     const auto& comparison = resultAssignment.value.comparisonValue();
-    auto op = lirComparisonOpFor(comparison.op);
+    auto op = lirComparisonOpFor(comparison, semanticTypes);
     if (comparison.resultType != resultLocal.type) { return zc::none; }
     statements.add(Statement::compare(resultLocal.id.ordinal(), op,
                                       Operand::localUse(leftLocal.id.ordinal()),
@@ -1536,7 +1545,7 @@ zc::Maybe<Module> MirToLirLowering::lowerConditionalReturn(
     }
     if (assignment.value.kind() == mir::MirRvalueKind::Arithmetic) {
       const auto& arithmetic = assignment.value.arithmeticValue();
-      auto op = lirArithmeticOpFor(arithmetic.op);
+      auto op = lirArithmeticOpFor(arithmetic, semanticTypes);
       if (op == zc::none || arithmetic.resultType != function.resultType) { return false; }
       auto left = lowerArmBinaryOperand(arithmetic.left);
       auto right = lowerArmBinaryOperand(arithmetic.right);
@@ -1552,7 +1561,7 @@ zc::Maybe<Module> MirToLirLowering::lowerConditionalReturn(
       auto left = lowerArmBinaryOperand(comparison.left);
       auto right = lowerArmBinaryOperand(comparison.right);
       if (left == zc::none || right == zc::none) { return false; }
-      out.add(Statement::compare(resultOrdinal, lirComparisonOpFor(comparison.op),
+      out.add(Statement::compare(resultOrdinal, lirComparisonOpFor(comparison, semanticTypes),
                                  zc::mv(ZC_REQUIRE_NONNULL(left)),
                                  zc::mv(ZC_REQUIRE_NONNULL(right))));
       return true;
@@ -1781,7 +1790,7 @@ zc::Maybe<Module> MirToLirLowering::lowerLoopBodyReturn(
           Statement::assign(destinationOrdinal, zc::mv(ZC_REQUIRE_NONNULL(lowered))));
     } else if (assignment.value.kind() == mir::MirRvalueKind::Arithmetic) {
       const auto& arithmetic = assignment.value.arithmeticValue();
-      auto op = lirArithmeticOpFor(arithmetic.op);
+      auto op = lirArithmeticOpFor(arithmetic, semanticTypes);
       if (op == zc::none) { return zc::none; }
       if (arithmetic.resultType != localDecl.type) { return zc::none; }
       auto left = leafOperand(arithmetic.left);
@@ -1792,7 +1801,7 @@ zc::Maybe<Module> MirToLirLowering::lowerLoopBodyReturn(
                                                zc::mv(ZC_REQUIRE_NONNULL(right))));
     } else if (assignment.value.kind() == mir::MirRvalueKind::Comparison) {
       const auto& comparison = assignment.value.comparisonValue();
-      auto op = lirComparisonOpFor(comparison.op);
+      auto op = lirComparisonOpFor(comparison, semanticTypes);
       if (comparison.resultType != localDecl.type) { return zc::none; }
       auto left = leafOperand(comparison.left);
       auto right = leafOperand(comparison.right);
@@ -2025,7 +2034,7 @@ zc::Maybe<Module> MirToLirLowering::lowerDoWhileLoopBodyReturn(
           Statement::assign(destinationOrdinal, zc::mv(ZC_REQUIRE_NONNULL(lowered))));
     } else if (assignment.value.kind() == mir::MirRvalueKind::Arithmetic) {
       const auto& arithmetic = assignment.value.arithmeticValue();
-      auto op = lirArithmeticOpFor(arithmetic.op);
+      auto op = lirArithmeticOpFor(arithmetic, semanticTypes);
       if (op == zc::none) { return zc::none; }
       if (arithmetic.resultType != localDecl.type) { return zc::none; }
       auto left = leafOperand(arithmetic.left);
@@ -2036,7 +2045,7 @@ zc::Maybe<Module> MirToLirLowering::lowerDoWhileLoopBodyReturn(
                                                zc::mv(ZC_REQUIRE_NONNULL(right))));
     } else if (assignment.value.kind() == mir::MirRvalueKind::Comparison) {
       const auto& comparison = assignment.value.comparisonValue();
-      auto op = lirComparisonOpFor(comparison.op);
+      auto op = lirComparisonOpFor(comparison, semanticTypes);
       if (comparison.resultType != localDecl.type) { return zc::none; }
       auto left = leafOperand(comparison.left);
       auto right = leafOperand(comparison.right);
@@ -2064,7 +2073,7 @@ zc::Maybe<Module> MirToLirLowering::lowerDoWhileLoopBodyReturn(
     return zc::none;
   }
   const auto& comparison = condAssign.value.comparisonValue();
-  auto cmpOp = lirComparisonOpFor(comparison.op);
+  auto cmpOp = lirComparisonOpFor(comparison, semanticTypes);
   if (comparison.resultType != tempDecl.type) { return zc::none; }
   if (comparison.left.kind() != mir::MirOperandKind::Copy ||
       comparison.left.place().local() != localDecl.id ||
@@ -2252,7 +2261,7 @@ zc::Maybe<Module> MirToLirLowering::lowerWhileLoopBodyComparisonReturn(
     return zc::none;
   }
   const auto& comparison = condAssign.value.comparisonValue();
-  auto cmpOp = lirComparisonOpFor(comparison.op);
+  auto cmpOp = lirComparisonOpFor(comparison, semanticTypes);
   if (comparison.resultType != tempDecl.type) { return zc::none; }
   if (comparison.left.kind() != mir::MirOperandKind::Copy ||
       comparison.left.place().local() != localDecl.id ||
@@ -2315,7 +2324,7 @@ zc::Maybe<Module> MirToLirLowering::lowerWhileLoopBodyComparisonReturn(
           Statement::assign(destinationOrdinal, zc::mv(ZC_REQUIRE_NONNULL(lowered))));
     } else if (assignment.value.kind() == mir::MirRvalueKind::Arithmetic) {
       const auto& arithmetic = assignment.value.arithmeticValue();
-      auto op = lirArithmeticOpFor(arithmetic.op);
+      auto op = lirArithmeticOpFor(arithmetic, semanticTypes);
       if (op == zc::none) { return zc::none; }
       if (arithmetic.resultType != localDecl.type) { return zc::none; }
       auto left = leafOperand(arithmetic.left);
@@ -2326,7 +2335,7 @@ zc::Maybe<Module> MirToLirLowering::lowerWhileLoopBodyComparisonReturn(
                                                zc::mv(ZC_REQUIRE_NONNULL(right))));
     } else if (assignment.value.kind() == mir::MirRvalueKind::Comparison) {
       const auto& comparison = assignment.value.comparisonValue();
-      auto op = lirComparisonOpFor(comparison.op);
+      auto op = lirComparisonOpFor(comparison, semanticTypes);
       if (comparison.resultType != localDecl.type) { return zc::none; }
       auto left = leafOperand(comparison.left);
       auto right = leafOperand(comparison.right);
@@ -2506,7 +2515,7 @@ zc::Maybe<Module> MirToLirLowering::lowerForLoopReturn(
     return zc::none;
   }
   const auto& entryComparison = entryCondAssign.value.comparisonValue();
-  auto cmpOp = lirComparisonOpFor(entryComparison.op);
+  auto cmpOp = lirComparisonOpFor(entryComparison, semanticTypes);
   if (entryComparison.resultType != tempDecl.type) { return zc::none; }
   if (entryComparison.left.kind() != mir::MirOperandKind::Copy ||
       entryComparison.left.place().local() != localDecl.id ||
@@ -2552,7 +2561,7 @@ zc::Maybe<Module> MirToLirLowering::lowerForLoopReturn(
     return zc::none;
   }
   const auto& arithmetic = updateAssign.value.arithmeticValue();
-  auto arithOp = lirArithmeticOpFor(arithmetic.op);
+  auto arithOp = lirArithmeticOpFor(arithmetic, semanticTypes);
   if (arithOp == zc::none) { return zc::none; }
   if (arithmetic.resultType != localDecl.type) { return zc::none; }
   if (arithmetic.left.kind() != mir::MirOperandKind::Copy ||
@@ -2875,7 +2884,7 @@ zc::Maybe<Module> MirToLirLowering::lowerForLoopAccumulatorReturn(
     return zc::none;
   }
   const auto& entryComparison = entryCondAssign.value.comparisonValue();
-  auto cmpOp = lirComparisonOpFor(entryComparison.op);
+  auto cmpOp = lirComparisonOpFor(entryComparison, semanticTypes);
   if (entryComparison.resultType != tempDecl.type) { return zc::none; }
   if (entryComparison.left.kind() != mir::MirOperandKind::Copy ||
       entryComparison.left.place().local() != localDecl.id ||
@@ -2927,7 +2936,7 @@ zc::Maybe<Module> MirToLirLowering::lowerForLoopAccumulatorReturn(
       return zc::none;
     }
     const auto& guardComparison = guardAssign.value.comparisonValue();
-    breakCmpOp = lirComparisonOpFor(guardComparison.op);
+    breakCmpOp = lirComparisonOpFor(guardComparison, semanticTypes);
     if (guardComparison.resultType != breakTempDecl.type) { return zc::none; }
     if (guardComparison.left.kind() != mir::MirOperandKind::Copy ||
         guardComparison.left.place().local() != localDecl.id ||
@@ -2982,7 +2991,7 @@ zc::Maybe<Module> MirToLirLowering::lowerForLoopAccumulatorReturn(
       return zc::none;
     }
     const auto& accArithmetic = accArithAssign.value.arithmeticValue();
-    auto accArithOp = lirArithmeticOpFor(accArithmetic.op);
+    auto accArithOp = lirArithmeticOpFor(accArithmetic, semanticTypes);
     if (accArithOp == zc::none) { return zc::none; }
     if (accArithmetic.resultType != function.locals[parameterCount + k].type) { return zc::none; }
     if (accArithmetic.left.kind() != mir::MirOperandKind::Copy ||
@@ -3018,7 +3027,7 @@ zc::Maybe<Module> MirToLirLowering::lowerForLoopAccumulatorReturn(
     return zc::none;
   }
   const auto& arithmetic = updateAssign.value.arithmeticValue();
-  auto arithOp = lirArithmeticOpFor(arithmetic.op);
+  auto arithOp = lirArithmeticOpFor(arithmetic, semanticTypes);
   if (arithOp == zc::none) { return zc::none; }
   if (arithmetic.resultType != localDecl.type) { return zc::none; }
   if (arithmetic.left.kind() != mir::MirOperandKind::Copy ||
@@ -3357,7 +3366,7 @@ zc::Maybe<Module> MirToLirLowering::lowerNestedForLoopAccumulatorReturn(
     return zc::none;
   }
   const auto& outerComparison = outerCondAssign.value.comparisonValue();
-  auto outerCmpOp = lirComparisonOpFor(outerComparison.op);
+  auto outerCmpOp = lirComparisonOpFor(outerComparison, semanticTypes);
   if (outerComparison.resultType != outerTempDecl.type) { return zc::none; }
   if (outerComparison.left.kind() != mir::MirOperandKind::Copy ||
       outerComparison.left.place().local() != outerInitDecl.id ||
@@ -3421,7 +3430,7 @@ zc::Maybe<Module> MirToLirLowering::lowerNestedForLoopAccumulatorReturn(
     return zc::none;
   }
   const auto& innerComparison = innerCondAssign.value.comparisonValue();
-  auto innerCmpOp = lirComparisonOpFor(innerComparison.op);
+  auto innerCmpOp = lirComparisonOpFor(innerComparison, semanticTypes);
   if (innerComparison.resultType != innerTempDecl.type) { return zc::none; }
   if (innerComparison.left.kind() != mir::MirOperandKind::Copy ||
       innerComparison.left.place().local() != innerInitDecl.id ||
@@ -3490,7 +3499,7 @@ zc::Maybe<Module> MirToLirLowering::lowerNestedForLoopAccumulatorReturn(
       return zc::none;
     }
     const auto& accArithmetic = accArithAssign.value.arithmeticValue();
-    auto accArithOp = lirArithmeticOpFor(accArithmetic.op);
+    auto accArithOp = lirArithmeticOpFor(accArithmetic, semanticTypes);
     if (accArithOp == zc::none) { return zc::none; }
     if (accArithmetic.resultType != function.locals[parameterCount + k].type) { return zc::none; }
     if (accArithmetic.left.kind() != mir::MirOperandKind::Copy ||
@@ -3528,7 +3537,7 @@ zc::Maybe<Module> MirToLirLowering::lowerNestedForLoopAccumulatorReturn(
       return zc::none;
     }
     const auto& innerArithmetic = innerUpdateAssign.value.arithmeticValue();
-    innerArithOp = lirArithmeticOpFor(innerArithmetic.op);
+    innerArithOp = lirArithmeticOpFor(innerArithmetic, semanticTypes);
     if (innerArithOp == zc::none) { return zc::none; }
     if (innerArithmetic.resultType != innerInitDecl.type) { return zc::none; }
     if (innerArithmetic.left.kind() != mir::MirOperandKind::Copy ||
@@ -3584,7 +3593,7 @@ zc::Maybe<Module> MirToLirLowering::lowerNestedForLoopAccumulatorReturn(
     return zc::none;
   }
   const auto& outerArithmetic = outerUpdateAssign.value.arithmeticValue();
-  auto outerArithOp = lirArithmeticOpFor(outerArithmetic.op);
+  auto outerArithOp = lirArithmeticOpFor(outerArithmetic, semanticTypes);
   if (outerArithOp == zc::none) { return zc::none; }
   if (outerArithmetic.resultType != outerInitDecl.type) { return zc::none; }
   if (outerArithmetic.left.kind() != mir::MirOperandKind::Copy ||
@@ -3957,7 +3966,7 @@ zc::Maybe<Module> MirToLirLowering::lowerEqualityConditionalReturn(
     }
     if (assignment.value.kind() == mir::MirRvalueKind::Arithmetic) {
       const auto& arithmetic = assignment.value.arithmeticValue();
-      auto op = lirArithmeticOpFor(arithmetic.op);
+      auto op = lirArithmeticOpFor(arithmetic, semanticTypes);
       if (op == zc::none || arithmetic.resultType != function.resultType) { return false; }
       auto left = lowerArmBinaryOperand(arithmetic.left);
       auto right = lowerArmBinaryOperand(arithmetic.right);
@@ -3973,7 +3982,7 @@ zc::Maybe<Module> MirToLirLowering::lowerEqualityConditionalReturn(
       auto left = lowerArmBinaryOperand(comparison.left);
       auto right = lowerArmBinaryOperand(comparison.right);
       if (left == zc::none || right == zc::none) { return false; }
-      out.add(Statement::compare(resultOrdinal, lirComparisonOpFor(comparison.op),
+      out.add(Statement::compare(resultOrdinal, lirComparisonOpFor(comparison, semanticTypes),
                                  zc::mv(ZC_REQUIRE_NONNULL(left)),
                                  zc::mv(ZC_REQUIRE_NONNULL(right))));
       return true;
@@ -4031,17 +4040,17 @@ zc::Maybe<Module> MirToLirLowering::lowerEqualityConditionalReturn(
       const uint32_t tagTempOrdinal = static_cast<uint32_t>(parameterCount + 3);
       entryStatements.add(Statement::extractField(tagTempOrdinal, enumParamOrdinal, 0));
       entryStatements.add(Statement::compare(
-          tempOrdinal, lirComparisonOpFor(tempAssign.value.comparisonValue().op),
+          tempOrdinal, lirComparisonOpFor(tempAssign.value.comparisonValue(), semanticTypes),
           Operand::localUse(tagTempOrdinal), zc::mv(ZC_REQUIRE_NONNULL(enumTagConstant))));
     } else if (isLogicalCondition) {
-      auto op = lirArithmeticOpFor(tempAssign.value.arithmeticValue().op);
+      auto op = lirArithmeticOpFor(tempAssign.value.arithmeticValue(), semanticTypes);
       if (op == zc::none) { return zc::none; }
       entryStatements.add(Statement::arithmetic(tempOrdinal, ZC_REQUIRE_NONNULL(op),
                                                 zc::mv(ZC_REQUIRE_NONNULL(lirLeft)),
                                                 zc::mv(ZC_REQUIRE_NONNULL(lirRight))));
     } else {
       entryStatements.add(Statement::compare(
-          tempOrdinal, lirComparisonOpFor(tempAssign.value.comparisonValue().op),
+          tempOrdinal, lirComparisonOpFor(tempAssign.value.comparisonValue(), semanticTypes),
           zc::mv(ZC_REQUIRE_NONNULL(lirLeft)), zc::mv(ZC_REQUIRE_NONNULL(lirRight))));
     }
     blocks.add(BasicBlock(ZC_REQUIRE_NONNULL(entryId), zc::mv(entryStatements),
@@ -4194,7 +4203,7 @@ zc::Maybe<Module> MirToLirLowering::lowerLeadingLocalConditionalReturn(
     const auto localCarrierValue = ZC_REQUIRE_NONNULL(localCarrier);
     if (assignment.value.kind() == mir::MirRvalueKind::Arithmetic) {
       const auto& arithmetic = assignment.value.arithmeticValue();
-      auto op = lirArithmeticOpFor(arithmetic.op);
+      auto op = lirArithmeticOpFor(arithmetic, semanticTypes);
       if (op == zc::none) { return zc::none; }
       auto lirLeft = lirOperandFor(arithmetic.left, localCarrierValue);
       auto lirRight = lirOperandFor(arithmetic.right, localCarrierValue);
@@ -4316,14 +4325,14 @@ zc::Maybe<Module> MirToLirLowering::lowerLeadingLocalConditionalReturn(
       right = lirOperandFor(rightMir, ZC_REQUIRE_NONNULL(rightCarrier));
       if (left == zc::none || right == zc::none) { return false; }
       if (isArithmetic) {
-        auto op = lirArithmeticOpFor(assignment.value.arithmeticValue().op);
+        auto op = lirArithmeticOpFor(assignment.value.arithmeticValue(), semanticTypes);
         if (op == zc::none) { return false; }
         out.add(Statement::arithmetic(resultOrdinal, ZC_REQUIRE_NONNULL(op),
                                       zc::mv(ZC_REQUIRE_NONNULL(left)),
                                       zc::mv(ZC_REQUIRE_NONNULL(right))));
       } else {
         out.add(Statement::compare(
-            resultOrdinal, lirComparisonOpFor(assignment.value.comparisonValue().op),
+            resultOrdinal, lirComparisonOpFor(assignment.value.comparisonValue(), semanticTypes),
             zc::mv(ZC_REQUIRE_NONNULL(left)), zc::mv(ZC_REQUIRE_NONNULL(right))));
       }
       return true;
@@ -4393,9 +4402,9 @@ zc::Maybe<Module> MirToLirLowering::lowerLeadingLocalConditionalReturn(
       entryStatements.add(
           Statement::assign(tempOrdinal, zc::mv(ZC_REQUIRE_NONNULL(bareConditionOperand))));
     } else {
-      entryStatements.add(Statement::compare(tempOrdinal, lirComparisonOpFor(comparison->op),
-                                             zc::mv(ZC_REQUIRE_NONNULL(lirLeft)),
-                                             zc::mv(ZC_REQUIRE_NONNULL(lirRight))));
+      entryStatements.add(Statement::compare(
+          tempOrdinal, lirComparisonOpFor(*comparison, semanticTypes),
+          zc::mv(ZC_REQUIRE_NONNULL(lirLeft)), zc::mv(ZC_REQUIRE_NONNULL(lirRight))));
     }
     blocks.add(BasicBlock(ZC_REQUIRE_NONNULL(entryId), zc::mv(entryStatements),
                           Terminator::condBranch(tempOrdinal, ZC_REQUIRE_NONNULL(thenId),
@@ -4595,7 +4604,7 @@ zc::Maybe<Module> MirToLirLowering::lowerTernaryLocalReturn(
       auto loweredLeft = lirOperandFor(comparison.left, comparisonCarrier);
       auto loweredRight = lirOperandFor(comparison.right, comparisonCarrier);
       if (loweredLeft == zc::none || loweredRight == zc::none) { return zc::none; }
-      conditionComparisonOp = lirComparisonOpFor(comparison.op);
+      conditionComparisonOp = lirComparisonOpFor(comparison, semanticTypes);
       conditionComparisonLeft = zc::mv(loweredLeft);
       conditionComparisonRight = zc::mv(loweredRight);
     } else {
@@ -4838,7 +4847,7 @@ zc::Maybe<Module> MirToLirLowering::lowerArithmeticReturn(
         return zc::none;
       }
       const auto& arithmetic = overwrite.value.arithmeticValue();
-      auto op = lirArithmeticOpFor(arithmetic.op);
+      auto op = lirArithmeticOpFor(arithmetic, semanticTypes);
       if (op == zc::none) { return zc::none; }
       if (arithmetic.resultType != overwrite.destination.rootType()) { return zc::none; }
       auto left = leafOperand(arithmetic.left);
@@ -4870,7 +4879,7 @@ zc::Maybe<Module> MirToLirLowering::lowerArithmeticReturn(
       statements.add(Statement::assign(destinationOrdinal, zc::mv(ZC_REQUIRE_NONNULL(lowered))));
     } else if (assignment.value.kind() == mir::MirRvalueKind::Arithmetic) {
       const auto& arithmetic = assignment.value.arithmeticValue();
-      auto op = lirArithmeticOpFor(arithmetic.op);
+      auto op = lirArithmeticOpFor(arithmetic, semanticTypes);
       if (op == zc::none) { return zc::none; }
       if (arithmetic.resultType != localDecl.type) { return zc::none; }
       auto left = leafOperand(arithmetic.left);
@@ -4881,7 +4890,7 @@ zc::Maybe<Module> MirToLirLowering::lowerArithmeticReturn(
                                            zc::mv(ZC_REQUIRE_NONNULL(right))));
     } else if (assignment.value.kind() == mir::MirRvalueKind::Comparison) {
       const auto& comparison = assignment.value.comparisonValue();
-      auto op = lirComparisonOpFor(comparison.op);
+      auto op = lirComparisonOpFor(comparison, semanticTypes);
       if (comparison.resultType != localDecl.type) { return zc::none; }
       auto left = leafOperand(comparison.left);
       auto right = leafOperand(comparison.right);
@@ -4906,7 +4915,7 @@ zc::Maybe<Module> MirToLirLowering::lowerArithmeticReturn(
       return zc::none;
     }
     const auto& arithmetic = overwrite.value.arithmeticValue();
-    auto op = lirArithmeticOpFor(arithmetic.op);
+    auto op = lirArithmeticOpFor(arithmetic, semanticTypes);
     if (op == zc::none) { return zc::none; }
     if (arithmetic.resultType != overwrite.destination.rootType()) { return zc::none; }
     auto left = leafOperand(arithmetic.left);
@@ -5099,7 +5108,7 @@ zc::Maybe<Module> MirToLirLowering::lowerScalarLocalOverwriteReturn(
       if (assign.initialization != mir::MirInitializationKind::Initialize) { return zc::none; }
       if (assign.value.kind() == mir::MirRvalueKind::Arithmetic) {
         const auto& arithmetic = assign.value.arithmeticValue();
-        auto op = lirArithmeticOpFor(arithmetic.op);
+        auto op = lirArithmeticOpFor(arithmetic, semanticTypes);
         if (op == zc::none) { return zc::none; }
         auto left = leafOperand(arithmetic.left);
         auto right = leafOperand(arithmetic.right);
@@ -5128,7 +5137,7 @@ zc::Maybe<Module> MirToLirLowering::lowerScalarLocalOverwriteReturn(
       statements.add(Statement::assign(destinationOrdinal, zc::mv(ZC_REQUIRE_NONNULL(lowered))));
     } else if (assign.value.kind() == mir::MirRvalueKind::Arithmetic) {
       const auto& arithmetic = assign.value.arithmeticValue();
-      auto op = lirArithmeticOpFor(arithmetic.op);
+      auto op = lirArithmeticOpFor(arithmetic, semanticTypes);
       if (op == zc::none) { return zc::none; }
       if (arithmetic.resultType != localDecl.type) { return zc::none; }
       auto left = leafOperand(arithmetic.left);
@@ -5139,7 +5148,7 @@ zc::Maybe<Module> MirToLirLowering::lowerScalarLocalOverwriteReturn(
                                            zc::mv(ZC_REQUIRE_NONNULL(right))));
     } else if (assign.value.kind() == mir::MirRvalueKind::Comparison) {
       const auto& comparison = assign.value.comparisonValue();
-      auto op = lirComparisonOpFor(comparison.op);
+      auto op = lirComparisonOpFor(comparison, semanticTypes);
       if (comparison.resultType != localDecl.type) { return zc::none; }
       auto left = leafOperand(comparison.left);
       auto right = leafOperand(comparison.right);
@@ -5333,7 +5342,7 @@ zc::Maybe<Module> MirToLirLowering::lowerSequentialLocalReturn(
     } else {
       // Comparison rvalue (validated above).
       const auto& comparison = assign.value.comparisonValue();
-      auto op = lirComparisonOpFor(comparison.op);
+      auto op = lirComparisonOpFor(comparison, semanticTypes);
       ValueType operandCarrier = resultCarrierValue;
       if (comparison.left.kind() == mir::MirOperandKind::Constant) {
         auto carrier = integerCarrierFor(comparison.left.constantValue().type, semanticTypes);
@@ -5652,7 +5661,8 @@ zc::Maybe<Function> buildIdentityCalleeFunction(const mir::MirFunction& callee,
 // derived symbol. Returns none for every other instance body shape.
 zc::Maybe<Function> buildArithmeticCalleeFunction(const mir::MirFunction& callee,
                                                   zc::StringPtr calleeSymbol,
-                                                  const ValueType& calleeCarrier) {
+                                                  const ValueType& calleeCarrier,
+                                                  const type::SemanticTypeStore& semanticTypes) {
   if (callee.kind != mir::MirFunctionKind::Function || callee.blocks.size() != 1) {
     return zc::none;
   }
@@ -5686,7 +5696,7 @@ zc::Maybe<Function> buildArithmeticCalleeFunction(const mir::MirFunction& callee
     return zc::none;
   }
   const auto& arithmetic = computeAssign.value.arithmeticValue();
-  auto op = lirArithmeticOpFor(arithmetic.op);
+  auto op = lirArithmeticOpFor(arithmetic, semanticTypes);
   if (op == zc::none || arithmetic.resultType != callee.resultType) { return zc::none; }
   auto calleeLeaf = [&](const mir::MirOperand& operand) -> zc::Maybe<Operand> {
     if (operand.kind() == mir::MirOperandKind::Constant) {
@@ -6046,7 +6056,8 @@ zc::Maybe<Module> MirToLirLowering::lowerMonomorphicCallModule(
     const auto carrier = ZC_REQUIRE_NONNULL(calleeCarrier);
     auto calleeFunction = buildIdentityCalleeFunction(*plan.body, plan.symbol, carrier);
     if (calleeFunction == zc::none) {
-      calleeFunction = buildArithmeticCalleeFunction(*plan.body, plan.symbol, carrier);
+      calleeFunction =
+          buildArithmeticCalleeFunction(*plan.body, plan.symbol, carrier, semanticTypes);
     }
     if (calleeFunction == zc::none) { return zc::none; }
     functions.add(zc::mv(ZC_ASSERT_NONNULL(calleeFunction)));
@@ -6437,7 +6448,7 @@ zc::Maybe<Module> MirToLirLowering::lowerCallModuleWithConditionalCallee(
     auto lirGLeft = lirOperandFor(guardCmp.left, ZC_REQUIRE_NONNULL(gLeftCarrier));
     auto lirGRight = lirOperandFor(guardCmp.right, ZC_REQUIRE_NONNULL(gRightCarrier));
     if (lirGLeft == zc::none || lirGRight == zc::none) { return zc::none; }
-    guardOp = lirComparisonOpFor(guardCmp.op);
+    guardOp = lirComparisonOpFor(guardCmp, semanticTypes);
     guardLeft = zc::mv(lirGLeft);
     guardRight = zc::mv(lirGRight);
     // Conjunction: conjTemp = BitAnd(scrutinee, guardTemp).
@@ -6483,7 +6494,7 @@ zc::Maybe<Module> MirToLirLowering::lowerCallModuleWithConditionalCallee(
       auto lirLeft = lirOperandFor(comparison.left, ZC_REQUIRE_NONNULL(leftCarrier));
       auto lirRight = lirOperandFor(comparison.right, ZC_REQUIRE_NONNULL(rightCarrier));
       if (lirLeft == zc::none || lirRight == zc::none) { return zc::none; }
-      equalityOp = lirComparisonOpFor(comparison.op);
+      equalityOp = lirComparisonOpFor(comparison, semanticTypes);
       equalityLeft = zc::mv(lirLeft);
       equalityRight = zc::mv(lirRight);
     }
@@ -6868,9 +6879,10 @@ zc::Maybe<Module> MirToLirLowering::lowerCallModuleWithChainedConditionalCallee(
     auto thenLiteral = lirOperandFor(thenAssign.value.useValue().operand, calleeResultCarrierValue);
     if (thenLiteral == zc::none) { return zc::none; }
 
-    arms.add(ArmData{lirComparisonOpFor(comparison.op), zc::mv(ZC_ASSERT_NONNULL(lirLeft)),
-                     zc::mv(ZC_ASSERT_NONNULL(lirRight)), tempLocal.id.ordinal(), thenOrdinal,
-                     elseOrdinal, zc::mv(ZC_ASSERT_NONNULL(thenLiteral))});
+    arms.add(ArmData{lirComparisonOpFor(comparison, semanticTypes),
+                     zc::mv(ZC_ASSERT_NONNULL(lirLeft)), zc::mv(ZC_ASSERT_NONNULL(lirRight)),
+                     tempLocal.id.ordinal(), thenOrdinal, elseOrdinal,
+                     zc::mv(ZC_ASSERT_NONNULL(thenLiteral))});
   }
 
   // Else block: Assign(result = Use(constant)), Goto(join).
@@ -7417,7 +7429,7 @@ zc::Maybe<Function> lowerScalarBodyCalleeFunction(
             Statement::assign(destinationOrdinal, zc::mv(ZC_REQUIRE_NONNULL(lowered))));
       } else if (assignment.value.kind() == mir::MirRvalueKind::Arithmetic) {
         const auto& arithmetic = assignment.value.arithmeticValue();
-        auto op = lirArithmeticOpFor(arithmetic.op);
+        auto op = lirArithmeticOpFor(arithmetic, semanticTypes);
         if (op == zc::none || arithmetic.resultType != localDecl.type) { return zc::none; }
         auto left = leafOperand(arithmetic.left);
         auto right = leafOperand(arithmetic.right);
@@ -7427,7 +7439,7 @@ zc::Maybe<Function> lowerScalarBodyCalleeFunction(
                                                    zc::mv(ZC_REQUIRE_NONNULL(right))));
       } else if (assignment.value.kind() == mir::MirRvalueKind::Comparison) {
         const auto& comparison = assignment.value.comparisonValue();
-        auto op = lirComparisonOpFor(comparison.op);
+        auto op = lirComparisonOpFor(comparison, semanticTypes);
         if (comparison.resultType != localDecl.type) { return zc::none; }
         auto left = leafOperand(comparison.left);
         auto right = leafOperand(comparison.right);
@@ -7780,7 +7792,7 @@ zc::Maybe<Module> MirToLirLowering::lowerCallThenLocalArithmeticModule(
   }
   const auto& arithmetic = arithmeticAssignment.value.arithmeticValue();
   if (arithmetic.resultType != caller.resultType) { return zc::none; }
-  auto arithmeticOp = lirArithmeticOpFor(arithmetic.op);
+  auto arithmeticOp = lirArithmeticOpFor(arithmetic, semanticTypes);
   if (arithmeticOp == zc::none) { return zc::none; }
   auto left = arithmeticLeaf(arithmetic.left);
   auto right = arithmeticLeaf(arithmetic.right);
@@ -8691,7 +8703,7 @@ zc::Maybe<Module> MirToLirLowering::lowerCallChainModule(
       return zc::none;
     }
     const auto& arithmetic = computeAssign.value.arithmeticValue();
-    auto operation = lirArithmeticOpFor(arithmetic.op);
+    auto operation = lirArithmeticOpFor(arithmetic, semanticTypes);
     if (operation == zc::none || arithmetic.resultType != leaf.resultType) { return zc::none; }
     auto leafLeaf = [&](const mir::MirOperand& operand) -> zc::Maybe<Operand> {
       if (operand.kind() == mir::MirOperandKind::Constant) {
@@ -9200,7 +9212,7 @@ zc::Maybe<Module> MirToLirLowering::lowerReceiverCallModule(
         arithmeticAssignment.initialization == mir::MirInitializationKind::Initialize &&
         arithmeticAssignment.value.kind() == mir::MirRvalueKind::Arithmetic) {
       const auto& arithmetic = arithmeticAssignment.value.arithmeticValue();
-      auto op = lirArithmeticOpFor(arithmetic.op);
+      auto op = lirArithmeticOpFor(arithmetic, semanticTypes);
       auto ordinaryCarrier = integerCarrierFor(callee.locals[1].type, semanticTypes);
       auto left = lirOperandFor(arithmetic.left, ZC_REQUIRE_NONNULL(ordinaryCarrier));
       auto right = lirOperandFor(arithmetic.right, ZC_REQUIRE_NONNULL(ordinaryCarrier));
@@ -9239,7 +9251,7 @@ zc::Maybe<Module> MirToLirLowering::lowerReceiverCallModule(
         fieldAssignment.initialization == mir::MirInitializationKind::Initialize &&
         fieldAssignment.value.kind() == mir::MirRvalueKind::Arithmetic) {
       const auto& arithmetic = fieldAssignment.value.arithmeticValue();
-      auto op = lirArithmeticOpFor(arithmetic.op);
+      auto op = lirArithmeticOpFor(arithmetic, semanticTypes);
       auto isReceiverFieldUse = [&](const mir::MirOperand& operand) -> bool {
         return operand.kind() != mir::MirOperandKind::Constant &&
                operand.place().local() == receiverLocal.id &&
@@ -10143,7 +10155,7 @@ zc::Maybe<Module> MirToLirLowering::lowerReceiverConditionalCallModule(
       return zc::none;
     }
     const auto& comparison = comparisonAssign.value.comparisonValue();
-    comparisonOp = lirComparisonOpFor(comparison.op);
+    comparisonOp = lirComparisonOpFor(comparison, semanticTypes);
     if (comparisonOp == zc::none) { return zc::none; }
     if (comparison.left.kind() == mir::MirOperandKind::Constant ||
         comparison.left.place().local() != ownerLocal.id ||
@@ -13327,7 +13339,7 @@ zc::Maybe<Module> MirToLirLowering::lowerCallInConditionModule(
       calleeArith.resultType != calleeResult.type) {
     return zc::none;
   }
-  auto calleeBitAndOp = lirArithmeticOpFor(calleeArith.op);
+  auto calleeBitAndOp = lirArithmeticOpFor(calleeArith, semanticTypes);
   if (calleeBitAndOp == zc::none) { return zc::none; }
   if (calleeArith.left.kind() == mir::MirOperandKind::Constant ||
       calleeArith.left.place().local() != calleeParam0.id ||
@@ -13641,7 +13653,7 @@ zc::Maybe<Module> MirToLirLowering::lowerGeneralScalarFunction(
             }
             case mir::MirRvalueKind::Arithmetic: {
               const auto& arithmetic = assignment.value.arithmeticValue();
-              auto op = lirArithmeticOpFor(arithmetic.op);
+              auto op = lirArithmeticOpFor(arithmetic, semanticTypes);
               if (op == zc::none) { return zc::none; }
               auto left = operandFor(arithmetic.left);
               auto right = operandFor(arithmetic.right);
@@ -13656,9 +13668,9 @@ zc::Maybe<Module> MirToLirLowering::lowerGeneralScalarFunction(
               auto left = operandFor(comparison.left);
               auto right = operandFor(comparison.right);
               if (left == zc::none || right == zc::none) { return zc::none; }
-              statements.add(Statement::compare(destination, lirComparisonOpFor(comparison.op),
-                                                zc::mv(ZC_REQUIRE_NONNULL(left)),
-                                                zc::mv(ZC_REQUIRE_NONNULL(right))));
+              statements.add(Statement::compare(
+                  destination, lirComparisonOpFor(comparison, semanticTypes),
+                  zc::mv(ZC_REQUIRE_NONNULL(left)), zc::mv(ZC_REQUIRE_NONNULL(right))));
               break;
             }
             default:
@@ -13852,7 +13864,7 @@ zc::Maybe<Module> MirToLirLowering::lowerCallModuleWithArithmeticCallee(
     return zc::none;
   }
   const auto& arithmetic = computeAssign.value.arithmeticValue();
-  auto op = lirArithmeticOpFor(arithmetic.op);
+  auto op = lirArithmeticOpFor(arithmetic, semanticTypes);
   if (op == zc::none || arithmetic.resultType != callee.resultType) { return zc::none; }
   // Both operands are leaves: one of the callee's parameters or a constant of
   // the callee's carrier. A projected place or a result/local read is outside

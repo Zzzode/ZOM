@@ -1,0 +1,16 @@
+[package]
+name = "unsigned_integer_ops_consumer"
+version = "0.1.0"
+edition = "2026"
+
+[[bin]]
+name = "unsigned_compare"
+path = "src/compare.zom"
+
+[[bin]]
+name = "unsigned_division"
+path = "src/division.zom"
+
+[[bin]]
+name = "unsigned_remainder"
+path = "src/remainder.zom"
