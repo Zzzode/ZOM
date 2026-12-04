@@ -148,7 +148,7 @@ def source_files() -> dict[Path, str]:
             child_directories[:] = [
                 name
                 for name in child_directories
-                if name not in {".antlr_build", "Output", "Testing", "__pycache__", "vendor"}
+                if name not in {".antlr_build", "Output", "Testing", "__pycache__"}
             ]
             for name in names:
                 path = Path(directory) / name

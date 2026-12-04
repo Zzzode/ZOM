@@ -19,3 +19,6 @@ set(HIR_SRC
 )
 
 add_library(hir STATIC ${HIR_SRC})
+add_library(hir_node_id INTERFACE)
+target_link_libraries(hir_node_id INTERFACE zc)
+target_link_libraries(hir PUBLIC checker driver_interface ir PRIVATE surface_admission)

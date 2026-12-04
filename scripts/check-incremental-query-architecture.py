@@ -21,6 +21,7 @@ COMPILER_CMAKE = COMPILER_ROOT / "CMakeLists.txt"
 QUERY_CMAKE = QUERY_ROOT / "CMakeLists.txt"
 QUERY_DATABASE_HEADER = QUERY_ROOT / "query-database.h"
 QUERY_DATABASE_SOURCE = QUERY_ROOT / "query-database.cc"
+QUERY_SHA256_INCLUDE = '#include "compiler/identity/crypto/sha256.h"'
 DRIVER_SESSION = COMPILER_ROOT / "driver/session/compiler-session.cc"
 DRIVER_TOPOLOGY_ADAPTER = COMPILER_ROOT / "driver/query/binding/incremental-binding-query-adapter.cc"
 DRIVER_AUTHORITY_QUERY = COMPILER_ROOT / "driver/query/binding/active-definition-authority-query.cc"
@@ -138,16 +139,14 @@ def source_files() -> dict[Path, str]:
         absolute = ROOT / path
         if absolute.exists():
             files[path] = absolute.read_text(encoding="utf-8")
-    for directory, child_directories, names in os.walk(ROOT / COMPILER_ROOT):
-        child_directories[:] = [name for name in child_directories if name != "vendor"]
+    for directory, _, names in os.walk(ROOT / COMPILER_ROOT):
         for name in names:
             path = Path(directory) / name
             if path.suffix not in {".cc", ".h"} and name != "CMakeLists.txt":
                 continue
             files[relative(path)] = path.read_text(encoding="utf-8")
     for subsystem in PRODUCT_SUBSYSTEMS:
-        for directory, child_directories, names in os.walk(ROOT / subsystem):
-            child_directories[:] = [name for name in child_directories if name != "vendor"]
+        for directory, _, names in os.walk(ROOT / subsystem):
             for name in names:
                 path = Path(directory) / name
                 if path.suffix not in {".cc", ".h"} or path.is_relative_to(ROOT / COMPILER_ROOT):
@@ -250,6 +249,9 @@ def query_sources(files: dict[Path, str]) -> list[tuple[Path, str]]:
 
 def check_query_leaf(files: dict[Path, str], errors: list[str]) -> None:
     for path, text in query_sources(files):
+        if path == QUERY_DATABASE_SOURCE:
+            # The digest header belongs to the dependency-minimal compiler_sha256 target.
+            text = text.replace(QUERY_SHA256_INCLUDE, "", 1)
         for include in QUERY_FORBIDDEN_INCLUDES:
             if include in text:
                 errors.append(f"{path}: query runtime includes forbidden semantic path {include}")
@@ -1184,6 +1186,22 @@ def self_test() -> list[str]:
         '#include "compiler/driver/session/compiler-session.h"\n'
     )
     expect_failure(mutation, "forbidden semantic path", failures)
+
+    mutation = dict(base)
+    mutation[QUERY_DATABASE_SOURCE] += '\n#include "compiler/identity/brand.h"\n'
+    expect_failure(
+        mutation,
+        f"{QUERY_DATABASE_SOURCE}: query runtime includes forbidden semantic path compiler/identity/",
+        failures,
+    )
+
+    mutation = dict(base)
+    mutation[QUERY_DATABASE_HEADER] += f"\n{QUERY_SHA256_INCLUDE}\n"
+    expect_failure(
+        mutation,
+        f"{QUERY_DATABASE_HEADER}: query runtime includes forbidden semantic path compiler/identity/",
+        failures,
+    )
 
     mutation = dict(base)
     mutation[Path("utils/escaped-semantic-context.cc")] = (

@@ -7,6 +7,7 @@
 
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
+#include "query-descriptor-inventory.generated.h"
 
 namespace zomlang::compiler::driver::incremental_binding_query {
 namespace {

@@ -9,6 +9,7 @@
 #include "compiler/diagnostics/core/diagnostic-info.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
+#include "zc/core/debug.h"
 
 namespace zomlang::compiler::binder {
 

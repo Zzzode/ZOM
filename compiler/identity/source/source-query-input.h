@@ -11,10 +11,6 @@
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 
-namespace zomlang::compiler::driver::package {
-class VerifiedPackageCompilationRequest;
-}
-
 namespace zomlang::compiler::identity {
 class ImmutableSourceSnapshot;
 class SourceFileKey;
@@ -70,8 +66,6 @@ public:
   CanonicalCompilationOptions& operator=(CanonicalCompilationOptions&&) noexcept = default;
   ZC_DISALLOW_COPY(CanonicalCompilationOptions);
 
-  ZC_NODISCARD static zc::Maybe<CanonicalCompilationOptions> fromVerified(
-      const driver::package::VerifiedPackageCompilationRequest& request);
   ZC_NODISCARD static zc::Maybe<CanonicalCompilationOptions> fromCanonicalSelections(
       zc::Array<uint8_t>&& hostTarget, zc::Array<uint8_t>&& target, bool useUnicode,
       bool allowDollarIdentifiers, bool supportRegexLiterals);

@@ -1,7 +1,29 @@
-add_ztest_unit_tests_from_directory(
-  ${CMAKE_CURRENT_SOURCE_DIR}
-  LIBRARIES frontend
-)
+add_ztest_unit_test(
+  diagnostics-ir-capability-failure-projector-test diagnostics/ir-capability-failure-projector-test.cc
+  LIBRARIES ir)
+add_ztest_unit_test(diagnostics-ir-failure-test diagnostics/ir-failure-test.cc LIBRARIES ir)
+add_ztest_unit_test(instance-identity-test instance-identity-test.cc LIBRARIES ir)
+add_ztest_unit_test(
+  layout-error-union-layout-oracle-test layout/error-union-layout-oracle-test.cc
+  LIBRARIES ir)
+add_ztest_unit_test(link-invoke-linker-test link/invoke-linker-test.cc LIBRARIES ir)
+add_ztest_unit_test(link-link-plan-codec-oracle-test link/link-plan-codec-oracle-test.cc LIBRARIES ir)
+add_ztest_unit_test(
+  publication-executable-inspector-test publication/executable-inspector-test.cc
+  LIBRARIES ir)
+add_ztest_unit_test(
+  publication-executable-manifest-codec-oracle-test publication/executable-manifest-codec-oracle-test.cc
+  LIBRARIES ir)
+add_ztest_unit_test(
+  publication-executable-publication-test publication/executable-publication-test.cc
+  LIBRARIES ir)
+add_ztest_unit_test(
+  target-host-execution-profile-test target/host-execution-profile-test.cc
+  LIBRARIES ir)
+add_ztest_unit_test(
+  target-target-registry-test target/target-registry-test.cc
+  LIBRARIES target_registry)
+add_ztest_unit_test(target-toolchain-discovery-test target/toolchain-discovery-test.cc LIBRARIES ir)
 
 # RFC 0043 D3b/D4: the invoke-linker test execs the linker driver by a snapshot
 # file descriptor (execveat AT_EMPTY_PATH), which cannot run a `#!` script, so the

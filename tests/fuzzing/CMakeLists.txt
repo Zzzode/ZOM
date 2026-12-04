@@ -31,11 +31,11 @@ option(ZOM_ENABLE_FUZZING "Build libFuzzer targets for the compiler" OFF)
 if(ZOM_ENABLE_FUZZING)
   # Lexer fuzzer
   add_executable(zom-lexer-fuzzer lexer-fuzzer.cc)
-  target_link_libraries(zom-lexer-fuzzer PRIVATE frontend)
-  target_include_directories(zom-lexer-fuzzer PRIVATE ${CMAKE_SOURCE_DIR})
+  target_link_libraries(zom-lexer-fuzzer PRIVATE lexer)
+  target_include_directories(zom-lexer-fuzzer PRIVATE ${INCLUDE_DIRS})
 
   # Parser fuzzer
   add_executable(zom-parser-fuzzer parser-fuzzer.cc)
-  target_link_libraries(zom-parser-fuzzer PRIVATE frontend)
-  target_include_directories(zom-parser-fuzzer PRIVATE ${CMAKE_SOURCE_DIR})
+  target_link_libraries(zom-parser-fuzzer PRIVATE parser)
+  target_include_directories(zom-parser-fuzzer PRIVATE ${INCLUDE_DIRS})
 endif()

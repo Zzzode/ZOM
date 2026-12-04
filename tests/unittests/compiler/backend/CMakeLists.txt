@@ -7,6 +7,6 @@ if(ZOM_ENABLE_LLVM_BACKEND)
   add_ztest_unit_test(
     llvm-translation-test
     ${CMAKE_CURRENT_SOURCE_DIR}/llvm-translation-test.cc
-    LIBRARIES frontend backend_llvm
+    LIBRARIES backend_llvm
   )
 endif()

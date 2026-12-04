@@ -7,8 +7,9 @@
 
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/binder/metadata/definition-inventory.h"
-#include "compiler/binder/stable/stable-binding-codec.h"
 #include "compiler/binder/stable/candidate/verifier.h"
+#include "compiler/binder/stable/stable-binding-codec.h"
+#include "zc/core/debug.h"
 
 namespace zomlang::compiler::binder {
 namespace {

@@ -5,11 +5,12 @@
 
 #include "compiler/driver/query/module-graph/incremental-module-resolution-query.h"
 
+#include "compiler/identity/canonical/canonical-decoder.h"
+#include "compiler/identity/canonical/canonical-encoder.h"
+#include "query-descriptor-inventory.generated.h"
 #include "zc/core/debug.h"
 #include "zc/core/encoding.h"
 #include "zc/core/map.h"
-#include "compiler/identity/canonical/canonical-decoder.h"
-#include "compiler/identity/canonical/canonical-encoder.h"
 
 namespace zomlang::compiler::driver::incremental_module_resolution_query {
 namespace {
@@ -672,9 +673,7 @@ zc::Maybe<ResolveModuleRequest::Key> ResolveModuleRequest::decodeKey(
     zc::ArrayPtr<const uint8_t> bytes) {
   return identity::ModuleResolutionKey::decodeCanonical(bytes);
 }
-zc::Array<uint8_t> ResolveModuleRequest::encodeValue(const Value& value) {
-  return value.encode();
-}
+zc::Array<uint8_t> ResolveModuleRequest::encodeValue(const Value& value) { return value.encode(); }
 zc::Maybe<ResolveModuleRequest::Value> ResolveModuleRequest::decodeValue(
     zc::ArrayPtr<const uint8_t> bytes) {
   return identity::ModuleResolutionCandidates::decodeCanonical(bytes);
@@ -689,7 +688,7 @@ query::TypedQueryResult<ResolveModuleRequest::Value> ResolveModuleRequest::provi
   return query::TypedQueryResult<Value>::value(zc::mv(ZC_ASSERT_NONNULL(candidates)));
 }
 bool ResolveModuleRequest::verify(query::QueryContext& context, const Key& key,
-                                       const query::TypedQueryResult<Value>& result) {
+                                  const query::TypedQueryResult<Value>& result) {
   if (result.isRuntimeFailure() || result.kind() != query::QueryValueKind::Value) { return false; }
   auto expected = verifierCandidates(context, key);
   return expected != zc::none &&

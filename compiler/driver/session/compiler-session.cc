@@ -76,6 +76,7 @@
 #include "compiler/ownership/overlay/ownership-proof-validation.h"
 #include "compiler/parser/query/parse-source-query.h"
 #include "compiler/source/manager.h"
+#include "query-descriptor-inventory.generated.h"
 #include "zc/core/encoding.h"
 #include "zc/core/filesystem.h"
 #include "zc/core/map.h"
@@ -814,7 +815,7 @@ struct CompilerSession::Impl {
     zc::Maybe<incremental::PackageRootSetKey> packageRoots;
     zc::Maybe<incremental::CanonicalPackageGraph> packageGraphInput;
     ZC_IF_SOME(request, packageRequest) {
-      compilationOptions = source_query::CanonicalCompilationOptions::fromVerified(request);
+      compilationOptions = module_graph_query::canonicalCompilationOptions(request);
       packageRoots = incremental::PackageRootSetKey::fromVerified(request);
     }
     ZC_IF_SOME(resolution, packageGraph) {
@@ -1709,7 +1710,7 @@ struct CompilerSession::Impl {
     zc::Maybe<incremental_binding_query::PackageRootSetKey> packageRootSet;
     zc::Maybe<incremental_binding_query::CanonicalPackageGraph> canonicalPackageGraph;
     ZC_IF_SOME(request, packageRequest) {
-      canonicalOptions = source_query::CanonicalCompilationOptions::fromVerified(request);
+      canonicalOptions = module_graph_query::canonicalCompilationOptions(request);
       packageRootSet = incremental_binding_query::PackageRootSetKey::fromVerified(request);
     }
     ZC_IF_SOME(resolution, packageGraph) {
@@ -2598,7 +2599,7 @@ bool CompilerSession::parseSources() {
               zc::heapArray(impl->sourceManager->getEntireTextForBuffer(entry.value)));
           zc::Maybe<source_query::CanonicalSourceSnapshot> canonicalSource;
           ZC_IF_SOME(request, impl->packageRequest) {
-            compilationOptions = source_query::CanonicalCompilationOptions::fromVerified(request);
+            compilationOptions = module_graph_query::canonicalCompilationOptions(request);
           }
           ZC_IF_SOME(snapshot, sourceSnapshot) {
             canonicalSource = source_query::CanonicalSourceSnapshot::fromVerified(snapshot);

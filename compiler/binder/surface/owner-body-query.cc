@@ -17,6 +17,7 @@
 #include "compiler/ast/generated/node-schema.h"
 #include "compiler/binder/stable/stable-binding-codec.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
+#include "zc/core/debug.h"
 #include "zc/core/vector.h"
 
 namespace zomlang::compiler::binder {

@@ -5,16 +5,17 @@
 
 #include "compiler/driver/query/binding/named-item-query.h"
 
-#include "zc/core/debug.h"
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/binder/metadata/definition-inventory.h"
 #include "compiler/binder/stable/stable-binding-codec.h"
 #include "compiler/binder/stable/stable-binding-diagnostic-fact.h"
 #include "compiler/driver/query/binding/active-definition-authority-query.h"
-#include "compiler/driver/query/module-graph/module-graph-query-input.h"
 #include "compiler/driver/query/binding/named-identity-inventory-query.h"
+#include "compiler/driver/query/module-graph/module-graph-query-input.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/parser/query/parse-source-query.h"
+#include "query-descriptor-inventory.generated.h"
+#include "zc/core/debug.h"
 
 namespace zomlang::compiler::driver::incremental_binding_query {
 namespace {
@@ -235,8 +236,8 @@ zc::Maybe<ast::NodeId> verifierModuleNode(const ast::Tree& tree,
 template <typename Context>
 query::TypedQueryResult<LoadedNamedItemSource> providerSource(Context& context,
                                                               const RecoveredAuthority& authority) {
-  auto selected = context.template get<module_graph_query::SelectedModuleSource>(
-      authority.record.module());
+  auto selected =
+      context.template get<module_graph_query::SelectedModuleSource>(authority.record.module());
   if (selected.isRuntimeFailure()) {
     if (selected.runtimeFailure() == query::QueryRuntimeFailure::MissingInput) {
       return query::TypedQueryResult<LoadedNamedItemSource>::semanticFailure(
@@ -289,8 +290,8 @@ query::TypedQueryResult<LoadedNamedItemSource> providerSource(Context& context,
 template <typename Context>
 query::TypedQueryResult<LoadedNamedItemSource> verifierSource(Context& context,
                                                               const RecoveredAuthority& authority) {
-  auto selected = context.template get<module_graph_query::SelectedModuleSource>(
-      authority.record.module());
+  auto selected =
+      context.template get<module_graph_query::SelectedModuleSource>(authority.record.module());
   if (selected.isRuntimeFailure()) {
     if (selected.runtimeFailure() == query::QueryRuntimeFailure::MissingInput) {
       return query::TypedQueryResult<LoadedNamedItemSource>::semanticFailure(

@@ -5,10 +5,11 @@
 
 #include "compiler/driver/query/binding/active-definition-authority-query.h"
 
-#include "zc/core/debug.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/identity/crypto/sha256.h"
+#include "query-descriptor-inventory.generated.h"
+#include "zc/core/debug.h"
 
 namespace zomlang::compiler::driver::incremental_binding_query {
 namespace {

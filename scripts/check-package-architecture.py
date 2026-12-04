@@ -23,7 +23,9 @@ REQUEST_SOURCE = Path(
 )
 DRIVER_CMAKE = Path("compiler/driver/CMakeLists.txt")
 PACKAGE_CMAKE = Path("compiler/driver/package/CMakeLists.txt")
-VENDOR_CMAKE = Path("compiler/driver/package/vendor/CMakeLists.txt")
+ROOT_CMAKE = Path("CMakeLists.txt")
+THIRDPARTY_CMAKE = Path("thirdparty/CMakeLists.txt")
+LSP_CMAKE = Path("compiler/lsp/CMakeLists.txt")
 OPTIONS_CMAKE = Path("cmake/utils/options.cmake")
 SANDBOX_TEST_CMAKE = Path(
     "tests/unittests/compiler/driver/CMakeLists.txt"
@@ -58,7 +60,9 @@ REQUIRED_FILES = (
     REQUEST_SOURCE,
     DRIVER_CMAKE,
     PACKAGE_CMAKE,
-    VENDOR_CMAKE,
+    ROOT_CMAKE,
+    THIRDPARTY_CMAKE,
+    LSP_CMAKE,
     OPTIONS_CMAKE,
     SANDBOX_TEST_CMAKE,
     CI_WORKFLOW,
@@ -90,6 +94,13 @@ SYSTEM_DISCOVERY = re.compile(
     r"check_include_file|check_library_exists)\s*\(",
     re.IGNORECASE,
 )
+VENDOR_LINK_OWNERS = {
+    "zom_vendor_archive": (PACKAGE_CMAKE, "driver_package"),
+    "zom_vendor_sodium": (PACKAGE_CMAKE, "driver_package"),
+    "zom_vendor_tomlplusplus": (PACKAGE_CMAKE, "driver_package"),
+    "zom_vendor_zstd": (PACKAGE_CMAKE, "driver_package"),
+    "yyjson": (LSP_CMAKE, "lsp"),
+}
 
 
 def production_sources() -> dict[Path, str]:
@@ -101,9 +112,6 @@ def production_sources() -> dict[Path, str]:
         ROOT / name
         for name in ("compiler", "runtime", "tools", "tests", "utils")
     ]
-    vendor_root = (
-        ROOT / "compiler" / "driver" / "package" / "vendor"
-    )
     excluded_directory_names = {".antlr_build", "Output", "Testing", "__pycache__"}
     for product_root in product_roots:
         for directory, child_directories, filenames in os.walk(product_root):
@@ -112,14 +120,15 @@ def production_sources() -> dict[Path, str]:
                 child
                 for child in child_directories
                 if child not in excluded_directory_names
-                and directory_path / child != vendor_root
             ]
             for filename in filenames:
                 path = directory_path / filename
-                if path.suffix not in {".h", ".cc"}:
+                if filename != "CMakeLists.txt" and path.suffix not in {".h", ".cc"}:
                     continue
                 relative = path.relative_to(ROOT)
                 files.setdefault(relative, path.read_text(encoding="utf-8"))
+    for path in (ROOT / "libraries").rglob("CMakeLists.txt"):
+        files[path.relative_to(ROOT)] = path.read_text(encoding="utf-8")
     return files
 
 
@@ -292,53 +301,52 @@ def check_package_only_cli(files: dict[Path, str], errors: list[str]) -> None:
 def check_vendored_only_dependencies(files: dict[Path, str], errors: list[str]) -> None:
     require_markers(
         files,
-        DRIVER_CMAKE,
-        (
-            "add_subdirectory(package/vendor)",
-            "check-vendored-dependencies",
-            "zom_vendor_archive",
-            "zom_vendor_sodium",
-            "zom_vendor_zstd",
-        ),
-        "vendored dependency",
+        ROOT_CMAKE,
+        ("add_subdirectory(thirdparty)",),
+        "third-party entry point",
         errors,
     )
     require_markers(
         files,
-        PACKAGE_CMAKE,
+        THIRDPARTY_CMAKE,
         (
-            "PUBLIC zom_vendor_archive",
-            "zom_vendor_sodium",
-            "zom_vendor_tomlplusplus",
-            "zom_vendor_zstd",
+            "add_subdirectory(libarchive)",
+            "add_subdirectory(libsodium)",
+            "add_subdirectory(tomlplusplus)",
+            "add_subdirectory(yyjson)",
+            "add_subdirectory(zstd)",
         ),
-        "vendored link closure",
+        "third-party build registration",
         errors,
     )
-    require_markers(
-        files,
-        VENDOR_CMAKE,
-        (
-            "add_library(zom_vendor_tomlplusplus INTERFACE)",
-            "add_library(zom_vendor_archive STATIC",
-            "archive_read_support_filter_none.c",
-            "archive_read_support_format_tar.c",
-            "add_library(zom_vendor_zstd STATIC",
-            "add_library(zom_vendor_sodium STATIC",
-        ),
-        "direct vendor source inventory",
-        errors,
-    )
-    for path in (DRIVER_CMAKE, PACKAGE_CMAKE, VENDOR_CMAKE):
-        text = re.sub(r"(?m)^\s*#.*$", "", files.get(path, ""))
-        if SYSTEM_DISCOVERY.search(text):
+
+    admitted = set()
+    for path, raw_text in files.items():
+        if path.name != "CMakeLists.txt":
+            continue
+        text = re.sub(r"(?m)#.*$", "", raw_text)
+        if path in (DRIVER_CMAKE, PACKAGE_CMAKE) and SYSTEM_DISCOVERY.search(text):
             errors.append(f"{path}: system dependency discovery is forbidden")
-    if re.search(
-        r"\badd_subdirectory\s*\(", files.get(VENDOR_CMAKE, ""), re.IGNORECASE
-    ):
-        errors.append(
-            f"{VENDOR_CMAKE}: upstream dependency build systems are forbidden"
-        )
+        for link in re.finditer(
+            r"\btarget_link_libraries\s*\(\s*(\S+)\s+([^)]*)\)", text, re.IGNORECASE
+        ):
+            target = link[1]
+            visibility = ""
+            for dependency in link[2].split():
+                if dependency in {"PRIVATE", "PUBLIC", "INTERFACE"}:
+                    visibility = dependency
+                    continue
+                dependency = dependency.strip('"')
+                if dependency not in VENDOR_LINK_OWNERS:
+                    continue
+                owner_path, owner_target = VENDOR_LINK_OWNERS[dependency]
+                if path == owner_path and target == owner_target and visibility == "PRIVATE":
+                    admitted.add(dependency)
+                else:
+                    errors.append(f"{path}: {dependency} must link PRIVATE to {owner_target} only")
+    for dependency in sorted(VENDOR_LINK_OWNERS.keys() - admitted):
+        path, target = VENDOR_LINK_OWNERS[dependency]
+        errors.append(f"{path}: missing {target} PRIVATE dependency {dependency}")
 
 
 def check_linux_privileged_gate(files: dict[Path, str], errors: list[str]) -> None:
@@ -762,8 +770,18 @@ def run_self_test() -> int:
         ),
         (
             "system Zstandard discovery",
-            append_text(VENDOR_CMAKE, "\nfind_package(ZSTD REQUIRED)\n"),
+            append_text(PACKAGE_CMAKE, "\nfind_package(ZSTD REQUIRED)\n"),
             "system dependency discovery is forbidden",
+        ),
+        (
+            "package dependency is public",
+            replace_marker(PACKAGE_CMAKE, "PRIVATE zom_vendor_archive", "PUBLIC zom_vendor_archive"),
+            "zom_vendor_archive must link PRIVATE to driver_package only",
+        ),
+        (
+            "yyjson linked outside LSP",
+            append_text(DRIVER_CMAKE, "\ntarget_link_libraries(driver PRIVATE yyjson)\n"),
+            "yyjson must link PRIVATE to lsp only",
         ),
         (
             "privileged CTest registration removed",

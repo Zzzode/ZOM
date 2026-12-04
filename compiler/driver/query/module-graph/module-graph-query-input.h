@@ -34,6 +34,9 @@ class VerifiedPackageCompilationRequest;
 
 namespace zomlang::compiler::driver::module_graph_query {
 
+ZC_NODISCARD zc::Maybe<identity::source_query::CanonicalCompilationOptions>
+canonicalCompilationOptions(const package::VerifiedPackageCompilationRequest& request);
+
 class ModuleGraphInputTransactionVerifier;
 
 /// \brief One canonical input key and its exact canonical value.

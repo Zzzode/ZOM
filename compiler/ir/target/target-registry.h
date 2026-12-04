@@ -16,9 +16,9 @@
 
 #include <cstdint>
 
-#include "compiler/driver/package/package-compilation-request.h"
 #include "compiler/identity/crypto/sha256.h"
 #include "compiler/identity/key/crate-key.h"
+#include "compiler/ir/target/registered-target-selection.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/one-of.h"

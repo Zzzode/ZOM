@@ -1,9 +1,5 @@
-add_ztest_unit_tests_from_directory(
-  ${CMAKE_CURRENT_SOURCE_DIR}
-  LIBRARIES frontend
-  SHARD_OVERRIDES
-    hir-module-test.cc:8
-)
+add_ztest_unit_test(hir-module-test hir-module-test.cc LIBRARIES driver SHARDS 8)
+add_ztest_unit_test(loop-context-test loop-context-test.cc LIBRARIES hir)
 
 # The suite drives every case through a real CompilerSession under ASan; it is
 # split into eight shards at configure time so cases run concurrently with the

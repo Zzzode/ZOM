@@ -1,12 +1,7 @@
-set(DRIVER_SRC
-  session/compiler-session.cc
-  diagnostics/module-interface-diagnostic-projector.cc
-  graph/crate-graph.cc
+add_subdirectory(package)
+
+add_library(driver_module_graph STATIC
   graph/module-discovery.cc
-  interface/borrow-evidence.cc
-  interface/coherence-builder.cc
-  interface/imported-signature-view-projector.cc
-  interface/module-interface.cc
   query/binding/active-definition-authority-query.cc
   query/binding/active-definition-authority-session.cc
   query/binding/active-identity-membership-query.cc
@@ -21,26 +16,18 @@ set(DRIVER_SRC
   query/module-graph/module-dependency-provenance-query.cc
   query/module-graph/module-graph-query.cc
   query/module-graph/module-graph-query-input.cc
-  core/diagnostic-projector.cc
-  core/marker-authority.cc)
+  query/module-graph/module-skeleton-query.cc)
+target_link_libraries(driver_module_graph PUBLIC binder core_distribution driver_package)
 
-enable_language(C)
-add_subdirectory(package/vendor)
+add_library(driver_interface STATIC
+  diagnostics/module-interface-diagnostic-projector.cc
+  interface/borrow-evidence.cc
+  interface/coherence-builder.cc
+  interface/imported-signature-view-projector.cc
+  interface/module-interface.cc)
+target_link_libraries(driver_interface PUBLIC checker ir PRIVATE surface_admission)
 
-add_custom_target(
-  check-vendored-dependencies
-  COMMAND "${Python3_EXECUTABLE}"
-          ${CMAKE_SOURCE_DIR}/tests/tools/check-vendored-dependencies.py
-          --check
-  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-  COMMENT "Checking RFC 0012 vendored dependency inventory"
-  VERBATIM)
-
-add_library(driver STATIC ${DRIVER_SRC})
-add_dependencies(
-  driver
-  check-vendored-dependencies
-  zom_vendor_archive
-  zom_vendor_sodium
-  zom_vendor_zstd)
-add_subdirectory(package)
+add_library(driver STATIC
+  session/compiler-session.cc
+  core/diagnostic-projector.cc)
+target_link_libraries(driver PUBLIC mono PRIVATE driver_package trace)

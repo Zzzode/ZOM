@@ -22,6 +22,7 @@
 #include "compiler/identity/source/source-snapshot.h"
 #include "compiler/parser/query/parse-source-query.h"
 #include "compiler/source/core-distribution.h"
+#include "query-descriptor-inventory.generated.h"
 #include "zc/core/string.h"
 
 namespace zomlang::compiler {
@@ -7904,24 +7905,21 @@ zc::Maybe<binder::MaterializedClosureDefinitionEntry> materializeClosureDefiniti
   const auto handle = interned.get<identity::DefId>();
   const auto reverse = interners.definition(handle);
   if (reverse == zc::none || !handle.belongsTo(context) ||
-      ZC_ASSERT_NONNULL(reverse).handle() != handle ||
-      ZC_ASSERT_NONNULL(reverse).key() != key ||
+      ZC_ASSERT_NONNULL(reverse).handle() != handle || ZC_ASSERT_NONNULL(reverse).key() != key ||
       ZC_ASSERT_NONNULL(reverse).record().encode().asPtr() !=
           ZC_ASSERT_NONNULL(record).encode().asPtr()) {
     return zc::none;
   }
-  return binder::MaterializedClosureDefinitionEntry{
-      materialized.node,
-      materialized.site.clone(),
-      handle,
-      key.clone(),
-      zc::mv(ZC_ASSERT_NONNULL(record)),
-      fact.closure().clone(),
-      materialized.source.clone()};
+  return binder::MaterializedClosureDefinitionEntry{materialized.node,
+                                                    materialized.site.clone(),
+                                                    handle,
+                                                    key.clone(),
+                                                    zc::mv(ZC_ASSERT_NONNULL(record)),
+                                                    fact.closure().clone(),
+                                                    materialized.source.clone()};
 }
 
-zc::Maybe<zc::Vector<binder::MaterializedClosureDefinitionEntry>>
-materializeClosureDefinitions(
+zc::Maybe<zc::Vector<binder::MaterializedClosureDefinitionEntry>> materializeClosureDefinitions(
     const MaterializedModuleSkeleton& skeleton, identity::IdentityInternerSet& interners,
     zc::ArrayPtr<const VerifiedBoundModule::OwnerBodyLease> ownerBodies) {
   zc::Vector<binder::MaterializedClosureDefinitionEntry> result;
@@ -7937,8 +7935,8 @@ materializeClosureDefinitions(
         }
       }
       if (materialized == zc::none) { return zc::none; }
-      auto entry = materializeClosureDefinition(
-          skeleton, interners, closure, ZC_ASSERT_NONNULL(materialized));
+      auto entry = materializeClosureDefinition(skeleton, interners, closure,
+                                                ZC_ASSERT_NONNULL(materialized));
       if (entry == zc::none) { return zc::none; }
       result.add(zc::mv(ZC_ASSERT_NONNULL(entry)));
     }
@@ -7980,14 +7978,10 @@ VerifiedBoundModule::~VerifiedBoundModule() noexcept(false) = default;
 VerifiedBoundModule::VerifiedBoundModule(VerifiedBoundModule&&) noexcept = default;
 VerifiedBoundModule& VerifiedBoundModule::operator=(VerifiedBoundModule&&) noexcept = default;
 
-zc::Maybe<VerifiedBoundModule> VerifiedBoundModule::from(GraphLease&& graph,
-                                                         SkeletonLease&& skeleton,
-                                                         identity::SourceFileKey&& source,
-                                                         ParsedSourceLease&& parsedSource,
-                                                         zc::Vector<OwnerBodyLease>&& ownerBodies,
-                                                         zc::Vector<
-                                                             binder::MaterializedClosureDefinitionEntry>&&
-                                                             closureDefinitions) {
+zc::Maybe<VerifiedBoundModule> VerifiedBoundModule::from(
+    GraphLease&& graph, SkeletonLease&& skeleton, identity::SourceFileKey&& source,
+    ParsedSourceLease&& parsedSource, zc::Vector<OwnerBodyLease>&& ownerBodies,
+    zc::Vector<binder::MaterializedClosureDefinitionEntry>&& closureDefinitions) {
   if (graph.revision() != graph.capability().revision() ||
       skeleton.revision() != skeleton.capability().revision() ||
       !validBoundModuleLeaseLineage(graph.capability(), skeleton.capability(), source, parsedSource,
@@ -8298,8 +8292,7 @@ query::CapabilityProviderResult<VerifyBoundModule> VerifyBoundModule::provide(
   auto resources =
       context.template semanticContextResources<ModuleGraphIdentityMaterializationResources>();
   if (resources == zc::none ||
-      ZC_ASSERT_NONNULL(resources).semanticContext() !=
-          skeleton.lease().capability().context()) {
+      ZC_ASSERT_NONNULL(resources).semanticContext() != skeleton.lease().capability().context()) {
     return BoundModuleProviderResult::runtimeRejected(
         query::QueryRuntimeFailure::InvariantViolation);
   }
@@ -8310,10 +8303,10 @@ query::CapabilityProviderResult<VerifyBoundModule> VerifyBoundModule::provide(
     return BoundModuleProviderResult::runtimeRejected(
         query::QueryRuntimeFailure::InvariantViolation);
   }
-  auto candidate = VerifiedBoundModule::from(zc::mv(graph).takeLease(),
-                                             zc::mv(skeleton).takeLease(), zc::mv(selectedSource),
-                                             zc::mv(parsed).takeLease(), zc::mv(ownerBodies),
-                                             zc::mv(ZC_ASSERT_NONNULL(closureDefinitions)));
+  auto candidate =
+      VerifiedBoundModule::from(zc::mv(graph).takeLease(), zc::mv(skeleton).takeLease(),
+                                zc::mv(selectedSource), zc::mv(parsed).takeLease(),
+                                zc::mv(ownerBodies), zc::mv(ZC_ASSERT_NONNULL(closureDefinitions)));
   if (candidate == zc::none) {
     return BoundModuleProviderResult::runtimeRejected(
         query::QueryRuntimeFailure::InvariantViolation);
@@ -8373,9 +8366,8 @@ zc::Maybe<zc::Array<uint8_t>> VerifyBoundModule::verify(
   }
   auto verifyResources =
       context.template semanticContextResources<ModuleGraphIdentityMaterializationResources>();
-  if (verifyResources == zc::none ||
-      ZC_ASSERT_NONNULL(verifyResources).semanticContext() !=
-          skeleton.lease().capability().context()) {
+  if (verifyResources == zc::none || ZC_ASSERT_NONNULL(verifyResources).semanticContext() !=
+                                         skeleton.lease().capability().context()) {
     return zc::none;
   }
   auto rederivedClosureDefinitions = materializeClosureDefinitions(
@@ -8388,8 +8380,7 @@ zc::Maybe<zc::Array<uint8_t>> VerifyBoundModule::verify(
           skeleton.lease().capability().materializedGenericParameters(),
           skeleton.lease().capability().materializedCallableParameters(),
           skeleton.lease().capability().materializedImplementations(), ownerLocalBindings.asPtr(),
-          anonymousEntities.asPtr(),
-          ZC_ASSERT_NONNULL(rederivedClosureDefinitions).asPtr())) {
+          anonymousEntities.asPtr(), ZC_ASSERT_NONNULL(rederivedClosureDefinitions).asPtr())) {
     return zc::none;
   }
   auto materializedFacts =

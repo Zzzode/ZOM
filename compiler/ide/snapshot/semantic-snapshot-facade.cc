@@ -28,6 +28,7 @@
 #include "compiler/parser/query/effective-source-query.h"
 #include "compiler/parser/query/parse-source-query.h"
 #include "compiler/source/manager.h"
+#include "query-descriptor-inventory.generated.h"
 #include "zc/core/vector.h"
 
 namespace zomlang::compiler::ide {

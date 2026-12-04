@@ -16,8 +16,9 @@
 
 #include <cstdint>
 
-#include "zc/core/vector.h"
 #include "compiler/binder/stable/stable-binding-codec.h"
+#include "zc/core/debug.h"
+#include "zc/core/vector.h"
 
 namespace zomlang::compiler::binder {
 namespace {

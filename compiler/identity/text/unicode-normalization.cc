@@ -15,6 +15,7 @@
 #include "compiler/identity/text/unicode-normalization.h"
 
 #include "compiler/identity/text/unicode-normalization-data.h"
+#include "zc/core/debug.h"
 #include "zc/core/encoding.h"
 #include "zc/core/vector.h"
 

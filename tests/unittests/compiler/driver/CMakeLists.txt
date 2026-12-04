@@ -1,11 +1,136 @@
-
-add_ztest_unit_tests_from_directory(
-  ${CMAKE_CURRENT_SOURCE_DIR}
-  LIBRARIES frontend
-  SHARD_OVERRIDES
-    compiler-session-package-test.cc:4
-    compiler-session-test.cc:4
-)
+add_ztest_unit_test(
+  core-core-distribution-test core/core-distribution-test.cc
+  LIBRARIES core_distribution)
+add_ztest_unit_test(
+  diagnostics-module-interface-diagnostic-projector-test diagnostics/module-interface-diagnostic-projector-test.cc
+  LIBRARIES driver_interface)
+add_ztest_unit_test(
+  graph-module-discovery-test graph/module-discovery-test.cc
+  LIBRARIES driver_module_graph)
+add_ztest_unit_test(interface-borrow-evidence-test interface/borrow-evidence-test.cc LIBRARIES driver)
+add_ztest_unit_test(
+  interface-module-interface-test interface/module-interface-test.cc
+  LIBRARIES driver_interface)
+add_ztest_unit_test(
+  package-archive-reader-test package/archive-reader-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(
+  package-build-script-execution-key-test package/build-script-execution-key-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(
+  package-build-script-plan-test package/build-script-plan-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(
+  package-build-script-runtime-test package/build-script-runtime-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(
+  package-dependency-manifest-test package/dependency-manifest-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(
+  package-feature-resolver-test package/feature-resolver-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(
+  package-linux-native-sandbox-test package/linux-native-sandbox-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(
+  package-linux-sandbox-policy-test package/linux-sandbox-policy-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(package-lockfile-test package/lockfile-test.cc LIBRARIES driver_package)
+add_ztest_unit_test(
+  package-manifest-model-test package/manifest-model-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(
+  package-manifest-parser-test package/manifest-parser-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(
+  package-package-compilation-request-test package/package-compilation-request-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(
+  package-package-diagnostic-test package/package-diagnostic-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(
+  package-package-input-installer-test package/package-input-installer-test.cc
+  LIBRARIES driver)
+add_ztest_unit_test(
+  package-package-resolver-test package/package-resolver-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(
+  package-package-resource-clone-test package/package-resource-clone-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(
+  package-semver-constraint-test package/semver-constraint-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(
+  package-sodium-runtime-test package/sodium-runtime-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(
+  package-source-archive-test package/source-archive-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(
+  package-source-inventory-test package/source-inventory-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(package-source-record-test package/source-record-test.cc LIBRARIES driver_package)
+add_ztest_unit_test(
+  package-source-snapshot-test package/source-snapshot-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(package-source-tree-test package/source-tree-test.cc LIBRARIES driver_package)
+add_ztest_unit_test(
+  package-trusted-runtime-elf-test package/trusted-runtime-elf-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(
+  package-trusted-runtime-manifest-test package/trusted-runtime-manifest-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(
+  package-verified-package-inputs-test package/verified-package-inputs-test.cc
+  LIBRARIES driver)
+add_ztest_unit_test(
+  package-workspace-loader-test package/workspace-loader-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(
+  package-workspace-normalizer-test package/workspace-normalizer-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(
+  package-workspace-package-resolver-test package/workspace-package-resolver-test.cc
+  LIBRARIES driver_package)
+add_ztest_unit_test(package-zstd-decoder-test package/zstd-decoder-test.cc LIBRARIES driver_package)
+add_ztest_unit_test(
+  query-binding-active-definition-authority-query-test query/binding/active-definition-authority-query-test.cc
+  LIBRARIES driver_module_graph)
+add_ztest_unit_test(
+  query-binding-active-definition-authority-session-test query/binding/active-definition-authority-session-test.cc
+  LIBRARIES driver)
+add_ztest_unit_test(
+  query-binding-active-identity-membership-query-test query/binding/active-identity-membership-query-test.cc
+  LIBRARIES driver_module_graph)
+add_ztest_unit_test(
+  query-binding-incremental-binding-query-adapter-test query/binding/incremental-binding-query-adapter-test.cc
+  LIBRARIES driver_module_graph)
+add_ztest_unit_test(
+  query-binding-named-identity-inventory-query-test query/binding/named-identity-inventory-query-test.cc
+  LIBRARIES driver_module_graph)
+add_ztest_unit_test(
+  query-binding-named-item-query-test query/binding/named-item-query-test.cc
+  LIBRARIES driver_module_graph)
+add_ztest_unit_test(
+  query-binding-owner-body-query-test query/binding/owner-body-query-test.cc
+  LIBRARIES driver_module_graph)
+add_ztest_unit_test(
+  query-module-graph-incremental-module-resolution-query-test query/module-graph/incremental-module-resolution-query-test.cc
+  LIBRARIES driver_module_graph)
+add_ztest_unit_test(
+  query-module-graph-module-dependency-provenance-query-test query/module-graph/module-dependency-provenance-query-test.cc
+  LIBRARIES driver_module_graph)
+add_ztest_unit_test(
+  query-module-graph-module-graph-query-input-test query/module-graph/module-graph-query-input-test.cc
+  LIBRARIES driver)
+add_ztest_unit_test(
+  session-compiler-session-package-test session/compiler-session-package-test.cc
+  LIBRARIES driver
+  SHARDS 4)
+add_ztest_unit_test(
+  session-compiler-session-test session/compiler-session-test.cc
+  LIBRARIES driver
+  SHARDS 4)
 
 add_test(
   NAME pubgrub-scenarios-oracle
@@ -71,7 +196,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
       package-linux-native-sandbox-integration-test
       ${CMAKE_CURRENT_SOURCE_DIR}/package/linux-native-sandbox-integration.cc)
     target_link_libraries(
-      package-linux-native-sandbox-integration-test PRIVATE ztest frontend)
+      package-linux-native-sandbox-integration-test PRIVATE ztest driver_package)
     target_include_directories(
       package-linux-native-sandbox-integration-test
       PRIVATE ${ZOM_ROOT}/libraries ${ZOM_ROOT})

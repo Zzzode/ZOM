@@ -46,9 +46,9 @@ if (ZOM_DISABLE_GLOB_CTOR)
   message(
     STATUS
     "Disable declare global or static variables with dynamic constructors")
-  if (CMAKE_C_COMPILER_ID STREQUAL "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang++")
-    add_compile_options(-Wglobal-constructors)
-  endif ()
+  add_compile_options(
+    "$<$<COMPILE_LANG_AND_ID:C,Clang,AppleClang>:-Wglobal-constructors>"
+    "$<$<COMPILE_LANG_AND_ID:CXX,Clang,AppleClang>:-Wglobal-constructors>")
 endif ()
 
 if (ZOM_ENABLE_UNITTESTS)

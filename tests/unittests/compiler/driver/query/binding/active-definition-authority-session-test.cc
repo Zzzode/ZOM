@@ -24,6 +24,7 @@
 #include "compiler/ir/target/target-registry.h"
 #include "compiler/parser/query/parse-source-query.h"
 #include "compiler/source/core-distribution.h"
+#include "query-descriptor-inventory.generated.h"
 #include "tests/unittests/compiler/driver/canonical-mutation-test-helpers.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
 #include "zc/ztest/test.h"
@@ -959,7 +960,7 @@ graph_query::CompleteCompilationContextAuthority completeContextAuthority(
 
   auto user = crate();
   auto core = coreCrate();
-  auto canonicalOptions = source_query::CanonicalCompilationOptions::fromVerified(request);
+  auto canonicalOptions = driver::module_graph_query::canonicalCompilationOptions(request);
   ZC_REQUIRE(canonicalOptions != zc::none);
   auto options = zc::mv(ZC_REQUIRE_NONNULL(canonicalOptions));
   zc::Vector<identity::CrateKey> userRoots;

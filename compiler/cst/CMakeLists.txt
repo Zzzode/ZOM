@@ -8,3 +8,4 @@ set(CST_SRC
 )
 
 add_library(cst STATIC ${CST_SRC})
+target_link_libraries(cst PUBLIC ast diagnostics lexer)

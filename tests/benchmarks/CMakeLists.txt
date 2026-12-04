@@ -29,9 +29,7 @@ if(ZOM_ENABLE_BENCHMARKS)
     compiler/parser-benchmark.cc
   )
 
-  target_link_libraries(zom-parser-benchmark PRIVATE frontend)
+  target_link_libraries(zom-parser-benchmark PRIVATE parser)
 
-  target_include_directories(zom-parser-benchmark PRIVATE
-    ${CMAKE_SOURCE_DIR}
-  )
+  target_include_directories(zom-parser-benchmark PRIVATE ${INCLUDE_DIRS})
 endif()

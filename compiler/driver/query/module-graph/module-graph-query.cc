@@ -5,12 +5,13 @@
 
 #include "compiler/driver/query/module-graph/module-graph-query.h"
 
+#include "compiler/identity/canonical/canonical-decoder.h"
+#include "compiler/identity/canonical/canonical-encoder.h"
+#include "query-descriptor-inventory.generated.h"
 #include "zc/core/debug.h"
 #include "zc/core/encoding.h"
 #include "zc/core/map.h"
 #include "zc/core/string.h"
-#include "compiler/identity/canonical/canonical-decoder.h"
-#include "compiler/identity/canonical/canonical-encoder.h"
 
 namespace zomlang::compiler::driver::module_graph_query {
 namespace {
@@ -1039,22 +1040,19 @@ zc::Maybe<ModuleGraph::Key> ModuleGraph::decodeKey(zc::ArrayPtr<const uint8_t> b
   return incremental_binding_query::CompilationRootSetQueryKey::decodeCanonical(bytes);
 }
 
-zc::Array<uint8_t> ModuleGraph::encodeValue(const Value& value) {
-  return value.encodeCanonical();
-}
+zc::Array<uint8_t> ModuleGraph::encodeValue(const Value& value) { return value.encodeCanonical(); }
 
-zc::Maybe<ModuleGraph::Value> ModuleGraph::decodeValue(
-    zc::ArrayPtr<const uint8_t> bytes) {
+zc::Maybe<ModuleGraph::Value> ModuleGraph::decodeValue(zc::ArrayPtr<const uint8_t> bytes) {
   return ModuleGraphRecord::decodeCanonical(bytes);
 }
 
-query::TypedQueryResult<ModuleGraph::Value> ModuleGraph::provide(
-    query::QueryContext& context, const Key& key) {
+query::TypedQueryResult<ModuleGraph::Value> ModuleGraph::provide(query::QueryContext& context,
+                                                                 const Key& key) {
   return evaluateGraph(context, key);
 }
 
 bool ModuleGraph::verify(query::QueryContext& context, const Key& key,
-                              const query::TypedQueryResult<Value>& result) {
+                         const query::TypedQueryResult<Value>& result) {
   if (result.isRuntimeFailure()) { return false; }
   auto expected = evaluateVerifierGraph(context, key);
   if (expected.isRuntimeFailure() || expected.kind() != result.kind()) { return false; }
@@ -1071,8 +1069,7 @@ bool ModuleGraph::verify(query::QueryContext& context, const Key& key,
 
 zc::Array<uint8_t> ModuleGraphScc::encodeKey(const Key& key) { return key.encodeCanonical(); }
 
-zc::Maybe<ModuleGraphScc::Key> ModuleGraphScc::decodeKey(
-    zc::ArrayPtr<const uint8_t> bytes) {
+zc::Maybe<ModuleGraphScc::Key> ModuleGraphScc::decodeKey(zc::ArrayPtr<const uint8_t> bytes) {
   return incremental_binding_query::CompilationRootSetQueryKey::decodeCanonical(bytes);
 }
 
@@ -1080,13 +1077,12 @@ zc::Array<uint8_t> ModuleGraphScc::encodeValue(const Value& value) {
   return value.encodeCanonical();
 }
 
-zc::Maybe<ModuleGraphScc::Value> ModuleGraphScc::decodeValue(
-    zc::ArrayPtr<const uint8_t> bytes) {
+zc::Maybe<ModuleGraphScc::Value> ModuleGraphScc::decodeValue(zc::ArrayPtr<const uint8_t> bytes) {
   return ModuleGraphSccRecord::decodeCanonical(bytes);
 }
 
-query::TypedQueryResult<ModuleGraphScc::Value> ModuleGraphScc::provide(
-    query::QueryContext& context, const Key& key) {
+query::TypedQueryResult<ModuleGraphScc::Value> ModuleGraphScc::provide(query::QueryContext& context,
+                                                                       const Key& key) {
   auto graph = context.get<ModuleGraph>(key);
   if (graph.isRuntimeFailure()) {
     return query::TypedQueryResult<Value>::runtimeFailure(graph.runtimeFailure());
@@ -1114,7 +1110,7 @@ query::TypedQueryResult<ModuleGraphScc::Value> ModuleGraphScc::provide(
 }
 
 bool ModuleGraphScc::verify(query::QueryContext& context, const Key& key,
-                                 const query::TypedQueryResult<Value>& result) {
+                            const query::TypedQueryResult<Value>& result) {
   if (result.isRuntimeFailure()) { return false; }
   auto graph = context.get<ModuleGraph>(key);
   if (graph.isRuntimeFailure() || graph.kind() != result.kind()) { return false; }

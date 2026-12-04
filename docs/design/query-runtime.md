@@ -95,10 +95,14 @@ complete-context input). Each row fixes:
 
 `generate-query-descriptor-schema.py` validates the schema and generates the
 target-bound inventory and `QueryDescriptorInventoryBinding<Descriptor>`
-specializations. `QueryDatabase` receives that immutable inventory at
-construction. `registerDescriptor<Descriptor>()` then proves that the
-descriptor's literal metadata and callback shape match its generated row.
-The first snapshot or input transaction closes registration.
+specializations. Translation units using those specializations explicitly
+include `query-descriptor-inventory.generated.h`. The `query` target exports
+the production header's build directory and orders consumers after generation.
+The query-runtime tests select their inventory from a private build directory.
+`QueryDatabase` receives the immutable inventory at construction.
+`registerDescriptor<Descriptor>()` then proves that the descriptor's literal
+metadata and callback shape match its generated row. The first snapshot or
+input transaction closes registration.
 
 Registration order never assigns identity. `QueryKindId` is the generated
 inventory ordinal, and duplicate type, name, domain, row, or slot registration

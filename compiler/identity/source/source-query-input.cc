@@ -5,12 +5,13 @@
 
 #include "compiler/identity/source/source-query-input.h"
 
-#include "compiler/driver/package/package-compilation-request.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/identity/key/crate-key.h"
 #include "compiler/identity/key/source-key.h"
 #include "compiler/identity/source/source-snapshot.h"
+#include "compiler/ir/target/registered-target-selection.h"
+#include "query-descriptor-inventory.generated.h"
 #include "zc/core/debug.h"
 
 namespace zomlang::compiler::identity::source_query {
@@ -176,18 +177,6 @@ CanonicalCompilationOptions::CanonicalCompilationOptions(zc::Array<uint8_t>&& ho
       allowDollarIdentifiersField(allowDollarIdentifiers),
       supportRegexLiteralsField(supportRegexLiterals) {}
 
-zc::Maybe<CanonicalCompilationOptions> CanonicalCompilationOptions::fromVerified(
-    const driver::package::VerifiedPackageCompilationRequest& request) {
-  CanonicalEncoder hostEncoder;
-  request.hostTarget().encode(hostEncoder);
-  auto host = hostEncoder.finish();
-  CanonicalEncoder targetEncoder;
-  request.target().encode(targetEncoder);
-  auto target = targetEncoder.finish();
-  return fromCanonicalSelections(zc::mv(host), zc::mv(target), request.languageOptions().useUnicode,
-                                 request.languageOptions().allowDollarIdentifiers,
-                                 request.languageOptions().supportRegexLiterals);
-}
 zc::Maybe<CanonicalCompilationOptions> CanonicalCompilationOptions::fromCanonicalSelections(
     zc::Array<uint8_t>&& host, zc::Array<uint8_t>&& target, bool useUnicode,
     bool allowDollarIdentifiers, bool supportRegexLiterals) {

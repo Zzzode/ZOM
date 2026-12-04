@@ -12,7 +12,6 @@ ROOT = Path(__file__).resolve().parents[1]
 COMPILER_ROOT = ROOT / "compiler"
 CHECKER_ROOT = Path("compiler/checker")
 TYPE_ROOT = Path("compiler/type")
-VENDOR_ROOT = Path("compiler/driver/package/vendor")
 SIGNATURE_FACTS_HEADER = CHECKER_ROOT / "facts/signature-facts.h"
 SIGNATURE_FACTS_SOURCE = CHECKER_ROOT / "facts/signature-facts.cc"
 MARKER_PROOF_HEADER = CHECKER_ROOT / "body/marker-proof.h"
@@ -407,11 +406,8 @@ def relative(path: Path) -> Path:
 
 def production_files() -> dict[Path, str]:
     files: dict[Path, str] = {}
-    for directory, names, basenames in os.walk(COMPILER_ROOT):
+    for directory, _, basenames in os.walk(COMPILER_ROOT):
         directory_path = Path(directory)
-        if relative(directory_path) == VENDOR_ROOT:
-            names.clear()
-            continue
         for basename in basenames:
             if not basename.endswith((".h", ".cc")):
                 continue
@@ -1105,6 +1101,7 @@ def check_wiring(files: dict[Path, str], errors: list[str]) -> None:
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/checker-diagnostic-id.cc"),
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/operator-kind.cc"),
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/body/marker-proof.cc"),
+        (CHECKER_CMAKE, "target_sources(checker PRIVATE ../driver/core/marker-authority.cc)"),
         (DRIVER_CMAKE, "imported-signature-view-projector.cc"),
         (DRIVER_CMAKE, "module-interface.cc"),
         (DRIVER_CMAKE, "coherence-builder.cc"),

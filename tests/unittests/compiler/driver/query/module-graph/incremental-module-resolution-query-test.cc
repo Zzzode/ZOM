@@ -7,6 +7,7 @@
 
 #include "compiler/basic/thread-pool.h"
 #include "compiler/identity/source/source-snapshot.h"
+#include "query-descriptor-inventory.generated.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"

@@ -10,11 +10,3 @@ foreach(SUBDIR ${SUBDIRS})
     endif()
   endif()
 endforeach()
-
-# Only add tests from current directory (not subdirectories)
-# to avoid duplicate registration with subdirectory CMakeLists.txt
-file(GLOB CURRENT_DIR_TESTS "${CMAKE_CURRENT_SOURCE_DIR}/*-test.cc")
-foreach(TEST_FILE ${CURRENT_DIR_TESTS})
-  get_filename_component(TEST_NAME "${TEST_FILE}" NAME_WE)
-  add_ztest_unit_test("${TEST_NAME}" "${TEST_FILE}" LIBRARIES frontend)
-endforeach()

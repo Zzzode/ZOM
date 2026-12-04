@@ -17,6 +17,7 @@
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/parser/query/effective-source-query.h"
 #include "compiler/parser/query/parse-source-query.h"
+#include "query-descriptor-inventory.generated.h"
 
 namespace zomlang::compiler::driver::incremental_binding_query {
 namespace {

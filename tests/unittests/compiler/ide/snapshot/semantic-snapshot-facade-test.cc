@@ -24,6 +24,7 @@
 
 #include "compiler/basic/thread-pool.h"
 #include "compiler/driver/query/binding/incremental-binding-query-adapter.h"
+#include "compiler/driver/query/module-graph/module-graph-query-input.h"
 #include "compiler/ide/document/document-version.h"
 #include "compiler/ide/snapshot/semantic-snapshot-key.h"
 #include "compiler/ide/snapshot/semantic-snapshot.h"
@@ -32,6 +33,7 @@
 #include "compiler/identity/source/source-query-input.h"
 #include "compiler/ir/target/target-registry.h"
 #include "compiler/parser/query/parse-source-query.h"
+#include "query-descriptor-inventory.generated.h"
 #include "zc/core/vector.h"
 #include "zc/ztest/test.h"
 
@@ -187,7 +189,7 @@ CanonicalSourceSnapshot sourceSnapshotValue(zc::StringPtr name, zc::Array<uint8_
 CanonicalCompilationOptions compilationOptionsValue(const ir::TargetRegistrySnapshot& registry,
                                                     package::SelectedLanguageOptions language) {
   auto request = compilationRequest(registry, language);
-  auto result = CanonicalCompilationOptions::fromVerified(request);
+  auto result = driver::module_graph_query::canonicalCompilationOptions(request);
   return zc::mv(ZC_REQUIRE_NONNULL(result));
 }
 

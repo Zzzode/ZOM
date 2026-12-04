@@ -13,6 +13,7 @@
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/parser/query/parse-source-query.h"
+#include "query-descriptor-inventory.generated.h"
 #include "zc/core/debug.h"
 
 namespace zomlang::compiler::driver::incremental_binding_query {

@@ -1,10 +1,45 @@
-add_ztest_unit_tests_from_directory(
-  ${CMAKE_CURRENT_SOURCE_DIR}
-  LIBRARIES frontend
-  SHARD_OVERRIDES
-    ownership-event-overlay-test.cc:8
-    ownership-lineage-mutation-test.cc:6
-)
+add_ztest_unit_test(
+  facts-ownership-borrow-source-test facts/ownership-borrow-source-test.cc
+  LIBRARIES driver)
+add_ztest_unit_test(facts-ownership-budget-test facts/ownership-budget-test.cc LIBRARIES ownership)
+add_ztest_unit_test(facts-ownership-capture-test facts/ownership-capture-test.cc LIBRARIES driver)
+add_ztest_unit_test(facts-ownership-escape-test facts/ownership-escape-test.cc LIBRARIES ownership)
+add_ztest_unit_test(
+  facts-ownership-facts-oracle-test facts/ownership-facts-oracle-test.cc
+  LIBRARIES driver)
+add_ztest_unit_test(
+  facts-ownership-flow-subset-test facts/ownership-flow-subset-test.cc
+  LIBRARIES ownership)
+add_ztest_unit_test(
+  facts-ownership-linear-source-test facts/ownership-linear-source-test.cc
+  LIBRARIES driver)
+add_ztest_unit_test(facts-ownership-loop-flow-test facts/ownership-loop-flow-test.cc LIBRARIES driver)
+add_ztest_unit_test(
+  facts-ownership-raw-provenance-test facts/ownership-raw-provenance-test.cc
+  LIBRARIES ownership)
+add_ztest_unit_test(
+  facts-ownership-region-membership-test facts/ownership-region-membership-test.cc
+  LIBRARIES driver)
+add_ztest_unit_test(
+  facts-ownership-region-outlives-test facts/ownership-region-outlives-test.cc
+  LIBRARIES driver)
+add_ztest_unit_test(
+  overlay-ownership-drop-elaboration-test overlay/ownership-drop-elaboration-test.cc
+  LIBRARIES driver)
+add_ztest_unit_test(
+  overlay-ownership-event-overlay-test overlay/ownership-event-overlay-test.cc
+  LIBRARIES driver
+  SHARDS 8)
+add_ztest_unit_test(
+  overlay-ownership-lineage-mutation-test overlay/ownership-lineage-mutation-test.cc
+  LIBRARIES driver
+  SHARDS 6)
+add_ztest_unit_test(
+  overlay-ownership-private-constructors-test overlay/ownership-private-constructors-test.cc
+  LIBRARIES ownership)
+add_ztest_unit_test(
+  overlay-ownership-proof-validation-test overlay/ownership-proof-validation-test.cc
+  LIBRARIES driver)
 
 # Shard boundaries are derived at configure time; one executable, many CTest
 # entries, so these full-pipeline suites run their cases concurrently with the

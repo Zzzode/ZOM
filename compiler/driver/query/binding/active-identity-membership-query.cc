@@ -5,12 +5,13 @@
 
 #include "compiler/driver/query/binding/active-identity-membership-query.h"
 
-#include "zc/core/debug.h"
 #include "compiler/binder/graph/module-skeleton-query.h"
 #include "compiler/driver/query/binding/active-definition-authority-query.h"
 #include "compiler/driver/query/binding/incremental-binding-query-adapter.h"
-#include "compiler/driver/query/module-graph/module-graph-query-input.h"
 #include "compiler/driver/query/binding/named-identity-inventory-query.h"
+#include "compiler/driver/query/module-graph/module-graph-query-input.h"
+#include "query-descriptor-inventory.generated.h"
+#include "zc/core/debug.h"
 
 namespace zomlang::compiler::driver::incremental_binding_query {
 namespace {

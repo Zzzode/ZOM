@@ -39,6 +39,8 @@ STABLE_BINDING_SCHEMA = (
     ROOT / "compiler/binder/stable-binding-schema.def"
 )
 TEST_CMAKE = ROOT / "tests/CMakeLists.txt"
+QUERY_CMAKE = COMPILER_ROOT / "query/CMakeLists.txt"
+QUERY_TEST_CMAKE = QUERY_TEST_SPECS.with_name("CMakeLists.txt")
 NEGATIVE_FIXTURE = (
     ROOT / "tests/cmake/expect-compile-failure/CMakeLists.txt"
 )
@@ -783,6 +785,20 @@ def production_files() -> dict[Path, str]:
     return {path: path.read_text(encoding="utf-8") for path in paths}
 
 
+def check_descriptor_build_wiring(files: dict[Path, str]) -> list[str]:
+    forced_inventory = re.compile(
+        r'(?<![\w-])-include"?\s+[^)\n]*(?:query-descriptor-inventory\.generated\.h|'
+        r"QUERY_(?:TEST_)?DESCRIPTOR_(?:GENERATED_)?HEADER|ZOM_DESCRIPTOR_HEADER)"
+    )
+    errors = []
+    for path, source in files.items():
+        if forced_inventory.search(source):
+            errors.append(f"{relative(path)}: query inventory must use an explicit include")
+        if path == QUERY_CMAKE and re.search(r"\bcmake_language\s*\(\s*DEFER\b", source):
+            errors.append(f"{relative(path)}: query inventory wiring must be declared directly")
+    return errors
+
+
 def run_check() -> list[str]:
     rows = GENERATOR.load_schema(
         SCHEMA_PATH, require_complete_context=True
@@ -797,6 +813,12 @@ def run_check() -> list[str]:
     negative_cases = {
         path.stem for path in NEGATIVE_DIRECTORY.glob("*.cc") if path.is_file()
     }
+    build_files = (
+        *COMPILER_ROOT.rglob("CMakeLists.txt"),
+        TEST_CMAKE,
+        QUERY_TEST_CMAKE,
+        NEGATIVE_FIXTURE,
+    )
     return [
         *check_files(production_files(), rows),
         *check_provenance_owned_aliases(
@@ -808,6 +830,9 @@ def run_check() -> list[str]:
             negative_cases,
             TEST_CMAKE.read_text(encoding="utf-8"),
             NEGATIVE_FIXTURE.read_text(encoding="utf-8"),
+        ),
+        *check_descriptor_build_wiring(
+            {path: path.read_text(encoding="utf-8") for path in build_files}
         ),
     ]
 
@@ -1618,12 +1643,43 @@ def run_self_test() -> None:
         errors = check_runtime_test_boundaries(files, cases, cmake, fixture)
         if not any(expected in error for error in errors):
             failures.append(name)
+    build_baseline = {
+        QUERY_CMAKE: (
+            "add_dependencies(query query-descriptor-inventory)\n"
+            'target_include_directories(query PUBLIC "${CMAKE_CURRENT_BINARY_DIR}")'
+        )
+    }
+    if check_descriptor_build_wiring(build_baseline):
+        raise RuntimeError("query descriptor build wiring self-test baseline failed")
+    build_fixtures = (
+        (
+            QUERY_CMAKE,
+            "cmake_language(\n  DEFER CALL attach_inventory)",
+            "wiring must be declared directly",
+        ),
+        (
+            COMPILER_ROOT / "ide/CMakeLists.txt",
+            'target_compile_options(ide PRIVATE "SHELL:-include ${build}/'
+            'query-descriptor-inventory.generated.h")',
+            "must use an explicit include",
+        ),
+        (
+            QUERY_TEST_CMAKE,
+            'target_compile_options(query-database-test PRIVATE "-include" '
+            '"${QUERY_TEST_DESCRIPTOR_HEADER}")',
+            "must use an explicit include",
+        ),
+    )
+    for path, source, expected in build_fixtures:
+        errors = check_descriptor_build_wiring(build_baseline | {path: source})
+        if not any(expected in error for error in errors):
+            failures.append(f"{relative(path)} build wiring")
     if failures:
         raise RuntimeError("self-test did not reject: " + ", ".join(failures))
+    total = len(fixtures) + len(provenance_cases) + len(boundary_fixtures) + len(build_fixtures)
     print(
         f"query descriptor architecture self-test passed "
-        f"({len(fixtures) + len(provenance_cases) + len(boundary_fixtures)}/"
-        f"{len(fixtures) + len(provenance_cases) + len(boundary_fixtures)})"
+        f"({total}/{total})"
     )
 
 
