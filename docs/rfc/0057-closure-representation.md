@@ -6,7 +6,7 @@ status: ACCEPTED
 author: ZOM Compiler Team
 review-manager: rfc
 required-owners: [binder-checker, ir-backend, runtime-memory, spec-audit, verification]
-approvers: []
+approvers: [binder-checker, ir-backend, runtime-memory, spec-audit, verification]
 created: 2026-11-03
 updated: 2026-11-03
 area: compiler
@@ -23,47 +23,37 @@ tracking-issue: docs/rfc/tracking/0057-closure-representation-review.md#implemen
 
 ## Summary
 
-Closure expressions already parse, bind as `DefinitionKind::Closure`, and
-carry checker-validated capture facts. Nothing downstream exists: a closure
-expression never reaches HIR, there is no closure or function-pointer value
-in MIR or LIR, and both closure literals and calls through function-typed
-parameters drain as ZOM4099. This RFC fixes the representation decision for
-callable values and delivers the first vertical slice: a **non-capturing
-closure assigned to a local and called directly in the same body**, which
-lowers to a plain function-pointer materialization and a direct indirect
-call with zero allocations. Later slices add capturing environments
-(unboxed code/environment pair), callable traits, escaping closures,
-reference and move captures, and generic closures through the RFC 0056
-instance pipeline.
+This RFC defines the first executable closure slice. A non-capturing
+closure assigned to a local and called directly in the same body lowers to
+the closure's anonymous function with zero allocations. The local binding
+names that function at the call site. A subsequent slice adds function
+addresses for closures used as values.
 
 The non-normative decision input is
 [`docs/design/language/closure-representation-decision-points.md`](../design/language/closure-representation-decision-points.md).
 
 ## Motivation
 
-```zom
-fn entry() -> i32 {
-    let f = fn(n: i32) -> i32 {
-        return n;
-    };
-    return f(42); // ZOM4099 today at both the lambda literal and the call
-}
-```
-
 A non-capturing lambda is semantically an anonymous function and, when called
-directly, is observationally indistinguishable from a named-function call.
-The language already needs every layer this slice adds: the existing LIR
-`IndirectCall` terminator models only the dynamic dispatch shape
-(interface, method, receiver, argument bundle), and MIR has no rvalue that
-produces a function code address. Without those primitives, callable values
-cannot exist at all; with them, the direct non-capturing call is the smallest
-end-to-end consumer that proves the representation.
+directly, has the same calling semantics as a named function. Closure
+expressions already supply binding and capture facts. The first executable
+slice needs callable signature publication, executable body ownership, and
+call resolution for the closure's local binding.
 
-This RFC deliberately does not introduce environments, traits, or
-allocations. Every decision beyond the code pointer is sequenced so a later
-slice cannot invalidate this one.
+## Goals
 
-## Best-Practices Checklist
+- Execute an annotated, non-capturing closure called through its local binding.
+- Resolve the direct call to the anonymous closure definition and reuse scalar
+  calls and their existing carriers.
+- Preserve allocation-free execution for this admitted closure shape.
+
+## Non-Goals
+
+- Capturing, escaping, generic, or raising closures.
+- Calling through function-typed parameters or dispatching through callable traits.
+- Extending the indirect call carrier in the direct-call slice.
+
+## Prior Art
 
 - **Surveyed industry winners.** Rust closures (`Fn`/`FnMut`/`FnOnce` with an
   unboxed code/environment pair and monomorphized direct calls), C++ stateless
@@ -86,51 +76,39 @@ slice cannot invalidate this one.
     pointer is a concrete `fn(...)` type, not an existential); call argument
     ABI mismatch between direct and indirect call lowering; capture soundness
     is explicitly out of scope and remains blocked at HIR.
-- **Open question resolution**: see Decision Points; the owner approves the
-  staged representation before implementation.
 
-## Representation Decision
+## Guide-Level Explanation
 
-A callable value has two eventual parts: a code pointer and an environment
-pointer. This RFC commits only to the code pointer.
+```zom
+fn entry() -> i32 {
+    let f = fn(n: i32) -> i32 {
+        return n;
+    };
+    return f(42);
+}
+```
 
-1. **Slice 1 (this RFC): no environment.** A non-capturing closure value is a
-   bare code pointer whose type is the structural function type
-   (`FunctionTypeData { parameters, success, raises }`). No aggregate, no
-   allocation, no trait.
-2. **Later: unboxed pair.** Capturing closures become a concrete two-slot
+The closure declares its parameter and result types. The call uses its local
+binding in the same function and returns 42.
+
+## Reference-Level Design
+
+### Representation Decision
+
+1. **Slice 1: direct call.** The closure has the structural function type
+   `FunctionTypeData { parameters, success, raises }`. Its local binding names
+   the anonymous function and the call carries that definition identity.
+2. **Slice 1.5: function address.** A closure used as a value has a bare
+   code pointer. The value carries no environment.
+3. **Later: unboxed pair.** Capturing closures become a concrete two-slot
    value `{ code pointer, environment pointer }`, with the capture mode
    determining borrow requirements. This RFC reserves that direction but
    changes no carrier for it.
-3. **Later: boxed escape.** A closure that outlives its defining frame is
+4. **Later: boxed escape.** A closure that outlives its defining frame is
    promoted to a heap environment only when escape is proven. This requires
    the allocator ABI from the backend work and is not scheduled here.
 
 Call-site-local non-escaping closures will never allocate.
-
-## Detailed Design
-
-### Measured prerequisite map (2026-11-03 survey)
-
-The layer boundaries were verified against the source before slice scoping:
-
-- `signature-facts.cc` hard-excludes `DefinitionKind::Closure` from callable
-  signature publication, and the body checker's `ownsExecutableBody` includes
-  only `Function`, `Method`, `Constructor`, and `Destructor`. A closure is
-  therefore not a callable today: it binds and accumulates capture
-  requirements, but it gets no signature, no body check, no HIR, and no MIR
-  function.
-- Consequently the direct-called slice needs closure signature publication and
-  closure body ownership before any call resolution matters. These are
-  additive, but they are the real floor of the change; they are not a gate
-  tweak.
-- The chosen slice-1 call lowering deliberately adds no new MIR rvalue or
-  terminator: because the admitted closure is non-escaping and callable only
-  in callee position, its local binding resolves to the anonymous closure
-  `DefId` and the call emits the existing `MirCallableIdentity::Source` direct
-  call edge. The function-address value and code-pointer indirect call remain
-  necessary for later slices where the closure is usable as a value, and are
-  documented below so the early slices do not paint them into a corner.
 
 ### Checker
 
@@ -208,20 +186,28 @@ Rejected (unchanged user-facing behavior, ZOM4099):
 - calling through a function-typed parameter;
 - inferred unannotated closure return type.
 
-## Verification Plan
+## Repository Impact
 
-- checker ztests for the admitted lambda value/call and each rejection arm;
-- HIR module tests for the two new shapes;
-- slice 1 reuses the existing MIR direct-call codec and LIR call path, so the
-  new codec/terminator tests belong to slice 1.5;
-- LIR translation-validator tests proving the direct edge resolves to the
-  anonymous closure function and failing closed on owner mismatch;
-- an LLVM translation test producing and calling the function pointer;
-- a native integration fixture `non-capturing-closure-consumer` exiting 42,
-  plus object-emission and deterministic-object cases;
-- conformance positives/negatives under `12-generics`/closures with AST,
-  grammar, and diagnostics expectations;
-- full sanitizer ctest and the process/IR corpus parity gates.
+| Area | Paths | Owner |
+|---|---|---|
+| Closure identity, signature, and call facts | `compiler/identity/**`, `compiler/binder/**`, `compiler/checker/**`, `compiler/driver/**` | `binder-checker` |
+| Closure bodies and scalar call lowering | `compiler/hir/**`, `compiler/mir/**`, `compiler/lir/**`, `compiler/backend/llvm/**` | `ir-backend` |
+| Capture and allocation boundary review | `compiler/ownership/**`, `runtime/**` | `runtime-memory` |
+| Closure admission and contributor documentation | `docs/spec/chapters/04-expressions.md`, `docs/design/language/**` | `spec-audit` |
+| Unit, conformance, native execution, and parity evidence | `tests/**` | `verification` |
+
+## Security And Safety Impact
+
+Capture-free closures carry no captured storage. The checker and HIR verifier
+enforce the empty capture set and the same-body call boundary. Reference and
+move captures require the ownership evidence tracked in RFC 0007.
+
+## Drawbacks And Risks
+
+The first slice supports only the existing scalar carriers and call positions.
+Closure identities, argument types, and return carriers must agree through
+checking, lowering, and translation validation. The value-carrier slice adds
+an indirect call boundary that needs independent ABI and ownership checks.
 
 ## Alternatives Considered
 
@@ -235,9 +221,58 @@ Rejected (unchanged user-facing behavior, ZOM4099):
   distinctions only matter once captures exist; pulling trait dispatch into
   this slice couples two independent systems. Deferred.
 
-## Migration And Compatibility
+## Compatibility And Rollout
 
-No existing source changes behavior: closures are rejected today. New admitted
-programs are strictly additive. Slice 1 adds no codec bytes; the function
-address rvalue in slice 1.5 is a new tag on the extensible rvalue domain with a
-revision fold, not a reinterpretation of existing bytes.
+The direct-call slice reuses the existing MIR and LIR call contracts. Its
+conformance and native fixtures land with closure identity, signature, and
+body lowering. The function-address rvalue lands with its codec, verifier,
+and all consumers as part of the value-carrier slice.
+
+## Documentation And Teaching Plan
+
+Document the admitted closure behavior alongside existing closure syntax.
+The guide example above exercises the direct-call slice. Record the
+implementation evidence in the [review tracker](tracking/0057-closure-representation-review.md).
+
+## Operational Readiness
+
+The direct-call slice requires the existing LLVM object and native execution
+tests. It introduces no runtime ABI or allocator requirement.
+
+## Acceptance Criteria
+
+- A same-body call resolves to the published closure definition, passes
+  translation validation, and returns 42 in the native fixture.
+- Invalid captures and unsupported call positions report ZOM4099 without a
+  compiler incident.
+- Sanitizer tests and both corpus parity channels pass.
+
+## Implementation Plan
+
+1. Publish identities and callable signatures for the admitted closures.
+2. Check closure bodies and resolve calls on their local bindings.
+3. Lower the closure body and call through the scalar direct-call paths.
+4. Add the conformance, native execution, and parity evidence.
+
+## Test Plan
+
+- Build: `cmake --preset sanitizer` and `cmake --build --preset sanitizer`.
+- Unit tests: checker admission, HIR closure and call nodes, and translation
+  validation of closure ownership. Run `ctest --preset default --output-on-failure`.
+- Conformance: closure fixtures with AST, grammar, and diagnostics expectations.
+- Native: object emission and execution of the non-capturing closure fixture.
+  Test function-address generation and indirect calls with the value-carrier slice.
+- Parity: process and IR modes of `scripts/check-ir-parity.py`.
+
+## Open Questions
+
+None
+
+## Status History
+
+| Date | Status | Notes |
+|---|---|---|
+| 2026-11-03 | DRAFT | Initial proposal in `676e22c6`. |
+| 2026-11-03 | REVIEW | Owner review recorded in the [review tracker](tracking/0057-closure-representation-review.md#owner-reviews). |
+| 2026-11-03 | ACCEPTED | Five owner approvals and the decision recorded in `badf8ce4`. |
+| 2026-11-03 | ACCEPTED | Direct-call scope clarified in `17050242`. |

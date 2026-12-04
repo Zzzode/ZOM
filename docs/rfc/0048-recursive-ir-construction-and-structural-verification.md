@@ -8,7 +8,7 @@ review-manager: rfc
 required-owners: [rfc, ir-backend, binder-checker, error-system, verification]
 approvers: [rfc, ir-backend, binder-checker, error-system, verification]
 created: 2026-09-10
-updated: 2026-09-11
+updated: 2026-10-17
 area: compiler
 requires: [10, 9, 13, 47]
 supersedes: []

@@ -8,7 +8,7 @@ review-manager: rfc
 required-owners: [ir-backend, verification, rfc]
 approvers: [ir-backend, verification, rfc]
 created: 2026-11-11
-updated: 2026-11-13
+updated: 2026-11-14
 area: compiler
 requires: [10, 21, 57]
 supersedes: []
