@@ -65,10 +65,8 @@ stored in session state, and has no accessor on `CompilerSession`.
   `ReturnString`, `Unreachable`, and `IndirectCall`.
 - Hard bounds are explicit: `kMaxCallArguments = 2` and
   `kMaxAggregateReturnSlots = 64`.
-- `lir-store.h`/`lir-stores.h` define `ValueType`, scalar `StorageLayout`,
-  and carrier-only `FnAbi` foundations; the populated carrier table and
-  interned value-type store are not wired into module lowering.
-- `lir-identity.h` provides store-local branded identities.
+- `lir-store.h` defines `ValueType`. Functions, constants, and call
+  terminators embed their carrier records directly.
 - `lir-algebra-codec.{h,cc}` defines the LIR algebra registry codec and an
   `AlgebraRevision` over `zom.lir-algebra`, with a checked-in empty-registry
   oracle.
@@ -160,8 +158,8 @@ channels.
 ## Inspection And Native Verification
 
 - `tests/unittests/compiler/lir/lir-module-test.cc` checks the lowered
-  statements/terminators for admitted shapes;
-- `lir-store-test.cc` covers value types and scalar layouts;
+  statements and terminators for admitted shapes, carrier construction, and
+  pointer address spaces;
 - `lir-algebra-codec-oracle-test.cc` pins the empty-registry framing;
 - `lir-verifier-test.cc` accepts every admitted producer shape and rejects one
   minimal mutation per structural fault tag;

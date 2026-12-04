@@ -44,6 +44,16 @@ zc::Vector<IntegerConstant> oneSlot(uint64_t bits) {
   return result;
 }
 
+ZC_TEST("LIR value type construction validates formats and preserves pointer address spaces") {
+  ZC_EXPECT(ValueType::integer(static_cast<IntegerBitWidth>(7)) == zc::none);
+  ZC_EXPECT(ValueType::floating(static_cast<FloatFormat>(9)) == zc::none);
+
+  auto p0 = ValueType::pointer(0);
+  auto p1 = ValueType::pointer(1);
+  ZC_EXPECT(p0.kind() == ValueTypeKind::Pointer);
+  ZC_EXPECT(p0 != p1);
+}
+
 ZC_TEST("LIR aggregate return preserves the ordered slot bundle") {
   zc::Vector<IntegerConstant> bundle;
   bundle.add(i32Constant(42));

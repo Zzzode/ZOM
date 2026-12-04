@@ -26,18 +26,8 @@
 
 namespace zomlang::compiler::lir {
 
-// Minimal RFC 0021 in-memory LIR function model for the first end-to-end
-// MIR -> LIR -> LLVM vertical slice. It carries exactly the shape one scalar
-// module initializer needs: a named function with an integer return carrier and
-// a single entry block whose terminator returns an integer constant. Richer
-// block parameters, instructions, PHI nodes, calls, and the interned carrier
-// store are the next RFC 0021 steps and are deliberately absent here.
-//
-// `LirBlockId` is the branded block identity already defined in ir-identity.h.
-// The value-type record (`ValueType`) is reused directly from the landed LIR
-// foundation. Carrier interning through `ValueTypeStore` is not performed for
-// a single function; embedding the carrier is the minimal faithful choice and is
-// the documented boundary of this slice.
+// In-memory LIR functions embed their carrier records as `ValueType` values.
+// Block targets use the branded `LirBlockId` from ir-identity.h.
 
 /// \brief One immutable integer constant carried by a LIR integer type.
 ///

@@ -17,16 +17,6 @@
 namespace zomlang::compiler::lir {
 namespace {
 
-bool isAscii(zc::StringPtr value) {
-  if (value.size() == 0) { return false; }
-  for (const auto byte : value) {
-    if (static_cast<uint8_t>(byte) >= 0x80U || byte == '\0') { return false; }
-  }
-  return true;
-}
-
-bool isPowerOfTwo(uint32_t value) noexcept { return value != 0 && (value & (value - 1)) == 0; }
-
 bool isIntegerBitWidth(IntegerBitWidth width) noexcept {
   switch (width) {
     case IntegerBitWidth::Bit1:
@@ -133,61 +123,6 @@ bool ValueType::operator==(const ValueType& other) const noexcept {
     }
   }
   return false;
-}
-
-zc::Maybe<StorageLayout> StorageLayout::scalar(uint64_t sizeBytes, uint32_t abiAlignment,
-                                               ValueTypeId carrier) noexcept {
-  if (!isPowerOfTwo(abiAlignment) || !carrier.isValid()) { return zc::none; }
-  return StorageLayout(sizeBytes, abiAlignment, carrier);
-}
-
-bool StorageLayout::operator==(const StorageLayout& other) const noexcept {
-  return sizeValue == other.sizeValue && alignmentValue == other.alignmentValue &&
-         carrierValue == other.carrierValue;
-}
-
-void FnAbi::addReturnCarrier(ValueTypeId carrier) { returnValues.add(carrier); }
-void FnAbi::addParameterCarrier(ValueTypeId carrier) { parameterValues.add(carrier); }
-
-FnAbi FnAbi::clone() const {
-  FnAbi copy;
-  for (const auto carrier : returnValues) { copy.returnValues.add(carrier); }
-  for (const auto carrier : parameterValues) { copy.parameterValues.add(carrier); }
-  return copy;
-}
-
-bool FnAbi::operator==(const FnAbi& other) const noexcept {
-  if (returnValues.size() != other.returnValues.size() ||
-      parameterValues.size() != other.parameterValues.size()) {
-    return false;
-  }
-  for (size_t index = 0; index < returnValues.size(); ++index) {
-    if (returnValues[index] != other.returnValues[index]) { return false; }
-  }
-  for (size_t index = 0; index < parameterValues.size(); ++index) {
-    if (parameterValues[index] != other.parameterValues[index]) { return false; }
-  }
-  return true;
-}
-
-zc::Maybe<RuntimeSymbol> RuntimeSymbol::from(zc::StringPtr name, FnAbiId fnAbi) {
-  if (!isAscii(name) || !fnAbi.isValid()) { return zc::none; }
-  return RuntimeSymbol(zc::str(name), fnAbi);
-}
-
-RuntimeSymbol RuntimeSymbol::clone() const { return RuntimeSymbol(zc::str(nameValue), fnAbiValue); }
-
-bool RuntimeSymbol::operator==(const RuntimeSymbol& other) const noexcept {
-  return fnAbiValue == other.fnAbiValue && nameValue == other.nameValue;
-}
-
-zc::Maybe<SourceLocation> SourceLocation::from(uint64_t byteStart, uint64_t byteEnd) noexcept {
-  if (byteEnd < byteStart) { return zc::none; }
-  return SourceLocation(byteStart, byteEnd);
-}
-
-bool SourceLocation::operator==(const SourceLocation& other) const noexcept {
-  return startValue == other.startValue && endValue == other.endValue;
 }
 
 }  // namespace zomlang::compiler::lir

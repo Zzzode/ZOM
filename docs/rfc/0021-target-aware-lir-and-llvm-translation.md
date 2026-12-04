@@ -1028,9 +1028,9 @@ Module {
   codegenCapabilityRegistryRevision: CodegenCapabilityRegistryRevision,
   targetAuthorityBundleRevision: TargetAuthorityBundleRevision,
   llvmTranslatorContractRevision: LlvmTranslatorContractRevision,
-  valueTypes: ValueTypeStore,
-  layouts: LayoutStore,
-  functionAbis: FnAbiStore,
+  valueTypes: Sequence<ValueType>,
+  layouts: Sequence<StorageLayout>,
+  functionAbis: Sequence<FnAbi>,
   exceptionRegions: SortedSequence<EhRegion>,
   sourceLocations: SortedSequence<SourceLocation>,
   backendAttributeAuthorizations:
@@ -1051,11 +1051,12 @@ and checked-evidence leases used to verify it. Revisions are cache and equality
 inputs, not a substitute for the non-forgeable authorities that LLVM
 translation must read.
 
-`ValueTypeId`, `LayoutId`, and `FnAbiId` are distinct store-local branded
-handles. They cannot compare equal across stores or modules. Numeric slots are
-never used in canonical ordering, revision inputs, symbols, or cross-module
-identity. Canonical structural records are the only persistent comparison
-keys.
+Value types, layouts, and function ABIs are interned in their respective
+sequences. `ValueTypeId`, `LayoutId`, and `FnAbiId` are distinct store-local
+branded handles. They cannot compare equal across stores or modules. Numeric
+slots are never used in canonical ordering, revision inputs, symbols, or
+cross-module identity. Canonical structural records are the only persistent
+comparison keys.
 
 `LirSymbolStore` contains sorted records:
 
