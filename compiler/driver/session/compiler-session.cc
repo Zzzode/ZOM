@@ -3439,6 +3439,16 @@ bool CompilerSession::checkSources() {
                     crateEntry.key().semanticOptions(), &impl->intrinsicRoleRegistry,
                     impl->langOpts.experimentalCaptures},
                 factStoreBrands);
+            if (bodyResult.is<checker::body::BodyTypeAnnotationsRejected>()) {
+              auto rejected = zc::mv(bodyResult).get<checker::body::BodyTypeAnnotationsRejected>();
+              static_cast<void>(impl->collectSemanticDiagnostics(
+                  checker::projectSignatureSourceDiagnostics(
+                      boundView, retainedCheckerAuthority, *impl->semanticTypeStore,
+                      checker::signature::SignatureFactsSourceRejected{zc::mv(rejected.failures),
+                                                                       {}}),
+                  diagnostics::DiagnosticIncidentProducer::Checker));
+              return false;
+            }
             if (bodyResult.is<checker::checked::CheckedFactsSourceRejected>()) {
               auto rejected =
                   zc::mv(bodyResult).get<checker::checked::CheckedFactsSourceRejected>();

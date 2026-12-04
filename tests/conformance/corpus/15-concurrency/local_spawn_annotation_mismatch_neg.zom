@@ -1,0 +1,8 @@
+import core::task::{Task};
+
+fn compute(value: i64) -> i64 { return value; }
+
+fn entry(seed: i64) -> i64 {
+    let handle: i64 = spawn compute(seed);
+    return seed;
+}

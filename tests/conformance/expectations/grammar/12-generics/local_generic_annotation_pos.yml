@@ -1,0 +1,3 @@
+section: "12-generics local type annotation in a generic function"
+covers_rule: "letDeclaration, typeExpr"
+expected: "ACCEPT"

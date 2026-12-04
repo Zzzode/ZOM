@@ -1,0 +1,5 @@
+// RUN: cd %corpus && ! %zomc compile --check 04-expressions/fixed_array_literal_length_mismatch_neg.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// CHECK: Error [ZOM4009]:
+// CHECK-NEXT:   --> conformance/04-expressions/fixed_array_literal_length_mismatch_neg.zom:2:28

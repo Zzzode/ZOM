@@ -1,0 +1,3 @@
+section: "04-expressions fixed array literal checking"
+covers_rule: "arrayType, arrayLiteral"
+expected: "ACCEPT"

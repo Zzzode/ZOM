@@ -121,9 +121,13 @@ struct BodyCheckingInput final {
   bool experimentalCaptures = false;
 };
 
+struct BodyTypeAnnotationsRejected final {
+  zc::Vector<signature::SignatureSourceFailureRef> failures;
+};
+
 using BodyCheckingResult =
-    zc::OneOf<checked::CheckedFactsCandidate, checked::CheckedFactsSourceRejected,
-              checked::CheckedFactsInvariantRejected>;
+    zc::OneOf<checked::CheckedFactsCandidate, BodyTypeAnnotationsRejected,
+              checked::CheckedFactsSourceRejected, checked::CheckedFactsInvariantRejected>;
 
 /// \brief Fail-closed RFC 0005 body fact producer; never constructs verified checked facts.
 class BodyChecker final {

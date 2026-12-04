@@ -1,0 +1,3 @@
+// RUN: cd %corpus && ! %zomc compile --check 15-concurrency/local_spawn_annotation_mismatch_neg.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+// CHECK-LITERAL: Error [ZOM4009]: Type mismatch: expected i64, got core::task::Task<i64>

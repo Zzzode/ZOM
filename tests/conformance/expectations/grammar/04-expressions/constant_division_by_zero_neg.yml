@@ -1,0 +1,3 @@
+section: "04-expressions constant arithmetic"
+covers_rule: "multiplicativeExpr"
+expected: "ACCEPT"

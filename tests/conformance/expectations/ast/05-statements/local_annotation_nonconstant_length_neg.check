@@ -1,0 +1,49 @@
+// RUN: %zomc compile --dump-ast %corpus/05-statements/local_annotation_nonconstant_length_neg.zom | %FileCheck %s
+
+
+// CHECK: SourceFile #19 @1:1..5:1 file_name="local_annotation_nonconstant_length_neg.zom"
+// CHECK-NEXT:   module: null
+// CHECK-NEXT:   statements:
+// CHECK-NEXT:     StatementListItem #18 @1:1..4:2
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         FunctionDecl #17 @1:1..4:2 name="entry" body_form=Block intrinsic_role=None
+// CHECK-NEXT:           params_id:
+// CHECK-NEXT:             FunctionParameterList #3 @1:9..1:21 nparams=1
+// CHECK-NEXT:               params:
+// CHECK-NEXT:                 FunctionParameterDecl #2 @1:10..1:20 name="value"
+// CHECK-NEXT:                   ty:
+// CHECK-NEXT:                     PredefinedTypeExpr #1 @1:17..1:20 kind=I32
+// CHECK-NEXT:                   default_: null
+// CHECK-NEXT:                   attrs: null
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ret_ty:
+// CHECK-NEXT:             PredefinedTypeExpr #4 @1:25..1:28 kind=I32
+// CHECK-NEXT:           raises_ty: null
+// CHECK-NEXT:           body:
+// CHECK-NEXT:             BlockStmt #16 @1:29..4:2
+// CHECK-NEXT:               stmts:
+// CHECK-NEXT:                 StatementListItem #12 @2:5..2:29
+// CHECK-NEXT:                   item:
+// CHECK-NEXT:                     LetStmt #11 @2:5..2:29 kind=Let
+// CHECK-NEXT:                       declarations:
+// CHECK-NEXT:                         VariableDeclaratorList #10 @2:9..2:28 n_decls=1
+// CHECK-NEXT:                           decls:
+// CHECK-NEXT:                             VariableDeclarator #9 @2:9..2:28
+// CHECK-NEXT:                               pattern:
+// CHECK-NEXT:                                 IdentifierPattern #5 @2:9..2:14 name="local"
+// CHECK-NEXT:                                   ty: null
+// CHECK-NEXT:                               ty:
+// CHECK-NEXT:                                 FixedArrayTypeExpr #8 @2:16..2:28
+// CHECK-NEXT:                                   elem:
+// CHECK-NEXT:                                     PredefinedTypeExpr #6 @2:17..2:20 kind=I32
+// CHECK-NEXT:                                   len_expr:
+// CHECK-NEXT:                                     IdentExpr #7 @2:22..2:27 name="value"
+// CHECK-NEXT:                               init: null
+// CHECK-NEXT:                   attrs: null
+// CHECK-NEXT:                 StatementListItem #15 @3:5..3:18
+// CHECK-NEXT:                   item:
+// CHECK-NEXT:                     ReturnStmt #14 @3:5..3:18
+// CHECK-NEXT:                       value:
+// CHECK-NEXT:                         IdentExpr #13 @3:12..3:17 name="value"
+// CHECK-NEXT:                   attrs: null
+// CHECK-NEXT:       attrs: null

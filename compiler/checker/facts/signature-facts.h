@@ -56,12 +56,6 @@ class ImportedSignatureView;
 
 namespace zomlang::compiler::checker::signature {
 
-/// \brief Resolves one closed source type under the bound module's verified identities.
-ZC_NODISCARD zc::Maybe<identity::SemanticTypeId> resolveClosedSourceType(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
-    ast::NodeId typeSyntax);
-
 using InterfaceInstantiation = type::semantic::InterfaceInstantiation;
 using AssociatedTypeBindingData = type::semantic::AssociatedTypeBindingData;
 using FieldPresence = type::semantic::FieldPresence;
@@ -1135,9 +1129,11 @@ enum class SignatureSourceDiagnostic : uint16_t {
   DynGatNotAllowed = 4006,
   DynUnsizedParameter = 4007,
   DynSuperNotObjectSafe = 4008,
+  ExplicitTypeArgumentCountMismatch = 4016,
   ConflictingImpl = 4017,
   InvalidBinaryOperands = 4028,
   InvalidComparisonOperands = 4029,
+  ArrayElementTypeMismatch = 4050,
   RecursiveTypeAliasCycle = 4052,
   OrphanImpl = 4054,
   DynDuplicateAssociatedTypeBinding = 4055,
@@ -1208,6 +1204,10 @@ struct SignatureTypeDisplayArg final {
   identity::SemanticTypeId type;
 };
 
+struct SignatureCountDisplayArg final {
+  uint64_t count;
+};
+
 /// \brief Closed typed argument algebra for signature-stage source diagnostics.
 class SignatureSourceArgument final {
 public:
@@ -1218,6 +1218,7 @@ public:
   explicit SignatureSourceArgument(SignatureDefinitionDisplayArg value) noexcept : value(value) {}
   explicit SignatureSourceArgument(SignatureIdentifierDisplayArg&& value) : value(zc::mv(value)) {}
   explicit SignatureSourceArgument(SignatureTypeDisplayArg value) noexcept : value(value) {}
+  explicit SignatureSourceArgument(SignatureCountDisplayArg value) noexcept : value(value) {}
   SignatureSourceArgument(SignatureSourceArgument&&) noexcept = default;
   SignatureSourceArgument& operator=(SignatureSourceArgument&&) noexcept = default;
   ZC_DISALLOW_COPY(SignatureSourceArgument);
@@ -1226,7 +1227,7 @@ public:
 private:
   zc::OneOf<SignatureLiteralDisplayArg, SignaturePrimitiveTypeDisplayArg,
             SignatureOperatorDisplayArg, SignatureDefinitionDisplayArg,
-            SignatureIdentifierDisplayArg, SignatureTypeDisplayArg>
+            SignatureIdentifierDisplayArg, SignatureTypeDisplayArg, SignatureCountDisplayArg>
       value;
 };
 
@@ -1244,6 +1245,18 @@ struct SignatureSourceFailureRef final {
   zc::Vector<SignatureSourceArgument> arguments;
   SignatureEmitterOrdinal emitterOrdinal;
 };
+
+struct SourceTypeResolution final {
+  zc::Maybe<identity::SemanticTypeId> type;
+  zc::Vector<SignatureSourceFailureRef> failures;
+};
+
+/// \brief Resolve a type expression in its lexical generic and import scopes.
+ZC_NODISCARD SourceTypeResolution
+resolveSourceType(const driver::module_graph_query::CheckerBoundModuleView& boundModule,
+                  const CheckerIdentityAuthority& identities,
+                  type::SemanticTypeStore& semanticTypes, ast::NodeId typeSyntax,
+                  const cross_module::ImportedSignatureView* importedSignatures = nullptr);
 
 /// \brief Structured advisory retained by a successful or source-rejected signature result.
 struct SignatureAdvisoryRef final {

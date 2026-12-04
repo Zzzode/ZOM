@@ -699,6 +699,9 @@ zc::Maybe<zc::String> renderSignatureArgument(const signature::SignatureSourceAr
         argument.variant().get<signature::SignatureTypeDisplayArg>().type, zc::mv(noAlias)});
     return renderDisplayArgument(converted, identities, semanticTypes);
   }
+  if (argument.variant().is<signature::SignatureCountDisplayArg>()) {
+    return zc::str(argument.variant().get<signature::SignatureCountDisplayArg>().count);
+  }
   return zc::none;
 }
 

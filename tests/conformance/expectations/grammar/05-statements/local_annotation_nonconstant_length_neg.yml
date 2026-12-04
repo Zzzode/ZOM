@@ -1,0 +1,5 @@
+section: "05-statements let declaration syntax"
+covers_rule: "letDeclaration, arrayType"
+expected: "ACCEPT"
+notes:
+  - "The checker rejects the nonconstant array length after parsing."

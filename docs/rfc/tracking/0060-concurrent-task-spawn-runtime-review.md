@@ -426,12 +426,11 @@ fact-schema change. Every non-goal keeps its current diagnostic.
 
 ### Verified mechanism facts
 
-1. Instantiated nominal types already resolve and intern inside bodies.
-   `resolveClosedSourceType` means "no free type parameter", not "zero type
-   arguments"; `SourceTypeBuilder` builds
-   `NominalTypeData{definition, arguments}` for any arity
-   (signature-facts.cc:1638-1702). The wall is a set of explicit body-checker
-   gates, not the type system.
+1. Instantiated nominal types resolve and intern inside bodies.
+   `resolveSourceType` uses the declaration's lexical generic scope and checks
+   the number of type arguments before `SourceTypeBuilder` interns a
+   `NominalTypeData` record. The body checker still applies the capability
+   checks for each lowering slice.
 2. The canonical substitution machinery is production-proven:
    `type::semantic::substituteType` plus `TypeSubstitution{parameter, argument}`
    already drives generic function calls (body-checker.cc:6118-6155) and walks
