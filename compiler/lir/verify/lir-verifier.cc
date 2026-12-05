@@ -60,6 +60,10 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
   const auto functions = module.functions();
   const auto vtables = module.vtables();
   const auto globals = module.globals();
+  const auto& aggregateTypes = module.aggregateTypes();
+  const auto containsOperandCarrier = [&](const Operand& operand) {
+    return !operand.isAggregateConstant() || aggregateTypes.contains(operand.constantCarrier());
+  };
 
   // Function symbols are non-empty and unique within the module.
   zc::HashSet<zc::StringPtr> symbols;
@@ -73,6 +77,9 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
 
   for (uint32_t functionIndex = 0; functionIndex < functions.size(); ++functionIndex) {
     const Function& function = functions[functionIndex];
+    if (!aggregateTypes.contains(function.returnCarrier())) {
+      return fault(LirVerificationFaultKind::ReturnCarrierMismatch, functionIndex);
+    }
     const auto blocks = function.blocks();
 
     // Block ordinals exist, start at one, and are dense and unique.
@@ -193,10 +200,16 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
       if (parameters[i].ordinal() != i + 1) {
         return fault(LirVerificationFaultKind::NonDenseLocalSlots, functionIndex);
       }
+      if (!aggregateTypes.contains(parameters[i].carrier())) {
+        return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex);
+      }
     }
     for (uint32_t i = 0; i < locals.size(); ++i) {
       if (locals[i].ordinal() != static_cast<uint32_t>(parameters.size()) + i + 1) {
         return fault(LirVerificationFaultKind::NonDenseLocalSlots, functionIndex);
+      }
+      if (!aggregateTypes.contains(locals[i].carrier())) {
+        return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex);
       }
     }
 
@@ -224,6 +237,11 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
       for (uint32_t s = 0; s < block.statements().size(); ++s) {
         const Statement& statement = block.statements()[s];
         const uint32_t statementIndex = s + 1;
+        if (!containsOperandCarrier(statement.left()) ||
+            !containsOperandCarrier(statement.right())) {
+          return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
+                       statementIndex);
+        }
         if (statement.kind() == StatementKind::StoreField) {
           // A field write names a base pointer slot and a stored value but no
           // destination slot, so it is validated separately from the
@@ -430,7 +448,7 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
               return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
                            statementIndex);
             }
-            const auto fields = sourceCarrier->aggregateFields();
+            const auto fields = aggregateTypes.fields(*sourceCarrier);
             if (statement.fieldIndex() >= fields.size()) {
               return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
                            statementIndex);
@@ -460,7 +478,7 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
               return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
                            statementIndex);
             }
-            const auto fields = destinationCarrier.aggregateFields();
+            const auto fields = aggregateTypes.fields(destinationCarrier);
             if (statement.fieldIndex() >= fields.size()) {
               return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
                            statementIndex);
@@ -688,6 +706,11 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
           // Argument carriers must match the indirect parameter carriers.
           const auto arguments = terminator.callArguments();
           const auto paramCarriers = terminator.indirectParameterCarriers();
+          for (const auto carrier : paramCarriers) {
+            if (!aggregateTypes.contains(carrier)) {
+              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal);
+            }
+          }
           if (arguments.size() != paramCarriers.size()) {
             return fault(LirVerificationFaultKind::TerminatorArity, functionIndex, blockOrdinal);
           }
@@ -729,6 +752,11 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
           // parameter carriers of the external ABI.
           const auto arguments = terminator.callArguments();
           const auto paramCarriers = terminator.externParameterCarriers();
+          for (const auto carrier : paramCarriers) {
+            if (!aggregateTypes.contains(carrier)) {
+              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal);
+            }
+          }
           if (arguments.size() != paramCarriers.size()) {
             return fault(LirVerificationFaultKind::TerminatorArity, functionIndex, blockOrdinal);
           }
@@ -754,6 +782,12 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
         case TerminatorKind::Unreachable:
           break;
       }
+    }
+  }
+
+  for (const auto& global : globals) {
+    if (!aggregateTypes.contains(global.value().carrier())) {
+      return fault(LirVerificationFaultKind::CarrierMismatch, kFunctionLevel);
     }
   }
 

@@ -32,10 +32,11 @@ zc::Maybe<StringConstant> StringConstant::from(ValueType carrier,
   return StringConstant(carrier, zc::mv(bytes));
 }
 
-zc::Maybe<AggregateConstant> AggregateConstant::from(ValueType carrier,
+zc::Maybe<AggregateConstant> AggregateConstant::from(const AggregateTypeTable& types,
+                                                     ValueType carrier,
                                                      zc::Vector<Operand>&& fields) noexcept {
-  if (carrier.kind() != ValueTypeKind::Aggregate) { return zc::none; }
-  auto fieldTypes = carrier.aggregateFields();
+  const auto fieldTypes = types.fields(carrier);
+  if (fieldTypes.size() == 0) { return zc::none; }
   if (fields.size() != fieldTypes.size()) { return zc::none; }
   for (size_t i = 0; i < fields.size(); ++i) {
     if (!fields[i].isConstant()) { return zc::none; }
@@ -65,8 +66,7 @@ Operand Operand::clone() const noexcept {
     const auto& aggregate = constantSlot.get<AggregateConstant>();
     zc::Vector<Operand> clonedFields;
     for (const auto& field : aggregate.fields()) { clonedFields.add(field.clone()); }
-    return Operand::constant(
-        ZC_REQUIRE_NONNULL(AggregateConstant::from(aggregate.carrier(), zc::mv(clonedFields))));
+    return Operand::constant(AggregateConstant(aggregate.carrier(), zc::mv(clonedFields)));
   }
   return Operand::constant(constantSlot.get<IntegerConstant>());
 }
@@ -157,12 +157,28 @@ Statement Statement::functionSymbolAddr(uint32_t destinationOrdinal,
                    Operand::localUse(0), Operand::localUse(0), functionOrdinal);
 }
 
-// A never-read placeholder constant for terminators that carry no integer
-// constant. The i1 carrier always exists, so `from` cannot fail here.
-IntegerConstant Terminator::fallbackConstant() noexcept {
-  auto carrier = ValueType::integer(IntegerBitWidth::Bit1);
-  auto value = IntegerConstant::from(ZC_ASSERT_NONNULL(carrier), 0);
-  return ZC_ASSERT_NONNULL(value);
+TerminatorKind Terminator::kind() const noexcept {
+  ZC_SWITCH_ONEOF(payload) {
+    ZC_CASE_ONEOF(value, IntegerConstant) { return TerminatorKind::ReturnInteger; }
+    ZC_CASE_ONEOF(value, Goto) { return TerminatorKind::Goto; }
+    ZC_CASE_ONEOF(value, CondBranch) { return TerminatorKind::CondBranch; }
+    ZC_CASE_ONEOF(value, ReturnLocal) { return TerminatorKind::ReturnLocal; }
+    ZC_CASE_ONEOF(value, Call) { return TerminatorKind::Call; }
+    ZC_CASE_ONEOF(value, ReturnAggregate) { return TerminatorKind::ReturnAggregate; }
+    ZC_CASE_ONEOF(value, ReturnVoid) { return TerminatorKind::ReturnVoid; }
+    ZC_CASE_ONEOF(value, StringConstant) { return TerminatorKind::ReturnString; }
+    ZC_CASE_ONEOF(value, Unreachable) { return TerminatorKind::Unreachable; }
+    ZC_CASE_ONEOF(value, IndirectCall) { return TerminatorKind::IndirectCall; }
+    ZC_CASE_ONEOF(value, FloatConstant) { return TerminatorKind::ReturnFloat; }
+    ZC_CASE_ONEOF(value, ExternCall) { return TerminatorKind::ExternCall; }
+  }
+  ZC_UNREACHABLE
+}
+
+const Terminator::CallSite& Terminator::callSite() const noexcept {
+  ZC_IF_SOME(call, payload.tryGet<Call>()) { return call.site; }
+  ZC_IF_SOME(call, payload.tryGet<IndirectCall>()) { return call.site; }
+  return payload.get<ExternCall>().site;
 }
 
 Terminator Terminator::returnInteger(IntegerConstant value) noexcept { return Terminator(value); }
@@ -171,17 +187,15 @@ Terminator Terminator::returnFloat(FloatConstant value) noexcept {
   return Terminator(zc::mv(value));
 }
 
-Terminator Terminator::gotoBlock(LirBlockId target) noexcept {
-  return Terminator(TerminatorKind::Goto, 0, target, target);
-}
+Terminator Terminator::gotoBlock(LirBlockId target) noexcept { return Terminator(Goto{target}); }
 
 Terminator Terminator::condBranch(uint32_t conditionOrdinal, LirBlockId trueTarget,
                                   LirBlockId falseTarget) noexcept {
-  return Terminator(TerminatorKind::CondBranch, conditionOrdinal, trueTarget, falseTarget);
+  return Terminator(CondBranch{conditionOrdinal, trueTarget, falseTarget});
 }
 
 Terminator Terminator::returnLocal(uint32_t localOrdinal) noexcept {
-  return Terminator(TerminatorKind::ReturnLocal, localOrdinal, LirBlockId(), LirBlockId());
+  return Terminator(ReturnLocal{localOrdinal});
 }
 
 zc::Maybe<Terminator> Terminator::callFunction(uint32_t calleeIndex, uint32_t destinationOrdinal,
@@ -191,14 +205,15 @@ zc::Maybe<Terminator> Terminator::callFunction(uint32_t calleeIndex, uint32_t de
   // representable call. The factory enforces the cap itself so no caller can
   // construct an unbounded call. An empty vector is a valid zero-argument call.
   if (arguments.size() > kMaxCallArguments) { return zc::none; }
-  return Terminator(calleeIndex, destinationOrdinal, zc::mv(arguments), normalTarget);
+  return Terminator(Call{CallSite{destinationOrdinal, normalTarget, arguments.releaseAsArray()},
+                         calleeIndex, true});
 }
 
 zc::Maybe<Terminator> Terminator::returnAggregate(zc::Vector<IntegerConstant>&& slots) noexcept {
   // A multi-slot direct return must carry at least one slot and stay within the
   // bundle cap; an empty or over-cap bundle is not a representable return.
   if (slots.size() == 0 || slots.size() > kMaxAggregateReturnSlots) { return zc::none; }
-  return Terminator(zc::mv(slots));
+  return Terminator(ReturnAggregate{slots.releaseAsArray()});
 }
 
 zc::Maybe<Terminator> Terminator::callVoidFunction(uint32_t calleeIndex,
@@ -207,12 +222,13 @@ zc::Maybe<Terminator> Terminator::callVoidFunction(uint32_t calleeIndex,
   // A discarded unit call obeys the same argument cap but carries no result
   // destination.
   if (arguments.size() > kMaxCallArguments) { return zc::none; }
-  return Terminator(calleeIndex, zc::mv(arguments), normalTarget);
+  return Terminator(
+      Call{CallSite{0, normalTarget, arguments.releaseAsArray()}, calleeIndex, false});
 }
 
-Terminator Terminator::returnVoid() noexcept { return Terminator(TerminatorKind::ReturnVoid); }
+Terminator Terminator::returnVoid() noexcept { return Terminator(ReturnVoid{}); }
 
-Terminator Terminator::unreachable() noexcept { return Terminator(TerminatorKind::Unreachable); }
+Terminator Terminator::unreachable() noexcept { return Terminator(Unreachable{}); }
 
 zc::Maybe<Terminator> Terminator::indirectCall(uint32_t functionPointerOrdinal,
                                                uint32_t destinationOrdinal,
@@ -221,9 +237,9 @@ zc::Maybe<Terminator> Terminator::indirectCall(uint32_t functionPointerOrdinal,
                                                zc::Vector<ValueType>&& parameterCarriers,
                                                LirBlockId normalTarget) noexcept {
   if (arguments.size() > kMaxCallArguments) { return zc::none; }
-  return Terminator(functionPointerOrdinal, destinationOrdinal, zc::mv(arguments),
-                    zc::mv(returnCarrier), zc::mv(parameterCarriers), normalTarget,
-                    TerminatorKind::IndirectCall);
+  return Terminator(IndirectCall{
+      CallSite{destinationOrdinal, normalTarget, arguments.releaseAsArray()},
+      CallSignature{returnCarrier, parameterCarriers.releaseAsArray()}, functionPointerOrdinal});
 }
 
 zc::Maybe<Terminator> Terminator::externCall(zc::String&& symbol, uint32_t destinationOrdinal,
@@ -236,12 +252,70 @@ zc::Maybe<Terminator> Terminator::externCall(zc::String&& symbol, uint32_t desti
   // (non-empty and inside `__zom_`) is validated by the structural verifier,
   // not the factory, so the fault 0x13 path stays reachable.
   if (arguments.size() > kMaxCallArguments) { return zc::none; }
-  return Terminator(zc::mv(symbol), destinationOrdinal, zc::mv(arguments), zc::mv(returnCarrier),
-                    zc::mv(parameterCarriers), normalTarget);
+  return Terminator(
+      ExternCall{CallSite{destinationOrdinal, normalTarget, arguments.releaseAsArray()},
+                 CallSignature{returnCarrier, parameterCarriers.releaseAsArray()}, zc::mv(symbol)});
 }
 
 Terminator Terminator::returnString(StringConstant&& value) noexcept {
   return Terminator(zc::mv(value));
+}
+
+void Module::appendFunction(Function&& function) { functionsValue.add(zc::mv(function)); }
+
+void Module::appendStandaloneFunction(Module&& source, zc::Maybe<zc::String> symbol) {
+  ZC_IREQUIRE(this != &source && source.functionsValue.size() == 1,
+              "Expected one standalone LIR function");
+  auto function = zc::mv(source.functionsValue[0]);
+  if (!source.aggregateTypesValue.layouts.empty()) {
+    const auto mapping = aggregateTypesValue.import(zc::mv(source.aggregateTypesValue));
+    remapFunctionTypes(function, source.aggregateTypesValue, mapping.asPtr());
+  }
+  ZC_IF_SOME(replacement, symbol) { function = zc::mv(function).withSymbol(zc::mv(replacement)); }
+  appendFunction(zc::mv(function));
+}
+
+zc::Vector<Function> Module::takeFunctions() noexcept {
+  ZC_IREQUIRE(aggregateTypesValue.layouts.empty(), "Extracting functions would lose LIR types");
+  return zc::mv(functionsValue);
+}
+
+void Module::remapFunctionTypes(Function& function, const AggregateTypeTable& sourceTypes,
+                                zc::ArrayPtr<const ValueType> mapping) {
+  const auto remap = [&](ValueType& type) { type = sourceTypes.remap(type, mapping); };
+  const auto remapOperand = [&](auto&& self, Operand& operand) -> void {
+    ZC_IF_SOME(aggregate, operand.constantSlot.tryGet<AggregateConstant>()) {
+      remap(aggregate.carrierValue);
+      for (auto& field : aggregate.fieldsValue) { self(self, field); }
+    }
+  };
+  const auto remapCall = [&](Terminator::CallSite& site) {
+    for (auto& argument : site.arguments) { remapOperand(remapOperand, argument); }
+  };
+  const auto remapSignature = [&](Terminator::CallSignature& signature) {
+    remap(signature.returnCarrier);
+    for (auto& parameter : signature.parameterCarriers) { remap(parameter); }
+  };
+
+  remap(function.returnCarrierValue);
+  for (auto& parameter : function.parametersValue) { remap(parameter.carrierValue); }
+  for (auto& local : function.localsValue) { remap(local.carrierValue); }
+  for (auto& block : function.blocksValue) {
+    for (auto& statement : block.statementsValue) {
+      remapOperand(remapOperand, statement.leftValue);
+      remapOperand(remapOperand, statement.rightValue);
+    }
+    auto& terminator = block.terminatorValue;
+    ZC_IF_SOME(call, terminator.payload.tryGet<Terminator::Call>()) { remapCall(call.site); }
+    ZC_IF_SOME(call, terminator.payload.tryGet<Terminator::IndirectCall>()) {
+      remapCall(call.site);
+      remapSignature(call.signature);
+    }
+    ZC_IF_SOME(call, terminator.payload.tryGet<Terminator::ExternCall>()) {
+      remapCall(call.site);
+      remapSignature(call.signature);
+    }
+  }
 }
 
 }  // namespace zomlang::compiler::lir

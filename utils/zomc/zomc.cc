@@ -1616,24 +1616,22 @@ private:
       // is renamed to a unique standalone symbol.
       auto lowerStandaloneModule =
           [&](zc::ArrayPtr<const mir::MirFunction> fns) -> zc::Maybe<lir::Module> {
-        zc::Vector<lir::Function> loweredFunctions;
+        lir::Module combined;
         for (const auto& fn : fns) {
           auto lowered = lowerStandaloneFunction(fn);
           if (lowered == zc::none) { return zc::none; }
-          auto singleFns = ZC_ASSERT_NONNULL(lowered).takeFunctions();
-          if (singleFns.size() != 1) { return zc::none; }
-          auto function = zc::mv(singleFns[0]);
-          for (const auto& existing : loweredFunctions) {
-            if (existing.symbolName() == function.symbolName()) {
-              function =
-                  zc::mv(function).withSymbol(zc::str("zom.standalone_", loweredFunctions.size()));
+          auto& standalone = ZC_ASSERT_NONNULL(lowered);
+          if (standalone.functions().size() != 1) { return zc::none; }
+          zc::Maybe<zc::String> replacement;
+          for (const auto& existing : combined.functions()) {
+            if (existing.symbolName() == standalone.functions()[0].symbolName()) {
+              replacement = zc::str("zom.standalone_", combined.functions().size());
               break;
             }
           }
-          loweredFunctions.add(zc::mv(function));
+          combined.appendStandaloneFunction(zc::mv(standalone), zc::mv(replacement));
         }
-        if (loweredFunctions.size() != fns.size()) { return zc::none; }
-        return lir::Module(zc::mv(loweredFunctions));
+        return zc::mv(combined);
       };
 
       // Monomorphic call slice: every source caller whose entry Call edge names
@@ -2125,16 +2123,16 @@ private:
                         auto pair = lir::MirToLirLowering::lowerReceiverCallModule(
                             functions[caller], functions[callee], types);
                         if (pair != zc::none) {
-                          auto loweredFns = zc::mv(ZC_ASSERT_NONNULL(pair)).takeFunctions();
                           auto entryId = lir::LirBlockId::fromOrdinal(1);
                           if (entryId != zc::none) {
                             zc::Vector<lir::BasicBlock> destructorBlocks;
                             destructorBlocks.add(lir::BasicBlock(ZC_ASSERT_NONNULL(entryId),
                                                                  lir::Terminator::returnVoid()));
-                            loweredFns.add(
+                            auto& loweredPair = ZC_ASSERT_NONNULL(pair);
+                            loweredPair.appendFunction(
                                 lir::Function(leafFn.owner, zc::heapString("zom.destructor"),
                                               lir::ValueType::unit(), zc::mv(destructorBlocks)));
-                            lir = lir::Module(zc::mv(loweredFns));
+                            lir = zc::mv(pair);
                           }
                         }
                       }

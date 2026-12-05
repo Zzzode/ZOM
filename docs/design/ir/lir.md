@@ -51,10 +51,16 @@ phase.
   statement set, and the terminators `ReturnInteger`, `ReturnFloat`, `Goto`,
   `CondBranch`, `ReturnLocal`, `Call`, `ReturnAggregate`, `ReturnVoid`,
   `ReturnString`, `Unreachable`, `IndirectCall`, and `ExternCall`.
+  Each terminator stores its active payload in a `zc::OneOf`.
 - Hard bounds are explicit: `kMaxCallArguments = 2` and
   `kMaxAggregateReturnSlots = 64`.
-- `lir-store.h` defines `ValueType`. Functions, constants, and call
-  terminators embed their carrier records directly.
+- `lir-store.h` defines the 16-byte `ValueType`. A scalar embeds its carrier,
+  and an aggregate carries an ID from the owning module's interned aggregate
+  table. The ordered field slice is resolved through that module. Composing
+  modules re-interns the layouts and remaps their IDs.
+- LIR records describe target operations and carry no source byte ranges.
+  Canonical source provenance is available through the originating Built MIR
+  for source-level projection.
 - `lir-algebra-codec.{h,cc}` defines the LIR algebra registry codec and an
   `AlgebraRevision` over `zom.lir-algebra`, with a checked-in empty-registry
   oracle.

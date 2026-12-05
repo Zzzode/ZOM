@@ -54,16 +54,7 @@ mir::MirBlockId blockId(uint32_t ordinal) {
   return ZC_REQUIRE_NONNULL(value);
 }
 
-identity::SourceSpan span() {
-  auto snapshot = identity::ImmutableSourceSnapshot::from(tests::test_identity_detail::source(),
-                                                          zc::heapArray<uint8_t>(8, uint8_t{0}));
-  ZC_REQUIRE(snapshot != zc::none);
-  ZC_IF_SOME(value, snapshot) {
-    auto admitted = value.span(1, 7);
-    ZC_IF_SOME(result, admitted) { return zc::mv(result); }
-  }
-  ZC_FAIL_REQUIRE("invalid source span fixture");
-}
+ir::CompactSpan span() { return {ir::SourceFileId::ModuleSource, 1, 7}; }
 
 // A big-endian canonical magnitude for a small non-negative integer literal.
 checker::signature::CanonicalConstValue integerConstant(uint8_t value) {
@@ -3671,13 +3662,13 @@ ZC_TEST("Mutating-receiver mismatches fail closed before LIR emission") {
 // readiness for the enum-destructure and dyn live-erase tracks.
 
 // A two-field aggregate carrier {x: i32, y: i32}.
-lir::ValueType aggregatePairCarrier() {
+lir::ValueType aggregatePairCarrier(lir::AggregateTypeTable& types) {
   auto i32 = lir::ValueType::integer(lir::IntegerBitWidth::Bit32);
   ZC_REQUIRE(i32 != zc::none);
   zc::Vector<lir::AggregateField> fields;
   fields.add(lir::AggregateField{zc::heapString("x"), ZC_REQUIRE_NONNULL(i32)});
   fields.add(lir::AggregateField{zc::heapString("y"), ZC_REQUIRE_NONNULL(i32)});
-  auto aggregate = lir::ValueType::aggregate(zc::mv(fields));
+  auto aggregate = types.intern(zc::mv(fields));
   ZC_REQUIRE(aggregate != zc::none);
   return ZC_REQUIRE_NONNULL(aggregate);
 }
@@ -3734,8 +3725,34 @@ void expectVerifiedElf(const LlvmTranslationResult& result) {
   ZC_EXPECT(object[3] == static_cast<uint8_t>('F'));
 }
 
+ZC_TEST("LLVM translator rejects an aggregate carrier from another LIR module") {
+  lir::AggregateTypeTable foreignTypes;
+  const auto foreignCarrier = aggregatePairCarrier(foreignTypes);
+  lir::AggregateTypeTable localTypes;
+  const auto localCarrier = aggregatePairCarrier(localTypes);
+  ZC_REQUIRE(foreignCarrier != localCarrier);
+
+  zc::Vector<lir::Local> parameters;
+  parameters.add(lir::Local(1, foreignCarrier));
+  zc::Vector<lir::BasicBlock> blocks;
+  blocks.add(lir::BasicBlock(entryBlockId(), lir::Terminator::returnLocal(1)));
+  zc::Vector<lir::Function> functions;
+  functions.add(lir::Function(tests::testDefinition(79), zc::heapString("zom.foreign"),
+                              foreignCarrier, zc::mv(parameters), {}, zc::mv(blocks)));
+  const lir::Module module(zc::mv(localTypes), zc::mv(functions));
+
+  LlvmTranslator translator;
+  auto result = translator.translate(module);
+  ZC_EXPECT(!result.verified());
+  ZC_EXPECT(result.textualIr().size() == 0);
+  ZC_EXPECT(result.objectCode().size() == 0);
+  ZC_EXPECT(result.diagnostic() ==
+            "LIR aggregate carrier does not name a layout in this module"_zc);
+}
+
 ZC_TEST("ExtractField on an aggregate parameter lowers to LLVM extractvalue") {
-  auto aggregate = aggregatePairCarrier();
+  lir::AggregateTypeTable types;
+  auto aggregate = aggregatePairCarrier(types);
   auto i32 = lir::ValueType::integer(lir::IntegerBitWidth::Bit32);
   ZC_REQUIRE(i32 != zc::none);
 
@@ -3752,7 +3769,7 @@ ZC_TEST("ExtractField on an aggregate parameter lowers to LLVM extractvalue") {
   functions.add(lir::Function(tests::testDefinition(80), zc::heapString("zom.extract"),
                               ZC_REQUIRE_NONNULL(i32), zc::mv(parameters), zc::mv(locals),
                               zc::mv(blocks)));
-  lir::Module module(zc::mv(functions));
+  lir::Module module(zc::mv(types), zc::mv(functions));
 
   ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
 
@@ -3767,7 +3784,8 @@ ZC_TEST("ExtractField on an aggregate parameter lowers to LLVM extractvalue") {
 }
 
 ZC_TEST("InsertField on an aggregate parameter lowers to insertvalue and an aggregate return") {
-  auto aggregate = aggregatePairCarrier();
+  lir::AggregateTypeTable types;
+  auto aggregate = aggregatePairCarrier(types);
   zc::Vector<lir::Local> parameters;
   parameters.add(lir::Local(1, aggregate));
   zc::Vector<lir::Local> locals;
@@ -3781,7 +3799,7 @@ ZC_TEST("InsertField on an aggregate parameter lowers to insertvalue and an aggr
   zc::Vector<lir::Function> functions;
   functions.add(lir::Function(tests::testDefinition(81), zc::heapString("zom.insert"), aggregate,
                               zc::mv(parameters), zc::mv(locals), zc::mv(blocks)));
-  lir::Module module(zc::mv(functions));
+  lir::Module module(zc::mv(types), zc::mv(functions));
 
   ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
 
@@ -3797,14 +3815,15 @@ ZC_TEST("InsertField on an aggregate parameter lowers to insertvalue and an aggr
 }
 
 ZC_TEST("AggregateConstant assign lowers to a literal LLVM struct then extractvalue") {
-  auto aggregate = aggregatePairCarrier();
+  lir::AggregateTypeTable types;
+  auto aggregate = aggregatePairCarrier(types);
   auto i32 = lir::ValueType::integer(lir::IntegerBitWidth::Bit32);
   ZC_REQUIRE(i32 != zc::none);
 
   zc::Vector<lir::Operand> fields;
   fields.add(lir::Operand::constant(constantI32(42)));
   fields.add(lir::Operand::constant(constantI32(7)));
-  auto constant = lir::AggregateConstant::from(aggregate, zc::mv(fields));
+  auto constant = lir::AggregateConstant::from(types, aggregate, zc::mv(fields));
   ZC_REQUIRE(constant != zc::none);
 
   zc::Vector<lir::Local> noParameters;
@@ -3822,7 +3841,7 @@ ZC_TEST("AggregateConstant assign lowers to a literal LLVM struct then extractva
   functions.add(lir::Function(tests::testDefinition(82), zc::heapString("zom.constant"),
                               ZC_REQUIRE_NONNULL(i32), zc::mv(noParameters), zc::mv(locals),
                               zc::mv(blocks)));
-  lir::Module module(zc::mv(functions));
+  lir::Module module(zc::mv(types), zc::mv(functions));
 
   ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
 
