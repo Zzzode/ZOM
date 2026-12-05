@@ -69,9 +69,10 @@ enum class LirVerificationFaultKind : uint8_t {
   /// A FunctionSymbolAddr statement indexes a function outside the module
   /// range.
   FunctionSymbolOrdinalOutOfRange = 0x12,
-  /// An ExternCall terminator carries an empty symbol or one outside the
-  /// `__zom_` freestanding runtime domain.
+  /// A declaration has invalid C spelling or inconsistent runtime ownership.
   ExternSymbolNotInRuntimeDomain = 0x13,
+  /// An ExternCall references an undeclared external symbol ordinal.
+  ExternSymbolOrdinalOutOfRange = 0x14,
 };
 
 /// \brief One immutable structural verification finding.

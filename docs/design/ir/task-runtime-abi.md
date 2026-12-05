@@ -1,115 +1,60 @@
-# Freestanding Task Runtime ABI
+# Native Task Runtime ABI
 
-This note explains the physical runtime a compiled spawn/join program binds to
-on Linux x86-64, and the lowering chain that reaches it. It is non-normative.
-The user-visible language contract is `docs/spec/chapters/15-concurrency.md`;
-the approved compiler and runtime contract is RFC 0060 with its trackers. When
-those disagree, the specification and the production compiler plus tests win.
+This non-normative note describes the runtime archive and the task operations
+that reach it. [Concurrency](../../spec/chapters/15-concurrency.md) defines
+the language semantics, and [RFC 0060](../../rfc/0060-concurrent-task-spawn-runtime.md)
+describes the admitted task product.
 
-## Scope
+## Compiler and loader boundaries
 
-One form reaches this runtime: the admitted zero-modifier single-`i64`
-call-form spawn joined once through `Task<i64>::join`. The runtime exposes two
-`extern "C"` symbols in the canonical `__zom_` domain and nothing else:
+The admitted call-form spawn creates a single `i64` task and passes one
+`i64` argument to a callable. A nullary callable uses an adapter. Consuming
+`Task<i64>::join` returns the result. The recursive MIR builder emits
+`TaskSpawn` and `TaskJoin` with explicit normal edges. Ownership checks
+operand use and the consuming handle. LIR lowers the operations to
+`ExternCall` and interns these fixed C ABI declarations in its module:
 
 - `int64_t __zom_task_spawn(int64_t (*entry)(int64_t), int64_t argument)`
 - `int64_t __zom_task_join(int64_t handle)`
 
-The handle is the task control block (TCB) address carried in an `i64`. There
-is no global task registry, no TLS, and no dependency on `zc` or libc.
+LIR independently checks the declaration, operands, result and continuation.
+LLVM emits the calls using the target C calling convention. The session owns
+the MIR publication. The CLI owns object emission, verified link and
+execution. The entry object consumes the nullary `i32` initializer and
+calls the archive's `__zom_runtime_exit`. The linker selects referenced task
+members from the same archive.
 
-## Lowering chain to the runtime
+## Linux x86-64 and AArch64
 
-- **Builder.** The recursive MIR builder evaluates the HIR task operand
-  when it reaches the spawn or join expression. It emits a `TaskSpawn`
-  (`0x08`) or `TaskJoin` (`0x09`) terminator and resumes lowering from its
-  normal block after the terminator writes the destination.
-- **Verifiers.** The Built MIR verifier checks operand liveness, types,
-  and successors. LIR validates the runtime symbol, carriers, destination,
-  and continuation. The native tests run the linked spawn/join program.
-- **LIR.** `MirToLirLowering::lowerModule` consumes each task terminator,
-  resolves task entry identities through the callable table, and materializes
-  an entry pointer. It emits `ExternCall` (`0x0c`) with the runtime symbol,
-  explicit parameter and return carriers, and the continuation target.
-- **LLVM and link.** The LLVM translator emits a lazy extern declaration for
-  each `__zom_` symbol. The link plan registers the freestanding runtime object
-  so the final executable resolves both symbols; a missing object fails the
-  link gate by symbol name.
-- **Session.** `CompilerSession` owns the ordered stage pipeline and publishes
-  the verified Built MIR and ownership-checked MIR the lowerer consumes; the
-  CLI `zomc run` drives object emission, linking, and execution.
+The freestanding task implementation uses raw Linux system calls and
+target-specific clone trampolines. Each task owns a mapping with an
+inaccessible guard at its low end and a downward-growing stack. The
+trampoline consumes a two-word startup frame, runs the thunk on the task
+stack, publishes the result and exits the child thread. The parent joins on
+the kernel child-TID clear notification and acquires the published result
+before unmapping the stack and control block. Thread creation failure exits
+the process with status 70. Invalid handles are outside the generated ABI
+contract.
 
-## Task control block and stack
+## macOS x86-64 and arm64
 
-Each task owns one anonymous mapping of `kTaskMappingPages * kPageSize`
-(64 pages, 256 KiB): one guard page at the low end, then 63 usable pages. The
-mapping starts fully inaccessible and every page above the guard is opened
-read-write, so a downward stack overflow faults on the guard page instead of
-corrupting adjacent memory.
+The runtime uses libSystem for guarded pthread stacks, thread lifecycle,
+and process primitives. The C task symbols and one-use handles have the same
+calling contract. Apple ld and the verified SDK stub construct the host
+Mach-O image. The executable inspector uses the Mach-O spelling of the
+runtime namespace.
 
-The TCB sits at the high end of the mapping, immediately below the page top.
-Its layout is part of the assembly contract:
+## Panic and drop
 
-```text
-offset 0   childTid   int32   clone SETTID/CLEARTID word
-offset 4   padding    int32
-offset 8   result     int64   written once by the trampoline on return
-offset 16  mappingBase
-offset 24  mappingSize
-```
+The static archive is built from C and assembly and carries no C++ library
+dependency. Panic writes directly to stderr, formats numeric fields with a fixed stack
+buffer, and terminates with SIGABRT. The drop entry represents trivial drop. Type-directed
+destruction and unwind remain outside this runtime slice.
 
-The struct size is 16-byte rounded so the child stack boundary immediately below
-it is 16-byte aligned.
+## Verification
 
-## Two-layer task startup
-
-The parent pre-pushes three words onto the child stack, low to high: the TCB
-pointer, the thunk pointer, and the user argument. The raw `clone(2)` syscall
-returns in both contexts; the bridge keeps the parent path and redirects the
-child into the trampoline with `rsp` already at the child stack. The trampoline
-pops the three words, calls the thunk with the argument in `rdi`, stores the
-return value at `TCB+8`, executes a release fence, and terminates only the task
-with `exit`.
-
-The clone flags request `VM|FS|FILES|SIGHAND|THREAD|SYSVSEM` plus
-`CHILD_SETTID|CHILD_CLEARTID`. With `CLONE_THREAD`, the task shares the address
-space (so the result store is visible to the joiner); `CLONE_FILES` and
-`CLONE_SIGHAND` share the file table and signal dispositions with the creating
-process, so a fault or signal in a task is process-wide rather than isolated.
-
-## Race-free join and reclamation
-
-The `childTid` word is a three-state latch. Before clone the parent writes a
-non-zero sentinel (`-1`); the kernel overwrites it with the child tid on start
-(`CHILD_SETTID`) and clears it to zero at task exit (`CHILD_CLEARTID`, which
-also issues the futex wake). The parent never writes the word after clone, so it
-cannot race those kernel stores.
-
-`join` futex-waits on the word as a shared (non-private) wait, re-reading on
-`EAGAIN`/`EINTR` until it observes zero. Once the kernel clear is observed, an
-acquire fence orders the result store before the read, and `join` unmaps the
-task's single mapping exactly once, returning the stored result. The handle is
-consumed by the move, so a second `join` is impossible by construction and the
-join-once obligation is enforced in the checker.
-
-## Failure behavior
-
-`mmap`, `mprotect`, or `clone` failure never returns an error handle to
-generated code: the runtime writes a fixed message to stderr and calls
-`exit_group` with status 70 (`kTaskSpawnAbortExitStatus`), terminating the whole
-process. A task body that panics or traps terminates the whole process by
-signal; the result slot is never read. A stack overflow faults on the guard
-page and terminates the process by `SIGSEGV`.
-
-## Tests
-
-- The privileged integration lane (gated by
-  `ZOM_ENABLE_PRIVILEGED_LINUX_SANDBOX_TESTS`) covers clean spawn/join, the
-  zero-argument two-word ABI, the trampoline stack-alignment probe, multiple
-  deterministic joins, the guard-page `SIGSEGV`, and the induced spawn-failure
-  abort at status 70.
-- The native-run CLI gate executes the admitted consumer end to end with an
-  asserted exit code.
-- The LIR validator ztests pin the combined spawn-join lowerer and its
-  two-block rejection; the built-MIR and HIR tests pin the terminator and node
-  shapes.
+- `runtime-c-abi` links as C and exercises the runtime archive.
+- The Linux privileged task suite verifies stack alignment, guard faults,
+  consuming joins, and injected allocation failures.
+- `native-run-cli` and `native-backend-cli` execute generated task programs.
+  The latter exercises both the build and installed runtime archive.

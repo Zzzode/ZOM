@@ -165,6 +165,8 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-object-emission.py"
       --zomc
       "$<TARGET_FILE:zomc>"
+      --llvm-objcopy
+      "${ZOM_RESOLVED_LLVM_TOOLS_BINARY_DIR}/llvm-objcopy"
       --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/installed-consumer/Zom.toml::installed_consumer::installed_consumer"
       --case
@@ -1054,6 +1056,21 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       --target-reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/aggregate-consumer/Zom.toml::aggregate_consumer::aggregate_consumer")
   set_tests_properties(native-run-cli PROPERTIES LABELS "unittest;cli;llvm" TIMEOUT 1200)
+endif()
+if(ZOM_ENABLE_LLVM_BACKEND AND TARGET zom-runtime-assets)
+  add_executable(native-backend-cli-test integration/native/backend-cli-test.cc)
+  set_target_include_directories("${INCLUDE_DIRS}" native-backend-cli-test)
+  target_link_libraries(native-backend-cli-test PRIVATE zc)
+  add_test(
+    NAME native-backend-cli
+    COMMAND
+      native-backend-cli-test
+      "$<TARGET_FILE:zomc>"
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/task-spawn-consumer/Zom.toml"
+      "${CMAKE_COMMAND}" "${CMAKE_BINARY_DIR}" "${CMAKE_INSTALL_BINDIR}"
+      "${CMAKE_INSTALL_LIBDIR}" "$<TARGET_FILE_NAME:zomc>"
+      "${ZOM_RESOLVED_LLVM_TOOLS_BINARY_DIR}/llvm-readobj")
+  set_tests_properties(native-backend-cli PROPERTIES LABELS "integration;cli;llvm;install" TIMEOUT 180)
 endif()
 add_test(
   NAME package-workspace-build

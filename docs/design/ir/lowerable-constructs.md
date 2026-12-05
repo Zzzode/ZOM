@@ -36,7 +36,7 @@ LLVM translation. LLVM checks its own IR before object emission.
 | Admitted forced unwrap of a raising call | A call continuation extracts and checks the error-union tag, branches to the failure block, and extracts the success payload. | `error-unwrap-consumer` and `error-unwrap-argument-consumer` |
 
 Native object and run tests exercise the lowering and structural boundaries
-through the CLI on Linux x86-64. The named fixtures cover specific source
+through the CLI on a matching Linux or macOS host. The named fixtures cover specific source
 forms. Typed operations compose within the source and target admission
 boundaries.
 

@@ -168,6 +168,9 @@ public:
   /// \brief The produced closure. Requires ok().
   ZC_NODISCARD const ToolchainClosureRecord& closure() const;
 
+  /// \brief Moves the verified closure into a link request. Requires ok().
+  ZC_NODISCARD ToolchainClosureRecord takeClosure() &&;
+
   /// \brief The failure reason. Requires !ok().
   ZC_NODISCARD ToolchainDiscoveryFailure failure() const noexcept { return failureValue; }
 

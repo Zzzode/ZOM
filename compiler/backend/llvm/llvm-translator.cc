@@ -14,6 +14,7 @@
 
 #include "compiler/backend/llvm/llvm-translator.h"
 
+#include "compiler/ir/target/target-registry.h"
 #include "compiler/lir/verify/lir-verifier.h"
 #include "zc/core/map.h"
 
@@ -22,27 +23,31 @@
 // exposes no LLVM type. std:: is used here because these are the LLVM ABI types
 // (std::string, std::unique_ptr, llvm::raw_string_ostream); they never escape
 // into a ZOM header.
-#include <llvm/ADT/SmallVector.h>       // IWYU pragma: keep
-#include <llvm/IR/BasicBlock.h>         // IWYU pragma: keep
-#include <llvm/IR/Constants.h>          // IWYU pragma: keep
-#include <llvm/IR/DataLayout.h>         // IWYU pragma: keep
-#include <llvm/IR/DerivedTypes.h>       // IWYU pragma: keep
-#include <llvm/IR/Function.h>           // IWYU pragma: keep
-#include <llvm/IR/GlobalValue.h>        // IWYU pragma: keep
-#include <llvm/IR/Instructions.h>       // IWYU pragma: keep
-#include <llvm/IR/LLVMContext.h>        // IWYU pragma: keep
-#include <llvm/IR/LegacyPassManager.h>  // IWYU pragma: keep
-#include <llvm/IR/Module.h>             // IWYU pragma: keep
-#include <llvm/IR/Type.h>               // IWYU pragma: keep
-#include <llvm/IR/Verifier.h>           // IWYU pragma: keep
-#include <llvm/MC/TargetRegistry.h>     // IWYU pragma: keep
-#include <llvm/Support/CodeGen.h>       // IWYU pragma: keep
-#include <llvm/Support/TargetSelect.h>  // IWYU pragma: keep
-#include <llvm/Support/raw_ostream.h>   // IWYU pragma: keep
-#include <llvm/Target/TargetMachine.h>  // IWYU pragma: keep
-#include <llvm/Target/TargetOptions.h>  // IWYU pragma: keep
-#include <llvm/TargetParser/Host.h>     // IWYU pragma: keep
-#include <llvm/TargetParser/Triple.h>   // IWYU pragma: keep
+#include <llvm/ADT/SmallVector.h>                // IWYU pragma: keep
+#include <llvm/IR/Attributes.h>                  // IWYU pragma: keep
+#include <llvm/IR/BasicBlock.h>                  // IWYU pragma: keep
+#include <llvm/IR/Constants.h>                   // IWYU pragma: keep
+#include <llvm/IR/DataLayout.h>                  // IWYU pragma: keep
+#include <llvm/IR/DerivedTypes.h>                // IWYU pragma: keep
+#include <llvm/IR/Function.h>                    // IWYU pragma: keep
+#include <llvm/IR/GlobalValue.h>                 // IWYU pragma: keep
+#include <llvm/IR/IRBuilder.h>                   // IWYU pragma: keep
+#include <llvm/IR/Instructions.h>                // IWYU pragma: keep
+#include <llvm/IR/LLVMContext.h>                 // IWYU pragma: keep
+#include <llvm/IR/LegacyPassManager.h>           // IWYU pragma: keep
+#include <llvm/IR/Module.h>                      // IWYU pragma: keep
+#include <llvm/IR/Type.h>                        // IWYU pragma: keep
+#include <llvm/IR/Verifier.h>                    // IWYU pragma: keep
+#include <llvm/MC/TargetRegistry.h>              // IWYU pragma: keep
+#include <llvm/Passes/PassBuilder.h>             // IWYU pragma: keep
+#include <llvm/Support/CodeGen.h>                // IWYU pragma: keep
+#include <llvm/Support/TargetSelect.h>           // IWYU pragma: keep
+#include <llvm/Support/raw_ostream.h>            // IWYU pragma: keep
+#include <llvm/Target/TargetMachine.h>           // IWYU pragma: keep
+#include <llvm/Target/TargetOptions.h>           // IWYU pragma: keep
+#include <llvm/TargetParser/SubtargetFeature.h>  // IWYU pragma: keep
+#include <llvm/TargetParser/Triple.h>            // IWYU pragma: keep
+#include <llvm/Transforms/Utils/Mem2Reg.h>       // IWYU pragma: keep
 
 #include <memory>
 #include <optional>
@@ -60,18 +65,44 @@ uint32_t bitCountFor(lir::IntegerBitWidth width) noexcept { return static_cast<u
   return ::llvm::Type::getIntNTy(context, bitCountFor(width));
 }
 
-// Aggregate layout ordinals are scoped to their LIR module. Check those
-// references before LLVM type creation, which admits an empty literal struct.
-bool aggregateCarriersBelongToModule(const lir::Module& module) {
+// Unit maps to LLVM void and is only representable as a function result.
+// Aggregate layouts can share nested layouts, so validate each once.
+bool isStorable(const lir::AggregateTypeTable& types, lir::ValueType type,
+                zc::HashSet<lir::ValueType>& checked) {
+  if (type.kind() == lir::ValueTypeKind::Unit) return false;
+  if (type.kind() != lir::ValueTypeKind::Aggregate || checked.contains(type)) return true;
+  for (const auto& field : types.fields(type)) {
+    if (!isStorable(types, field.type, checked)) return false;
+  }
+  checked.insert(type);
+  return true;
+}
+
+// Check module ownership and LLVM type admission before constructing types.
+zc::Maybe<zc::StringPtr> llvmCarrierFailure(const lir::Module& module) {
   const auto& types = module.aggregateTypes();
+  zc::HashSet<lir::ValueType> checkedLayouts;
+  zc::StringPtr failure;
+  const auto validCarrier = [&](lir::ValueType type, bool result = false) {
+    if (!types.contains(type)) {
+      failure = "LIR aggregate carrier does not name a layout in this module"_zc;
+      return false;
+    }
+    if (type.kind() == lir::ValueTypeKind::Unit && result) return true;
+    if (!isStorable(types, type, checkedLayouts)) {
+      failure = "LIR unit carrier cannot occupy an LLVM parameter, field, or local"_zc;
+      return false;
+    }
+    return true;
+  };
   const auto validOperand = [&](const lir::Operand& operand) {
-    return !operand.isAggregateConstant() || types.contains(operand.constantCarrier());
+    return !operand.isAggregateConstant() || validCarrier(operand.constantCarrier());
   };
   const auto validSignature = [&](lir::ValueType result,
                                   zc::ArrayPtr<const lir::ValueType> parameters) {
-    if (!types.contains(result)) return false;
+    if (!validCarrier(result, true)) return false;
     for (const auto parameter : parameters) {
-      if (!types.contains(parameter)) return false;
+      if (!validCarrier(parameter)) return false;
     }
     return true;
   };
@@ -83,35 +114,33 @@ bool aggregateCarriersBelongToModule(const lir::Module& module) {
   };
 
   for (const auto& global : module.globals()) {
-    if (!types.contains(global.value().carrier())) return false;
+    if (!validCarrier(global.value().carrier())) return failure;
+  }
+  for (const auto& symbol : module.externalSymbols()) {
+    if (!validSignature(symbol.returnCarrier(), symbol.parameterCarriers())) return failure;
   }
   for (const auto& function : module.functions()) {
-    if (!types.contains(function.returnCarrier())) return false;
+    if (!validCarrier(function.returnCarrier(), true)) return failure;
     for (const auto& parameter : function.parameters()) {
-      if (!types.contains(parameter.carrier())) return false;
+      if (!validCarrier(parameter.carrier())) return failure;
     }
     for (const auto& local : function.locals()) {
-      if (!types.contains(local.carrier())) return false;
+      if (!validCarrier(local.carrier())) return failure;
     }
     for (const auto& block : function.blocks()) {
       for (const auto& statement : block.statements()) {
-        if (!validOperand(statement.left()) || !validOperand(statement.right())) return false;
+        if (!validOperand(statement.left()) || !validOperand(statement.right())) return failure;
       }
       const auto& term = block.terminator();
       switch (term.kind()) {
         case lir::TerminatorKind::Call:
-          if (!validArguments(term)) return false;
+        case lir::TerminatorKind::ExternCall:
+          if (!validArguments(term)) return failure;
           break;
         case lir::TerminatorKind::IndirectCall:
           if (!validArguments(term) ||
               !validSignature(term.indirectReturnCarrier(), term.indirectParameterCarriers())) {
-            return false;
-          }
-          break;
-        case lir::TerminatorKind::ExternCall:
-          if (!validArguments(term) ||
-              !validSignature(term.externReturnCarrier(), term.externParameterCarriers())) {
-            return false;
+            return failure;
           }
           break;
         default:
@@ -119,7 +148,7 @@ bool aggregateCarriersBelongToModule(const lir::Module& module) {
       }
     }
   }
-  return true;
+  return zc::none;
 }
 
 /// \brief Maps one LIR SSA carrier to its LLVM representation.
@@ -150,6 +179,259 @@ bool aggregateCarriersBelongToModule(const lir::Module& module) {
     return ::llvm::StructType::get(context, fieldRef);
   }
   return integerType(context, carrier.integerWidth());
+}
+
+enum class CAbiPass { Direct, Words, SplitWords, CopyPointer, ByValue };
+
+struct CAbiValue final {
+  ::llvm::Type* logical;
+  ::llvm::Type* physical;
+  CAbiPass pass = CAbiPass::Direct;
+  bool extendBool = false;
+};
+
+struct ExternalFunction final {
+  ::llvm::Function* declaration;
+  CAbiValue result;
+  zc::Vector<CAbiValue> parameters;
+};
+
+// Natural-layout integer and address-space-zero pointer leaves make each
+// SysV eightbyte INTEGER and each AAPCS64 composite an ordinary aggregate.
+bool isIntegerAggregate(const lir::AggregateTypeTable& types, lir::ValueType type) {
+  switch (type.kind()) {
+    case lir::ValueTypeKind::Integer:
+      return true;
+    case lir::ValueTypeKind::Pointer:
+      return type.pointerAddressSpace() == 0;
+    case lir::ValueTypeKind::Aggregate:
+      for (const auto& field : types.fields(type)) {
+        if (!isIntegerAggregate(types, field.type)) return false;
+      }
+      return true;
+    case lir::ValueTypeKind::Float:
+    case lir::ValueTypeKind::Unit:
+      return false;
+  }
+  ZC_UNREACHABLE;
+}
+
+zc::Maybe<ExternalFunction> declareExternal(::llvm::Module& module,
+                                            const lir::AggregateTypeTable& types,
+                                            const lir::ExternalSymbol& symbol) {
+  const auto& triple = module.getTargetTriple();
+  const auto& layout = module.getDataLayout();
+  const bool sysv = triple.getArch() == ::llvm::Triple::x86_64;
+  const bool aapcs = triple.getArch() == ::llvm::Triple::aarch64;
+  if ((!sysv && !aapcs) || !layout.isLittleEndian() || layout.getPointerSize() != 8) {
+    return zc::none;
+  }
+
+  auto& context = module.getContext();
+  auto* pointer = ::llvm::PointerType::getUnqual(context);
+  auto* word = ::llvm::Type::getInt64Ty(context);
+  unsigned gpRegisters = 6;
+  auto classify = [&](lir::ValueType carrier, bool result) -> zc::Maybe<CAbiValue> {
+    const bool aggregate = carrier.kind() == lir::ValueTypeKind::Aggregate;
+    if (aggregate && !isIntegerAggregate(types, carrier)) return zc::none;
+    auto* logical = llvmType(context, types, carrier);
+    if (!aggregate) {
+      // C ABI sign/zero extension for signed and unsigned narrow integers
+      // needs a signedness fact that the LIR carrier does not supply.
+      if (logical->isIntegerTy(8) || logical->isIntegerTy(16) ||
+          (logical->isPointerTy() && carrier.pointerAddressSpace() != 0)) {
+        return zc::none;
+      }
+      if (sysv && !result && gpRegisters != 0 &&
+          (logical->isIntegerTy() || logical->isPointerTy())) {
+        --gpRegisters;
+      }
+      const bool extendBool = logical->isIntegerTy(1) && (sysv || triple.isOSDarwin());
+      return CAbiValue{logical, logical, CAbiPass::Direct, extendBool};
+    }
+    const auto size = layout.getTypeAllocSize(logical).getFixedValue();
+    const auto wordCount = (size + 7) / 8;
+    if (wordCount > 2 || (sysv && !result && wordCount > gpRegisters)) {
+      if (sysv && result) --gpRegisters;  // SysV sret consumes the first GP argument.
+      const auto pass = sysv && !result ? CAbiPass::ByValue : CAbiPass::CopyPointer;
+      return CAbiValue{logical, pointer, pass};
+    }
+    if (sysv && !result) gpRegisters -= static_cast<unsigned>(wordCount);
+    auto* lastWord =
+        ::llvm::Type::getIntNTy(context, static_cast<unsigned>((size - (wordCount - 1) * 8) * 8));
+    if (wordCount == 1) {
+      return CAbiValue{logical, aapcs && !result ? word : lastWord, CAbiPass::Words};
+    }
+    if (aapcs) { return CAbiValue{logical, ::llvm::ArrayType::get(word, 2), CAbiPass::Words}; }
+    return CAbiValue{logical, ::llvm::StructType::get(context, {word, lastWord}),
+                     result ? CAbiPass::Words : CAbiPass::SplitWords};
+  };
+
+  auto classifiedResult = classify(symbol.returnCarrier(), true);
+  if (classifiedResult == zc::none) return zc::none;
+  const auto result = ZC_ASSERT_NONNULL(classifiedResult);
+  const bool resultInMemory = result.pass == CAbiPass::CopyPointer;
+  zc::Vector<::llvm::Type*> parameterTypes;
+  zc::Vector<CAbiValue> parameters;
+  if (resultInMemory) parameterTypes.add(pointer);
+  for (auto carrier : symbol.parameterCarriers()) {
+    auto classified = classify(carrier, false);
+    if (classified == zc::none) return zc::none;
+    const auto argument = ZC_ASSERT_NONNULL(classified);
+    parameters.add(argument);
+    if (argument.pass == CAbiPass::SplitWords) {
+      for (auto* type : ::llvm::cast<::llvm::StructType>(argument.physical)->elements()) {
+        parameterTypes.add(type);
+      }
+    } else {
+      parameterTypes.add(argument.physical);
+    }
+  }
+  auto* signature = ::llvm::FunctionType::get(
+      resultInMemory ? ::llvm::Type::getVoidTy(context) : result.physical,
+      ::llvm::ArrayRef(parameterTypes.begin(), parameterTypes.size()), false);
+  auto* declaration = ::llvm::Function::Create(signature, ::llvm::GlobalValue::ExternalLinkage,
+                                               symbol.symbol().cStr(), &module);
+  declaration->setCallingConv(::llvm::CallingConv::C);
+  if (result.extendBool) declaration->addRetAttr(::llvm::Attribute::ZExt);
+  unsigned physicalIndex = 0;
+  if (resultInMemory) {
+    declaration->addParamAttr(physicalIndex,
+                              ::llvm::Attribute::getWithStructRetType(context, result.logical));
+    declaration->addParamAttr(physicalIndex, ::llvm::Attribute::getWithAlignment(
+                                                 context, layout.getABITypeAlign(result.logical)));
+    ++physicalIndex;
+  }
+  for (const auto& argument : parameters) {
+    if (argument.pass == CAbiPass::ByValue) {
+      declaration->addParamAttr(physicalIndex,
+                                ::llvm::Attribute::getWithByValType(context, argument.logical));
+      declaration->addParamAttr(physicalIndex,
+                                ::llvm::Attribute::getWithAlignment(context, ::llvm::Align(8)));
+    }
+    if (argument.extendBool) declaration->addParamAttr(physicalIndex, ::llvm::Attribute::ZExt);
+    physicalIndex += argument.pass == CAbiPass::SplitWords ? 2 : 1;
+  }
+  return ExternalFunction{declaration, result, zc::mv(parameters)};
+}
+
+// Pack fields one by one so padding contributes zero bits even when LLVM
+// aggregate memory stores leave those bytes undefined.
+void packRegisterFields(::llvm::IRBuilder<>& builder, const ::llvm::DataLayout& layout,
+                        ::llvm::Value* aggregate, ::llvm::StructType& type, unsigned offset,
+                        ::llvm::MutableArrayRef<::llvm::Value*> words) {
+  const auto* fields = layout.getStructLayout(&type);
+  for (unsigned i = 0; i < type.getNumElements(); ++i) {
+    auto* value = builder.CreateExtractValue(aggregate, i);
+    const auto at = offset + static_cast<unsigned>(fields->getElementOffset(i));
+    if (auto* nested = ::llvm::dyn_cast<::llvm::StructType>(value->getType())) {
+      packRegisterFields(builder, layout, value, *nested, at, words);
+      continue;
+    }
+    auto*& word = words[at / 8];
+    auto* converted = value->getType()->isPointerTy()
+                          ? builder.CreatePtrToInt(value, word->getType())
+                          : builder.CreateZExtOrTrunc(value, word->getType());
+    word = builder.CreateOr(word, builder.CreateShl(converted, (at % 8) * 8));
+  }
+}
+
+::llvm::Value* unpackRegisterFields(::llvm::IRBuilder<>& builder, const ::llvm::DataLayout& layout,
+                                    ::llvm::StructType* type, unsigned offset,
+                                    ::llvm::ArrayRef<::llvm::Value*> words) {
+  const auto* fields = layout.getStructLayout(type);
+  ::llvm::Value* aggregate = ::llvm::ConstantAggregateZero::get(type);
+  for (unsigned i = 0; i < type->getNumElements(); ++i) {
+    auto* field = type->getElementType(i);
+    const auto at = offset + static_cast<unsigned>(fields->getElementOffset(i));
+    ::llvm::Value* value;
+    if (auto* nested = ::llvm::dyn_cast<::llvm::StructType>(field)) {
+      value = unpackRegisterFields(builder, layout, nested, at, words);
+    } else {
+      auto* shifted = builder.CreateLShr(words[at / 8], (at % 8) * 8);
+      value = field->isPointerTy() ? builder.CreateIntToPtr(shifted, field)
+                                   : builder.CreateZExtOrTrunc(shifted, field);
+    }
+    aggregate = builder.CreateInsertValue(aggregate, value, i);
+  }
+  return aggregate;
+}
+
+::llvm::Value* packRegisters(::llvm::IRBuilder<>& builder, const ::llvm::DataLayout& layout,
+                             const CAbiValue& abi, ::llvm::Value* argument) {
+  auto* logical = ::llvm::cast<::llvm::StructType>(abi.logical);
+  if (abi.physical->isIntegerTy()) {
+    ::llvm::Value* word = ::llvm::ConstantInt::get(abi.physical, 0);
+    packRegisterFields(builder, layout, argument, *logical, 0, ::llvm::MutableArrayRef(&word, 1));
+    return word;
+  }
+  auto* tuple = ::llvm::dyn_cast<::llvm::StructType>(abi.physical);
+  auto* lastWordType = tuple == nullptr
+                           ? ::llvm::cast<::llvm::ArrayType>(abi.physical)->getElementType()
+                           : tuple->getElementType(1);
+  ::llvm::Value* words[] = {builder.getInt64(0), ::llvm::ConstantInt::get(lastWordType, 0)};
+  packRegisterFields(builder, layout, argument, *logical, 0, words);
+  auto* firstWord =
+      builder.CreateInsertValue(::llvm::ConstantAggregateZero::get(abi.physical), words[0], 0);
+  return builder.CreateInsertValue(firstWord, words[1], 1);
+}
+
+::llvm::Value* unpackRegisters(::llvm::IRBuilder<>& builder, const ::llvm::DataLayout& layout,
+                               const CAbiValue& abi, ::llvm::Value* call) {
+  auto* logical = ::llvm::cast<::llvm::StructType>(abi.logical);
+  if (abi.physical->isIntegerTy()) {
+    return unpackRegisterFields(builder, layout, logical, 0, ::llvm::ArrayRef(call));
+  }
+  ::llvm::Value* words[] = {builder.CreateExtractValue(call, 0),
+                            builder.CreateExtractValue(call, 1)};
+  return unpackRegisterFields(builder, layout, logical, 0, words);
+}
+
+::llvm::Value* emitExternalCall(::llvm::IRBuilder<>& builder, const ::llvm::DataLayout& layout,
+                                const ExternalFunction& external,
+                                zc::ArrayPtr<::llvm::Value* const> arguments) {
+  auto& entry = builder.GetInsertBlock()->getParent()->getEntryBlock();
+  ::llvm::IRBuilder<> entryBuilder(&entry, entry.getFirstInsertionPt());
+  zc::Vector<::llvm::Value*> operands;
+  ::llvm::AllocaInst* resultSlot = nullptr;
+  if (external.result.pass == CAbiPass::CopyPointer) {
+    resultSlot = entryBuilder.CreateAlloca(external.result.logical);
+    operands.add(resultSlot);
+  }
+  for (size_t i = 0; i < arguments.size(); ++i) {
+    const auto& abi = external.parameters[i];
+    auto* argument = arguments[i];
+    switch (abi.pass) {
+      case CAbiPass::Direct:
+        operands.add(argument);
+        break;
+      case CAbiPass::Words:
+        operands.add(packRegisters(builder, layout, abi, argument));
+        break;
+      case CAbiPass::SplitWords: {
+        auto* packed = packRegisters(builder, layout, abi, argument);
+        operands.add(builder.CreateExtractValue(packed, 0));
+        operands.add(builder.CreateExtractValue(packed, 1));
+        break;
+      }
+      case CAbiPass::CopyPointer:
+      case CAbiPass::ByValue: {
+        auto* storage = entryBuilder.CreateAlloca(abi.logical);
+        if (abi.pass == CAbiPass::ByValue) storage->setAlignment(::llvm::Align(8));
+        builder.CreateStore(argument, storage);
+        operands.add(storage);
+        break;
+      }
+    }
+  }
+  auto* declaration = external.declaration;
+  auto* call = builder.CreateCall(declaration, ::llvm::ArrayRef(operands.begin(), operands.size()));
+  call->setCallingConv(declaration->getCallingConv());
+  call->setAttributes(declaration->getAttributes());
+  if (resultSlot != nullptr) return builder.CreateLoad(external.result.logical, resultSlot);
+  if (external.result.pass == CAbiPass::Words)
+    return unpackRegisters(builder, layout, external.result, call);
+  return call;
 }
 
 /// \brief Lowers one constant operand to its LLVM constant.
@@ -193,18 +475,51 @@ bool aggregateCarriersBelongToModule(const lir::Module& module) {
   return ::llvm::ConstantInt::get(type, operand.constantValue().bits(), /*IsSigned=*/false);
 }
 
-/// \brief Ensures the host target is registered exactly once for this process.
-///
-/// Registration is idempotent in LLVM. We register the native target, its data
-/// layout provider, and its asm printer so a host TargetMachine (the source of
-/// the data layout for this minimal slice) can be created.
-void ensureNativeTargetInitialized() {
+/// \brief Registers the supported object emitters exactly once per process.
+void initializeTargets() {
   static const bool initialized = [] {
-    ::llvm::InitializeNativeTarget();
-    ::llvm::InitializeNativeTargetAsmPrinter();
+    LLVMInitializeX86TargetInfo();
+    LLVMInitializeX86Target();
+    LLVMInitializeX86TargetMC();
+    LLVMInitializeX86AsmPrinter();
+    LLVMInitializeAArch64TargetInfo();
+    LLVMInitializeAArch64Target();
+    LLVMInitializeAArch64TargetMC();
+    LLVMInitializeAArch64AsmPrinter();
     return true;
   }();
   (void)initialized;
+}
+
+void optimizeModule(::llvm::Module& module, ::llvm::TargetMachine& target, OptLevel level) {
+  ::llvm::LoopAnalysisManager loops;
+  ::llvm::FunctionAnalysisManager functions;
+  ::llvm::CGSCCAnalysisManager callGraph;
+  ::llvm::ModuleAnalysisManager modules;
+  ::llvm::PassBuilder builder(&target);
+  builder.registerLoopAnalyses(loops);
+  builder.registerFunctionAnalyses(functions);
+  builder.registerCGSCCAnalyses(callGraph);
+  builder.registerModuleAnalyses(modules);
+  builder.crossRegisterProxies(loops, functions, callGraph, modules);
+
+  ::llvm::ModulePassManager passes;
+  passes.addPass(::llvm::createModuleToFunctionPassAdaptor(::llvm::PromotePass()));
+  constexpr unsigned optLevelCount = 4;
+  const ::llvm::OptimizationLevel levels[optLevelCount] = {
+      ::llvm::OptimizationLevel::O0, ::llvm::OptimizationLevel::O1, ::llvm::OptimizationLevel::O2,
+      ::llvm::OptimizationLevel::O3};
+  if (level != OptLevel::O0) {
+    passes.addPass(builder.buildPerModuleDefaultPipeline(levels[static_cast<unsigned>(level)]));
+  }
+  passes.run(module, modules);
+}
+
+zc::Maybe<zc::String> llvmVerificationFailure(const ::llvm::Module& module) {
+  std::string diagnostic;
+  ::llvm::raw_string_ostream stream(diagnostic);
+  if (!::llvm::verifyModule(module, &stream)) return zc::none;
+  return zc::str("llvm::verifyModule reported a broken module: ", diagnostic.c_str());
 }
 
 }  // namespace
@@ -219,16 +534,17 @@ LlvmTranslator::~LlvmTranslator() noexcept = default;
 LlvmTranslator::LlvmTranslator(LlvmTranslator&&) noexcept = default;
 LlvmTranslator& LlvmTranslator::operator=(LlvmTranslator&&) noexcept = default;
 
-LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
+LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module,
+                                                const ir::VerifiedTargetSelection& targetSelection,
+                                                OptLevel optLevel) {
   const auto functions = module.functions();
   const auto& aggregateTypes = module.aggregateTypes();
   if (functions.size() < 1) {
     return LlvmTranslationResult::failure(
         zc::heapString("LIR module must contain at least one function"));
   }
-  if (!aggregateCarriersBelongToModule(module)) {
-    return LlvmTranslationResult::failure(
-        zc::heapString("LIR aggregate carrier does not name a layout in this module"));
+  ZC_IF_SOME(failure, llvmCarrierFailure(module)) {
+    return LlvmTranslationResult::failure(zc::heapString(failure));
   }
 
   ZC_IF_SOME(finding, lir::LirStructuralVerifier::verify(module)) {
@@ -237,40 +553,55 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
   }
 
   // RFC 0021 deterministic translation order.
-  ensureNativeTargetInitialized();
+  initializeTargets();
 
   // 1. Create one LLVM context and module.
   auto context = std::make_unique<::llvm::LLVMContext>();
   auto llvmModule = std::make_unique<::llvm::Module>("zom.module", *context);
 
-  // 2. Set the exact triple and data-layout. For this minimal slice they come
-  //    from a host TargetMachine (the provisioned LLVM's default target). This
-  //    is the documented boundary: RFC 0016 target selection will supply the
-  //    verified triple/data-layout bytes in a later step.
-  const std::string triple = ::llvm::sys::getDefaultTargetTriple();
-  const ::llvm::Triple parsedTriple(triple);
+  const auto& spec = targetSelection.targetSpec();
+  const ::llvm::Triple parsedTriple(spec.triple().cStr());
+  if ((spec.objectFormat() == ir::ObjectFormat::Elf && !parsedTriple.isOSBinFormatELF()) ||
+      (spec.objectFormat() == ir::ObjectFormat::MachO && !parsedTriple.isOSBinFormatMachO()) ||
+      (spec.objectFormat() != ir::ObjectFormat::Elf &&
+       spec.objectFormat() != ir::ObjectFormat::MachO)) {
+    return LlvmTranslationResult::failure(zc::heapString("LLVM target object format mismatch"));
+  }
   std::string lookupError;
   const ::llvm::Target* target = ::llvm::TargetRegistry::lookupTarget(parsedTriple, lookupError);
   if (target == nullptr) {
     return LlvmTranslationResult::failure(
-        zc::str("no LLVM target for host triple: ", lookupError.c_str()));
+        zc::str("no LLVM target for ", spec.triple(), ": ", lookupError.c_str()));
   }
-  ::llvm::TargetOptions options;
+  ::llvm::SubtargetFeatures features;
+  for (const auto& feature : spec.features()) {
+    features.AddFeature(feature.name().cStr(), feature.state() == ir::TargetFeatureState::Enabled);
+  }
+  const auto codegenLevel = ::llvm::CodeGenOpt::getLevel(static_cast<unsigned>(optLevel));
+  if (!codegenLevel) {
+    return LlvmTranslationResult::failure(zc::heapString("invalid LLVM optimization level"));
+  }
   std::unique_ptr<::llvm::TargetMachine> targetMachine(target->createTargetMachine(
-      parsedTriple, "generic", "", options, std::optional<::llvm::Reloc::Model>()));
+      parsedTriple, spec.cpu().cStr(), features.getString(), ::llvm::TargetOptions(),
+      ::llvm::Reloc::PIC_, std::nullopt, *codegenLevel));
   if (!targetMachine) {
-    return LlvmTranslationResult::failure(zc::heapString("failed to create host TargetMachine"));
+    return LlvmTranslationResult::failure(
+        zc::heapString("failed to create selected TargetMachine"));
+  }
+  auto dataLayout = ::llvm::DataLayout::parse(spec.llvmDataLayout().cStr());
+  if (!dataLayout) {
+    auto reason = ::llvm::toString(dataLayout.takeError());
+    return LlvmTranslationResult::failure(zc::str("invalid LLVM data layout: ", reason.c_str()));
+  }
+  if (!targetMachine->isCompatibleDataLayout(*dataLayout)) {
+    return LlvmTranslationResult::failure(
+        zc::str("verified data layout differs from the LLVM target for ", spec.triple()));
   }
   llvmModule->setTargetTriple(parsedTriple);
-  llvmModule->setDataLayout(targetMachine->createDataLayout());
+  llvmModule->setDataLayout(*dataLayout);
 
-  // 3. Declare every function first so a call can reference a defined callee by
-  //    its module-local index. Each function's symbol is its LIR symbol name (a
-  //    module-local name, the same documented boundary as the reserved
-  //    module-initializer symbol); no external/synthetic symbol is invented.
-  //    Carrier-to-LLVM-type mapping and constant lowering live in the anonymous
-  //    namespace helpers above (llvmType / lowerConstant), which recurse through
-  //    nested aggregate fields and so cannot be local lambdas.
+  // Declare all module bodies before emitting their instructions so local calls
+  // can resolve their target directly by module index.
   zc::Vector<::llvm::Function*> llvmFunctions;
   for (const auto& candidate : functions) {
     ::llvm::Type* candidateReturn = llvmType(*context, aggregateTypes, candidate.returnCarrier());
@@ -289,6 +620,31 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
                                  : ::llvm::GlobalValue::ExternalLinkage;
     llvmFunctions.add(::llvm::Function::Create(functionType, llvmLinkage,
                                                candidate.symbolName().cStr(), llvmModule.get()));
+  }
+
+  // The freestanding runtime entry calls a C function returning an i32
+  // process status. Module-local calls keep the original LIR result carrier.
+  if (auto* entry = llvmModule->getFunction("zom.module_init");
+      entry != nullptr && entry->arg_empty() && entry->getReturnType()->isIntegerTy() &&
+      !entry->getReturnType()->isIntegerTy(32)) {
+    entry->setName("zom.module_init.body");
+    entry->setLinkage(::llvm::GlobalValue::InternalLinkage);
+    auto* returnType = ::llvm::Type::getInt32Ty(*context);
+    auto* functionType = ::llvm::FunctionType::get(returnType, {}, false);
+    auto* wrapper = ::llvm::Function::Create(functionType, ::llvm::GlobalValue::ExternalLinkage,
+                                             "zom.module_init", llvmModule.get());
+    ::llvm::IRBuilder<> builder(::llvm::BasicBlock::Create(*context, "entry", wrapper));
+    builder.CreateRet(builder.CreateZExtOrTrunc(builder.CreateCall(entry), returnType));
+  }
+
+  zc::Vector<ExternalFunction> externalFunctions(module.externalSymbols().size());
+  for (const auto& symbol : module.externalSymbols()) {
+    auto declared = declareExternal(*llvmModule, aggregateTypes, symbol);
+    if (declared == zc::none) {
+      return LlvmTranslationResult::failure(
+          zc::str("unsupported C ABI signature for ", symbol.symbol(), " on ", spec.triple()));
+    }
+    externalFunctions.add(zc::mv(ZC_ASSERT_NONNULL(declared)));
   }
 
   // 3b. Emit one private global constant per vtable. Each vtable is an array
@@ -337,28 +693,7 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
     llvmGlobals.add(globalVar);
   }
 
-  // 4. Emit each function body.
-  //
-  // Lazily-declared freestanding runtime externs, deduplicated by symbol. An
-  // ExternCall terminator resolves its runtime entry here on first use rather
-  // than pre-declaring every possible runtime symbol.
-  zc::HashMap<zc::StringPtr, ::llvm::Function*> externFunctions;
-  auto externFunctionFor = [&](const lir::Terminator& terminator) -> ::llvm::Function* {
-    const zc::StringPtr symbol = terminator.externSymbol();
-    ZC_IF_SOME(function, externFunctions.find(symbol)) { return function; }
-    zc::Vector<::llvm::Type*> paramTypes;
-    for (const auto& carrier : terminator.externParameterCarriers()) {
-      paramTypes.add(llvmType(*context, aggregateTypes, carrier));
-    }
-    ::llvm::ArrayRef<::llvm::Type*> paramTypeRef(paramTypes.begin(), paramTypes.size());
-    ::llvm::FunctionType* functionType = ::llvm::FunctionType::get(
-        llvmType(*context, aggregateTypes, terminator.externReturnCarrier()), paramTypeRef,
-        /*isVarArg=*/false);
-    auto* externFunction = ::llvm::Function::Create(
-        functionType, ::llvm::GlobalValue::ExternalLinkage, symbol.cStr(), llvmModule.get());
-    externFunctions.insert(symbol, externFunction);
-    return externFunction;
-  };
+  // Emit each function body.
   for (size_t functionIndex = 0; functionIndex < functions.size(); ++functionIndex) {
     const auto& function = functions[functionIndex];
     ::llvm::Function* llvmFunction = llvmFunctions[functionIndex];
@@ -384,38 +719,21 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
     };
     ::llvm::BasicBlock* entryBlock = llvmBlocks[0];
 
-    // Alloca every local slot (parameters and body locals), keyed by ordinal, in
-    // the entry block; then store each incoming argument into its slot.
-    zc::HashMap<uint32_t, lir::ValueType> declaredCarriers;
-    declaredCarriers.reserve(parameters.size() + locals.size());
-    for (const auto& parameter : parameters) {
-      declaredCarriers.findOrCreate(parameter.ordinal(), [&] {
-        return decltype(declaredCarriers)::Entry{parameter.ordinal(), parameter.carrier()};
-      });
-    }
-    for (const auto& local : locals) {
-      declaredCarriers.findOrCreate(local.ordinal(), [&] {
-        return decltype(declaredCarriers)::Entry{local.ordinal(), local.carrier()};
-      });
-    }
-    zc::HashMap<uint32_t, ::llvm::AllocaInst*> slots;
-    slots.reserve(parameters.size() + locals.size());
-    auto slotFor = [&](uint32_t ordinal) -> ::llvm::AllocaInst* {
-      return slots.findOrCreate(ordinal, [&] {
-        ::llvm::Type* slotType = returnType;
-        ZC_IF_SOME(carrier, declaredCarriers.find(ordinal)) {
-          slotType = llvmType(*context, aggregateTypes, carrier);
-        }
-        return decltype(slots)::Entry{
-            ordinal, new ::llvm::AllocaInst(slotType, /*AddrSpace=*/0, "slot", entryBlock)};
-      });
+    // The structural verifier requires dense one-based ordinals, with
+    // parameters first. Keep the slots in declaration order for direct indexing.
+    zc::Vector<::llvm::AllocaInst*> slots(parameters.size() + locals.size());
+    auto allocateSlot = [&](lir::ValueType carrier) {
+      auto* type = llvmType(*context, aggregateTypes, carrier);
+      slots.add(new ::llvm::AllocaInst(type, /*AddrSpace=*/0, "slot", entryBlock));
     };
+    for (const auto& parameter : parameters) { allocateSlot(parameter.carrier()); }
+    auto slotFor = [&](uint32_t ordinal) -> ::llvm::AllocaInst* { return slots[ordinal - 1]; };
     for (size_t i = 0; i < parameters.size(); ++i) {
       auto* slot = slotFor(parameters[i].ordinal());
       new ::llvm::StoreInst(llvmFunction->getArg(static_cast<unsigned>(i)), slot,
                             /*isVolatile=*/false, entryBlock);
     }
-    for (const auto& local : locals) { (void)slotFor(local.ordinal()); }
+    for (const auto& local : locals) { allocateSlot(local.carrier()); }
 
     auto loadOperand = [&](const lir::Operand& operand,
                            ::llvm::BasicBlock* target) -> ::llvm::Value* {
@@ -858,20 +1176,18 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
           break;
         }
         case lir::TerminatorKind::ExternCall: {
-          // Invoke a lazily-declared freestanding runtime entry, store its
-          // integer result into the destination slot, then branch to the
-          // normal target. The symbol and carriers are LIR-verified, so the
-          // emitted FunctionType matches the runtime ABI.
-          ::llvm::Function* externFunction = externFunctionFor(terminator);
+          // Invoke the declared C symbol with the target's physical signature,
+          // then store the logical result on the normal edge.
+          const auto& external = externalFunctions[terminator.externSymbolOrdinal() - 1];
           zc::Vector<::llvm::Value*> callArgs;
           for (const auto& argument : terminator.callArguments()) {
             callArgs.add(loadOperand(argument, target));
           }
-          ::llvm::ArrayRef<::llvm::Value*> callArgsRef(callArgs.begin(), callArgs.size());
-          auto* callResult = ::llvm::CallInst::Create(
-              externFunction->getFunctionType(), externFunction, callArgsRef, "extcall", target);
-          auto* destination = slotFor(terminator.callDestinationOrdinal());
-          new ::llvm::StoreInst(callResult, destination, /*isVolatile=*/false, target);
+          ::llvm::IRBuilder<> builder(target);
+          auto* callResult = emitExternalCall(builder, *dataLayout, external, callArgs.asPtr());
+          if (terminator.hasCallDestination()) {
+            builder.CreateStore(callResult, slotFor(terminator.callDestinationOrdinal()));
+          }
           ::llvm::BranchInst::Create(blockFor(terminator.callNormalTarget()), target);
           break;
         }
@@ -879,13 +1195,12 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
     }
   }
 
-  // 10. Run mandatory LLVM module verification.
-  std::string verifyBuffer;
-  ::llvm::raw_string_ostream verifyStream(verifyBuffer);
-  if (::llvm::verifyModule(*llvmModule, &verifyStream)) {
-    verifyStream.flush();
-    return LlvmTranslationResult::failure(
-        zc::str("llvm::verifyModule reported a broken module: ", verifyBuffer.c_str()));
+  ZC_IF_SOME(diagnostic, llvmVerificationFailure(*llvmModule)) {
+    return LlvmTranslationResult::failure(zc::mv(diagnostic));
+  }
+  optimizeModule(*llvmModule, *targetMachine, optLevel);
+  ZC_IF_SOME(diagnostic, llvmVerificationFailure(*llvmModule)) {
+    return LlvmTranslationResult::failure(zc::mv(diagnostic));
   }
 
   // 11. Materialize the verified IR to text for inspection and testing.
@@ -895,7 +1210,7 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
   irStream.flush();
 
   // 12. RFC 0021 ObjectEmission phase: lower the verified module to a native
-  //     object file for the same host TargetMachine. A legacy PassManager is the
+  //     object file for the selected TargetMachine. A legacy PassManager is the
   //     supported entry point for addPassesToEmitFile; it writes the object bytes
   //     into an owned seekable buffer (raw_pwrite_stream). Object emission runs
   //     only after verifyModule succeeds, so no broken module reaches codegen.
@@ -906,7 +1221,7 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
     if (targetMachine->addPassesToEmitFile(passManager, objectStream, /*DwoOut=*/nullptr,
                                            ::llvm::CodeGenFileType::ObjectFile)) {
       return LlvmTranslationResult::failure(
-          zc::heapString("host TargetMachine cannot emit an object file for this module"));
+          zc::heapString("selected TargetMachine cannot emit an object file for this module"));
     }
     passManager.run(*llvmModule);
   }

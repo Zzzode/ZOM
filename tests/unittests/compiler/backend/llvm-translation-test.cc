@@ -19,10 +19,12 @@
 // ZOM_ENABLE_LLVM_BACKEND is ON.
 
 #include <cstdio>
+#include <cstdlib>
 
 #include "compiler/backend/llvm/llvm-translator.h"
 #include "compiler/checker/facts/signature-facts.h"
 #include "compiler/identity/source/source-snapshot.h"
+#include "compiler/ir/target/target-registry.h"
 #include "compiler/lir/lir-module.h"
 #include "compiler/lir/lir-store.h"
 #include "compiler/lir/mir-to-lir.h"
@@ -31,10 +33,102 @@
 #include "compiler/type/semantic-type-data.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
 #include "tests/unittests/compiler/test-semantic-type-context.h"
+#include "zc/core/filesystem.h"
+#include "zc/core/subprocess.h"
 #include "zc/ztest/test.h"
 
 namespace zomlang::compiler::backend::llvm {
 namespace {
+
+template <typename Name>
+Name targetName(zc::StringPtr text) {
+  auto name = Name::fromCanonical(text);
+  return zc::mv(ZC_REQUIRE_NONNULL(name));
+}
+
+struct TestTarget final {
+  zc::StringPtr architecture;
+  zc::StringPtr vendor;
+  zc::StringPtr os;
+  zc::StringPtr environment;
+  zc::StringPtr triple;
+  zc::StringPtr layout;
+  zc::StringPtr cpu;
+  ir::ObjectFormat format;
+};
+
+constexpr TestTarget x86Elf{
+    "x86_64"_zc,
+    "unknown"_zc,
+    "linux"_zc,
+    "gnu"_zc,
+    "x86_64-unknown-linux-gnu"_zc,
+    "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"_zc,
+    "x86-64"_zc,
+    ir::ObjectFormat::Elf};
+
+constexpr TestTarget x86Mach{
+    "x86_64"_zc,
+    "apple"_zc,
+    "darwin"_zc,
+    "unknown"_zc,
+    "x86_64-apple-darwin"_zc,
+    "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"_zc,
+    "x86-64"_zc,
+    ir::ObjectFormat::MachO};
+
+constexpr TestTarget armElf{
+    "aarch64"_zc,
+    "unknown"_zc,
+    "linux"_zc,
+    "gnu"_zc,
+    "aarch64-unknown-linux-gnu"_zc,
+    "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"_zc,
+    "generic"_zc,
+    ir::ObjectFormat::Elf};
+
+constexpr TestTarget armMach{
+    "aarch64"_zc,
+    "apple"_zc,
+    "darwin"_zc,
+    "unknown"_zc,
+    "aarch64-apple-darwin"_zc,
+    "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32"_zc,
+    "apple-m1"_zc,
+    ir::ObjectFormat::MachO};
+
+ir::VerifiedTargetSelection verifiedTarget(const TestTarget& target) {
+  using identity::TargetComponentName;
+  auto semanticFeatures = identity::SortedTargetFeatureSet::from({});
+  auto projection = identity::CanonicalTargetSpecificationKey::from(
+      targetName<TargetComponentName>(target.architecture),
+      targetName<TargetComponentName>(target.vendor), targetName<TargetComponentName>(target.os),
+      targetName<TargetComponentName>(target.environment),
+      targetName<TargetComponentName>("zom"_zc), 64, identity::Endianness::Little,
+      zc::mv(ZC_REQUIRE_NONNULL(semanticFeatures)));
+  auto spec = ir::CanonicalTargetSpec::from(target.triple, target.layout, target.cpu, {}, "zom"_zc,
+                                            ir::BackendPanicStrategy::Abort, target.format);
+  zc::Vector<ir::CanonicalTargetSpec> specs;
+  specs.add(zc::mv(ZC_REQUIRE_NONNULL(spec)));
+  auto host = driver::package::RegisteredTargetProfileName::from("host"_zc);
+  auto profile = ir::RegisteredTargetProfileRecord::from(
+      ZC_REQUIRE_NONNULL(host).clone(), zc::mv(ZC_REQUIRE_NONNULL(projection)), {}, zc::mv(specs));
+  zc::Vector<ir::RegisteredTargetProfileRecord> profiles;
+  profiles.add(zc::mv(ZC_REQUIRE_NONNULL(profile)));
+  auto registry =
+      ir::TargetRegistrySnapshot::from(zc::mv(ZC_REQUIRE_NONNULL(host)), zc::mv(profiles));
+  auto service = ZC_REQUIRE_NONNULL(registry).packageTargetService();
+  auto selected =
+      ZC_REQUIRE_NONNULL(service).select(zc::none, driver::package::PackagePanicStrategy::Abort);
+  auto verified = ZC_REQUIRE_NONNULL(registry).verify(ZC_REQUIRE_NONNULL(selected));
+  ZC_REQUIRE(verified.is<ir::VerifiedTargetSelection>());
+  return zc::mv(verified.get<ir::VerifiedTargetSelection>());
+}
+
+LlvmTranslationResult translateFixture(const lir::Module& module, const TestTarget& target = x86Elf,
+                                       OptLevel optLevel = OptLevel::O0) {
+  return LlvmTranslator().translate(module, verifiedTarget(target), optLevel);
+}
 
 mir::MirLocalId localId(uint32_t ordinal) {
   auto value = mir::MirLocalId::fromOrdinal(ordinal);
@@ -158,19 +252,17 @@ ZC_TEST("Scalar module initializer keeps its i32 initialization and return") {
   ZC_EXPECT(lirModule.functions()[0].returnCarrier().integerWidth() == lir::IntegerBitWidth::Bit32);
 
   // LIR -> LLVM, with mandatory verifyModule.
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
-  ZC_EXPECT(ir.contains("store i32 42"_zc) && ir.contains("ret i32"_zc));
+  ZC_EXPECT(ir.contains("ret i32 42"_zc));
+  ZC_EXPECT(!ir.contains("alloca"_zc));
   ZC_EXPECT(ir.contains("zom.module_init"_zc));
 
   // RFC 0021 ObjectEmission: the verified module lowers to a non-empty native
-  // object file. On this Linux host the bytes begin with the ELF magic
-  // (0x7f 'E' 'L' 'F'); the emission path is the same host TargetMachine that
-  // produced the data layout, so the object matches the verified IR.
+  // object file with the explicitly selected x86-64 ELF format.
   const auto object = result.objectCode();
   ZC_EXPECT(object.size() > 0);
   ZC_REQUIRE(object.size() >= 4);
@@ -311,8 +403,7 @@ ZC_TEST("Whole-struct return lowers MIR -> LIR -> verified LLVM literal struct")
   ZC_EXPECT(fields[1].constantValue().bits() == 7);
 
   // LIR -> LLVM: end-to-end verified literal struct.
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
   const auto ir = result.textualIr();
@@ -423,8 +514,7 @@ ZC_TEST("Struct-local field load lowers MIR -> LIR -> verified LLVM") {
   ZC_EXPECT(lirModule.functions()[0].returnCarrier().integerWidth() == lir::IntegerBitWidth::Bit32);
 
   // LIR -> LLVM, with mandatory verifyModule.
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
   const auto ir = result.textualIr();
@@ -442,19 +532,16 @@ ZC_TEST("An unknown result carrier reports an unsupported feature explicitly") {
   ZC_EXPECT(result.get<lir::UnsupportedFeature>().reason.contains("return type"_zc));
 }
 
-// the LIR integer carrier width (I8/I16/I32/I64 and their unsigned peers), but
-// only i32 was covered. Prove a narrow (i16) and a wide (i64) scalar module
-// initializer lower MIR -> LIR -> verified LLVM IR -> a native ELF object, so
-// the proven shape is no longer i32-only.
-ZC_TEST("Scalar module initializers of non-i32 integer widths lower to a verified object") {
+ZC_TEST("The native process entry adapts narrow and wide integer results to i32") {
   struct WidthCase {
     type::semantic::PrimitiveKind kind;
     uint8_t value;
     zc::StringPtr expectedReturn;
+    zc::StringPtr expectedConversion;
   };
   const WidthCase cases[] = {
-      {type::semantic::PrimitiveKind::I16, 7, "ret i16"_zc},
-      {type::semantic::PrimitiveKind::I64, 9, "ret i64"_zc},
+      {type::semantic::PrimitiveKind::I16, 7, "ret i16 7"_zc, "zext i16"_zc},
+      {type::semantic::PrimitiveKind::I64, 9, "ret i64 9"_zc, "trunc i64"_zc},
   };
 
   for (const auto& widthCase : cases) {
@@ -470,12 +557,13 @@ ZC_TEST("Scalar module initializers of non-i32 integer widths lower to a verifie
     ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
     ZC_EXPECT(lirModule.functions().size() == 1);
 
-    LlvmTranslator translator;
-    auto result = translator.translate(lirModule);
+    auto result = translateFixture(lirModule);
     ZC_EXPECT(result.verified());
     if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
     ZC_EXPECT(result.textualIr().contains(widthCase.expectedReturn));
+    ZC_EXPECT(result.textualIr().contains(widthCase.expectedConversion));
+    ZC_EXPECT(result.textualIr().contains("define i32 @zom.module_init()"_zc));
 
     const auto object = result.objectCode();
     ZC_EXPECT(object.size() > 0);
@@ -547,12 +635,7 @@ mir::MirFunction buildConditionalReturn(identity::DefId owner, identity::Semanti
                           zc::mv(blocks)};
 }
 
-// O5/KR5.2 multi-block widening: a boolean-conditional `if cond { return A } else
-// { return B }` diamond lowers MIR -> LIR -> verified LLVM IR -> a native ELF
-// object. The backend grows from one block to a four-block diamond: an i1
-// parameter, an alloca for the result, a conditional branch, a store per arm,
-// and a load + return at the join.
-ZC_TEST("Boolean-conditional diamond lowers to a verified multi-block LLVM function") {
+ZC_TEST("Slot promotion gives a conditional diamond an SSA phi and O2 simplifies it") {
   tests::TestSemanticTypeContext typeContext;
   const auto boolType = typeContext.internPrimitive(type::semantic::PrimitiveKind::Bool);
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
@@ -568,20 +651,25 @@ ZC_TEST("Boolean-conditional diamond lowers to a verified multi-block LLVM funct
   ZC_EXPECT(lirModule.functions()[0].blocks().size() == 4);
   ZC_EXPECT(lirModule.functions()[0].parameters().size() == 1);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
-  // The diamond emits an i1 parameter, a conditional branch, an alloca, and the
-  // two arm constants stored into it.
+  // O0 promotes the slot into a phi without folding the branch.
   ZC_EXPECT(ir.contains("i1 "_zc));
   ZC_EXPECT(ir.contains("br i1"_zc));
-  ZC_EXPECT(ir.contains("alloca"_zc));
-  ZC_EXPECT(ir.contains("store i32 7"_zc));
-  ZC_EXPECT(ir.contains("store i32 9"_zc));
+  ZC_EXPECT(!ir.contains("alloca"_zc));
+  ZC_EXPECT(ir.contains("phi i32"_zc));
+  ZC_EXPECT(ir.contains("[ 7,"_zc));
+  ZC_EXPECT(ir.contains("[ 9,"_zc));
   ZC_EXPECT(ir.contains("ret i32"_zc));
+
+  auto optimized = translateFixture(lirModule, x86Elf, OptLevel::O2);
+  ZC_REQUIRE(optimized.verified(), optimized.diagnostic());
+  ZC_EXPECT(!optimized.textualIr().contains("alloca"_zc));
+  ZC_EXPECT(optimized.textualIr().contains("select i1"_zc));
+  ZC_EXPECT(optimized.textualIr().contains("i32 7, i32 9"_zc));
 
   const auto object = result.objectCode();
   ZC_EXPECT(object.size() > 0);
@@ -745,16 +833,16 @@ ZC_TEST("Comparison-driven conditional lowers to a verified multi-block LLVM fun
   ZC_EXPECT(lirModule.functions().size() == 1);
   ZC_EXPECT(lirModule.functions()[0].parameters().size() == 2);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
   ZC_EXPECT(ir.contains("icmp eq"_zc));
   ZC_EXPECT(ir.contains("br i1"_zc));
-  ZC_EXPECT(ir.contains("store i32 3"_zc));
-  ZC_EXPECT(ir.contains("store i32 4"_zc));
+  ZC_EXPECT(ir.contains("phi i32"_zc));
+  ZC_EXPECT(ir.contains("[ 3,"_zc));
+  ZC_EXPECT(ir.contains("[ 4,"_zc));
   ZC_EXPECT(ir.contains("ret i32"_zc));
 
   const auto object = result.objectCode();
@@ -791,8 +879,7 @@ ZC_TEST("Integer ordering selects signed and unsigned LLVM predicates from MIR o
       const auto& module = ZC_REQUIRE_NONNULL(lowered);
       ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
 
-      LlvmTranslator translator;
-      auto result = translator.translate(module);
+      auto result = translateFixture(module);
       ZC_REQUIRE(result.verified(), result.diagnostic());
       ZC_EXPECT(result.textualIr().contains(type == u32 ? compare.unsignedIr : compare.signedIr));
     }
@@ -852,8 +939,7 @@ ZC_TEST(
   ZC_EXPECT(lirModule.functions().size() == 1);
   ZC_EXPECT(lirModule.functions()[0].parameters().size() == 1);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
@@ -892,8 +978,7 @@ ZC_TEST("Integer division, remainder, and shift select signed or unsigned LLVM o
       const auto& module = ZC_REQUIRE_NONNULL(lowered);
       ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
 
-      LlvmTranslator translator;
-      auto result = translator.translate(module);
+      auto result = translateFixture(module);
       ZC_REQUIRE(result.verified(), result.diagnostic());
       ZC_EXPECT(
           result.textualIr().contains(type == u32 ? arithmetic.unsignedIr : arithmetic.signedIr));
@@ -967,10 +1052,7 @@ mir::MirFunction buildParameterArmConditional(identity::DefId owner,
                           zc::mv(blocks)};
 }
 
-// O5/KR5.2 multi-block widening (parameter-valued arm): a conditional whose arm
-// returns an integer parameter lowers MIR -> LIR -> verified LLVM -> native ELF
-// object. This exercises the `localUse` operand loading a parameter argument's
-// alloca slot in an arm store.
+// One branch contributes the incoming parameter to the result phi.
 ZC_TEST("Conditional with a parameter-returning arm lowers to a verified function") {
   tests::TestSemanticTypeContext typeContext;
   const auto boolType = typeContext.internPrimitive(type::semantic::PrimitiveKind::Bool);
@@ -986,14 +1068,15 @@ ZC_TEST("Conditional with a parameter-returning arm lowers to a verified functio
   ZC_EXPECT(lirModule.functions().size() == 1);
   ZC_EXPECT(lirModule.functions()[0].parameters().size() == 2);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
   ZC_EXPECT(ir.contains("br i1"_zc));
-  ZC_EXPECT(ir.contains("store i32 8"_zc));
+  ZC_EXPECT(ir.contains("phi i32"_zc));
+  ZC_EXPECT(ir.contains("[ 8,"_zc));
+  ZC_EXPECT(ir.contains("[ %1,"_zc));
   ZC_EXPECT(ir.contains("ret i32"_zc));
 
   const auto object = result.objectCode();
@@ -1084,8 +1167,7 @@ ZC_TEST("Same-module direct call lowers to a verified two-function LLVM module")
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
   ZC_EXPECT(lirModule.functions().size() == 2);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
@@ -1180,8 +1262,7 @@ ZC_TEST("Same-module call with one integer argument lowers to a verified LLVM mo
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
   ZC_EXPECT(lirModule.functions().size() == 2);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
@@ -1301,8 +1382,7 @@ ZC_TEST("By-value aggregate call uses the module layout in both functions") {
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
   ZC_REQUIRE(lirModule.functions().size() == 2);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
@@ -1323,9 +1403,7 @@ ZC_TEST("By-value aggregate call uses the module layout in both functions") {
 
 // Parameter-argument call: `fn id(x: i32) -> i32 { return x }`,
 // `fn f(input: i32) -> i32 { let r = id(input); return r }` lowers to a
-// two-function LIR module whose call passes a load of the caller's parameter
-// slot (not a constant), translating to verified LLVM IR (`call i32 ... %n`
-// with no constant argument) and a native ELF object.
+// two-function LIR module whose call passes the caller's parameter.
 mir::MirFunction buildParameterArgumentCallCaller(identity::DefId owner, identity::DefId callee,
                                                   identity::SemanticTypeId i32) {
   zc::Vector<mir::MirSourceScope> scopes;
@@ -1379,17 +1457,14 @@ ZC_TEST("Same-module call forwarding its parameter argument lowers to verified L
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
   ZC_EXPECT(lirModule.functions().size() == 2);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
   ZC_EXPECT(ir.contains("call i32"_zc));
-  // The caller loads its incoming parameter slot and forwards the loaded value,
-  // so the call takes an SSA register argument rather than an integer constant.
-  ZC_EXPECT(ir.contains("load"_zc));
-  ZC_EXPECT(!ir.contains("(i32 0)"_zc));
+  // The incoming SSA parameter feeds the call directly after promotion.
+  ZC_EXPECT(ir.contains("call i32 @zom.function.1(i32 %0)"_zc));
   ZC_EXPECT(ir.contains("zom.function.0"_zc));
   ZC_EXPECT(ir.contains("zom.function.1"_zc));
 
@@ -1467,16 +1542,14 @@ ZC_TEST("Same-module return call forwarding its parameter argument lowers to ver
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
   ZC_EXPECT(lirModule.functions().size() == 2);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
   ZC_EXPECT(ir.contains("call i32"_zc));
-  // The argument is the incoming parameter slot, never an integer constant.
-  ZC_EXPECT(ir.contains("load"_zc));
-  ZC_EXPECT(!ir.contains("(i32 0)"_zc));
+  // The return-position call forwards the incoming SSA parameter.
+  ZC_EXPECT(ir.contains("call i32 @zom.function.1(i32 %0)"_zc));
 
   const auto object = result.objectCode();
   ZC_REQUIRE(object.size() >= 4);
@@ -1589,8 +1662,7 @@ ZC_TEST("Multi-slot aggregate return lowers to a verified LLVM literal struct") 
   const uint64_t values[] = {42, 7};
   auto module = buildAggregateReturnModule(zc::arrayPtr(values));
 
-  LlvmTranslator translator;
-  auto result = translator.translate(module);
+  auto result = translateFixture(module);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
@@ -1608,8 +1680,7 @@ ZC_TEST("Single-slot aggregate return lowers to a verified one-field struct") {
   const uint64_t values[] = {99};
   auto module = buildAggregateReturnModule(zc::arrayPtr(values));
 
-  LlvmTranslator translator;
-  auto result = translator.translate(module);
+  auto result = translateFixture(module);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
   ZC_EXPECT(result.textualIr().contains("{ i32 }"_zc));
@@ -1634,8 +1705,7 @@ ZC_TEST("Scalar integer return is unchanged by the aggregate return path") {
                               zc::mv(blocks)));
   lir::Module module(zc::mv(functions));
 
-  LlvmTranslator translator;
-  auto result = translator.translate(module);
+  auto result = translateFixture(module);
   ZC_EXPECT(result.verified());
   ZC_EXPECT(result.textualIr().contains("ret i32 5"_zc));
   ZC_EXPECT(!result.textualIr().contains("insertvalue"_zc));
@@ -1856,8 +1926,7 @@ size_t countOccurrences(zc::StringPtr haystack, zc::StringPtr needle) {
 ZC_TEST("Three-function call-with-leaf module translates with the leaf uncalled") {
   auto module = buildCallWithLeafModule();
 
-  LlvmTranslator translator;
-  auto result = translator.translate(module);
+  auto result = translateFixture(module);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
@@ -1880,9 +1949,8 @@ ZC_TEST("Three-function call-with-leaf module translates with the leaf uncalled"
 // Shared-receiver inherent method call: a Method-sourced callee with one
 // shared-reference receiver parameter returning a scalar constant 7, and a
 // caller that initializes a one-field owner local, takes its address, calls the
-// method with that pointer, and returns the result. Lowers to a verified LLVM
-// module (`call i32 @zom.callee(ptr)`, `alloca ptr`, `ret i32 7`) and an ELF
-// object; the caller folds to the runnable `zom.module_init` entry.
+// method with that pointer, and returns the result. The addressed owner stays
+// in memory and the receiver pointer flows through SSA.
 namespace {
 identity::SemanticTypeId internTypeData(type::SemanticTypeStore& types,
                                         type::semantic::TypeData data) {
@@ -2094,15 +2162,15 @@ ZC_TEST("Shared-receiver method call lowers MIR -> LIR -> verified LLVM with a p
     const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
     ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
 
-    LlvmTranslator translator;
-    auto result = translator.translate(lirModule);
+    auto result = translateFixture(lirModule);
     ZC_EXPECT(result.verified());
     if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
     const auto ir = result.textualIr();
     ZC_EXPECT(ir.contains("call i32"_zc));
     ZC_EXPECT(ir.contains("@zom.function.1(ptr"_zc));
-    ZC_EXPECT(ir.contains("alloca ptr"_zc));
+    ZC_EXPECT(ir.contains("alloca { i32 }"_zc));
+    ZC_EXPECT(!ir.contains("alloca ptr"_zc));
     ZC_EXPECT(ir.contains("zom.module_init"_zc));
     ZC_EXPECT(ir.contains("ret i32 7"_zc));
 
@@ -2260,8 +2328,7 @@ ZC_TEST("Shared-receiver self-call chain lowers MIR -> LIR -> verified LLVM") {
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
@@ -2364,8 +2431,7 @@ ZC_TEST("Shared-receiver field read lowers MIR -> LIR -> verified LLVM through a
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
@@ -2373,10 +2439,8 @@ ZC_TEST("Shared-receiver field read lowers MIR -> LIR -> verified LLVM through a
   ZC_EXPECT(ir.contains("call i32"_zc));
   ZC_EXPECT(ir.contains("@zom.function.1(ptr"_zc));
   ZC_EXPECT(ir.contains("zom.module_init"_zc));
-  // The callee loads the receiver pointer then the field; it has no literal
-  // return.
-  ZC_EXPECT(ir.contains("load ptr, ptr"_zc));
-  ZC_EXPECT(ir.contains("load i32, ptr"_zc));
+  // The callee loads the field through its SSA receiver argument.
+  ZC_EXPECT(ir.contains("load i32, ptr %0"_zc));
   ZC_EXPECT(!ir.contains("ret i32 7"_zc));
 
   const auto object = result.objectCode();
@@ -2493,8 +2557,7 @@ ZC_TEST("Shared-receiver method with one integer argument returns the argument")
     const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
     ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
 
-    LlvmTranslator translator;
-    auto result = translator.translate(lirModule);
+    auto result = translateFixture(lirModule);
     ZC_EXPECT(result.verified());
     if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
@@ -2630,8 +2693,7 @@ ZC_TEST("Shared-receiver method with parameter arithmetic returns the computed r
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
@@ -2765,8 +2827,7 @@ ZC_TEST("Shared-receiver method with receiver-field arithmetic returns the compu
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
@@ -2871,15 +2932,15 @@ ZC_TEST(
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
   ZC_EXPECT(ir.contains("call i32"_zc));
   ZC_EXPECT(ir.contains("@zom.function.1(ptr"_zc));
-  ZC_EXPECT(ir.contains("alloca ptr"_zc));
+  ZC_EXPECT(ir.contains("alloca { i32 }"_zc));
+  ZC_EXPECT(!ir.contains("alloca ptr"_zc));
   ZC_EXPECT(ir.contains("zom.module_init"_zc));
   ZC_EXPECT(ir.contains("ret i32 7"_zc));
 
@@ -2972,8 +3033,7 @@ ZC_TEST("Mutating-receiver field write-read lowers StoreField then LoadField") {
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
@@ -3136,8 +3196,7 @@ ZC_TEST("Mutating unit receiver call lowers a void call before the field read") 
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
@@ -3242,15 +3301,13 @@ ZC_TEST("Shared-receiver scalar-local return preserves the local in LIR") {
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
   ZC_EXPECT(ir.contains("@zom.function.1"_zc));
-  ZC_EXPECT(ir.contains("store i32 42"_zc));
-  ZC_EXPECT(ir.contains("ret i32"_zc));
+  ZC_EXPECT(ir.contains("ret i32 42"_zc));
 
   const auto object = result.objectCode();
   ZC_REQUIRE(object.size() >= 4);
@@ -3341,9 +3398,9 @@ ZC_TEST("Shared-receiver scalar local supports initialization followed by overwr
                           zc::mv(callerBlocks)};
   auto module = lowerFixture(types, caller, callee);
   ZC_REQUIRE(module != zc::none);
-  auto result = LlvmTranslator().translate(ZC_ASSERT_NONNULL(module));
+  auto result = translateFixture(ZC_ASSERT_NONNULL(module));
   ZC_REQUIRE(result.verified());
-  ZC_EXPECT(result.textualIr().contains("store i32 11"_zc));
+  ZC_EXPECT(result.textualIr().contains("ret i32 11"_zc));
 }
 
 ZC_TEST("Shared-receiver method conditional lowers to a verified multi-block callee") {
@@ -3434,16 +3491,16 @@ ZC_TEST("Shared-receiver method conditional lowers to a verified multi-block cal
   ZC_EXPECT(lirModule.functions()[1].blocks().size() == 4);
   ZC_EXPECT(lirModule.functions()[1].parameters().size() == 2);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
   ZC_EXPECT(ir.contains("@zom.function.1"_zc));
   ZC_EXPECT(ir.contains("br i1"_zc));
-  ZC_EXPECT(ir.contains("store i32 42"_zc));
-  ZC_EXPECT(ir.contains("store i32 0"_zc));
+  ZC_EXPECT(ir.contains("phi i32"_zc));
+  ZC_EXPECT(ir.contains("[ 42,"_zc));
+  ZC_EXPECT(ir.contains("[ 0,"_zc));
 
   const auto object = result.objectCode();
   ZC_REQUIRE(object.size() >= 4);
@@ -3660,8 +3717,7 @@ ZC_TEST("NaN inequality emits an unordered LLVM comparison") {
   const lir::Module module(zc::mv(functions));
   ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(module);
+  auto result = translateFixture(module);
   ZC_REQUIRE(result.verified(), result.diagnostic());
   ZC_EXPECT(
       result.textualIr().contains("fcmp une double 0x7FF8000000000000, 0x7FF8000000000000"_zc));
@@ -3681,6 +3737,163 @@ void expectVerifiedElf(const LlvmTranslationResult& result) {
   ZC_EXPECT(object[3] == static_cast<uint8_t>('F'));
 }
 
+ZC_TEST("Explicit AArch64 targets emit ELF and Mach-O relocatable objects") {
+  tests::TestSemanticTypeContext typeContext;
+  const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
+  auto function = buildScalarInitializer(tests::testDefinition(0), i32, 42);
+  auto lir = lowerFixture(typeContext.semanticTypes(), function);
+  const auto& module = ZC_REQUIRE_NONNULL(lir);
+
+  auto elf = translateFixture(module, armElf);
+  expectVerifiedElf(elf);
+  ZC_EXPECT(elf.textualIr().contains(armElf.triple));
+  ZC_EXPECT(elf.textualIr().contains(armElf.layout));
+  const auto elfObject = elf.objectCode();
+  ZC_REQUIRE(elfObject.size() >= 64);
+  ZC_EXPECT(elfObject[4] == 2 && elfObject[5] == 1);      // Little-endian ELF64.
+  ZC_EXPECT(elfObject[16] == 1 && elfObject[17] == 0);    // ET_REL.
+  ZC_EXPECT(elfObject[18] == 183 && elfObject[19] == 0);  // EM_AARCH64.
+
+  auto mach = translateFixture(module, armMach, OptLevel::O2);
+  ZC_REQUIRE(mach.verified(), mach.diagnostic());
+  ZC_EXPECT(mach.textualIr().contains(armMach.triple));
+  ZC_EXPECT(mach.textualIr().contains(armMach.layout));
+  const auto machObject = mach.objectCode();
+  ZC_REQUIRE(machObject.size() >= 32);
+  ZC_EXPECT(machObject[0] == 0xcf && machObject[1] == 0xfa && machObject[2] == 0xed &&
+            machObject[3] == 0xfe);  // MH_MAGIC_64.
+  ZC_EXPECT(machObject[4] == 12 && machObject[5] == 0 && machObject[6] == 0 &&
+            machObject[7] == 1);  // CPU_TYPE_ARM64.
+  ZC_EXPECT(machObject[12] == 1 && machObject[13] == 0 && machObject[14] == 0 &&
+            machObject[15] == 0);  // MH_OBJECT.
+
+  auto mismatch = armElf;
+  mismatch.layout = "e-m:e-i64:64"_zc;
+  auto rejected = translateFixture(module, mismatch);
+  ZC_EXPECT(!rejected.verified());
+  ZC_EXPECT(rejected.diagnostic().contains("verified data layout differs"_zc));
+  ZC_EXPECT(rejected.objectCode().size() == 0);
+}
+
+lir::Module buildCAggregateCalls() {
+  auto integer = [](lir::IntegerBitWidth width) {
+    auto result = lir::ValueType::integer(width);
+    return ZC_REQUIRE_NONNULL(result);
+  };
+  auto constant = [](lir::ValueType type, uint64_t bits) {
+    auto value = lir::IntegerConstant::from(type, bits);
+    return lir::Operand::constant(ZC_REQUIRE_NONNULL(value));
+  };
+  const auto i32 = integer(lir::IntegerBitWidth::Bit32);
+  const auto i64 = integer(lir::IntegerBitWidth::Bit64);
+  const zc::StringPtr names[] = {"abi_registers"_zc, "abi_register_pressure"_zc, "abi_memory"_zc};
+  const auto done = ZC_REQUIRE_NONNULL(lir::LirBlockId::fromOrdinal(2));
+  lir::AggregateTypeTable types;
+  zc::Vector<lir::Function> functions;
+  zc::Vector<lir::ExternalSymbol> externals;
+  for (uint32_t i = 0; i < zc::size(names); ++i) {
+    const auto middle = i == 2 ? i64 : i32;
+    zc::Vector<lir::AggregateField> fields;
+    fields.add(lir::AggregateField(zc::str("first"), i32));
+    fields.add(lir::AggregateField(zc::str("second"), middle));
+    fields.add(lir::AggregateField(zc::str("third"), i32));
+    auto interned = types.intern(zc::mv(fields));
+    const auto aggregate = ZC_REQUIRE_NONNULL(interned);
+
+    zc::Vector<lir::ValueType> carriers;
+    zc::Vector<lir::Operand> arguments;
+    if (i == 1) {
+      for (uint64_t value = 1; value <= 5; ++value) {
+        carriers.add(i64);
+        arguments.add(constant(i64, value));
+      }
+    }
+    carriers.add(aggregate);
+    zc::Vector<lir::Operand> values;
+    values.add(constant(i32, 10));
+    values.add(constant(middle, 11));
+    values.add(constant(i32, 21));
+    auto parameter = lir::AggregateConstant::from(types, aggregate, zc::mv(values));
+    arguments.add(lir::Operand::constant(zc::mv(ZC_REQUIRE_NONNULL(parameter))));
+    externals.add(lir::ExternalSymbol(lir::ExternalSymbolKind::C, zc::str(names[i]), aggregate,
+                                      zc::mv(carriers)));
+    auto call = lir::Terminator::externCall(i + 1, 1, zc::mv(arguments), done);
+    zc::Vector<lir::BasicBlock> blocks;
+    blocks.add(lir::BasicBlock(entryBlockId(), zc::mv(ZC_REQUIRE_NONNULL(call))));
+    zc::Vector<lir::Statement> statements;
+    statements.add(lir::Statement::extractField(2, 1, 2));
+    blocks.add(lir::BasicBlock(done, zc::mv(statements), lir::Terminator::returnLocal(2)));
+    zc::Vector<lir::Local> locals;
+    locals.add(lir::Local(1, aggregate));
+    locals.add(lir::Local(2, i32));
+    functions.add(lir::Function(tests::testDefinition(i), zc::str("zom_", names[i]), i32, {},
+                                zc::mv(locals), zc::mv(blocks)));
+  }
+  return lir::Module(zc::mv(types), zc::mv(functions), {}, {}, zc::mv(externals));
+}
+
+ZC_TEST("C extern declarations and calls use the target aggregate convention") {
+  auto module = buildCAggregateCalls();
+  ZC_REQUIRE(lir::LirStructuralVerifier::verify(module) == zc::none);
+  for (const auto& target : {x86Elf, x86Mach, armElf, armMach}) {
+    auto result = translateFixture(module, target);
+    ZC_REQUIRE(result.verified(), result.diagnostic());
+    const auto ir = result.textualIr();
+    ZC_EXPECT(ir.contains("sret({ i32, i64, i32 })"_zc));
+    if (target.architecture == "x86_64"_zc) {
+      ZC_EXPECT(ir.contains("declare { i64, i32 } @abi_registers(i64, i32)"_zc));
+      ZC_EXPECT(ir.contains("@abi_register_pressure(i64, i64, i64, i64, i64, ptr byval"_zc));
+      ZC_EXPECT(ir.contains("byval({ i32, i64, i32 })"_zc));
+    } else {
+      ZC_EXPECT(ir.contains("declare [2 x i64] @abi_registers([2 x i64])"_zc));
+      ZC_EXPECT(ir.contains("@abi_register_pressure(i64, i64, i64, i64, i64, [2 x i64])"_zc));
+      ZC_EXPECT(!ir.contains("byval("_zc));
+    }
+  }
+}
+
+#if defined(ZOM_ABI_FIXTURE_CC)
+#if defined(__x86_64__) && defined(__APPLE__)
+constexpr auto& nativeAbiTarget = x86Mach;
+#elif defined(__x86_64__)
+constexpr auto& nativeAbiTarget = x86Elf;
+#elif defined(__APPLE__)
+constexpr auto& nativeAbiTarget = armMach;
+#else
+constexpr auto& nativeAbiTarget = armElf;
+#endif
+
+ZC_TEST("C aggregate interoperability gives the same native result at O0 and O2") {
+  auto module = buildCAggregateCalls();
+  auto disk = zc::newDiskFilesystem();
+  char scratch[] = "/tmp/zom-llvm-abi-XXXXXX";
+  ZC_REQUIRE(mkdtemp(scratch) != nullptr);
+  const auto path = zc::Path::parse(zc::StringPtr(scratch).slice(1));
+  ZC_DEFER((void)disk->getRoot().tryRemove(path));
+  auto directory = disk->getRoot().openSubdir(path, zc::WriteMode::MODIFY);
+
+  for (const auto level : {OptLevel::O0, OptLevel::O2}) {
+    auto result = translateFixture(module, nativeAbiTarget, level);
+    ZC_REQUIRE(result.verified(), result.diagnostic());
+    directory->openFile(zc::Path::parse("zom.o"_zc), zc::WriteMode::CREATE | zc::WriteMode::MODIFY)
+        ->writeAll(result.objectCode());
+    auto link = zc::SubprocessCommand(ZOM_ABI_FIXTURE_CC)
+                    .cwd(scratch)
+                    .arg(ZOM_ABI_FIXTURE_SOURCE)
+                    .arg("zom.o"_zc)
+                    .arg("-o"_zc)
+                    .arg("call"_zc)
+                    .run();
+    ZC_REQUIRE(link.spawned(), link.spawnErrno());
+    ZC_REQUIRE(link.output().succeeded(), link.output().capturedStderr.asChars());
+    auto execution = zc::SubprocessCommand(zc::str(scratch, "/call")).run();
+    ZC_REQUIRE(execution.spawned(), execution.spawnErrno());
+    ZC_EXPECT(execution.output().succeeded(), execution.output().code);
+    ZC_REQUIRE(directory->tryRemove(zc::Path::parse("zom.o"_zc)));
+  }
+}
+#endif
+
 ZC_TEST("LLVM translator rejects an aggregate carrier from another LIR module") {
   lir::AggregateTypeTable foreignTypes;
   const auto foreignCarrier = aggregatePairCarrier(foreignTypes);
@@ -3697,13 +3910,38 @@ ZC_TEST("LLVM translator rejects an aggregate carrier from another LIR module") 
                               foreignCarrier, zc::mv(parameters), {}, zc::mv(blocks)));
   const lir::Module module(zc::mv(localTypes), zc::mv(functions));
 
-  LlvmTranslator translator;
-  auto result = translator.translate(module);
+  auto result = translateFixture(module);
   ZC_EXPECT(!result.verified());
   ZC_EXPECT(result.textualIr().size() == 0);
   ZC_EXPECT(result.objectCode().size() == 0);
   ZC_EXPECT(result.diagnostic() ==
             "LIR aggregate carrier does not name a layout in this module"_zc);
+}
+
+ZC_TEST("LLVM translator rejects unit parameters and nested unit fields") {
+  auto check = [](lir::AggregateTypeTable&& layouts, lir::ValueType carrier) {
+    zc::Vector<lir::Local> parameters;
+    parameters.add(lir::Local(1, carrier));
+    zc::Vector<lir::BasicBlock> blocks;
+    blocks.add(lir::BasicBlock(entryBlockId(), lir::Terminator::returnVoid()));
+    zc::Vector<lir::Function> functions;
+    functions.add(lir::Function(tests::testDefinition(0), zc::str("zom.unit_argument"),
+                                lir::ValueType::unit(), zc::mv(parameters), {}, zc::mv(blocks)));
+    lir::Module module(zc::mv(layouts), zc::mv(functions));
+    auto result = translateFixture(module);
+    ZC_EXPECT(!result.verified());
+    ZC_EXPECT(result.objectCode().size() == 0);
+    ZC_EXPECT(result.diagnostic().contains("LIR unit carrier"_zc));
+  };
+  check({}, lir::ValueType::unit());
+  lir::AggregateTypeTable layouts;
+  zc::Vector<lir::AggregateField> fields;
+  fields.add(lir::AggregateField(zc::str("unit"), lir::ValueType::unit()));
+  auto inner = layouts.intern(zc::mv(fields));
+  zc::Vector<lir::AggregateField> nested;
+  nested.add(lir::AggregateField(zc::str("nested"), ZC_REQUIRE_NONNULL(inner)));
+  auto outer = layouts.intern(zc::mv(nested));
+  check(zc::mv(layouts), ZC_REQUIRE_NONNULL(outer));
 }
 
 ZC_TEST("ExtractField on an aggregate parameter lowers to LLVM extractvalue") {
@@ -3729,8 +3967,7 @@ ZC_TEST("ExtractField on an aggregate parameter lowers to LLVM extractvalue") {
 
   ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(module);
+  auto result = translateFixture(module);
   expectVerifiedElf(result);
 
   const auto ir = result.textualIr();
@@ -3759,8 +3996,7 @@ ZC_TEST("InsertField on an aggregate parameter lowers to insertvalue and an aggr
 
   ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(module);
+  auto result = translateFixture(module);
   expectVerifiedElf(result);
 
   const auto ir = result.textualIr();
@@ -3801,8 +4037,7 @@ ZC_TEST("AggregateConstant assign lowers to a literal LLVM struct then extractva
 
   ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(module);
+  auto result = translateFixture(module);
   expectVerifiedElf(result);
 
   const auto ir = result.textualIr();
@@ -3893,8 +4128,7 @@ ZC_TEST("Float scalar return lowers MIR -> LIR -> verified LLVM double and float
         ZC_EXPECT(block.terminator().returnFloatValue().bits() == floatCase.bits);
       }
 
-      LlvmTranslator translator;
-      auto result = translator.translate(lirModule);
+      auto result = translateFixture(lirModule);
       expectVerifiedElf(result);
       const auto ir = result.textualIr();
       ZC_EXPECT(ir.contains(floatCase.expectedCarrier));
@@ -3971,21 +4205,18 @@ lir::Module buildFunctionSymbolAddressModule(uint32_t targetFunctionOrdinal) {
   return lir::Module(zc::mv(functions));
 }
 
-ZC_TEST("Function symbol address materializes a function pointer for a verified indirect call") {
+ZC_TEST("Slot promotion resolves a statically known function address") {
   auto module = buildFunctionSymbolAddressModule(/*targetFunctionOrdinal=*/2);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(module);
+  auto result = translateFixture(module);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
-  // The leaf is materialized by address and the call goes through the loaded
-  // pointer slot, never a direct symbol call.
-  ZC_EXPECT(ir.contains("store ptr @zom.closure_callee"_zc));
-  ZC_EXPECT(ir.contains("call i32"_zc));
-  ZC_EXPECT(!ir.contains("call i32 @"_zc));
+  // Promotion resolves the single known function address at the call.
+  ZC_EXPECT(ir.contains("call i32 @zom.closure_callee("_zc));
+  ZC_EXPECT(!ir.contains("alloca"_zc));
 
   const auto object = result.objectCode();
   ZC_EXPECT(object.size() > 0);
@@ -3996,14 +4227,35 @@ ZC_TEST("Function symbol address materializes a function pointer for a verified 
   ZC_EXPECT(object[3] == static_cast<uint8_t>('F'));
 }
 
+ZC_TEST("A function pointer parameter survives slot promotion as an indirect call") {
+  auto i32 = lir::ValueType::integer(lir::IntegerBitWidth::Bit32);
+  const auto carrier = ZC_REQUIRE_NONNULL(i32);
+  const auto done = ZC_REQUIRE_NONNULL(lir::LirBlockId::fromOrdinal(2));
+  auto indirect = lir::Terminator::indirectCall(1, 2, {}, carrier, {}, done);
+  zc::Vector<lir::BasicBlock> blocks;
+  blocks.add(lir::BasicBlock(entryBlockId(), zc::mv(ZC_REQUIRE_NONNULL(indirect))));
+  blocks.add(lir::BasicBlock(done, lir::Terminator::returnLocal(2)));
+  zc::Vector<lir::Local> parameters;
+  parameters.add(lir::Local(1, lir::ValueType::pointer(0)));
+  zc::Vector<lir::Local> locals;
+  locals.add(lir::Local(2, carrier));
+  zc::Vector<lir::Function> functions;
+  functions.add(lir::Function(tests::testDefinition(0), zc::str("zom.indirect"), carrier,
+                              zc::mv(parameters), zc::mv(locals), zc::mv(blocks)));
+  const lir::Module module(zc::mv(functions));
+  auto result = translateFixture(module);
+  ZC_REQUIRE(result.verified(), result.diagnostic());
+  ZC_EXPECT(result.textualIr().contains("call i32 %0()"_zc));
+  ZC_EXPECT(!result.textualIr().contains("alloca"_zc));
+}
+
 ZC_TEST("Function symbol address fails closed on an ordinal outside the module range") {
   // Structural verification rejects this first; the translator must also fail
   // closed when handed the malformed module directly.
   auto module = buildFunctionSymbolAddressModule(/*targetFunctionOrdinal=*/3);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(module) != zc::none);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(module);
+  auto result = translateFixture(module);
   ZC_EXPECT(!result.verified());
 }
 
@@ -4242,16 +4494,13 @@ ZC_TEST("Code pointer call through a function address lowers to a verified LLVM 
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
-  ZC_EXPECT(ir.contains("store ptr @zom.function.1"_zc));
-  ZC_EXPECT(ir.contains("call i32"_zc));
-  ZC_EXPECT(!ir.contains("call i32 @"_zc));
-  ZC_EXPECT(ir.contains("i32 42"_zc));
+  ZC_EXPECT(ir.contains("call i32 @zom.function.1(i32 42)"_zc));
+  ZC_EXPECT(!ir.contains("alloca"_zc));
   ZC_EXPECT(ir.contains("zom.module_init"_zc));
 
   const auto object = result.objectCode();
@@ -4281,15 +4530,12 @@ ZC_TEST("Code pointer call with two arguments lowers to a verified LLVM module")
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
-  ZC_EXPECT(ir.contains("store ptr @zom.function.1"_zc));
-  ZC_EXPECT(ir.contains("i32 40"_zc));
-  ZC_EXPECT(ir.contains("i32 2"_zc));
+  ZC_EXPECT(ir.contains("call i32 @zom.function.1(i32 40, i32 2)"_zc));
 }
 
 // A relational closure called through its function pointer returns a boolean
@@ -4326,16 +4572,13 @@ ZC_TEST("Code pointer call with a boolean comparison result lowers to a verified
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
-  ZC_EXPECT(ir.contains("store ptr @zom.function.1"_zc));
+  ZC_EXPECT(ir.contains("call i1 @zom.function.1(i32 1, i32 2)"_zc));
   ZC_EXPECT(ir.contains("icmp slt"_zc));
-  ZC_EXPECT(ir.contains("i32 1"_zc));
-  ZC_EXPECT(ir.contains("i32 2"_zc));
   ZC_EXPECT(ir.contains("ret i1"_zc));
 
   const auto object = result.objectCode();
@@ -4367,17 +4610,13 @@ ZC_TEST("Code pointer call with zero arguments lowers to a verified LLVM module"
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
-  ZC_EXPECT(ir.contains("store ptr @zom.function.1"_zc));
-  // An empty indirect call carries no argument list: `call i32 %...` with no
-  // following operands, never a direct `call i32 @`.
-  ZC_EXPECT(ir.contains("call i32"_zc));
-  ZC_EXPECT(!ir.contains("call i32 @"_zc));
+  ZC_EXPECT(ir.contains("call i32 @zom.function.1()"_zc));
+  ZC_EXPECT(!ir.contains("alloca"_zc));
   ZC_EXPECT(ir.contains("ret i32 42"_zc));
   ZC_EXPECT(ir.contains("zom.module_init"_zc));
 
@@ -4460,16 +4699,13 @@ ZC_TEST("Code pointer call through a copied pointer local lowers to a verified L
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(lirModule);
+  auto result = translateFixture(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
-  ZC_EXPECT(ir.contains("store ptr @zom.function.1"_zc));
-  ZC_EXPECT(ir.contains("call i32"_zc));
-  ZC_EXPECT(!ir.contains("call i32 @"_zc));
-  ZC_EXPECT(ir.contains("i32 42"_zc));
+  ZC_EXPECT(ir.contains("call i32 @zom.function.1(i32 42)"_zc));
+  ZC_EXPECT(!ir.contains("alloca"_zc));
 }
 
 ZC_TEST("Code pointer call lowering fails closed when the address names another function") {
@@ -4490,8 +4726,7 @@ ZC_TEST("Code pointer call lowering fails closed when the address names another 
 }
 
 // RFC 0066 G4-4: a two-block LIR function whose entry is an ExternCall to the
-// task-join runtime entry. The lazy extern declaration must appear in the
-// verified module and the call stores the i64 result before branching.
+// declared task-join runtime entry.
 lir::Module buildTaskJoinExternCallModule() {
   auto i64Maybe = lir::ValueType::integer(lir::IntegerBitWidth::Bit64);
   ZC_REQUIRE(i64Maybe != zc::none);
@@ -4508,9 +4743,8 @@ lir::Module buildTaskJoinExternCallModule() {
   parameterCarriers.add(i64);
   auto block2 = lir::LirBlockId::fromOrdinal(2);
   ZC_REQUIRE(block2 != zc::none);
-  auto externCall = lir::Terminator::externCall(
-      zc::heapString("__zom_task_join"), /*destinationOrdinal=*/2, zc::mv(arguments), i64,
-      zc::mv(parameterCarriers), ZC_REQUIRE_NONNULL(block2));
+  auto externCall = lir::Terminator::externCall(1, /*destinationOrdinal=*/2, zc::mv(arguments),
+                                                ZC_REQUIRE_NONNULL(block2));
   ZC_REQUIRE(externCall != zc::none);
 
   auto block1 = lir::LirBlockId::fromOrdinal(1);
@@ -4522,20 +4756,23 @@ lir::Module buildTaskJoinExternCallModule() {
   zc::Vector<lir::Function> functions;
   functions.add(lir::Function(tests::testDefinition(71), zc::heapString("zom.task_join_owner"), i64,
                               zc::mv(parameters), zc::mv(locals), zc::mv(blocks)));
-  return lir::Module(zc::mv(functions));
+  zc::Vector<lir::ExternalSymbol> externals;
+  externals.add(lir::ExternalSymbol(lir::ExternalSymbolKind::Runtime,
+                                    zc::heapString("__zom_task_join"), i64,
+                                    zc::mv(parameterCarriers)));
+  return lir::Module({}, zc::mv(functions), {}, {}, zc::mv(externals));
 }
 
-ZC_TEST("Extern call emits a lazy runtime declaration and a verified call") {
+ZC_TEST("Extern call uses the module's runtime declaration") {
   auto module = buildTaskJoinExternCallModule();
   ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(module);
+  auto result = translateFixture(module);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
-  // The freestanding runtime entry is declared, not defined, with the i64 ABI.
+  // The freestanding runtime declaration and call share the i64 ABI.
   ZC_EXPECT(ir.contains("declare i64 @__zom_task_join(i64)"_zc));
   // The block invokes it and branches to the continuation.
   ZC_EXPECT(ir.contains("call i64 @__zom_task_join(i64"_zc));
@@ -4556,6 +4793,13 @@ lir::Module buildTaskSpawnModule() {
   auto twentyOne = lir::IntegerConstant::from(i64, 21);
   ZC_REQUIRE(twentyOne != zc::none);
 
+  zc::Vector<lir::ExternalSymbol> externals;
+  zc::Vector<lir::ValueType> parameterCarriers;
+  parameterCarriers.add(pointerCarrier);
+  parameterCarriers.add(i64);
+  externals.add(lir::ExternalSymbol(lir::ExternalSymbolKind::Runtime,
+                                    zc::heapString("__zom_task_spawn"), i64,
+                                    zc::mv(parameterCarriers)));
   zc::Vector<lir::Function> functions;
   {
     // Caller: local 1 is the i64 handle, local 2 the synthesized thunk pointer.
@@ -4565,12 +4809,8 @@ lir::Module buildTaskSpawnModule() {
     zc::Vector<lir::Operand> arguments;
     arguments.add(lir::Operand::localUse(2));
     arguments.add(lir::Operand::constant(ZC_REQUIRE_NONNULL(twentyOne)));
-    zc::Vector<lir::ValueType> parameterCarriers;
-    parameterCarriers.add(pointerCarrier);
-    parameterCarriers.add(i64);
-    auto externCall = lir::Terminator::externCall(
-        zc::heapString("__zom_task_spawn"), /*destinationOrdinal=*/1, zc::mv(arguments), i64,
-        zc::mv(parameterCarriers), ZC_REQUIRE_NONNULL(block2));
+    auto externCall = lir::Terminator::externCall(1, /*destinationOrdinal=*/1, zc::mv(arguments),
+                                                  ZC_REQUIRE_NONNULL(block2));
     ZC_REQUIRE(externCall != zc::none);
     zc::Vector<lir::BasicBlock> blocks;
     blocks.add(lir::BasicBlock(ZC_REQUIRE_NONNULL(block1), zc::mv(statements),
@@ -4598,20 +4838,19 @@ lir::Module buildTaskSpawnModule() {
                                 zc::mv(parameters), zc::mv(locals), zc::mv(blocks))
                       .withLinkage(lir::FunctionLinkage::Internal));
   }
-  return lir::Module(zc::mv(functions));
+  return lir::Module({}, zc::mv(functions), {}, {}, zc::mv(externals));
 }
 
 ZC_TEST("Task spawn module emits a thunk address and a verified runtime extern call") {
   auto module = buildTaskSpawnModule();
   ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
 
-  LlvmTranslator translator;
-  auto result = translator.translate(module);
+  auto result = translateFixture(module);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
-  // The freestanding spawn entry is a lazy external i64(pointer, i64) declaration.
+  // The freestanding spawn entry has the ABI i64(pointer, i64).
   ZC_EXPECT(ir.contains("declare i64 @__zom_task_spawn(ptr, i64)"_zc));
   // The thunk address feeds the runtime call as the first argument.
   ZC_EXPECT(ir.contains("call i64 @__zom_task_spawn(ptr"_zc));
@@ -4670,7 +4909,10 @@ ZC_TEST("A nullary task entry uses an internal i64 runtime adapter") {
   ZC_REQUIRE(functions.size() == 3);
   ZC_EXPECT(functions[0].symbolName() == "zom.module_init"_zc);
   const auto& spawn = functions[0].blocks()[0];
-  ZC_EXPECT(spawn.terminator().externSymbol() == "__zom_task_spawn"_zc);
+  const auto symbols = module.externalSymbols();
+  const auto symbol = spawn.terminator().externSymbolOrdinal();
+  ZC_REQUIRE(symbol > 0 && symbol <= symbols.size());
+  ZC_EXPECT(symbols[symbol - 1].symbol() == "__zom_task_spawn"_zc);
   ZC_REQUIRE(spawn.statements().size() == 1);
   ZC_EXPECT(spawn.statements()[0].functionSymbolOrdinal() == 3);
   const auto& thunk = functions[2];
@@ -4678,7 +4920,7 @@ ZC_TEST("A nullary task entry uses an internal i64 runtime adapter") {
   ZC_EXPECT(thunk.parameters()[0].carrier().integerWidth() == lir::IntegerBitWidth::Bit64);
   ZC_EXPECT(thunk.linkage() == lir::FunctionLinkage::Internal);
   ZC_EXPECT(thunk.blocks()[0].terminator().calleeIndex() == 1);
-  expectVerifiedElf(LlvmTranslator().translate(module));
+  expectVerifiedElf(translateFixture(module));
 }
 
 ZC_TEST("Integer switch preserves multiple arm values and their default edge") {
@@ -4728,7 +4970,7 @@ ZC_TEST("Integer switch preserves multiple arm values and their default edge") {
   ZC_REQUIRE(cases.size() == 2);
   ZC_EXPECT(cases[0].bits == 3 && cases[0].target.ordinal() == 2);
   ZC_EXPECT(cases[1].bits == 5 && cases[1].target.ordinal() == 3);
-  expectVerifiedElf(LlvmTranslator().translate(module));
+  expectVerifiedElf(translateFixture(module));
 }
 
 }  // namespace

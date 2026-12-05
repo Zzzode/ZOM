@@ -272,19 +272,12 @@ zc::Maybe<Terminator> Terminator::indirectCall(uint32_t functionPointerOrdinal,
       CallSignature{returnCarrier, parameterCarriers.releaseAsArray()}, functionPointerOrdinal});
 }
 
-zc::Maybe<Terminator> Terminator::externCall(zc::String&& symbol, uint32_t destinationOrdinal,
+zc::Maybe<Terminator> Terminator::externCall(uint32_t symbolOrdinal, uint32_t destinationOrdinal,
                                              zc::Vector<Operand>&& arguments,
-                                             ValueType returnCarrier,
-                                             zc::Vector<ValueType>&& parameterCarriers,
                                              LirBlockId normalTarget) noexcept {
-  // The extern argument vector obeys the same cap as the call families so no
-  // terminator can describe an unbounded runtime call. The symbol domain
-  // (non-empty and inside `__zom_`) is validated by the structural verifier,
-  // not the factory, so the fault 0x13 path stays reachable.
   if (arguments.size() > kMaxCallArguments) { return zc::none; }
-  return Terminator(
-      ExternCall{CallSite{destinationOrdinal, normalTarget, arguments.releaseAsArray()},
-                 CallSignature{returnCarrier, parameterCarriers.releaseAsArray()}, zc::mv(symbol)});
+  return Terminator(ExternCall{
+      CallSite{destinationOrdinal, normalTarget, arguments.releaseAsArray()}, symbolOrdinal});
 }
 
 Terminator Terminator::returnString(StringConstant&& value) noexcept {

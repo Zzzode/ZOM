@@ -23,13 +23,30 @@ namespace {
 
 constexpr uint32_t kFunctionLevel = 0;
 
-/// \brief The ELF raw-symbol prefix of the ZOM freestanding runtime ABI. An
-/// ExternCall may only name a runtime symbol in this domain; an empty symbol
-/// or any other prefix is rejected.
 constexpr zc::StringPtr kRuntimeReferenceDomain = "__zom_"_zc;
 
-bool isRuntimeDomainSymbol(zc::StringPtr symbol) noexcept {
-  return symbol.startsWith(kRuntimeReferenceDomain);
+bool isCIdentifier(zc::StringPtr symbol) noexcept {
+  const auto isLetter = [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+  };
+  if (symbol.size() == 0 || !isLetter(symbol[0])) return false;
+  for (char c : symbol) {
+    if (!isLetter(c) && (c < '0' || c > '9')) return false;
+  }
+  return true;
+}
+
+bool matchesTaskRuntimeSignature(const ExternalSymbol& declaration) noexcept {
+  const auto symbol = declaration.symbol();
+  const bool spawn = symbol == "__zom_task_spawn"_zc;
+  if (!spawn && symbol != "__zom_task_join"_zc) return true;
+  const auto i64 = ZC_ASSERT_NONNULL(ValueType::integer(IntegerBitWidth::Bit64));
+  const auto parameters = declaration.parameterCarriers();
+  if (declaration.returnCarrier() != i64) return false;
+  if (spawn) {
+    return parameters.size() == 2 && parameters[0] == ValueType::pointer(0) && parameters[1] == i64;
+  }
+  return parameters.size() == 1 && parameters[0] == i64;
 }
 
 LirVerificationFinding fault(LirVerificationFaultKind kind, uint32_t functionIndex,
@@ -64,7 +81,7 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
   const auto containsOperandCarrier = [&](const Operand& operand) {
     return !operand.isAggregateConstant() || aggregateTypes.contains(operand.constantCarrier());
   };
-  zc::HashMap<zc::StringPtr, zc::Maybe<const Terminator&>> externSignatures;
+  const auto externalSymbols = module.externalSymbols();
 
   // Function symbols are non-empty and unique within the module.
   zc::HashSet<zc::StringPtr> symbols;
@@ -74,6 +91,32 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
       return fault(LirVerificationFaultKind::EmptyOrDuplicateSymbol, i);
     }
     symbols.insert(name);
+  }
+
+  for (const auto& declaration : externalSymbols) {
+    const auto symbol = declaration.symbol();
+    if (!isCIdentifier(symbol) || symbol.startsWith(kRuntimeReferenceDomain) !=
+                                      (declaration.kind() == ExternalSymbolKind::Runtime)) {
+      return fault(LirVerificationFaultKind::ExternSymbolNotInRuntimeDomain, kFunctionLevel);
+    }
+    if (!matchesTaskRuntimeSignature(declaration)) {
+      return fault(LirVerificationFaultKind::CarrierMismatch, kFunctionLevel);
+    }
+    if (symbols.contains(symbol)) {
+      return fault(LirVerificationFaultKind::EmptyOrDuplicateSymbol, kFunctionLevel);
+    }
+    symbols.insert(symbol);
+    if (!aggregateTypes.contains(declaration.returnCarrier())) {
+      return fault(LirVerificationFaultKind::ReturnCarrierMismatch, kFunctionLevel);
+    }
+    if (declaration.parameterCarriers().size() > kMaxCallArguments) {
+      return fault(LirVerificationFaultKind::TerminatorArity, kFunctionLevel);
+    }
+    for (const auto carrier : declaration.parameterCarriers()) {
+      if (carrier.kind() == ValueTypeKind::Unit || !aggregateTypes.contains(carrier)) {
+        return fault(LirVerificationFaultKind::CarrierMismatch, kFunctionLevel);
+      }
+    }
   }
 
   for (uint32_t functionIndex = 0; functionIndex < functions.size(); ++functionIndex) {
@@ -786,50 +829,26 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
           break;
         }
         case TerminatorKind::ExternCall: {
-          // The symbol must name a freestanding runtime entry in the `__zom_`
-          // domain; an empty or foreign symbol cannot be linked by the runtime.
-          if (!isRuntimeDomainSymbol(terminator.externSymbol())) {
-            return fault(LirVerificationFaultKind::ExternSymbolNotInRuntimeDomain, functionIndex,
+          const auto ordinal = terminator.externSymbolOrdinal();
+          if (ordinal == 0 || ordinal > externalSymbols.size()) {
+            return fault(LirVerificationFaultKind::ExternSymbolOrdinalOutOfRange, functionIndex,
                          blockOrdinal);
           }
-          auto& prior = externSignatures.findOrCreate(terminator.externSymbol(), [&]() {
-            return decltype(externSignatures)::Entry{terminator.externSymbol(), zc::none};
-          });
-          ZC_IF_SOME(previous, prior) {
-            const auto parameters = terminator.externParameterCarriers();
-            const auto previousParameters = previous.externParameterCarriers();
-            if (previous.externReturnCarrier() != terminator.externReturnCarrier() ||
-                previousParameters.size() != parameters.size()) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal);
-            }
-            for (size_t i = 0; i < parameters.size(); ++i) {
-              if (parameters[i] != previousParameters[i]) {
-                return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
-                             blockOrdinal);
-              }
-            }
-          } else {
-            prior = terminator;
-          }
-          // The destination slot must exist and carry the external callee's
-          // explicit return carrier.
-          const uint32_t destinationOrdinal = terminator.callDestinationOrdinal();
-          auto destinationSlotFinding =
-              requireSlot(destinationOrdinal, blockOrdinal, kFunctionLevel);
-          if (destinationSlotFinding != zc::none) { return destinationSlotFinding; }
-          if (*declaredSlotCarrier(function, destinationOrdinal) !=
-              terminator.externReturnCarrier()) {
+          const auto& declaration = externalSymbols[ordinal - 1];
+          const auto returnCarrier = declaration.returnCarrier();
+          if (terminator.hasCallDestination() == (returnCarrier.kind() == ValueTypeKind::Unit)) {
             return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal);
           }
-          // Argument count and each argument carrier must match the explicit
-          // parameter carriers of the external ABI.
-          const auto arguments = terminator.callArguments();
-          const auto paramCarriers = terminator.externParameterCarriers();
-          for (const auto carrier : paramCarriers) {
-            if (!aggregateTypes.contains(carrier)) {
+          if (terminator.hasCallDestination()) {
+            const auto destinationOrdinal = terminator.callDestinationOrdinal();
+            auto destFinding = requireSlot(destinationOrdinal, blockOrdinal, kFunctionLevel);
+            if (destFinding != zc::none) return destFinding;
+            if (*declaredSlotCarrier(function, destinationOrdinal) != returnCarrier) {
               return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal);
             }
           }
+          const auto arguments = terminator.callArguments();
+          const auto paramCarriers = declaration.parameterCarriers();
           if (arguments.size() != paramCarriers.size()) {
             return fault(LirVerificationFaultKind::TerminatorArity, functionIndex, blockOrdinal);
           }

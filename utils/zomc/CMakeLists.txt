@@ -9,36 +9,12 @@ target_compile_definitions(zomc PRIVATE "VERSION=\"${VERSION}\"")
 if(ZOM_ENABLE_LLVM_BACKEND)
   target_link_libraries(zomc PRIVATE backend_llvm)
   target_compile_definitions(zomc PRIVATE ZOM_ENABLE_LLVM_BACKEND=1)
-  if(TARGET zom-runtime-entry)
-    find_program(ZOM_HOST_LINKER NAMES ld REQUIRED)
-    add_dependencies(zomc zom-runtime-entry)
-    set(ZOM_TASK_OBJECT_DEFINITION "")
-    if(TARGET zom-task-runtime)
-      # The task runtime is an OBJECT library with two translation units
-      # (task.cc and trampoline-x86_64.S), so TARGET_OBJECTS expands to two
-      # paths and cannot populate a single path-valued compile definition.
-      # Fold both into one relocatable ELF object; the compiler-side reader
-      # and link plan stay single-file exactly like the entry object.
-      set(ZOM_TASK_MERGED_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/zom-task-runtime.merged.o")
-      add_custom_command(
-        OUTPUT "${ZOM_TASK_MERGED_OBJECT}"
-        COMMAND "${ZOM_HOST_LINKER}" -r $<TARGET_OBJECTS:zom-task-runtime> -o
-                "${ZOM_TASK_MERGED_OBJECT}"
-        DEPENDS zom-task-runtime
-        COMMENT "Merging freestanding task runtime into one relocatable object"
-        VERBATIM
-        COMMAND_EXPAND_LISTS)
-      add_custom_target(zom-task-runtime-merged DEPENDS "${ZOM_TASK_MERGED_OBJECT}")
-      add_dependencies(zomc zom-task-runtime-merged)
-      set(ZOM_TASK_OBJECT_DEFINITION
-          ZOM_RUNTIME_TASK_OBJECT="${ZOM_TASK_MERGED_OBJECT}")
-    endif()
+  if(TARGET zom-runtime-assets)
+    file(RELATIVE_PATH ZOM_RUNTIME_ASSET_DIRECTORY
+         "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_FULL_LIBDIR}/zom/runtime")
     target_compile_definitions(
-      zomc
-      PRIVATE
-        ZOM_RUNTIME_ENTRY_OBJECT="$<TARGET_OBJECTS:zom-runtime-entry>"
-        ${ZOM_TASK_OBJECT_DEFINITION}
-        ZOM_HOST_LINKER="${ZOM_HOST_LINKER}")
+      zomc PRIVATE ZOM_RUNTIME_ASSET_DIRECTORY="${ZOM_RUNTIME_ASSET_DIRECTORY}")
+    add_dependencies(zomc zom-runtime-assets)
   endif()
 endif()
 

@@ -14,7 +14,7 @@
 
 // Privileged integration test for the RFC 0060 freestanding task runtime.
 //
-// This is a hosted ztest that links the sanitizer-disabled freestanding OBJECT
+// This is a hosted ztest that links the freestanding runtime archive
 // and drives its two exported `__zom_` symbols directly. It exercises real
 // clone/futex/mmap behavior, so it is registered only when
 // ZOM_ENABLE_PRIVILEGED_LINUX_SANDBOX_TESTS is ON. Death cases run in a forked
@@ -33,7 +33,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <string_view>
+#include <cstring>
 
 #include "runtime/task/task.h"
 #include "zc/core/function.h"
@@ -57,14 +57,9 @@ ZOM_TASK_THUNK int64_t doubleThunk(int64_t value) { return value * 2; }
 ZOM_TASK_THUNK int64_t constantThunk(int64_t /*ignored*/) { return 42; }
 
 // Defined in task-alignment-probe.S. Runs with no prologue at the function's
-// first instruction and returns the entry rsp % 16 (8 under SysV after a
-// `call`), so the value is independent of any compiler frame layout.
-extern "C" int64_t zomProbeEntryAlignment();
-
-ZOM_TASK_THUNK int64_t alignmentCheckThunk(int64_t value) {
-  if (zomProbeEntryAlignment() != 8) { return -1; }
-  return value + 1;
-}
+// first instruction and returns the stack pointer modulo 16, independently
+// of any compiler prologue.
+extern "C" int64_t zomProbeEntryAlignment(int64_t);
 
 // Touches every usable stack page and keeps recursing so the task runs off the
 // bottom into the PROT_NONE guard page, raising SIGSEGV. The unconditional
@@ -88,7 +83,11 @@ ZOM_TASK_THUNK int64_t guardPageThunk(int64_t /*ignored*/) {
 // process-wide: the whole process dies by SIGILL before join can read the
 // result slot, matching the guard-page fault contract.
 ZOM_TASK_THUNK int64_t trapThunk(int64_t /*ignored*/) {
+#if defined(__aarch64__)
+  __asm__ volatile("udf #0");
+#else
   __builtin_trap();
+#endif
   return 0;  // Unreachable.
 }
 
@@ -101,7 +100,7 @@ long currentVmSizeKb() {
   long vmSizeKb = 0;
   char line[256];
   while (fgets(line, sizeof(line), status) != nullptr) {
-    if (std::string_view(line).substr(0, 7) == "VmSize:") {
+    if (strncmp(line, "VmSize:", 7) == 0) {
       vmSizeKb = strtol(line + 7, nullptr, 10);
       break;
     }
@@ -121,9 +120,13 @@ ZC_TEST("TaskRuntime.ZeroArgumentSpawnStillPassesTwoWordAbi") {
   ZC_EXPECT(__zom_task_join(task) == 42);
 }
 
-ZC_TEST("TaskRuntime.TrampolinePreservesSysVStackAlignment") {
-  const int64_t task = __zom_task_spawn(&alignmentCheckThunk, 7);
+ZC_TEST("TaskRuntime.TrampolinePreservesTargetStackAlignment") {
+  const int64_t task = __zom_task_spawn(&zomProbeEntryAlignment, 0);
+#if defined(__aarch64__)
+  ZC_EXPECT(__zom_task_join(task) == 0);
+#else
   ZC_EXPECT(__zom_task_join(task) == 8);
+#endif
 }
 
 ZC_TEST("TaskRuntime.MultipleTasksJoinDeterministically") {
@@ -160,7 +163,7 @@ ZC_TEST("TaskRuntime.SpawnFailureAbortsWithFixedStatus") {
   // joining test process. A VmSize-relative ceiling keeps small runtime
   // allocations working but rejects the next 256 KiB task mapping, driving
   // spawn into its in-call abort path with the fixed exit status.
-  ZC_EXPECT_EXIT(kTaskSpawnAbortExitStatus, {
+  ZC_EXPECT_EXIT(ZOM_TASK_SPAWN_ABORT_EXIT_STATUS, {
     const long vmSizeKb = currentVmSizeKb();
     ZC_EXPECT(vmSizeKb > 0);
     rlimit limit{};

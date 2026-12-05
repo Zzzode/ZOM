@@ -323,7 +323,7 @@ Worker startup still calls `rt_sigprocmask` to block the registrable set. The
 runtime objects are separate freestanding translation units built with
 `-ffreestanding -nostdlib -fno-sanitize=all`, with their own raw write and
 `exit_group` panic path, reusing the sandbox fixture raw-syscall pattern and the
-`entry-linux-x86_64.S` assembly-object CMake shape with explicit source listing.
+`entry-linux.S` assembly-object CMake shape with explicit source listing.
 
 Signal masking is thread state, which would conflict with RFC 0064 task migration.
 An async task that migrates cannot carry a mask to another worker, so

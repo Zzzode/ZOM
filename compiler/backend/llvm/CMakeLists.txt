@@ -20,7 +20,8 @@ target_compile_options(backend_llvm PRIVATE -fno-rtti)
 # LIR interface, and the minimal LLVM system deps.
 target_link_libraries(backend_llvm
   PUBLIC lir
-  PRIVATE ${ZOM_LLVM_RESOLVED_COMPONENT_LIBS} ${CMAKE_DL_LIBS} m)
+  PRIVATE target_registry LLVMPasses LLVMTransformUtils
+          ${ZOM_LLVM_RESOLVED_COMPONENT_LIBS} ${CMAKE_DL_LIBS} m)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_libraries(backend_llvm PRIVATE rt)

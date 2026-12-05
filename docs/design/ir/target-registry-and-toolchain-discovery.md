@@ -1,13 +1,13 @@
 # Target Registry And Toolchain Discovery
 
-Updated: 2026-09-14
+Updated: 2026-12-05
 
 ## Authority And Status
 
 | Field | Value |
 |---|---|
 | Authority | Non-normative compiler implementation guide |
-| Coverage | Verified target specs/registry and hermetic toolchain discovery; not yet bound into LLVM code generation |
+| Coverage | Verified target selection, LLVM target binding, and explicit toolchain discovery |
 | Governing decisions | [RFC 0016](../../rfc/0016-context-bound-target-registry-verification.md) (IMPLEMENTING) |
 | Production implementation | [`compiler/ir/target/`](../../../compiler/ir/target/) |
 | Native verification | [`tests/unittests/compiler/ir/target/`](../../../tests/unittests/compiler/ir/target/) |
@@ -16,9 +16,8 @@ Updated: 2026-09-14
 
 Target registry verification provides the authoritative, content-revision-bound
 description of target triples, data layouts, and code-generation capability
-sets that future target-aware lowering must consume instead of probing the
-host. Toolchain discovery resolves one hermetic `ToolchainClosure` (sysroot,
-linker, CRT objects, default libraries, entry object) for linking. Host
+sets used by target-aware lowering and LLVM translation. Toolchain discovery resolves one hermetic `ToolchainClosure` (sysroot,
+linker, CRT objects, default libraries) for linking. Host
 execution profile logic decides whether a discovered artifact is runnable on
 the current host.
 
@@ -27,8 +26,8 @@ flowchart LR
     A["Canonical target selection input"] --> R["Target registry verifier"]
     R --> S["VerifiedTargetSelection / TargetSpecId / registry revision"]
     S --> D["ToolchainClosure discovery"]
-    D --> L["VerifiedLinkPlan for zomc run/build"]
-    S -. not yet wired .-> CG["LLVM TargetMachine"]
+    D --> L["VerifiedLinkPlan for zomc run"]
+    S --> CG["LLVM TargetMachine"]
 ```
 
 ## Representation
@@ -49,10 +48,12 @@ flowchart LR
 The registry, discovery, and host-profile logic have live builders,
 independent verifiers, and native tests, and package/module resolution
 queries verified host and target selections through the session. The actual
-LLVM translation slice does not yet consume the verified selection:
-`LlvmTranslator` uses the host default triple and data layout, as recorded in
-[llvm-backend-and-object-emission.md](llvm-backend-and-object-emission.md).
-The live link path uses the discovered toolchain closure on Linux x86-64.
+LLVM translator reads the verified target triple, CPU, features and data layout.
+The CLI selects canonical GNU ld or LLD on Linux. On macOS it asks the system
+`xcrun` for the Apple linker and macOS SDK stub, then names both under one
+verified discovery root. Discovery hashes the selected inputs. The verified
+link plan and executable inspection use the selected format and architecture.
+
 
 ## Verified Guarantees
 
@@ -82,9 +83,5 @@ registry revision, and capability revision; that binding is not implemented.
 
 ## Known Gaps
 
-- Wire `VerifiedTargetSelection` into the LLVM translator in place of the host
-  triple.
-- Complete D2/D3 sysroot/toolchain discovery surfaces beyond the Linux
-  x86-64 link closure.
-- AArch64 and Mach-O execution profiles and entry-object discovery.
+- General sysroot configuration and features beyond the built-in target profiles.
 - Capability-set driven legalization in LIR is absent (see [lir.md](lir.md)).

@@ -12,77 +12,55 @@
 // See the License for the specific language governing permissions and limitations under
 // the License.
 
-#pragma once
+#ifndef ZOM_RUNTIME_PANIC_H
+#define ZOM_RUNTIME_PANIC_H
 
-#include <cstdint>
+#include <stdint.h>
 
-#include "zc/core/string.h"
-
-namespace zomlang {
-namespace runtime {
-
-/// \brief Runtime panic category passed through the target-independent panic ABI.
-enum class ZomPanicKind : uint8_t {
-  ForcedUnwrap,
-  ExplicitPanic,
-  Unreachable,
-  Todo,
-  Assertion,
-  Bounds,
-  Overflow,
-  Runtime,
-};
-
-/// \brief Runtime panic strategy selected for a crate or target.
-enum class ZomPanicStrategy : uint8_t {
-  Abort,
-  Unwind,
-};
-
-/// \brief Source position carried by panic metadata.
-struct ZomSourceSpan {
-  const char* file = nullptr;
-  uint32_t line = 0;
-  uint32_t column = 0;
-  uint32_t byteStart = 0;
-  uint32_t byteEnd = 0;
-};
-
-/// \brief Target-independent panic metadata consumed by runtime entry points.
-struct ZomPanicInfo {
-  ZomPanicKind kind = ZomPanicKind::Runtime;
-  ZomSourceSpan span;
-  const char* message = nullptr;
-  const void* payload = nullptr;
-  const void* backtrace = nullptr;
-  uint64_t taskId = 0;
-};
-
-using ZomPanicThunk = void (*)(void*);
-
-/// \brief Stable text name for a panic kind.
-zc::StringPtr panicKindName(ZomPanicKind kind);
-
-/// \brief Stable text name for a panic strategy.
-zc::StringPtr panicStrategyName(ZomPanicStrategy strategy);
-
-/// \brief Return whether this runtime supports the selected panic strategy.
-bool isPanicStrategySupported(ZomPanicStrategy strategy);
-
-/// \brief Format panic metadata as deterministic diagnostic text.
-zc::String formatPanicInfo(const ZomPanicInfo& info);
-
-}  // namespace runtime
-}  // namespace zomlang
-
+#ifdef __cplusplus
 extern "C" {
+#define ZOM_PANIC_NORETURN [[noreturn]]
+#else
+#define ZOM_PANIC_NORETURN _Noreturn
+#endif
 
-[[noreturn]] void __zom_panic(const zomlang::runtime::ZomPanicInfo* info);
+typedef uint8_t ZomPanicKind;
+enum {
+  ZOM_PANIC_FORCED_UNWRAP,
+  ZOM_PANIC_EXPLICIT,
+  ZOM_PANIC_UNREACHABLE,
+  ZOM_PANIC_TODO,
+  ZOM_PANIC_ASSERTION,
+  ZOM_PANIC_BOUNDS,
+  ZOM_PANIC_OVERFLOW,
+  ZOM_PANIC_RUNTIME,
+};
 
-[[noreturn]] void __zom_begin_panic_unwind(const zomlang::runtime::ZomPanicInfo* info);
+typedef struct ZomSourceSpan {
+  const char* file;
+  uint32_t line;
+  uint32_t column;
+  uint32_t byteStart;
+  uint32_t byteEnd;
+} ZomSourceSpan;
 
-[[noreturn]] void __zom_abort_panic(const zomlang::runtime::ZomPanicInfo* info);
+typedef struct ZomPanicInfo {
+  ZomPanicKind kind;
+  ZomSourceSpan span;
+  const char* message;
+  const void* payload;
+  const void* backtrace;
+  uint64_t taskId;
+} ZomPanicInfo;
 
-bool __zom_catch_unwind(zomlang::runtime::ZomPanicThunk thunk, void* context,
-                        zomlang::runtime::ZomPanicInfo* outPanicInfo);
+/// Reports panic metadata to stderr and terminates the process with SIGABRT.
+ZOM_PANIC_NORETURN void __zom_panic(const ZomPanicInfo* info);
+ZOM_PANIC_NORETURN void __zom_abort_panic(const ZomPanicInfo* info);
+
+#ifdef __cplusplus
 }
+#endif
+
+#undef ZOM_PANIC_NORETURN
+
+#endif  // ZOM_RUNTIME_PANIC_H

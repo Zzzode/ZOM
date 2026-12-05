@@ -61,7 +61,8 @@ BACKEND_PIPELINE = SESSION_SOURCE.with_name("backend-pipeline.cc")
 CLI_SOURCE = Path("utils/zomc/zomc.cc")
 ZOMC_CMAKE = Path("utils/zomc/CMakeLists.txt")
 RUNTIME_CMAKE = Path("runtime/CMakeLists.txt")
-RUNTIME_ENTRY = Path("runtime/entry-linux-x86_64.S")
+RUNTIME_ENTRY = Path("runtime/entry-linux.S")
+DARWIN_RUNTIME_ENTRY = Path("runtime/entry-darwin.c")
 TESTS_CMAKE = Path("tests/CMakeLists.txt")
 COMPILER_OPTIONS = Path("compiler/basic/compiler-opts.h")
 
@@ -184,6 +185,7 @@ def load_files() -> dict[Path, str]:
         ZOMC_CMAKE,
         RUNTIME_CMAKE,
         RUNTIME_ENTRY,
+        DARWIN_RUNTIME_ENTRY,
         TESTS_CMAKE,
         COMPILER_OPTIONS,
     ):
@@ -295,17 +297,31 @@ def check_executable_publication_contract(files: dict[Path, str], errors: list[s
     ):
         if marker not in cli:
             errors.append(f"{CLI_SOURCE}: missing native-run cutover marker {marker}")
-    for marker in ("ZOM_RUNTIME_ENTRY_OBJECT", "ZOM_HOST_LINKER", "zom-runtime-entry"):
-        if marker not in files.get(ZOMC_CMAKE, ""):
+    cli_cmake = files.get(ZOMC_CMAKE, "")
+    for marker in ("ZOM_RUNTIME_ASSET_DIRECTORY", "zom-runtime-assets"):
+        if marker not in cli_cmake:
             errors.append(f"{ZOMC_CMAKE}: missing native-run build marker {marker}")
-    for marker in ("add_library(zom-runtime-entry OBJECT", "entry-linux-x86_64.S"):
-        if marker not in files.get(RUNTIME_CMAKE, ""):
-            errors.append(f"{RUNTIME_CMAKE}: missing runtime-entry marker {marker}")
-    for marker in (".globl _start", "call zom.module_init", "syscall"):
-        if marker not in files.get(RUNTIME_ENTRY, ""):
-            errors.append(f"{RUNTIME_ENTRY}: missing runtime-entry instruction marker {marker}")
-    if "NAME native-execution-cli" not in files.get(TESTS_CMAKE, ""):
-        errors.append(f"{TESTS_CMAKE}: missing native execution CLI gate")
+    for marker in ("ZOM_RUNTIME_ENTRY_OBJECT", "ZOM_HOST_LINKER", "ZOM_RUNTIME_TASK_OBJECT"):
+        if marker in cli_cmake:
+            errors.append(f"{ZOMC_CMAKE}: absolute runtime or linker build path {marker}")
+    runtime_cmake = files.get(RUNTIME_CMAKE, "")
+    for marker in ("add_library(runtime STATIC", "entry-linux.S", "entry-darwin.c",
+                   "install(TARGETS runtime ARCHIVE", "install(FILES"):
+        if marker not in runtime_cmake:
+            errors.append(f"{RUNTIME_CMAKE}: missing runtime asset marker {marker}")
+    if "target_link_libraries(runtime" in runtime_cmake:
+        errors.append(f"{RUNTIME_CMAKE}: runtime must have no link target dependencies")
+    for path, markers in (
+        (RUNTIME_ENTRY, (".globl _start", "call zom.module_init", "bl zom.module_init",
+                         "__zom_runtime_exit")),
+        (DARWIN_RUNTIME_ENTRY, ("int main(void)", "_zom.module_init", "__zom_runtime_exit")),
+    ):
+        for marker in markers:
+            if marker not in files.get(path, ""):
+                errors.append(f"{path}: missing runtime-entry marker {marker}")
+    for marker in ("NAME native-execution-cli", "NAME native-backend-cli"):
+        if marker not in files.get(TESTS_CMAKE, ""):
+            errors.append(f"{TESTS_CMAKE}: missing native execution CLI gate {marker}")
 
 
 def check_removed_prototype(files: dict[Path, str], errors: list[str]) -> None:
@@ -772,8 +788,24 @@ def run_self_test() -> int:
     failures += expect_rejection(
         baseline,
         "runtime entry object unwired",
-        lambda files: remove_once(files, RUNTIME_CMAKE, "entry-linux-x86_64.S"),
-        "missing runtime-entry marker",
+        lambda files: remove_once(files, RUNTIME_CMAKE, "entry-linux.S"),
+        "missing runtime asset marker",
+    )
+    failures += expect_rejection(
+        baseline,
+        "runtime regains a link dependency",
+        lambda files: files.__setitem__(
+            RUNTIME_CMAKE, files[RUNTIME_CMAKE] + "\ntarget_link_libraries(runtime PUBLIC zc)\n"
+        ),
+        "runtime must have no link target dependencies",
+    )
+    failures += expect_rejection(
+        baseline,
+        "compiler regains a configured absolute linker path",
+        lambda files: files.__setitem__(
+            ZOMC_CMAKE, files[ZOMC_CMAKE] + "\nset(ZOM_HOST_LINKER /usr/bin/ld)\n"
+        ),
+        "absolute runtime or linker build path",
     )
     failures += expect_rejection(
         baseline,

@@ -39,8 +39,8 @@ The production path remains partial in these areas:
   exist for admitted shapes, while general region/capture/typestate completion
   remains gated;
 - body checking and exhaustiveness cover only the admitted checker inventory;
-- the LIR/LLVM/link/run path is a Linux x86-64 scalar host slice rather than a
-  general ABI/backend implementation; and
+- native LIR and the C ABI cover the admitted constructs and carrier set.
+  General legalization and unrestricted source FFI remain open; and
 - the recoverable parser records live MissingToken/MissingSubtree/SkippedTokens
   for explicit consumers. The semantic snapshot facade publishes clean ASTs and
   source diagnostics. Recovery-tree publication through the facade remains open.
@@ -70,16 +70,16 @@ the entire stage.
 | `compiler/hir` | Assemble checked modules and lower admitted source through recursive and legacy HIR construction | `VerifiedCheckedModule`, `VerifiedHirModule` |
 | `compiler/mir` | Lower and independently verify evidence-bound Built MIR | `VerifiedBuiltMir` |
 | `compiler/ownership` | Admit source shapes, derive and structurally verify move/loan/region/init facts, elaborate drops/coroutines | `CheckedMir`, `VerifiedExecutableMir` |
-| `compiler/lir` | Lower admitted MIR shapes into the target-aware LIR slice | unverified `lir::Module` consumed by the backend path |
+| `compiler/lir` | Lower admitted MIR shapes into the target-aware LIR slice | `lir::Module` checked by `LirStructuralVerifier` before translation |
 | `compiler/backend/llvm` | Translate LIR to verified LLVM IR and emit native objects | `LlvmTranslationResult` (verified textual IR and object bytes) |
 | `compiler/ir` | Own target selections, canonical IR identity, the shared failure algebra, link plans, executable inspection, and recoverable publication | `VerifiedTargetSelection`, `VerifiedLinkPlan`, `PublishedExecutableArtifact`, typed IR failures |
 | `compiler/format` | Format source over the lexeme stream and Doc IR | `zomc fmt` core |
 | `compiler/ide` | Project language services onto published semantic snapshots and adapt editor documents | semantic snapshot facade, editor document adapter |
 | `compiler/lsp` | Serve the lifecycle-only Language Server Protocol over stdio | `zomc lsp` base-protocol transport |
 | `compiler/diagnostics` | Validate the catalog, collect and materialize canonical user diagnostics, apply display policy, render terminal output, and project diagnostics-pipeline incidents | sealed `CompilationDiagnosticFacts`, immutable `ResolvedDiagnosticBatch`, `DiagnosticPolicyResult`, and registered incident descriptors; see [Diagnostics Architecture](diagnostics.md) |
-| `utils/zomc` | Admit a workspace and invoke the production session | `compile`, `build`, `run`, `fmt`, and `lsp` subcommands; `run` executes the Linux x86-64 admitted slice |
+| `utils/zomc` | Admit a workspace and invoke the production session | `compile`, `build`, `run`, `fmt`, and `lsp` subcommands; `run` executes on a compatible Linux or macOS host |
 | `libraries/zc` | Own the core ownership, container, string, sum-type, and exception library | `zc::Own`, `zc::Vector`, `zc::String`, `zc::Maybe`, `zc::OneOf` |
-| `runtime` | Provide runtime support symbols and the admitted host entry object | runtime libraries and Linux x86-64 `_start` for the run slice |
+| `runtime` | Provide the platform entry and the pure C ABI archive | process exit, panic, trivial drop, and task spawn/join |
 
 Stable Binder query identities are canonical package, crate, source, module,
 definition, implementation, and owner keys. Active semantic publications use
@@ -197,8 +197,9 @@ AST emission is available after verified parsing. `compile --check` and
 `zomc build` complete after the frontend reaches verified Built MIR without
 emitting a native artifact. Dispatch emission consumes only verified dispatch
 facts after a successful check. With the LLVM backend enabled, the admitted
-scalar initializer can emit an object, and the Linux x86-64 run candidate links,
-inspects, publishes, and executes that slice.
+native backend emits PIC ELF or Mach-O objects for a verified target.
+`zomc run` links the admitted entry with the C runtime archive and inspects,
+publishes and executes the resulting image on a matching host.
 
 `CompilerSession::executeBuildScripts()` can verify and install build results,
 but `zomc` does not call it. A package that requires build-script results cannot
@@ -270,18 +271,19 @@ failure, and diagnostic-fact projection contracts:
 - deterministic projection to source-backed diagnostics, compiler incidents, or
   operational failures according to failure class.
 
-`zomc` currently constructs one host/abort profile. A
-`VerifiedTargetSelection` is bound to the registry revision and semantic
-projection but not yet to the session `ContextFingerprint`.
+`zomc` registers the host profile and the x86-64 and AArch64 profiles for
+Linux and macOS. `VerifiedTargetSelection` binds the registry revision and
+semantic projection. The LLVM translator also checks the explicit target data
+layout before admitting the module.
 
 Semantic HIR and Built MIR are production, session-published internal
 representations with independent verifiers and exact codec oracles. The
 ownership rail produces facts and `VerifiedExecutableMir`
 for admitted shapes; Built MIR in that profile feeds the partial backend. The
-target LIR slice, LLVM translation, object emission, hermetic linking,
-publication, and Linux x86-64 execution are built and run on admitted shapes;
-they are a partial host slice without an independent LIR verifier or verified
-target binding, as detailed in [the IR notes](ir/lir.md).
+LIR structural verifier checks the admitted module. The backend uses the
+verified target for LLVM translation and object emission. The CLI orchestrates
+host linking, recoverable publication and execution. [LIR and its backend
+consumers](ir/lir.md)
 
 ## 7. Diagnostics
 
@@ -319,7 +321,6 @@ The merge-ready verification set is:
 
 Passing this set proves the implemented boundaries named above. Ownership
 analysis and executable MIR are covered for the admitted constructor set; the
-LIR, LLVM, object-emission, link, and Linux x86-64 execution gates run under
-the backend-enabled build and prove the admitted slice, not a general ABI or
-full target matrix. General ownership completeness, structural IR
-verification, and non-host targets remain open.
+LIR, LLVM, object-emission, link and execution gates exercise the admitted
+slice. Cross-target object tests inspect emitted files independently of host
+execution. General ownership and ABI coverage remain open.

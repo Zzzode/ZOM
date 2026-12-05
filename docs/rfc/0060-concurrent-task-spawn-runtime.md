@@ -24,8 +24,7 @@ tracking-issue: docs/rfc/tracking/0060-concurrent-task-spawn-runtime-review.md#r
 ## Summary
 
 This RFC gives the already-parsed `spawn` expression its first executable
-semantics by introducing a minimal, memory-safe, OS-backed task runtime on
-Linux x86-64. A `spawn` of an admitted non-capturing callable returns a
+semantics through a minimal, OS-backed task runtime. A `spawn` of an admitted non-capturing callable returns a
 `Linear` `Task<i64>` handle whose sole consuming operation is `join()`, which
 blocks until the kernel reports the task has fully stopped and then moves out
 its scalar result. The first slice admits only zero- or one-`i64`-argument,
@@ -74,7 +73,7 @@ end-to-end executable slice.
   `Linear` task handle; no shared mutable memory is representable in the slice.
 - Keep every unsupported concurrency shape failing closed with a registered
   diagnostic; never ICE, never run sequentially by surprise.
-- Preserve the static freestanding link and the Linux x86-64-only target.
+- Preserve freestanding linkage on Linux and the fixed task ABI across supported hosts.
 
 ## Non-Goals
 
@@ -274,46 +273,20 @@ canonical codec entries and are consumed by the HIR builder; the HIR/MIR
 verifiers cross-check the carried fact locally against the frozen checker
 inputs and raise `IrInvariantRejected` on mismatch, never a user diagnostic.
 
-### Freestanding runtime ABI (Linux x86-64)
+### Runtime ABI
 
-A new `runtime/task/` translation unit is built as a standalone freestanding
-OBJECT target, alongside a small shared `runtime/syscall/` layer that promotes
-the raw syscall inline-stub pattern proven in
-`tests/fixtures/linux-sandbox-runtime-fixture.c` (`rawSyscall3`, plus the
-five- and six-argument stubs that `clone` and `futex` require). It has no
-dependency on `zc` or the hosted `runtime/panic.cc` (which calls `std::abort`
-and `write` and is not on the `zomc run` link line). `zc::Thread` is
-explicitly unusable because it wraps pthread and assumes libc; the
-`zc/core/mutex.cc` futex code is likewise hosted and not linkable, so the
-runtime follows the musl/NPTL raw-syscall idiom rather than reusing it.
+The runtime distribution ships a pure C ABI static archive and a platform
+entry object. Linux x86-64 and AArch64 link freestanding through raw system
+calls. macOS x86-64 and arm64 use a libSystem-backed pthread implementation.
+The task signatures and the language's one-use handle contract are shared:
 
-The current `zom-runtime-entry` target compiles pure assembly with only
-`-fno-sanitize=all` (`runtime/CMakeLists.txt`). The new C target additionally
-needs `-ffreestanding`, `-fno-stack-protector`, `-fno-builtin`, and
-`-fno-sanitize=all` as compile options; `-nostdlib` is a link-driver flag and
-is not applied to an OBJECT library, and freestanding linking stays the
-existing host-`ld` path with empty CRT records. Three of the four flags have a
-test-fixture precedent in the sandbox runtime fixture
-(`-ffreestanding`, `-fno-stack-protector`, `-fno-sanitize=all`, alongside
-`-fPIE`/`-fno-asynchronous-unwind-tables`); `-fno-builtin` is new to this
-target and is the flag that actually suppresses implicit libcalls.
+- `int64_t __zom_task_spawn(int64_t (*entry)(int64_t), int64_t argument)`
+- `int64_t __zom_task_join(int64_t handle)`
 
-The TU exports exactly two symbols in the canonical `__zom_` domain so the
-link-plan runtime-reference validator (`link-plan-codec.cc`, ELF domain
-`__zom_`, strict ascending symbol order; ASCII order gives
-`__zom_task_join` before `__zom_task_spawn`) recognizes them and the
-unresolved-symbol gate fails by name if the runtime is absent:
-
-| Symbol | C view | Behavior |
-|---|---|---|
-| `__zom_task_spawn` | `i64 entry(i64), i64 arg -> i64` TCB pointer | Allocate the single TCB-plus-stack mapping, clone a task running the trampoline; on `mmap`/`mprotect`/`clone` failure print a fixed message via raw `write(2)` and terminate the process with `exit_group` (231) and the named status constant `kTaskSpawnAbortExitStatus = 70` inside this call - it never returns an error and no third runtime symbol is exported |
-| `__zom_task_join` | `i64 tcb -> i64` result | Wait on the kernel-cleared TID word inside the TCB, unmap the single mapping, return the stored result |
-
-No negative `-errno` return is promised: a spawn failure is unrecoverable in a
-freestanding program with no allocator fallback, and folding the abort into
-`__zom_task_spawn` keeps the exported surface at two symbols. Both names are
-appended to the required runtime symbol list and the new object is added to
-the link request runtime records, which are currently empty for `zomc run`.
+Thread-creation failure terminates the process with status 70. The following
+stack, syscall and join details specify the Linux implementation. The macOS
+implementation uses guarded pthread stacks and reclaims the handle after
+`pthread_join`. See the [runtime implementation note](../design/ir/task-runtime-abi.md).
 
 ### TCB and stack layout
 
@@ -333,7 +306,8 @@ there is no separately owned allocation to leak or double-free, and the futex
 word's lifetime equals the mapping's lifetime. A single guard page matches
 NPTL-level protection: stack-clash jumps larger than one page from a huge
 stack-local array are not prevented and are documented as the accepted
-residual, identical to hosted thread implementations. If either the `mmap`,
+residual. The AArch64 implementation reserves a 64 KiB guard span to cover
+the supported Linux page sizes. If either the `mmap`,
 the `mprotect`, or `clone` fails, nothing has been published to user code: a
 failure after a successful `mmap` unwinds with one `munmap` inside
 `__zom_task_spawn` before the abort path, so no mapping leaks at process
@@ -341,57 +315,20 @@ termination.
 
 ### Two-layer task startup
 
-Raw `clone` gives the child no return address and leaves every register except
-`rax` (return value) and `rsp` (the supplied child stack) at the syscall
-state, so on child entry `rdi` still holds the clone flags, not the task
-argument. The child `rsp` equals the supplied stack pointer, which the parent
-has deliberately misaligned from an ordinary call frame. The SysV amd64 ABI
-requires `(rsp + 8) % 16 == 0` at function entry, equivalently `rsp % 16 == 0`
-immediately before the `call` instruction that pushes the return address. The
-runtime therefore has two layers with an explicit handoff contract.
+The Linux clone bridge returns only in the parent. In the child it
+enters the target's assembly trampoline using the stack supplied by the
+parent. A 16-byte startup frame holds the thunk pointer and the `i64`
+argument directly below the aligned task control block. The trampoline
+derives the control block address from that boundary and loads the
+argument into the target ABI's first argument register. On x86-64 the
+stack is 16-byte aligned before `call`. On AArch64 the stack remains
+16-byte aligned across `blr`.
 
-Parent-side pre-push (in `__zom_task_spawn`, before the `clone` syscall). The
-TCB sits at the high end of the mapping and the child stack grows downward
-from its lower 16-byte-aligned boundary. Three 8-byte words are pushed in this
-order, so the last pushed word is at the lowest address:
+The C ABI thunk has type `i64(i64)`. A nullary callable uses an internal
+adapter that ignores the incoming argument. The trampoline publishes the
+`i64` result in the control block with release ordering, then exits the
+child thread.
 
-1. the user argument `arg` (zero for a zero-argument callable);
-2. the entry thunk pointer;
-3. the TCB pointer.
-
-The `clone` child-stack argument is the resulting pointer, 24 bytes below the
-aligned boundary, hence `rsp % 16 == 8` at child entry. The clone flags have
-their low `CSIGNAL` byte explicitly zero (the `CLONE_THREAD` path ignores it,
-but the zero is stated rather than assumed).
-
-Assembly trampoline (the clone entry point), instruction by instruction:
-
-1. `pop r12` - TCB pointer; `rsp % 16 == 0`.
-2. `pop rax` - entry thunk pointer; `rsp % 16 == 8`.
-3. `pop rdi` - user argument; `rsp % 16 == 0`, and `rdi` now holds the
-   argument instead of the inherited clone flags.
-4. `call rax` - pushes the return address, so the thunk is entered with
-   `rsp % 16 == 8`, the SysV entry invariant. There is no pre-call
-   subtraction: the alignment is established entirely by the three pops.
-5. On return the result is in `rax`; the trampoline stores it to the TCB
-   result slot through `r12` with a release store.
-6. `mov eax, 60` (`SYS_exit`), `xor edi, edi`, `syscall` - only this task
-   dies; `exit_group` (231) is never used on a task path because it would kill
-   the whole process.
-7. `ud2` as the unreachable safety tail if the syscall ever returns.
-
-This is the musl/NPTL raw-clone idiom (stack pre-push, pop, indirect call);
-the earlier "subtract eight then call" wording was an alignment inversion and
-is replaced by this contract. The child never executes `_start`, whose
-assumptions apply only to the initial thread.
-
-Entry thunk. A C-ABI `i64(i64)` function adapting the ZOM calling convention:
-a zero-argument callable ignores the incoming word; a one-argument callable
-receives it. Because the slice is `i64`-only, the result is already the ABI
-width and no extension or truncation is performed; a later width-widening
-slice changes this thunk together with the LIR cast carrier. The thunk does
-not touch the TCB - the trampoline owns result-slot publication, so the thunk
-needs no TCB pointer and stays a plain function pointer call.
 
 ### Race-free join and reclamation protocol
 
@@ -452,17 +389,11 @@ panic to `SYS_exit` is forbidden in this slice, because `join` would otherwise
 return an unwritten garbage slot with no error signal. A future slice that
 introduces task-isolated panics must design a distinct result-tagging contract
 first. The main-thread spawn-failure path (raw `write(2)` message followed by
-`exit_group` with `kTaskSpawnAbortExitStatus = 70`) is the only explicit
-`exit_group` use.
+`exit_group` with `kTaskSpawnAbortExitStatus = 70`) also uses `exit_group`.
 
-Leader-exit boundary. The shared process entry (`runtime/entry-linux-x86_64.S`)
-ends in `SYS_exit` (60), which under live `CLONE_THREAD` siblings terminates
-only the calling thread, not the whole process. This is sound in the slice
-solely because the checker join obligation makes a live task at leader exit
-unrepresentable and `detached` is a non-goal, so no sibling can exist when the
-leader exits. Any future slice that admits detached tasks must switch the
-leader path to `exit_group`; this is recorded as a hard precondition of that
-slice rather than handled now.
+Process entry calls `__zom_runtime_exit` with the nullary initializer's
+`i32` result. Linux uses `exit_group` for process termination and `exit`
+for thread termination. macOS uses the process exit primitive in libSystem.
 
 ### Memory and failure behavior
 
@@ -485,7 +416,7 @@ slice rather than handled now.
 
 The recursive MIR builder lowers a task expression at its use site and
 writes its destination on the normal continuation. Module lowering resolves
-the task entry identity and emits the matching runtime `ExternCall` with its
+the task entry identity and emits the matching runtime `ExternCall` with a module declaration ordinal for its
 fixed symbol and carriers. The native driver supplies the resulting object
 to the existing freestanding runtime link path.
 
@@ -534,69 +465,29 @@ shape is the checker's `ZOM4095`.
   walker already fails closed (`FlowRejection::Proof`) on an unknown
   terminator, and the independent if-chain walkers (paths, init, resources)
   get explicit arms rather than relying on that.
-- **LIR `ExternCall` terminator, tag `0x0c`**: the next free
-  `TerminatorKind` tag after `ReturnFloat = 0x0b` (the `StatementKind` enum's
-  own `0x0c` is unrelated). The identifier `ExternCall` already exists in a
-  different layer as `checker::inference::UnsafeOperation::ExternCall`; the new
-  `lir::TerminatorKind::ExternCall` is a distinct namespace and enum and stays
-  the correct layer term, but implementers must not assume the name is
-  unused repo-wide. Following `IndirectCall`, which carries its
-  signature inline because no module-local callee exists, the terminator
-  carries a `zc::String` runtime symbol, a destination ordinal, the argument
-  ordinals, explicit parameter and return carriers, and the normal successor
-  block. No module-level extern symbol table is added to `lir::Module`; the
-  symbol is terminator-local. The runtime symbol has one fixed C signature, so
-  every `ExternCall` naming it must carry that exact arity or `getOrInsertFunction`
-  produces two incompatible `FunctionType`s for one name and `verifyModule`
-  fails. `__zom_task_spawn` is always two arguments - the thunk pointer and the
-  user argument - and a zero-argument callable still passes two, with the
-  second a zero `i64` constant (the same zero word the parent pre-pushes);
-  `__zom_task_join` is one argument, the TCB pointer. Both counts stay inside the LIR
-  `kMaxCallArguments` limit. The thunk address reuses the
-  existing `FunctionSymbolAddr` statement rather than a parallel mechanism.
-- **LIR verification**: a new `LirVerificationFaultKind`
-  `ExternSymbolNotInRuntimeDomain = 0x13` (next after
-  `FunctionSymbolOrdinalOutOfRange = 0x12`) fires on an empty symbol or any
-  symbol outside the `__zom_` runtime domain. This local check is the
-  enforcement behind the security claim that no arbitrary C symbol or syscall
-  surface is exposed: the executable inspector already permits ordinary
-  non-`__zom_` extern imports, so without it an `ExternCall` could name any C
-  function. Existing faults are reused for the rest: `DanglingBlockTarget`
-  for the successor, `CarrierMismatch` for argument/return carriers, and
-  `TerminatorArity` for argument count. The three terminator switches keep
-  their no-`default` form, so the new enum value forces every arm at compile
-  time.
-- **LLVM translator**: an extern declaration path is added using
-  `getOrInsertFunction` to lazily declare the runtime symbol, building the
-  LLVM `FunctionType` from the terminator's explicit carriers (there is no
-  module-local callee to infer it from); identical symbols deduplicate
-  naturally. The translator's `isSupportedShape` entry-terminator whitelist
-  gains the `ExternCall` arm, without which the function would be rejected
-  before translation. All existing load/store volatility behavior is
-  unchanged.
-- **Translation validation**: `CallCalleeMismatch` assumes a module-local
-  callee and does not apply; `TranslationFaultKind` gains
-  `ExternCallContractMismatch = 0x0a` (next after `CallCalleeMismatch = 0x09`)
-  for symbol/carrier/effect disagreements between presented MIR and LIR.
-- **Entry thunk identity and linkage**: the thunk is a complete MIR function
-  with a real synthetic definition identity minted at binder time through the
-  same anonymous-definition inventory rail that publishes closure definitions
-  (there is no later minting API), so the presented-MIR-to-LIR owner bijection
-  in the translation validator holds. `lir::Function` currently has no linkage
-  field and every function is emitted `ExternalLinkage`; this RFC adds a
-  linkage field to `lir::Function` so the thunk emits private linkage, and the
-  translator's hardcoded external emission reads that field. This is a new IR
-  surface and appears in the repository impact below.
+- **LIR.** `ExternCall` retains a declaration ordinal, destination,
+  arguments, and continuation block. The task producer declares
+  `__zom_task_spawn` and `__zom_task_join` once in the LIR module when used.
+  The spawn signature takes a function pointer and an `i64`. Join takes the
+  opaque handle and returns `i64`. The thunk address uses
+  `FunctionSymbolAddr`.
+- **LIR verification.** The independent verifier checks declaration names
+  and uniqueness, symbol ordinals, the destination and argument carriers,
+  and continuation blocks. Invalid runtime declaration names report
+  `ExternSymbolNotInRuntimeDomain` and missing declaration ordinals report
+  `ExternSymbolOrdinalOutOfRange`.
+- **LLVM translation.** The translator uses the external declaration's
+  fixed C signature on the verified target. The ordinary LLVM module
+  verification and executable inspection also apply.
+- **Entry thunk.** A nullary task receives a synthesized internal LIR
+  adapter. A one-argument task already matches the runtime thunk shape.
 - **Codec and dump honesty**: LIR has no terminator codec and no textual
   dumper today; the "generated-artifact process" therefore covers the AST
   schema and the MIR canonical codec only. LIR coverage is carried by ztest
   builder/verifier tests and object-level integration tests, not by a dump
   lane that does not exist.
-- **Width contract**: every carrier in this slice is `i64`, including the
-  thunk pointer and TCB pointer locals, so no cast/ext/trunc statement is
-  needed. The future width-widening slice must add an LIR cast statement with
-  its factory, fault, LLVM `Trunc`/`SExt`/`ZExt` arms, and tests before
-  `Task<i32>` can be admitted.
+- **Width contract.** Task arguments, handles and results use `i64`.
+  The thunk address uses a pointer carrier.
 
 ### Determinism and ordering
 
@@ -663,10 +554,8 @@ This is a memory-safety-sensitive change.
   rather than fabricating a handle.
 - **Capability boundary**: generated programs gain only spawn/join over the
   syscalls the freestanding entry already assumes; no arbitrary syscall surface
-  is exposed. The LIR verifier's `ExternSymbolNotInRuntimeDomain` fault (0x13)
-  enforces that every `ExternCall` names a `__zom_` symbol, closing the gap
-  that ordinary extern imports are otherwise allowed by the executable
-  inspector.
+  is exposed. Task lowering uses its fixed runtime declarations, which the
+  structural verifier validates in the `__zom_` namespace.
 - **Seccomp posture**: the slice does not alter the sandbox policy. Task
   integration tests run in a privileged non-sandbox lane; until the reviewed
   policy extension lands, a sandboxed program issuing `clone`/`futex` is

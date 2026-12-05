@@ -198,7 +198,7 @@ named by `AGENTS.md`.
   The CLI consumes ownership-checked Built MIR. Session-owned LIR
   publication and executable-MIR consumption remain open.
 - LLVM translation, object emission, linking, and native execution exist only
-  for the Linux x86-64 admitted slice with host-target selection.
+  for the admitted slice with verified target selection.
 - The architecture gate proves selected structural boundaries, not full IR
   semantic correctness.
 - General structural HIR/MIR candidate-corruption coverage is part of the

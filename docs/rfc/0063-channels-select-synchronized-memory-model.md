@@ -93,7 +93,7 @@ Rust proves that a lock owning its data, `Linear` guards, and marker impls such 
 `Mutex<T>: Sync iff T: Send` make data races unrepresentable, and that the C++
 orderings are the correct atomic abstraction. ZOM adopts the type shape, guard
 lifetime, and five orderings. Because panic aborts the process (RFC 0046, and
-`runtime/panic.cc` shows unwinding is unsupported), lock poisoning is omitted; if
+`runtime/panic.c` implements the abort panic boundary), lock poisoning is omitted; if
 a future RFC adds unwinding, poisoning or unwind-safe guard drop must be designed
 then.
 

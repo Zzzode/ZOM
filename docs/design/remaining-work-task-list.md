@@ -1,8 +1,8 @@
 # ZOM Remaining Work Task List
 
-Status snapshot: 2026-09-21. Layered maturity estimate: frontend ~80%,
-type system ~65% (known representability cracks), middle-end ~35%,
-backend ~15% (minimal verified slice, real ELF + native exec on Linux x86-64).
+Updated: 2026-12-05. The backend emits ELF and Mach-O objects for x86-64
+and AArch64. Native runtime assets enable execution on compatible Linux and
+macOS hosts. General legalization and ABI coverage remain open.
 
 Tasks are ordered by dependency. Each line names the work, the owning RFC (if
 any), and the rough layer. "ICE" entries are compiler crashes observed on
@@ -261,16 +261,12 @@ in-repo corpus that must become source diagnostics.
 
 ## Phase F — Backend generalization (RFC 0010/0021)
 
-- F1. General MIR->LIR legalization beyond admitted shapes (arbitrary SSA,
-  phi, general call ABI).
-- F2. Target-aware ABI: parameter/return passing per SysV ABI, real register
-  use (replace placeholder carrier-only lowering).
+- F1. General MIR-to-LIR legalization beyond admitted constructs.
+- F2. Complete the target C ABI, including floating-point aggregates,
+  signed narrow integer contracts, and variadic calls.
 - F3. General aggregate codegen: full structs/enums by value, fat pointers
   for slices/trait objects.
 - F4. Real reference/raw-pointer lowering.
-- F5. AArch64 backend and Mach-O object emission (today Linux x86-64 ELF
-  only).
-- F6. Cross-target rejection through the target registry / capability matrix.
 - F7. Full linked executable beyond the bundled start entry: libc interop,
   real `main`, args/env.
 

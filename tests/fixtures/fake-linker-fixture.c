@@ -24,25 +24,25 @@
  *
  * The behavior is selected at COMPILE TIME via -DZOM_FAKE_LINKER_MODE=<n>, so the
  * production link plan carries no mode token and there is no free-text argument
- * surface at all. The test builds three ELF variants (success / partial / no
- * output) from this one source and picks the fixture path per case.
+ * surface at all. The test builds native fixture variants and picks the driver
+ * for each case.
  *
  * It does three things the test relies on:
  *   1. Verifies the invocation shape it received: argv must be
- *        argv[0] <driver> [-no-pie] -o <out> -e <entry> <inputs...>
+ *        <driver> <target flags> -o <out> -e <entry> <inputs...>
  *      and the environment must be empty (the Empty env policy). A structural
  *      violation exits with a distinct code so the test proves argv/env, not
  *      merely "a file was written".
  *   2. Records the full invocation into a sibling "<out>.args" file: an "argc="
  *      line, then every raw token as "arg[<i>]=<token>", then every input path
  *      argument again as "input[<i>] path=<p> size=<n>" (the byte count observed
- *      at exec time). The test rebuilds the exact expected 11-token vector and
+ *      at exec time). The test rebuilds the exact expected vector and
  *      compares it index by index, and reads the input sizes to prove the
  *      snapshots held the expected bytes.
- *   3. Emulates the compile-time-selected outcome: write an ELF-magic output and
+ *   3. Emulates the compile-time-selected outcome: write a native executable and
  *      exit 0, write a partial output then exit 3, or exit 0 writing no output.
  *
- * Before any structural validation, as soon as the output path (argv[2]) is
+ * Before structural validation, as soon as the output path is
  * available it creates a sibling "<out>.started" marker. The test asserts this
  * marker's ABSENCE to prove the driver was never spawned on the input-revision-
  * mismatch paths (absence of "<out>.args" alone is insufficient, since a process
@@ -118,7 +118,7 @@ static int writeStartedMarker(const char* outputPath) {
   return 0;
 }
 
-/* Keeps the plan's `zom` entry symbol in the success fixture's ELF symbol table. */
+/* Keeps the plan's `zom` entry symbol in the success fixture's symbol table. */
 #if ZOM_FAKE_LINKER_MODE == ZOM_FAKE_LINKER_MODE_SUCCESS
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((used, visibility("default")))
@@ -126,10 +126,10 @@ __attribute__((used, visibility("default")))
 void zom(void) {
 }
 
-/* Copies the running descriptor-executed ELF image to `path`, producing a real
+/* Copies the verified driver snapshot to `path`, producing a real
  * bounded executable image whose machine and symbol tables D5 can inspect. */
-static int copySelf(const char* path) {
-  FILE* in = fopen("/proc/self/exe", "rb");
+static int copyDriver(const char* driver, const char* path) {
+  FILE* in = fopen(driver, "rb");
   if (in == NULL) { return -1; }
   FILE* out = fopen(path, "wb");
   if (out == NULL) {
@@ -203,19 +203,15 @@ static void recordInput(FILE* dump, int index, const char* path) {
 int main(int argc, char** argv) {
   /* Only the minimal check needed to obtain the output path runs before the
    * ".started" marker: a valid production invocation always has at least
-   * argv[0] [-no-pie] -o <out>, so once the process is entered with that shape
+   * <driver> <target flags> -o <out>, so once the process is entered with that shape
    * the marker is always created. Environment/flag/entry regressions are
    * validated AFTER the marker, so they can never manufacture a false "never
    * spawned" reading. */
   if (argc < 3) { return kExitBadArgc; }
-  /* The object-emission slice may pass -no-pie (R_X86_64_32 absolute
-   * relocations cannot link into a PIE executable). Skip it when present so the
-   * -o/-e/entry validation below uses the correct offsets. */
-  int flagOffset = 0;
-  if (strcmp(argv[1], "-no-pie") == 0) { flagOffset = 1; }
-  if (argc < 3 + flagOffset) { return kExitBadArgc; }
-  if (strcmp(argv[1 + flagOffset], "-o") != 0) { return kExitBadOutputFlag; }
-  const char* outputPath = argv[2 + flagOffset];
+  int outputFlag = 1;
+  while (outputFlag < argc && strcmp(argv[outputFlag], "-o") != 0) { ++outputFlag; }
+  if (outputFlag >= argc - 1) { return kExitBadOutputFlag; }
+  const char* outputPath = argv[outputFlag + 1];
 
   /* Earliest spawn evidence available once the output path is known: create
    * "<out>.started". The test asserts this marker's absence to prove the driver
@@ -225,10 +221,10 @@ int main(int argc, char** argv) {
 
   /* Now the full structural validation, after the marker exists. */
   if (environ != NULL && environ[0] != NULL) { return kExitEnvNotEmpty; }
-  if (argc < 5 + flagOffset) { return kExitBadArgc; }
-  if (strcmp(argv[3 + flagOffset], "-e") != 0) { return kExitBadEntryFlag; }
+  if (argc < outputFlag + 4) { return kExitBadArgc; }
+  if (strcmp(argv[outputFlag + 2], "-e") != 0) { return kExitBadEntryFlag; }
 
-  const char* entrySymbol = argv[4 + flagOffset];
+  const char* entrySymbol = argv[outputFlag + 3];
 
   /* Record the full invocation the driver saw, for the test to verify the exact
    * argv. Every token is recorded by index (arg[0]..arg[argc-1]); the input path
@@ -241,7 +237,7 @@ int main(int argc, char** argv) {
   if (dump == NULL) { return kExitArgsOpenFailed; }
   fprintf(dump, "argc=%d\n", argc);
   for (int i = 0; i < argc; ++i) { recordToken(dump, i, argv[i]); }
-  for (int i = 5 + flagOffset; i < argc; ++i) { recordInput(dump, i - 5 - flagOffset, argv[i]); }
+  for (int i = outputFlag + 4; i < argc; ++i) { recordInput(dump, i - outputFlag - 4, argv[i]); }
   fclose(dump);
 
   (void)entrySymbol;
@@ -301,8 +297,8 @@ int main(int argc, char** argv) {
     return kExitOk;
   }
 #else
-  /* Default success: copy this real ELF image, including its `zom` symbol. */
-  if (copySelf(outputPath) != 0) { return kExitOutputOpenFailed; }
+  /* Default success: copy the native driver image, including its `zom` symbol. */
+  if (copyDriver(argv[0], outputPath) != 0) { return kExitOutputOpenFailed; }
   return kExitOk;
 #endif
 }

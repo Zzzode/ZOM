@@ -450,6 +450,23 @@ success or failure. A sanitized run environment (an explicit, package-authorized
 variable set rather than host inheritance) is a later slice, not current
 behavior.
 
+### Current CLI integration
+
+`zomc run` uses a verified host-compatible target and resolves the platform
+linker through `discoverToolchain`. The closure covers the explicit linker and
+its declared default libraries. The entry object and C runtime archive are
+object inputs from the compiler distribution, staged with the generated object
+under a private per-run directory. Linux uses direct static ELF linking for
+freestanding inputs. Apple ld uses the Mach-O architecture and platform,
+PIE, and an explicit macOS SDK stub. The Apple runtime is dynamically backed
+by libSystem.
+
+Linux exclusive publication uses `renameat2(RENAME_NOREPLACE)`. macOS
+uses `renameatx_np(RENAME_EXCL)`. The manifest remains the commit marker.
+The runtime executable is launched only after inspection and publication
+succeed. Cross-target rejection applies to execution and object emission
+remains available for registered cross targets.
+
 ### Linker And Publication Failure Algebra
 
 RFC 0010's `IrFailurePhase` is a closed enum whose tags run `0x01` through

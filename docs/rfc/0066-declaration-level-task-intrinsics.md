@@ -519,7 +519,8 @@ or `TaskJoin` (`0x09`), writes the destination on the normal edge, and
 continues lowering in the successor block.
 
 `MirToLirLowering::lowerModule` translates each task terminator into an
-`ExternCall` (`0x0c`) with the fixed runtime symbol and carriers.
+`ExternCall` (`0x0c`) with the ordinal of a fixed runtime declaration in
+the LIR module. The declaration determines the C symbol and carriers.
 It resolves the spawn entry through the callable table and preserves the
 entry's internal linkage. The structural verifier checks the runtime
 symbol domain and the extern signature. LLVM declares the external
@@ -641,7 +642,7 @@ negative test that an unknown `zom::param` member cannot normalize to any
 |---|---|---|
 | Intrinsic attribute grammar, ast role enum, body-less FunctionDecl schema, role diagnostics, spec grammar artifacts | `compiler/parser/**`, `compiler/ast/**`, `docs/spec/ZomParser.g4`, `docs/spec/chapters/16-attributes-and-annotations.md`, `docs/spec/chapters/17-grammar-reference.md` | `lexer-parser` |
 | Binder attribute association, intrinsic facts and codec, owner-generic signatures, generic call gates, role registry, marker and join-once facts, edition threading | `compiler/binder/**`, `compiler/checker/**`, `compiler/type/**`, `compiler/identity/**` | `binder-checker` |
-| Role-driven HIR/MIR/LIR dispatch, inter-slice HIR guard, ExternCall, mono cloner arms, LLVM lazy extern and link plan | `compiler/hir/**`, `compiler/mir/**`, `compiler/mono/**`, `compiler/lir/**`, `compiler/backend/**` | `ir-backend` |
+| Role-driven HIR/MIR/LIR dispatch, inter-slice HIR guard, ExternCall, mono cloner arms, LLVM C ABI extern translation and link plan | `compiler/hir/**`, `compiler/mir/**`, `compiler/mono/**`, `compiler/lir/**`, `compiler/backend/**` | `ir-backend` |
 | Core task declarations, core distribution enumeration and digest, ownership and marker semantics, runtime ABI boundary | `core/**`, `cmake/utils/core-library.cmake`, `tests/cmake/verify-core-source-install.cmake`, `tests/unittests/compiler/driver/core/**`, `libraries/zc/**`, `runtime/**` | `runtime-memory` |
 | Spec and design-note alignment for intrinsics, generic methods, and join semantics | `docs/spec/chapters/12-generics.md`, `docs/spec/chapters/14-memory-management.md`, `docs/spec/chapters/16-attributes-and-annotations.md`, `docs/spec/chapters/17-grammar-reference.md`, `docs/design/**` | `spec-audit` |
 | ztest, lit, grammar-oracle and native-run gates, RFC lint, repo lint, formatting | `tests/**`, `scripts/**` | `verification` |
@@ -845,7 +846,7 @@ closed enum's compile-time exhaustiveness rather than runtime tooling.
    the explicit HIR intrinsic-callee guard.
 5. G4, task IR lowering, full gate: HIR task nodes with fact cross-checks
    and guard removal, MIR TaskSpawn and TaskJoin with codec, ownership, and
-   mono cloner arms, LIR ExternCall with linkage and faults, LLVM lazy
+   mono cloner arms, LIR ExternCall with linkage and faults, LLVM C ABI
    externs and the entry thunk, the `NonScalarCarrier` slot proof, and
    native-run evidence.
 6. Land `core/src/core/task.zom`, adding it to every explicit core
@@ -894,7 +895,7 @@ closed enum's compile-time exhaustiveness rather than runtime tooling.
   `python3 scripts/check-rfc.py` both pass with no new findings.
 - Native evidence: in G4, `zomc run` packages assert exit codes and object
   emission confirms the admitted symbol and width contracts. Native tests
-  are behind the LLVM backend enablement, runnable only on Linux x86-64,
+  require the optional LLVM backend and a matching host runtime,
   and fixture package names stay within the target-name length limit.
 
 ## Open Questions

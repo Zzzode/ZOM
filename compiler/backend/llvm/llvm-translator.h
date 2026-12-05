@@ -18,12 +18,18 @@
 #include "zc/core/array.h"
 #include "zc/core/string.h"
 
+namespace zomlang::compiler::ir {
+class VerifiedTargetSelection;
+}
+
 // This header is the RFC 0021 LLVM isolation wall. It exposes a ZOM-native
 // interface only: no `llvm/...` header is included here or reachable from any
 // frontend header. Every LLVM type lives behind the Pimpl in the matching .cc,
 // which is compiled and linked ONLY when ZOM_ENABLE_LLVM_BACKEND is ON.
 
 namespace zomlang::compiler::backend::llvm {
+
+enum class OptLevel : uint8_t { O0 = 0, O1 = 1, O2 = 2, O3 = 3 };
 
 /// \brief Outcome of translating one LIR module to a verified LLVM module.
 ///
@@ -80,18 +86,14 @@ public:
   LlvmTranslator& operator=(LlvmTranslator&&) noexcept;
   ZC_DISALLOW_COPY(LlvmTranslator);
 
-  /// \brief Translates a LIR module to a verified LLVM module and returns its IR.
+  /// \brief Emits verified LLVM IR and object code for the selected target.
   ///
-  /// Follows the RFC 0021 deterministic order: create one context and module,
-  /// set the host triple and data layout, create value types, declare the
-  /// function, create its entry block, translate the terminator, then run
-  /// `llvm::verifyModule`. Opaque pointers are used; no undef/poison values and
-  /// no unproved attributes are emitted. The module is materialized to text and
-  /// returned only when verification reports no error.
-  ///
-  /// \param module Minimal LIR module produced by MIR -> LIR lowering.
-  /// \return A success result with the textual IR, or a failure result.
-  ZC_NODISCARD LlvmTranslationResult translate(const lir::Module& module);
+  /// Every optimization level promotes non-escaping slots into SSA. O1 through
+  /// O3 also run the corresponding LLVM default per-module pipeline. LLVM
+  /// verification must succeed before optimization and before object emission.
+  ZC_NODISCARD LlvmTranslationResult translate(const lir::Module& module,
+                                               const ir::VerifiedTargetSelection& targetSelection,
+                                               OptLevel optLevel);
 
 private:
   struct Impl;

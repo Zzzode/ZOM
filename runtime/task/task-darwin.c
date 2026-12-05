@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Zode.Z. All rights reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and limitations
+// under the License.
+
+#include <errno.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+#include "runtime/task/task.h"
+
+typedef struct TaskControlBlock {
+  pthread_t thread;
+  ZomTaskEntryThunk entry;
+  int64_t argument;
+  int64_t result;
+} TaskControlBlock;
+
+_Noreturn static void abortTask(const char* message, size_t size) {
+  while (size != 0) {
+    const ssize_t count = write(STDERR_FILENO, message, size);
+    if (count < 0 && errno == EINTR) { continue; }
+    if (count <= 0) { break; }
+    message += count;
+    size -= (size_t)count;
+  }
+  _Exit(ZOM_TASK_SPAWN_ABORT_EXIT_STATUS);
+}
+
+_Noreturn static void abortSpawn(void) {
+  static const char message[] = "zom: task spawn failed\n";
+  abortTask(message, sizeof(message) - 1);
+}
+
+static void* runTask(void* context) {
+  TaskControlBlock* const task = context;
+  task->result = task->entry(task->argument);
+  return NULL;
+}
+
+int64_t __zom_task_spawn(ZomTaskEntryThunk entry, int64_t argument) {
+  TaskControlBlock* const task = malloc(sizeof(*task));
+  if (task == NULL) { abortSpawn(); }
+  task->entry = entry;
+  task->argument = argument;
+
+  pthread_attr_t attributes;
+  if (pthread_attr_init(&attributes) != 0) {
+    free(task);
+    abortSpawn();
+  }
+  // libSystem supplies the stack and the default guard page.
+  int status = pthread_attr_setstacksize(&attributes, 256 * 1024);
+  if (status == 0) { status = pthread_create(&task->thread, &attributes, runTask, task); }
+  pthread_attr_destroy(&attributes);
+  if (status != 0) {
+    free(task);
+    abortSpawn();
+  }
+  return (intptr_t)task;
+}
+
+int64_t __zom_task_join(int64_t taskHandle) {
+  TaskControlBlock* const task = (TaskControlBlock*)(intptr_t)taskHandle;
+  if (pthread_join(task->thread, NULL) != 0) {
+    static const char message[] = "zom: task join failed\n";
+    abortTask(message, sizeof(message) - 1);
+  }
+  const int64_t result = task->result;
+  free(task);
+  return result;
+}

@@ -8,19 +8,25 @@
 
 /*
  * Test-only alignment probe for the RFC 0060 trampoline. This function runs no
- * prologue: its first instruction samples rsp, which at a function entered by
- * `call` must be congruent to 8 modulo 16 under the SysV amd64 ABI. It returns
- * that congruence in rax so the joining thread can assert the trampoline set
- * up the entry alignment correctly, independent of compiler frame choices.
+ * prologue and returns the initial stack pointer modulo 16. The SysV amd64
+ * call pushes an eight-byte address, while AAPCS64 retains 16-byte alignment.
  */
 
 .text
 .globl zomProbeEntryAlignment
+#if defined(__x86_64__)
 .type zomProbeEntryAlignment,@function
 zomProbeEntryAlignment:
   movq %rsp, %rax
   andq $15, %rax
   ret
+#elif defined(__aarch64__)
+.type zomProbeEntryAlignment,%function
+zomProbeEntryAlignment:
+  mov x0, sp
+  and x0, x0, #15
+  ret
+#endif
 .size zomProbeEntryAlignment, .-zomProbeEntryAlignment
 
-.section .note.GNU-stack,"",@progbits
+.section .note.GNU-stack,"",%progbits

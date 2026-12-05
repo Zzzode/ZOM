@@ -466,8 +466,11 @@ elsewhere.
   is not available in this environment, so the `llvm` preset cannot be
   configured here. The fail-closed guard verified above is not execution
   success, and no all-platform completion is claimed.
-- **Open:** Mach-O entry-symbol mangling (`_zom` vs `zom`) is unresolved;
-  execution remains Linux x86-64 only.
+- The current CLI uses verified toolchain discovery and a fixed C runtime
+  entry, with Linux ELF and macOS Mach-O linker argument paths. The native
+  suite exercises build-tree and installed Linux execution. The Mach-O
+  inspector checks the entry and raw runtime symbol conventions. macOS
+  host execution needs platform evidence.
 
 ## Deferred Backlog (2026-09-01)
 

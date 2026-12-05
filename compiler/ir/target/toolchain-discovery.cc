@@ -77,6 +77,11 @@ const ToolchainClosureRecord& ToolchainDiscoveryResult::closure() const {
   return ZC_REQUIRE_NONNULL(closureValue);
 }
 
+ToolchainClosureRecord ToolchainDiscoveryResult::takeClosure() && {
+  ZC_IREQUIRE(closureValue != zc::none, "ToolchainDiscoveryResult::takeClosure() on a failure");
+  return ZC_REQUIRE_NONNULL(zc::mv(closureValue));
+}
+
 // =======================================================================================
 // discoverToolchain
 
