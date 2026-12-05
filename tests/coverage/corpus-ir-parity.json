@@ -4470,7 +4470,7 @@
     "12-generics/generic_arithmetic_body_pos_33.zom": {
       "exitCode": 0,
       "hirSha256": "2735f388afd7011643525f02102a75b2b302f46f91279adda96652a63b71ba35",
-      "mirSha256": "112f1a547bb6e98e526258fcfaca3ecee35dd712f469eec2e6236376c918f6a4",
+      "mirSha256": "8bae1e5d15c948dca09f1e0ee32ba9854c60f8830ae14d83e612c66f20c92dc8",
       "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
     },
     "12-generics/generic_arithmetic_bool_carrier_neg_35.zom": {
@@ -4544,7 +4544,7 @@
     "12-generics/generic_explicit_body_pos_18.zom": {
       "exitCode": 0,
       "hirSha256": "444ad586036f3fc3d04f2d8a30768b0cb9641a28a8695cec48de31419c8892cb",
-      "mirSha256": "4bf0535a9b87a632892a6c3a2e4344e68c6e647d3a4866c831a1d694cdde97a6",
+      "mirSha256": "6ca6e08b187b96dbf70be272d29d7cc2f72b7694845ebc0c45a0502067ff0578",
       "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
     },
     "12-generics/generic_explicit_count_neg_10.zom": {
@@ -4562,7 +4562,7 @@
     "12-generics/generic_explicit_initializer_pos_32.zom": {
       "exitCode": 0,
       "hirSha256": "dd951ff02dcab28239f9c5be578499a92f94489a1350136b8befa5856b242e1c",
-      "mirSha256": "0dd806375a85fd64696e8cfd7e2c90411ffb4d9709b7dbf4a449085bd87230c6",
+      "mirSha256": "8b24d140d5f14dd535ab9adcefb0d4d3cab4997e10d0e42710a5336f16b38a83",
       "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
     },
     "12-generics/generic_explicit_non_generic_neg_13.zom": {
@@ -4576,13 +4576,13 @@
     "12-generics/generic_infer_identity_body_pos_17.zom": {
       "exitCode": 0,
       "hirSha256": "83747856b5805342299ef2ac37772e3c16ac8162ccf69bb72c55866beed7a026",
-      "mirSha256": "0c22b0ee4cb7e87652780c10410f6dba115d6efd9c14a9b4d919af01e6c74f95",
+      "mirSha256": "5a9ec0dd7e76d7022d2705ca91f126d5e0a0eb94bf4bbf69e715eb7af5fb45a5",
       "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
     },
     "12-generics/generic_infer_identity_initializer_pos_31.zom": {
       "exitCode": 0,
       "hirSha256": "b0a6a506b53950b39e0b84803627423d2c5c5b8ca9282b43802fc5acd19ecd10",
-      "mirSha256": "dcd4d26fe58f3437a0ebb8149ff5b88948df609d5a4781284285483bdb5207fd",
+      "mirSha256": "3f779c5386f85891b1fb411dad5c85bde450c9e794194abdf3ce130cef14c547",
       "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
     },
     "12-generics/generic_infer_identity_pos_11.zom": {
