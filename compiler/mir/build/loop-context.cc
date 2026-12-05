@@ -5,39 +5,18 @@
 
 #include "compiler/mir/build/loop-context.h"
 
-namespace zomlang::compiler::mir {
-namespace detail {
+namespace zomlang::compiler::mir::detail {
 
-void LoopContextStack::push(LoopContext context) { contexts.add(zc::mv(context)); }
+void LoopContextStack::push(LoopContext context) { contexts.add(context); }
 
 void LoopContextStack::pop() noexcept {
-  if (!contexts.empty()) contexts.removeLast();
+  ZC_IREQUIRE(!contexts.empty(), "loop context stack must be active");
+  contexts.removeLast();
 }
 
-zc::Maybe<const LoopContext&> LoopContextStack::innermost() const noexcept {
-  if (contexts.empty()) return zc::none;
-  return contexts.back();
+const LoopContext& LoopContextStack::atDepth(size_t depth) const {
+  ZC_IREQUIRE(depth < contexts.size(), "loop exit target must be active");
+  return contexts[contexts.size() - 1 - depth];
 }
 
-zc::Maybe<const LoopContext&> LoopContextStack::findLabel(ast::IdentId label) const noexcept {
-  for (size_t i = contexts.size(); i > 0; --i) {
-    const auto& ctx = contexts[i - 1];
-    ZC_IF_SOME(ctxLabel, ctx.label) {
-      if (ctxLabel == label) return ctx;
-    }
-  }
-  return zc::none;
-}
-
-zc::Maybe<const LoopContext&> LoopContextStack::resolveTarget(
-    zc::Maybe<ast::IdentId> label) const noexcept {
-  ZC_IF_SOME(targetLabel, label) { return findLabel(targetLabel); }
-  return innermost();
-}
-
-bool LoopContextStack::empty() const noexcept { return contexts.empty(); }
-
-size_t LoopContextStack::size() const noexcept { return contexts.size(); }
-
-}  // namespace detail
-}  // namespace zomlang::compiler::mir
+}  // namespace zomlang::compiler::mir::detail

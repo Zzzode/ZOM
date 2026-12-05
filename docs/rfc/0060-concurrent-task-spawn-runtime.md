@@ -483,6 +483,12 @@ slice rather than handled now.
 
 ### IR contract
 
+The recursive MIR builder lowers a task expression at its use site and
+writes its destination on the normal continuation. Module lowering resolves
+the task entry identity and emits the matching runtime `ExternCall` with its
+fixed symbol and carriers. The native driver supplies the resulting object
+to the existing freestanding runtime link path.
+
 ```mermaid
 flowchart LR
   A[SpawnExpression AST] --> B[HirTaskSpawnExpression + checker spawn fact]
@@ -545,8 +551,8 @@ shape is the checker's `ZOM4095`.
   fails. `__zom_task_spawn` is always two arguments - the thunk pointer and the
   user argument - and a zero-argument callable still passes two, with the
   second a zero `i64` constant (the same zero word the parent pre-pushes);
-  `__zom_task_join` is one argument, the TCB pointer. Both counts stay inside
-  the unchanged `kMaxCallArguments = 3`. The thunk address reuses the
+  `__zom_task_join` is one argument, the TCB pointer. Both counts stay inside the LIR
+  `kMaxCallArguments` limit. The thunk address reuses the
   existing `FunctionSymbolAddr` statement rather than a parallel mechanism.
 - **LIR verification**: a new `LirVerificationFaultKind`
   `ExternSymbolNotInRuntimeDomain = 0x13` (next after

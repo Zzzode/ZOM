@@ -12,6 +12,7 @@
 #include "compiler/checker/facts/dispatch-facts.h"
 #include "compiler/checker/inference/checked-facts.h"
 #include "compiler/checker/operator-kind.h"
+#include "compiler/driver/core/marker-authority.h"
 #include "compiler/driver/interface/coherence-builder.h"
 #include "compiler/driver/interface/imported-signature-view-projector.h"
 #include "compiler/driver/interface/module-interface.h"
@@ -19,6 +20,7 @@
 #include "compiler/driver/package/source-record.h"
 #include "compiler/driver/session/compiler-session.h"
 #include "compiler/ownership/admission/surface-admission.h"
+#include "compiler/source/core-distribution.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
 #include "zc/core/filesystem.h"
 #include "zc/core/time.h"
@@ -213,7 +215,7 @@ zc::Vector<package::ResolvedPackageSourceSnapshot> resolvedSnapshots(zc::StringP
 /// equality comparison of two parameters, not to lower it.
 class PrimitiveBinaryFixture final {
 public:
-  explicit PrimitiveBinaryFixture(zc::StringPtr sourceText)
+  explicit PrimitiveBinaryFixture(zc::StringPtr sourceText, bool standardMarkerPolicies = false)
       : session(contextFactory, languageOptions, compilerOptions) {
     auto registry = targetRegistry();
     auto input = driver::VerifiedPackageSessionInput::from(
@@ -254,8 +256,24 @@ public:
     ZC_REQUIRE(shapeResult.is<signature::VerifiedMarkerShapeInventory>());
     markerShapes = zc::mv(shapeResult).get<signature::VerifiedMarkerShapeInventory>();
 
-    const auto configuration = signature::MarkerPolicyConfiguration::explicitOnly();
+    auto configuration = signature::MarkerPolicyConfiguration::explicitOnly();
     zc::Vector<identity::ModuleId> authorizedPreludeModules;
+    if (standardMarkerPolicies) {
+      const auto& markers = ZC_REQUIRE_NONNULL(markerAuthority);
+      auto policies = driver::core::buildMarkerPolicyConfiguration(
+          ZC_REQUIRE_NONNULL(source::core::initialCoreMarkerPolicyTemplate()), markers);
+      configuration = zc::mv(ZC_REQUIRE_NONNULL(policies));
+      for (const auto role :
+           {source::core::CoreSemanticRole::Copy, source::core::CoreSemanticRole::Linear,
+            source::core::CoreSemanticRole::Send, source::core::CoreSemanticRole::Sync}) {
+        const auto definition = identities.definition(markers.definition(role));
+        const auto owner = identities.module(ZC_REQUIRE_NONNULL(definition).record().module());
+        const auto module = ZC_REQUIRE_NONNULL(owner).handle();
+        bool known = false;
+        for (const auto authorized : authorizedPreludeModules) { known |= authorized == module; }
+        if (!known) authorizedPreludeModules.add(module);
+      }
+    }
     auto policyResult = signature::MarkerPolicyRegistryBuilder::build(
         userModule, configuration, markerShapeInventory(), authorizedPreludeModules.asPtr(),
         identities);
@@ -962,62 +980,103 @@ ZC_TEST("PrimitiveBinaryOperation.EmitsBoolComparisonBinaryLocalInitializer") {
   ZC_EXPECT(call.invocation.resultType == boolType);
 }
 
-ZC_TEST("PrimitiveBinaryOperation.FoldsLiteralArithmeticInReturnPosition") {
-  // `return 40 + 2` has no reference operand to anchor the operand type, so the
-  // primitive-binary rail cannot admit it. The checker folds it instead and
-  // emits an integer literal fact for the binary node, which the HIR lowers to
-  // a scalar constant return. No Call fact is produced.
-  PrimitiveBinaryFixture fixture("fn f() -> i32 { return 40 + 2; }\n"_zc);
+ZC_TEST("PrimitiveBinaryOperation.ChecksLiteralOperandsInReturnType") {
+  PrimitiveBinaryFixture fixture("fn f() -> u8 { return 40 + 2; }\n"_zc);
   const auto& facts = fixture.adoptVerifiedFacts();
-
-  ZC_EXPECT(facts.calls().entries().size() == 0);
-  const auto i32 = fixture.primitive(type::semantic::PrimitiveKind::I32);
-  bool foldedLiteral = false;
-  for (const auto& literal : facts.literals().entries()) {
-    if (literal.value.type != i32) continue;
-    auto integer = literal.value.literal.integerValue();
-    if (integer == zc::none) continue;
-    if (ZC_ASSERT_NONNULL(integer).sign != checker::signature::IntegerSign::NonNegative) continue;
-    uint64_t magnitude = 0;
-    for (const auto byte : ZC_ASSERT_NONNULL(integer).magnitude) {
-      magnitude = (magnitude << 8) | byte;
-    }
-    if (magnitude == 42) foldedLiteral = true;
-  }
-  ZC_EXPECT(foldedLiteral);
-}
-
-ZC_TEST("PrimitiveBinaryOperation.FoldsLiteralArithmeticToANegativeConstant") {
-  // The folded value keeps its sign separately from the magnitude, so a
-  // negative result is representable rather than wrapping.
-  PrimitiveBinaryFixture fixture("fn f() -> i32 { return 0 - 40; }\n"_zc);
-  const auto& facts = fixture.adoptVerifiedFacts();
-
-  ZC_EXPECT(facts.calls().entries().size() == 0);
-  bool foldedNegative = false;
-  for (const auto& literal : facts.literals().entries()) {
-    auto integer = literal.value.literal.integerValue();
-    if (integer == zc::none) continue;
-    const auto& value = ZC_ASSERT_NONNULL(integer);
-    if (value.sign != checker::signature::IntegerSign::Negative) continue;
-    uint64_t magnitude = 0;
-    for (const auto byte : value.magnitude) { magnitude = (magnitude << 8) | byte; }
-    if (magnitude == 40) foldedNegative = true;
-  }
-  ZC_EXPECT(foldedNegative);
-}
-
-ZC_TEST("PrimitiveBinaryOperation.KeepsTheAnnotatedInitializerRailForLiteralPairs") {
-  // A `let` initializer with an annotation is anchored by the annotation and
-  // keeps producing a primitive call fact; the fold must not claim it.
-  PrimitiveBinaryFixture fixture("fn f() -> i32 { let y: i32 = 40 + 2; return y; }\n"_zc);
-  const auto& facts = fixture.adoptVerifiedFacts();
-
-  ZC_REQUIRE(facts.calls().entries().size() == 1);
   const auto& call = soleEqualityCall(facts);
   const auto& selected = call.invocation.selected.variant();
   ZC_REQUIRE(selected.is<checked::PrimitiveCallable>());
   ZC_EXPECT(selected.get<checked::PrimitiveCallable>().operation == PrimitiveOperation::Add);
+  const auto u8 = fixture.primitive(type::semantic::PrimitiveKind::U8);
+  ZC_EXPECT(call.invocation.resultType == u8);
+  ZC_REQUIRE(call.invocation.arguments.size() == 2);
+  ZC_REQUIRE(facts.literals().size() == 2);
+  for (const auto& argument : call.invocation.arguments) { ZC_EXPECT(argument.sourceType == u8); }
+  ZC_EXPECT(facts.literals().entryFor(call.node) == zc::none);
+}
+
+ZC_TEST("PrimitiveUnaryOperation.EmitsNegationOfLiteralAsOperation") {
+  PrimitiveBinaryFixture fixture("fn f() -> i32 { return -40; }\n"_zc);
+  const auto& facts = fixture.adoptVerifiedFacts();
+  const auto& call = soleEqualityCall(facts);
+  const auto& selected = call.invocation.selected.variant();
+  ZC_REQUIRE(selected.is<checked::PrimitiveCallable>());
+  ZC_EXPECT(selected.get<checked::PrimitiveCallable>().operation == PrimitiveOperation::Neg);
+  ZC_EXPECT(facts.literals().size() == 1);
+  ZC_EXPECT(facts.literals().entryFor(call.node) == zc::none);
+}
+
+ZC_TEST("PrimitiveBinaryOperation.ChecksLiteralPairsInAnnotatedInitializers") {
+  PrimitiveBinaryFixture fixture("fn f() -> i32 { let y: i32 = 40 + 2; return y; }\n"_zc);
+  const auto& facts = fixture.adoptVerifiedFacts();
+  const auto& call = soleEqualityCall(facts);
+  const auto& selected = call.invocation.selected.variant();
+  ZC_REQUIRE(selected.is<checked::PrimitiveCallable>());
+  ZC_EXPECT(selected.get<checked::PrimitiveCallable>().operation == PrimitiveOperation::Add);
+}
+
+ZC_TEST("ArrayIndex.ChecksBranchWriteAndFollowingReadAsPlaces") {
+  PrimitiveBinaryFixture fixture(
+      "fn f(flag: bool) -> i32 { mut a: [i32; 3] = [1, 2, 3]; "
+      "if (flag) { a[0] = 41; } return a[0]; }\n"_zc,
+      /*standardMarkerPolicies=*/true);
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_REQUIRE(facts.indexes().size() == 2);
+  size_t writes = 0;
+  size_t reads = 0;
+  for (const auto& entry : facts.indexes().entries()) {
+    const auto& index = entry.value;
+    const auto& place = ZC_REQUIRE_NONNULL(facts.places().entryFor(index.node)).value;
+    const auto& call = ZC_REQUIRE_NONNULL(facts.calls().entryFor(index.node)).value;
+    const auto& selected = call.invocation.selected.variant();
+    ZC_REQUIRE(selected.is<checked::PrimitiveCallable>());
+    ZC_EXPECT(place.root.variant().is<checked::OwnerLocalPlaceRoot>());
+    ZC_REQUIRE(place.projections.size() == 1);
+    ZC_EXPECT(place.projections[0].variant().is<checked::IndexProjection>());
+    ZC_EXPECT(facts.literals().entryFor(index.node) == zc::none);
+    ZC_EXPECT(call.invocation.resultType == index.accessResultType);
+    ZC_EXPECT(place.type == index.elementType);
+    if (index.accessMode == checked::IndexAccessMode::MutablePlace) {
+      ++writes;
+      ZC_EXPECT(place.mutablePlace);
+      ZC_EXPECT(selected.get<checked::PrimitiveCallable>().operation ==
+                PrimitiveOperation::IndexMut);
+      auto result = fixture.semanticTypes().get(index.accessResultType);
+      ZC_REQUIRE(result.is<type::SemanticTypeLookup>());
+      const auto& data = result.get<type::SemanticTypeLookup>().data();
+      ZC_REQUIRE(data.is<type::semantic::ReferenceTypeData>());
+      const auto& reference = data.get<type::semantic::ReferenceTypeData>();
+      ZC_EXPECT(reference.mutability == type::semantic::Mutability::Mutable);
+      ZC_EXPECT(reference.referent == index.elementType);
+    } else {
+      ++reads;
+      ZC_EXPECT(selected.get<checked::PrimitiveCallable>().operation == PrimitiveOperation::Index);
+      ZC_EXPECT(index.accessResultType == index.elementType);
+    }
+  }
+  ZC_EXPECT(writes == 1);
+  ZC_EXPECT(reads == 1);
+}
+
+ZC_TEST("ArrayLiteral.ReportsAnElementTypeErrorBeforeCheckingLoweringSupport") {
+  PrimitiveBinaryFixture fixture(
+      "fn f(value: bool) -> i32 { let values: [i32; 2] = [1, value]; return 0; }\n"_zc);
+  auto result = fixture.runBodyChecker();
+  ZC_REQUIRE(result.is<checked::CheckedFactsSourceRejected>());
+  const auto& diagnostics = result.get<checked::CheckedFactsSourceRejected>().failures;
+  ZC_REQUIRE(diagnostics.size() == 1);
+  ZC_EXPECT(diagnostics[0].diagnostic == checked::CheckerErrorId::ArrayElementTypeMismatch());
+}
+
+ZC_TEST("BodyChecking.UnsupportedOptionalMemberProducesASourceDiagnostic") {
+  PrimitiveBinaryFixture fixture(
+      "fn f(value: i32) { let member = value?.field; let fallback = value ?? 0; }\n"_zc);
+  auto result = fixture.runBodyChecker();
+  ZC_REQUIRE(result.is<checked::CheckedFactsSourceRejected>());
+  const auto& diagnostics = result.get<checked::CheckedFactsSourceRejected>().failures;
+  ZC_REQUIRE(diagnostics.size() == 1);
+  ZC_EXPECT(diagnostics[0].diagnostic ==
+            checked::CheckerErrorId::FunctionBodySemanticsUnavailable());
 }
 
 ZC_TEST("PrimitiveBinaryOperation.ReportsMismatchedOperandTypesInsideAMethodBody") {
@@ -1645,9 +1704,7 @@ ZC_TEST("DirectCall.Argument.EmitsCheckedArgumentFactForInferredI32OwnerLocal") 
   ZC_EXPECT(directCalls == 1);
 }
 
-ZC_TEST("DirectCall.Argument.DrainsF64OwnerLocalAsUnsupportedMethodCall") {
-  // An owner local of non-i32 scalar type stays on the ZOM4125 capability drain;
-  // the scalar-local carrier admits i32 only.
+ZC_TEST("DirectCall.Argument.ReportsUnsupportedF64OwnerLocalAtTheDirectCall") {
   PrimitiveBinaryFixture fixture(
       "fn h(x: f64) -> f64 { return x; }\n"
       "fn f() -> f64 { let a: f64 = 7.0; return h(a); }\n"_zc);
@@ -1656,7 +1713,7 @@ ZC_TEST("DirectCall.Argument.DrainsF64OwnerLocalAsUnsupportedMethodCall") {
   const auto& rejection = result.get<checked::CheckedFactsSourceRejected>();
   ZC_REQUIRE(rejection.failures.size() == 1);
   ZC_EXPECT(rejection.failures[0].diagnostic ==
-            checked::CheckerErrorId::MethodCallSemanticsUnavailable());
+            checked::CheckerErrorId::FunctionBodySemanticsUnavailable());
 }
 
 ZC_TEST("LeadingLocalConditional.AdmitsComparisonOverLeadingI32Local") {

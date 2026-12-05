@@ -3,6 +3,16 @@ set(CHECKER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/module-interface-contract.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/operator-kind.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-checker.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/body/body-aggregates.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/body/body-bindings.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/body/body-call-resolution.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/body/body-calls.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/body/body-diagnostics.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/body/body-expressions.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/body/body-requirements.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/body/body-statements.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/body/body-tasks.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/body/body-types.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/marker-proof.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/borrow/borrow-interface.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/borrow-interface-diagnostic-projector.cc
@@ -15,7 +25,10 @@ set(CHECKER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/dispatch-facts.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/nominal-substitution.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/scalar-literal-facts.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/facts/constant-evaluation.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-facts.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-facts-builder.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-facts-verifier.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/inference/checked-facts.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/inference/inference-recovery-context.cc
 )

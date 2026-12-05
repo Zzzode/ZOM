@@ -1301,6 +1301,10 @@ ZC_TEST("Flow inventory connects direct-call continuation cutpoints") {
   for (const auto& function : builtMir.functions()) {
     if (function.blocks.size() != 2) continue;
     const auto& call = function.blocks[0].terminator.callValue();
+    const auto& targetBlock = function.blocks[call.normalTarget.ordinal() - 1];
+    const auto targetPoint = targetBlock.statements.empty()
+                                 ? MirPoint::beforeTerminator(targetBlock.id)
+                                 : MirPoint::beforeStatement(targetBlock.id, 0);
     for (const auto& flowFunction : flow.functions()) {
       if (flowFunction.owner != function.owner) continue;
       for (const auto& point : flowFunction.points) {
@@ -1344,17 +1348,14 @@ ZC_TEST("Flow inventory connects direct-call continuation cutpoints") {
           }
         }
         if (edge.from.kind() == facts::PointKind::AfterEvent &&
-            edge.to.kind() == facts::PointKind::Cfg &&
-            edge.to.cfgValue().point.kind() == MirPointKind::BeforeStatement) {
+            edge.to.kind() == facts::PointKind::Cfg) {
           const auto& event = edge.from.afterEventValue().event;
-          const auto& target = edge.to.cfgValue().point.beforeStatementValue();
           if (event.location.owner == function.owner &&
               event.location.point.kind() == MirPointKind::Edge &&
               event.location.point.edgeValue().from == function.blocks[0].id &&
               event.location.point.edgeValue().edgeOrdinal == 0 &&
               event.location.point.edgeValue().to == call.normalTarget &&
-              event.operandOrdinal == 0 && target.block == call.normalTarget &&
-              target.ordinal == 0) {
+              event.operandOrdinal == 0 && edge.to.cfgValue().point == targetPoint) {
             foundTargetTransition = true;
           }
         }
@@ -2085,58 +2086,71 @@ ZC_TEST("Ownership resources retain a moved parameter subject") {
   ZC_EXPECT(transfer.event.operandOrdinal == 0);
 }
 
-ZC_TEST("Ownership resources transfer and verify a moved direct-call result") {
-  OwnershipPipelineFixture fixture(
-      "struct Cell { value: i32, }\n"
-      "import core::marker::{Copy};\n"
-      "impl !Copy for Cell;\n"
-      "fn helper() -> Cell { let cell = Cell { value: 0 }; return cell; }\n"
-      "fn entry() -> Cell { return helper(); }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& inputs = ownershipInputs(session);
-  const auto& resources = inputs.resources();
+constexpr zc::StringPtr directCallResourceSource =
+    "struct Cell { value: i32, }\n"
+    "import core::marker::{Copy};\n"
+    "impl !Copy for Cell;\n"
+    "fn helper() -> Cell { let cell = Cell { value: 0 }; return cell; }\n"
+    "fn entry() -> Cell { return helper(); }"_zc;
 
-  bool foundTransfer = false;
-  for (const auto& resourceFunction : resources.functions()) {
-    if (resourceFunction.transfers.size() == 0) continue;
-    ZC_REQUIRE(resourceFunction.facts.size() == 1);
-    const auto& transfer = resourceFunction.transfers[0];
-    ZC_EXPECT(resourceFunction.facts[0].subject.origin.owner == transfer.from.owner);
-    ZC_EXPECT(resourceFunction.facts[0].subject.origin.place.local() ==
-              transfer.from.place.local());
-    ZC_EXPECT(transfer.from.place.local() != transfer.to.place.local());
-    foundTransfer = true;
+ZC_TEST("Ownership resources keep the direct-call result through the return move") {
+  OwnershipPipelineFixture fixture(directCallResourceSource);
+  const auto& builtMir = fixture.builtMir();
+  const auto& resources = ownershipInputs(fixture.compilerSession()).resources();
+
+  bool foundReturnMove = false;
+  for (const auto& function : builtMir.functions()) {
+    const auto& callBlock = function.blocks[0];
+    if (callBlock.terminator.kind() != mir::MirTerminatorKind::Call) continue;
+    const auto& call = callBlock.terminator.callValue();
+    const auto& returnBlock = function.blocks[call.normalTarget.ordinal() - 1];
+    ZC_REQUIRE(returnBlock.terminator.kind() == mir::MirTerminatorKind::Return);
+    const auto& returned = ZC_REQUIRE_NONNULL(returnBlock.terminator.returnValue().value);
+    ZC_REQUIRE(returned.kind() == mir::MirOperandKind::Move);
+    ZC_EXPECT(returned.place().local() == call.destination.local());
+    for (const auto& resourceFunction : resources.functions()) {
+      if (resourceFunction.owner != function.owner) continue;
+      ZC_REQUIRE(resourceFunction.facts.size() == 1);
+      const auto& origin = resourceFunction.facts[0].subject.origin;
+      ZC_EXPECT(origin.owner == function.owner);
+      ZC_EXPECT(origin.place.local() == returned.place().local());
+      ZC_EXPECT(resourceFunction.transfers.empty());
+      foundReturnMove = true;
+    }
   }
-  ZC_EXPECT(foundTransfer);
+  ZC_EXPECT(foundReturnMove);
 }
 
-ZC_TEST("Ownership resources record exact drop transfer paths for a call result") {
-  OwnershipPipelineFixture fixture(
-      "struct Cell { value: i32, }\n"
-      "import core::marker::{Copy};\n"
-      "impl !Copy for Cell;\n"
-      "fn helper() -> Cell { let cell = Cell { value: 0 }; return cell; }\n"
-      "fn entry() -> Cell { return helper(); }"_zc);
+ZC_TEST("Ownership resources record the exact introduction path for a call result") {
+  OwnershipPipelineFixture fixture(directCallResourceSource);
   const auto& session = fixture.compilerSession();
   const auto& builtMir = fixture.builtMir();
-  const auto& inputs = ownershipInputs(session);
+  const auto& resources = ownershipInputs(session).resources();
   ZC_REQUIRE(builtMir.functions().size() == 2);
-  const auto& resources = inputs.resources();
   ZC_REQUIRE(resources.functions().size() == 2);
 
-  const facts::ResourceFunction* entry = nullptr;
-  for (const auto& function : resources.functions()) {
-    if (function.transfers.size() != 0) entry = &function;
+  bool foundPlan = false;
+  for (const auto& function : builtMir.functions()) {
+    const auto& callBlock = function.blocks[0];
+    if (callBlock.terminator.kind() != mir::MirTerminatorKind::Call) continue;
+    const auto& call = callBlock.terminator.callValue();
+    for (const auto& resourceFunction : resources.functions()) {
+      if (resourceFunction.owner != function.owner) continue;
+      ZC_REQUIRE(resourceFunction.facts.size() == 1);
+      const auto& subject = resourceFunction.facts[0].subject;
+      ZC_EXPECT(subject.origin.owner == function.owner);
+      ZC_EXPECT(subject.origin.place.local() == call.destination.local());
+      ZC_EXPECT(subject.origin.place.projections().size() == 0);
+      ZC_EXPECT(call.destination.projections().size() == 0);
+      ZC_EXPECT(subject.introduction.location.owner == function.owner);
+      ZC_EXPECT(subject.introduction.location.point ==
+                MirPoint::edge(callBlock.id, 0, call.normalTarget));
+      ZC_EXPECT(subject.introduction.operandOrdinal == 0);
+      ZC_EXPECT(subject.originType == call.destination.resultType());
+      foundPlan = true;
+    }
   }
-  ZC_REQUIRE(entry != nullptr);
-  ZC_REQUIRE(entry->transfers.size() == 1);
-  const auto& transfer = entry->transfers[0];
-  ZC_EXPECT(transfer.from.owner == transfer.to.owner);
-  ZC_EXPECT(transfer.from.place.local() != transfer.to.place.local());
-  ZC_EXPECT(transfer.from.place.projections().size() == 0);
-  ZC_EXPECT(transfer.to.place.projections().size() == 0);
-  ZC_EXPECT(transfer.event.location.point.kind() == MirPointKind::BeforeStatement);
-  ZC_EXPECT(transfer.event.operandOrdinal == 0);
+  ZC_EXPECT(foundPlan);
   ZC_EXPECT(session.getIrCapabilityFailureGroups().size() == 0);
 }
 
@@ -2219,6 +2233,57 @@ ZC_TEST("Ownership facts preserve consecutive aggregate field overwrites") {
     }
     ZC_EXPECT(foundReturnedField);
   }
+}
+
+ZC_TEST("Ownership overlay retains both reads of a scalar binary assignment") {
+  OwnershipPipelineFixture fixture(
+      "fn sum(left: i32, right: i32) -> i32 { return left + right; }\n"
+      "fn less(left: i32, right: i32) -> bool { return left < right; }"_zc);
+  const auto& builtMir = fixture.builtMir();
+  auto built = buildOverlay(fixture);
+  ZC_REQUIRE(built.isVerified());
+  auto verified = verifyOverlay(zc::mv(built).takeVerified(), fixture);
+  ZC_REQUIRE(verified.isVerified());
+  const auto& overlays = verified.verifiedValue().functions();
+  ZC_REQUIRE(overlays.size() == 2);
+
+  size_t checked = 0;
+  for (const auto& body : builtMir.functions()) {
+    zc::Maybe<const FunctionEventOverlay&> events;
+    for (const auto& overlay : overlays) {
+      if (overlay.owner == body.owner) events = overlay;
+    }
+    ZC_REQUIRE(events != zc::none);
+    const auto& overlay = ZC_ASSERT_NONNULL(events);
+    for (const auto& block : body.blocks) {
+      for (uint32_t ordinal = 0; ordinal < block.statements.size(); ++ordinal) {
+        const auto& statement = block.statements[ordinal];
+        if (statement.kind() != mir::MirStatementKind::Assign) continue;
+        const auto kind = statement.assignmentValue().value.kind();
+        if (kind != mir::MirRvalueKind::Arithmetic && kind != mir::MirRvalueKind::Comparison) {
+          continue;
+        }
+        const auto point = MirPoint::beforeStatement(block.id, ordinal);
+        uint32_t count = 0;
+        for (const auto& slot : overlay.slots) {
+          if (slot.key.location.point != point) continue;
+          ZC_EXPECT(slot.key.operandOrdinal == count);
+          if (count < 2) {
+            ZC_EXPECT(slot.stage == EventStage::Source);
+            ZC_REQUIRE(slot.roles.size() == 2);
+            ZC_EXPECT(slot.roles[0] == EventRole::OperandRead);
+            ZC_EXPECT(slot.roles[1] == EventRole::OperandCopy);
+          } else {
+            ZC_EXPECT(slot.stage == (count == 2 ? EventStage::Effect : EventStage::Commit));
+          }
+          ++count;
+        }
+        ZC_EXPECT(count == 4);
+        ++checked;
+      }
+    }
+  }
+  ZC_EXPECT(checked == 2);
 }
 
 ZC_TEST("Ownership facts initialize an uninitialized aggregate field") {
@@ -2707,11 +2772,26 @@ ZC_TEST("Ownership event overlay records mutable receiver activation on normal c
   const auto& function = session.getOwnershipCheckedMirModules()[0].builtMir().functions()[0];
   ZC_REQUIRE(function.locals.size() == 3);
   ZC_REQUIRE(function.blocks.size() == 2);
-  const auto& call = function.blocks[0].terminator.callValue();
+  const auto& callBlock = function.blocks[0];
+  const auto& call = callBlock.terminator.callValue();
   ZC_EXPECT(call.effect.kind() == mir::MirCallEffectKind::ActivateMutableReceiver);
-  ZC_EXPECT(call.effect.activatedMutableReceiver() == function.locals[1].id);
   ZC_REQUIRE(call.arguments.size() == 2);
   ZC_EXPECT(call.arguments[1].kind() == mir::MirOperandKind::Constant);
+  ZC_REQUIRE(call.arguments[0].kind() != mir::MirOperandKind::Constant);
+  const auto receiver = call.arguments[0].place().local();
+  ZC_EXPECT(call.effect.activatedMutableReceiver() == receiver);
+  zc::Maybe<uint32_t> borrowOrdinal;
+  for (uint32_t index = 0; index < callBlock.statements.size(); ++index) {
+    const auto& statement = callBlock.statements[index];
+    if (statement.kind() != mir::MirStatementKind::BorrowCreation ||
+        statement.borrowCreationValue().destination.local() != receiver) {
+      continue;
+    }
+    ZC_REQUIRE(borrowOrdinal == zc::none);
+    borrowOrdinal = index;
+  }
+  const auto issueOrdinal = ZC_REQUIRE_NONNULL(borrowOrdinal);
+  const auto& borrow = callBlock.statements[issueOrdinal].borrowCreationValue();
 
   bool foundActivation = false;
   for (const auto& functionOverlay :
@@ -2740,7 +2820,7 @@ ZC_TEST("Ownership event overlay records mutable receiver activation on normal c
     ZC_REQUIRE(functionOverlay.deferredActivations.size() == 1);
     const auto& fact = functionOverlay.deferredActivations[0];
     const MirEventKey expectedIssue{
-        MirLocation{function.owner, MirPoint::beforeStatement(function.blocks[0].id, 3)}, 1};
+        MirLocation{function.owner, MirPoint::beforeStatement(callBlock.id, issueOrdinal)}, 1};
     const MirEventKey expectedReceiverSource{
         MirLocation{function.owner, MirPoint::beforeTerminator(function.blocks[0].id)}, 0};
     const MirEventKey expectedActivation{
@@ -2750,8 +2830,8 @@ ZC_TEST("Ownership event overlay records mutable receiver activation on normal c
     ZC_EXPECT(fact.receiverSource == expectedReceiverSource);
     ZC_EXPECT(fact.activation == expectedActivation);
     ZC_EXPECT(fact.receiverMode == checker::checked::ReceiverMode::Mutable);
-    ZC_EXPECT(fact.adjustmentSource == function.locals[0].type);
-    ZC_EXPECT(fact.adjustmentDestination == function.locals[1].type);
+    ZC_EXPECT(fact.adjustmentSource == borrow.source.resultType());
+    ZC_EXPECT(fact.adjustmentDestination == borrow.destination.resultType());
     ZC_REQUIRE(fact.adjustmentSteps.size() == 1);
     ZC_EXPECT(fact.adjustmentSteps[0] == checker::checked::ReceiverAdjustmentStep::BorrowMutable);
     foundDeferredActivation = true;
@@ -2792,137 +2872,162 @@ ZC_TEST("Ownership event overlay verifier rejects a tampered deferred activation
 ZC_TEST("Ownership event overlay models direct call operation and result commit") {
   OwnershipPipelineFixture fixture(
       "fn helper() -> i32 { return 0; }\n"
-      "fn entry() -> i32 { return helper(); }"_zc);
+      "fn entry() -> i32 {\n"
+      "  let result = scope { let temporary: i32 = helper(); temporary };\n"
+      "  return result;\n"
+      "}"_zc);
   const auto& session = fixture.compilerSession();
   ZC_REQUIRE(session.getOwnershipCheckedMirModules().size() == 1);
   const auto& builtMir = session.getOwnershipCheckedMirModules()[0].builtMir();
   const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
   zc::Maybe<const mir::MirFunction&> caller;
+  zc::Maybe<const mir::MirBasicBlock&> callSite;
   for (const auto& function : builtMir.functions()) {
-    if (function.blocks.size() != 2) continue;
-    ZC_REQUIRE(caller == zc::none);
-    caller = function;
+    for (const auto& block : function.blocks) {
+      if (block.terminator.kind() != mir::MirTerminatorKind::Call) continue;
+      ZC_REQUIRE(callSite == zc::none);
+      caller = function;
+      callSite = block;
+    }
   }
-  ZC_REQUIRE(caller != zc::none);
-  ZC_IF_SOME(function, caller) {
-    const auto& call = function.blocks[0].terminator.callValue();
-    const auto temporary = call.destination.local();
-    const auto result = function.locals[1].id;
-    bool foundOperation = false;
-    bool foundCommit = false;
-    bool foundStorageDead = false;
-    size_t callMarkerUses = 0;
-    bool foundPositive = false;
-    bool foundUnsatisfied = false;
-    for (const auto& functionOverlay : overlay.functions()) {
-      if (functionOverlay.owner != function.owner) continue;
-      for (const auto& slot : functionOverlay.slots) {
-        if (slot.key.location.point.kind() == MirPointKind::BeforeTerminator &&
-            slot.key.location.point.beforeTerminatorValue().block == function.blocks[0].id) {
-          ZC_EXPECT(slot.key.operandOrdinal == 0);
-          ZC_EXPECT(slot.stage == EventStage::Effect);
-          ZC_REQUIRE(slot.roles.size() == 1);
-          ZC_EXPECT(slot.roles[0] == EventRole::Operation);
-          foundOperation = true;
-          continue;
-        }
-        if (slot.key.location.point.kind() == MirPointKind::BeforeStatement &&
-            slot.key.location.point.beforeStatementValue().block == function.blocks[1].id &&
-            slot.key.location.point.beforeStatementValue().ordinal == 2) {
-          ZC_EXPECT(slot.key.operandOrdinal == 0);
-          ZC_EXPECT(slot.stage == EventStage::Effect);
-          ZC_REQUIRE(slot.roles.size() == 2);
-          ZC_EXPECT(slot.roles[0] == EventRole::Operation);
-          ZC_EXPECT(slot.roles[1] == EventRole::StorageDead);
-          foundStorageDead = true;
-          continue;
-        }
-        if (slot.key.location.point.kind() != MirPointKind::Edge ||
-            slot.key.location.point.edgeValue().from != function.blocks[0].id ||
-            slot.key.location.point.edgeValue().edgeOrdinal != 0 ||
-            slot.key.location.point.edgeValue().to != call.normalTarget) {
-          continue;
-        }
+  const auto& function = ZC_REQUIRE_NONNULL(caller);
+  const auto& callBlock = ZC_REQUIRE_NONNULL(callSite);
+  const auto& call = callBlock.terminator.callValue();
+  const auto temporary = call.destination.local();
+  const auto& cleanup = function.blocks[call.normalTarget.ordinal() - 1];
+  ZC_REQUIRE(cleanup.terminator.kind() == mir::MirTerminatorKind::Goto);
+  const auto& returnBlock = function.blocks[cleanup.terminator.gotoValue().target.ordinal() - 1];
+  ZC_REQUIRE(returnBlock.terminator.kind() == mir::MirTerminatorKind::Return);
+  const auto& returned = ZC_REQUIRE_NONNULL(returnBlock.terminator.returnValue().value);
+  ZC_REQUIRE(returned.kind() == mir::MirOperandKind::Copy);
+  const auto result = returned.place().local();
+  ZC_EXPECT(result != temporary);
+
+  zc::Maybe<uint32_t> copyResult;
+  zc::Maybe<uint32_t> deinitializeTemporary;
+  zc::Maybe<uint32_t> endStorage;
+  for (uint32_t index = 0; index < cleanup.statements.size(); ++index) {
+    const auto& statement = cleanup.statements[index];
+    if (statement.kind() == mir::MirStatementKind::Assign &&
+        statement.assignmentValue().destination.local() == result) {
+      const auto& value = statement.assignmentValue().value;
+      ZC_REQUIRE(value.kind() == mir::MirRvalueKind::Use);
+      ZC_REQUIRE(value.useValue().operand.kind() == mir::MirOperandKind::Copy);
+      ZC_EXPECT(value.useValue().operand.place().local() == temporary);
+      copyResult = index;
+    }
+    if (statement.kind() == mir::MirStatementKind::Deinitialize &&
+        statement.deinitializeValue().destination.local() == temporary) {
+      deinitializeTemporary = index;
+    }
+    if (statement.kind() == mir::MirStatementKind::StorageDead &&
+        statement.storageLocal() == temporary) {
+      endStorage = index;
+    }
+  }
+  const auto copyOrdinal = ZC_REQUIRE_NONNULL(copyResult);
+  const auto deinitializeOrdinal = ZC_REQUIRE_NONNULL(deinitializeTemporary);
+  const auto endStorageOrdinal = ZC_REQUIRE_NONNULL(endStorage);
+  ZC_EXPECT(copyOrdinal < deinitializeOrdinal);
+  ZC_EXPECT(deinitializeOrdinal < endStorageOrdinal);
+
+  const auto callPoint = MirPoint::beforeTerminator(callBlock.id);
+  const auto callEdge = MirPoint::edge(callBlock.id, 0, call.normalTarget);
+  const auto endStoragePoint = MirPoint::beforeStatement(cleanup.id, endStorageOrdinal);
+  bool foundOperation = false;
+  bool foundCommit = false;
+  bool foundStorageDead = false;
+  size_t callMarkerUses = 0;
+  bool foundPositive = false;
+  bool foundUnsatisfied = false;
+  for (const auto& functionOverlay : overlay.functions()) {
+    if (functionOverlay.owner != function.owner) continue;
+    for (const auto& slot : functionOverlay.slots) {
+      if (slot.key.location.point == callPoint) {
+        ZC_EXPECT(slot.key.operandOrdinal == 0);
+        ZC_EXPECT(slot.stage == EventStage::Effect);
+        ZC_REQUIRE(slot.roles.size() == 1);
+        ZC_EXPECT(slot.roles[0] == EventRole::Operation);
+        foundOperation = true;
+      }
+      if (slot.key.location.point == endStoragePoint) {
+        ZC_EXPECT(slot.key.operandOrdinal == 0);
+        ZC_EXPECT(slot.stage == EventStage::Effect);
+        ZC_REQUIRE(slot.roles.size() == 2);
+        ZC_EXPECT(slot.roles[0] == EventRole::Operation);
+        ZC_EXPECT(slot.roles[1] == EventRole::StorageDead);
+        foundStorageDead = true;
+      }
+      if (slot.key.location.point == callEdge) {
         ZC_EXPECT(slot.stage == EventStage::Commit);
         ZC_REQUIRE(slot.roles.size() == 1);
         ZC_EXPECT(slot.roles[0] == EventRole::DestinationWrite);
         foundCommit = true;
       }
-      for (const auto& use : functionOverlay.markerUses) {
-        if (use.key.event.location.point.kind() != MirPointKind::Edge ||
-            use.key.event.location.point.edgeValue().from != function.blocks[0].id ||
-            use.key.event.location.point.edgeValue().edgeOrdinal != 0 ||
-            use.key.event.location.point.edgeValue().to != call.normalTarget) {
-          continue;
-        }
-        ZC_EXPECT(use.key.event.operandOrdinal == 0);
-        ZC_EXPECT(use.key.subject == call.destination.resultType());
-        ++callMarkerUses;
-        if (use.decision.is<MarkerDecisionPositive>()) foundPositive = true;
-        if (use.decision.is<MarkerDecisionUnsatisfied>()) foundUnsatisfied = true;
-      }
     }
-    ZC_EXPECT(foundOperation);
-    ZC_EXPECT(foundCommit);
-    ZC_EXPECT(foundStorageDead);
-    ZC_EXPECT(callMarkerUses == 2);
-    ZC_EXPECT(foundPositive);
-    ZC_EXPECT(foundUnsatisfied);
-    zc::Maybe<const facts::InitializationFunction&> initialization;
-    for (const auto& candidate : ownershipInputs(session).initialization().functions()) {
-      if (candidate.owner == function.owner) initialization = candidate;
-    }
-    ZC_REQUIRE(initialization != zc::none);
-    ZC_IF_SOME(value, initialization) {
-      ZC_REQUIRE(value.facts.size() == 26);
-      bool foundMovedTemporary = false;
-      bool foundInitializedResult = false;
-      bool foundDeadTemporary = false;
-      bool foundReturnedResult = false;
-      for (const auto& fact : value.facts) {
-        if (fact.point.kind() == MirPointKind::AfterStatement &&
-            fact.point.afterStatementValue().block == function.blocks[1].id &&
-            fact.point.afterStatementValue().ordinal == 1 && fact.key.place.local() == temporary) {
-          ZC_EXPECT(fact.state == facts::InitializationState::uninitialized());
-          ZC_REQUIRE(fact.lossCauses.size() == 1);
-          ZC_EXPECT(fact.lossCauses[0].kind == facts::InitializationLossKind::Moved);
-          ZC_EXPECT(fact.lossCauses[0].event.location.point.kind() ==
-                    MirPointKind::BeforeStatement);
-          ZC_EXPECT(fact.lossCauses[0].event.location.point.beforeStatementValue().ordinal == 1);
-          foundMovedTemporary = true;
-        }
-        if (fact.point.kind() == MirPointKind::AfterStatement &&
-            fact.point.afterStatementValue().block == function.blocks[1].id &&
-            fact.point.afterStatementValue().ordinal == 1 && fact.key.place.local() == result) {
-          ZC_EXPECT(fact.state == facts::InitializationState::initialized());
-          ZC_EXPECT(fact.lossCauses.size() == 0);
-          foundInitializedResult = true;
-        }
-        if (fact.point.kind() == MirPointKind::AfterStatement &&
-            fact.point.afterStatementValue().block == function.blocks[1].id &&
-            fact.point.afterStatementValue().ordinal == 2 && fact.key.place.local() == temporary) {
-          ZC_EXPECT(fact.state == facts::InitializationState::dead());
-          ZC_REQUIRE(fact.lossCauses.size() == 1);
-          ZC_EXPECT(fact.lossCauses[0].kind == facts::InitializationLossKind::StorageEnded);
-          ZC_EXPECT(fact.lossCauses[0].event.location.point.kind() ==
-                    MirPointKind::BeforeStatement);
-          ZC_EXPECT(fact.lossCauses[0].event.location.point.beforeStatementValue().ordinal == 2);
-          foundDeadTemporary = true;
-        }
-        if (fact.point.kind() == MirPointKind::Exit &&
-            fact.point.exitValue().block == function.blocks[1].id &&
-            fact.key.place.local() == result) {
-          ZC_EXPECT(fact.state == facts::InitializationState::initialized());
-          ZC_EXPECT(fact.lossCauses.size() == 0);
-          foundReturnedResult = true;
-        }
-      }
-      ZC_EXPECT(foundMovedTemporary);
-      ZC_EXPECT(foundInitializedResult);
-      ZC_EXPECT(foundDeadTemporary);
-      ZC_EXPECT(foundReturnedResult);
+    for (const auto& use : functionOverlay.markerUses) {
+      if (use.key.event.location.point != callEdge) continue;
+      ZC_EXPECT(use.key.event.operandOrdinal == 0);
+      ZC_EXPECT(use.key.subject == call.destination.resultType());
+      ++callMarkerUses;
+      if (use.decision.is<MarkerDecisionPositive>()) foundPositive = true;
+      if (use.decision.is<MarkerDecisionUnsatisfied>()) foundUnsatisfied = true;
     }
   }
+  ZC_EXPECT(foundOperation);
+  ZC_EXPECT(foundCommit);
+  ZC_EXPECT(foundStorageDead);
+  ZC_EXPECT(callMarkerUses == 2);
+  ZC_EXPECT(foundPositive);
+  ZC_EXPECT(foundUnsatisfied);
+
+  zc::Maybe<const facts::InitializationFunction&> initialization;
+  for (const auto& candidate : ownershipInputs(session).initialization().functions()) {
+    if (candidate.owner == function.owner) initialization = candidate;
+  }
+  const auto& functionFacts = ZC_REQUIRE_NONNULL(initialization);
+  size_t expectedPoints = 1;
+  for (const auto& block : function.blocks) { expectedPoints += 2 * block.statements.size() + 2; }
+  ZC_REQUIRE(functionFacts.facts.size() == expectedPoints * 2);
+  bool foundInitializedResult = false;
+  bool foundDeinitializedTemporary = false;
+  bool foundDeadTemporary = false;
+  bool foundReturnedResult = false;
+  for (const auto& fact : functionFacts.facts) {
+    if (fact.key.place.local() == temporary) {
+      if (fact.point == MirPoint::afterStatement(cleanup.id, deinitializeOrdinal)) {
+        ZC_EXPECT(fact.state == facts::InitializationState::uninitialized());
+        ZC_REQUIRE(fact.lossCauses.size() == 1);
+        ZC_EXPECT(fact.lossCauses[0].kind == facts::InitializationLossKind::Deinitialized);
+        ZC_EXPECT(fact.lossCauses[0].event.location.point ==
+                  MirPoint::beforeStatement(cleanup.id, deinitializeOrdinal));
+        foundDeinitializedTemporary = true;
+      }
+      if (fact.point == MirPoint::afterStatement(cleanup.id, endStorageOrdinal)) {
+        ZC_EXPECT(fact.state == facts::InitializationState::dead());
+        ZC_REQUIRE(fact.lossCauses.size() == 1);
+        ZC_EXPECT(fact.lossCauses[0].kind == facts::InitializationLossKind::StorageEnded);
+        ZC_EXPECT(fact.lossCauses[0].event.location.point == endStoragePoint);
+        foundDeadTemporary = true;
+      }
+    }
+    if (fact.key.place.local() == result) {
+      if (fact.point == MirPoint::afterStatement(cleanup.id, copyOrdinal)) {
+        ZC_EXPECT(fact.state == facts::InitializationState::initialized());
+        ZC_EXPECT(fact.lossCauses.size() == 0);
+        foundInitializedResult = true;
+      }
+      if (fact.point == MirPoint::exit(returnBlock.id, MirExitKind::Return)) {
+        ZC_EXPECT(fact.state == facts::InitializationState::initialized());
+        ZC_EXPECT(fact.lossCauses.size() == 0);
+        foundReturnedResult = true;
+      }
+    }
+  }
+  ZC_EXPECT(foundInitializedResult);
+  ZC_EXPECT(foundDeinitializedTemporary);
+  ZC_EXPECT(foundDeadTemporary);
+  ZC_EXPECT(foundReturnedResult);
 }
 
 ZC_TEST("Ownership event overlay models scalar direct call argument sources") {
@@ -4271,189 +4376,102 @@ ZC_TEST("Ownership source failure ordering distinguishes unsafe boundaries on on
   ZC_EXPECT(!SourceFailureOrdering::equal(leftFailure, rightFailure));
 }
 
-ZC_TEST("Ownership event overlay projects unsafe scope boundaries from a scalar return") {
-  OwnershipPipelineFixture fixture("fn answer() -> i32 { return unsafe { 42 }; }"_zc);
+void expectUnsafeReturnScope(zc::StringPtr source, size_t precedingBindings,
+                             bool checkUnsafeAcknowledgement) {
+  OwnershipPipelineFixture fixture(source);
   const auto& builtMir = fixture.builtMir();
   ZC_REQUIRE(builtMir.functions().size() == 1);
   const auto& function = builtMir.functions()[0];
   ZC_REQUIRE(function.sourceScopes.size() == 2);
-  ZC_EXPECT(function.sourceScopes[1].id.ordinal() == 2);
-  ZC_IF_SOME(parent, function.sourceScopes[1].parent) { ZC_EXPECT(parent.ordinal() == 1); }
+  const auto& childScope = function.sourceScopes[1];
+  ZC_EXPECT(childScope.id.ordinal() == 2);
+  ZC_EXPECT(childScope.parent == function.sourceScopes[0].id);
   ZC_REQUIRE(function.blocks.size() == 1);
   const auto& block = function.blocks[0];
-  ZC_REQUIRE(block.statements.size() == 2);
-  ZC_EXPECT(block.statements[0].kind() == mir::MirStatementKind::UnsafeScopeBoundary);
-  ZC_EXPECT(block.statements[0].unsafeScopeBoundaryValue().kind ==
-            mir::MirUnsafeScopeBoundaryKind::Enter);
-  ZC_EXPECT(block.statements[0].unsafeScopeBoundaryValue().scope.ordinal() == 2);
-  ZC_EXPECT(block.statements[1].kind() == mir::MirStatementKind::UnsafeScopeBoundary);
-  ZC_EXPECT(block.statements[1].unsafeScopeBoundaryValue().kind ==
-            mir::MirUnsafeScopeBoundaryKind::Exit);
-  ZC_EXPECT(block.statements[1].unsafeScopeBoundaryValue().scope.ordinal() == 2);
+  ZC_REQUIRE(block.statements.size() == 2 * precedingBindings + 4);
+  for (size_t binding = 0; binding < precedingBindings; ++binding) {
+    ZC_EXPECT(block.statements[2 * binding].kind() == mir::MirStatementKind::StorageLive);
+    ZC_EXPECT(block.statements[2 * binding + 1].kind() == mir::MirStatementKind::Assign);
+  }
+
+  zc::Maybe<uint32_t> enter;
+  zc::Maybe<uint32_t> exit;
+  for (uint32_t index = 0; index < block.statements.size(); ++index) {
+    const auto& statement = block.statements[index];
+    if (statement.kind() != mir::MirStatementKind::UnsafeScopeBoundary) continue;
+    const auto& boundary = statement.unsafeScopeBoundaryValue();
+    ZC_EXPECT(boundary.scope == childScope.id);
+    if (boundary.kind == mir::MirUnsafeScopeBoundaryKind::Enter) {
+      ZC_REQUIRE(enter == zc::none);
+      enter = index;
+    } else {
+      ZC_EXPECT(boundary.kind == mir::MirUnsafeScopeBoundaryKind::Exit);
+      ZC_REQUIRE(exit == zc::none);
+      exit = index;
+    }
+  }
+  const auto enterOrdinal = ZC_REQUIRE_NONNULL(enter);
+  const auto exitOrdinal = ZC_REQUIRE_NONNULL(exit);
+  ZC_REQUIRE(enterOrdinal == 2 * precedingBindings);
+  ZC_REQUIRE(exitOrdinal == enterOrdinal + 3);
+  const auto& storage = block.statements[enterOrdinal + 1];
+  const auto& initialize = block.statements[enterOrdinal + 2];
+  ZC_REQUIRE(storage.kind() == mir::MirStatementKind::StorageLive);
+  ZC_REQUIRE(initialize.kind() == mir::MirStatementKind::Assign);
+  ZC_EXPECT(initialize.assignmentValue().destination.local() == storage.storageLocal());
+  ZC_REQUIRE(block.terminator.kind() == mir::MirTerminatorKind::Return);
+  const auto& returned = ZC_REQUIRE_NONNULL(block.terminator.returnValue().value);
+  ZC_REQUIRE(returned.kind() == mir::MirOperandKind::Copy);
+  ZC_EXPECT(returned.place().local() == storage.storageLocal());
 
   auto candidateResult = buildOverlay(fixture);
   ZC_REQUIRE(candidateResult.isVerified());
   auto candidate = zc::mv(candidateResult).takeVerified();
   ZC_REQUIRE(candidate.functions.size() == 1);
-  const auto& overlayFunction = candidate.functions[0];
+  const auto enterPoint = MirPoint::beforeStatement(block.id, enterOrdinal);
+  const auto exitPoint = MirPoint::beforeStatement(block.id, exitOrdinal);
   bool foundEnter = false;
   bool foundExit = false;
   bool foundUnsafeAcknowledgement = false;
-  for (const auto& slot : overlayFunction.slots) {
-    if (slot.key.location.point.kind() != MirPointKind::BeforeStatement) continue;
-    if (slot.key.location.point.beforeStatementValue().block != block.id) continue;
-    const auto ordinal = slot.key.location.point.beforeStatementValue().ordinal;
-    if (ordinal == 0) {
-      ZC_EXPECT(slot.stage == EventStage::Effect);
-      bool hasOperation = false;
-      bool hasUnsafeAcknowledgement = false;
-      for (const auto role : slot.roles) {
-        if (role == EventRole::Operation) hasOperation = true;
-        if (role == EventRole::UnsafeAcknowledgement) hasUnsafeAcknowledgement = true;
-      }
-      ZC_EXPECT(hasOperation);
-      ZC_EXPECT(hasUnsafeAcknowledgement);
-      foundEnter = true;
-      foundUnsafeAcknowledgement = foundUnsafeAcknowledgement || hasUnsafeAcknowledgement;
+  for (const auto& slot : candidate.functions[0].slots) {
+    const auto& point = slot.key.location.point;
+    if (point != enterPoint && point != exitPoint) continue;
+    ZC_EXPECT(slot.stage == EventStage::Effect);
+    bool hasOperation = false;
+    bool hasUnsafeAcknowledgement = false;
+    for (const auto role : slot.roles) {
+      if (role == EventRole::Operation) hasOperation = true;
+      if (role == EventRole::UnsafeAcknowledgement) hasUnsafeAcknowledgement = true;
     }
-    if (ordinal == 1) {
-      ZC_EXPECT(slot.stage == EventStage::Effect);
-      bool hasOperation = false;
-      for (const auto role : slot.roles) {
-        if (role == EventRole::Operation) hasOperation = true;
-      }
-      ZC_EXPECT(hasOperation);
+    ZC_EXPECT(hasOperation);
+    if (point == enterPoint) {
+      foundEnter = true;
+      foundUnsafeAcknowledgement = hasUnsafeAcknowledgement;
+    } else {
       foundExit = true;
     }
   }
   ZC_EXPECT(foundEnter);
   ZC_EXPECT(foundExit);
-  ZC_EXPECT(foundUnsafeAcknowledgement);
+  if (checkUnsafeAcknowledgement) { ZC_EXPECT(foundUnsafeAcknowledgement); }
 
   auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
   ZC_REQUIRE(verifiedResult.isVerified());
+}
+
+ZC_TEST("Ownership event overlay projects unsafe scope boundaries from a scalar return") {
+  expectUnsafeReturnScope("fn answer() -> i32 { return unsafe { 42 }; }"_zc, 0, true);
 }
 
 ZC_TEST("Ownership event overlay projects unsafe scope boundaries from a sequential return") {
-  OwnershipPipelineFixture fixture(
-      "fn answer() -> i32 { let source = 42; let dest = source; return unsafe { dest }; }"_zc);
-  const auto& builtMir = fixture.builtMir();
-  ZC_REQUIRE(builtMir.functions().size() == 1);
-  const auto& function = builtMir.functions()[0];
-  ZC_REQUIRE(function.sourceScopes.size() == 2);
-  ZC_EXPECT(function.sourceScopes[1].id.ordinal() == 2);
-  ZC_IF_SOME(parent, function.sourceScopes[1].parent) { ZC_EXPECT(parent.ordinal() == 1); }
-  ZC_REQUIRE(function.blocks.size() == 1);
-  const auto& block = function.blocks[0];
-  ZC_REQUIRE(block.statements.size() == 6);
-  ZC_EXPECT(block.statements[0].kind() == mir::MirStatementKind::StorageLive);
-  ZC_EXPECT(block.statements[1].kind() == mir::MirStatementKind::Assign);
-  ZC_EXPECT(block.statements[2].kind() == mir::MirStatementKind::StorageLive);
-  ZC_EXPECT(block.statements[3].kind() == mir::MirStatementKind::Assign);
-  ZC_EXPECT(block.statements[4].kind() == mir::MirStatementKind::UnsafeScopeBoundary);
-  ZC_EXPECT(block.statements[4].unsafeScopeBoundaryValue().kind ==
-            mir::MirUnsafeScopeBoundaryKind::Enter);
-  ZC_EXPECT(block.statements[4].unsafeScopeBoundaryValue().scope.ordinal() == 2);
-  ZC_EXPECT(block.statements[5].kind() == mir::MirStatementKind::UnsafeScopeBoundary);
-  ZC_EXPECT(block.statements[5].unsafeScopeBoundaryValue().kind ==
-            mir::MirUnsafeScopeBoundaryKind::Exit);
-  ZC_EXPECT(block.statements[5].unsafeScopeBoundaryValue().scope.ordinal() == 2);
-
-  auto candidateResult = buildOverlay(fixture);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  const auto& overlayFunction = candidate.functions[0];
-  bool foundEnter = false;
-  bool foundExit = false;
-  for (const auto& slot : overlayFunction.slots) {
-    if (slot.key.location.point.kind() != MirPointKind::BeforeStatement) continue;
-    if (slot.key.location.point.beforeStatementValue().block != block.id) continue;
-    const auto ordinal = slot.key.location.point.beforeStatementValue().ordinal;
-    if (ordinal == 4) {
-      ZC_EXPECT(slot.stage == EventStage::Effect);
-      bool hasOperation = false;
-      for (const auto role : slot.roles) {
-        if (role == EventRole::Operation) hasOperation = true;
-      }
-      ZC_EXPECT(hasOperation);
-      foundEnter = true;
-    }
-    if (ordinal == 5) {
-      ZC_EXPECT(slot.stage == EventStage::Effect);
-      bool hasOperation = false;
-      for (const auto role : slot.roles) {
-        if (role == EventRole::Operation) hasOperation = true;
-      }
-      ZC_EXPECT(hasOperation);
-      foundExit = true;
-    }
-  }
-  ZC_EXPECT(foundEnter);
-  ZC_EXPECT(foundExit);
-
-  auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
-  ZC_REQUIRE(verifiedResult.isVerified());
+  expectUnsafeReturnScope(
+      "fn answer() -> i32 { let source = 42; let dest = source; return unsafe { dest }; }"_zc, 2,
+      false);
 }
 
 ZC_TEST("Ownership event overlay projects unsafe scope boundaries from a local return") {
-  OwnershipPipelineFixture fixture(
-      "fn answer() -> i32 { let local = 42; return unsafe { local }; }"_zc);
-  const auto& builtMir = fixture.builtMir();
-  ZC_REQUIRE(builtMir.functions().size() == 1);
-  const auto& function = builtMir.functions()[0];
-  ZC_REQUIRE(function.sourceScopes.size() == 2);
-  ZC_EXPECT(function.sourceScopes[1].id.ordinal() == 2);
-  ZC_IF_SOME(parent, function.sourceScopes[1].parent) { ZC_EXPECT(parent.ordinal() == 1); }
-  ZC_REQUIRE(function.blocks.size() == 1);
-  const auto& block = function.blocks[0];
-  ZC_REQUIRE(block.statements.size() == 4);
-  ZC_EXPECT(block.statements[0].kind() == mir::MirStatementKind::StorageLive);
-  ZC_EXPECT(block.statements[1].kind() == mir::MirStatementKind::Assign);
-  ZC_EXPECT(block.statements[2].kind() == mir::MirStatementKind::UnsafeScopeBoundary);
-  ZC_EXPECT(block.statements[2].unsafeScopeBoundaryValue().kind ==
-            mir::MirUnsafeScopeBoundaryKind::Enter);
-  ZC_EXPECT(block.statements[2].unsafeScopeBoundaryValue().scope.ordinal() == 2);
-  ZC_EXPECT(block.statements[3].kind() == mir::MirStatementKind::UnsafeScopeBoundary);
-  ZC_EXPECT(block.statements[3].unsafeScopeBoundaryValue().kind ==
-            mir::MirUnsafeScopeBoundaryKind::Exit);
-  ZC_EXPECT(block.statements[3].unsafeScopeBoundaryValue().scope.ordinal() == 2);
-
-  auto candidateResult = buildOverlay(fixture);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  const auto& overlayFunction = candidate.functions[0];
-  bool foundEnter = false;
-  bool foundExit = false;
-  for (const auto& slot : overlayFunction.slots) {
-    if (slot.key.location.point.kind() != MirPointKind::BeforeStatement) continue;
-    if (slot.key.location.point.beforeStatementValue().block != block.id) continue;
-    const auto ordinal = slot.key.location.point.beforeStatementValue().ordinal;
-    if (ordinal == 2) {
-      ZC_EXPECT(slot.stage == EventStage::Effect);
-      bool hasOperation = false;
-      for (const auto role : slot.roles) {
-        if (role == EventRole::Operation) hasOperation = true;
-      }
-      ZC_EXPECT(hasOperation);
-      foundEnter = true;
-    }
-    if (ordinal == 3) {
-      ZC_EXPECT(slot.stage == EventStage::Effect);
-      bool hasOperation = false;
-      for (const auto role : slot.roles) {
-        if (role == EventRole::Operation) hasOperation = true;
-      }
-      ZC_EXPECT(hasOperation);
-      foundExit = true;
-    }
-  }
-  ZC_EXPECT(foundEnter);
-  ZC_EXPECT(foundExit);
-
-  auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
-  ZC_REQUIRE(verifiedResult.isVerified());
+  expectUnsafeReturnScope("fn answer() -> i32 { let local = 42; return unsafe { local }; }"_zc, 1,
+                          false);
 }
 
 ZC_TEST("Source suppression rule 3 suppresses UseAfterMove at the second-consumption event") {

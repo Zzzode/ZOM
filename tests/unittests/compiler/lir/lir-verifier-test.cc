@@ -274,18 +274,16 @@ ZC_TEST("LIR structural verifier accepts an offset-zero receiver load-field call
   ZC_EXPECT(LirStructuralVerifier::verify(module) == zc::none);
 }
 
-ZC_TEST("LIR structural verifier rejects a non-offset-zero load field") {
+ZC_TEST("LIR structural verifier admits a load field at the ABI byte displacement") {
   Module module = fieldReadModule(ValueType::pointer(0), carrier(IntegerBitWidth::Bit32), 1, 4);
-  auto finding = LirStructuralVerifier::verify(module);
-  ZC_REQUIRE(finding != zc::none);
-  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+  ZC_EXPECT(LirStructuralVerifier::verify(module) == zc::none);
 }
 
-ZC_TEST("LIR structural verifier rejects a load field whose destination is a pointer") {
+ZC_TEST("LIR structural verifier accepts pointer loads and still checks the return carrier") {
   Module module = fieldReadModule(ValueType::pointer(0), ValueType::pointer(0), 1, 0);
   auto finding = LirStructuralVerifier::verify(module);
   ZC_REQUIRE(finding != zc::none);
-  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::ReturnCarrierMismatch);
 }
 
 ZC_TEST("LIR structural verifier rejects a load field through a non-pointer base") {

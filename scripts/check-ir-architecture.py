@@ -47,6 +47,9 @@ IR_SOURCE_TABLE = IR_ROOT / "source-file-table.h"
 LIR_HEADER = Path("compiler/lir/lir-module.h")
 MIR_HEADER = MIR_ROOT / "built-mir.h"
 MIR_SOURCE = MIR_ROOT / "built-mir.cc"
+MIR_FUNCTION_BUILDER = MIR_ROOT / "build/recursive-mir-builder.cc"
+LIR_LOWERING_HEADER = Path("compiler/lir/mir-to-lir.h")
+LIR_LOWERING_SOURCE = LIR_LOWERING_HEADER.with_suffix(".cc")
 MIR_CMAKE = MIR_ROOT / "CMakeLists.txt"
 MONO_CMAKE = Path("compiler/mono/CMakeLists.txt")
 COMPILER_CMAKE = Path("compiler/CMakeLists.txt")
@@ -354,6 +357,30 @@ def check_ir_storage(files: dict[Path, str], errors: list[str]) -> None:
             errors.append(f"{path}: an IR node embeds a canonical source key")
 
 
+def check_compositional_lowering(files: dict[Path, str], errors: list[str]) -> None:
+    builder = files.get(MIR_FUNCTION_BUILDER, "")
+    publication = files.get(MIR_SOURCE, "")
+    if "buildRecursiveFunction(hirModule, declaration" not in publication:
+        errors.append(f"{MIR_SOURCE}: Built MIR must invoke the recursive function builder")
+    for marker in ("FunctionBuilder::statement(", "FunctionBuilder::into("):
+        if marker not in builder:
+            errors.append(f"{MIR_FUNCTION_BUILDER}: missing construct lowering {marker}")
+    for path, source in files.items():
+        if path.suffix not in {".h", ".cc"} or MIR_ROOT not in path.parents:
+            continue
+        if "kStrategyTable" in source or path.name in {"mir-builder.cc", "mir-builder.h"}:
+            errors.append(f"{path}: whole-function MIR strategies are forbidden")
+
+    public_entries = re.findall(
+        r"\bstatic\s+\w+\s+(lower\w+)\s*\(", files.get(LIR_LOWERING_HEADER, "")
+    )
+    definitions = re.findall(
+        r"\bMirToLirLowering::(lower\w+)\s*\(", files.get(LIR_LOWERING_SOURCE, "")
+    )
+    if public_entries != ["lowerModule"] or definitions != ["lowerModule"]:
+        errors.append(f"{LIR_LOWERING_HEADER}: LIR must have one public lowering entry, lowerModule")
+
+
 def check_built_mir(files: dict[Path, str], errors: list[str]) -> None:
     header = files.get(MIR_HEADER, "")
     source = files.get(MIR_SOURCE, "")
@@ -455,6 +482,7 @@ def analyze(files: dict[Path, str]) -> list[str]:
     check_canonical_mir_domain(files, errors)
     check_target_registry(files, errors)
     check_built_mir(files, errors)
+    check_compositional_lowering(files, errors)
     check_ir_storage(files, errors)
     check_failure_contract(files, errors)
     check_wiring(files, errors)
@@ -536,6 +564,20 @@ def run_self_test() -> int:
             files, Path("docs/design/architecture.md"), "\nBuilt MIR v" + "7\n"
         ),
         "versioned MIR symbol is forbidden",
+    )
+    failures += expect_rejection(
+        baseline,
+        "whole-function MIR strategy restored",
+        lambda files: append_source(files, MIR_FUNCTION_BUILDER, "\nvoid* kStrategyTable;\n"),
+        "whole-function MIR strategies are forbidden",
+    )
+    failures += expect_rejection(
+        baseline,
+        "secondary LIR entry point",
+        lambda files: append_source(
+            files, LIR_LOWERING_SOURCE, "\nResult MirToLirLowering::lowerOnlyLoops() {}\n"
+        ),
+        "LIR must have one public lowering entry",
     )
     failures += expect_rejection(
         baseline,

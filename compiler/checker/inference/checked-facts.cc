@@ -168,9 +168,6 @@ public:
         case CheckedFactGroup::Call:
           encoded = encodeCall(encoder, nodeKey, node);
           break;
-        case CheckedFactGroup::CompoundAssignment:
-          encoded = encodeCompoundAssignment(encoder, nodeKey, node);
-          break;
         case CheckedFactGroup::Member:
           encoded = encodeMember(encoder, nodeKey, node);
           break;
@@ -180,9 +177,6 @@ public:
         case CheckedFactGroup::Pattern:
           encoded = encodePatternMapFact(encoder, nodeKey, node);
           break;
-        case CheckedFactGroup::ObservedOperation:
-          encoded = encodeObservedOperation(encoder, nodeKey, node);
-          break;
         case CheckedFactGroup::MarkerObligation:
           encoded = encodeMarkerObligation(encoder, nodeKey, node);
           break;
@@ -191,12 +185,6 @@ public:
           break;
         case CheckedFactGroup::UnsafeOperation:
           encoded = encodeUnsafeOperation(encoder, nodeKey, node);
-          break;
-        case CheckedFactGroup::Projection:
-          encoded = encodeProjection(encoder, nodeKey, node);
-          break;
-        case CheckedFactGroup::Obligation:
-          encoded = encodeObligation(encoder, nodeKey, node);
           break;
         case CheckedFactGroup::ErrorUnionShape:
           encoded = encodeErrorUnionShape(encoder, nodeKey, node);
@@ -831,11 +819,6 @@ private:
     return true;
   }
 
-  bool encodeProjectionKey(identity::CanonicalEncoder& encoder, const ProjectionKey& key) const {
-    return encodeType(encoder, key.subject) && encodeInterface(encoder, key.interface) &&
-           encodeDefinition(encoder, key.associated);
-  }
-
   bool encodeMarkerEvidence(identity::CanonicalEncoder& encoder,
                             const MarkerEvidence& evidence) const {
     const auto& value = evidence.variant();
@@ -1008,7 +991,7 @@ private:
     ZC_IF_SOME(entry, candidate.casts.entryFor(node)) {
       const auto& fact = entry.value;
       if (!enumInRange(fact.mode, CastMode::Guaranteed, CastMode::ForcedChecked) ||
-          !enumInRange(fact.kind, CastKind::IntegerWiden, CastKind::RawPointerReinterpret) ||
+          !enumInRange(fact.kind, CastKind::IntegerWiden, CastKind::FloatToIntegerSaturating) ||
           !enumInRange(fact.unsafeRequirement, UnsafeRequirement::None,
                        UnsafeRequirement::RawPointerBoundary)) {
         return false;
@@ -1046,27 +1029,6 @@ private:
       encodeNode(encoder, key);
       if (!encodeCallEnvelope(encoder, entry.value.invocation)) return false;
       entry.value.sourceSpan.encode(encoder);
-      return true;
-    }
-    return false;
-  }
-
-  bool encodeCompoundAssignment(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
-                                ast::NodeId node) const {
-    ZC_IF_SOME(entry, candidate.compoundAssignments.entryFor(node)) {
-      const auto& fact = entry.value;
-      if (!enumInRange(fact.operation, CompoundAssignmentOperation::AddAssign,
-                       CompoundAssignmentOperation::NullCoalesceAssign)) {
-        return false;
-      }
-      encodeNode(encoder, key);
-      if (!encodeNode(encoder, fact.placeNode)) return false;
-      encoder.encodeUint8(static_cast<uint8_t>(fact.operation));
-      if (!encodeCallEnvelope(encoder, fact.invocation) ||
-          !encodeOptionalCoercion(encoder, fact.writebackAdjustment)) {
-        return false;
-      }
-      fact.sourceSpan.encode(encoder);
       return true;
     }
     return false;
@@ -1141,22 +1103,6 @@ private:
     return false;
   }
 
-  bool encodeObservedOperation(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
-                               ast::NodeId node) const {
-    ZC_IF_SOME(entry, candidate.observedOperations.entryFor(node)) {
-      const auto& fact = entry.value;
-      if (!enumInRange(fact.operation, ObservedOperation::Raise, ObservedOperation::Suspend)) {
-        return false;
-      }
-      encodeNode(encoder, key);
-      encoder.encodeUint8(static_cast<uint8_t>(fact.operation));
-      if (!encodeOptionalType(encoder, fact.raisedType)) return false;
-      fact.sourceSpan.encode(encoder);
-      return true;
-    }
-    return false;
-  }
-
   bool encodeMarkerObligation(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
                               ast::NodeId node) const {
     ZC_IF_SOME(entry, candidate.markerObligations.entryFor(node)) {
@@ -1224,49 +1170,6 @@ private:
       }
       encoder.encodeBool(fact.acknowledged);
       return true;
-    }
-    return false;
-  }
-
-  bool encodeProjection(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
-                        ast::NodeId node) const {
-    ZC_IF_SOME(entry, candidate.projections.entryFor(node)) {
-      const auto& fact = entry.value;
-      encodeNode(encoder, key);
-      return encodeProjectionKey(encoder, fact.key) && encodeType(encoder, fact.result) &&
-             encodeImpl(encoder, fact.impl) && encodeWitnessRecord(encoder, fact.witnesses);
-    }
-    return false;
-  }
-
-  bool encodeObligation(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
-                        ast::NodeId node) const {
-    ZC_IF_SOME(entry, candidate.obligations.entryFor(node)) {
-      const auto& fact = entry.value;
-      encodeNode(encoder, key);
-      if (!encodeType(encoder, fact.subject) || !encodeInterface(encoder, fact.interface)) {
-        return false;
-      }
-      const auto& resolution = fact.resolution.variant();
-      if (resolution.is<NoImplResolution>()) {
-        encoder.encodeUint8(0x01);
-        return true;
-      }
-      if (resolution.is<UniqueImplResolution>()) {
-        const auto& unique = resolution.get<UniqueImplResolution>();
-        encoder.encodeUint8(0x02);
-        return encodeImpl(encoder, unique.impl) &&
-               encodeSubstitutionRecord(encoder, unique.substitutions) &&
-               encodeWitnessRecord(encoder, unique.witnesses);
-      }
-      if (!resolution.is<AmbiguousImplResolution>()) return false;
-      const auto& ambiguous = resolution.get<AmbiguousImplResolution>();
-      encoder.encodeUint8(0x03);
-      return encodeSortedUnique(
-          encoder, ambiguous.candidates,
-          [&](identity::CanonicalEncoder& item, identity::ImplId implementation) {
-            return encodeImpl(item, implementation);
-          });
     }
     return false;
   }
@@ -1442,26 +1345,18 @@ bool hasNodeFact(const CheckedFactsCandidate& candidate, CheckedFactGroup group,
       return candidate.casts.indexOf(node) != zc::none;
     case CheckedFactGroup::Call:
       return candidate.calls.indexOf(node) != zc::none;
-    case CheckedFactGroup::CompoundAssignment:
-      return candidate.compoundAssignments.indexOf(node) != zc::none;
     case CheckedFactGroup::Member:
       return candidate.members.indexOf(node) != zc::none;
     case CheckedFactGroup::Index:
       return candidate.indexes.indexOf(node) != zc::none;
     case CheckedFactGroup::Pattern:
       return candidate.patterns.indexOf(node) != zc::none;
-    case CheckedFactGroup::ObservedOperation:
-      return candidate.observedOperations.indexOf(node) != zc::none;
     case CheckedFactGroup::MarkerObligation:
       return candidate.markerObligations.indexOf(node) != zc::none;
     case CheckedFactGroup::Exhaustiveness:
       return candidate.exhaustiveness.indexOf(node) != zc::none;
     case CheckedFactGroup::UnsafeOperation:
       return candidate.unsafeOperations.indexOf(node) != zc::none;
-    case CheckedFactGroup::Projection:
-      return candidate.projections.indexOf(node) != zc::none;
-    case CheckedFactGroup::Obligation:
-      return candidate.obligations.indexOf(node) != zc::none;
     case CheckedFactGroup::ErrorUnionShape:
       return candidate.errorUnionShapes.indexOf(node) != zc::none;
     case CheckedFactGroup::ErrorOperator:
@@ -1827,21 +1722,15 @@ bool validateEmbeddedKeys(const CheckedFactsCandidate& candidate) {
          embeddedNodesMatch(candidate.aggregates, [](const auto& fact) { return fact.node; }) &&
          embeddedNodesMatch(candidate.casts, [](const auto& fact) { return fact.node; }) &&
          embeddedNodesMatch(candidate.calls, [](const auto& fact) { return fact.node; }) &&
-         embeddedNodesMatch(candidate.compoundAssignments,
-                            [](const auto& fact) { return fact.node; }) &&
          embeddedNodesMatch(candidate.places, [](const auto& fact) { return fact.node; }) &&
          embeddedNodesMatch(candidate.members, [](const auto& fact) { return fact.node; }) &&
          embeddedNodesMatch(candidate.indexes, [](const auto& fact) { return fact.node; }) &&
          embeddedNodesMatch(candidate.patterns, [](const auto& fact) { return fact.node; }) &&
-         embeddedNodesMatch(candidate.observedOperations,
-                            [](const auto& fact) { return fact.node; }) &&
          embeddedNodesMatch(candidate.markerObligations,
                             [](const auto& fact) { return fact.node; }) &&
          embeddedNodesMatch(candidate.exhaustiveness, [](const auto& fact) { return fact.node; }) &&
          embeddedNodesMatch(candidate.unsafeOperations,
                             [](const auto& fact) { return fact.operationNode; }) &&
-         embeddedNodesMatch(candidate.projections, [](const auto& fact) { return fact.node; }) &&
-         embeddedNodesMatch(candidate.obligations, [](const auto& fact) { return fact.node; }) &&
          embeddedNodesMatch(candidate.errorUnionShapes,
                             [](const auto& fact) { return fact.node; }) &&
          embeddedNodesMatch(candidate.errorOperators, [](const auto& fact) { return fact.node; }) &&
@@ -1867,14 +1756,6 @@ bool validateCrossFactRules(const CheckedFactsCandidate& candidate) {
         }
       }
       if (!matched) return false;
-    }
-  }
-  for (const auto& entry : candidate.compoundAssignments.entries()) {
-    const auto& fact = entry.value;
-    if (candidate.calls.indexOf(entry.key) != zc::none || fact.invocation.receiver == zc::none ||
-        fact.invocation.receiverMode == zc::none ||
-        fact.invocation.receiverAdjustment == zc::none || fact.invocation.arguments.size() != 1) {
-      return false;
     }
   }
   for (const auto& entry : candidate.errorOperators.entries()) {
@@ -2011,16 +1892,12 @@ bool CheckedFactsCanonicalCodec::recordsMatch(const CheckedFactsCandidate& candi
   ZOM_MATCH_NODE_RECORDS(coercions, Coercion)
   ZOM_MATCH_NODE_RECORDS(casts, Cast)
   ZOM_MATCH_NODE_RECORDS(calls, Call)
-  ZOM_MATCH_NODE_RECORDS(compoundAssignments, CompoundAssignment)
   ZOM_MATCH_NODE_RECORDS(members, Member)
   ZOM_MATCH_NODE_RECORDS(indexes, Index)
   ZOM_MATCH_NODE_RECORDS(patterns, Pattern)
-  ZOM_MATCH_NODE_RECORDS(observedOperations, ObservedOperation)
   ZOM_MATCH_NODE_RECORDS(markerObligations, MarkerObligation)
   ZOM_MATCH_NODE_RECORDS(exhaustiveness, Exhaustiveness)
   ZOM_MATCH_NODE_RECORDS(unsafeOperations, UnsafeOperation)
-  ZOM_MATCH_NODE_RECORDS(projections, Projection)
-  ZOM_MATCH_NODE_RECORDS(obligations, Obligation)
   ZOM_MATCH_NODE_RECORDS(errorUnionShapes, ErrorUnionShape)
   ZOM_MATCH_NODE_RECORDS(errorOperators, ErrorOperator)
   ZOM_MATCH_NODE_RECORDS(taskSpawns, Spawn)
@@ -2173,16 +2050,12 @@ bool CheckedFactsCanonicalCodec::writeCanonicalRecords(CheckedFactsCandidate& ca
   ZOM_WRITE_NODE_RECORDS(coercions, Coercion)
   ZOM_WRITE_NODE_RECORDS(casts, Cast)
   ZOM_WRITE_NODE_RECORDS(calls, Call)
-  ZOM_WRITE_NODE_RECORDS(compoundAssignments, CompoundAssignment)
   ZOM_WRITE_NODE_RECORDS(members, Member)
   ZOM_WRITE_NODE_RECORDS(indexes, Index)
   ZOM_WRITE_NODE_RECORDS(patterns, Pattern)
-  ZOM_WRITE_NODE_RECORDS(observedOperations, ObservedOperation)
   ZOM_WRITE_NODE_RECORDS(markerObligations, MarkerObligation)
   ZOM_WRITE_NODE_RECORDS(exhaustiveness, Exhaustiveness)
   ZOM_WRITE_NODE_RECORDS(unsafeOperations, UnsafeOperation)
-  ZOM_WRITE_NODE_RECORDS(projections, Projection)
-  ZOM_WRITE_NODE_RECORDS(obligations, Obligation)
   ZOM_WRITE_NODE_RECORDS(errorUnionShapes, ErrorUnionShape)
   ZOM_WRITE_NODE_RECORDS(errorOperators, ErrorOperator)
   ZOM_WRITE_NODE_RECORDS(taskSpawns, Spawn)
@@ -2225,17 +2098,13 @@ bool CheckedFactsCanonicalCodec::writeCanonicalRecords(CheckedFactsCandidate& ca
   ZOM_SORT_RECORDS(coercions)
   ZOM_SORT_RECORDS(casts)
   ZOM_SORT_RECORDS(calls)
-  ZOM_SORT_RECORDS(compoundAssignments)
   ZOM_SORT_RECORDS(members)
   ZOM_SORT_RECORDS(indexes)
   ZOM_SORT_RECORDS(patterns)
-  ZOM_SORT_RECORDS(observedOperations)
   ZOM_SORT_RECORDS(captures)
   ZOM_SORT_RECORDS(markerObligations)
   ZOM_SORT_RECORDS(exhaustiveness)
   ZOM_SORT_RECORDS(unsafeOperations)
-  ZOM_SORT_RECORDS(projections)
-  ZOM_SORT_RECORDS(obligations)
   ZOM_SORT_RECORDS(errorUnionShapes)
   ZOM_SORT_RECORDS(errorOperators)
   ZOM_SORT_RECORDS(taskSpawns)
@@ -2287,32 +2156,37 @@ zc::Maybe<CheckedFactsRevision> CheckedFactsRevision::computeFramed(
   encoder.encodeDigest(importedSignatureViewRevision);
   encoder.encodeDigest(coherenceViewRevision);
   semanticOptions.encode(encoder);
-  if (!encodeSortedRecords(encoder, groups.substitutions) ||
-      !encodeSortedRecords(encoder, groups.witnesses) ||
-      !encodeSortedRecords(encoder, groups.nodeTypes) ||
-      !encodeSortedRecords(encoder, groups.definitionTypes) ||
-      !encodeSortedRecords(encoder, groups.literals) ||
-      !encodeSortedRecords(encoder, groups.constants) ||
-      !encodeSortedRecords(encoder, groups.aggregates) ||
-      !encodeSortedRecords(encoder, groups.places) ||
-      !encodeSortedRecords(encoder, groups.coercions) ||
-      !encodeSortedRecords(encoder, groups.casts) || !encodeSortedRecords(encoder, groups.calls) ||
-      !encodeSortedRecords(encoder, groups.compoundAssignments) ||
-      !encodeSortedRecords(encoder, groups.members) ||
-      !encodeSortedRecords(encoder, groups.indexes) ||
-      !encodeSortedRecords(encoder, groups.patterns) ||
-      !encodeSortedRecords(encoder, groups.observedOperations) ||
-      !encodeSortedRecords(encoder, groups.captures) ||
-      !encodeSortedRecords(encoder, groups.markerObligations) ||
-      !encodeSortedRecords(encoder, groups.exhaustiveness) ||
-      !encodeSortedRecords(encoder, groups.unsafeOperations) ||
-      !encodeSortedRecords(encoder, groups.projections) ||
-      !encodeSortedRecords(encoder, groups.obligations) ||
-      !encodeSortedRecords(encoder, groups.errorUnionShapes) ||
-      !encodeSortedRecords(encoder, groups.errorOperators) ||
-      !encodeSortedRecords(encoder, groups.taskSpawns) ||
-      !encodeSortedRecords(encoder, groups.taskJoins)) {
-    return zc::none;
+  // Keep the canonical position of each retired record group.
+  const zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> frame[] = {
+      groups.substitutions,
+      groups.witnesses,
+      groups.nodeTypes,
+      groups.definitionTypes,
+      groups.literals,
+      groups.constants,
+      groups.aggregates,
+      groups.places,
+      groups.coercions,
+      groups.casts,
+      groups.calls,
+      {},  // Reserved compoundAssignments sequence.
+      groups.members,
+      groups.indexes,
+      groups.patterns,
+      {},  // Reserved observedOperations sequence.
+      groups.captures,
+      groups.markerObligations,
+      groups.exhaustiveness,
+      groups.unsafeOperations,
+      {},  // Reserved projections sequence.
+      {},  // Reserved obligations sequence.
+      groups.errorUnionShapes,
+      groups.errorOperators,
+      groups.taskSpawns,
+      groups.taskJoins,
+  };
+  for (const auto records : frame) {
+    if (!encodeSortedRecords(encoder, records)) return zc::none;
   }
   ZC_IF_SOME(digest, identity::sha256(encoder.finish().asPtr())) {
     return CheckedFactsRevision(digest);
@@ -2343,17 +2217,13 @@ struct VerifiedCheckedFacts::Impl final {
         coercions(zc::mv(candidate.coercions)),
         casts(zc::mv(candidate.casts)),
         calls(zc::mv(candidate.calls)),
-        compoundAssignments(zc::mv(candidate.compoundAssignments)),
         members(zc::mv(candidate.members)),
         indexes(zc::mv(candidate.indexes)),
         patterns(zc::mv(candidate.patterns)),
-        observedOperations(zc::mv(candidate.observedOperations)),
         captures(zc::mv(candidate.captures)),
         markerObligations(zc::mv(candidate.markerObligations)),
         exhaustiveness(zc::mv(candidate.exhaustiveness)),
         unsafeOperations(zc::mv(candidate.unsafeOperations)),
-        projections(zc::mv(candidate.projections)),
-        obligations(zc::mv(candidate.obligations)),
         errorUnionShapes(zc::mv(candidate.errorUnionShapes)),
         errorOperators(zc::mv(candidate.errorOperators)),
         taskSpawns(zc::mv(candidate.taskSpawns)),
@@ -2381,17 +2251,13 @@ struct VerifiedCheckedFacts::Impl final {
   CoercionFactMap coercions;
   CastFactMap casts;
   CallFactMap calls;
-  CompoundAssignmentFactMap compoundAssignments;
   MemberFactMap members;
   IndexFactMap indexes;
   PatternFactMap patterns;
-  ObservedOperationFactMap observedOperations;
   CaptureFactMap captures;
   MarkerObligationFactMap markerObligations;
   ExhaustivenessFactMap exhaustiveness;
   UnsafeOperationFactMap unsafeOperations;
-  ProjectionFactMap projections;
-  ObligationFactMap obligations;
   ErrorUnionShapeFactMap errorUnionShapes;
   ErrorOperatorFactMap errorOperators;
   TaskSpawnFactMap taskSpawns;
@@ -2440,17 +2306,13 @@ ZOM_CHECKED_FACT_ACCESSOR_IMPL(places, PlaceFactMap)
 ZOM_CHECKED_FACT_ACCESSOR_IMPL(coercions, CoercionFactMap)
 ZOM_CHECKED_FACT_ACCESSOR_IMPL(casts, CastFactMap)
 ZOM_CHECKED_FACT_ACCESSOR_IMPL(calls, CallFactMap)
-ZOM_CHECKED_FACT_ACCESSOR_IMPL(compoundAssignments, CompoundAssignmentFactMap)
 ZOM_CHECKED_FACT_ACCESSOR_IMPL(members, MemberFactMap)
 ZOM_CHECKED_FACT_ACCESSOR_IMPL(indexes, IndexFactMap)
 ZOM_CHECKED_FACT_ACCESSOR_IMPL(patterns, PatternFactMap)
-ZOM_CHECKED_FACT_ACCESSOR_IMPL(observedOperations, ObservedOperationFactMap)
 ZOM_CHECKED_FACT_ACCESSOR_IMPL(captures, CaptureFactMap)
 ZOM_CHECKED_FACT_ACCESSOR_IMPL(markerObligations, MarkerObligationFactMap)
 ZOM_CHECKED_FACT_ACCESSOR_IMPL(exhaustiveness, ExhaustivenessFactMap)
 ZOM_CHECKED_FACT_ACCESSOR_IMPL(unsafeOperations, UnsafeOperationFactMap)
-ZOM_CHECKED_FACT_ACCESSOR_IMPL(projections, ProjectionFactMap)
-ZOM_CHECKED_FACT_ACCESSOR_IMPL(obligations, ObligationFactMap)
 ZOM_CHECKED_FACT_ACCESSOR_IMPL(errorUnionShapes, ErrorUnionShapeFactMap)
 ZOM_CHECKED_FACT_ACCESSOR_IMPL(errorOperators, ErrorOperatorFactMap)
 ZOM_CHECKED_FACT_ACCESSOR_IMPL(taskSpawns, TaskSpawnFactMap)
@@ -3114,16 +2976,6 @@ bool validateTypedFacts(const CheckedFactsCandidate& candidate,
       return false;
     }
   }
-  for (const auto& entry : candidate.compoundAssignments.entries()) {
-    if (!entry.value.placeNode ||
-        !validModuleSpan(moduleKey, input.source, entry.value.sourceSpan) ||
-        !validCallEnvelope(entry.value.invocation, candidate, input, moduleKey)) {
-      return false;
-    }
-    ZC_IF_SOME(adjustment, entry.value.writebackAdjustment) {
-      if (!validCoercion(adjustment, candidate, input, moduleKey)) return false;
-    }
-  }
   for (const auto& entry : candidate.casts.entries()) {
     const auto& fact = entry.value;
     if (!validType(input.semanticTypes, fact.source) ||
@@ -3159,16 +3011,6 @@ bool validateTypedFacts(const CheckedFactsCandidate& candidate,
       return false;
     }
   }
-  for (const auto& entry : candidate.projections.entries()) {
-    if (!validType(input.semanticTypes, entry.value.key.subject) ||
-        !validInterface(entry.value.key.interface, candidate, input) ||
-        !authorizedDefinition(entry.value.key.associated, candidate, input) ||
-        !validType(input.semanticTypes, entry.value.result) ||
-        !authorizedImpl(entry.value.impl, input) ||
-        !candidate.witnessStore.contains(entry.value.witnesses)) {
-      return false;
-    }
-  }
   for (const auto& entry : candidate.patterns.entries()) {
     if (!validType(input.semanticTypes, entry.value.scrutineeType) ||
         !validPatternConstructor(entry.value.constructor, candidate, input)) {
@@ -3183,22 +3025,6 @@ bool validateTypedFacts(const CheckedFactsCandidate& candidate,
     for (const auto& constructor : entry.value.missingConstructors) {
       if (!validPatternConstructor(constructor, candidate, input)) return false;
     }
-  }
-  for (const auto& entry : candidate.obligations.entries()) {
-    if (!validType(input.semanticTypes, entry.value.subject) ||
-        !validInterface(entry.value.interface, candidate, input)) {
-      return false;
-    }
-    const auto& resolution = entry.value.resolution.variant();
-    if (resolution.is<UniqueImplResolution>()) {
-      const auto& unique = resolution.get<UniqueImplResolution>();
-      if (!authorizedImpl(unique.impl, input) ||
-          !candidate.substitutionStore.contains(unique.substitutions) ||
-          !candidate.witnessStore.contains(unique.witnesses)) {
-        return false;
-      }
-    }
-    if (resolution.is<AmbiguousImplResolution>()) return false;
   }
   return true;
 }
@@ -3347,17 +3173,13 @@ CheckedFactsVerificationResult CheckedFactsVerifier::verify(
   ZOM_VALIDATE_RECORDS(coercions)
   ZOM_VALIDATE_RECORDS(casts)
   ZOM_VALIDATE_RECORDS(calls)
-  ZOM_VALIDATE_RECORDS(compoundAssignments)
   ZOM_VALIDATE_RECORDS(members)
   ZOM_VALIDATE_RECORDS(indexes)
   ZOM_VALIDATE_RECORDS(patterns)
-  ZOM_VALIDATE_RECORDS(observedOperations)
   ZOM_VALIDATE_RECORDS(captures)
   ZOM_VALIDATE_RECORDS(markerObligations)
   ZOM_VALIDATE_RECORDS(exhaustiveness)
   ZOM_VALIDATE_RECORDS(unsafeOperations)
-  ZOM_VALIDATE_RECORDS(projections)
-  ZOM_VALIDATE_RECORDS(obligations)
   ZOM_VALIDATE_RECORDS(errorUnionShapes)
   ZOM_VALIDATE_RECORDS(errorOperators)
   ZOM_VALIDATE_RECORDS(taskSpawns)
@@ -3432,15 +3254,11 @@ CheckedFactsVerificationResult CheckedFactsVerifier::verify(
   ZOM_REJECT_ADDITIONAL_NODE(coercions, Coercion)
   ZOM_REJECT_ADDITIONAL_NODE(casts, Cast)
   ZOM_REJECT_ADDITIONAL_NODE(calls, Call)
-  ZOM_REJECT_ADDITIONAL_NODE(compoundAssignments, CompoundAssignment)
   ZOM_REJECT_ADDITIONAL_NODE(members, Member)
   ZOM_REJECT_ADDITIONAL_NODE(indexes, Index)
   ZOM_REJECT_ADDITIONAL_NODE(patterns, Pattern)
-  ZOM_REJECT_ADDITIONAL_NODE(observedOperations, ObservedOperation)
   ZOM_REJECT_ADDITIONAL_NODE(markerObligations, MarkerObligation)
   ZOM_REJECT_ADDITIONAL_NODE(exhaustiveness, Exhaustiveness)
-  ZOM_REJECT_ADDITIONAL_NODE(projections, Projection)
-  ZOM_REJECT_ADDITIONAL_NODE(obligations, Obligation)
   // ErrorUnionShape facts are produced on the operand (call) node, while the
   // requirement is placed on the error operator node. The cross-fact rules
   // and recordsMatch validate their contents, so no additional-fact check.
@@ -3571,17 +3389,13 @@ CheckedFactsVerificationResult CheckedFactsVerifier::verify(
   ZOM_RECORD_VIEWS(coercions);
   ZOM_RECORD_VIEWS(casts);
   ZOM_RECORD_VIEWS(calls);
-  ZOM_RECORD_VIEWS(compoundAssignments);
   ZOM_RECORD_VIEWS(members);
   ZOM_RECORD_VIEWS(indexes);
   ZOM_RECORD_VIEWS(patterns);
-  ZOM_RECORD_VIEWS(observedOperations);
   ZOM_RECORD_VIEWS(captures);
   ZOM_RECORD_VIEWS(markerObligations);
   ZOM_RECORD_VIEWS(exhaustiveness);
   ZOM_RECORD_VIEWS(unsafeOperations);
-  ZOM_RECORD_VIEWS(projections);
-  ZOM_RECORD_VIEWS(obligations);
   ZOM_RECORD_VIEWS(errorUnionShapes);
   ZOM_RECORD_VIEWS(errorOperators);
   ZOM_RECORD_VIEWS(taskSpawns);
@@ -3599,17 +3413,13 @@ CheckedFactsVerificationResult CheckedFactsVerifier::verify(
                                            coercionsRecords.asPtr(),
                                            castsRecords.asPtr(),
                                            callsRecords.asPtr(),
-                                           compoundAssignmentsRecords.asPtr(),
                                            membersRecords.asPtr(),
                                            indexesRecords.asPtr(),
                                            patternsRecords.asPtr(),
-                                           observedOperationsRecords.asPtr(),
                                            capturesRecords.asPtr(),
                                            markerObligationsRecords.asPtr(),
                                            exhaustivenessRecords.asPtr(),
                                            unsafeOperationsRecords.asPtr(),
-                                           projectionsRecords.asPtr(),
-                                           obligationsRecords.asPtr(),
                                            errorUnionShapesRecords.asPtr(),
                                            errorOperatorsRecords.asPtr(),
                                            taskSpawnsRecords.asPtr(),

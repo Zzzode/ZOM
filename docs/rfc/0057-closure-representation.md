@@ -93,6 +93,15 @@ binding in the same function and returns 42.
 
 ## Reference-Level Design
 
+### Compositional native consumption
+
+MIR retains closure addresses as function-address rvalues and invocation
+as code-pointer terminators. Module lowering resolves the address through
+its callable table and lowers every typed argument and the normal
+continuation through the general call path. The closure admission rules
+bound the source forms. The LIR verifier checks the emitted symbol and
+carrier references.
+
 ### Representation Decision
 
 1. **Slice 1: direct call.** The closure has the structural function type
@@ -164,9 +173,9 @@ Call-site-local non-escaping closures will never allocate.
 - Slice 1.5 adds a statement materializing a function symbol into an
   integer-pointer slot (an internal function pointer constant using the
   existing pointer carrier) and a plain indirect call over that slot without
-  the dyn receiver/vtable prefix. The structural and translation validators
-  gain function-address and plain-indirect-call matchers that independently
-  re-derive the closure owner and slot carrier.
+  the dyn receiver/vtable prefix. Module lowering resolves the closure owner in the callable table.
+  The structural verifier checks the function-symbol reference and indirect
+  call carriers.
 
 ### Scope Boundaries
 
@@ -176,7 +185,7 @@ Admitted end to end in slice 1:
 - assigned to exactly one owner local in the defining body;
 - called directly from that body in the direct-return or
   returned-local-initializer position;
-- scalar carriers already admitted by the lowering ladders.
+- scalar carriers admitted by the closure source contract.
 
 Rejected (unchanged user-facing behavior, ZOM4099):
 

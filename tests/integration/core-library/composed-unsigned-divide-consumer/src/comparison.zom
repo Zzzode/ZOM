@@ -1,0 +1,5 @@
+fn greater(left: u64, right: u64) -> bool { return left > right; }
+
+fn entry() -> i32 {
+  if (greater(18446744073709551615, 1)) { return 41; } else { return 2; }
+}

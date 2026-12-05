@@ -81,26 +81,4 @@ bool AggregateTypeTable::contains(ValueType type) const noexcept {
           type.payload < layouts.size());
 }
 
-zc::Vector<ValueType> AggregateTypeTable::import(AggregateTypeTable&& other) {
-  zc::Vector<ValueType> mapping(other.layouts.size());
-  other.typesByLayout.clear();
-  for (auto& layout : other.layouts) {
-    zc::Vector<AggregateField> fields(layout.size());
-    for (auto& field : layout) {
-      fields.add(AggregateField(zc::mv(field.name), other.remap(field.type, mapping.asPtr())));
-    }
-    auto type = intern(zc::mv(fields));
-    mapping.add(ZC_ASSERT_NONNULL(type));
-  }
-  return mapping;
-}
-
-ValueType AggregateTypeTable::remap(ValueType type,
-                                    zc::ArrayPtr<const ValueType> mapping) const noexcept {
-  if (type.kind() != ValueTypeKind::Aggregate) { return type; }
-  ZC_IREQUIRE(contains(type) && type.payload < mapping.size(),
-              "LIR aggregate carrier does not name a source layout");
-  return mapping[type.payload];
-}
-
 }  // namespace zomlang::compiler::lir

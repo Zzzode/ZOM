@@ -1,0 +1,10 @@
+fn choose(flag: bool) -> i32 {
+  mut values: [i32; 3] = [3, 4, 5];
+  while (flag) {
+    values[0] = 41;
+    break;
+  }
+  return values[0];
+}
+
+fn entry() -> i32 { return choose(true); }

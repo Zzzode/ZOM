@@ -1624,12 +1624,116 @@ ZC_TEST("Built MIR builder and verifier publish a verified module for a scalar i
   ZC_EXPECT(digest.bytes().size() == 32);
 }
 
+ZC_TEST("Built MIR scope calls and enclosing returns retain their source scopes") {
+  MirPipelineFixture fixture(
+      "fn produce() -> i64 { return 5; }\n"
+      "fn entry() -> i64 {\n"
+      "  let value = scope {\n"
+      "    let inside: i64 = produce();\n"
+      "    inside + 1\n"
+      "  };\n"
+      "  return value;\n"
+      "}\n"_zc);
+  const auto functions = fixture.builtMir().functions();
+  ZC_REQUIRE(functions.size() == 2);
+  zc::Maybe<const MirFunction&> scopedFunction;
+  for (const auto& function : functions) {
+    if (function.sourceScopes.size() > 1) scopedFunction = function;
+  }
+  const auto& function = ZC_REQUIRE_NONNULL(scopedFunction);
+  ZC_REQUIRE(function.sourceScopes.size() == 2);
+  const auto& root = function.sourceScopes[0];
+  const auto& region = function.sourceScopes[1];
+  ZC_EXPECT(region.parent == root.id);
+
+  const auto& entry = function.blocks[0];
+  ZC_EXPECT(entry.sourceScope == root.id);
+  ZC_REQUIRE(entry.terminator.kind() == MirTerminatorKind::Goto);
+  const auto& call = function.blocks[entry.terminator.gotoValue().target.ordinal() - 1];
+  ZC_REQUIRE(call.terminator.kind() == MirTerminatorKind::Call);
+  ZC_EXPECT(call.sourceScope == region.id);
+  ZC_EXPECT(call.terminator.sourceSpan().byteStart >= region.sourceSpan.byteStart);
+  ZC_EXPECT(call.terminator.sourceSpan().byteEnd <= region.sourceSpan.byteEnd);
+
+  const auto& cleanup = function.blocks[call.terminator.callValue().normalTarget.ordinal() - 1];
+  ZC_EXPECT(cleanup.sourceScope == region.id);
+  ZC_REQUIRE(cleanup.statements.size() >= 2);
+  const auto deinitialize = cleanup.statements.size() - 2;
+  ZC_EXPECT(cleanup.statements[deinitialize].kind() == MirStatementKind::Deinitialize);
+  ZC_EXPECT(cleanup.statements.back().kind() == MirStatementKind::StorageDead);
+  ZC_REQUIRE(cleanup.terminator.kind() == MirTerminatorKind::Goto);
+  const auto& continuation = function.blocks[cleanup.terminator.gotoValue().target.ordinal() - 1];
+  ZC_EXPECT(continuation.sourceScope == root.id);
+  ZC_REQUIRE(continuation.terminator.kind() == MirTerminatorKind::Return);
+  ZC_EXPECT(continuation.terminator.sourceSpan().byteStart >= region.sourceSpan.byteEnd);
+}
+
+ZC_TEST("Built MIR reads the indexed local after branch and loop writes") {
+  struct Case final {
+    zc::StringPtr source;
+    size_t expectedWrites;
+  };
+  constexpr Case cases[] = {
+      {"fn entry(flag: bool) -> i32 {\n"
+       "  mut values: [i32; 3] = [3, 4, 5];\n"
+       "  if (flag) { values[0] = 41; } else { values[0] = 5; }\n"
+       "  return values[0];\n"
+       "}\n"_zc,
+       2},
+      {"fn entry(flag: bool) -> i32 {\n"
+       "  mut values: [i32; 3] = [3, 4, 5];\n"
+       "  do { values[0] = 41; } while (flag);\n"
+       "  return values[0];\n"
+       "}\n"_zc,
+       1},
+  };
+  for (const auto& item : cases) {
+    MirPipelineFixture fixture(item.source);
+    const auto functions = fixture.builtMir().functions();
+    ZC_REQUIRE(functions.size() == 1);
+    const auto& function = functions[0];
+    const auto& result = function.blocks.back().terminator;
+    ZC_REQUIRE(result.kind() == MirTerminatorKind::Return);
+    const auto& read = ZC_REQUIRE_NONNULL(result.returnValue().value);
+    ZC_REQUIRE(read.kind() == MirOperandKind::Copy);
+    const auto& place = read.place();
+    ZC_REQUIRE(place.projections().size() == 1);
+    ZC_EXPECT(place.projections()[0].kind() == MirProjectionKind::Index);
+
+    size_t writes = 0;
+    bool hasBranch = false;
+    for (const auto& block : function.blocks) {
+      hasBranch |= block.terminator.kind() == MirTerminatorKind::SwitchInt;
+      for (const auto& statement : block.statements) {
+        if (statement.kind() != MirStatementKind::Assign) continue;
+        const auto& target = statement.assignmentValue().destination;
+        if (target.local() == place.local() && target.projections().size() == 1 &&
+            target.projections()[0].kind() == MirProjectionKind::Index) {
+          ++writes;
+        }
+      }
+    }
+    ZC_EXPECT(hasBranch);
+    ZC_EXPECT(writes == item.expectedWrites);
+  }
+}
+
 // Sanity seam: the probe still surfaces an ordinary checker diagnostic with
 // no incident rail involvement when the source fails type checking.
 ZC_TEST("Pipeline probe surfaces a known checker diagnostic") {
   MirPipelineProbe probe("fn entry() -> i64 {\n    return true;\n}\n"_zc);
   ZC_EXPECT(!probe.checked());
   ZC_EXPECT(probe.diagnosticCount(diagnostics::DiagID::TypeCheckerTypeMismatch) == 1);
+}
+
+ZC_TEST("Pipeline diagnoses a mutable array length read as unsupported source") {
+  MirPipelineProbe probe(
+      "fn entry() -> i32 {\n"
+      "  mut values: [i32; 3] = [1, 2, 3];\n"
+      "  return values.length;\n"
+      "}\n"_zc);
+  ZC_EXPECT(!probe.checked());
+  ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostics::DiagID::FunctionBodySemanticsUnavailable));
 }
 
 // The B2 keystone green case: a Move-receiver self call on an

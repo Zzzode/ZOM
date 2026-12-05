@@ -14,9 +14,10 @@
 
 #pragma once
 
+#include "compiler/type/semantic-type-store.h"
+#include "tests/unittests/compiler/test-semantic-identities.h"
 #include "zc/core/memory.h"
 #include "zc/ztest/test.h"
-#include "compiler/type/semantic-type-store.h"
 
 namespace zomlang::compiler::tests {
 
@@ -52,13 +53,32 @@ public:
 
   /// \brief Interns one closed primitive payload through the production admission boundary.
   identity::SemanticTypeId internPrimitive(type::semantic::PrimitiveKind kind) {
-    auto canonical = semanticTypeStore->canonicalizeClosed(
-        type::semantic::TypeData(type::semantic::PrimitiveTypeData{kind}));
+    return internType(type::semantic::TypeData(type::semantic::PrimitiveTypeData{kind}));
+  }
+
+  /// \brief Interns a closed type in this fixture's own identity authority.
+  identity::SemanticTypeId internType(type::semantic::TypeData&& data) {
+    auto canonical = semanticTypeStore->canonicalizeClosed(zc::mv(data));
     ZC_REQUIRE(canonical.is<type::semantic::CanonicalTypeData>());
     auto result =
         semanticTypeStore->intern(zc::mv(canonical).get<type::semantic::CanonicalTypeData>());
     ZC_REQUIRE(result.is<type::SemanticTypeInterned>());
     return result.get<type::SemanticTypeInterned>().id;
+  }
+
+  /// \brief Declares one nominal struct in this fixture's semantic context.
+  identity::DefId declareStruct(zc::StringPtr name) {
+    auto canonicalName = identity::DeclaredDefinitionName::fromCanonical(name);
+    ZC_REQUIRE(canonicalName != zc::none);
+    auto record = identity::DefinitionIdentityRecord::from(
+        test_identity_detail::module(), {}, identity::DefinitionKind::Struct,
+        identity::DefinitionNamespace::Type, zc::mv(ZC_ASSERT_NONNULL(canonicalName)), zc::none);
+    ZC_REQUIRE(record != zc::none);
+    const auto& definition = ZC_ASSERT_NONNULL(record);
+    auto inserted = identities->internDefinition(
+        context, identity::DefinitionKey::compute(definition), definition);
+    ZC_REQUIRE(inserted.is<identity::DefId>());
+    return inserted.get<identity::DefId>();
   }
 
 private:

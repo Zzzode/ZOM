@@ -23,17 +23,10 @@ tracking-issue: docs/rfc/tracking/0059-scalar-closure-call-ladder-arity-review.m
 
 ## Summary
 
-Non-capturing Copy-only scalar closures are currently capped at two declared
-parameters, and every call terminator is capped at two arguments. These are not
-independent limits: the HIR closure cap is deliberately mirrored to the LIR call
-ladder cap. This RFC proposes widening that scalar arity in one coordinated
-cross-layer change, lifting the HIR, LIR, and validation boundaries together so
-a three-parameter (and, up to an explicit bound, wider) non-capturing scalar
-closure can lower end to end and execute natively on Linux x86-64. No new LIR
-operation, codec tag, value carrier, calling convention, or runtime surface is
-introduced; the work is widening representational bounds and generalizing
-hard-coded arity shape matchers over representations that already store
-arguments as length-framed vectors.
+Admit scalar non-capturing closures with three declared parameters on the
+Linux x86-64 native path. HIR verifies its source arity limit. MIR and LIR
+represent call operands as vectors. Module lowering translates each argument
+and the structural verifier checks the call's carriers and successors.
 
 ## Motivation
 
@@ -53,26 +46,17 @@ fn entry() -> i32 {
 }
 ```
 
-Today this fail-closes with one clean `ZOM4099` and zero incidents. The
-producer comment at `compiler/hir/build/hir-builder.cc:13883` states the reason
-directly: the closure parameter count is bounded by the scalar call ladder
-width `lir::kMaxCallArguments`. The HIR gate cannot be widened in isolation
-because the layers below reject the wider call, so progress requires a single
-coordinated change owned by the LIR/call-ladder area rather than another
-closure-builder predicate.
+The bound applies consistently to closure bodies and closure-value calls.
+The fixture exercises that contract on the native path.
 
 ## Goals
 
-- Define one explicit, named scalar arity bound that replaces the current value
-  of two across the HIR closure admission gates and the LIR call ladder.
+- Define an explicit scalar closure source bound within the LIR call capacity.
 - Let a non-capturing scalar closure with up to the new bound of declared
   parameters lower through HIR, Built MIR, LIR, LLVM, object emission, linking,
   and `zomc run` on Linux x86-64, in both expression-body lambda and block-body
   function-expression spellings.
-- Generalize the LIR translation-validator shape matchers that hard-code one
-  and two arguments so correspondence and carrier validation hold for every
-  admitted width, while preserving byte-identical validation for existing
-  zero-, one-, and two-argument modules.
+- Verify argument and carrier correspondence for every admitted width.
 - Keep every over-bound shape, receiver/raising/ABI-declared closure, and all
   capturing-closure behavior on their existing fail-closed paths.
 
@@ -114,7 +98,7 @@ value crosses the cap.
 The precedent for a coordinated cap raise already exists in the multi-argument
 direct-call work described in `docs/design/ir/lowerable-constructs.md`, which
 lifted an earlier single-argument ceiling for same-module direct calls through
-the same ladder.
+the same module-level lowering.
 
 ## Guide-Level Explanation
 
@@ -134,89 +118,32 @@ validator generalization rather than a new data path.
 
 ```mermaid
 flowchart TD
-    A["HIR kMaxScalarClosureParameters / kMaxClosureValueCallArguments = 2"] --> B["Built MIR: vector CodePointerCall arguments (arity-agnostic)"]
-    B --> C["LIR kMaxCallArguments = 2 factory + ladder predicates"]
-    C --> D["LIR translation-validator hard-coded 1/2-arg shape matchers"]
-    D --> E["LLVM translator: vector-derived function type and args (no change)"]
-    E --> F["Framed LIR codec and SysV runtime (no schema or ABI change)"]
+    H["HIR scalar closure admission"] --> M["Built MIR code-pointer call"]
+    M --> L["Module lowering and typed LIR call"]
+    L --> V["LIR structural verifier"]
+    V --> B["LLVM native backend"]
 ```
 
 ## Reference-Level Design
 
-### Current enforced boundary
+### Enforced boundaries
 
-The cap is enforced at the following measured sites.
-
-- HIR builder: `kMaxScalarClosureParameters = 2` at
-  `compiler/hir/build/hir-builder.cc:13886`, with the over-cap rejection at
-  `:13890`, and the separate call-argument constant
-  `kMaxClosureValueCallArguments = 2` at `:1007`.
-- HIR verifier: the mirrored `kMaxScalarClosureParameters = 2` at
-  `compiler/hir/hir-module.cc:1241`, its use at `:1244`, the published-count
-  check at `:3100`, and `kMaxClosureValueCallArguments = 2` at `:15514`.
-- LIR representation: `inline constexpr uint32_t kMaxCallArguments = 2` at
-  `compiler/lir/lir-module.h:143`, enforced by the `callFunction`,
-  `callVoidFunction`, and `indirectCall` terminator factories in
-  `compiler/lir/lir-module.cc:193,209,223`.
-- LIR lowering ladder: arity predicates in `compiler/lir/mir-to-lir.cc` at
-  `:5664`, `:5766`, `:7326`, `:7948`, `:8216`, and `:8326`, with matching
-  contracts documented in `compiler/lir/mir-to-lir.h:590,691,815`.
-- Translation validation: hard-coded width matchers such as
-  `voidCall.arguments.size() == 2` and
-  `valueCall.arguments.size() == 1` at
-  `compiler/lir/verify/translation-validator.cc:1017,1040`. The cross-edge
-  correspondence loops at `:2843`, `:2875`, and `:2916` already iterate over
-  the argument vector and need no structural change.
-
-### Why a Copy-only HIR change cannot cover it
-
-The HIR constant is not an independent policy; it is a mirror of the LIR cap.
-Widening only the HIR gate would let the builder emit a closure with three
-declared parameters. Built MIR would represent the call because its terminator
-already holds a vector, but the LIR `indirectCall` and call factories return
-`zc::none` for any argument vector longer than two. The module would then fail
-at MIR to LIR lowering with the existing backend-slice rejection instead of
-reaching native execution, and any predicate that mismatched an LIR invariant
-would surface as a verifier rejection. There is no HIR-only surface that can
-make a wider call representable, which is exactly why this is a shared change.
-
-### Proposed coordinated change
-
-1. Introduce the new scalar width as named constants in the HIR and LIR areas
-   and keep their equality explicit in comments and tests. The first increment
-   is a bound of three to unblock the motivating shape, structured so a later
-   raise to the register-resident maximum is a constant change rather than a
-   redesign.
-2. Replace the hard-coded one/two-argument shape matchers in the translation
-   validator with bounded predicates over the argument vector that assert
-   count, carrier, destination, and edge correspondence for every width up to
-   the cap. The existing loops already prove per-argument correspondence; the
-   generalization covers the count and prototype match.
-3. Widen the LIR ladder predicates that currently constrain `P` to
-   `1..kMaxCallArguments` only by raising the bound they compare against,
-   retaining every other shape condition.
-4. Raise the two HIR closure constants in lockstep and admit the wider
-   non-capturing scalar closure through the existing parameter arms, which
-   already resolve operands independently per published parameter.
-5. Leave the LIR terminator representation, the algebra codec, the LLVM
-   translator, and the runtime untouched.
-
-### Bitwise and consistency properties
-
-Because the codec is length-framed and LLVM types are vector-derived, an
-already-recorded zero-, one-, or two-argument module encodes and translates
-byte-for-byte unchanged. The only new byte sequences are wider modules that
-were previously unrepresentable. No canonical hash of an existing artifact is
-expected to change, and the corpus parity channels must confirm this by showing
-only added or newly admitted keys with every retained key unchanged.
+HIR declares separate bounds for scalar closure parameters and closure-value
+call arguments. The compiler verifies that admitted calls fit the LIR
+representation. Built MIR retains the call target, typed argument vector,
+destination place, and continuation edge. `MirToLirLowering::lowerModule`
+lowers those fields per call. The LIR factories enforce
+`kMaxCallArguments`, and the structural verifier checks the argument
+carriers and destination independently. The source-level arity policy is
+owned by HIR. The LIR limit controls the encoded native call vector.
 
 ## Repository Impact
 
 | Area | Paths | Owner |
 |---|---|---|
-| LIR call representation and ladder | `compiler/lir/lir-module.h` (`kMaxCallArguments`), `compiler/lir/lir-module.cc` terminator factories, `compiler/lir/mir-to-lir.{h,cc}` arity predicates | `ir-backend` |
+| LIR call representation and lowering | `compiler/lir/lir-module.h` (`kMaxCallArguments`), `compiler/lir/lir-module.cc` terminator factories, `compiler/lir/mir-to-lir.{h,cc}` argument lowering | `ir-backend` |
 | HIR admission mirror | `compiler/hir/build/hir-builder.cc` and `compiler/hir/hir-module.cc` closure parameter and call-argument constants and predicates | `ir-backend` |
-| Independent validation | `compiler/lir/verify/translation-validator.cc` bounded arity shape matchers; LIR structural verifier carrier and edge checks | `verification` |
+| Independent validation | `compiler/lir/verify/` structural verifier carrier and edge checks | `verification` |
 | Conformance and native gates | new three-parameter closure corpus fixtures with AST/grammar/diagnostics expectations, native integration packages, session and LIR ztests, corpus parity snapshots | `verification` |
 | RFC process | this RFC and the RFC 0057/0058 tracker relationship | `rfc` |
 
@@ -280,7 +207,7 @@ rejection behavior with no data migration or artifact invalidation.
   to state the new scalar call/closure width and mark the three-parameter
   closure as an admitted end-to-end construct with its native package.
 - Record the milestone on the RFC 0057 closure tracker and note on the RFC 0058
-  tracker that the shared call-ladder cap now also governs future capture width.
+  tracker that the LIR call capacity also constrains capture width.
 - Keep the spec grammar unchanged because parameter count is a lowering
   capability, not a grammar rule; grammar expectations continue to mark wider
   sources as parsing legally while semantic admission decides the rest.
@@ -288,7 +215,7 @@ rejection behavior with no data migration or artifact invalidation.
 ## Operational Readiness
 
 - The full sanitizer preset (`ASan` plus `UBSan` plus LeakSanitizer) must stay
-  green, including the LIR translation validator and LLVM translation suites.
+  green, including the LIR structural verifier and LLVM translation suites.
 - `run-repo-lint.sh`, the format gate, and the English-only content gate must
   pass with no generated-file drift.
 - Both corpus parity channels must show only added or newly admitted keys and
@@ -317,9 +244,8 @@ rejection behavior with no data migration or artifact invalidation.
 
 1. Land failing RED tests and native fixtures for the three-parameter closure
    and an over-bound rejection, with no production change.
-2. Raise `kMaxCallArguments` and the LIR ladder predicates, then generalize the
-   translation-validator arity matchers while preserving the existing width
-   assertions; keep LLVM, codec, and runtime untouched.
+2. Lower typed argument vectors and verify the declared carrier contract
+   for each admitted call.
 3. Add a cross-layer bound-equality ztest, then raise the two HIR closure
    constants in lockstep and admit the wider non-capturing scalar closure.
 4. Add the conformance four-way fixtures, native packages, ztests, and parity
@@ -330,9 +256,8 @@ rejection behavior with no data migration or artifact invalidation.
 - LIR ztests covering argument widths zero through the new bound and an
   over-cap factory rejection, asserting the terminator factory refuses the
   over-cap vector.
-- Translation-validator ztests for the generalized count, carrier, and edge
-  correspondence at each width, plus unchanged golden output for the existing
-  widths.
+- Structural-verifier ztests for argument count, carrier, and edge
+  correspondence at admitted widths.
 - Compiler-session ztests asserting the three-parameter closure publishes the
   expected parameter count, one parameter reference per use, and a matching
   argument count, with HIR and MIR function inventory counts pinned.

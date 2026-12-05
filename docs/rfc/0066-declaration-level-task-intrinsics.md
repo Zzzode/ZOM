@@ -513,36 +513,22 @@ owner parameter type.
 
 ### R7. Lowering dispatch and inter-slice guards
 
-The intrinsic role id is the sole lowering selector. Two closed exhaustive
-switches own the mappings, so no future role can sprout a parallel symbol
-table: the HIR-to-MIR task lowering maps the role fact to the MIR terminator
-kind, and the MIR-to-LIR lowering maps the terminator kind to its
-terminator-local symbol text, arity, and carriers, reusing the existing
-`kMaxCallArguments = 3` bound that both task contracts fit. Symbol text
-appears only as LIR payload.
+The intrinsic role id selects the HIR task record. The recursive MIR
+builder lowers the record at its expression site as `TaskSpawn` (`0x08`)
+or `TaskJoin` (`0x09`), writes the destination on the normal edge, and
+continues lowering in the successor block.
 
-The task IR artifacts are accepted RFC 0060 contracts, not implemented
-constructs: MIR `TaskSpawn` and `TaskJoin` take the next free terminator
-tags 0x08 and 0x09, the LIR `ExternCall` terminator takes 0x0c with
-`LirVerificationFaultKind::ExternSymbolNotInRuntimeDomain = 0x13` and
-`TranslationFaultKind::ExternCallContractMismatch = 0x0a`, `lir::Function`
-gains a linkage field for the
-private-linkage thunk, and LLVM gains the lazy extern path. They all land in
-G4, alongside the monomorphization instance-cloner arms required because
-`Task<i64>::join` is instantiated through RFC 0056's template-clone path and
-the cloner's terminator switches are exhaustive.
+`MirToLirLowering::lowerModule` translates each task terminator into an
+`ExternCall` (`0x0c`) with the fixed runtime symbol and carriers.
+It resolves the spawn entry through the callable table and preserves the
+entry's internal linkage. The structural verifier checks the runtime
+symbol domain and the extern signature. LLVM declares the external
+symbol and emits the call. The instance cloner covers both task
+terminators in its monomorphization traversal.
 
-The inter-slice drain is explicit rather than assumed. HIR shape
-classification is purely AST-shape-based and would otherwise route a
-module-level call to an intrinsic DefId through the ordinary direct-call
-carrier, with the body-less callee excluded from the HIR and MIR function
-sets and only a driver string backstop at the end. G3 therefore adds an
-HIR-builder guard on the direct-call path: any call whose resolved callee
-signature carries an `IntrinsicDeclaration` while no G4 task carrier exists
-is rejected through the existing `rejectHirCapability`
-`UnsupportedSourceConstruct` path with ZOM4099. G3 acceptance pins the drain
-layer for both the spawn caller and the Move-self join call, and G4 deletes
-the guard when the task nodes land.
+HIR consumes declaration-level intrinsic facts only through their admitted
+role-specific carriers. A call that lacks the required carrier routes to
+the source capability diagnostic at the construct boundary.
 
 ### R8. Diagnostic contract
 
@@ -562,9 +548,8 @@ the guard when the task nodes land.
   role and the mismatched parameter, receiver, mode, or return shape,
   emitted through the `SignatureSourceDiagnostic` rail.
 - All retained generic-method drains keep ZOM4125; spawn and join admission
-  failures keep ZOM4095 with condition-specific notes, and the pre-G4
-  intrinsic-call drain is ZOM4099. No generic unsupported catch-all is
-  introduced. Every new catalog entry is covered by the repo's diagnostic
+  failures keep ZOM4095 with condition-specific notes. The HIR capability
+  diagnostic for an unsupported intrinsic call is ZOM4099. Every new catalog entry is covered by the repo's diagnostic
   coverage gate, which fails if a new code lacks tests.
 
 ### R9. Forward fit with RFC 0062 and RFC 0063

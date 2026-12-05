@@ -72,6 +72,36 @@ checker::signature::CanonicalConstValue floatConstant(bool binary32, uint64_t bi
   return checker::checked::CanonicalConstValue::float64(bits);
 }
 
+mir::MirFunction copyFixtureBody(const mir::MirFunction& body) {
+  zc::Vector<mir::MirSourceScope> scopes;
+  for (const auto& scope : body.sourceScopes) { scopes.add(scope); }
+  zc::Vector<mir::MirLocalDeclaration> locals;
+  for (const auto& local : body.locals) { locals.add(local); }
+  zc::Vector<mir::MirBasicBlock> blocks;
+  for (const auto& block : body.blocks) {
+    zc::Vector<mir::MirStatement> statements;
+    for (const auto& item : block.statements) { statements.add(item.clone()); }
+    blocks.add(mir::MirBasicBlock{block.id, block.sourceScope, zc::mv(statements),
+                                  block.terminator.clone()});
+  }
+  return {body.owner,      body.kind,       body.sourceDefinitionKind,
+          body.resultType, body.sourceSpan, zc::mv(scopes),
+          zc::mv(locals),  zc::mv(blocks)};
+}
+
+template <typename... Bodies>
+zc::Maybe<lir::Module> lowerFixture(const type::SemanticTypeStore& semanticTypes,
+                                    const Bodies&... bodies) {
+  zc::Vector<mir::MirFunction> functions;
+  (functions.add(copyFixtureBody(bodies)), ...);
+  auto result = lir::MirToLirLowering::lowerModule(functions.asPtr(), semanticTypes, zc::none);
+  if (!result.is<lir::Module>() ||
+      lir::LirStructuralVerifier::verify(result.get<lir::Module>()) != zc::none) {
+    return zc::none;
+  }
+  return zc::mv(result.get<lir::Module>());
+}
+
 mir::MirPlace resultPlace(mir::MirLocalId local, identity::SemanticTypeId type) {
   zc::Vector<mir::MirProjection> projections;
   return mir::MirPlace(local, type, zc::mv(projections), type);
@@ -112,7 +142,7 @@ mir::MirFunction buildScalarInitializer(identity::DefId owner, identity::Semanti
                           zc::mv(blocks)};
 }
 
-ZC_TEST("Scalar module initializer lowers MIR -> LIR -> verified LLVM ret i32 42") {
+ZC_TEST("Scalar module initializer keeps its i32 initialization and return") {
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
   const auto owner = tests::testDefinition(0);
@@ -120,7 +150,7 @@ ZC_TEST("Scalar module initializer lowers MIR -> LIR -> verified LLVM ret i32 42
   auto function = buildScalarInitializer(owner, i32, 42);
 
   // MIR -> LIR.
-  auto lir = lir::MirToLirLowering::lowerScalarInitializer(function, typeContext.semanticTypes());
+  auto lir = lowerFixture(typeContext.semanticTypes(), function);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
@@ -134,7 +164,7 @@ ZC_TEST("Scalar module initializer lowers MIR -> LIR -> verified LLVM ret i32 42
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
-  ZC_EXPECT(ir.contains("ret i32 42"_zc));
+  ZC_EXPECT(ir.contains("store i32 42"_zc) && ir.contains("ret i32"_zc));
   ZC_EXPECT(ir.contains("zom.module_init"_zc));
 
   // RFC 0021 ObjectEmission: the verified module lowers to a non-empty native
@@ -252,9 +282,10 @@ mir::MirFunction buildAggregateReturnFunction(identity::DefId owner,
 ZC_TEST("Whole-struct return lowers MIR -> LIR -> verified LLVM literal struct") {
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
-  const auto structType = typeContext.internPrimitive(type::semantic::PrimitiveKind::I64);
   const auto owner = tests::testDefinition(0);
-  const auto aggregate = tests::testDefinition(1);
+  const auto aggregate = typeContext.declareStruct("Data"_zc);
+  const auto structType = typeContext.internType(
+      type::semantic::TypeData(type::semantic::NominalTypeData{aggregate, {}}));
   const auto fieldX = tests::testDefinition(2);
   const auto fieldY = tests::testDefinition(3);
 
@@ -262,17 +293,22 @@ ZC_TEST("Whole-struct return lowers MIR -> LIR -> verified LLVM literal struct")
       buildAggregateReturnFunction(owner, structType, i32, aggregate, fieldX, fieldY, 42, 7);
 
   // MIR -> LIR: the whole struct lowers to a two-slot aggregate return.
-  auto lir = lir::MirToLirLowering::lowerAggregateReturn(function, typeContext.semanticTypes());
+  auto lir = lowerFixture(typeContext.semanticTypes(), function);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
   ZC_REQUIRE(lirModule.functions().size() == 1);
   ZC_REQUIRE(lirModule.functions()[0].blocks().size() == 1);
-  const auto& terminator = lirModule.functions()[0].blocks()[0].terminator();
-  ZC_EXPECT(terminator.kind() == lir::TerminatorKind::ReturnAggregate);
-  ZC_REQUIRE(terminator.returnAggregateSlots().size() == 2);
-  ZC_EXPECT(terminator.returnAggregateSlots()[0].bits() == 42);
-  ZC_EXPECT(terminator.returnAggregateSlots()[1].bits() == 7);
+  const auto& body = lirModule.functions()[0];
+  const auto& block = body.blocks()[0];
+  ZC_EXPECT(block.terminator().kind() == lir::TerminatorKind::ReturnLocal);
+  ZC_REQUIRE(block.statements().size() == 1);
+  const auto& initializer = block.statements()[0].value();
+  ZC_REQUIRE(initializer.isAggregateConstant());
+  const auto fields = initializer.aggregateConstantValue().fields();
+  ZC_REQUIRE(fields.size() == 2);
+  ZC_EXPECT(fields[0].constantValue().bits() == 42);
+  ZC_EXPECT(fields[1].constantValue().bits() == 7);
 
   // LIR -> LLVM: end-to-end verified literal struct.
   LlvmTranslator translator;
@@ -281,97 +317,105 @@ ZC_TEST("Whole-struct return lowers MIR -> LIR -> verified LLVM literal struct")
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
   const auto ir = result.textualIr();
   ZC_EXPECT(ir.contains("{ i32, i32 }"_zc));
-  ZC_EXPECT(ir.contains("insertvalue"_zc));
+  ZC_EXPECT(ir.contains("{ i32 42, i32 7 }"_zc));
   ZC_EXPECT(ir.contains("ret { i32, i32 }"_zc));
 }
 
-ZC_TEST("Whole-struct return slots follow source-literal element order, not a sort") {
-  // The emitted slot order is the source struct-literal property order preserved
-  // through HIR and MIR, NOT the nominal declared field order (which the
-  // signature facts discard by a digest sort) and NOT any value/DefId sort. Build
-  // a literal whose first element's value is greater than the second's; the slots
-  // must appear in that literal order, so slot[0] is the first element (100), not
-  // the numerically smaller one.
+ZC_TEST("Aggregate layout discovery retains field identities and their supplied values") {
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
-  const auto structType = typeContext.internPrimitive(type::semantic::PrimitiveKind::I64);
   const auto owner = tests::testDefinition(0);
-  const auto aggregate = tests::testDefinition(1);
+  const auto aggregate = typeContext.declareStruct("Data"_zc);
+  const auto structType = typeContext.internType(
+      type::semantic::TypeData(type::semantic::NominalTypeData{aggregate, {}}));
   const auto fieldX = tests::testDefinition(2);
   const auto fieldY = tests::testDefinition(3);
 
   auto function =
       buildAggregateReturnFunction(owner, structType, i32, aggregate, fieldX, fieldY, 100, 3);
 
-  auto lir = lir::MirToLirLowering::lowerAggregateReturn(function, typeContext.semanticTypes());
+  auto lir = lowerFixture(typeContext.semanticTypes(), function);
   ZC_REQUIRE(lir != zc::none);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(ZC_REQUIRE_NONNULL(lir)) == zc::none);
-  const auto& terminator = ZC_REQUIRE_NONNULL(lir).functions()[0].blocks()[0].terminator();
-  ZC_REQUIRE(terminator.returnAggregateSlots().size() == 2);
-  // Slot order is the literal element order: the first element (100) stays first.
-  ZC_EXPECT(terminator.returnAggregateSlots()[0].bits() == 100);
-  ZC_EXPECT(terminator.returnAggregateSlots()[1].bits() == 3);
+  const auto& body = ZC_REQUIRE_NONNULL(lir).functions()[0];
+  const auto& block = body.blocks()[0];
+  ZC_EXPECT(block.terminator().kind() == lir::TerminatorKind::ReturnLocal);
+  ZC_REQUIRE(block.statements().size() == 1);
+  const auto& initializer = block.statements()[0].value();
+  ZC_REQUIRE(initializer.isAggregateConstant());
+  const auto fields = initializer.aggregateConstantValue().fields();
+  ZC_REQUIRE(fields.size() == 2);
+  ZC_EXPECT(fields[0].constantValue().bits() == 100);
+  ZC_EXPECT(fields[1].constantValue().bits() == 3);
 }
 
-ZC_TEST("Whole-struct return lowering rejects the field-return shape") {
+ZC_TEST("Projected field and whole-aggregate bodies compose in one module") {
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
-  const auto structType = typeContext.internPrimitive(type::semantic::PrimitiveKind::I64);
   const auto owner = tests::testDefinition(0);
-  const auto aggregate = tests::testDefinition(1);
+  const auto aggregate = typeContext.declareStruct("Data"_zc);
+  const auto structType = typeContext.internType(
+      type::semantic::TypeData(type::semantic::NominalTypeData{aggregate, {}}));
   const auto fieldX = tests::testDefinition(2);
   const auto fieldY = tests::testDefinition(3);
 
-  // A field-return function (return place has one Field projection) is not the
-  // whole-struct shape.
   auto field =
       buildAggregateFieldFunction(owner, structType, i32, aggregate, fieldX, fieldY, 42, 7);
-  ZC_EXPECT(lir::MirToLirLowering::lowerAggregateReturn(field, typeContext.semanticTypes()) ==
-            zc::none);
+  auto whole = buildAggregateReturnFunction(tests::testDefinition(5), structType, i32, aggregate,
+                                            fieldX, fieldY, 42, 7);
+  auto module = lowerFixture(typeContext.semanticTypes(), field, whole);
+  ZC_REQUIRE(module != zc::none);
+  const auto functions = ZC_ASSERT_NONNULL(module).functions();
+  ZC_REQUIRE(functions.size() == 2);
+  ZC_EXPECT(functions[0].returnCarrier().kind() == lir::ValueTypeKind::Integer);
+  ZC_EXPECT(functions[1].returnCarrier().kind() == lir::ValueTypeKind::Aggregate);
 }
 
-ZC_TEST("Aggregate field lowering rejects the whole-struct return shape") {
+ZC_TEST("Aggregate lowering rejects field identities missing from construction layout") {
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
-  const auto structType = typeContext.internPrimitive(type::semantic::PrimitiveKind::I64);
   const auto owner = tests::testDefinition(0);
-  const auto aggregate = tests::testDefinition(1);
+  const auto aggregate = typeContext.declareStruct("Data"_zc);
+  const auto structType = typeContext.internType(
+      type::semantic::TypeData(type::semantic::NominalTypeData{aggregate, {}}));
   const auto fieldX = tests::testDefinition(2);
   const auto fieldY = tests::testDefinition(3);
 
-  // The whole-struct return (return place has zero projections) is not the
-  // field-return shape.
   auto whole =
-      buildAggregateReturnFunction(owner, structType, i32, aggregate, fieldX, fieldY, 42, 7);
-  ZC_EXPECT(lir::MirToLirLowering::lowerAggregateFieldInitializer(
-                whole, typeContext.semanticTypes()) == zc::none);
+      buildAggregateFieldFunction(owner, structType, i32, aggregate, fieldX, fieldY, 42, 7);
+  auto wrongField = resultPlace(localId(1), structType);
+  zc::Vector<mir::MirProjection> projections;
+  projections.add(mir::MirProjection::field(tests::testDefinition(9), structType, i32));
+  whole.blocks[0].terminator = mir::MirTerminator::returnValue(
+      mir::MirOperand::copy(
+          mir::MirPlace(wrongField.local(), structType, zc::mv(projections), i32)),
+      span());
+  ZC_EXPECT(lowerFixture(typeContext.semanticTypes(), whole) == zc::none);
 }
 
-ZC_TEST("Whole-struct return lowering rejects a scalar initializer") {
+ZC_TEST("The module initializer uses its declared scalar carrier") {
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
   const auto owner = tests::testDefinition(0);
 
   auto scalar = buildScalarInitializer(owner, i32, 42);
-  ZC_EXPECT(lir::MirToLirLowering::lowerAggregateReturn(scalar, typeContext.semanticTypes()) ==
-            zc::none);
+  ZC_EXPECT(lowerFixture(typeContext.semanticTypes(), scalar) != zc::none);
 }
 
-ZC_TEST("Struct-local field return lowers MIR -> LIR -> verified LLVM ret i32 42") {
+ZC_TEST("Struct-local field load lowers MIR -> LIR -> verified LLVM") {
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
-  const auto structType = typeContext.internPrimitive(type::semantic::PrimitiveKind::I64);
   const auto owner = tests::testDefinition(0);
-  const auto aggregate = tests::testDefinition(1);
+  const auto aggregate = typeContext.declareStruct("Data"_zc);
+  const auto structType = typeContext.internType(
+      type::semantic::TypeData(type::semantic::NominalTypeData{aggregate, {}}));
   const auto fieldX = tests::testDefinition(2);
   const auto fieldY = tests::testDefinition(3);
 
   auto function =
       buildAggregateFieldFunction(owner, structType, i32, aggregate, fieldX, fieldY, 42, 7);
 
-  // MIR -> LIR: the field read is folded to the scalar constant 42.
-  auto lir =
-      lir::MirToLirLowering::lowerAggregateFieldInitializer(function, typeContext.semanticTypes());
+  auto lir = lowerFixture(typeContext.semanticTypes(), function);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
@@ -384,18 +428,18 @@ ZC_TEST("Struct-local field return lowers MIR -> LIR -> verified LLVM ret i32 42
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
   const auto ir = result.textualIr();
-  ZC_EXPECT(ir.contains("ret i32 42"_zc));
+  ZC_EXPECT(ir.contains("load i32"_zc) && ir.contains("ret i32"_zc));
 }
 
-ZC_TEST("Aggregate field lowering fails closed outside the verified shape") {
+ZC_TEST("An unknown result carrier reports an unsupported feature explicitly") {
   tests::TestSemanticTypeContext typeContext;
-  const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
-  const auto owner = tests::testDefinition(0);
-
-  // A scalar module initializer is not the aggregate-field shape.
-  auto scalar = buildScalarInitializer(owner, i32, 42);
-  ZC_EXPECT(lir::MirToLirLowering::lowerAggregateFieldInitializer(
-                scalar, typeContext.semanticTypes()) == zc::none);
+  const auto type = typeContext.internPrimitive(type::semantic::PrimitiveKind::Any);
+  zc::Vector<mir::MirFunction> functions;
+  functions.add(buildScalarInitializer(tests::testDefinition(0), type, 42));
+  auto result =
+      lir::MirToLirLowering::lowerModule(functions.asPtr(), typeContext.semanticTypes(), zc::none);
+  ZC_REQUIRE(result.is<lir::UnsupportedFeature>());
+  ZC_EXPECT(result.get<lir::UnsupportedFeature>().reason.contains("return type"_zc));
 }
 
 // the LIR integer carrier width (I8/I16/I32/I64 and their unsigned peers), but
@@ -409,8 +453,8 @@ ZC_TEST("Scalar module initializers of non-i32 integer widths lower to a verifie
     zc::StringPtr expectedReturn;
   };
   const WidthCase cases[] = {
-      {type::semantic::PrimitiveKind::I16, 7, "ret i16 7"_zc},
-      {type::semantic::PrimitiveKind::I64, 9, "ret i64 9"_zc},
+      {type::semantic::PrimitiveKind::I16, 7, "ret i16"_zc},
+      {type::semantic::PrimitiveKind::I64, 9, "ret i64"_zc},
   };
 
   for (const auto& widthCase : cases) {
@@ -420,7 +464,7 @@ ZC_TEST("Scalar module initializers of non-i32 integer widths lower to a verifie
 
     auto function = buildScalarInitializer(owner, carrier, widthCase.value);
 
-    auto lir = lir::MirToLirLowering::lowerScalarInitializer(function, typeContext.semanticTypes());
+    auto lir = lowerFixture(typeContext.semanticTypes(), function);
     ZC_REQUIRE(lir != zc::none);
     const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
     ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
@@ -516,7 +560,7 @@ ZC_TEST("Boolean-conditional diamond lowers to a verified multi-block LLVM funct
 
   auto function = buildConditionalReturn(owner, boolType, i32, 7, 9);
 
-  auto lir = lir::MirToLirLowering::lowerConditionalReturn(function, typeContext.semanticTypes());
+  auto lir = lowerFixture(typeContext.semanticTypes(), function);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
@@ -694,8 +738,7 @@ ZC_TEST("Comparison-driven conditional lowers to a verified multi-block LLVM fun
   auto function =
       buildComparisonConditionalReturn(owner, boolType, i32, mir::MirComparisonOperator::Eq, 3, 4);
 
-  auto lir =
-      lir::MirToLirLowering::lowerEqualityConditionalReturn(function, typeContext.semanticTypes());
+  auto lir = lowerFixture(typeContext.semanticTypes(), function);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
@@ -743,8 +786,7 @@ ZC_TEST("Integer ordering selects signed and unsigned LLVM predicates from MIR o
     for (const auto type : {i32, u32}) {
       auto function = buildComparisonConditionalReturn(tests::testDefinition(0), boolType, type,
                                                        compare.mirOp, 3, 4);
-      auto lowered = lir::MirToLirLowering::lowerEqualityConditionalReturn(
-          function, typeContext.semanticTypes());
+      auto lowered = lowerFixture(typeContext.semanticTypes(), function);
       ZC_REQUIRE(lowered != zc::none);
       const auto& module = ZC_REQUIRE_NONNULL(lowered);
       ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
@@ -803,7 +845,7 @@ ZC_TEST(
 
   auto function = buildArithmeticReturn(owner, i32, mir::MirArithmeticOperator::Add);
 
-  auto lir = lir::MirToLirLowering::lowerArithmeticReturn(function, typeContext.semanticTypes());
+  auto lir = lowerFixture(typeContext.semanticTypes(), function);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
@@ -828,7 +870,7 @@ ZC_TEST(
   ZC_EXPECT(object[3] == static_cast<uint8_t>('F'));
 }
 
-ZC_TEST("Integer division and remainder select signed and unsigned LLVM operations from MIR") {
+ZC_TEST("Integer division, remainder, and shift select signed or unsigned LLVM operations") {
   struct ArithmeticCase {
     mir::MirArithmeticOperator mirOp;
     zc::StringPtr signedIr;
@@ -837,6 +879,7 @@ ZC_TEST("Integer division and remainder select signed and unsigned LLVM operatio
   const ArithmeticCase cases[] = {
       {mir::MirArithmeticOperator::Div, "sdiv i32"_zc, "udiv i32"_zc},
       {mir::MirArithmeticOperator::Rem, "srem i32"_zc, "urem i32"_zc},
+      {mir::MirArithmeticOperator::Shr, "ashr i32"_zc, "lshr i32"_zc},
   };
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
@@ -844,8 +887,7 @@ ZC_TEST("Integer division and remainder select signed and unsigned LLVM operatio
   for (const auto& arithmetic : cases) {
     for (const auto type : {i32, u32}) {
       auto function = buildArithmeticReturn(tests::testDefinition(60), type, arithmetic.mirOp);
-      auto lowered =
-          lir::MirToLirLowering::lowerArithmeticReturn(function, typeContext.semanticTypes());
+      auto lowered = lowerFixture(typeContext.semanticTypes(), function);
       ZC_REQUIRE(lowered != zc::none);
       const auto& module = ZC_REQUIRE_NONNULL(lowered);
       ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
@@ -937,7 +979,7 @@ ZC_TEST("Conditional with a parameter-returning arm lowers to a verified functio
 
   auto function = buildParameterArmConditional(owner, boolType, i32, 8);
 
-  auto lir = lir::MirToLirLowering::lowerConditionalReturn(function, typeContext.semanticTypes());
+  auto lir = lowerFixture(typeContext.semanticTypes(), function);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
@@ -1036,16 +1078,11 @@ ZC_TEST("Same-module direct call lowers to a verified two-function LLVM module")
   auto callee = buildScalarReturnCallee(calleeOwner, i32, 5);
   auto caller = buildLocalCallCaller(callerOwner, calleeOwner, i32);
 
-  auto lir = lir::MirToLirLowering::lowerCallModule(caller, callee, typeContext.semanticTypes());
+  auto lir = lowerFixture(typeContext.semanticTypes(), caller, callee);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
   ZC_EXPECT(lirModule.functions().size() == 2);
-  {
-    auto functions = zc::heapArray<const mir::MirFunction*>(2);
-    functions[0] = &caller;
-    functions[1] = &callee;
-  }
 
   LlvmTranslator translator;
   auto result = translator.translate(lirModule);
@@ -1055,7 +1092,7 @@ ZC_TEST("Same-module direct call lowers to a verified two-function LLVM module")
   const auto ir = result.textualIr();
   ZC_EXPECT(ir.contains("call i32"_zc));
   ZC_EXPECT(ir.contains("zom.module_init"_zc));
-  ZC_EXPECT(ir.contains("zom.callee"_zc));
+  ZC_EXPECT(ir.contains("zom.function.1"_zc));
   ZC_EXPECT(ir.contains("ret i32 5"_zc));
 
   const auto object = result.objectCode();
@@ -1071,7 +1108,7 @@ ZC_TEST("Same-module direct call lowers to a verified two-function LLVM module")
 // constant to a one-parameter callee that returns its parameter
 // `fn id(x: i32) -> i32 { return x }`, `fn f() -> i32 { let r = id(9); return
 // r }`, lowers to a two-function LIR module that translates to verified LLVM IR
-// (a `call i32 @zom.callee(i32 9)`) and a native ELF object.
+// (a `call i32 @zom.function.1(i32 9)`) and a native ELF object.
 mir::MirFunction buildParameterReturnCallee(identity::DefId owner, identity::SemanticTypeId i32) {
   zc::Vector<mir::MirSourceScope> scopes;
   scopes.add(mir::MirSourceScope{scopeId(1), zc::none, span()});
@@ -1137,17 +1174,11 @@ ZC_TEST("Same-module call with one integer argument lowers to a verified LLVM mo
   auto callee = buildParameterReturnCallee(calleeOwner, i32);
   auto caller = buildArgumentCallCaller(callerOwner, calleeOwner, i32, 9);
 
-  auto lir = lir::MirToLirLowering::lowerCallModuleWithArgument(caller, callee,
-                                                                typeContext.semanticTypes());
+  auto lir = lowerFixture(typeContext.semanticTypes(), caller, callee);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
   ZC_EXPECT(lirModule.functions().size() == 2);
-  {
-    auto functions = zc::heapArray<const mir::MirFunction*>(2);
-    functions[0] = &caller;
-    functions[1] = &callee;
-  }
 
   LlvmTranslator translator;
   auto result = translator.translate(lirModule);
@@ -1158,7 +1189,7 @@ ZC_TEST("Same-module call with one integer argument lowers to a verified LLVM mo
   ZC_EXPECT(ir.contains("call i32"_zc));
   ZC_EXPECT(ir.contains("i32 9"_zc));
   ZC_EXPECT(ir.contains("zom.module_init"_zc));
-  ZC_EXPECT(ir.contains("zom.callee"_zc));
+  ZC_EXPECT(ir.contains("zom.function.1"_zc));
 
   const auto object = result.objectCode();
   ZC_REQUIRE(object.size() >= 4);
@@ -1247,15 +1278,16 @@ mir::MirFunction buildByValueAggregateCaller(identity::DefId owner, identity::De
                           zc::mv(blocks)};
 }
 
-ZC_TEST("By-value aggregate call flattens fields to a verified two-function LLVM module") {
+ZC_TEST("By-value aggregate call uses the module layout in both functions") {
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
   // A stand-in nominal carrier: the lowering only inspects the i32 element and
   // result carriers, never the struct layout itself.
-  const auto structType = typeContext.internPrimitive(type::semantic::PrimitiveKind::I64);
   const auto callerOwner = tests::testDefinition(0);
   const auto calleeOwner = tests::testDefinition(1);
-  const auto aggregate = tests::testDefinition(2);
+  const auto aggregate = typeContext.declareStruct("Data"_zc);
+  const auto structType = typeContext.internType(
+      type::semantic::TypeData(type::semantic::NominalTypeData{aggregate, {}}));
   const auto fieldX = tests::testDefinition(3);
   const auto fieldY = tests::testDefinition(4);
 
@@ -1263,17 +1295,11 @@ ZC_TEST("By-value aggregate call flattens fields to a verified two-function LLVM
   auto caller = buildByValueAggregateCaller(callerOwner, calleeOwner, structType, i32, aggregate,
                                             fieldX, fieldY);
 
-  auto lir = lir::MirToLirLowering::lowerByValueAggregateCallModule(caller, callee,
-                                                                    typeContext.semanticTypes());
+  auto lir = lowerFixture(typeContext.semanticTypes(), caller, callee);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
   ZC_REQUIRE(lirModule.functions().size() == 2);
-  {
-    auto functions = zc::heapArray<const mir::MirFunction*>(2);
-    functions[0] = &caller;
-    functions[1] = &callee;
-  }
 
   LlvmTranslator translator;
   auto result = translator.translate(lirModule);
@@ -1282,7 +1308,7 @@ ZC_TEST("By-value aggregate call flattens fields to a verified two-function LLVM
 
   const auto ir = result.textualIr();
   ZC_EXPECT(ir.contains("zom.module_init"_zc));
-  ZC_EXPECT(ir.contains("zom.callee"_zc));
+  ZC_EXPECT(ir.contains("zom.function.1"_zc));
   ZC_EXPECT(ir.contains("call i32"_zc));
   ZC_EXPECT(ir.contains("i32 40"_zc));
   ZC_EXPECT(ir.contains("i32 2"_zc));
@@ -1347,17 +1373,11 @@ ZC_TEST("Same-module call forwarding its parameter argument lowers to verified L
   auto callee = buildParameterReturnCallee(calleeOwner, i32);
   auto caller = buildParameterArgumentCallCaller(callerOwner, calleeOwner, i32);
 
-  auto lir = lir::MirToLirLowering::lowerCallModuleWithArgument(caller, callee,
-                                                                typeContext.semanticTypes());
+  auto lir = lowerFixture(typeContext.semanticTypes(), caller, callee);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
   ZC_EXPECT(lirModule.functions().size() == 2);
-  {
-    auto functions = zc::heapArray<const mir::MirFunction*>(2);
-    functions[0] = &caller;
-    functions[1] = &callee;
-  }
 
   LlvmTranslator translator;
   auto result = translator.translate(lirModule);
@@ -1370,8 +1390,8 @@ ZC_TEST("Same-module call forwarding its parameter argument lowers to verified L
   // so the call takes an SSA register argument rather than an integer constant.
   ZC_EXPECT(ir.contains("load"_zc));
   ZC_EXPECT(!ir.contains("(i32 0)"_zc));
-  ZC_EXPECT(ir.contains("zom.caller"_zc));
-  ZC_EXPECT(ir.contains("zom.callee"_zc));
+  ZC_EXPECT(ir.contains("zom.function.0"_zc));
+  ZC_EXPECT(ir.contains("zom.function.1"_zc));
 
   const auto object = result.objectCode();
   ZC_REQUIRE(object.size() >= 4);
@@ -1441,17 +1461,11 @@ ZC_TEST("Same-module return call forwarding its parameter argument lowers to ver
   auto callee = buildParameterReturnCallee(calleeOwner, i32);
   auto caller = buildParameterArgumentReturnCaller(callerOwner, calleeOwner, i32);
 
-  auto lir = lir::MirToLirLowering::lowerCallModuleWithArgument(caller, callee,
-                                                                typeContext.semanticTypes());
+  auto lir = lowerFixture(typeContext.semanticTypes(), caller, callee);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
   ZC_EXPECT(lirModule.functions().size() == 2);
-  {
-    auto functions = zc::heapArray<const mir::MirFunction*>(2);
-    functions[0] = &caller;
-    functions[1] = &callee;
-  }
 
   LlvmTranslator translator;
   auto result = translator.translate(lirModule);
@@ -1484,7 +1498,7 @@ ZC_TEST("Zero-argument call lowering rejects a callee whose owner differs from t
   // Caller's call.callee is wrongCallee, not calleeOwner.
   auto caller = buildLocalCallCaller(callerOwner, wrongCallee, i32);
 
-  auto lir = lir::MirToLirLowering::lowerCallModule(caller, callee, typeContext.semanticTypes());
+  auto lir = lowerFixture(typeContext.semanticTypes(), caller, callee);
   ZC_EXPECT(lir == zc::none);
 }
 
@@ -1498,14 +1512,12 @@ ZC_TEST("Argument call lowering rejects a callee whose owner differs from the ca
   auto callee = buildParameterReturnCallee(calleeOwner, i32);
   auto caller = buildArgumentCallCaller(callerOwner, wrongCallee, i32, 9);
 
-  auto lir = lir::MirToLirLowering::lowerCallModuleWithArgument(caller, callee,
-                                                                typeContext.semanticTypes());
+  auto lir = lowerFixture(typeContext.semanticTypes(), caller, callee);
   ZC_EXPECT(lir == zc::none);
 }
 
-ZC_TEST("MIR -> LIR lowering fails closed on a non-integer scalar initializer") {
+ZC_TEST("Boolean module initializer uses the one-bit ABI carrier") {
   tests::TestSemanticTypeContext typeContext;
-  // Bool is a scalar but not an integer carrier in this slice.
   const auto boolType = typeContext.internPrimitive(type::semantic::PrimitiveKind::Bool);
   const auto owner = tests::testDefinition(0);
 
@@ -1534,8 +1546,10 @@ ZC_TEST("MIR -> LIR lowering fails closed on a non-integer scalar initializer") 
                             zc::mv(locals),
                             zc::mv(blocks)};
 
-  auto lir = lir::MirToLirLowering::lowerScalarInitializer(function, typeContext.semanticTypes());
-  ZC_EXPECT(lir == zc::none);
+  auto lir = lowerFixture(typeContext.semanticTypes(), function);
+  ZC_REQUIRE(lir != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(lir).functions()[0].returnCarrier().integerWidth() ==
+            lir::IntegerBitWidth::Bit1);
 }
 
 // Builds a single-block LIR function that returns a multi-slot integer bundle
@@ -1546,8 +1560,11 @@ lir::Module buildAggregateReturnModule(zc::ArrayPtr<const uint64_t> slotValues) 
   ZC_REQUIRE(i32 != zc::none);
   const auto carrier = ZC_REQUIRE_NONNULL(i32);
 
+  lir::AggregateTypeTable layouts;
+  zc::Vector<lir::AggregateField> fields;
   zc::Vector<lir::IntegerConstant> slots(slotValues.size());
   for (const auto value : slotValues) {
+    fields.add(lir::AggregateField(zc::str("field", fields.size()), carrier));
     auto constant = lir::IntegerConstant::from(carrier, value);
     ZC_REQUIRE(constant != zc::none);
     slots.add(ZC_REQUIRE_NONNULL(constant));
@@ -1560,10 +1577,12 @@ lir::Module buildAggregateReturnModule(zc::ArrayPtr<const uint64_t> slotValues) 
   zc::Vector<lir::BasicBlock> blocks;
   blocks.add(lir::BasicBlock(ZC_REQUIRE_NONNULL(blockId), ZC_REQUIRE_NONNULL(zc::mv(terminator))));
 
+  auto aggregate = layouts.intern(zc::mv(fields));
+  ZC_REQUIRE(aggregate != zc::none);
   zc::Vector<lir::Function> functions;
-  functions.add(lir::Function(tests::testDefinition(70), zc::heapString("zom.module_init"), carrier,
-                              zc::mv(blocks)));
-  return lir::Module(zc::mv(functions));
+  functions.add(lir::Function(tests::testDefinition(70), zc::heapString("zom.module_init"),
+                              ZC_ASSERT_NONNULL(aggregate), zc::mv(blocks)));
+  return lir::Module(zc::mv(layouts), zc::mv(functions));
 }
 
 ZC_TEST("Multi-slot aggregate return lowers to a verified LLVM literal struct") {
@@ -1622,17 +1641,7 @@ ZC_TEST("Scalar integer return is unchanged by the aggregate return path") {
   ZC_EXPECT(!result.textualIr().contains("insertvalue"_zc));
 }
 
-// KR1.4 fail-closed coverage: each production multi-block lowering must reject a
-// structurally near-miss MIR function that violates exactly one of its own shape
-// gates. The near-miss is otherwise a complete four-block function, so these
-// prove genuine shape rejection rather than trivial empty-input handling.
-
-// Diamond boundary: the entry block must hold exactly one statement (the result
-// StorageLive). A near-miss with a second entry statement -- still a four-block
-// SwitchInt diamond -- must be rejected (mir-to-lir.cc entry.statements.size()
-// check). One statement is the diamond; three is the comparison shape; two is
-// neither.
-ZC_TEST("Boolean-conditional lowering fails closed on a two-statement entry block") {
+ZC_TEST("Conditional lowering accepts a preceding assignment in its entry block") {
   tests::TestSemanticTypeContext typeContext;
   const auto boolType = typeContext.internPrimitive(type::semantic::PrimitiveKind::Bool);
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
@@ -1648,9 +1657,10 @@ ZC_TEST("Boolean-conditional lowering fails closed on a two-statement entry bloc
 
   zc::Vector<mir::MirStatement> entryStatements;
   entryStatements.add(mir::MirStatement::storageLive(localId(2), span()));
-  // The single injected violation: a second entry statement (a duplicate
-  // StorageLive) that the one-statement diamond gate must reject.
-  entryStatements.add(mir::MirStatement::storageLive(localId(2), span()));
+  entryStatements.add(mir::MirStatement::assign(
+      resultPlace(localId(2), i32),
+      mir::MirRvalue::use(mir::MirOperand::constant(i32, integerConstant(5))),
+      mir::MirInitializationKind::Initialize, span()));
   zc::Vector<mir::MirSwitchIntArm> arms;
   arms.add(mir::MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true), blockId(2)});
   arms.add(mir::MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(false), blockId(3)});
@@ -1683,16 +1693,10 @@ ZC_TEST("Boolean-conditional lowering fails closed on a two-statement entry bloc
                             zc::mv(locals),
                             zc::mv(blocks)};
 
-  ZC_EXPECT(lir::MirToLirLowering::lowerConditionalReturn(function, typeContext.semanticTypes()) ==
-            zc::none);
+  ZC_EXPECT(lowerFixture(typeContext.semanticTypes(), function) != zc::none);
 }
 
-// Comparison boundary: the entry's third statement must assign the boolean
-// temporary from a Comparison rvalue. A near-miss that assigns the temporary from
-// a plain Use (a copy) -- still a four-block, three-entry-statement diamond with
-// the temporary local -- must be rejected (mir-to-lir.cc tempAssign.value.kind()
-// check).
-ZC_TEST("Comparison-driven conditional lowering fails closed on a non-comparison temporary") {
+ZC_TEST("Conditional lowering accepts a locally assigned boolean value") {
   tests::TestSemanticTypeContext typeContext;
   const auto boolType = typeContext.internPrimitive(type::semantic::PrimitiveKind::Bool);
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
@@ -1715,11 +1719,6 @@ ZC_TEST("Comparison-driven conditional lowering fails closed on a non-comparison
   zc::Vector<mir::MirStatement> entryStatements;
   entryStatements.add(mir::MirStatement::storageLive(localId(3), span()));
   entryStatements.add(mir::MirStatement::storageLive(localId(4), span()));
-  // The single injected violation: the boolean temporary is assigned from a Use
-  // (a boolean constant) instead of the required Comparison rvalue. The local
-  // layout is otherwise identical to the lowerable comparison shape (two i32
-  // parameters, an i32 result, and a bool temporary), so only the rvalue kind
-  // differs.
   entryStatements.add(mir::MirStatement::assign(
       tempPlace(),
       mir::MirRvalue::use(mir::MirOperand::constant(
@@ -1756,8 +1755,7 @@ ZC_TEST("Comparison-driven conditional lowering fails closed on a non-comparison
                             zc::mv(locals),
                             zc::mv(blocks)};
 
-  ZC_EXPECT(lir::MirToLirLowering::lowerEqualityConditionalReturn(
-                function, typeContext.semanticTypes()) == zc::none);
+  ZC_EXPECT(lowerFixture(typeContext.semanticTypes(), function) != zc::none);
 }
 
 // KR5.2 S-call: a three-function LIR module (a same-module direct-call caller, its
@@ -1803,8 +1801,8 @@ lir::Module buildCallWithLeafModule() {
     zc::Vector<lir::Local> parameters;
     zc::Vector<lir::Local> locals;
     locals.add(lir::Local(1, carrier));
-    functions.add(lir::Function(tests::testDefinition(71), zc::heapString("zom.caller"), carrier,
-                                zc::mv(parameters), zc::mv(locals), zc::mv(callerBlocks)));
+    functions.add(lir::Function(tests::testDefinition(71), zc::heapString("zom.function.0"),
+                                carrier, zc::mv(parameters), zc::mv(locals), zc::mv(callerBlocks)));
   }
 
   // Function 1: the callee, a single block returning its integer constant.
@@ -1813,8 +1811,8 @@ lir::Module buildCallWithLeafModule() {
     calleeBlocks.add(
         lir::BasicBlock(ZC_REQUIRE_NONNULL(calleeEntry),
                         lir::Terminator::returnInteger(ZC_REQUIRE_NONNULL(calleeConstant))));
-    functions.add(lir::Function(tests::testDefinition(72), zc::heapString("zom.callee"), carrier,
-                                zc::mv(calleeBlocks)));
+    functions.add(lir::Function(tests::testDefinition(72), zc::heapString("zom.function.1"),
+                                carrier, zc::mv(calleeBlocks)));
   }
 
   // Function 2: the standalone leaf, a single block returning its integer
@@ -1824,8 +1822,8 @@ lir::Module buildCallWithLeafModule() {
     leafBlocks.add(
         lir::BasicBlock(ZC_REQUIRE_NONNULL(leafEntry),
                         lir::Terminator::returnInteger(ZC_REQUIRE_NONNULL(leafConstant))));
-    functions.add(lir::Function(tests::testDefinition(73), zc::heapString("zom.leaf"), carrier,
-                                zc::mv(leafBlocks)));
+    functions.add(lir::Function(tests::testDefinition(73), zc::heapString("zom.function.2"),
+                                carrier, zc::mv(leafBlocks)));
   }
 
   return lir::Module(zc::mv(functions));
@@ -1865,14 +1863,14 @@ ZC_TEST("Three-function call-with-leaf module translates with the leaf uncalled"
 
   const auto ir = result.textualIr();
   // All three functions are defined in the module.
-  ZC_EXPECT(ir.contains("zom.caller"_zc));
-  ZC_EXPECT(ir.contains("zom.callee"_zc));
-  ZC_EXPECT(ir.contains("zom.leaf"_zc));
+  ZC_EXPECT(ir.contains("zom.function.0"_zc));
+  ZC_EXPECT(ir.contains("zom.function.1"_zc));
+  ZC_EXPECT(ir.contains("zom.function.2"_zc));
 
   // Exactly one call is emitted, and it targets the callee, never the leaf.
   ZC_EXPECT(countOccurrences(ir, "call i32"_zc) == 1);
-  ZC_EXPECT(ir.contains("call i32 @zom.callee("_zc));
-  ZC_EXPECT(!ir.contains("call i32 @zom.leaf("_zc));
+  ZC_EXPECT(ir.contains("call i32 @zom.function.1("_zc));
+  ZC_EXPECT(!ir.contains("call i32 @zom.function.2("_zc));
 
   // The callee and the leaf each return their own integer constant.
   ZC_EXPECT(ir.contains("ret i32 42"_zc));
@@ -1902,6 +1900,7 @@ identity::SemanticTypeId internTypeData(type::SemanticTypeStore& types,
 mir::MirFunction buildSharedReceiverCallee(identity::DefId calleeOwner,
                                            identity::SemanticTypeId i32,
                                            identity::SemanticTypeId receiverType,
+                                           identity::SemanticTypeId cellType,
                                            identity::DefId fieldDef, bool fieldRead) {
   zc::Vector<mir::MirSourceScope> scopes;
   scopes.add(mir::MirSourceScope{scopeId(1), zc::none, span()});
@@ -1913,8 +1912,8 @@ mir::MirFunction buildSharedReceiverCallee(identity::DefId calleeOwner,
       mir::MirOperand::constant(i32, integerConstant(fieldRead ? 42 : 7));
   if (fieldRead) {
     zc::Vector<mir::MirProjection> projections;
-    projections.add(mir::MirProjection::dereference(receiverType, i32));
-    projections.add(mir::MirProjection::field(fieldDef, i32, i32));
+    projections.add(mir::MirProjection::dereference(receiverType, cellType));
+    projections.add(mir::MirProjection::field(fieldDef, cellType, i32));
     returnOperand =
         mir::MirOperand::copy(mir::MirPlace(localId(1), receiverType, zc::mv(projections), i32));
   }
@@ -2014,22 +2013,23 @@ mir::MirFunction buildReceiverScalarLocalCallee(identity::DefId calleeOwner,
 ZC_TEST("Shared-receiver method call lowers MIR -> LIR -> verified LLVM with a pointer argument") {
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
-  const auto structDef = tests::testDefinition(2);
+  const auto structDef = typeContext.declareStruct("Cell"_zc);
   const auto fieldDef = tests::testDefinition(3);
   const auto callerOwner = tests::testDefinition(0);
   const auto calleeOwner = tests::testDefinition(1);
   auto& types = typeContext.semanticTypes();
   // The pointer lowering is referent-agnostic; a shared reference to the folded
   // element carrier exercises the exact same LIR/LLVM pointer path as `&Cell`.
-  const auto cellType = i32;
+  const auto cellType = typeContext.internType(
+      type::semantic::TypeData(type::semantic::NominalTypeData{structDef, {}}));
   const auto receiverType =
       internTypeData(types, type::semantic::TypeData(type::semantic::ReferenceTypeData{
                                 type::semantic::Mutability::Const, cellType}));
 
   // Callee: one receiver parameter local, single block returning constant 7.
   {
-    mir::MirFunction callee =
-        buildSharedReceiverCallee(calleeOwner, i32, receiverType, fieldDef, /*fieldRead=*/false);
+    mir::MirFunction callee = buildSharedReceiverCallee(calleeOwner, i32, receiverType, cellType,
+                                                        fieldDef, /*fieldRead=*/false);
 
     // Caller: owner local, shared borrow temporary, result temporary.
     zc::Vector<mir::MirSourceScope> callerScopes;
@@ -2089,15 +2089,10 @@ ZC_TEST("Shared-receiver method call lowers MIR -> LIR -> verified LLVM with a p
                             zc::mv(callerLocals),
                             zc::mv(callerBlocks)};
 
-    auto lir = lir::MirToLirLowering::lowerReceiverCallModule(caller, callee, types);
+    auto lir = lowerFixture(types, caller, callee);
     ZC_REQUIRE(lir != zc::none);
     const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
     ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-    {
-      auto functions = zc::heapArray<const mir::MirFunction*>(2);
-      functions[0] = &caller;
-      functions[1] = &callee;
-    }
 
     LlvmTranslator translator;
     auto result = translator.translate(lirModule);
@@ -2106,7 +2101,7 @@ ZC_TEST("Shared-receiver method call lowers MIR -> LIR -> verified LLVM with a p
 
     const auto ir = result.textualIr();
     ZC_EXPECT(ir.contains("call i32"_zc));
-    ZC_EXPECT(ir.contains("@zom.callee(ptr"_zc));
+    ZC_EXPECT(ir.contains("@zom.function.1(ptr"_zc));
     ZC_EXPECT(ir.contains("alloca ptr"_zc));
     ZC_EXPECT(ir.contains("zom.module_init"_zc));
     ZC_EXPECT(ir.contains("ret i32 7"_zc));
@@ -2123,13 +2118,14 @@ ZC_TEST("Shared-receiver method call lowers MIR -> LIR -> verified LLVM with a p
 ZC_TEST("Shared-receiver self-call chain lowers MIR -> LIR -> verified LLVM") {
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
-  const auto structDef = tests::testDefinition(2);
+  const auto structDef = typeContext.declareStruct("Cell"_zc);
   const auto fieldDef = tests::testDefinition(3);
   const auto callerOwner = tests::testDefinition(0);
   const auto forwarderOwner = tests::testDefinition(1);
   const auto leafOwner = tests::testDefinition(4);
   auto& types = typeContext.semanticTypes();
-  const auto cellType = i32;
+  const auto cellType = typeContext.internType(
+      type::semantic::TypeData(type::semantic::NominalTypeData{structDef, {}}));
   const auto receiverType =
       internTypeData(types, type::semantic::TypeData(type::semantic::ReferenceTypeData{
                                 type::semantic::Mutability::Const, cellType}));
@@ -2259,16 +2255,10 @@ ZC_TEST("Shared-receiver self-call chain lowers MIR -> LIR -> verified LLVM") {
                             zc::mv(callerBlocks)};
   }();
 
-  auto lir = lir::MirToLirLowering::lowerReceiverSelfCallModule(caller, forwarder, leaf, types);
+  auto lir = lowerFixture(types, caller, forwarder, leaf);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-  {
-    auto functions = zc::heapArray<const mir::MirFunction*>(3);
-    functions[0] = &caller;
-    functions[1] = &forwarder;
-    functions[2] = &leaf;
-  }
 
   LlvmTranslator translator;
   auto result = translator.translate(lirModule);
@@ -2277,12 +2267,12 @@ ZC_TEST("Shared-receiver self-call chain lowers MIR -> LIR -> verified LLVM") {
 
   const auto ir = result.textualIr();
   ZC_EXPECT(ir.contains("zom.module_init"_zc));
-  ZC_EXPECT(ir.contains("zom.forwarder"_zc));
-  ZC_EXPECT(ir.contains("zom.leaf"_zc));
+  ZC_EXPECT(ir.contains("zom.function.1"_zc));
+  ZC_EXPECT(ir.contains("zom.function.2"_zc));
   // Exactly two calls: module_init -> forwarder, forwarder -> leaf.
   ZC_EXPECT(countOccurrences(ir, "call i32"_zc) == 2);
-  ZC_EXPECT(ir.contains("call i32 @zom.forwarder(ptr"_zc));
-  ZC_EXPECT(ir.contains("call i32 @zom.leaf(ptr"_zc));
+  ZC_EXPECT(ir.contains("call i32 @zom.function.1(ptr"_zc));
+  ZC_EXPECT(ir.contains("call i32 @zom.function.2(ptr"_zc));
   ZC_EXPECT(ir.contains("ret i32 42"_zc));
 
   const auto object = result.objectCode();
@@ -2296,18 +2286,20 @@ ZC_TEST("Shared-receiver self-call chain lowers MIR -> LIR -> verified LLVM") {
 ZC_TEST("Shared-receiver field read lowers MIR -> LIR -> verified LLVM through a pointer load") {
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
-  const auto structDef = tests::testDefinition(2);
+  const auto structDef = typeContext.declareStruct("Cell"_zc);
   const auto fieldDef = tests::testDefinition(3);
   const auto callerOwner = tests::testDefinition(0);
   const auto calleeOwner = tests::testDefinition(1);
   auto& types = typeContext.semanticTypes();
-  const auto cellType = i32;
+  const auto cellType = typeContext.internType(
+      type::semantic::TypeData(type::semantic::NominalTypeData{structDef, {}}));
   const auto receiverType =
       internTypeData(types, type::semantic::TypeData(type::semantic::ReferenceTypeData{
                                 type::semantic::Mutability::Const, cellType}));
 
-  mir::MirFunction callee = buildSharedReceiverCallee(calleeOwner, i32, receiverType, fieldDef,
-                                                      /*fieldRead=*/true);
+  mir::MirFunction callee =
+      buildSharedReceiverCallee(calleeOwner, i32, receiverType, cellType, fieldDef,
+                                /*fieldRead=*/true);
 
   // Caller mirrors the pointer-argument test but stores the field value 42.
   zc::Vector<mir::MirSourceScope> callerScopes;
@@ -2367,15 +2359,10 @@ ZC_TEST("Shared-receiver field read lowers MIR -> LIR -> verified LLVM through a
                           zc::mv(callerLocals),
                           zc::mv(callerBlocks)};
 
-  auto lir = lir::MirToLirLowering::lowerReceiverCallModule(caller, callee, types);
+  auto lir = lowerFixture(types, caller, callee);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-  {
-    auto functions = zc::heapArray<const mir::MirFunction*>(2);
-    functions[0] = &caller;
-    functions[1] = &callee;
-  }
 
   LlvmTranslator translator;
   auto result = translator.translate(lirModule);
@@ -2384,7 +2371,7 @@ ZC_TEST("Shared-receiver field read lowers MIR -> LIR -> verified LLVM through a
 
   const auto ir = result.textualIr();
   ZC_EXPECT(ir.contains("call i32"_zc));
-  ZC_EXPECT(ir.contains("@zom.callee(ptr"_zc));
+  ZC_EXPECT(ir.contains("@zom.function.1(ptr"_zc));
   ZC_EXPECT(ir.contains("zom.module_init"_zc));
   // The callee loads the receiver pointer then the field; it has no literal
   // return.
@@ -2403,12 +2390,13 @@ ZC_TEST("Shared-receiver field read lowers MIR -> LIR -> verified LLVM through a
 ZC_TEST("Shared-receiver method with one integer argument returns the argument") {
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
-  const auto structDef = tests::testDefinition(2);
+  const auto structDef = typeContext.declareStruct("Cell"_zc);
   const auto fieldDef = tests::testDefinition(3);
   const auto callerOwner = tests::testDefinition(0);
   const auto calleeOwner = tests::testDefinition(1);
   auto& types = typeContext.semanticTypes();
-  const auto cellType = i32;
+  const auto cellType = typeContext.internType(
+      type::semantic::TypeData(type::semantic::NominalTypeData{structDef, {}}));
   const auto receiverType =
       internTypeData(types, type::semantic::TypeData(type::semantic::ReferenceTypeData{
                                 type::semantic::Mutability::Const, cellType}));
@@ -2500,15 +2488,10 @@ ZC_TEST("Shared-receiver method with one integer argument returns the argument")
                             zc::mv(callerLocals),
                             zc::mv(callerBlocks)};
 
-    auto lir = lir::MirToLirLowering::lowerReceiverCallModule(caller, callee, types);
+    auto lir = lowerFixture(types, caller, callee);
     ZC_REQUIRE(lir != zc::none);
     const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
     ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-    {
-      auto functions = zc::heapArray<const mir::MirFunction*>(2);
-      functions[0] = &caller;
-      functions[1] = &callee;
-    }
 
     LlvmTranslator translator;
     auto result = translator.translate(lirModule);
@@ -2517,7 +2500,7 @@ ZC_TEST("Shared-receiver method with one integer argument returns the argument")
 
     const auto ir = result.textualIr();
     ZC_EXPECT(ir.contains("call i32"_zc));
-    ZC_EXPECT(ir.contains("@zom.callee(ptr %0, i32 %1)"_zc));
+    ZC_EXPECT(ir.contains("@zom.function.1(ptr %0, i32 %1)"_zc));
     ZC_EXPECT(ir.contains("i32 42"_zc));
     ZC_EXPECT(ir.contains("zom.module_init"_zc));
     // The callee returns its incoming argument slot, not a literal.
@@ -2535,12 +2518,13 @@ ZC_TEST("Shared-receiver method with one integer argument returns the argument")
 ZC_TEST("Shared-receiver method with parameter arithmetic returns the computed result") {
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
-  const auto structDef = tests::testDefinition(2);
+  const auto structDef = typeContext.declareStruct("Cell"_zc);
   const auto fieldDef = tests::testDefinition(3);
   const auto callerOwner = tests::testDefinition(0);
   const auto calleeOwner = tests::testDefinition(1);
   auto& types = typeContext.semanticTypes();
-  const auto cellType = i32;
+  const auto cellType = typeContext.internType(
+      type::semantic::TypeData(type::semantic::NominalTypeData{structDef, {}}));
   const auto receiverType =
       internTypeData(types, type::semantic::TypeData(type::semantic::ReferenceTypeData{
                                 type::semantic::Mutability::Const, cellType}));
@@ -2641,15 +2625,10 @@ ZC_TEST("Shared-receiver method with parameter arithmetic returns the computed r
                           zc::mv(callerLocals),
                           zc::mv(callerBlocks)};
 
-  auto lir = lir::MirToLirLowering::lowerReceiverCallModule(caller, callee, types);
+  auto lir = lowerFixture(types, caller, callee);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-  {
-    auto functions = zc::heapArray<const mir::MirFunction*>(2);
-    functions[0] = &caller;
-    functions[1] = &callee;
-  }
 
   LlvmTranslator translator;
   auto result = translator.translate(lirModule);
@@ -2659,7 +2638,7 @@ ZC_TEST("Shared-receiver method with parameter arithmetic returns the computed r
   const auto ir = result.textualIr();
   ZC_EXPECT(ir.contains("add i32"_zc));
   ZC_EXPECT(ir.contains("call i32"_zc));
-  ZC_EXPECT(ir.contains("@zom.callee(ptr %0, i32 %1)"_zc));
+  ZC_EXPECT(ir.contains("@zom.function.1(ptr %0, i32 %1)"_zc));
   ZC_EXPECT(ir.contains("i32 41"_zc));
 
   const auto object = result.objectCode();
@@ -2673,12 +2652,13 @@ ZC_TEST("Shared-receiver method with parameter arithmetic returns the computed r
 ZC_TEST("Shared-receiver method with receiver-field arithmetic returns the computed result") {
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
-  const auto structDef = tests::testDefinition(2);
+  const auto structDef = typeContext.declareStruct("Cell"_zc);
   const auto fieldDef = tests::testDefinition(3);
   const auto callerOwner = tests::testDefinition(0);
   const auto calleeOwner = tests::testDefinition(1);
   auto& types = typeContext.semanticTypes();
-  const auto cellType = i32;
+  const auto cellType = typeContext.internType(
+      type::semantic::TypeData(type::semantic::NominalTypeData{structDef, {}}));
   const auto receiverType =
       internTypeData(types, type::semantic::TypeData(type::semantic::ReferenceTypeData{
                                 type::semantic::Mutability::Const, cellType}));
@@ -2780,15 +2760,10 @@ ZC_TEST("Shared-receiver method with receiver-field arithmetic returns the compu
                           zc::mv(callerLocals),
                           zc::mv(callerBlocks)};
 
-  auto lir = lir::MirToLirLowering::lowerReceiverCallModule(caller, callee, types);
+  auto lir = lowerFixture(types, caller, callee);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-  {
-    auto functions = zc::heapArray<const mir::MirFunction*>(2);
-    functions[0] = &caller;
-    functions[1] = &callee;
-  }
 
   LlvmTranslator translator;
   auto result = translator.translate(lirModule);
@@ -2800,8 +2775,8 @@ ZC_TEST("Shared-receiver method with receiver-field arithmetic returns the compu
   // only the receiver pointer and there is no ordinary i32 argument.
   ZC_EXPECT(ir.contains("load i32, ptr"_zc));
   ZC_EXPECT(ir.contains("add i32"_zc));
-  ZC_EXPECT(ir.contains("@zom.callee(ptr %0)"_zc));
-  ZC_EXPECT(!ir.contains("@zom.callee(ptr %0, i32"_zc));
+  ZC_EXPECT(ir.contains("@zom.function.1(ptr %0)"_zc));
+  ZC_EXPECT(!ir.contains("@zom.function.1(ptr %0, i32"_zc));
   ZC_EXPECT(ir.contains("i32 41"_zc));
 
   const auto object = result.objectCode();
@@ -2816,20 +2791,21 @@ ZC_TEST(
     "Mutating-receiver method call lowers MIR -> LIR -> verified LLVM with a pointer argument") {
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
-  const auto structDef = tests::testDefinition(2);
+  const auto structDef = typeContext.declareStruct("Cell"_zc);
   const auto fieldDef = tests::testDefinition(3);
   const auto callerOwner = tests::testDefinition(0);
   const auto calleeOwner = tests::testDefinition(1);
   auto& types = typeContext.semanticTypes();
-  const auto cellType = i32;
+  const auto cellType = typeContext.internType(
+      type::semantic::TypeData(type::semantic::NominalTypeData{structDef, {}}));
   const auto receiverType =
       internTypeData(types, type::semantic::TypeData(type::semantic::ReferenceTypeData{
                                 type::semantic::Mutability::Mutable, cellType}));
 
   // Callee: one mutable receiver parameter local, single block returning
   // constant 7.
-  mir::MirFunction callee =
-      buildSharedReceiverCallee(calleeOwner, i32, receiverType, fieldDef, /*fieldRead=*/false);
+  mir::MirFunction callee = buildSharedReceiverCallee(calleeOwner, i32, receiverType, cellType,
+                                                      fieldDef, /*fieldRead=*/false);
 
   // Caller: owner local, mutable borrow temporary, result temporary; the call
   // effect activates the receiver borrow temporary.
@@ -2890,15 +2866,10 @@ ZC_TEST(
                           zc::mv(callerLocals),
                           zc::mv(callerBlocks)};
 
-  auto lir = lir::MirToLirLowering::lowerReceiverCallModule(caller, callee, types);
+  auto lir = lowerFixture(types, caller, callee);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-  {
-    auto functions = zc::heapArray<const mir::MirFunction*>(2);
-    functions[0] = &caller;
-    functions[1] = &callee;
-  }
 
   LlvmTranslator translator;
   auto result = translator.translate(lirModule);
@@ -2907,7 +2878,7 @@ ZC_TEST(
 
   const auto ir = result.textualIr();
   ZC_EXPECT(ir.contains("call i32"_zc));
-  ZC_EXPECT(ir.contains("@zom.callee(ptr"_zc));
+  ZC_EXPECT(ir.contains("@zom.function.1(ptr"_zc));
   ZC_EXPECT(ir.contains("alloca ptr"_zc));
   ZC_EXPECT(ir.contains("zom.module_init"_zc));
   ZC_EXPECT(ir.contains("ret i32 7"_zc));
@@ -2923,12 +2894,13 @@ ZC_TEST(
 ZC_TEST("Mutating-receiver field write-read lowers StoreField then LoadField") {
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
-  const auto structDef = tests::testDefinition(2);
+  const auto structDef = typeContext.declareStruct("Cell"_zc);
   const auto fieldDef = tests::testDefinition(3);
   const auto callerOwner = tests::testDefinition(0);
   const auto calleeOwner = tests::testDefinition(1);
   auto& types = typeContext.semanticTypes();
-  const auto cellType = i32;
+  const auto cellType = typeContext.internType(
+      type::semantic::TypeData(type::semantic::NominalTypeData{structDef, {}}));
   const auto receiverType =
       internTypeData(types, type::semantic::TypeData(type::semantic::ReferenceTypeData{
                                 type::semantic::Mutability::Mutable, cellType}));
@@ -2995,15 +2967,10 @@ ZC_TEST("Mutating-receiver field write-read lowers StoreField then LoadField") {
                           zc::mv(callerLocals),
                           zc::mv(callerBlocks)};
 
-  auto lir = lir::MirToLirLowering::lowerReceiverCallModule(caller, callee, types);
+  auto lir = lowerFixture(types, caller, callee);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-  {
-    auto functions = zc::heapArray<const mir::MirFunction*>(2);
-    functions[0] = &caller;
-    functions[1] = &callee;
-  }
 
   LlvmTranslator translator;
   auto result = translator.translate(lirModule);
@@ -3011,7 +2978,7 @@ ZC_TEST("Mutating-receiver field write-read lowers StoreField then LoadField") {
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
-  ZC_EXPECT(ir.contains("@zom.callee"_zc));
+  ZC_EXPECT(ir.contains("@zom.function.1"_zc));
   // The write statement stores the immediate through the receiver pointer, and
   // the synthesized result slot then loads the same field.
   ZC_EXPECT(ir.contains("store i32 42, ptr"_zc));
@@ -3034,13 +3001,14 @@ ZC_TEST("Mutating unit receiver call lowers a void call before the field read") 
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
   const auto unit = typeContext.internPrimitive(type::semantic::PrimitiveKind::Unit);
-  const auto structDef = tests::testDefinition(2);
+  const auto structDef = typeContext.declareStruct("Cell"_zc);
   const auto fieldDef = tests::testDefinition(3);
   const auto callerOwner = tests::testDefinition(0);
   const auto setterOwner = tests::testDefinition(1);
   const auto getterOwner = tests::testDefinition(4);
   auto& types = typeContext.semanticTypes();
-  const auto cellType = i32;
+  const auto cellType = typeContext.internType(
+      type::semantic::TypeData(type::semantic::NominalTypeData{structDef, {}}));
   const auto mutableReceiverType =
       internTypeData(types, type::semantic::TypeData(type::semantic::ReferenceTypeData{
                                 type::semantic::Mutability::Mutable, cellType}));
@@ -3085,7 +3053,7 @@ ZC_TEST("Mutating unit receiver call lowers a void call before the field read") 
 
   // Getter: shared receiver, zero statements, projected field-copy return.
   mir::MirFunction getter =
-      buildSharedReceiverCallee(getterOwner, i32, sharedReceiverType, fieldDef,
+      buildSharedReceiverCallee(getterOwner, i32, sharedReceiverType, cellType, fieldDef,
                                 /*fieldRead=*/true);
 
   // Caller: five MIR locals across three blocks; the unit destination temporary
@@ -3163,17 +3131,10 @@ ZC_TEST("Mutating unit receiver call lowers a void call before the field read") 
                           zc::mv(callerLocals),
                           zc::mv(callerBlocks)};
 
-  auto lir =
-      lir::MirToLirLowering::lowerReceiverVoidThenValueCallModule(caller, setter, getter, types);
+  auto lir = lowerFixture(types, caller, setter, getter);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-  {
-    auto functions = zc::heapArray<const mir::MirFunction*>(3);
-    functions[0] = &caller;
-    functions[1] = &setter;
-    functions[2] = &getter;
-  }
 
   LlvmTranslator translator;
   auto result = translator.translate(lirModule);
@@ -3184,12 +3145,12 @@ ZC_TEST("Mutating unit receiver call lowers a void call before the field read") 
   // The setter call carries no SSA result and the setter returns void; its
   // parameter (42 at the call site) is stored through the receiver pointer.
   ZC_EXPECT(ir.contains("call void"_zc));
-  ZC_EXPECT(ir.contains("@zom.setter"_zc));
+  ZC_EXPECT(ir.contains("@zom.function.1"_zc));
   ZC_EXPECT(ir.contains("i32 42"_zc));
   ZC_EXPECT(ir.contains("ret void"_zc));
   // The getter loads the field and the entry returns its i32 result.
   ZC_EXPECT(ir.contains("call i32"_zc));
-  ZC_EXPECT(ir.contains("@zom.getter"_zc));
+  ZC_EXPECT(ir.contains("@zom.function.2"_zc));
   ZC_EXPECT(ir.contains("load i32"_zc));
   ZC_EXPECT(ir.contains("ret i32"_zc));
 
@@ -3201,15 +3162,16 @@ ZC_TEST("Mutating unit receiver call lowers a void call before the field read") 
   ZC_EXPECT(object[3] == static_cast<uint8_t>('F'));
 }
 
-ZC_TEST("Shared-receiver scalar local method folds the callee to a constant return") {
+ZC_TEST("Shared-receiver scalar-local return preserves the local in LIR") {
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
-  const auto structDef = tests::testDefinition(2);
+  const auto structDef = typeContext.declareStruct("Cell"_zc);
   const auto fieldDef = tests::testDefinition(3);
   const auto callerOwner = tests::testDefinition(0);
   const auto calleeOwner = tests::testDefinition(1);
   auto& types = typeContext.semanticTypes();
-  const auto cellType = i32;
+  const auto cellType = typeContext.internType(
+      type::semantic::TypeData(type::semantic::NominalTypeData{structDef, {}}));
   const auto receiverType =
       internTypeData(types, type::semantic::TypeData(type::semantic::ReferenceTypeData{
                                 type::semantic::Mutability::Const, cellType}));
@@ -3275,26 +3237,20 @@ ZC_TEST("Shared-receiver scalar local method folds the callee to a constant retu
                           zc::mv(callerLocals),
                           zc::mv(callerBlocks)};
 
-  auto lir = lir::MirToLirLowering::lowerReceiverCallModule(caller, callee, types);
+  auto lir = lowerFixture(types, caller, callee);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-  {
-    auto functions = zc::heapArray<const mir::MirFunction*>(2);
-    functions[0] = &caller;
-    functions[1] = &callee;
-  }
 
   LlvmTranslator translator;
   auto result = translator.translate(lirModule);
   ZC_EXPECT(result.verified());
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
-  // The user local never becomes an LIR slot: the callee body is the constant
-  // return, and the unused receiver pointer is its only parameter.
   const auto ir = result.textualIr();
-  ZC_EXPECT(ir.contains("@zom.callee"_zc));
-  ZC_EXPECT(ir.contains("ret i32 42"_zc));
+  ZC_EXPECT(ir.contains("@zom.function.1"_zc));
+  ZC_EXPECT(ir.contains("store i32 42"_zc));
+  ZC_EXPECT(ir.contains("ret i32"_zc));
 
   const auto object = result.objectCode();
   ZC_REQUIRE(object.size() >= 4);
@@ -3304,29 +3260,28 @@ ZC_TEST("Shared-receiver scalar local method folds the callee to a constant retu
   ZC_EXPECT(object[3] == static_cast<uint8_t>('F'));
 }
 
-ZC_TEST("Shared-receiver scalar local mismatches fail closed before LIR emission") {
+ZC_TEST("Shared-receiver scalar local supports initialization followed by overwrite") {
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
-  const auto structDef = tests::testDefinition(2);
+  const auto structDef = typeContext.declareStruct("Cell"_zc);
   const auto fieldDef = tests::testDefinition(3);
   const auto callerOwner = tests::testDefinition(0);
   const auto calleeOwner = tests::testDefinition(1);
   auto& types = typeContext.semanticTypes();
-  const auto cellType = i32;
+  const auto cellType = typeContext.internType(
+      type::semantic::TypeData(type::semantic::NominalTypeData{structDef, {}}));
   const auto receiverType =
       internTypeData(types, type::semantic::TypeData(type::semantic::ReferenceTypeData{
                                 type::semantic::Mutability::Const, cellType}));
 
-  // The callee Overwrites the user local instead of Initialize-assigning it;
-  // that is not the admitted constant-local fold and must be rejected.
   mir::MirFunction callee = buildReceiverScalarLocalCallee(calleeOwner, i32, receiverType);
-  callee.blocks[0].statements[1] = mir::MirStatement::assign(
+  callee.blocks[0].statements.add(mir::MirStatement::assign(
       [&] {
         zc::Vector<mir::MirProjection> projections;
         return mir::MirPlace(localId(2), i32, zc::mv(projections), i32);
       }(),
-      mir::MirRvalue::use(mir::MirOperand::constant(i32, integerConstant(42))),
-      mir::MirInitializationKind::Overwrite, span());
+      mir::MirRvalue::use(mir::MirOperand::constant(i32, integerConstant(11))),
+      mir::MirInitializationKind::Overwrite, span()));
 
   zc::Vector<mir::MirSourceScope> callerScopes;
   callerScopes.add(mir::MirSourceScope{scopeId(1), zc::none, span()});
@@ -3384,19 +3339,24 @@ ZC_TEST("Shared-receiver scalar local mismatches fail closed before LIR emission
                           zc::mv(callerScopes),
                           zc::mv(callerLocals),
                           zc::mv(callerBlocks)};
-  ZC_EXPECT(lir::MirToLirLowering::lowerReceiverCallModule(caller, callee, types) == zc::none);
+  auto module = lowerFixture(types, caller, callee);
+  ZC_REQUIRE(module != zc::none);
+  auto result = LlvmTranslator().translate(ZC_ASSERT_NONNULL(module));
+  ZC_REQUIRE(result.verified());
+  ZC_EXPECT(result.textualIr().contains("store i32 11"_zc));
 }
 
 ZC_TEST("Shared-receiver method conditional lowers to a verified multi-block callee") {
   tests::TestSemanticTypeContext typeContext;
   const auto boolType = typeContext.internPrimitive(type::semantic::PrimitiveKind::Bool);
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
-  const auto structDef = tests::testDefinition(2);
+  const auto structDef = typeContext.declareStruct("Cell"_zc);
   const auto fieldDef = tests::testDefinition(3);
   const auto callerOwner = tests::testDefinition(0);
   const auto calleeOwner = tests::testDefinition(1);
   auto& types = typeContext.semanticTypes();
-  const auto cellType = i32;
+  const auto cellType = typeContext.internType(
+      type::semantic::TypeData(type::semantic::NominalTypeData{structDef, {}}));
   const auto receiverType =
       internTypeData(types, type::semantic::TypeData(type::semantic::ReferenceTypeData{
                                 type::semantic::Mutability::Const, cellType}));
@@ -3467,15 +3427,10 @@ ZC_TEST("Shared-receiver method conditional lowers to a verified multi-block cal
                           zc::mv(callerLocals),
                           zc::mv(callerBlocks)};
 
-  auto lir = lir::MirToLirLowering::lowerReceiverCallModule(caller, callee, types);
+  auto lir = lowerFixture(types, caller, callee);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-  {
-    auto functions = zc::heapArray<const mir::MirFunction*>(2);
-    functions[0] = &caller;
-    functions[1] = &callee;
-  }
   ZC_EXPECT(lirModule.functions()[1].blocks().size() == 4);
   ZC_EXPECT(lirModule.functions()[1].parameters().size() == 2);
 
@@ -3485,7 +3440,7 @@ ZC_TEST("Shared-receiver method conditional lowers to a verified multi-block cal
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
-  ZC_EXPECT(ir.contains("@zom.callee"_zc));
+  ZC_EXPECT(ir.contains("@zom.function.1"_zc));
   ZC_EXPECT(ir.contains("br i1"_zc));
   ZC_EXPECT(ir.contains("store i32 42"_zc));
   ZC_EXPECT(ir.contains("store i32 0"_zc));
@@ -3501,12 +3456,13 @@ ZC_TEST("Shared-receiver method conditional lowers to a verified multi-block cal
 ZC_TEST("Mutating-receiver mismatches fail closed before LIR emission") {
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
-  const auto structDef = tests::testDefinition(2);
+  const auto structDef = typeContext.declareStruct("Cell"_zc);
   const auto fieldDef = tests::testDefinition(3);
   const auto callerOwner = tests::testDefinition(0);
   const auto calleeOwner = tests::testDefinition(1);
   auto& types = typeContext.semanticTypes();
-  const auto cellType = i32;
+  const auto cellType = typeContext.internType(
+      type::semantic::TypeData(type::semantic::NominalTypeData{structDef, {}}));
   const auto sharedReceiverType =
       internTypeData(types, type::semantic::TypeData(type::semantic::ReferenceTypeData{
                                 type::semantic::Mutability::Const, cellType}));
@@ -3518,7 +3474,7 @@ ZC_TEST("Mutating-receiver mismatches fail closed before LIR emission") {
   // caller/callee mutability disagreement; the producer refuses to lower it.
   {
     mir::MirFunction callee = buildSharedReceiverCallee(calleeOwner, i32, mutableReceiverType,
-                                                        fieldDef, /*fieldRead=*/false);
+                                                        cellType, fieldDef, /*fieldRead=*/false);
     zc::Vector<mir::MirSourceScope> callerScopes;
     callerScopes.add(mir::MirSourceScope{scopeId(1), zc::none, span()});
     zc::Vector<mir::MirLocalDeclaration> callerLocals;
@@ -3577,7 +3533,7 @@ ZC_TEST("Mutating-receiver mismatches fail closed before LIR emission") {
                             zc::mv(callerLocals),
                             zc::mv(callerBlocks)};
 
-    ZC_EXPECT(lir::MirToLirLowering::lowerReceiverCallModule(caller, callee, types) == zc::none);
+    ZC_EXPECT(lowerFixture(types, caller, callee) == zc::none);
   }
 
   // Case 2: a mutable receiver borrow whose call carries no activation agrees on
@@ -3585,7 +3541,7 @@ ZC_TEST("Mutating-receiver mismatches fail closed before LIR emission") {
   // the malformed pair even though the LIR module itself is structurally valid.
   {
     mir::MirFunction callee = buildSharedReceiverCallee(calleeOwner, i32, mutableReceiverType,
-                                                        fieldDef, /*fieldRead=*/false);
+                                                        cellType, fieldDef, /*fieldRead=*/false);
     zc::Vector<mir::MirSourceScope> callerScopes;
     callerScopes.add(mir::MirSourceScope{scopeId(1), zc::none, span()});
     zc::Vector<mir::MirLocalDeclaration> callerLocals;
@@ -3646,7 +3602,7 @@ ZC_TEST("Mutating-receiver mismatches fail closed before LIR emission") {
                             zc::mv(callerBlocks)};
 
     // The producer must already refuse this disagreement.
-    ZC_EXPECT(lir::MirToLirLowering::lowerReceiverCallModule(caller, callee, types) == zc::none);
+    ZC_EXPECT(lowerFixture(types, caller, callee) == zc::none);
   }
 }
 
@@ -3915,21 +3871,27 @@ ZC_TEST("Float scalar return lowers MIR -> LIR -> verified LLVM double and float
       auto function =
           buildFloatReturn(owner, floatType, floatCase.bits, floatCase.binary32, withLocal);
 
-      auto lir =
-          lir::MirToLirLowering::lowerScalarConstantReturn(function, typeContext.semanticTypes());
-      if (lir == zc::none) {
-        lir = lir::MirToLirLowering::lowerScalarReturn(function, typeContext.semanticTypes());
-      }
+      auto lir = lowerFixture(typeContext.semanticTypes(), function);
+
       ZC_REQUIRE(lir != zc::none);
       const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
       ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
       ZC_REQUIRE(lirModule.functions().size() == 1);
       const auto& lirFunction = lirModule.functions()[0];
       ZC_EXPECT(lirFunction.returnCarrier().kind() == lir::ValueTypeKind::Float);
-      ZC_EXPECT(lirFunction.locals().size() == 0);
       ZC_REQUIRE(lirFunction.blocks().size() == 1);
-      ZC_EXPECT(lirFunction.blocks()[0].terminator().kind() == lir::TerminatorKind::ReturnFloat);
-      ZC_EXPECT(lirFunction.blocks()[0].terminator().returnFloatValue().bits() == floatCase.bits);
+      const auto& block = lirFunction.blocks()[0];
+      if (withLocal) {
+        ZC_REQUIRE(lirFunction.locals().size() == 1);
+        ZC_REQUIRE(block.statements().size() == 1);
+        ZC_REQUIRE(block.statements()[0].value().isFloatConstant());
+        ZC_EXPECT(block.statements()[0].value().floatConstantValue().bits() == floatCase.bits);
+        ZC_EXPECT(block.terminator().kind() == lir::TerminatorKind::ReturnLocal);
+      } else {
+        ZC_REQUIRE(lirFunction.locals().size() == 0);
+        ZC_REQUIRE(block.terminator().kind() == lir::TerminatorKind::ReturnFloat);
+        ZC_EXPECT(block.terminator().returnFloatValue().bits() == floatCase.bits);
+      }
 
       LlvmTranslator translator;
       auto result = translator.translate(lirModule);
@@ -3951,10 +3913,7 @@ ZC_TEST("Float scalar return rejects a canonical width that does not match the c
   auto function = buildFloatReturn(owner, f64, 0x3fc00000ULL, /*binary32=*/true,
                                    /*withLocal=*/false);
 
-  ZC_EXPECT(lir::MirToLirLowering::lowerScalarReturn(function, typeContext.semanticTypes()) ==
-            zc::none);
-  ZC_EXPECT(lir::MirToLirLowering::lowerScalarConstantReturn(
-                function, typeContext.semanticTypes()) == zc::none);
+  ZC_EXPECT(lowerFixture(typeContext.semanticTypes(), function) == zc::none);
 }
 
 // RFC 0057 slice 1b LIR carrier primitive: a one-parameter leaf returns its i32
@@ -4278,16 +4237,10 @@ ZC_TEST("Code pointer call through a function address lowers to a verified LLVM 
   auto caller =
       buildCodePointerCallCaller(callerOwner, calleeOwner, i32, functionType, zc::mv(arguments));
 
-  auto lir = lir::MirToLirLowering::lowerCodePointerCallModule(caller, callee,
-                                                               typeContext.semanticTypes());
+  auto lir = lowerFixture(typeContext.semanticTypes(), caller, callee);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-  {
-    auto functions = zc::heapArray<const mir::MirFunction*>(2);
-    functions[0] = &caller;
-    functions[1] = &callee;
-  }
 
   LlvmTranslator translator;
   auto result = translator.translate(lirModule);
@@ -4295,7 +4248,7 @@ ZC_TEST("Code pointer call through a function address lowers to a verified LLVM 
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
-  ZC_EXPECT(ir.contains("store ptr @zom.callee"_zc));
+  ZC_EXPECT(ir.contains("store ptr @zom.function.1"_zc));
   ZC_EXPECT(ir.contains("call i32"_zc));
   ZC_EXPECT(!ir.contains("call i32 @"_zc));
   ZC_EXPECT(ir.contains("i32 42"_zc));
@@ -4323,16 +4276,10 @@ ZC_TEST("Code pointer call with two arguments lowers to a verified LLVM module")
   auto caller =
       buildCodePointerCallCaller(callerOwner, calleeOwner, i32, functionType, zc::mv(arguments));
 
-  auto lir = lir::MirToLirLowering::lowerCodePointerCallModule(caller, callee,
-                                                               typeContext.semanticTypes());
+  auto lir = lowerFixture(typeContext.semanticTypes(), caller, callee);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-  {
-    auto functions = zc::heapArray<const mir::MirFunction*>(2);
-    functions[0] = &caller;
-    functions[1] = &callee;
-  }
 
   LlvmTranslator translator;
   auto result = translator.translate(lirModule);
@@ -4340,7 +4287,7 @@ ZC_TEST("Code pointer call with two arguments lowers to a verified LLVM module")
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
-  ZC_EXPECT(ir.contains("store ptr @zom.callee"_zc));
+  ZC_EXPECT(ir.contains("store ptr @zom.function.1"_zc));
   ZC_EXPECT(ir.contains("i32 40"_zc));
   ZC_EXPECT(ir.contains("i32 2"_zc));
 }
@@ -4374,16 +4321,10 @@ ZC_TEST("Code pointer call with a boolean comparison result lowers to a verified
   auto caller = buildComparisonCodePointerCallCaller(callerOwner, calleeOwner, boolType, i32,
                                                      functionType, zc::mv(arguments));
 
-  auto lir = lir::MirToLirLowering::lowerCodePointerCallModule(caller, callee,
-                                                               typeContext.semanticTypes());
+  auto lir = lowerFixture(typeContext.semanticTypes(), caller, callee);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-  {
-    auto functions = zc::heapArray<const mir::MirFunction*>(2);
-    functions[0] = &caller;
-    functions[1] = &callee;
-  }
 
   LlvmTranslator translator;
   auto result = translator.translate(lirModule);
@@ -4391,7 +4332,7 @@ ZC_TEST("Code pointer call with a boolean comparison result lowers to a verified
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
-  ZC_EXPECT(ir.contains("store ptr @zom.callee"_zc));
+  ZC_EXPECT(ir.contains("store ptr @zom.function.1"_zc));
   ZC_EXPECT(ir.contains("icmp slt"_zc));
   ZC_EXPECT(ir.contains("i32 1"_zc));
   ZC_EXPECT(ir.contains("i32 2"_zc));
@@ -4421,16 +4362,10 @@ ZC_TEST("Code pointer call with zero arguments lowers to a verified LLVM module"
   auto caller =
       buildCodePointerCallCaller(callerOwner, calleeOwner, i32, functionType, zc::mv(arguments));
 
-  auto lir = lir::MirToLirLowering::lowerCodePointerCallModule(caller, callee,
-                                                               typeContext.semanticTypes());
+  auto lir = lowerFixture(typeContext.semanticTypes(), caller, callee);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-  {
-    auto functions = zc::heapArray<const mir::MirFunction*>(2);
-    functions[0] = &caller;
-    functions[1] = &callee;
-  }
 
   LlvmTranslator translator;
   auto result = translator.translate(lirModule);
@@ -4438,7 +4373,7 @@ ZC_TEST("Code pointer call with zero arguments lowers to a verified LLVM module"
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
-  ZC_EXPECT(ir.contains("store ptr @zom.callee"_zc));
+  ZC_EXPECT(ir.contains("store ptr @zom.function.1"_zc));
   // An empty indirect call carries no argument list: `call i32 %...` with no
   // following operands, never a direct `call i32 @`.
   ZC_EXPECT(ir.contains("call i32"_zc));
@@ -4520,16 +4455,10 @@ ZC_TEST("Code pointer call through a copied pointer local lowers to a verified L
   const auto functionType = internI32FunctionType(typeContext, 1);
   auto caller = buildCopiedCodePointerCallCaller(callerOwner, calleeOwner, i32, functionType);
 
-  auto lir = lir::MirToLirLowering::lowerCodePointerCallModule(caller, callee,
-                                                               typeContext.semanticTypes());
+  auto lir = lowerFixture(typeContext.semanticTypes(), caller, callee);
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-  {
-    auto functions = zc::heapArray<const mir::MirFunction*>(2);
-    functions[0] = &caller;
-    functions[1] = &callee;
-  }
 
   LlvmTranslator translator;
   auto result = translator.translate(lirModule);
@@ -4537,7 +4466,7 @@ ZC_TEST("Code pointer call through a copied pointer local lowers to a verified L
   if (!result.verified()) { ZC_FAIL_EXPECT(result.diagnostic().cStr()); }
 
   const auto ir = result.textualIr();
-  ZC_EXPECT(ir.contains("store ptr @zom.callee"_zc));
+  ZC_EXPECT(ir.contains("store ptr @zom.function.1"_zc));
   ZC_EXPECT(ir.contains("call i32"_zc));
   ZC_EXPECT(!ir.contains("call i32 @"_zc));
   ZC_EXPECT(ir.contains("i32 42"_zc));
@@ -4557,8 +4486,7 @@ ZC_TEST("Code pointer call lowering fails closed when the address names another 
   auto caller =
       buildCodePointerCallCaller(callerOwner, otherOwner, i32, functionType, zc::mv(arguments));
 
-  ZC_EXPECT(lir::MirToLirLowering::lowerCodePointerCallModule(
-                caller, callee, typeContext.semanticTypes()) == zc::none);
+  ZC_EXPECT(lowerFixture(typeContext.semanticTypes(), caller, callee) == zc::none);
 }
 
 // RFC 0066 G4-4: a two-block LIR function whose entry is an ExternCall to the
@@ -4691,6 +4619,116 @@ ZC_TEST("Task spawn module emits a thunk address and a verified runtime extern c
   // module entry caller stays an externally visible definition.
   ZC_EXPECT(ir.contains("define internal i64 @zom.task_thunk("_zc));
   ZC_EXPECT(ir.contains("define i64 @zom.task_spawn_owner("_zc));
+}
+
+ZC_TEST("A nullary task entry uses an internal i64 runtime adapter") {
+  tests::TestSemanticTypeContext context;
+  const auto i64 = context.internPrimitive(type::semantic::PrimitiveKind::I64);
+  const auto owner = tests::testDefinition(0);
+  const auto entry = tests::testDefinition(1);
+  const auto scope = scopeId(1);
+  const auto handle = localId(1);
+  const auto answer = localId(2);
+  zc::Vector<mir::MirSourceScope> scopes;
+  scopes.add(mir::MirSourceScope{scope, zc::none, span()});
+  zc::Vector<mir::MirLocalDeclaration> locals;
+  locals.add(mir::MirLocalDeclaration{handle, mir::MirLocalKind::UserLocal, i64, scope, span()});
+  locals.add(mir::MirLocalDeclaration{answer, mir::MirLocalKind::UserLocal, i64, scope, span()});
+  zc::Vector<mir::MirBasicBlock> blocks;
+  zc::Vector<mir::MirStatement> spawnStatements;
+  spawnStatements.add(mir::MirStatement::storageLive(handle, span()));
+  blocks.add(mir::MirBasicBlock{
+      blockId(1), scope, zc::mv(spawnStatements),
+      mir::MirTerminator::taskSpawn(mir::MirCallableIdentity::source(entry),
+                                    mir::MirOperand::constant(i64, integerConstant(0)),
+                                    resultPlace(handle, i64), blockId(2), span())});
+  zc::Vector<mir::MirStatement> joinStatements;
+  joinStatements.add(mir::MirStatement::storageLive(answer, span()));
+  blocks.add(mir::MirBasicBlock{
+      blockId(2), scope, zc::mv(joinStatements),
+      mir::MirTerminator::taskJoin(mir::MirOperand::move(resultPlace(handle, i64)),
+                                   resultPlace(answer, i64), blockId(3), span())});
+  blocks.add(mir::MirBasicBlock{
+      blockId(3),
+      scope,
+      {},
+      mir::MirTerminator::returnValue(mir::MirOperand::move(resultPlace(answer, i64)), span())});
+  mir::MirFunction runner{owner,
+                          mir::MirFunctionKind::Function,
+                          identity::DefinitionKind::Method,
+                          i64,
+                          span(),
+                          zc::mv(scopes),
+                          zc::mv(locals),
+                          zc::mv(blocks)};
+  auto sourceEntry = buildScalarReturnCallee(entry, i64, 42);
+
+  auto lowered = lowerFixture(context.semanticTypes(), runner, sourceEntry);
+  ZC_REQUIRE(lowered != zc::none);
+  const auto& module = ZC_ASSERT_NONNULL(lowered);
+  const auto functions = module.functions();
+  ZC_REQUIRE(functions.size() == 3);
+  ZC_EXPECT(functions[0].symbolName() == "zom.module_init"_zc);
+  const auto& spawn = functions[0].blocks()[0];
+  ZC_EXPECT(spawn.terminator().externSymbol() == "__zom_task_spawn"_zc);
+  ZC_REQUIRE(spawn.statements().size() == 1);
+  ZC_EXPECT(spawn.statements()[0].functionSymbolOrdinal() == 3);
+  const auto& thunk = functions[2];
+  ZC_REQUIRE(thunk.parameters().size() == 1);
+  ZC_EXPECT(thunk.parameters()[0].carrier().integerWidth() == lir::IntegerBitWidth::Bit64);
+  ZC_EXPECT(thunk.linkage() == lir::FunctionLinkage::Internal);
+  ZC_EXPECT(thunk.blocks()[0].terminator().calleeIndex() == 1);
+  expectVerifiedElf(LlvmTranslator().translate(module));
+}
+
+ZC_TEST("Integer switch preserves multiple arm values and their default edge") {
+  tests::TestSemanticTypeContext context;
+  const auto i32 = context.internPrimitive(type::semantic::PrimitiveKind::I32);
+  const auto scope = scopeId(1);
+  const auto discriminant = localId(1);
+  zc::Vector<mir::MirSourceScope> scopes;
+  scopes.add(mir::MirSourceScope{scope, zc::none, span()});
+  zc::Vector<mir::MirLocalDeclaration> locals;
+  locals.add(
+      mir::MirLocalDeclaration{discriminant, mir::MirLocalKind::Parameter, i32, scope, span()});
+  zc::Vector<mir::MirSwitchIntArm> arms;
+  arms.add(mir::MirSwitchIntArm{integerConstant(3), blockId(2)});
+  arms.add(mir::MirSwitchIntArm{integerConstant(5), blockId(3)});
+  zc::Vector<mir::MirBasicBlock> blocks;
+  blocks.add(mir::MirBasicBlock{
+      blockId(1),
+      scope,
+      {},
+      mir::MirTerminator::switchInt(mir::MirOperand::copy(resultPlace(discriminant, i32)),
+                                    zc::mv(arms), blockId(4), span())});
+  for (uint8_t value = 2; value <= 4; ++value) {
+    blocks.add(
+        mir::MirBasicBlock{blockId(value),
+                           scope,
+                           {},
+                           mir::MirTerminator::returnValue(
+                               mir::MirOperand::constant(i32, integerConstant(value)), span())});
+  }
+  mir::MirFunction body{tests::testDefinition(0),
+                        mir::MirFunctionKind::Function,
+                        identity::DefinitionKind::Function,
+                        i32,
+                        span(),
+                        zc::mv(scopes),
+                        zc::mv(locals),
+                        zc::mv(blocks)};
+
+  auto lowered = lowerFixture(context.semanticTypes(), body);
+  ZC_REQUIRE(lowered != zc::none);
+  const auto& module = ZC_ASSERT_NONNULL(lowered);
+  const auto& branch = module.functions()[0].blocks()[0].terminator();
+  ZC_REQUIRE(branch.kind() == lir::TerminatorKind::SwitchInt);
+  ZC_EXPECT(branch.switchDefaultTarget().ordinal() == 4);
+  const auto cases = branch.switchArms();
+  ZC_REQUIRE(cases.size() == 2);
+  ZC_EXPECT(cases[0].bits == 3 && cases[0].target.ordinal() == 2);
+  ZC_EXPECT(cases[1].bits == 5 && cases[1].target.ordinal() == 3);
+  expectVerifiedElf(LlvmTranslator().translate(module));
 }
 
 }  // namespace

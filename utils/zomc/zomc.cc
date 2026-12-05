@@ -1457,878 +1457,88 @@ private:
   }
 
 #if ZOM_ENABLE_LLVM_BACKEND
-  using NativeObjectResult = zc::OneOf<zc::Array<uint8_t>, zc::String>;
-
-  // Sentinel returned from buildNativeObject when an LIR verification finding
-  // was projected onto commandIncidents; callers detect it and surface the
-  // incident rail instead of treating it as an ordinary operational error.
-  static bool isLirVerificationSentinel(const zc::String& value) {
-    return value == "__zom_lir_verification_incident__"_zc;
-  }
-
-  bool lirVerificationIncident = false;
-
-  // Whether the lowered LIR module declares the reserved `zom.module_init`
-  // entry the runtime `_start` calls. Object emission does not need it, but
-  // `zomc run` cannot link without it, and a linker failure would surface as an
-  // opaque operational error instead of the actual reason.
-  bool moduleInitAbsent = false;
+  struct ReportedLirIncident final {};
+  struct NativeObject final {
+    zc::Array<uint8_t> bytes;
+    bool hasModuleInitializer;
+  };
+  using NativeObjectResult = zc::OneOf<NativeObject, zc::String, ReportedLirIncident>;
 
   NativeObjectResult buildNativeObject() {
-    lirVerificationIncident = false;
-    moduleInitAbsent = false;
     const auto mirModules = session->getOwnershipCheckedMirModules();
     if (mirModules.size() != 1) {
       return NativeObjectResult(zc::str(
           "Binary emission currently supports exactly one module; got ", mirModules.size(), "."));
     }
-    const auto functions = mirModules[0].builtMir().functions();
-    if (functions.size() == 0) {
-      return NativeObjectResult(zc::str("Binary emission requires at least one function."));
+    const auto semanticTypes = session->getSemanticTypeStore();
+    const auto verifiedTarget = session->getVerifiedTarget();
+    if (semanticTypes == zc::none || verifiedTarget == zc::none) {
+      return NativeObjectResult(zc::str("Binary emission requires semantic types and a target."));
     }
-    auto semanticTypes = session->getSemanticTypeStore();
-    if (semanticTypes == zc::none) {
-      return NativeObjectResult(zc::str("No semantic type store is available."));
-    }
-    // Select the MIR -> LIR lowering by module shape. A single function is
-    // tried against every single-function lowering shape in order (the
-    // scalar-initializer slice, then the boolean-conditional diamond, the
-    // reducible while-loop, the do-while loop-body, the comparison-driven
-    // conditional, the aggregate
-    // field-return, and so on through the full ladder). A two-function module
-    // is tried against the same-module direct-call slices (KR5.2 C4/C5): the
-    // caller and the callee are identified by block count, and the deeper
-    // `lowerCallModule` / `lowerCallModuleWithArgument` gates (including the
-    // call targeting the identified callee and the argument count) fail-close
-    // any residual mismatch. A three-function module is tried against the
-    // three-function call-chain slices (direct-call-with-leaf, receiver
-    // self-call, void-setter-then-value-getter, two-impl devirtualization,
-    // dyn live-erase, stored-erase). When no call-chain shape matches -- or
-    // the module has four or more functions -- every function is lowered
-    // independently through the full single-function ladder and combined
-    // into one LIR module. The multi-block single-function slices keep their
-    // own parameterized symbols (`zom.conditional`, `zom.loop`,
-    // `zom.conditional_cmp`), so they produce a relocatable object only. The
-    // call slices fold a parameter-free caller to the reserved no-argument
-    // `zom.module_init` entry the runtime `_start` calls, so they run
-    // natively; a parameterized caller keeps `zom.caller` and stays
-    // object-only. The scalar and aggregate field-return slices fold to
-    // `zom.module_init` unconditionally. When independently-lowered functions
-    // collide on a symbol (most commonly `zom.module_init`), all but the
-    // first are renamed to a unique `zom.standalone_<N>` symbol so the
-    // structural verifier's unique-symbol invariant holds. Every other shape
-    // stays fail-closed here, and `zomc run` remains gated on the
-    // host-compatibility path regardless.
-    zc::Maybe<lir::Module> lir;
-    // Populated by the RFC 0056 monomorphic instance-call slice so translation
-    // validation outside the semantic-types block can present the joined
-    // caller/instance module with its Source and Instance identities.
-    zc::Vector<lir::MonoCallUnit> monomorphicUnits;
-    ZC_IF_SOME(types, semanticTypes) {
-      // Standalone single-function ladder: tries every single-function
-      // lowering shape in order. Shared by the one-function path and the
-      // multi-function standalone fallback so both admit the same shapes.
-      auto lowerStandaloneFunction = [&](const mir::MirFunction& fn) -> zc::Maybe<lir::Module> {
-        if (fn.kind == mir::MirFunctionKind::ModuleInitializer) {
-          return lir::MirToLirLowering::lowerScalarInitializer(fn, types);
-        }
-        if (fn.kind != mir::MirFunctionKind::Function) { return zc::none; }
-        zc::Maybe<lir::Module> lowered = lir::MirToLirLowering::lowerConditionalReturn(fn, types);
-        if (lowered == zc::none) {
-          lowered = lir::MirToLirLowering::lowerLoopBodyReturn(fn, types);
-        }
-        if (lowered == zc::none) {
-          lowered = lir::MirToLirLowering::lowerDoWhileLoopBodyReturn(fn, types);
-        }
-        if (lowered == zc::none) {
-          lowered = lir::MirToLirLowering::lowerWhileLoopBodyComparisonReturn(fn, types);
-        }
-        if (lowered == zc::none) { lowered = lir::MirToLirLowering::lowerForLoopReturn(fn, types); }
-        if (lowered == zc::none) {
-          lowered = lir::MirToLirLowering::lowerNestedForLoopAccumulatorReturn(fn, types);
-        }
-        if (lowered == zc::none) {
-          lowered = lir::MirToLirLowering::lowerForLoopAccumulatorReturn(fn, types);
-        }
-        if (lowered == zc::none) {
-          lowered = lir::MirToLirLowering::lowerEqualityConditionalReturn(fn, types);
-        }
-        if (lowered == zc::none) {
-          lowered = lir::MirToLirLowering::lowerLeadingLocalConditionalReturn(fn, types);
-        }
-        if (lowered == zc::none) {
-          lowered = lir::MirToLirLowering::lowerTernaryLocalReturn(fn, types);
-        }
-        if (lowered == zc::none) {
-          lowered = lir::MirToLirLowering::lowerAggregateFieldInitializer(fn, types);
-        }
-        if (lowered == zc::none) {
-          lowered = lir::MirToLirLowering::lowerAggregateReturn(fn, types);
-        }
-        if (lowered == zc::none) {
-          lowered = lir::MirToLirLowering::lowerLocalFieldBinaryReturn(fn, types);
-        }
-        if (lowered == zc::none) {
-          lowered = lir::MirToLirLowering::lowerDynFieldAggregateReturn(fn, types);
-        }
-        if (lowered == zc::none) {
-          lowered = lir::MirToLirLowering::lowerExistentialReturn(fn, types);
-        }
-        if (lowered == zc::none) {
-          lowered = lir::MirToLirLowering::lowerScalarConstantReturn(fn, types);
-        }
-        if (lowered == zc::none) {
-          lowered = lir::MirToLirLowering::lowerArithmeticReturn(fn, types);
-        }
-        if (lowered == zc::none) {
-          lowered = lir::MirToLirLowering::lowerScalarLocalOverwriteReturn(fn, types);
-        }
-        if (lowered == zc::none) {
-          lowered = lir::MirToLirLowering::lowerSequentialLocalReturn(fn, types);
-        }
-        if (lowered == zc::none) {
-          lowered = lir::MirToLirLowering::lowerRawPointerWriteReturn(fn, types);
-        }
-        if (lowered == zc::none) {
-          lowered = lir::MirToLirLowering::lowerRawDereferenceReturn(fn, types);
-        }
-        if (lowered == zc::none) {
-          lowered = lir::MirToLirLowering::lowerArrayIndexFoldReturn(fn, types);
-        }
-        if (lowered == zc::none) { lowered = lir::MirToLirLowering::lowerScalarReturn(fn, types); }
-        if (lowered == zc::none) {
-          lowered = lir::MirToLirLowering::lowerEmptyBodyVoidFunction(fn, types);
-        }
-        // General construct-level lowering, appended last so every shape
-        // template above keeps its current lowering byte-for-byte. It serves
-        // the scalar bodies no template enumerates (a leading initialized user
-        // local, a derived bool temporary, a diamond overwriting a local that
-        // already holds a value) and declines everything else.
-        if (lowered == zc::none) {
-          lowered = lir::MirToLirLowering::lowerGeneralScalarFunction(fn, types);
-        }
-        return lowered;
-      };
-      // Standalone multi-function fallback: lower each function independently
-      // through the full single-function ladder and combine into one LIR
-      // module. The LIR structural verifier rejects duplicate symbols, so any
-      // function whose lowered symbol collides with an already-added function
-      // is renamed to a unique standalone symbol.
-      auto lowerStandaloneModule =
-          [&](zc::ArrayPtr<const mir::MirFunction> fns) -> zc::Maybe<lir::Module> {
-        lir::Module combined;
-        for (const auto& fn : fns) {
-          auto lowered = lowerStandaloneFunction(fn);
-          if (lowered == zc::none) { return zc::none; }
-          auto& standalone = ZC_ASSERT_NONNULL(lowered);
-          if (standalone.functions().size() != 1) { return zc::none; }
-          zc::Maybe<zc::String> replacement;
-          for (const auto& existing : combined.functions()) {
-            if (existing.symbolName() == standalone.functions()[0].symbolName()) {
-              replacement = zc::str("zom.standalone_", combined.functions().size());
-              break;
-            }
-          }
-          combined.appendStandaloneFunction(zc::mv(standalone), zc::mv(replacement));
-        }
-        return zc::mv(combined);
-      };
 
-      // Monomorphic call slice: every source caller whose entry Call edge names
-      // an Instance identity is paired with its verified substituted instance
-      // body from the published mono set, not with the parameterized source
-      // template. All such callers are lowered together as one joined module:
-      // the first parameter-free caller folds to zom.module_init and every
-      // distinct instance is emitted once under its derived zom.mono symbol.
-      // It runs before the block-count ladder because an Instance edge never
-      // matches a Source-owner lookup. An unresolved instance or any caller
-      // outside the admitted single-argument scalar shape abandons the plan and
-      // falls through to the fail-closed block-count ladder.
-      if (lir == zc::none) {
-        zc::Vector<lir::MonoCallUnit> units;
-        bool planComplete = true;
-        for (const auto& caller : functions) {
-          if (caller.blocks.size() < 1 ||
-              caller.blocks[0].terminator.kind() != mir::MirTerminatorKind::Call) {
-            continue;
-          }
-          const auto& edge = caller.blocks[0].terminator.callValue();
-          if (edge.callee.kind() != mir::MirCallableIdentityKind::Instance) { continue; }
-          const mir::MirFunction* instanceBody = nullptr;
-          zc::ArrayPtr<const uint8_t> instanceFrame;
-          for (const auto& monoSet : session->getVerifiedMonoInstanceSets()) {
-            for (const auto& instance : monoSet.instances()) {
-              if (instance.identity == edge.callee.instanceValue()) {
-                instanceBody = &instance.body;
-                instanceFrame = instance.identityFrame.asPtr();
-                break;
-              }
-            }
-            if (instanceBody != nullptr) { break; }
-          }
-          if (instanceBody == nullptr) {
-            planComplete = false;
-            break;
-          }
-          units.add(lir::MonoCallUnit{&caller, instanceBody, edge.callee.clone(), instanceFrame});
-        }
-        if (planComplete && units.size() > 0) {
-          auto lowered = lir::MirToLirLowering::lowerMonomorphicCallModule(units.asPtr(), types);
-          if (lowered != zc::none) {
-            lir = zc::mv(ZC_ASSERT_NONNULL(lowered));
-            monomorphicUnits = zc::mv(units);
-          }
-        }
-      }
-
-      if (lir != zc::none) {
-        // Monomorphic instance call already lowered above.
-      } else if (functions.size() == 1) {
-        lir = lowerStandaloneFunction(functions[0]);
-      } else if (functions.size() == 2) {
-        // RFC 0066 G4-4: a two-block task-spawn caller whose entry block ends in
-        // a TaskSpawn terminator, paired with the entry thunk function. Detect
-        // the unique TaskSpawn caller before the direct-call classification.
-        // lowerTaskSpawnModule self-validates every shape constraint (two
-        // blocks, Source thunk identity, constant or unprojected-place i64
-        // argument, Return continuation) and returns none for anything else, so
-        // a decline leaves `lir` unset for the call ladders below.
-        {
-          zc::Maybe<size_t> spawnCallerIndex;
-          for (size_t index = 0; index < functions.size(); ++index) {
-            const auto& spawnCandidate = functions[index];
-            if (!spawnCandidate.blocks.empty() &&
-                spawnCandidate.blocks[0].terminator.kind() == mir::MirTerminatorKind::TaskSpawn) {
-              if (spawnCallerIndex != zc::none) {
-                spawnCallerIndex = zc::none;
-                break;
-              }
-              spawnCallerIndex = index;
-            }
-          }
-          ZC_IF_SOME(spawnCaller, spawnCallerIndex) {
-            const size_t thunkIndex = spawnCaller == 0 ? 1 : 0;
-            lir = lir::MirToLirLowering::lowerTaskSpawnModule(functions[spawnCaller],
-                                                              functions[thunkIndex], types);
-            // RFC 0060: the three-block combined spawn-join caller (spawn,
-            // join, return) has its own module-level lowerer; the standalone
-            // two-block shape above declines it on block count.
-            if (lir == zc::none) {
-              lir = lir::MirToLirLowering::lowerCombinedTaskSpawnJoinModule(
-                  functions[spawnCaller], functions[thunkIndex], types);
-            }
-          }
-        }
-        // Two functions: identify the unique direct-call caller/callee pair by
-        // block count. The caller is a `Function` with two blocks (entry Call,
-        // continuation Return); the callee is a Method with one block (the
-        // constant/field/parameter slices) or four blocks (the receiver method
-        // conditional diamond). If both roles are filled by exactly one distinct
-        // function, lower the pair -- first as a zero-argument call (KR5.2 C4),
-        // then a single-argument call (KR5.2 C5), then a two-argument call
-        // (multi-argument slice). The three lowerings' internal gates (callee
-        // local/parameter count, call argument count, and the call targeting the
-        // identified callee) select at most one; any ambiguity (same-shape
-        // pair, missing role) or residual mismatch leaves `lir` as none.
-        auto isCaller = [](const mir::MirFunction& fn) {
-          if (fn.kind != mir::MirFunctionKind::Function) { return false; }
-          if (fn.blocks.size() == 2 || fn.blocks.size() == 3) { return true; }
-          // The forced-unwrap (`!!`) caller has a 4-block CFG whose entry
-          // block is a Call terminator; distinguish it from a 4-block
-          // conditional callee whose entry block is a SwitchInt.
-          if (fn.blocks.size() == 4 && !fn.blocks.empty() &&
-              fn.blocks[0].terminator.kind() == mir::MirTerminatorKind::Call) {
-            return true;
-          }
-          // The call-in-condition caller has a 5-block CFG whose entry
-          // block is a Call terminator (entry Call, switch SwitchInt,
-          // then/else Assign+Goto, join Return).
-          if (fn.blocks.size() == 5 && !fn.blocks.empty() &&
-              fn.blocks[0].terminator.kind() == mir::MirTerminatorKind::Call) {
-            return true;
-          }
-          return false;
-        };
-        auto isCallee = [](const mir::MirFunction& fn) {
-          return fn.kind == mir::MirFunctionKind::Function &&
-                 (fn.blocks.size() == 1 || fn.blocks.size() == 4 ||
-                  (fn.blocks.size() >= 6 && fn.blocks.size() % 2 == 0));
-        };
-        zc::Maybe<size_t> callerIndex;
-        zc::Maybe<size_t> calleeIndex;
-        for (size_t index = 0; index < functions.size(); ++index) {
-          if (isCaller(functions[index])) {
-            if (callerIndex != zc::none) {
-              callerIndex = zc::none;
-              break;
-            }
-            callerIndex = index;
-          } else if (isCallee(functions[index])) {
-            if (calleeIndex != zc::none) {
-              calleeIndex = zc::none;
-              break;
-            }
-            calleeIndex = index;
-          }
-        }
-        ZC_IF_SOME(caller, callerIndex) {
-          ZC_IF_SOME(callee, calleeIndex) {
-            // Guarded like every later ladder entry so a module already lowered
-            // by the TaskSpawn arm above is never replaced by a none result.
-            if (lir == zc::none) {
-              lir = lir::MirToLirLowering::lowerCallModule(functions[caller], functions[callee],
-                                                           types);
-            }
-            if (lir == zc::none) {
-              lir = lir::MirToLirLowering::lowerCallModuleWithArgument(functions[caller],
-                                                                       functions[callee], types);
-            }
-            if (lir == zc::none) {
-              lir = lir::MirToLirLowering::lowerCallModuleWithConditionalCallee(
-                  functions[caller], functions[callee], types);
-            }
-            if (lir == zc::none) {
-              lir = lir::MirToLirLowering::lowerCallModuleWithLeadingLocalCallee(
-                  functions[caller], functions[callee], types);
-            }
-            if (lir == zc::none) {
-              lir = lir::MirToLirLowering::lowerCallModuleWithChainedConditionalCallee(
-                  functions[caller], functions[callee], types);
-            }
-            if (lir == zc::none) {
-              lir = lir::MirToLirLowering::lowerScalarLocalCallModule(functions[caller],
-                                                                      functions[callee], types);
-            }
-            if (lir == zc::none) {
-              lir = lir::MirToLirLowering::lowerCallThenLocalArithmeticModule(
-                  functions[caller], functions[callee], types);
-            }
-            if (lir == zc::none) {
-              lir = lir::MirToLirLowering::lowerCallModuleWithArithmeticCallee(
-                  functions[caller], functions[callee], types);
-            }
-            if (lir == zc::none) {
-              lir = lir::MirToLirLowering::lowerCallModuleWithArguments(functions[caller],
-                                                                        functions[callee], types);
-            }
-            if (lir == zc::none) {
-              lir = lir::MirToLirLowering::lowerCodePointerCallModule(functions[caller],
-                                                                      functions[callee], types);
-            }
-            if (lir == zc::none) {
-              lir = lir::MirToLirLowering::lowerByValueAggregateCallModule(
-                  functions[caller], functions[callee], types);
-            }
-            if (lir == zc::none) {
-              lir = lir::MirToLirLowering::lowerReceiverCallModule(functions[caller],
-                                                                   functions[callee], types);
-            }
-            if (lir == zc::none) {
-              lir = lir::MirToLirLowering::lowerReceiverCallTwiceModule(functions[caller],
-                                                                        functions[callee], types);
-            }
-            if (lir == zc::none) {
-              lir = lir::MirToLirLowering::lowerErrorUnwrapCallModule(functions[caller],
-                                                                      functions[callee], types);
-            }
-            if (lir == zc::none) {
-              lir = lir::MirToLirLowering::lowerCallInConditionModule(functions[caller],
-                                                                      functions[callee], types);
-            }
-          }
-        }
-        if (lir == zc::none) {
-          // Dyn field-access module: one Function-sourced two-block entry
-          // whose entry block ends in an IndirectCall, plus one Method-sourced
-          // one-block constant-return leaf. The entry constructs a struct
-          // with a per-field erased dyn-typed field, reads the field into a
-          // dyn-typed local, and dispatches through the vtable to the leaf.
-          zc::Maybe<size_t> dynEntryIndex;
-          zc::Maybe<size_t> dynLeafIndex;
-          for (size_t index = 0; index < functions.size(); ++index) {
-            const auto& fn = functions[index];
-            if (fn.kind == mir::MirFunctionKind::Function &&
-                fn.sourceDefinitionKind == identity::DefinitionKind::Function &&
-                fn.blocks.size() == 2 &&
-                fn.blocks[0].terminator.kind() == mir::MirTerminatorKind::IndirectCall) {
-              if (dynEntryIndex != zc::none) {
-                dynEntryIndex = zc::none;
-                break;
-              }
-              dynEntryIndex = index;
-            } else if (fn.kind == mir::MirFunctionKind::Function &&
-                       fn.sourceDefinitionKind == identity::DefinitionKind::Method &&
-                       fn.blocks.size() == 1) {
-              if (dynLeafIndex != zc::none) {
-                dynLeafIndex = zc::none;
-                break;
-              }
-              dynLeafIndex = index;
-            }
-          }
-          if (dynEntryIndex != zc::none && dynLeafIndex != zc::none &&
-              ZC_ASSERT_NONNULL(dynEntryIndex) != ZC_ASSERT_NONNULL(dynLeafIndex)) {
-            lir = lir::MirToLirLowering::lowerDynFieldAccessReturnModule(
-                functions[ZC_ASSERT_NONNULL(dynEntryIndex)],
-                functions[ZC_ASSERT_NONNULL(dynLeafIndex)], types);
-          }
-        }
-        if (lir == zc::none) {
-          // Standalone multi-function module: no caller/callee pair exists.
-          // Lower each function individually through the full single-function
-          // ladder and combine into one LIR module.
-          lir = lowerStandaloneModule(functions);
-        }
-      } else {
-        // Three or more functions. A three-function module is tried against
-        // the three-function call-chain slices below; a module with four or
-        // more functions skips them and falls through to the standalone
-        // fallback, which lowers each function independently.
-        if (functions.size() == 3) {
-          // Three functions: either one same-module direct-call caller plus its
-          // callee plus one standalone scalar leaf (S-call), or a receiver
-          // self-call chain (module caller -> forwarding Method -> leaf Method).
-          // The self-call chain is distinguished by two Method-sourced functions
-          // whose two-block member forwards its leading receiver parameter, so it
-          // is classified before the generic unique-caller scan.
-          {
-            // Void-then-value receiver module: one Function-sourced three-block
-            // caller (bb0 mutating unit Call, bb1 shared value Call, bb2 value
-            // Return) and two one-block Method owners, each resolved from one Call
-            // terminator's callee owner. A non-unique caller or owner leaves lir
-            // unset so the later ladders reject the module.
-            zc::Maybe<size_t> voidCallerIndex;
-            for (size_t index = 0; index < functions.size(); ++index) {
-              const auto& fn = functions[index];
-              if (fn.kind == mir::MirFunctionKind::Function &&
-                  fn.sourceDefinitionKind == identity::DefinitionKind::Function &&
-                  fn.blocks.size() == 3 &&
-                  fn.blocks[0].terminator.kind() == mir::MirTerminatorKind::Call &&
-                  fn.blocks[1].terminator.kind() == mir::MirTerminatorKind::Call &&
-                  fn.blocks[2].terminator.kind() == mir::MirTerminatorKind::Return) {
-                if (voidCallerIndex != zc::none) {
-                  voidCallerIndex = zc::none;
-                  break;
-                }
-                voidCallerIndex = index;
-              }
-            }
-            ZC_IF_SOME(caller, voidCallerIndex) {
-              const auto& callerFn = functions[caller];
-              const auto& mutatingCall = callerFn.blocks[0].terminator.callValue();
-              const auto& readCall = callerFn.blocks[1].terminator.callValue();
-              auto resolveMethod = [&](const mir::MirCallableIdentity& owner) -> zc::Maybe<size_t> {
-                zc::Maybe<size_t> hit;
-                for (size_t index = 0; index < functions.size(); ++index) {
-                  if (index == caller) continue;
-                  if (owner.isSourceFor(functions[index].owner) &&
-                      functions[index].kind == mir::MirFunctionKind::Function &&
-                      functions[index].sourceDefinitionKind == identity::DefinitionKind::Method &&
-                      functions[index].blocks.size() == 1) {
-                    if (hit != zc::none) return zc::none;
-                    hit = index;
-                  }
-                }
-                return hit;
-              };
-              auto setterIndex = resolveMethod(mutatingCall.callee);
-              auto getterIndex = resolveMethod(readCall.callee);
-              if (setterIndex != zc::none && getterIndex != zc::none &&
-                  ZC_ASSERT_NONNULL(setterIndex) != ZC_ASSERT_NONNULL(getterIndex)) {
-                lir = lir::MirToLirLowering::lowerReceiverVoidThenValueCallModule(
-                    functions[caller], functions[ZC_ASSERT_NONNULL(setterIndex)],
-                    functions[ZC_ASSERT_NONNULL(getterIndex)], types);
-              }
-            }
-          }
-          zc::Maybe<size_t> receiverCallerIndex;
-          zc::Maybe<size_t> forwarderIndex;
-          zc::Maybe<size_t> selfCallLeafIndex;
-          for (size_t index = 0; index < functions.size(); ++index) {
-            const auto& fn = functions[index];
-            if (fn.kind != mir::MirFunctionKind::Function || fn.blocks.size() != 2) { continue; }
-            if (fn.sourceDefinitionKind == identity::DefinitionKind::Function) {
-              if (receiverCallerIndex == zc::none) receiverCallerIndex = index;
-            } else if (fn.sourceDefinitionKind == identity::DefinitionKind::Method) {
-              // The forwarding Method calls a Method with exactly one argument.
-              if (fn.blocks[0].terminator.kind() == mir::MirTerminatorKind::Call &&
-                  fn.blocks[0].terminator.callValue().arguments.size() == 1 &&
-                  forwarderIndex == zc::none) {
-                forwarderIndex = index;
-              }
-            }
-          }
-          ZC_IF_SOME(forwarder, forwarderIndex) {
-            const auto& forwarderFn = functions[forwarder];
-            if (forwarderFn.blocks[0].terminator.kind() == mir::MirTerminatorKind::Call) {
-              const auto& forwardCall = forwarderFn.blocks[0].terminator.callValue();
-              for (size_t index = 0; index < functions.size(); ++index) {
-                if (index == forwarder) { continue; }
-                if (forwardCall.callee.isSourceFor(functions[index].owner) &&
-                    functions[index].kind == mir::MirFunctionKind::Function &&
-                    functions[index].sourceDefinitionKind == identity::DefinitionKind::Method &&
-                    functions[index].blocks.size() == 1) {
-                  selfCallLeafIndex = index;
-                  break;
-                }
-              }
-            }
-          }
-          if (receiverCallerIndex != zc::none && forwarderIndex != zc::none &&
-              selfCallLeafIndex != zc::none) {
-            ZC_IF_SOME(caller, receiverCallerIndex) {
-              ZC_IF_SOME(forward, forwarderIndex) {
-                ZC_IF_SOME(leaf, selfCallLeafIndex) {
-                  lir = lir::MirToLirLowering::lowerReceiverSelfCallModule(
-                      functions[caller], functions[forward], functions[leaf], types);
-                }
-              }
-            }
-          }
-          if (lir == zc::none) {
-            // Same-module call chain `entry -> middle -> leaf`. Unlike the
-            // direct-call ladder below, TWO functions here have the two-block
-            // call shape, so that ladder's uniqueness test would clear the
-            // caller index and skip this shape entirely. Identify the chain by
-            // following calls instead: the caller is the two-block function
-            // whose call target is itself called by no other function, its
-            // callee is the function it names, and the leaf is the callee's own
-            // call target. Any other topology leaves `lir` as none.
-            auto isChainLink = [](const mir::MirFunction& fn) {
-              return fn.kind == mir::MirFunctionKind::Function && fn.blocks.size() == 2 &&
-                     !fn.blocks.empty() &&
-                     fn.blocks[0].terminator.kind() == mir::MirTerminatorKind::Call;
-            };
-            zc::Maybe<size_t> outermost;
-            for (size_t index = 0; index < functions.size(); ++index) {
-              if (!isChainLink(functions[index])) { continue; }
-              const auto& target = functions[index].blocks[0].terminator.callValue().callee;
-              // The outermost link is the one nobody else calls.
-              bool calledByAnother = false;
-              for (size_t other = 0; other < functions.size(); ++other) {
-                if (other == index || !isChainLink(functions[other])) { continue; }
-                if (functions[other].blocks[0].terminator.callValue().callee.isSourceFor(
-                        functions[index].owner)) {
-                  calledByAnother = true;
-                  break;
-                }
-              }
-              if (!calledByAnother && !target.isSourceFor(functions[index].owner)) {
-                if (outermost != zc::none) {
-                  outermost = zc::none;
-                  break;
-                }
-                outermost = index;
-              }
-            }
-            ZC_IF_SOME(outer, outermost) {
-              const auto& outerFn = functions[outer];
-              const auto& middleOwner = outerFn.blocks[0].terminator.callValue().callee;
-              zc::Maybe<size_t> middleIndex;
-              for (size_t index = 0; index < functions.size(); ++index) {
-                if (middleOwner.isSourceFor(functions[index].owner)) { middleIndex = index; }
-              }
-              ZC_IF_SOME(middle, middleIndex) {
-                if (isChainLink(functions[middle])) {
-                  const auto& leafOwner = functions[middle].blocks[0].terminator.callValue().callee;
-                  zc::Maybe<size_t> leafIndex;
-                  for (size_t index = 0; index < functions.size(); ++index) {
-                    if (index != outer && index != middle &&
-                        leafOwner.isSourceFor(functions[index].owner)) {
-                      leafIndex = index;
-                    }
-                  }
-                  ZC_IF_SOME(leaf, leafIndex) {
-                    lir = lir::MirToLirLowering::lowerCallChainModule(
-                        functions[outer], functions[middle], functions[leaf], types);
-                  }
-                }
-              }
-            }
-          }
-          if (lir == zc::none) {
-            // Three-function direct-call ladder. Identify the unique caller by the
-            // two-block Call+Return shape, locate its callee among the other two
-            // functions by owner match (`call.callee == other.owner`), and require
-            // the remaining third function to be the unique scalar leaf. The
-            // emitted LIR module fixes the order [caller, callee, leaf], so the
-            // caller's call index (1) is the callee's emission-order position,
-            // independent of the MIR array order. Any ambiguity -- more than one
-            // caller-shaped function, no or multiple owner-matched callees, or a
-            // non-leaf third function -- leaves `lir` as none and the module fails
-            // closed.
-            auto isCaller = [](const mir::MirFunction& fn) {
-              return fn.kind == mir::MirFunctionKind::Function && fn.blocks.size() == 2 &&
-                     !fn.blocks.empty() &&
-                     fn.blocks[0].terminator.kind() == mir::MirTerminatorKind::Call;
-            };
-            zc::Maybe<size_t> callerIndex;
-            bool callerAmbiguous = false;
-            for (size_t index = 0; index < functions.size(); ++index) {
-              if (isCaller(functions[index])) {
-                if (callerIndex != zc::none) {
-                  callerAmbiguous = true;
-                  break;
-                }
-                callerIndex = index;
-              }
-            }
-            if (!callerAmbiguous) {
-              ZC_IF_SOME(caller, callerIndex) {
-                // The caller's single call terminator names the callee's owner.
-                // Locate the unique other function whose owner matches; the last
-                // remaining function is the leaf candidate.
-                const auto& callerFn = functions[caller];
-                zc::Maybe<size_t> calleeIndex;
-                bool calleeAmbiguous = false;
-                if (callerFn.blocks.size() == 2 &&
-                    callerFn.blocks[0].terminator.kind() == mir::MirTerminatorKind::Call) {
-                  const auto& call = callerFn.blocks[0].terminator.callValue();
-                  for (size_t index = 0; index < functions.size(); ++index) {
-                    if (index == caller) { continue; }
-                    if (call.callee.isSourceFor(functions[index].owner)) {
-                      if (calleeIndex != zc::none) {
-                        calleeAmbiguous = true;
-                        break;
-                      }
-                      calleeIndex = index;
-                    }
-                  }
-                }
-                if (!calleeAmbiguous) {
-                  ZC_IF_SOME(callee, calleeIndex) {
-                    // The leaf is the one remaining function that is neither the
-                    // caller nor the owner-matched callee.
-                    zc::Maybe<size_t> leafIndex;
-                    for (size_t index = 0; index < functions.size(); ++index) {
-                      if (index != caller && index != callee) {
-                        leafIndex = index;
-                        break;
-                      }
-                    }
-                    ZC_IF_SOME(leaf, leafIndex) {
-                      // A dead-folded destructor (empty body, ReturnVoid) is not
-                      // a scalar leaf; it is never called at runtime. When the
-                      // leaf is a dead-folded destructor, lower the caller/callee
-                      // pair as a two-function receiver-call module, then append
-                      // the destructor as a third LIR function so the translation
-                      // validator sees the full MIR function set.
-                      const auto& leafFn = functions[leaf];
-                      const bool leafIsDeadFoldedDestructor =
-                          leafFn.sourceDefinitionKind == identity::DefinitionKind::Destructor &&
-                          leafFn.blocks.size() == 1 && leafFn.blocks[0].statements.size() == 0 &&
-                          leafFn.blocks[0].terminator.kind() == mir::MirTerminatorKind::Return &&
-                          leafFn.blocks[0].terminator.returnValue().value == zc::none;
-                      if (leafIsDeadFoldedDestructor) {
-                        auto pair = lir::MirToLirLowering::lowerReceiverCallModule(
-                            functions[caller], functions[callee], types);
-                        if (pair != zc::none) {
-                          auto entryId = lir::LirBlockId::fromOrdinal(1);
-                          if (entryId != zc::none) {
-                            zc::Vector<lir::BasicBlock> destructorBlocks;
-                            destructorBlocks.add(lir::BasicBlock(ZC_ASSERT_NONNULL(entryId),
-                                                                 lir::Terminator::returnVoid()));
-                            auto& loweredPair = ZC_ASSERT_NONNULL(pair);
-                            loweredPair.appendFunction(
-                                lir::Function(leafFn.owner, zc::heapString("zom.destructor"),
-                                              lir::ValueType::unit(), zc::mv(destructorBlocks)));
-                            lir = zc::mv(pair);
-                          }
-                        }
-                      }
-                      if (lir == zc::none) {
-                        lir = lir::MirToLirLowering::lowerCallModuleWithLeaf(
-                            functions[caller], functions[callee], functions[leaf], types);
-                      }
-                      // Two-impl devirtualization: the caller/callee/leaf triple
-                      // is the same identification, but the callee and leaf are
-                      // Method-sourced constant-return functions (one receiver
-                      // parameter local each) rather than zero-local functions.
-                      if (lir == zc::none) {
-                        lir = lir::MirToLirLowering::lowerReceiverCallModuleWithLeaf(
-                            functions[caller], functions[callee], functions[leaf], types);
-                      }
-                      // Dyn live-erase: the caller/callee/leaf triple is the same
-                      // identification, but the callee has an IndirectCall
-                      // terminator (dyn-trait method dispatch) rather than a
-                      // direct Call terminator.
-                      if (lir == zc::none) {
-                        lir = lir::MirToLirLowering::lowerIndirectCallModuleWithLeaf(
-                            functions[caller], functions[callee], functions[leaf], types);
-                      }
-                      // Stored-erase: the caller/callee/leaf triple is the same
-                      // identification, but the caller has a 3-local shape with
-                      // an Erase assignment (stored existential local erased
-                      // from a concrete aggregate temporary).
-                      if (lir == zc::none) {
-                        lir = lir::MirToLirLowering::lowerErasedAggregateCallModule(
-                            functions[caller], functions[callee], functions[leaf], types);
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-        if (functions.size() == 4) {
-          // Four functions: one existential-call-result caller (three blocks,
-          // two Call terminators, two locals), one existential-return callee
-          // (one block, Erase rvalue), one indirect-call callee (two blocks,
-          // IndirectCall terminator), and one standalone scalar leaf (one
-          // block, Method-sourced, one receiver parameter). The caller's first
-          // call targets the existential callee and its second call targets
-          // the indirect callee. Any ambiguity leaves lir unset and the module
-          // fails closed.
-          auto isExistentialCallResultCaller = [](const mir::MirFunction& fn) {
-            return fn.kind == mir::MirFunctionKind::Function &&
-                   fn.sourceDefinitionKind == identity::DefinitionKind::Function &&
-                   fn.locals.size() == 2 && fn.blocks.size() == 3 &&
-                   fn.locals[0].kind == mir::MirLocalKind::UserLocal &&
-                   fn.locals[1].kind == mir::MirLocalKind::Temporary &&
-                   fn.blocks[0].terminator.kind() == mir::MirTerminatorKind::Call &&
-                   fn.blocks[1].terminator.kind() == mir::MirTerminatorKind::Call;
-          };
-          auto isExistentialCallee = [](const mir::MirFunction& fn) {
-            return fn.kind == mir::MirFunctionKind::Function &&
-                   fn.sourceDefinitionKind == identity::DefinitionKind::Function &&
-                   fn.locals.size() == 2 && fn.blocks.size() == 1 &&
-                   fn.locals[0].kind == mir::MirLocalKind::Temporary &&
-                   fn.locals[1].kind == mir::MirLocalKind::Temporary &&
-                   fn.blocks[0].statements.size() == 4 &&
-                   fn.blocks[0].statements[3].kind() == mir::MirStatementKind::Assign;
-          };
-          auto isIndirectCallee = [](const mir::MirFunction& fn) {
-            return fn.kind == mir::MirFunctionKind::Function &&
-                   fn.sourceDefinitionKind == identity::DefinitionKind::Function &&
-                   fn.locals.size() == 2 && fn.blocks.size() == 2 &&
-                   fn.locals[0].kind == mir::MirLocalKind::Parameter &&
-                   fn.locals[1].kind == mir::MirLocalKind::Temporary &&
-                   fn.blocks[0].terminator.kind() == mir::MirTerminatorKind::IndirectCall;
-          };
-          auto isLeaf = [](const mir::MirFunction& fn) {
-            return fn.kind == mir::MirFunctionKind::Function &&
-                   fn.sourceDefinitionKind == identity::DefinitionKind::Method &&
-                   fn.locals.size() == 1 && fn.blocks.size() == 1 &&
-                   fn.locals[0].kind == mir::MirLocalKind::Parameter;
-          };
-          zc::Maybe<size_t> callerIndex;
-          zc::Maybe<size_t> existentialCalleeIndex;
-          zc::Maybe<size_t> indirectCalleeIndex;
-          zc::Maybe<size_t> leafIndex;
-          bool ambiguous = false;
-          for (size_t index = 0; index < functions.size(); ++index) {
-            const auto& fn = functions[index];
-            if (isExistentialCallResultCaller(fn)) {
-              if (callerIndex != zc::none) {
-                ambiguous = true;
-                break;
-              }
-              callerIndex = index;
-            } else if (isExistentialCallee(fn)) {
-              if (existentialCalleeIndex != zc::none) {
-                ambiguous = true;
-                break;
-              }
-              existentialCalleeIndex = index;
-            } else if (isIndirectCallee(fn)) {
-              if (indirectCalleeIndex != zc::none) {
-                ambiguous = true;
-                break;
-              }
-              indirectCalleeIndex = index;
-            } else if (isLeaf(fn)) {
-              if (leafIndex != zc::none) {
-                ambiguous = true;
-                break;
-              }
-              leafIndex = index;
-            }
-          }
-          if (!ambiguous) {
-            ZC_IF_SOME(caller, callerIndex) {
-              ZC_IF_SOME(existentialCallee, existentialCalleeIndex) {
-                ZC_IF_SOME(indirectCallee, indirectCalleeIndex) {
-                  ZC_IF_SOME(leaf, leafIndex) {
-                    const auto& callerFn = functions[caller];
-                    const auto& initCall = callerFn.blocks[0].terminator.callValue();
-                    const auto& returnCall = callerFn.blocks[1].terminator.callValue();
-                    if (initCall.callee.isSourceFor(functions[existentialCallee].owner) &&
-                        returnCall.callee.isSourceFor(functions[indirectCallee].owner)) {
-                      lir = lir::MirToLirLowering::lowerExistentialCallResultModule(
-                          functions[caller], functions[existentialCallee],
-                          functions[indirectCallee], functions[leaf], types);
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-        if (lir == zc::none) {
-          // Standalone fallback for 3+ functions: no call-chain shape matched
-          // (or the module has 4+ functions). Lower each function independently
-          // through the full single-function ladder and combine into one LIR
-          // module, renaming symbol collisions.
-          lir = lowerStandaloneModule(functions);
-        }
+    zc::Vector<lir::InstanceBody> instances;
+    for (const auto& monoSet : session->getVerifiedMonoInstanceSets()) {
+      for (const auto& instance : monoSet.instances()) {
+        instances.add(
+            lir::InstanceBody{instance.identity, instance.body, instance.identityFrame.asPtr()});
       }
     }
-    if (lir == zc::none) {
-      // The per-shape ladders above are an implementation detail: a user can
-      // neither read nor act on the inventory of slices. The condition that
-      // rejected the module is already reported as a capability diagnostic on
-      // the source path; this string is the backstop for a module that no
-      // ladder claimed, so it stays short and stable.
-      return NativeObjectResult(
-          zc::str("MIR -> LIR lowering rejected this module: no backend slice "
-                  "generates code for its shape yet."));
+    const auto identities = session->materializeCheckerIdentityAuthority();
+    zc::Maybe<const checker::CheckerIdentityAuthority&> identityView;
+    ZC_IF_SOME(authority, identities) { identityView = authority; }
+    auto lowered = lir::MirToLirLowering::lowerModule(
+        mirModules[0].builtMir().functions(), ZC_ASSERT_NONNULL(semanticTypes),
+        ZC_ASSERT_NONNULL(verifiedTarget).targetSpec(), instances.asPtr(),
+        lir::LoweringMetadata{session->getVerifiedSignatureFacts(), identityView,
+                              session->getFrozenCoherenceView(),
+                              session->getImportedSignatureViews()});
+    if (lowered.is<lir::UnsupportedFeature>()) {
+      return NativeObjectResult(zc::str("MIR to LIR lowering is unavailable for ",
+                                        lowered.get<lir::UnsupportedFeature>().reason, "."));
+    }
+    if (lowered.is<lir::InvalidMir>()) {
+      return NativeObjectResult(zc::str("Internal compiler error during MIR to LIR lowering: ",
+                                        lowered.get<lir::InvalidMir>().reason));
+    }
+    const auto& lirModule = lowered.get<lir::Module>();
+    bool hasModuleInitializer = false;
+    for (const auto& function : lirModule.functions()) {
+      if (function.symbolName() == "zom.module_init"_zc) {
+        hasModuleInitializer = true;
+        break;
+      }
     }
     backend::llvm::LlvmTranslator translator;
-    ZC_IF_SOME(lirModule, lir) {
-      // Record whether the lowered module declares the reserved entry before
-      // the object is built, so `zomc run` can explain a missing entry instead
-      // of reporting whatever the linker said.
-      moduleInitAbsent = true;
-      for (const auto& function : lirModule.functions()) {
-        if (function.symbolName() == "zom.module_init"_zc) {
-          moduleInitAbsent = false;
-          break;
-        }
+    // RFC 0053: check LIR structure before handing the module to LLVM.
+    auto structural = lir::LirStructuralVerifier::verify(lirModule);
+    // Use the same projection path for structural findings and the CLI test.
+    if (const char* forced = getenv("ZOM_FORCE_LIR_VERIFICATION_FAULT")) {
+      if (forced[0] != '\0') {
+        structural = lir::LirVerificationFinding{lir::LirVerificationFaultKind::DanglingBlockTarget,
+                                                 1, 1, 0};
       }
-      // RFC 0053: check LIR structure before handing the module to LLVM.
-      auto structural = lir::LirStructuralVerifier::verify(lirModule);
-      // Use the same projection path for structural findings and the CLI test.
-      if (const char* forced = getenv("ZOM_FORCE_LIR_VERIFICATION_FAULT")) {
-        if (forced[0] != '\0') {
-          structural = lir::LirVerificationFinding{
-              lir::LirVerificationFaultKind::DanglingBlockTarget, 1, 1, 0};
-        }
-      }
-      if (structural != zc::none) {
-        // Project the finding through the internal incident rail and abort
-        // before the emitter writes any object bytes.
-        auto rejected = lir::projectLirVerificationIncident(ZC_ASSERT_NONNULL(structural));
-        if (rejected == zc::none) {
-          return NativeObjectResult(
-              zc::str("Internal compiler error: LIR structural verification failed (fault ",
-                      static_cast<unsigned>(ZC_ASSERT_NONNULL(structural).fault), ")."));
-        }
-        ZC_REQUIRE(commandIncidents.merge(zc::mv(ZC_ASSERT_NONNULL(rejected).incidents)),
-                   "LIR verification incident must fit the registered inventory");
-        lirVerificationIncident = true;
-        return NativeObjectResult(zc::str("__zom_lir_verification_incident__"));
-      }
-      auto result = translator.translate(lirModule);
-      if (!result.verified()) {
-        return NativeObjectResult(zc::str("LLVM translation failed: ", result.diagnostic()));
-      }
-      const auto object = result.objectCode();
-      auto owned = zc::heapArray<uint8_t>(object.size());
-      for (size_t index = 0; index < object.size(); ++index) owned[index] = object[index];
-      return NativeObjectResult(zc::mv(owned));
     }
-    ZC_UNREACHABLE;
+    if (structural != zc::none) {
+      // Project the finding through the internal incident rail and abort
+      // before the emitter writes any object bytes.
+      auto rejected = lir::projectLirVerificationIncident(ZC_ASSERT_NONNULL(structural));
+      if (rejected == zc::none) {
+        return NativeObjectResult(
+            zc::str("Internal compiler error: LIR structural verification failed (fault ",
+                    static_cast<unsigned>(ZC_ASSERT_NONNULL(structural).fault), ")."));
+      }
+      ZC_REQUIRE(commandIncidents.merge(zc::mv(ZC_ASSERT_NONNULL(rejected).incidents)),
+                 "LIR verification incident must fit the registered inventory");
+      return NativeObjectResult(ReportedLirIncident{});
+    }
+    auto result = translator.translate(lirModule);
+    if (!result.verified()) {
+      return NativeObjectResult(zc::str("LLVM translation failed: ", result.diagnostic()));
+    }
+    const auto object = result.objectCode();
+    auto owned = zc::heapArray<uint8_t>(object.size());
+    for (size_t index = 0; index < object.size(); ++index) owned[index] = object[index];
+    return NativeObjectResult(NativeObject{zc::mv(owned), hasModuleInitializer});
   }
 
   // RFC 0043 "Host Execution": the pre-build compatibility gate. Compares the
@@ -2375,21 +1585,14 @@ private:
   zc::MainBuilder::Validity emitNativeObject() {
     ZC_IF_SOME(rejection, crossTargetRejection()) { return zc::mv(rejection); }
     NativeObjectResult result = buildNativeObject();
-    if (result.is<zc::String>()) {
-      auto error = zc::mv(result).get<zc::String>();
-      if (lirVerificationIncident && isLirVerificationSentinel(error)) {
-        reportSessionIncident();
-        return true;
-      }
-      return zc::mv(error);
-    }
+    if (result.is<ReportedLirIncident>()) return true;
+    if (result.is<zc::String>()) { return zc::mv(result).get<zc::String>(); }
     const auto& options = session->getCompilerOptions();
     if (options.emission.outputPath == zc::none) {
       return zc::str("Binary emission requires an output path (-o <file>).");
     }
     ZC_IF_SOME(path, options.emission.outputPath) {
-      auto bytes = zc::mv(result).get<zc::Array<uint8_t>>();
-      if (!writeObjectFile(path, bytes.asPtr())) {
+      if (!writeObjectFile(path, result.get<NativeObject>().bytes.asPtr())) {
         return zc::str("Failed to write the object file to ", path, ".");
       }
     }
@@ -2440,27 +1643,16 @@ private:
     defined(ZOM_HOST_LINKER)
     ZC_IF_SOME(rejection, crossTargetRejection()) { return zc::mv(rejection); }
     NativeObjectResult objectResult = buildNativeObject();
-    if (objectResult.is<zc::String>()) {
-      auto error = zc::mv(objectResult).get<zc::String>();
-      if (lirVerificationIncident && isLirVerificationSentinel(error)) {
-        reportSessionIncident();
-        return zc::String();
-      }
-      return zc::mv(error);
-    }
-    // The runtime `_start` provides the process entry and calls the reserved
-    // `zom.module_init` symbol. A lowered module that declares no such symbol
-    // (the parameterized-body shapes, which keep an index-independent
-    // `zom.arithmetic` symbol and are object-only) cannot be linked into a
-    // runnable program. Report that reason instead of letting the linker fail
-    // and reporting an opaque output-creation failure.
-    if (moduleInitAbsent) {
+    if (objectResult.is<ReportedLirIncident>()) return true;
+    if (objectResult.is<zc::String>()) { return zc::mv(objectResult).get<zc::String>(); }
+    auto native = zc::mv(objectResult).get<NativeObject>();
+    if (!native.hasModuleInitializer) {
       return zc::str(
           "This program cannot be run: no argument-less function lowers to the "
           "reserved `zom.module_init` entry the runtime starts. Object emission "
           "(`zomc compile --emit=binary`) still supports this module.");
     }
-    zc::Array<uint8_t> moduleObject = zc::mv(objectResult).get<zc::Array<uint8_t>>();
+    zc::Array<uint8_t> moduleObject = zc::mv(native.bytes);
     auto entryBytesMaybe = readAbsoluteBytes(ZOM_RUNTIME_ENTRY_OBJECT ""_zc);
     auto linkerBytesMaybe = readAbsoluteBytes(ZOM_HOST_LINKER ""_zc);
     if (entryBytesMaybe == zc::none || linkerBytesMaybe == zc::none) {

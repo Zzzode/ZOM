@@ -1,0 +1,3 @@
+fn divide(value: u64, divisor: u64) -> u64 { return value / divisor; }
+
+fn entry() -> u64 { return divide(18446744073709551612, 9223372036854775806); }

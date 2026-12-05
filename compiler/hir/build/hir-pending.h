@@ -139,6 +139,26 @@ struct PendingSequentialLocalWrite final {
   size_t referencedBinding = 0;
 };
 
+enum class SequentialStatementKind : uint8_t { Binding, Write, Scope };
+
+struct PendingScopedStatement final {
+  SequentialStatementKind kind;
+  size_t index;
+};
+
+struct PendingSequentialScope final {
+  ast::NodeId node;
+  ir::CompactSpan sourceSpan;
+  zc::Vector<PendingScopedStatement> statements;
+  // A value scope supplies the initializer for this binding.
+  zc::Maybe<size_t> resultBinding;
+};
+
+struct PendingScopedBody final {
+  zc::Vector<PendingSequentialScope> scopes;
+  zc::Vector<PendingScopedStatement> statements;
+};
+
 struct PendingSequentialLocalReturn final {
   zc::Vector<PendingSequentialBinding> bindings;
   /// Plain scalar assignments between the bindings and the return, in source
@@ -164,6 +184,7 @@ struct PendingSequentialLocalReturn final {
   // produces facts for every binding, so the count validation must add these
   // back to the expected counts. The HIR lowering only sees `bindings`.
   zc::Vector<SequentialLocalBinding> deadBindings;
+  PendingScopedBody scopedBody{};
 };
 
 // Forward declaration to break the circular by-value dependency with
@@ -467,8 +488,8 @@ struct PendingLoopBodyReturn final {
 
 // One admitted loop-body return with a comparison condition: a leading `mut`
 // local declaration, a while or do-while loop whose body writes that local and
-// whose condition is a binary comparison over the local and a scalar literal
-// (or a bare identifier), and a trailing local return. The declaration, body
+// whose condition is a binary comparison of scalar values, and a trailing
+// local return. The declaration, body
 // writes, and return reuse the flat mut-local pending fields (`local`,
 // `localWrites`, `localWriteValues`, `localReference`); this carrier adds the
 // resolved comparison condition and the loop/body spans. A while loop
@@ -477,14 +498,7 @@ struct PendingLoopBodyReturn final {
 // expression carries an empty HirNodeId; the lowering function allocates the
 // node ids.
 struct PendingComparisonLoopBodyReturn final {
-  // The loop condition comparison, resolved to a primitive binary expression.
-  // The left operand is a reference to the accumulator local; the right
-  // operand is a scalar literal.
-  HirPrimitiveBinaryExpression condition;
-  // The comparison's left operand: a place reference to the accumulator local.
-  HirLocalReferenceExpression conditionLeft;
-  // The comparison's right operand: a scalar literal.
-  HirScalarLiteralExpression conditionRight;
+  PendingConditionalArm condition;
   // The loop's source span.
   ir::CompactSpan loopSpan;
   // A trailing unlabeled `break;` or `continue;` source span, carried so the
@@ -782,7 +796,7 @@ struct PendingDynFieldAccessReturn final {
 // ===== PendingFunctionDeclaration shape variants =====
 //
 // Each variant carries only the fields its shape needs. The variant itself
-// is the shape discriminant — no field-presence checks are needed to
+// discriminates the shape. No field-presence checks are needed to
 // determine which lowering helper to call. The X-macro list below is the
 // single source of truth for the variant set; the OneOf type alias and
 // any future visitor dispatch are generated from it.
@@ -810,12 +824,13 @@ struct UnsafeScalarReturn {
   checker::checked::CanonicalConstValue literal;
 };
 
-struct ArrayIndexFoldReturn {
-  HirLocalBinding local;
-  checker::checked::CanonicalConstValue literal;
+struct FixedArrayBody {
+  ast::NodeId pattern;
+  ast::NodeId initializer;
+  ast::NodeList statements;
 };
 
-struct LengthFoldReturn {
+struct StaticLengthReturn {
   HirLocalBinding local;
   checker::checked::CanonicalConstValue literal;
 };
@@ -1253,9 +1268,9 @@ struct GenericShape {
 /// The tagged union of all function body shapes.
 using PendingFunctionShape = zc::OneOf<
     EmptyVoidBody, VoidLetBody, DestructorFieldWriteBody, DestructorMethodCallBody,
-    VoidMutatingMethod, ScalarLiteralReturn, UnsafeScalarReturn, ArrayIndexFoldReturn,
-    LengthFoldReturn, LocalReturn, UninitializedLocalReturn, UninitializedFieldProjectionReturn,
-    LocalWriteReturn, LocalFieldProjectionReturn, LocalBorrowReturn, ParameterReferenceReturn,
+    VoidMutatingMethod, ScalarLiteralReturn, UnsafeScalarReturn, FixedArrayBody, StaticLengthReturn,
+    LocalReturn, UninitializedLocalReturn, UninitializedFieldProjectionReturn, LocalWriteReturn,
+    LocalFieldProjectionReturn, LocalBorrowReturn, ParameterReferenceReturn,
     ParameterReborrowReturn, LocalAliasReborrowReturn, RawDereferenceReturn, RawPointerWriteReturn,
     AggregateReturn, EnumConstructionReturn, ExistentialReturn, AggregateFieldProjectionReturn,
     LocalFieldBinaryReturn, DirectScalarLocalCallReturn, CapturingClosureAliasCallReturn,
@@ -1305,7 +1320,7 @@ struct PendingFunctionDeclaration final {
   /// A source-context property shared by every shape, not shape-specific.
   zc::Maybe<ir::CompactSpan> unsafeBlockSpan;
 
-  /// The body shape variant — discriminates which lowering helper to call
+  /// The body shape variant selects the lowering helper
   /// and carries only the fields that shape needs.
   PendingFunctionShape shape;
 };

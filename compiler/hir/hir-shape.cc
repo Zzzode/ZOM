@@ -52,11 +52,9 @@ zc::Maybe<ast::NodeId> localDeclarator(const ast::Tree& tree, ast::NodeId statem
 
 namespace {
 
-// RFC 0062 scope value: flatten `scope { <leading lets>; <value> }` into the
-// enclosing binding stream. The scope introduces no runtime effect in this
-// slice, so its body's leading bindings join the enclosing body in source order
-// and the block's trailing expression becomes the initializer of the binding
-// the scope itself initializes.
+// Read a value scope's leading bindings and trailing expression in source
+// order for checked-fact lookup. The HIR materializer retains them as the
+// scope expression's children.
 //
 // Admitted body, deliberately narrow: every leading statement is
 // `let <ident>: <ty> = <scalar literal>;` or `let <ident>: <ty> = <call>;` where
@@ -122,12 +120,9 @@ zc::Maybe<zc::Vector<SequentialLocalBinding>> scopeValueBindings(const ast::Tree
   return bindings;
 }
 
-// RFC 0062 statement-position scope: a `scope { ... };` statement contributes
-// no value, so it lowers by splicing its body's statements into the enclosing
-// body in source order. Bindings declared inside the block join the enclosing
-// binding stream and assignments to enclosing mutable locals are emitted in
-// order, which is what makes their effect visible to the statements that
-// follow. The block is admitted when it does not end in a bare value
+// Classify statements inside lexical scopes in execution order while retaining
+// the scope anchors that own those statements. The block is admitted when it
+// does not end in a bare value
 // expression: a trailing value would have to be dropped, and the body slice has
 // no drop for it. A nested statement-position scope is expanded recursively; a
 // nested value-position scope is admitted by the binding chain that already
@@ -135,7 +130,8 @@ zc::Maybe<zc::Vector<SequentialLocalBinding>> scopeValueBindings(const ast::Tree
 // never degrades into a plain block.
 zc::Maybe<zc::Vector<ast::NodeId>> expandedStatementList(const ast::Tree& tree,
                                                          const ast::NodeList& statements,
-                                                         size_t depth, bool& spliced) {
+                                                         size_t depth,
+                                                         zc::Vector<ast::NodeId>& scopes) {
   if (depth > 32) return zc::none;
   zc::Vector<ast::NodeId> expanded;
   for (size_t index = 0; index < statements.size; ++index) {
@@ -182,9 +178,9 @@ zc::Maybe<zc::Vector<ast::NodeId>> expandedStatementList(const ast::Tree& tree,
         }
       }
     }
-    auto inner = expandedStatementList(tree, scopeStatements, depth + 1, spliced);
+    scopes.add(expression);
+    auto inner = expandedStatementList(tree, scopeStatements, depth + 1, scopes);
     if (inner == zc::none) return zc::none;
-    spliced = true;
     ZC_IF_SOME(values, inner) {
       for (const auto value : values) { expanded.add(value); }
     }
@@ -228,6 +224,19 @@ bool isArithmeticBinaryOperator(ast::BinaryOperatorKind syntax) {
     return isScalarArithmeticOperation(variant.get<checker::PrimitiveOperation>());
   }
   return false;
+}
+
+bool isLoopComparisonOperand(const ast::Tree& tree, ast::NodeId operand) {
+  if (!tree.contains(operand)) return false;
+  const auto& node = tree.node(operand);
+  if (node.kind == ast::SyntaxKind::IdentExpr || isScalarLiteral(node.kind)) return true;
+  if (node.kind != ast::SyntaxKind::BinaryExpr ||
+      !isArithmeticBinaryOperator(
+          static_cast<ast::BinaryOperatorKind>(node.payload.words[ast::kBinaryExprOpWord]))) {
+    return false;
+  }
+  return isLoopComparisonOperand(tree, ast::NodeId(node.payload.words[ast::kBinaryExprLhsWord])) &&
+         isLoopComparisonOperand(tree, ast::NodeId(node.payload.words[ast::kBinaryExprRhsWord]));
 }
 
 // Returns true when the syntactic binary operator is a relational comparison,
@@ -281,12 +290,8 @@ bool isNestedBinaryReturnSyntax(const ast::Tree& tree, ast::NodeId value) {
   return false;
 }
 
-// Structurally admits a binary whose result type is the operand type — the
-// arithmetic and bitwise families, plus the logical short-circuit pair. The
-// relational comparisons are excluded because their result is bool: the caller
-// here anchors an operand type on a result type, so a comparison has no
-// matching anchor and belongs on the paths that model the bool result
-// explicitly.
+// Admits arithmetic, bitwise, and logical operators whose result type matches
+// the operand type.
 bool isPrimitiveBinaryArithmeticOperator(ast::BinaryOperatorKind syntax) {
   ZC_IF_SOME(kind, checker::OperatorKind::fromBinary(syntax)) {
     const auto& variant = kind.variant();
@@ -296,54 +301,8 @@ bool isPrimitiveBinaryArithmeticOperator(ast::BinaryOperatorKind syntax) {
   return false;
 }
 
-// Structurally admits a `<int-literal> <op> <int-literal>` binary as a
-// return-position compile-time fold. The fold itself (computing the constant
-// and emitting the literal fact) runs in the body checker, so the shape layer
-// only verifies the structure. The operator set is the arithmetic and bitwise
-// family, matching the checker's fold predicate.
-bool isLiteralArithmeticFoldSyntax(const ast::Tree& tree, ast::NodeId node) {
-  if (!tree.contains(node) || tree.node(node).kind != ast::SyntaxKind::BinaryExpr) { return false; }
-  const auto& binary = tree.node(node);
-  const auto syntax =
-      static_cast<ast::BinaryOperatorKind>(binary.payload.words[ast::kBinaryExprOpWord]);
-  bool folds = false;
-  ZC_IF_SOME(kind, checker::OperatorKind::fromBinary(syntax)) {
-    const auto& variant = kind.variant();
-    if (variant.is<checker::PrimitiveOperation>()) {
-      switch (variant.get<checker::PrimitiveOperation>()) {
-        case checker::PrimitiveOperation::Add:
-        case checker::PrimitiveOperation::Sub:
-        case checker::PrimitiveOperation::Mul:
-        case checker::PrimitiveOperation::Div:
-        case checker::PrimitiveOperation::Rem:
-        case checker::PrimitiveOperation::BitAnd:
-        case checker::PrimitiveOperation::BitOr:
-        case checker::PrimitiveOperation::BitXor:
-        case checker::PrimitiveOperation::Shl:
-        case checker::PrimitiveOperation::Shr:
-          folds = true;
-          break;
-        default:
-          break;
-      }
-    }
-  }
-  if (!folds) return false;
-  const ast::NodeId left(binary.payload.words[ast::kBinaryExprLhsWord]);
-  const ast::NodeId right(binary.payload.words[ast::kBinaryExprRhsWord]);
-  return tree.contains(left) && tree.contains(right) &&
-         tree.node(left).kind == ast::SyntaxKind::IntLiteral &&
-         tree.node(right).kind == ast::SyntaxKind::IntLiteral;
-}
-
-// Structurally admits a `"a" + "b"` binary as a compile-time fold initializer.
-// Both operands must be string literals and the operator must be `+`. The fold
-// itself (concatenating the string bytes and emitting the constant) runs in the
-// body checker, so the shape layer only verifies the structure. This must be
-// checked before the PrimitiveBinary branch because `+` is a primitive binary
-// operator, but the checker emits a Literal fact (not Call/dispatch facts) for
-// a fold, so the primitive-binary lowering would reject it.
-bool isStringConcatFoldInitializer(const ast::Tree& tree, ast::NodeId initializer) {
+// A concatenation of two checked string literals lowers to canonical bytes.
+bool isLiteralStringConcatenation(const ast::Tree& tree, ast::NodeId initializer) {
   if (!tree.contains(initializer) || tree.node(initializer).kind != ast::SyntaxKind::BinaryExpr) {
     return false;
   }
@@ -1186,18 +1145,15 @@ zc::Maybe<SequentialLocalShape> sequentialLocalShape(const ast::Tree& tree, ast:
   const ast::NodeList statements{block.payload.words[ast::kBlockStmtStmtsFirstWord],
                                  block.payload.words[ast::kBlockStmtStmtsSizeWord]};
   if (!tree.contains(statements) || statements.size < 2) return zc::none;
-  // A statement-position scope contributes no value, so its body's statements
-  // are spliced into the body in source order before classification.
-  bool statementScopeSpliced = false;
-  auto expanded = expandedStatementList(tree, statements, 0, statementScopeSpliced);
+  // Resolve local bindings in execution order before building nested HIR.
+  SequentialLocalShape shape{};
+  auto expanded = expandedStatementList(tree, statements, 0, shape.statementScopes);
   if (expanded == zc::none) return zc::none;
   zc::Vector<ast::NodeId> statements_;
   ZC_IF_SOME(values, expanded) { statements_ = zc::mv(values); }
   if (statements_.size() < 2) return zc::none;
   const size_t bindingCount = statements_.size() - 1;
-  SequentialLocalShape shape{};
   shape.body = body;
-  shape.statementScopeExpanded = statementScopeSpliced;
   for (size_t index = 0; index < bindingCount; ++index) {
     // A tuple-destructure let (`let (a, b) = (e0, e1);`) expands into one
     // sequential binding per sub-pattern, reusing the literal-initializer
@@ -1218,7 +1174,7 @@ zc::Maybe<SequentialLocalShape> sequentialLocalShape(const ast::Tree& tree, ast:
       // contributes its own effects, and the sequential rail emits them in
       // source order. A raw body keeps the single-trailing-write bound of the
       // single-local write arm that claims it instead.
-      if ((shape.localWrites.size() != 0 && !statementScopeSpliced) ||
+      if ((shape.localWrites.size() != 0 && shape.statementScopes.empty()) ||
           index + 1 >= statements_.size()) {
         return zc::none;
       }
@@ -1284,13 +1240,8 @@ zc::Maybe<SequentialLocalShape> sequentialLocalShape(const ast::Tree& tree, ast:
         tree.node(declarator).payload.words[ast::kVariableDeclaratorPatternWord]);
     ast::NodeId initializer(tree.node(declarator).payload.words[ast::kVariableDeclaratorInitWord]);
     if (!tree.contains(initializer)) return zc::none;
-    // RFC 0062 scope value: a scope-valued binding is desugared before
-    // classification. The scope body's leading bindings are spliced into this
-    // stream ahead of the current binding, and the block's trailing expression
-    // becomes this binding's initializer, so the classification chain below and
-    // every downstream consumer see the ordinary `let v = <value>` form instead
-    // of an expression node that carries no checked fact of its own. A body
-    // outside the admitted shape leaves the whole definition unclaimed.
+    // Resolve the scope's body binding facts before classifying the value
+    // supplied by its trailing expression.
     if (tree.node(initializer).kind == ast::SyntaxKind::ScopeExpression) {
       ast::NodeId scopeValue;
       auto flattened = scopeValueBindings(tree, initializer, scopeValue);
@@ -1318,6 +1269,8 @@ zc::Maybe<SequentialLocalShape> sequentialLocalShape(const ast::Tree& tree, ast:
     bool ternaryConditionIsLocal = false;
     bool ternaryConditionIsLiteral = false;
     bool matchHasDefaultArm = false;
+    ast::NodeId lengthSourcePattern;
+    ast::NodeId lengthSourceInitializer;
     if (isScalarLiteral(tree.node(initializer).kind)) {
       kind = SequentialInitializerKind::Literal;
     } else if (tree.node(initializer).kind == ast::SyntaxKind::StructLiteralExpr ||
@@ -1332,22 +1285,8 @@ zc::Maybe<SequentialLocalShape> sequentialLocalShape(const ast::Tree& tree, ast:
           break;
         }
       }
-    } else if (isLiteralArithmeticFoldSyntax(tree, initializer) &&
-               !tree.contains(ast::NodeId(
-                   tree.node(declarator).payload.words[ast::kVariableDeclaratorTyWord]))) {
-      // An unannotated `let x = 40 + 2;`. The body checker folds the operation
-      // to an integer literal fact, so the binding lowers to a scalar literal
-      // with no Call/dispatch fact. This must precede the PrimitiveBinary
-      // branch for the same reason as the string-concat fold. The annotated
-      // spelling keeps PrimitiveBinary: its annotation anchors the operand type
-      // and that rail already emits the binary.
-      kind = SequentialInitializerKind::FoldedLiteralArithmetic;
-    } else if (isStringConcatFoldInitializer(tree, initializer)) {
-      // A string-concat fold `"a" + "b"`. The checker folds the concatenation
-      // to a string constant; the builder lowers it to a scalar literal. This
-      // must precede the PrimitiveBinary branch because `+` is a primitive
-      // binary operator, but the fold carries no Call/dispatch facts.
-      kind = SequentialInitializerKind::FoldedStringConcat;
+    } else if (isLiteralStringConcatenation(tree, initializer)) {
+      kind = SequentialInitializerKind::LiteralStringConcat;
     } else if (tree.node(initializer).kind == ast::SyntaxKind::BinaryExpr &&
                isPrimitiveBinaryOperator(static_cast<ast::BinaryOperatorKind>(
                    tree.node(initializer).payload.words[ast::kBinaryExprOpWord]))) {
@@ -1432,10 +1371,6 @@ zc::Maybe<SequentialLocalShape> sequentialLocalShape(const ast::Tree& tree, ast:
       auto left = classifyOperand(binaryLeft);
       auto right = classifyOperand(binaryRight);
       if (left == zc::none || right == zc::none) return zc::none;
-      // A literal-vs-literal binary is admitted structurally; the body checker
-      // anchors the operand type from the enclosing annotation, and the
-      // dead-erase filter removes a dead literal-vs-literal binding before
-      // LIR lowering.
       kind = SequentialInitializerKind::PrimitiveBinary;
       leftOperand = zc::mv(left);
       rightOperand = zc::mv(right);
@@ -1486,26 +1421,13 @@ zc::Maybe<SequentialLocalShape> sequentialLocalShape(const ast::Tree& tree, ast:
         if (!isPrimitiveUnary) return zc::none;
         const ast::NodeId unaryOperandNode(
             tree.node(initializer).payload.words[ast::kUnaryExpressionOperandWord]);
-        if (tree.contains(unaryOperandNode) &&
-            tree.node(unaryOperandNode).kind == ast::SyntaxKind::IntLiteral) {
-          // An integer-literal operand has no reference to anchor the operand
-          // type, so the body checker folds the unary to an integer literal
-          // fact. The binding lowers to that scalar constant.
-          kind = SequentialInitializerKind::FoldedLiteralUnary;
-        } else if (unaryOp == ast::UnaryOperatorKind::LogicalNot &&
-                   tree.contains(unaryOperandNode) &&
-                   tree.node(unaryOperandNode).kind == ast::SyntaxKind::BoolLiteral) {
-          // A logical-not over a bool literal folds to a bool literal fact the
-          // same way the integer spellings fold; the binding lowers to that
-          // bool constant.
-          kind = SequentialInitializerKind::FoldedLiteralUnary;
-        } else {
-          if (!tree.contains(unaryOperandNode) ||
-              tree.node(unaryOperandNode).kind != ast::SyntaxKind::IdentExpr) {
-            return zc::none;
-          }
-          SequentialBinaryOperand classified{};
-          classified.node = unaryOperandNode;
+        if (!tree.contains(unaryOperandNode)) return zc::none;
+        const auto operandKind = tree.node(unaryOperandNode).kind;
+        SequentialBinaryOperand classified{};
+        classified.node = unaryOperandNode;
+        if (isScalarLiteral(operandKind)) {
+          classified.kind = SequentialBinaryOperandKind::Literal;
+        } else if (operandKind == ast::SyntaxKind::IdentExpr) {
           classified.kind = SequentialBinaryOperandKind::ParameterReference;
           for (size_t earlier = 0; earlier < earlierCount; ++earlier) {
             if (matchesLocalReference(tree, shape.bindings[earlier].pattern, unaryOperandNode)) {
@@ -1514,15 +1436,17 @@ zc::Maybe<SequentialLocalShape> sequentialLocalShape(const ast::Tree& tree, ast:
               break;
             }
           }
-          auto operation = checker::OperatorKind::fromUnary(unaryOp);
-          if (operation == zc::none) return zc::none;
-          if (!ZC_ASSERT_NONNULL(operation).variant().is<checker::PrimitiveOperation>())
-            return zc::none;
-          kind = SequentialInitializerKind::PrimitiveUnary;
-          unaryOperation =
-              ZC_ASSERT_NONNULL(operation).variant().get<checker::PrimitiveOperation>();
-          unaryOperand = zc::mv(classified);
+        } else {
+          return zc::none;
         }
+        auto operation = checker::OperatorKind::fromUnary(unaryOp);
+        if (operation == zc::none ||
+            !ZC_ASSERT_NONNULL(operation).variant().is<checker::PrimitiveOperation>()) {
+          return zc::none;
+        }
+        kind = SequentialInitializerKind::PrimitiveUnary;
+        unaryOperation = ZC_ASSERT_NONNULL(operation).variant().get<checker::PrimitiveOperation>();
+        unaryOperand = zc::mv(classified);
       }
     } else if (tree.node(initializer).kind == ast::SyntaxKind::PostfixExpression) {
       const auto postfixOp = static_cast<ast::PostfixOperatorKind>(
@@ -1575,9 +1499,8 @@ zc::Maybe<SequentialLocalShape> sequentialLocalShape(const ast::Tree& tree, ast:
                                        tree.node(castExpr).kind != ast::SyntaxKind::IdentExpr)) {
         return zc::none;
       }
-      // Float-to-int casts in let position are folded by the body checker into
-      // a Literal fact, but the Cast lowering path expects a Cast fact.  Drain
-      // to ZOM4099; return-position float casts have a dedicated shape.
+      // The binding carrier accepts integer casts. A return-position cast of a
+      // float literal has a separate closed-value carrier.
       if (tree.node(castExpr).kind == ast::SyntaxKind::FloatLiteralExpr) { return zc::none; }
       if (tree.node(castExpr).kind == ast::SyntaxKind::IdentExpr) {
         castInnerNode = castExpr;
@@ -1725,9 +1648,7 @@ zc::Maybe<SequentialLocalShape> sequentialLocalShape(const ast::Tree& tree, ast:
                static_cast<ast::MemberAccessKind>(
                    tree.node(initializer).payload.words[ast::kMemberExpressionAccessWord]) ==
                    ast::MemberAccessKind::Dot) {
-      // A string-length fold `s.length` where `s` is an earlier local
-      // initialized with a string literal. The checker folded the byte length
-      // to an integer constant; the builder lowers it to a scalar literal.
+      // Retain the binding and literal anchors for the immutable length check.
       const ast::NodeId object(
           tree.node(initializer).payload.words[ast::kMemberExpressionObjectWord]);
       const auto propertyName = tree.ident(
@@ -1741,12 +1662,14 @@ zc::Maybe<SequentialLocalShape> sequentialLocalShape(const ast::Tree& tree, ast:
               tree.node(shape.bindings[earlier].initializer).kind ==
                   ast::SyntaxKind::StringLiteralExpr) {
             folded = true;
+            lengthSourcePattern = shape.bindings[earlier].pattern;
+            lengthSourceInitializer = shape.bindings[earlier].initializer;
             break;
           }
         }
       }
       if (!folded) return zc::none;
-      kind = SequentialInitializerKind::FoldedStringLength;
+      kind = SequentialInitializerKind::StaticStringLength;
     } else if (tree.node(initializer).kind == ast::SyntaxKind::CallExpression) {
       // Either an enum tuple-variant construction `Enum::Variant(args)` or a
       // direct call to a module function `callee(args)`. The builder
@@ -1775,11 +1698,26 @@ zc::Maybe<SequentialLocalShape> sequentialLocalShape(const ast::Tree& tree, ast:
     } else {
       return zc::none;
     }
-    shape.bindings.add(SequentialLocalBinding{
-        declarator, pattern, initializer, kind, referencedLocal, zc::mv(leftOperand),
-        zc::mv(rightOperand), zc::mv(unaryOperation), zc::mv(unaryOperand), castInnerNode,
-        castInnerIsLocal, castReferencedLocal, ternaryCondNode, ternaryThenNode, ternaryElseNode,
-        ternaryConditionIsLocal, ternaryConditionIsLiteral, matchHasDefaultArm});
+    shape.bindings.add(SequentialLocalBinding{declarator,
+                                              pattern,
+                                              initializer,
+                                              kind,
+                                              referencedLocal,
+                                              zc::mv(leftOperand),
+                                              zc::mv(rightOperand),
+                                              zc::mv(unaryOperation),
+                                              zc::mv(unaryOperand),
+                                              castInnerNode,
+                                              castInnerIsLocal,
+                                              castReferencedLocal,
+                                              ternaryCondNode,
+                                              ternaryThenNode,
+                                              ternaryElseNode,
+                                              ternaryConditionIsLocal,
+                                              ternaryConditionIsLiteral,
+                                              matchHasDefaultArm,
+                                              lengthSourcePattern,
+                                              lengthSourceInitializer});
   }
   auto returnItem = statementItem(tree, statements_[statements_.size() - 1]);
   if (returnItem == zc::none) return zc::none;
@@ -1838,11 +1776,8 @@ zc::Maybe<SequentialLocalShape> sequentialLocalShape(const ast::Tree& tree, ast:
             returnBinaryNode.payload.words[ast::kBinaryExprOpWord]))) {
       return zc::none;
     }
-    // At least one operand must name a value, mirroring the binding-initializer
-    // rule. A literal-vs-literal pair has no operand-type anchor in return
-    // position, so the body checker folds it to a constant instead of emitting
-    // the call fact this rail resolves; leaving it unclaimed keeps it on the
-    // per-definition capability drain.
+    // This return carrier requires a binding or parameter operand to anchor
+    // the operand type.
     const ast::NodeId returnBinaryLeft(returnBinaryNode.payload.words[ast::kBinaryExprLhsWord]);
     const ast::NodeId returnBinaryRight(returnBinaryNode.payload.words[ast::kBinaryExprRhsWord]);
     // An operand contributes a type anchor when it is an identifier, or when it
@@ -2003,10 +1938,8 @@ zc::Vector<bool> erasureRelatedDeadBindings(const ast::Tree& tree,
       }
     }
   }
-  // Seed: dead string-literal bindings whose only reader is a string-length
-  // fold (`s.length`). The checker folded the byte length to an integer
-  // constant, so the string carrier is never read at runtime and can be
-  // filtered without a string representation in HIR/MIR/LIR.
+  // Seed dead string literals whose only use is a verified static length.
+  // Their byte lengths are available without reading runtime storage.
   for (size_t i = 0; i < count; ++i) {
     if (removed[i] || !dead[i]) continue;
     if (shape.bindings[i].initializerKind != SequentialInitializerKind::Literal) continue;
@@ -2015,7 +1948,7 @@ zc::Vector<bool> erasureRelatedDeadBindings(const ast::Tree& tree,
       continue;
     }
     for (size_t later = i + 1; later < count; ++later) {
-      if (shape.bindings[later].initializerKind != SequentialInitializerKind::FoldedStringLength) {
+      if (shape.bindings[later].initializerKind != SequentialInitializerKind::StaticStringLength) {
         continue;
       }
       const ast::NodeId memberObject(tree.node(shape.bindings[later].initializer)
@@ -2090,6 +2023,7 @@ SequentialLocalShape filterDeadSequentialBindings(const SequentialLocalShape& sh
   filtered.returnStatement = shape.returnStatement;
   filtered.returnValue = shape.returnValue;
   filtered.returnsLiteral = shape.returnsLiteral;
+  for (const auto scope : shape.statementScopes) filtered.statementScopes.add(scope);
   for (size_t i = 0; i < count; ++i) {
     if (removed[i]) continue;
     SequentialLocalBinding binding = shape.bindings[i];
@@ -2233,8 +2167,8 @@ zc::Maybe<LeadingLocalConditionalShape> leadingLocalConditionalShape(const ast::
       rightOperand = classifyLeaf(binaryRight);
       if (leftOperand == zc::none || rightOperand == zc::none) return zc::none;
     } else if (tree.node(initializer).kind == ast::SyntaxKind::UnaryExpression) {
-      // A logical-not over a bool literal folds to a bool literal fact, the
-      // same fold the sequential-local binding classifier applies.
+      // This leading-condition carrier can evaluate logical-not of a boolean
+      // literal using the checked operand value.
       const auto unaryOp = static_cast<ast::UnaryOperatorKind>(
           tree.node(initializer).payload.words[ast::kUnaryExpressionOpWord]);
       const ast::NodeId unaryOperand(
@@ -2243,7 +2177,7 @@ zc::Maybe<LeadingLocalConditionalShape> leadingLocalConditionalShape(const ast::
           tree.node(unaryOperand).kind != ast::SyntaxKind::BoolLiteral) {
         return zc::none;
       }
-      kind = SequentialInitializerKind::FoldedLiteralUnary;
+      kind = SequentialInitializerKind::LiteralBooleanNot;
     } else {
       return zc::none;
     }
@@ -2446,6 +2380,27 @@ zc::Maybe<FunctionReturnShape> combinedTaskSpawnJoinShape(const ast::Tree& tree,
   return shape;
 }
 
+namespace {
+
+ast::NodeId callableBlock(const ast::Node& function) {
+  switch (function.kind) {
+    case ast::SyntaxKind::FunctionDecl:
+      return ast::NodeId(function.payload.words[ast::kFunctionDeclBodyWord]);
+    case ast::SyntaxKind::MethodDecl:
+      return ast::NodeId(function.payload.words[ast::kMethodDeclBodyWord]);
+    case ast::SyntaxKind::DestructorDecl:
+      return ast::NodeId(function.payload.words[ast::kDestructorDeclBodyWord]);
+    case ast::SyntaxKind::FunctionExpression:
+      return ast::NodeId(function.payload.words[ast::kFunctionExpressionBodyWord]);
+    case ast::SyntaxKind::LambdaExpression:
+      return ast::NodeId(function.payload.words[ast::kLambdaExpressionBodyWord]);
+    default:
+      return {};
+  }
+}
+
+}  // namespace
+
 zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
                                                    const ast::Node& function) {
   const bool isMethod = function.kind == ast::SyntaxKind::MethodDecl;
@@ -2453,15 +2408,7 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
   const bool isLambdaClosure = function.kind == ast::SyntaxKind::LambdaExpression;
   const bool isFunctionExpressionClosure = function.kind == ast::SyntaxKind::FunctionExpression;
   const bool isClosure = isLambdaClosure || isFunctionExpressionClosure;
-  if (function.kind != ast::SyntaxKind::FunctionDecl && !isMethod && !isDestructor && !isClosure) {
-    return zc::none;
-  }
-  const auto bodyWord = isDestructor                  ? ast::kDestructorDeclBodyWord
-                        : isMethod                    ? ast::kMethodDeclBodyWord
-                        : isLambdaClosure             ? ast::kLambdaExpressionBodyWord
-                        : isFunctionExpressionClosure ? ast::kFunctionExpressionBodyWord
-                                                      : ast::kFunctionDeclBodyWord;
-  ast::NodeId body(function.payload.words[bodyWord]);
+  auto body = callableBlock(function);
   if (!tree.contains(body) || tree.node(body).kind != ast::SyntaxKind::BlockStmt) return zc::none;
   // A function body whose sole statement is a nested block is classified
   // against that nested block (`fn f() -> T { { let b = 1; return 41; } }`).
@@ -2883,10 +2830,7 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
       const bool rightIdent = tree.node(binaryRight).kind == ast::SyntaxKind::IdentExpr;
       const bool leftLiteral = isScalarLiteral(tree.node(binaryLeft).kind);
       const bool rightLiteral = isScalarLiteral(tree.node(binaryRight).kind);
-      if ((!leftIdent && !leftLiteral) || (!rightIdent && !rightLiteral) ||
-          (!leftIdent && !rightIdent)) {
-        return zc::none;
-      }
+      if ((!leftIdent && !leftLiteral) || (!rightIdent && !rightLiteral)) { return zc::none; }
       shape.returnsComparison = true;
       shape.comparisonLeft = binaryLeft;
       shape.comparisonRight = binaryRight;
@@ -3083,6 +3027,30 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
   ZC_IF_SOME(statement, returnStatement) { returnNode = statement; }
   ast::NodeId value(tree.node(returnNode).payload.words[ast::kReturnStmtValueWord]);
   if (!tree.contains(value)) return zc::none;
+  if (tree.node(value).kind == ast::SyntaxKind::IndexExpression && statements.size >= 2) {
+    const auto& access = tree.node(value);
+    const ast::NodeId base(access.payload.words[ast::kIndexExpressionObjectWord]);
+    const ast::NodeId index(access.payload.words[ast::kIndexExpressionIndexWord]);
+    ZC_IF_SOME(declarator, localDeclarator(tree, tree.list(statements)[0])) {
+      const auto& binding = tree.node(declarator);
+      const ast::NodeId pattern(binding.payload.words[ast::kVariableDeclaratorPatternWord]);
+      const ast::NodeId initializer(binding.payload.words[ast::kVariableDeclaratorInitWord]);
+      if (tree.contains(initializer) &&
+          tree.node(initializer).kind == ast::SyntaxKind::ArrayLiteral && tree.contains(index) &&
+          tree.node(index).kind == ast::SyntaxKind::IntLiteral &&
+          matchesLocalReference(tree, pattern, base)) {
+        FunctionReturnShape shape{};
+        shape.body = body;
+        shape.returnStatement = returnNode;
+        shape.value = value;
+        shape.localPattern = pattern;
+        shape.localInitializer = initializer;
+        shape.localWrites = ast::NodeList{statements.first + 1, statements.size - 2};
+        shape.returnsArrayElement = true;
+        return shape;
+      }
+    }
+  }
   if (statements.size == 2) {
     // For-loop shape: a C-style `for (let id = <lit>; <ident> <cmp> <lit>;
     // <ident> = <binary>) {}` followed by a scalar return. The for-loop
@@ -4130,11 +4098,8 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
   if (statements.size == 3) {
     // Loop-body composite shape: a leading `mut` local declaration, an admitted
     // `while` or `do { <body> } while (<cond>);` loop whose body writes that
-    // local, and a trailing `return <ident>;`. The while-loop condition is a
-    // bare identifier; the do-while condition is a binary comparison with
-    // ident/literal operands or a bare identifier. The loop body writes reuse
-    // the mut-local write lowering; they become the loop statement's body node
-    // ids.
+    // local, and a trailing `return <ident>;`. A condition can compare computed
+    // scalar operands. The loop body writes become the loop's statement edges.
     auto middleItem = statementItem(tree, tree.list(statements)[1]);
     ast::NodeId middleStmt;
     ZC_IF_SOME(item, middleItem) { middleStmt = item; }
@@ -4151,25 +4116,18 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
                                                 : loop.payload.words[ast::kWhileStmtCondWord]);
       const ast::NodeId loopBody(isDoWhile ? loop.payload.words[ast::kDoWhileStatementBodyWord]
                                            : loop.payload.words[ast::kWhileStmtBodyWord]);
-      // The condition admits a binary comparison with ident/literal operands
-      // (at least one identifier) or a bare identifier, for both while and
-      // do-while loops.
       bool conditionOk = false;
       if (tree.contains(loopCondition)) {
         if (tree.node(loopCondition).kind == ast::SyntaxKind::IdentExpr) {
           conditionOk = true;
         } else if (tree.node(loopCondition).kind == ast::SyntaxKind::BinaryExpr) {
-          const ast::NodeId condLeft(
-              tree.node(loopCondition).payload.words[ast::kBinaryExprLhsWord]);
-          const ast::NodeId condRight(
-              tree.node(loopCondition).payload.words[ast::kBinaryExprRhsWord]);
-          if (tree.contains(condLeft) && tree.contains(condRight)) {
-            const bool leftIdent = tree.node(condLeft).kind == ast::SyntaxKind::IdentExpr;
-            const bool rightIdent = tree.node(condRight).kind == ast::SyntaxKind::IdentExpr;
-            const bool leftOk = leftIdent || isScalarLiteral(tree.node(condLeft).kind);
-            const bool rightOk = rightIdent || isScalarLiteral(tree.node(condRight).kind);
-            conditionOk = leftOk && rightOk && (leftIdent || rightIdent);
-          }
+          const auto& condition = tree.node(loopCondition);
+          const auto operation =
+              static_cast<ast::BinaryOperatorKind>(condition.payload.words[ast::kBinaryExprOpWord]);
+          const ast::NodeId left(condition.payload.words[ast::kBinaryExprLhsWord]);
+          const ast::NodeId right(condition.payload.words[ast::kBinaryExprRhsWord]);
+          conditionOk = isRelationalBinaryOperator(operation) &&
+                        isLoopComparisonOperand(tree, left) && isLoopComparisonOperand(tree, right);
         }
       }
       if (leadingItem == zc::none || tree.node(letNode).kind != ast::SyntaxKind::LetStmt ||
@@ -4573,23 +4531,7 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
     unsafeBlock = zc::none;
   }
   if (statements.size == 1) {
-    // A single `return <int-literal> <op> <int-literal>` folds the arithmetic at
-    // compile time. The body checker emits an integer-literal fact for the
-    // binary node, so the builder lowers the return to that scalar constant.
-    if (tree.contains(value) && tree.node(value).kind == ast::SyntaxKind::BinaryExpr &&
-        isLiteralArithmeticFoldSyntax(tree, value)) {
-      FunctionReturnShape shape{};
-      shape.body = body;
-      shape.returnStatement = returnNode;
-      shape.value = value;
-      shape.returnsFoldedLiteralArithmetic = true;
-      shape.unsafeBlock = zc::mv(unsafeBlock);
-      return shape;
-    }
-    // A single `return "a" + "b"` folds the concatenation at compile time.
-    // The body checker emits a string-literal fact for the binary node; the
-    // builder lowers it to a scalar literal return, reusing the
-    // string-literal-return path.
+    // A return may concatenate two checked string literals.
     if (tree.contains(value) && tree.node(value).kind == ast::SyntaxKind::BinaryExpr) {
       const auto op = static_cast<ast::BinaryOperatorKind>(
           tree.node(value).payload.words[ast::kBinaryExprOpWord]);
@@ -4603,18 +4545,13 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
           shape.body = body;
           shape.returnStatement = returnNode;
           shape.value = value;
-          shape.returnsFoldedStringConcat = true;
+          shape.returnsLiteralStringConcat = true;
           shape.unsafeBlock = zc::mv(unsafeBlock);
           return shape;
         }
       }
     }
-    // A single `return <float-literal> as <integer-primitive>;` folds the cast
-    // to an integer constant at compile time. The body checker emits an
-    // integer-literal fact for the cast node; the builder lowers it to a
-    // scalar literal return, reusing the literal-return path. The shape only
-    // requires the float-literal inner structure; the target type is a
-    // checker decision.
+    // A checked integer conversion consumes the float literal's canonical bits.
     if (tree.contains(value) && tree.node(value).kind == ast::SyntaxKind::CastExpression) {
       const ast::NodeId castExpr(tree.node(value).payload.words[ast::kCastExpressionExprWord]);
       if (tree.contains(castExpr) &&
@@ -4623,7 +4560,7 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
         shape.body = body;
         shape.returnStatement = returnNode;
         shape.value = value;
-        shape.returnsFoldedFloatCast = true;
+        shape.returnsLiteralFloatCast = true;
         shape.unsafeBlock = zc::mv(unsafeBlock);
         return shape;
       }
@@ -4631,8 +4568,8 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
     // A single `return <BinaryExpr>` returns the operation result directly. The
     // BinaryExpr is one of the six relational comparisons (result bool) or one of
     // the twelve arithmetic/bitwise operators (result operand type) over two
-    // operands, each an IdentExpr parameter reference or a scalar literal, with
-    // at least one parameter. Which operators are supported is a checker
+    // operands, each an IdentExpr parameter reference or a scalar literal.
+    // Which operators are supported is a checker
     // decision; the shape only requires the primitive-binary structure.
     if (tree.contains(value) && tree.node(value).kind == ast::SyntaxKind::BinaryExpr &&
         isPrimitiveBinaryOperator(static_cast<ast::BinaryOperatorKind>(
@@ -4644,10 +4581,7 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
       const bool rightIdent = tree.node(right).kind == ast::SyntaxKind::IdentExpr;
       const bool leftLiteral = isScalarLiteral(tree.node(left).kind);
       const bool rightLiteral = isScalarLiteral(tree.node(right).kind);
-      if ((!leftIdent && !leftLiteral) || (!rightIdent && !rightLiteral) ||
-          (!leftIdent && !rightIdent)) {
-        return zc::none;
-      }
+      if ((!leftIdent && !leftLiteral) || (!rightIdent && !rightLiteral)) { return zc::none; }
       FunctionReturnShape shape{};
       shape.body = body;
       shape.returnStatement = returnNode;
@@ -4677,26 +4611,14 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
         if (tree.contains(operand)) {
           const bool operandIdent = tree.node(operand).kind == ast::SyntaxKind::IdentExpr;
           const bool operandLiteral = isScalarLiteral(tree.node(operand).kind);
-          if (operandIdent) {
+          if (operandIdent || operandLiteral) {
             FunctionReturnShape shape{};
             shape.body = body;
             shape.returnStatement = returnNode;
             shape.value = value;
             shape.returnsUnary = true;
             shape.unaryOperand = operand;
-            shape.unsafeBlock = zc::mv(unsafeBlock);
-            return shape;
-          }
-          if (operandLiteral && tree.node(operand).kind == ast::SyntaxKind::IntLiteral) {
-            // An integer-literal operand has no reference to anchor the operand
-            // type, so the body checker folds the operation to a literal fact on
-            // the unary node. The builder lowers the return to that constant.
-            // Every other literal kind stays unclaimed and drains.
-            FunctionReturnShape shape{};
-            shape.body = body;
-            shape.returnStatement = returnNode;
-            shape.value = value;
-            shape.returnsFoldedLiteralUnary = true;
+            shape.unaryOperandIsLiteral = operandLiteral;
             shape.unsafeBlock = zc::mv(unsafeBlock);
             return shape;
           }
@@ -4976,7 +4898,7 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
         // operation is representable in the admitted leaves, and the router
         // already drops the marker for non-literal multi-statement bodies.
         bool writtenFlatBinaryReturn = false;
-        statementScopeExpanded = shape.statementScopeExpanded;
+        statementScopeExpanded = !shape.statementScopes.empty();
         if (!shape.localWrites.empty() &&
             tree.node(shape.returnValue).kind == ast::SyntaxKind::BinaryExpr) {
           const auto& writtenBinary = tree.node(shape.returnValue);
@@ -4991,8 +4913,7 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
           return kind == SequentialInitializerKind::Literal ||
                  kind == SequentialInitializerKind::LocalReference ||
                  kind == SequentialInitializerKind::ParameterReference ||
-                 kind == SequentialInitializerKind::FoldedLiteralArithmetic ||
-                 kind == SequentialInitializerKind::FoldedLiteralUnary;
+                 kind == SequentialInitializerKind::LiteralBooleanNot;
         };
         bool benignComponents = true;
         for (const auto& binding : shape.bindings) {
@@ -5057,11 +4978,9 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
                  shape.bindings[0].initializerKind == SequentialInitializerKind::Cast ||
                  shape.bindings[0].initializerKind == SequentialInitializerKind::Ternary ||
                  shape.bindings[0].initializerKind ==
-                     SequentialInitializerKind::FoldedStringConcat ||
+                     SequentialInitializerKind::LiteralStringConcat ||
                  shape.bindings[0].initializerKind ==
-                     SequentialInitializerKind::FoldedLiteralArithmetic ||
-                 shape.bindings[0].initializerKind ==
-                     SequentialInitializerKind::FoldedLiteralUnary ||
+                     SequentialInitializerKind::LiteralBooleanNot ||
                  isComparisonReturnSyntax(tree, shape.returnValue) ||
                  isNestedBinaryReturnSyntax(tree, shape.returnValue))));
         }
@@ -5152,8 +5071,7 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
   bool returnsPrimitiveBinary = false;
   ast::NodeId returnedBinaryLeft;
   ast::NodeId returnedBinaryRight;
-  bool returnsArrayIndexFold = false;
-  bool returnsLengthFold = false;
+  bool returnsStaticLength = false;
   bool returnsLocalField = tree.node(value).kind == ast::SyntaxKind::MemberExpression;
   const auto reborrow = reborrowReference(tree, value);
   const auto localBorrow = localBorrowReference(tree, value);
@@ -5189,19 +5107,15 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
       return zc::none;
     }
   } else if (returnsLocalField) {
-    // A `x.length` read on an array-literal-initialized local folds to the
-    // array length at compile time. The body checker emits a literal fact for
-    // the MemberExpression node; the builder lowers the return to that
-    // literal. The shape only verifies the structure (Dot access, property
-    // `length`, IdentExpr object); the initializer kind is validated below
-    // after the initializer node is resolved.
+    // Record a `length` access on an owner local. The builder uses the verified
+    // array extent or the immutable string initializer's checked byte length.
     const auto lengthAccessKind = static_cast<ast::MemberAccessKind>(
         tree.node(value).payload.words[ast::kMemberExpressionAccessWord]);
     if (lengthAccessKind == ast::MemberAccessKind::Dot) {
       const auto lengthPropertyName = tree.ident(
           ast::IdentId(tree.node(value).payload.words[ast::kMemberExpressionPropertyWord]));
       if (lengthPropertyName == "length"_zc) {
-        returnsLengthFold = true;
+        returnsStaticLength = true;
         returnsLocalField = false;
       }
     }
@@ -5290,20 +5204,6 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
         returnsLocalPostfixIncrement = true;
       }
     }
-  } else if (tree.node(value).kind == ast::SyntaxKind::IndexExpression) {
-    // A constant-index array access (`return a[0];`) folds to the selected
-    // element at compile time. The base must be a bare identifier naming the
-    // declared local; the index must be an integer literal. The fold itself
-    // runs in the body checker, so the shape only verifies the structure.
-    const ast::NodeId indexBase(tree.node(value).payload.words[ast::kIndexExpressionObjectWord]);
-    const ast::NodeId indexSubscript(
-        tree.node(value).payload.words[ast::kIndexExpressionIndexWord]);
-    if (tree.contains(indexBase) && tree.node(indexBase).kind == ast::SyntaxKind::IdentExpr &&
-        tree.contains(indexSubscript) &&
-        tree.node(indexSubscript).kind == ast::SyntaxKind::IntLiteral) {
-      localReference = indexBase;
-      returnsArrayIndexFold = true;
-    }
   }
   // The binary carrier resolves its local-reference anchor below, once the
   // binding pattern is known; every other carrier anchors here.
@@ -5343,10 +5243,10 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
     return zc::none;
   }
   if (!tree.contains(initializer) && statements.size == 2) {
-    // An uninitialized local cannot drive a length fold; restore the
-    // local-field classification so the builder uses the member-fact path.
-    if (returnsLengthFold) {
-      returnsLengthFold = false;
+    // This static length carrier requires a binding initializer. An ordinary
+    // field access uses the member-fact path.
+    if (returnsStaticLength) {
+      returnsStaticLength = false;
       returnsLocalField = true;
     }
     // A local borrow requires the referent to be initialized at the borrow point.
@@ -5380,26 +5280,18 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
             ast::MemberAccessKind::Qualified)) {
     return zc::none;
   }
-  // A length fold requires an initializer whose element count the body checker
-  // folded: an array literal (fixed length) or a string literal (UTF-8 byte
-  // length). A `x.length` access on any other initializer kind keeps the
-  // local-field classification so the builder uses the member-fact path.
-  // A length fold reads the element or byte count of the binding's
-  // initializer. A `mut` binding may be written after its declaration, so the
-  // initializer no longer determines the value the read observes; a runtime
-  // length carrier is not part of this slice. Keep the member-read
-  // classification so the definition drains as a capability gap. The
-  // checker's fold predicates apply the same mutability rule.
-  if (returnsLengthFold && static_cast<ast::BindingDeclarationKind>(
-                               tree.node(letNode).payload.words[ast::kLetStmtKindWord]) ==
-                               ast::BindingDeclarationKind::Mut) {
-    returnsLengthFold = false;
+  // This static length carrier accepts an immutable binding with a fixed-array
+  // or string literal initializer. Other bindings use the member-fact path.
+  if (returnsStaticLength && static_cast<ast::BindingDeclarationKind>(
+                                 tree.node(letNode).payload.words[ast::kLetStmtKindWord]) ==
+                                 ast::BindingDeclarationKind::Mut) {
+    returnsStaticLength = false;
     returnsLocalField = true;
   }
-  if (returnsLengthFold && tree.contains(initializer) &&
+  if (returnsStaticLength && tree.contains(initializer) &&
       tree.node(initializer).kind != ast::SyntaxKind::ArrayLiteral &&
       tree.node(initializer).kind != ast::SyntaxKind::StringLiteralExpr) {
-    returnsLengthFold = false;
+    returnsStaticLength = false;
     returnsLocalField = true;
   }
   // Split the sole-local direct-call carrier by initializer kind. A struct
@@ -5480,8 +5372,7 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
     shape.returnsDirectScalarLocalCall = returnsDirectScalarLocalCall;
     shape.returnsDirectExistentialCall = returnsDirectExistentialCall;
     shape.returnsLocalBorrow = localBorrow != zc::none;
-    shape.returnsArrayIndexFold = returnsArrayIndexFold;
-    shape.returnsLengthFold = returnsLengthFold;
+    shape.returnsStaticLength = returnsStaticLength;
     shape.unsafeBlock = zc::mv(unsafeBlock);
     return shape;
   }
@@ -5582,22 +5473,6 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
         continue;
       }
       if (identValue || binaryValue) return zc::none;
-      // A constant-index array element write (`a[0] = <literal>`) is admitted
-      // when the return value folds from the same array: the write is dead
-      // (the read folds to a constant) and elides at the HIR level. The base
-      // must name an owner local; the index must be an integer literal. The
-      // binding match is verified downstream by the builder.
-      if (returnsArrayIndexFold && tree.node(target).kind == ast::SyntaxKind::IndexExpression) {
-        const ast::NodeId elemBase(
-            tree.node(target).payload.words[ast::kIndexExpressionObjectWord]);
-        const ast::NodeId elemIndex(
-            tree.node(target).payload.words[ast::kIndexExpressionIndexWord]);
-        if (!tree.contains(elemBase) || tree.node(elemBase).kind != ast::SyntaxKind::IdentExpr ||
-            !tree.contains(elemIndex) || tree.node(elemIndex).kind != ast::SyntaxKind::IntLiteral) {
-          return zc::none;
-        }
-        continue;
-      }
       if (!returnsLocalField || tree.node(target).kind != ast::SyntaxKind::MemberExpression) {
         return zc::none;
       }
@@ -5631,8 +5506,7 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
   shape.returnsDirectScalarLocalCall = returnsDirectScalarLocalCall;
   shape.returnsDirectExistentialCall = returnsDirectExistentialCall;
   shape.returnsLocalBorrow = localBorrow != zc::none;
-  shape.returnsArrayIndexFold = returnsArrayIndexFold;
-  shape.returnsLengthFold = returnsLengthFold;
+  shape.returnsStaticLength = returnsStaticLength;
   shape.unsafeBlock = zc::mv(unsafeBlock);
   return shape;
 }

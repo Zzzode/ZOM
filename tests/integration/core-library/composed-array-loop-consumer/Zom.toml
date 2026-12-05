@@ -1,0 +1,16 @@
+[package]
+name = "composed_array_loop_consumer"
+version = "1.0.0"
+edition = "2026"
+
+[[bin]]
+name = "composed_array_loop_consumer"
+path = "src/main.zom"
+
+[[bin]]
+name = "composed_array_loop_entered"
+path = "src/entered.zom"
+
+[[bin]]
+name = "composed_array_do_while"
+path = "src/do-while.zom"

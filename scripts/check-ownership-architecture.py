@@ -48,7 +48,7 @@ CHECKED_MODULE = Path("compiler/hir/checked-module.cc")
 CHECKED_MODULE_HEADER = Path("compiler/hir/checked-module.h")
 MIR = Path("compiler/mir/built-mir.cc")
 MIR_HEADER = Path("compiler/mir/built-mir.h")
-MIR_BUILDER = Path("compiler/mir/build/mir-builder.cc")
+MIR_BUILDER = Path("compiler/mir/build/recursive-mir-builder.cc")
 BUILT_MIR_TEST = Path("tests/unittests/compiler/mir/built-mir-test.cc")
 OWNERSHIP_CMAKE = Path("compiler/ownership/CMakeLists.txt")
 SESSION = Path("compiler/driver/session/compiler-session.cc")
@@ -743,14 +743,13 @@ def check(values: dict[Path, str]) -> list[str]:
     for marker in (
         "bool verifyMirStructure(const MirFunction& function,",
         "verifyMirStructure(function, semanticTypes)",
-        "ZC_IF_SOME(localReference, reference)",
     ):
         if marker not in mir:
             errors.append(f"{MIR}: missing whole-aggregate return lowering contract: {marker}")
 
     mir_builder = values.get(MIR_BUILDER, "")
     for marker in (
-        "zc::Maybe<RecursiveFunctionProduct> buildAggregateReturn(",
+        "bool FunctionBuilder::aggregate(",
         "MirNominalAggregateElement{",
     ):
         if marker not in mir_builder:
@@ -1239,8 +1238,8 @@ def main() -> int:
             return 1
         aggregate_move_mutation = dict(values)
         aggregate_move_mutation[MIR_BUILDER] = aggregate_move_mutation.get(MIR_BUILDER, "").replace(
-            "zc::Maybe<RecursiveFunctionProduct> buildAggregateReturn(",
-            "zc::Maybe<RecursiveFunctionProduct> removedAggregateReturn(",
+            "bool FunctionBuilder::aggregate(",
+            "bool FunctionBuilder::removedAggregate(",
             1,
         )
         if not check(aggregate_move_mutation):

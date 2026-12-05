@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """RFC 0043 O5/KR5.4: `zomc run` executes an entry-compatible native program.
 
-Run only when the LLVM backend is built. A program whose entry folds to the
-reserved no-argument i32 `zom.module_init` symbol links and executes end to
-end, exiting with the returned value. A program whose object keeps a
-parameterized symbol (the boolean-conditional diamond fixture) is object-only,
-so `zomc run` fails closed on it.
+Run only when the LLVM backend is built. A program that supplies the reserved
+no-argument `zom.module_init` symbol links and executes using the native entry
+ABI. The process status reflects the program's result. The boolean-conditional
+diamond fixture has a parameterized function and exercises object-only rejection.
 
 One or more positive programs are named with repeated
 ``--run-case manifest::package::binary::exit-code`` entries; the script asserts
@@ -120,9 +119,8 @@ def check_run_case(
 def check_reject_case(zomc: str, manifest: str, package: str, binary: str) -> None:
     """Assert one object-only program fails closed instead of executing.
 
-    An object-only module is rejected either by the pre-link entry check
-    (``ENTRY_UNAVAILABLE``) or, for a shape the ladder never claimed, by a
-    link or publication failure. Both are fail-closed; running is not.
+    An object-only module fails the native entry check or an earlier
+    native artifact step.
     """
     exit_code, output = run(zomc, manifest, package, binary)
     failed_closed = LINK_FAILED in output or ENTRY_UNAVAILABLE in output

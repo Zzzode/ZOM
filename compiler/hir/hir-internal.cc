@@ -255,27 +255,6 @@ bool isScalarUnaryOperation(checker::PrimitiveOperation operation) {
   }
 }
 
-// Returns true when the syntactic binary operator is a relational comparison or
-// an arithmetic/bitwise operator, i.e. a primitive binary operation lowerable in
-// return position. Strict identity and the logical short-circuit operators are
-// excluded.
-
-// True when every unsupported family other than coercions and error facts is
-// empty. Coercions are handled separately so a single concrete-to-dyn erasure
-// can fail closed as a per-definition capability rejection instead of a
-// module invariant. Error facts are handled the same way: the checker now
-// validates and verifies them, but the HIR/MIR lowering carrier (RFC 0006)
-// is not built yet, so each error operator drains as a per-definition
-// capability rejection.
-bool unsupportedNonErasureFacts(const checker::checked::VerifiedCheckedFacts& facts) {
-  // RFC 0058 B1: capture facts are consumed by the closure HIR pass (one Copy
-  // scalar capture becomes a synthetic environment parameter), so a non-empty
-  // capture map is supported. The checker gates capture admission to that one
-  // shape behind the experimental flag.
-  return facts.compoundAssignments().size() == 0 && facts.observedOperations().size() == 0 &&
-         facts.projections().size() == 0 && facts.obligations().size() == 0;
-}
-
 // A concrete-to-dyn erasure the lowering carrier does not implement yet:
 // exactly one DynErase step and nothing else.
 bool isSingleDynEraseAdjustment(const checker::checked::CoercionAdjustment& adjustment) {

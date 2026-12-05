@@ -211,8 +211,6 @@ bool isScalarArithmeticOperation(checker::PrimitiveOperation operation);
 // operation in the HIR builder, so no new MIR/LIR carrier is needed.
 bool isScalarUnaryOperation(checker::PrimitiveOperation operation);
 
-bool unsupportedNonErasureFacts(const checker::checked::VerifiedCheckedFacts& facts);
-
 bool isSingleDynEraseAdjustment(const checker::checked::CoercionAdjustment& adjustment);
 
 /// Returns true when the owner local whose initializer is `initializerNode` is

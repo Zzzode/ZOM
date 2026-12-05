@@ -41,7 +41,6 @@ using InterfaceInstantiation = signature::InterfaceInstantiation;
 using CanonicalConstValue = signature::CanonicalConstValue;
 using CanonicalLiteral = signature::CanonicalConstValue;
 using Polarity = signature::Polarity;
-using ProjectionKey = signature::ProjectionKey;
 using MarkerEvidence = signature::MarkerEvidence;
 using ReceiverMode = signature::ReceiverMode;
 
@@ -319,7 +318,8 @@ enum class CastKind : uint8_t {
   DynErase = 0x0a,
   DynUpcast = 0x0b,
   UnionInject = 0x0c,
-  RawPointerReinterpret = 0x0d
+  RawPointerReinterpret = 0x0d,
+  FloatToIntegerSaturating = 0x0e,
 };
 
 struct CheckedCastFact final {
@@ -478,15 +478,6 @@ struct CheckedAggregateFact final {
   identity::SourceSpan sourceSpan;
 };
 
-struct CompoundAssignmentFact final {
-  ast::NodeId node;
-  ast::NodeId placeNode;
-  checker::CompoundAssignmentOperation operation;
-  CheckedCallEnvelope invocation;
-  zc::Maybe<CoercionAdjustment> writebackAdjustment;
-  identity::SourceSpan sourceSpan;
-};
-
 struct DefinitionPlaceRoot final {
   identity::DefId definition;
 };
@@ -641,19 +632,6 @@ struct ExhaustivenessFact final {
   zc::Vector<ast::NodeId> unreachableArms;
 };
 
-enum class ObservedOperation : uint8_t {
-  Raise = 0x01,
-  MutateReceiver = 0x02,
-  UnsafeBoundary = 0x03,
-  Suspend = 0x04
-};
-struct ObservedOperationFact final {
-  ast::NodeId node;
-  ObservedOperation operation;
-  zc::Maybe<identity::SemanticTypeId> raisedType;
-  identity::SourceSpan sourceSpan;
-};
-
 enum class UnsafeOperation : uint8_t {
   RawDereference = 0x01,
   RawCast = 0x02,
@@ -692,43 +670,6 @@ struct CaptureKey final {
   bool operator==(const CaptureKey& other) const noexcept;
 };
 
-struct ProjectionFact final {
-  ast::NodeId node;
-  ProjectionKey key;
-  identity::SemanticTypeId result;
-  identity::ImplId impl;
-  WitnessArgumentsId witnesses;
-};
-
-struct NoImplResolution final {};
-struct UniqueImplResolution final {
-  identity::ImplId impl;
-  CanonicalSubstitutionId substitutions;
-  WitnessArgumentsId witnesses;
-};
-struct AmbiguousImplResolution final {
-  zc::Vector<identity::ImplId> candidates;
-};
-class ImplResolution final {
-public:
-  explicit ImplResolution(NoImplResolution value) noexcept : value(value) {}
-  explicit ImplResolution(UniqueImplResolution value) noexcept : value(value) {}
-  explicit ImplResolution(AmbiguousImplResolution&& value) : value(zc::mv(value)) {}
-  ImplResolution(ImplResolution&&) noexcept = default;
-  ImplResolution& operator=(ImplResolution&&) noexcept = default;
-  ZC_DISALLOW_COPY(ImplResolution);
-  ZC_NODISCARD const auto& variant() const noexcept { return value; }
-
-private:
-  zc::OneOf<NoImplResolution, UniqueImplResolution, AmbiguousImplResolution> value;
-};
-
-struct ObligationFact final {
-  ast::NodeId node;
-  identity::SemanticTypeId subject;
-  InterfaceInstantiation interface;
-  ImplResolution resolution;
-};
 struct MarkerObligationFact final {
   ast::NodeId node;
   identity::SemanticTypeId subject;
@@ -993,17 +934,13 @@ using PlaceFactMap = ImmutableFactMap<ast::NodeId, CheckedPlaceFact>;
 using CoercionFactMap = ImmutableFactMap<ast::NodeId, CoercionAdjustment>;
 using CastFactMap = ImmutableFactMap<ast::NodeId, CheckedCastFact>;
 using CallFactMap = ImmutableFactMap<ast::NodeId, TypedCallFact>;
-using CompoundAssignmentFactMap = ImmutableFactMap<ast::NodeId, CompoundAssignmentFact>;
 using MemberFactMap = ImmutableFactMap<ast::NodeId, CheckedMemberFact>;
 using IndexFactMap = ImmutableFactMap<ast::NodeId, CheckedIndexFact>;
 using PatternFactMap = ImmutableFactMap<ast::NodeId, CheckedPatternFact>;
-using ObservedOperationFactMap = ImmutableFactMap<ast::NodeId, ObservedOperationFact>;
 using CaptureFactMap = ImmutableFactMap<CaptureKey, CheckedCaptureFact>;
 using MarkerObligationFactMap = ImmutableFactMap<ast::NodeId, MarkerObligationFact>;
 using ExhaustivenessFactMap = ImmutableFactMap<ast::NodeId, ExhaustivenessFact>;
 using UnsafeOperationFactMap = ImmutableFactMap<ast::NodeId, UnsafeScopeFact>;
-using ProjectionFactMap = ImmutableFactMap<ast::NodeId, ProjectionFact>;
-using ObligationFactMap = ImmutableFactMap<ast::NodeId, ObligationFact>;
 using ErrorUnionShapeFactMap = ImmutableFactMap<ast::NodeId, ErrorUnionShapeFact>;
 using ErrorOperatorFactMap = ImmutableFactMap<ast::NodeId, ErrorOperatorFact>;
 using TaskSpawnFactMap = ImmutableFactMap<ast::NodeId, TaskSpawnFact>;
@@ -1030,17 +967,13 @@ struct CheckedFactsCandidate final {
   CoercionFactMap coercions;
   CastFactMap casts;
   CallFactMap calls;
-  CompoundAssignmentFactMap compoundAssignments;
   MemberFactMap members;
   IndexFactMap indexes;
   PatternFactMap patterns;
-  ObservedOperationFactMap observedOperations;
   CaptureFactMap captures;
   MarkerObligationFactMap markerObligations;
   ExhaustivenessFactMap exhaustiveness;
   UnsafeOperationFactMap unsafeOperations;
-  ProjectionFactMap projections;
-  ObligationFactMap obligations;
   ErrorUnionShapeFactMap errorUnionShapes;
   ErrorOperatorFactMap errorOperators;
   TaskSpawnFactMap taskSpawns;
@@ -1069,17 +1002,13 @@ struct CheckedFactsCanonicalGroups final {
   zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> coercions;
   zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> casts;
   zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> calls;
-  zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> compoundAssignments;
   zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> members;
   zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> indexes;
   zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> patterns;
-  zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> observedOperations;
   zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> captures;
   zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> markerObligations;
   zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> exhaustiveness;
   zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> unsafeOperations;
-  zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> projections;
-  zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> obligations;
   zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> errorUnionShapes;
   zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> errorOperators;
   zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> taskSpawns;
@@ -1117,17 +1046,13 @@ enum class CheckedFactGroup : uint8_t {
   Coercion = 0x07,
   Cast = 0x08,
   Call = 0x09,
-  CompoundAssignment = 0x0a,
   Member = 0x0b,
   Index = 0x0c,
   Pattern = 0x0d,
-  ObservedOperation = 0x0e,
   Capture = 0x0f,
   MarkerObligation = 0x10,
   Exhaustiveness = 0x11,
   UnsafeOperation = 0x12,
-  Projection = 0x13,
-  Obligation = 0x14,
   ErrorUnionShape = 0x15,
   ErrorOperator = 0x16,
   Spawn = 0x17,
@@ -1236,17 +1161,13 @@ public:
   ZOM_CHECKED_FACT_ACCESSOR(coercions, CoercionFactMap);
   ZOM_CHECKED_FACT_ACCESSOR(casts, CastFactMap);
   ZOM_CHECKED_FACT_ACCESSOR(calls, CallFactMap);
-  ZOM_CHECKED_FACT_ACCESSOR(compoundAssignments, CompoundAssignmentFactMap);
   ZOM_CHECKED_FACT_ACCESSOR(members, MemberFactMap);
   ZOM_CHECKED_FACT_ACCESSOR(indexes, IndexFactMap);
   ZOM_CHECKED_FACT_ACCESSOR(patterns, PatternFactMap);
-  ZOM_CHECKED_FACT_ACCESSOR(observedOperations, ObservedOperationFactMap);
   ZOM_CHECKED_FACT_ACCESSOR(captures, CaptureFactMap);
   ZOM_CHECKED_FACT_ACCESSOR(markerObligations, MarkerObligationFactMap);
   ZOM_CHECKED_FACT_ACCESSOR(exhaustiveness, ExhaustivenessFactMap);
   ZOM_CHECKED_FACT_ACCESSOR(unsafeOperations, UnsafeOperationFactMap);
-  ZOM_CHECKED_FACT_ACCESSOR(projections, ProjectionFactMap);
-  ZOM_CHECKED_FACT_ACCESSOR(obligations, ObligationFactMap);
   ZOM_CHECKED_FACT_ACCESSOR(errorUnionShapes, ErrorUnionShapeFactMap);
   ZOM_CHECKED_FACT_ACCESSOR(errorOperators, ErrorOperatorFactMap);
   ZOM_CHECKED_FACT_ACCESSOR(taskSpawns, TaskSpawnFactMap);

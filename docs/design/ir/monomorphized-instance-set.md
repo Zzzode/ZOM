@@ -111,47 +111,17 @@ independent builds.
 
 ## Consumers And Dump Surface
 
-The stage 4 production consumer is the zomc native object path
-(`utils/zomc/zomc.cc::buildNativeObject`). Before the function-count lowering
-ladders, an explicit instance-aware branch enumerates every source caller
-whose entry terminator carries a `MirCallableIdentity::Instance` edge, in
-deterministic MIR function order, resolves each edge to its verified body from
-the published `VerifiedMonoInstanceSet`, and lowers the whole caller/instance
-plan through `lir::MirToLirLowering::lowerMonomorphicCallModule`. The branch
-runs before the legacy ladders because an Instance edge never matches a
-Source-owner lookup. An unresolved instance or any caller outside the admitted
-shape abandons the plan and the module falls through to the Source-only
-ladders unchanged.
+The native object path in `zomc` passes the verified concrete bodies and
+identity frames to `MirToLirLowering::lowerModule`. The lowerer indexes
+source functions by definition and instances by full `InstanceId`. Each
+`Call` resolves its identity while lowering its block. All edges to the
+same instance select one emitted body and unresolved edges produce a
+lowering failure. Each concrete body uses the same construct-level
+lowering as a source function.
 
-The joined module lays callers out first, in plan order, and appends each
-distinct instance body once in first-reference order. The first parameter-free
-caller folds to the reserved `zom.module_init` entry; every additional root is
-emitted under a unique `zom.standalone_<N>` symbol (the first parameterized
-caller alone keeps `zom.caller`). Two units naming the same `InstanceId` share
-one emitted instance function, and each call edge carries the positional
-index of its instance in the joined module.
-
-Production-emitted slice (verified end to end):
-
-- one or more source callers, each with the two-block call/return shape. The
-  first parameter-free caller folds to `zom.module_init`; additional roots get
-  `zom.standalone_<N>` symbols;
-- one single-argument scalar instance call (`identity(42)`), whose instance
-  body declares one parameter and returns it;
-- the generic call is admitted in either of two positions: the function's
-  direct return value (`return identity(42)`, a trailing Temporary plus
-  FunctionResult), or the initializer of the single local that is then
-  returned (`let y = identity(42); return y;`, one trailing UserLocal). The
-  HIR gate (`hir-builder.cc`, `genericInitializerReturnAdmitted`) admits the
-  initializer position only when the call is exactly that local's
-  initializer with every other direct-call classification clear; statement,
-  condition, receiver, projected, and error-operator positions keep draining;
-- MIR -> LIR -> verified LLVM IR -> ELF object -> host link -> `zomc run`,
-  exiting with the returned value.
-
-Other instance shapes are represented in the verified instance set and its
-dump but are not selected by the production lowering branch; they stay on the
-existing fail-closed diagnostics.
+Current native fixtures exercise scalar instances returned by a caller
+or written into a local initializer, plus arithmetic over substituted
+integer parameters. Source admission controls other positions and types.
 
 ### Instance symbols
 
@@ -159,8 +129,7 @@ The instance callee is emitted under a derived, content-addressed symbol from
 `ir::deriveMonoInstanceSymbol`: `zom.mono.<definition-key hex>.<digest>`. The
 digest is SHA-256 over the length-framed substitution record followed, from
 the first non-empty witness record onward, by the length-framed witness
-record. The domain cannot intersect `zom.module_init`, `zom.caller`,
-`zom.callee`, `zom.leaf`, or `zom.standalone_<N>`. Same-owner co-instances
+record. Ordinary function symbols and the reserved `zom.module_init` entry use separate names. Same-owner co-instances
 have distinct digests. The native lowerer resolves each call to the proper
 instance using its explicit identity. The LIR verifier checks the referenced
 function index and its carriers. Independent object-emission runs exercise
@@ -184,9 +153,8 @@ cross-process deterministic-object case in `object-emission-cli`.
 
 `tests/integration/core-library/generic-initializer-consumer/` is the
 initializer-position fixture (`let y = identity(42); return y;`), registered as
-a run case (exit 42) and an object-emission case. The two positions share the
-single-argument instance LIR slice's trailing-count-two (direct return) and
-trailing-count-one (initializer) arms.
+a run case (exit 42) and an object-emission case. Both positions use the
+same instance identity lookup.
 
 `tests/integration/core-library/generic-i64-consumer/` is the i64 carrier
 fixture (`identity<i64>(42)` in direct-return position), registered as a run
@@ -195,16 +163,14 @@ case (exit 42) and an object-emission case. i64 joins the admitted scalar set
 semantic carrier. The runtime entry shim still passes only the low 32 bits as
 the process exit code, so the fixture returns 42. The inferred literal form
 (`identity(42)` under an i64 entry) and an owner-local i64 argument remain
-outside this slice (the literal defaults to i32 and cannot bootstrap from the
-return context, and the monomorphic caller argument matcher admits only
-constants and leading parameters).
+outside this slice because source admission constrains type inference and argument forms.
 
 `tests/integration/core-library/generic-multi-instance-consumer/` is the
 joined multi-root fixture: two parameter-free roots each call an identity
 instance at a distinct scalar type (`identity(42)` and `identity<i64>(42)`).
 It is registered as a run case (exit 42), an object-emission case, and a
 deterministic-object case; the object carries `zom.module_init`,
-`zom.standalone_1`, and two distinct `zom.mono` symbols, one per instance.
+another source symbol, and two distinct `zom.mono` symbols, one per instance.
 Both roots return 42 so the run case is independent of which root the
 deterministic MIR ordering folds to the entry. The unit test
 `MonoSession.twoDistinctInstancesJoinOneModuleWithPositionalEdges` additionally
@@ -223,12 +189,10 @@ type-parameter key owned by the enclosing generic, an arithmetic operator);
 operator legality is deferred to predicate 7 above and decided independently
 on every substituted instance.
 
-The MIR builder emits the substituted body as the same one-block
-`StorageLive(r); r = <leaf> <op> <leaf>; Return(r)` shape the Source
-arithmetic-callee slice already lowers, so the multi-unit lowering emits each
-such instance with the arithmetic-callee builder (the identity-return builder
-is tried first and declines), and the N-argument mono caller passes the call's
-constant or leading-parameter operands through. Native execution tests assert the resulting calls and arithmetic behavior.
+The resulting instance body contains an arithmetic assignment and a scalar
+return. Module lowering translates the assignment and resolves the caller's
+edge to the concrete instance symbol. Native execution tests assert the
+arithmetic result.
 
 `tests/integration/core-library/generic-binary-consumer/` is the native fixture
 (`add(40, 2)` exits 42), registered as a run case and an object-emission case.

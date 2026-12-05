@@ -483,14 +483,21 @@ ZC_TEST("Flow builder derives the edge points of a conditional-return diamond") 
   ZC_REQUIRE(candidate.functions().size() == 1);
   const auto& flow = candidate.functions()[0];
 
-  // The entry block switches on the condition parameter: true arm (ordinal 0)
-  // to bb2, false arm (ordinal 1) and default (ordinal 2) to bb3.
-  ZC_EXPECT(flowHasEdgePoint(flow, blockId(1), 0, blockId(2)));
-  ZC_EXPECT(flowHasEdgePoint(flow, blockId(1), 1, blockId(3)));
-  ZC_EXPECT(flowHasEdgePoint(flow, blockId(1), 2, blockId(3)));
-  // Both branches Goto the join block bb4.
-  ZC_EXPECT(flowHasEdgePoint(flow, blockId(2), 0, blockId(4)));
-  ZC_EXPECT(flowHasEdgePoint(flow, blockId(3), 0, blockId(4)));
+  const auto& blocks = builtMir.functions()[0].blocks;
+  ZC_REQUIRE(blocks.size() == 4);
+  const auto& entry = blocks[0];
+  ZC_REQUIRE(entry.terminator.kind() == mir::MirTerminatorKind::SwitchInt);
+  const auto& branch = entry.terminator.switchIntValue();
+  ZC_REQUIRE(branch.arms.size() == 1);
+  const auto whenTrue = branch.arms[0].target;
+  const auto whenFalse = branch.defaultTarget;
+  const auto join = blocks.back().id;
+  ZC_EXPECT(whenTrue != whenFalse);
+  ZC_EXPECT(flowHasEdgePoint(flow, entry.id, 0, whenTrue));
+  ZC_EXPECT(flowHasEdgePoint(flow, entry.id, 1, whenFalse));
+  ZC_EXPECT(!flowHasEdgePoint(flow, entry.id, 2, whenFalse));
+  ZC_EXPECT(flowHasEdgePoint(flow, whenTrue, 0, join));
+  ZC_EXPECT(flowHasEdgePoint(flow, whenFalse, 0, join));
 }
 
 // The region-membership worklist fixpoint must converge on the conditional

@@ -323,8 +323,8 @@ def validate_payload_layouts(schema: dict[str, Any]) -> None:
             )
 
 
-BODY_CHECKER_SOURCE = os.path.join(
-    REPO_ROOT, "compiler", "checker", "body", "body-checker.cc"
+CHECKER_REQUIREMENTS_SOURCE = os.path.join(
+    REPO_ROOT, "compiler", "checker", "body", "body-requirements.cc"
 )
 
 # Expression kinds the body checker has no production for. RFC 0005 requires the
@@ -355,7 +355,7 @@ CHECKER_UNSUPPORTED_EXPRESSIONS = frozenset({
 
 def checker_expression_productions() -> set[str]:
     """Kinds the body checker's production switch assigns a production to."""
-    with open(BODY_CHECKER_SOURCE, "r", encoding="utf-8") as handle:
+    with open(CHECKER_REQUIREMENTS_SOURCE, "r", encoding="utf-8") as handle:
         text = handle.read()
     start = text.index("BodyProductionKind production = BodyProductionKind::Unsupported;")
     end = text.index("productionSites.add(BodyProductionSite{", start)
@@ -370,7 +370,7 @@ def checker_expression_kinds() -> set[str]:
     range additionally contains sub-nodes (object properties, capture items, where
     predicates) that never register a requirement.
     """
-    with open(BODY_CHECKER_SOURCE, "r", encoding="utf-8") as handle:
+    with open(CHECKER_REQUIREMENTS_SOURCE, "r", encoding="utf-8") as handle:
         text = handle.read()
     start = text.index("bool isExpression(ast::SyntaxKind kind) noexcept {")
     end = text.index("return true;", start)

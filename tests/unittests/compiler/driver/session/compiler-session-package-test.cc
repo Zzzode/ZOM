@@ -2888,53 +2888,51 @@ ZC_TEST("CompilerSession lowers a conditional return through HIR") {
   ZC_EXPECT(thenLiteral.category == hir::HirValueCategory::Value);
   ZC_EXPECT(elseLiteral.category == hir::HirValueCategory::Value);
 
-  // The if/else body lowers to a Goto-joined diamond: bb1 SwitchInt with a
-  // StorageLive of the result local, bb2/bb3 each initialize the result local
-  // and Goto the join block, and bb4 performs the single Return.
   ZC_REQUIRE(session.getOwnershipCheckedMirModules().size() == 1);
   const auto& builtMir = session.getOwnershipCheckedMirModules()[0].builtMir();
   ZC_REQUIRE(builtMir.functions().size() == 1);
   const auto& mirFunction = builtMir.functions()[0];
   ZC_REQUIRE(mirFunction.blocks.size() == 4);
-  // The condition is materialized into an explicit bool temporary rather than
-  // switched on in place: the parameter (local 1), function result (local 2),
-  // and condition temporary (local 3) are all brought live first, then the
-  // entry block copies the parameter into the temporary and switches on it.
-  ZC_REQUIRE(mirFunction.locals.size() == 3);
+  ZC_REQUIRE(!mirFunction.locals.empty());
   ZC_EXPECT(mirFunction.locals[0].kind == mir::MirLocalKind::Parameter);
-  ZC_EXPECT(mirFunction.locals[1].kind == mir::MirLocalKind::FunctionResult);
-  ZC_EXPECT(mirFunction.locals[2].kind == mir::MirLocalKind::Temporary);
-  const mir::MirLocalId resultLocal = mirFunction.locals[1].id;
-  const mir::MirLocalId conditionLocal = mirFunction.locals[2].id;
-  ZC_EXPECT(mirFunction.blocks[0].statements.size() == 3);
-  ZC_EXPECT(mirFunction.blocks[0].statements[0].kind() == mir::MirStatementKind::StorageLive);
-  ZC_EXPECT(mirFunction.blocks[0].statements[0].storageLocal() == resultLocal);
-  ZC_EXPECT(mirFunction.blocks[0].statements[1].kind() == mir::MirStatementKind::StorageLive);
-  ZC_EXPECT(mirFunction.blocks[0].statements[1].storageLocal() == conditionLocal);
-  ZC_EXPECT(mirFunction.blocks[0].statements[2].kind() == mir::MirStatementKind::Assign);
-  const auto& conditionAssign = mirFunction.blocks[0].statements[2].assignmentValue();
-  ZC_EXPECT(conditionAssign.destination.local() == conditionLocal);
-  ZC_EXPECT(conditionAssign.initialization == mir::MirInitializationKind::Initialize);
-  ZC_EXPECT(conditionAssign.value.kind() == mir::MirRvalueKind::Use);
-  ZC_EXPECT(mirFunction.blocks[0].terminator.kind() == mir::MirTerminatorKind::SwitchInt);
-  ZC_EXPECT(mirFunction.blocks[0].terminator.switchIntValue().discriminant.kind() ==
-            mir::MirOperandKind::Copy);
-  ZC_EXPECT(mirFunction.blocks[0].terminator.switchIntValue().discriminant.place().local() ==
-            conditionLocal);
-  ZC_EXPECT(mirFunction.blocks[1].statements.size() == 1);
-  ZC_EXPECT(mirFunction.blocks[1].statements[0].kind() == mir::MirStatementKind::Assign);
-  ZC_EXPECT(mirFunction.blocks[1].statements[0].assignmentValue().destination.local() ==
-            resultLocal);
-  ZC_EXPECT(mirFunction.blocks[1].terminator.kind() == mir::MirTerminatorKind::Goto);
-  ZC_EXPECT(mirFunction.blocks[1].terminator.gotoValue().target == mirFunction.blocks[3].id);
-  ZC_EXPECT(mirFunction.blocks[2].statements.size() == 1);
-  ZC_EXPECT(mirFunction.blocks[2].statements[0].kind() == mir::MirStatementKind::Assign);
-  ZC_EXPECT(mirFunction.blocks[2].statements[0].assignmentValue().destination.local() ==
-            resultLocal);
-  ZC_EXPECT(mirFunction.blocks[2].terminator.kind() == mir::MirTerminatorKind::Goto);
-  ZC_EXPECT(mirFunction.blocks[2].terminator.gotoValue().target == mirFunction.blocks[3].id);
-  ZC_EXPECT(mirFunction.blocks[3].statements.size() == 0);
-  ZC_EXPECT(mirFunction.blocks[3].terminator.kind() == mir::MirTerminatorKind::Return);
+
+  const auto& entry = mirFunction.blocks[0];
+  ZC_REQUIRE(entry.terminator.kind() == mir::MirTerminatorKind::SwitchInt);
+  const auto& branch = entry.terminator.switchIntValue();
+  ZC_REQUIRE(branch.discriminant.kind() == mir::MirOperandKind::Copy);
+  ZC_EXPECT(branch.discriminant.place().local() == mirFunction.locals[0].id);
+  ZC_REQUIRE(branch.arms.size() == 1);
+  ZC_EXPECT(branch.arms[0].value.booleanValue() == true);
+  const auto& thenBlock = mirFunction.blocks[branch.arms[0].target.ordinal() - 1];
+  const auto& elseBlock = mirFunction.blocks[branch.defaultTarget.ordinal() - 1];
+  ZC_REQUIRE(thenBlock.terminator.kind() == mir::MirTerminatorKind::Goto);
+  ZC_REQUIRE(elseBlock.terminator.kind() == mir::MirTerminatorKind::Goto);
+  const auto join = thenBlock.terminator.gotoValue().target;
+  ZC_EXPECT(join == elseBlock.terminator.gotoValue().target);
+  const auto& joined = mirFunction.blocks[join.ordinal() - 1];
+  ZC_REQUIRE(joined.terminator.kind() == mir::MirTerminatorKind::Return);
+  const auto& returned = ZC_REQUIRE_NONNULL(joined.terminator.returnValue().value);
+  ZC_REQUIRE(returned.kind() == mir::MirOperandKind::Copy);
+
+  const auto checkArm = [&](const mir::MirBasicBlock& arm, uint8_t expected) {
+    ZC_REQUIRE(arm.statements.size() == 1);
+    ZC_REQUIRE(arm.statements[0].kind() == mir::MirStatementKind::Assign);
+    const auto& assignment = arm.statements[0].assignmentValue();
+    ZC_EXPECT(assignment.destination.local() == returned.place().local());
+    ZC_EXPECT(assignment.initialization == mir::MirInitializationKind::Initialize);
+    ZC_REQUIRE(assignment.value.kind() == mir::MirRvalueKind::Use);
+    const auto& operand = assignment.value.useValue().operand;
+    ZC_REQUIRE(operand.kind() == mir::MirOperandKind::Constant);
+    const auto& constant = operand.constantValue();
+    ZC_EXPECT(constant.type == mirFunction.resultType);
+    const auto& integer = ZC_REQUIRE_NONNULL(constant.value.integerValue());
+    ZC_EXPECT(integer.sign == checker::signature::IntegerSign::NonNegative);
+    const auto magnitude = integer.magnitude.asPtr();
+    ZC_REQUIRE(magnitude.size() == 1);
+    ZC_EXPECT(magnitude[0] == expected);
+  };
+  checkArm(thenBlock, 1);
+  checkArm(elseBlock, 2);
 
   ZC_EXPECT(session.getIrCapabilityFailureGroups().size() == 0);
   ZC_EXPECT(session.getIrIdentityInvariantFailures().size() == 0);

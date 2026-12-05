@@ -33,3 +33,6 @@ ZOM_HIR_NODE(PrimitiveBinary, HirPrimitiveBinaryExpression, primitiveBinaryOpera
 ZOM_HIR_NODE(Conditional, HirConditionalExpression, conditionals)
 ZOM_HIR_NODE(Loop, HirLoopStatement, loops)
 ZOM_HIR_NODE(ConditionalLocalWrite, HirConditionalLocalWriteStatement, conditionalLocalWrites)
+ZOM_HIR_NODE(ScopeExpression, HirScopeExpression, scopeExpressions)
+ZOM_HIR_NODE(ScopeStatement, HirScopeStatement, scopeStatements)
+ZOM_HIR_NODE(LocalIndexProjection, HirLocalIndexExpression, localIndexProjections)

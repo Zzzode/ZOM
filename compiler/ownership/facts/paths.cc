@@ -164,6 +164,10 @@ bool validRvalue(const mir::MirFunction& function, const mir::MirRvalue& rvalue)
     const auto& extract = rvalue.extractFieldValue();
     return extract.resultType.isValid() && validOperand(function, extract.source);
   }
+  if (rvalue.kind() == mir::MirRvalueKind::Discriminant) {
+    const auto& tag = rvalue.discriminantValue();
+    return tag.resultType.isValid() && matchesPlace(function, tag.source);
+  }
   if (rvalue.kind() == mir::MirRvalueKind::FunctionAddress) {
     // A code pointer references no owned local; only the target identity and
     // result type must be valid.
@@ -387,22 +391,29 @@ zc::Maybe<MovePathFunction> deriveFunction(const mir::MirFunction& function,
         case mir::MirStatementKind::Assign: {
           const auto& assignment = statement.assignmentValue();
           if (!appendPlace(paths, assignment.destination)) return zc::none;
-          if (assignment.value.kind() == mir::MirRvalueKind::Use) {
-            const auto& operand = assignment.value.useValue().operand;
-            if (operand.kind() != mir::MirOperandKind::Constant &&
-                !appendPlace(paths, operand.place())) {
-              return zc::none;
-            }
-          }
-          if (assignment.value.kind() == mir::MirRvalueKind::Erase) {
-            const auto& operand = assignment.value.eraseValue().source;
-            if (operand.kind() != mir::MirOperandKind::Constant &&
-                !appendPlace(paths, operand.place())) {
-              return zc::none;
-            }
-          }
-          if (assignment.value.kind() == mir::MirRvalueKind::NominalAggregate) {
-            const auto& aggregate = assignment.value.nominalAggregateValue();
+          const auto appendOperand = [&](const mir::MirOperand& operand) {
+            return operand.kind() == mir::MirOperandKind::Constant ||
+                   appendPlace(paths, operand.place());
+          };
+          const auto& value = assignment.value;
+          if (value.kind() == mir::MirRvalueKind::Use) {
+            if (!appendOperand(value.useValue().operand)) return zc::none;
+          } else if (value.kind() == mir::MirRvalueKind::Erase) {
+            if (!appendOperand(value.eraseValue().source)) return zc::none;
+          } else if (value.kind() == mir::MirRvalueKind::Comparison) {
+            const auto& binary = value.comparisonValue();
+            if (!appendOperand(binary.left) || !appendOperand(binary.right)) return zc::none;
+          } else if (value.kind() == mir::MirRvalueKind::Arithmetic) {
+            const auto& binary = value.arithmeticValue();
+            if (!appendOperand(binary.left) || !appendOperand(binary.right)) return zc::none;
+          } else if (value.kind() == mir::MirRvalueKind::ExtractField) {
+            if (!appendOperand(value.extractFieldValue().source)) return zc::none;
+          } else if (value.kind() == mir::MirRvalueKind::Discriminant) {
+            if (!appendPlace(paths, value.discriminantValue().source)) return zc::none;
+          } else if (value.kind() == mir::MirRvalueKind::ErrorUnion) {
+            if (!appendOperand(value.errorUnionValue().payload)) return zc::none;
+          } else if (value.kind() == mir::MirRvalueKind::NominalAggregate) {
+            const auto& aggregate = value.nominalAggregateValue();
             // Only create field-projection paths when the aggregate has
             // non-constant (Move) operands. All-constant aggregates are
             // fully handled by the existing path set and do not need
@@ -431,9 +442,7 @@ zc::Maybe<MovePathFunction> deriveFunction(const mir::MirFunction& function,
                 auto fieldPlace =
                     mir::MirPlace(assignment.destination.local(), assignment.destination.rootType(),
                                   zc::mv(fieldProjections), fieldType);
-                if (!appendPlace(paths, fieldPlace)) return zc::none;
-                if (element.operand.kind() != mir::MirOperandKind::Constant &&
-                    !appendPlace(paths, element.operand.place())) {
+                if (!appendPlace(paths, fieldPlace) || !appendOperand(element.operand)) {
                   return zc::none;
                 }
               }
