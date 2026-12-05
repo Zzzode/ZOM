@@ -199,19 +199,20 @@ class Operand;
 ///
 /// The field vector makes this type move-only. The destructor and move
 /// operations are defined out-of-line so the incomplete `Operand` type is
-/// complete when the vector's owning operations are instantiated, mirroring
-/// the `ValueType` / `AggregateField` recursion in `lir-store.h`.
+/// complete when the vector's owning operations are instantiated.
 class AggregateConstant final {
 public:
   /// \brief Builds an aggregate constant for an aggregate carrier.
   /// \param carrier Aggregate SSA carrier occupying the value.
+  /// \param types Table owning the aggregate carrier.
   /// \param fields Ordered constant field values; each must be a constant
   ///        (never a local use) whose carrier matches the corresponding
   ///        aggregate field type.
   /// \return The constant, or none when the carrier is not an aggregate,
   ///         the field count differs, a field is a local use, or a field
   ///         carrier does not match.
-  ZC_NODISCARD static zc::Maybe<AggregateConstant> from(ValueType carrier,
+  ZC_NODISCARD static zc::Maybe<AggregateConstant> from(const AggregateTypeTable& types,
+                                                        ValueType carrier,
                                                         zc::Vector<Operand>&& fields) noexcept;
 
   AggregateConstant(AggregateConstant&&) noexcept;
@@ -223,6 +224,9 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const Operand> fields() const noexcept { return fieldsValue.asPtr(); }
 
 private:
+  friend class Module;
+  friend class Operand;
+
   AggregateConstant(ValueType carrier, zc::Vector<Operand>&& fields) noexcept;
 
   ValueType carrierValue;
@@ -296,6 +300,7 @@ public:
   ZC_NODISCARD uint32_t localOrdinal() const noexcept { return localSlot; }
 
 private:
+  friend class Module;
   explicit Operand(IntegerConstant value) noexcept : isConstantValue(true), constantSlot(value) {}
   explicit Operand(FloatConstant value) noexcept
       : isConstantValue(true), constantSlot(zc::mv(value)) {}
@@ -452,6 +457,7 @@ public:
   ZC_NODISCARD uint32_t functionSymbolOrdinal() const noexcept { return fieldOffsetValue; }
 
 private:
+  friend class Module;
   Statement(StatementKind kind, uint32_t destinationOrdinal, ComparisonOp op, Operand left,
             Operand right, uint32_t fieldOffsetBytes = 0) noexcept
       : kindValue(kind),
@@ -574,142 +580,121 @@ public:
   ZC_DISALLOW_COPY(Terminator);
   ~Terminator() noexcept = default;
 
-  ZC_NODISCARD TerminatorKind kind() const noexcept { return kindValue; }
-  ZC_NODISCARD const IntegerConstant& returnIntegerValue() const noexcept { return integerValue; }
-  /// \brief The floating-point constant of a ReturnFloat terminator.
+  ZC_NODISCARD TerminatorKind kind() const noexcept;
+  ZC_NODISCARD const IntegerConstant& returnIntegerValue() const noexcept {
+    return payload.get<IntegerConstant>();
+  }
   ZC_NODISCARD const FloatConstant& returnFloatValue() const noexcept {
-    return ZC_REQUIRE_NONNULL(floatValue);
+    return payload.get<FloatConstant>();
   }
   ZC_NODISCARD const StringConstant& returnStringValue() const noexcept {
-    return ZC_REQUIRE_NONNULL(stringValue);
+    return payload.get<StringConstant>();
   }
-  ZC_NODISCARD LirBlockId gotoTarget() const noexcept { return trueTargetValue; }
-  ZC_NODISCARD uint32_t conditionOrdinal() const noexcept { return localOrdinalValue; }
-  ZC_NODISCARD LirBlockId condTrueTarget() const noexcept { return trueTargetValue; }
-  ZC_NODISCARD LirBlockId condFalseTarget() const noexcept { return falseTargetValue; }
-  ZC_NODISCARD uint32_t returnLocalOrdinal() const noexcept { return localOrdinalValue; }
-  ZC_NODISCARD uint32_t calleeIndex() const noexcept { return calleeIndexValue; }
-  ZC_NODISCARD uint32_t callDestinationOrdinal() const noexcept { return localOrdinalValue; }
-  /// \brief Whether the call stores its result into a destination slot. A
-  /// unit-returning void call has no destination.
-  ZC_NODISCARD bool hasCallDestination() const noexcept { return hasDestinationValue; }
-  ZC_NODISCARD LirBlockId callNormalTarget() const noexcept { return trueTargetValue; }
-  /// \brief The ordered call arguments; each is an integer-constant or
-  /// local-slot operand. Empty for a zero-argument call.
+  ZC_NODISCARD LirBlockId gotoTarget() const noexcept { return payload.get<Goto>().target; }
+  ZC_NODISCARD uint32_t conditionOrdinal() const noexcept {
+    return payload.get<CondBranch>().conditionOrdinal;
+  }
+  ZC_NODISCARD LirBlockId condTrueTarget() const noexcept {
+    return payload.get<CondBranch>().trueTarget;
+  }
+  ZC_NODISCARD LirBlockId condFalseTarget() const noexcept {
+    return payload.get<CondBranch>().falseTarget;
+  }
+  ZC_NODISCARD uint32_t returnLocalOrdinal() const noexcept {
+    return payload.get<ReturnLocal>().ordinal;
+  }
+  ZC_NODISCARD uint32_t calleeIndex() const noexcept { return payload.get<Call>().calleeIndex; }
+  ZC_NODISCARD uint32_t callDestinationOrdinal() const noexcept {
+    return callSite().destinationOrdinal;
+  }
+  /// \brief Whether the call stores its result into a destination slot.
+  ZC_NODISCARD bool hasCallDestination() const noexcept {
+    return !payload.is<Call>() || payload.get<Call>().hasDestination;
+  }
+  ZC_NODISCARD LirBlockId callNormalTarget() const noexcept { return callSite().normalTarget; }
   ZC_NODISCARD zc::ArrayPtr<const Operand> callArguments() const noexcept {
-    return callArgumentsValue.asPtr();
+    return callSite().arguments.asPtr();
   }
-  /// \brief The ordered return slots; valid only for a ReturnAggregate terminator.
+  /// \brief The ordered return slots, empty for every other terminator kind.
   ZC_NODISCARD zc::ArrayPtr<const IntegerConstant> returnAggregateSlots() const noexcept {
-    return aggregateSlotsValue.asPtr();
+    ZC_IF_SOME(slots, payload.tryGet<ReturnAggregate>()) { return slots.slots.asPtr(); }
+    return {};
   }
-  /// \brief The local ordinal holding the function pointer for an
-  /// IndirectCall terminator.
-  ZC_NODISCARD uint32_t indirectCallPointerOrdinal() const noexcept { return calleeIndexValue; }
-  /// \brief The return carrier of the indirect callee's signature.
+  ZC_NODISCARD uint32_t indirectCallPointerOrdinal() const noexcept {
+    return payload.get<IndirectCall>().functionPointerOrdinal;
+  }
   ZC_NODISCARD const ValueType& indirectReturnCarrier() const noexcept {
-    return indirectReturnCarrierValue;
+    return payload.get<IndirectCall>().signature.returnCarrier;
   }
-  /// \brief The ordered parameter carriers of the indirect callee's signature.
   ZC_NODISCARD zc::ArrayPtr<const ValueType> indirectParameterCarriers() const noexcept {
-    return indirectParameterCarriersValue.asPtr();
+    return payload.get<IndirectCall>().signature.parameterCarriers.asPtr();
   }
-  /// \brief The freestanding runtime symbol an ExternCall terminator invokes.
-  ZC_NODISCARD zc::StringPtr externSymbol() const noexcept { return externSymbolValue; }
-  /// \brief The return carrier of the external callee's explicit ABI.
+  ZC_NODISCARD zc::StringPtr externSymbol() const noexcept {
+    return payload.get<ExternCall>().symbol;
+  }
   ZC_NODISCARD const ValueType& externReturnCarrier() const noexcept {
-    return indirectReturnCarrierValue;
+    return payload.get<ExternCall>().signature.returnCarrier;
   }
-  /// \brief The ordered parameter carriers of the external callee's ABI.
   ZC_NODISCARD zc::ArrayPtr<const ValueType> externParameterCarriers() const noexcept {
-    return indirectParameterCarriersValue.asPtr();
+    return payload.get<ExternCall>().signature.parameterCarriers.asPtr();
   }
 
 private:
-  explicit Terminator(IntegerConstant value) noexcept
-      : kindValue(TerminatorKind::ReturnInteger), integerValue(value) {}
-  Terminator(TerminatorKind kind, uint32_t localOrdinal, LirBlockId trueTarget,
-             LirBlockId falseTarget) noexcept
-      : kindValue(kind),
-        integerValue(fallbackConstant()),
-        localOrdinalValue(localOrdinal),
-        trueTargetValue(trueTarget),
-        falseTargetValue(falseTarget) {}
-  Terminator(uint32_t calleeIndex, uint32_t destinationOrdinal, zc::Vector<Operand>&& arguments,
-             LirBlockId normalTarget) noexcept
-      : kindValue(TerminatorKind::Call),
-        integerValue(fallbackConstant()),
-        localOrdinalValue(destinationOrdinal),
-        trueTargetValue(normalTarget),
-        calleeIndexValue(calleeIndex),
-        callArgumentsValue(zc::mv(arguments)) {}
-  // IndirectCall reuses the Call field layout: calleeIndexValue holds the
-  // function-pointer local ordinal, localOrdinalValue the destination.
-  Terminator(uint32_t functionPointerOrdinal, uint32_t destinationOrdinal,
-             zc::Vector<Operand>&& arguments, ValueType returnCarrier,
-             zc::Vector<ValueType>&& parameterCarriers, LirBlockId normalTarget,
-             TerminatorKind kind) noexcept
-      : kindValue(kind),
-        integerValue(fallbackConstant()),
-        localOrdinalValue(destinationOrdinal),
-        trueTargetValue(normalTarget),
-        calleeIndexValue(functionPointerOrdinal),
-        callArgumentsValue(zc::mv(arguments)),
-        indirectReturnCarrierValue(zc::mv(returnCarrier)),
-        indirectParameterCarriersValue(zc::mv(parameterCarriers)) {}
-  // ExternCall reuses the Call field layout for destination, normal target,
-  // arguments, and the explicit ABI carriers, adding the runtime symbol string.
-  Terminator(zc::String&& symbol, uint32_t destinationOrdinal, zc::Vector<Operand>&& arguments,
-             ValueType returnCarrier, zc::Vector<ValueType>&& parameterCarriers,
-             LirBlockId normalTarget) noexcept
-      : kindValue(TerminatorKind::ExternCall),
-        integerValue(fallbackConstant()),
-        localOrdinalValue(destinationOrdinal),
-        trueTargetValue(normalTarget),
-        callArgumentsValue(zc::mv(arguments)),
-        externSymbolValue(zc::mv(symbol)),
-        indirectReturnCarrierValue(zc::mv(returnCarrier)),
-        indirectParameterCarriersValue(zc::mv(parameterCarriers)) {}
-  explicit Terminator(zc::Vector<IntegerConstant>&& slots) noexcept
-      : kindValue(TerminatorKind::ReturnAggregate),
-        integerValue(fallbackConstant()),
-        aggregateSlotsValue(zc::mv(slots)) {}
-  Terminator(uint32_t calleeIndex, zc::Vector<Operand>&& arguments,
-             LirBlockId normalTarget) noexcept
-      : kindValue(TerminatorKind::Call),
-        integerValue(fallbackConstant()),
-        trueTargetValue(normalTarget),
-        calleeIndexValue(calleeIndex),
-        hasDestinationValue(false),
-        callArgumentsValue(zc::mv(arguments)) {}
-  explicit Terminator(TerminatorKind kind) noexcept
-      : kindValue(kind), integerValue(fallbackConstant()) {}
-  explicit Terminator(StringConstant&& value) noexcept
-      : kindValue(TerminatorKind::ReturnString),
-        integerValue(fallbackConstant()),
-        stringValue(zc::mv(value)) {}
-  explicit Terminator(FloatConstant value) noexcept
-      : kindValue(TerminatorKind::ReturnFloat),
-        integerValue(fallbackConstant()),
-        floatValue(zc::mv(value)) {}
+  friend class Module;
+  struct Goto final {
+    LirBlockId target;
+  };
+  struct CondBranch final {
+    uint32_t conditionOrdinal;
+    LirBlockId trueTarget;
+    LirBlockId falseTarget;
+  };
+  struct ReturnLocal final {
+    uint32_t ordinal;
+  };
+  struct ReturnAggregate final {
+    zc::Array<IntegerConstant> slots;
+  };
+  struct ReturnVoid final {};
+  struct Unreachable final {};
 
-  ZC_NODISCARD static IntegerConstant fallbackConstant() noexcept;
+  struct CallSite final {
+    uint32_t destinationOrdinal;
+    LirBlockId normalTarget;
+    zc::Array<Operand> arguments;
+  };
+  struct CallSignature final {
+    ValueType returnCarrier;
+    zc::Array<ValueType> parameterCarriers;
+  };
+  struct Call final {
+    CallSite site;
+    uint32_t calleeIndex;
+    bool hasDestination;
+  };
+  struct IndirectCall final {
+    CallSite site;
+    CallSignature signature;
+    uint32_t functionPointerOrdinal;
+  };
+  struct ExternCall final {
+    CallSite site;
+    CallSignature signature;
+    zc::String symbol;
+  };
 
-  TerminatorKind kindValue;
-  IntegerConstant integerValue;
-  zc::Maybe<StringConstant> stringValue;
-  zc::Maybe<FloatConstant> floatValue;
-  uint32_t localOrdinalValue = 0;
-  LirBlockId trueTargetValue;
-  LirBlockId falseTargetValue;
-  uint32_t calleeIndexValue = 0;
-  bool hasDestinationValue = true;
-  zc::Vector<IntegerConstant> aggregateSlotsValue;
-  zc::Vector<Operand> callArgumentsValue;
-  zc::String externSymbolValue;
-  ValueType indirectReturnCarrierValue = ValueType::unit();
-  zc::Vector<ValueType> indirectParameterCarriersValue;
+  template <typename Payload>
+  explicit Terminator(Payload&& value) noexcept : payload(zc::fwd<Payload>(value)) {}
+
+  ZC_NODISCARD const CallSite& callSite() const noexcept;
+
+  zc::OneOf<IntegerConstant, Goto, CondBranch, ReturnLocal, Call, ReturnAggregate, ReturnVoid,
+            StringConstant, Unreachable, IndirectCall, FloatConstant, ExternCall>
+      payload;
 };
+
+// A block carries only its active terminator payload and discriminator.
+static_assert(sizeof(Terminator) <= 104);
 
 /// \brief One immutable LIR basic block: an identity, statements, a terminator.
 class BasicBlock final {
@@ -729,6 +714,7 @@ public:
   ZC_NODISCARD const Terminator& terminator() const noexcept { return terminatorValue; }
 
 private:
+  friend class Module;
   LirBlockId idValue;
   zc::Vector<Statement> statementsValue;
   Terminator terminatorValue;
@@ -744,6 +730,7 @@ public:
   ZC_NODISCARD const ValueType& carrier() const noexcept { return carrierValue; }
 
 private:
+  friend class Module;
   uint32_t ordinalValue;
   ValueType carrierValue;
 };
@@ -810,6 +797,7 @@ public:
   }
 
 private:
+  friend class Module;
   Function(identity::DefId owner, zc::String&& symbolName, ValueType returnCarrier,
            zc::Vector<Local>&& parameters, zc::Vector<Local>&& locals,
            zc::Vector<BasicBlock>&& blocks, FunctionLinkage linkage) noexcept
@@ -878,9 +866,10 @@ private:
 };
 
 /// \brief One immutable LIR module: an ordered sequence of LIR functions,
-/// optional vtables, and optional global data constants.
+/// optional vtables, optional global data constants, and canonical aggregate carriers.
 class Module final {
 public:
+  Module() = default;
   explicit Module(zc::Vector<Function>&& functions) noexcept : functionsValue(zc::mv(functions)) {}
   Module(zc::Vector<Function>&& functions, zc::Vector<Vtable>&& vtables) noexcept
       : functionsValue(zc::mv(functions)), vtablesValue(zc::mv(vtables)) {}
@@ -889,6 +878,12 @@ public:
       : functionsValue(zc::mv(functions)),
         vtablesValue(zc::mv(vtables)),
         globalsValue(zc::mv(globals)) {}
+  Module(AggregateTypeTable&& aggregateTypes, zc::Vector<Function>&& functions,
+         zc::Vector<Vtable>&& vtables = {}, zc::Vector<GlobalData>&& globals = {}) noexcept
+      : functionsValue(zc::mv(functions)),
+        vtablesValue(zc::mv(vtables)),
+        globalsValue(zc::mv(globals)),
+        aggregateTypesValue(zc::mv(aggregateTypes)) {}
   ZC_DISALLOW_COPY(Module);
   Module(Module&&) = default;
   Module& operator=(Module&&) = default;
@@ -901,13 +896,29 @@ public:
     return globalsValue.asPtr();
   }
 
-  /// \brief Moves the function vector out, leaving the module empty.
-  ZC_NODISCARD zc::Vector<Function> takeFunctions() noexcept { return zc::mv(functionsValue); }
+  ZC_NODISCARD const AggregateTypeTable& aggregateTypes() const noexcept {
+    return aggregateTypesValue;
+  }
+
+  /// \brief Appends a function built using this module's carriers.
+  void appendFunction(Function&& function);
+
+  /// \brief Imports the single function and aggregate carriers from a standalone module.
+  /// \param source A module with exactly one function.
+  /// \param symbol A replacement for the lowered symbol, if one is needed.
+  void appendStandaloneFunction(Module&& source, zc::Maybe<zc::String> symbol);
+
+  /// \brief Moves out the function vector from a scalar-only module.
+  ZC_NODISCARD zc::Vector<Function> takeFunctions() noexcept;
 
 private:
+  static void remapFunctionTypes(Function& function, const AggregateTypeTable& sourceTypes,
+                                 zc::ArrayPtr<const ValueType> mapping);
+
   zc::Vector<Function> functionsValue;
   zc::Vector<Vtable> vtablesValue;
   zc::Vector<GlobalData> globalsValue;
+  AggregateTypeTable aggregateTypesValue;
 };
 
 }  // namespace zomlang::compiler::lir

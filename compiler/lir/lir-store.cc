@@ -14,6 +14,8 @@
 
 #include "compiler/lir/lir-store.h"
 
+#include "zc/core/debug.h"
+
 namespace zomlang::compiler::lir {
 namespace {
 
@@ -37,92 +39,68 @@ bool isFloatFormat(FloatFormat format) noexcept {
 
 zc::Maybe<ValueType> ValueType::integer(IntegerBitWidth width) noexcept {
   if (!isIntegerBitWidth(width)) { return zc::none; }
-  ValueType type;
-  type.kindValue = ValueTypeKind::Integer;
-  type.integerValue = width;
-  return type;
+  return ValueType(ValueTypeKind::Integer, static_cast<uint32_t>(width));
 }
 
 zc::Maybe<ValueType> ValueType::floating(FloatFormat format) noexcept {
   if (!isFloatFormat(format)) { return zc::none; }
-  ValueType type;
-  type.kindValue = ValueTypeKind::Float;
-  type.floatValue = format;
-  return type;
+  return ValueType(ValueTypeKind::Float, static_cast<uint32_t>(format));
 }
 
 ValueType ValueType::pointer(uint32_t addressSpace) noexcept {
-  ValueType type;
-  type.kindValue = ValueTypeKind::Pointer;
-  type.addressSpaceValue = addressSpace;
-  return type;
+  return ValueType(ValueTypeKind::Pointer, addressSpace);
 }
 
-ValueType ValueType::unit() noexcept {
-  ValueType type;
-  type.kindValue = ValueTypeKind::Unit;
-  return type;
-}
+ValueType ValueType::unit() noexcept { return ValueType(ValueTypeKind::Unit, 0); }
 
-zc::Maybe<ValueType> ValueType::aggregate(zc::Vector<AggregateField>&& fields) noexcept {
-  if (fields.size() == 0 || fields.size() > kMaxAggregateFields) { return zc::none; }
-  ValueType type;
-  type.kindValue = ValueTypeKind::Aggregate;
-  type.aggregateFieldsValue = zc::mv(fields);
-  return type;
-}
-
-ValueType::ValueType() noexcept = default;
-ValueType::~ValueType() = default;
-
-ValueType::ValueType(const ValueType& other)
-    : kindValue(other.kindValue),
-      integerValue(other.integerValue),
-      floatValue(other.floatValue),
-      addressSpaceValue(other.addressSpaceValue),
-      aggregateFieldsValue(other.aggregateFieldsValue.size()) {
-  for (const auto& field : other.aggregateFieldsValue) {
-    aggregateFieldsValue.add(AggregateField{zc::str(field.name), field.type});
+zc::Maybe<ValueType> AggregateTypeTable::intern(zc::Vector<AggregateField>&& fields) {
+  if (fields.empty() || fields.size() > kMaxAggregateFields) { return zc::none; }
+  for (const auto& field : fields) {
+    if (!contains(field.type)) { return zc::none; }
   }
+  const zc::ArrayPtr<const AggregateField> key = fields.asPtr();
+  ZC_IF_SOME(type, typesByLayout.find(key)) { return type; }
+  ZC_IREQUIRE(layouts.size() < UINT32_MAX, "LIR aggregate type table is full");
+  // The allocation address is an opaque comparison token, stable across table moves.
+  if (identity.get() == nullptr) { identity = zc::heap<ValueType::TableIdentity>(); }
+  const ValueType type(ValueTypeKind::Aggregate, static_cast<uint32_t>(layouts.size()),
+                       reinterpret_cast<uintptr_t>(identity.get()));
+  layouts.add(fields.releaseAsArray());
+  typesByLayout.insert(layouts.back().asPtr(), type);
+  return type;
 }
 
-ValueType& ValueType::operator=(const ValueType& other) {
-  if (this != &other) {
-    kindValue = other.kindValue;
-    integerValue = other.integerValue;
-    floatValue = other.floatValue;
-    addressSpaceValue = other.addressSpaceValue;
-    aggregateFieldsValue = zc::Vector<AggregateField>(other.aggregateFieldsValue.size());
-    for (const auto& field : other.aggregateFieldsValue) {
-      aggregateFieldsValue.add(AggregateField{zc::str(field.name), field.type});
+zc::ArrayPtr<const AggregateField> AggregateTypeTable::fields(ValueType type) const noexcept {
+  if (type.kind() != ValueTypeKind::Aggregate || !contains(type)) { return {}; }
+  return layouts[type.payload].asPtr();
+}
+
+bool AggregateTypeTable::contains(ValueType type) const noexcept {
+  return type.kind() != ValueTypeKind::Aggregate ||
+         (type.owner == reinterpret_cast<uintptr_t>(identity.get()) &&
+          type.payload < layouts.size());
+}
+
+zc::Vector<ValueType> AggregateTypeTable::import(AggregateTypeTable&& other) {
+  zc::Vector<ValueType> mapping(other.layouts.size());
+  other.typesByLayout.clear();
+  for (auto& layout : other.layouts) {
+    zc::Vector<AggregateField> fields(layout.size());
+    for (auto& field : layout) {
+      fields.add(AggregateField(zc::mv(field.name), other.remap(field.type, mapping.asPtr())));
     }
+    auto type = intern(zc::mv(fields));
+    mapping.add(ZC_ASSERT_NONNULL(type));
   }
-  return *this;
+  return mapping;
 }
 
-ValueType::ValueType(ValueType&& other) noexcept = default;
-ValueType& ValueType::operator=(ValueType&& other) noexcept = default;
-
-bool ValueType::operator==(const ValueType& other) const noexcept {
-  if (kindValue != other.kindValue) { return false; }
-  switch (kindValue) {
-    case ValueTypeKind::Integer:
-      return integerValue == other.integerValue;
-    case ValueTypeKind::Float:
-      return floatValue == other.floatValue;
-    case ValueTypeKind::Pointer:
-      return addressSpaceValue == other.addressSpaceValue;
-    case ValueTypeKind::Unit:
-      return true;
-    case ValueTypeKind::Aggregate: {
-      if (aggregateFieldsValue.size() != other.aggregateFieldsValue.size()) { return false; }
-      for (size_t i = 0; i < aggregateFieldsValue.size(); ++i) {
-        if (aggregateFieldsValue[i] != other.aggregateFieldsValue[i]) { return false; }
-      }
-      return true;
-    }
-  }
-  return false;
+ValueType AggregateTypeTable::remap(ValueType type,
+                                    zc::ArrayPtr<const ValueType> mapping) const noexcept {
+  if (type.kind() != ValueTypeKind::Aggregate) { return type; }
+  ZC_IREQUIRE(contains(type) && type.payload < mapping.size(),
+              "LIR aggregate carrier does not name a source layout");
+  return mapping[type.payload];
 }
 
 }  // namespace zomlang::compiler::lir

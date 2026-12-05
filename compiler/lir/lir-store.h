@@ -17,6 +17,8 @@
 #include <cstdint>
 
 #include "zc/core/common.h"
+#include "zc/core/map.h"
+#include "zc/core/memory.h"
 #include "zc/core/string.h"
 #include "zc/core/vector.h"
 
@@ -56,34 +58,15 @@ enum class FloatFormat : uint8_t {
   Binary64 = 0x02,
 };
 
-/// \brief One immutable aggregate field descriptor: a field name and its
-/// carrier type. Defined after `ValueType` because the field carries a
-/// `ValueType` directly.
-struct AggregateField;
+class AggregateTypeTable;
 
 /// \brief One immutable SSA carrier type record.
 ///
-/// `Integer` has no signedness and `Pointer` is opaque, carrying only an
-/// address space, exactly as RFC 0021 requires. `Aggregate` carries an
-/// ordered sequence of named fields, each with its own carrier type.
-/// Construction fails closed on an out-of-domain width or format, an empty
-/// aggregate, or an aggregate above the field cap.
-///
-/// The aggregate field vector makes this type move-only by default; an
-/// explicit deep-copy constructor and copy assignment keep the scalar
-/// carrier copy semantics that the LIR module, constants, and translator
-/// rely on. The destructor and move operations are defined out-of-line so
-/// the incomplete `AggregateField` type is complete when the vector's
-/// owning operations are instantiated.
+/// Integer carriers are sign-agnostic and pointer carriers are opaque. An
+/// aggregate carrier identifies its owning table and its ordinal in that table.
 class ValueType final {
 public:
-  ValueType() noexcept;
-  ~ValueType();
-
-  ValueType(const ValueType& other);
-  ValueType& operator=(const ValueType& other);
-  ValueType(ValueType&& other) noexcept;
-  ValueType& operator=(ValueType&& other) noexcept;
+  constexpr ValueType() noexcept = default;
 
   /// \brief Builds an integer carrier of the given closed bit width.
   ZC_NODISCARD static zc::Maybe<ValueType> integer(IntegerBitWidth width) noexcept;
@@ -91,35 +74,37 @@ public:
   ZC_NODISCARD static zc::Maybe<ValueType> floating(FloatFormat format) noexcept;
   /// \brief Builds an opaque pointer carrier in the given address space.
   ZC_NODISCARD static ValueType pointer(uint32_t addressSpace) noexcept;
-  /// \brief Builds the zero-sized unit carrier of a void/unit-returning
-  /// function or a discarded call result.
+  /// \brief Builds a zero-sized carrier for a unit return or discarded call.
   ZC_NODISCARD static ValueType unit() noexcept;
-  /// \brief Builds an aggregate carrier from ordered named fields.
-  /// \param fields Ordered field descriptors; each names a field and its
-  ///        carrier type. Must be non-empty and within `kMaxAggregateFields`.
-  /// \return The carrier, or none for an empty or over-cap field vector.
-  ZC_NODISCARD static zc::Maybe<ValueType> aggregate(zc::Vector<AggregateField>&& fields) noexcept;
 
-  ZC_NODISCARD ValueTypeKind kind() const noexcept { return kindValue; }
-  ZC_NODISCARD IntegerBitWidth integerWidth() const noexcept { return integerValue; }
-  ZC_NODISCARD FloatFormat floatFormat() const noexcept { return floatValue; }
-  ZC_NODISCARD uint32_t pointerAddressSpace() const noexcept { return addressSpaceValue; }
-  /// \brief The ordered fields of an aggregate carrier. Empty for every
-  /// scalar kind.
-  ZC_NODISCARD zc::ArrayPtr<const AggregateField> aggregateFields() const noexcept {
-    return aggregateFieldsValue.asPtr();
+  ZC_NODISCARD constexpr ValueTypeKind kind() const noexcept { return kindValue; }
+  ZC_NODISCARD constexpr IntegerBitWidth integerWidth() const noexcept {
+    return static_cast<IntegerBitWidth>(payload);
+  }
+  ZC_NODISCARD constexpr FloatFormat floatFormat() const noexcept {
+    return static_cast<FloatFormat>(payload);
+  }
+  ZC_NODISCARD constexpr uint32_t pointerAddressSpace() const noexcept { return payload; }
+
+  constexpr bool operator==(const ValueType& other) const noexcept = default;
+  ZC_NODISCARD uint32_t hashCode() const noexcept {
+    return zc::hashCode(static_cast<uint8_t>(kindValue), payload);
   }
 
-  bool operator==(const ValueType& other) const noexcept;
-  bool operator!=(const ValueType& other) const noexcept { return !(*this == other); }
-
 private:
+  friend class AggregateTypeTable;
+
+  struct TableIdentity final {};
+
+  constexpr ValueType(ValueTypeKind kind, uint32_t payload, uintptr_t owner = 0) noexcept
+      : kindValue(kind), payload(payload), owner(owner) {}
+
   ValueTypeKind kindValue = ValueTypeKind::Integer;
-  IntegerBitWidth integerValue = IntegerBitWidth::Bit1;
-  FloatFormat floatValue = FloatFormat::Binary32;
-  uint32_t addressSpaceValue = 0;
-  zc::Vector<AggregateField> aggregateFieldsValue;
+  uint32_t payload = static_cast<uint32_t>(IntegerBitWidth::Bit1);
+  uintptr_t owner = 0;
 };
+
+static_assert(sizeof(ValueType) <= 16);
 
 /// \brief One immutable aggregate field descriptor: a field name and its
 /// carrier type.
@@ -138,7 +123,41 @@ struct AggregateField final {
   bool operator==(const AggregateField& other) const noexcept {
     return name == other.name && type == other.type;
   }
-  bool operator!=(const AggregateField& other) const noexcept { return !(*this == other); }
+  ZC_NODISCARD uint32_t hashCode() const noexcept {
+    return zc::hashCode(zc::StringPtr(name), type);
+  }
+};
+
+/// \brief Owns the canonical ordered field layouts issued to one LIR module.
+class AggregateTypeTable final {
+public:
+  AggregateTypeTable() = default;
+  AggregateTypeTable(AggregateTypeTable&&) = default;
+  AggregateTypeTable& operator=(AggregateTypeTable&&) = default;
+  ZC_DISALLOW_COPY(AggregateTypeTable);
+
+  /// \brief Interns a nonempty layout with at most `kMaxAggregateFields` fields.
+  /// Any nested aggregate carrier must already name a layout in this table.
+  ZC_NODISCARD zc::Maybe<ValueType> intern(zc::Vector<AggregateField>&& fields);
+
+  /// \brief Resolves an aggregate carrier within its owning module.
+  /// \return An empty slice if the type is scalar or the ordinal is missing.
+  ZC_NODISCARD zc::ArrayPtr<const AggregateField> fields(ValueType type) const noexcept;
+
+  ZC_NODISCARD bool contains(ValueType type) const noexcept;
+
+private:
+  friend class Module;
+
+  // Import in ordinal order, so children are remapped before parents.
+  zc::Vector<ValueType> import(AggregateTypeTable&& other);
+  ValueType remap(ValueType type, zc::ArrayPtr<const ValueType> mapping) const noexcept;
+
+  // The slices borrowed by the hash map point into independently owned arrays.
+  // Relocating the vector therefore preserves their addresses.
+  zc::Own<ValueType::TableIdentity> identity;
+  zc::Vector<zc::Array<AggregateField>> layouts;
+  zc::HashMap<zc::ArrayPtr<const AggregateField>, ValueType> typesByLayout;
 };
 
 }  // namespace zomlang::compiler::lir

@@ -14,6 +14,8 @@
 
 #include "compiler/backend/llvm/llvm-translator.h"
 
+#include "zc/core/map.h"
+
 // This is the ONLY translation unit permitted to include `llvm/...` headers.
 // Everything below the isolation wall is confined to this .cc; the public header
 // exposes no LLVM type. std:: is used here because these are the LLVM ABI types
@@ -57,6 +59,68 @@ uint32_t bitCountFor(lir::IntegerBitWidth width) noexcept { return static_cast<u
   return ::llvm::Type::getIntNTy(context, bitCountFor(width));
 }
 
+// Aggregate layout ordinals are scoped to their LIR module. Check those
+// references before LLVM type creation, which admits an empty literal struct.
+bool aggregateCarriersBelongToModule(const lir::Module& module) {
+  const auto& types = module.aggregateTypes();
+  const auto validOperand = [&](const lir::Operand& operand) {
+    return !operand.isAggregateConstant() || types.contains(operand.constantCarrier());
+  };
+  const auto validSignature = [&](lir::ValueType result,
+                                  zc::ArrayPtr<const lir::ValueType> parameters) {
+    if (!types.contains(result)) return false;
+    for (const auto parameter : parameters) {
+      if (!types.contains(parameter)) return false;
+    }
+    return true;
+  };
+  const auto validArguments = [&](const lir::Terminator& terminator) {
+    for (const auto& operand : terminator.callArguments()) {
+      if (!validOperand(operand)) return false;
+    }
+    return true;
+  };
+
+  for (const auto& global : module.globals()) {
+    if (!types.contains(global.value().carrier())) return false;
+  }
+  for (const auto& function : module.functions()) {
+    if (!types.contains(function.returnCarrier())) return false;
+    for (const auto& parameter : function.parameters()) {
+      if (!types.contains(parameter.carrier())) return false;
+    }
+    for (const auto& local : function.locals()) {
+      if (!types.contains(local.carrier())) return false;
+    }
+    for (const auto& block : function.blocks()) {
+      for (const auto& statement : block.statements()) {
+        if (!validOperand(statement.left()) || !validOperand(statement.right())) return false;
+      }
+      const auto& term = block.terminator();
+      switch (term.kind()) {
+        case lir::TerminatorKind::Call:
+          if (!validArguments(term)) return false;
+          break;
+        case lir::TerminatorKind::IndirectCall:
+          if (!validArguments(term) ||
+              !validSignature(term.indirectReturnCarrier(), term.indirectParameterCarriers())) {
+            return false;
+          }
+          break;
+        case lir::TerminatorKind::ExternCall:
+          if (!validArguments(term) ||
+              !validSignature(term.externReturnCarrier(), term.externParameterCarriers())) {
+            return false;
+          }
+          break;
+        default:
+          break;
+      }
+    }
+  }
+  return true;
+}
+
 /// \brief Maps one LIR SSA carrier to its LLVM representation.
 ///
 /// An opaque pointer carrier is a target pointer in its declared address space
@@ -64,7 +128,8 @@ uint32_t bitCountFor(lir::IntegerBitWidth width) noexcept { return static_cast<u
 /// IEEE-754 LLVM type; an aggregate carrier maps to a literal struct whose
 /// element types are the field carriers in declaration order (recursing for a
 /// nested aggregate field); every other carrier is an integer today.
-::llvm::Type* llvmType(::llvm::LLVMContext& context, const lir::ValueType& carrier) noexcept {
+::llvm::Type* llvmType(::llvm::LLVMContext& context, const lir::AggregateTypeTable& types,
+                       const lir::ValueType& carrier) noexcept {
   if (carrier.kind() == lir::ValueTypeKind::Pointer) {
     return ::llvm::PointerType::get(context, carrier.pointerAddressSpace());
   }
@@ -77,8 +142,8 @@ uint32_t bitCountFor(lir::IntegerBitWidth width) noexcept { return static_cast<u
   }
   if (carrier.kind() == lir::ValueTypeKind::Aggregate) {
     zc::Vector<::llvm::Type*> fieldTypes;
-    for (const auto& field : carrier.aggregateFields()) {
-      fieldTypes.add(llvmType(context, field.type));
+    for (const auto& field : types.fields(carrier)) {
+      fieldTypes.add(llvmType(context, types, field.type));
     }
     ::llvm::ArrayRef<::llvm::Type*> fieldRef(fieldTypes.begin(), fieldTypes.size());
     return ::llvm::StructType::get(context, fieldRef);
@@ -92,7 +157,7 @@ uint32_t bitCountFor(lir::IntegerBitWidth width) noexcept { return static_cast<u
 /// the lowered field constants, recursing for a nested aggregate. The carrier
 /// is guaranteed aggregate by AggregateConstant::from, so the llvmType result
 /// is a StructType.
-::llvm::Constant* lowerConstant(::llvm::LLVMContext& context,
+::llvm::Constant* lowerConstant(::llvm::LLVMContext& context, const lir::AggregateTypeTable& types,
                                 const lir::Operand& operand) noexcept {
   if (operand.isFloatConstant()) {
     const auto& floatConstant = operand.floatConstantValue();
@@ -105,11 +170,12 @@ uint32_t bitCountFor(lir::IntegerBitWidth width) noexcept { return static_cast<u
     const auto& aggregateConstant = operand.aggregateConstantValue();
     zc::Vector<::llvm::Constant*> fieldValues;
     for (const auto& field : aggregateConstant.fields()) {
-      fieldValues.add(lowerConstant(context, field));
+      fieldValues.add(lowerConstant(context, types, field));
     }
     ::llvm::ArrayRef<::llvm::Constant*> fieldRef(fieldValues.begin(), fieldValues.size());
     return ::llvm::ConstantStruct::get(
-        ::llvm::cast<::llvm::StructType>(llvmType(context, aggregateConstant.carrier())), fieldRef);
+        ::llvm::cast<::llvm::StructType>(llvmType(context, types, aggregateConstant.carrier())),
+        fieldRef);
   }
   auto* type = integerType(context, operand.constantValue().carrier().integerWidth());
   return ::llvm::ConstantInt::get(type, operand.constantValue().bits(), /*IsSigned=*/false);
@@ -143,6 +209,7 @@ LlvmTranslator& LlvmTranslator::operator=(LlvmTranslator&&) noexcept = default;
 
 LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
   const auto functions = module.functions();
+  const auto& aggregateTypes = module.aggregateTypes();
   if (functions.size() < 1) {
     return LlvmTranslationResult::failure(
         zc::heapString("LIR module must contain at least one function"));
@@ -200,6 +267,11 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
       return LlvmTranslationResult::failure(
           zc::heapString("LIR function is outside the supported translation shapes"));
     }
+  }
+
+  if (!aggregateCarriersBelongToModule(module)) {
+    return LlvmTranslationResult::failure(
+        zc::heapString("LIR aggregate carrier does not name a layout in this module"));
   }
 
   // RFC 0021 deterministic translation order.
@@ -266,10 +338,10 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
       return ::llvm::PointerType::get(*context, candidate.returnCarrier().pointerAddressSpace());
     }
     if (candidate.returnCarrier().kind() == lir::ValueTypeKind::Aggregate) {
-      return llvmType(*context, candidate.returnCarrier());
+      return llvmType(*context, aggregateTypes, candidate.returnCarrier());
     }
     if (candidate.returnCarrier().kind() == lir::ValueTypeKind::Float) {
-      return llvmType(*context, candidate.returnCarrier());
+      return llvmType(*context, aggregateTypes, candidate.returnCarrier());
     }
     return integerType(*context, candidate.returnCarrier().integerWidth());
   };
@@ -278,7 +350,7 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
     ::llvm::Type* candidateReturn = functionReturnType(candidate);
     zc::Vector<::llvm::Type*> paramTypes;
     for (const auto& parameter : candidate.parameters()) {
-      paramTypes.add(llvmType(*context, parameter.carrier()));
+      paramTypes.add(llvmType(*context, aggregateTypes, parameter.carrier()));
     }
     ::llvm::ArrayRef<::llvm::Type*> paramTypeRef(paramTypes.begin(), paramTypes.size());
     ::llvm::FunctionType* functionType =
@@ -326,12 +398,13 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
     const auto& aggregateConstant = global.value();
     zc::Vector<::llvm::Constant*> fieldValues;
     for (const auto& field : aggregateConstant.fields()) {
-      fieldValues.add(lowerConstant(*context, field));
+      fieldValues.add(lowerConstant(*context, aggregateTypes, field));
     }
     ::llvm::ArrayRef<::llvm::Constant*> fieldRef(fieldValues.begin(), fieldValues.size());
-    auto* aggregateValue = ::llvm::ConstantStruct::get(
-        ::llvm::cast<::llvm::StructType>(llvmType(*context, aggregateConstant.carrier())),
-        fieldRef);
+    auto* aggregateValue =
+        ::llvm::ConstantStruct::get(::llvm::cast<::llvm::StructType>(llvmType(
+                                        *context, aggregateTypes, aggregateConstant.carrier())),
+                                    fieldRef);
     auto* globalVar = new ::llvm::GlobalVariable(
         *llvmModule, aggregateValue->getType(),
         /*isConstant=*/true, ::llvm::GlobalValue::PrivateLinkage, aggregateValue, ".global");
@@ -343,25 +416,21 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
   // Lazily-declared freestanding runtime externs, deduplicated by symbol. An
   // ExternCall terminator resolves its runtime entry here on first use rather
   // than pre-declaring every possible runtime symbol.
-  zc::Vector<zc::String> externSymbolNames;
-  zc::Vector<::llvm::Function*> externFunctions;
+  zc::HashMap<zc::StringPtr, ::llvm::Function*> externFunctions;
   auto externFunctionFor = [&](const lir::Terminator& terminator) -> ::llvm::Function* {
     const zc::StringPtr symbol = terminator.externSymbol();
-    for (size_t index = 0; index < externSymbolNames.size(); ++index) {
-      if (externSymbolNames[index] == symbol) { return externFunctions[index]; }
-    }
+    ZC_IF_SOME(function, externFunctions.find(symbol)) { return function; }
     zc::Vector<::llvm::Type*> paramTypes;
     for (const auto& carrier : terminator.externParameterCarriers()) {
-      paramTypes.add(llvmType(*context, carrier));
+      paramTypes.add(llvmType(*context, aggregateTypes, carrier));
     }
     ::llvm::ArrayRef<::llvm::Type*> paramTypeRef(paramTypes.begin(), paramTypes.size());
     ::llvm::FunctionType* functionType = ::llvm::FunctionType::get(
-        llvmType(*context, terminator.externReturnCarrier()), paramTypeRef,
+        llvmType(*context, aggregateTypes, terminator.externReturnCarrier()), paramTypeRef,
         /*isVarArg=*/false);
     auto* externFunction = ::llvm::Function::Create(
         functionType, ::llvm::GlobalValue::ExternalLinkage, symbol.cStr(), llvmModule.get());
-    externSymbolNames.add(zc::heapString(symbol));
-    externFunctions.add(externFunction);
+    externFunctions.insert(symbol, externFunction);
     return externFunction;
   };
   for (size_t functionIndex = 0; functionIndex < functions.size(); ++functionIndex) {
@@ -390,7 +459,8 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
       // exactly the function's declared return type.
       ::llvm::BasicBlock* entryBlock = ::llvm::BasicBlock::Create(*context, "entry", llvmFunction);
       const auto& returnConstant = blocks[0].terminator().returnFloatValue();
-      ::llvm::Constant* value = lowerConstant(*context, lir::Operand::constant(returnConstant));
+      ::llvm::Constant* value =
+          lowerConstant(*context, aggregateTypes, lir::Operand::constant(returnConstant));
       ::llvm::ReturnInst::Create(*context, value, entryBlock);
       continue;
     }
@@ -462,25 +532,29 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
 
     // Alloca every local slot (parameters and body locals), keyed by ordinal, in
     // the entry block; then store each incoming argument into its slot.
-    auto slotType = [&](uint32_t ordinal) -> ::llvm::Type* {
-      for (const auto& parameter : parameters) {
-        if (parameter.ordinal() == ordinal) { return llvmType(*context, parameter.carrier()); }
-      }
-      for (const auto& local : locals) {
-        if (local.ordinal() == ordinal) { return llvmType(*context, local.carrier()); }
-      }
-      return returnType;
-    };
-    zc::Vector<uint32_t> slotOrdinals;
-    zc::Vector<::llvm::AllocaInst*> slots;
+    zc::HashMap<uint32_t, lir::ValueType> declaredCarriers;
+    declaredCarriers.reserve(parameters.size() + locals.size());
+    for (const auto& parameter : parameters) {
+      declaredCarriers.findOrCreate(parameter.ordinal(), [&] {
+        return decltype(declaredCarriers)::Entry{parameter.ordinal(), parameter.carrier()};
+      });
+    }
+    for (const auto& local : locals) {
+      declaredCarriers.findOrCreate(local.ordinal(), [&] {
+        return decltype(declaredCarriers)::Entry{local.ordinal(), local.carrier()};
+      });
+    }
+    zc::HashMap<uint32_t, ::llvm::AllocaInst*> slots;
+    slots.reserve(parameters.size() + locals.size());
     auto slotFor = [&](uint32_t ordinal) -> ::llvm::AllocaInst* {
-      for (size_t i = 0; i < slotOrdinals.size(); ++i) {
-        if (slotOrdinals[i] == ordinal) { return slots[i]; }
-      }
-      auto* slot = new ::llvm::AllocaInst(slotType(ordinal), /*AddrSpace=*/0, "slot", entryBlock);
-      slotOrdinals.add(ordinal);
-      slots.add(slot);
-      return slot;
+      return slots.findOrCreate(ordinal, [&] {
+        ::llvm::Type* slotType = returnType;
+        ZC_IF_SOME(carrier, declaredCarriers.find(ordinal)) {
+          slotType = llvmType(*context, aggregateTypes, carrier);
+        }
+        return decltype(slots)::Entry{
+            ordinal, new ::llvm::AllocaInst(slotType, /*AddrSpace=*/0, "slot", entryBlock)};
+      });
     };
     for (size_t i = 0; i < parameters.size(); ++i) {
       auto* slot = slotFor(parameters[i].ordinal());
@@ -491,7 +565,7 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
 
     auto loadOperand = [&](const lir::Operand& operand,
                            ::llvm::BasicBlock* target) -> ::llvm::Value* {
-      if (operand.isConstant()) { return lowerConstant(*context, operand); }
+      if (operand.isConstant()) { return lowerConstant(*context, aggregateTypes, operand); }
       auto* slot = slotFor(operand.localOrdinal());
       return new ::llvm::LoadInst(slot->getAllocatedType(), slot, "use", target);
     };
@@ -819,10 +893,11 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
           auto* fnPtrSlot = slotFor(terminator.indirectCallPointerOrdinal());
           auto* fnPtr =
               new ::llvm::LoadInst(fnPtrSlot->getAllocatedType(), fnPtrSlot, "fnptr", target);
-          ::llvm::Type* retTy = llvmType(*context, terminator.indirectReturnCarrier());
+          ::llvm::Type* retTy =
+              llvmType(*context, aggregateTypes, terminator.indirectReturnCarrier());
           zc::Vector<::llvm::Type*> paramTys;
           for (const auto& pc : terminator.indirectParameterCarriers()) {
-            paramTys.add(llvmType(*context, pc));
+            paramTys.add(llvmType(*context, aggregateTypes, pc));
           }
           ::llvm::ArrayRef<::llvm::Type*> paramTyRef(paramTys.begin(), paramTys.size());
           auto* fnTy = ::llvm::FunctionType::get(retTy, paramTyRef, /*isVarArg=*/false);

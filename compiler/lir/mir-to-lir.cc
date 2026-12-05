@@ -21,6 +21,7 @@
 #include "compiler/mir/cfg-utils.h"
 #include "compiler/type/semantic-type-data.h"
 #include "compiler/type/semantic-type-store.h"
+#include "zc/core/map.h"
 
 namespace zomlang::compiler::lir {
 namespace {
@@ -193,7 +194,8 @@ zc::Maybe<ValueType> enumCarrierFor(identity::SemanticTypeId type,
 /// carrier is derived from the function result type, which is the extracted
 /// field type for a destructure arm. This admits the single-payload
 /// tuple-variant destructure slice.
-zc::Maybe<ValueType> enumAggregateCarrierFor(identity::SemanticTypeId type,
+zc::Maybe<ValueType> enumAggregateCarrierFor(AggregateTypeTable& aggregateTypes,
+                                             identity::SemanticTypeId type,
                                              const type::SemanticTypeStore& semanticTypes,
                                              identity::SemanticTypeId payloadType) {
   auto lookup = semanticTypes.get(type);
@@ -207,7 +209,7 @@ zc::Maybe<ValueType> enumAggregateCarrierFor(identity::SemanticTypeId type,
   zc::Vector<AggregateField> fields;
   fields.add(AggregateField(zc::str("tag"), zc::mv(ZC_REQUIRE_NONNULL(tagCarrier))));
   fields.add(AggregateField(zc::str("payload"), zc::mv(ZC_REQUIRE_NONNULL(payloadCarrier))));
-  return ValueType::aggregate(zc::mv(fields));
+  return aggregateTypes.intern(zc::mv(fields));
 }
 
 /// \brief Resolves the aggregate carrier for a nominal struct type whose
@@ -217,7 +219,8 @@ zc::Maybe<ValueType> enumAggregateCarrierFor(identity::SemanticTypeId type,
 /// the source struct-literal property order preserved through HIR and MIR --
 /// which is the same order the MIR builder assigns `MirExtractFieldRvalue`
 /// indices from. Field names are metadata only.
-zc::Maybe<ValueType> nominalAggregateCarrierFor(identity::SemanticTypeId type,
+zc::Maybe<ValueType> nominalAggregateCarrierFor(AggregateTypeTable& aggregateTypes,
+                                                identity::SemanticTypeId type,
                                                 const type::SemanticTypeStore& semanticTypes,
                                                 const zc::Vector<ValueType>& elementCarriers) {
   auto lookup = semanticTypes.get(type);
@@ -229,7 +232,7 @@ zc::Maybe<ValueType> nominalAggregateCarrierFor(identity::SemanticTypeId type,
   for (size_t index = 0; index < elementCarriers.size(); ++index) {
     fields.add(AggregateField(zc::str("field", index), elementCarriers[index]));
   }
-  return ValueType::aggregate(zc::mv(fields));
+  return aggregateTypes.intern(zc::mv(fields));
 }
 
 /// \brief Selects the entry symbol for a caller function.
@@ -1219,10 +1222,11 @@ zc::Maybe<Module> MirToLirLowering::lowerAggregateReturn(
   if (aggregate.elements.size() == 0) { return zc::none; }
   // Defense in depth: a repeated property name is a checker error and must not
   // reach lowering with two slots for one field.
-  for (size_t left = 0; left < aggregate.elements.size(); ++left) {
-    for (size_t right = left + 1; right < aggregate.elements.size(); ++right) {
-      if (aggregate.elements[left].field == aggregate.elements[right].field) { return zc::none; }
-    }
+  zc::HashSet<identity::DefId> fields;
+  fields.reserve(aggregate.elements.size());
+  for (const auto& element : aggregate.elements) {
+    if (fields.contains(element.field)) { return zc::none; }
+    fields.insert(element.field);
   }
   zc::Vector<IntegerConstant> slots(aggregate.elements.size());
   for (const auto& element : aggregate.elements) {
@@ -1261,6 +1265,7 @@ zc::Maybe<Module> MirToLirLowering::lowerAggregateReturn(
 
 zc::Maybe<Module> MirToLirLowering::lowerLocalFieldBinaryReturn(
     const mir::MirFunction& function, const type::SemanticTypeStore& semanticTypes) {
+  AggregateTypeTable aggregateTypes;
   // Admit only the multi-field struct-local field-binary shape. We re-check
   // every structural fact here so lowering is total over its declared input
   // and fail-closed otherwise.
@@ -1324,10 +1329,11 @@ zc::Maybe<Module> MirToLirLowering::lowerLocalFieldBinaryReturn(
     elementOperands.add(zc::mv(ZC_REQUIRE_NONNULL(lowered)));
   }
   auto aggregateCarrier =
-      nominalAggregateCarrierFor(aggregate.type, semanticTypes, elementCarriers);
+      nominalAggregateCarrierFor(aggregateTypes, aggregate.type, semanticTypes, elementCarriers);
   if (aggregateCarrier == zc::none) { return zc::none; }
   const auto aggregateCarrierValue = ZC_REQUIRE_NONNULL(aggregateCarrier);
-  auto aggregateConstant = AggregateConstant::from(aggregateCarrierValue, zc::mv(elementOperands));
+  auto aggregateConstant =
+      AggregateConstant::from(aggregateTypes, aggregateCarrierValue, zc::mv(elementOperands));
   if (aggregateConstant == zc::none) { return zc::none; }
 
   // Both field extractions read the aggregate local at their source index.
@@ -1340,7 +1346,7 @@ zc::Maybe<Module> MirToLirLowering::lowerLocalFieldBinaryReturn(
   const auto leftCarrierValue = ZC_REQUIRE_NONNULL(leftCarrier);
   const auto rightCarrierValue = ZC_REQUIRE_NONNULL(rightCarrier);
   const auto resultCarrierValue = ZC_REQUIRE_NONNULL(resultCarrier);
-  const auto aggregateFields = aggregateCarrierValue.aggregateFields();
+  const auto aggregateFields = aggregateTypes.fields(aggregateCarrierValue);
 
   const auto& leftAssignment = block.statements[3].assignmentValue();
   const auto& rightAssignment = block.statements[5].assignmentValue();
@@ -1430,11 +1436,12 @@ zc::Maybe<Module> MirToLirLowering::lowerLocalFieldBinaryReturn(
   zc::Vector<Local> parameters;
   functions.add(Function(function.owner, moduleEntrySymbol(0), resultCarrierValue,
                          zc::mv(parameters), zc::mv(locals), zc::mv(blocks)));
-  return Module(zc::mv(functions));
+  return Module(zc::mv(aggregateTypes), zc::mv(functions));
 }
 
 zc::Maybe<Module> MirToLirLowering::lowerConditionalReturn(
     const mir::MirFunction& function, const type::SemanticTypeStore& semanticTypes) {
+  AggregateTypeTable aggregateTypes;
   // Admit only the verified four-block boolean-conditional return shape. We
   // re-check the structure here so lowering is total over its declared input
   // and fail-closed on anything else. The function has N parameters (a
@@ -1637,7 +1644,8 @@ zc::Maybe<Module> MirToLirLowering::lowerConditionalReturn(
     zc::Maybe<ValueType> carrier = boolCarrierFor(parameterLocal.type, semanticTypes);
     if (carrier == zc::none) { carrier = integerCarrierFor(parameterLocal.type, semanticTypes); }
     if (carrier == zc::none) {
-      carrier = enumAggregateCarrierFor(parameterLocal.type, semanticTypes, function.resultType);
+      carrier = enumAggregateCarrierFor(aggregateTypes, parameterLocal.type, semanticTypes,
+                                        function.resultType);
     }
     if (carrier == zc::none) { return zc::none; }
     parameters.add(Local(parameterLocal.id.ordinal(), ZC_REQUIRE_NONNULL(carrier)));
@@ -1648,7 +1656,7 @@ zc::Maybe<Module> MirToLirLowering::lowerConditionalReturn(
   zc::Vector<Function> functions;
   functions.add(Function(function.owner, zc::heapString("zom.conditional"), resultCarrierValue,
                          zc::mv(parameters), zc::mv(locals), zc::mv(blocks)));
-  return Module(zc::mv(functions));
+  return Module(zc::mv(aggregateTypes), zc::mv(functions));
 }
 
 zc::Maybe<Module> MirToLirLowering::lowerLoopBodyReturn(
@@ -3789,6 +3797,7 @@ zc::Maybe<Module> MirToLirLowering::lowerNestedForLoopAccumulatorReturn(
 
 zc::Maybe<Module> MirToLirLowering::lowerEqualityConditionalReturn(
     const mir::MirFunction& function, const type::SemanticTypeStore& semanticTypes) {
+  AggregateTypeTable aggregateTypes;
   // Admit only the verified comparison-driven conditional shape, re-checking
   // the structure here: N integer parameters, a result local, and a bool
   // temporary; a four-block
@@ -3890,8 +3899,8 @@ zc::Maybe<Module> MirToLirLowering::lowerEqualityConditionalReturn(
   if (leftCarrier == zc::none || rightCarrier == zc::none) {
     if (!isLogicalCondition && conditionLeft->kind() != mir::MirOperandKind::Constant &&
         conditionRight->kind() == mir::MirOperandKind::Constant) {
-      auto enumCarrier = enumAggregateCarrierFor(conditionLeft->place().rootType(), semanticTypes,
-                                                 function.resultType);
+      auto enumCarrier = enumAggregateCarrierFor(aggregateTypes, conditionLeft->place().rootType(),
+                                                 semanticTypes, function.resultType);
       if (enumCarrier != zc::none) {
         auto tagConst = lirOperandFor(*conditionRight, tagCarrier);
         if (tagConst != zc::none) {
@@ -4075,8 +4084,8 @@ zc::Maybe<Module> MirToLirLowering::lowerEqualityConditionalReturn(
   for (size_t i = 0; i < parameterCount; ++i) {
     zc::Maybe<ValueType> carrier;
     if (isEnumDestructure && function.locals[i].id.ordinal() == enumParamOrdinal) {
-      carrier =
-          enumAggregateCarrierFor(function.locals[i].type, semanticTypes, function.resultType);
+      carrier = enumAggregateCarrierFor(aggregateTypes, function.locals[i].type, semanticTypes,
+                                        function.resultType);
     } else if (isLogicalCondition) {
       carrier = boolCarrierFor(function.locals[i].type, semanticTypes);
     } else {
@@ -4097,7 +4106,7 @@ zc::Maybe<Module> MirToLirLowering::lowerEqualityConditionalReturn(
   zc::Vector<Function> functions;
   functions.add(Function(function.owner, zc::heapString("zom.conditional_cmp"), resultCarrierValue,
                          zc::mv(parameters), zc::mv(locals), zc::mv(blocks)));
-  return Module(zc::mv(functions));
+  return Module(zc::mv(aggregateTypes), zc::mv(functions));
 }
 
 zc::Maybe<Module> MirToLirLowering::lowerLeadingLocalConditionalReturn(
@@ -7217,10 +7226,11 @@ zc::Maybe<Module> MirToLirLowering::lowerByValueAggregateCallModule(
   // Defense in depth: the checker rejects a repeated property name before facts
   // are published, but two elements must never collapse to one projected slot
   // (last-wins) here either.
-  for (size_t left = 0; left < aggregate.elements.size(); ++left) {
-    for (size_t right = left + 1; right < aggregate.elements.size(); ++right) {
-      if (aggregate.elements[left].field == aggregate.elements[right].field) { return zc::none; }
-    }
+  zc::HashSet<identity::DefId> fields;
+  fields.reserve(aggregate.elements.size());
+  for (const auto& element : aggregate.elements) {
+    if (fields.contains(element.field)) { return zc::none; }
+    fields.insert(element.field);
   }
   const auto& call = entry.terminator.callValue();
   if (call.arguments.size() != 1 || call.destination.local() != resultLocal.id ||
@@ -11496,6 +11506,7 @@ zc::Maybe<Module> MirToLirLowering::lowerErrorUnwrapCallModule(
 zc::Maybe<Module> MirToLirLowering::lowerIndirectCallModuleWithLeaf(
     const mir::MirFunction& caller, const mir::MirFunction& callee, const mir::MirFunction& leaf,
     const type::SemanticTypeStore& semanticTypes) {
+  AggregateTypeTable aggregateTypes;
   // Leaf: a Method-sourced scalar constant-return function with one receiver
   // parameter local (the same shape lowerReceiverCallModuleWithLeaf admits).
   // The receiver is never read in the constant return.
@@ -11659,13 +11670,13 @@ zc::Maybe<Module> MirToLirLowering::lowerIndirectCallModuleWithLeaf(
   // field's carrier is the element carrier resolved above.
   zc::Vector<AggregateField> aggregateFields;
   aggregateFields.add(AggregateField(zc::str("field0"), elementCarrierValue));
-  auto aggregateCarrier = ValueType::aggregate(zc::mv(aggregateFields));
+  auto aggregateCarrier = aggregateTypes.intern(zc::mv(aggregateFields));
   if (aggregateCarrier == zc::none) { return zc::none; }
   const auto aggregateCarrierValue = ZC_REQUIRE_NONNULL(aggregateCarrier);
   zc::Vector<Operand> aggregateFieldOperands;
   aggregateFieldOperands.add(zc::mv(ZC_REQUIRE_NONNULL(elementConstant)));
-  auto aggregateConstant =
-      AggregateConstant::from(aggregateCarrierValue, zc::mv(aggregateFieldOperands));
+  auto aggregateConstant = AggregateConstant::from(aggregateTypes, aggregateCarrierValue,
+                                                   zc::mv(aggregateFieldOperands));
   if (aggregateConstant == zc::none) { return zc::none; }
 
   const auto pointerCarrier = ValueType::pointer(0);
@@ -11774,12 +11785,13 @@ zc::Maybe<Module> MirToLirLowering::lowerIndirectCallModuleWithLeaf(
   vtables.add(
       Vtable(/*ordinal=*/1, indirectCall.interface, identity::ImplId{}, zc::mv(functionIndices)));
 
-  return Module(zc::mv(functions), zc::mv(vtables));
+  return Module(zc::mv(aggregateTypes), zc::mv(functions), zc::mv(vtables));
 }
 
 zc::Maybe<Module> MirToLirLowering::lowerErasedAggregateCallModule(
     const mir::MirFunction& caller, const mir::MirFunction& callee, const mir::MirFunction& leaf,
     const type::SemanticTypeStore& semanticTypes) {
+  AggregateTypeTable aggregateTypes;
   // Leaf: a Method-sourced scalar constant-return function with one receiver
   // parameter local (the same shape lowerIndirectCallModuleWithLeaf admits).
   // The receiver is never read in the constant return.
@@ -11963,13 +11975,13 @@ zc::Maybe<Module> MirToLirLowering::lowerErasedAggregateCallModule(
   // field's carrier is the element carrier resolved above.
   zc::Vector<AggregateField> aggregateFields;
   aggregateFields.add(AggregateField(zc::str("field0"), elementCarrierValue));
-  auto aggregateCarrier = ValueType::aggregate(zc::mv(aggregateFields));
+  auto aggregateCarrier = aggregateTypes.intern(zc::mv(aggregateFields));
   if (aggregateCarrier == zc::none) { return zc::none; }
   const auto aggregateCarrierValue = ZC_REQUIRE_NONNULL(aggregateCarrier);
   zc::Vector<Operand> aggregateFieldOperands;
   aggregateFieldOperands.add(zc::mv(ZC_REQUIRE_NONNULL(elementConstant)));
-  auto aggregateConstant =
-      AggregateConstant::from(aggregateCarrierValue, zc::mv(aggregateFieldOperands));
+  auto aggregateConstant = AggregateConstant::from(aggregateTypes, aggregateCarrierValue,
+                                                   zc::mv(aggregateFieldOperands));
   if (aggregateConstant == zc::none) { return zc::none; }
 
   // Construct the existential aggregate carrier {dataPtr, vtablePtr}.
@@ -11977,7 +11989,7 @@ zc::Maybe<Module> MirToLirLowering::lowerErasedAggregateCallModule(
   zc::Vector<AggregateField> existentialFields;
   existentialFields.add(AggregateField(zc::str("data"), pointerCarrier));
   existentialFields.add(AggregateField(zc::str("vtable"), pointerCarrier));
-  auto existentialCarrier = ValueType::aggregate(zc::mv(existentialFields));
+  auto existentialCarrier = aggregateTypes.intern(zc::mv(existentialFields));
   if (existentialCarrier == zc::none) { return zc::none; }
   const auto existentialCarrierValue = ZC_REQUIRE_NONNULL(existentialCarrier);
 
@@ -12102,13 +12114,14 @@ zc::Maybe<Module> MirToLirLowering::lowerErasedAggregateCallModule(
   vtables.add(
       Vtable(/*ordinal=*/1, indirectCall.interface, identity::ImplId{}, zc::mv(functionIndices)));
 
-  return Module(zc::mv(functions), zc::mv(vtables));
+  return Module(zc::mv(aggregateTypes), zc::mv(functions), zc::mv(vtables));
 }
 
 zc::Maybe<Module> MirToLirLowering::lowerExistentialCallResultModule(
     const mir::MirFunction& caller, const mir::MirFunction& existentialCallee,
     const mir::MirFunction& indirectCallee, const mir::MirFunction& leaf,
     const type::SemanticTypeStore& semanticTypes) {
+  AggregateTypeTable aggregateTypes;
   // Leaf: a Method-sourced scalar constant-return function with one receiver
   // parameter local. The receiver is never read in the constant return.
   if (leaf.kind != mir::MirFunctionKind::Function ||
@@ -12334,13 +12347,13 @@ zc::Maybe<Module> MirToLirLowering::lowerExistentialCallResultModule(
   // struct. The single field's carrier is the element carrier resolved above.
   zc::Vector<AggregateField> aggregateFields;
   aggregateFields.add(AggregateField(zc::str("field0"), elementCarrierValue));
-  auto aggregateCarrier = ValueType::aggregate(zc::mv(aggregateFields));
+  auto aggregateCarrier = aggregateTypes.intern(zc::mv(aggregateFields));
   if (aggregateCarrier == zc::none) { return zc::none; }
   const auto aggregateCarrierValue = ZC_REQUIRE_NONNULL(aggregateCarrier);
   zc::Vector<Operand> aggregateFieldOperands;
   aggregateFieldOperands.add(zc::mv(ZC_REQUIRE_NONNULL(elementConstant)));
-  auto aggregateConstant =
-      AggregateConstant::from(aggregateCarrierValue, zc::mv(aggregateFieldOperands));
+  auto aggregateConstant = AggregateConstant::from(aggregateTypes, aggregateCarrierValue,
+                                                   zc::mv(aggregateFieldOperands));
   if (aggregateConstant == zc::none) { return zc::none; }
 
   // Construct the existential aggregate carrier {dataPtr, vtablePtr}.
@@ -12348,7 +12361,7 @@ zc::Maybe<Module> MirToLirLowering::lowerExistentialCallResultModule(
   zc::Vector<AggregateField> existentialFields;
   existentialFields.add(AggregateField(zc::str("data"), pointerCarrier));
   existentialFields.add(AggregateField(zc::str("vtable"), pointerCarrier));
-  auto existentialCarrier = ValueType::aggregate(zc::mv(existentialFields));
+  auto existentialCarrier = aggregateTypes.intern(zc::mv(existentialFields));
   if (existentialCarrier == zc::none) { return zc::none; }
   const auto existentialCarrierValue = ZC_REQUIRE_NONNULL(existentialCarrier);
 
@@ -12498,11 +12511,12 @@ zc::Maybe<Module> MirToLirLowering::lowerExistentialCallResultModule(
   zc::Vector<GlobalData> globals;
   globals.add(GlobalData(/*ordinal=*/1, zc::mv(ZC_REQUIRE_NONNULL(aggregateConstant))));
 
-  return Module(zc::mv(functions), zc::mv(vtables), zc::mv(globals));
+  return Module(zc::mv(aggregateTypes), zc::mv(functions), zc::mv(vtables), zc::mv(globals));
 }
 
 zc::Maybe<Module> MirToLirLowering::lowerExistentialReturn(
     const mir::MirFunction& function, const type::SemanticTypeStore& semanticTypes) {
+  AggregateTypeTable aggregateTypes;
   // Admit only the verified existential-return shape. We re-check the
   // structural facts here so lowering is total over its declared input and
   // fail-closed otherwise.
@@ -12576,13 +12590,13 @@ zc::Maybe<Module> MirToLirLowering::lowerExistentialReturn(
   // carrier is the element carrier resolved above.
   zc::Vector<AggregateField> aggregateFields;
   aggregateFields.add(AggregateField(zc::str("field0"), elementCarrierValue));
-  auto aggregateCarrier = ValueType::aggregate(zc::mv(aggregateFields));
+  auto aggregateCarrier = aggregateTypes.intern(zc::mv(aggregateFields));
   if (aggregateCarrier == zc::none) { return zc::none; }
   const auto aggregateCarrierValue = ZC_REQUIRE_NONNULL(aggregateCarrier);
   zc::Vector<Operand> aggregateFieldOperands;
   aggregateFieldOperands.add(zc::mv(ZC_REQUIRE_NONNULL(elementConstant)));
-  auto aggregateConstant =
-      AggregateConstant::from(aggregateCarrierValue, zc::mv(aggregateFieldOperands));
+  auto aggregateConstant = AggregateConstant::from(aggregateTypes, aggregateCarrierValue,
+                                                   zc::mv(aggregateFieldOperands));
   if (aggregateConstant == zc::none) { return zc::none; }
 
   // Construct the existential aggregate carrier {dataPtr, vtablePtr}.
@@ -12590,7 +12604,7 @@ zc::Maybe<Module> MirToLirLowering::lowerExistentialReturn(
   zc::Vector<AggregateField> existentialFields;
   existentialFields.add(AggregateField(zc::str("data"), pointerCarrier));
   existentialFields.add(AggregateField(zc::str("vtable"), pointerCarrier));
-  auto existentialCarrier = ValueType::aggregate(zc::mv(existentialFields));
+  auto existentialCarrier = aggregateTypes.intern(zc::mv(existentialFields));
   if (existentialCarrier == zc::none) { return zc::none; }
   const auto existentialCarrierValue = ZC_REQUIRE_NONNULL(existentialCarrier);
 
@@ -12645,11 +12659,12 @@ zc::Maybe<Module> MirToLirLowering::lowerExistentialReturn(
   zc::Vector<GlobalData> globals;
   globals.add(GlobalData(/*ordinal=*/1, zc::mv(ZC_REQUIRE_NONNULL(aggregateConstant))));
 
-  return Module(zc::mv(functions), zc::mv(vtables), zc::mv(globals));
+  return Module(zc::mv(aggregateTypes), zc::mv(functions), zc::mv(vtables), zc::mv(globals));
 }
 
 zc::Maybe<Module> MirToLirLowering::lowerDynFieldAggregateReturn(
     const mir::MirFunction& function, const type::SemanticTypeStore& semanticTypes) {
+  AggregateTypeTable aggregateTypes;
   // Admit only the verified dyn-field aggregate return shape. We re-check the
   // structural facts here so lowering is total over its declared input and
   // fail-closed otherwise.
@@ -12776,7 +12791,7 @@ zc::Maybe<Module> MirToLirLowering::lowerDynFieldAggregateReturn(
   zc::Vector<AggregateField> existentialFields;
   existentialFields.add(AggregateField(zc::str("data"), pointerCarrier));
   existentialFields.add(AggregateField(zc::str("vtable"), pointerCarrier));
-  auto existentialCarrier = ValueType::aggregate(zc::mv(existentialFields));
+  auto existentialCarrier = aggregateTypes.intern(zc::mv(existentialFields));
   if (existentialCarrier == zc::none) { return zc::none; }
   const auto existentialCarrierValue = ZC_REQUIRE_NONNULL(existentialCarrier);
 
@@ -12809,7 +12824,7 @@ zc::Maybe<Module> MirToLirLowering::lowerDynFieldAggregateReturn(
       return zc::none;
     }
   }
-  auto outerCarrier = ValueType::aggregate(zc::mv(outerFields));
+  auto outerCarrier = aggregateTypes.intern(zc::mv(outerFields));
   if (outerCarrier == zc::none) { return zc::none; }
   const auto outerCarrierValue = ZC_REQUIRE_NONNULL(outerCarrier);
 
@@ -12885,21 +12900,22 @@ zc::Maybe<Module> MirToLirLowering::lowerDynFieldAggregateReturn(
     for (size_t fi = 0; fi < ef.concreteFieldCarriers.size(); ++fi) {
       aggFields.add(AggregateField(zc::str("field", fi), ef.concreteFieldCarriers[fi]));
     }
-    auto aggCarrier = ValueType::aggregate(zc::mv(aggFields));
+    auto aggCarrier = aggregateTypes.intern(zc::mv(aggFields));
     if (aggCarrier == zc::none) { return zc::none; }
-    auto aggConstant =
-        AggregateConstant::from(ZC_REQUIRE_NONNULL(aggCarrier), zc::mv(ef.concreteFieldOperands));
+    auto aggConstant = AggregateConstant::from(aggregateTypes, ZC_REQUIRE_NONNULL(aggCarrier),
+                                               zc::mv(ef.concreteFieldOperands));
     if (aggConstant == zc::none) { return zc::none; }
     globals.add(GlobalData(/*ordinal=*/static_cast<uint32_t>(i + 1),
                            zc::mv(ZC_REQUIRE_NONNULL(aggConstant))));
   }
 
-  return Module(zc::mv(functions), zc::mv(vtables), zc::mv(globals));
+  return Module(zc::mv(aggregateTypes), zc::mv(functions), zc::mv(vtables), zc::mv(globals));
 }
 
 zc::Maybe<Module> MirToLirLowering::lowerDynFieldAccessReturnModule(
     const mir::MirFunction& entry, const mir::MirFunction& leaf,
     const type::SemanticTypeStore& semanticTypes) {
+  AggregateTypeTable aggregateTypes;
   // Leaf: a Method-sourced scalar constant-return function with one receiver
   // parameter local (the same shape lowerIndirectCallModuleWithLeaf admits).
   if (leaf.kind != mir::MirFunctionKind::Function ||
@@ -13116,7 +13132,7 @@ zc::Maybe<Module> MirToLirLowering::lowerDynFieldAccessReturnModule(
   zc::Vector<AggregateField> existentialFields;
   existentialFields.add(AggregateField(zc::str("data"), pointerCarrier));
   existentialFields.add(AggregateField(zc::str("vtable"), pointerCarrier));
-  auto existentialCarrier = ValueType::aggregate(zc::mv(existentialFields));
+  auto existentialCarrier = aggregateTypes.intern(zc::mv(existentialFields));
   if (existentialCarrier == zc::none) { return zc::none; }
   const auto existentialCarrierValue = ZC_REQUIRE_NONNULL(existentialCarrier);
 
@@ -13145,7 +13161,7 @@ zc::Maybe<Module> MirToLirLowering::lowerDynFieldAccessReturnModule(
       return zc::none;
     }
   }
-  auto outerCarrier = ValueType::aggregate(zc::mv(outerFields));
+  auto outerCarrier = aggregateTypes.intern(zc::mv(outerFields));
   if (outerCarrier == zc::none) { return zc::none; }
   const auto outerCarrierValue = ZC_REQUIRE_NONNULL(outerCarrier);
 
@@ -13283,16 +13299,16 @@ zc::Maybe<Module> MirToLirLowering::lowerDynFieldAccessReturnModule(
     for (size_t fi = 0; fi < ef.concreteFieldCarriers.size(); ++fi) {
       aggFields.add(AggregateField(zc::str("field", fi), ef.concreteFieldCarriers[fi]));
     }
-    auto aggCarrier = ValueType::aggregate(zc::mv(aggFields));
+    auto aggCarrier = aggregateTypes.intern(zc::mv(aggFields));
     if (aggCarrier == zc::none) { return zc::none; }
-    auto aggConstant =
-        AggregateConstant::from(ZC_REQUIRE_NONNULL(aggCarrier), zc::mv(ef.concreteFieldOperands));
+    auto aggConstant = AggregateConstant::from(aggregateTypes, ZC_REQUIRE_NONNULL(aggCarrier),
+                                               zc::mv(ef.concreteFieldOperands));
     if (aggConstant == zc::none) { return zc::none; }
     globals.add(GlobalData(/*ordinal=*/static_cast<uint32_t>(i + 1),
                            zc::mv(ZC_REQUIRE_NONNULL(aggConstant))));
   }
 
-  return Module(zc::mv(functions), zc::mv(vtables), zc::mv(globals));
+  return Module(zc::mv(aggregateTypes), zc::mv(functions), zc::mv(vtables), zc::mv(globals));
 }
 
 zc::Maybe<Module> MirToLirLowering::lowerCallInConditionModule(
