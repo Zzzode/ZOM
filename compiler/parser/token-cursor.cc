@@ -94,7 +94,7 @@ void TokenStream::lexNext() const {
   lexer::Token token;
   lexer->lex(token);
   reachedEof = token.is(ast::SyntaxKind::EndOfFile);
-  tokens.add(token);
+  tokens.add(zc::mv(token));
 }
 
 size_t TokenStream::eofIndex() const {

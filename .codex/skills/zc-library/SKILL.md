@@ -53,7 +53,8 @@ When reviewing any C++ diff, scan for these patterns and block until fixed:
 
 ## Pimpl Recipe
 
-Every non-trivial public class uses the Pimpl idiom. Copy-and-paste this:
+Reserve Pimpl for heavyweight service handles across subsystem boundaries or
+with substantial third-party implementation dependencies:
 
 ```cpp
 // in MyClass.h
@@ -89,9 +90,7 @@ MyClass& MyClass::operator=(MyClass&&) noexcept = default;
 int MyClass::doSomething(double x) { /* use impl-> */ }
 ```
 
-**Rule of thumb:** if `Impl` would fit inside 3 lines and has no
-destructor-side effects, you can skip Pimpl for that *specific* class.
-Justify the exception in a review comment.
+Use compact inline fields for frequently constructed value types.
 
 ---
 

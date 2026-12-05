@@ -26,7 +26,9 @@ All C++ code in the project must follow these rules. `zc` types are the default;
 - **Headers**: `.h`. Implementations: `.cc`. Never inline-heavy `.cc`-in-headers.
 - Comply with `.clang-format` at all times. Run `python scripts/check-format.py`
   before submitting.
-- **Every non-trivial class uses the Pimpl idiom:**
+- **Reserve Pimpl for heavyweight service handles across subsystem boundaries or
+  with substantial third-party implementation dependencies.** Store frequently
+  constructed values inline. Example service declaration:
 
 ```cpp
 // my_class.h
@@ -205,6 +207,9 @@ Ban by default. If you must use `std::`:
 3. Keep the usage scoped to one `.cc` file. Do not leak `std::` types into headers.
 
 Known exceptions (documented here — do not add without amending this list):
+
+- `compiler/basic/sort.h` wraps the C++ stable sorting algorithm for contiguous
+  `zc` ranges. The header defines the template once and exposes only `zc` types.
 
 - `compiler/driver/package/manifest-parser.cc` may use
   `std::string_view` and non-owning raw pointers returned by the vendored

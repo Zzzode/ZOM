@@ -14,18 +14,13 @@
 
 #pragma once
 
-#include "zc/core/common.h"
-#include "zc/core/string.h"
 #include "compiler/ast/kinds.h"
 #include "compiler/source/location.h"
+#include "zc/core/common.h"
+#include "zc/core/string.h"
 
 namespace zomlang {
 namespace compiler {
-
-namespace source {
-class BufferId;
-class SourceManager;
-}  // namespace source
 
 namespace lexer {
 
@@ -93,23 +88,9 @@ constexpr bool hasFlag(TokenFlags flags, TokenFlags flag) {
 
 class Token {
 public:
-  Token() noexcept;
+  Token() noexcept = default;
   Token(ast::SyntaxKind k, source::SourceRange r, zc::StringPtr value = ""_zc,
         TokenFlags flags = TokenFlags::None) noexcept;
-
-  // Copy constructor
-  Token(const Token& other) noexcept;
-
-  // Move constructor
-  Token(Token&& other) noexcept;
-
-  ~Token() noexcept(false);
-
-  // Copy assignment operator
-  Token& operator=(const Token& other) noexcept;
-
-  // Move assignment operator
-  Token& operator=(Token&& other) noexcept;
 
   void setKind(ast::SyntaxKind k);
   void setRange(source::SourceRange r);
@@ -132,9 +113,13 @@ public:
   static zc::Maybe<zc::StringPtr> getStaticTextForTokenKind(ast::SyntaxKind kind);
 
 private:
-  struct Impl;
-  zc::Own<Impl> impl;
+  source::SourceRange range;
+  zc::StringPtr value = ""_zc;
+  ast::SyntaxKind kind = ast::SyntaxKind::Unknown;
+  TokenFlags flags = TokenFlags::None;
 };
+
+static_assert(sizeof(Token) <= 40);
 
 }  // namespace lexer
 }  // namespace compiler
