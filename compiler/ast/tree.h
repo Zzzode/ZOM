@@ -152,6 +152,24 @@ public:
   /// \brief Look up a syntax node by id.
   const Node& node(NodeId id) const;
 
+  /// \brief Return the parent of a reachable node, or an empty ID for the root.
+  NodeId parentOf(NodeId id) const;
+
+  /// \brief Return the parent observed last in depth-first order for shared syntax.
+  NodeId lastParentOf(NodeId id) const;
+
+  /// \brief Return the enclosing unsafe block, including the node itself.
+  NodeId enclosingUnsafeBlock(NodeId id) const;
+
+  /// \brief Return the first depth-first schema position of a reachable node.
+  zc::Maybe<uint32_t> schemaPreorder(NodeId id) const;
+
+  /// \brief Return the final depth-first schema position of a reachable node.
+  zc::Maybe<uint32_t> lastSchemaPreorder(NodeId id) const;
+
+  /// \brief Identify a direct match-arm pattern or an enum pattern argument.
+  bool isMatchArmPattern(NodeId id) const;
+
   /// \brief Return all nodes in allocation order.
   zc::ArrayPtr<const Node> nodes() const;
 
@@ -187,6 +205,7 @@ private:
   BigIntId appendBigInt(zc::StringPtr value);
   FloatId appendFloat(zc::StringPtr value);
   void setRoot(NodeId id);
+  void indexReachableNodes();
 };
 
 /// \brief Mutable construction API used by parser code.

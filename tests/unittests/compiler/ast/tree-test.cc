@@ -15,6 +15,7 @@
 #include "compiler/ast/tree.h"
 
 #include "compiler/ast/generated/node-payload.h"
+#include "zc/core/time.h"
 #include "zc/core/vector.h"
 #include "zc/ztest/test.h"
 
@@ -600,6 +601,76 @@ ZC_TEST("TreeTraversal.SiblingNodesInList") {
   ZC_EXPECT(tree.node(resolved[0]).kind == SyntaxKind::IdentExpr);
   ZC_EXPECT(tree.node(resolved[1]).kind == SyntaxKind::IntLiteral);
   ZC_EXPECT(tree.node(resolved[2]).kind == SyntaxKind::BoolLiteral);
+}
+
+ZC_TEST("TreeBuilder.IndexesFirstSchemaPreorderOfSharedSubtrees") {
+  TreeBuilder builder;
+  const auto child = builder.makeNode(SyntaxKind::ThisExpr, {});
+  const NodeId childNodes[]{child};
+  const auto childList = builder.makeList(zc::arrayPtr(childNodes, 1));
+  NodePayload payload;
+  payload.words[kBlockStmtStmtsFirstWord] = childList.first;
+  payload.words[kBlockStmtStmtsSizeWord] = childList.size;
+  const auto shared = builder.makeNode(SyntaxKind::BlockStmt, {}, payload);
+  const auto following = builder.makeNode(SyntaxKind::ThisExpr, {});
+  const NodeId rootNodes[]{shared, shared, following};
+  const auto rootList = builder.makeList(zc::arrayPtr(rootNodes, 3));
+  payload.words[kBlockStmtStmtsFirstWord] = rootList.first;
+  payload.words[kBlockStmtStmtsSizeWord] = rootList.size;
+  const auto root = builder.makeNode(SyntaxKind::BlockStmt, {}, payload);
+  builder.setRoot(root);
+  const auto tree = builder.finish();
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(tree.schemaPreorder(shared)) == 1);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(tree.schemaPreorder(child)) == 2);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(tree.schemaPreorder(following)) == 5);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(tree.lastSchemaPreorder(shared)) == 3);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(tree.lastSchemaPreorder(child)) == 4);
+  ZC_EXPECT(tree.parentOf(child) == shared);
+  ZC_EXPECT(tree.lastParentOf(child) == shared);
+}
+
+ZC_TEST("TreeBuilder.IndexesLargeMatchTrees") {
+  const auto& clock = zc::systemPreciseMonotonicClock();
+  const auto start = clock.now();
+  constexpr size_t armCount = 16'384;
+  TreeBuilder builder;
+  zc::Vector<NodeId> arms(armCount);
+  zc::Vector<NodeId> patterns(armCount);
+  zc::Vector<NodeId> bodies(armCount);
+  for (size_t index = 0; index < armCount; ++index) {
+    const auto pattern = builder.makeNode(SyntaxKind::IdentifierPattern, {});
+    const auto body = builder.makeNode(SyntaxKind::BlockStmt, {});
+    NodePayload payload;
+    payload.words[kMatchArmStmtPatternWord] = pattern.value;
+    payload.words[kMatchArmStmtBodyWord] = body.value;
+    arms.add(builder.makeNode(SyntaxKind::MatchArmStmt, {}, payload));
+    patterns.add(pattern);
+    bodies.add(body);
+  }
+  const auto armList = builder.makeList(arms.asPtr());
+  NodePayload matchPayload;
+  matchPayload.words[kMatchStmtArmsFirstWord] = armList.first;
+  matchPayload.words[kMatchStmtArmsSizeWord] = armList.size;
+  const auto match = builder.makeNode(SyntaxKind::MatchStmt, {}, matchPayload);
+  NodePayload unsafePayload;
+  unsafePayload.words[kUnsafeBlockExprBodyWord] = match.value;
+  const auto outer = builder.makeNode(SyntaxKind::UnsafeBlockExpr, {}, unsafePayload);
+  builder.setRoot(outer);
+  const auto orphan = builder.makeNode(SyntaxKind::ThisExpr, {});
+  const auto tree = builder.finish();
+  ZC_EXPECT(!tree.parentOf(outer));
+  ZC_EXPECT(!tree.parentOf(orphan));
+  ZC_EXPECT(!tree.enclosingUnsafeBlock(orphan));
+  for (size_t index = 0; index < armCount; ++index) {
+    ZC_ASSERT(tree.isMatchArmPattern(patterns[index]));
+    ZC_ASSERT(!tree.isMatchArmPattern(bodies[index]));
+    ZC_ASSERT(tree.parentOf(patterns[index]) == arms[index]);
+    ZC_ASSERT(tree.parentOf(arms[index]) == match);
+    ZC_ASSERT(tree.enclosingUnsafeBlock(bodies[index]) == outer);
+  }
+  const auto elapsed = clock.now() - start;
+  ZC_LOG(INFO, "Index and lookup duration", elapsed);
+  ZC_EXPECT(elapsed < 1500 * zc::MILLISECONDS, elapsed);
 }
 
 }  // namespace ast
