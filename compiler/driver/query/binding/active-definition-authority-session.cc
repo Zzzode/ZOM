@@ -5,6 +5,7 @@
 
 #include "compiler/driver/query/binding/active-definition-authority-session.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/binder/graph/parsed-module.h"
 #include "compiler/binder/stable/definition/header-producer.h"
 #include "compiler/binder/stable/implementation/header-producer.h"
@@ -112,18 +113,11 @@ zc::Maybe<zc::ArrayPtr<const uint8_t>> unframePayload(zc::StringPtr domain,
 
 template <typename Entry>
 bool canonicalizeAuthorityEntries(zc::Vector<Entry>& entries) {
-  for (size_t index = 1; index < entries.size(); ++index) {
-    auto current = zc::mv(entries[index]);
-    const auto currentBytes = current.key().encodeCanonical();
-    size_t insertion = index;
-    while (insertion != 0 &&
-           compareBytes(currentBytes.asPtr(),
-                        entries[insertion - 1].key().encodeCanonical().asPtr()) < 0) {
-      entries[insertion] = zc::mv(entries[insertion - 1]);
-      --insertion;
-    }
-    entries[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      entries, [](const auto& value) { return value.key().encodeCanonical(); },
+      [](const auto& left, const auto& right) {
+        return compareBytes(left.asPtr(), right.asPtr()) < 0;
+      });
   for (size_t index = 1; index < entries.size(); ++index) {
     if (entries[index - 1].key().encodeCanonical().asPtr() ==
         entries[index].key().encodeCanonical().asPtr()) {
@@ -153,17 +147,11 @@ zc::Maybe<zc::Vector<Entry>> decodeAuthorityEntries(identity::CanonicalDecoder& 
 }
 
 void sortOccurrences(zc::Vector<binder::StableImplementationOccurrenceQueryKey>& values) {
-  for (size_t index = 1; index < values.size(); ++index) {
-    auto value = zc::mv(values[index]);
-    const auto bytes = value.encodeCanonical();
-    size_t insertion = index;
-    while (insertion != 0 &&
-           compareBytes(bytes.asPtr(), values[insertion - 1].encodeCanonical().asPtr()) < 0) {
-      values[insertion] = zc::mv(values[insertion - 1]);
-      --insertion;
-    }
-    values[insertion] = zc::mv(value);
-  }
+  basic::stableSortByKey(
+      values, [](const auto& value) { return value.encodeCanonical(); },
+      [](const auto& left, const auto& right) {
+        return compareBytes(left.asPtr(), right.asPtr()) < 0;
+      });
 }
 
 zc::Maybe<binder::RevisionLocalDefinitionSites> projectDefinitionSites(

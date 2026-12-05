@@ -7,6 +7,7 @@
 
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/ast/generated/node-traverse.h"
+#include "compiler/basic/sort.h"
 #include "compiler/binder/graph/parsed-module.h"
 #include "compiler/binder/stable/definition/header-producer.h"
 #include "compiler/binder/stable/header/verifier.h"
@@ -1242,18 +1243,9 @@ CanonicalSequence<diagnostics::DiagnosticFact> emptyDiagnostics() {
 
 template <typename T>
 void sortFacts(zc::Vector<T>& values) {
-  for (size_t index = 1; index < values.size(); ++index) {
-    auto current = zc::mv(values[index]);
-    const auto currentBytes = StableBindingCodec<T>::encode(current);
-    size_t insertion = index;
-    while (insertion != 0) {
-      const auto previousBytes = StableBindingCodec<T>::encode(values[insertion - 1]);
-      if (previousBytes.asPtr() < currentBytes.asPtr()) { break; }
-      values[insertion] = zc::mv(values[insertion - 1]);
-      --insertion;
-    }
-    values[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      values, [](const auto& value) { return StableBindingCodec<T>::encode(value); },
+      [](const auto& left, const auto& right) { return left.asPtr() < right.asPtr(); });
 }
 
 template <typename T>
@@ -1263,18 +1255,9 @@ zc::Maybe<CanonicalSequence<T>> admitFacts(zc::Vector<T>&& values) {
 }
 
 void sortBodyOwners(zc::Vector<StableOwnerBodyQueryKey>& values) {
-  for (size_t index = 1; index < values.size(); ++index) {
-    auto current = zc::mv(values[index]);
-    const auto currentBytes = current.encodeCanonical();
-    size_t insertion = index;
-    while (insertion != 0) {
-      const auto previousBytes = values[insertion - 1].encodeCanonical();
-      if (previousBytes.asPtr() < currentBytes.asPtr()) { break; }
-      values[insertion] = zc::mv(values[insertion - 1]);
-      --insertion;
-    }
-    values[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      values, [](const auto& value) { return value.encodeCanonical(); },
+      [](const auto& left, const auto& right) { return left.asPtr() < right.asPtr(); });
 }
 
 bool hasRole(const CanonicalSequence<ScopeRole>& roles, ScopeRole role) {

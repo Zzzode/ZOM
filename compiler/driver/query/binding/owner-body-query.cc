@@ -2,6 +2,7 @@
 
 #include "compiler/ast/generated/node-accessors.h"
 #include "compiler/ast/generated/node-schema.h"
+#include "compiler/basic/sort.h"
 #include "compiler/binder/query/binding-query-rejection.h"
 #include "compiler/binder/stable/stable-binding-codec.h"
 #include "compiler/binder/stable/stable-binding-diagnostic-fact.h"
@@ -77,18 +78,11 @@ int compareBytes(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> r
 }
 
 void sortOwners(zc::Vector<binder::StableBodyOwnerKey>& owners) {
-  for (size_t index = 1; index < owners.size(); ++index) {
-    auto current = zc::mv(owners[index]);
-    auto currentBytes = current.encode();
-    size_t insertion = index;
-    while (insertion != 0) {
-      auto previousBytes = owners[insertion - 1].encode();
-      if (compareBytes(currentBytes.asPtr(), previousBytes.asPtr()) >= 0) { break; }
-      owners[insertion] = zc::mv(owners[insertion - 1]);
-      --insertion;
-    }
-    owners[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      owners, [](const auto& value) { return value.encode(); },
+      [](const auto& left, const auto& right) {
+        return compareBytes(left.asPtr(), right.asPtr()) < 0;
+      });
 }
 
 zc::Maybe<DetachedFieldProjection> providerField(const binder::DetachedModuleBodyNode& node,

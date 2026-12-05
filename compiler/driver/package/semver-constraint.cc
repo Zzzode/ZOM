@@ -14,6 +14,7 @@
 
 #include "compiler/driver/package/semver-constraint.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 
 namespace zomlang::compiler::driver::package {
@@ -278,16 +279,9 @@ void addPrereleaseCore(zc::Vector<SemVerCore>& cores, const identity::ResolvedVe
 }
 
 void sortCores(zc::Vector<SemVerCore>& cores) {
-  for (size_t index = 1; index < cores.size(); ++index) {
-    auto current = zc::mv(cores[index]);
-    size_t insertion = index;
-    while (insertion > 0 &&
-           encodeCore(current).asPtr() < encodeCore(cores[insertion - 1]).asPtr()) {
-      cores[insertion] = zc::mv(cores[insertion - 1]);
-      --insertion;
-    }
-    cores[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      cores, [](const auto& value) { return encodeCore(value); },
+      [](const auto& left, const auto& right) { return left.asPtr() < right.asPtr(); });
 }
 
 }  // namespace
@@ -391,13 +385,15 @@ void SemVerInterval::encode(identity::CanonicalEncoder& encoder) const {
   ZC_IF_SOME(value, lowerValue) {
     encoder.encodeSome();
     value.encode(encoder);
+  } else {
+    encoder.encodeNone();
   }
-  else { encoder.encodeNone(); }
   ZC_IF_SOME(value, upperValue) {
     encoder.encodeSome();
     value.encode(encoder);
+  } else {
+    encoder.encodeNone();
   }
-  else { encoder.encodeNone(); }
 }
 
 zc::Array<uint8_t> SemVerInterval::encode() const {

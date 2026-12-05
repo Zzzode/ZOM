@@ -14,19 +14,20 @@
 
 #include "compiler/driver/package/manifest-parser.h"
 
-#include "zc/core/encoding.h"
+#include "compiler/basic/sort.h"
 #include "compiler/driver/package/semver-constraint.h"
+#include "zc/core/encoding.h"
 
 // std:: required - the vendored toml++ API exposes std::string_view and node pointers.
 #include <string_view>
 
-#include "toml++/toml.hpp"
-#include "zc/core/vector.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/identity/canonical/canonical-scalar.h"
-#include "compiler/identity/semantic/semantic-version.h"
 #include "compiler/identity/crypto/sha256.h"
+#include "compiler/identity/semantic/semantic-version.h"
 #include "compiler/identity/text/unicode-normalization.h"
+#include "toml++/toml.hpp"
+#include "zc/core/vector.h"
 
 namespace zomlang::compiler::driver::package {
 namespace {
@@ -712,17 +713,10 @@ zc::Vector<FeatureManifest> parseFeatures(const toml::table& features,
       ZC_IF_SOME(admitted, manifest) { result.add(zc::mv(admitted)); }
     }
   }
-  for (size_t index = 1; index < result.size(); ++index) {
-    auto current = zc::mv(result[index]);
-    size_t insertion = index;
-    while (insertion > 0 && (current.name().size() < result[insertion - 1].name().size() ||
-                             (current.name().size() == result[insertion - 1].name().size() &&
-                              current.name() < result[insertion - 1].name()))) {
-      result[insertion] = zc::mv(result[insertion - 1]);
-      --insertion;
-    }
-    result[insertion] = zc::mv(current);
-  }
+  basic::stableSort(result.asPtr(), [](const auto& left, const auto& right) {
+    return (left.name().size() < right.name().size() ||
+            (left.name().size() == right.name().size() && left.name() < right.name()));
+  });
   return result;
 }
 
@@ -1066,15 +1060,9 @@ DiagnosticProvenance::DiagnosticProvenance(DiagnosticAnchor&& primary,
 
 zc::Maybe<DiagnosticProvenance> DiagnosticProvenance::from(DiagnosticAnchor&& primary,
                                                            zc::Vector<DiagnosticAnchor>&& related) {
-  for (size_t index = 1; index < related.size(); ++index) {
-    auto current = zc::mv(related[index]);
-    size_t insertion = index;
-    while (insertion > 0 && current.encode().asPtr() < related[insertion - 1].encode().asPtr()) {
-      related[insertion] = zc::mv(related[insertion - 1]);
-      --insertion;
-    }
-    related[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      related, [](const auto& value) { return value.encode(); },
+      [](const auto& left, const auto& right) { return left.asPtr() < right.asPtr(); });
   const auto primaryBytes = primary.encode();
   for (size_t index = 0; index < related.size(); ++index) {
     const auto relatedBytes = related[index].encode();

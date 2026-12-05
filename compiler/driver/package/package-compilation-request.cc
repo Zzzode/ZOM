@@ -14,6 +14,7 @@
 
 #include "compiler/driver/package/package-compilation-request.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/driver/package/build-script-plan.h"
 #include "compiler/driver/package/build-script-runtime.h"
 #include "compiler/driver/package/feature-resolver.h"
@@ -23,21 +24,14 @@ namespace zomlang::compiler::driver::package {
 namespace {
 
 void sortTargets(zc::Vector<RequestedTargetSelection>& targets) {
-  for (size_t index = 1; index < targets.size(); ++index) {
-    auto current = zc::mv(targets[index]);
-    identity::CanonicalEncoder currentEncoder;
-    current.encode(currentEncoder);
-    auto currentBytes = currentEncoder.finish();
-    size_t insertion = index;
-    while (insertion != 0) {
-      identity::CanonicalEncoder previousEncoder;
-      targets[insertion - 1].encode(previousEncoder);
-      if (!(currentBytes.asPtr() < previousEncoder.finish().asPtr())) { break; }
-      targets[insertion] = zc::mv(targets[insertion - 1]);
-      --insertion;
-    }
-    targets[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      targets,
+      [](const auto& value) {
+        identity::CanonicalEncoder encoder;
+        value.encode(encoder);
+        return encoder.finish();
+      },
+      [](const auto& left, const auto& right) { return left.asPtr() < right.asPtr(); });
 }
 
 bool hasDuplicateTargets(zc::ArrayPtr<const RequestedTargetSelection> targets) {
@@ -588,17 +582,9 @@ zc::Maybe<zc::Vector<FinalizedCompilationRoot>> VerifiedPackageCompilationReques
       }
     }
   }
-  for (size_t index = 1; index < finalized.size(); ++index) {
-    auto current = zc::mv(finalized[index]);
-    const auto currentKey = current.crateKey().encode();
-    size_t insertion = index;
-    while (insertion != 0 &&
-           currentKey.asPtr() < finalized[insertion - 1].crateKey().encode().asPtr()) {
-      finalized[insertion] = zc::mv(finalized[insertion - 1]);
-      --insertion;
-    }
-    finalized[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      finalized, [](const auto& value) { return value.crateKey().encode(); },
+      [](const auto& left, const auto& right) { return left.asPtr() < right.asPtr(); });
   return finalized;
 }
 

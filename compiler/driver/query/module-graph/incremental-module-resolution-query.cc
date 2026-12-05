@@ -5,6 +5,7 @@
 
 #include "compiler/driver/query/module-graph/incremental-module-resolution-query.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "query-descriptor-inventory.generated.h"
@@ -220,16 +221,11 @@ bool verifierAppendBucket(zc::Vector<identity::ModuleCatalogPathBucketKey>& buck
 }
 
 void verifierSortBuckets(zc::Vector<identity::ModuleCatalogPathBucketKey>& buckets) {
-  for (size_t index = 1; index < buckets.size(); ++index) {
-    auto current = zc::mv(buckets[index]);
-    size_t insertion = index;
-    while (insertion != 0 &&
-           compareBytes(current.encode().asPtr(), buckets[insertion - 1].encode().asPtr()) < 0) {
-      buckets[insertion] = zc::mv(buckets[insertion - 1]);
-      --insertion;
-    }
-    buckets[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      buckets, [](const auto& value) { return value.encode(); },
+      [](const auto& left, const auto& right) {
+        return compareBytes(left.asPtr(), right.asPtr()) < 0;
+      });
 }
 
 zc::Maybe<identity::ModuleResolutionCandidates> verifierCandidates(
@@ -484,16 +480,11 @@ zc::Maybe<CanonicalModuleSearchRoots> CanonicalModuleSearchRoots::fromVerified(
     if (sameCrate(root.crate(), crate)) { roots.add(root.clone()); }
   }
   if (roots.size() == 0 || roots.size() > kMaximumSearchRootsPerCrate) { return zc::none; }
-  for (size_t index = 1; index < roots.size(); ++index) {
-    auto current = zc::mv(roots[index]);
-    size_t insertion = index;
-    while (insertion != 0 && compareBytes(encodeSearchRoot(current).asPtr(),
-                                          encodeSearchRoot(roots[insertion - 1]).asPtr()) < 0) {
-      roots[insertion] = zc::mv(roots[insertion - 1]);
-      --insertion;
-    }
-    roots[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      roots, [](const auto& value) { return encodeSearchRoot(value); },
+      [](const auto& left, const auto& right) {
+        return compareBytes(left.asPtr(), right.asPtr()) < 0;
+      });
   for (size_t index = 1; index < roots.size(); ++index) {
     if (encodeSearchRoot(roots[index - 1]).asPtr() == encodeSearchRoot(roots[index]).asPtr()) {
       return zc::none;

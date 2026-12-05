@@ -14,6 +14,7 @@
 
 #include "compiler/driver/package/manifest-model.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 
 namespace zomlang::compiler::driver::package {
@@ -45,16 +46,9 @@ zc::Array<uint8_t> encodeValue(const Value& value) {
 
 template <typename Value>
 bool sortEncodedUnique(zc::Vector<Value>& values) {
-  for (size_t index = 1; index < values.size(); ++index) {
-    auto current = zc::mv(values[index]);
-    size_t insertion = index;
-    while (insertion > 0 &&
-           encodeValue(current).asPtr() < encodeValue(values[insertion - 1]).asPtr()) {
-      values[insertion] = zc::mv(values[insertion - 1]);
-      --insertion;
-    }
-    values[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      values, [](const auto& value) { return encodeValue(value); },
+      [](const auto& left, const auto& right) { return left.asPtr() < right.asPtr(); });
   for (size_t index = 1; index < values.size(); ++index) {
     if (encodeValue(values[index - 1]).asPtr() == encodeValue(values[index]).asPtr()) {
       return false;
@@ -63,21 +57,10 @@ bool sortEncodedUnique(zc::Vector<Value>& values) {
   return true;
 }
 
-bool encodedLess(const identity::CanonicalWorkspaceRelativePath& left,
-                 const identity::CanonicalWorkspaceRelativePath& right) {
-  return encodePath(left).asPtr() < encodePath(right).asPtr();
-}
-
 void sortMembers(zc::Vector<identity::CanonicalWorkspaceRelativePath>& members) {
-  for (size_t index = 1; index < members.size(); ++index) {
-    auto current = zc::mv(members[index]);
-    size_t insertion = index;
-    while (insertion > 0 && encodedLess(current, members[insertion - 1])) {
-      members[insertion] = zc::mv(members[insertion - 1]);
-      --insertion;
-    }
-    members[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      members, [](const auto& value) { return encodePath(value); },
+      [](const auto& left, const auto& right) { return left.asPtr() < right.asPtr(); });
 }
 
 bool encodedEqual(const identity::CanonicalWorkspaceRelativePath& left,
@@ -411,17 +394,9 @@ zc::Array<uint8_t> CanonicalTargetManifest::encode() const {
 }
 
 bool sortTargetManifests(zc::Vector<TargetManifest>& targets) {
-  for (size_t index = 1; index < targets.size(); ++index) {
-    auto current = zc::mv(targets[index]);
-    size_t insertion = index;
-    while (insertion > 0 &&
-           CanonicalTargetManifest::from(current).encode().asPtr() <
-               CanonicalTargetManifest::from(targets[insertion - 1]).encode().asPtr()) {
-      targets[insertion] = zc::mv(targets[insertion - 1]);
-      --insertion;
-    }
-    targets[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      targets, [](const auto& value) { return CanonicalTargetManifest::from(value).encode(); },
+      [](const auto& left, const auto& right) { return left.asPtr() < right.asPtr(); });
   for (size_t index = 1; index < targets.size(); ++index) {
     if (CanonicalTargetManifest::from(targets[index - 1]).encode().asPtr() ==
         CanonicalTargetManifest::from(targets[index]).encode().asPtr()) {
@@ -703,16 +678,9 @@ FeatureManifest::FeatureManifest(identity::FeatureName&& name,
 
 zc::Maybe<FeatureManifest> FeatureManifest::from(identity::FeatureName&& name,
                                                  zc::Vector<FeatureEdgeRecord>&& edges) {
-  for (size_t index = 1; index < edges.size(); ++index) {
-    auto current = zc::mv(edges[index]);
-    size_t insertion = index;
-    while (insertion > 0 &&
-           current.edge().encode().asPtr() < edges[insertion - 1].edge().encode().asPtr()) {
-      edges[insertion] = zc::mv(edges[insertion - 1]);
-      --insertion;
-    }
-    edges[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      edges, [](const auto& value) { return value.edge().encode(); },
+      [](const auto& left, const auto& right) { return left.asPtr() < right.asPtr(); });
   for (size_t index = 1; index < edges.size(); ++index) {
     if (edges[index - 1].edge().encode().asPtr() == edges[index].edge().encode().asPtr()) {
       return zc::none;

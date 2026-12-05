@@ -14,20 +14,15 @@
 
 #include "compiler/driver/package/build-script-plan.h"
 
+#include "compiler/basic/sort.h"
+
 namespace zomlang::compiler::driver::package {
 namespace {
 
 void sortKeys(zc::Vector<BuildScriptPlanNodeKey>& keys) {
-  for (size_t index = 1; index < keys.size(); ++index) {
-    auto current = zc::mv(keys[index]);
-    const auto currentBytes = current.encode();
-    size_t insertion = index;
-    while (insertion != 0 && currentBytes.asPtr() < keys[insertion - 1].encode().asPtr()) {
-      keys[insertion] = zc::mv(keys[insertion - 1]);
-      --insertion;
-    }
-    keys[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      keys, [](const auto& value) { return value.encode(); },
+      [](const auto& left, const auto& right) { return left.asPtr() < right.asPtr(); });
 }
 
 bool uniqueKeys(zc::ArrayPtr<const BuildScriptPlanNodeKey> keys) {
@@ -38,16 +33,9 @@ bool uniqueKeys(zc::ArrayPtr<const BuildScriptPlanNodeKey> keys) {
 }
 
 void sortNodes(zc::Vector<BuildScriptPlanNode>& nodes) {
-  for (size_t index = 1; index < nodes.size(); ++index) {
-    auto current = zc::mv(nodes[index]);
-    const auto currentBytes = current.key().encode();
-    size_t insertion = index;
-    while (insertion != 0 && currentBytes.asPtr() < nodes[insertion - 1].key().encode().asPtr()) {
-      nodes[insertion] = zc::mv(nodes[insertion - 1]);
-      --insertion;
-    }
-    nodes[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      nodes, [](const auto& value) { return value.key().encode(); },
+      [](const auto& left, const auto& right) { return left.asPtr() < right.asPtr(); });
 }
 
 zc::Maybe<uint32_t> findNode(zc::ArrayPtr<const BuildScriptPlanNode> nodes,

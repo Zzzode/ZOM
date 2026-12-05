@@ -5,6 +5,7 @@
 
 #include "compiler/driver/query/module-graph/module-graph-query.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "query-descriptor-inventory.generated.h"
@@ -47,15 +48,9 @@ bool sameModule(const identity::ModuleKey& left, const identity::ModuleKey& righ
 
 template <typename T, typename Bytes>
 void sortByBytes(zc::Vector<T>& values, Bytes bytes) {
-  for (size_t index = 1; index < values.size(); ++index) {
-    auto current = zc::mv(values[index]);
-    size_t insertion = index;
-    while (insertion != 0 && compareBytes(bytes(current), bytes(values[insertion - 1])) < 0) {
-      values[insertion] = zc::mv(values[insertion - 1]);
-      --insertion;
-    }
-    values[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(values, bytes, [](const auto& left, const auto& right) {
+    return compareBytes(left, right) < 0;
+  });
 }
 
 zc::Array<uint8_t> frame(zc::StringPtr domain, zc::ArrayPtr<const uint8_t> payload) {

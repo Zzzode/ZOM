@@ -14,6 +14,7 @@
 
 #include "compiler/driver/package/dependency-manifest.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 
 namespace zomlang::compiler::driver::package {
@@ -308,16 +309,9 @@ void DependencyRequirement::encode(identity::CanonicalEncoder& encoder) const {
 }
 
 bool sortDependencyRequirements(zc::Vector<DependencyRequirement>& requirements) {
-  for (size_t index = 1; index < requirements.size(); ++index) {
-    auto current = zc::mv(requirements[index]);
-    size_t insertion = index;
-    while (insertion > 0 && current.withoutOrigin().encode().asPtr() <
-                                requirements[insertion - 1].withoutOrigin().encode().asPtr()) {
-      requirements[insertion] = zc::mv(requirements[insertion - 1]);
-      --insertion;
-    }
-    requirements[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      requirements, [](const auto& value) { return value.withoutOrigin().encode(); },
+      [](const auto& left, const auto& right) { return left.asPtr() < right.asPtr(); });
   for (size_t index = 1; index < requirements.size(); ++index) {
     if (requirements[index - 1].withoutOrigin().encode().asPtr() ==
         requirements[index].withoutOrigin().encode().asPtr()) {

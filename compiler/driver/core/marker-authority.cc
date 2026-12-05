@@ -14,6 +14,7 @@
 
 #include "compiler/driver/core/marker-authority.h"
 
+#include "compiler/basic/sort.h"
 #include "zc/core/debug.h"
 
 namespace zomlang::compiler::driver::core {
@@ -68,17 +69,9 @@ zc::Maybe<VerifiedCoreStandardMarkerAuthority> VerifiedCoreStandardMarkerAuthori
     identity::SemanticContextBrand context, identity::ContextFingerprint&& fingerprint,
     zc::Vector<CoreStandardMarkerBinding>&& bindings) {
   if (!context.isValid() || bindings.size() != 4) { return zc::none; }
-  // Insertion sort by role tag: four elements, and the tags are already a closed
-  // set, so this keeps the canonical order without a general sort dependency.
-  for (size_t index = 1; index < bindings.size(); ++index) {
-    auto current = zc::mv(bindings[index]);
-    size_t insertion = index;
-    while (insertion > 0 && roleTag(current.role) < roleTag(bindings[insertion - 1].role)) {
-      bindings[insertion] = zc::mv(bindings[insertion - 1]);
-      --insertion;
-    }
-    bindings[insertion] = zc::mv(current);
-  }
+  basic::stableSort(bindings.asPtr(), [](const auto& left, const auto& right) {
+    return roleTag(left.role) < roleTag(right.role);
+  });
   for (size_t index = 0; index < bindings.size(); ++index) {
     const auto& binding = bindings[index];
     if (!isStandardRole(binding.role) || roleTag(binding.role) != index + 1 ||

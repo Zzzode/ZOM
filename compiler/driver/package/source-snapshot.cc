@@ -14,11 +14,12 @@
 
 #include "compiler/driver/package/source-snapshot.h"
 
-#include "zc/core/exception.h"
+#include "compiler/basic/sort.h"
 #include "compiler/driver/package/archive-reader.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/identity/canonical/canonical-scalar.h"
 #include "compiler/identity/text/unicode-normalization.h"
+#include "zc/core/exception.h"
 
 namespace zomlang::compiler::driver::package {
 namespace {
@@ -277,15 +278,9 @@ WalkEntriesResult admittedEntries(const zc::ReadableDirectory& directory) {
     }
   } catch (const zc::Exception&) { return MaterializationIssue::SourceReadFailed; }
 
-  for (size_t index = 1; index < result.size(); ++index) {
-    auto current = zc::mv(result[index]);
-    size_t insertion = index;
-    while (insertion != 0 && current.canonical < result[insertion - 1].canonical) {
-      result[insertion] = zc::mv(result[insertion - 1]);
-      --insertion;
-    }
-    result[insertion] = zc::mv(current);
-  }
+  basic::stableSort(result.asPtr(), [](const auto& left, const auto& right) {
+    return left.canonical < right.canonical;
+  });
   return zc::mv(result);
 }
 

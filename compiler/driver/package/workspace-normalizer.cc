@@ -14,6 +14,7 @@
 
 #include "compiler/driver/package/workspace-normalizer.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 
 namespace zomlang::compiler::driver::package {
@@ -45,16 +46,9 @@ identity::CanonicalWorkspaceRelativePath memberManifestPath(
 }
 
 void sortInputs(zc::Vector<WorkspaceMemberInput>& inputs) {
-  for (size_t index = 1; index < inputs.size(); ++index) {
-    auto current = zc::mv(inputs[index]);
-    size_t insertion = index;
-    while (insertion > 0 && encodePath(current.packageDirectory()).asPtr() <
-                                encodePath(inputs[insertion - 1].packageDirectory()).asPtr()) {
-      inputs[insertion] = zc::mv(inputs[insertion - 1]);
-      --insertion;
-    }
-    inputs[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      inputs, [](const auto& value) { return encodePath(value.packageDirectory()); },
+      [](const auto& left, const auto& right) { return left.asPtr() < right.asPtr(); });
 }
 
 struct SeenPackage final {

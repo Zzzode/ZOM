@@ -14,6 +14,7 @@
 
 #include "compiler/driver/package/registry-record.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 
 namespace zomlang::compiler::driver::package {
@@ -82,15 +83,8 @@ RegistryTrustConfiguration::RegistryTrustConfiguration(
 
 zc::Maybe<RegistryTrustConfiguration> RegistryTrustConfiguration::from(
     identity::CanonicalUrl&& indexUrl, zc::Vector<RegistryTrustedKey>&& trustedKeys) {
-  for (size_t index = 1; index < trustedKeys.size(); ++index) {
-    auto current = zc::mv(trustedKeys[index]);
-    size_t insertion = index;
-    while (insertion != 0 && idLess(current, trustedKeys[insertion - 1])) {
-      trustedKeys[insertion] = zc::mv(trustedKeys[insertion - 1]);
-      --insertion;
-    }
-    trustedKeys[insertion] = zc::mv(current);
-  }
+  basic::stableSort(trustedKeys.asPtr(),
+                    [](const auto& left, const auto& right) { return idLess(left, right); });
   for (size_t index = 1; index < trustedKeys.size(); ++index) {
     if (trustedKeys[index - 1].id().digest() == trustedKeys[index].id().digest()) {
       return zc::none;
