@@ -151,6 +151,49 @@ ZC_TEST("DiagnosticMaterializer resolves the complete batch before publication")
   ZC_EXPECT(resolved[0].related().size() == 2);
 }
 
+ZC_TEST("DiagnosticMaterializer orders primary source ranges and preserves exact ties") {
+  struct Site final {
+    DiagID code;
+    DiagnosticSourceRange range;
+  };
+  const Site expected[] = {
+      {DiagID::ExpressionExpected, {1, 10, true}},
+      {DiagID::AsteriskSlashExpected, {2, 3, false}},
+      {DiagID::InvalidCharacter, {2, 3, true}},
+      {DiagID::ThisCharCannotBeEscapedInARegularExpression, {2, 3, true}},
+      {DiagID::UnterminatedString, {2, 5, true}},
+      {DiagID::UnexpectedEndOfText, {9, 9, false}},
+  };
+  const uint32_t inputOrder[] = {5, 4, 2, 1, 3, 0};
+  auto source = tests::test_identity_detail::source();
+  zc::Vector<DiagnosticFact> facts;
+  zc::Vector<SourceDiagnosticProvenanceEntry> entries;
+  for (uint32_t ordinal = 0; ordinal < zc::size(inputOrder); ++ordinal) {
+    const auto& site = expected[inputOrder[ordinal]];
+    auto occurrence = ZC_REQUIRE_NONNULL(DiagnosticOccurrenceKey::from(
+        source.clone(), SourceDiagnosticPhase::Lex, SourceDiagnosticEmitter::Lexer, ordinal));
+    auto primaryPath = path(0);
+    primaryPath[0] = ordinal;
+    auto primary = ZC_REQUIRE_NONNULL(
+        DiagnosticProvenanceKey::from(source.clone(), SourceDiagnosticPhase::Lex,
+                                      SourceDiagnosticEmitter::Lexer, zc::mv(primaryPath)));
+    entries.add(SourceDiagnosticProvenanceEntry{primary.clone(), site.range});
+    facts.add(ZC_REQUIRE_NONNULL(
+        DiagnosticFact::from(zc::mv(occurrence), site.code, {}, zc::mv(primary), {})));
+  }
+  auto provenance = ZC_REQUIRE_NONNULL(SourceDiagnosticProvenanceMap::from(zc::mv(entries), 10));
+  SourceDiagnosticProvenanceResolver resolver(source, provenance);
+
+  auto materialized = materializeDiagnosticFacts(facts.asPtr(), resolver);
+  ZC_REQUIRE(materialized.is<ResolvedDiagnosticBatch>());
+  const auto resolved = materialized.get<ResolvedDiagnosticBatch>().diagnostics();
+  ZC_REQUIRE(resolved.size() == zc::size(expected));
+  for (size_t index = 0; index < resolved.size(); ++index) {
+    ZC_EXPECT(resolved[index].code() == expected[index].code);
+    ZC_EXPECT(resolved[index].primary().range() == expected[index].range);
+  }
+}
+
 ZC_TEST("DiagnosticMaterializer reports missing and foreign provenance without emission") {
   zc::Vector<SourceDiagnosticProvenanceEntry> onlyPrimary;
   onlyPrimary.add(SourceDiagnosticProvenanceEntry{key(0), DiagnosticSourceRange{1, 1, false}});
