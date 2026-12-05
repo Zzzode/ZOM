@@ -7,7 +7,9 @@
 
 #include <climits>
 
+#include "compiler/basic/sort.h"
 #include "compiler/diagnostics/core/diagnostic-info.h"
+#include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/identity/key/source-key.h"
 #include "zc/core/debug.h"
 
@@ -30,6 +32,44 @@ DiagnosticMaterializationFailure failureForKey(const DiagnosticProvenanceKey& ke
                                                const DiagnosticProvenanceResolver& resolver) {
   return resolver.owns(key) ? DiagnosticMaterializationFailure::MissingProvenance
                             : DiagnosticMaterializationFailure::ForeignSource;
+}
+
+struct DiagnosticPresentationKey final {
+  DiagnosticFactOrigin origin;
+  zc::Array<uint8_t> identityBytes;
+  zc::Array<uint8_t> crateBytes;
+  DiagnosticSourceRange range;
+};
+
+DiagnosticPresentationKey presentationKey(const ResolvedDiagnostic& diagnostic) {
+  const auto& primary = diagnostic.primary();
+  const auto origin = primary.origin();
+  if (origin == DiagnosticFactOrigin::Document) {
+    return {origin, zc::heapArray<uint8_t>(primary.documentIdentityBytes()), {}, primary.range()};
+  }
+
+  const auto& source = primary.source();
+  identity::CanonicalEncoder encoder;
+  source.origin().encode(encoder);
+  return {origin, encoder.finish(), source.crate().encode(), primary.range()};
+}
+
+bool presentationLess(const DiagnosticPresentationKey& left,
+                      const DiagnosticPresentationKey& right) {
+  if (left.origin != right.origin) { return left.origin < right.origin; }
+  if (left.identityBytes.asPtr() != right.identityBytes.asPtr()) {
+    return left.identityBytes.asPtr() < right.identityBytes.asPtr();
+  }
+  if (left.crateBytes.asPtr() != right.crateBytes.asPtr()) {
+    return left.crateBytes.asPtr() < right.crateBytes.asPtr();
+  }
+  if (left.range.byteStart != right.range.byteStart) {
+    return left.range.byteStart < right.range.byteStart;
+  }
+  if (left.range.byteEnd != right.range.byteEnd) {
+    return left.range.byteEnd < right.range.byteEnd;
+  }
+  return left.range.isTokenRange < right.range.isTokenRange;
 }
 
 }  // namespace
@@ -278,6 +318,8 @@ DiagnosticMaterializationResult materializeDiagnosticFacts(
     diagnostics.add(ResolvedDiagnostic(fact.code(), zc::mv(primaryLocation),
                                        cloneStrings(fact.arguments()), related.releaseAsArray()));
   }
+  // Present diagnostics by source coordinates and retain fact order at identical locations.
+  basic::stableSortByKey(diagnostics, presentationKey, presentationLess);
   return ResolvedDiagnosticBatch(zc::heap<ResolvedDiagnosticBatch::Impl>(zc::mv(diagnostics)));
 }
 
