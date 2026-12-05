@@ -62,6 +62,7 @@ enum class PublicationFaultPoint : uint8_t {
   FinalManifestDirectorySync = 0x0a,
   JournalChainRemove = 0x0b,
   JournalChainSync = 0x0c,
+  ExecutableFileSync = 0x0d,
 };
 
 class PublicationCheckpointObserver {

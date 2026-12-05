@@ -103,7 +103,7 @@ ZOM is a modern systems programming language.
 | `compiler/hir/` | Checked-module assembly and semantic HIR |
 | `compiler/mir/` | Evidence-bound Built MIR |
 | `compiler/ir/` | Shared IR identity, failure algebra, diagnostics, and target registry |
-| `runtime/` | Language runtime and panic/concurrency primitives |
+| `runtime/` | Pure C ABI static archive, process entry, panic, trivial drop, and native task primitives |
 | `tests/` | ztest unit tests and LLVM lit conformance runners |
 | `docs/spec/` | Normative language specification and grammar artifacts |
 | `docs/rfc/` | Reviewable compiler and language design decisions |
@@ -135,6 +135,12 @@ cmake --build --preset sanitizer
 cmake --preset debug
 cmake --build --preset debug
 ```
+
+The optional LLVM build uses `cmake --preset llvm` and
+`cmake --build --preset llvm` with `LLVM_DIR` pointing to the pinned LLVM
+22.1.8 CMake package. Run the backend and installed runtime gates with
+`ctest --test-dir build-llvm -L llvm --output-on-failure`. The default
+sanitizer preset covers the compiler without the LLVM dependency.
 
 #### Run Tests
 
@@ -196,10 +202,10 @@ flowchart TD
     BE --> CM
     CM --> H[Verified semantic HIR]
     H --> M[Verified Built MIR]
-    M -. minimal slice .-> R[Target LIR]
-    R -. minimal slice .-> LLVM[LLVM IR + native object]
-    LLVM -. Linux x86-64 slice .-> LINK[Verified linked executable]
-    LINK -. host-compatible slice .-> RUN[Executed by zomc run]
+    M --> R[Structurally verified target LIR]
+    R --> LLVM[Verified LLVM IR and ELF or Mach-O object]
+    LLVM --> LINK[Link with the platform entry and C runtime archive]
+    LINK --> RUN[Inspect, publish, and execute on a compatible host]
     L --> DF[Typed diagnostic facts]
     P --> DF
     B --> DF
@@ -232,23 +238,19 @@ and must be handled with principle #4 (delete or implement, no drift):
    Store/ClosureCapture outlives, Contained point-set containment, and
    DirectInput borrow correspondence checks remain deferred. Production
    ownership-result publication remains gated on RFC 0007.
-3. **RFC 0010 / 0021 backend is a minimal verified slice, not general.**
-   Semantic HIR, evidence-bound Built MIR, target-aware LIR (`compiler/lir/`),
-   and an LLVM translator (`compiler/backend/llvm/`, behind
-   `ZOM_ENABLE_LLVM_BACKEND`) all exist: a scalar module-initializer lowers
-   MIR -> LIR -> verified LLVM IR (mandatory `verifyModule`) -> a native ELF
-   object (RFC 0021 ObjectEmission via `addPassesToEmitFile`). `zomc compile
-   --emit=binary` drives that object path. Still absent: production selection of
-   the already-tested multi-block/multi-function lowering shapes, general MIR ->
-   LIR legalization, and full ABI lowering.
-4. **RFC 0043 linking and execution are a minimal host slice, not general.**
-   D1 recoverable publication, bounded ELF64/Mach-O64 inspection, the consuming
-   `linkAndPublish` chain, and `zomc run` are implemented. The runnable production
-   path is currently Linux x86-64 only, uses the bundled `_start` runtime entry,
-   invokes the verified host `ld`, and accepts the scalar module-initializer
-   backend shape. macOS execution, AArch64 runtime entry objects, cross-target
-   execution rejection through the CLI, general entry-point semantics, and
-   multi-function production driver selection remain open.
+3. **RFC 0010 / 0021 backend covers an admitted C ABI subset.**
+   LLVM 22.1.8 uses the verified triple, CPU, features and data layout for
+   PIC object emission on x86-64 and AArch64. It promotes eligible slots to
+   SSA at all levels and verifies the module before and after optimization.
+   LIR declares fixed runtime and C symbols. General MIR legalization,
+   unrestricted source FFI, and the complete target ABI remain open.
+4. **RFC 0043 links and executes on a matching host.**
+   The CLI discovers the host toolchain, links the installed or build-tree
+   C runtime assets, inspects the produced ELF or Mach-O image, and publishes
+   it using the recoverable manifest-last transaction. Linux uses freestanding
+   entry assembly for x86-64 and AArch64. macOS uses the hosted entry, Apple ld
+   and libSystem. Cross-target object emission is available through
+   `zomc compile --emit=binary`. General entry-point semantics remain open.
 5. **RFC 0006 is partial.** Source contracts and target selection are present,
    but real drop cleanup, general calls, multi-residual lowering,
    target/runtime capability integration, native emission, and FFI conformance

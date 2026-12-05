@@ -246,8 +246,8 @@ criterion is executable:
 | Assertion class | Examples | Disposition |
 |---|---|---|
 | Runtime call path | `ir::linkAndPublish(`, `runNativeExecutable()`, run compatibility and subprocess call text in `zomc.cc` | Replace with executed evidence: `native-run-cli`, `native-execution-cli`, and a required new negative test for cross-target run rejection |
-| CMake build wiring | `ZOM_RUNTIME_ENTRY_OBJECT`, `ZOM_HOST_LINKER`, `zom-runtime-entry`, `add_library(zom-runtime-entry OBJECT ...)` | Keep as explicitly labeled build-definition tripwires until a CMake-target/link-graph check exists; they are build-graph claims no native unit currently proves |
-| Runtime entry assembly | `.globl _start`, `call zom.module_init`, direct syscall in `entry-linux-x86_64.S` | Keep as a labeled tripwire until an entry-symbol/executable-inspection assertion covers the symbol content (the inspector currently checks for the symbol, not the asm body) |
+| CMake build wiring | `zom-runtime-assets`, relative runtime asset discovery and installation | Keep build-definition tripwires alongside the native installed-consumer test |
+| Runtime entry assembly | `_start` and `main` platform entry objects, `zom.module_init`, and `__zom_runtime_exit` | Keep the build-definition tripwires alongside executable inspection and native exit tests |
 | Banned includes / identifiers / domains | internal headers (`invoke-linker-internal.h` and peers), alternate MIR domains, versioned markers | Retain as negative tripwires until a real C++ boundary (restricted link target or private-header visibility) makes the inclusion fail to compile/link; they are the only guard on some internal surfaces today |
 | Descriptor inventory consistency | on-disk schema vs generated inventory | Retain; it cross-checks the native compile-fail fixtures and generated bindings, not a runtime claim |
 

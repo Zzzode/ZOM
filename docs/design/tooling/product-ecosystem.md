@@ -182,7 +182,7 @@ Best-practice choices for ZOM:
   `tools/gdb`/`tools/lldb` scripts follow this shape for compiler internals and
   are to be repointed at ZOM *program* types once native output exists.
 - **Sequencing**: the native-output prerequisite (object emission + linking)
-  now exists for the admitted Linux x86-64 slice; debug-info generation and
+  now exists for the admitted native slice on a matching host; debug-info generation and
   DAP remain future work (RFC 0045 is accepted but unimplemented).
 
 ## Governance follow-ups

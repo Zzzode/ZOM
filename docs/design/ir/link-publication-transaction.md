@@ -1,24 +1,15 @@
 # Link Publication Transaction and Capability Shapes (RFC 0043 refinement)
 
-Status: LANDED on the Linux x86-64 slice
-  - Landed: D2 (VerifiedSysroot); the D3 / D3b input-open, exec-by-descriptor,
-    and transaction-root snapshot foundation; D4 (transaction-owned output
-    candidate); D1 (manifest-last recoverable publication transaction); and
-    D5 (`linkAndPublish` with bounded ELF64/Mach-O64 inspection).
-  - The production path compiles, links, inspects, publishes, and executes the
-    admitted Linux x86-64 binary through `zomc run` and `zomc build`.
-  - Remaining work is target breadth (AArch64 entry objects, Mach-O execution,
-    general entry-point selection), not the D1-D5 contract.
-Owner: ir-backend
-Feeds: RFC 0043 "Platform Link And Executable Publication"
+Status: D1 through D5 are implemented. The CLI resolves a verified toolchain,
+stages runtime assets in the transaction root, and links ELF or Mach-O
+executables on a matching host. Linux commits each destination with
+`renameat2(RENAME_NOREPLACE)`. macOS uses the directory-relative
+`renameatx_np(RENAME_EXCL)`. Both use the durable manifest as the commit
+marker. General entry-point selection remains open.
 
-> D1 through D5 are landed on the admitted Linux x86-64 slice. The contract
-> text below is retained as the design record; the 2026-08-29 rejection of the
-> first D1 draft is decision history (the seven blockers were fixed in the
-> revised design before landing), not a current status. The "Implementation
-> order" section marks the landing state of each step. Per
-> `docs/design/ir/README.md` authority order, RFC 0043 and its tracker remain
-> the normative home; this note explains the landed transaction design.
+Owner: ir-backend
+
+Governing decision: [RFC 0043](../../rfc/0043-platform-link-and-executable-publication.md).
 
 ## Problem
 
@@ -113,11 +104,11 @@ tampering.
   executable digest and byte count match the on-disk executable AND its
   `LinkPlanId` matches. A bare `app` with no valid manifest is never a published
   artifact.
-- **INV-2 Commit order.** Durably commit journal stage `Started` → stage the
-  manifest temp and fsync it → exclusive `renameat2(RENAME_NOREPLACE)` the
-  executable → fsync the directory → durably commit `ExecCommitted` → exclusive
-  `renameat2(RENAME_NOREPLACE)` the manifest (the commit point) → fsync the
-  directory → durably commit `ManifestCommitted`. The manifest is never visible
+- **INV-2 Commit order.** Commit journal stage `Started` durably. Stage and
+  sync the temporary manifest. Rename the executable exclusively and sync
+  its directory before committing `ExecCommitted`. Rename the manifest
+  exclusively to reach the commit point. Sync the directory and commit
+  `ManifestCommitted` durably. The manifest is never visible
   before the executable, and a rename+dir-fsync is a compound step whose
   durability is recorded by the following journal-stage commit (see "D1 operation
   shape" for the full algorithm).
@@ -166,7 +157,7 @@ tampering.
       when the journal proves this transaction created it AND the final path still
       resolves to that same stable file identity.
     - Cleanup never performs a path check followed by a separate unlink. It
-      atomically moves the public entry with `RENAME_NOREPLACE` into the
+      atomically moves the public entry with an exclusive rename into the
       transaction root under a closed quarantine name, then checks the claimed
       inode against the journalled identity. An owned inode is removed only as
       part of root cleanup. A mismatching competitor is restored with another
@@ -277,7 +268,7 @@ the transaction's persistent owner proof and is established as D1's FIRST durabl
 action, before any final-directory manifest temporary exists (blocker 3). Its
 stage is a closed enum; the transaction advances it only by writing a fresh
 **immutable per-stage record** and atomically installing it under a distinct
-stage-named path with `RENAME_NOREPLACE`, never by mutating or overwriting a
+stage-named path through an exclusive rename, never by mutating or overwriting a
 prior record (blocker 3 — a single-path replace has no identity-conditional
 atomicity, so a competitor swapped between two stage commits would be clobbered):
 
@@ -298,7 +289,7 @@ JournalStage =
 
 Each stage is a separate immutable record file `journal.<token>.<stage>` (an
 owner-token-derived name), created `PRIVATE` + exclusive `O_NOFOLLOW`, then
-`fsync(file)` → `renameat2(RENAME_NOREPLACE)` into place → `fsync(journal-dir)`.
+Sync the file, rename it into place exclusively, and sync its journal directory.
 Only after that directory fsync returns is a stage "durably committed." No stage
 record is ever overwritten. Each record uses a domain-separated canonical codec
 with an explicit version and a checksum, and records the fields listed for its
@@ -337,13 +328,15 @@ performs:
    Durably commit `ManifestStaged` recording the manifest temp's exact
    identity/digest and this commit-point output identity/digest/size.
 5. **Immediately before the executable rename**, after the `ManifestStaged`
-   journal-dir fsync has returned, do a final lightweight full re-check from the
-   candidate's held handle and the manifest temp's held handle: the output
+   journal-dir fsync has returned, synchronize the executable through its held
+   handle (`fsync` on Linux or `F_FULLFSYNC` on macOS). An error goes through
+   pre-rename cleanup. Re-check the candidate and manifest temporary from their
+   held handles. The output
    identity/digest/size and the manifest temp identity/digest MUST still equal the
    values recorded in `ManifestStaged`. If anything differs, ABORT (discard root +
    journal chain; nothing on the final path touched) — D1 never renames bytes that
    drifted from what the journal committed. Only on an exact match, rename
-   `<root>/output-candidate` → `app` with an exclusive `renameat2(RENAME_NOREPLACE)`
+   `<root>/output-candidate` to `app` with an exclusive rename
    (a platform without an exclusive no-replace rename fails closed) so a competitor
    that created `app` after step 1 is never clobbered; `fsync` the final directory;
    durably commit `ExecCommitted`.
@@ -360,7 +353,7 @@ performs:
    Some(ExecutablePublication rejection), obligation })` carrying the journal
    stage + identity — never a plain `Rejected` — and `app` is handled only by the
    journal + exact-identity recovery rules. Only on an exact match, rename the
-   manifest temp → `app.zom-artifact` using `renameat2(RENAME_NOREPLACE)` (**the
+   temporary manifest to `app.zom-artifact` using an exclusive rename (**the
    commit point**); `fsync` the final directory; durably commit `ManifestCommitted`.
 7. Cleanup, in this order: discard any residual manifest temp, then discard the
    snapshot root via the candidate; ONLY after both succeed, delete the journal
@@ -448,41 +441,39 @@ Shape (landed):
 
 ### D3. Stable input and executable handles
 
-**Decision:** the bytes hashed, the bytes the linker reads, and the program
-`exec`'d are the same kernel object, established by a stable open handle, not by
-re-opening a pathname. Every link input (driver, CRT objects, default
-libraries, object records, runtime records) is opened once, digest-verified
-against the plan, and consumed through that same handle.
+The linker consumes digest-verified snapshots. The compiler reads each source
+input, checks its recorded size and SHA-256 digest, and writes it under an
+exclusive name in the private `.zomlink-<token>` directory. It reopens each
+snapshot and verifies the size and digest again. Linker arguments name those
+snapshots. An input mismatch yields `InputRevisionMismatch` under
+`LinkerInvocation`.
 
-- The driver is executed with `execveat(fd, "", ..., AT_EMPTY_PATH)` on a
-  handle opened `O_PATH`/`O_CLOEXEC`, matching the existing precedent in
-  `compiler/driver/package/linux-native-sandbox-platform.cc:672`. A platform
-  with no equivalent stable-exec primitive fails closed; it never falls back to
-  a pathname re-open.
-- This requires a small `zc` primitive: open a file as a stable handle and
-  `execveat` it. It belongs in `zc` as a generic mechanism (like the
-  child-process primitive), with the linker policy staying in the driver layer.
-- Every non-driver input is opened once and re-hashed against its
-  `LinkInputRecord` digest before the spawn; a mismatch is
-  `InputRevisionMismatch` under `LinkerInvocation`.
-- **How the verified bytes reach the linker (landed choice).**
-  Re-hashing an open handle is not enough: if the final argv still passes the
-  original pathname, the TOCTOU is intact because the linker re-opens by name.
-  D3b resolves this by **copying the verified bytes into the transaction's own
-  immutable input directory** (the `.zomlink-<token>/` snapshot root that D4
-  reuses as the unified transaction root) and passing those snapshot paths as the
-  input argv tokens, so the linker reads the exact bytes the plan proved and no
-  source pathname is re-opened. The **driver** itself is executed directly by its
-  snapshot descriptor with `execveat(fd, "", ..., AT_EMPTY_PATH)` (above), so even
-  the driver is never re-opened by name. The alternative of inheriting each input
-  FD and passing `/proc/self/fd/N` was rejected for the Linux-first slice: the
-  transaction-owned immutable copy is the single mechanism that also gives D4 its
-  output-candidate parent, keeping one transaction root instead of two rails. A
-  platform with no equivalent immutable-input or stable-exec mechanism does not
-  silently fail closed while docs claim support: the RFC 0043 support matrix is
-  updated so the doc and the implementation agree on which targets are supported.
-  (The initial slice targets Linux; macOS support in the matrix is only claimed
-  once its stable-handle path is implemented.)
+The driver runs from the read-only snapshot descriptor in an empty environment.
+Linux invokes `execveat(AT_EMPTY_PATH)` on that descriptor. Darwin clones the
+open image with `fclonefileat` into an owner-only directory under `/private/tmp`,
+executes the clone, and removes it after the subprocess ends. The clone requires
+a clone-capable filesystem on the same volume as the snapshot. A Darwin driver
+that needs executable-relative libraries must be loadable from this private
+location through its system or toolchain runpaths. A clone or spawn error fails
+closed. The caller-supplied driver pathname provides `argv[0]`.
+
+The transaction ID comes from Linux `getrandom` or Darwin `arc4random_buf`.
+Both platforms use a 16-byte ID and exclusive creation of the snapshot
+transaction directory. Cleanup moves an entry without replacement through
+held directory descriptors before checking its identity and deleting it.
+
+GNU-style ELF linking uses `-static` for a freestanding closure with no default
+libraries. The current runtime entry on Linux has no dynamic loader, and
+this mode lets the linker resolve addresses in position-independent inputs
+whose static data may contain code pointers. ELF closures with default
+libraries select `-pie`. The Linux CLI supplies a freestanding closure.
+
+Apple-style Mach-O linking uses `-pie`, `-arch`, `-platform_version macos 11.0
+11.0`, and `-Z`. It projects the plan's logical entry to the raw Mach-O spelling
+(`main` becomes `_main`). The CLI supplies the SDK's verified `libSystem.tbd`
+record. The snapshot filename preserves `.tbd` so the driver recognizes the
+text-based library interface. The executable inspector accepts native system
+imports and requires every named runtime symbol to be defined.
 
 ### D4. Fresh transaction-owned output candidate
 
@@ -513,9 +504,7 @@ exact `(dev, ino)` matches the held read-only handle's. Because a regular file
 with matching identity can still be a hardlink to an inode reachable from an
 external path (which could rewrite the same bytes in place), D4 additionally
 requires the handle's `st_nlink == 1` — the transaction is the sole link to the
-inode; otherwise it fails closed. (A future variant may instead copy the linker
-result into an exclusive transaction-owned file and take the copy as the
-candidate, but the Linux-first slice takes the single-link requirement.) D4 then
+inode. A different link count rejects the candidate. D4 then
 computes the output's `digest`, `size`, and exact file identity from that same
 handle. A symlink, a directory, an empty file, a multiply-linked inode, or a
 failure to capture the exact identity each fails closed. The output identity is a
@@ -732,7 +721,8 @@ RFC 0043 records the outcome type.
    directory. These are structural invariants only; format/architecture/symbol
    checks are D5.
 3. **[landed]** `linkExecutable` opens and re-verifies all input handles and
-   `execveat`s the driver handle (D3b), writes the transaction-root output
+   executes the driver image sourced from the held descriptor (D3b), writes the
+   transaction-root output
    candidate, and returns the candidate (D4).
 4. **[landed]** Publication transaction with manifest-last commit + owner-safe
    quarantine (D1). `publishLinkedOutput` implements the full journal-staged
@@ -740,11 +730,10 @@ RFC 0043 records the outcome type.
    `publishLinkedOutput(Moved<LinkedOutputCandidate>, Moved<ExecutableArtifactManifest>)
    -> PublicationOutcome` (`Published` /
    `RecoveryRequired(LinkRecoveryRequired)` / `Rejected`), the ordered
-   journal-staged commit (pre-checks → `Started` → stage manifest temp →
-   `ManifestStaged` with a commit-point re-derivation → pre-rename re-check →
-   executable `renameat2(RENAME_NOREPLACE)` → `ExecCommitted` → pre-commit re-check
-   of both `app` and the manifest temp → manifest `renameat2(RENAME_NOREPLACE)`
-   (commit point) → `ManifestCommitted` → cleanup with the journal chain released
+   journal-staged commit (prechecks, `Started`, manifest staging and
+   `ManifestStaged`, executable recheck and exclusive rename,
+   `ExecCommitted`, pre-commit recheck of both files, exclusive manifest
+   rename at the commit point, `ManifestCommitted`, and cleanup with the journal chain released
    last), and the total-function crash matrix keyed by the highest durable
    `JournalStage` + actual final entries. Immediately before each final rename D1
    re-derives the output `digest`/`size`/`dev`/`ino`/`st_nlink == 1` from the
@@ -759,9 +748,10 @@ RFC 0043 records the outcome type.
    runtime symbols, rejects unresolved runtime references and malformed symbol
    names, and bisects format/bitness mismatch (InvalidAbi) from structural
    corruption (InvalidFact). `linkAndPublish` consumes the plan
-   through D3/D4, inspection, manifest verification, and D1. Linux ELF success,
-   malformed image, machine mismatch, missing runtime symbol, and pure Mach-O
-   fixtures are covered.
+   through D3/D4, inspection, manifest verification, and D1. The native driver
+   fixtures cover publication success, malformed images, machine mismatch, and
+   missing runtime symbols. A verified-plan fixture covers Mach-O arguments for
+   x86-64 and AArch64 and ELF freestanding arguments.
 
 Each pending step lands as its own commit with a regression test that is red
 before and green after, and is reviewed before the next. `LinkAndPublishRejection`

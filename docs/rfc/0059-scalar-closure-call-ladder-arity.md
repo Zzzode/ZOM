@@ -92,7 +92,7 @@ value crosses the cap.
   function type from the carriers rather than a hard-coded prototype.
 - The SysV x86-64 calling convention passes the first six integer arguments in
   registers. A modest scalar bound stays register-resident, and the bundled
-  `runtime/entry-linux-x86_64.S` bootstrap imposes no argument-count assumption
+  `runtime/entry-linux.S` bootstrap imposes no argument-count assumption
   because closures lower to ordinary platform functions.
 
 The precedent for a coordinated cap raise already exists in the multi-argument

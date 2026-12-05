@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""RFC 0021 O5: `zomc compile --emit=binary -o x.o` writes a native ELF object.
+"""RFC 0021 O5: `zomc compile --emit=binary -o x.o` writes a native relocatable object.
 
 Run only when the LLVM backend is built. Compiles each requested package bin,
-then asserts the requested output path holds a non-empty ELF relocatable object
-(magic 0x7f 'E' 'L' 'F'). Every `--case manifest::package::bin` triple exercises
+then asserts the requested path holds an object in the host format. Every `--case manifest::package::bin` triple exercises
 a distinct MIR -> LIR lowering slice:
 
 - the scalar module-initializer (RFC 0021 KR2.4), and
@@ -17,7 +16,7 @@ change cannot silently start emitting an object for a shape outside a lowering
 slice.
 
 Every `--string-case manifest::package::bin::expected` triple additionally
-verifies the emitted object's `.rodata` section contains the expected UTF-8
+verifies the emitted object's read-only data contains the expected UTF-8
 bytes (followed by a NUL terminator).  This pins the string-literal-return slice
 end to end: the compiler must copy the canonical bytes into a global constant,
 not merely produce a page-aligned pointer whose low bits happen to match an exit
@@ -25,8 +24,7 @@ code.
 
 Cases run concurrently in a thread pool (`--jobs` workers, defaulting to
 `min(8, cpu count)`): every case owns a temporary directory and a copied
-environment, and zomc's only shared write is the PID-keyed run root, so no case
-shares state with another. All case failures are collected and raised together
+environment. All case failures are collected and raised together
 as one aggregated error instead of aborting at the first failure.
 """
 
@@ -34,7 +32,7 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
+import sys
 import subprocess
 import tempfile
 from collections.abc import Callable
@@ -42,14 +40,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import partial
 from pathlib import Path
 
-ELF_MAGIC = b"\x7fELF"
-
-# Matches the hex-byte column of `objdump -s` output, e.g.
-# " 0000 68656c6c 6f00                        hello."
-# GNU objdump >= 2.47 groups hex bytes in 4-byte (8 hex digit) words; older
-# versions used 2-byte (4 hex digit) groups. Accept any run of 2+ hex digits
-# per group so both formats parse.
-_OBJDUMP_HEX = re.compile(r"^\s*[0-9a-f]+\s+((?:[0-9a-f]{2,}\s+)+)")
+HOST_MAGIC = b"\xcf\xfa\xed\xfe" if sys.platform == "darwin" else b"\x7fELF"
+READ_ONLY_SECTION = "__TEXT,__const" if sys.platform == "darwin" else ".rodata"
 
 
 def emit_case(zomc: str, manifest: str, package: str, binary: str) -> None:
@@ -88,8 +80,8 @@ def emit_case(zomc: str, manifest: str, package: str, binary: str) -> None:
         data = output.read_bytes()
         if len(data) == 0:
             raise RuntimeError(f"object emission for {package} wrote an empty file")
-        if data[:4] != ELF_MAGIC:
-            raise RuntimeError(f"emitted object for {package} is not ELF: first bytes {data[:4]!r}")
+        if data[:4] != HOST_MAGIC:
+            raise RuntimeError(f"emitted object for {package} has the wrong object format: first bytes {data[:4]!r}")
 
 
 def deterministic_case(zomc: str, manifest: str, package: str, binary: str) -> None:
@@ -136,12 +128,14 @@ def deterministic_case(zomc: str, manifest: str, package: str, binary: str) -> N
             emitted.append(output.read_bytes())
     if emitted[0] != emitted[1]:
         raise RuntimeError(f"object bytes for {package} differ across two emissions")
-    if len(emitted[0]) == 0 or emitted[0][:4] != ELF_MAGIC:
-        raise RuntimeError(f"deterministic object for {package} is empty or not ELF")
+    if len(emitted[0]) == 0 or emitted[0][:4] != HOST_MAGIC:
+        raise RuntimeError(f"deterministic object for {package} is empty or has the wrong object format")
 
 
-def string_case(zomc: str, manifest: str, package: str, binary: str, expected: str) -> None:
-    """Emit an object and assert its .rodata contains the expected UTF-8 + NUL."""
+def string_case(
+    zomc: str, objcopy: str, manifest: str, package: str, binary: str, expected: str
+) -> None:
+    """Emit an object and read the expected UTF-8 string from its data section."""
     resolved_manifest = str(Path(manifest).resolve(strict=True))
     with tempfile.TemporaryDirectory(prefix="zom-object-emission-str-") as temporary:
         work_directory = Path(temporary)
@@ -175,12 +169,10 @@ def string_case(zomc: str, manifest: str, package: str, binary: str, expected: s
         if not output.exists():
             raise RuntimeError(f"object emission for {package} reported success but wrote no file")
 
-        # Dump .rodata and parse the hex bytes.  objdump -s prints up to 16
-        # bytes per line in four space-separated groups; the ASCII column is
-        # unreliable for verification (non-printable bytes show as '.'), so we
-        # compare against the decoded hex payload instead.
+        section = work_directory / "section.bin"
         dump = subprocess.run(
-            ["objdump", "-s", "-j", ".rodata", str(output)],
+            [objcopy, "--dump-section", f"{READ_ONLY_SECTION}={section}",
+             str(output), str(work_directory / "copy.o")],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -188,18 +180,14 @@ def string_case(zomc: str, manifest: str, package: str, binary: str, expected: s
         )
         if dump.returncode != 0:
             raise RuntimeError(
-                f"objdump .rodata failed for {package}: rc={dump.returncode}\n{dump.stdout}"
+                f"extracting {READ_ONLY_SECTION} failed for {package}: "
+                f"rc={dump.returncode}\n{dump.stdout}"
             )
-        rodata = bytearray()
-        for line in dump.stdout.splitlines():
-            match = _OBJDUMP_HEX.match(line)
-            if match:
-                for group in match.group(1).split():
-                    rodata.extend(bytes.fromhex(group))
+        rodata = section.read_bytes()
         needle = expected.encode("utf-8") + b"\x00"
         if needle not in rodata:
             raise RuntimeError(
-                f".rodata for {package} missing expected string {expected!r}\n"
+                f"{READ_ONLY_SECTION} for {package} missing expected string {expected!r}\n"
                 f"rodata bytes: {bytes(rodata)!r}"
             )
 
@@ -315,7 +303,8 @@ def _run_parallel(jobs: int, tasks: list[tuple[str, Callable[[], None]]]) -> Non
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--zomc", required=True)
-    # Each case is "manifest::package::bin"; every case must emit an ELF object.
+    parser.add_argument("--llvm-objcopy", required=True)
+    # Each case is "manifest::package::bin"; every case must emit an object in the host format.
     parser.add_argument("--case", action="append", required=True)
     # Each reject-case is "manifest::package::bin"; every one must fail closed
     # (non-zero exit, no output object) because its shape is outside every
@@ -326,7 +315,7 @@ def main() -> int:
     # output object.
     parser.add_argument("--incident-case", action="append", default=[])
     # Each string-case is "manifest::package::bin::expected"; the emitted
-    # object's .rodata must contain the expected UTF-8 bytes + NUL.
+    # object's read-only data must contain the expected UTF-8 bytes + NUL.
     parser.add_argument("--string-case", action="append", default=[])
     # Each deterministic-case is "manifest::package::bin"; the object emitted
     # in two independent processes must be byte-identical.
@@ -374,7 +363,7 @@ def main() -> int:
             )
         manifest, package, binary, expected = parts
         tasks.append(
-            (f"string {package}", partial(string_case, zomc, manifest, package, binary, expected))
+            (f"string {package}", partial(string_case, zomc, arguments.llvm_objcopy, manifest, package, binary, expected))
         )
 
     for case in arguments.deterministic_case:

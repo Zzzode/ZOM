@@ -66,7 +66,12 @@ The lowerer emits typed slots, scalar and aggregate values, conditionals,
 reducible loops, projections, and explicit continuations across the admitted
 constructs. Its callable tables resolve direct source and concrete instance
 edges. Function addresses and receiver dispatch produce typed indirect calls.
-Task operations emit runtime `ExternCall` terminators with explicit carriers.
+Task operations emit runtime `ExternCall` terminators that index the module's
+external declarations. Each declaration owns its C symbol, runtime or C
+namespace, fixed parameter carriers and result carrier. A void call carries
+no destination. The verifier checks one-based references, declaration
+uniqueness, ownership of aggregate layouts and agreement with the call site.
+LLVM lowers supported C ABI carrier shapes using the selected target.
 
 Integer lowering retains signedness for division, remainder, shifts, and
 comparisons. Floating-point operations retain their widths, and LLVM uses

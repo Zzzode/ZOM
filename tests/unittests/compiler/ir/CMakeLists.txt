@@ -25,15 +25,12 @@ add_ztest_unit_test(
   LIBRARIES target_registry)
 add_ztest_unit_test(target-toolchain-discovery-test target/toolchain-discovery-test.cc LIBRARIES ir)
 
-# RFC 0043 D3b/D4: the invoke-linker test execs the linker driver by a snapshot
-# file descriptor (execveat AT_EMPTY_PATH), which cannot run a `#!` script, so the
-# fake driver must be a real compiled ELF. The plan carries no argument surface, so
-# the driver's behavior is selected at compile time (-DZOM_FAKE_LINKER_MODE): build
-# seven ELF variants and pass each path to the test. Modes 0-2 cover the link
+# RFC 0043 D3b/D4: the invoke-linker test runs the linker from its snapshot
+# descriptor, using a native executable. Its behavior is selected at compile
+# time (-DZOM_FAKE_LINKER_MODE). Modes 0-2 cover the link
 # outcome (success / partial / no-output); modes 3-6 exercise the D4 output
-# structural invariants (symlink / empty / directory / hardlink). Gated on Linux,
-# where the exec-by-descriptor path exists.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+# structural invariants (symlink / empty / directory / hardlink).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Darwin")
   enable_language(C)
 
   function(zom_add_fake_linker_variant TARGET MODE DEFINE_NAME)
@@ -45,7 +42,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                  C_EXTENSIONS OFF)
     zom_disable_coverage_for_target(${TARGET})
     # The fixture is exec'd as an ordinary child; keep sanitizers off it so its
-    # process image is a plain ELF the descriptor-exec path can run cleanly.
+    # process image is a native executable the descriptor path can run cleanly.
     target_compile_options(${TARGET} PRIVATE -fno-sanitize=all -DZOM_FAKE_LINKER_MODE=${MODE})
     target_link_options(${TARGET} PRIVATE -fno-sanitize=all)
     if(TARGET link-invoke-linker-test)

@@ -14,11 +14,4 @@
 
 #include "runtime/drop.h"
 
-extern "C" {
-
-void __zom_drop(void* value) noexcept {
-  // A builtin (trivial) drop has no runtime effect; the glue exists so the
-  // ownership rail has a stable, linkable call target. Ignore the receiver.
-  (void)value;
-}
-}
+void __zom_drop(void* value) { (void)value; }

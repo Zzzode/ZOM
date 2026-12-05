@@ -25,19 +25,16 @@
 #include "zc/core/subprocess.h"
 #include "zc/core/vector.h"
 
-// RFC 0043 D3b is Linux-first: the exact-identity owner proof (fstat/fstatat on
-// a real descriptor), the CSPRNG token (getrandom), and exec-by-descriptor all
-// require Linux syscalls. All Linux-only includes, types, and syscalls live
-// behind this compile boundary; on any other platform the snapshot machinery
-// compiles to a closed rejection and never references a Linux header.
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 #include <errno.h>
 #include <fcntl.h>
-#include <linux/fs.h>
-#include <sys/random.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/random.h>
+#else
+#include <stdlib.h>
+#endif
 #define ZOM_LINK_SNAPSHOT_SUPPORTED 1
 #else
 #define ZOM_LINK_SNAPSHOT_SUPPORTED 0
@@ -246,11 +243,13 @@ TreeCleanupOutcome cleanupFailed(CleanupFailureKind kind) {
   return TreeCleanupOutcome{false, kind};
 }
 
-// The production CSPRNG token source: 16 bytes from getrandom. Fails closed when
-// the source is unavailable or returns short.
+// The production CSPRNG token source supplies 16 bytes from the OS.
 class CsprngTokenSource final : public SnapshotTokenSource {
 public:
   bool nextToken(uint8_t (&out)[16]) override {
+#if defined(__APPLE__)
+    ::arc4random_buf(out, sizeof(out));
+#else
     size_t filled = 0;
     while (filled < sizeof(out)) {
       ssize_t n = ::getrandom(out + filled, sizeof(out) - filled, 0);
@@ -260,12 +259,13 @@ public:
       }
       filled += static_cast<size_t>(n);
     }
+#endif
     return true;
   }
 };
 
 // Removes the transaction-private snapshot tree through an atomic claim. The
-// top-level entry is first moved with RENAME_NOREPLACE to a token-derived
+// top-level entry is first moved without replacement to a token-derived
 // quarantine name in the held parent directory. Only an entry whose identity
 // matches the directory capability is cleaned; a competitor captured at the
 // source path is restored with another no-replace rename, or retained in
@@ -314,13 +314,9 @@ TreeCleanupOutcome removeSnapshotTree(
     zc::String source = zc::heapString(leafName);
     zc::String quarantine = zc::str(leafName, ".cleanup");
 
-    for (;;) {
-      if (::syscall(SYS_renameat2, parentFd, source.cStr(), parentFd, quarantine.cStr(),
-                    RENAME_NOREPLACE) == 0) {
-        break;
-      }
-      if (errno == EINTR) { continue; }
-      if (errno == ENOENT) {
+    const int renameError = detail::renameExclusive(parentFd, source, parentFd, quarantine);
+    if (renameError != 0) {
+      if (renameError == ENOENT) {
         // Another worker (a concurrent recovery of the same token) renamed the
         // root away. Sweep this inode's contents through the held capability, but
         // if a fixed claim slot remains the tree is not empty: retain it as a
@@ -349,14 +345,7 @@ TreeCleanupOutcome removeSnapshotTree(
       // The claimed entry is not our exact root. Restore it and retain: this
       // branch performs no content removal at all, so a competitor's directory is
       // never emptied on an identity mismatch.
-      for (;;) {
-        if (::syscall(SYS_renameat2, parentFd, quarantine.cStr(), parentFd, source.cStr(),
-                      RENAME_NOREPLACE) == 0) {
-          break;
-        }
-        if (errno == EINTR) { continue; }
-        break;
-      }
+      (void)detail::renameExclusive(parentFd, quarantine, parentFd, source);
       outcome = cleanupFailed(CleanupFailureKind::IdentityMismatch);
       return;
     }
@@ -669,8 +658,10 @@ CleanupAwareOutcome<PreparedLinkInputs> PreparedLinkInputs::prepareWithTokenSour
     }
     index = 0;
     for (const LinkInputRecord& record : closure.defaultLibraries()) {
+      const bool textStub = closure.linkerKind() == LinkerDriverKind::MachODriver &&
+                            record.path().endsWith(".tbd"_zc);
       orderedInputs.add(entry(record.path(), record.digest(), record.byteCount(),
-                              zc::str("lib-", index++), false));
+                              zc::str("lib-", index++, textStub ? ".tbd" : ""), false));
     }
   }
 
@@ -853,15 +844,30 @@ CleanupAwareOutcome<PreparedLinkInputs> PreparedLinkInputs::prepareWithTokenSour
     zc::String outputCandidatePath = joinPath(treePath, kOutputCandidateName);
     zc::Vector<zc::String> argv;
     argv.add(zc::str(driverSnapshotPath));
-    // The object-emission slice produces R_X86_64_32 absolute relocations
-    // (e.g. string-constant global addresses).  Those cannot link into a PIE
-    // object, so request a non-PIE executable explicitly.  This is a no-op on
-    // hosts whose ld already defaults to non-PIE.
-    argv.add(zc::str("-no-pie"));
+    switch (closure.linkerKind()) {
+      case LinkerDriverKind::ElfDriver:
+        // The freestanding entry has no dynamic loader to apply relocations.
+        argv.add(zc::str(closure.defaultLibraries().size() == 0 ? "-static" : "-pie"));
+        break;
+      case LinkerDriverKind::MachODriver:
+        argv.add(zc::str("-pie"));
+        argv.add(zc::str("-arch"));
+        argv.add(zc::str(
+            plan.inspectionProfile().machine() == ExecutableMachine::X86_64 ? "x86_64" : "arm64"));
+        argv.add(zc::str("-platform_version"));
+        argv.add(zc::str("macos"));
+        argv.add(zc::str("11.0"));
+        argv.add(zc::str("11.0"));
+        // Only the snapshotted library paths participate in library search.
+        argv.add(zc::str("-Z"));
+        break;
+    }
     argv.add(zc::str("-o"));
     argv.add(zc::str(outputCandidatePath));
     argv.add(zc::str("-e"));
-    argv.add(zc::str(ZC_REQUIRE_NONNULL(entryArgument)));
+    argv.add(closure.linkerKind() == LinkerDriverKind::MachODriver
+                 ? zc::str("_", ZC_REQUIRE_NONNULL(entryArgument))
+                 : zc::mv(ZC_REQUIRE_NONNULL(entryArgument)));
     for (const SnapshotPlan& item : orderedInputs) {
       argv.add(joinPath(treePath, item.snapshotName));
     }
@@ -910,8 +916,7 @@ CleanupAwareOutcome<PreparedLinkInputs> PreparedLinkInputs::prepare(
 
 CleanupAwareOutcome<PreparedLinkInputs> PreparedLinkInputs::prepare(const VerifiedLinkPlan&,
                                                                     const zc::Filesystem&) {
-  // The snapshot machinery requires Linux syscalls; on other platforms it fails
-  // closed with a capability rejection and never touches the filesystem.
+  // Unsupported platforms reject before opening any filesystem input.
   return CleanupAwareOutcome<PreparedLinkInputs>::complete(
       rejectLinkerInvocation<PreparedLinkInputs>(IrFailureKind::OutputCreationFailed, 0));
 }
@@ -1099,26 +1104,36 @@ zc::Maybe<detail::PublicationFileSnapshot> detail::LinkPublicationTransaction::r
   return result;
 }
 
+bool detail::LinkPublicationTransaction::syncOutput(
+    const LinkedOutputCandidate& candidate) noexcept {
+#if ZOM_LINK_SNAPSHOT_SUPPORTED
+  return zc::runCatchingExceptions([&]() { candidate.impl->outputHandle->sync(); }) == zc::none;
+#else
+  (void)candidate;
+  return false;
+#endif
+}
+
 detail::PublicationRenameResult detail::LinkPublicationTransaction::renameOutputNoReplace(
     const LinkedOutputCandidate& candidate, zc::StringPtr finalLeaf) noexcept {
-#if defined(__linux__) && defined(SYS_renameat2) && defined(RENAME_NOREPLACE)
+#if ZOM_LINK_SNAPSHOT_SUPPORTED
   zc::Maybe<int> fromFd = candidate.impl->tree.snapshotDir->getFd();
   zc::Maybe<int> toFd = candidate.impl->tree.parentDir->getFd();
   if (fromFd == zc::none || toFd == zc::none) {
     return detail::PublicationRenameResult::Unsupported;
   }
-  zc::String leaf = zc::heapString(finalLeaf);
-  for (;;) {
-    if (::syscall(SYS_renameat2, ZC_REQUIRE_NONNULL(fromFd), kOutputCandidateName.cStr(),
-                  ZC_REQUIRE_NONNULL(toFd), leaf.cStr(), RENAME_NOREPLACE) == 0) {
+  switch (detail::renameExclusive(ZC_REQUIRE_NONNULL(fromFd), kOutputCandidateName,
+                                  ZC_REQUIRE_NONNULL(toFd), finalLeaf)) {
+    case 0:
       return detail::PublicationRenameResult::Renamed;
-    }
-    if (errno == EINTR) { continue; }
-    if (errno == EEXIST) { return detail::PublicationRenameResult::DestinationExists; }
-    if (errno == ENOSYS || errno == EINVAL || errno == EOPNOTSUPP) {
+    case EEXIST:
+      return detail::PublicationRenameResult::DestinationExists;
+    case ENOSYS:
+    case EINVAL:
+    case EOPNOTSUPP:
       return detail::PublicationRenameResult::Unsupported;
-    }
-    return detail::PublicationRenameResult::Failed;
+    default:
+      return detail::PublicationRenameResult::Failed;
   }
 #else
   (void)candidate;
@@ -1130,21 +1145,18 @@ detail::PublicationRenameResult detail::LinkPublicationTransaction::renameOutput
 detail::PublicationClaimResult detail::LinkPublicationTransaction::claimParentEntryNoReplace(
     const LinkedOutputCandidate& candidate, zc::StringPtr parentLeaf, zc::StringPtr quarantineLeaf,
     const detail::PublicationFileSnapshot& expected) noexcept {
-#if defined(__linux__) && defined(SYS_renameat2) && defined(RENAME_NOREPLACE)
+#if ZOM_LINK_SNAPSHOT_SUPPORTED
   zc::Maybe<int> parentFd = candidate.impl->tree.parentDir->getFd();
   zc::Maybe<int> rootFd = candidate.impl->tree.snapshotDir->getFd();
   if (parentFd == zc::none || rootFd == zc::none) {
     return detail::PublicationClaimResult::Unsupported;
   }
-  zc::String source = zc::heapString(parentLeaf);
-  zc::String quarantine = zc::heapString(quarantineLeaf);
-  for (;;) {
-    if (::syscall(SYS_renameat2, ZC_REQUIRE_NONNULL(parentFd), source.cStr(),
-                  ZC_REQUIRE_NONNULL(rootFd), quarantine.cStr(), RENAME_NOREPLACE) == 0) {
+  const int parent = ZC_REQUIRE_NONNULL(parentFd);
+  const int root = ZC_REQUIRE_NONNULL(rootFd);
+  switch (detail::renameExclusive(parent, parentLeaf, root, quarantineLeaf)) {
+    case 0:
       break;
-    }
-    if (errno == EINTR) { continue; }
-    if (errno == ENOENT) {
+    case ENOENT: {
       // The public source is gone, but a concurrent recovery of the same token
       // may already have renamed it into this quarantine slot without yet proving
       // ownership. Source-absent alone does not prove the slot is ours: an empty
@@ -1154,24 +1166,23 @@ detail::PublicationClaimResult detail::LinkPublicationTransaction::claimParentEn
       // is retained as an unowned entry so the caller abandons the root rather
       // than treating it as clean.
       struct stat slot;
-      if (::fstatat(ZC_REQUIRE_NONNULL(rootFd), quarantine.cStr(), &slot, AT_SYMLINK_NOFOLLOW) ==
-          0) {
-        break;
-      }
+      if (::fstatat(root, quarantineLeaf.cStr(), &slot, AT_SYMLINK_NOFOLLOW) == 0) { break; }
       if (errno == ENOENT) { return detail::PublicationClaimResult::SourceAbsent; }
       return detail::PublicationClaimResult::CompetitorRetained;
     }
-    if (errno == EEXIST) { return detail::PublicationClaimResult::QuarantineExists; }
-    if (errno == ENOSYS || errno == EINVAL || errno == EOPNOTSUPP) {
+    case EEXIST:
+      return detail::PublicationClaimResult::QuarantineExists;
+    case ENOSYS:
+    case EINVAL:
+    case EOPNOTSUPP:
       return detail::PublicationClaimResult::Unsupported;
-    }
-    return detail::PublicationClaimResult::Failed;
+    default:
+      return detail::PublicationClaimResult::Failed;
   }
 
   struct stat claimed;
   const bool identityMatches =
-      ::fstatat(ZC_REQUIRE_NONNULL(rootFd), quarantine.cStr(), &claimed, AT_SYMLINK_NOFOLLOW) ==
-          0 &&
+      ::fstatat(root, quarantineLeaf.cStr(), &claimed, AT_SYMLINK_NOFOLLOW) == 0 &&
       S_ISREG(claimed.st_mode) &&
       expected.identity.matches(static_cast<uint64_t>(claimed.st_dev),
                                 static_cast<uint64_t>(claimed.st_ino)) &&
@@ -1179,7 +1190,7 @@ detail::PublicationClaimResult detail::LinkPublicationTransaction::claimParentEn
       static_cast<uint64_t>(claimed.st_size) == expected.byteCount;
   bool contentMatches = false;
   auto readException = zc::runCatchingExceptions([&]() {
-    ZC_IF_SOME(file, candidate.impl->tree.snapshotDir->tryOpenFile(zc::Path(quarantine))) {
+    ZC_IF_SOME(file, candidate.impl->tree.snapshotDir->tryOpenFile(zc::Path(quarantineLeaf))) {
       zc::Array<zc::byte> bytes = file->readAllBytes();
       ZC_IF_SOME(digest, identity::sha256(bytes.asPtr())) {
         contentMatches = bytes.size() == expected.byteCount && digest == expected.digest;
@@ -1196,20 +1207,15 @@ detail::PublicationClaimResult detail::LinkPublicationTransaction::claimParentEn
     //   - any other errno (EIO/EACCES/EBADF/...) => removal is unprovable, so
     //     fail closed as CompetitorRetained. The caller must then abandon the
     //     root for recovery rather than treating it as clean and discarding it.
-    if (::unlinkat(ZC_REQUIRE_NONNULL(rootFd), quarantine.cStr(), 0) == 0 || errno == ENOENT) {
+    if (::unlinkat(root, quarantineLeaf.cStr(), 0) == 0 || errno == ENOENT) {
       return detail::PublicationClaimResult::ClaimedOwned;
     }
     return detail::PublicationClaimResult::CompetitorRetained;
   }
 
-  for (;;) {
-    if (::syscall(SYS_renameat2, ZC_REQUIRE_NONNULL(rootFd), quarantine.cStr(),
-                  ZC_REQUIRE_NONNULL(parentFd), source.cStr(), RENAME_NOREPLACE) == 0) {
-      return detail::PublicationClaimResult::CompetitorRestored;
-    }
-    if (errno == EINTR) { continue; }
-    return detail::PublicationClaimResult::CompetitorRetained;
-  }
+  return detail::renameExclusive(root, quarantineLeaf, parent, parentLeaf) == 0
+             ? detail::PublicationClaimResult::CompetitorRestored
+             : detail::PublicationClaimResult::CompetitorRetained;
 #else
   (void)candidate;
   (void)parentLeaf;

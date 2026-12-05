@@ -96,7 +96,7 @@ Only invariants with both normative and production backing apply today:
 | AST | Struct/class declaration nodes | `EnumDeclaration` node and variant lists |
 | Binder/checker | Named-field struct aggregates admitted for the literal shape; class aggregate capability rejection | No semantic admission |
 | HIR/MIR | Aggregate initializer, field projection, admitted field writes | None |
-| LIR/backend | Admitted aggregate-field shape reaches the Linux x86-64 slice | None |
+| LIR/backend | Admitted aggregate-field shape reaches native lowering | None |
 
 ## Evidence Map
 

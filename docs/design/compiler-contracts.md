@@ -409,9 +409,8 @@ ownership overlays retain the Built MIR lineage before teardown. Missing,
 additional, malformed, stale, foreign-context, or non-canonical facts fail
 closed without partial successor publication. No second symbol, type,
 AST-metadata, or borrow representation rail exists. The later LIR, object,
-link, and execution path runs outside this transaction through the CLI backend
-slice on Linux x86-64; it is shape-gated and does not weaken the atomic
-session boundary above.
+link, and execution path runs outside this transaction through the CLI backend. LIR structural verification
+and the target-specific LLVM boundary precede object emission.
 
 ## 9. Target And IR Contract
 
@@ -430,14 +429,13 @@ session retains both selections.
 
 ### IR-03 Current boundary
 
-`zomc` constructs one host profile with abort panic. Target selections are not
-yet bound to `ContextFingerprint` and the LLVM slice uses the host triple.
-Semantic HIR and evidence-bound Built MIR are internal verified session
-publications with exact codec oracles, followed by the partial ownership rail
-and `VerifiedExecutableMir`. For the admitted shape set on Linux x86-64,
-target LIR, LLVM translation, object emission, linking, publication, and
-native execution are compiler outputs of the backend slice; the slice has no
-independent LIR verifier and is not general ABI coverage.
+`zomc` registers abort-panic targets for x86-64 and AArch64 on Linux and
+macOS. Semantic HIR and Built MIR are checked session publications followed
+by the partial ownership rail and `VerifiedExecutableMir`.
+`LirStructuralVerifier` checks the emitted LIR module. LLVM consumes the
+verified target, checks module structure before and after optimization, and
+emits the selected object format. Native linking inspects the artifact
+before recoverable publication and execution.
 
 ## 10. Package And Build-Script Contract
 
@@ -493,11 +491,10 @@ final emission.
 AST output is reachable after verified parsing. Syntax-only completion is
 reachable after verified binding. Dispatch output requires successful checked
 fact publication. HIR and MIR dump selections are reachable after their
-publications. Binary and run selections reach object emission, linking, and
-execution for the admitted Linux x86-64 shape set when the LLVM backend is
-enabled; shapes outside the slice and non-host targets fail closed. Empty,
-unsupported, or invalid package state does not authorize a downstream
-emission.
+publications. With LLVM enabled, binary emission writes an object for the
+selected target. The run command also requires a compatible host profile
+before code generation. It links, inspects and runs the admitted entry.
+Invalid packages and unsupported lowering operations fail closed.
 
 ## 13. Verification Contract
 

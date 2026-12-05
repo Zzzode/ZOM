@@ -246,6 +246,19 @@ public:
     globals.add(GlobalData(ordinal, zc::mv(constant)));
     return ordinal;
   }
+  uint32_t declareTaskRuntimeSymbol(bool spawn) {
+    auto& ordinal = spawn ? taskSpawnOrdinal : taskJoinOrdinal;
+    if (ordinal != 0) return ordinal;
+    const auto i64 = integerType(IntegerBitWidth::Bit64);
+    zc::Vector<ValueType> parameters;
+    if (spawn) parameters.add(ValueType::pointer(0));
+    parameters.add(i64);
+    externalSymbols.add(ExternalSymbol(ExternalSymbolKind::Runtime,
+                                       zc::str(spawn ? "__zom_task_spawn" : "__zom_task_join"), i64,
+                                       zc::mv(parameters)));
+    ordinal = static_cast<uint32_t>(externalSymbols.size());
+    return ordinal;
+  }
   uint32_t fieldOffset(ValueType aggregate, uint32_t index) const;
   MachineLayout layout(ValueType carrier) const;
   bool returnsExistential(SemanticTypeId type);
@@ -258,6 +271,10 @@ public:
   zc::Vector<Callable> callables;
 
 private:
+  zc::Vector<ExternalSymbol> externalSymbols;
+  uint32_t taskSpawnOrdinal = 0;
+  uint32_t taskJoinOrdinal = 0;
+
   zc::Maybe<ValueType> carrierFor(SemanticTypeId id);
   zc::Maybe<ValueType> aggregateCarrier(zc::ArrayPtr<const Field> fields, bool tagged);
   zc::Maybe<ValueType> pointerSizedInteger() const;
@@ -1847,7 +1864,6 @@ zc::Maybe<Terminator> FunctionLowerer::taskSpawn(const mir::MirTaskSpawnTerminat
     return zc::none;
   }
   const auto& entry = module.callables[ZC_ASSERT_NONNULL(index)];
-  const auto i64 = integerType(IntegerBitWidth::Bit64);
   auto argument = operand(value.argument);
   auto continuation = target(value.normalTarget);
   if (argument == zc::none || continuation == zc::none ||
@@ -1862,11 +1878,8 @@ zc::Maybe<Terminator> FunctionLowerer::taskSpawn(const mir::MirTaskSpawnTerminat
   zc::Vector<Operand> operands;
   operands.add(Operand::localUse(thunk));
   operands.add(zc::mv(ZC_ASSERT_NONNULL(argument)));
-  zc::Vector<ValueType> parameters;
-  parameters.add(pointer);
-  parameters.add(i64);
-  return Terminator::externCall(zc::str("__zom_task_spawn"), value.destination.local().ordinal(),
-                                zc::mv(operands), i64, zc::mv(parameters),
+  return Terminator::externCall(module.declareTaskRuntimeSymbol(true),
+                                value.destination.local().ordinal(), zc::mv(operands),
                                 ZC_ASSERT_NONNULL(continuation));
 }
 
@@ -1877,13 +1890,10 @@ zc::Maybe<Terminator> FunctionLowerer::taskJoin(const mir::MirTaskJoinTerminator
       value.destination.projections().size() != 0) {
     return zc::none;
   }
-  const auto i64 = integerType(IntegerBitWidth::Bit64);
   zc::Vector<Operand> operands;
   operands.add(zc::mv(ZC_ASSERT_NONNULL(handle)));
-  zc::Vector<ValueType> parameters;
-  parameters.add(i64);
-  return Terminator::externCall(zc::str("__zom_task_join"), value.destination.local().ordinal(),
-                                zc::mv(operands), i64, zc::mv(parameters),
+  return Terminator::externCall(module.declareTaskRuntimeSymbol(false),
+                                value.destination.local().ordinal(), zc::mv(operands),
                                 ZC_ASSERT_NONNULL(continuation));
 }
 
@@ -2089,7 +2099,8 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
     lowered.add(Function(callables[index].body.owner, zc::str("zom.module_init"), status, {},
                          zc::mv(locals), zc::mv(blocks)));
   }
-  return Module(zc::mv(layouts), zc::mv(lowered), zc::mv(vtables), zc::mv(globals));
+  return Module(zc::mv(layouts), zc::mv(lowered), zc::mv(vtables), zc::mv(globals),
+                zc::mv(externalSymbols));
 }
 
 }  // namespace

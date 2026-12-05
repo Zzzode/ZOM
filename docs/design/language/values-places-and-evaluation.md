@@ -178,7 +178,7 @@ on the remainder.
 | CheckedModule | Binds checked facts and verified borrow evidence into one handoff | Ownership results are produced by the successor rail |
 | HIR | Lowers admitted literals, references, binaries, aggregates with projection, local writes, calls, control, and bounded borrows through the recursive and legacy construction paths | Casts, compound assignment, closures, and generics are not admitted |
 | Built MIR | Emits single- and multi-block bodies for the inventory, including calls, diamonds, reducible loops, projections, and storage markers | General executable bodies and full ABI lowering are absent |
-| Ownership and backend | Derives bounded ownership facts and executable MIR, then reaches LIR/LLVM/object/link/run for admitted Linux x86-64 shapes | Partial; see the IR design notes |
+| Ownership and backend | Derives bounded ownership facts and executable MIR, then reaches LIR/LLVM/object/link/run for admitted native shapes | Partial; see the IR design notes |
 
 The admitted Built MIR shapes are enumerated construct-by-construct in
 [the lowerable constructs inventory](../ir/lowerable-constructs.md); they
@@ -204,7 +204,7 @@ of the MIR classes.
 | Multi-block Built MIR for the inventory | Implemented | [RFC 0010](../../rfc/0010-intermediate-representation-pipeline.md) | Calls, conditionals, reducible loops, aggregates, borrow scopes | [MIR tests](../../../tests/unittests/compiler/mir/built-mir-test.cc), session integration tests |
 | Ownership proofs and executable MIR for admitted shapes | Implemented (partial) | [RFC 0007](../../rfc/0007-borrow-lifetime-ownership-checker.md), [RFC 0013](../../rfc/0013-ownership-analysis-integration-boundary.md) | Overlay, validation, drop/coroutine elaboration, `VerifiedExecutableMir` | Ownership overlay and lineage mutation suites |
 | General ownership checking and complete cleanup | Open gap | RFC 0007 | Region/escape/capture/typestate and general drop coverage incomplete | Not established end to end |
-| Native execution of admitted scalar shapes | Implemented (host slice) | [RFC 0043](../../rfc/0043-platform-link-and-executable-publication.md) | LIR/LLVM/link/run on Linux x86-64 | `native-run-cli`, object-emission fixtures |
+| Native execution of admitted scalar shapes | Implemented (host slice) | [RFC 0043](../../rfc/0043-platform-link-and-executable-publication.md) | LIR/LLVM/link/run on a compatible host | `native-run-cli`, object-emission fixtures |
 
 ## Known Gaps
 
@@ -229,5 +229,5 @@ of the MIR classes.
   remain unlowered.
 - Complete ownership typestate, general region and capture analysis, and full
   cleanup elaboration are open; the live rail covers admitted reducible CFGs.
-- The backend consumes the model only for admitted shapes on Linux x86-64;
+- The backend consumes the model for the admitted native shapes;
   general ABI and target coverage do not exist.

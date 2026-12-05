@@ -31,7 +31,15 @@
 #include <poll.h>
 #include <signal.h>
 #include <string.h>
+#if defined(__linux__)
 #include <sys/syscall.h>
+#elif defined(__APPLE__)
+#include <stdlib.h>
+#include <sys/attr.h>
+#include <sys/clonefile.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -117,7 +125,7 @@ struct SubprocessCommand::Impl {
   Vector<EnvEntry> envEntries;
   size_t captureLimit = kDefaultCaptureLimit;
   // When `hasExecutableDescriptor` is true, `executableDescriptor` is the
-  // caller's descriptor to exec via execveat(AT_EMPTY_PATH); a negative value in
+  // caller's executable descriptor; a negative value in
   // that state is an error (it never silently falls back to a pathname exec).
   bool hasExecutableDescriptor = false;
   int executableDescriptor = -1;
@@ -336,6 +344,43 @@ SubprocessResult SubprocessCommand::run() {
     execFdNumber = duplicated;
   }
 
+#if defined(__APPLE__)
+  // Darwin resolves exec through a pathname. Use a private copy-on-write clone
+  // of the held descriptor in the system's sticky temporary directory. The
+  // clone preserves the executable image and observes no subsequent name or
+  // byte changes to the source. The source and clone must be on the same
+  // volume. Never resolve the caller's program path for descriptor execution.
+  char cloneDirectory[] = "/private/tmp/zom-subprocess-exec-XXXXXX";
+  String clonedExecutable;
+  bool cloneDirectoryCreated = false;
+  ZC_DEFER(if (cloneDirectoryCreated) {
+    if (clonedExecutable.size() != 0) { (void)::unlink(clonedExecutable.cStr()); }
+    (void)::rmdir(cloneDirectory);
+  });
+  if (execFdNumber >= 0) {
+    struct stat executable{};
+    struct statfs volume{};
+    if (::fstat(execFdNumber, &executable) != 0 || ::fstatfs(execFdNumber, &volume) != 0) {
+      return SubprocessResult::forSpawnFailure(SubprocessSpawnFailure::SystemError, errno);
+    }
+    const mode_t disallowed = S_ISUID | S_ISGID | S_IWGRP | S_IWOTH;
+    const unsigned int unremovable = UF_IMMUTABLE | UF_APPEND | SF_IMMUTABLE | SF_APPEND;
+    if (!S_ISREG(executable.st_mode) || executable.st_uid != ::geteuid() ||
+        (executable.st_mode & S_IXUSR) == 0 || (executable.st_mode & disallowed) != 0 ||
+        (executable.st_flags & unremovable) != 0 || (volume.f_flags & MNT_NOEXEC) != 0) {
+      return SubprocessResult::forSpawnFailure(SubprocessSpawnFailure::PermissionDenied, EACCES);
+    }
+    if (::mkdtemp(cloneDirectory) == nullptr) {
+      return SubprocessResult::forSpawnFailure(SubprocessSpawnFailure::SystemError, errno);
+    }
+    cloneDirectoryCreated = true;
+    clonedExecutable = str(cloneDirectory, "/image");
+    if (::fclonefileat(execFdNumber, AT_FDCWD, clonedExecutable.cStr(), CLONE_ACL) != 0) {
+      return SubprocessResult::forSpawnFailure(SubprocessSpawnFailure::SystemError, errno);
+    }
+  }
+#endif
+
   // Three pipes: child stdout, child stderr, and an exec-error channel the child
   // uses to report a failed exec (write-end is close-on-exec, so a successful
   // exec closes it silently and the parent reads EOF).
@@ -397,13 +442,14 @@ SubprocessResult SubprocessCommand::run() {
 
     // Exec with the explicit environment built above (Empty allow-list or
     // Inherit-merged-with-overrides), so env() overrides apply under both
-    // policies. When an executable descriptor was supplied, exec exactly that
-    // open object via execveat(AT_EMPTY_PATH) so the bytes run are the ones the
-    // caller opened, not whatever the pathname resolves to now. Otherwise resolve
-    // the program by pathname.
+    // policies. A supplied executable descriptor is the source of the image.
     if (executableFd >= 0) {
 #if defined(__linux__) && defined(AT_EMPTY_PATH) && defined(SYS_execveat)
       ::syscall(SYS_execveat, executableFd, "", argv.begin(), envp.begin(), AT_EMPTY_PATH);
+#elif defined(__APPLE__)
+      ::execve(clonedExecutable.cStr(), argv.begin(), envp.begin());
+#elif defined(__FreeBSD__) || defined(__NetBSD__) || defined(__DragonFly__)
+      ::fexecve(executableFd, argv.begin(), envp.begin());
 #else
       // No exec-by-descriptor primitive on this platform: fail closed rather
       // than falling back to a pathname exec that would defeat the purpose.

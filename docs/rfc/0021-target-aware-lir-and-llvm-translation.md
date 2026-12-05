@@ -2919,6 +2919,19 @@ atomically publishes it. Any failure removes the temporary file and publishes
 neither a path claim nor `VerifiedObjectArtifact`. Link planning and executable
 publication are outside this RFC.
 
+### Current production translation
+
+The production translator consumes a structurally verified LIR module and a
+`VerifiedTargetSelection`. It builds the LLVM target machine from the
+selected triple, CPU, features and data layout, with position-independent
+relocations. It promotes eligible local slots at every optimization level
+and verifies the LLVM module before and after the New Pass Manager pipeline.
+The object producer emits x86-64 or AArch64 ELF or Mach-O. The fixed-arity
+module external declaration table covers the admitted C ABI shapes and RFC
+0066 runtime calls. The full LIR and code-generation capability contracts in
+this RFC remain implementation targets. See the
+[production implementation guide](../design/ir/llvm-backend-and-object-emission.md).
+
 ### Failure And Diagnostic Contract
 
 The first wrapper operation uses RFC 0016

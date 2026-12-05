@@ -90,10 +90,9 @@ private:
 ///
 /// A recovery step compares this against a freshly `fstatat`-ed tuple before
 /// removing a tree, so it never deletes a different object that took the same
-/// path. Two identities are equal only when both components match. This is a
-/// Linux-first value; a filesystem that cannot supply an exact tuple yields no
-/// identity at all (see `Maybe<StableDirectoryIdentity>` on the obligation) and
-/// recovery must not auto-delete.
+/// path. Two identities are equal only when both components match. When a
+/// filesystem cannot supply the tuple, the obligation carries no identity and
+/// automatic recovery leaves the directory in place.
 class StableDirectoryIdentity final {
 public:
   StableDirectoryIdentity(StableDirectoryIdentity&&) noexcept = default;

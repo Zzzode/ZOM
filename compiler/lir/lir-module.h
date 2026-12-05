@@ -570,19 +570,11 @@ public:
                                                          ValueType returnCarrier,
                                                          zc::Vector<ValueType>&& parameterCarriers,
                                                          LirBlockId normalTarget) noexcept;
-  /// \brief Builds an external call terminator: calls a freestanding runtime
-  /// symbol named by the terminator-local `symbol`, stores its integer result
-  /// into `destinationOrdinal`, then branches to `normalTarget`. The explicit
-  /// return and parameter carriers supply the callee ABI because the symbol is
-  /// not a module-local function the verifier can resolve. Symbol-domain
-  /// validation (non-empty and inside the `__zom_` runtime domain) is owned by
-  /// the structural verifier.
-  /// \return The terminator, or none when the vector is over the cap.
-  ZC_NODISCARD static zc::Maybe<Terminator> externCall(zc::String&& symbol,
+  /// \brief Calls the one-based external declaration and branches to normalTarget.
+  /// A zero destination represents a void return.
+  ZC_NODISCARD static zc::Maybe<Terminator> externCall(uint32_t symbolOrdinal,
                                                        uint32_t destinationOrdinal,
                                                        zc::Vector<Operand>&& arguments,
-                                                       ValueType returnCarrier,
-                                                       zc::Vector<ValueType>&& parameterCarriers,
                                                        LirBlockId normalTarget) noexcept;
 
   Terminator(Terminator&&) = default;
@@ -629,10 +621,7 @@ public:
   /// \brief Whether the call stores its result into a destination slot.
   ZC_NODISCARD bool hasCallDestination() const noexcept {
     if (payload.is<Call>()) { return payload.get<Call>().hasDestination; }
-    if (payload.is<IndirectCall>()) {
-      return payload.get<IndirectCall>().site.destinationOrdinal != 0;
-    }
-    return true;
+    return callSite().destinationOrdinal != 0;
   }
   ZC_NODISCARD LirBlockId callNormalTarget() const noexcept { return callSite().normalTarget; }
   ZC_NODISCARD zc::ArrayPtr<const Operand> callArguments() const noexcept {
@@ -652,14 +641,8 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const ValueType> indirectParameterCarriers() const noexcept {
     return payload.get<IndirectCall>().signature.parameterCarriers.asPtr();
   }
-  ZC_NODISCARD zc::StringPtr externSymbol() const noexcept {
-    return payload.get<ExternCall>().symbol;
-  }
-  ZC_NODISCARD const ValueType& externReturnCarrier() const noexcept {
-    return payload.get<ExternCall>().signature.returnCarrier;
-  }
-  ZC_NODISCARD zc::ArrayPtr<const ValueType> externParameterCarriers() const noexcept {
-    return payload.get<ExternCall>().signature.parameterCarriers.asPtr();
+  ZC_NODISCARD uint32_t externSymbolOrdinal() const noexcept {
+    return payload.get<ExternCall>().symbolOrdinal;
   }
 
 private:
@@ -706,8 +689,7 @@ private:
   };
   struct ExternCall final {
     CallSite site;
-    CallSignature signature;
-    zc::String symbol;
+    uint32_t symbolOrdinal;
   };
 
   template <typename Payload>
@@ -878,8 +860,33 @@ private:
   AggregateConstant valueValue;
 };
 
-/// \brief One immutable LIR module: an ordered sequence of LIR functions,
-/// optional vtables, optional global data constants, and canonical aggregate carriers.
+enum class ExternalSymbolKind : uint8_t { Runtime, C };
+
+/// \brief A fixed-arity C ABI declaration, indexed by its one-based module ordinal.
+class ExternalSymbol final {
+public:
+  ExternalSymbol(ExternalSymbolKind kind, zc::String&& symbol, ValueType result,
+                 zc::Vector<ValueType>&& parameters) noexcept
+      : kindValue(kind),
+        symbolValue(zc::mv(symbol)),
+        resultValue(result),
+        parameterValues(parameters.releaseAsArray()) {}
+
+  ZC_NODISCARD ExternalSymbolKind kind() const noexcept { return kindValue; }
+  ZC_NODISCARD zc::StringPtr symbol() const noexcept { return symbolValue; }
+  ZC_NODISCARD ValueType returnCarrier() const noexcept { return resultValue; }
+  ZC_NODISCARD zc::ArrayPtr<const ValueType> parameterCarriers() const noexcept {
+    return parameterValues.asPtr();
+  }
+
+private:
+  ExternalSymbolKind kindValue;
+  zc::String symbolValue;
+  ValueType resultValue;
+  zc::Array<ValueType> parameterValues;
+};
+
+/// \brief Immutable functions, external declarations, vtables, constants, and aggregate types.
 class Module final {
 public:
   Module() = default;
@@ -892,11 +899,13 @@ public:
         vtablesValue(zc::mv(vtables)),
         globalsValue(zc::mv(globals)) {}
   Module(AggregateTypeTable&& aggregateTypes, zc::Vector<Function>&& functions,
-         zc::Vector<Vtable>&& vtables = {}, zc::Vector<GlobalData>&& globals = {}) noexcept
+         zc::Vector<Vtable>&& vtables = {}, zc::Vector<GlobalData>&& globals = {},
+         zc::Vector<ExternalSymbol>&& externalSymbols = {}) noexcept
       : functionsValue(zc::mv(functions)),
         vtablesValue(zc::mv(vtables)),
         globalsValue(zc::mv(globals)),
-        aggregateTypesValue(zc::mv(aggregateTypes)) {}
+        aggregateTypesValue(zc::mv(aggregateTypes)),
+        externalSymbolsValue(zc::mv(externalSymbols)) {}
   ZC_DISALLOW_COPY(Module);
   Module(Module&&) = default;
   Module& operator=(Module&&) = default;
@@ -909,6 +918,10 @@ public:
     return globalsValue.asPtr();
   }
 
+  ZC_NODISCARD zc::ArrayPtr<const ExternalSymbol> externalSymbols() const noexcept {
+    return externalSymbolsValue.asPtr();
+  }
+
   ZC_NODISCARD const AggregateTypeTable& aggregateTypes() const noexcept {
     return aggregateTypesValue;
   }
@@ -918,6 +931,7 @@ private:
   zc::Vector<Vtable> vtablesValue;
   zc::Vector<GlobalData> globalsValue;
   AggregateTypeTable aggregateTypesValue;
+  zc::Vector<ExternalSymbol> externalSymbolsValue;
 };
 
 }  // namespace zomlang::compiler::lir

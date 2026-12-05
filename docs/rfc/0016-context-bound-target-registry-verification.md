@@ -2106,7 +2106,7 @@ Repository gates reject:
 | Context authority, session ordering, and registry lifetime | `compiler/identity/**`, `compiler/driver/compiler-session.*`, `compiler/driver/package/**` | `module-system` |
 | Target registry, LLVM validation, panic mapping, and target-profile invariants | `compiler/ir/**` | `ir-backend` |
 | CLI target construction | `utils/zomc/**` | `ir-backend` |
-| Runtime capability and ABI contract registries | `runtime/panic-capabilities.def`, `runtime/runtime-abi-contracts.def`, `runtime/panic.h`, `runtime/panic.cc`, `runtime/CMakeLists.txt` | `runtime-memory` |
+| Runtime capability and ABI contract registries | `runtime/panic-capabilities.def`, `runtime/runtime-abi-contracts.def`, `runtime/panic.h`, `runtime/panic.c`, `runtime/CMakeLists.txt` | `runtime-memory` |
 | Failure adapters and registry rows | `compiler/diagnostics/**` | `error-system` |
 | LLVM discovery, component mapping, and compiler linking | `CMakeLists.txt`, `CMakePresets.json`, `compiler/CMakeLists.txt`, `compiler/ir/CMakeLists.txt`, `compiler/backend/**` | `ir-backend` |
 | CI dependency installation and configure-contract gates | `.github/workflows/**`, `tests/**`, `scripts/check-ir-architecture.py` | `verification` |

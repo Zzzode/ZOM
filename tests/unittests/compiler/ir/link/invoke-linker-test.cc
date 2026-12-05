@@ -20,12 +20,11 @@
 // transaction root at `<root>/output-candidate`, transferring the still-live root
 // into a move-only `LinkedOutputCandidate` on success. This defeats the input
 // side of the link TOCTOU: an inode swapped after verification but before exec is
-// never linked. The driver is a real compiled ELF (ZOM_FAKE_LINKER_SUCCESS/
+// never linked. The driver is a native executable (ZOM_FAKE_LINKER_SUCCESS/
 // PARTIAL/NO_OUTPUT/SYMLINK/EMPTY/DIRECTORY/HARDLINK, one variant per compile-time
 // behavior, the last four exercising the D4 output structural invariants); a `#!`
-// script cannot be exec'd by descriptor. On non-Linux hosts the descriptor-exec
-// path does not exist and the integration cases are skipped, but the in-memory
-// fail-closed case still runs.
+// script is unsuitable for a descriptor source. The in-memory fail-closed case
+// is independent of the installed driver fixture.
 //
 // Fault injection is applied through a transparent, delegating `Filesystem`
 // wrapper (below): it forwards every filesystem call to a real disk filesystem
@@ -46,7 +45,7 @@
 #if defined(ZOM_FAKE_LINKER_SUCCESS)
 #include <fcntl.h>
 #include <stdio.h>
-#include <sys/stat.h>  // fstat/chmod, used only by the Linux fixture-driven cases
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 #include <cerrno>  // EINTR, used only by the checkpoint readiness handshake
@@ -516,15 +515,36 @@ IrOperationResult<LinkedOutputCandidate> linkExpectingRejectAfterSpawn(VerifiedL
   return result;
 }
 
-// The exact (dev, ino) of the subdirectory `name` under `parent`, read through
-// its real descriptor. Mirrors the production owner-identity capture, so a test
-// can prove a tree's identity is unchanged (not merely its byte content). Only
-// used by the Linux fixture-driven cases below, and defined there so a non-Linux
-// build (where the fixture block is disabled) neither pulls in <sys/stat.h> nor
-// leaves an unused fstat helper.
+ExecutableInspectionProfile inspectionProfile(ObjectFormat format, ExecutableMachine machine,
+                                              zc::StringPtr requiredRuntimeSymbol = ""_zc) {
+  zc::Vector<zc::String> requiredRuntimeSymbols;
+  if (requiredRuntimeSymbol.size() != 0) {
+    requiredRuntimeSymbols.add(zc::heapString(requiredRuntimeSymbol));
+  }
+  auto profile = ExecutableInspectionProfile::make(
+      format, machine, 64, requiredRuntimeSymbols.releaseAsArray(),
+      zc::str(format == ObjectFormat::MachO ? "___zom_" : "__zom_"));
+  ZC_REQUIRE(profile != zc::none);
+  return ZC_REQUIRE_NONNULL(zc::mv(profile));
+}
 
 #if defined(ZOM_FAKE_LINKER_SUCCESS)
 
+#if defined(__APPLE__)
+constexpr ObjectFormat kNativeFormat = ObjectFormat::MachO;
+#else
+constexpr ObjectFormat kNativeFormat = ObjectFormat::Elf;
+#endif
+#if defined(__aarch64__)
+constexpr ExecutableMachine kNativeMachine = ExecutableMachine::AArch64;
+constexpr ExecutableMachine kOtherMachine = ExecutableMachine::X86_64;
+#else
+constexpr ExecutableMachine kNativeMachine = ExecutableMachine::X86_64;
+constexpr ExecutableMachine kOtherMachine = ExecutableMachine::AArch64;
+#endif
+
+// Mirrors the production directory identity capture, so tests can distinguish
+// the same tree from a replacement holding identical contents.
 struct DirIdentity {
   uint64_t dev;
   uint64_t ino;
@@ -538,7 +558,7 @@ DirIdentity subdirIdentity(const zc::Directory& parent, zc::StringPtr name) {
   return DirIdentity{static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)};
 }
 
-// Reads a compiled fake-linker ELF fixture variant's bytes from the host.
+// Reads a compiled fixture variant's bytes from the host.
 zc::Array<zc::byte> fixtureBytes(zc::StringPtr absolutePath) {
   auto fs = zc::newDiskFilesystem();
   ZC_REQUIRE(absolutePath.size() > 1 && absolutePath[0] == '/');
@@ -546,7 +566,7 @@ zc::Array<zc::byte> fixtureBytes(zc::StringPtr absolutePath) {
 }
 
 // The materialized inputs plus the verified plan naming them, all rooted at
-// `base`. Which fake-linker ELF variant is copied to `<base>/ld` (success /
+// `base`. Which fake-linker variant is copied to `<base>/ld` (success /
 // partial / no-output) is chosen by the caller's `driverFixturePath`, because
 // the plan carries no argument surface to carry a runtime mode token.
 //
@@ -565,26 +585,12 @@ struct Scenario {
   zc::Array<zc::byte> libBytes;
 };
 
-// Materializes driver + inputs under `dir` and builds the verified plan for them.
-// Roles laid down so the RFC 0043 canonical argv order is non-trivial:
-//   driver, -o out, -e entry, crt-0, obj-0, obj-1, rt-0, rt-1, lib-0.
-ExecutableInspectionProfile elfInspectionProfile(
-    ExecutableMachine machine = ExecutableMachine::X86_64,
-    zc::StringPtr requiredRuntimeSymbol = zc::StringPtr()) {
-  zc::Vector<zc::String> requiredRuntimeSymbols;
-  if (requiredRuntimeSymbol.size() != 0) {
-    requiredRuntimeSymbols.add(zc::heapString(requiredRuntimeSymbol));
-  }
-  auto profile = ExecutableInspectionProfile::make(
-      ObjectFormat::Elf, machine, 64, requiredRuntimeSymbols.releaseAsArray(), zc::str("__zom_"));
-  ZC_REQUIRE(profile != zc::none);
-  return ZC_REQUIRE_NONNULL(zc::mv(profile));
-}
-
 VerifiedLinkPlan buildScenario(const zc::Directory& dir, zc::StringPtr base,
                                zc::StringPtr driverFixturePath, Scenario& out,
-                               ExecutableMachine machine = ExecutableMachine::X86_64,
-                               zc::StringPtr requiredRuntimeSymbol = zc::StringPtr()) {
+                               ExecutableMachine machine = kNativeMachine,
+                               zc::StringPtr requiredRuntimeSymbol = ""_zc,
+                               ObjectFormat format = kNativeFormat,
+                               zc::StringPtr libraryName = "libc.a"_zc) {
   out.driverBytes = writeFile(dir, "ld"_zc, fixtureBytes(driverFixturePath).asPtr(),
                               /*executable=*/true);
   out.crtBytes = writeFile(dir, "crt1.o"_zc, bytesOf("CRT-OBJECT-BYTES"_zc).asPtr(), false);
@@ -592,7 +598,12 @@ VerifiedLinkPlan buildScenario(const zc::Directory& dir, zc::StringPtr base,
   out.object1Bytes = writeFile(dir, "app1.o"_zc, bytesOf("USER-OBJECT-ONE-"_zc).asPtr(), false);
   out.runtime0Bytes = writeFile(dir, "rt0.o"_zc, bytesOf("RUNTIME-OBJ-ZERO"_zc).asPtr(), false);
   out.runtime1Bytes = writeFile(dir, "rt1.o"_zc, bytesOf("RUNTIME-OBJ-ONE-"_zc).asPtr(), false);
-  out.libBytes = writeFile(dir, "libc.a"_zc, bytesOf("LIBC-ARCHIVE-BYTES"_zc).asPtr(), false);
+  zc::Array<LinkInputRecord> libraries;
+  if (libraryName.size() != 0) {
+    out.libBytes = writeFile(dir, libraryName, bytesOf("LIBRARY-BYTES"_zc).asPtr(), false);
+    libraries = oneInput(recordFor(zc::str(base, "/", libraryName), LinkInputRole::DefaultLibrary,
+                                   out.libBytes.asPtr()));
+  }
 
   const uint8_t targetIdentity[] = {0x74, 0x67, 0x74};  // "tgt"
   auto driverPath = zc::str(base, "/ld");
@@ -601,13 +612,13 @@ VerifiedLinkPlan buildScenario(const zc::Directory& dir, zc::StringPtr base,
   auto object1Path = zc::str(base, "/app1.o");
   auto runtime0Path = zc::str(base, "/rt0.o");
   auto runtime1Path = zc::str(base, "/rt1.o");
-  auto libPath = zc::str(base, "/libc.a");
 
   auto closure = ToolchainClosureRecord::make(
-      zc::arrayPtr(targetIdentity, 3), base, LinkerDriverKind::ElfDriver, driverPath,
-      digestOf(out.driverBytes.asPtr()), out.driverBytes.size(),
+      zc::arrayPtr(targetIdentity, 3), base,
+      format == ObjectFormat::MachO ? LinkerDriverKind::MachODriver : LinkerDriverKind::ElfDriver,
+      driverPath, digestOf(out.driverBytes.asPtr()), out.driverBytes.size(),
       oneInput(recordFor(crtPath, LinkInputRole::CrtObject, out.crtBytes.asPtr())),
-      oneInput(recordFor(libPath, LinkInputRole::DefaultLibrary, out.libBytes.asPtr())));
+      zc::mv(libraries));
   ZC_REQUIRE(closure != zc::none);
 
   // Feed the object and runtime records in REVERSE canonical order (app1 before
@@ -622,7 +633,7 @@ VerifiedLinkPlan buildScenario(const zc::Directory& dir, zc::StringPtr base,
   twoRuntimes.add(recordFor(runtime0Path, LinkInputRole::RuntimeObject, out.runtime0Bytes.asPtr()));
 
   ExecutableLinkRequest request{ZC_REQUIRE_NONNULL(zc::mv(closure)),
-                                elfInspectionProfile(machine, requiredRuntimeSymbol),
+                                inspectionProfile(format, machine, requiredRuntimeSymbol),
                                 zc::heapArray<uint8_t>({0x7a, 0x6f, 0x6d}),  // "zom"
                                 twoObjects.finish(),
                                 twoRuntimes.finish(),
@@ -1029,13 +1040,9 @@ ZC_TEST("publishLinkedOutput commits the executable first and the manifest as vi
   ZC_ASSERT(outcome.isPublished());
   PublishedExecutableArtifact artifact = zc::mv(outcome).takePublished();
   ZC_EXPECT(artifact.finalDestination() == zc::str(base, "/app"));
-  // The success fixture now links a real ELF carrying the `zom` entry symbol (so
-  // D5 executable inspection has a genuine image to inspect), not a 4-byte magic
-  // stub: assert the committed executable is a non-trivial ELF by size and magic.
+  // The fixture copies its native executable with the `zom` entry symbol.
   const zc::Array<zc::byte> committedExecutable = dir->openFile(zc::Path("app"_zc))->readAllBytes();
-  ZC_REQUIRE(committedExecutable.size() > 64);
-  ZC_EXPECT(committedExecutable[0] == 0x7f && committedExecutable[1] == 'E' &&
-            committedExecutable[2] == 'L' && committedExecutable[3] == 'F');
+  ZC_EXPECT(committedExecutable.asPtr() == scenario.driverBytes.asPtr());
   // Bind the manifest read to a named local: comparing `readAllBytes().asPtr()`
   // against another `.asPtr()` would leave both views dangling once the full
   // expression's temporaries are destroyed.
@@ -1152,17 +1159,15 @@ ZC_TEST(
   zc::String treeName = soleSnapshotTreeName(*dir);
   auto tree = dir->openSubdir(zc::Path(zc::heapString(treeName)));
 
-  // The candidate reads back the produced executable bytes through its own held
-  // handle (not a pathname re-open); the fake success driver wrote ELF magic.
+  // The candidate reads back the fixture's executable bytes through its own held handle.
   zc::Array<uint8_t> bytes = candidate.readOutput();
-  ZC_ASSERT(bytes.size() > 64u);
-  ZC_EXPECT(bytes[0] == 0x7f && bytes[1] == 'E' && bytes[2] == 'L' && bytes[3] == 'F');
+  ZC_EXPECT(bytes.asPtr() == scenario.driverBytes.asPtr());
   // The candidate's captured size matches the bytes it holds, and its exact
   // identity records a sole hard link (st_nlink == 1).
   ZC_EXPECT(candidate.outputSize() == bytes.size());
   ZC_EXPECT(candidate.outputIdentity().linkCount() == 1u);
   // The candidate's digest was computed from the same held handle: it equals the
-  // SHA-256 of exactly the bytes readOutput() returns, and of the known ELF magic.
+  // SHA-256 of exactly the bytes readOutput() returns.
   ZC_EXPECT(candidate.outputDigest() == digestOf(bytes.asPtr()));
   ZC_EXPECT(candidate.outputDigest() == digestOf(candidate.readOutput().asPtr()));
   // The output candidate path names <tree>/output-candidate, never the final path.
@@ -1270,7 +1275,7 @@ zc::String argvToken(zc::ArrayPtr<const zc::String> argvLines, size_t index) {
   ZC_FAIL_REQUIRE("no recorded argv token for index", index);
 }
 
-ZC_TEST("linkAndPublish consumes a verified plan through ELF inspection and D1 publication") {
+ZC_TEST("linkAndPublish consumes a verified plan through native image inspection and publication") {
   auto fs = zc::newDiskFilesystem();
   zc::String base = zc::str(tempDirPath(), "-link-and-publish-success");
   auto dir = openDir(*fs, base);
@@ -1318,8 +1323,8 @@ ZC_TEST("linkAndPublish rejects an executable whose machine differs from the ver
   zc::String base = zc::str(tempDirPath(), "-link-and-publish-machine-mismatch");
   auto dir = openDir(*fs, base);
   Scenario scenario;
-  VerifiedLinkPlan plan = buildScenario(*dir, base, ZOM_FAKE_LINKER_SUCCESS ""_zc, scenario,
-                                        ExecutableMachine::AArch64);
+  VerifiedLinkPlan plan =
+      buildScenario(*dir, base, ZOM_FAKE_LINKER_SUCCESS ""_zc, scenario, kOtherMachine);
 
   PublicationOutcome outcome = linkAndPublish(zc::mv(plan), *fs);
   ZC_ASSERT(outcome.isRejected());
@@ -1340,7 +1345,7 @@ ZC_TEST("linkAndPublish rejects a missing required runtime symbol") {
   auto dir = openDir(*fs, base);
   Scenario scenario;
   VerifiedLinkPlan plan = buildScenario(*dir, base, ZOM_FAKE_LINKER_SUCCESS ""_zc, scenario,
-                                        ExecutableMachine::X86_64, "zom.missing"_zc);
+                                        kNativeMachine, "zom.missing"_zc);
 
   PublicationOutcome outcome = linkAndPublish(zc::mv(plan), *fs);
   ZC_ASSERT(outcome.isRejected());
@@ -1361,12 +1366,8 @@ ZC_TEST("linkExecutable rewrites argv to the exact canonical snapshot order for 
   //      is fed in reverse order, plan.objectRecords()/runtimeRecords() come out
   //      sorted by canonical key (role, then path). This proves the ordering is
   //      the verifier's, not the test's input order.
-  //   2. linkExecutable expands that plan into the exact 12-token argv
-  //        <tree>/driver -no-pie -o <tree>/output-candidate -e zom <tree>/crt-0 obj-0 obj-1 rt-0
-  //        rt-1 lib-0
-  //      which the driver records token by index; the test rebuilds the full
-  //      vector and compares every token (argc == 12, full equality). argv[3] is
-  //      the transaction-root output candidate, never the final path.
+  //   2. linkExecutable expands that plan into an exact argv which the driver
+  //      records token by index. The output names the transaction-root candidate.
   auto fs = zc::newDiskFilesystem();
   zc::String base = tempDirPath();
   auto dir = openDir(*fs, base);
@@ -1390,10 +1391,8 @@ ZC_TEST("linkExecutable rewrites argv to the exact canonical snapshot order for 
   auto tree = dir->openSubdir(zc::Path(zc::heapString(treeName)));
 
   auto argsText = tree->openFile(zc::Path("output-candidate.args"_zc))->readAllText();
-  // Authority 2: the recorded argv is exactly 12 tokens.
-  ZC_ASSERT(recordedArgc(argsText) == 12u);
+  // Authority 2: compare the exact argv received by the native fixture.
   zc::Array<zc::String> argvLines = recordedArgv(argsText);
-  ZC_ASSERT(argvLines.size() == 12u);
 
   // Derive the transaction tree prefix from argv[0] (the driver snapshot path):
   // everything up to and including the last '/'.
@@ -1406,30 +1405,88 @@ ZC_TEST("linkExecutable rewrites argv to the exact canonical snapshot order for 
   ZC_EXPECT(zc::StringPtr(treePrefix).find(".zomlink-"_zc) != zc::none);
   ZC_EXPECT(zc::StringPtr(treePrefix).startsWith(zc::str(base, "/")));
 
-  // Build the full expected 12-token vector and compare index by index.
-  auto expected = zc::heapArrayBuilder<zc::String>(12);
-  expected.add(zc::str(treePrefix, "driver"));            // argv[0]: driver snapshot
-  expected.add(zc::str("-no-pie"));                       // argv[1]: non-PIE flag
-  expected.add(zc::str("-o"));                            // argv[2]
-  expected.add(zc::str(treePrefix, "output-candidate"));  // argv[3]: tree output candidate
-  expected.add(zc::str("-e"));                            // argv[4]
-  expected.add(zc::str("zom"));                           // argv[5]: entry symbol
-  expected.add(zc::str(treePrefix, "crt-0"));             // argv[6]
-  expected.add(zc::str(treePrefix, "obj-0"));             // argv[7]
-  expected.add(zc::str(treePrefix, "obj-1"));             // argv[8]
-  expected.add(zc::str(treePrefix, "rt-0"));              // argv[9]
-  expected.add(zc::str(treePrefix, "rt-1"));              // argv[10]
-  expected.add(zc::str(treePrefix, "lib-0"));             // argv[11]
-  zc::Array<zc::String> expectedArgv = expected.finish();
-
-  for (size_t i = 0; i < expectedArgv.size(); ++i) {
-    ZC_EXPECT(argvToken(argvLines, i) == expectedArgv[i]);
+  zc::Vector<zc::String> expected;
+  expected.add(zc::str(treePrefix, "driver"));
+  expected.add(zc::str("-pie"));
+  if (kNativeFormat == ObjectFormat::MachO) {
+    expected.add(zc::str("-arch"));
+    expected.add(zc::str(kNativeMachine == ExecutableMachine::AArch64 ? "arm64" : "x86_64"));
+    expected.add(zc::str("-platform_version"));
+    expected.add(zc::str("macos"));
+    expected.add(zc::str("11.0"));
+    expected.add(zc::str("11.0"));
+    expected.add(zc::str("-Z"));
   }
-  // The candidate's recorded output path equals argv[3].
-  ZC_EXPECT(candidate.outputCandidatePath() == expectedArgv[3]);
+  expected.add(zc::str("-o"));
+  const size_t outputIndex = expected.size();
+  expected.add(zc::str(treePrefix, "output-candidate"));
+  expected.add(zc::str("-e"));
+  expected.add(zc::str(kNativeFormat == ObjectFormat::MachO ? "_zom" : "zom"));
+  for (auto name : {"crt-0", "obj-0", "obj-1", "rt-0", "rt-1", "lib-0"}) {
+    expected.add(zc::str(treePrefix, name));
+  }
+
+  ZC_ASSERT(recordedArgc(argsText) == expected.size());
+  ZC_ASSERT(argvLines.size() == expected.size());
+  for (size_t i = 0; i < expected.size(); ++i) {
+    ZC_EXPECT(argvToken(argvLines, i) == expected[i]);
+  }
+  ZC_EXPECT(candidate.outputCandidatePath() == expected[outputIndex]);
 
   ZC_EXPECT(zc::mv(candidate).discardAndCleanup().isClean());
   fs->getRoot().remove(zc::Path::parse(base.slice(1)));
+}
+
+ZC_TEST(
+    "linker preparation selects ELF static and Mach-O platform arguments from the verified plan") {
+  auto fs = zc::newDiskFilesystem();
+  zc::String base = zc::str(tempDirPath(), "-target-arguments");
+  auto dir = openDir(*fs, base);
+  ZC_DEFER((void)fs->getRoot().tryRemove(zc::Path::parse(base.slice(1))));
+
+  struct Target {
+    ObjectFormat format;
+    ExecutableMachine machine;
+    zc::StringPtr architecture;
+  };
+  const Target targets[] = {{ObjectFormat::Elf, ExecutableMachine::X86_64, ""_zc},
+                            {ObjectFormat::MachO, ExecutableMachine::X86_64, "x86_64"_zc},
+                            {ObjectFormat::MachO, ExecutableMachine::AArch64, "arm64"_zc}};
+  for (const auto& target : targets) {
+    const bool machO = target.format == ObjectFormat::MachO;
+    Scenario scenario;
+    auto plan = buildScenario(*dir, base, ZOM_FAKE_LINKER_SUCCESS ""_zc, scenario, target.machine,
+                              ""_zc, target.format, machO ? "libSystem.tbd"_zc : ""_zc);
+    auto outcome = PreparedLinkInputs::prepare(plan, *fs);
+    ZC_ASSERT(outcome.isComplete());
+    auto result = zc::mv(outcome).takeComplete();
+    ZC_ASSERT(result.isVerified());
+    auto prepared = zc::mv(result).takeVerified();
+    auto args = prepared.argv();
+    if (machO) {
+      ZC_ASSERT(args.size() == 19u);
+      const zc::StringPtr flags[] = {
+          "-pie"_zc,  "-arch"_zc, target.architecture, "-platform_version"_zc,
+          "macos"_zc, "11.0"_zc,  "11.0"_zc,           "-Z"_zc};
+      for (size_t i = 0; i < sizeof(flags) / sizeof(*flags); ++i) {
+        ZC_EXPECT(args[i + 1] == flags[i]);
+      }
+      ZC_EXPECT(args[9] == "-o"_zc);
+      ZC_EXPECT(args[10] == prepared.outputCandidatePath());
+      ZC_EXPECT(args[11] == "-e"_zc);
+      ZC_EXPECT(args[12] == "_zom"_zc);
+      ZC_EXPECT(args[18].endsWith("/lib-0.tbd"_zc));
+      ZC_EXPECT(prepared.snapshotDirectory().exists(zc::Path("lib-0.tbd"_zc)));
+    } else {
+      ZC_ASSERT(args.size() == 11u);
+      ZC_EXPECT(args[1] == "-static"_zc);
+      ZC_EXPECT(args[2] == "-o"_zc);
+      ZC_EXPECT(args[3] == prepared.outputCandidatePath());
+      ZC_EXPECT(args[4] == "-e"_zc);
+      ZC_EXPECT(args[5] == "zom"_zc);
+    }
+    ZC_EXPECT(zc::mv(prepared).discardAndCleanup().isClean());
+  }
 }
 
 ZC_TEST("linkExecutable rejects an input whose inode is swapped after verification") {
@@ -1825,7 +1882,7 @@ ZC_TEST(
   // The verified output is readable through the candidate before any cleanup.
   zc::Array<uint8_t> bytes = candidate.readOutput();
   ZC_ASSERT(bytes.size() > 64u);
-  ZC_EXPECT(bytes[0] == 0x7f && bytes[1] == 'E' && bytes[2] == 'L' && bytes[3] == 'F');
+  ZC_EXPECT(bytes.asPtr() == scenario.driverBytes.asPtr());
 
   CleanupDisposition disposition = zc::mv(candidate).discardAndCleanup();
   ZC_ASSERT(disposition.isObligated());
@@ -2195,7 +2252,7 @@ ZC_TEST("linkExecutable fails closed on a filesystem exposing no real descriptor
   ZC_REQUIRE(closure != zc::none);
   ExecutableLinkRequest request{
       ZC_REQUIRE_NONNULL(zc::mv(closure)),
-      elfInspectionProfile(),
+      inspectionProfile(ObjectFormat::Elf, ExecutableMachine::X86_64),
       zc::heapArray<uint8_t>({0x7a, 0x6f, 0x6d}),
       oneInput(recordFor("/mem/app.o"_zc, LinkInputRole::ObjectArtifact, objectBytes.asPtr())),
       zc::Array<LinkInputRecord>(),
@@ -2221,6 +2278,7 @@ ZC_TEST("linkExecutable fails closed on a filesystem exposing no real descriptor
   ZC_EXPECT(!foundSnapshot);
 }
 
+#if defined(ZOM_FAKE_LINKER_SUCCESS)
 ZC_TEST("an unrelated pre-Started root cannot hide a complete published pair") {
   auto fs = zc::newDiskFilesystem();
   zc::String base = zc::str(tempDirPath(), "-published-pair-with-unrelated-root");
@@ -3064,6 +3122,31 @@ ZC_TEST("a failed journal write and temporary cleanup never returns ordinary Rej
   fs->getRoot().remove(zc::Path::parse(base.slice(1)));
 }
 
+ZC_TEST("an executable file sync failure rejects before either final rename") {
+  auto fs = zc::newDiskFilesystem();
+  zc::String base = zc::str(tempDirPath(), "-publish-executable-sync-fault");
+  auto dir = openDir(*fs, base);
+  ZC_DEFER((void)fs->getRoot().tryRemove(zc::Path::parse(base.slice(1))));
+  Scenario scenario;
+  auto plan = buildScenario(*dir, base, ZOM_FAKE_LINKER_SUCCESS ""_zc, scenario);
+  auto candidate = linkExpectingCandidate(zc::mv(plan), *fs);
+  auto manifest = buildManifest(candidate, base);
+  PublicationFaultObserver observer(PublicationFaultPoint::ExecutableFileSync);
+
+  auto outcome = PublicationTransactionTestAccess::publishObserved(zc::mv(candidate),
+                                                                   zc::mv(manifest), observer);
+  ZC_EXPECT(observer.firedAll());
+  ZC_ASSERT(outcome.isRejected());
+  auto rejection = zc::mv(outcome).takeRejected();
+  ZC_ASSERT(rejection.isCapabilityRejected());
+  ZC_EXPECT(rejection.capabilityFailures().facts()[0].kind() ==
+            IrFailureKind::OutputCreationFailed);
+  ZC_EXPECT(!dir->exists(zc::Path("app"_zc)));
+  ZC_EXPECT(!dir->exists(zc::Path("app.zom-artifact"_zc)));
+  ZC_EXPECT(countSnapshotTrees(*dir) == 0u);
+  for (const auto& name : dir->listNames()) { ZC_EXPECT(!name.startsWith("journal."_zc)); }
+}
+
 ZC_TEST("a final manifest directory-sync failure preserves the pair and returns outcome pending") {
   auto fs = zc::newDiskFilesystem();
   zc::String base = zc::str(tempDirPath(), "-publish-final-sync-fault");
@@ -3114,6 +3197,8 @@ ZC_TEST("a committed-pair journal cleanup failure returns recovery and retains t
 
   fs->getRoot().remove(zc::Path::parse(base.slice(1)));
 }
+
+#endif  // defined(ZOM_FAKE_LINKER_SUCCESS)
 
 }  // namespace
 }  // namespace zomlang::compiler::ir

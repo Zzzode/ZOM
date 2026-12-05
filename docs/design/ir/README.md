@@ -53,7 +53,7 @@ ownership event overlay, validated ownership proofs, ownership-checked MIR,
 and `VerifiedExecutableMir` inside the same atomic transaction. The ownership
 rail is partial (reducible CFGs and a bounded borrow surface). Target LIR,
 LLVM translation, object emission, linking, and native execution exist only as
-the admitted Linux x86-64 backend slice described in their own notes.
+the admitted backend described in the individual implementation notes.
 
 ## Status Matrix
 
@@ -65,7 +65,7 @@ the admitted Linux x86-64 backend slice described in their own notes.
 | Ownership and executable MIR | Implemented, partial | Bounded fact derivation, structural validation, drop/coroutine elaboration, and `VerifiedExecutableMir` over admitted reducible CFGs; see [Ownership And Executable MIR](ownership-and-executable-mir.md) |
 | Monomorphized instance set | Implemented, partial | RFC 0056 phase 0x0a fixpoint over post-elaboration templates: one independently verified instance per canonical substitution for free, unbounded generic functions over admitted scalar carriers; see [Monomorphized Instance Set](monomorphized-instance-set.md) |
 | Target LIR | Implemented, partial, verified on emission, no session capability | Module-level symbol and layout resolution with construct-level lowering and a structural check before LLVM; see [LIR](lir.md) |
-| LLVM and native backend | Implemented, partial | Mandatory `verifyModule`, object emission, linking, publication, and Linux x86-64 execution for admitted shapes; see [LLVM Backend And Object Emission](llvm-backend-and-object-emission.md) |
+| LLVM and native backend | Implemented, partial | Target-aware LLVM verification and optimization, ELF/Mach-O object emission, verified linking, publication, and host execution; see [LLVM Backend And Object Emission](llvm-backend-and-object-emission.md) |
 
 ## Cross-Layer Invariants
 
@@ -106,7 +106,7 @@ The live IR pipeline enforces these rules:
 | [Ownership And Executable MIR](ownership-and-executable-mir.md) | Ownership fact builders, event overlay, structural validation, drop/coroutine elaboration, and the executable-MIR capability |
 | [Monomorphized Instance Set](monomorphized-instance-set.md) | RFC 0056 phase 0x0a fixpoint, post-elaboration template cloning, independent instance verification, revision, and component-only guards |
 | [LIR](lir.md) | Module lowering, typed slots and layouts, and the independent structural check |
-| [LLVM Backend And Object Emission](llvm-backend-and-object-emission.md) | LLVM translation, object emission, link/publication, and Linux x86-64 execution |
+| [LLVM Backend And Object Emission](llvm-backend-and-object-emission.md) | LLVM translation, object emission, link/publication, and host execution |
 | [Target Registry And Toolchain Discovery](target-registry-and-toolchain-discovery.md) | Verified target selection, target specs, and hermetic toolchain closure |
 | [Error-Union Layout Codec](error-union-layout-codec.md) | RFC 0006 groundwork codec without a production consumer |
 | [Lowering And Verification](lowering-and-verification.md) | Candidate-to-capability pattern, failure algebra, and atomic session publication |

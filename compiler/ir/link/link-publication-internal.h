@@ -48,6 +48,11 @@ namespace zomlang::compiler::ir::detail {
 inline constexpr zc::StringPtr kExecutableQuarantineSlot = "publication-executable-cleanup"_zc;
 inline constexpr zc::StringPtr kManifestQuarantineSlot = "publication-manifest-cleanup"_zc;
 
+/// \brief Atomically renames an entry between held directories without replacing its destination.
+/// \return Zero on success or an errno value; interruption is retried internally.
+int renameExclusive(int fromDirectory, zc::StringPtr fromLeaf, int toDirectory,
+                    zc::StringPtr toLeaf) noexcept;
+
 struct PublicationFileSnapshot final {
   StableFileIdentity identity;
   uint64_t byteCount;
@@ -100,8 +105,11 @@ public:
   ZC_NODISCARD static zc::Maybe<PublicationFileSnapshot> recheckOutput(
       const LinkedOutputCandidate& candidate) noexcept;
 
-  /// \brief Moves `<root>/output-candidate` to the final leaf with Linux
-  ///        `renameat2(RENAME_NOREPLACE)`. No fallback is permitted.
+  /// \brief Synchronizes the held executable file before publication.
+  ZC_NODISCARD static bool syncOutput(const LinkedOutputCandidate& candidate) noexcept;
+
+  /// \brief Moves `<root>/output-candidate` to the final leaf with an atomic
+  ///        no-replace rename through the held directory descriptors.
   ZC_NODISCARD static PublicationRenameResult renameOutputNoReplace(
       const LinkedOutputCandidate& candidate, zc::StringPtr finalLeaf) noexcept;
 

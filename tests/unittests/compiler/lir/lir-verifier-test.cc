@@ -986,7 +986,8 @@ ZC_TEST("LIR structural verifier rejects a function symbol address stored in an 
 // continues to block 2 which returns it. Each variation flips one contract
 // field so the verifier fault that fires is the field-specific one.
 Module externCallModule(zc::String&& symbol, uint32_t argumentCount, uint32_t parameterCarrierCount,
-                        LirBlockId normalTarget) {
+                        LirBlockId normalTarget, uint32_t ordinal = 1,
+                        ExternalSymbolKind kind = ExternalSymbolKind::Runtime) {
   zc::Vector<Function> functions;
   zc::Vector<BasicBlock> blocks;
   zc::Vector<Operand> arguments;
@@ -995,9 +996,10 @@ Module externCallModule(zc::String&& symbol, uint32_t argumentCount, uint32_t pa
   for (uint32_t index = 0; index < parameterCarrierCount; ++index) {
     parameterCarriers.add(carrier(IntegerBitWidth::Bit64));
   }
-  auto externCall = Terminator::externCall(zc::mv(symbol), /*destinationOrdinal=*/2,
-                                           zc::mv(arguments), carrier(IntegerBitWidth::Bit64),
-                                           zc::mv(parameterCarriers), normalTarget);
+  zc::Vector<ExternalSymbol> symbols;
+  symbols.add(ExternalSymbol(kind, zc::mv(symbol), carrier(IntegerBitWidth::Bit64),
+                             zc::mv(parameterCarriers)));
+  auto externCall = Terminator::externCall(ordinal, 2, zc::mv(arguments), normalTarget);
   blocks.add(
       BasicBlock(blockId(1), zc::Vector<Statement>(), ZC_ASSERT_NONNULL(zc::mv(externCall))));
   blocks.add(BasicBlock(blockId(2), zc::Vector<Statement>(), Terminator::returnLocal(2)));
@@ -1008,7 +1010,7 @@ Module externCallModule(zc::String&& symbol, uint32_t argumentCount, uint32_t pa
   functions.add(Function(tests::testDefinition(0), zc::heapString("zom.task_owner"),
                          carrier(IntegerBitWidth::Bit64), zc::mv(parameters), zc::mv(locals),
                          zc::mv(blocks)));
-  return Module(zc::mv(functions));
+  return Module({}, zc::mv(functions), {}, {}, zc::mv(symbols));
 }
 
 ZC_TEST("LIR structural verifier accepts a well-formed runtime-domain extern call") {
@@ -1033,8 +1035,29 @@ ZC_TEST("LIR structural verifier rejects an extern symbol outside the runtime do
             LirVerificationFaultKind::ExternSymbolNotInRuntimeDomain);
 }
 
+ZC_TEST("LIR structural verifier accepts a declared C symbol") {
+  Module module =
+      externCallModule(zc::str("foreign_value"), 1, 1, blockId(2), 1, ExternalSymbolKind::C);
+  ZC_EXPECT(LirStructuralVerifier::verify(module) == zc::none);
+}
+
+ZC_TEST("LIR structural verifier rejects an undeclared extern call ordinal") {
+  Module module = externCallModule(zc::str("__zom_task_join"), 1, 1, blockId(2), 2);
+  auto finding = LirStructuralVerifier::verify(module);
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault ==
+            LirVerificationFaultKind::ExternSymbolOrdinalOutOfRange);
+}
+
+ZC_TEST("LIR structural verifier checks the C ABI of the task join declaration") {
+  Module module = externCallModule(zc::str("__zom_task_join"), 0, 0, blockId(2));
+  auto finding = LirStructuralVerifier::verify(module);
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+}
+
 ZC_TEST("LIR structural verifier rejects an extern call arity mismatch") {
-  Module module = externCallModule(zc::heapString("__zom_task_spawn"), /*argumentCount=*/2,
+  Module module = externCallModule(zc::heapString("__zom_task_join"), /*argumentCount=*/2,
                                    /*parameterCarrierCount=*/1, blockId(2));
   auto finding = LirStructuralVerifier::verify(module);
   ZC_REQUIRE(finding != zc::none);

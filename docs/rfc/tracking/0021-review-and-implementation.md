@@ -302,7 +302,7 @@ Each step gates the next; none may be skipped or faked:
   header and an LLVM version bump touches one wall. This mirrors Swift's
   `lib/IRGen`, rustc's `llvm-wrapper`, and Zig's `zig_llvm.cpp`. RFC 0016 already
   scopes LLVM linkage to `compiler/backend/**`; this design makes the
-  "no LLVM header outside the shim" rule explicit. Because ZOM is C++20 the wall
+  "no LLVM header outside the shim" rule explicit. With the LLVM dependency isolated, the wall
   is architectural (an isolating library + Pimpl), not the C-ABI shim that Rust
   and Zig need only because they cannot consume C++ directly.
 - **IR construction and verification.** Build LLVM IR with the standard builder

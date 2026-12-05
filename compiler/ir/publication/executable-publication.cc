@@ -23,19 +23,49 @@
 #include "zc/core/io.h"
 #include "zc/core/vector.h"
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 #include <errno.h>
 #include <fcntl.h>
-#include <linux/fs.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <linux/fs.h>
+#include <sys/syscall.h>
+#else
+#include <stdio.h>
+#endif
 #define ZOM_LINK_PUBLICATION_SUPPORTED 1
 #else
 #define ZOM_LINK_PUBLICATION_SUPPORTED 0
 #endif
 
 namespace zomlang::compiler::ir {
+
+#if ZOM_LINK_PUBLICATION_SUPPORTED
+int detail::renameExclusive(int fromDirectory, zc::StringPtr fromLeaf, int toDirectory,
+                            zc::StringPtr toLeaf) noexcept {
+#if defined(__APPLE__) || (defined(SYS_renameat2) && defined(RENAME_NOREPLACE))
+  for (;;) {
+#if defined(__APPLE__)
+    const auto result =
+        ::renameatx_np(fromDirectory, fromLeaf.cStr(), toDirectory, toLeaf.cStr(), RENAME_EXCL);
+#else
+    const auto result = ::syscall(SYS_renameat2, fromDirectory, fromLeaf.cStr(), toDirectory,
+                                  toLeaf.cStr(), RENAME_NOREPLACE);
+#endif
+    if (result == 0) return 0;
+    if (errno != EINTR) return errno;
+  }
+#else
+  (void)fromDirectory;
+  (void)fromLeaf;
+  (void)toDirectory;
+  (void)toLeaf;
+  return ENOSYS;
+#endif
+}
+#endif
+
 namespace {
 
 constexpr zc::StringPtr kManifestSuffix = ".zom-artifact"_zc;
@@ -348,28 +378,18 @@ bool trustedOutputDirectory(int fd) {
 
 detail::PublicationRenameResult renameNoReplace(int fromDirFd, zc::StringPtr fromLeaf, int toDirFd,
                                                 zc::StringPtr toLeaf) {
-#if defined(SYS_renameat2) && defined(RENAME_NOREPLACE)
-  zc::String from = zc::heapString(fromLeaf);
-  zc::String to = zc::heapString(toLeaf);
-  for (;;) {
-    if (::syscall(SYS_renameat2, fromDirFd, from.cStr(), toDirFd, to.cStr(), RENAME_NOREPLACE) ==
-        0) {
+  switch (detail::renameExclusive(fromDirFd, fromLeaf, toDirFd, toLeaf)) {
+    case 0:
       return detail::PublicationRenameResult::Renamed;
-    }
-    if (errno == EINTR) { continue; }
-    if (errno == EEXIST) { return detail::PublicationRenameResult::DestinationExists; }
-    if (errno == ENOSYS || errno == EINVAL || errno == EOPNOTSUPP) {
+    case EEXIST:
+      return detail::PublicationRenameResult::DestinationExists;
+    case ENOSYS:
+    case EINVAL:
+    case EOPNOTSUPP:
       return detail::PublicationRenameResult::Unsupported;
-    }
-    return detail::PublicationRenameResult::Failed;
+    default:
+      return detail::PublicationRenameResult::Failed;
   }
-#else
-  (void)fromDirFd;
-  (void)fromLeaf;
-  (void)toDirFd;
-  (void)toLeaf;
-  return detail::PublicationRenameResult::Unsupported;
-#endif
 }
 
 zc::Maybe<detail::PublicationFileSnapshot> snapshotFd(int fd) {
@@ -1356,6 +1376,10 @@ PublicationOutcome publishLinkedOutputObserved(LinkedOutputCandidate candidate,
   durableStage = JournalStage::ManifestStaged;
   notify(observer, PublicationCheckpoint::ManifestStagedDurable);
 
+  if (shouldFail(observer, PublicationFaultPoint::ExecutableFileSync) ||
+      !detail::LinkPublicationTransaction::syncOutput(candidate)) {
+    return cleanupBeforeExecutable(rejectPublication(IrFailureKind::OutputCreationFailed, 12));
+  }
   fresh = detail::LinkPublicationTransaction::recheckOutput(candidate);
   stagedManifest = snapshotFd(manifestFd.get());
   if (fresh == zc::none || stagedManifest == zc::none ||

@@ -21,18 +21,17 @@
 
 // D3a: prove SubprocessCommand::executableDescriptor execs exactly the object
 // held open by the descriptor, not whatever the pathname resolves to at exec
-// time. It uses real compiled ELF host binaries (/bin/true, /bin/false) as the
+// time. It uses real native binaries (true and false) as the
 // helper fixtures, never a shell script, so the exec-by-fd semantics are
 // unambiguous. This closes only the pathname-replacement half of the TOCTOU; the
 // hash-equals-exec (in-place rewrite) guarantee is D3b in the IR/driver layer.
 //
-// The successful exec-by-fd cases require execveat(AT_EMPTY_PATH) (Linux) and are
-// guarded accordingly. The fail-closed cases (negative or invalid descriptor) are
-// portable: on every platform they must fail as a spawn SystemError and never
-// fall back to a pathname exec.
+// Invalid or negative descriptors must fail as a spawn SystemError without
+// resolving the supplied program pathname.
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 #include "zc/core/filesystem.h"
@@ -44,7 +43,8 @@
 namespace zc {
 namespace {
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || \
+    defined(__DragonFly__)
 
 // Reads a whole host file into an owned byte array.
 Array<byte> readHostFile(StringPtr absolutePath) {
@@ -52,38 +52,40 @@ Array<byte> readHostFile(StringPtr absolutePath) {
   return fs->getRoot().openFile(Path::parse(absolutePath.slice(1)))->readAllBytes();
 }
 
-// A unique temp directory for this process's run.
-String tempDir() { return str("/tmp/zom-subprocess-exec-fd-", getpid()); }
-
-Own<const Directory> openTempDir(Filesystem& fs, StringPtr absoluteDir) {
-  return fs.getRoot().openSubdir(Path::parse(absoluteDir.slice(1)),
-                                 WriteMode::CREATE | WriteMode::MODIFY | WriteMode::CREATE_PARENT);
-}
-
 TEST(SubprocessExecFd, ExecutesTheOpenedObjectNotThePathname) {
-  // helper is a copy of /bin/true (exit 0). Open an O_PATH descriptor on it, then
-  // overwrite the SAME pathname with the bytes of /bin/false (exit 1). Executing
-  // the descriptor must still run the original /bin/true (exit 0); a pathname
-  // exec would instead run /bin/false (exit 1).
-  auto trueBytes = readHostFile("/bin/true"_zc);
-  auto falseBytes = readHostFile("/bin/false"_zc);
+  // Replace the argument pathname after opening the native true executable.
+  auto trueBytes = readHostFile("/usr/bin/true"_zc);
+  auto falseBytes = readHostFile("/usr/bin/false"_zc);
 
   auto fs = newDiskFilesystem();
-  String base = tempDir();
-  auto dir = openTempDir(*fs, base);
+  char pattern[] = "/tmp/zom-subprocess-exec-fd-XXXXXX";
+  ASSERT_TRUE(::mkdtemp(pattern) != nullptr);
+  StringPtr base(pattern);
+  auto directory = Path::parse(base.slice(1));
+  ZC_DEFER((void)fs->getRoot().tryRemove(directory));
+  auto dir = fs->getRoot().openSubdir(directory, WriteMode::MODIFY);
   auto helperPath = str(base, "/helper");
-  Path helperRel = Path::parse("helper"_zc);  // relative to `dir`
-  dir->openFile(helperRel, WriteMode::CREATE | WriteMode::EXECUTABLE)->writeAll(trueBytes.asPtr());
+  Path helperRel = Path::parse("helper"_zc);
+  const auto imageMode = WriteMode::CREATE | WriteMode::EXECUTABLE | WriteMode::PRIVATE;
+  dir->openFile(helperRel, imageMode)->writeAll(trueBytes.asPtr());
 
   // Open the executable descriptor on the current (true) bytes.
-  int fd = ::open(helperPath.cStr(), O_PATH | O_CLOEXEC);
+#if defined(__linux__) && defined(O_PATH)
+  constexpr int openMode = O_PATH;
+#else
+  constexpr int openMode = O_RDONLY;
+#endif
+  int fd = ::open(helperPath.cStr(), openMode | O_CLOEXEC);
   ASSERT_TRUE(fd >= 0);
+  OwnFd openedImage(fd);
 
-  // Replace the PATHNAME with a new inode holding /bin/false's bytes (remove +
-  // create, so the original inode the descriptor holds is untouched). This is
-  // the pathname-replacement attack; the in-place inode-rewrite case is D3b.
+  // Move or remove the original name before installing false's distinct inode.
+#if defined(__APPLE__)
+  dir->transfer(Path("renamed"_zc), WriteMode::CREATE, helperRel, TransferMode::MOVE);
+#else
   dir->remove(helperRel);
-  dir->openFile(helperRel, WriteMode::CREATE | WriteMode::EXECUTABLE)->writeAll(falseBytes.asPtr());
+#endif
+  dir->openFile(helperRel, imageMode)->writeAll(falseBytes.asPtr());
 
   SubprocessCommand command(helperPath);
   command.executableDescriptor(fd);
@@ -92,15 +94,14 @@ TEST(SubprocessExecFd, ExecutesTheOpenedObjectNotThePathname) {
   // The caller's descriptor must remain owned by the caller and still open after
   // run(): run() execs an internal duplicate, never the caller's descriptor.
   EXPECT_TRUE(::fcntl(fd, F_GETFD) >= 0);
-  ::close(fd);
 
   ASSERT_TRUE(result.spawned());
   EXPECT_TRUE(result.output().terminationKind == SubprocessTerminationKind::Exited);
   // 0 == ran the opened /bin/true; 1 would mean it ran the replaced /bin/false.
   EXPECT_EQ(result.output().code, 0);
-
-  fs->getRoot().remove(Path::parse(base.slice(1)));
 }
+
+#endif
 
 TEST(SubprocessExecFd, InvalidDescriptorFailsClosed) {
   // A positive descriptor that is not a valid open file must fail closed as a
@@ -119,8 +120,6 @@ TEST(SubprocessExecFd, InvalidDescriptorFailsClosed) {
   EXPECT_TRUE(result.spawnFailure() == SubprocessSpawnFailure::SystemError);
   EXPECT_EQ(result.spawnErrno(), EBADF);
 }
-
-#endif  // defined(__linux__)
 
 TEST(SubprocessExecFd, NegativeDescriptorFailsClosed) {
   // A negative descriptor is never a valid open object. run() must fail closed as

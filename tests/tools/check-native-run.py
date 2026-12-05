@@ -12,7 +12,7 @@ each one runs with its exact exit code. Object-only reject cases are named with
 repeated ``--reject-case manifest::package::binary`` entries; the script asserts
 each one fails closed. Cross-target reject cases are named with repeated
 ``--target-reject-case manifest::package::binary`` entries; the script asserts
-``zomc run --target aarch64-unknown-linux-gnu`` exits non-zero and reports a
+``zomc run --target <cross>`` exits non-zero and reports a
 target rejection before any artifact is built.
 
 Cases run concurrently in a thread pool (`--jobs` workers, defaulting to
@@ -26,8 +26,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import platform
 import re
 import subprocess
+import sys
 import tempfile
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -37,7 +39,11 @@ from pathlib import Path
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 LINK_FAILED = "Native linking or publication failed."
 ENTRY_UNAVAILABLE = "no argument-less function lowers to the reserved"
-TARGET_REJECT_TRIPLE = "aarch64-unknown-linux-gnu"
+TARGET_REJECT_TRIPLE = (
+    "aarch64-apple-darwin"
+    if sys.platform == "linux" and platform.machine() == "aarch64"
+    else "aarch64-unknown-linux-gnu"
+)
 TARGET_REJECT_TEXT = "Cannot execute target"
 
 
