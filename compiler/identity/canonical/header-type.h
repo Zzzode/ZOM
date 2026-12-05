@@ -16,11 +16,11 @@
 
 #include <cstdint>
 
+#include "compiler/identity/canonical/header-name.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/memory.h"
 #include "zc/core/vector.h"
-#include "compiler/identity/canonical/header-name.h"
 
 namespace zomlang::compiler::identity {
 
@@ -82,6 +82,7 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const CanonicalHeaderTypeSyntax> arguments() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
+  bool operator==(const CanonicalNamedHeaderType& other) const noexcept;
 
 private:
   explicit CanonicalNamedHeaderType(
@@ -107,6 +108,7 @@ public:
   ZC_NODISCARD bool isOptional() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
+  bool operator==(const CanonicalObjectTypeMember& other) const noexcept;
 
 private:
   explicit CanonicalObjectTypeMember(
@@ -129,6 +131,7 @@ public:
   ZC_NODISCARD const CanonicalHeaderTypeSyntax& type() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
+  bool operator==(const CanonicalAssociatedBinding& other) const noexcept;
 
 private:
   explicit CanonicalAssociatedBinding(
@@ -214,6 +217,7 @@ public:
       const noexcept;
   void encode(CanonicalEncoder& encoder) const;
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
+  bool operator==(const CanonicalHeaderTypeSyntax& other) const noexcept;
 
 private:
   explicit CanonicalHeaderTypeSyntax(

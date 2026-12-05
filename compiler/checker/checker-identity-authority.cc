@@ -121,7 +121,7 @@ zc::Maybe<CheckerIdentityAuthority> CheckerIdentityAuthority::from(
   if (modules.empty()) { return zc::none; }
   auto graph = modules[0].boundModuleLease().capability().graphLease().retain();
   const auto& graphValue = graph.capability();
-  if (!graphValue.context().isValid() || graph.revision() != graphValue.revision() ||
+  if (!graphValue.context().isValid() || graph.revision().value() < graphValue.revision().value() ||
       modules.size() != graphValue.modules().size()) {
     return zc::none;
   }
@@ -132,8 +132,7 @@ zc::Maybe<CheckerIdentityAuthority> CheckerIdentityAuthority::from(
     const auto& bound = module.boundModuleLease().capability();
     if (module.semanticContext() != graphValue.context() ||
         module.semanticFingerprint().digest() != graphValue.witness().fingerprint().digest() ||
-        bound.graphLease().stableWitness() != graph.stableWitness() ||
-        bound.revision() != graphValue.revision() ||
+        !bound.graphLease().samePublication(graph) || bound.revision() != graphValue.revision() ||
         !hasMatchingGraphMembership(module, graphValue) || !hasMatchingIdentityAdmission(module)) {
       return zc::none;
     }

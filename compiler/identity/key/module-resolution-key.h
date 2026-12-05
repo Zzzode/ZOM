@@ -16,10 +16,10 @@
 
 #include <cstdint>
 
+#include "compiler/identity/key/source-key.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/vector.h"
-#include "compiler/identity/key/source-key.h"
 
 namespace zomlang::compiler::identity {
 
@@ -139,6 +139,7 @@ public:
   ZC_NODISCARD ModuleCandidateSelectionPolicy candidateSelection() const noexcept;
   /// \brief Encodes the exact domain-separated RFC 0018 policy bytes.
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
+  bool operator==(const ModuleResolutionPolicyKey& other) const noexcept = default;
 
 private:
   ModuleResolutionPolicyKey(UnicodeNormalizationPolicy unicodeNormalization,
@@ -190,6 +191,7 @@ public:
   ZC_NODISCARD const ModuleResolutionPolicyKey& policy() const noexcept;
   /// \brief Encodes the exact domain-separated RFC 0018 request bytes.
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
+  bool operator==(const ModuleResolutionKey& other) const noexcept;
 
 private:
   ModuleResolutionKey(ModuleKey&& requester, ModuleDependencyKind kind,

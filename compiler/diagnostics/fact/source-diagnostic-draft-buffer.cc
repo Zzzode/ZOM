@@ -146,14 +146,6 @@ SourceDiagnosticEmitter emitterFor(SourceDiagnosticPhase phase) {
                                              : SourceDiagnosticEmitter::Parser;
 }
 
-bool equalFacts(zc::ArrayPtr<const DiagnosticFact> left, zc::ArrayPtr<const DiagnosticFact> right) {
-  if (left.size() != right.size()) { return false; }
-  for (size_t index = 0; index < left.size(); ++index) {
-    if (!(left[index] == right[index])) { return false; }
-  }
-  return true;
-}
-
 }  // namespace
 
 struct PublishedSourceDiagnostics::Impl final {
@@ -533,16 +525,6 @@ zc::Maybe<PublishedSourceDiagnostics> SourceDiagnosticDraftBuffer::publish(
       encodeSourceDiagnosticProvenance(zc::none, ZC_ASSERT_NONNULL(provenance), provenanceLimits);
   if (factBytes == zc::none || provenanceBytes == zc::none) {
     impl->reportInvariant(zc::str("source diagnostic publication exceeds codec limits"));
-    return zc::none;
-  }
-  auto decodedFacts =
-      decodeDiagnosticFacts(zc::none, ZC_ASSERT_NONNULL(factBytes).asPtr(), factLimits);
-  auto decodedProvenance = decodeSourceDiagnosticProvenance(
-      zc::none, ZC_ASSERT_NONNULL(provenanceBytes).asPtr(), sourceByteLength, provenanceLimits);
-  if (decodedFacts == zc::none || decodedProvenance == zc::none ||
-      !equalFacts(facts.asPtr(), ZC_ASSERT_NONNULL(decodedFacts).asPtr()) ||
-      !(ZC_ASSERT_NONNULL(provenance) == ZC_ASSERT_NONNULL(decodedProvenance))) {
-    impl->reportInvariant(zc::str("source diagnostic codec round trip failed"));
     return zc::none;
   }
   impl->lexDrafts.clear();

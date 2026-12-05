@@ -25,18 +25,9 @@
 #include "compiler/ownership/facts/region-membership.h"
 #include "compiler/source/manager.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
+#include "tests/unittests/compiler/mir/built-mir-test-access.h"
 #include "zc/core/time.h"
 #include "zc/ztest/test.h"
-
-namespace zomlang::compiler::mir {
-
-struct BuiltMirTestAccess {
-  static zc::Vector<MirFunction>& functions(BuiltMirCandidate& candidate) {
-    return candidate.builtFunctions;
-  }
-};
-
-}  // namespace zomlang::compiler::mir
 
 namespace zomlang::compiler::driver {
 namespace {
@@ -3284,6 +3275,44 @@ ZC_TEST("CompilerSession retains structural ancestry without intermediate module
   ZC_EXPECT(userGraphEdgeCount(graph, identity::ModuleDependencyKind::Import) == 1);
   ZC_EXPECT(userGraphEdgeCount(graph, identity::ModuleDependencyKind::Prelude) == 2);
   ZC_EXPECT(coreGraphEdgeCount(graph) == 1);
+}
+
+ZC_TEST("CompilerSession presents a rejected parse at its original byte offset") {
+  const auto sourceText = "// rejected\r\nlet value = \\;\r\n"_zc;
+  basic::LangOptions languageOptions;
+  basic::CompilerOptions compilerOptions;
+  identity::SemanticContextFactory contextFactory;
+  CompilerSession session(contextFactory, languageOptions, compilerOptions);
+  auto registry = targetRegistry();
+  auto input = VerifiedPackageSessionInput::from(
+      request(registry), verifiedSelection(registry), verifiedSelection(registry),
+      resolution(session.getPackageResolutionMemoryResource(), "app"_zc),
+      resolvedSourceSnapshots("app"_zc, sourceText));
+  ZC_REQUIRE(input != zc::none);
+  ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(ZC_REQUIRE_NONNULL(input))));
+  installCore(session);
+
+  const auto roots = session.getFinalizedCompilationRoots();
+  ZC_REQUIRE(roots.size() == 1);
+  ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
+  ZC_EXPECT(!session.parseSources());
+  ZC_EXPECT(session.getIncidents().empty());
+  ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::InvalidCharacter) == 1);
+  const auto expectedByte = ZC_REQUIRE_NONNULL(sourceText.findFirst('\\'));
+  for (const auto& diagnostic : finalizedDiagnostics(session).authoritative().diagnostics()) {
+    if (diagnostic.code() != diagnostics::DiagID::InvalidCharacter) { continue; }
+    auto location = session.resolve(diagnostic.primary());
+    const auto& resolved = ZC_REQUIRE_NONNULL(location);
+    ZC_EXPECT(resolved.source == sourceText.asBytes());
+    ZC_EXPECT(resolved.range.byteStart == expectedByte);
+    ZC_EXPECT(resolved.range.byteEnd == expectedByte);
+    ZC_REQUIRE(diagnostic.related().size() == 1);
+    ZC_EXPECT(diagnostic.related()[0].role == diagnostics::DiagnosticSecondaryRole::Highlight);
+    auto highlight = session.resolve(diagnostic.related()[0].location);
+    const auto& highlighted = ZC_REQUIRE_NONNULL(highlight);
+    ZC_EXPECT(highlighted.range.byteStart == expectedByte);
+    ZC_EXPECT(highlighted.range.byteEnd == expectedByte + 1);
+  }
 }
 
 ZC_TEST("CompilerSession rejects a source declaration that differs from its selected module") {

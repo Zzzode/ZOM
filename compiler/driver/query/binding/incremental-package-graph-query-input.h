@@ -5,12 +5,17 @@
 
 #pragma once
 
+#include "compiler/driver/query/binding/incremental-binding-query-adapter.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/vector.h"
-#include "compiler/driver/graph/crate-graph.h"
-#include "compiler/driver/query/binding/incremental-binding-query-adapter.h"
-#include "compiler/driver/package/package-resolver.h"
+
+namespace zomlang::compiler::driver {
+class VerifiedCrateGraph;
+namespace package {
+class ResolutionOutput;
+}  // namespace package
+}  // namespace zomlang::compiler::driver
 
 namespace zomlang::compiler::driver::incremental_binding_query {
 

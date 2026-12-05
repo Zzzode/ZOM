@@ -149,6 +149,7 @@ public:
   ZC_NODISCARD zc::Maybe<uint32_t> binderDepth() const noexcept;
   ZC_NODISCARD zc::Maybe<uint32_t> ordinal() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
+  bool operator==(const CanonicalNameRoot& other) const noexcept = default;
 
 private:
   CanonicalNameRoot(CanonicalNameRootKind kind, uint32_t binderDepth, uint32_t ordinal) noexcept;
@@ -174,6 +175,7 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const SemanticIdentifier> suffix() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
+  bool operator==(const CanonicalNameReference& other) const noexcept;
 
 private:
   CanonicalNameReference(CanonicalNameRoot&& root,

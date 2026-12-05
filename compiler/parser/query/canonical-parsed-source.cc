@@ -169,14 +169,12 @@ zc::Maybe<zc::Array<uint8_t>> encodeBody(
 }  // namespace
 
 struct CanonicalParsedSource::Impl final : zc::AtomicRefcounted {
-  Impl(zc::Array<uint8_t>&& canonicalBytes, zc::Array<uint8_t>&& sourceKey,
-       const identity::Sha256Digest& contentDigest, CanonicalParserOptions options,
-       zc::Own<source::SourceManager>&& sourceManager, const source::BufferId& buffer,
-       ast::Tree&& tree, zc::Vector<CanonicalParsedToken>&& tokens,
+  Impl(zc::Array<uint8_t>&& sourceKey, const identity::Sha256Digest& contentDigest,
+       CanonicalParserOptions options, zc::Own<source::SourceManager>&& sourceManager,
+       const source::BufferId& buffer, ast::Tree&& tree, zc::Vector<CanonicalParsedToken>&& tokens,
        zc::Vector<diagnostics::DiagnosticFact>&& facts,
        diagnostics::SourceDiagnosticProvenanceMap&& provenance)
-      : canonicalBytes(zc::mv(canonicalBytes)),
-        sourceKey(zc::mv(sourceKey)),
+      : sourceKey(zc::mv(sourceKey)),
         contentDigest(contentDigest),
         options(options),
         sourceManager(zc::mv(sourceManager)),
@@ -190,7 +188,6 @@ struct CanonicalParsedSource::Impl final : zc::AtomicRefcounted {
         this->sourceManager->getLocForBufferStart(this->buffer)));
   }
 
-  zc::Array<uint8_t> canonicalBytes;
   zc::Array<uint8_t> sourceKey;
   identity::Sha256Digest contentDigest;
   CanonicalParserOptions options;
@@ -235,16 +232,10 @@ zc::Maybe<CanonicalParsedSource> CanonicalParsedSource::fromParsed(
   auto detachedTokens = detachTokens(tokens.sourceManager, tokens.buffer, tokens.tokenValues,
                                      *parsedSources, parsedBuffer, sourceBytes.size());
   if (detachedTokens == zc::none) { return zc::none; }
-  auto witness = encodeBody(canonicalSourceKey, source.contentDigest(), sourceBytes, logicalName,
-                            options, tree, *parsedSources, parsedBuffer,
-                            ZC_ASSERT_NONNULL(detachedTokens).asPtr(), facts.asPtr(), provenance);
-  if (witness == zc::none || ZC_ASSERT_NONNULL(witness).size() > kMaximumValueBodyBytes) {
-    return zc::none;
-  }
-  return CanonicalParsedSource(zc::arc<Impl>(
-      zc::mv(ZC_ASSERT_NONNULL(witness)), zc::heapArray<uint8_t>(canonicalSourceKey),
-      source.contentDigest(), options, zc::mv(parsedSources), parsedBuffer, zc::mv(tree),
-      zc::mv(ZC_ASSERT_NONNULL(detachedTokens)), zc::mv(facts), zc::mv(provenance)));
+  return CanonicalParsedSource(
+      zc::arc<Impl>(zc::heapArray<uint8_t>(canonicalSourceKey), source.contentDigest(), options,
+                    zc::mv(parsedSources), parsedBuffer, zc::mv(tree),
+                    zc::mv(ZC_ASSERT_NONNULL(detachedTokens)), zc::mv(facts), zc::mv(provenance)));
 }
 
 zc::Maybe<CanonicalParsedSource> CanonicalParsedSource::decodeCanonical(
@@ -308,8 +299,7 @@ zc::Maybe<CanonicalParsedSource> CanonicalParsedSource::decodeCanonical(
   }
 
   return CanonicalParsedSource(zc::arc<Impl>(
-      zc::heapArray<uint8_t>(encoded), zc::mv(ZC_ASSERT_NONNULL(sourceKey)),
-      ZC_ASSERT_NONNULL(contentDigest),
+      zc::mv(ZC_ASSERT_NONNULL(sourceKey)), ZC_ASSERT_NONNULL(contentDigest),
       CanonicalParserOptions{ZC_ASSERT_NONNULL(useUnicode),
                              ZC_ASSERT_NONNULL(allowDollarIdentifiers),
                              ZC_ASSERT_NONNULL(supportRegexLiterals)},
@@ -322,7 +312,12 @@ CanonicalParsedSource CanonicalParsedSource::clone() const {
 }
 
 zc::Array<uint8_t> CanonicalParsedSource::encodeCanonical() const {
-  return zc::heapArray<uint8_t>(impl->canonicalBytes.asPtr());
+  auto encoded =
+      encodeBody(canonicalSourceKey(), contentDigest(), sourceBytes(), logicalName(), options(),
+                 tree(), sourceManager(), buffer(), tokens(), facts(), provenance());
+  ZC_IREQUIRE(encoded != zc::none && ZC_ASSERT_NONNULL(encoded).size() <= kMaximumValueBodyBytes,
+              "parsed source cannot be encoded within the codec limits");
+  return zc::mv(ZC_ASSERT_NONNULL(encoded));
 }
 
 zc::ArrayPtr<const uint8_t> CanonicalParsedSource::canonicalSourceKey() const {

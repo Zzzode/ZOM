@@ -94,20 +94,6 @@ private:
   friend class CompilerSession;
 };
 
-/// \brief Test-only view of Built MIR staged before a borrow-source rejection.
-///
-/// Populated only when checkSources() rejects a module at the borrow-source
-/// stage (for example a returned function-local borrow, ZOM4061). It is never
-/// read by any production query accessor and never populated for a committed
-/// module. It lets ownership fact-derivation tests reconstruct fact families
-/// from verified MIR that was built and verified before the rejection but never
-/// reached publication.
-struct StagedOwnershipMirForTesting final {
-  const mir::VerifiedBuiltMir& builtMir;
-  const ownership::VerifiedOwnershipEventOverlay& eventOverlay;
-  const borrow_evidence::BorrowEvidenceRepository& borrowEvidence;
-};
-
 /// \brief Atomic package-session input validated before session state changes.
 class VerifiedPackageSessionInput final {
 public:
@@ -175,7 +161,7 @@ public:
   /// \return True if checking succeeded without fatal errors, false otherwise.
   bool checkSources();
 
-  /// \brief Reconstructs parser results from the final sealed snapshot in canonical order.
+  /// \brief Reconstructs parser results from the verified compilation snapshot in canonical order.
   ZC_NODISCARD zc::Maybe<zc::Vector<ParsedModuleRecord>> materializeParsedModules() const;
   /// \brief Returns the canonical parser records retained for AST-only emission.
   ZC_NODISCARD zc::ArrayPtr<const ParsedModuleRecord> retainedParsedModules() const noexcept;
@@ -184,12 +170,12 @@ public:
 
   using MaterializedModuleGraphLease =
       query::QueryCapabilityLease<const module_graph_query::MaterializedModuleGraph>;
-  /// \brief Demands the final-sealed retained module graph for this session.
+  /// \brief Demands the retained module graph for this session.
   ZC_NODISCARD zc::Maybe<MaterializedModuleGraphLease> materializeModuleGraph() const;
   /// \brief Returns the verified standard marker authority after successful checking.
   ZC_NODISCARD zc::Maybe<const core::VerifiedCoreStandardMarkerAuthority&>
   getStandardMarkerAuthority() const noexcept;
-  /// \brief Materializes retained Checker identity authority from the sealed binding snapshot.
+  /// \brief Materializes retained Checker identity authority from the verified binding snapshot.
   ZC_NODISCARD zc::Maybe<checker::CheckerIdentityAuthority> materializeCheckerIdentityAuthority()
       const;
   /// \brief Returns the closed invariant rejection from the most recent Checker run.
@@ -246,16 +232,6 @@ public:
   /// \brief Returns the exact retained checker-to-MIR handoff for one ownership overlay.
   ZC_NODISCARD zc::Maybe<ownership::EventOverlayInput> getOwnershipEventOverlayInput(
       identity::ModuleId module) const noexcept;
-  /// \brief Test-only: Built MIR, overlay, and borrow evidence staged before a
-  /// borrow-source rejection.
-  ///
-  /// Returns none unless the most recent checkSources() rejected exactly one
-  /// module at the borrow-source stage (ZOM4061). The staged products are never
-  /// committed to any production accessor and never read by production
-  /// consumers; this exists so ownership fact-derivation tests can drive the
-  /// fact builders against verified MIR for sources the borrow checker rejects.
-  ZC_NODISCARD zc::Maybe<StagedOwnershipMirForTesting> firstStagedBorrowSourceRejectionForTesting()
-      const noexcept;
   /// \brief Returns grouped actionable IR capability failures retained after rejection.
   ZC_NODISCARD zc::ArrayPtr<const ir::IrCapabilityFailureGroup> getIrCapabilityFailureGroups()
       const noexcept;

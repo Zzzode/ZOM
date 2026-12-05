@@ -5,9 +5,6 @@
 
 #pragma once
 
-#include "zc/core/array.h"
-#include "zc/core/common.h"
-#include "zc/core/vector.h"
 #include "compiler/ast/node-id.h"
 #include "compiler/binder/stable/stable-binding-facts.h"
 #include "compiler/diagnostics/fact/diagnostic-fact.h"
@@ -15,6 +12,9 @@
 #include "compiler/identity/key/module-resolution-key.h"
 #include "compiler/identity/key/source-key.h"
 #include "compiler/query/query-database.h"
+#include "zc/core/array.h"
+#include "zc/core/common.h"
+#include "zc/core/vector.h"
 
 namespace zomlang::compiler::driver::module_graph_query {
 
@@ -91,27 +91,23 @@ public:
   ZC_NODISCARD static zc::Maybe<ModuleDependencyProvenanceMap> from(
       identity::ModuleKey&& module, identity::SourceFileKey&& source,
       const identity::Sha256Digest& sourceDigest,
-      zc::Vector<ModuleDependencyProvenanceEntry>&& entries,
-      const identity::Sha256Digest& stableWitness);
+      zc::Vector<ModuleDependencyProvenanceEntry>&& entries);
   ZC_NODISCARD ModuleDependencyProvenanceMap clone() const;
   ZC_NODISCARD const identity::ModuleKey& module() const noexcept;
   ZC_NODISCARD const identity::SourceFileKey& source() const noexcept;
   ZC_NODISCARD const identity::Sha256Digest& sourceDigest() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const ModuleDependencyProvenanceEntry> entries() const noexcept;
-  ZC_NODISCARD const identity::Sha256Digest& stableWitness() const noexcept;
   ZC_NODISCARD bool sameAs(const ModuleDependencyProvenanceMap& other) const;
 
 private:
   ModuleDependencyProvenanceMap(identity::ModuleKey&& module, identity::SourceFileKey&& source,
                                 const identity::Sha256Digest& sourceDigest,
-                                zc::Vector<ModuleDependencyProvenanceEntry>&& entries,
-                                const identity::Sha256Digest& stableWitness) noexcept;
+                                zc::Vector<ModuleDependencyProvenanceEntry>&& entries) noexcept;
 
   identity::ModuleKey moduleValue;
   identity::SourceFileKey sourceValue;
   identity::Sha256Digest sourceDigestValue;
   zc::Vector<ModuleDependencyProvenanceEntry> entryValues;
-  identity::Sha256Digest stableWitnessValue;
 };
 
 /// \brief Final-sealed retained dependency provenance for one selected module.
@@ -134,7 +130,7 @@ struct ModuleDependencyProvenance final {
   ZC_NODISCARD static zc::Maybe<Key> decodeKey(zc::ArrayPtr<const uint8_t> bytes);
   ZC_NODISCARD static query::CapabilityProviderResult<ModuleDependencyProvenance> provide(
       query::CapabilityQueryContext<ModuleDependencyProvenance>& context, const Key& key);
-  ZC_NODISCARD static zc::Maybe<zc::Array<uint8_t>> verify(
+  ZC_NODISCARD static bool verify(
       query::CapabilityQueryContext<ModuleDependencyProvenance>& context, const Key& key,
       const Capability& candidate);
 };
@@ -142,16 +138,6 @@ struct ModuleDependencyProvenance final {
 }  // namespace zomlang::compiler::driver::module_graph_query
 
 namespace zomlang::compiler::query {
-
-template <>
-class CapabilityCandidateContract<driver::module_graph_query::ModuleDependencyProvenance>
-    final {
-public:
-  using Descriptor = driver::module_graph_query::ModuleDependencyProvenance;
-  ZC_NODISCARD static StableWitnessBytes encode(const Descriptor::Capability& candidate);
-  ZC_NODISCARD static zc::Maybe<zc::Own<Descriptor::Capability>> decode(
-      zc::ArrayPtr<const uint8_t> bytes);
-};
 
 template <>
 class CapabilityFailureContract<driver::module_graph_query::ModuleDependencyProvenance,

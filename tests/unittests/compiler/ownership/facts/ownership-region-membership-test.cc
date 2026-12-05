@@ -27,6 +27,7 @@
 #include "compiler/ownership/facts/region-membership.h"
 #include "compiler/ownership/overlay/ownership-event-overlay.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
+#include "tests/unittests/compiler/ownership/local-borrow-fixture.h"
 #include "zc/ztest/test.h"
 
 namespace zomlang::compiler::ownership {
@@ -256,53 +257,6 @@ private:
   driver::CompilerSession session;
 };
 
-/// Fixture for a source the borrow-source verifier rejects during checkSources
-/// (a returned function-local borrow). The session publishes no ownership-
-/// checked module, so the Built MIR and event overlay are pulled from the
-/// staged borrow-source rejection view instead. Tests rebuild fact families
-/// directly from that verified MIR.
-class RejectedBorrowPipelineFixture final {
-public:
-  explicit RejectedBorrowPipelineFixture(zc::StringPtr sourceText)
-      : session(contextFactory, languageOptions, compilerOptions) {
-    auto registry = targetRegistry();
-    auto input = driver::VerifiedPackageSessionInput::from(
-        compilationRequest(registry), verifiedTargetSelection(registry),
-        verifiedTargetSelection(registry),
-        resolution(session.getPackageResolutionMemoryResource(), sourceText),
-        resolvedSnapshots(sourceText));
-    ZC_REQUIRE(input != zc::none);
-    ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
-    driver::core_library_test::installCoreSources(session);
-    const auto roots = session.getFinalizedCompilationRoots();
-    ZC_REQUIRE(roots.size() == 1);
-    ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
-    ZC_REQUIRE(session.parseSources());
-    ZC_REQUIRE(session.bindSources());
-    ZC_REQUIRE(!session.checkSources());
-    ZC_REQUIRE(session.hasDiagnosticErrors());
-    ZC_REQUIRE(session.firstStagedBorrowSourceRejectionForTesting() != zc::none);
-  }
-
-  const mir::VerifiedBuiltMir& builtMir() const {
-    auto staged = session.firstStagedBorrowSourceRejectionForTesting();
-    ZC_IF_SOME(value, staged) { return value.builtMir; }
-    ZC_FAIL_REQUIRE("no staged borrow-source rejection");
-  }
-
-  const VerifiedOwnershipEventOverlay& overlay() const {
-    auto staged = session.firstStagedBorrowSourceRejectionForTesting();
-    ZC_IF_SOME(value, staged) { return value.eventOverlay; }
-    ZC_FAIL_REQUIRE("no staged borrow-source rejection");
-  }
-
-private:
-  basic::LangOptions languageOptions;
-  basic::CompilerOptions compilerOptions;
-  identity::SemanticContextFactory contextFactory;
-  driver::CompilerSession session;
-};
-
 /// Asserts that a rejected ownership operation published exactly one invariant
 /// failure of the expected kind and produced no verified ownership output.
 /// Builds a region-membership candidate from the fixture's verified inputs.
@@ -395,14 +349,11 @@ ZC_TEST("Region membership seeds input region at every point for a parameter reb
 // activation onward.
 
 ZC_TEST("Region membership activates loan region at borrow for a local borrow") {
-  RejectedBorrowPipelineFixture fixture(
-      "fn entry() -> &i32 { let value: i32 = 0; return &value; }"_zc);
+  test::LocalBorrowFixture fixture;
   const auto& builtMir = fixture.builtMir();
   const auto& overlay = fixture.overlay();
 
-  // The source is rejected during checkSources, so no ownership-checked module
-  // is published. Rebuild the flow and loan inventories directly from the
-  // staged verified Built MIR to exercise region-membership derivation.
+  // Rebuild the flow and loan inventories from the verified test body.
   auto movePaths = facts::MovePathBuilder::build(builtMir, overlay);
   ZC_REQUIRE(movePaths.isVerified());
 

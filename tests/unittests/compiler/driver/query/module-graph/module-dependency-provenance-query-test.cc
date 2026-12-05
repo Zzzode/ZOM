@@ -76,14 +76,13 @@ ModuleDependencyProvenanceOrigin sourceOrigin(const identity::ImmutableSourceSna
 }
 
 ModuleDependencyProvenanceMap mapWith(identity::ModuleResolutionKey&& request,
-                                      ModuleDependencyProvenanceOrigin&& origin,
-                                      const identity::Sha256Digest& witness) {
+                                      ModuleDependencyProvenanceOrigin&& origin) {
   auto snapshot = sourceSnapshot();
   zc::Vector<ModuleDependencyProvenanceEntry> entries;
   entries.add(ModuleDependencyProvenanceEntry(zc::mv(request), zc::mv(origin)));
-  return require(ModuleDependencyProvenanceMap::from(
-      tests::test_identity_detail::module(), snapshot.source().clone(), snapshot.contentDigest(),
-      zc::mv(entries), witness));
+  return require(ModuleDependencyProvenanceMap::from(tests::test_identity_detail::module(),
+                                                     snapshot.source().clone(),
+                                                     snapshot.contentDigest(), zc::mv(entries)));
 }
 
 zc::Array<uint8_t> withTrailingByte(zc::ArrayPtr<const uint8_t> bytes) {
@@ -127,53 +126,45 @@ ZC_TEST("ModuleDependencyProvenanceQueryTest.SourceOriginRequiresStrictNonemptyS
 ZC_TEST("ModuleDependencyProvenanceQueryTest.RequestOriginAlternativesCannotDrift") {
   auto module = tests::test_identity_detail::module();
   auto snapshot = sourceSnapshot();
-  const auto witness = tests::test_identity_detail::digest(0x71);
 
   zc::Vector<ModuleDependencyProvenanceEntry> sourceAsPrelude;
   sourceAsPrelude.add(ModuleDependencyProvenanceEntry(sourceRequest(module, "dependency"_zc),
                                                       ModuleDependencyProvenanceOrigin::prelude()));
   ZC_EXPECT(ModuleDependencyProvenanceMap::from(module.clone(), snapshot.source().clone(),
-                                                snapshot.contentDigest(), zc::mv(sourceAsPrelude),
-                                                witness) == zc::none);
+                                                snapshot.contentDigest(),
+                                                zc::mv(sourceAsPrelude)) == zc::none);
 
   zc::Vector<ModuleDependencyProvenanceEntry> preludeAsSource;
   preludeAsSource.add(
       ModuleDependencyProvenanceEntry(preludeRequest(module), sourceOrigin(snapshot, 1, 1, 0, 1)));
   ZC_EXPECT(ModuleDependencyProvenanceMap::from(module.clone(), snapshot.source().clone(),
-                                                snapshot.contentDigest(), zc::mv(preludeAsSource),
-                                                witness) == zc::none);
+                                                snapshot.contentDigest(),
+                                                zc::mv(preludeAsSource)) == zc::none);
 }
 
-ZC_TEST("ModuleDependencyProvenanceQueryTest.RuntimeWitnessDetectsCandidateMutations") {
+ZC_TEST("ModuleDependencyProvenanceQueryTest.StructuralEqualityDetectsCandidateMutations") {
   auto module = tests::test_identity_detail::module();
   auto firstSnapshot = sourceSnapshot();
-  const auto firstWitness = tests::test_identity_detail::digest(0x81);
-  const auto secondWitness = tests::test_identity_detail::digest(0x82);
-  auto first = mapWith(sourceRequest(module, "dependency"_zc),
-                       sourceOrigin(firstSnapshot, 1, 1, 0, 6), firstWitness);
+  auto first =
+      mapWith(sourceRequest(module, "dependency"_zc), sourceOrigin(firstSnapshot, 1, 1, 0, 6));
 
   auto cloned = first.clone();
   ZC_EXPECT(first.sameAs(cloned));
 
   auto secondSnapshot = sourceSnapshot();
-  auto changedNode = mapWith(sourceRequest(module, "dependency"_zc),
-                             sourceOrigin(secondSnapshot, 1, 2, 0, 6), firstWitness);
+  auto changedNode =
+      mapWith(sourceRequest(module, "dependency"_zc), sourceOrigin(secondSnapshot, 1, 2, 0, 6));
   ZC_EXPECT(!first.sameAs(changedNode));
 
   auto thirdSnapshot = sourceSnapshot();
-  auto changedSpan = mapWith(sourceRequest(module, "dependency"_zc),
-                             sourceOrigin(thirdSnapshot, 1, 1, 1, 6), firstWitness);
+  auto changedSpan =
+      mapWith(sourceRequest(module, "dependency"_zc), sourceOrigin(thirdSnapshot, 1, 1, 1, 6));
   ZC_EXPECT(!first.sameAs(changedSpan));
 
   auto fourthSnapshot = sourceSnapshot();
-  auto changedWitness = mapWith(sourceRequest(module, "dependency"_zc),
-                                sourceOrigin(fourthSnapshot, 1, 1, 0, 6), secondWitness);
-  ZC_EXPECT(!first.sameAs(changedWitness));
-
-  auto encoded = query::CapabilityCandidateContract<ModuleDependencyProvenance>::encode(first);
-  ZC_EXPECT(encoded.bytes() == firstWitness.bytes());
-  ZC_EXPECT(query::CapabilityCandidateContract<ModuleDependencyProvenance>::decode(
-                encoded.bytes()) == zc::none);
+  auto changedRequest = mapWith(sourceRequest(module, "other_dependency"_zc),
+                                sourceOrigin(fourthSnapshot, 1, 1, 0, 6));
+  ZC_EXPECT(!first.sameAs(changedRequest));
 }
 
 }  // namespace zomlang::compiler::driver::module_graph_query

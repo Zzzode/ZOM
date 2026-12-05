@@ -39,18 +39,17 @@ bool verifySourceFacts(zc::ArrayPtr<const diagnostics::DiagnosticFact> facts,
 
 }  // namespace
 
-zc::Maybe<zc::Array<uint8_t>> ParseSourceQuery::verify(
-    query::CapabilityQueryContext<ParseSourceQuery>& context, const Key& key,
-    const Capability& candidate) {
+bool ParseSourceQuery::verify(query::CapabilityQueryContext<ParseSourceQuery>& context,
+                              const Key& key, const Capability& candidate) {
   auto sourceFile = decodeSourceFile(key);
-  if (sourceFile == zc::none) { return zc::none; }
+  if (sourceFile == zc::none) { return false; }
   auto sourceResult = context.get<EffectiveSourceSnapshot>(key);
   auto optionsResult = context.get<identity::source_query::CompilationOptionsInput>(
       ZC_ASSERT_NONNULL(sourceFile).crate());
   if (sourceResult.isRuntimeFailure() || optionsResult.isRuntimeFailure() ||
       sourceResult.kind() != query::QueryValueKind::Value ||
       optionsResult.kind() != query::QueryValueKind::Value) {
-    return zc::none;
+    return false;
   }
 
   const auto& source = sourceResult.value();
@@ -65,14 +64,14 @@ zc::Maybe<zc::Array<uint8_t>> ParseSourceQuery::verify(
       !ast::verifySchema(candidate.tree()) ||
       !verifySourceFacts(candidate.facts(), ZC_ASSERT_NONNULL(sourceFile), false) ||
       !diagnostics::validateDiagnosticProvenance(candidate.facts(), candidate.provenance())) {
-    return zc::none;
+    return false;
   }
-  return candidate.encodeCanonical();
+  return true;
 }
 
 static query::CapabilityRejectionCheck verifyParseSourceRejection(
     query::CapabilityQueryContext<ParseSourceQuery>& context, const ParseSourceQuery::Key& key,
-    const query::CanonicalNonEmptySequence<diagnostics::DiagnosticFact>& diagnostics) {
+    const ParseRejected& diagnostics) {
   auto sourceFile = decodeSourceFile(key);
   if (sourceFile == zc::none) { return query::CapabilityRejectionCheck::Rejected; }
   auto sourceResult = context.get<EffectiveSourceSnapshot>(key);
@@ -82,6 +81,16 @@ static query::CapabilityRejectionCheck verifyParseSourceRejection(
       sourceResult.kind() != query::QueryValueKind::Value ||
       optionsResult.kind() != query::QueryValueKind::Value ||
       !verifySourceFacts(diagnostics.values(), ZC_ASSERT_NONNULL(sourceFile), true)) {
+    return query::CapabilityRejectionCheck::Rejected;
+  }
+  const auto& source = sourceResult.value();
+  const auto& options = optionsResult.value();
+  const CanonicalParserOptions expectedOptions{
+      options.useUnicode(), options.allowDollarIdentifiers(), options.supportRegexLiterals()};
+  if (diagnostics.canonicalSourceKey() != key.canonicalSourceBytes() ||
+      diagnostics.contentDigest() != source.contentDigest() ||
+      diagnostics.sourceByteLength() != source.bytes().size() ||
+      diagnostics.options() != expectedOptions) {
     return query::CapabilityRejectionCheck::Rejected;
   }
   return query::CapabilityRejectionCheck::Verified;

@@ -65,4 +65,26 @@ ZC_TEST("QueryEvictionTest.RetainsDependenciesAndConservativelyRecomputesWithout
   ZC_EXPECT(hasEvent(second.events().asPtr(), QueryEventKind::RecomputedChanged));
 }
 
+ZC_TEST("QueryEvictionTest.EvictingInheritedValueKeepsTheOlderRevisionReadable") {
+  auto database = queryTestDatabase();
+  registerCoreKinds(database);
+  auto write = beginTransaction(database);
+  ZC_REQUIRE(write.set<LowInput>(40, 5).isApplied());
+  ZC_REQUIRE(write.commit().isCommitted());
+  auto older = database.snapshot();
+  ZC_EXPECT(older.get<EvictableQuery>(40).value() == 15);
+
+  auto edit = beginTransaction(database);
+  ZC_REQUIRE(edit.set<LowInput>(99, 2).isApplied());
+  ZC_REQUIRE(edit.commit().isCommitted());
+  auto newer = database.snapshot();
+  ZC_EXPECT(newer.hasRetainedValue<EvictableQuery>(40));
+  ZC_REQUIRE(newer.evictValue<EvictableQuery>(40));
+  ZC_EXPECT(!newer.hasRetainedValue<EvictableQuery>(40));
+  ZC_EXPECT(older.hasRetainedValue<EvictableQuery>(40));
+  ZC_EXPECT(older.get<EvictableQuery>(40).value() == 15);
+  ZC_EXPECT(newer.get<EvictableQuery>(40).value() == 15);
+  ZC_EXPECT(hasEvent(newer.events().asPtr(), QueryEventKind::RecomputedChanged));
+}
+
 }  // namespace zomlang::compiler::query::test

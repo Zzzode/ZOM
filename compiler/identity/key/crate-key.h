@@ -52,6 +52,7 @@ public:
   /// \brief Returns the canonical target byte order.
   ZC_NODISCARD Endianness endianness() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
+  bool operator==(const CanonicalTargetSpecificationKey& other) const noexcept;
 
 private:
   CanonicalTargetSpecificationKey(TargetComponentName&& architecture, TargetComponentName&& vendor,
@@ -83,6 +84,7 @@ public:
   ZC_NODISCARD bool allowDollarIdentifiers() const noexcept;
   ZC_NODISCARD bool supportRegexLiterals() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
+  bool operator==(const SemanticCompilerOptionsKey& other) const noexcept = default;
 
 private:
   SemanticCompilerOptionsKey(uint32_t editionYear, bool useUnicode, bool allowDollarIdentifiers,
@@ -101,6 +103,7 @@ public:
   ZC_NODISCARD static zc::Maybe<BuildScriptProducerKey> decodeCanonical(CanonicalDecoder& decoder);
   ZC_NODISCARD const Sha256Digest& digest() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
+  bool operator==(const BuildScriptProducerKey& other) const noexcept = default;
 
 private:
   explicit BuildScriptProducerKey(const Sha256Digest& digest) noexcept;
@@ -128,6 +131,7 @@ public:
   ZC_NODISCARD const SemanticCompilerOptionsKey& semanticOptions() const noexcept;
   ZC_NODISCARD bool hasBuildScriptProducer() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
+  bool operator==(const CompilationConfigKey& other) const noexcept;
 
 private:
   CompilationConfigKey(CompilationDomain domain, CanonicalTargetSpecificationKey&& target,
@@ -168,12 +172,7 @@ public:
   ZC_NODISCARD const SemanticCompilerOptionsKey& semanticOptions() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
-  /// \brief Returns this key's canonical bytes, encoding them at most once.
-  ///
-  /// The key is immutable, so its encoding is a pure function of its fields: a
-  /// changed revision is a different key object and can never observe a stale
-  /// cached encoding.
-  ZC_NODISCARD zc::ArrayPtr<const uint8_t> encodedBytes() const;
+  bool operator==(const CrateKey& other) const noexcept;
 
 private:
   CrateKey(CompilationUnitIdentity&& unit, CrateTargetKind kind, TargetName&& targetName,
@@ -183,7 +182,6 @@ private:
   CrateTargetKind kindValue;
   TargetName targetNameValue;
   CompilationConfigKey compilationValue;
-  mutable zc::Maybe<zc::Array<uint8_t>> encodedBytesCache;
 };
 
 /// \brief Derives the unique unversioned toolchain-core crate required by one user crate.

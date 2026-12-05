@@ -299,6 +299,10 @@ const identity::Sha256Digest& ModuleSearchRoot::toolchainCorePolicyTemplateRevis
     const noexcept {
   return value.get<ToolchainCoreModuleSearchRoot>().policyTemplateRevision;
 }
+bool ModuleSearchRoot::operator==(const ModuleSearchRoot& other) const noexcept {
+  return value == other.value;
+}
+
 void ModuleSearchRoot::encode(identity::CanonicalEncoder& encoder) const {
   if (value.is<WorkspaceModuleSearchRoot>()) {
     const auto& root = value.get<WorkspaceModuleSearchRoot>();

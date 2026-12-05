@@ -16,7 +16,7 @@
 
 #include <cstdint>
 
-#include "compiler/driver/query/module-graph/materialized-module-graph-query.h"
+#include "compiler/checker/checker-bound-module-view.h"
 #include "zc/core/array.h"
 #include "zc/core/memory.h"
 #include "zc/core/one-of.h"

@@ -14,13 +14,9 @@
 #include "zc/core/common.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::diagnostics {
-class PublishedSourceDiagnostics;
-}
-
 namespace zomlang::compiler::parser {
 
-/// \brief Canonical deterministic syntax failure published instead of a partial parser value.
+/// \brief Source syntax facts and their original byte provenance, verified as one result.
 class ParseRejected final {
 public:
   ~ParseRejected() noexcept(false);
@@ -33,14 +29,11 @@ public:
       uint64_t sourceByteLength, CanonicalParserOptions options,
       zc::Vector<diagnostics::DiagnosticFact>&& facts,
       diagnostics::SourceDiagnosticProvenanceMap&& provenance);
-  ZC_NODISCARD static zc::Maybe<ParseRejected> decodeCanonical(zc::ArrayPtr<const uint8_t> bytes);
-
-  ZC_NODISCARD zc::Array<uint8_t> encodeCanonical() const;
   ZC_NODISCARD zc::ArrayPtr<const uint8_t> canonicalSourceKey() const ZC_LIFETIMEBOUND;
   ZC_NODISCARD const identity::Sha256Digest& contentDigest() const noexcept;
   ZC_NODISCARD uint64_t sourceByteLength() const noexcept;
   ZC_NODISCARD CanonicalParserOptions options() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const diagnostics::DiagnosticFact> facts() const ZC_LIFETIMEBOUND;
+  ZC_NODISCARD zc::ArrayPtr<const diagnostics::DiagnosticFact> values() const ZC_LIFETIMEBOUND;
   ZC_NODISCARD const diagnostics::SourceDiagnosticProvenanceMap& provenance() const noexcept;
 
 private:
@@ -68,17 +61,9 @@ struct ParseSourceQuery final {
   ZC_NODISCARD static zc::Maybe<Key> decodeKey(zc::ArrayPtr<const uint8_t> bytes);
   ZC_NODISCARD static query::CapabilityProviderResult<ParseSourceQuery> provide(
       query::CapabilityQueryContext<ParseSourceQuery>& context, const Key& key);
-  ZC_NODISCARD static zc::Maybe<zc::Array<uint8_t>> verify(
-      query::CapabilityQueryContext<ParseSourceQuery>& context, const Key& key,
-      const Capability& candidate);
+  ZC_NODISCARD static bool verify(query::CapabilityQueryContext<ParseSourceQuery>& context,
+                                  const Key& key, const Capability& candidate);
 };
-
-/// \brief Reconstructs revision-local provenance for one verified parse rejection.
-ZC_NODISCARD zc::Maybe<ParseRejected> reconstructParseRejection(
-    const ParseSourceQuery::Key& key,
-    const identity::source_query::CanonicalCompilationOptions& options,
-    const identity::source_query::CanonicalSourceSnapshot& source,
-    zc::ArrayPtr<const diagnostics::DiagnosticFact> expectedFacts);
 
 /// \brief Registers the production source parser query exactly once.
 ZC_NODISCARD bool registerParseSourceQuery(query::QueryDatabase& database);
@@ -87,28 +72,15 @@ ZC_NODISCARD bool registerParseSourceQuery(query::QueryDatabase& database);
 
 namespace zomlang::compiler::query {
 
-/// \brief Canonical candidate codec owned by the parse capability descriptor.
-template <>
-class CapabilityCandidateContract<parser::ParseSourceQuery> final {
-public:
-  ZC_NODISCARD static StableWitnessBytes encode(
-      const parser::ParseSourceQuery::Capability& candidate);
-  ZC_NODISCARD static zc::Maybe<zc::Own<parser::ParseSourceQuery::Capability>> decode(
-      zc::ArrayPtr<const uint8_t> bytes);
-};
-
-/// \brief Canonical source-rejection codec and verifier owned by the parse descriptor.
+/// \brief Verifies the parse rejection and projects facts for semantic query caches.
 template <>
 class CapabilityFailureContract<parser::ParseSourceQuery,
                                 SourceRejection<diagnostics::DiagnosticFact>>
     final {
 public:
-  using Sequence = CanonicalNonEmptySequence<diagnostics::DiagnosticFact>;
+  using Sequence = parser::ParseRejected;
 
-  ZC_NODISCARD static zc::Maybe<Sequence> fromPublished(
-      diagnostics::PublishedSourceDiagnostics&& diagnostics);
   ZC_NODISCARD static zc::Array<uint8_t> encode(const Sequence& diagnostics);
-  ZC_NODISCARD static zc::Maybe<Sequence> decode(zc::ArrayPtr<const uint8_t> bytes);
   ZC_NODISCARD static CapabilityRejectionCheck verify(
       CapabilityQueryContext<parser::ParseSourceQuery>& context,
       const parser::ParseSourceQuery::Key& key, const Sequence& diagnostics);

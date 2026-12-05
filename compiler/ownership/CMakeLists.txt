@@ -24,6 +24,6 @@ set(OWNERSHIP_SRC
 
 add_library(ownership STATIC ${OWNERSHIP_SRC})
 add_library(surface_admission STATIC admission/surface-admission.cc)
-target_link_libraries(surface_admission PUBLIC driver_module_graph)
+target_link_libraries(surface_admission PUBLIC checker_bound_module)
 
 target_link_libraries(ownership PUBLIC mir PRIVATE surface_admission)

@@ -178,7 +178,107 @@ ZC_TEST("QueryConcurrencyTest.CancelledRequesterDoesNotCancelSharedFlight") {
   ZC_EXPECT(snapshot.metadata<SlowQuery>(20) != zc::none);
 }
 
-ZC_TEST("QueryConcurrencyTest.OldSnapshotFlightCannotPublishIntoNewRevision") {
+ZC_TEST("QueryConcurrencyTest.JoinedWaiterCancellationWakesBeforeOwnerCompletes") {
+  auto database = queryTestDatabase();
+  registerCoreKinds(database);
+  auto snapshot = database.snapshot();
+  auto& gate = SlowQuery::rendezvous();
+  *gate.lockExclusive() = SlowQuery::Rendezvous{};
+  zc::MutexGuarded<zc::Maybe<uint32_t>> ownerValue;
+  auto owner = zc::heap<zc::Thread>([&]() {
+    auto result = snapshot.get<SlowQuery>(SlowQuery::kHeldKey);
+    if (!result.isRuntimeFailure()) { *ownerValue.lockExclusive() = result.value(); }
+  });
+  ZC_DEFER(gate.lockExclusive()->released = true);
+  {
+    auto running = gate.lockExclusive();
+    running.wait([](const auto& state) { return state.entered; }, 3 * zc::SECONDS);
+    ZC_REQUIRE(running->entered);
+  }
+
+  CancellationSource cancellation;
+  zc::MutexGuarded<zc::Maybe<QueryRuntimeFailure>> joinedFailure;
+  {
+    zc::Thread waiter([&]() {
+      auto result = snapshot.get<SlowQuery>(SlowQuery::kHeldKey, cancellation.token());
+      if (result.isRuntimeFailure()) { *joinedFailure.lockExclusive() = result.runtimeFailure(); }
+    });
+    ZC_DEFER(gate.lockExclusive()->released = true);
+    const auto deadline = zc::systemPreciseMonotonicClock().now() + 3 * zc::SECONDS;
+    bool joined = false;
+    while (zc::systemPreciseMonotonicClock().now() < deadline) {
+      if (hasEvent(snapshot.events().asPtr(), QueryEventKind::SingleFlightJoined)) {
+        joined = true;
+        break;
+      }
+      usleep(1000);
+    }
+    ZC_REQUIRE(joined);
+    cancellation.cancel();
+    auto completion = joinedFailure.lockExclusive();
+    completion.wait([](const auto& failure) { return failure != zc::none; }, 3 * zc::SECONDS);
+    ZC_REQUIRE(*completion != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(*completion) == QueryRuntimeFailure::Cancelled);
+    ZC_EXPECT(*ownerValue.lockShared() == zc::none);
+  }
+  owner = nullptr;
+  ZC_EXPECT(*ownerValue.lockShared() == SlowQuery::kHeldKey + 1);
+}
+
+ZC_TEST("QueryConcurrencyTest.ParallelOwnerMakesProgressWhenTheOnlyWorkerJoinsItsFlight") {
+  basic::ThreadPool scheduler(1);
+  QueryDatabase database(scheduler, queryTestDescriptorInventory());
+  registerCoreKinds(database);
+  auto snapshot = database.snapshot();
+  auto& gate = SlowQuery::rendezvous();
+  *gate.lockExclusive() = SlowQuery::Rendezvous{.parallel = true};
+  zc::MutexGuarded<bool> ownerDone(false);
+  zc::MutexGuarded<zc::Maybe<uint32_t>> ownerValue;
+  zc::MutexGuarded<bool> waiterDone(false);
+  CancellationSource cancellation;
+  zc::Thread owner([&]() {
+    auto result = snapshot.get<SlowQuery>(SlowQuery::kHeldKey);
+    if (!result.isRuntimeFailure()) { *ownerValue.lockExclusive() = result.value(); }
+    *ownerDone.lockExclusive() = true;
+  });
+  bool waiterSubmitted = false;
+  ZC_DEFER({
+    gate.lockExclusive()->released = true;
+    if (waiterSubmitted) {
+      cancellation.cancel();
+      auto waiting = waiterDone.lockExclusive();
+      waiting.wait([](bool done) { return done; });
+    }
+  });
+  {
+    auto running = gate.lockExclusive();
+    running.wait([](const auto& state) { return state.entered; }, 3 * zc::SECONDS);
+    ZC_REQUIRE(running->entered);
+  }
+
+  scheduler.enqueue([&] {
+    static_cast<void>(snapshot.get<SlowQuery>(SlowQuery::kHeldKey, cancellation.token()));
+    *waiterDone.lockExclusive() = true;
+  });
+  waiterSubmitted = true;
+  const auto deadline = zc::systemPreciseMonotonicClock().now() + 3 * zc::SECONDS;
+  bool joined = false;
+  while (zc::systemPreciseMonotonicClock().now() < deadline) {
+    if (hasEvent(snapshot.events().asPtr(), QueryEventKind::SingleFlightJoined)) {
+      joined = true;
+      break;
+    }
+    usleep(1000);
+  }
+  ZC_REQUIRE(joined);
+  gate.lockExclusive()->released = true;
+  auto completed = ownerDone.lockExclusive();
+  completed.wait([](bool done) { return done; }, 3 * zc::SECONDS);
+  ZC_REQUIRE(*completed);
+  ZC_EXPECT(*ownerValue.lockShared() == 5);
+}
+
+ZC_TEST("QueryConcurrencyTest.OldSnapshotFlightProvidesUnverifiedPriorForNewRevision") {
   auto database = queryTestDatabase();
   registerCoreKinds(database);
   auto oldSnapshot = database.snapshot();
@@ -197,8 +297,54 @@ ZC_TEST("QueryConcurrencyTest.OldSnapshotFlightCannotPublishIntoNewRevision") {
 
   ZC_EXPECT(*oldCompleted.lockShared());
   ZC_EXPECT(oldSnapshot.metadata<SlowQuery>(4) != zc::none);
-  ZC_EXPECT(newSnapshot.metadata<SlowQuery>(4) == zc::none);
+  auto prior = newSnapshot.metadata<SlowQuery>(4);
+  ZC_REQUIRE(prior != zc::none);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(prior).verifiedAt() == oldSnapshot.revision());
   ZC_EXPECT(newSnapshot.get<SlowQuery>(4).value() == 5);
+  ZC_EXPECT(hasEvent(newSnapshot.events().asPtr(), QueryEventKind::GreenReused));
+}
+
+ZC_TEST("QueryConcurrencyTest.ConcurrentGreenReadersKeepTheirRevision") {
+  auto database = queryTestDatabase();
+  registerCoreKinds(database);
+  auto initial = beginTransaction(database);
+  ZC_REQUIRE(initial.set<LowInput>(9, 31).isApplied());
+  ZC_REQUIRE(initial.commit().isCommitted());
+  auto before = database.snapshot();
+  ZC_REQUIRE(before.get<AddTenQuery>(9).value() == 41);
+
+  constexpr size_t kReadsPerThread = 128;
+  zc::MutexGuarded<bool> start(false);
+  const auto readBefore = [&]() {
+    auto ready = start.lockExclusive();
+    ready.wait([](bool released) { return released; });
+    ready.release();
+    for (size_t read = 0; read < kReadsPerThread; ++read) {
+      auto result = before.get<AddTenQuery>(9);
+      ZC_EXPECT(!result.isRuntimeFailure());
+      if (!result.isRuntimeFailure()) { ZC_EXPECT(result.value() == 41); }
+    }
+  };
+
+  {
+    zc::Thread a(readBefore);
+    zc::Thread b(readBefore);
+    zc::Thread c(readBefore);
+    zc::Thread d(readBefore);
+    *start.lockExclusive() = true;
+    auto edit = beginTransaction(database);
+    ZC_REQUIRE(edit.set<LowInput>(9, 32).isApplied());
+    ZC_REQUIRE(edit.commit().isCommitted());
+    auto after = database.snapshot();
+    ZC_EXPECT(after.get<AddTenQuery>(9).value() == 42);
+    ZC_EXPECT(hasEvent(after.events().asPtr(), QueryEventKind::RecomputedChanged));
+  }
+
+  size_t green = 0;
+  for (const auto& event : before.events()) {
+    if (event.kind() == QueryEventKind::GreenReused) { ++green; }
+  }
+  ZC_EXPECT(green == 4 * kReadsPerThread);
 }
 
 ZC_TEST("QueryConcurrencyTest.ParallelDependencyGroupExecutesConcurrently") {

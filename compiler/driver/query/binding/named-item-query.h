@@ -5,8 +5,8 @@
 
 #pragma once
 
-#include "compiler/binder/surface/module-body-syntax.h"
 #include "compiler/binder/stable/stable-binding-facts.h"
+#include "compiler/binder/surface/module-body-syntax.h"
 #include "compiler/diagnostics/fact/diagnostic-fact.h"
 #include "compiler/driver/query/binding/active-definition-authority-query.h"
 #include "compiler/identity/key/definition-key.h"
@@ -57,24 +57,13 @@ struct NamedItemProvenanceQuery final {
   ZC_NODISCARD static zc::Maybe<Key> decodeKey(zc::ArrayPtr<const uint8_t> bytes);
   ZC_NODISCARD static query::CapabilityProviderResult<NamedItemProvenanceQuery> provide(
       query::CapabilityQueryContext<NamedItemProvenanceQuery>& context, const Key& key);
-  ZC_NODISCARD static zc::Maybe<zc::Array<uint8_t>> verify(
-      query::CapabilityQueryContext<NamedItemProvenanceQuery>& context, const Key& key,
-      const Capability& candidate);
+  ZC_NODISCARD static bool verify(query::CapabilityQueryContext<NamedItemProvenanceQuery>& context,
+                                  const Key& key, const Capability& candidate);
 };
 
 }  // namespace zomlang::compiler::driver::incremental_binding_query
 
 namespace zomlang::compiler::query {
-
-template <>
-class CapabilityCandidateContract<driver::incremental_binding_query::NamedItemProvenanceQuery>
-    final {
-public:
-  using Descriptor = driver::incremental_binding_query::NamedItemProvenanceQuery;
-  ZC_NODISCARD static StableWitnessBytes encode(const Descriptor::Capability& candidate);
-  ZC_NODISCARD static zc::Maybe<zc::Own<Descriptor::Capability>> decode(
-      zc::ArrayPtr<const uint8_t> bytes);
-};
 
 template <>
 class CapabilityFailureContract<driver::incremental_binding_query::NamedItemProvenanceQuery,

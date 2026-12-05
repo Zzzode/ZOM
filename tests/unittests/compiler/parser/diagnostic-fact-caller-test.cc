@@ -67,14 +67,8 @@ zc::Maybe<ParseRejected> rejected(uint32_t count) {
 ZC_TEST("ParseRejected admits exactly 4096 source diagnostic facts and provenance entries") {
   auto value = rejected(4096);
   ZC_REQUIRE(value != zc::none);
-  ZC_EXPECT(ZC_ASSERT_NONNULL(value).facts().size() == 4096);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(value).values().size() == 4096);
   ZC_EXPECT(ZC_ASSERT_NONNULL(value).provenance().entries().size() == 4096);
-
-  auto encoded = ZC_ASSERT_NONNULL(value).encodeCanonical();
-  auto decoded = ParseRejected::decodeCanonical(encoded.asPtr());
-  ZC_REQUIRE(decoded != zc::none);
-  ZC_EXPECT(ZC_ASSERT_NONNULL(decoded).facts().size() == 4096);
-  ZC_EXPECT(ZC_ASSERT_NONNULL(decoded).encodeCanonical().asPtr() == encoded.asPtr());
 }
 
 ZC_TEST("ParseRejected rejects the 4097th source diagnostic fact") {

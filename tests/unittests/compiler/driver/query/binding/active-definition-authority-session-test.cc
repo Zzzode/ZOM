@@ -9,13 +9,13 @@
 #include "compiler/basic/thread-pool.h"
 #include "compiler/binder/graph/module-skeleton-query.h"
 #include "compiler/binder/stable/stable-binding-codec.h"
+#include "compiler/checker/checker-bound-module-view.h"
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/driver/query/binding/active-definition-authority-query.h"
 #include "compiler/driver/query/binding/incremental-package-graph-query-input.h"
 #include "compiler/driver/query/binding/named-identity-inventory-query.h"
 #include "compiler/driver/query/binding/named-item-query.h"
 #include "compiler/driver/query/binding/owner-body-query.h"
-#include "compiler/driver/query/module-graph/materialized-module-graph-query.h"
 #include "compiler/driver/query/module-graph/module-dependency-provenance-query.h"
 #include "compiler/driver/query/module-graph/module-graph-query-input.h"
 #include "compiler/driver/query/module-graph/module-graph-query.h"
@@ -941,6 +941,7 @@ query::QueryDatabase queryDatabase(basic::ThreadPool& queryScheduler) {
   query::QueryDatabase result(queryScheduler, query::productionQueryDescriptorInventory(),
                               zc::mv(arena));
   ZC_REQUIRE(graph_query::registerModuleGraphQueries(result));
+  ZC_REQUIRE(graph_query::registerBoundModuleQueries(result));
   ZC_REQUIRE(graph_query::registerStableModuleGraphQueries(result));
   return result;
 }
@@ -1426,7 +1427,7 @@ ZC_TEST("MaterializedBindingCapabilityTest.SkeletonRejectsPermissionAndLineageMu
       capability.dependencyProvenanceLease().retain(), capability.identities().clone(),
       capability.identityAdmissionLease().retain(), capability.definitionSitesLease().retain(),
       capability.implementationSitesLease().retain(), zc::mv(invalidDefinitionProvenances),
-      parsed.lease().capability());
+      zc::mv(parsed).takeLease());
   ZC_EXPECT(invalidCandidate == zc::none);
 
   auto wrongDomain = mutation::flipByte(encodedKey.asPtr(), 0);
@@ -1604,7 +1605,7 @@ ZC_TEST("MaterializedBindingCapabilityTest.OwnerBodyRejectsPermissionAndLineageM
       capability.context(), capability.revision(), capability.fingerprint().clone(),
       capability.module(), capability.skeletonLease().retain(), capability.source().clone(),
       capability.provenanceLease().retain(), capability.stableWitness().clone(),
-      capability.allocation().clone(), syntax.value(), parsed.lease().capability());
+      capability.allocation().clone(), syntax.value(), parsed.lease());
   ZC_EXPECT(invalidCandidate == zc::none);
 
   auto wrongDomain = mutation::flipByte(encodedKey.asPtr(), 0);
@@ -2287,10 +2288,11 @@ ZC_TEST("VerifiedBoundModuleCapabilityTest.RejectsChildFailureAndLeaseLineageMut
   ZC_REQUIRE(registerIncrementalBindingQueryAdapter(database));
   ContextualIdentityAuthorityInputLedger state;
   auto roots = packageRoots();
-  stageBaseInputs(state, database,
-                  "module root;\n"
-                  "let module_value = 0;\n"
-                  "fn Alpha<T>(value: T) -> T { return value; }\n"_zc);
+  constexpr auto sourceText =
+      "module root;\n"
+      "let module_value = 0;\n"
+      "fn Alpha<T>(value: T) -> T { return value; }\n"_zc;
+  stageBaseInputs(state, database, sourceText);
   ZC_REQUIRE(commitAuthority(state, database, roots));
   auto sealed = sealDatabase(database, roots);
   auto key = ContextualModuleKey::from(roots.clone(), semanticModule());
@@ -2299,6 +2301,7 @@ ZC_TEST("VerifiedBoundModuleCapabilityTest.RejectsChildFailureAndLeaseLineageMut
   ZC_REQUIRE(verified.isPublished());
   const auto& capability = verified.lease().capability();
   const auto& skeleton = capability.skeletonLease().capability();
+  ZC_EXPECT(skeleton.parsedSourceLease().samePublication(capability.parsedSourceLease()));
   auto checkerView = graph_query::CheckerBoundModuleView::from(verified.lease().retain());
   ZC_REQUIRE(checkerView != zc::none);
   const auto& view = ZC_REQUIRE_NONNULL(checkerView);
@@ -2314,7 +2317,7 @@ ZC_TEST("VerifiedBoundModuleCapabilityTest.RejectsChildFailureAndLeaseLineageMut
   ZC_EXPECT(&view.definitions() == &capability.definitions());
   ZC_EXPECT(&view.bindings() == &capability.bindings());
   ZC_EXPECT(&view.bindingSurface() == &capability.bindingSurface());
-  ZC_EXPECT(view.boundModuleLease().stableWitness() == verified.lease().stableWitness());
+  ZC_EXPECT(view.boundModuleLease().samePublication(verified.lease()));
   ZC_EXPECT(capability.contextRoots() == roots);
   ZC_EXPECT(capability.module().encode().asPtr() == semanticModule().encode().asPtr());
   ZC_EXPECT(capability.revision() == sealed.revision());
@@ -2495,6 +2498,25 @@ ZC_TEST("VerifiedBoundModuleCapabilityTest.RejectsChildFailureAndLeaseLineageMut
       zc::mv(missingClosureDefinitionEntries));
   ZC_EXPECT(invalidCandidate == zc::none);
 
+  auto foreignDatabase = queryDatabase(scheduler());
+  ZC_REQUIRE(registerIncrementalBindingQueryAdapter(foreignDatabase));
+  ContextualIdentityAuthorityInputLedger foreignState;
+  stageBaseInputs(foreignState, foreignDatabase, sourceText);
+  ZC_REQUIRE(commitAuthority(foreignState, foreignDatabase, roots));
+  auto foreignSnapshot = sealDatabase(foreignDatabase, roots);
+  auto foreignParsed = foreignSnapshot.getCapability<parser::ParseSourceQuery>(stableSource());
+  ZC_REQUIRE(foreignParsed.isPublished());
+  ZC_REQUIRE(foreignParsed.lease().revision() == capability.parsedSourceLease().revision());
+  ZC_REQUIRE(foreignParsed.lease().capability().contentDigest() ==
+             capability.parsedSourceLease().capability().contentDigest());
+  zc::Vector<graph_query::VerifiedBoundModule::OwnerBodyLease> retainedOwners;
+  for (const auto& owner : capability.ownerBodyLeases()) { retainedOwners.add(owner.retain()); }
+  auto mixedPublication = graph_query::VerifiedBoundModule::from(
+      capability.graphLease().retain(), capability.skeletonLease().retain(),
+      capability.source().clone(), zc::mv(foreignParsed).takeLease(), zc::mv(retainedOwners),
+      zc::Vector<binder::MaterializedClosureDefinitionEntry>());
+  ZC_EXPECT(mixedPublication == zc::none);
+
   auto foreignKey = ContextualModuleKey::from(roots.clone(), namedSemanticModule("foreign"_zc));
   auto rejected = sealed.getCapability<graph_query::VerifyBoundModule>(zc::mv(foreignKey));
   ZC_REQUIRE(rejected.isKeyRejected());
@@ -2538,7 +2560,7 @@ ZC_TEST("CheckerBoundModuleView retains its verified bound-module lease") {
   ZC_EXPECT(&view.definitions() == &retained.definitions());
   ZC_EXPECT(&view.bindings() == &retained.bindings());
   ZC_EXPECT(&view.bindingSurface() == &retained.bindingSurface());
-  ZC_EXPECT(view.boundModuleLease().stableWitness() == retained.boundModuleLease().stableWitness());
+  ZC_EXPECT(view.boundModuleLease().samePublication(retained.boundModuleLease()));
 }
 
 ZC_TEST("CheckerIdentityAuthority resolves every retained identity domain") {
@@ -2572,8 +2594,8 @@ ZC_TEST("CheckerIdentityAuthority resolves every retained identity domain") {
   ZC_EXPECT(supplied.semanticContext() == suppliedGraph.context());
   ZC_EXPECT(supplied.semanticFingerprint().digest() ==
             suppliedGraph.witness().fingerprint().digest());
-  ZC_EXPECT(suppliedBound.graphLease().stableWitness() ==
-            supplied.boundModuleLease().capability().graphLease().stableWitness());
+  ZC_EXPECT(suppliedBound.graphLease().samePublication(
+      supplied.boundModuleLease().capability().graphLease()));
   ZC_EXPECT(suppliedBound.revision() == suppliedGraph.revision());
   bool foundCompilationUnitMembership = false;
   bool foundCrateMembership = false;
@@ -2857,6 +2879,84 @@ ZC_TEST("Contextual identity authority transaction commits complete readiness at
   ZC_REQUIRE(firstAuthorityMetadata != zc::none);
 }
 
+ZC_TEST("A file edit preserves another module's parse and stable binding publication") {
+  auto database = queryDatabase(scheduler());
+  ZC_REQUIRE(registerIncrementalBindingQueryAdapter(database));
+  ContextualIdentityAuthorityInputLedger ledger;
+  auto roots = packageRoots();
+  constexpr auto originalText = "module root;\nclass Alpha {}\n"_zc;
+  constexpr auto editedText = "module root;\nclass Beta {}\n"_zc;
+  stageBaseInputs(ledger, database, originalText, "authority"_zc, true);
+  ZC_REQUIRE(commitAuthority(ledger, database, roots));
+  auto original = sealDatabase(database, roots, true);
+
+  const auto untouchedSource = stableSource("dependency"_zc);
+  const auto editedSource = stableSource();
+  const auto untouchedModule = semanticModule("dependency"_zc);
+  const auto editedModule = semanticModule();
+  auto originalParse = original.getCapability<parser::ParseSourceQuery>(untouchedSource);
+  auto originalEditedParse = original.getCapability<parser::ParseSourceQuery>(editedSource);
+  auto originalBinding = original.get<binder::BindModuleSkeleton>(untouchedModule);
+  auto originalEditedBinding = original.get<binder::BindModuleSkeleton>(editedModule);
+  ZC_REQUIRE(originalParse.isPublished() && originalEditedParse.isPublished());
+  ZC_REQUIRE(originalBinding.kind() == query::QueryValueKind::Value);
+  ZC_REQUIRE(originalEditedBinding.kind() == query::QueryValueKind::Value);
+  ZC_REQUIRE(originalBinding.value()
+                 .storage()
+                 .is<binder::BinderQueryValue<binder::BoundModuleSkeleton>>());
+  ZC_REQUIRE(originalEditedBinding.value()
+                 .storage()
+                 .is<binder::BinderQueryValue<binder::BoundModuleSkeleton>>());
+
+  auto opened = database.beginInputTransaction(original.revision());
+  ZC_REQUIRE(opened.isOpened());
+  auto edit = zc::mv(opened).takeTransaction();
+  auto sites =
+      dependencySites(editedModule.clone(), namedSource("root.zom"_zc, "authority"_zc), editedText);
+  ZC_REQUIRE(edit.set<source_query::SourceSnapshotInput>(editedSource, sourceSnapshot(editedText))
+                 .isApplied());
+  ZC_REQUIRE(edit.set<graph_query::ModuleDependencySiteInput>(editedModule, sites).isApplied());
+  ZC_REQUIRE(edit.commit().isCommitted());
+  ZC_REQUIRE(commitAuthority(ledger, database, roots));
+  auto current = sealDatabase(database, roots, true);
+  ZC_EXPECT(original.revision().value() < current.revision().value());
+
+  auto reusedParse = current.getCapability<parser::ParseSourceQuery>(untouchedSource);
+  auto recomputedParse = current.getCapability<parser::ParseSourceQuery>(editedSource);
+  auto reusedBinding = current.get<binder::BindModuleSkeleton>(untouchedModule);
+  auto recomputedBinding = current.get<binder::BindModuleSkeleton>(editedModule);
+  ZC_REQUIRE(reusedParse.isPublished() && recomputedParse.isPublished());
+  ZC_REQUIRE(reusedBinding.kind() == query::QueryValueKind::Value);
+  ZC_REQUIRE(recomputedBinding.kind() == query::QueryValueKind::Value);
+  ZC_EXPECT(reusedParse.lease().samePublication(originalParse.lease()));
+  ZC_EXPECT(reusedParse.lease().revision() == current.revision());
+  ZC_EXPECT(!recomputedParse.lease().samePublication(originalEditedParse.lease()));
+  ZC_EXPECT(recomputedParse.lease().capability().contentDigest() !=
+            originalEditedParse.lease().capability().contentDigest());
+  ZC_EXPECT(reusedBinding.value() == originalBinding.value());
+  ZC_EXPECT(recomputedBinding.value() != originalEditedBinding.value());
+  auto originalAgain = original.getCapability<parser::ParseSourceQuery>(editedSource);
+  ZC_REQUIRE(originalAgain.isPublished());
+  ZC_EXPECT(originalAgain.lease().samePublication(originalEditedParse.lease()));
+
+  const auto snapshot = database.snapshot();
+  const auto parseKey = snapshot.keyFingerprint<parser::ParseSourceQuery>(untouchedSource);
+  const auto bindingKey = snapshot.keyFingerprint<binder::BindModuleSkeleton>(untouchedModule);
+  ZC_REQUIRE(parseKey != zc::none && bindingKey != zc::none);
+  bool parseGreen = false;
+  bool bindingGreen = false;
+  for (const auto& event : snapshot.events()) {
+    if (event.revision() != current.revision() ||
+        event.kind() != query::QueryEventKind::GreenReused) {
+      continue;
+    }
+    parseGreen |= event.key().fingerprint() == ZC_REQUIRE_NONNULL(parseKey);
+    bindingGreen |= event.key().fingerprint() == ZC_REQUIRE_NONNULL(bindingKey);
+  }
+  ZC_EXPECT(parseGreen);
+  ZC_EXPECT(bindingGreen);
+}
+
 ZC_TEST("Contextual identity authority transaction rejects stale and malformed staging") {
   auto database = queryDatabase(scheduler());
   ZC_REQUIRE(registerIncrementalBindingQueryAdapter(database));
@@ -3122,7 +3222,7 @@ ZC_TEST("MaterializedModuleGraphCapabilityTest.GraphWitnessRejectsClosureAndRevi
   auto encoded = witness.encodeCanonical();
   auto decoded = graph_query::MaterializedModuleGraphWitness::decodeCanonical(encoded.asPtr());
   ZC_REQUIRE(decoded != zc::none);
-  ZC_EXPECT(ZC_REQUIRE_NONNULL(decoded).sameAs(witness));
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(decoded).encodeCanonical().asPtr() == encoded.asPtr());
   const auto wire = graphWitnessWire(encoded.asPtr());
 
   auto changedContext = mutation::flipPayloadByte(encoded.asPtr(), wire.context);
@@ -3825,10 +3925,10 @@ ZC_TEST("Materialized skeleton retains dependency import surface") {
   ZC_EXPECT(importScopeBinding);
 
   const auto& aggregate = verified.lease().capability();
-  ZC_EXPECT(aggregate.skeletonLease().stableWitness() == materialized.lease().stableWitness());
+  ZC_EXPECT(aggregate.skeletonLease().samePublication(materialized.lease()));
   ZC_REQUIRE(aggregate.skeletonLease().capability().dependencySkeletonLeases().size() == 1);
-  ZC_EXPECT(aggregate.skeletonLease().capability().dependencySkeletonLeases()[0].stableWitness() ==
-            dependency.lease().stableWitness());
+  ZC_EXPECT(aggregate.skeletonLease().capability().dependencySkeletonLeases()[0].samePublication(
+      dependency.lease()));
 }
 
 ZC_TEST("Verified bound module materializes an imported behavior implementation") {

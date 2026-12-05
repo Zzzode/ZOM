@@ -16,10 +16,10 @@
 
 #include <cstdint>
 
+#include "compiler/identity/key/package-key.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/one-of.h"
-#include "compiler/identity/key/package-key.h"
 
 namespace zomlang::compiler::identity {
 
@@ -39,6 +39,7 @@ public:
   void encode(CanonicalEncoder& encoder) const;
   /// \brief Encodes the exact domain-separated toolchain-unit key.
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
+  bool operator==(const ToolchainUnitKey& other) const noexcept = default;
 
 private:
   explicit ToolchainUnitKey(ToolchainComponent component) noexcept;
@@ -74,6 +75,7 @@ public:
   ZC_NODISCARD const ToolchainUnitKey& toolchain() const;
   void encode(CanonicalEncoder& encoder) const;
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
+  bool operator==(const CompilationUnitIdentity& other) const noexcept;
 
 private:
   explicit CompilationUnitIdentity(UserPackageCompilationUnit&& unit) noexcept;

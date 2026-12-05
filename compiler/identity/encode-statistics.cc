@@ -14,6 +14,8 @@
 
 #include "compiler/identity/encode-statistics.h"
 
+#include <atomic>
+
 namespace zomlang::compiler::identity {
 
 #ifndef NDEBUG
@@ -21,18 +23,21 @@ namespace {
 
 // Function-local PODs: no static initializer runs and no behavior depends on
 // this state. Only the debug-only regression guard reads it.
-uint64_t& missCounter() {
-  static uint64_t counter = 0;
+// zc has no scalar atomic. Concurrent query workers contribute to the count.
+std::atomic<uint64_t>& missCounter() {
+  static std::atomic<uint64_t> counter{0};
   return counter;
 }
 
 }  // namespace
 
-void noteCanonicalEncodeMiss() noexcept { ++missCounter(); }
+void noteCanonicalEncodeMiss() noexcept { missCounter().fetch_add(1, std::memory_order_relaxed); }
 
-uint64_t canonicalEncodeMissCount() noexcept { return missCounter(); }
+uint64_t canonicalEncodeMissCount() noexcept {
+  return missCounter().load(std::memory_order_relaxed);
+}
 
-void resetCanonicalEncodeMissCount() noexcept { missCounter() = 0; }
+void resetCanonicalEncodeMissCount() noexcept { missCounter().store(0, std::memory_order_relaxed); }
 #endif
 
 }  // namespace zomlang::compiler::identity

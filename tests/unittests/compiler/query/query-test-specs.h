@@ -21,10 +21,11 @@
 #include "compiler/query/query-database.h"
 #include "query-descriptor-inventory.generated.h"
 #include "zc/core/debug.h"
+#include "zc/core/mutex.h"
 
 namespace zomlang::compiler::query::test {
 
-/// \brief Generic complete-context fixture for query-runtime seal precedence tests.
+/// \brief Generic complete-context fixture for query-runtime snapshot admission tests.
 struct TestCompleteContextInput final {
   using Key = uint32_t;
   using Value = uint32_t;
@@ -159,27 +160,26 @@ private:
   uint32_t generationField;
 };
 
-#define ZOM_DECLARE_TEST_CAPABILITY_QUERY(Name, CapabilityType, NameLiteral, DomainLiteral,   \
-                                          Admission)                                          \
-  struct Name final {                                                                         \
-    using Key = uint32_t;                                                                     \
-    using Capability = CapabilityType;                                                        \
-    using FailureAlternatives = CapabilityFailureList<>;                                      \
-                                                                                              \
-    static constexpr CapabilityDescriptorMetadata descriptor{NameLiteral,                     \
-                                                             DomainLiteral,                   \
-                                                             RetentionClass::Retained,        \
-                                                             QueryCyclePolicy::Reject,        \
-                                                             QueryCostClass::Linear,          \
-                                                             CapabilityAdmission::Admission}; \
-    static zc::Array<uint8_t> encodeKey(const Key& key) { return encodeUint32(key); }         \
-    static zc::Maybe<Key> decodeKey(zc::ArrayPtr<const uint8_t> bytes) {                      \
-      return decodeUint32(bytes);                                                             \
-    }                                                                                         \
-    static CapabilityProviderResult<Name> provide(CapabilityQueryContext<Name>& context,      \
-                                                  const Key& key);                            \
-    static zc::Maybe<zc::Array<uint8_t>> verify(CapabilityQueryContext<Name>&, const Key&,    \
-                                                const Capability& candidate);                 \
+#define ZOM_DECLARE_TEST_CAPABILITY_QUERY(Name, CapabilityType, NameLiteral, DomainLiteral,     \
+                                          Admission)                                            \
+  struct Name final {                                                                           \
+    using Key = uint32_t;                                                                       \
+    using Capability = CapabilityType;                                                          \
+    using FailureAlternatives = CapabilityFailureList<>;                                        \
+                                                                                                \
+    static constexpr CapabilityDescriptorMetadata descriptor{NameLiteral,                       \
+                                                             DomainLiteral,                     \
+                                                             RetentionClass::Retained,          \
+                                                             QueryCyclePolicy::Reject,          \
+                                                             QueryCostClass::Linear,            \
+                                                             CapabilityAdmission::Admission};   \
+    static zc::Array<uint8_t> encodeKey(const Key& key) { return encodeUint32(key); }           \
+    static zc::Maybe<Key> decodeKey(zc::ArrayPtr<const uint8_t> bytes) {                        \
+      return decodeUint32(bytes);                                                               \
+    }                                                                                           \
+    static CapabilityProviderResult<Name> provide(CapabilityQueryContext<Name>& context,        \
+                                                  const Key& key);                              \
+    static bool verify(CapabilityQueryContext<Name>&, const Key&, const Capability& candidate); \
   }
 
 ZOM_DECLARE_TEST_CAPABILITY_QUERY(LeafCapabilityQuery, LeafCapability, "LeafCapabilityQuery"_zcc,
@@ -214,8 +214,8 @@ struct TerminalCapabilityQuery final {
   static zc::Maybe<Key> decodeKey(zc::ArrayPtr<const uint8_t> bytes) { return decodeUint32(bytes); }
   static CapabilityProviderResult<TerminalCapabilityQuery> provide(
       CapabilityQueryContext<TerminalCapabilityQuery>&, const Key& key);
-  static zc::Maybe<zc::Array<uint8_t>> verify(CapabilityQueryContext<TerminalCapabilityQuery>&,
-                                              const Key&, const Capability& candidate);
+  static bool verify(CapabilityQueryContext<TerminalCapabilityQuery>&, const Key&,
+                     const Capability& candidate);
 };
 
 struct CapabilityRejectionProjectionQuery final {
@@ -589,7 +589,36 @@ struct SlowQuery final : AddTenQuery {
                                                          QueryEqualityPolicy::CanonicalBytes,
                                                          QueryCyclePolicy::Reject,
                                                          QueryCostClass::Linear};
+  static constexpr uint32_t kHeldKey = UINT32_MAX - 1;
+
+  struct Rendezvous final {
+    bool entered = false;
+    bool released = false;
+    bool parallel = false;
+  };
+
+  static zc::MutexGuarded<Rendezvous>& rendezvous() {
+    static zc::MutexGuarded<Rendezvous> state;
+    return state;
+  }
+
   static TypedQueryResult<Value> provide(QueryContext& context, const Key& key) {
+    if (key == kHeldKey) {
+      auto gate = rendezvous().lockExclusive();
+      gate->entered = true;
+      gate.wait([](const Rendezvous& state) { return state.released; });
+      const bool parallel = gate->parallel;
+      gate.release();
+      if (parallel) {
+        const uint32_t keys[] = {2, 3};
+        auto values = context.getParallel<ParallelSlowLeafQuery>(zc::arrayPtr(keys));
+        if (values.size() != 2 || values[0].isRuntimeFailure() || values[1].isRuntimeFailure()) {
+          return TypedQueryResult<Value>::runtimeFailure(QueryRuntimeFailure::ProviderRejected);
+        }
+        return TypedQueryResult<Value>::value(values[0].value() + values[1].value());
+      }
+      return TypedQueryResult<Value>::value(key + 1);
+    }
     for (uint32_t iteration = 0; iteration < 50; ++iteration) {
       if (context.isCancelled()) {
         return TypedQueryResult<Value>::runtimeFailure(QueryRuntimeFailure::Cancelled);
@@ -723,7 +752,7 @@ inline bool hasEvent(zc::ArrayPtr<const QueryEvent> events, QueryEventKind kind)
   return false;
 }
 
-/// \brief Narrow native-test bridge for real erased request results and the one-shot seal gate.
+/// \brief Narrow native-test bridge for real erased request results.
 class QueryRuntimeTestAccess final {
 public:
   template <typename Descriptor>
@@ -739,18 +768,6 @@ public:
                                                    const QuerySnapshot& snapshot) {
     return CapabilityResultDecoder<Descriptor>::decode(zc::mv(result), snapshot.databaseIdentity(),
                                                        snapshot.revision());
-  }
-
-  static void armFinalSealPhaseTwoGate(QueryDatabase& database) {
-    database.armFinalSealPhaseTwoGateForTest();
-  }
-
-  static void waitForFinalSealPhaseTwoGate(QueryDatabase& database) {
-    database.waitForFinalSealPhaseTwoGateForTest();
-  }
-
-  static void releaseFinalSealPhaseTwoGate(QueryDatabase& database) {
-    database.releaseFinalSealPhaseTwoGateForTest();
   }
 };
 

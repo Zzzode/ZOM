@@ -4,6 +4,7 @@
 #include "compiler/ast/generated/node-schema.h"
 #include "compiler/binder/graph/parsed-module.h"
 #include "compiler/binder/metadata/definition-inventory.h"
+#include "compiler/binder/query/binding-query-rejection.h"
 #include "compiler/binder/stable/candidate/producer.h"
 #include "compiler/binder/stable/candidate/verifier.h"
 #include "compiler/binder/stable/stable-binding-codec.h"
@@ -18,11 +19,6 @@
 
 namespace zomlang::compiler::driver::incremental_binding_query {
 namespace {
-
-constexpr zc::StringPtr kIdentitySyntaxSiteInventoryWitnessDomain =
-    "zom.query.identity-syntax-site-inventory-witness"_zc;
-constexpr zc::StringPtr kStableIdentityAdmissionWitnessDomain =
-    "zom.query.stable-identity-admission-witness"_zc;
 
 struct LoadedIdentitySource final {
   identity::ModuleKey module;
@@ -429,31 +425,6 @@ query::CapabilityProviderResult<Descriptor> propagateLoadCapabilityFailure(
       query::QueryRuntimeFailure::InvariantViolation);
 }
 
-template <typename TargetDescriptor, typename SourceDescriptor>
-query::CapabilityProviderResult<TargetDescriptor> forwardSourceRejection(
-    const query::CapabilityDemandResult<SourceDescriptor>& source) {
-  using SourceContract =
-      query::CapabilityFailureContract<SourceDescriptor,
-                                       query::SourceRejection<diagnostics::DiagnosticFact>>;
-  using TargetContract =
-      query::CapabilityFailureContract<TargetDescriptor,
-                                       query::SourceRejection<diagnostics::DiagnosticFact>>;
-  auto diagnostics = TargetContract::decode(SourceContract::encode(source.diagnostics()).asPtr());
-  if (diagnostics == zc::none) {
-    return query::CapabilityProviderResult<TargetDescriptor>::runtimeRejected(
-        query::QueryRuntimeFailure::InvariantViolation);
-  }
-  return query::CapabilityProviderResult<TargetDescriptor>::template sourceRejected<
-      diagnostics::DiagnosticFact>(zc::mv(ZC_ASSERT_NONNULL(diagnostics)));
-}
-
-template <typename TargetDescriptor, typename SourceDescriptor>
-query::CapabilityProviderResult<TargetDescriptor> forwardKeyRejection(
-    const query::CapabilityDemandResult<SourceDescriptor>& source) {
-  return query::CapabilityProviderResult<TargetDescriptor>::template keyRejected<
-      binder::BinderKeyFailure>(source.keyFailure().clone());
-}
-
 bool verifyLoadFailure(const query::TypedQueryResult<LoadedIdentitySource>& loaded,
                        query::QueryValueKind actualKind,
                        zc::ArrayPtr<const uint8_t> actualFailure) {
@@ -467,64 +438,6 @@ bool verifyLoadFailure(const query::TypedQueryResult<LoadedIdentitySource>& load
            loaded.semanticFailureBytes() == actualFailure;
   }
   return false;
-}
-
-void encodeSourceSpan(identity::CanonicalEncoder& encoder, const identity::SourceSpan& source) {
-  source.encode(encoder);
-}
-
-zc::Array<uint8_t> encodeIdentitySyntaxSiteInventoryWitness(
-    const binder::IdentitySyntaxSiteInventory& inventory) {
-  identity::CanonicalEncoder encoder;
-  encoder.encodeByteString(kIdentitySyntaxSiteInventoryWitnessDomain.asBytes());
-  encoder.encodeUint8(0);
-  inventory.module().encode(encoder);
-  inventory.source().encode(encoder);
-  encoder.encodeDigest(inventory.sourceDigest());
-  encoder.encodeSequenceSize(inventory.entries().size());
-  for (const auto& entry : inventory.entries()) {
-    entry.site.key().encode(encoder);
-    encoder.encodeUint32(entry.schemaPreorderOrdinal);
-    encodeSourceSpan(encoder, entry.site.range());
-  }
-  return encoder.finish();
-}
-
-void encodeDefinitionAuthority(identity::CanonicalEncoder& encoder,
-                               const identity::DefinitionIdentityAuthority& authority) {
-  authority.record().encode(encoder);
-  ZC_IF_SOME(overload, authority.overloadHeaderAuthority()) {
-    encoder.encodeSome();
-    overload.digest().encode(encoder);
-    overload.header().encode(encoder);
-  } else {
-    encoder.encodeNone();
-  }
-}
-
-zc::Array<uint8_t> encodeStableIdentityAdmissionWitness(
-    const binder::StableIdentityAdmission& admission) {
-  identity::CanonicalEncoder encoder;
-  encoder.encodeByteString(kStableIdentityAdmissionWitnessDomain.asBytes());
-  encoder.encodeUint8(0);
-  admission.module().encode(encoder);
-  admission.source().encode(encoder);
-  encoder.encodeDigest(admission.sourceDigest());
-  encoder.encodeSequenceSize(admission.definitions().size());
-  for (const auto& definition : admission.definitions()) {
-    encoder.encodeUint32(definition.schemaPreorderOrdinal);
-    encodeDefinitionAuthority(encoder, definition.authority);
-    definition.site.key().encode(encoder);
-    encodeSourceSpan(encoder, definition.site.range());
-  }
-  encoder.encodeSequenceSize(admission.implementations().size());
-  for (const auto& implementation : admission.implementations()) {
-    encoder.encodeUint32(implementation.schemaPreorderOrdinal);
-    implementation.authority.record().encode(encoder);
-    implementation.site.key().encode(encoder);
-    encodeSourceSpan(encoder, implementation.site.range());
-  }
-  return encoder.finish();
 }
 
 template <typename Descriptor>
@@ -634,25 +547,21 @@ IdentitySyntaxSiteInventoryQuery::provide(
         query::QueryRuntimeFailure::InvariantViolation);
   }
   auto candidate = zc::heap<Capability>(zc::mv(ZC_ASSERT_NONNULL(inventory)));
-  auto witness =
-      query::CapabilityCandidateContract<IdentitySyntaxSiteInventoryQuery>::encode(*candidate);
   return query::CapabilityProviderResult<IdentitySyntaxSiteInventoryQuery>::candidate(
-      zc::mv(candidate), zc::mv(witness));
+      zc::mv(candidate));
 }
 
-zc::Maybe<zc::Array<uint8_t>> IdentitySyntaxSiteInventoryQuery::verify(
+bool IdentitySyntaxSiteInventoryQuery::verify(
     query::CapabilityQueryContext<IdentitySyntaxSiteInventoryQuery>& context, const Key& key,
     const Capability& candidate) {
   auto loaded = loadIdentitySource(context, key);
-  if (loaded.kind() != query::QueryValueKind::Value || loaded.isRuntimeFailure()) {
-    return zc::none;
-  }
+  if (loaded.kind() != query::QueryValueKind::Value || loaded.isRuntimeFailure()) { return false; }
   const auto& source = loaded.value();
   if (!binder::IdentitySyntaxSiteInventoryVerifier::verify(source.parsed, source.module,
                                                            source.moduleNode, candidate)) {
-    return zc::none;
+    return false;
   }
-  return encodeIdentitySyntaxSiteInventoryWitness(candidate);
+  return true;
 }
 
 zc::Array<uint8_t> StableIdentityAdmissionQuery::encodeKey(const Key& key) {
@@ -676,10 +585,12 @@ query::CapabilityProviderResult<StableIdentityAdmissionQuery> StableIdentityAdmi
         siteInventory.runtimeFailure());
   }
   if (siteInventory.isKeyRejected()) {
-    return forwardKeyRejection<StableIdentityAdmissionQuery>(siteInventory);
+    return binder::forwardBindingKeyRejection<
+        query::CapabilityProviderResult<StableIdentityAdmissionQuery>>(siteInventory);
   }
   if (siteInventory.isSourceRejected()) {
-    return forwardSourceRejection<StableIdentityAdmissionQuery>(siteInventory);
+    return binder::forwardBindingSourceRejection<
+        query::CapabilityProviderResult<StableIdentityAdmissionQuery>>(siteInventory);
   }
   if (!siteInventory.isPublished()) {
     return query::CapabilityProviderResult<StableIdentityAdmissionQuery>::runtimeRejected(
@@ -731,21 +642,17 @@ query::CapabilityProviderResult<StableIdentityAdmissionQuery> StableIdentityAdmi
         query::QueryRuntimeFailure::InvariantViolation);
   }
   auto candidate = zc::heap<Capability>(zc::mv(admission.get<binder::StableIdentityAdmission>()));
-  auto witness =
-      query::CapabilityCandidateContract<StableIdentityAdmissionQuery>::encode(*candidate);
-  return query::CapabilityProviderResult<StableIdentityAdmissionQuery>::candidate(zc::mv(candidate),
-                                                                                  zc::mv(witness));
+  return query::CapabilityProviderResult<StableIdentityAdmissionQuery>::candidate(
+      zc::mv(candidate));
 }
 
-zc::Maybe<zc::Array<uint8_t>> StableIdentityAdmissionQuery::verify(
+bool StableIdentityAdmissionQuery::verify(
     query::CapabilityQueryContext<StableIdentityAdmissionQuery>& context, const Key& key,
     const Capability& candidate) {
   auto loaded = loadIdentitySource(context, key);
-  if (loaded.kind() != query::QueryValueKind::Value || loaded.isRuntimeFailure()) {
-    return zc::none;
-  }
+  if (loaded.kind() != query::QueryValueKind::Value || loaded.isRuntimeFailure()) { return false; }
   auto siteInventory = context.getCapability<IdentitySyntaxSiteInventoryQuery>(key);
-  if (!siteInventory.isPublished()) { return zc::none; }
+  if (!siteInventory.isPublished()) { return false; }
   const auto& source = loaded.value();
   auto production =
       binder::CandidateProducer::produce(source.parsed, source.module, source.moduleNode);
@@ -754,9 +661,9 @@ zc::Maybe<zc::Array<uint8_t>> StableIdentityAdmissionQuery::verify(
       production);
   if (!admission.is<binder::StableIdentityAdmission>() ||
       !(admission.get<binder::StableIdentityAdmission>() == candidate)) {
-    return zc::none;
+    return false;
   }
-  return encodeStableIdentityAdmissionWitness(candidate);
+  return true;
 }
 
 zc::Array<uint8_t> NamedDefinitionInventoryQuery::encodeKey(const Key& key) {
@@ -918,10 +825,12 @@ RevisionLocalDefinitionSitesQuery::provide(
         admission.runtimeFailure());
   }
   if (admission.isKeyRejected()) {
-    return forwardKeyRejection<RevisionLocalDefinitionSitesQuery>(admission);
+    return binder::forwardBindingKeyRejection<
+        query::CapabilityProviderResult<RevisionLocalDefinitionSitesQuery>>(admission);
   }
   if (admission.isSourceRejected()) {
-    return forwardSourceRejection<RevisionLocalDefinitionSitesQuery>(admission);
+    return binder::forwardBindingSourceRejection<
+        query::CapabilityProviderResult<RevisionLocalDefinitionSitesQuery>>(admission);
   }
   if (!admission.isPublished()) {
     return query::CapabilityProviderResult<RevisionLocalDefinitionSitesQuery>::runtimeRejected(
@@ -954,29 +863,22 @@ RevisionLocalDefinitionSitesQuery::provide(
         query::QueryRuntimeFailure::InvariantViolation);
   }
   auto candidate = zc::heap<Capability>(zc::mv(ZC_ASSERT_NONNULL(sites)));
-  auto stableWitness =
-      query::CapabilityCandidateContract<RevisionLocalDefinitionSitesQuery>::encode(*candidate);
   return query::CapabilityProviderResult<RevisionLocalDefinitionSitesQuery>::candidate(
-      zc::mv(candidate), zc::mv(stableWitness));
+      zc::mv(candidate));
 }
 
-zc::Maybe<zc::Array<uint8_t>> RevisionLocalDefinitionSitesQuery::verify(
+bool RevisionLocalDefinitionSitesQuery::verify(
     query::CapabilityQueryContext<RevisionLocalDefinitionSitesQuery>& context, const Key& key,
     const Capability& candidate) {
   auto loaded = loadIdentitySource(context, key);
-  if (loaded.kind() != query::QueryValueKind::Value || loaded.isRuntimeFailure()) {
-    return zc::none;
-  }
+  if (loaded.kind() != query::QueryValueKind::Value || loaded.isRuntimeFailure()) { return false; }
   auto admission = context.getCapability<StableIdentityAdmissionQuery>(key);
-  if (!admission.isPublished()) { return zc::none; }
+  if (!admission.isPublished()) { return false; }
   auto named = context.get<NamedDefinitionInventoryQuery>(key);
-  if (named.isRuntimeFailure() || named.kind() != query::QueryValueKind::Value) { return zc::none; }
+  if (named.isRuntimeFailure() || named.kind() != query::QueryValueKind::Value) { return false; }
   auto expected = admittedDefinitionSites(admission.lease().capability(), named.value());
-  if (expected == zc::none || !ZC_ASSERT_NONNULL(expected).sameAs(candidate)) { return zc::none; }
-  auto witness = candidate.encodeCanonical();
-  auto decoded = binder::RevisionLocalDefinitionSites::decodeCanonical(witness.asPtr());
-  if (decoded == zc::none || !ZC_ASSERT_NONNULL(decoded).sameAs(candidate)) { return zc::none; }
-  return zc::mv(witness);
+  if (expected == zc::none || !ZC_ASSERT_NONNULL(expected).sameAs(candidate)) { return false; }
+  return true;
 }
 
 zc::Array<uint8_t> RevisionLocalImplementationSitesQuery::encodeKey(const Key& key) {
@@ -1001,10 +903,12 @@ RevisionLocalImplementationSitesQuery::provide(
         admission.runtimeFailure());
   }
   if (admission.isKeyRejected()) {
-    return forwardKeyRejection<RevisionLocalImplementationSitesQuery>(admission);
+    return binder::forwardBindingKeyRejection<
+        query::CapabilityProviderResult<RevisionLocalImplementationSitesQuery>>(admission);
   }
   if (admission.isSourceRejected()) {
-    return forwardSourceRejection<RevisionLocalImplementationSitesQuery>(admission);
+    return binder::forwardBindingSourceRejection<
+        query::CapabilityProviderResult<RevisionLocalImplementationSitesQuery>>(admission);
   }
   if (!admission.isPublished()) {
     return query::CapabilityProviderResult<RevisionLocalImplementationSitesQuery>::runtimeRejected(
@@ -1037,29 +941,22 @@ RevisionLocalImplementationSitesQuery::provide(
         query::QueryRuntimeFailure::InvariantViolation);
   }
   auto candidate = zc::heap<Capability>(zc::mv(ZC_ASSERT_NONNULL(sites)));
-  auto stableWitness =
-      query::CapabilityCandidateContract<RevisionLocalImplementationSitesQuery>::encode(*candidate);
   return query::CapabilityProviderResult<RevisionLocalImplementationSitesQuery>::candidate(
-      zc::mv(candidate), zc::mv(stableWitness));
+      zc::mv(candidate));
 }
 
-zc::Maybe<zc::Array<uint8_t>> RevisionLocalImplementationSitesQuery::verify(
+bool RevisionLocalImplementationSitesQuery::verify(
     query::CapabilityQueryContext<RevisionLocalImplementationSitesQuery>& context, const Key& key,
     const Capability& candidate) {
   auto loaded = loadIdentitySource(context, key);
-  if (loaded.kind() != query::QueryValueKind::Value || loaded.isRuntimeFailure()) {
-    return zc::none;
-  }
+  if (loaded.kind() != query::QueryValueKind::Value || loaded.isRuntimeFailure()) { return false; }
   auto admission = context.getCapability<StableIdentityAdmissionQuery>(key);
-  if (!admission.isPublished()) { return zc::none; }
+  if (!admission.isPublished()) { return false; }
   auto named = context.get<NamedImplementationInventoryQuery>(key);
-  if (named.isRuntimeFailure() || named.kind() != query::QueryValueKind::Value) { return zc::none; }
+  if (named.isRuntimeFailure() || named.kind() != query::QueryValueKind::Value) { return false; }
   auto expected = admittedImplementationSites(admission.lease().capability(), named.value());
-  if (expected == zc::none || !ZC_ASSERT_NONNULL(expected).sameAs(candidate)) { return zc::none; }
-  auto witness = candidate.encodeCanonical();
-  auto decoded = binder::RevisionLocalImplementationSites::decodeCanonical(witness.asPtr());
-  if (decoded == zc::none || !ZC_ASSERT_NONNULL(decoded).sameAs(candidate)) { return zc::none; }
-  return zc::mv(witness);
+  if (expected == zc::none || !ZC_ASSERT_NONNULL(expected).sameAs(candidate)) { return false; }
+  return true;
 }
 
 zc::Array<uint8_t> ModuleBodySyntaxQuery::encodeKey(const Key& key) {
@@ -1159,10 +1056,12 @@ query::CapabilityProviderResult<ModuleBodyProvenanceQuery> ModuleBodyProvenanceQ
         admission.runtimeFailure());
   }
   if (admission.isKeyRejected()) {
-    return forwardKeyRejection<ModuleBodyProvenanceQuery>(admission);
+    return binder::forwardBindingKeyRejection<
+        query::CapabilityProviderResult<ModuleBodyProvenanceQuery>>(admission);
   }
   if (admission.isSourceRejected()) {
-    return forwardSourceRejection<ModuleBodyProvenanceQuery>(admission);
+    return binder::forwardBindingSourceRejection<
+        query::CapabilityProviderResult<ModuleBodyProvenanceQuery>>(admission);
   }
   if (!admission.isPublished()) {
     return query::CapabilityProviderResult<ModuleBodyProvenanceQuery>::runtimeRejected(
@@ -1187,37 +1086,27 @@ query::CapabilityProviderResult<ModuleBodyProvenanceQuery> ModuleBodyProvenanceQ
   }
   auto provenance = zc::mv(projection.get<binder::ModuleBodySyntaxProjection>().provenance);
   auto candidate = zc::heap<Capability>(zc::mv(provenance));
-  auto stableWitness =
-      query::CapabilityCandidateContract<ModuleBodyProvenanceQuery>::encode(*candidate);
-  return query::CapabilityProviderResult<ModuleBodyProvenanceQuery>::candidate(
-      zc::mv(candidate), zc::mv(stableWitness));
+  return query::CapabilityProviderResult<ModuleBodyProvenanceQuery>::candidate(zc::mv(candidate));
 }
 
-zc::Maybe<zc::Array<uint8_t>> ModuleBodyProvenanceQuery::verify(
+bool ModuleBodyProvenanceQuery::verify(
     query::CapabilityQueryContext<ModuleBodyProvenanceQuery>& context, const Key& key,
     const Capability& candidate) {
   auto loaded = loadIdentitySource(context, key);
-  if (loaded.kind() != query::QueryValueKind::Value || loaded.isRuntimeFailure()) {
-    return zc::none;
-  }
+  if (loaded.kind() != query::QueryValueKind::Value || loaded.isRuntimeFailure()) { return false; }
   auto admission = context.getCapability<StableIdentityAdmissionQuery>(key);
-  if (!admission.isPublished()) { return zc::none; }
+  if (!admission.isPublished()) { return false; }
   auto syntax = context.get<ModuleBodySyntaxQuery>(key);
-  if (syntax.isRuntimeFailure() || syntax.kind() != query::QueryValueKind::Value) {
-    return zc::none;
-  }
+  if (syntax.isRuntimeFailure() || syntax.kind() != query::QueryValueKind::Value) { return false; }
   const auto& source = loaded.value();
   auto expected = binder::ModuleBodySyntaxVerifier::reconstruct(
       source.parsed, source.module, source.moduleNode, admission.lease().capability());
   if (!expected.is<binder::ModuleBodySyntaxProjection>() ||
       expected.get<binder::ModuleBodySyntaxProjection>().syntax != syntax.value() ||
       expected.get<binder::ModuleBodySyntaxProjection>().provenance != candidate) {
-    return zc::none;
+    return false;
   }
-  auto witness = candidate.encodeCanonical();
-  auto decoded = binder::ModuleBodyProvenance::decodeCanonical(witness.asPtr());
-  if (decoded == zc::none || ZC_ASSERT_NONNULL(decoded) != candidate) { return zc::none; }
-  return zc::mv(witness);
+  return true;
 }
 
 enum class BinderCapabilityFailureReconstruction : uint8_t {
@@ -1352,15 +1241,6 @@ query::CapabilityRejectionCheck verifyBinderKeyRejection(
 namespace zomlang::compiler::query {
 namespace {
 
-template <typename Capability>
-zc::Maybe<zc::Own<Capability>> decodeCanonicalCandidate(zc::ArrayPtr<const uint8_t> bytes) {
-  auto candidate = Capability::decodeCanonical(bytes);
-  if (candidate == zc::none || ZC_ASSERT_NONNULL(candidate).encodeCanonical().asPtr() != bytes) {
-    return zc::none;
-  }
-  return zc::heap<Capability>(zc::mv(ZC_ASSERT_NONNULL(candidate)));
-}
-
 template <typename Contract>
 zc::Array<uint8_t> encodeSourceSequence(const typename Contract::Sequence& diagnostics) {
   auto encoded = binder::encodeStableBindingDiagnosticFacts(diagnostics.values());
@@ -1428,36 +1308,6 @@ using ImplementationSitesDescriptor =
     driver::incremental_binding_query::RevisionLocalImplementationSitesQuery;
 using ModuleBodyProvenanceDescriptor = driver::incremental_binding_query::ModuleBodyProvenanceQuery;
 
-StableWitnessBytes CapabilityCandidateContract<IdentitySiteInventoryDescriptor>::encode(
-    const IdentitySiteInventoryDescriptor::Capability& candidate) {
-  return StableWitnessBytes(
-      driver::incremental_binding_query::encodeIdentitySyntaxSiteInventoryWitness(candidate));
-}
-zc::Maybe<zc::Own<IdentitySiteInventoryDescriptor::Capability>> CapabilityCandidateContract<
-    IdentitySiteInventoryDescriptor>::decode(zc::ArrayPtr<const uint8_t> bytes) {
-  return zc::none;
-}
-
-StableWitnessBytes CapabilityCandidateContract<StableIdentityAdmissionDescriptor>::encode(
-    const StableIdentityAdmissionDescriptor::Capability& candidate) {
-  return StableWitnessBytes(
-      driver::incremental_binding_query::encodeStableIdentityAdmissionWitness(candidate));
-}
-zc::Maybe<zc::Own<StableIdentityAdmissionDescriptor::Capability>> CapabilityCandidateContract<
-    StableIdentityAdmissionDescriptor>::decode(zc::ArrayPtr<const uint8_t> bytes) {
-  return zc::none;
-}
-
-#define ZOM_DEFINE_CANONICAL_BINDER_CANDIDATE(DescriptorName, CapabilityType)              \
-  StableWitnessBytes CapabilityCandidateContract<DescriptorName>::encode(                  \
-      const DescriptorName::Capability& candidate) {                                       \
-    return StableWitnessBytes(candidate.encodeCanonical());                                \
-  }                                                                                        \
-  zc::Maybe<zc::Own<DescriptorName::Capability>>                                           \
-  CapabilityCandidateContract<DescriptorName>::decode(zc::ArrayPtr<const uint8_t> bytes) { \
-    return decodeCanonicalCandidate<CapabilityType>(bytes);                                \
-  }
-
 ZOM_DEFINE_BINDER_FAILURE_CONTRACTS(
     IdentitySiteInventoryDescriptor,
     driver::incremental_binding_query::BinderCapabilityFailureReconstruction::IdentitySiteInventory)
@@ -1465,24 +1315,18 @@ ZOM_DEFINE_BINDER_FAILURE_CONTRACTS(
     StableIdentityAdmissionDescriptor,
     driver::incremental_binding_query::BinderCapabilityFailureReconstruction::
         StableIdentityAdmission)
-ZOM_DEFINE_CANONICAL_BINDER_CANDIDATE(DefinitionSitesDescriptor,
-                                      binder::RevisionLocalDefinitionSites)
 ZOM_DEFINE_BINDER_FAILURE_CONTRACTS(
     DefinitionSitesDescriptor, driver::incremental_binding_query::
                                    BinderCapabilityFailureReconstruction::StableIdentityDependent)
-ZOM_DEFINE_CANONICAL_BINDER_CANDIDATE(ImplementationSitesDescriptor,
-                                      binder::RevisionLocalImplementationSites)
 ZOM_DEFINE_BINDER_FAILURE_CONTRACTS(
     ImplementationSitesDescriptor,
     driver::incremental_binding_query::BinderCapabilityFailureReconstruction::
         StableIdentityDependent)
-ZOM_DEFINE_CANONICAL_BINDER_CANDIDATE(ModuleBodyProvenanceDescriptor, binder::ModuleBodyProvenance)
 ZOM_DEFINE_BINDER_FAILURE_CONTRACTS(
     ModuleBodyProvenanceDescriptor,
     driver::incremental_binding_query::BinderCapabilityFailureReconstruction::
         StableIdentityDependent)
 
-#undef ZOM_DEFINE_CANONICAL_BINDER_CANDIDATE
 #undef ZOM_DEFINE_BINDER_FAILURE_CONTRACTS
 
 }  // namespace zomlang::compiler::query

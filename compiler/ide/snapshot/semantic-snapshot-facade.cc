@@ -25,7 +25,6 @@
 #include "compiler/identity/key/source-key.h"
 #include "compiler/identity/source/source-query-input.h"
 #include "compiler/parser/query/canonical-parsed-source.h"
-#include "compiler/parser/query/effective-source-query.h"
 #include "compiler/parser/query/parse-source-query.h"
 #include "compiler/source/manager.h"
 #include "query-descriptor-inventory.generated.h"
@@ -95,55 +94,13 @@ zc::Array<SnapshotDiagnostic> projectResolvedDiagnostics(
   return projected.releaseAsArray();
 }
 
-zc::Maybe<zc::Array<SnapshotDiagnostic>> projectReconstructedRejectedFacts(
+zc::Maybe<zc::Array<SnapshotDiagnostic>> projectRejectedFacts(
     const parser::ParseRejected& rejected) {
-  if (rejected.facts().size() == 0) { return zc::Array<SnapshotDiagnostic>(); }
-  const auto& source = rejected.facts()[0].occurrence().source();
+  const auto& source = rejected.values()[0].occurrence().source();
   diagnostics::SourceDiagnosticProvenanceResolver resolver(source, rejected.provenance());
-  auto materialized = diagnostics::materializeDiagnosticFacts(rejected.facts(), resolver);
+  auto materialized = diagnostics::materializeDiagnosticFacts(rejected.values(), resolver);
   if (!materialized.is<diagnostics::ResolvedDiagnosticBatch>()) { return zc::none; }
   return projectResolvedDiagnostics(materialized.get<diagnostics::ResolvedDiagnosticBatch>());
-}
-
-// Reads a query input value from the snapshot, or none when it is not a committed
-// present value. Never records a caller dependency.
-template <typename Input>
-zc::Maybe<typename Input::Value> probeInputValue(const query::QuerySnapshot& snapshot,
-                                                 const typename Input::Key& key) {
-  auto result = snapshot.probeInput<Input>(key);
-  if (result.isRuntimeFailure() || result.kind() != query::QueryValueKind::Value) {
-    return zc::none;
-  }
-  return result.value().clone();
-}
-
-// Projects a source-rejected parse with resolved ranges. The rejection channel
-// carries no provenance, so this re-derives it by replaying the parse through
-// reconstructParseRejection over the two committed inputs the parse read
-// directly. Any missing input or reconstruction failure yields none, and the
-// caller fails closed instead of publishing an unresolved diagnostic. Reading
-// EffectiveSourceSnapshot is essential here: a rejected editor overlay must be
-// reconstructed from the overlay bytes selected for the parse, never from the
-// workspace fallback.
-zc::Maybe<zc::Array<SnapshotDiagnostic>> projectRejectedFactsWithRanges(
-    const query::QuerySnapshot& snapshot, const SemanticSnapshotKey& key,
-    zc::ArrayPtr<const diagnostics::DiagnosticFact> expectedFacts) {
-  identity::CanonicalDecoder decoder(key.sourceKey().canonicalSourceBytes());
-  auto sourceFile = identity::SourceFileKey::decodeCanonical(decoder);
-  if (sourceFile == zc::none || !decoder.finished()) { return zc::none; }
-  auto crate = ZC_ASSERT_NONNULL(sourceFile).crate().clone();
-
-  auto source = snapshot.get<parser::EffectiveSourceSnapshot>(key.sourceKey());
-  auto options = probeInputValue<identity::source_query::CompilationOptionsInput>(snapshot, crate);
-  if (source.isRuntimeFailure() || source.kind() != query::QueryValueKind::Value ||
-      options == zc::none) {
-    return zc::none;
-  }
-
-  auto rejected = parser::reconstructParseRejection(key.sourceKey(), ZC_ASSERT_NONNULL(options),
-                                                    source.value(), expectedFacts);
-  ZC_IF_SOME(value, rejected) { return projectReconstructedRejectedFacts(value); }
-  return zc::none;
 }
 
 // Projects the parsed token stream into the IDE-safe SnapshotToken sequence.
@@ -217,13 +174,12 @@ zc::Array<SnapshotOutlineEntry> projectOutline(const parser::CanonicalParsedSour
 // in how they obtain the demand.
 SemanticSnapshot projectParseDemand(
     query::CapabilityDemandResult<parser::ParseSourceQuery>&& demand,
-    const query::QuerySnapshot& snapshot, const SemanticSnapshotKey& key) {
+    const SemanticSnapshotKey& key) {
   if (demand.isRuntimeRejected()) {
     return SemanticSnapshot::unavailable(mapRuntimeFailure(demand.runtimeFailure()));
   }
   if (demand.isSourceRejected()) {
-    auto facts = demand.diagnostics().values();
-    ZC_IF_SOME(ranged, projectRejectedFactsWithRanges(snapshot, key, facts)) {
+    ZC_IF_SOME(ranged, projectRejectedFacts(demand.diagnostics())) {
       return SemanticSnapshot::sourceRejected(key.documentVersion(), zc::mv(ranged));
     }
     return SemanticSnapshot::unavailable(SnapshotUnavailableReason::EvaluationRejected);
@@ -261,16 +217,14 @@ SemanticSnapshot projectParseDemand(
 
 SemanticSnapshot resolveSemanticSnapshot(const query::QuerySnapshot& snapshot,
                                          const SemanticSnapshotKey& key) {
-  return projectParseDemand(snapshot.getCapability<parser::ParseSourceQuery>(key.sourceKey()),
-                            snapshot, key);
+  return projectParseDemand(snapshot.getCapability<parser::ParseSourceQuery>(key.sourceKey()), key);
 }
 
 SemanticSnapshot resolveSemanticSnapshot(const query::QuerySnapshot& snapshot,
                                          const SemanticSnapshotKey& key,
                                          const query::CancellationSource::Token& cancellation) {
   return projectParseDemand(
-      snapshot.getCapability<parser::ParseSourceQuery>(key.sourceKey(), cancellation), snapshot,
-      key);
+      snapshot.getCapability<parser::ParseSourceQuery>(key.sourceKey(), cancellation), key);
 }
 
 SemanticSnapshot resolveSemanticSnapshot(query::QueryDatabase& database,

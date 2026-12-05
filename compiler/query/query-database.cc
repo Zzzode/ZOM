@@ -18,9 +18,12 @@
 #include "compiler/identity/crypto/sha256.h"
 #include "zc/core/debug.h"
 #include "zc/core/exception.h"
+#include "zc/core/map.h"
 #include "zc/core/mutex.h"
 #include "zc/core/refcount.h"
-#include "zc/core/time.h"
+// zc has no general sorting algorithm or atomic scalar.
+#include <algorithm>
+#include <atomic>
 
 namespace zomlang::compiler::query {
 namespace {
@@ -92,119 +95,320 @@ bool descriptorRowsEqual(const QueryDescriptorInventoryRow& left,
          left.ownerPathFamily == right.ownerPathFamily;
 }
 
-bool keyFingerprintMatches(const CanonicalQueryKey& left, const CanonicalQueryKey& right) {
-  return left.kind() == right.kind() && left.fingerprint() == right.fingerprint();
-}
+struct QueryIndexKey final {
+  explicit QueryIndexKey(const CanonicalQueryKey& key) : kind(key.kind().value()) {
+    const auto bytes = key.fingerprint().bytes();
+    for (size_t index = 0; index < 8; ++index) {
+      high = (high << 8) | bytes[index];
+      low = (low << 8) | bytes[index + 8];
+    }
+  }
+
+  bool operator==(const QueryIndexKey&) const = default;
+  auto hashCode() const { return zc::hashCode(kind, high, low); }
+
+  uint32_t kind;
+  uint64_t high = 0;
+  uint64_t low = 0;
+};
 
 class CancellationState final : public zc::AtomicRefcounted {
 public:
-  zc::MutexGuarded<bool> cancelled{false};
+  using Callback = zc::Function<void()>;
+
+  uint64_t subscribe(Callback&& callback) const {
+    auto locked = observers.lockExclusive();
+    if (cancelled.load()) {
+      locked.release();
+      callback();
+      return 0;
+    }
+    const uint64_t id = ++locked->nextId;
+    ZC_IREQUIRE(id != 0, "cancellation observer id exhausted");
+    locked->callbacks.insert(id, zc::mv(callback));
+    return id;
+  }
+
+  void unsubscribe(uint64_t id) const {
+    if (id != 0 && !cancelled.load()) { observers.lockExclusive()->callbacks.erase(id); }
+  }
+
+  void cancel() const {
+    if (cancelled.exchange(true)) { return; }
+    zc::HashMap<uint64_t, Callback> callbacks;
+    {
+      auto locked = observers.lockExclusive();
+      callbacks = zc::mv(locked->callbacks);
+    }
+    // Notify outside the registry lock. A callback may cancel a dependent flight.
+    for (auto& entry : callbacks) { entry.value(); }
+  }
+
+  mutable std::atomic<bool> cancelled{false};
+
+private:
+  struct Observers final {
+    uint64_t nextId = 0;
+    zc::HashMap<uint64_t, Callback> callbacks;
+  };
+  zc::MutexGuarded<Observers> observers;
 };
 
-struct InputEntry final {
-  InputEntry(CanonicalQueryKey&& key, QueryValue&& value, DatabaseRevision changedAt,
-             Durability durability) noexcept
-      : key(zc::mv(key)), value(zc::mv(value)), changedAt(changedAt), durability(durability) {}
-  InputEntry(InputEntry&&) noexcept = default;
-  InputEntry& operator=(InputEntry&&) noexcept = default;
-  ZC_DISALLOW_COPY(InputEntry);
+class CancellationRegistration final {
+public:
+  CancellationRegistration(zc::Arc<CancellationState>&& state,
+                           CancellationState::Callback&& callback)
+      : state(zc::mv(state)), id(this->state->subscribe(zc::mv(callback))) {}
+  CancellationRegistration(CancellationRegistration&& other) noexcept = default;
+  ZC_DISALLOW_COPY(CancellationRegistration);
+  ~CancellationRegistration() noexcept(false) {
+    if (state != nullptr) { state->unsubscribe(id); }
+  }
 
-  InputEntry clone() const { return InputEntry(key.clone(), value.clone(), changedAt, durability); }
+private:
+  zc::Arc<CancellationState> state;
+  uint64_t id;
+};
 
-  CanonicalQueryKey key;
+struct InputVersion final {
   QueryValue value;
-  DatabaseRevision changedAt;
   Durability durability;
 };
 
-struct Memo final {
-  Memo(CanonicalQueryKey&& key, zc::Maybe<QueryValue>&& value,
-       zc::Arc<RevisionLocalCapabilityMemoBase>&& capability, MemoMetadata metadata,
-       zc::Vector<DependencyGroup>&& dependencies) noexcept
-      : key(zc::mv(key)),
-        value(zc::mv(value)),
-        capability(zc::mv(capability)),
-        metadata(metadata),
-        dependencies(zc::mv(dependencies)) {}
-  Memo(Memo&&) noexcept = default;
-  Memo& operator=(Memo&&) noexcept = default;
-  ZC_DISALLOW_COPY(Memo);
+class MemoValue final : public zc::AtomicRefcounted {
+public:
+  explicit MemoValue(QueryRequestResult&& result) : result(zc::mv(result)) {}
 
-  Memo clone() const {
-    zc::Vector<DependencyGroup> clonedDependencies;
-    for (const auto& group : dependencies) { clonedDependencies.add(group.clone()); }
-    zc::Maybe<QueryValue> clonedValue;
-    ZC_IF_SOME(retainedValue, value) { clonedValue = retainedValue.clone(); }
-    zc::Arc<RevisionLocalCapabilityMemoBase> clonedCapability;
-    if (capability != nullptr) { clonedCapability = capability.addRef(); }
-    return Memo(key.clone(), zc::mv(clonedValue), zc::mv(clonedCapability), metadata,
-                zc::mv(clonedDependencies));
+  QueryRequestResult result;
+};
+
+class MemoDependencies final : public zc::AtomicRefcounted {
+public:
+  explicit MemoDependencies(zc::Vector<DependencyGroup>&& groups) : groups(zc::mv(groups)) {}
+
+  zc::Vector<DependencyGroup> groups;
+};
+
+class GreenHits final : public zc::AtomicRefcounted {
+public:
+  mutable std::atomic<size_t> count{0};
+};
+
+class FinalSealAdmission;
+
+struct Memo final {
+  Memo clone() const;
+
+  zc::Arc<MemoValue> value;
+  MemoMetadata metadata;
+  zc::Arc<MemoDependencies> dependencies;
+  zc::Arc<GreenHits> greenHits;
+  zc::Arc<const FinalSealAdmission> admission;
+};
+
+template <typename Value>
+struct QueryHistory final {
+  struct Version final {
+    DatabaseRevision revision;
+    Value value;
+  };
+
+  explicit QueryHistory(CanonicalQueryKey&& key) : key(zc::mv(key)) {}
+
+  zc::Maybe<const Version&> at(DatabaseRevision revision) const {
+    if (versions.empty()) { return zc::none; }
+    if (versions.back().revision <= revision) { return versions.back(); }
+    const auto after = std::upper_bound(
+        versions.begin(), versions.end(), revision,
+        [](DatabaseRevision target, const Version& entry) { return target < entry.revision; });
+    if (after == versions.begin()) { return zc::none; }
+    return *(after - 1);
+  }
+
+  // Keep the entry visible to the oldest live snapshot and every newer version. Prune on
+  // writes to this key so an unrelated input transaction never sweeps query history.
+  void pruneBefore(DatabaseRevision floor) {
+    if (versions.size() < 2 || versions[1].revision > floor) { return; }
+    const auto after = std::upper_bound(
+        versions.begin(), versions.end(), floor,
+        [](DatabaseRevision target, const Version& entry) { return target < entry.revision; });
+    const size_t removed = static_cast<size_t>(after - versions.begin()) - 1;
+    for (size_t index = removed; index < versions.size(); ++index) {
+      versions[index - removed] = zc::mv(versions[index]);
+    }
+    versions.truncate(versions.size() - removed);
+  }
+
+  void set(DatabaseRevision revision, Value&& value) {
+    if (versions.empty() || versions.back().revision < revision) {
+      versions.add(Version{revision, zc::mv(value)});
+      return;
+    }
+    auto atRevision = std::lower_bound(
+        versions.begin(), versions.end(), revision,
+        [](const Version& entry, DatabaseRevision target) { return entry.revision < target; });
+    if (atRevision->revision == revision) {
+      atRevision->value = zc::mv(value);
+      return;
+    }
+    versions.insert(static_cast<size_t>(atRevision - versions.begin()),
+                    Version{revision, zc::mv(value)});
   }
 
   CanonicalQueryKey key;
-  zc::Maybe<QueryValue> value;
-  zc::Arc<RevisionLocalCapabilityMemoBase> capability;
-  MemoMetadata metadata;
-  zc::Vector<DependencyGroup> dependencies;
+  zc::Vector<Version> versions;
 };
 
-struct FlightData final {
-  explicit FlightData(CancellationSource::Token&& evaluator) noexcept
-      : evaluator(zc::mv(evaluator)) {}
+template <typename Value>
+using QueryHistories = zc::HashMap<QueryIndexKey, QueryHistory<Value>>;
 
-  zc::Maybe<QueryRequestResult> result;
-  CancellationSource::Token evaluator;
-  zc::Vector<CancellationSource::Token> waiters;
-  CancellationSource aggregate;
+template <typename Value>
+zc::Maybe<const typename QueryHistory<Value>::Version&> findVersion(
+    const QueryHistories<Value>& histories, const CanonicalQueryKey& key, DatabaseRevision revision,
+    bool& collision) {
+  ZC_IF_SOME(history, histories.find(QueryIndexKey(key))) {
+    collision = history.key != key;
+    if (!collision) { return history.at(revision); }
+  }
+  return zc::none;
+}
+
+template <typename Value>
+QueryHistory<Value>& historyFor(QueryHistories<Value>& histories, const CanonicalQueryKey& key) {
+  QueryIndexKey index(key);
+  auto& history = histories.findOrCreate(index, [&]() {
+    return typename QueryHistories<Value>::Entry{index, QueryHistory<Value>(key.clone())};
+  });
+  ZC_IREQUIRE(history.key == key, "query fingerprint collision during publication");
+  return history;
+}
+
+struct RevisionData final {
+  DatabaseRevision oldestSnapshot() const {
+    ZC_IREQUIRE(snapshots.size() != 0, "query revision store has no live snapshot");
+    return snapshots.begin()->key;
+  }
+
+  QueryHistories<InputVersion> inputs;
+  QueryHistories<Memo> memos;
+  zc::TreeMap<DatabaseRevision, bool> snapshots;
+};
+
+using RevisionStore = zc::MutexGuarded<RevisionData>;
+
+bool replaceMemo(RevisionStore& store, const CanonicalQueryKey& key, Memo&& memo) {
+  auto locked = store.lockExclusive();
+  ZC_IF_SOME(existing, locked->memos.find(QueryIndexKey(key))) {
+    if (existing.key != key) { return false; }
+  }
+  auto& history = historyFor(locked->memos, key);
+  const auto revision = memo.metadata.verifiedAt();
+  ZC_IF_SOME(existing, history.at(revision)) {
+    if (existing.revision == revision) { memo.greenHits = existing.value.greenHits.addRef(); }
+  }
+  history.pruneBefore(locked->oldestSnapshot());
+  history.set(revision, zc::mv(memo));
+  return true;
+}
+
+struct DetailedDemand final {
+  DetailedDemand(QueryRequestResult&& result, MemoMetadata metadata)
+      : result(zc::mv(result)), metadata(metadata) {}
+
+  QueryRequestResult result;
+  MemoMetadata metadata;
+};
+
+class FlightInterests final : public zc::AtomicRefcounted {
+public:
+  bool add() const {
+    size_t count = active.load();
+    while (count != kCancelled) {
+      ZC_IREQUIRE(count < kCancelled - 1, "query flight requester count exhausted");
+      if (active.compare_exchange_weak(count, count + 1)) { return true; }
+    }
+    return false;
+  }
+
+  void cancelInterest() const {
+    size_t count = active.load();
+    for (;;) {
+      ZC_IREQUIRE(count != 0 && count != kCancelled, "query flight requester count underflow");
+      if (active.compare_exchange_weak(count, count == 1 ? kCancelled : count - 1)) {
+        if (count == 1) { aggregate->cancel(); }
+        return;
+      }
+    }
+  }
+
+  zc::Arc<CancellationState> aggregate = zc::arc<CancellationState>();
+
+private:
+  static constexpr size_t kCancelled = zc::maxValue;
+  mutable std::atomic<size_t> active{0};
 };
 
 class Flight final : public zc::AtomicRefcounted {
 public:
-  Flight(CanonicalQueryKey&& key, CancellationSource::Token&& evaluator)
-      : key(zc::mv(key)), data(zc::mv(evaluator)) {}
+  explicit Flight(CanonicalQueryKey&& key) : key(zc::mv(key)) {}
 
-  void addRequester(const CancellationSource::Token& requester) const {
-    data.lockExclusive()->waiters.add(requester.clone());
+  bool addRequester(zc::Arc<CancellationState>&& requester) const {
+    if (!interests->add()) { return false; }
+    registrations.lockExclusive()->add(
+        zc::mv(requester), [interests = interests.addRef()] { interests->cancelInterest(); });
+    return true;
   }
 
-  bool isCancelled() const {
-    auto locked = data.lockExclusive();
-    bool allCancelled = locked->evaluator.isCancelled();
-    for (const auto& waiter : locked->waiters) {
-      if (!waiter.isCancelled()) {
-        allCancelled = false;
-        break;
-      }
-    }
-    if (allCancelled) { locked->aggregate.cancel(); }
-    return allCancelled;
-  }
-
-  CancellationSource::Token cancellationToken() const {
-    isCancelled();
-    return data.lockShared()->aggregate.token();
-  }
+  bool isCancelled() const { return interests->aggregate->cancelled.load(); }
 
   CanonicalQueryKey key;
-  zc::MutexGuarded<FlightData> data;
+  zc::Arc<FlightInterests> interests = zc::arc<FlightInterests>();
+  zc::MutexGuarded<zc::Maybe<DetailedDemand>> result{zc::none};
+
+private:
+  zc::MutexGuarded<zc::Vector<CancellationRegistration>> registrations;
 };
 
-struct WaitEdge final {
-  WaitEdge(CanonicalQueryKey&& from, CanonicalQueryKey&& to) noexcept
-      : from(zc::mv(from)), to(zc::mv(to)) {}
-  WaitEdge(WaitEdge&&) noexcept = default;
-  WaitEdge& operator=(WaitEdge&&) noexcept = default;
-  ZC_DISALLOW_COPY(WaitEdge);
+struct WaitGraph final {
+  using Edges = zc::HashMap<QueryIndexKey, size_t>;
 
-  CanonicalQueryKey from;
-  CanonicalQueryKey to;
+  void add(QueryIndexKey from, QueryIndexKey to) {
+    auto& edges =
+        edgesFrom.findOrCreate(from, [&]() { return decltype(edgesFrom)::Entry{from, Edges()}; });
+    ++edges.findOrCreate(to, [&]() { return Edges::Entry{to, 0}; });
+  }
+
+  void remove(QueryIndexKey from, QueryIndexKey to) {
+    auto& edges = ZC_REQUIRE_NONNULL(edgesFrom.find(from));
+    auto& count = ZC_REQUIRE_NONNULL(edges.find(to));
+    if (--count == 0) { edges.erase(to); }
+    if (edges.size() == 0) { edgesFrom.erase(from); }
+  }
+
+  bool reaches(QueryIndexKey from, QueryIndexKey target) const {
+    zc::HashSet<QueryIndexKey> visited;
+    zc::Vector<QueryIndexKey> pending;
+    pending.add(from);
+    while (!pending.empty()) {
+      auto current = pending.back();
+      pending.removeLast();
+      if (current == target) { return true; }
+      if (visited.contains(current)) { continue; }
+      visited.insert(current);
+      ZC_IF_SOME(edges, edgesFrom.find(current)) {
+        for (const auto& edge : edges) { pending.add(edge.key); }
+      }
+    }
+    return false;
+  }
+
+private:
+  zc::HashMap<QueryIndexKey, Edges> edgesFrom;
 };
 
 struct SnapshotRuntime final {
-  zc::Vector<InputEntry> inputs;
-  zc::Vector<Memo> memos;
-  zc::Vector<zc::Arc<Flight>> flights;
-  zc::Vector<WaitEdge> waitEdges;
+  zc::HashMap<QueryIndexKey, zc::Arc<Flight>> flights;
+  WaitGraph waitGraph;
   zc::Vector<QueryEvent> events;
 };
 
@@ -212,19 +416,17 @@ class SnapshotState final : public zc::AtomicRefcounted {
 public:
   SnapshotState(QueryDatabaseIdentity&& database, DatabaseRevision revision,
                 zc::ArrayPtr<const DatabaseRevision> changes,
-                zc::Arc<SemanticContextCapabilityArena>&& semanticContextArena)
-      : database(zc::mv(database)),
-        revision(revision),
-        capabilityArena(zc::arc<SnapshotCapabilityArena>(revision, zc::mv(semanticContextArena))) {
-    ZC_IREQUIRE(changes.size() == 4, "snapshot durability revision count is not four");
-    for (size_t index = 0; index < 4; ++index) { lastChanged[index] = changes[index]; }
-  }
+                zc::Arc<SemanticContextCapabilityArena>&& semanticContextArena,
+                RevisionStore& store);
+  ~SnapshotState() noexcept(false);
 
   QueryDatabaseIdentity database;
   DatabaseRevision revision;
   DatabaseRevision lastChanged[4];
   zc::Arc<SnapshotCapabilityArena> capabilityArena;
+  RevisionStore& store;
   zc::MutexGuarded<SnapshotRuntime> runtime;
+  zc::MutexGuarded<zc::Arc<const FinalSealAdmission>> admission;
 };
 
 struct RegisteredKind final {
@@ -238,9 +440,6 @@ struct RegisteredKind final {
         provider(zc::mv(provider)),
         verifier(zc::mv(verifier)),
         capabilityEvaluator(zc::mv(capabilityEvaluator)) {}
-  RegisteredKind(RegisteredKind&&) noexcept = default;
-  RegisteredKind& operator=(RegisteredKind&&) noexcept = default;
-  ZC_DISALLOW_COPY(RegisteredKind);
 
   QueryDescriptorInventoryRow descriptor;
   QueryDatabase::ErasedKeyValidator keyValidator;
@@ -251,12 +450,9 @@ struct RegisteredKind final {
 
 struct DescriptorSlot final {
   explicit DescriptorSlot(const QueryDescriptorInventoryRow& expected) : expected(expected) {}
-  DescriptorSlot(DescriptorSlot&&) noexcept = default;
-  DescriptorSlot& operator=(DescriptorSlot&&) noexcept = default;
-  ZC_DISALLOW_COPY(DescriptorSlot);
 
   QueryDescriptorInventoryRow expected;
-  zc::Maybe<RegisteredKind> registered;
+  zc::Own<const RegisteredKind> registered;
 };
 
 class FinalSealAdmission final : public zc::AtomicRefcounted {
@@ -279,6 +475,36 @@ public:
   zc::Array<uint8_t> finalWitness;
 };
 
+Memo Memo::clone() const {
+  return Memo{value.addRef(), metadata, dependencies.addRef(), greenHits.addRef(),
+              admission.addRef()};
+}
+
+bool sameAdmissionScope(const zc::Arc<const FinalSealAdmission>& previous,
+                        const zc::Arc<const FinalSealAdmission>& current) {
+  if (previous == nullptr || current == nullptr) { return previous == current; }
+  return previous->closureKind == current->closureKind &&
+         previous->contextKey == current->contextKey;
+}
+
+SnapshotState::SnapshotState(QueryDatabaseIdentity&& database, DatabaseRevision revision,
+                             zc::ArrayPtr<const DatabaseRevision> changes,
+                             zc::Arc<SemanticContextCapabilityArena>&& semanticContextArena,
+                             RevisionStore& store)
+    : database(zc::mv(database)),
+      revision(revision),
+      capabilityArena(zc::arc<SnapshotCapabilityArena>(revision, zc::mv(semanticContextArena))),
+      store(store) {
+  ZC_IREQUIRE(changes.size() == 4, "snapshot durability revision count is not four");
+  for (size_t index = 0; index < 4; ++index) { lastChanged[index] = changes[index]; }
+  store.lockExclusive()->snapshots.insert(revision, true);
+}
+
+SnapshotState::~SnapshotState() noexcept(false) {
+  ZC_IREQUIRE(store.lockExclusive()->snapshots.erase(revision),
+              "query snapshot was not registered");
+}
+
 struct DatabaseData final {
   DatabaseData(QueryDatabaseIdentity&& database, QueryDatabaseIdentity&& snapshotDatabase,
                QueryDescriptorInventoryRef descriptorInventory,
@@ -288,30 +514,34 @@ struct DatabaseData final {
         capabilityArena(zc::mv(capabilityArena)),
         current(zc::arc<SnapshotState>(zc::mv(snapshotDatabase), DatabaseRevision(),
                                        zc::arrayPtr(initialLastChanged),
-                                       this->capabilityArena.addRef())) {
+                                       this->capabilityArena.addRef(), store)) {
     ZC_IREQUIRE(isPrintableAscii(descriptorInventory.identity()),
                 "query descriptor inventory identity must be printable ASCII");
     ZC_IREQUIRE(descriptorInventory.rows().size() <= UINT32_MAX,
                 "query descriptor inventory exceeds the ordinal range");
+    zc::HashSet<zc::StringPtr> names;
     for (size_t index = 0; index < descriptorInventory.rows().size(); ++index) {
       const auto& row = descriptorInventory.rows()[index];
       ZC_IREQUIRE(row.ordinal == index, "query descriptor inventory ordinals are not contiguous");
       ZC_IREQUIRE(descriptorMetadataIsValid(row),
                   "query descriptor inventory contains invalid metadata");
-      for (size_t priorIndex = 0; priorIndex < index; ++priorIndex) {
-        ZC_IREQUIRE(descriptorInventory.rows()[priorIndex].descriptorType != row.descriptorType,
-                    "query descriptor inventory repeats a descriptor type");
-        ZC_IREQUIRE(descriptorInventory.rows()[priorIndex].name != row.name,
-                    "query descriptor inventory repeats a descriptor name");
-        ZC_IREQUIRE(descriptorInventory.rows()[priorIndex].domain != row.domain,
-                    "query descriptor inventory repeats a descriptor domain");
-      }
+      ZC_IREQUIRE(descriptorTypes.find(row.descriptorType) == zc::none,
+                  "query descriptor inventory repeats a descriptor type");
+      ZC_IREQUIRE(!names.contains(row.name),
+                  "query descriptor inventory repeats a descriptor name");
+      ZC_IREQUIRE(descriptorDomains.find(row.domain) == zc::none,
+                  "query descriptor inventory repeats a descriptor domain");
+      descriptorTypes.insert(row.descriptorType, QueryKindId(row.ordinal));
+      names.insert(row.name);
+      descriptorDomains.insert(row.domain, QueryKindId(row.ordinal));
       descriptors.add(DescriptorSlot(row));
     }
   }
 
   DatabaseRevision initialLastChanged[4] = {};
-
+  RevisionStore store;
+  zc::HashMap<zc::StringPtr, QueryKindId> descriptorTypes;
+  zc::HashMap<zc::StringPtr, QueryKindId> descriptorDomains;
   zc::Vector<DescriptorSlot> descriptors;
   QueryDatabaseIdentity database;
   QueryDescriptorInventoryRef descriptorInventory;
@@ -319,25 +549,6 @@ struct DatabaseData final {
   zc::Arc<SnapshotState> current;
   bool registrySealed = false;
   bool transactionOpen = false;
-  zc::Arc<const FinalSealAdmission> finalSeal;
-};
-
-struct DetailedDemand final {
-  DetailedDemand(QueryRequestResult&& result, MemoMetadata metadata) noexcept
-      : result(zc::mv(result)), metadata(metadata) {}
-  DetailedDemand(DetailedDemand&&) noexcept = default;
-  DetailedDemand& operator=(DetailedDemand&&) noexcept = default;
-  ZC_DISALLOW_COPY(DetailedDemand);
-
-  QueryRequestResult result;
-  MemoMetadata metadata;
-};
-
-struct FinalSealPhaseTwoGateState final {
-  bool armed = false;
-  bool claimed = false;
-  bool entered = false;
-  bool released = false;
 };
 
 struct ParallelDemandData final {
@@ -356,108 +567,29 @@ public:
   zc::MutexGuarded<ParallelDemandData> data;
 };
 
-struct StagedInput final {
-  StagedInput(InputEntry&& current, QueryValue&& baseValue, bool changed, bool existedAtBase,
-              bool present, bool operated) noexcept
-      : current(zc::mv(current)),
-        baseValue(zc::mv(baseValue)),
-        changed(changed),
-        existedAtBase(existedAtBase),
-        present(present),
-        operated(operated) {}
-  StagedInput(StagedInput&&) noexcept = default;
-  StagedInput& operator=(StagedInput&&) noexcept = default;
-  ZC_DISALLOW_COPY(StagedInput);
+class ParallelWork final : public zc::AtomicRefcounted {
+public:
+  explicit ParallelWork(zc::Function<void()>&& run) : pending(zc::mv(run)) {}
 
-  void refreshChanged() {
-    changed = present != existedAtBase || (present && existedAtBase && current.value != baseValue);
+  void runIfUnclaimed() const {
+    auto locked = pending.lockExclusive();
+    ZC_IF_SOME(task, *locked) {
+      auto run = zc::mv(task);
+      *locked = zc::none;
+      locked.release();
+      run();
+    }
   }
 
-  InputEntry current;
-  QueryValue baseValue;
-  bool changed;
-  bool existedAtBase;
-  bool present;
-  bool operated;
+private:
+  zc::MutexGuarded<zc::Maybe<zc::Function<void()>>> pending;
 };
 
-zc::Maybe<size_t> exactInputIndex(const SnapshotRuntime& runtime, const CanonicalQueryKey& key,
-                                  bool& collision) {
-  for (size_t index = 0; index < runtime.inputs.size(); ++index) {
-    if (!keyFingerprintMatches(runtime.inputs[index].key, key)) { continue; }
-    if (runtime.inputs[index].key == key) { return index; }
-    collision = true;
-    return zc::none;
-  }
-  return zc::none;
-}
-
-zc::Maybe<size_t> exactMemoIndex(const SnapshotRuntime& runtime, const CanonicalQueryKey& key,
-                                 bool& collision) {
-  for (size_t index = 0; index < runtime.memos.size(); ++index) {
-    if (!keyFingerprintMatches(runtime.memos[index].key, key)) { continue; }
-    if (runtime.memos[index].key == key) { return index; }
-    collision = true;
-    return zc::none;
-  }
-  return zc::none;
-}
-
-zc::Maybe<size_t> exactFlightIndex(const SnapshotRuntime& runtime, const CanonicalQueryKey& key,
-                                   bool& collision) {
-  for (size_t index = 0; index < runtime.flights.size(); ++index) {
-    if (!keyFingerprintMatches(runtime.flights[index]->key, key)) { continue; }
-    if (runtime.flights[index]->key == key) { return index; }
-    collision = true;
-    return zc::none;
-  }
-  return zc::none;
-}
-
-void replaceMemo(SnapshotRuntime& runtime, Memo&& memo) {
-  bool collision = false;
-  ZC_IF_SOME(index, exactMemoIndex(runtime, memo.key, collision)) {
-    runtime.memos[index] = zc::mv(memo);
-    return;
-  }
-  ZC_IREQUIRE(!collision, "query memo fingerprint collision during publication");
-  runtime.memos.add(zc::mv(memo));
-}
-
-void removeFlight(SnapshotRuntime& runtime, const Flight& flight) {
-  zc::Vector<zc::Arc<Flight>> retained;
-  for (const auto& candidate : runtime.flights) {
-    if (candidate.get() != &flight) { retained.add(candidate.addRef()); }
-  }
-  runtime.flights = zc::mv(retained);
-}
-
-void removeWaitEdge(SnapshotRuntime& runtime, const CanonicalQueryKey& from,
-                    const CanonicalQueryKey& to) {
-  zc::Vector<WaitEdge> retained;
-  bool removed = false;
-  for (const auto& edge : runtime.waitEdges) {
-    if (!removed && edge.from == from && edge.to == to) {
-      removed = true;
-      continue;
-    }
-    retained.add(WaitEdge(edge.from.clone(), edge.to.clone()));
-  }
-  runtime.waitEdges = zc::mv(retained);
-}
-
-bool pathExists(const SnapshotRuntime& runtime, const CanonicalQueryKey& from,
-                const CanonicalQueryKey& target, zc::Vector<CanonicalQueryKey>& visited) {
-  if (from == target) { return true; }
-  for (const auto& prior : visited) {
-    if (prior == from) { return false; }
-  }
-  visited.add(from.clone());
-  for (const auto& edge : runtime.waitEdges) {
-    if (edge.from == from && pathExists(runtime, edge.to, target, visited)) { return true; }
-  }
-  return false;
-}
+struct StagedInput final {
+  CanonicalQueryKey key;
+  InputVersion version;
+  bool changed;
+};
 
 bool containsKey(zc::ArrayPtr<const CanonicalQueryKey> keys, const CanonicalQueryKey& key) {
   for (const auto& candidate : keys) {
@@ -496,33 +628,6 @@ zc::Arc<const FinalSealAdmission> retainAdmission(
 
 }  // namespace
 
-namespace _query_detail {
-
-class FinalSealPreparationState final : public zc::AtomicRefcounted {
-public:
-  FinalSealPreparationState(zc::Arc<SnapshotState>&& snapshot,
-                            const QueryDescriptorInventoryRow& descriptor) noexcept
-      : snapshotField(zc::mv(snapshot)), descriptorField(descriptor) {}
-  ~FinalSealPreparationState() noexcept(false) override = default;
-  ZC_DISALLOW_COPY_AND_MOVE(FinalSealPreparationState);
-
-  zc::Arc<SnapshotState> snapshotField;
-  QueryDescriptorInventoryRow descriptorField;
-};
-
-FinalSealPreparation::FinalSealPreparation(
-    QueryDatabaseIdentity&& database, DatabaseRevision revision, CanonicalQueryKey&& contextKey,
-    zc::Arc<const FinalSealPreparationState>&& state) noexcept
-    : databaseField(zc::mv(database)),
-      revisionField(revision),
-      contextKeyField(zc::mv(contextKey)),
-      stateField(zc::mv(state)) {}
-FinalSealPreparation::FinalSealPreparation(FinalSealPreparation&&) noexcept = default;
-FinalSealPreparation& FinalSealPreparation::operator=(FinalSealPreparation&&) noexcept = default;
-FinalSealPreparation::~FinalSealPreparation() noexcept(false) = default;
-
-}  // namespace _query_detail
-
 struct CancellationSource::Impl final {
   Impl() : state(zc::arc<CancellationState>()) {}
   zc::Arc<CancellationState> state;
@@ -542,7 +647,7 @@ CancellationSource::Token CancellationSource::token() const {
   return Token(zc::heap<Token::Impl>(impl->state.addRef()));
 }
 
-void CancellationSource::cancel() { *impl->state->cancelled.lockExclusive() = true; }
+void CancellationSource::cancel() { impl->state->cancel(); }
 
 CancellationSource::Token::Token(zc::Own<Impl>&& impl) noexcept : impl(zc::mv(impl)) {}
 CancellationSource::Token::Token(Token&&) noexcept = default;
@@ -553,35 +658,37 @@ CancellationSource::Token CancellationSource::Token::clone() const {
   return Token(zc::heap<Impl>(impl->state.addRef()));
 }
 
-bool CancellationSource::Token::isCancelled() const { return *impl->state->cancelled.lockShared(); }
+bool CancellationSource::Token::isCancelled() const { return impl->state->cancelled.load(); }
 
 struct QueryDatabase::Impl final {
   Impl(basic::ThreadPool& scheduler, QueryDescriptorInventoryRef descriptorInventory,
        zc::Arc<SemanticContextCapabilityArena>&& capabilityArena) noexcept
       : identity(QueryDatabaseIdentity::create()),
-        data(DatabaseData(identity.retain(), identity.retain(), descriptorInventory,
-                          zc::mv(capabilityArena))),
+        data(identity.retain(), identity.retain(), descriptorInventory, zc::mv(capabilityArena)),
         scheduler(scheduler) {}
 
   enum class KeyAdmission : uint8_t { Trusted, Validate };
 
   QueryDatabaseIdentity identity;
   zc::MutexGuarded<DatabaseData> data;
-  zc::MutexGuarded<size_t> liveBorrowers{0};
-  zc::MutexGuarded<FinalSealPhaseTwoGateState> finalSealPhaseTwoGate;
+  std::atomic<size_t> liveBorrowers{0};
   basic::ThreadPool& scheduler;
 
-  void retainBorrower() { ++*liveBorrowers.lockExclusive(); }
+  void retainBorrower() { liveBorrowers.fetch_add(1, std::memory_order_relaxed); }
 
   void releaseBorrower() {
-    auto count = liveBorrowers.lockExclusive();
-    ZC_IREQUIRE(*count != 0, "query database borrower count underflow");
-    --*count;
+    ZC_IREQUIRE(liveBorrowers.fetch_sub(1, std::memory_order_release) != 0,
+                "query database borrower count underflow");
   }
 
   void requireNoBorrowers() const {
-    ZC_IREQUIRE(*liveBorrowers.lockShared() == 0,
+    ZC_IREQUIRE(liveBorrowers.load(std::memory_order_acquire) == 0,
                 "query database destroyed while wrappers still borrow it");
+  }
+
+  static CancellationSource::Token flightCancellation(const Flight& flight) {
+    return CancellationSource::Token(
+        zc::heap<CancellationSource::Token::Impl>(flight.interests->aggregate.addRef()));
   }
 
   CanonicalQueryKey makeCanonicalKey(const RegisteredKind& kind,
@@ -610,24 +717,14 @@ struct QueryDatabase::Impl final {
       }
       return zc::none;
     }
-    auto locked = data.lockShared();
-    zc::Maybe<size_t> descriptorIndex;
-    for (size_t index = 0; index < locked->descriptors.size(); ++index) {
-      if (locked->descriptors[index].expected.domain == domain) {
-        descriptorIndex = index;
-        break;
-      }
-    }
-    if (descriptorIndex == zc::none) { return zc::none; }
-    const auto& slot = locked->descriptors[ZC_REQUIRE_NONNULL(descriptorIndex)];
-    if (slot.registered == zc::none) { return zc::none; }
-    const auto& kind = ZC_REQUIRE_NONNULL(slot.registered);
-    if (admission == KeyAdmission::Validate && !kind.keyValidator(keyBytes.asPtr())) {
+    auto registered = findKind(domain);
+    if (registered == zc::none) { return zc::none; }
+    const auto& descriptor = ZC_REQUIRE_NONNULL(registered);
+    if (admission == KeyAdmission::Validate && !descriptor.keyValidator(keyBytes.asPtr())) {
       failure = QueryRuntimeFailure::InvalidKeyEncoding;
       return zc::none;
     }
-
-    return makeCanonicalKey(kind, zc::mv(keyBytes));
+    return makeCanonicalKey(descriptor, zc::mv(keyBytes));
   }
 
   zc::Maybe<CanonicalQueryKey> makeKey(zc::StringPtr domain, zc::Array<uint8_t>&& keyBytes,
@@ -640,28 +737,65 @@ struct QueryDatabase::Impl final {
     return makeKeyInternal(domain, zc::mv(keyBytes), failure, KeyAdmission::Validate);
   }
 
-  zc::Maybe<QueryKindId> kindId(zc::StringPtr domain) const {
+  zc::Maybe<const RegisteredKind&> findKind(zc::StringPtr domain) const {
     auto locked = data.lockShared();
-    for (const auto& slot : locked->descriptors) {
-      if (slot.expected.domain == domain && slot.registered != zc::none) {
-        return QueryKindId(slot.expected.ordinal);
-      }
+    ZC_IF_SOME(id, locked->descriptorDomains.find(domain)) {
+      const auto& registered = locked->descriptors[id.value()].registered;
+      if (registered.get() != nullptr) { return *registered; }
     }
     return zc::none;
   }
 
-  RegisteredKind& kind(QueryKindId id) {
-    auto locked = data.lockExclusive();
+  const RegisteredKind& kind(QueryKindId id) const {
+    auto locked = data.lockShared();
     ZC_IREQUIRE(id.value() < locked->descriptors.size(), "query kind id is out of range");
-    auto& slot = locked->descriptors[id.value()];
-    ZC_IREQUIRE(slot.registered != zc::none, "query descriptor slot is not registered");
-    return ZC_REQUIRE_NONNULL(slot.registered);
+    const auto& registered = locked->descriptors[id.value()].registered;
+    ZC_IREQUIRE(registered.get() != nullptr, "query descriptor slot is not registered");
+    // Registration publishes each heap-owned descriptor once. Its address and callbacks stay
+    // immutable until database destruction, even if descriptor-slot storage moves.
+    return *registered;
   }
 
   void appendEvent(const SnapshotState& snapshot, const CanonicalQueryKey& key,
                    QueryEventKind kind) {
     auto locked = snapshot.runtime.lockExclusive();
     locked->events.add(QueryEvent(snapshot.revision, key.clone(), kind));
+  }
+
+  static QueryRequestResult retainMemoResultAt(const Memo& memo, DatabaseRevision revision) {
+    auto result = _query_detail::QueryRequestResultAccess::retain(memo.value->result);
+    _query_detail::QueryRequestResultAccess::observeCapabilityAt(result, revision);
+    return result;
+  }
+
+  DetailedDemand publishMemo(const SnapshotState& snapshot, const CanonicalQueryKey& key,
+                             QueryRequestResult&& result, MemoMetadata metadata,
+                             zc::Vector<DependencyGroup>&& dependencies, QueryEventKind event,
+                             zc::Arc<const FinalSealAdmission>&& admission) {
+    const bool stored = replaceMemo(
+        snapshot.store, key,
+        Memo{zc::arc<MemoValue>(_query_detail::QueryRequestResultAccess::retain(result)), metadata,
+             zc::arc<MemoDependencies>(zc::mv(dependencies)), zc::arc<GreenHits>(),
+             zc::mv(admission)});
+    if (!stored) {
+      appendEvent(snapshot, key, QueryEventKind::RuntimeFailed);
+      return DetailedDemand(_query_detail::QueryRequestResultAccess::runtimeRejected(
+                                QueryRuntimeFailure::FingerprintCollision),
+                            MemoMetadata());
+    }
+    appendEvent(snapshot, key, event);
+    return DetailedDemand(zc::mv(result), metadata);
+  }
+
+  static bool dependencyIsGreen(const DependencyRecord& dependency, const DetailedDemand& current) {
+    using Access = _query_detail::QueryRequestResultAccess;
+    if (current.metadata.changedAt() != dependency.changedAt()) { return false; }
+    ZC_IF_SOME(fingerprint, dependency.publicationFingerprint()) {
+      return Access::isCapabilityPublished(current.result) &&
+             Access::memoPublicationFingerprint(Access::capabilityMemo(current.result)) ==
+                 fingerprint;
+    }
+    return !Access::isCapabilityPublished(current.result);
   }
 
   DetailedDemand demand(zc::Arc<SnapshotState> snapshot, CanonicalQueryKey&& key,
@@ -678,7 +812,7 @@ struct QueryDatabase::Impl final {
                                             zc::Arc<Flight> flight,
                                             zc::Arc<const FinalSealAdmission> admission);
 
-  DetailedDemand execute(zc::Arc<SnapshotState> snapshot, RegisteredKind& kind,
+  DetailedDemand execute(zc::Arc<SnapshotState> snapshot, const RegisteredKind& kind,
                          CanonicalQueryKey&& key, zc::Maybe<Memo>&& prior,
                          zc::Vector<CanonicalQueryKey>&& activeChain, zc::Arc<Flight> flight,
                          bool allowParallelGroups, zc::Arc<const FinalSealAdmission> admission);
@@ -696,7 +830,10 @@ struct QueryContext::Impl final {
         admission(zc::mv(admission)) {
     database.retainBorrower();
   }
-  ~Impl() noexcept(false) { database.releaseBorrower(); }
+  ~Impl() noexcept(false) {
+    snapshot = nullptr;
+    database.releaseBorrower();
+  }
 
   QueryDatabase::Impl& database;
   zc::Arc<SnapshotState> snapshot;
@@ -715,26 +852,29 @@ struct QuerySnapshot::Impl final {
       : database(database), snapshot(zc::mv(snapshot)), admission(zc::mv(admission)) {
     database.retainBorrower();
   }
-  ~Impl() noexcept(false) { database.releaseBorrower(); }
+  ~Impl() noexcept(false) {
+    snapshot = nullptr;
+    database.releaseBorrower();
+  }
   QueryDatabase::Impl& database;
   zc::Arc<SnapshotState> snapshot;
   zc::Arc<const FinalSealAdmission> admission;
 };
 
 struct InputTransaction::Impl final {
-  Impl(QueryDatabase::Impl& database, QueryDatabaseIdentity&& databaseIdentity,
-       DatabaseRevision baseRevision, zc::Vector<StagedInput>&& inputs) noexcept
-      : database(database),
-        databaseIdentity(zc::mv(databaseIdentity)),
-        baseRevision(baseRevision),
-        inputs(zc::mv(inputs)) {
+  Impl(QueryDatabase::Impl& database, DatabaseRevision baseRevision, RevisionStore& store)
+      : database(database), baseRevision(baseRevision), store(store) {
     database.retainBorrower();
   }
   ~Impl() noexcept(false) { database.releaseBorrower(); }
+
+  InputMutationResult stage(zc::StringPtr domain, zc::Array<uint8_t>&& keyBytes,
+                            QueryValue&& value);
+
   QueryDatabase::Impl& database;
-  QueryDatabaseIdentity databaseIdentity;
   DatabaseRevision baseRevision;
-  zc::Vector<StagedInput> inputs;
+  RevisionStore& store;
+  zc::HashMap<QueryIndexKey, StagedInput> inputs;
   bool closed = false;
 };
 
@@ -755,15 +895,8 @@ DatabaseRevision QueryContext::snapshotRevision() const noexcept {
 
 zc::Maybe<QueryRuntimeFailure> QueryContext::inheritedFinalAdmissionFailure() const {
   if (impl->admission == nullptr) { return QueryRuntimeFailure::FinalSealRequired; }
-  auto locked = impl->database.data.lockShared();
-  if (locked->finalSeal == nullptr || impl->admission != locked->finalSeal ||
-      impl->admission->database != locked->database ||
-      impl->admission->database != impl->snapshot->database ||
-      impl->admission->revision != impl->snapshot->revision ||
-      impl->admission->revision != locked->current->revision ||
-      impl->admission->contextKey != locked->finalSeal->contextKey ||
-      impl->admission->closureKind != locked->finalSeal->closureKind ||
-      impl->admission->finalWitness.asPtr() != locked->finalSeal->finalWitness.asPtr()) {
+  if (impl->admission->database != impl->snapshot->database ||
+      impl->admission->revision != impl->snapshot->revision) {
     return QueryRuntimeFailure::FinalSealMismatch;
   }
   return zc::none;
@@ -801,18 +934,32 @@ zc::Vector<DetailedDemand> QueryDatabase::Impl::demandParallel(
     zc::ArrayPtr<const CanonicalQueryKey> activeChain, zc::Arc<Flight> flight,
     zc::Arc<const FinalSealAdmission> admission) {
   auto state = zc::arc<ParallelDemandState>(keys.size());
+  zc::Vector<zc::Arc<ParallelWork>> work;
+  work.reserve(keys.size());
+  const auto runAvailable = [&] {
+    // Workers take queued jobs from the front. Help from the other end so a group can
+    // finish even if every worker is joining the asynchronous caller's enclosing flight.
+    for (size_t index = work.size(); index > 0; --index) { work[index - 1]->runIfUnclaimed(); }
+  };
+  // Pending tasks borrow the database. Drain any submitted work if scheduling throws.
+  ZC_DEFER(if (work.size() < keys.size()) {
+    runAvailable();
+    auto locked = state->data.lockExclusive();
+    locked.wait(
+        [count = work.size()](const ParallelDemandData& data) { return data.completed == count; });
+  });
   for (size_t index = 0; index < keys.size(); ++index) {
     zc::Vector<CanonicalQueryKey> chain;
     for (const auto& active : activeChain) { chain.add(active.clone()); }
-    auto cancellation = flight->cancellationToken();
-    scheduler.enqueue([&database = *this, snapshot = snapshot.addRef(), key = keys[index].clone(),
-                       chain = zc::mv(chain), cancellation = zc::mv(cancellation),
-                       state = state.addRef(), admission = retainAdmission(admission),
-                       index]() mutable {
+    auto cancellation = flightCancellation(*flight.get());
+    auto job = zc::arc<ParallelWork>([&database = *this, snapshot = snapshot.addRef(),
+                                      key = keys[index].clone(), chain = zc::mv(chain),
+                                      cancellation = zc::mv(cancellation), state = state.addRef(),
+                                      admission = retainAdmission(admission), index]() mutable {
       zc::Maybe<DetailedDemand> outcome;
       auto exception = zc::runCatchingExceptions([&]() {
-        outcome = database.demand(snapshot.addRef(), zc::mv(key), zc::mv(chain), cancellation,
-                                  false, zc::mv(admission));
+        outcome = database.demand(zc::mv(snapshot), zc::mv(key), zc::mv(chain), cancellation, false,
+                                  zc::mv(admission));
       });
       if (exception != zc::none) {
         outcome = DetailedDemand(_query_detail::QueryRequestResultAccess::runtimeRejected(
@@ -823,20 +970,15 @@ zc::Vector<DetailedDemand> QueryDatabase::Impl::demandParallel(
       locked->results[index] = zc::mv(ZC_REQUIRE_NONNULL(outcome));
       ++locked->completed;
     });
+    scheduler.enqueue([job = job.addRef()] { job->runIfUnclaimed(); });
+    work.add(zc::mv(job));
   }
-
-  while (true) {
-    auto locked = state->data.lockExclusive();
-    if (locked->completed == keys.size()) { break; }
-    locked.wait(
-        [count = keys.size()](const ParallelDemandData& data) { return data.completed == count; },
-        10 * zc::MILLISECONDS);
-    locked.release();
-    flight->isCancelled();
-  }
+  runAvailable();
 
   zc::Vector<DetailedDemand> results;
   auto locked = state->data.lockExclusive();
+  locked.wait(
+      [count = keys.size()](const ParallelDemandData& data) { return data.completed == count; });
   for (auto& result : locked->results) { results.add(zc::mv(ZC_REQUIRE_NONNULL(result))); }
   return results;
 }
@@ -851,7 +993,7 @@ QueryRequestResult QueryContext::getEncoded(zc::StringPtr domain, zc::Array<uint
   auto demandedKey = ZC_REQUIRE_NONNULL(key).clone();
   zc::Vector<CanonicalQueryKey> chain;
   for (const auto& active : impl->activeChain) { chain.add(active.clone()); }
-  auto cancellation = impl->flight->cancellationToken();
+  auto cancellation = impl->database.flightCancellation(*impl->flight.get());
   auto demand = impl->database.demand(impl->snapshot.addRef(), zc::mv(ZC_REQUIRE_NONNULL(key)),
                                       zc::mv(chain), cancellation, impl->allowParallelGroups,
                                       retainAdmission(impl->admission));
@@ -863,7 +1005,7 @@ QueryRequestResult QueryContext::getEncoded(zc::StringPtr domain, zc::Array<uint
     const auto& memo = _query_detail::QueryRequestResultAccess::capabilityMemo(demand.result);
     impl->dependencies.add(DependencyGroup::sequential(DependencyRecord::revisionLocalCapability(
         zc::mv(demandedKey), demand.metadata.changedAt(), demand.metadata.minimumDurability(),
-        _query_detail::QueryRequestResultAccess::memoStableWitness(memo))));
+        _query_detail::QueryRequestResultAccess::memoPublicationFingerprint(memo))));
     _query_detail::QueryRequestResultAccess::retainCapabilityDependency(
         impl->capabilityDependencies,
         _query_detail::QueryRequestResultAccess::retainCapabilityMemo(demand.result));
@@ -887,7 +1029,7 @@ QueryRequestResult QueryContext::probeInputEncoded(zc::StringPtr domain,
     return _query_detail::QueryRequestResultAccess::runtimeRejected(keyFailure);
   }
   auto demandedKey = ZC_REQUIRE_NONNULL(key).clone();
-  auto cancellation = impl->flight->cancellationToken();
+  auto cancellation = impl->database.flightCancellation(*impl->flight.get());
   auto demand = impl->database.probeInput(impl->snapshot.addRef(), zc::mv(ZC_REQUIRE_NONNULL(key)),
                                           cancellation);
   if (_query_detail::QueryRequestResultAccess::isRuntimeRejected(demand.result)) {
@@ -920,7 +1062,7 @@ zc::Vector<QueryRequestResult> QueryContext::getParallelEncoded(
     return failed;
   }
 
-  zc::Vector<CanonicalQueryKey> keys;
+  zc::Vector<CanonicalQueryKey> originalKeys;
   zc::Vector<size_t> resultPositions;
   for (auto& bytes : keyBytes) {
     QueryRuntimeFailure keyFailure;
@@ -932,20 +1074,15 @@ zc::Vector<QueryRequestResult> QueryContext::getParallelEncoded(
       return failed;
     }
     resultPositions.add(resultPositions.size());
-    keys.add(zc::mv(ZC_REQUIRE_NONNULL(key)));
+    originalKeys.add(zc::mv(ZC_REQUIRE_NONNULL(key)));
   }
-  for (size_t index = 1; index < keys.size(); ++index) {
-    size_t position = index;
-    while (position > 0 && keys[position] < keys[position - 1]) {
-      auto temporary = zc::mv(keys[position]);
-      keys[position] = zc::mv(keys[position - 1]);
-      keys[position - 1] = zc::mv(temporary);
-      const auto resultPosition = resultPositions[position];
-      resultPositions[position] = resultPositions[position - 1];
-      resultPositions[position - 1] = resultPosition;
-      --position;
-    }
-  }
+  std::sort(resultPositions.begin(), resultPositions.end(), [&](size_t left, size_t right) {
+    if (originalKeys[left] == originalKeys[right]) { return left < right; }
+    return originalKeys[left] < originalKeys[right];
+  });
+  zc::Vector<CanonicalQueryKey> keys;
+  keys.reserve(resultPositions.size());
+  for (size_t position : resultPositions) { keys.add(zc::mv(originalKeys[position])); }
 
   auto demands = impl->database.demandParallel(impl->snapshot.addRef(), keys.asPtr(),
                                                impl->activeChain.asPtr(), impl->flight.addRef(),
@@ -975,7 +1112,7 @@ zc::Vector<QueryRequestResult> QueryContext::getParallelEncoded(
       const auto& memo = _query_detail::QueryRequestResultAccess::capabilityMemo(demand.result);
       dependencies.add(DependencyRecord::revisionLocalCapability(
           keys[index].clone(), demand.metadata.changedAt(), demand.metadata.minimumDurability(),
-          _query_detail::QueryRequestResultAccess::memoStableWitness(memo)));
+          _query_detail::QueryRequestResultAccess::memoPublicationFingerprint(memo)));
       _query_detail::QueryRequestResultAccess::retainCapabilityDependency(
           impl->capabilityDependencies,
           _query_detail::QueryRequestResultAccess::retainCapabilityMemo(demand.result));
@@ -1039,14 +1176,16 @@ zc::Maybe<MemoMetadata> QuerySnapshot::metadataEncoded(zc::StringPtr domain,
   QueryRuntimeFailure keyFailure;
   auto key = impl->database.makeKey(domain, zc::mv(keyBytes), keyFailure);
   if (key == zc::none) { return zc::none; }
-  auto locked = impl->snapshot->runtime.lockShared();
+  auto locked = impl->snapshot->store.lockShared();
   bool collision = false;
-  ZC_IF_SOME(index, exactMemoIndex(*locked, ZC_REQUIRE_NONNULL(key), collision)) {
-    return locked->memos[index].metadata;
+  const auto revision = impl->snapshot->revision;
+  ZC_IF_SOME(memo, findVersion(locked->memos, ZC_REQUIRE_NONNULL(key), revision, collision)) {
+    return memo.value.metadata;
   }
-  ZC_IF_SOME(index, exactInputIndex(*locked, ZC_REQUIRE_NONNULL(key), collision)) {
-    const auto& input = locked->inputs[index];
-    return MemoMetadata(impl->snapshot->revision, input.changedAt, input.durability);
+  ZC_IF_SOME(input, findVersion(locked->inputs, ZC_REQUIRE_NONNULL(key), revision, collision)) {
+    if (input.value.value.kind() != QueryValueKind::Absence) {
+      return MemoMetadata(revision, input.revision, input.value.durability);
+    }
   }
   return zc::none;
 }
@@ -1057,10 +1196,11 @@ zc::Vector<DependencyGroup> QuerySnapshot::dependenciesEncoded(
   QueryRuntimeFailure keyFailure;
   auto key = impl->database.makeKey(domain, zc::mv(keyBytes), keyFailure);
   if (key == zc::none) { return result; }
-  auto locked = impl->snapshot->runtime.lockShared();
+  auto locked = impl->snapshot->store.lockShared();
   bool collision = false;
-  ZC_IF_SOME(index, exactMemoIndex(*locked, ZC_REQUIRE_NONNULL(key), collision)) {
-    for (const auto& group : locked->memos[index].dependencies) { result.add(group.clone()); }
+  ZC_IF_SOME(memo, findVersion(locked->memos, ZC_REQUIRE_NONNULL(key), impl->snapshot->revision,
+                               collision)) {
+    for (const auto& group : memo.value.dependencies->groups) { result.add(group.clone()); }
   }
   return result;
 }
@@ -1075,15 +1215,20 @@ bool QuerySnapshot::evictValueEncoded(zc::StringPtr domain, zc::Array<uint8_t>&&
       descriptor.descriptor.retention != RetentionClass::Evictable) {
     return false;
   }
-
-  auto locked = impl->snapshot->runtime.lockExclusive();
+  const auto revision = impl->snapshot->revision;
+  auto runtime = impl->snapshot->runtime.lockExclusive();
+  if (runtime->flights.find(QueryIndexKey(canonicalKey)) != zc::none) { return false; }
+  auto store = impl->snapshot->store.lockExclusive();
   bool collision = false;
-  if (exactFlightIndex(*locked, canonicalKey, collision) != zc::none || collision) { return false; }
-  ZC_IF_SOME(index, exactMemoIndex(*locked, canonicalKey, collision)) {
-    if (locked->memos[index].value == zc::none) { return false; }
-    locked->memos[index].value = zc::none;
-    locked->events.add(
-        QueryEvent(impl->snapshot->revision, canonicalKey.clone(), QueryEventKind::ValueEvicted));
+  ZC_IF_SOME(prior, findVersion(store->memos, canonicalKey, revision, collision)) {
+    if (prior.value.value == nullptr) { return false; }
+    auto next = prior.value.clone();
+    next.value = nullptr;
+    if (prior.revision != revision) { next.greenHits = zc::arc<GreenHits>(); }
+    auto& history = historyFor(store->memos, canonicalKey);
+    history.pruneBefore(store->oldestSnapshot());
+    history.set(revision, zc::mv(next));
+    runtime->events.add(QueryEvent(revision, canonicalKey.clone(), QueryEventKind::ValueEvicted));
     return true;
   }
   return false;
@@ -1095,15 +1240,15 @@ bool QuerySnapshot::hasRetainedValueEncoded(zc::StringPtr domain,
   auto key = impl->database.makeKey(domain, zc::mv(keyBytes), keyFailure);
   if (key == zc::none) { return false; }
   const auto& canonicalKey = ZC_REQUIRE_NONNULL(key);
-  auto locked = impl->snapshot->runtime.lockShared();
+  const auto revision = impl->snapshot->revision;
+  auto locked = impl->snapshot->store.lockShared();
   bool collision = false;
-  ZC_IF_SOME(index, exactMemoIndex(*locked, canonicalKey, collision)) {
-    return locked->memos[index].value != zc::none || locked->memos[index].capability != nullptr;
+  ZC_IF_SOME(memo, findVersion(locked->memos, canonicalKey, revision, collision)) {
+    return memo.value.value != nullptr;
   }
   if (collision) { return false; }
-  ZC_IF_SOME(index, exactInputIndex(*locked, canonicalKey, collision)) {
-    static_cast<void>(index);
-    return true;
+  ZC_IF_SOME(input, findVersion(locked->inputs, canonicalKey, revision, collision)) {
+    return input.value.value.kind() != QueryValueKind::Absence;
   }
   return false;
 }
@@ -1118,20 +1263,27 @@ zc::Maybe<QueryKeyFingerprint> QuerySnapshot::keyFingerprintEncoded(
 
 zc::Vector<QueryEvent> QuerySnapshot::events() const {
   zc::Vector<QueryEvent> result;
-  auto locked = impl->snapshot->runtime.lockShared();
-  for (const auto& event : locked->events) { result.add(event.clone()); }
-  for (size_t index = 1; index < result.size(); ++index) {
-    size_t position = index;
-    while (position > 0 && (result[position].key() < result[position - 1].key() ||
-                            (result[position].key() == result[position - 1].key() &&
-                             static_cast<uint8_t>(result[position].kind()) <
-                                 static_cast<uint8_t>(result[position - 1].kind())))) {
-      auto temporary = zc::mv(result[position]);
-      result[position] = zc::mv(result[position - 1]);
-      result[position - 1] = zc::mv(temporary);
-      --position;
+  {
+    auto locked = impl->snapshot->runtime.lockShared();
+    for (const auto& event : locked->events) { result.add(event.clone()); }
+  }
+  {
+    auto locked = impl->snapshot->store.lockShared();
+    const auto revision = impl->snapshot->revision;
+    for (const auto& entry : locked->memos) {
+      ZC_IF_SOME(memo, entry.value.at(revision)) {
+        if (memo.revision != revision) { continue; }
+        const size_t hits = memo.value.greenHits->count.load(std::memory_order_relaxed);
+        for (size_t count = 0; count < hits; ++count) {
+          result.add(QueryEvent(revision, entry.value.key.clone(), QueryEventKind::GreenReused));
+        }
+      }
     }
   }
+  std::sort(result.begin(), result.end(), [](const QueryEvent& left, const QueryEvent& right) {
+    if (left.key() == right.key()) { return left.kind() < right.kind(); }
+    return left.key() < right.key();
+  });
   return result;
 }
 
@@ -1147,114 +1299,67 @@ InputTransaction::~InputTransaction() noexcept(false) {
   if (impl.get() != nullptr && !impl->closed) { abandon(); }
 }
 
-InputMutationResult InputTransaction::stageEncoded(zc::StringPtr domain,
-                                                   zc::Array<uint8_t>&& keyBytes,
-                                                   QueryValue&& value) {
-  {
-    auto database = impl->database.data.lockShared();
-    if (database->finalSeal != nullptr) {
-      return InputMutationResult::rejected(InputTransactionFailure::InputMutationAfterFinalSeal);
-    }
-  }
-  if (impl->closed) {
-    return InputMutationResult::rejected(InputTransactionFailure::TransactionClosed);
-  }
-  auto descriptorKind = impl->database.kindId(domain);
-  if (descriptorKind == zc::none) {
+InputMutationResult InputTransaction::Impl::stage(zc::StringPtr domain,
+                                                  zc::Array<uint8_t>&& keyBytes,
+                                                  QueryValue&& value) {
+  if (closed) { return InputMutationResult::rejected(InputTransactionFailure::TransactionClosed); }
+  auto registered = database.findKind(domain);
+  if (registered == zc::none) {
     return InputMutationResult::rejected(InputTransactionFailure::UnknownDescriptor);
   }
-  RegisteredKind& kind = impl->database.kind(ZC_REQUIRE_NONNULL(descriptorKind));
-  if (kind.descriptor.kind != QueryDescriptorKind::Input) {
+  const auto& descriptor = ZC_REQUIRE_NONNULL(registered);
+  if (descriptor.descriptor.kind != QueryDescriptorKind::Input) {
     return InputMutationResult::rejected(InputTransactionFailure::DescriptorKindMismatch);
   }
   QueryRuntimeFailure keyFailure;
-  auto key = impl->database.makeValidatedKey(domain, zc::mv(keyBytes), keyFailure);
-  if (key == zc::none) {
+  auto encodedKey = database.makeValidatedKey(domain, zc::mv(keyBytes), keyFailure);
+  if (encodedKey == zc::none) {
     return InputMutationResult::rejected(InputTransactionFailure::InvalidKeyEncoding);
   }
-
-  for (auto& input : impl->inputs) {
-    if (!keyFingerprintMatches(input.current.key, ZC_REQUIRE_NONNULL(key))) { continue; }
-    if (input.current.key != ZC_REQUIRE_NONNULL(key)) {
-      return InputMutationResult::rejected(InputTransactionFailure::FingerprintCollision);
-    }
-    if (input.operated) {
-      return InputMutationResult::rejected(InputTransactionFailure::DuplicateInputOperation);
-    }
-    if (input.current.durability == Durability::Frozen && input.existedAtBase &&
-        input.baseValue != value) {
-      return InputMutationResult::rejected(InputTransactionFailure::FrozenInputMutation);
-    }
-    input.current.value = zc::mv(value);
-    input.present = true;
-    input.operated = true;
-    input.refreshChanged();
-    return InputMutationResult::applied();
+  auto key = zc::mv(ZC_REQUIRE_NONNULL(encodedKey));
+  QueryIndexKey index(key);
+  ZC_IF_SOME(staged, inputs.find(index)) {
+    return InputMutationResult::rejected(staged.key == key
+                                             ? InputTransactionFailure::DuplicateInputOperation
+                                             : InputTransactionFailure::FingerprintCollision);
   }
 
-  auto base = QueryValue::absence();
-  impl->inputs.add(StagedInput(InputEntry(zc::mv(ZC_REQUIRE_NONNULL(key)), zc::mv(value),
-                                          DatabaseRevision(), kind.descriptor.durability),
-                               zc::mv(base), true, false, true, true));
+  auto revisionStore = store.lockShared();
+  bool collision = false;
+  const auto base = findVersion(revisionStore->inputs, key, baseRevision, collision);
+  if (collision) {
+    return InputMutationResult::rejected(InputTransactionFailure::FingerprintCollision);
+  }
+  auto prior = zc::Maybe<const QueryValue&>();
+  ZC_IF_SOME(entry, base) {
+    if (entry.value.value.kind() != QueryValueKind::Absence) { prior = entry.value.value; }
+  }
+  const bool erase = value.kind() == QueryValueKind::Absence;
+  const bool changed = prior == zc::none || ZC_REQUIRE_NONNULL(prior) != value;
+  const auto durability = descriptor.descriptor.durability;
+  if (durability == Durability::Frozen && (erase || (prior != zc::none && changed))) {
+    return InputMutationResult::rejected(InputTransactionFailure::FrozenInputMutation);
+  }
+  if (erase && prior == zc::none) {
+    return InputMutationResult::rejected(InputTransactionFailure::MissingInputForErase);
+  }
+  inputs.insert(index, StagedInput{zc::mv(key), InputVersion{zc::mv(value), durability}, changed});
   return InputMutationResult::applied();
+}
+
+InputMutationResult InputTransaction::stageEncoded(zc::StringPtr domain,
+                                                   zc::Array<uint8_t>&& keyBytes,
+                                                   QueryValue&& value) {
+  return impl->stage(domain, zc::mv(keyBytes), zc::mv(value));
 }
 
 InputMutationResult InputTransaction::eraseEncoded(zc::StringPtr domain,
                                                    zc::Array<uint8_t>&& keyBytes) {
-  {
-    auto database = impl->database.data.lockShared();
-    if (database->finalSeal != nullptr) {
-      return InputMutationResult::rejected(InputTransactionFailure::InputMutationAfterFinalSeal);
-    }
-  }
-  if (impl->closed) {
-    return InputMutationResult::rejected(InputTransactionFailure::TransactionClosed);
-  }
-  auto descriptorKind = impl->database.kindId(domain);
-  if (descriptorKind == zc::none) {
-    return InputMutationResult::rejected(InputTransactionFailure::UnknownDescriptor);
-  }
-  RegisteredKind& kind = impl->database.kind(ZC_REQUIRE_NONNULL(descriptorKind));
-  if (kind.descriptor.kind != QueryDescriptorKind::Input) {
-    return InputMutationResult::rejected(InputTransactionFailure::DescriptorKindMismatch);
-  }
-  QueryRuntimeFailure keyFailure;
-  auto key = impl->database.makeValidatedKey(domain, zc::mv(keyBytes), keyFailure);
-  if (key == zc::none) {
-    return InputMutationResult::rejected(InputTransactionFailure::InvalidKeyEncoding);
-  }
-
-  for (auto& input : impl->inputs) {
-    if (!keyFingerprintMatches(input.current.key, ZC_REQUIRE_NONNULL(key))) { continue; }
-    if (input.current.key != ZC_REQUIRE_NONNULL(key)) {
-      return InputMutationResult::rejected(InputTransactionFailure::FingerprintCollision);
-    }
-    if (input.operated) {
-      return InputMutationResult::rejected(InputTransactionFailure::DuplicateInputOperation);
-    }
-    if (kind.descriptor.durability == Durability::Frozen) {
-      return InputMutationResult::rejected(InputTransactionFailure::FrozenInputMutation);
-    }
-    if (!input.existedAtBase) {
-      return InputMutationResult::rejected(InputTransactionFailure::MissingInputForErase);
-    }
-    input.present = false;
-    input.operated = true;
-    input.refreshChanged();
-    return InputMutationResult::applied();
-  }
-  if (kind.descriptor.durability == Durability::Frozen) {
-    return InputMutationResult::rejected(InputTransactionFailure::FrozenInputMutation);
-  }
-  return InputMutationResult::rejected(InputTransactionFailure::MissingInputForErase);
+  return impl->stage(domain, zc::mv(keyBytes), QueryValue::absence());
 }
 
 InputCommitResult InputTransaction::commit() {
   auto database = impl->database.data.lockExclusive();
-  if (database->finalSeal != nullptr) {
-    impl->closed = true;
-    return InputCommitResult::rejected(InputTransactionFailure::InputMutationAfterFinalSeal);
-  }
   if (impl->closed) {
     return InputCommitResult::rejected(InputTransactionFailure::TransactionClosed);
   }
@@ -1273,31 +1378,30 @@ InputCommitResult InputTransaction::commit() {
   for (size_t level = 0; level < 4; ++level) {
     nextLastChanged[level] = database->current->lastChanged[level];
   }
-  for (const auto& input : impl->inputs) {
-    if (!input.changed) { continue; }
-    const size_t changedLevel = static_cast<size_t>(input.current.durability);
+  for (const auto& entry : impl->inputs) {
+    if (!entry.value.changed) { continue; }
+    const size_t changedLevel = static_cast<size_t>(entry.value.version.durability);
     for (size_t level = 0; level <= changedLevel; ++level) {
       nextLastChanged[level] = nextRevision;
     }
   }
-  auto next =
-      zc::arc<SnapshotState>(database->database.retain(), nextRevision,
-                             zc::arrayPtr(nextLastChanged), database->capabilityArena.addRef());
+  auto next = zc::arc<SnapshotState>(database->database.retain(), nextRevision,
+                                     zc::arrayPtr(nextLastChanged),
+                                     database->capabilityArena.addRef(), database->store);
 
   {
-    auto nextRuntime = next->runtime.lockExclusive();
-    for (auto& input : impl->inputs) {
-      if (input.changed) { input.current.changedAt = nextRevision; }
-      if (!input.present) { continue; }
-      nextRuntime->inputs.add(input.current.clone());
+    auto store = impl->store.lockExclusive();
+    // Reserve every changed history before mutating any visible value.
+    for (const auto& entry : impl->inputs) {
+      if (!entry.value.changed) { continue; }
+      auto& history = historyFor(store->inputs, entry.value.key);
+      history.pruneBefore(store->oldestSnapshot());
+      history.versions.reserve(history.versions.size() + 1);
     }
-    auto priorRuntime = database->current->runtime.lockShared();
-    for (const auto& memo : priorRuntime->memos) {
-      const auto& slot = database->descriptors[memo.key.kind().value()];
-      ZC_IREQUIRE(slot.registered != zc::none, "memo references an unregistered descriptor slot");
-      const auto& descriptor = ZC_REQUIRE_NONNULL(slot.registered);
-      if (descriptor.capabilityEvaluator != zc::none) { continue; }
-      nextRuntime->memos.add(memo.clone());
+    for (auto& entry : impl->inputs) {
+      if (!entry.value.changed) { continue; }
+      auto& history = ZC_REQUIRE_NONNULL(store->inputs.find(entry.key));
+      history.set(nextRevision, zc::mv(entry.value.version));
     }
   }
 
@@ -1338,13 +1442,7 @@ DescriptorRegistrationResult QueryDatabase::installDescriptor(
     zc::Maybe<ErasedVerifier>&& verifier,
     zc::Maybe<ErasedCapabilityEvaluator>&& capabilityEvaluator) {
   auto locked = impl->data.lockExclusive();
-  zc::Maybe<size_t> rowIndex;
-  for (size_t index = 0; index < locked->descriptors.size(); ++index) {
-    if (locked->descriptors[index].expected.descriptorType == descriptor.descriptorType) {
-      rowIndex = index;
-      break;
-    }
-  }
+  auto rowIndex = locked->descriptorTypes.find(descriptor.descriptorType);
   if (rowIndex == zc::none) {
     return DescriptorRegistrationResult::rejected(
         DescriptorRegistrationFailure::DescriptorAbsentFromInventory);
@@ -1352,7 +1450,7 @@ DescriptorRegistrationResult QueryDatabase::installDescriptor(
   if (inventoryIdentity != locked->descriptorInventory.identity()) {
     return DescriptorRegistrationResult::rejected(DescriptorRegistrationFailure::InventoryMismatch);
   }
-  const auto& expected = locked->descriptors[ZC_REQUIRE_NONNULL(rowIndex)].expected;
+  const auto& expected = locked->descriptors[ZC_REQUIRE_NONNULL(rowIndex).value()].expected;
   const bool metadataMatches =
       descriptorRowsEqual(expected, descriptor) && descriptorMetadataIsValid(descriptor);
   const bool callbackShapeMatches =
@@ -1373,234 +1471,76 @@ DescriptorRegistrationResult QueryDatabase::installDescriptor(
     ZC_IREQUIRE(locked->capabilityArena->hasResources(),
                 "capability descriptor registration requires semantic resources");
   }
-  auto& slot = locked->descriptors[ZC_REQUIRE_NONNULL(rowIndex)];
-  if (slot.registered != zc::none) {
-    if (ZC_REQUIRE_NONNULL(slot.registered).descriptor.descriptorType ==
-        descriptor.descriptorType) {
+  auto& slot = locked->descriptors[ZC_REQUIRE_NONNULL(rowIndex).value()];
+  if (slot.registered.get() != nullptr) {
+    if (slot.registered->descriptor.descriptorType == descriptor.descriptorType) {
       return DescriptorRegistrationResult::rejected(
           DescriptorRegistrationFailure::SlotAlreadyRegistered);
     }
     return DescriptorRegistrationResult::rejected(DescriptorRegistrationFailure::SlotCollision);
   }
-  slot.registered = RegisteredKind(descriptor, zc::mv(keyValidator), zc::mv(provider),
-                                   zc::mv(verifier), zc::mv(capabilityEvaluator));
+  slot.registered = zc::heap<RegisteredKind>(descriptor, zc::mv(keyValidator), zc::mv(provider),
+                                             zc::mv(verifier), zc::mv(capabilityEvaluator));
   return DescriptorRegistrationResult::registered(QueryKindId(descriptor.ordinal));
 }
 
 QuerySnapshot QueryDatabase::snapshot() {
-  auto locked = impl->data.lockExclusive();
-  locked->registrySealed = true;
-  zc::Arc<const FinalSealAdmission> noAdmission;
+  zc::Arc<SnapshotState> current;
+  {
+    auto locked = impl->data.lockShared();
+    if (locked->registrySealed) { current = locked->current.addRef(); }
+  }
+  if (current == nullptr) {
+    auto locked = impl->data.lockExclusive();
+    locked->registrySealed = true;
+    current = locked->current.addRef();
+  }
   return QuerySnapshot(
-      zc::heap<QuerySnapshot::Impl>(*impl, locked->current.addRef(), zc::mv(noAdmission)));
+      zc::heap<QuerySnapshot::Impl>(*impl, zc::mv(current), zc::Arc<const FinalSealAdmission>()));
 }
 
 InputTransactionOpenResult QueryDatabase::beginInputTransaction(
     DatabaseRevision expectedPreviousRevision) {
   auto locked = impl->data.lockExclusive();
-  if (locked->finalSeal != nullptr) {
-    return InputTransactionOpenResult::rejected(
-        InputTransactionFailure::InputMutationAfterFinalSeal);
-  }
   if (locked->transactionOpen) {
     return InputTransactionOpenResult::rejected(InputTransactionFailure::TransactionAlreadyOpen);
   }
   if (locked->current->revision != expectedPreviousRevision) {
     return InputTransactionOpenResult::rejected(InputTransactionFailure::StaleBaseRevision);
   }
+  auto transaction =
+      zc::heap<InputTransaction::Impl>(*impl, expectedPreviousRevision, locked->store);
   locked->registrySealed = true;
   locked->transactionOpen = true;
-  zc::Vector<StagedInput> inputs;
-  auto runtime = locked->current->runtime.lockShared();
-  for (const auto& input : runtime->inputs) {
-    inputs.add(StagedInput(input.clone(), input.value.clone(), false, true, true, false));
-  }
-  return InputTransactionOpenResult::opened(InputTransaction(zc::heap<InputTransaction::Impl>(
-      *impl, locked->database.retain(), locked->current->revision, zc::mv(inputs))));
+  return InputTransactionOpenResult::opened(InputTransaction(zc::mv(transaction)));
 }
 
-void QueryDatabase::armFinalSealPhaseTwoGateForTest() {
-  auto gate = impl->finalSealPhaseTwoGate.lockExclusive();
-  ZC_IREQUIRE(!gate->armed && !gate->claimed, "final-seal phase-two test gate is already active");
-  gate->armed = true;
-  gate->entered = false;
-  gate->released = false;
-}
-
-void QueryDatabase::waitForFinalSealPhaseTwoGateForTest() {
-  auto gate = impl->finalSealPhaseTwoGate.lockExclusive();
-  gate.wait([](const FinalSealPhaseTwoGateState& state) { return state.entered; });
-}
-
-void QueryDatabase::releaseFinalSealPhaseTwoGateForTest() {
-  auto gate = impl->finalSealPhaseTwoGate.lockExclusive();
-  ZC_IREQUIRE(gate->entered && !gate->released,
-              "final-seal phase-two test gate has not been entered");
-  gate->released = true;
-}
-
-void QueryDatabase::pauseAtFinalSealPhaseTwoGate() {
-  auto gate = impl->finalSealPhaseTwoGate.lockExclusive();
-  if (!gate->armed || gate->claimed) { return; }
-  gate->claimed = true;
-  gate->entered = true;
-  gate.wait([](const FinalSealPhaseTwoGateState& state) { return state.released; });
-  gate->armed = false;
-  gate->claimed = false;
-}
-
-_query_detail::FinalSealPreparationResult QueryDatabase::prepareFinalSeal(
-    const QuerySnapshot& snapshot, zc::StringPtr domain, zc::Array<uint8_t>&& keyBytes) {
-  auto locked = impl->data.lockExclusive();
-  if (locked->finalSeal != nullptr) {
-    return _query_detail::FinalSealPreparationResult::rejected(
-        InputTransactionFailure::FinalSealAlreadyPublished);
-  }
-  if (locked->transactionOpen) {
-    return _query_detail::FinalSealPreparationResult::rejected(
-        InputTransactionFailure::OpenTransactionDuringFinalSeal);
-  }
-  if (snapshot.impl->snapshot->database != locked->database) {
-    return _query_detail::FinalSealPreparationResult::rejected(
-        InputTransactionFailure::ForeignSnapshot);
-  }
-  if (snapshot.impl->snapshot->revision != locked->current->revision) {
-    return _query_detail::FinalSealPreparationResult::rejected(
-        InputTransactionFailure::StaleSnapshot);
-  }
-
-  zc::Maybe<size_t> descriptorIndex;
-  for (size_t index = 0; index < locked->descriptors.size(); ++index) {
-    if (locked->descriptors[index].expected.domain == domain &&
-        locked->descriptors[index].registered != zc::none) {
-      descriptorIndex = index;
-      break;
-    }
-  }
-  if (descriptorIndex == zc::none) {
-    return _query_detail::FinalSealPreparationResult::rejected(
-        InputTransactionFailure::UnknownDescriptor);
-  }
-  const auto& descriptor =
-      ZC_REQUIRE_NONNULL(locked->descriptors[ZC_REQUIRE_NONNULL(descriptorIndex)].registered);
-  if (descriptor.descriptor.kind != QueryDescriptorKind::Input) {
-    return _query_detail::FinalSealPreparationResult::rejected(
-        InputTransactionFailure::DescriptorKindMismatch);
-  }
-  if (keyBytes.size() > UINT32_MAX || !descriptor.keyValidator(keyBytes.asPtr())) {
-    return _query_detail::FinalSealPreparationResult::rejected(
-        InputTransactionFailure::InvalidFinalSealAuthority);
-  }
-
-  auto contextKey = impl->makeCanonicalKey(descriptor, zc::mv(keyBytes));
-  zc::Arc<const _query_detail::FinalSealPreparationState> retainedState =
-      zc::arc<_query_detail::FinalSealPreparationState>(snapshot.impl->snapshot.addRef(),
-                                                        descriptor.descriptor);
-  return _query_detail::FinalSealPreparationResult::prepared(
-      _query_detail::FinalSealPreparation(locked->database.retain(), locked->current->revision,
-                                          zc::mv(contextKey), zc::mv(retainedState)));
-}
-
-InputTransactionFailure QueryDatabase::rejectFinalSeal(
-    _query_detail::FinalSealPreparation&& preparation) {
-  auto locked = impl->data.lockExclusive();
-  if (locked->finalSeal != nullptr) { return InputTransactionFailure::FinalSealAlreadyPublished; }
-  if (locked->transactionOpen) { return InputTransactionFailure::OpenTransactionDuringFinalSeal; }
-  if (preparation.databaseField != locked->database) {
+zc::Maybe<InputTransactionFailure> QueryDatabase::checkSealAuthority(const QuerySnapshot& snapshot,
+                                                                     zc::StringPtr domain) const {
+  if (snapshot.databaseIdentity() != impl->identity) {
     return InputTransactionFailure::ForeignSnapshot;
   }
-  if (preparation.revisionField != locked->current->revision) {
-    return InputTransactionFailure::StaleSnapshot;
-  }
-  ZC_IREQUIRE(preparation.stateField != nullptr,
-              "final seal preparation lost retained phase-one state");
-  const auto& phaseOne = *preparation.stateField.get();
-  if (phaseOne.snapshotField->database != preparation.databaseField) {
-    return InputTransactionFailure::ForeignSnapshot;
-  }
-  if (phaseOne.snapshotField != locked->current ||
-      phaseOne.snapshotField->revision != preparation.revisionField) {
-    return InputTransactionFailure::StaleSnapshot;
-  }
-  const auto kind = preparation.contextKeyField.kind();
-  if (kind.value() >= locked->descriptors.size() ||
-      locked->descriptors[kind.value()].registered == zc::none) {
-    return InputTransactionFailure::UnknownDescriptor;
-  }
-  const auto& descriptor = ZC_REQUIRE_NONNULL(locked->descriptors[kind.value()].registered);
-  if (!descriptorRowsEqual(descriptor.descriptor, phaseOne.descriptorField)) {
-    return InputTransactionFailure::UnknownDescriptor;
-  }
-  if (descriptor.descriptor.kind != QueryDescriptorKind::Input) {
+  auto registered = impl->findKind(domain);
+  if (registered == zc::none) { return InputTransactionFailure::UnknownDescriptor; }
+  if (ZC_REQUIRE_NONNULL(registered).descriptor.kind != QueryDescriptorKind::Input) {
     return InputTransactionFailure::DescriptorKindMismatch;
   }
-  if (!descriptor.keyValidator(preparation.contextKeyField.canonicalBytes())) {
-    return InputTransactionFailure::InvalidFinalSealAuthority;
-  }
-  auto reconstructed = impl->makeCanonicalKey(
-      descriptor, zc::heapArray<uint8_t>(preparation.contextKeyField.canonicalBytes()));
-  if (reconstructed != preparation.contextKeyField) {
-    return InputTransactionFailure::InvalidFinalSealAuthority;
-  }
-  return InputTransactionFailure::InvalidFinalSealAuthority;
+  return zc::none;
 }
 
 zc::Maybe<InputTransactionFailure> QueryDatabase::publishFinalSeal(
-    _query_detail::FinalSealPreparation&& preparation,
-    _query_detail::VerifiedFinalSealAuthority&& authority,
-    zc::ArrayPtr<const uint8_t> suppliedWitness) {
-  auto locked = impl->data.lockExclusive();
-  if (locked->finalSeal != nullptr) { return InputTransactionFailure::FinalSealAlreadyPublished; }
-  if (locked->transactionOpen) { return InputTransactionFailure::OpenTransactionDuringFinalSeal; }
-  if (preparation.databaseField != locked->database ||
-      authority.databaseField != locked->database ||
-      authority.databaseField != preparation.databaseField) {
-    return InputTransactionFailure::ForeignSnapshot;
-  }
-  if (preparation.revisionField != locked->current->revision ||
-      authority.revisionField != locked->current->revision ||
-      authority.revisionField != preparation.revisionField) {
-    return InputTransactionFailure::StaleSnapshot;
-  }
-  ZC_IREQUIRE(preparation.stateField != nullptr,
-              "verified final seal lost retained phase-one state");
-  const auto& phaseOne = *preparation.stateField.get();
-  if (phaseOne.snapshotField->database != preparation.databaseField) {
-    return InputTransactionFailure::ForeignSnapshot;
-  }
-  if (phaseOne.snapshotField != locked->current ||
-      phaseOne.snapshotField->revision != preparation.revisionField) {
-    return InputTransactionFailure::StaleSnapshot;
-  }
-  const auto kind = authority.contextKeyField.kind();
-  if (kind.value() >= locked->descriptors.size() ||
-      locked->descriptors[kind.value()].registered == zc::none) {
-    return InputTransactionFailure::UnknownDescriptor;
-  }
-  const auto& descriptor = ZC_REQUIRE_NONNULL(locked->descriptors[kind.value()].registered);
-  if (!descriptorRowsEqual(descriptor.descriptor, phaseOne.descriptorField)) {
-    return InputTransactionFailure::UnknownDescriptor;
-  }
-  if (descriptor.descriptor.kind != QueryDescriptorKind::Input) {
-    return InputTransactionFailure::DescriptorKindMismatch;
-  }
-  if (!descriptor.keyValidator(authority.contextKeyField.canonicalBytes())) {
+    const QuerySnapshot& snapshot, zc::StringPtr domain, zc::Array<uint8_t>&& keyBytes,
+    FinalSnapshotClosureKind closureKind, zc::ArrayPtr<const uint8_t> witness) {
+  QueryRuntimeFailure keyFailure;
+  auto key = impl->makeValidatedKey(domain, zc::mv(keyBytes), keyFailure);
+  if (key == zc::none || witness.size() == 0) {
     return InputTransactionFailure::InvalidFinalSealAuthority;
   }
-  auto reconstructed = impl->makeCanonicalKey(
-      descriptor, zc::heapArray<uint8_t>(authority.contextKeyField.canonicalBytes()));
-  if (preparation.contextKeyField != authority.contextKeyField ||
-      reconstructed != authority.contextKeyField || authority.finalWitnessField.size() == 0 ||
-      (authority.closureKindField != FinalSnapshotClosureKind::Success &&
-       authority.closureKindField != FinalSnapshotClosureKind::Failure) ||
-      authority.finalWitnessField.asPtr() != suppliedWitness) {
-    return InputTransactionFailure::InvalidFinalSealAuthority;
-  }
-
-  locked->registrySealed = true;
-  locked->finalSeal = zc::arc<FinalSealAdmission>(
-      locked->database.retain(), locked->current->revision, authority.contextKeyField.clone(),
-      authority.closureKindField, zc::mv(authority.finalWitnessField));
+  auto admission = snapshot.impl->snapshot->admission.lockExclusive();
+  if (*admission != nullptr) { return InputTransactionFailure::FinalSealAlreadyPublished; }
+  *admission = zc::arc<FinalSealAdmission>(impl->identity.retain(), snapshot.revision(),
+                                           zc::mv(ZC_REQUIRE_NONNULL(key)), closureKind,
+                                           zc::heapArray<uint8_t>(witness));
   return zc::none;
 }
 
@@ -1609,37 +1549,24 @@ zc::Maybe<QueryRuntimeFailure> QueryDatabase::validateSnapshotAdmission(
     DatabaseRevision sealRevision, zc::StringPtr descriptorDomain,
     zc::Array<uint8_t>&& contextKeyBytes, FinalSnapshotClosureKind closureKind,
     zc::ArrayPtr<const uint8_t> finalWitness) {
-  auto locked = impl->data.lockShared();
-  if (locked->finalSeal == nullptr) { return QueryRuntimeFailure::FinalSealRequired; }
-  if (snapshot.impl->snapshot->database != locked->database ||
-      snapshot.impl->snapshot->revision != locked->current->revision ||
-      sealDatabase != locked->database || sealRevision != locked->current->revision ||
+  auto published = snapshot.impl->snapshot->admission.lockShared();
+  if (snapshot.databaseIdentity() != impl->identity) {
+    return QueryRuntimeFailure::FinalSealMismatch;
+  }
+  if (*published == nullptr) { return QueryRuntimeFailure::FinalSealRequired; }
+  if (sealDatabase != impl->identity || snapshot.revision() != sealRevision ||
       snapshot.impl->admission != nullptr) {
     return QueryRuntimeFailure::FinalSealMismatch;
   }
 
-  zc::Maybe<size_t> descriptorIndex;
-  for (size_t index = 0; index < locked->descriptors.size(); ++index) {
-    if (locked->descriptors[index].expected.domain == descriptorDomain &&
-        locked->descriptors[index].registered != zc::none) {
-      descriptorIndex = index;
-      break;
-    }
-  }
-  if (descriptorIndex == zc::none) { return QueryRuntimeFailure::FinalSealMismatch; }
-  const auto& descriptor =
-      ZC_REQUIRE_NONNULL(locked->descriptors[ZC_REQUIRE_NONNULL(descriptorIndex)].registered);
-  if (descriptor.descriptor.kind != QueryDescriptorKind::Input ||
-      !descriptor.keyValidator(contextKeyBytes.asPtr())) {
+  QueryRuntimeFailure keyFailure;
+  auto key = impl->makeValidatedKey(descriptorDomain, zc::mv(contextKeyBytes), keyFailure);
+  if (key == zc::none || ZC_REQUIRE_NONNULL(key) != (*published)->contextKey ||
+      closureKind != (*published)->closureKind ||
+      finalWitness != (*published)->finalWitness.asPtr()) {
     return QueryRuntimeFailure::FinalSealMismatch;
   }
-  auto contextKey = impl->makeCanonicalKey(descriptor, zc::mv(contextKeyBytes));
-  if (contextKey != locked->finalSeal->contextKey ||
-      closureKind != locked->finalSeal->closureKind ||
-      finalWitness != locked->finalSeal->finalWitness.asPtr()) {
-    return QueryRuntimeFailure::FinalSealMismatch;
-  }
-  snapshot.impl->admission = locked->finalSeal.addRef();
+  snapshot.impl->admission = published->addRef();
   return zc::none;
 }
 
@@ -1648,7 +1575,7 @@ DetailedDemand QueryDatabase::Impl::demand(zc::Arc<SnapshotState> snapshot, Cano
                                            const CancellationSource::Token& cancellation,
                                            bool allowParallelGroups,
                                            zc::Arc<const FinalSealAdmission> admission) {
-  RegisteredKind& descriptor = kind(key.kind());
+  const RegisteredKind& descriptor = kind(key.kind());
   if (descriptor.capabilityEvaluator != zc::none &&
       descriptor.descriptor.admission == CapabilityAdmission::FinalSealedSnapshot) {
     if (admission == nullptr) {
@@ -1656,13 +1583,7 @@ DetailedDemand QueryDatabase::Impl::demand(zc::Arc<SnapshotState> snapshot, Cano
                                 QueryRuntimeFailure::FinalSealRequired),
                             MemoMetadata());
     }
-    auto locked = data.lockShared();
-    if (locked->finalSeal == nullptr || admission != locked->finalSeal ||
-        admission->database != locked->database || admission->database != snapshot->database ||
-        admission->revision != snapshot->revision ||
-        admission->revision != locked->current->revision ||
-        admission->contextKey != locked->finalSeal->contextKey ||
-        admission->finalWitness.asPtr() != locked->finalSeal->finalWitness.asPtr()) {
+    if (admission->database != snapshot->database || admission->revision != snapshot->revision) {
       return DetailedDemand(_query_detail::QueryRequestResultAccess::runtimeRejected(
                                 QueryRuntimeFailure::FinalSealMismatch),
                             MemoMetadata());
@@ -1682,12 +1603,14 @@ DetailedDemand QueryDatabase::Impl::demand(zc::Arc<SnapshotState> snapshot, Cano
   }
 
   if (descriptor.descriptor.kind == QueryDescriptorKind::Input) {
-    auto locked = snapshot->runtime.lockShared();
+    auto locked = snapshot->store.lockShared();
     bool collision = false;
-    ZC_IF_SOME(index, exactInputIndex(*locked, key, collision)) {
-      const auto& input = locked->inputs[index];
-      return DetailedDemand(_query_detail::QueryRequestResultAccess::semantic(input.value.clone()),
-                            MemoMetadata(snapshot->revision, input.changedAt, input.durability));
+    ZC_IF_SOME(input, findVersion(locked->inputs, key, snapshot->revision, collision)) {
+      if (input.value.value.kind() != QueryValueKind::Absence) {
+        return DetailedDemand(
+            _query_detail::QueryRequestResultAccess::semantic(input.value.value.clone()),
+            MemoMetadata(snapshot->revision, input.revision, input.value.durability));
+      }
     }
     return DetailedDemand(_query_detail::QueryRequestResultAccess::runtimeRejected(
                               collision ? QueryRuntimeFailure::FingerprintCollision
@@ -1696,28 +1619,19 @@ DetailedDemand QueryDatabase::Impl::demand(zc::Arc<SnapshotState> snapshot, Cano
   }
 
   zc::Maybe<Memo> prior;
-  zc::Arc<Flight> flight;
-  bool evaluate = false;
-  bool waitEdgeAdded = false;
-  CanonicalQueryKey parent = key.clone();
-  if (activeChain.size() != 0) { parent = activeChain.back().clone(); }
-  {
-    auto locked = snapshot->runtime.lockExclusive();
+  auto findMemo = [&]() -> zc::Maybe<DetailedDemand> {
+    auto store = snapshot->store.lockShared();
     bool collision = false;
-    ZC_IF_SOME(index, exactMemoIndex(*locked, key, collision)) {
-      auto& memo = locked->memos[index];
-      if (memo.metadata.verifiedAt() == snapshot->revision &&
-          (memo.value != zc::none || memo.capability != nullptr)) {
-        QueryRequestResult result =
-            memo.capability != nullptr
-                ? _query_detail::QueryRequestResultAccess::capabilityPublished(
-                      memo.capability.addRef())
-                : _query_detail::QueryRequestResultAccess::semantic(
-                      ZC_REQUIRE_NONNULL(memo.value).clone());
-        const auto metadata = memo.metadata;
-        locked->events.add(
-            QueryEvent(snapshot->revision, key.clone(), QueryEventKind::GreenReused));
-        return DetailedDemand(zc::mv(result), metadata);
+    ZC_IF_SOME(entry, findVersion(store->memos, key, snapshot->revision, collision)) {
+      const auto& memo = entry.value;
+      if (descriptor.descriptor.admission == CapabilityAdmission::FinalSealedSnapshot &&
+          !sameAdmissionScope(memo.admission, admission)) {
+        prior = zc::none;
+        return zc::none;
+      }
+      if (memo.metadata.verifiedAt() == snapshot->revision && memo.value != nullptr) {
+        memo.greenHits->count.fetch_add(1, std::memory_order_relaxed);
+        return DetailedDemand(retainMemoResultAt(memo, snapshot->revision), memo.metadata);
       }
       prior = memo.clone();
     }
@@ -1726,82 +1640,95 @@ DetailedDemand QueryDatabase::Impl::demand(zc::Arc<SnapshotState> snapshot, Cano
                                 QueryRuntimeFailure::FingerprintCollision),
                             MemoMetadata());
     }
-    ZC_IF_SOME(index, exactFlightIndex(*locked, key, collision)) {
-      flight = locked->flights[index].addRef();
-      flight->addRequester(cancellation);
-      if (activeChain.size() != 0) {
-        locked->waitEdges.add(WaitEdge(parent.clone(), key.clone()));
-        waitEdgeAdded = true;
-        zc::Vector<CanonicalQueryKey> visited;
-        if (pathExists(*locked, key, parent, visited)) {
-          removeWaitEdge(*locked, parent, key);
-          locked->events.add(QueryEvent(snapshot->revision, key.clone(), QueryEventKind::Cycle));
-          return DetailedDemand(
-              _query_detail::QueryRequestResultAccess::runtimeRejected(QueryRuntimeFailure::Cycle),
-              MemoMetadata());
-        }
-      }
-      locked->events.add(
-          QueryEvent(snapshot->revision, key.clone(), QueryEventKind::SingleFlightJoined));
-    } else {
-      if (collision) {
+    return zc::none;
+  };
+  ZC_IF_SOME(hit, findMemo()) { return zc::mv(hit); }
+
+  const QueryIndexKey index(key);
+  const bool hasParent = !activeChain.empty();
+  const QueryIndexKey parent(hasParent ? activeChain.back() : key);
+  zc::Arc<Flight> flight;
+  bool evaluate = false;
+  bool edgeAdded = false;
+  ZC_DEFER(if (edgeAdded) { snapshot->runtime.lockExclusive()->waitGraph.remove(parent, index); });
+  {
+    auto runtime = snapshot->runtime.lockExclusive();
+    // A publisher may have completed between our shared lookup and taking flight ownership.
+    ZC_IF_SOME(hit, findMemo()) { return zc::mv(hit); }
+    ZC_IF_SOME(existing, runtime->flights.find(index)) {
+      if (existing->key != key) {
         return DetailedDemand(_query_detail::QueryRequestResultAccess::runtimeRejected(
                                   QueryRuntimeFailure::FingerprintCollision),
                               MemoMetadata());
       }
-      flight = zc::arc<Flight>(key.clone(), cancellation.clone());
-      locked->flights.add(flight.addRef());
+      flight = existing.addRef();
+    }
+    if (hasParent && runtime->waitGraph.reaches(index, parent)) {
+      runtime->events.add(QueryEvent(snapshot->revision, key.clone(), QueryEventKind::Cycle));
+      return DetailedDemand(
+          _query_detail::QueryRequestResultAccess::runtimeRejected(QueryRuntimeFailure::Cycle),
+          MemoMetadata());
+    }
+    if (flight == nullptr) {
+      flight = zc::arc<Flight>(key.clone());
       evaluate = true;
+    }
+    if (!flight->addRequester(cancellation.impl->state.addRef())) {
+      runtime->events.add(QueryEvent(snapshot->revision, key.clone(), QueryEventKind::Cancelled));
+      return DetailedDemand(
+          _query_detail::QueryRequestResultAccess::runtimeRejected(QueryRuntimeFailure::Cancelled),
+          MemoMetadata());
+    }
+    if (hasParent) {
+      runtime->waitGraph.add(parent, index);
+      edgeAdded = true;
+    }
+    if (evaluate) {
+      runtime->flights.insert(index, flight.addRef());
+    } else {
+      runtime->events.add(
+          QueryEvent(snapshot->revision, key.clone(), QueryEventKind::SingleFlightJoined));
     }
   }
 
   if (!evaluate) {
-    while (true) {
-      if (cancellation.isCancelled()) {
-        if (waitEdgeAdded) {
-          auto locked = snapshot->runtime.lockExclusive();
-          removeWaitEdge(*locked, parent, key);
-        }
-        appendEvent(*snapshot.get(), key, QueryEventKind::Cancelled);
-        return DetailedDemand(_query_detail::QueryRequestResultAccess::runtimeRejected(
-                                  QueryRuntimeFailure::Cancelled),
-                              MemoMetadata());
-      }
-      auto state = flight->data.lockExclusive();
-      state.wait([](const FlightData& data) { return data.result != zc::none; },
-                 10 * zc::MILLISECONDS);
-      ZC_IF_SOME(result, state->result) {
-        auto clonedResult = _query_detail::QueryRequestResultAccess::retain(result);
-        if (waitEdgeAdded) {
-          state.release();
-          auto locked = snapshot->runtime.lockExclusive();
-          removeWaitEdge(*locked, parent, key);
-        }
-        if (_query_detail::QueryRequestResultAccess::isRuntimeRejected(clonedResult)) {
-          return DetailedDemand(zc::mv(clonedResult), MemoMetadata());
-        }
-        auto locked = snapshot->runtime.lockShared();
-        bool collision = false;
-        ZC_IF_SOME(index, exactMemoIndex(*locked, key, collision)) {
-          return DetailedDemand(zc::mv(clonedResult), locked->memos[index].metadata);
-        }
-        return DetailedDemand(_query_detail::QueryRequestResultAccess::runtimeRejected(
-                                  QueryRuntimeFailure::InvariantViolation),
-                              MemoMetadata());
-      }
+    CancellationRegistration wake(cancellation.impl->state.addRef(), [flight = flight.addRef()] {
+      // The lock release notifies waiters whose cancellation predicate is now true.
+      flight->result.lockExclusive();
+    });
+    auto completion = flight->result.lockExclusive();
+    completion.wait(
+        [&](const auto& result) { return result != zc::none || cancellation.isCancelled(); });
+    if (!cancellation.isCancelled()) {
+      const auto& result = ZC_REQUIRE_NONNULL(*completion);
+      return DetailedDemand(_query_detail::QueryRequestResultAccess::retain(result.result),
+                            result.metadata);
     }
+    completion.release();
+    appendEvent(*snapshot.get(), key, QueryEventKind::Cancelled);
+    return DetailedDemand(
+        _query_detail::QueryRequestResultAccess::runtimeRejected(QueryRuntimeFailure::Cancelled),
+        MemoMetadata());
   }
 
+  ZC_DEFER({
+    {
+      auto completion = flight->result.lockExclusive();
+      if (*completion == zc::none) {
+        *completion = DetailedDemand(_query_detail::QueryRequestResultAccess::runtimeRejected(
+                                         QueryRuntimeFailure::InvariantViolation),
+                                     MemoMetadata());
+      }
+    }
+    snapshot->runtime.lockExclusive()->flights.erase(index);
+  });
   auto outcome =
       execute(snapshot.addRef(), descriptor, key.clone(), zc::mv(prior), zc::mv(activeChain),
               flight.addRef(), allowParallelGroups, zc::mv(admission));
   {
-    auto state = flight->data.lockExclusive();
-    state->result = _query_detail::QueryRequestResultAccess::retain(outcome.result);
-  }
-  {
-    auto locked = snapshot->runtime.lockExclusive();
-    removeFlight(*locked, *flight.get());
+    auto completion = flight->result.lockExclusive();
+    *completion = DetailedDemand(_query_detail::QueryRequestResultAccess::retain(outcome.result),
+                                 outcome.metadata);
   }
   if (cancellation.isCancelled() &&
       !_query_detail::QueryRequestResultAccess::isRuntimeRejected(outcome.result)) {
@@ -1822,23 +1749,18 @@ DetailedDemand QueryDatabase::Impl::probeInput(zc::Arc<SnapshotState> snapshot,
         _query_detail::QueryRequestResultAccess::runtimeRejected(QueryRuntimeFailure::Cancelled),
         MemoMetadata());
   }
-  RegisteredKind& descriptor = kind(key.kind());
+  const auto& descriptor = kind(key.kind());
   if (descriptor.descriptor.kind != QueryDescriptorKind::Input) {
     return DetailedDemand(_query_detail::QueryRequestResultAccess::runtimeRejected(
                               QueryRuntimeFailure::InvariantViolation),
                           MemoMetadata());
   }
-  auto locked = snapshot->runtime.lockShared();
+  auto locked = snapshot->store.lockShared();
   bool collision = false;
-  ZC_IF_SOME(index, exactInputIndex(*locked, key, collision)) {
-    const auto& input = locked->inputs[index];
-    if (input.value.kind() != QueryValueKind::Value) {
-      return DetailedDemand(_query_detail::QueryRequestResultAccess::runtimeRejected(
-                                QueryRuntimeFailure::InvariantViolation),
-                            MemoMetadata());
-    }
-    return DetailedDemand(_query_detail::QueryRequestResultAccess::semantic(input.value.clone()),
-                          MemoMetadata(snapshot->revision, input.changedAt, input.durability));
+  ZC_IF_SOME(input, findVersion(locked->inputs, key, snapshot->revision, collision)) {
+    return DetailedDemand(
+        _query_detail::QueryRequestResultAccess::semantic(input.value.value.clone()),
+        MemoMetadata(snapshot->revision, input.revision, input.value.durability));
   }
   if (collision) {
     return DetailedDemand(_query_detail::QueryRequestResultAccess::runtimeRejected(
@@ -1851,118 +1773,110 @@ DetailedDemand QueryDatabase::Impl::probeInput(zc::Arc<SnapshotState> snapshot,
 }
 
 DetailedDemand QueryDatabase::Impl::execute(zc::Arc<SnapshotState> snapshot,
-                                            RegisteredKind& descriptor, CanonicalQueryKey&& key,
-                                            zc::Maybe<Memo>&& prior,
+                                            const RegisteredKind& descriptor,
+                                            CanonicalQueryKey&& key, zc::Maybe<Memo>&& prior,
                                             zc::Vector<CanonicalQueryKey>&& activeChain,
                                             zc::Arc<Flight> flight, bool allowParallelGroups,
                                             zc::Arc<const FinalSealAdmission> admission) {
   ZC_IF_SOME(oldMemo, prior) {
-    if (descriptor.descriptor.reuse != ReuseClass::RevisionLocal) {
-      const size_t durabilityIndex = static_cast<size_t>(oldMemo.metadata.minimumDurability());
-      bool green = oldMemo.value != zc::none &&
-                   snapshot->lastChanged[durabilityIndex] <= oldMemo.metadata.verifiedAt();
-      if (!green) {
-        green = true;
-        for (const auto& group : oldMemo.dependencies) {
-          if (group.kind() == DependencyGroup::Kind::Parallel) {
-            for (const auto& dependency : group.dependencies()) {
-              if (dependency.inputProbeObservation() != zc::none) {
-                appendEvent(*snapshot.get(), key, QueryEventKind::RuntimeFailed);
-                return DetailedDemand(_query_detail::QueryRequestResultAccess::runtimeRejected(
-                                          QueryRuntimeFailure::InvariantViolation),
-                                      MemoMetadata());
-              }
-            }
-          }
-          if (group.kind() == DependencyGroup::Kind::Parallel && allowParallelGroups &&
-              group.dependencies().size() > 1) {
-            zc::Vector<CanonicalQueryKey> dependencyKeys;
-            for (const auto& dependency : group.dependencies()) {
-              dependencyKeys.add(dependency.key().clone());
-            }
-            zc::Vector<CanonicalQueryKey> validationChain;
-            for (const auto& active : activeChain) { validationChain.add(active.clone()); }
-            validationChain.add(key.clone());
-            auto validated =
-                demandParallel(snapshot.addRef(), dependencyKeys.asPtr(), validationChain.asPtr(),
-                               flight.addRef(), retainAdmission(admission));
-            for (auto& result : validated) {
-              if (_query_detail::QueryRequestResultAccess::isRuntimeRejected(result.result)) {
-                appendEvent(*snapshot.get(), key,
-                            failureEvent(_query_detail::QueryRequestResultAccess::runtimeFailure(
-                                result.result)));
-                return DetailedDemand(zc::mv(result.result), MemoMetadata());
-              }
-              if (result.metadata.changedAt() > oldMemo.metadata.verifiedAt()) { green = false; }
-            }
-            if (!green) { break; }
-            continue;
-          }
-
+    const size_t durabilityIndex = static_cast<size_t>(oldMemo.metadata.minimumDurability());
+    bool green = oldMemo.value != nullptr &&
+                 snapshot->lastChanged[durabilityIndex] <= oldMemo.metadata.verifiedAt();
+    if (!green) {
+      green = true;
+      for (const auto& group : oldMemo.dependencies->groups) {
+        if (group.kind() == DependencyGroup::Kind::Parallel) {
           for (const auto& dependency : group.dependencies()) {
-            zc::Vector<CanonicalQueryKey> validationChain;
-            for (const auto& active : activeChain) { validationChain.add(active.clone()); }
-            validationChain.add(key.clone());
-            auto validationCancellation = flight->cancellationToken();
-            ZC_IF_SOME(observation, dependency.inputProbeObservation()) {
-              auto validated =
-                  probeInput(snapshot.addRef(), dependency.key().clone(), validationCancellation);
-              if (_query_detail::QueryRequestResultAccess::isRuntimeRejected(validated.result)) {
-                appendEvent(*snapshot.get(), key,
-                            failureEvent(_query_detail::QueryRequestResultAccess::runtimeFailure(
-                                validated.result)));
-                return DetailedDemand(zc::mv(validated.result), MemoMetadata());
-              }
-              if (!_query_detail::QueryRequestResultAccess::isSemantic(validated.result)) {
-                appendEvent(*snapshot.get(), key, QueryEventKind::RuntimeFailed);
-                return DetailedDemand(_query_detail::QueryRequestResultAccess::runtimeRejected(
-                                          QueryRuntimeFailure::InvariantViolation),
-                                      MemoMetadata());
-              }
-              const auto currentObservation =
-                  _query_detail::QueryRequestResultAccess::semanticValue(validated.result).kind() ==
-                          QueryValueKind::Absence
-                      ? InputProbeObservation::Absent
-                      : InputProbeObservation::Present;
-              if (currentObservation != observation ||
-                  (observation == InputProbeObservation::Present &&
-                   validated.metadata.changedAt() > oldMemo.metadata.verifiedAt())) {
-                green = false;
-              }
-              continue;
+            if (dependency.inputProbeObservation() != zc::none) {
+              appendEvent(*snapshot.get(), key, QueryEventKind::RuntimeFailed);
+              return DetailedDemand(_query_detail::QueryRequestResultAccess::runtimeRejected(
+                                        QueryRuntimeFailure::InvariantViolation),
+                                    MemoMetadata());
             }
+          }
+        }
+        if (group.kind() == DependencyGroup::Kind::Parallel && allowParallelGroups &&
+            group.dependencies().size() > 1) {
+          zc::Vector<CanonicalQueryKey> dependencyKeys;
+          for (const auto& dependency : group.dependencies()) {
+            dependencyKeys.add(dependency.key().clone());
+          }
+          zc::Vector<CanonicalQueryKey> validationChain;
+          for (const auto& active : activeChain) { validationChain.add(active.clone()); }
+          validationChain.add(key.clone());
+          auto validated =
+              demandParallel(snapshot.addRef(), dependencyKeys.asPtr(), validationChain.asPtr(),
+                             flight.addRef(), retainAdmission(admission));
+          for (size_t index = 0; index < validated.size(); ++index) {
+            auto& result = validated[index];
+            if (_query_detail::QueryRequestResultAccess::isRuntimeRejected(result.result)) {
+              appendEvent(*snapshot.get(), key,
+                          failureEvent(_query_detail::QueryRequestResultAccess::runtimeFailure(
+                              result.result)));
+              return DetailedDemand(zc::mv(result.result), MemoMetadata());
+            }
+            if (!dependencyIsGreen(group.dependencies()[index], result)) { green = false; }
+          }
+          if (!green) { break; }
+          continue;
+        }
+
+        for (const auto& dependency : group.dependencies()) {
+          zc::Vector<CanonicalQueryKey> validationChain;
+          for (const auto& active : activeChain) { validationChain.add(active.clone()); }
+          validationChain.add(key.clone());
+          auto validationCancellation = flightCancellation(*flight.get());
+          ZC_IF_SOME(observation, dependency.inputProbeObservation()) {
             auto validated =
-                demand(snapshot.addRef(), dependency.key().clone(), zc::mv(validationChain),
-                       validationCancellation, allowParallelGroups, retainAdmission(admission));
+                probeInput(snapshot.addRef(), dependency.key().clone(), validationCancellation);
             if (_query_detail::QueryRequestResultAccess::isRuntimeRejected(validated.result)) {
               appendEvent(*snapshot.get(), key,
                           failureEvent(_query_detail::QueryRequestResultAccess::runtimeFailure(
                               validated.result)));
               return DetailedDemand(zc::mv(validated.result), MemoMetadata());
             }
-            if (validated.metadata.changedAt() > oldMemo.metadata.verifiedAt()) { green = false; }
+            if (!_query_detail::QueryRequestResultAccess::isSemantic(validated.result)) {
+              appendEvent(*snapshot.get(), key, QueryEventKind::RuntimeFailed);
+              return DetailedDemand(_query_detail::QueryRequestResultAccess::runtimeRejected(
+                                        QueryRuntimeFailure::InvariantViolation),
+                                    MemoMetadata());
+            }
+            const auto currentObservation =
+                _query_detail::QueryRequestResultAccess::semanticValue(validated.result).kind() ==
+                        QueryValueKind::Absence
+                    ? InputProbeObservation::Absent
+                    : InputProbeObservation::Present;
+            if (currentObservation != observation ||
+                (observation == InputProbeObservation::Present &&
+                 validated.metadata.changedAt() != dependency.changedAt())) {
+              green = false;
+            }
+            continue;
           }
-          if (!green) { break; }
+          auto validated =
+              demand(snapshot.addRef(), dependency.key().clone(), zc::mv(validationChain),
+                     validationCancellation, allowParallelGroups, retainAdmission(admission));
+          if (_query_detail::QueryRequestResultAccess::isRuntimeRejected(validated.result)) {
+            appendEvent(*snapshot.get(), key,
+                        failureEvent(_query_detail::QueryRequestResultAccess::runtimeFailure(
+                            validated.result)));
+            return DetailedDemand(zc::mv(validated.result), MemoMetadata());
+          }
+          if (!dependencyIsGreen(dependency, validated)) { green = false; }
         }
+        if (!green) { break; }
       }
-      if (green && oldMemo.value != zc::none) {
-        zc::Vector<DependencyGroup> dependencies;
-        for (const auto& group : oldMemo.dependencies) { dependencies.add(group.clone()); }
-        const MemoMetadata metadata(snapshot->revision, oldMemo.metadata.changedAt(),
-                                    oldMemo.metadata.minimumDurability());
-        auto value = ZC_REQUIRE_NONNULL(oldMemo.value).clone();
-        zc::Maybe<QueryValue> retainedValue(value.clone());
-        zc::Arc<RevisionLocalCapabilityMemoBase> noCapability;
-        {
-          auto locked = snapshot->runtime.lockExclusive();
-          replaceMemo(*locked, Memo(key.clone(), zc::mv(retainedValue), zc::mv(noCapability),
-                                    metadata, zc::mv(dependencies)));
-          locked->events.add(
-              QueryEvent(snapshot->revision, key.clone(), QueryEventKind::GreenReused));
-        }
-        return DetailedDemand(_query_detail::QueryRequestResultAccess::semantic(zc::mv(value)),
-                              metadata);
-      }
+    }
+    if (green && oldMemo.value != nullptr && !flight->isCancelled()) {
+      const MemoMetadata metadata(snapshot->revision, oldMemo.metadata.changedAt(),
+                                  oldMemo.metadata.minimumDurability());
+      auto result = retainMemoResultAt(oldMemo, snapshot->revision);
+      auto greenHits = zc::arc<GreenHits>();
+      greenHits->count.store(1, std::memory_order_relaxed);
+      replaceMemo(snapshot->store, key,
+                  Memo{oldMemo.value.addRef(), metadata, oldMemo.dependencies.addRef(),
+                       zc::mv(greenHits), oldMemo.admission.addRef()});
+      return DetailedDemand(zc::mv(result), metadata);
     }
   }
 
@@ -2028,21 +1942,14 @@ DetailedDemand QueryDatabase::Impl::execute(zc::Arc<SnapshotState> snapshot,
       }
     }
     const MemoMetadata metadata(snapshot->revision, snapshot->revision, minimumDurability);
-    zc::Vector<DependencyGroup> dependencies;
-    for (const auto& group : context.impl->dependencies) { dependencies.add(group.clone()); }
-    zc::Maybe<QueryValue> retainedValue;
-    zc::Arc<RevisionLocalCapabilityMemoBase> retainedCapability;
-    if (_query_detail::QueryRequestResultAccess::isCapabilityPublished(completion)) {
-      retainedCapability =
-          _query_detail::QueryRequestResultAccess::retainCapabilityMemo(completion);
+    zc::Arc<const FinalSealAdmission> scope;
+    if (descriptor.descriptor.admission == CapabilityAdmission::FinalSealedSnapshot) {
+      scope = context.impl->admission.addRef();
     }
-    {
-      auto locked = snapshot->runtime.lockExclusive();
-      replaceMemo(*locked, Memo(key.clone(), zc::mv(retainedValue), zc::mv(retainedCapability),
-                                metadata, zc::mv(dependencies)));
-      locked->events.add(QueryEvent(snapshot->revision, key.clone(), QueryEventKind::Executed));
-    }
-    return DetailedDemand(zc::mv(completion), metadata);
+    return publishMemo(
+        *snapshot.get(), key, zc::mv(completion), metadata, zc::mv(context.impl->dependencies),
+        prior == zc::none ? QueryEventKind::Executed : QueryEventKind::RecomputedChanged,
+        zc::mv(scope));
   }
 
   auto candidate = ZC_REQUIRE_NONNULL(descriptor.provider)(context, key.canonicalBytes());
@@ -2095,35 +2002,22 @@ DetailedDemand QueryDatabase::Impl::execute(zc::Arc<SnapshotState> snapshot,
   DatabaseRevision changedAt = snapshot->revision;
   QueryEventKind event = QueryEventKind::Executed;
   ZC_IF_SOME(oldMemo, prior) {
-    if (descriptor.descriptor.reuse != ReuseClass::RevisionLocal && oldMemo.value != zc::none &&
-        candidateValue == ZC_REQUIRE_NONNULL(oldMemo.value) &&
-        static_cast<uint8_t>(minimumDurability) >=
-            static_cast<uint8_t>(oldMemo.metadata.minimumDurability())) {
-      changedAt = oldMemo.metadata.changedAt();
-      event = QueryEventKind::RecomputedEqual;
-    } else if (oldMemo.value != zc::none && candidateValue == ZC_REQUIRE_NONNULL(oldMemo.value) &&
-               static_cast<uint8_t>(minimumDurability) <
-                   static_cast<uint8_t>(oldMemo.metadata.minimumDurability())) {
+    const bool equal = oldMemo.value != nullptr &&
+                       candidateValue == _query_detail::QueryRequestResultAccess::semanticValue(
+                                             oldMemo.value->result);
+    if (!equal) {
+      event = QueryEventKind::RecomputedChanged;
+    } else if (minimumDurability < oldMemo.metadata.minimumDurability()) {
       event = QueryEventKind::DurabilityDecreased;
     } else {
-      event = QueryEventKind::RecomputedChanged;
+      changedAt = oldMemo.metadata.changedAt();
+      event = QueryEventKind::RecomputedEqual;
     }
   }
-  if (descriptor.descriptor.reuse == ReuseClass::RevisionLocal) { changedAt = snapshot->revision; }
   const MemoMetadata metadata(snapshot->revision, changedAt, minimumDurability);
-  zc::Vector<DependencyGroup> dependencies;
-  for (const auto& group : context.impl->dependencies) { dependencies.add(group.clone()); }
-  auto resultValue = candidateValue.clone();
-  zc::Maybe<QueryValue> retainedValue(resultValue.clone());
-  zc::Arc<RevisionLocalCapabilityMemoBase> noCapability;
-  {
-    auto locked = snapshot->runtime.lockExclusive();
-    replaceMemo(*locked, Memo(key.clone(), zc::mv(retainedValue), zc::mv(noCapability), metadata,
-                              zc::mv(dependencies)));
-    locked->events.add(QueryEvent(snapshot->revision, key.clone(), event));
-  }
-  return DetailedDemand(_query_detail::QueryRequestResultAccess::semantic(zc::mv(resultValue)),
-                        metadata);
+  return publishMemo(*snapshot.get(), key, zc::mv(candidate), metadata,
+                     zc::mv(context.impl->dependencies), event,
+                     zc::Arc<const FinalSealAdmission>());
 }
 
 }  // namespace zomlang::compiler::query

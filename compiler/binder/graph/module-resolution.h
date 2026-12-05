@@ -20,23 +20,27 @@ namespace zomlang::compiler::binder {
 struct WorkspaceModuleSearchRoot final {
   identity::CrateKey crate;
   identity::CanonicalWorkspaceRelativePath root;
+  bool operator==(const WorkspaceModuleSearchRoot& other) const noexcept = default;
 };
 
 struct PackageModuleSearchRoot final {
   identity::CrateKey crate;
   identity::PackageKey package;
   identity::CanonicalRelativePath root;
+  bool operator==(const PackageModuleSearchRoot& other) const noexcept = default;
 };
 
 struct GeneratedModuleSearchRoot final {
   identity::CrateKey crate;
   identity::BuildScriptProducerKey producer;
   identity::CanonicalRelativePath root;
+  bool operator==(const GeneratedModuleSearchRoot& other) const noexcept = default;
 };
 
 struct ToolchainCoreModuleSearchRoot final {
   identity::CrateKey crate;
   identity::Sha256Digest policyTemplateRevision;
+  bool operator==(const ToolchainCoreModuleSearchRoot& other) const noexcept = default;
 };
 
 enum class ModuleSearchRootKind : uint8_t {
@@ -70,6 +74,8 @@ public:
   ZC_NODISCARD const identity::CrateKey& crate() const noexcept;
   ZC_NODISCARD const identity::Sha256Digest& toolchainCorePolicyTemplateRevision() const noexcept;
   void encode(identity::CanonicalEncoder& encoder) const;
+
+  bool operator==(const ModuleSearchRoot& other) const noexcept;
 
 private:
   explicit ModuleSearchRoot(WorkspaceModuleSearchRoot&& root) noexcept;

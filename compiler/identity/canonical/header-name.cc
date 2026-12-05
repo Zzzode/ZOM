@@ -161,6 +161,10 @@ zc::ArrayPtr<const SemanticIdentifier> CanonicalNameReference::suffix() const no
   return suffixValue.asPtr();
 }
 
+bool CanonicalNameReference::operator==(const CanonicalNameReference& other) const noexcept {
+  return root() == other.root() && suffix() == other.suffix();
+}
+
 void CanonicalNameReference::encode(CanonicalEncoder& encoder) const {
   rootValue.encode(encoder);
   encoder.encodeSequenceSize(suffixValue.size());

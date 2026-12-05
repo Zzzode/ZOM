@@ -461,103 +461,8 @@ void registerCapabilityKinds(QueryDatabase& database) {
 namespace zomlang::compiler::query {
 
 template <>
-class CapabilityCandidateContract<test::LeafCapabilityQuery> final {
-public:
-  static StableWitnessBytes encode(const test::LeafCapability& candidate) {
-    return StableWitnessBytes(test::encodeUint32(candidate.value()));
-  }
-  static zc::Maybe<zc::Own<test::LeafCapability>> decode(zc::ArrayPtr<const uint8_t> bytes) {
-    auto value = test::decodeUint32(bytes);
-    if (value == zc::none) { return zc::none; }
-    return zc::heap<test::LeafCapability>(ZC_ASSERT_NONNULL(value), 0);
-  }
-};
-
-template <>
-class CapabilityCandidateContract<test::ParentCapabilityQuery> final {
-public:
-  static StableWitnessBytes encode(const test::ParentCapability& candidate) {
-    return StableWitnessBytes(test::encodeUint32(candidate.value()));
-  }
-  static zc::Maybe<zc::Own<test::ParentCapability>> decode(zc::ArrayPtr<const uint8_t> bytes) {
-    auto value = test::decodeUint32(bytes);
-    if (value == zc::none) { return zc::none; }
-    return zc::heap<test::ParentCapability>(ZC_ASSERT_NONNULL(value), 0);
-  }
-};
-
-template <>
-class CapabilityCandidateContract<test::SlowCapabilityQuery> final {
-public:
-  static StableWitnessBytes encode(const test::LeafCapability& candidate) {
-    return StableWitnessBytes(test::encodeUint32(candidate.value()));
-  }
-  static zc::Maybe<zc::Own<test::LeafCapability>> decode(zc::ArrayPtr<const uint8_t> bytes) {
-    auto value = test::decodeUint32(bytes);
-    if (value == zc::none) { return zc::none; }
-    return zc::heap<test::LeafCapability>(ZC_ASSERT_NONNULL(value), 0);
-  }
-};
-
-template <>
-class CapabilityCandidateContract<test::RejectedCapabilityQuery> final {
-public:
-  static StableWitnessBytes encode(const test::LeafCapability& candidate) {
-    return StableWitnessBytes(test::encodeUint32(candidate.value()));
-  }
-  static zc::Maybe<zc::Own<test::LeafCapability>> decode(zc::ArrayPtr<const uint8_t> bytes) {
-    auto value = test::decodeUint32(bytes);
-    if (value == zc::none) { return zc::none; }
-    return zc::heap<test::LeafCapability>(ZC_ASSERT_NONNULL(value), 0);
-  }
-};
-
-template <>
-class CapabilityCandidateContract<test::TerminalCapabilityQuery> final {
-public:
-  static StableWitnessBytes encode(const test::LeafCapability& candidate) {
-    return StableWitnessBytes(test::encodeUint32(candidate.value()));
-  }
-  static zc::Maybe<zc::Own<test::LeafCapability>> decode(zc::ArrayPtr<const uint8_t> bytes) {
-    auto value = test::decodeUint32(bytes);
-    if (value == zc::none) { return zc::none; }
-    return zc::heap<test::LeafCapability>(ZC_ASSERT_NONNULL(value), 0);
-  }
-};
-
-template <>
-class CapabilityCandidateContract<test::FinalSealedCapabilityQuery> final {
-public:
-  static StableWitnessBytes encode(const test::LeafCapability& candidate) {
-    return StableWitnessBytes(test::encodeUint32(candidate.value()));
-  }
-  static zc::Maybe<zc::Own<test::LeafCapability>> decode(zc::ArrayPtr<const uint8_t> bytes) {
-    auto value = test::decodeUint32(bytes);
-    if (value == zc::none) { return zc::none; }
-    return zc::heap<test::LeafCapability>(ZC_ASSERT_NONNULL(value), 0);
-  }
-};
-
-template <>
-class CapabilityCandidateContract<test::FinalSealedParentCapabilityQuery> final {
-public:
-  static StableWitnessBytes encode(const test::ParentCapability& candidate) {
-    return StableWitnessBytes(test::encodeUint32(candidate.value()));
-  }
-  static zc::Maybe<zc::Own<test::ParentCapability>> decode(zc::ArrayPtr<const uint8_t> bytes) {
-    auto value = test::decodeUint32(bytes);
-    if (value == zc::none) { return zc::none; }
-    return zc::heap<test::ParentCapability>(ZC_ASSERT_NONNULL(value), 0);
-  }
-};
-
-template <>
 class CapabilityFailureContract<test::TerminalCapabilityQuery, KeyRejection<uint32_t>> final {
 public:
-  static zc::Array<uint8_t> encode(const uint32_t& failure) { return test::encodeUint32(failure); }
-  static zc::Maybe<uint32_t> decode(zc::ArrayPtr<const uint8_t> bytes) {
-    return test::decodeUint32(bytes);
-  }
   static CapabilityRejectionCheck verify(
       CapabilityQueryContext<test::TerminalCapabilityQuery>& context,
       const test::TerminalCapabilityQuery::Key& key, const uint32_t& failure) {
@@ -586,14 +491,12 @@ CapabilityProviderResult<LeafCapabilityQuery> LeafCapabilityQuery::provide(
   const uint32_t generationValue =
       generation.kind() == QueryValueKind::Value ? generation.value() : 0;
   auto candidate = zc::heap<Capability>(input.value(), generationValue);
-  auto witness = CapabilityCandidateContract<LeafCapabilityQuery>::encode(*candidate);
-  return CapabilityProviderResult<LeafCapabilityQuery>::candidate(zc::mv(candidate),
-                                                                  zc::mv(witness));
+  return CapabilityProviderResult<LeafCapabilityQuery>::candidate(zc::mv(candidate));
 }
 
-zc::Maybe<zc::Array<uint8_t>> LeafCapabilityQuery::verify(
-    CapabilityQueryContext<LeafCapabilityQuery>&, const Key&, const Capability& candidate) {
-  return encodeUint32(candidate.value());
+bool LeafCapabilityQuery::verify(CapabilityQueryContext<LeafCapabilityQuery>&, const Key&,
+                                 const Capability&) {
+  return true;
 }
 
 CapabilityProviderResult<ParentCapabilityQuery> ParentCapabilityQuery::provide(
@@ -609,14 +512,12 @@ CapabilityProviderResult<ParentCapabilityQuery> ParentCapabilityQuery::provide(
   }
   const auto& child = dependency.lease().capability();
   auto candidate = zc::heap<Capability>(child.value(), child.generation());
-  auto witness = CapabilityCandidateContract<ParentCapabilityQuery>::encode(*candidate);
-  return CapabilityProviderResult<ParentCapabilityQuery>::candidate(zc::mv(candidate),
-                                                                    zc::mv(witness));
+  return CapabilityProviderResult<ParentCapabilityQuery>::candidate(zc::mv(candidate));
 }
 
-zc::Maybe<zc::Array<uint8_t>> ParentCapabilityQuery::verify(
-    CapabilityQueryContext<ParentCapabilityQuery>&, const Key&, const Capability& candidate) {
-  return encodeUint32(candidate.value());
+bool ParentCapabilityQuery::verify(CapabilityQueryContext<ParentCapabilityQuery>&, const Key&,
+                                   const Capability&) {
+  return true;
 }
 
 CapabilityProviderResult<SlowCapabilityQuery> SlowCapabilityQuery::provide(
@@ -627,14 +528,12 @@ CapabilityProviderResult<SlowCapabilityQuery> SlowCapabilityQuery::provide(
     return CapabilityProviderResult<SlowCapabilityQuery>::runtimeRejected(input.runtimeFailure());
   }
   auto candidate = zc::heap<Capability>(input.value(), 0);
-  auto witness = CapabilityCandidateContract<SlowCapabilityQuery>::encode(*candidate);
-  return CapabilityProviderResult<SlowCapabilityQuery>::candidate(zc::mv(candidate),
-                                                                  zc::mv(witness));
+  return CapabilityProviderResult<SlowCapabilityQuery>::candidate(zc::mv(candidate));
 }
 
-zc::Maybe<zc::Array<uint8_t>> SlowCapabilityQuery::verify(
-    CapabilityQueryContext<SlowCapabilityQuery>&, const Key&, const Capability& candidate) {
-  return encodeUint32(candidate.value());
+bool SlowCapabilityQuery::verify(CapabilityQueryContext<SlowCapabilityQuery>&, const Key&,
+                                 const Capability&) {
+  return true;
 }
 
 CapabilityProviderResult<RejectedCapabilityQuery> RejectedCapabilityQuery::provide(
@@ -645,14 +544,12 @@ CapabilityProviderResult<RejectedCapabilityQuery> RejectedCapabilityQuery::provi
         input.runtimeFailure());
   }
   auto candidate = zc::heap<Capability>(input.value(), 0);
-  auto witness = CapabilityCandidateContract<RejectedCapabilityQuery>::encode(*candidate);
-  return CapabilityProviderResult<RejectedCapabilityQuery>::candidate(zc::mv(candidate),
-                                                                      zc::mv(witness));
+  return CapabilityProviderResult<RejectedCapabilityQuery>::candidate(zc::mv(candidate));
 }
 
-zc::Maybe<zc::Array<uint8_t>> RejectedCapabilityQuery::verify(
-    CapabilityQueryContext<RejectedCapabilityQuery>&, const Key&, const Capability& candidate) {
-  return encodeUint32(candidate.value() + 1);
+bool RejectedCapabilityQuery::verify(CapabilityQueryContext<RejectedCapabilityQuery>&, const Key&,
+                                     const Capability&) {
+  return false;
 }
 
 CapabilityProviderResult<TerminalCapabilityQuery> TerminalCapabilityQuery::provide(
@@ -666,20 +563,17 @@ CapabilityProviderResult<TerminalCapabilityQuery> TerminalCapabilityQuery::provi
     return CapabilityProviderResult<TerminalCapabilityQuery>::keyRejected(uint32_t{key});
   }
   auto candidate = zc::heap<Capability>(input.value(), 0);
-  auto witness = CapabilityCandidateContract<TerminalCapabilityQuery>::encode(*candidate);
-  return CapabilityProviderResult<TerminalCapabilityQuery>::candidate(zc::mv(candidate),
-                                                                      zc::mv(witness));
+  return CapabilityProviderResult<TerminalCapabilityQuery>::candidate(zc::mv(candidate));
 }
 
-zc::Maybe<zc::Array<uint8_t>> TerminalCapabilityQuery::verify(
-    CapabilityQueryContext<TerminalCapabilityQuery>& context, const Key& key,
-    const Capability& candidate) {
+bool TerminalCapabilityQuery::verify(CapabilityQueryContext<TerminalCapabilityQuery>& context,
+                                     const Key& key, const Capability& candidate) {
   auto input = context.probeInput<LowInput>(key);
   if (input.isRuntimeFailure() || input.kind() != QueryValueKind::Value ||
       input.value() != candidate.value()) {
-    return zc::none;
+    return false;
   }
-  return encodeUint32(candidate.value());
+  return true;
 }
 
 TypedQueryResult<CapabilityRejectionProjectionQuery::Value>
@@ -716,14 +610,12 @@ CapabilityProviderResult<FinalSealedCapabilityQuery> FinalSealedCapabilityQuery:
         input.runtimeFailure());
   }
   auto candidate = zc::heap<Capability>(input.value(), 0);
-  auto witness = CapabilityCandidateContract<FinalSealedCapabilityQuery>::encode(*candidate);
-  return CapabilityProviderResult<FinalSealedCapabilityQuery>::candidate(zc::mv(candidate),
-                                                                         zc::mv(witness));
+  return CapabilityProviderResult<FinalSealedCapabilityQuery>::candidate(zc::mv(candidate));
 }
 
-zc::Maybe<zc::Array<uint8_t>> FinalSealedCapabilityQuery::verify(
-    CapabilityQueryContext<FinalSealedCapabilityQuery>&, const Key&, const Capability& candidate) {
-  return encodeUint32(candidate.value());
+bool FinalSealedCapabilityQuery::verify(CapabilityQueryContext<FinalSealedCapabilityQuery>&,
+                                        const Key&, const Capability&) {
+  return true;
 }
 
 CapabilityProviderResult<FinalSealedParentCapabilityQuery>
@@ -740,15 +632,12 @@ FinalSealedParentCapabilityQuery::provide(
   }
   auto candidate = zc::heap<Capability>(dependency.lease().capability().value(),
                                         dependency.lease().capability().generation());
-  auto witness = CapabilityCandidateContract<FinalSealedParentCapabilityQuery>::encode(*candidate);
-  return CapabilityProviderResult<FinalSealedParentCapabilityQuery>::candidate(zc::mv(candidate),
-                                                                               zc::mv(witness));
+  return CapabilityProviderResult<FinalSealedParentCapabilityQuery>::candidate(zc::mv(candidate));
 }
 
-zc::Maybe<zc::Array<uint8_t>> FinalSealedParentCapabilityQuery::verify(
-    CapabilityQueryContext<FinalSealedParentCapabilityQuery>&, const Key&,
-    const Capability& candidate) {
-  return encodeUint32(candidate.value());
+bool FinalSealedParentCapabilityQuery::verify(
+    CapabilityQueryContext<FinalSealedParentCapabilityQuery>&, const Key&, const Capability&) {
+  return true;
 }
 
 ZC_TEST("QueryCapabilityTest.SameSnapshotReturnsOneRetainedMemoGeneration") {
@@ -767,7 +656,7 @@ ZC_TEST("QueryCapabilityTest.SameSnapshotReturnsOneRetainedMemoGeneration") {
   ZC_EXPECT(first.lease().capability().generation() == second.lease().capability().generation());
   ZC_EXPECT(first.lease().revision() == DatabaseRevision(1));
   ZC_EXPECT(first.lease().arenaRevision() == DatabaseRevision(1));
-  ZC_EXPECT(first.lease().stableWitness() == encodeUint32(70).asPtr());
+  ZC_EXPECT(first.lease().samePublication(second.lease()));
   ZC_EXPECT(snapshot.hasRetainedValue<LeafCapabilityQuery>(7));
   ZC_EXPECT(!snapshot.evictValue<LeafCapabilityQuery>(7));
 
@@ -795,13 +684,46 @@ ZC_TEST("QueryCapabilityTest.NewRevisionCreatesDistinctGenerationWithoutBackdati
   ZC_REQUIRE(secondWrite.set<LowInput>(capabilityGenerationInputKey(3), 2).isApplied());
   ZC_REQUIRE(secondWrite.commit().isCommitted());
   auto secondSnapshot = database.snapshot();
-  ZC_EXPECT(!secondSnapshot.hasRetainedValue<LeafCapabilityQuery>(3));
+  ZC_EXPECT(secondSnapshot.hasRetainedValue<LeafCapabilityQuery>(3));
+  auto retainedMetadata = secondSnapshot.metadata<LeafCapabilityQuery>(3);
+  ZC_REQUIRE(retainedMetadata != zc::none);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(retainedMetadata).verifiedAt() == firstSnapshot.revision());
   auto second = secondSnapshot.getCapability<LeafCapabilityQuery>(3);
   ZC_REQUIRE(second.isPublished());
   ZC_EXPECT(second.lease().revision() == DatabaseRevision(2));
   ZC_EXPECT(firstLease.revision() == DatabaseRevision(1));
   ZC_EXPECT(firstLease.capability().generation() != second.lease().capability().generation());
-  ZC_EXPECT(firstLease.stableWitness() == second.lease().stableWitness());
+  ZC_EXPECT(!firstLease.samePublication(second.lease()));
+}
+
+ZC_TEST("QueryCapabilityTest.UnchangedCapabilityReusesItsPublicationAcrossRevisions") {
+  auto database = capabilityTestDatabase();
+  registerCapabilityKinds(database);
+  auto write = beginTransaction(database);
+  ZC_REQUIRE(write.set<LowInput>(3, 30).isApplied());
+  ZC_REQUIRE(write.set<LowInput>(4, 40).isApplied());
+  ZC_REQUIRE(write.commit().isCommitted());
+  auto original = database.snapshot();
+  const auto first = original.getCapability<ParentCapabilityQuery>(3);
+  const auto edited = original.getCapability<ParentCapabilityQuery>(4);
+  ZC_REQUIRE(first.isPublished());
+  ZC_REQUIRE(edited.isPublished());
+
+  auto update = beginTransaction(database);
+  ZC_REQUIRE(update.set<LowInput>(4, 41).isApplied());
+  ZC_REQUIRE(update.commit().isCommitted());
+  auto current = database.snapshot();
+  const auto reused = current.getCapability<ParentCapabilityQuery>(3);
+  const auto changed = current.getCapability<ParentCapabilityQuery>(4);
+  ZC_REQUIRE(reused.isPublished());
+  ZC_REQUIRE(changed.isPublished());
+  ZC_EXPECT(reused.lease().samePublication(first.lease()));
+  ZC_EXPECT(reused.lease().revision() == current.revision());
+  ZC_EXPECT(reused.lease().arenaRevision() == original.revision());
+  ZC_EXPECT(!changed.lease().samePublication(edited.lease()));
+  ZC_EXPECT(changed.lease().capability().value() == 41);
+  ZC_EXPECT(edited.lease().capability().value() == 40);
+  ZC_EXPECT(hasEvent(current.events().asPtr(), QueryEventKind::GreenReused));
 }
 
 ZC_TEST("QueryCapabilityTest.ConcurrentDemandsJoinOneCapabilityFlight") {
@@ -852,9 +774,9 @@ ZC_TEST("QueryCapabilityTest.ParentMemoRetainsCapabilityDependencyTransitively")
     auto dependencies = snapshot.dependencies<ParentCapabilityQuery>(11);
     ZC_REQUIRE(dependencies.size() == 1);
     ZC_REQUIRE(dependencies[0].dependencies().size() == 1);
-    auto witness = dependencies[0].dependencies()[0].stableWitness();
-    ZC_REQUIRE(witness != zc::none);
-    ZC_EXPECT(ZC_REQUIRE_NONNULL(witness) == encodeUint32(110).asPtr());
+    auto fingerprint = dependencies[0].dependencies()[0].publicationFingerprint();
+    ZC_REQUIRE(fingerprint != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(fingerprint) == snapshot.revision().value());
     survivingLease = parent.lease().retain();
   }
 

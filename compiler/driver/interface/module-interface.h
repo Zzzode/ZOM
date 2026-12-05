@@ -6,11 +6,11 @@
 #pragma once
 
 #include "compiler/binder/metadata/binding-metadata.h"
+#include "compiler/checker/checker-bound-module-view.h"
 #include "compiler/checker/facts/coherence-facts.h"
 #include "compiler/checker/facts/cross-module-facts.h"
 #include "compiler/checker/facts/signature-facts.h"
 #include "compiler/checker/module-interface-contract.h"
-#include "compiler/driver/query/module-graph/materialized-module-graph-query.h"
 #include "compiler/identity/crypto/sha256.h"
 #include "compiler/identity/key/definition-key.h"
 #include "zc/core/array.h"

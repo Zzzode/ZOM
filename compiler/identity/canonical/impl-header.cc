@@ -14,9 +14,9 @@
 
 #include "compiler/identity/canonical/impl-header.h"
 
-#include "zc/core/debug.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
+#include "zc/core/debug.h"
 
 namespace zomlang::compiler::identity {
 
@@ -156,6 +156,10 @@ zc::ArrayPtr<const CanonicalHeaderTypeSyntax> CanonicalTraitReference::arguments
   return impl->arguments.asPtr();
 }
 
+bool CanonicalTraitReference::operator==(const CanonicalTraitReference& other) const noexcept {
+  return name() == other.name() && arguments() == other.arguments();
+}
+
 void CanonicalTraitReference::encode(CanonicalEncoder& encoder) const {
   impl->name.encode(encoder);
   encoder.encodeSequenceSize(impl->arguments.size());
@@ -176,10 +180,11 @@ ImplHeader::~ImplHeader() noexcept(false) = default;
 ImplHeader::ImplHeader(ImplHeader&&) noexcept = default;
 ImplHeader& ImplHeader::operator=(ImplHeader&&) noexcept = default;
 
-zc::Maybe<ImplHeader> ImplHeader::from(
-    zc::Vector<CanonicalGenericParameter>&& genericParameters, ImplPolarity polarity,
-    ImplSafety safety, CanonicalTraitReference&& trait, CanonicalHeaderTypeSyntax&& selfType,
-    zc::Vector<CanonicalBoundObligation>&& obligations) {
+zc::Maybe<ImplHeader> ImplHeader::from(zc::Vector<CanonicalGenericParameter>&& genericParameters,
+                                       ImplPolarity polarity, ImplSafety safety,
+                                       CanonicalTraitReference&& trait,
+                                       CanonicalHeaderTypeSyntax&& selfType,
+                                       zc::Vector<CanonicalBoundObligation>&& obligations) {
   if (!isCanonicalImplHeaderValue(polarity) || !isCanonicalImplHeaderValue(safety)) {
     return zc::none;
   }
@@ -233,8 +238,7 @@ ImplHeader ImplHeader::clone() const {
   ZC_UNREACHABLE
 }
 
-zc::ArrayPtr<const CanonicalGenericParameter> ImplHeader::genericParameters()
-    const noexcept {
+zc::ArrayPtr<const CanonicalGenericParameter> ImplHeader::genericParameters() const noexcept {
   return impl->genericParameters.asPtr();
 }
 
@@ -244,12 +248,16 @@ ImplSafety ImplHeader::safety() const noexcept { return impl->safety; }
 
 const CanonicalTraitReference& ImplHeader::trait() const noexcept { return impl->trait; }
 
-const CanonicalHeaderTypeSyntax& ImplHeader::selfType() const noexcept {
-  return impl->selfType;
-}
+const CanonicalHeaderTypeSyntax& ImplHeader::selfType() const noexcept { return impl->selfType; }
 
 zc::ArrayPtr<const CanonicalBoundObligation> ImplHeader::obligations() const noexcept {
   return impl->obligations.asPtr();
+}
+
+bool ImplHeader::operator==(const ImplHeader& other) const noexcept {
+  return genericParameters() == other.genericParameters() && polarity() == other.polarity() &&
+         safety() == other.safety() && trait() == other.trait() && selfType() == other.selfType() &&
+         obligations() == other.obligations();
 }
 
 void ImplHeader::encode(CanonicalEncoder& encoder) const {

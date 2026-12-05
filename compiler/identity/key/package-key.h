@@ -47,6 +47,7 @@ public:
   ZC_NODISCARD CanonicalRelativePath clone(zc::MemoryResource& resource) const;
   ZC_NODISCARD zc::ArrayPtr<const CanonicalPathSegment> segments() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
+  bool operator==(const CanonicalRelativePath& other) const noexcept;
 
 private:
   explicit CanonicalRelativePath(zc::Vector<CanonicalPathSegment>&& canonical) noexcept;
@@ -73,6 +74,7 @@ public:
   ZC_NODISCARD uint32_t leadingParents() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const CanonicalPathSegment> segments() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
+  bool operator==(const CanonicalWorkspaceRelativePath& other) const noexcept;
 
 private:
   CanonicalWorkspaceRelativePath(uint32_t leadingParentCount,
@@ -102,6 +104,7 @@ public:
   ZC_NODISCARD VcsRevisionAlgorithm algorithm() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const uint8_t> digest() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
+  bool operator==(const VcsRevision& other) const noexcept;
 
 private:
   VcsRevision(VcsRevisionAlgorithm algorithm, zc::Array<uint8_t>&& digest) noexcept;
@@ -128,6 +131,7 @@ public:
   ZC_NODISCARD const CanonicalUrl& indexUrl() const noexcept;
   ZC_NODISCARD const Sha256Digest& trustDomain() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
+  bool operator==(const RegistryIdentity& other) const noexcept = default;
 
 private:
   RegistryIdentity(CanonicalUrl&& indexUrl, const Sha256Digest& trustDomain) noexcept;
@@ -181,6 +185,7 @@ public:
   /// \pre `kind() == PackageSourceKind::LocalPath`.
   ZC_NODISCARD const CanonicalWorkspaceRelativePath& localPath() const;
   void encode(CanonicalEncoder& encoder) const;
+  bool operator==(const CanonicalPackageSource& other) const noexcept;
 
 private:
   explicit CanonicalPackageSource(RegistryPackageSource&& value) noexcept;
@@ -242,6 +247,7 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const FeatureName> features() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
+  bool operator==(const PackageKey& other) const noexcept;
 
 private:
   PackageKey(CanonicalPackageSource&& source, PackageName&& name, ResolvedVersion&& version,

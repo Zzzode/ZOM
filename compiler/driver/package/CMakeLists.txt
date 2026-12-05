@@ -1,10 +1,14 @@
+add_library(driver_package_request STATIC
+  canonical-package-compilation-request.cc
+  source-tree-record.cc)
+target_link_libraries(driver_package_request PUBLIC identity target_registry)
+
 add_library(
   driver_package STATIC
   ${CMAKE_CURRENT_SOURCE_DIR}/../graph/crate-graph.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/archive-reader.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build-script-plan.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build-script-runtime.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/canonical-package-compilation-request.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/dependency-manifest.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/feature-resolver.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/lockfile.cc
@@ -34,7 +38,7 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/zstd-decoder.cc)
 target_link_libraries(
   driver_package
-  PUBLIC diagnostics target_registry
+  PUBLIC diagnostics driver_package_request target_registry
   PRIVATE zom_vendor_archive
           zom_vendor_sodium
           zom_vendor_tomlplusplus

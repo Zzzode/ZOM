@@ -178,29 +178,16 @@ void expectDigest(zc::ArrayPtr<const uint8_t> bytes, zc::StringPtr expected) {
 
 }  // namespace
 
-ZC_TEST("CrateKey encodes its canonical bytes at most once per key object") {
+ZC_TEST("CrateKey compares canonical fields across independent values") {
   auto key = crate("a"_zc);
-  const auto first = key.encodedBytes();
-  const auto second = key.encodedBytes();
-  // The cache answers a repeat request with the same buffer.
-  ZC_EXPECT(first.begin() == second.begin());
-  ZC_EXPECT(first == second);
-
-  // An owning copy carries the same bytes without aliasing the cache.
-  auto copy = key.encode();
-  ZC_EXPECT(copy.asPtr() == first);
-  if (copy.size() != 0) {
-    copy[0] = static_cast<uint8_t>(copy[0] ^ 0xFFU);
-    ZC_EXPECT(key.encodedBytes()[0] != copy[0]);
-    ZC_EXPECT(key.encodedBytes() == first);
-  }
-
-  // A clone is a different key object at its own revision: it re-encodes and
-  // reproduces the same canonical bytes, never a stale cache entry.
-  auto clone = key.clone();
-  const auto cloned = clone.encodedBytes();
-  ZC_EXPECT(cloned == first);
-  ZC_EXPECT(cloned.begin() != first.begin());
+  const auto bytes = key.encode();
+  CanonicalDecoder decoder(bytes);
+  const auto decoded = CrateKey::decodeCanonical(decoder);
+  ZC_REQUIRE(decoded != zc::none);
+  ZC_EXPECT(decoder.finished());
+  ZC_EXPECT(key == ZC_REQUIRE_NONNULL(decoded));
+  ZC_EXPECT(key == key.clone());
+  ZC_EXPECT(key != crate("b"_zc));
 }
 
 ZC_TEST("CrateKey passes the fixed composite codec vector") {
