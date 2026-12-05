@@ -2,7 +2,8 @@
 
 
 // CHECK-LITERAL: Error [ZOM2076]: Unexpected token expected
-// CHECK-LITERAL:   --> conformance/raises_comma_reject_neg_02.zom:1:27
+// CHECK-LITERAL:   --> conformance/raises_comma_reject_neg_02.zom:1:26
 // CHECK-LITERAL:   |
 // CHECK-LITERAL: 1 | fn bad() -> void raises A, B, C;
-// CHECK-LITERAL:   |                           ^
+// CHECK-LITERAL:   |                          ^
+// CHECK-LITERAL: 1 error generated.

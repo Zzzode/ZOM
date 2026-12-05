@@ -126,7 +126,7 @@ jobs:
           - os: macos-latest
             test_jobs: 3
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    timeout-minutes: 45
     env:
       CC: clang
       CXX: clang++
@@ -171,7 +171,7 @@ jobs:
 
   check-linux-sandbox-integration:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 20
     env:
       CC: clang
       CXX: clang++
@@ -206,7 +206,7 @@ jobs:
 
   generate-coverage:
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    timeout-minutes: 60
     env:
       CC: clang
       CXX: clang++

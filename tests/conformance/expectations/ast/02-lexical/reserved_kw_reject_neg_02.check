@@ -1,13 +1,13 @@
 // RUN: ! %zomc compile --dump-ast %corpus/02-lexical/reserved_kw_reject_neg_02.zom 2>&1 | %FileCheck %s
 
 
-// CHECK-LITERAL: Error [ZOM2076]: Unexpected token expected
-// CHECK-LITERAL:   --> conformance/reserved_kw_reject_neg_02.zom:1:5
-// CHECK-LITERAL:   |
-// CHECK-LITERAL: 1 | mod foo;
-// CHECK-LITERAL:   |     ^
 // CHECK-LITERAL: Error [ZOM2056]: Expression expected
 // CHECK-LITERAL:   --> conformance/reserved_kw_reject_neg_02.zom:1:1
 // CHECK-LITERAL:   |
 // CHECK-LITERAL: 1 | mod foo;
 // CHECK-LITERAL:   | ^
+// CHECK-LITERAL: Error [ZOM2076]: Unexpected token expected
+// CHECK-LITERAL:   --> conformance/reserved_kw_reject_neg_02.zom:1:5
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 1 | mod foo;
+// CHECK-LITERAL:   |     ^

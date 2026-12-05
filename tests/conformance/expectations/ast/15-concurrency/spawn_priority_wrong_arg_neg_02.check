@@ -1,13 +1,14 @@
 // RUN: ! %zomc compile --dump-ast %corpus/15-concurrency/spawn_priority_wrong_arg_neg_02.zom 2>&1 | %FileCheck %s
 
 
-// CHECK-LITERAL: Error [ZOM2076]: Unexpected token expected
-// CHECK-LITERAL:   --> conformance/spawn_priority_wrong_arg_neg_02.zom:2:28
-// CHECK-LITERAL:   |
-// CHECK-LITERAL: 2 |     let t = spawn priority(urgent) do_work();
-// CHECK-LITERAL:   |                            ^
 // CHECK-LITERAL: Error [ZOM2056]: Expression expected
 // CHECK-LITERAL:   --> conformance/spawn_priority_wrong_arg_neg_02.zom:2:13
 // CHECK-LITERAL:   |
 // CHECK-LITERAL: 2 |     let t = spawn priority(urgent) do_work();
 // CHECK-LITERAL:   |             ^
+// CHECK-LITERAL: Error [ZOM2076]: Unexpected token expected
+// CHECK-LITERAL:   --> conformance/spawn_priority_wrong_arg_neg_02.zom:2:28
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 2 |     let t = spawn priority(urgent) do_work();
+// CHECK-LITERAL:   |                            ^
+// CHECK-LITERAL: 2 errors generated.

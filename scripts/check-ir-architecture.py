@@ -61,6 +61,7 @@ BACKEND_PIPELINE = SESSION_SOURCE.with_name("backend-pipeline.cc")
 CLI_SOURCE = Path("utils/zomc/zomc.cc")
 ZOMC_CMAKE = Path("utils/zomc/CMakeLists.txt")
 RUNTIME_CMAKE = Path("runtime/CMakeLists.txt")
+RUNTIME_ARCHIVE_INSTALL = 'install(FILES "$<TARGET_FILE:runtime>" DESTINATION "${runtime_install_dir}")'
 RUNTIME_ENTRY = Path("runtime/entry-linux.S")
 DARWIN_RUNTIME_ENTRY = Path("runtime/entry-darwin.c")
 TESTS_CMAKE = Path("tests/CMakeLists.txt")
@@ -305,8 +306,13 @@ def check_executable_publication_contract(files: dict[Path, str], errors: list[s
         if marker in cli_cmake:
             errors.append(f"{ZOMC_CMAKE}: absolute runtime or linker build path {marker}")
     runtime_cmake = files.get(RUNTIME_CMAKE, "")
-    for marker in ("add_library(runtime STATIC", "entry-linux.S", "entry-darwin.c",
-                   "install(TARGETS runtime ARCHIVE", "install(FILES"):
+    for marker in (
+        "add_library(runtime STATIC",
+        "entry-linux.S",
+        "entry-darwin.c",
+        RUNTIME_ARCHIVE_INSTALL,
+        'install(FILES "${runtime_entry_object}" DESTINATION "${runtime_install_dir}")',
+    ):
         if marker not in runtime_cmake:
             errors.append(f"{RUNTIME_CMAKE}: missing runtime asset marker {marker}")
     if "target_link_libraries(runtime" in runtime_cmake:
@@ -789,6 +795,12 @@ def run_self_test() -> int:
         baseline,
         "runtime entry object unwired",
         lambda files: remove_once(files, RUNTIME_CMAKE, "entry-linux.S"),
+        "missing runtime asset marker",
+    )
+    failures += expect_rejection(
+        baseline,
+        "byte-preserving runtime archive install removed",
+        lambda files: remove_once(files, RUNTIME_CMAKE, RUNTIME_ARCHIVE_INSTALL),
         "missing runtime asset marker",
     )
     failures += expect_rejection(

@@ -6,13 +6,13 @@
 // CHECK-LITERAL:   |
 // CHECK-LITERAL: 1 | let value = 1.0e2e3;
 // CHECK-LITERAL:   |                  ^~
-// CHECK-LITERAL: Error [ZOM2076]: Unexpected token expected
-// CHECK-LITERAL:   --> conformance/decimal_duplicate_exponent_neg_01.zom:1:18
-// CHECK-LITERAL:   |
-// CHECK-LITERAL: 1 | let value = 1.0e2e3;
-// CHECK-LITERAL:   |                  ^
 // CHECK-LITERAL: Error [ZOM2056]: Expression expected
 // CHECK-LITERAL:   --> conformance/decimal_duplicate_exponent_neg_01.zom:1:13
 // CHECK-LITERAL:   |
 // CHECK-LITERAL: 1 | let value = 1.0e2e3;
 // CHECK-LITERAL:   |             ^
+// CHECK-LITERAL: Error [ZOM2076]: Unexpected token expected
+// CHECK-LITERAL:   --> conformance/decimal_duplicate_exponent_neg_01.zom:1:18
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 1 | let value = 1.0e2e3;
+// CHECK-LITERAL:   |                  ^

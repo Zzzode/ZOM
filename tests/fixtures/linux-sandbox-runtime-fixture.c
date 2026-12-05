@@ -41,34 +41,40 @@ enum {
 #if defined(__x86_64__)
 enum { kRead = 0, kWrite = 1, kClose = 3, kExitGroup = 231, kSeccomp = 317, kOpenAt2 = 437 };
 
-static inline long rawSyscall3(long number, long first, long second, long third) {
+static inline long rawSyscall4(long number, long first, long second, long third, long fourth) {
   register long result __asm__("rax") = number;
   register long argument1 __asm__("rdi") = first;
   register long argument2 __asm__("rsi") = second;
   register long argument3 __asm__("rdx") = third;
+  register long argument4 __asm__("r10") = fourth;
   __asm__ volatile("syscall"
                    : "+r"(result)
-                   : "r"(argument1), "r"(argument2), "r"(argument3)
+                   : "r"(argument1), "r"(argument2), "r"(argument3), "r"(argument4)
                    : "rcx", "r11", "memory");
   return result;
 }
 #elif defined(__aarch64__)
 enum { kClose = 57, kRead = 63, kWrite = 64, kExitGroup = 94, kSeccomp = 277, kOpenAt2 = 437 };
 
-static inline long rawSyscall3(long number, long first, long second, long third) {
+static inline long rawSyscall4(long number, long first, long second, long third, long fourth) {
   register long argument0 __asm__("x0") = first;
   register long argument1 __asm__("x1") = second;
   register long argument2 __asm__("x2") = third;
+  register long argument3 __asm__("x3") = fourth;
   register long syscallNumber __asm__("x8") = number;
   __asm__ volatile("svc 0"
                    : "+r"(argument0)
-                   : "r"(argument1), "r"(argument2), "r"(syscallNumber)
+                   : "r"(argument1), "r"(argument2), "r"(argument3), "r"(syscallNumber)
                    : "memory");
   return argument0;
 }
 #else
 #error The Linux sandbox fixture supports only x86-64 and AArch64.
 #endif
+
+static inline long rawSyscall3(long number, long first, long second, long third) {
+  return rawSyscall4(number, first, second, third, 0);
+}
 
 struct BpfInstruction {
   u16 code;
@@ -133,7 +139,7 @@ static long openDeclared(long rootDescriptor, const char* path, u64 flags, u64 m
       mode,
       kResolveBeneath | kResolveNoMagicLinks | kResolveNoSymlinks,
   };
-  return rawSyscall3(kOpenAt2, rootDescriptor, (long)path, (long)&how);
+  return rawSyscall4(kOpenAt2, rootDescriptor, (long)path, (long)&how, sizeof(how));
 }
 
 static void writeAll(long descriptor, const u8* bytes, u64 size, long status) {
@@ -146,6 +152,10 @@ static void writeAll(long descriptor, const u8* bytes, u64 size, long status) {
   }
 }
 
+#if defined(__x86_64__)
+// Linux enters _start with a 16-byte aligned stack and no return address.
+__attribute__((force_align_arg_pointer))
+#endif
 void _start(void) {
   if (runtimeFilterPatch.instructionCount == 0 ||
       runtimeFilterPatch.instructionCount > kRuntimeFilterCapacity) {

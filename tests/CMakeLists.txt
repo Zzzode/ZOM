@@ -1146,6 +1146,13 @@ add_test(
 set_tests_properties(
   core-library-install-consumer
   PROPERTIES LABELS "integration;core;install" RUN_SERIAL TRUE TIMEOUT 120)
+if(ZOM_ENABLE_COVERAGE)
+  # Collect each subprocess profile outside its artifact-free working directory.
+  set_tests_properties(
+    core-library-install-consumer PROPERTIES
+      ENVIRONMENT
+        "LLVM_PROFILE_FILE=${CMAKE_BINARY_DIR}/coverage/core-library-install-consumer-%m-%p.profraw;ZC_CLEAN_SHUTDOWN=1")
+endif()
 
 # RFC 0016 -- LLVM discovery-gate configure fixtures. Drives the real gate
 # module (cmake/utils/llvm.cmake) through an isolated harness for the positive

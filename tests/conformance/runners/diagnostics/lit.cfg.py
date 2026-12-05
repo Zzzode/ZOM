@@ -16,7 +16,7 @@ import lit.formats
 import lit.util
 
 config.name = "ZOM-Diagnostics-Conformance"
-config.test_format = lit.formats.ShTest(True)
+config.test_format = lit.formats.ShTest()
 config.suffixes = [".check"]
 
 runner_root = os.path.dirname(__file__)
@@ -90,10 +90,10 @@ if os.environ.get("ZOM_ENABLE_COVERAGE"):
         if pattern == "%zomc":
             config.substitutions[i] = (
                 "%zomc",
-                f"LLVM_PROFILE_FILE={profile_path} ZC_CLEAN_SHUTDOWN=1 {zomc_command}",
+                f"env LLVM_PROFILE_FILE={profile_path} ZC_CLEAN_SHUTDOWN=1 {zomc_command}",
             )
             break
     lit_config.note(f"Coverage enabled: LLVM_PROFILE_FILE={profile_path}")
 
-lit_config.maxIndividualTestTime = 20
+config.maxIndividualTestTime = 20
 lit_config.parallelism_group = "zomlang-diagnostics"

@@ -1,13 +1,14 @@
 // RUN: ! %zomc compile --dump-ast %corpus/07-patterns/is_pat_missing_type_neg_07.zom 2>&1 | %FileCheck %s
 
 
+// CHECK-LITERAL: Error [ZOM2025]: Expected 'pattern'
+// CHECK-LITERAL:   --> conformance/is_pat_missing_type_neg_07.zom:2:10
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 2 |     when is => { print("nothing"); }
+// CHECK-LITERAL:   |          ^
 // CHECK-LITERAL: Error [ZOM2072]: Type expected
 // CHECK-LITERAL:   --> conformance/is_pat_missing_type_neg_07.zom:2:13
 // CHECK-LITERAL:   |
 // CHECK-LITERAL: 2 |     when is => { print("nothing"); }
 // CHECK-LITERAL:   |             ^
-// CHECK-LITERAL: Fatal [ZOM2082]: Internal parser invariant violated: Required NodeId field pattern is empty on MatchArmStmt
-// CHECK-LITERAL:   --> conformance/is_pat_missing_type_neg_07.zom:1:1
-// CHECK-LITERAL:   |
-// CHECK-LITERAL: 1 | match (v) {
-// CHECK-LITERAL:   | ^
+// CHECK-LITERAL: 2 errors generated.

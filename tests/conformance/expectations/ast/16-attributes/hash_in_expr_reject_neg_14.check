@@ -1,6 +1,11 @@
 // RUN: ! %zomc compile --dump-ast %corpus/16-attributes/hash_in_expr_reject_neg_14.zom 2>&1 | %FileCheck %s
 
 
+// CHECK-LITERAL: Error [ZOM2056]: Expression expected
+// CHECK-LITERAL:   --> conformance/hash_in_expr_reject_neg_14.zom:2:11
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 2 |   let x = # 5;
+// CHECK-LITERAL:   |           ^
 // CHECK-LITERAL: Error [ZOM2057]: Stray '#' with no attribute following; expected '[' after '#' to start an attribute.
 // CHECK-LITERAL:   --> conformance/hash_in_expr_reject_neg_14.zom:2:11
 // CHECK-LITERAL:   |
@@ -11,8 +16,4 @@
 // CHECK-LITERAL:   |
 // CHECK-LITERAL: 2 |   let x = # 5;
 // CHECK-LITERAL:   |           ^
-// CHECK-LITERAL: Error [ZOM2056]: Expression expected
-// CHECK-LITERAL:   --> conformance/hash_in_expr_reject_neg_14.zom:2:11
-// CHECK-LITERAL:   |
-// CHECK-LITERAL: 2 |   let x = # 5;
-// CHECK-LITERAL:   |           ^
+// CHECK-LITERAL: 2 errors generated.

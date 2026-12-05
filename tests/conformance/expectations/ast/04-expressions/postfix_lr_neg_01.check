@@ -1,13 +1,13 @@
 // RUN: ! %zomc compile --dump-ast %corpus/04-expressions/postfix_lr_neg_01.zom 2>&1 | %FileCheck %s
 
 
-// CHECK-LITERAL: Error [ZOM2076]: Unexpected token expected
-// CHECK-LITERAL:   --> conformance/postfix_lr_neg_01.zom:2:4
-// CHECK-LITERAL:   |
-// CHECK-LITERAL: 2 |   5++;
-// CHECK-LITERAL:   |    ^
 // CHECK-LITERAL: Error [ZOM2056]: Expression expected
 // CHECK-LITERAL:   --> conformance/postfix_lr_neg_01.zom:2:3
 // CHECK-LITERAL:   |
 // CHECK-LITERAL: 2 |   5++;
 // CHECK-LITERAL:   |   ^
+// CHECK-LITERAL: Error [ZOM2076]: Unexpected token expected
+// CHECK-LITERAL:   --> conformance/postfix_lr_neg_01.zom:2:4
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 2 |   5++;
+// CHECK-LITERAL:   |    ^

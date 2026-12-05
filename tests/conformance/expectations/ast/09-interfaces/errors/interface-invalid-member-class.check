@@ -1,6 +1,11 @@
 // RUN: ! %zomc compile --dump-ast %corpus/09-interfaces/errors/interface-invalid-member-class.zom 2>&1 | %FileCheck %s
 
 
+// CHECK-LITERAL: Error [ZOM2052]: Property or signature expected
+// CHECK-LITERAL:   --> conformance/interface-invalid-member-class.zom:2:3
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 2 |   class C {}
+// CHECK-LITERAL:   |   ^
 // CHECK-LITERAL: Error [ZOM2076]: Unexpected token expected
 // CHECK-LITERAL:   --> conformance/interface-invalid-member-class.zom:2:3
 // CHECK-LITERAL:   |
@@ -11,8 +16,4 @@
 // CHECK-LITERAL:   |
 // CHECK-LITERAL: 2 |   class C {}
 // CHECK-LITERAL:   |   ^
-// CHECK-LITERAL: Error [ZOM2052]: Property or signature expected
-// CHECK-LITERAL:   --> conformance/interface-invalid-member-class.zom:2:3
-// CHECK-LITERAL:   |
-// CHECK-LITERAL: 2 |   class C {}
-// CHECK-LITERAL:   |   ^
+// CHECK-LITERAL: 3 errors generated.

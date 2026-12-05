@@ -1,8 +1,9 @@
 // RUN: ! %zomc compile --dump-ast %corpus/07-patterns/struct_pat_missing_brace_neg_05.zom 2>&1 | %FileCheck %s
 
 
-// CHECK-LITERAL: Fatal [ZOM2082]: Internal parser invariant violated: Required NodeId field pattern is empty on MatchArmStmt
-// CHECK-LITERAL:   --> conformance/struct_pat_missing_brace_neg_05.zom:1:1
+// CHECK-LITERAL: Error [ZOM2025]: Expected 'pattern'
+// CHECK-LITERAL:   --> conformance/struct_pat_missing_brace_neg_05.zom:3:10
 // CHECK-LITERAL:   |
-// CHECK-LITERAL: 1 | struct S { x: i32, y: i32 }
-// CHECK-LITERAL:   | ^
+// CHECK-LITERAL: 3 |     when S x: a => { print(a); }
+// CHECK-LITERAL:   |          ^
+// CHECK-LITERAL: 1 error generated.

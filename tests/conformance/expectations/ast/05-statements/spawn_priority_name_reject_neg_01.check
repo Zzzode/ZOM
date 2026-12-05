@@ -1,13 +1,13 @@
 // RUN: ! %zomc compile --dump-ast %corpus/05-statements/spawn_priority_name_reject_neg_01.zom 2>&1 | %FileCheck %s
 
 
-// CHECK-LITERAL: Error [ZOM2025]: Expected '('
-// CHECK-LITERAL:   --> conformance/spawn_priority_name_reject_neg_01.zom:2:20
-// CHECK-LITERAL:   |
-// CHECK-LITERAL: 2 |     spawn priority {};
-// CHECK-LITERAL:   |                    ^
 // CHECK-LITERAL: Error [ZOM2056]: Expression expected
 // CHECK-LITERAL:   --> conformance/spawn_priority_name_reject_neg_01.zom:2:5
 // CHECK-LITERAL:   |
 // CHECK-LITERAL: 2 |     spawn priority {};
 // CHECK-LITERAL:   |     ^
+// CHECK-LITERAL: Error [ZOM2025]: Expected '('
+// CHECK-LITERAL:   --> conformance/spawn_priority_name_reject_neg_01.zom:2:20
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 2 |     spawn priority {};
+// CHECK-LITERAL:   |                    ^

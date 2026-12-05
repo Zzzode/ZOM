@@ -15,9 +15,7 @@
 // RFC 0043 O5/KR5.4 slice: prove the host-execution compatibility comparison is
 // a pure, total decision over the five RFC 0043 host dimensions (operating
 // system, CPU architecture, object format, pointer width, and required ABI
-// capabilities). It spawns no process, reads no filesystem, and never falls back
-// to emulation; it is the gate `zomc run` applies before the (still blocked)
-// process spawn.
+// capabilities). `zomc run` applies the decision before spawning the executable.
 
 #include "compiler/ir/target/host-execution-profile.h"
 
@@ -132,12 +130,30 @@ ZC_TEST("Host execution profile factory rejects malformed input") {
                                        twoCapabilities("sysv"_zc, "sysv"_zc)) == zc::none);
 }
 
-// G2 fix: the artifact profile must come from the artifact's own inspection
-// facts and target triple, not the running host, so a genuine cross-target
-// artifact is rejected. On this x86-64 Linux host, an AArch64 artifact (an
-// aarch64 triple with an AArch64 inspection machine) is a real CpuArchitecture
-// mismatch against the current host. Before the fix, both profiles were built
-// from the host, so this comparison was tautologically compatible.
+ZC_TEST("Current host profile describes the test process") {
+  auto host = currentHostExecutionProfile();
+#if (defined(__linux__) || defined(__APPLE__)) && \
+    (defined(__x86_64__) || defined(__aarch64__) || defined(__arm64__))
+  const auto& current = ZC_REQUIRE_NONNULL(host);
+#if defined(__linux__)
+  ZC_EXPECT(current.operatingSystem() == "linux"_zc);
+  ZC_EXPECT(current.objectFormat() == ObjectFormat::Elf);
+#else
+  ZC_EXPECT(current.operatingSystem() == "darwin"_zc);
+  ZC_EXPECT(current.objectFormat() == ObjectFormat::MachO);
+#endif
+#if defined(__x86_64__)
+  ZC_EXPECT(current.cpuArchitecture() == "x86_64"_zc);
+#else
+  ZC_EXPECT(current.cpuArchitecture() == "aarch64"_zc);
+#endif
+  ZC_EXPECT(current.pointerWidthBits() == sizeof(void*) * 8);
+#else
+  ZC_EXPECT(host == zc::none);
+#endif
+}
+
+// The artifact profile uses the inspected object and the declared target triple.
 ExecutableInspectionProfile inspectionOf(ObjectFormat format, ExecutableMachine machine,
                                          uint32_t pointerWidth) {
   auto value = ExecutableInspectionProfile::make(format, machine, pointerWidth,
@@ -151,25 +167,17 @@ ZC_TEST("Artifact profile from an aarch64 triple mismatches an x86-64 host") {
       "aarch64-unknown-linux-gnu"_zc,
       inspectionOf(ObjectFormat::Elf, ExecutableMachine::AArch64, 64));
   ZC_REQUIRE(artifact != zc::none);
-  auto host = currentHostExecutionProfile();
-  ZC_REQUIRE(host != zc::none);
-  auto result =
-      runCompatibility(ZC_REQUIRE_NONNULL(zc::mv(artifact)), ZC_REQUIRE_NONNULL(zc::mv(host)));
+  auto result = runCompatibility(ZC_REQUIRE_NONNULL(zc::mv(artifact)), linuxHost());
   ZC_REQUIRE(!result.isCompatible());
   ZC_EXPECT(result.reason() == HostMismatchReason::CpuArchitecture);
 }
 
-// A same-target artifact (x86-64 triple + x86-64 inspection machine) is
-// compatible with the x86-64 Linux host that produced it.
 ZC_TEST("Artifact profile from an x86-64 triple matches the x86-64 host") {
   auto artifact = artifactExecutionProfileFromInspection(
       "x86_64-unknown-linux-gnu"_zc,
       inspectionOf(ObjectFormat::Elf, ExecutableMachine::X86_64, 64));
   ZC_REQUIRE(artifact != zc::none);
-  auto host = currentHostExecutionProfile();
-  ZC_REQUIRE(host != zc::none);
-  ZC_EXPECT(runCompatibility(ZC_REQUIRE_NONNULL(zc::mv(artifact)), ZC_REQUIRE_NONNULL(zc::mv(host)))
-                .isCompatible());
+  ZC_EXPECT(runCompatibility(ZC_REQUIRE_NONNULL(zc::mv(artifact)), linuxHost()).isCompatible());
 }
 
 // The artifact profile factory fails closed on a malformed triple, an
@@ -202,9 +210,8 @@ ZC_TEST("Artifact profile from inspection fails closed on malformed or inconsist
             zc::none);
 }
 
-// The spec-based factory builds the pre-build gate profile from the intended
-// target, before any artifact exists. On this x86-64 Linux host, an AArch64
-// target spec is a real CpuArchitecture mismatch.
+// The spec-based factory builds the profile from the intended target before
+// any artifact exists.
 CanonicalTargetSpec targetSpec(zc::StringPtr triple, ObjectFormat format) {
   zc::Vector<CanonicalTargetFeature> features;
   auto value = CanonicalTargetSpec::from(triple, "e-m:e-i64:64"_zc, "generic"_zc, zc::mv(features),
@@ -217,37 +224,23 @@ ZC_TEST("Artifact profile from an aarch64 target spec mismatches an x86-64 host"
   auto artifact = artifactExecutionProfileFromTargetSpec(
       targetSpec("aarch64-unknown-linux-gnu"_zc, ObjectFormat::Elf));
   ZC_REQUIRE(artifact != zc::none);
-  auto host = currentHostExecutionProfile();
-  ZC_REQUIRE(host != zc::none);
-  auto result =
-      runCompatibility(ZC_REQUIRE_NONNULL(zc::mv(artifact)), ZC_REQUIRE_NONNULL(zc::mv(host)));
+  auto result = runCompatibility(ZC_REQUIRE_NONNULL(zc::mv(artifact)), linuxHost());
   ZC_REQUIRE(!result.isCompatible());
   ZC_EXPECT(result.reason() == HostMismatchReason::CpuArchitecture);
 }
 
-// A same-target spec (x86-64 triple + ELF) is compatible with the x86-64 Linux
-// host that produced it.
 ZC_TEST("Artifact profile from an x86-64 target spec matches the x86-64 host") {
   auto artifact = artifactExecutionProfileFromTargetSpec(
       targetSpec("x86_64-unknown-linux-gnu"_zc, ObjectFormat::Elf));
   ZC_REQUIRE(artifact != zc::none);
-  auto host = currentHostExecutionProfile();
-  ZC_REQUIRE(host != zc::none);
-  ZC_EXPECT(runCompatibility(ZC_REQUIRE_NONNULL(zc::mv(artifact)), ZC_REQUIRE_NONNULL(zc::mv(host)))
-                .isCompatible());
+  ZC_EXPECT(runCompatibility(ZC_REQUIRE_NONNULL(zc::mv(artifact)), linuxHost()).isCompatible());
 }
 
-// The spec-based profile carries the object format from the target spec, not
-// from the host: a linux/x86-64 spec with MachO is an ObjectFormatKind
-// mismatch against the ELF host.
 ZC_TEST("Artifact profile from a MachO target spec mismatches the host object format") {
   auto artifact = artifactExecutionProfileFromTargetSpec(
       targetSpec("x86_64-unknown-linux-gnu"_zc, ObjectFormat::MachO));
   ZC_REQUIRE(artifact != zc::none);
-  auto host = currentHostExecutionProfile();
-  ZC_REQUIRE(host != zc::none);
-  auto result =
-      runCompatibility(ZC_REQUIRE_NONNULL(zc::mv(artifact)), ZC_REQUIRE_NONNULL(zc::mv(host)));
+  auto result = runCompatibility(ZC_REQUIRE_NONNULL(zc::mv(artifact)), linuxHost());
   ZC_REQUIRE(!result.isCompatible());
   ZC_EXPECT(result.reason() == HostMismatchReason::ObjectFormatKind);
 }

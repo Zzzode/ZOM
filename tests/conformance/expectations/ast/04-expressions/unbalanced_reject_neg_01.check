@@ -1,11 +1,6 @@
 // RUN: ! %zomc compile --dump-ast %corpus/04-expressions/unbalanced_reject_neg_01.zom 2>&1 | %FileCheck %s
 
 
-// CHECK-LITERAL: Error [ZOM2012]: Missing semicolon before '<token>'
-// CHECK-LITERAL:   --> conformance/unbalanced_reject_neg_01.zom:2:1
-// CHECK-LITERAL:   |
-// CHECK-LITERAL: 2 |
-// CHECK-LITERAL:   | ^
 // CHECK-LITERAL: Error [ZOM2025]: Expected ')'
 // CHECK-LITERAL:   --> conformance/unbalanced_reject_neg_01.zom:1:9
 // CHECK-LITERAL:   |
@@ -16,3 +11,8 @@
 // CHECK-LITERAL:   |
 // CHECK-LITERAL: 1 | let x = (a + b;
 // CHECK-LITERAL:   |         ^
+// CHECK-LITERAL: Error [ZOM2012]: Missing semicolon before '<token>'
+// CHECK-LITERAL:   --> conformance/unbalanced_reject_neg_01.zom:2:1
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 2 |
+// CHECK-LITERAL:   | ^

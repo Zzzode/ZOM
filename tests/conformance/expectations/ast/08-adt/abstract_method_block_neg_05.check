@@ -2,7 +2,8 @@
 
 
 // CHECK-LITERAL: Error [ZOM2076]: Unexpected token expected
-// CHECK-LITERAL:   --> conformance/abstract_method_block_neg_05.zom:2:31
+// CHECK-LITERAL:   --> conformance/abstract_method_block_neg_05.zom:2:30
 // CHECK-LITERAL:   |
 // CHECK-LITERAL: 2 |     abstract fn foo() -> i32 { return 0; }
-// CHECK-LITERAL:   |                               ^
+// CHECK-LITERAL:   |                              ^
+// CHECK-LITERAL: 1 error generated.

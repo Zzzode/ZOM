@@ -45,4 +45,6 @@ if(TARGET zom-runtime-entry)
 
   install(FILES "${runtime_entry_object}" DESTINATION "${runtime_install_dir}")
 endif()
-install(TARGETS runtime ARCHIVE DESTINATION "${runtime_install_dir}")
+
+# Copy the built archive byte for byte. A CMake archive install reindexes it on macOS.
+install(FILES "$<TARGET_FILE:runtime>" DESTINATION "${runtime_install_dir}")

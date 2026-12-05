@@ -1,13 +1,14 @@
 // RUN: ! %zomc compile --dump-ast %corpus/20-ffi/unsafe_on_non_function_neg_03.zom 2>&1 | %FileCheck %s
 
 
-// CHECK-LITERAL: Error [ZOM2076]: Unexpected token expected
-// CHECK-LITERAL:   --> conformance/unsafe_on_non_function_neg_03.zom:1:16
-// CHECK-LITERAL:   |
-// CHECK-LITERAL: 1 | let x = unsafe 42;
-// CHECK-LITERAL:   |                ^
 // CHECK-LITERAL: Error [ZOM2056]: Expression expected
 // CHECK-LITERAL:   --> conformance/unsafe_on_non_function_neg_03.zom:1:9
 // CHECK-LITERAL:   |
 // CHECK-LITERAL: 1 | let x = unsafe 42;
 // CHECK-LITERAL:   |         ^
+// CHECK-LITERAL: Error [ZOM2076]: Unexpected token expected
+// CHECK-LITERAL:   --> conformance/unsafe_on_non_function_neg_03.zom:1:16
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 1 | let x = unsafe 42;
+// CHECK-LITERAL:   |                ^
+// CHECK-LITERAL: 2 errors generated.
