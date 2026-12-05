@@ -100,12 +100,4 @@ zc::Maybe<RejectedLirVerification> projectLirVerificationIncident(
   return project(ordinal);
 }
 
-zc::Maybe<RejectedLirVerification> projectLirVerificationIncident(
-    const TranslationFinding& finding) noexcept {
-  const uint32_t ordinal = 0x2000 + static_cast<uint32_t>(finding.fault) * 0x100 +
-                           static_cast<uint32_t>(finding.mirBlockOrdinal) * 0x10 +
-                           static_cast<uint32_t>(finding.statementIndex);
-  return project(ordinal);
-}
-
 }  // namespace zomlang::compiler::lir

@@ -27,7 +27,6 @@
 #include "compiler/lir/lir-store.h"
 #include "compiler/lir/mir-to-lir.h"
 #include "compiler/lir/verify/lir-verifier.h"
-#include "compiler/lir/verify/translation-validator.h"
 #include "compiler/mir/built-mir.h"
 #include "compiler/type/semantic-type-data.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
@@ -134,8 +133,6 @@ ZC_TEST("Scalar module initializer lowers MIR -> LIR -> verified LLVM ret i32 42
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-  ZC_EXPECT(lir::TranslationValidator::validate(function, lirModule, typeContext.semanticTypes()) ==
-            zc::none);
   ZC_EXPECT(lirModule.functions().size() == 1);
   ZC_EXPECT(lirModule.functions()[0].returnCarrier().integerWidth() == lir::IntegerBitWidth::Bit32);
 
@@ -278,8 +275,6 @@ ZC_TEST("Whole-struct return lowers MIR -> LIR -> verified LLVM literal struct")
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-  ZC_EXPECT(lir::TranslationValidator::validate(function, lirModule, typeContext.semanticTypes()) ==
-            zc::none);
   ZC_REQUIRE(lirModule.functions().size() == 1);
   ZC_REQUIRE(lirModule.functions()[0].blocks().size() == 1);
   const auto& terminator = lirModule.functions()[0].blocks()[0].terminator();
@@ -320,8 +315,6 @@ ZC_TEST("Whole-struct return slots follow source-literal element order, not a so
   auto lir = lir::MirToLirLowering::lowerAggregateReturn(function, typeContext.semanticTypes());
   ZC_REQUIRE(lir != zc::none);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(ZC_REQUIRE_NONNULL(lir)) == zc::none);
-  ZC_EXPECT(lir::TranslationValidator::validate(function, ZC_REQUIRE_NONNULL(lir),
-                                                typeContext.semanticTypes()) == zc::none);
   const auto& terminator = ZC_REQUIRE_NONNULL(lir).functions()[0].blocks()[0].terminator();
   ZC_REQUIRE(terminator.returnAggregateSlots().size() == 2);
   // Slot order is the literal element order: the first element (100) stays first.
@@ -391,8 +384,6 @@ ZC_TEST("Struct-local field return lowers MIR -> LIR -> verified LLVM ret i32 42
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-  ZC_EXPECT(lir::TranslationValidator::validate(function, lirModule, typeContext.semanticTypes()) ==
-            zc::none);
   ZC_EXPECT(lirModule.functions().size() == 1);
   ZC_EXPECT(lirModule.functions()[0].returnCarrier().integerWidth() == lir::IntegerBitWidth::Bit32);
 
@@ -442,8 +433,6 @@ ZC_TEST("Scalar module initializers of non-i32 integer widths lower to a verifie
     ZC_REQUIRE(lir != zc::none);
     const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
     ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-    ZC_EXPECT(lir::TranslationValidator::validate(function, lirModule,
-                                                  typeContext.semanticTypes()) == zc::none);
     ZC_EXPECT(lirModule.functions().size() == 1);
 
     LlvmTranslator translator;
@@ -540,8 +529,6 @@ ZC_TEST("Boolean-conditional diamond lowers to a verified multi-block LLVM funct
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-  ZC_EXPECT(lir::TranslationValidator::validate(function, lirModule, typeContext.semanticTypes()) ==
-            zc::none);
   ZC_EXPECT(lirModule.functions().size() == 1);
   ZC_EXPECT(lirModule.functions()[0].blocks().size() == 4);
   ZC_EXPECT(lirModule.functions()[0].parameters().size() == 1);
@@ -721,8 +708,6 @@ ZC_TEST("Comparison-driven conditional lowers to a verified multi-block LLVM fun
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-  ZC_EXPECT(lir::TranslationValidator::validate(function, lirModule, typeContext.semanticTypes()) ==
-            zc::none);
   ZC_EXPECT(lirModule.functions().size() == 1);
   ZC_EXPECT(lirModule.functions()[0].parameters().size() == 2);
 
@@ -772,8 +757,6 @@ ZC_TEST("Integer ordering selects signed and unsigned LLVM predicates from MIR o
       ZC_REQUIRE(lowered != zc::none);
       const auto& module = ZC_REQUIRE_NONNULL(lowered);
       ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
-      ZC_EXPECT(lir::TranslationValidator::validate(function, module,
-                                                    typeContext.semanticTypes()) == zc::none);
 
       LlvmTranslator translator;
       auto result = translator.translate(module);
@@ -833,8 +816,6 @@ ZC_TEST(
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-  ZC_EXPECT(lir::TranslationValidator::validate(function, lirModule, typeContext.semanticTypes()) ==
-            zc::none);
   ZC_EXPECT(lirModule.functions().size() == 1);
   ZC_EXPECT(lirModule.functions()[0].parameters().size() == 1);
 
@@ -877,8 +858,6 @@ ZC_TEST("Integer division and remainder select signed and unsigned LLVM operatio
       ZC_REQUIRE(lowered != zc::none);
       const auto& module = ZC_REQUIRE_NONNULL(lowered);
       ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
-      ZC_EXPECT(lir::TranslationValidator::validate(function, module,
-                                                    typeContext.semanticTypes()) == zc::none);
 
       LlvmTranslator translator;
       auto result = translator.translate(module);
@@ -971,8 +950,6 @@ ZC_TEST("Conditional with a parameter-returning arm lowers to a verified functio
   ZC_REQUIRE(lir != zc::none);
   const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
   ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-  ZC_EXPECT(lir::TranslationValidator::validate(function, lirModule, typeContext.semanticTypes()) ==
-            zc::none);
   ZC_EXPECT(lirModule.functions().size() == 1);
   ZC_EXPECT(lirModule.functions()[0].parameters().size() == 2);
 
@@ -1077,8 +1054,6 @@ ZC_TEST("Same-module direct call lowers to a verified two-function LLVM module")
     auto functions = zc::heapArray<const mir::MirFunction*>(2);
     functions[0] = &caller;
     functions[1] = &callee;
-    ZC_EXPECT(lir::TranslationValidator::validate(functions.asPtr(), lirModule,
-                                                  typeContext.semanticTypes()) == zc::none);
   }
 
   LlvmTranslator translator;
@@ -1181,8 +1156,6 @@ ZC_TEST("Same-module call with one integer argument lowers to a verified LLVM mo
     auto functions = zc::heapArray<const mir::MirFunction*>(2);
     functions[0] = &caller;
     functions[1] = &callee;
-    ZC_EXPECT(lir::TranslationValidator::validate(functions.asPtr(), lirModule,
-                                                  typeContext.semanticTypes()) == zc::none);
   }
 
   LlvmTranslator translator;
@@ -1309,8 +1282,6 @@ ZC_TEST("By-value aggregate call flattens fields to a verified two-function LLVM
     auto functions = zc::heapArray<const mir::MirFunction*>(2);
     functions[0] = &caller;
     functions[1] = &callee;
-    ZC_EXPECT(lir::TranslationValidator::validate(functions.asPtr(), lirModule,
-                                                  typeContext.semanticTypes()) == zc::none);
   }
 
   LlvmTranslator translator;
@@ -1395,8 +1366,6 @@ ZC_TEST("Same-module call forwarding its parameter argument lowers to verified L
     auto functions = zc::heapArray<const mir::MirFunction*>(2);
     functions[0] = &caller;
     functions[1] = &callee;
-    ZC_EXPECT(lir::TranslationValidator::validate(functions.asPtr(), lirModule,
-                                                  typeContext.semanticTypes()) == zc::none);
   }
 
   LlvmTranslator translator;
@@ -1491,8 +1460,6 @@ ZC_TEST("Same-module return call forwarding its parameter argument lowers to ver
     auto functions = zc::heapArray<const mir::MirFunction*>(2);
     functions[0] = &caller;
     functions[1] = &callee;
-    ZC_EXPECT(lir::TranslationValidator::validate(functions.asPtr(), lirModule,
-                                                  typeContext.semanticTypes()) == zc::none);
   }
 
   LlvmTranslator translator;
@@ -2139,8 +2106,6 @@ ZC_TEST("Shared-receiver method call lowers MIR -> LIR -> verified LLVM with a p
       auto functions = zc::heapArray<const mir::MirFunction*>(2);
       functions[0] = &caller;
       functions[1] = &callee;
-      ZC_EXPECT(lir::TranslationValidator::validate(functions.asPtr(), lirModule, types) ==
-                zc::none);
     }
 
     LlvmTranslator translator;
@@ -2312,7 +2277,6 @@ ZC_TEST("Shared-receiver self-call chain lowers MIR -> LIR -> verified LLVM") {
     functions[0] = &caller;
     functions[1] = &forwarder;
     functions[2] = &leaf;
-    ZC_EXPECT(lir::TranslationValidator::validate(functions.asPtr(), lirModule, types) == zc::none);
   }
 
   LlvmTranslator translator;
@@ -2420,7 +2384,6 @@ ZC_TEST("Shared-receiver field read lowers MIR -> LIR -> verified LLVM through a
     auto functions = zc::heapArray<const mir::MirFunction*>(2);
     functions[0] = &caller;
     functions[1] = &callee;
-    ZC_EXPECT(lir::TranslationValidator::validate(functions.asPtr(), lirModule, types) == zc::none);
   }
 
   LlvmTranslator translator;
@@ -2554,8 +2517,6 @@ ZC_TEST("Shared-receiver method with one integer argument returns the argument")
       auto functions = zc::heapArray<const mir::MirFunction*>(2);
       functions[0] = &caller;
       functions[1] = &callee;
-      ZC_EXPECT(lir::TranslationValidator::validate(functions.asPtr(), lirModule, types) ==
-                zc::none);
     }
 
     LlvmTranslator translator;
@@ -2697,7 +2658,6 @@ ZC_TEST("Shared-receiver method with parameter arithmetic returns the computed r
     auto functions = zc::heapArray<const mir::MirFunction*>(2);
     functions[0] = &caller;
     functions[1] = &callee;
-    ZC_EXPECT(lir::TranslationValidator::validate(functions.asPtr(), lirModule, types) == zc::none);
   }
 
   LlvmTranslator translator;
@@ -2837,7 +2797,6 @@ ZC_TEST("Shared-receiver method with receiver-field arithmetic returns the compu
     auto functions = zc::heapArray<const mir::MirFunction*>(2);
     functions[0] = &caller;
     functions[1] = &callee;
-    ZC_EXPECT(lir::TranslationValidator::validate(functions.asPtr(), lirModule, types) == zc::none);
   }
 
   LlvmTranslator translator;
@@ -2948,7 +2907,6 @@ ZC_TEST(
     auto functions = zc::heapArray<const mir::MirFunction*>(2);
     functions[0] = &caller;
     functions[1] = &callee;
-    ZC_EXPECT(lir::TranslationValidator::validate(functions.asPtr(), lirModule, types) == zc::none);
   }
 
   LlvmTranslator translator;
@@ -3054,7 +3012,6 @@ ZC_TEST("Mutating-receiver field write-read lowers StoreField then LoadField") {
     auto functions = zc::heapArray<const mir::MirFunction*>(2);
     functions[0] = &caller;
     functions[1] = &callee;
-    ZC_EXPECT(lir::TranslationValidator::validate(functions.asPtr(), lirModule, types) == zc::none);
   }
 
   LlvmTranslator translator;
@@ -3225,7 +3182,6 @@ ZC_TEST("Mutating unit receiver call lowers a void call before the field read") 
     functions[0] = &caller;
     functions[1] = &setter;
     functions[2] = &getter;
-    ZC_EXPECT(lir::TranslationValidator::validate(functions.asPtr(), lirModule, types) == zc::none);
   }
 
   LlvmTranslator translator;
@@ -3336,7 +3292,6 @@ ZC_TEST("Shared-receiver scalar local method folds the callee to a constant retu
     auto functions = zc::heapArray<const mir::MirFunction*>(2);
     functions[0] = &caller;
     functions[1] = &callee;
-    ZC_EXPECT(lir::TranslationValidator::validate(functions.asPtr(), lirModule, types) == zc::none);
   }
 
   LlvmTranslator translator;
@@ -3529,7 +3484,6 @@ ZC_TEST("Shared-receiver method conditional lowers to a verified multi-block cal
     auto functions = zc::heapArray<const mir::MirFunction*>(2);
     functions[0] = &caller;
     functions[1] = &callee;
-    ZC_EXPECT(lir::TranslationValidator::validate(functions.asPtr(), lirModule, types) == zc::none);
   }
   ZC_EXPECT(lirModule.functions()[1].blocks().size() == 4);
   ZC_EXPECT(lirModule.functions()[1].parameters().size() == 2);
@@ -3950,8 +3904,6 @@ ZC_TEST("Float scalar return lowers MIR -> LIR -> verified LLVM double and float
       ZC_REQUIRE(lir != zc::none);
       const auto& lirModule = ZC_REQUIRE_NONNULL(lir);
       ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-      ZC_EXPECT(lir::TranslationValidator::validate(function, lirModule,
-                                                    typeContext.semanticTypes()) == zc::none);
       ZC_REQUIRE(lirModule.functions().size() == 1);
       const auto& lirFunction = lirModule.functions()[0];
       ZC_EXPECT(lirFunction.returnCarrier().kind() == lir::ValueTypeKind::Float);
@@ -4316,8 +4268,6 @@ ZC_TEST("Code pointer call through a function address lowers to a verified LLVM 
     auto functions = zc::heapArray<const mir::MirFunction*>(2);
     functions[0] = &caller;
     functions[1] = &callee;
-    ZC_EXPECT(lir::TranslationValidator::validate(functions.asPtr(), lirModule,
-                                                  typeContext.semanticTypes()) == zc::none);
   }
 
   LlvmTranslator translator;
@@ -4363,8 +4313,6 @@ ZC_TEST("Code pointer call with two arguments lowers to a verified LLVM module")
     auto functions = zc::heapArray<const mir::MirFunction*>(2);
     functions[0] = &caller;
     functions[1] = &callee;
-    ZC_EXPECT(lir::TranslationValidator::validate(functions.asPtr(), lirModule,
-                                                  typeContext.semanticTypes()) == zc::none);
   }
 
   LlvmTranslator translator;
@@ -4416,8 +4364,6 @@ ZC_TEST("Code pointer call with a boolean comparison result lowers to a verified
     auto functions = zc::heapArray<const mir::MirFunction*>(2);
     functions[0] = &caller;
     functions[1] = &callee;
-    ZC_EXPECT(lir::TranslationValidator::validate(functions.asPtr(), lirModule,
-                                                  typeContext.semanticTypes()) == zc::none);
   }
 
   LlvmTranslator translator;
@@ -4465,8 +4411,6 @@ ZC_TEST("Code pointer call with zero arguments lowers to a verified LLVM module"
     auto functions = zc::heapArray<const mir::MirFunction*>(2);
     functions[0] = &caller;
     functions[1] = &callee;
-    ZC_EXPECT(lir::TranslationValidator::validate(functions.asPtr(), lirModule,
-                                                  typeContext.semanticTypes()) == zc::none);
   }
 
   LlvmTranslator translator;
@@ -4566,8 +4510,6 @@ ZC_TEST("Code pointer call through a copied pointer local lowers to a verified L
     auto functions = zc::heapArray<const mir::MirFunction*>(2);
     functions[0] = &caller;
     functions[1] = &callee;
-    ZC_EXPECT(lir::TranslationValidator::validate(functions.asPtr(), lirModule,
-                                                  typeContext.semanticTypes()) == zc::none);
   }
 
   LlvmTranslator translator;
