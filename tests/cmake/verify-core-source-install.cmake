@@ -1,5 +1,7 @@
 if(NOT DEFINED ZOM_BINARY_DIR OR NOT DEFINED ZOM_PYTHON OR NOT DEFINED ZOM_SOURCE_ROOT OR
-   NOT DEFINED ZOM_TEST_PREFIX OR NOT DEFINED ZOMC_FILE_NAME)
+   NOT DEFINED ZOM_TEST_PREFIX OR NOT DEFINED ZOMC_FILE_NAME OR
+   NOT DEFINED ZOM_INSTALL_BINDIR OR NOT DEFINED ZOM_INSTALL_LIBDIR OR
+   NOT DEFINED ZOM_EXPECT_RUNTIME_ENTRY)
   message(FATAL_ERROR "Core source install test inputs are incomplete")
 endif()
 
@@ -29,7 +31,7 @@ set(ZOM_INSTALLED_TASK
     "${ZOM_TEST_PREFIX}/share/zom/core/src/core/task.zom")
 set(ZOM_INSTALLED_MANIFEST "${ZOM_TEST_PREFIX}/share/zom/core/Zom.toml")
 set(ZOM_INSTALLED_DIGEST_MANIFEST "${ZOM_TEST_PREFIX}/share/zom/core/SHA256SUMS")
-set(ZOM_INSTALLED_COMPILER "${ZOM_TEST_PREFIX}/bin/${ZOMC_FILE_NAME}")
+set(ZOM_INSTALLED_COMPILER "${ZOM_TEST_PREFIX}/${ZOM_INSTALL_BINDIR}/${ZOMC_FILE_NAME}")
 set(ZOM_INSTALLED_GDB "${ZOM_TEST_PREFIX}/share/zom/debuggers/gdb/zomlang_gdb.py")
 set(ZOM_INSTALLED_LLDB "${ZOM_TEST_PREFIX}/share/zom/debuggers/lldb/zomlang_lldb.py")
 
@@ -72,7 +74,7 @@ file(
 list(SORT ZOM_INSTALLED_FILES)
 set(
   ZOM_EXPECTED_FILES
-  "bin/${ZOMC_FILE_NAME}"
+  "${ZOM_INSTALL_BINDIR}/${ZOMC_FILE_NAME}"
   "share/zom/core/Zom.toml"
   "share/zom/core/SHA256SUMS"
   "share/zom/core/src/core.zom"
@@ -83,12 +85,25 @@ set(
   "share/zom/core/src/core/task.zom"
   "share/zom/debuggers/gdb/zomlang_gdb.py"
   "share/zom/debuggers/lldb/zomlang_lldb.py")
+set(ZOM_RUNTIME_FILES "${ZOM_INSTALL_LIBDIR}/zom/runtime/libruntime.a")
+if(ZOM_EXPECT_RUNTIME_ENTRY)
+  list(APPEND ZOM_RUNTIME_FILES "${ZOM_INSTALL_LIBDIR}/zom/runtime/entry.o")
+endif()
+list(APPEND ZOM_EXPECTED_FILES ${ZOM_RUNTIME_FILES})
 list(SORT ZOM_EXPECTED_FILES)
 if(NOT ZOM_INSTALLED_FILES STREQUAL ZOM_EXPECTED_FILES)
   message(
     FATAL_ERROR
       "Installed distribution file set differs: ${ZOM_INSTALLED_FILES}")
 endif()
+
+foreach(ZOM_RUNTIME_FILE IN LISTS ZOM_RUNTIME_FILES)
+  file(SHA256 "${ZOM_BINARY_DIR}/${ZOM_RUNTIME_FILE}" ZOM_SOURCE_DIGEST)
+  file(SHA256 "${ZOM_TEST_PREFIX}/${ZOM_RUNTIME_FILE}" ZOM_INSTALLED_DIGEST)
+  if(NOT ZOM_SOURCE_DIGEST STREQUAL ZOM_INSTALLED_DIGEST)
+    message(FATAL_ERROR "Installed runtime asset bytes differ for ${ZOM_RUNTIME_FILE}")
+  endif()
+endforeach()
 
 # Verify the distribution digest. Each SHA256SUMS line is
 # "<lowercase hex sha256>  <distribution-relative path>"; the manifest must

@@ -20,7 +20,7 @@ REQUIRED_MARKERS = (
     "lir::projectLirVerificationIncident(ZC_ASSERT_NONNULL(structural))",
     "commandIncidents.merge(",
     "return NativeObjectResult(ReportedLirIncident{});",
-    "translator.translate(lirModule)",
+    "translator.translate(lirModule, ZC_ASSERT_NONNULL(verifiedTarget), level)",
 )
 
 
