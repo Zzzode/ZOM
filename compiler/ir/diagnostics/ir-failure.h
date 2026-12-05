@@ -7,6 +7,7 @@
 
 #include <cstdint>
 
+#include "compiler/basic/sort.h"
 #include "compiler/checker/inference/checked-facts.h"
 #include "compiler/hir/hir-node-id.h"
 #include "compiler/identity/diagnostics/identity-invariant.h"
@@ -509,15 +510,9 @@ public:
   /// \brief Sorts a non-empty sequence by its closed canonical ordering.
   ZC_NODISCARD static zc::Maybe<SortedNonEmptyFailureSequence> from(zc::Vector<Fact>&& facts) {
     if (facts.empty()) { return zc::none; }
-    for (size_t index = 1; index < facts.size(); ++index) {
-      auto current = zc::mv(facts[index]);
-      size_t insertion = index;
-      while (insertion != 0 && Ordering::less(current, facts[insertion - 1])) {
-        facts[insertion] = zc::mv(facts[insertion - 1]);
-        --insertion;
-      }
-      facts[insertion] = zc::mv(current);
-    }
+    basic::stableSort(facts.asPtr(), [&](const auto& left, const auto& right) {
+      return Ordering::less(left, right);
+    });
     return SortedNonEmptyFailureSequence(zc::mv(facts));
   }
 

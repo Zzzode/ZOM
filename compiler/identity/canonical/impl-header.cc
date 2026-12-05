@@ -14,6 +14,7 @@
 
 #include "compiler/identity/canonical/impl-header.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "zc/core/debug.h"
@@ -72,16 +73,9 @@ zc::Vector<CanonicalBoundObligation> sortUnique(
   for (auto& obligation : obligations) {
     encoded.add(EncodedObligation{obligation.encode(), zc::mv(obligation)});
   }
-  for (size_t index = 1; index < encoded.size(); ++index) {
-    auto current = zc::mv(encoded[index]);
-    size_t insertion = index;
-    while (insertion > 0 &&
-           lessBytes(current.bytes.asPtr(), encoded[insertion - 1].bytes.asPtr())) {
-      encoded[insertion] = zc::mv(encoded[insertion - 1]);
-      --insertion;
-    }
-    encoded[insertion] = zc::mv(current);
-  }
+  basic::stableSort(encoded.asPtr(), [&](const auto& left, const auto& right) {
+    return lessBytes(left.bytes.asPtr(), right.bytes.asPtr());
+  });
   zc::Vector<CanonicalBoundObligation> result(encoded.size());
   for (size_t index = 0; index < encoded.size(); ++index) {
     if (index == 0 || encoded[index - 1].bytes.asPtr() != encoded[index].bytes.asPtr()) {

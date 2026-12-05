@@ -14,6 +14,7 @@
 
 #include "compiler/format/source-edits.h"
 
+#include "compiler/basic/sort.h"
 #include "zc/core/debug.h"
 
 namespace zomlang::compiler::format {
@@ -39,21 +40,13 @@ FormatResult FormatResult::rejected() noexcept {
 FormatResult FormatResult::normalize(zc::Array<SourceReplacement>&& replacements) {
   if (replacements.size() == 0) { return unchanged(); }
 
-  // Sort by start offset (then end) with a stable insertion sort; the sets are
-  // small and this keeps the ordering deterministic.
+  // Preserve input order for edits with identical ranges.
   zc::Vector<SourceReplacement> sorted(replacements.size());
   for (auto& replacement : replacements) { sorted.add(zc::mv(replacement)); }
-  for (size_t i = 1; i < sorted.size(); ++i) {
-    for (size_t j = i; j > 0; --j) {
-      const bool inOrder =
-          sorted[j - 1].start() < sorted[j].start() ||
-          (sorted[j - 1].start() == sorted[j].start() && sorted[j - 1].end() <= sorted[j].end());
-      if (inOrder) { break; }
-      auto tmp = zc::mv(sorted[j]);
-      sorted[j] = zc::mv(sorted[j - 1]);
-      sorted[j - 1] = zc::mv(tmp);
-    }
-  }
+  basic::stableSort(sorted.asPtr(), [](const auto& left, const auto& right) {
+    return left.start() < right.start() ||
+           (left.start() == right.start() && left.end() < right.end());
+  });
 
   // Reject any overlap: a replacement whose range starts before the previous
   // replacement's end. Merge adjacent replacements (previous end == next start)

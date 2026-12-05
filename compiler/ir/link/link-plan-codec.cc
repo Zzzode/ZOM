@@ -14,6 +14,7 @@
 
 #include "compiler/ir/link/link-plan-codec.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/diagnostics/identity-invariant.h"
 #include "compiler/identity/semantic/context-fingerprint.h"
 #include "compiler/identity/source/source-snapshot.h"
@@ -191,14 +192,9 @@ zc::Maybe<IrFailureKind> normalizeInputSequence(zc::Array<LinkInputRecord>& reco
     if (!isNormalizedAbsolutePath(record.path())) { return IrFailureKind::InvalidFact; }
     if (!isInsideRoot(root, record.path())) { return IrFailureKind::InvalidFact; }
   }
-  // Insertion sort by the complete canonical key; the sequences are small.
-  for (size_t i = 1; i < records.size(); ++i) {
-    for (size_t j = i; j > 0 && records[j].compareCanonical(records[j - 1]) < 0; --j) {
-      auto tmp = zc::mv(records[j]);
-      records[j] = zc::mv(records[j - 1]);
-      records[j - 1] = zc::mv(tmp);
-    }
-  }
+  basic::stableSort(records.asPtr(), [](const auto& left, const auto& right) {
+    return left.compareCanonical(right) < 0;
+  });
   for (size_t i = 1; i < records.size(); ++i) {
     if (records[i].compareCanonical(records[i - 1]) == 0) { return IrFailureKind::AdditionalFact; }
   }

@@ -14,6 +14,7 @@
 
 #include "compiler/identity/diagnostics/identity-invariant.h"
 
+#include "compiler/basic/sort.h"
 #include "zc/core/vector.h"
 
 namespace zomlang::compiler::identity {
@@ -144,15 +145,9 @@ void IdentityInvariantCollector::add(IdentityInvariant&& invariant) {
 }
 
 void IdentityInvariantCollector::sort() {
-  for (size_t index = 1; index < impl->values.size(); ++index) {
-    auto current = zc::mv(impl->values[index]);
-    size_t insertion = index;
-    while (insertion > 0 && invariantLess(current, impl->values[insertion - 1])) {
-      impl->values[insertion] = zc::mv(impl->values[insertion - 1]);
-      --insertion;
-    }
-    impl->values[insertion] = zc::mv(current);
-  }
+  basic::stableSort(impl->values.asPtr(), [&](const auto& left, const auto& right) {
+    return invariantLess(left, right);
+  });
 }
 
 zc::ArrayPtr<const IdentityInvariant> IdentityInvariantCollector::facts() const noexcept {

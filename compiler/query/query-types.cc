@@ -14,6 +14,7 @@
 
 #include "compiler/query/query-types.h"
 
+#include "compiler/basic/sort.h"
 #include "zc/core/debug.h"
 
 namespace zomlang::compiler::query {
@@ -220,15 +221,8 @@ DependencyGroup DependencyGroup::sequential(DependencyRecord&& dependency) {
 }
 
 DependencyGroup DependencyGroup::parallel(zc::Vector<DependencyRecord>&& dependencies) {
-  for (size_t index = 1; index < dependencies.size(); ++index) {
-    size_t position = index;
-    while (position > 0 && dependencies[position].key() < dependencies[position - 1].key()) {
-      auto temporary = zc::mv(dependencies[position]);
-      dependencies[position] = zc::mv(dependencies[position - 1]);
-      dependencies[position - 1] = zc::mv(temporary);
-      --position;
-    }
-  }
+  basic::stableSort(dependencies.asPtr(),
+                    [](const auto& left, const auto& right) { return left.key() < right.key(); });
   return DependencyGroup(Kind::Parallel, zc::mv(dependencies));
 }
 

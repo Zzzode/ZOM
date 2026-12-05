@@ -14,6 +14,7 @@
 
 #include "compiler/ir/target/registered-target-selection.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 
 namespace zomlang::compiler::driver::package {
@@ -32,15 +33,9 @@ bool digestIsZero(const identity::Sha256Digest& digest) {
 }
 
 void sortProfiles(zc::Vector<RegisteredTargetProfile>& profiles) {
-  for (size_t index = 1; index < profiles.size(); ++index) {
-    auto current = zc::mv(profiles[index]);
-    size_t insertion = index;
-    while (insertion != 0 && current.name() < profiles[insertion - 1].name()) {
-      profiles[insertion] = zc::mv(profiles[insertion - 1]);
-      --insertion;
-    }
-    profiles[insertion] = zc::mv(current);
-  }
+  basic::stableSort(profiles.asPtr(), [&](const auto& left, const auto& right) {
+    return left.name() < right.name();
+  });
 }
 
 }  // namespace

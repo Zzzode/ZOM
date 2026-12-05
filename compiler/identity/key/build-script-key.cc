@@ -14,6 +14,7 @@
 
 #include "compiler/identity/key/build-script-key.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 
 namespace zomlang::compiler::identity {
@@ -32,18 +33,9 @@ int compareBytes(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> r
 
 template <typename Value, typename Encode>
 bool sortUnique(zc::Vector<Value>& values, Encode encode) {
-  for (size_t index = 1; index < values.size(); ++index) {
-    size_t position = index;
-    while (position > 0) {
-      const auto leftBytes = encode(values[position - 1]);
-      const auto rightBytes = encode(values[position]);
-      if (compareBytes(leftBytes, rightBytes) <= 0) { break; }
-      Value temporary = zc::mv(values[position - 1]);
-      values[position - 1] = zc::mv(values[position]);
-      values[position] = zc::mv(temporary);
-      --position;
-    }
-  }
+  basic::stableSortByKey(values, encode, [](const auto& left, const auto& right) {
+    return compareBytes(left, right) < 0;
+  });
   for (size_t index = 1; index < values.size(); ++index) {
     const auto previous = encode(values[index - 1]);
     const auto current = encode(values[index]);

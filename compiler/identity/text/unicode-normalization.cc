@@ -14,6 +14,7 @@
 
 #include "compiler/identity/text/unicode-normalization.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/text/unicode-normalization-data.h"
 #include "zc/core/debug.h"
 #include "zc/core/encoding.h"
@@ -150,20 +151,18 @@ void appendCanonicalDecomposition(uint32_t codePoint, zc::Vector<char32_t>& outp
 }
 
 void reorderCanonical(zc::Vector<char32_t>& values) {
-  for (size_t index = 1; index < values.size(); ++index) {
-    const char32_t current = values[index];
-    const uint8_t currentClass = combiningClass(static_cast<uint32_t>(current));
-    if (currentClass == 0) { continue; }
-
-    size_t insertion = index;
-    while (insertion > 0) {
-      const uint8_t previousClass = combiningClass(static_cast<uint32_t>(values[insertion - 1]));
-      if (previousClass == 0 || previousClass <= currentClass) { break; }
-      values[insertion] = values[insertion - 1];
-      --insertion;
+  const auto lessClass = [](char32_t left, char32_t right) {
+    return combiningClass(static_cast<uint32_t>(left)) <
+           combiningClass(static_cast<uint32_t>(right));
+  };
+  size_t firstMark = 0;
+  for (size_t index = 0; index < values.size(); ++index) {
+    if (combiningClass(static_cast<uint32_t>(values[index])) == 0) {
+      basic::stableSort(values.slice(firstMark, index), lessClass);
+      firstMark = index + 1;
     }
-    values[insertion] = current;
   }
+  basic::stableSort(values.slice(firstMark, values.size()), lessClass);
 }
 
 zc::Vector<char32_t> composeCanonical(zc::Maybe<zc::MemoryResource&> resource,
