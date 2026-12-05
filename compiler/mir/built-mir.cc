@@ -5,6 +5,7 @@
 
 #include "compiler/mir/built-mir.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/checker/body/marker-proof.h"
 #include "compiler/checker/facts/signature-facts.h"
 #include "compiler/driver/core/marker-authority.h"
@@ -154,43 +155,32 @@ const MirSubsliceProjection& MirProjection::subsliceValue() const {
   return value.get<MirSubsliceProjection>();
 }
 
-struct MirPlace::Impl final {
-  Impl(MirLocalId local, identity::SemanticTypeId rootType, zc::Vector<MirProjection>&& projections,
-       identity::SemanticTypeId resultType) noexcept
-      : local(local),
-        rootType(rootType),
-        projections(zc::mv(projections)),
-        resultType(resultType) {}
-
-  MirLocalId local;
-  identity::SemanticTypeId rootType;
-  zc::Vector<MirProjection> projections;
-  identity::SemanticTypeId resultType;
-};
-
 MirPlace::MirPlace(MirLocalId local, identity::SemanticTypeId rootType,
                    zc::Vector<MirProjection>&& projections,
                    identity::SemanticTypeId resultType) noexcept
-    : impl(zc::heap<Impl>(local, rootType, zc::mv(projections), resultType)) {}
-MirPlace::~MirPlace() noexcept(false) = default;
+    : projectionPath(zc::mv(projections)),
+      rootTypeId(rootType),
+      resultTypeId(resultType),
+      localId(local) {}
 MirPlace::MirPlace(MirPlace&&) noexcept = default;
 MirPlace& MirPlace::operator=(MirPlace&&) noexcept = default;
 
 MirPlace MirPlace::clone() const {
-  zc::Vector<MirProjection> projections;
-  for (const auto& projection : impl->projections) projections.add(projection.clone());
-  return MirPlace(impl->local, impl->rootType, zc::mv(projections), impl->resultType);
+  if (projectionPath.empty()) { return MirPlace(localId, rootTypeId, {}, resultTypeId); }
+  zc::Vector<MirProjection> projections(projectionPath.size());
+  for (const auto& projection : projectionPath) { projections.add(projection.clone()); }
+  return MirPlace(localId, rootTypeId, zc::mv(projections), resultTypeId);
 }
 
-MirLocalId MirPlace::local() const noexcept { return impl->local; }
+MirLocalId MirPlace::local() const noexcept { return localId; }
 
-identity::SemanticTypeId MirPlace::rootType() const noexcept { return impl->rootType; }
+identity::SemanticTypeId MirPlace::rootType() const noexcept { return rootTypeId; }
 
 zc::ArrayPtr<const MirProjection> MirPlace::projections() const noexcept {
-  return impl->projections.asPtr();
+  return projectionPath.asPtr();
 }
 
-identity::SemanticTypeId MirPlace::resultType() const noexcept { return impl->resultType; }
+identity::SemanticTypeId MirPlace::resultType() const noexcept { return resultTypeId; }
 
 bool MirPlace::hasConsistentTypeChain() const noexcept {
   auto previous = rootType();
@@ -374,67 +364,57 @@ const MirFunctionAddressRvalue& MirRvalue::functionAddressValue() const {
   return value.get<MirFunctionAddressRvalue>();
 }
 
-MirStatement::MirStatement(MirAssignmentStatement&& value,
-                           identity::SourceSpan&& sourceSpan) noexcept
-    : value(zc::mv(value)), sourceSpanValue(zc::mv(sourceSpan)) {}
-MirStatement::MirStatement(MirStorageLiveStatement value,
-                           identity::SourceSpan&& sourceSpan) noexcept
-    : value(value), sourceSpanValue(zc::mv(sourceSpan)) {}
-MirStatement::MirStatement(MirStorageDeadStatement value,
-                           identity::SourceSpan&& sourceSpan) noexcept
-    : value(value), sourceSpanValue(zc::mv(sourceSpan)) {}
-MirStatement::MirStatement(MirBorrowCreationStatement&& value,
-                           identity::SourceSpan&& sourceSpan) noexcept
-    : value(zc::mv(value)), sourceSpanValue(zc::mv(sourceSpan)) {}
-MirStatement::MirStatement(MirSetDiscriminantStatement&& value,
-                           identity::SourceSpan&& sourceSpan) noexcept
-    : value(zc::mv(value)), sourceSpanValue(zc::mv(sourceSpan)) {}
-MirStatement::MirStatement(MirDeinitializeStatement&& value,
-                           identity::SourceSpan&& sourceSpan) noexcept
-    : value(zc::mv(value)), sourceSpanValue(zc::mv(sourceSpan)) {}
+MirStatement::MirStatement(MirAssignmentStatement&& value, ir::CompactSpan sourceSpan) noexcept
+    : value(zc::mv(value)), sourceSpanValue(sourceSpan) {}
+MirStatement::MirStatement(MirStorageLiveStatement value, ir::CompactSpan sourceSpan) noexcept
+    : value(value), sourceSpanValue(sourceSpan) {}
+MirStatement::MirStatement(MirStorageDeadStatement value, ir::CompactSpan sourceSpan) noexcept
+    : value(value), sourceSpanValue(sourceSpan) {}
+MirStatement::MirStatement(MirBorrowCreationStatement&& value, ir::CompactSpan sourceSpan) noexcept
+    : value(zc::mv(value)), sourceSpanValue(sourceSpan) {}
+MirStatement::MirStatement(MirSetDiscriminantStatement&& value, ir::CompactSpan sourceSpan) noexcept
+    : value(zc::mv(value)), sourceSpanValue(sourceSpan) {}
+MirStatement::MirStatement(MirDeinitializeStatement&& value, ir::CompactSpan sourceSpan) noexcept
+    : value(zc::mv(value)), sourceSpanValue(sourceSpan) {}
 MirStatement::MirStatement(MirUnsafeScopeBoundaryStatement value,
-                           identity::SourceSpan&& sourceSpan) noexcept
-    : value(value), sourceSpanValue(zc::mv(sourceSpan)) {}
+                           ir::CompactSpan sourceSpan) noexcept
+    : value(value), sourceSpanValue(sourceSpan) {}
 
 MirStatement MirStatement::assign(MirPlace&& destination, MirRvalue&& value,
                                   MirInitializationKind initialization,
-                                  identity::SourceSpan&& sourceSpan) noexcept {
+                                  ir::CompactSpan sourceSpan) noexcept {
   return MirStatement(MirAssignmentStatement{zc::mv(destination), zc::mv(value), initialization},
-                      zc::mv(sourceSpan));
+                      sourceSpan);
 }
 
-MirStatement MirStatement::storageLive(MirLocalId local,
-                                       identity::SourceSpan&& sourceSpan) noexcept {
-  return MirStatement(MirStorageLiveStatement{local}, zc::mv(sourceSpan));
+MirStatement MirStatement::storageLive(MirLocalId local, ir::CompactSpan sourceSpan) noexcept {
+  return MirStatement(MirStorageLiveStatement{local}, sourceSpan);
 }
 
-MirStatement MirStatement::storageDead(MirLocalId local,
-                                       identity::SourceSpan&& sourceSpan) noexcept {
-  return MirStatement(MirStorageDeadStatement{local}, zc::mv(sourceSpan));
+MirStatement MirStatement::storageDead(MirLocalId local, ir::CompactSpan sourceSpan) noexcept {
+  return MirStatement(MirStorageDeadStatement{local}, sourceSpan);
 }
 
 MirStatement MirStatement::borrowCreation(MirPlace&& destination, MirBorrowKind kind,
-                                          MirPlace&& source,
-                                          identity::SourceSpan&& sourceSpan) noexcept {
+                                          MirPlace&& source, ir::CompactSpan sourceSpan) noexcept {
   return MirStatement(MirBorrowCreationStatement{zc::mv(destination), kind, zc::mv(source)},
-                      zc::mv(sourceSpan));
+                      sourceSpan);
 }
 
 MirStatement MirStatement::setDiscriminant(MirPlace&& destination, identity::DefId variant,
-                                           identity::SourceSpan&& sourceSpan) noexcept {
-  return MirStatement(MirSetDiscriminantStatement{zc::mv(destination), variant},
-                      zc::mv(sourceSpan));
+                                           ir::CompactSpan sourceSpan) noexcept {
+  return MirStatement(MirSetDiscriminantStatement{zc::mv(destination), variant}, sourceSpan);
 }
 
 MirStatement MirStatement::deinitialize(MirPlace&& destination,
-                                        identity::SourceSpan&& sourceSpan) noexcept {
-  return MirStatement(MirDeinitializeStatement{zc::mv(destination)}, zc::mv(sourceSpan));
+                                        ir::CompactSpan sourceSpan) noexcept {
+  return MirStatement(MirDeinitializeStatement{zc::mv(destination)}, sourceSpan);
 }
 
 MirStatement MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind kind,
                                                MirSourceScopeId scope,
-                                               identity::SourceSpan&& sourceSpan) noexcept {
-  return MirStatement(MirUnsafeScopeBoundaryStatement{kind, scope}, zc::mv(sourceSpan));
+                                               ir::CompactSpan sourceSpan) noexcept {
+  return MirStatement(MirUnsafeScopeBoundaryStatement{kind, scope}, sourceSpan);
 }
 
 MirStatement MirStatement::clone() const {
@@ -442,27 +422,26 @@ MirStatement MirStatement::clone() const {
     case MirStatementKind::Assign: {
       const auto& assignment = assignmentValue();
       return assign(assignment.destination.clone(), assignment.value.clone(),
-                    assignment.initialization, sourceSpan().clone());
+                    assignment.initialization, sourceSpan());
     }
     case MirStatementKind::StorageLive:
-      return storageLive(storageLocal(), sourceSpan().clone());
+      return storageLive(storageLocal(), sourceSpan());
     case MirStatementKind::StorageDead:
-      return storageDead(storageLocal(), sourceSpan().clone());
+      return storageDead(storageLocal(), sourceSpan());
     case MirStatementKind::BorrowCreation: {
       const auto& borrow = borrowCreationValue();
       return borrowCreation(borrow.destination.clone(), borrow.kind, borrow.source.clone(),
-                            sourceSpan().clone());
+                            sourceSpan());
     }
     case MirStatementKind::SetDiscriminant: {
       const auto& discriminant = setDiscriminantValue();
-      return setDiscriminant(discriminant.destination.clone(), discriminant.variant,
-                             sourceSpan().clone());
+      return setDiscriminant(discriminant.destination.clone(), discriminant.variant, sourceSpan());
     }
     case MirStatementKind::Deinitialize:
-      return deinitialize(deinitializeValue().destination.clone(), sourceSpan().clone());
+      return deinitialize(deinitializeValue().destination.clone(), sourceSpan());
     case MirStatementKind::UnsafeScopeBoundary: {
       const auto& boundary = unsafeScopeBoundaryValue();
-      return unsafeScopeBoundary(boundary.kind, boundary.scope, sourceSpan().clone());
+      return unsafeScopeBoundary(boundary.kind, boundary.scope, sourceSpan());
     }
   }
   ZC_UNREACHABLE
@@ -478,7 +457,7 @@ MirStatementKind MirStatement::kind() const noexcept {
   return MirStatementKind::UnsafeScopeBoundary;
 }
 
-const identity::SourceSpan& MirStatement::sourceSpan() const noexcept { return sourceSpanValue; }
+ir::CompactSpan MirStatement::sourceSpan() const noexcept { return sourceSpanValue; }
 
 const MirAssignmentStatement& MirStatement::assignmentValue() const {
   return value.get<MirAssignmentStatement>();
@@ -505,45 +484,38 @@ const MirUnsafeScopeBoundaryStatement& MirStatement::unsafeScopeBoundaryValue() 
   return value.get<MirUnsafeScopeBoundaryStatement>();
 }
 
-MirTerminator::MirTerminator(MirReturnTerminator&& value,
-                             identity::SourceSpan&& sourceSpan) noexcept
-    : value(zc::mv(value)), sourceSpanValue(zc::mv(sourceSpan)) {}
-MirTerminator::MirTerminator(MirUnreachableTerminator value,
-                             identity::SourceSpan&& sourceSpan) noexcept
-    : value(value), sourceSpanValue(zc::mv(sourceSpan)) {}
-MirTerminator::MirTerminator(MirCallTerminator&& value, identity::SourceSpan&& sourceSpan) noexcept
-    : value(zc::mv(value)), sourceSpanValue(zc::mv(sourceSpan)) {}
-MirTerminator::MirTerminator(MirGotoTerminator&& value, identity::SourceSpan&& sourceSpan) noexcept
-    : value(zc::mv(value)), sourceSpanValue(zc::mv(sourceSpan)) {}
-MirTerminator::MirTerminator(MirSwitchIntTerminator&& value,
-                             identity::SourceSpan&& sourceSpan) noexcept
-    : value(zc::mv(value)), sourceSpanValue(zc::mv(sourceSpan)) {}
-MirTerminator::MirTerminator(MirIndirectCallTerminator&& value,
-                             identity::SourceSpan&& sourceSpan) noexcept
-    : value(zc::mv(value)), sourceSpanValue(zc::mv(sourceSpan)) {}
+MirTerminator::MirTerminator(MirReturnTerminator&& value, ir::CompactSpan sourceSpan) noexcept
+    : value(zc::mv(value)), sourceSpanValue(sourceSpan) {}
+MirTerminator::MirTerminator(MirUnreachableTerminator value, ir::CompactSpan sourceSpan) noexcept
+    : value(value), sourceSpanValue(sourceSpan) {}
+MirTerminator::MirTerminator(MirCallTerminator&& value, ir::CompactSpan sourceSpan) noexcept
+    : value(zc::mv(value)), sourceSpanValue(sourceSpan) {}
+MirTerminator::MirTerminator(MirGotoTerminator&& value, ir::CompactSpan sourceSpan) noexcept
+    : value(zc::mv(value)), sourceSpanValue(sourceSpan) {}
+MirTerminator::MirTerminator(MirSwitchIntTerminator&& value, ir::CompactSpan sourceSpan) noexcept
+    : value(zc::mv(value)), sourceSpanValue(sourceSpan) {}
+MirTerminator::MirTerminator(MirIndirectCallTerminator&& value, ir::CompactSpan sourceSpan) noexcept
+    : value(zc::mv(value)), sourceSpanValue(sourceSpan) {}
 MirTerminator::MirTerminator(MirCodePointerCallTerminator&& value,
-                             identity::SourceSpan&& sourceSpan) noexcept
-    : value(zc::mv(value)), sourceSpanValue(zc::mv(sourceSpan)) {}
-MirTerminator::MirTerminator(MirTaskSpawnTerminator&& value,
-                             identity::SourceSpan&& sourceSpan) noexcept
-    : value(zc::mv(value)), sourceSpanValue(zc::mv(sourceSpan)) {}
-MirTerminator::MirTerminator(MirTaskJoinTerminator&& value,
-                             identity::SourceSpan&& sourceSpan) noexcept
-    : value(zc::mv(value)), sourceSpanValue(zc::mv(sourceSpan)) {}
+                             ir::CompactSpan sourceSpan) noexcept
+    : value(zc::mv(value)), sourceSpanValue(sourceSpan) {}
+MirTerminator::MirTerminator(MirTaskSpawnTerminator&& value, ir::CompactSpan sourceSpan) noexcept
+    : value(zc::mv(value)), sourceSpanValue(sourceSpan) {}
+MirTerminator::MirTerminator(MirTaskJoinTerminator&& value, ir::CompactSpan sourceSpan) noexcept
+    : value(zc::mv(value)), sourceSpanValue(sourceSpan) {}
 
-MirTerminator MirTerminator::returnValue(MirOperand&& value,
-                                         identity::SourceSpan&& sourceSpan) noexcept {
+MirTerminator MirTerminator::returnValue(MirOperand&& value, ir::CompactSpan sourceSpan) noexcept {
   zc::Maybe<MirOperand> result = zc::mv(value);
-  return MirTerminator(MirReturnTerminator{zc::mv(result)}, zc::mv(sourceSpan));
+  return MirTerminator(MirReturnTerminator{zc::mv(result)}, sourceSpan);
 }
 
-MirTerminator MirTerminator::returnVoid(identity::SourceSpan&& sourceSpan) noexcept {
+MirTerminator MirTerminator::returnVoid(ir::CompactSpan sourceSpan) noexcept {
   zc::Maybe<MirOperand> value;
-  return MirTerminator(MirReturnTerminator{zc::mv(value)}, zc::mv(sourceSpan));
+  return MirTerminator(MirReturnTerminator{zc::mv(value)}, sourceSpan);
 }
 
-MirTerminator MirTerminator::unreachable(identity::SourceSpan&& sourceSpan) noexcept {
-  return MirTerminator(MirUnreachableTerminator{}, zc::mv(sourceSpan));
+MirTerminator MirTerminator::unreachable(ir::CompactSpan sourceSpan) noexcept {
+  return MirTerminator(MirUnreachableTerminator{}, sourceSpan);
 }
 
 MirCallableIdentity::MirCallableIdentity(MirSourceCallableIdentity value) noexcept : value(value) {}
@@ -625,22 +597,21 @@ zc::Maybe<MirLocalId> MirCallEffect::activatedMutableReceiver() const noexcept {
 MirTerminator MirTerminator::call(MirCallableIdentity&& callee, zc::Vector<MirOperand>&& arguments,
                                   MirCallEffect&& effect, MirPlace&& destination,
                                   MirBlockId normalTarget, zc::Maybe<MirBlockId>&& unwindTarget,
-                                  identity::SourceSpan&& sourceSpan) noexcept {
+                                  ir::CompactSpan sourceSpan) noexcept {
   return MirTerminator(MirCallTerminator{zc::mv(callee), zc::mv(arguments), zc::mv(effect),
                                          zc::mv(destination), normalTarget, zc::mv(unwindTarget)},
-                       zc::mv(sourceSpan));
+                       sourceSpan);
 }
 
-MirTerminator MirTerminator::gotoTarget(MirBlockId target,
-                                        identity::SourceSpan&& sourceSpan) noexcept {
-  return MirTerminator(MirGotoTerminator{target}, zc::mv(sourceSpan));
+MirTerminator MirTerminator::gotoTarget(MirBlockId target, ir::CompactSpan sourceSpan) noexcept {
+  return MirTerminator(MirGotoTerminator{target}, sourceSpan);
 }
 
 MirTerminator MirTerminator::switchInt(MirOperand&& discriminant,
                                        zc::Vector<MirSwitchIntArm>&& arms, MirBlockId defaultTarget,
-                                       identity::SourceSpan&& sourceSpan) noexcept {
+                                       ir::CompactSpan sourceSpan) noexcept {
   return MirTerminator(MirSwitchIntTerminator{zc::mv(discriminant), zc::mv(arms), defaultTarget},
-                       zc::mv(sourceSpan));
+                       sourceSpan);
 }
 
 MirTerminator MirTerminator::indirectCall(identity::DefId interface, identity::DefId method,
@@ -648,12 +619,12 @@ MirTerminator MirTerminator::indirectCall(identity::DefId interface, identity::D
                                           MirCallEffect&& effect, MirPlace&& destination,
                                           MirBlockId normalTarget,
                                           zc::Maybe<MirBlockId>&& unwindTarget,
-                                          identity::SourceSpan&& sourceSpan) noexcept {
+                                          ir::CompactSpan sourceSpan) noexcept {
   return MirTerminator(
       MirIndirectCallTerminator{interface, method, zc::mv(receiver), zc::mv(arguments),
                                 zc::mv(effect), zc::mv(destination), normalTarget,
                                 zc::mv(unwindTarget)},
-      zc::mv(sourceSpan));
+      sourceSpan);
 }
 
 MirTerminator MirTerminator::codePointerCall(MirOperand&& function,
@@ -661,30 +632,30 @@ MirTerminator MirTerminator::codePointerCall(MirOperand&& function,
                                              MirCallEffect&& effect, MirPlace&& destination,
                                              MirBlockId normalTarget,
                                              zc::Maybe<MirBlockId>&& unwindTarget,
-                                             identity::SourceSpan&& sourceSpan) noexcept {
+                                             ir::CompactSpan sourceSpan) noexcept {
   return MirTerminator(
       MirCodePointerCallTerminator{zc::mv(function), zc::mv(arguments), zc::mv(effect),
                                    zc::mv(destination), normalTarget, zc::mv(unwindTarget)},
-      zc::mv(sourceSpan));
+      sourceSpan);
 }
 
 MirTerminator MirTerminator::taskSpawn(MirCallableIdentity&& entry, MirOperand&& argument,
                                        MirPlace&& destination, MirBlockId normalTarget,
-                                       identity::SourceSpan&& sourceSpan) noexcept {
+                                       ir::CompactSpan sourceSpan) noexcept {
   return MirTerminator(
       MirTaskSpawnTerminator{zc::mv(entry), zc::mv(argument), zc::mv(destination), normalTarget},
-      zc::mv(sourceSpan));
+      sourceSpan);
 }
 
 MirTerminator MirTerminator::taskJoin(MirOperand&& handle, MirPlace&& destination,
                                       MirBlockId normalTarget,
-                                      identity::SourceSpan&& sourceSpan) noexcept {
+                                      ir::CompactSpan sourceSpan) noexcept {
   return MirTerminator(MirTaskJoinTerminator{zc::mv(handle), zc::mv(destination), normalTarget},
-                       zc::mv(sourceSpan));
+                       sourceSpan);
 }
 
 MirTerminator MirTerminator::clone() const {
-  if (kind() == MirTerminatorKind::Unreachable) return unreachable(sourceSpan().clone());
+  if (kind() == MirTerminatorKind::Unreachable) return unreachable(sourceSpan());
   if (kind() == MirTerminatorKind::Call) {
     const auto& source = callValue();
     zc::Vector<MirOperand> arguments;
@@ -693,7 +664,7 @@ MirTerminator MirTerminator::clone() const {
     ZC_IF_SOME(target, source.unwindTarget) { unwindTarget = target; }
     return call(source.callee.clone(), zc::mv(arguments), source.effect.clone(),
                 source.destination.clone(), source.normalTarget, zc::mv(unwindTarget),
-                sourceSpan().clone());
+                sourceSpan());
   }
   if (kind() == MirTerminatorKind::IndirectCall) {
     const auto& source = indirectCallValue();
@@ -703,7 +674,7 @@ MirTerminator MirTerminator::clone() const {
     ZC_IF_SOME(target, source.unwindTarget) { unwindTarget = target; }
     return indirectCall(source.interface, source.method, source.receiver.clone(), zc::mv(arguments),
                         source.effect.clone(), source.destination.clone(), source.normalTarget,
-                        zc::mv(unwindTarget), sourceSpan().clone());
+                        zc::mv(unwindTarget), sourceSpan());
   }
   if (kind() == MirTerminatorKind::CodePointerCall) {
     const auto& source = codePointerCallValue();
@@ -713,34 +684,31 @@ MirTerminator MirTerminator::clone() const {
     ZC_IF_SOME(target, source.unwindTarget) { unwindTarget = target; }
     return codePointerCall(source.function.clone(), zc::mv(arguments), source.effect.clone(),
                            source.destination.clone(), source.normalTarget, zc::mv(unwindTarget),
-                           sourceSpan().clone());
+                           sourceSpan());
   }
   if (kind() == MirTerminatorKind::TaskSpawn) {
     const auto& source = taskSpawnValue();
     return taskSpawn(source.entry.clone(), source.argument.clone(), source.destination.clone(),
-                     source.normalTarget, sourceSpan().clone());
+                     source.normalTarget, sourceSpan());
   }
   if (kind() == MirTerminatorKind::TaskJoin) {
     const auto& source = taskJoinValue();
     return taskJoin(source.handle.clone(), source.destination.clone(), source.normalTarget,
-                    sourceSpan().clone());
+                    sourceSpan());
   }
-  if (kind() == MirTerminatorKind::Goto) {
-    return gotoTarget(gotoValue().target, sourceSpan().clone());
-  }
+  if (kind() == MirTerminatorKind::Goto) { return gotoTarget(gotoValue().target, sourceSpan()); }
   if (kind() == MirTerminatorKind::SwitchInt) {
     const auto& source = switchIntValue();
     zc::Vector<MirSwitchIntArm> arms;
     for (const auto& arm : source.arms) {
       arms.add(MirSwitchIntArm{arm.value.clone(), arm.target});
     }
-    return switchInt(source.discriminant.clone(), zc::mv(arms), source.defaultTarget,
-                     sourceSpan().clone());
+    return switchInt(source.discriminant.clone(), zc::mv(arms), source.defaultTarget, sourceSpan());
   }
   ZC_IF_SOME(operand, returnValue().value) {
-    return MirTerminator::returnValue(operand.clone(), sourceSpan().clone());
+    return MirTerminator::returnValue(operand.clone(), sourceSpan());
   }
-  return returnVoid(sourceSpan().clone());
+  return returnVoid(sourceSpan());
 }
 
 MirTerminatorKind MirTerminator::kind() const noexcept {
@@ -755,7 +723,7 @@ MirTerminatorKind MirTerminator::kind() const noexcept {
   return MirTerminatorKind::SwitchInt;
 }
 
-const identity::SourceSpan& MirTerminator::sourceSpan() const noexcept { return sourceSpanValue; }
+ir::CompactSpan MirTerminator::sourceSpan() const noexcept { return sourceSpanValue; }
 
 const MirReturnTerminator& MirTerminator::returnValue() const {
   return value.get<MirReturnTerminator>();
@@ -1307,7 +1275,7 @@ bool encodeTerminator(identity::CanonicalEncoder& encoder, const MirTerminator& 
 }
 
 zc::Maybe<zc::Array<uint8_t>> encodeFunction(
-    const MirFunction& function, identity::ModuleId module,
+    const MirFunction& function, identity::ModuleId module, const ir::SourceFileTable& sourceFiles,
     const checker::CheckerIdentityAuthority& identities,
     const type::SemanticTypeStore& semanticTypes,
     zc::Maybe<checker::checked::CheckedFactsRecordView> records) {
@@ -1316,7 +1284,7 @@ zc::Maybe<zc::Array<uint8_t>> encodeFunction(
   encoder.encodeUint8(static_cast<uint8_t>(function.kind));
   encoder.encodeUint8(static_cast<uint8_t>(function.sourceDefinitionKind));
   if (!encodeType(encoder, function.resultType, semanticTypes)) return zc::none;
-  function.sourceSpan.encode(encoder);
+  if (!sourceFiles.encode(encoder, function.sourceSpan)) { return zc::none; }
   encoder.encodeSequenceSize(function.sourceScopes.size());
   for (const auto& scope : function.sourceScopes) {
     if (!scope.id.isValid()) return zc::none;
@@ -1328,7 +1296,7 @@ zc::Maybe<zc::Array<uint8_t>> encodeFunction(
     } else {
       encoder.encodeNone();
     }
-    scope.sourceSpan.encode(encoder);
+    if (!sourceFiles.encode(encoder, scope.sourceSpan)) { return zc::none; }
   }
   encoder.encodeSequenceSize(function.locals.size());
   for (const auto& local : function.locals) {
@@ -1337,7 +1305,7 @@ zc::Maybe<zc::Array<uint8_t>> encodeFunction(
     encoder.encodeUint8(static_cast<uint8_t>(local.kind));
     if (!encodeType(encoder, local.type, semanticTypes)) return zc::none;
     encoder.encodeUint32(local.sourceScope.ordinal());
-    local.sourceSpan.encode(encoder);
+    if (!sourceFiles.encode(encoder, local.sourceSpan)) { return zc::none; }
   }
   encoder.encodeSequenceSize(function.blocks.size());
   for (const auto& block : function.blocks) {
@@ -1363,203 +1331,9 @@ struct PendingMirFunction final {
 };
 
 void sortFunctions(zc::Vector<PendingMirFunction>& functions) {
-  for (size_t index = 1; index < functions.size(); ++index) {
-    auto current = zc::mv(functions[index]);
-    size_t insertion = index;
-    while (insertion != 0 &&
-           lessBytes(current.ownerKey.asPtr(), functions[insertion - 1].ownerKey.asPtr())) {
-      functions[insertion] = zc::mv(functions[insertion - 1]);
-      --insertion;
-    }
-    functions[insertion] = zc::mv(current);
-  }
-}
-
-zc::Maybe<const hir::HirScalarLiteralExpression&> expressionFor(
-    const hir::VerifiedHirModule& module, hir::HirNodeId node) {
-  zc::Maybe<const hir::HirScalarLiteralExpression&> result;
-  for (const auto& expression : module.expressions()) {
-    if (expression.node != node) continue;
-    if (result != zc::none) return zc::none;
-    result = expression;
-  }
-  return result;
-}
-
-zc::Maybe<const hir::HirNominalAggregateExpression&> aggregateFor(
-    const hir::VerifiedHirModule& module, hir::HirNodeId node) {
-  zc::Maybe<const hir::HirNominalAggregateExpression&> result;
-  for (const auto& aggregate : module.aggregates()) {
-    if (aggregate.node != node) continue;
-    if (result != zc::none) return zc::none;
-    result = aggregate;
-  }
-  return result;
-}
-
-zc::Maybe<const hir::HirDirectCallExpression&> callFor(const hir::VerifiedHirModule& module,
-                                                       hir::HirNodeId node) {
-  zc::Maybe<const hir::HirDirectCallExpression&> result;
-  for (const auto& call : module.calls()) {
-    if (call.node != node) continue;
-    if (result != zc::none) return zc::none;
-    result = call;
-  }
-  return result;
-}
-
-zc::Maybe<const hir::HirIndirectCallExpression&> indirectCallFor(
-    const hir::VerifiedHirModule& module, hir::HirNodeId node) {
-  zc::Maybe<const hir::HirIndirectCallExpression&> result;
-  for (const auto& call : module.indirectCalls()) {
-    if (call.node != node) continue;
-    if (result != zc::none) return zc::none;
-    result = call;
-  }
-  return result;
-}
-
-zc::Maybe<const hir::HirReceiverCallExpression&> receiverCallFor(
-    const hir::VerifiedHirModule& module, hir::HirNodeId node) {
-  zc::Maybe<const hir::HirReceiverCallExpression&> result;
-  for (const auto& call : module.receiverCalls()) {
-    if (call.node != node) continue;
-    if (result != zc::none) return zc::none;
-    result = call;
-  }
-  return result;
-}
-
-zc::Maybe<const hir::HirLocalBinding&> localFor(const hir::VerifiedHirModule& module,
-                                                hir::HirNodeId node) {
-  zc::Maybe<const hir::HirLocalBinding&> result;
-  for (const auto& local : module.locals()) {
-    if (local.node != node) continue;
-    if (result != zc::none) return zc::none;
-    result = local;
-  }
-  return result;
-}
-
-zc::Maybe<const hir::HirLocalWriteStatement&> localWriteFor(const hir::VerifiedHirModule& module,
-                                                            hir::HirNodeId node) {
-  zc::Maybe<const hir::HirLocalWriteStatement&> result;
-  for (const auto& overwrite : module.localWrites()) {
-    if (overwrite.node != node) continue;
-    if (result != zc::none) return zc::none;
-    result = overwrite;
-  }
-  return result;
-}
-
-zc::Maybe<const hir::HirLocalReferenceExpression&> localReferenceFor(
-    const hir::VerifiedHirModule& module, hir::HirNodeId node) {
-  zc::Maybe<const hir::HirLocalReferenceExpression&> result;
-  for (const auto& reference : module.localReferences()) {
-    if (reference.node != node) continue;
-    if (result != zc::none) return zc::none;
-    result = reference;
-  }
-  return result;
-}
-
-zc::Maybe<const hir::HirLocalFieldProjectionExpression&> localFieldProjectionFor(
-    const hir::VerifiedHirModule& module, hir::HirNodeId node) {
-  zc::Maybe<const hir::HirLocalFieldProjectionExpression&> result;
-  for (const auto& projection : module.localFieldProjections()) {
-    if (projection.node != node) continue;
-    if (result != zc::none) return zc::none;
-    result = projection;
-  }
-  return result;
-}
-
-zc::Maybe<const hir::HirParameterReferenceExpression&> parameterReferenceFor(
-    const hir::VerifiedHirModule& module, hir::HirNodeId node) {
-  zc::Maybe<const hir::HirParameterReferenceExpression&> result;
-  for (const auto& reference : module.parameterReferences()) {
-    if (reference.node != node) continue;
-    if (result != zc::none) return zc::none;
-    result = reference;
-  }
-  return result;
-}
-
-zc::Maybe<const hir::HirParameterReborrowExpression&> parameterReborrowFor(
-    const hir::VerifiedHirModule& module, hir::HirNodeId node) {
-  zc::Maybe<const hir::HirParameterReborrowExpression&> result;
-  for (const auto& reborrow : module.parameterReborrows()) {
-    if (reborrow.node != node) continue;
-    if (result != zc::none) return zc::none;
-    result = reborrow;
-  }
-  return result;
-}
-
-zc::Maybe<const hir::HirLocalBorrowExpression&> localBorrowFor(const hir::VerifiedHirModule& module,
-                                                               hir::HirNodeId node) {
-  zc::Maybe<const hir::HirLocalBorrowExpression&> result;
-  for (const auto& borrow : module.localBorrows()) {
-    if (borrow.node != node) continue;
-    if (result != zc::none) return zc::none;
-    result = borrow;
-  }
-  return result;
-}
-
-zc::Maybe<const hir::HirBlockStatement&> blockFor(const hir::VerifiedHirModule& module,
-                                                  hir::HirNodeId node) {
-  zc::Maybe<const hir::HirBlockStatement&> result;
-  for (const auto& block : module.blocks()) {
-    if (block.node != node) continue;
-    if (result != zc::none) return zc::none;
-    result = block;
-  }
-  return result;
-}
-
-zc::Maybe<const hir::HirReturnStatement&> returnFor(const hir::VerifiedHirModule& module,
-                                                    hir::HirNodeId node) {
-  zc::Maybe<const hir::HirReturnStatement&> result;
-  for (const auto& statement : module.returns()) {
-    if (statement.node != node) continue;
-    if (result != zc::none) return zc::none;
-    result = statement;
-  }
-  return result;
-}
-
-zc::Maybe<const hir::HirUnsafeBlockExpression&> unsafeBlockFor(const hir::VerifiedHirModule& module,
-                                                               hir::HirNodeId node) {
-  zc::Maybe<const hir::HirUnsafeBlockExpression&> result;
-  for (const auto& block : module.unsafeBlocks()) {
-    if (block.node != node) continue;
-    if (result != zc::none) return zc::none;
-    result = block;
-  }
-  return result;
-}
-
-zc::Maybe<const hir::HirConditionalExpression&> conditionalFor(const hir::VerifiedHirModule& module,
-                                                               hir::HirNodeId node) {
-  zc::Maybe<const hir::HirConditionalExpression&> result;
-  for (const auto& conditional : module.conditionals()) {
-    if (conditional.node != node) continue;
-    if (result != zc::none) return zc::none;
-    result = conditional;
-  }
-  return result;
-}
-
-zc::Maybe<const hir::HirPrimitiveBinaryExpression&> primitiveBinaryFor(
-    const hir::VerifiedHirModule& module, hir::HirNodeId node) {
-  zc::Maybe<const hir::HirPrimitiveBinaryExpression&> result;
-  for (const auto& equality : module.primitiveBinaryOperations()) {
-    if (equality.node != node) continue;
-    if (result != zc::none) return zc::none;
-    result = equality;
-  }
-  return result;
+  basic::stableSort(functions.asPtr(), [](const auto& left, const auto& right) {
+    return lessBytes(left.ownerKey.asPtr(), right.ownerKey.asPtr());
+  });
 }
 
 // Recognizes the initializer-less late-init plain-write family the dedicated
@@ -1571,24 +1345,24 @@ zc::Maybe<const hir::HirPrimitiveBinaryExpression&> primitiveBinaryFor(
 // malformed IR, so it must drain as a capability rejection (ZOM4099) rather
 // than reach the legacy cascade's MissingRequiredFact incident. Returns the
 // span of an unsupported write when the body is this family but unlowerable.
-zc::Maybe<identity::SourceSpan> unloweredLateInitWriteSpan(const hir::VerifiedHirModule& module,
-                                                           const hir::HirBlockStatement& block) {
+zc::Maybe<ir::CompactSpan> unloweredLateInitWriteSpan(const hir::VerifiedHirModule& module,
+                                                      const hir::HirBlockStatement& block) {
   if (block.statements.size() < 3) return zc::none;
-  auto sourceBinding = localFor(module, block.statements[0]);
+  auto sourceBinding = module.locals(block.statements[0]);
   if (sourceBinding == zc::none) return zc::none;
   const auto& binding = ZC_ASSERT_NONNULL(sourceBinding);
   if (binding.initializer != zc::none) return zc::none;
 
   for (size_t i = 1; i + 1 < block.statements.size(); ++i) {
-    auto write = localWriteFor(module, block.statements[i]);
+    auto write = module.localWrites(block.statements[i]);
     if (write == zc::none) return zc::none;
     const auto& w = ZC_ASSERT_NONNULL(write);
     if (w.field != zc::none || w.local != binding.local) return zc::none;
   }
 
-  auto sourceReturn = returnFor(module, block.statements[block.statements.size() - 1]);
+  auto sourceReturn = module.returns(block.statements[block.statements.size() - 1]);
   if (sourceReturn == zc::none) return zc::none;
-  auto reference = localReferenceFor(module, ZC_ASSERT_NONNULL(sourceReturn).value);
+  auto reference = module.localReferences(ZC_ASSERT_NONNULL(sourceReturn).value);
   if (reference == zc::none || ZC_ASSERT_NONNULL(reference).local != binding.local) {
     return zc::none;
   }
@@ -1598,10 +1372,10 @@ zc::Maybe<identity::SourceSpan> unloweredLateInitWriteSpan(const hir::VerifiedHi
   // here means at least one write uses an unsupported value form. Report its
   // span for the capability rejection.
   for (size_t i = 1; i + 1 < block.statements.size(); ++i) {
-    const auto& w = ZC_ASSERT_NONNULL(localWriteFor(module, block.statements[i]));
-    if (expressionFor(module, w.value) == zc::none &&
-        parameterReferenceFor(module, w.value) == zc::none) {
-      return w.sourceSpan.clone();
+    const auto& w = ZC_ASSERT_NONNULL(module.localWrites(block.statements[i]));
+    if (module.expressions(w.value) == zc::none &&
+        module.parameterReferences(w.value) == zc::none) {
+      return w.sourceSpan;
     }
   }
   return zc::none;
@@ -1621,24 +1395,24 @@ bool isSequentialLocalReturnBlock(const hir::VerifiedHirModule& module,
   // the return.
   size_t localCount = 0;
   for (size_t i = 0; i + 1 < block.statements.size(); ++i) {
-    if (localFor(module, block.statements[i]) != zc::none) {
+    if (module.locals(block.statements[i]) != zc::none) {
       ++localCount;
       continue;
     }
-    if (localWriteFor(module, block.statements[i]) != zc::none) continue;
+    if (module.localWrites(block.statements[i]) != zc::none) continue;
     return false;
   }
   if (localCount == 0) return false;
   const size_t lastIndex = block.statements.size() - 1;
-  if (returnFor(module, block.statements[lastIndex]) == zc::none) return false;
+  if (module.returns(block.statements[lastIndex]) == zc::none) return false;
   // A trailing conditional return is the leading-local comparison shape, not a
   // sequential-local return. Both have K leading locals, but the leading-local
   // shape pools its comparison into the shared conditional term and reads its
   // operands as the comparison's leaves, so it is not a sequential body.
   {
-    auto tailReturn = returnFor(module, block.statements[lastIndex]);
+    auto tailReturn = module.returns(block.statements[lastIndex]);
     ZC_IF_SOME(statement, tailReturn) {
-      if (conditionalFor(module, statement.value) != zc::none) return false;
+      if (module.conditionals(statement.value) != zc::none) return false;
     }
   }
   // A trailing direct call with two or more leading locals is the
@@ -1650,22 +1424,22 @@ bool isSequentialLocalReturnBlock(const hir::VerifiedHirModule& module,
   // RFC 0057 slice 1b value-caller shape, which carries its own checksum
   // terms.
   if (localCount >= 2) {
-    auto trailingCallReturn = returnFor(module, block.statements[lastIndex]);
+    auto trailingCallReturn = module.returns(block.statements[lastIndex]);
     bool trailingIsDirectCall = false;
     bool trailingIsIndirectCall = false;
     ZC_IF_SOME(statement, trailingCallReturn) {
-      if (callFor(module, statement.value) != zc::none) trailingIsDirectCall = true;
-      if (indirectCallFor(module, statement.value) != zc::none) trailingIsIndirectCall = true;
+      if (module.calls(statement.value) != zc::none) trailingIsDirectCall = true;
+      if (module.indirectCalls(statement.value) != zc::none) trailingIsIndirectCall = true;
     }
     if (!trailingIsDirectCall && !trailingIsIndirectCall) return true;
   }
-  auto localBinding = localFor(module, block.statements[0]);
+  auto localBinding = module.locals(block.statements[0]);
   if (localBinding == zc::none) return false;
   bool binaryInitializer = false;
   ZC_IF_SOME(local, localBinding) {
     ZC_IF_SOME(initializer, local.initializer) {
-      binaryInitializer = primitiveBinaryFor(module, initializer) != zc::none ||
-                          conditionalFor(module, initializer) != zc::none;
+      binaryInitializer = module.primitiveBinaryOperations(initializer) != zc::none ||
+                          module.conditionals(initializer) != zc::none;
     }
   }
   if (binaryInitializer) return true;
@@ -1675,9 +1449,9 @@ bool isSequentialLocalReturnBlock(const hir::VerifiedHirModule& module,
   // credit. A local-return keeps the ordinary single-local balance and stays
   // unclassified here.
   {
-    auto literalReturn = returnFor(module, block.statements[lastIndex]);
+    auto literalReturn = module.returns(block.statements[lastIndex]);
     ZC_IF_SOME(returnStatement, literalReturn) {
-      if (expressionFor(module, returnStatement.value) != zc::none) return true;
+      if (module.expressions(returnStatement.value) != zc::none) return true;
     }
   }
   // A single non-binary local followed by a parameter return
@@ -1686,9 +1460,9 @@ bool isSequentialLocalReturnBlock(const hir::VerifiedHirModule& module,
   // one more than the per-function credit, so the body joins the sequential
   // checksum correction the same way the literal-return form does.
   {
-    auto parameterReturn = returnFor(module, block.statements[lastIndex]);
+    auto parameterReturn = module.returns(block.statements[lastIndex]);
     ZC_IF_SOME(returnStatement, parameterReturn) {
-      if (parameterReferenceFor(module, returnStatement.value) != zc::none) return true;
+      if (module.parameterReferences(returnStatement.value) != zc::none) return true;
     }
   }
   // A single local with a trailing plain write and a flat primitive-binary
@@ -1696,13 +1470,13 @@ bool isSequentialLocalReturnBlock(const hir::VerifiedHirModule& module,
   // binary adds one pooled operation, both covered by the shared checksum
   // corrections. A nested binary operand stays outside this slice.
   for (size_t i = 0; i + 1 < block.statements.size(); ++i) {
-    if (localWriteFor(module, block.statements[i]) == zc::none) continue;
-    auto binaryReturn = returnFor(module, block.statements[lastIndex]);
+    if (module.localWrites(block.statements[i]) == zc::none) continue;
+    auto binaryReturn = module.returns(block.statements[lastIndex]);
     ZC_IF_SOME(returnStatement, binaryReturn) {
-      auto binary = primitiveBinaryFor(module, returnStatement.value);
+      auto binary = module.primitiveBinaryOperations(returnStatement.value);
       ZC_IF_SOME(operation, binary) {
-        if (primitiveBinaryFor(module, operation.left) == zc::none &&
-            primitiveBinaryFor(module, operation.right) == zc::none) {
+        if (module.primitiveBinaryOperations(operation.left) == zc::none &&
+            module.primitiveBinaryOperations(operation.right) == zc::none) {
           return true;
         }
       }
@@ -1774,17 +1548,6 @@ zc::Maybe<MirArithmeticOperator> mirArithmeticOperatorFor(checker::PrimitiveOper
   }
 }
 
-zc::Maybe<const hir::HirLoopStatement&> loopFor(const hir::VerifiedHirModule& module,
-                                                hir::HirNodeId node) {
-  zc::Maybe<const hir::HirLoopStatement&> result;
-  for (const auto& loop : module.loops()) {
-    if (loop.node != node) continue;
-    if (result != zc::none) return zc::none;
-    result = loop;
-  }
-  return result;
-}
-
 /// \brief Accumulates the checksum weight of one HIR value subtree.
 ///
 /// The shared checksum equation counts pooled nodes globally: scalar literals,
@@ -1802,35 +1565,35 @@ struct NodeBalance final {
 void accumulateNodeBalance(const hir::VerifiedHirModule& module, hir::HirNodeId node,
                            NodeBalance& out, size_t depth) {
   if (depth > 16) return;
-  if (expressionFor(module, node) != zc::none) {
+  if (module.expressions(node) != zc::none) {
     ++out.rhs;
     return;
   }
-  if (parameterReferenceFor(module, node) != zc::none) {
+  if (module.parameterReferences(node) != zc::none) {
     ++out.rhs;
     return;
   }
-  if (aggregateFor(module, node) != zc::none) {
+  if (module.aggregates(node) != zc::none) {
     ++out.rhs;
     return;
   }
-  if (callFor(module, node) != zc::none) {
+  if (module.calls(node) != zc::none) {
     ++out.rhs;
     return;
   }
-  if (receiverCallFor(module, node) != zc::none) {
+  if (module.receiverCalls(node) != zc::none) {
     ++out.rhs;
     return;
   }
-  if (localReferenceFor(module, node) != zc::none) { return; }
-  auto binary = primitiveBinaryFor(module, node);
+  if (module.localReferences(node) != zc::none) { return; }
+  auto binary = module.primitiveBinaryOperations(node);
   ZC_IF_SOME(binaryValue, binary) {
     ++out.lhs;
     accumulateNodeBalance(module, binaryValue.left, out, depth + 1);
     accumulateNodeBalance(module, binaryValue.right, out, depth + 1);
     return;
   }
-  auto conditional = conditionalFor(module, node);
+  auto conditional = module.conditionals(node);
   ZC_IF_SOME(conditionalValue, conditional) {
     out.lhs += 2;
     accumulateNodeBalance(module, conditionalValue.condition, out, depth + 1);
@@ -2272,7 +2035,8 @@ struct VerifiedBuiltMir::Impl final {
        ownership::AdmittedBoundModule&& boundModule, checker::CheckerIdentityAuthority&& identities,
        driver::borrow_evidence::VerifiedBorrowEvidenceLease&& borrowEvidenceLease,
        driver::borrow_evidence::BorrowEvidenceRepositoryCapability&& borrowEvidenceCapability,
-       zc::Vector<MirFunction>&& functions, MirRevisionId revision) noexcept
+       zc::Vector<MirFunction>&& functions, MirRevisionId revision,
+       const ir::SourceFileTable& sourceFiles)
       : boundModule(zc::mv(boundModule)),
         identities(zc::mv(identities)),
         semanticContext(semanticContext),
@@ -2286,7 +2050,8 @@ struct VerifiedBuiltMir::Impl final {
         borrowEvidenceCapability(zc::mv(borrowEvidenceCapability)),
         functions(zc::mv(functions)),
         revision(revision),
-        borrowEvidenceLease(zc::mv(borrowEvidenceLease)) {}
+        borrowEvidenceLease(zc::mv(borrowEvidenceLease)),
+        sourceFileTable(sourceFiles) {}
 
   ownership::AdmittedBoundModule boundModule;
   checker::CheckerIdentityAuthority identities;
@@ -2302,12 +2067,17 @@ struct VerifiedBuiltMir::Impl final {
   zc::Vector<MirFunction> functions;
   MirRevisionId revision;
   driver::borrow_evidence::VerifiedBorrowEvidenceLease borrowEvidenceLease;
+  ir::SourceFileTable sourceFileTable;
 };
 
 VerifiedBuiltMir::VerifiedBuiltMir(zc::Own<Impl>&& impl) noexcept : impl(zc::mv(impl)) {}
 VerifiedBuiltMir::~VerifiedBuiltMir() noexcept(false) = default;
 VerifiedBuiltMir::VerifiedBuiltMir(VerifiedBuiltMir&&) noexcept = default;
 VerifiedBuiltMir& VerifiedBuiltMir::operator=(VerifiedBuiltMir&&) noexcept = default;
+
+const ir::SourceFileTable& VerifiedBuiltMir::sourceFiles() const noexcept {
+  return impl->sourceFileTable;
+}
 
 identity::SemanticContextBrand VerifiedBuiltMir::semanticContext() const noexcept {
   return impl->semanticContext;
@@ -2392,7 +2162,8 @@ zc::ArrayPtr<const MirFunction> VerifiedBuiltMir::functions() const noexcept {
 zc::Maybe<zc::Array<uint8_t>> VerifiedBuiltMir::encodeFunctionRecord(
     const MirFunction& function, const type::SemanticTypeStore& semanticTypes,
     zc::Maybe<checker::checked::CheckedFactsRecordView> records) const {
-  return encodeFunction(function, module(), impl->identities, semanticTypes, zc::mv(records));
+  return encodeFunction(function, module(), sourceFiles(), impl->identities, semanticTypes,
+                        zc::mv(records));
 }
 
 ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirInput& input) {
@@ -2492,7 +2263,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
   // so the checksum equation subtracts this count from the right side.
   int64_t voidLetBodyCount = 0;
   for (const auto& voidFunction : hirModule.functions()) {
-    auto voidBlock = blockFor(hirModule, voidFunction.body);
+    auto voidBlock = hirModule.blocks(voidFunction.body);
     if (voidBlock == zc::none) continue;
     const auto& block = ZC_ASSERT_NONNULL(voidBlock);
     if (block.statements.size() == 0) {
@@ -2500,13 +2271,13 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
       continue;
     }
     const hir::HirNodeId voidTrailing = block.statements[block.statements.size() - 1];
-    if (returnFor(hirModule, voidTrailing) == zc::none) {
+    if (hirModule.returns(voidTrailing) == zc::none) {
       ++voidFunctionCount;
       for (size_t i = 0; i < block.statements.size(); ++i) {
-        auto sourceLocal = localFor(hirModule, block.statements[i]);
+        auto sourceLocal = hirModule.locals(block.statements[i]);
         ZC_IF_SOME(local, sourceLocal) {
           if (local.initializer != zc::none &&
-              expressionFor(hirModule, ZC_ASSERT_NONNULL(local.initializer)) != zc::none) {
+              hirModule.expressions(ZC_ASSERT_NONNULL(local.initializer)) != zc::none) {
             ++voidLetBodyCount;
           }
         }
@@ -2521,15 +2292,14 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
   // argument, so each such literal needs one left-hand credit.
   int64_t capturingValueCallValueNodes = 0;
   for (const auto& valueFunction : hirModule.functions()) {
-    auto maybeValueBlock = blockFor(hirModule, valueFunction.body);
+    auto maybeValueBlock = hirModule.blocks(valueFunction.body);
     if (maybeValueBlock == zc::none || ZC_ASSERT_NONNULL(maybeValueBlock).statements.size() == 0) {
       continue;
     }
     const auto& valueBlock = ZC_ASSERT_NONNULL(maybeValueBlock);
-    auto valueReturn =
-        returnFor(hirModule, valueBlock.statements[valueBlock.statements.size() - 1]);
+    auto valueReturn = hirModule.returns(valueBlock.statements[valueBlock.statements.size() - 1]);
     if (valueReturn == zc::none) { continue; }
-    auto valueIndirectCall = indirectCallFor(hirModule, ZC_ASSERT_NONNULL(valueReturn).value);
+    auto valueIndirectCall = hirModule.indirectCalls(ZC_ASSERT_NONNULL(valueReturn).value);
     if (valueIndirectCall == zc::none) { continue; }
     for (const auto& argument : ZC_ASSERT_NONNULL(valueIndirectCall).arguments) {
       if (argument.value == zc::none && argument.parameter == zc::none &&
@@ -2546,28 +2316,28 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
   // or parameter reference they pool cancels the write statement's subtraction.
   int64_t sequentialLocalWriteValueCount = 0;
   for (const auto& sequentialFunction : hirModule.functions()) {
-    auto sequentialBlock = blockFor(hirModule, sequentialFunction.body);
+    auto sequentialBlock = hirModule.blocks(sequentialFunction.body);
     ZC_IF_SOME(block, sequentialBlock) {
       if (!isSequentialLocalReturnBlock(hirModule, block)) continue;
       bool allLeadingLocals = true;
       for (size_t i = 0; i + 1 < block.statements.size(); ++i) {
         // A plain write between the bindings and the return is part of this
         // shape; the shared equation credits its statement node.
-        if (localFor(hirModule, block.statements[i]) == zc::none &&
-            localWriteFor(hirModule, block.statements[i]) == zc::none) {
+        if (hirModule.locals(block.statements[i]) == zc::none &&
+            hirModule.localWrites(block.statements[i]) == zc::none) {
           allLeadingLocals = false;
           break;
         }
       }
-      auto sequentialReturn = returnFor(hirModule, block.statements[block.statements.size() - 1]);
+      auto sequentialReturn = hirModule.returns(block.statements[block.statements.size() - 1]);
       if (!allLeadingLocals || sequentialReturn == zc::none) continue;
       int64_t valueNodes = 0;
       int64_t binaryBindings = 0;
       for (size_t i = 0; i + 1 < block.statements.size(); ++i) {
-        auto localBinding = localFor(hirModule, block.statements[i]);
+        auto localBinding = hirModule.locals(block.statements[i]);
         ZC_IF_SOME(local, localBinding) {
           ZC_IF_SOME(initializer, local.initializer) {
-            auto binary = primitiveBinaryFor(hirModule, initializer);
+            auto binary = hirModule.primitiveBinaryOperations(initializer);
             ZC_IF_SOME(value, binary) {
               // The binary op node is on the equation's left; its literal and
               // parameter operands are value nodes on the right. Local operands
@@ -2576,27 +2346,27 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
               // more binaryBinding) and its two leaf operands as value nodes.
               ++binaryBindings;
               for (const auto operand : {value.left, value.right}) {
-                auto nested = primitiveBinaryFor(hirModule, operand);
+                auto nested = hirModule.primitiveBinaryOperations(operand);
                 ZC_IF_SOME(nestedValue, nested) {
                   ++binaryBindings;
                   for (const auto leaf : {nestedValue.left, nestedValue.right}) {
-                    if (expressionFor(hirModule, leaf) != zc::none ||
-                        parameterReferenceFor(hirModule, leaf) != zc::none) {
+                    if (hirModule.expressions(leaf) != zc::none ||
+                        hirModule.parameterReferences(leaf) != zc::none) {
                       ++valueNodes;
                     }
                   }
                   continue;
                 }
-                if (expressionFor(hirModule, operand) != zc::none ||
-                    parameterReferenceFor(hirModule, operand) != zc::none) {
+                if (hirModule.expressions(operand) != zc::none ||
+                    hirModule.parameterReferences(operand) != zc::none) {
                   ++valueNodes;
                 }
               }
             }
-            if (binary == zc::none && (expressionFor(hirModule, initializer) != zc::none ||
-                                       aggregateFor(hirModule, initializer) != zc::none ||
-                                       parameterReferenceFor(hirModule, initializer) != zc::none ||
-                                       callFor(hirModule, initializer) != zc::none)) {
+            if (binary == zc::none && (hirModule.expressions(initializer) != zc::none ||
+                                       hirModule.aggregates(initializer) != zc::none ||
+                                       hirModule.parameterReferences(initializer) != zc::none ||
+                                       hirModule.calls(initializer) != zc::none)) {
               ++valueNodes;
             }
             // A ternary conditional initializer: the two arm literals are
@@ -2605,10 +2375,10 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
             // the RHS that needs its own credit. A local-reference condition
             // is not a value node here, matching the sequential rule.
             if (binary == zc::none) {
-              auto conditional = conditionalFor(hirModule, initializer);
+              auto conditional = hirModule.conditionals(initializer);
               ZC_IF_SOME(cond, conditional) {
-                if (expressionFor(hirModule, cond.condition) != zc::none ||
-                    parameterReferenceFor(hirModule, cond.condition) != zc::none) {
+                if (hirModule.expressions(cond.condition) != zc::none ||
+                    hirModule.parameterReferences(cond.condition) != zc::none) {
                   ++valueNodes;
                 }
               }
@@ -2617,33 +2387,33 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
         }
       }
       ZC_IF_SOME(returnStatement, sequentialReturn) {
-        if (parameterReferenceFor(hirModule, returnStatement.value) != zc::none) ++valueNodes;
+        if (hirModule.parameterReferences(returnStatement.value) != zc::none) ++valueNodes;
         // A scalar-literal return independent of the leading bindings
         // (`let b = 7; return 2;`) pools one extra expression beyond the
         // per-function credit.
-        if (expressionFor(hirModule, returnStatement.value) != zc::none) ++valueNodes;
+        if (hirModule.expressions(returnStatement.value) != zc::none) ++valueNodes;
         // A trailing primitive binary over the leading bindings contributes one
         // pooled binary operation (already credited on the left) and one value
         // node per literal or parameter leaf on the right. A nested operand
         // contributes its own op node (one more binaryBinding) and its two leaf
         // operands, exactly as a nested binding initializer does.
-        auto trailingBinary = primitiveBinaryFor(hirModule, returnStatement.value);
+        auto trailingBinary = hirModule.primitiveBinaryOperations(returnStatement.value);
         ZC_IF_SOME(binary, trailingBinary) {
           ++binaryBindings;
           for (const auto operand : {binary.left, binary.right}) {
-            auto nested = primitiveBinaryFor(hirModule, operand);
+            auto nested = hirModule.primitiveBinaryOperations(operand);
             ZC_IF_SOME(nestedValue, nested) {
               ++binaryBindings;
               for (const auto leaf : {nestedValue.left, nestedValue.right}) {
-                if (expressionFor(hirModule, leaf) != zc::none ||
-                    parameterReferenceFor(hirModule, leaf) != zc::none) {
+                if (hirModule.expressions(leaf) != zc::none ||
+                    hirModule.parameterReferences(leaf) != zc::none) {
                   ++valueNodes;
                 }
               }
               continue;
             }
-            if (expressionFor(hirModule, operand) != zc::none ||
-                parameterReferenceFor(hirModule, operand) != zc::none) {
+            if (hirModule.expressions(operand) != zc::none ||
+                hirModule.parameterReferences(operand) != zc::none) {
               ++valueNodes;
             }
           }
@@ -2651,9 +2421,9 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
       }
       sequentialValueNodeExcess += valueNodes - binaryBindings - 1;
       for (size_t i = 0; i + 1 < block.statements.size(); ++i) {
-        auto write = localWriteFor(hirModule, block.statements[i]);
+        auto write = hirModule.localWrites(block.statements[i]);
         ZC_IF_SOME(writeValue, write) {
-          if (localReferenceFor(hirModule, writeValue.value) != zc::none) {
+          if (hirModule.localReferences(writeValue.value) != zc::none) {
             ++sequentialLocalWriteValueCount;
           }
         }
@@ -2670,26 +2440,26 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
   // reference, or binary) without a hand-counted special case.
   int64_t leadingLocalConditionalValueNodeExcess = 0;
   for (const auto& conditionalFunction : hirModule.functions()) {
-    auto conditionalBlock = blockFor(hirModule, conditionalFunction.body);
+    auto conditionalBlock = hirModule.blocks(conditionalFunction.body);
     ZC_IF_SOME(block, conditionalBlock) {
       if (block.statements.size() < 2) continue;
       const size_t bindingCount = block.statements.size() - 1;
       bool allLeadingLocals = true;
       for (size_t i = 0; i < bindingCount; ++i) {
-        if (localFor(hirModule, block.statements[i]) == zc::none) {
+        if (hirModule.locals(block.statements[i]) == zc::none) {
           allLeadingLocals = false;
           break;
         }
       }
       if (!allLeadingLocals) continue;
-      auto trailingReturn = returnFor(hirModule, block.statements[bindingCount]);
+      auto trailingReturn = hirModule.returns(block.statements[bindingCount]);
       if (trailingReturn == zc::none) continue;
-      auto conditional = conditionalFor(hirModule, ZC_ASSERT_NONNULL(trailingReturn).value);
+      auto conditional = hirModule.conditionals(ZC_ASSERT_NONNULL(trailingReturn).value);
       if (conditional == zc::none) continue;
       NodeBalance balance;
       ++balance.lhs;
       for (size_t i = 0; i < bindingCount; ++i) {
-        ZC_IF_SOME(localBinding, localFor(hirModule, block.statements[i])) {
+        ZC_IF_SOME(localBinding, hirModule.locals(block.statements[i])) {
           ZC_IF_SOME(initializer, localBinding.initializer) {
             accumulateNodeBalance(hirModule, initializer, balance, 0);
           }
@@ -2705,18 +2475,18 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
   // A nested binary operand is recursively inspected for local references.
   int64_t binaryWriteLocalOperandCount = 0;
   for (const auto& write : hirModule.localWrites()) {
-    auto binary = primitiveBinaryFor(hirModule, write.value);
+    auto binary = hirModule.primitiveBinaryOperations(write.value);
     ZC_IF_SOME(binaryValue, binary) {
       zc::Vector<hir::HirNodeId> pending;
       pending.add(binaryValue.left);
       pending.add(binaryValue.right);
       for (size_t i = 0; i < pending.size(); ++i) {
         const auto operand = pending[i];
-        if (localReferenceFor(hirModule, operand) != zc::none) {
+        if (hirModule.localReferences(operand) != zc::none) {
           ++binaryWriteLocalOperandCount;
           continue;
         }
-        auto nested = primitiveBinaryFor(hirModule, operand);
+        auto nested = hirModule.primitiveBinaryOperations(operand);
         ZC_IF_SOME(nestedValue, nested) {
           pending.add(nestedValue.left);
           pending.add(nestedValue.right);
@@ -2731,16 +2501,16 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
   // operation is already counted.
   int64_t forLoopAccumulatorCorrection = 0;
   for (const auto& accumulatorFunction : hirModule.functions()) {
-    auto accumulatorBlock = blockFor(hirModule, accumulatorFunction.body);
+    auto accumulatorBlock = hirModule.blocks(accumulatorFunction.body);
     ZC_IF_SOME(block, accumulatorBlock) {
       if (block.statements.size() < 4) continue;
       const size_t accCount = block.statements.size() - 3;
       if (accCount <= 1) continue;
-      auto initLocal = localFor(hirModule, block.statements[accCount]);
+      auto initLocal = hirModule.locals(block.statements[accCount]);
       if (initLocal == zc::none) continue;
-      auto loop = loopFor(hirModule, block.statements[accCount + 1]);
+      auto loop = hirModule.loops(block.statements[accCount + 1]);
       if (loop == zc::none) continue;
-      auto sourceReturn = returnFor(hirModule, block.statements[accCount + 2]);
+      auto sourceReturn = hirModule.returns(block.statements[accCount + 2]);
       if (sourceReturn == zc::none) continue;
       ZC_IF_SOME(loopValue, loop) {
         if (loopValue.body.size() != accCount + 1) continue;
@@ -2756,17 +2526,17 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
   // such function adds one rhs term.
   int64_t comparisonLoopBodyReturnCount = 0;
   for (const auto& doWhileFunction : hirModule.functions()) {
-    auto doWhileBlock = blockFor(hirModule, doWhileFunction.body);
+    auto doWhileBlock = hirModule.blocks(doWhileFunction.body);
     ZC_IF_SOME(block, doWhileBlock) {
       if (block.statements.size() != 3) continue;
-      auto sourceLocal = localFor(hirModule, block.statements[0]);
-      auto loop = loopFor(hirModule, block.statements[1]);
-      auto sourceReturn = returnFor(hirModule, block.statements[2]);
+      auto sourceLocal = hirModule.locals(block.statements[0]);
+      auto loop = hirModule.loops(block.statements[1]);
+      auto sourceReturn = hirModule.returns(block.statements[2]);
       if (sourceLocal == zc::none || loop == zc::none || sourceReturn == zc::none) continue;
       ZC_IF_SOME(loopValue, loop) {
         ZC_IF_SOME(returnStatement, sourceReturn) {
-          if (primitiveBinaryFor(hirModule, loopValue.condition) != zc::none &&
-              localReferenceFor(hirModule, returnStatement.value) != zc::none) {
+          if (hirModule.primitiveBinaryOperations(loopValue.condition) != zc::none &&
+              hirModule.localReferences(returnStatement.value) != zc::none) {
             ++comparisonLoopBodyReturnCount;
           }
         }
@@ -2780,23 +2550,23 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
   // equation counts on neither side, so each such function adds one rhs term.
   int64_t localFieldBinaryValueNodes = 0;
   for (const auto& fieldBinaryFunction : hirModule.functions()) {
-    auto fieldBinaryBlock = blockFor(hirModule, fieldBinaryFunction.body);
+    auto fieldBinaryBlock = hirModule.blocks(fieldBinaryFunction.body);
     ZC_IF_SOME(block, fieldBinaryBlock) {
       if (block.statements.size() != 2) continue;
-      auto sourceLocal = localFor(hirModule, block.statements[0]);
-      auto sourceReturn = returnFor(hirModule, block.statements[1]);
+      auto sourceLocal = hirModule.locals(block.statements[0]);
+      auto sourceReturn = hirModule.returns(block.statements[1]);
       if (sourceLocal == zc::none || sourceReturn == zc::none) continue;
       ZC_IF_SOME(localValue, sourceLocal) {
         if (localValue.initializer == zc::none ||
-            aggregateFor(hirModule, ZC_ASSERT_NONNULL(localValue.initializer)) == zc::none) {
+            hirModule.aggregates(ZC_ASSERT_NONNULL(localValue.initializer)) == zc::none) {
           continue;
         }
       }
       ZC_IF_SOME(returnStatement, sourceReturn) {
-        auto binary = primitiveBinaryFor(hirModule, returnStatement.value);
+        auto binary = hirModule.primitiveBinaryOperations(returnStatement.value);
         ZC_IF_SOME(binaryValue, binary) {
-          if (localFieldProjectionFor(hirModule, binaryValue.left) != zc::none &&
-              localFieldProjectionFor(hirModule, binaryValue.right) != zc::none) {
+          if (hirModule.localFieldProjections(binaryValue.left) != zc::none &&
+              hirModule.localFieldProjections(binaryValue.right) != zc::none) {
             ++localFieldBinaryValueNodes;
           }
         }
@@ -2813,16 +2583,16 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
   // operands, so nested and literal/mixed spellings stay correct.
   int64_t primitiveBinaryLocalValueNodeBalance = 0;
   for (const auto& binaryFunction : hirModule.functions()) {
-    auto binaryBlock = blockFor(hirModule, binaryFunction.body);
+    auto binaryBlock = hirModule.blocks(binaryFunction.body);
     ZC_IF_SOME(block, binaryBlock) {
       if (block.statements.size() != 2) continue;
-      auto sourceLocal = localFor(hirModule, block.statements[0]);
-      auto sourceReturn = returnFor(hirModule, block.statements[1]);
+      auto sourceLocal = hirModule.locals(block.statements[0]);
+      auto sourceReturn = hirModule.returns(block.statements[1]);
       if (sourceLocal == zc::none || sourceReturn == zc::none) continue;
       ZC_IF_SOME(local, sourceLocal) {
         if (local.initializer == zc::none) continue;
         ZC_IF_SOME(returnStatement, sourceReturn) {
-          auto binary = primitiveBinaryFor(hirModule, returnStatement.value);
+          auto binary = hirModule.primitiveBinaryOperations(returnStatement.value);
           ZC_IF_SOME(binaryValue, binary) {
             if (binaryValue.isUnaryDesugar) continue;
             // A binary whose operands are both field projections of the local is
@@ -2831,8 +2601,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
             // the two projections are uncounted leaves here, so this walk sees
             // one extra left-hand node and would subtract a term the other
             // correction has already added.
-            if (localFieldProjectionFor(hirModule, binaryValue.left) != zc::none &&
-                localFieldProjectionFor(hirModule, binaryValue.right) != zc::none) {
+            if (hirModule.localFieldProjections(binaryValue.left) != zc::none &&
+                hirModule.localFieldProjections(binaryValue.right) != zc::none) {
               continue;
             }
             NodeBalance balance;
@@ -2855,7 +2625,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
   // balance.
   int64_t diamondConditionLocalOperandBalance = 0;
   for (const auto& conditional : hirModule.conditionalLocalWrites()) {
-    if (primitiveBinaryFor(hirModule, conditional.condition) == zc::none) continue;
+    if (hirModule.primitiveBinaryOperations(conditional.condition) == zc::none) continue;
     NodeBalance balance;
     accumulateNodeBalance(hirModule, conditional.condition, balance, 0);
     // A comparison carries one operator node and two operand leaves. Every
@@ -2875,7 +2645,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
   // spawns from the credit to avoid balancing a node that is not on the RHS.
   int64_t ownerLocalSpawnCount = 0;
   for (const auto& spawn : hirModule.taskSpawns()) {
-    if (localReferenceFor(hirModule, spawn.argument) != zc::none) { ++ownerLocalSpawnCount; }
+    if (hirModule.localReferences(spawn.argument) != zc::none) { ++ownerLocalSpawnCount; }
   }
   const int64_t taskSpawnArgumentLiteralBalance =
       static_cast<int64_t>(hirModule.taskSpawns().size()) - ownerLocalSpawnCount;
@@ -2915,7 +2685,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
 
   zc::Vector<PendingMirFunction> pending;
   for (const auto& declaration : hirModule.declarations()) {
-    auto expression = expressionFor(hirModule, declaration.initializer);
+    auto expression = hirModule.expressions(declaration.initializer);
     auto definition = identities.definition(declaration.definition);
     auto semanticType = semanticTypes.get(declaration.inferredType);
     if (expression == zc::none || definition == zc::none ||
@@ -2929,20 +2699,18 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
     ZC_IF_SOME(literal, expression) {
       zc::Vector<MirSourceScope> scopes;
       zc::Maybe<MirSourceScopeId> noParent;
-      scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+      scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
       zc::Vector<MirLocalDeclaration> locals;
       locals.add(MirLocalDeclaration{localId(1), MirLocalKind::ModuleInitializerResult,
-                                     declaration.inferredType, scopeId(1),
-                                     literal.sourceSpan.clone()});
+                                     declaration.inferredType, scopeId(1), literal.sourceSpan});
       zc::Vector<MirStatement> statements;
-      statements.add(MirStatement::storageLive(localId(1), literal.sourceSpan.clone()));
+      statements.add(MirStatement::storageLive(localId(1), literal.sourceSpan));
       zc::Vector<MirProjection> destinationProjections;
       auto constant = MirOperand::constant(declaration.inferredType, literal.value.clone());
-      statements.add(
-          MirStatement::assign(MirPlace(localId(1), declaration.inferredType,
-                                        zc::mv(destinationProjections), declaration.inferredType),
-                               MirRvalue::use(zc::mv(constant)), MirInitializationKind::Initialize,
-                               literal.sourceSpan.clone()));
+      statements.add(MirStatement::assign(
+          MirPlace(localId(1), declaration.inferredType, zc::mv(destinationProjections),
+                   declaration.inferredType),
+          MirRvalue::use(zc::mv(constant)), MirInitializationKind::Initialize, literal.sourceSpan));
       zc::Vector<MirProjection> returnProjections;
       auto returnOperand = placeUse(proofs, copy,
                                     MirPlace(localId(1), declaration.inferredType,
@@ -2955,12 +2723,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
       zc::Vector<MirBasicBlock> blocks;
       blocks.add(MirBasicBlock{blockId(1), scopeId(1), zc::mv(statements),
                                MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                          literal.sourceSpan.clone())});
+                                                          literal.sourceSpan)});
       MirFunction function{declaration.definition,
                            MirFunctionKind::ModuleInitializer,
                            declaration.definitionKind,
                            declaration.inferredType,
-                           declaration.sourceSpan.clone(),
+                           declaration.sourceSpan,
                            zc::mv(scopes),
                            zc::mv(locals),
                            zc::mv(blocks)};
@@ -2976,7 +2744,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
   // constant when the HIR function declaration carries an unsafe-block node.
   // Other function shapes do not yet lower unsafe blocks.
   for (const auto& declaration : hirModule.functions()) {
-    auto sourceBlock = blockFor(hirModule, declaration.body);
+    auto sourceBlock = hirModule.blocks(declaration.body);
     // An inherent method reaches this loop only in the verified flat
     // scalar-literal-return shape (the HIR builder drains every other method
     // body as ZOM4099 before verification). Lower it through the same strict
@@ -2995,9 +2763,9 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
         }
       }
       if (lowered) continue;
-      return rejectMirCapability<BuiltMirCandidate>(ir::IrFailureKind::UnsupportedSourceConstruct,
-                                                    declaration.definition, identities,
-                                                    declaration.sourceSpan.clone());
+      return rejectMirCapability<BuiltMirCandidate>(
+          ir::IrFailureKind::UnsupportedSourceConstruct, declaration.definition, identities,
+          hirModule.sourceFiles().expand(declaration.sourceSpan));
     }
     if (sourceBlock == zc::none) {
       return rejectMir<BuiltMirCandidate>(
@@ -3026,20 +2794,20 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
         ZC_IF_SOME(unsupportedWrite, unloweredLateInitWriteSpan(hirModule, block)) {
           return rejectMirCapability<BuiltMirCandidate>(
               ir::IrFailureKind::UnsupportedSourceConstruct, declaration.definition, identities,
-              zc::mv(unsupportedWrite));
+              hirModule.sourceFiles().expand(unsupportedWrite));
         }
       }
       if (block.statements.size() == 2) {
-        auto sourceLocal = localFor(hirModule, block.statements[0]);
-        auto sourceReturn = returnFor(hirModule, block.statements[1]);
+        auto sourceLocal = hirModule.locals(block.statements[0]);
+        auto sourceReturn = hirModule.returns(block.statements[1]);
         auto definition = identities.definition(declaration.definition);
         ZC_IF_SOME(local, sourceLocal) {
           ZC_IF_SOME(returnStatement, sourceReturn) {
-            auto receiverCall = receiverCallFor(hirModule, returnStatement.value);
+            auto receiverCall = hirModule.receiverCalls(returnStatement.value);
             hir::HirNodeId initializerNode;
             ZC_IF_SOME(value, local.initializer) { initializerNode = value; }
-            auto aggregate = aggregateFor(hirModule, initializerNode);
-            auto scalarInitializer = expressionFor(hirModule, initializerNode);
+            auto aggregate = hirModule.aggregates(initializerNode);
+            auto scalarInitializer = hirModule.expressions(initializerNode);
             ZC_IF_SOME(call, receiverCall) {
               // The receiver-call initializer is either a nominal aggregate
               // (struct literal) or a scalar literal (enum variant discriminant).
@@ -3064,7 +2832,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                       declaration.definition, identities,
                                                       static_cast<uint32_t>(pending.size() + 1));
                 }
-                auto receiver = localReferenceFor(hirModule, call.receiver);
+                auto receiver = hirModule.localReferences(call.receiver);
                 ZC_IF_SOME(reference, receiver) {
                   if (local.local != reference.local || local.type != call.receiverSourceType ||
                       reference.type != call.receiverSourceType ||
@@ -3078,17 +2846,14 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                   zc::Vector<MirSourceScope> moveScopes;
                   zc::Maybe<MirSourceScopeId> noParent;
                   moveScopes.add(
-                      MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+                      MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
                   zc::Vector<MirLocalDeclaration> moveLocals;
                   moveLocals.add(MirLocalDeclaration{localId(1), MirLocalKind::UserLocal,
-                                                     local.type, scopeId(1),
-                                                     local.sourceSpan.clone()});
+                                                     local.type, scopeId(1), local.sourceSpan});
                   moveLocals.add(MirLocalDeclaration{localId(2), MirLocalKind::Temporary,
-                                                     call.resultType, scopeId(1),
-                                                     call.sourceSpan.clone()});
+                                                     call.resultType, scopeId(1), call.sourceSpan});
                   zc::Vector<MirStatement> moveEntryStatements;
-                  moveEntryStatements.add(
-                      MirStatement::storageLive(localId(1), local.sourceSpan.clone()));
+                  moveEntryStatements.add(MirStatement::storageLive(localId(1), local.sourceSpan));
                   zc::Vector<MirNominalAggregateElement> moveElements;
                   for (const auto& element : ZC_ASSERT_NONNULL(aggregate).elements) {
                     moveElements.add(MirNominalAggregateElement{
@@ -3100,10 +2865,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                       MirRvalue::nominalAggregate(ZC_ASSERT_NONNULL(aggregate).definition,
                                                   ZC_ASSERT_NONNULL(aggregate).type,
                                                   zc::mv(moveElements)),
-                      MirInitializationKind::Initialize,
-                      ZC_ASSERT_NONNULL(aggregate).sourceSpan.clone()));
-                  moveEntryStatements.add(
-                      MirStatement::storageLive(localId(2), call.sourceSpan.clone()));
+                      MirInitializationKind::Initialize, ZC_ASSERT_NONNULL(aggregate).sourceSpan));
+                  moveEntryStatements.add(MirStatement::storageLive(localId(2), call.sourceSpan));
                   zc::Vector<MirProjection> movedReceiverProjections;
                   zc::Vector<MirOperand> moveArguments;
                   moveArguments.add(MirOperand::move(MirPlace(
@@ -3115,7 +2878,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                           zc::mv(moveArguments), MirCallEffect::noActivation(),
                                           MirPlace(localId(2), call.resultType,
                                                    zc::mv(moveResultProjections), call.resultType),
-                                          blockId(2), zc::mv(noUnwind), call.sourceSpan.clone());
+                                          blockId(2), zc::mv(noUnwind), call.sourceSpan);
                   zc::Vector<MirProjection> moveReturnProjections;
                   auto moveReturnOperand =
                       placeUse(proofs, copy,
@@ -3134,12 +2897,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                   moveBlocks.add(MirBasicBlock{
                       blockId(2), scopeId(1), zc::mv(moveContinuationStatements),
                       MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(moveReturnOperand)),
-                                                 returnStatement.sourceSpan.clone())});
+                                                 returnStatement.sourceSpan)});
                   MirFunction moveFunction{declaration.definition,
                                            MirFunctionKind::Function,
                                            identity::DefinitionKind::Function,
                                            declaration.resultType,
-                                           declaration.sourceSpan.clone(),
+                                           declaration.sourceSpan,
                                            zc::mv(moveScopes),
                                            zc::mv(moveLocals),
                                            zc::mv(moveBlocks)};
@@ -3150,7 +2913,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 }
               }
               if (hasAggregateInitializer || hasScalarInitializer) {
-                auto receiver = localReferenceFor(hirModule, call.receiver);
+                auto receiver = hirModule.localReferences(call.receiver);
                 ZC_IF_SOME(reference, receiver) {
                   const identity::SemanticTypeId initializerType =
                       hasAggregateInitializer ? ZC_ASSERT_NONNULL(aggregate).type
@@ -3175,8 +2938,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                   }
                   zc::Vector<MirSourceScope> scopes;
                   zc::Maybe<MirSourceScopeId> noParent;
-                  scopes.add(
-                      MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+                  scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
                   // A field-comparison argument (`cell.compare(cell.value > 0)`)
                   // needs one extra bool temporary to hold the comparison result
                   // before the call. Detect it before constructing locals so the
@@ -3191,21 +2953,19 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                   const MirLocalId resultLocal = hasComparisonArgument ? localId(4) : localId(3);
                   zc::Vector<MirLocalDeclaration> locals;
                   locals.add(MirLocalDeclaration{localId(1), MirLocalKind::UserLocal, local.type,
-                                                 scopeId(1), local.sourceSpan.clone()});
+                                                 scopeId(1), local.sourceSpan});
                   locals.add(MirLocalDeclaration{localId(2), MirLocalKind::Temporary,
                                                  call.receiverType, scopeId(1),
-                                                 reference.sourceSpan.clone()});
+                                                 reference.sourceSpan});
                   if (hasComparisonArgument) {
                     locals.add(MirLocalDeclaration{localId(3), MirLocalKind::Temporary,
                                                    call.arguments[0].type, scopeId(1),
-                                                   call.sourceSpan.clone()});
+                                                   call.sourceSpan});
                   }
                   locals.add(MirLocalDeclaration{resultLocal, MirLocalKind::Temporary,
-                                                 call.resultType, scopeId(1),
-                                                 call.sourceSpan.clone()});
+                                                 call.resultType, scopeId(1), call.sourceSpan});
                   zc::Vector<MirStatement> entryStatements;
-                  entryStatements.add(
-                      MirStatement::storageLive(localId(1), local.sourceSpan.clone()));
+                  entryStatements.add(MirStatement::storageLive(localId(1), local.sourceSpan));
                   zc::Vector<MirProjection> initializerProjections;
                   MirRvalue initializerRvalue = [&]() {
                     if (hasAggregateInitializer) {
@@ -3222,15 +2982,14 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                     const auto& lit = ZC_ASSERT_NONNULL(scalarInitializer);
                     return MirRvalue::use(MirOperand::constant(lit.type, lit.value.clone()));
                   }();
-                  const identity::SourceSpan& initializerSourceSpan =
+                  const ir::CompactSpan& initializerSourceSpan =
                       hasAggregateInitializer ? ZC_ASSERT_NONNULL(aggregate).sourceSpan
                                               : ZC_ASSERT_NONNULL(scalarInitializer).sourceSpan;
                   entryStatements.add(MirStatement::assign(
                       MirPlace(localId(1), local.type, zc::mv(initializerProjections), local.type),
                       zc::mv(initializerRvalue), MirInitializationKind::Initialize,
-                      initializerSourceSpan.clone()));
-                  entryStatements.add(
-                      MirStatement::storageLive(localId(2), reference.sourceSpan.clone()));
+                      initializerSourceSpan));
+                  entryStatements.add(MirStatement::storageLive(localId(2), reference.sourceSpan));
                   const bool sharedCall =
                       call.receiverMode == checker::checked::ReceiverMode::Shared;
                   const auto receiverBorrowKind =
@@ -3243,7 +3002,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                       receiverBorrowKind,
                       MirPlace(localId(1), local.type, zc::mv(receiverSourceProjections),
                                local.type),
-                      reference.sourceSpan.clone()));
+                      reference.sourceSpan));
                   if (hasComparisonArgument) {
                     // Compute the field comparison into the bool temporary at
                     // localId(3): load the field value through a place-use and
@@ -3254,10 +3013,9 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                     if (comparisonOp == zc::none) {
                       return rejectMirCapability<BuiltMirCandidate>(
                           ir::IrFailureKind::UnsupportedSourceConstruct, declaration.definition,
-                          identities, call.sourceSpan.clone());
+                          identities, hirModule.sourceFiles().expand(call.sourceSpan));
                     }
-                    entryStatements.add(
-                        MirStatement::storageLive(localId(3), call.sourceSpan.clone()));
+                    entryStatements.add(MirStatement::storageLive(localId(3), call.sourceSpan));
                     zc::Vector<MirProjection> fieldProjections;
                     fieldProjections.add(
                         MirProjection::field(ZC_ASSERT_NONNULL(comparisonArgument.field),
@@ -3282,10 +3040,9 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                         MirRvalue::comparison(ZC_ASSERT_NONNULL(comparisonOp),
                                               zc::mv(ZC_ASSERT_NONNULL(fieldOperand)),
                                               zc::mv(literalOperand), comparisonArgument.type),
-                        MirInitializationKind::Initialize, call.sourceSpan.clone()));
+                        MirInitializationKind::Initialize, call.sourceSpan));
                   }
-                  entryStatements.add(
-                      MirStatement::storageLive(resultLocal, call.sourceSpan.clone()));
+                  entryStatements.add(MirStatement::storageLive(resultLocal, call.sourceSpan));
                   zc::Vector<MirProjection> receiverArgumentProjections;
                   auto receiverArgument =
                       placeUse(proofs, copy,
@@ -3356,7 +3113,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                   if (!constantArguments) {
                     return rejectMirCapability<BuiltMirCandidate>(
                         ir::IrFailureKind::UnsupportedSourceConstruct, declaration.definition,
-                        identities, call.sourceSpan.clone());
+                        identities, hirModule.sourceFiles().expand(call.sourceSpan));
                   }
                   zc::Vector<MirProjection> resultProjections;
                   zc::Maybe<MirBlockId> noUnwind;
@@ -3368,7 +3125,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                           zc::mv(arguments), zc::mv(receiverEffect),
                                           MirPlace(resultLocal, call.resultType,
                                                    zc::mv(resultProjections), call.resultType),
-                                          blockId(2), zc::mv(noUnwind), call.sourceSpan.clone());
+                                          blockId(2), zc::mv(noUnwind), call.sourceSpan);
                   zc::Vector<MirProjection> returnProjections;
                   auto returnOperand =
                       placeUse(proofs, copy,
@@ -3387,12 +3144,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                   blocks.add(MirBasicBlock{
                       blockId(2), scopeId(1), zc::mv(continuationStatements),
                       MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                 returnStatement.sourceSpan.clone())});
+                                                 returnStatement.sourceSpan)});
                   MirFunction function{declaration.definition,
                                        MirFunctionKind::Function,
                                        identity::DefinitionKind::Function,
                                        declaration.resultType,
-                                       declaration.sourceSpan.clone(),
+                                       declaration.sourceSpan,
                                        zc::mv(scopes),
                                        zc::mv(locals),
                                        zc::mv(blocks)};
@@ -3414,18 +3171,18 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
       // body carries the write assignments (Overwrite) then jumps back to the
       // header (the reducible back-edge); the exit returns a place-use of x.
       if (block.statements.size() == 3) {
-        auto sourceLocal = localFor(hirModule, block.statements[0]);
-        auto loop = loopFor(hirModule, block.statements[1]);
-        auto sourceReturn = returnFor(hirModule, block.statements[2]);
+        auto sourceLocal = hirModule.locals(block.statements[0]);
+        auto loop = hirModule.loops(block.statements[1]);
+        auto sourceReturn = hirModule.returns(block.statements[2]);
         auto definition = identities.definition(declaration.definition);
         ZC_IF_SOME(local, sourceLocal) {
           ZC_IF_SOME(loopValue, loop) {
             ZC_IF_SOME(returnStatement, sourceReturn) {
               hir::HirNodeId initializerNode;
               ZC_IF_SOME(value, local.initializer) { initializerNode = value; }
-              auto initializer = expressionFor(hirModule, initializerNode);
-              auto reference = localReferenceFor(hirModule, returnStatement.value);
-              auto conditionRef = parameterReferenceFor(hirModule, loopValue.condition);
+              auto initializer = hirModule.expressions(initializerNode);
+              auto reference = hirModule.localReferences(returnStatement.value);
+              auto conditionRef = hirModule.parameterReferences(loopValue.condition);
               const uint32_t parameterCount = static_cast<uint32_t>(declaration.parameters.size());
               const auto userLocalId = localId(parameterCount + 1);
               ZC_IF_SOME(initialValue, initializer) {
@@ -3455,7 +3212,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                       bool built = true;
                       for (size_t writeIndex = 0; built && writeIndex < loopValue.body.size();
                            ++writeIndex) {
-                        auto write = localWriteFor(hirModule, loopValue.body[writeIndex]);
+                        auto write = hirModule.localWrites(loopValue.body[writeIndex]);
                         if (write == zc::none || ZC_ASSERT_NONNULL(write).local != local.local ||
                             ZC_ASSERT_NONNULL(write).field != zc::none ||
                             ZC_ASSERT_NONNULL(write).type != local.type ||
@@ -3464,9 +3221,9 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                           break;
                         }
                         const auto valueNode = ZC_ASSERT_NONNULL(write).value;
-                        auto writeLiteral = expressionFor(hirModule, valueNode);
-                        auto writeParameter = parameterReferenceFor(hirModule, valueNode);
-                        auto writeBinary = primitiveBinaryFor(hirModule, valueNode);
+                        auto writeLiteral = hirModule.expressions(valueNode);
+                        auto writeParameter = hirModule.parameterReferences(valueNode);
+                        auto writeBinary = hirModule.primitiveBinaryOperations(valueNode);
                         zc::Maybe<MirRvalue> rvalue;
                         ZC_IF_SOME(literalValue, writeLiteral) {
                           if (literalValue.type != local.type) {
@@ -3517,13 +3274,13 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                           } else {
                             auto buildOperand =
                                 [&](hir::HirNodeId operandNode) -> zc::Maybe<MirOperand> {
-                              auto operandLiteral = expressionFor(hirModule, operandNode);
+                              auto operandLiteral = hirModule.expressions(operandNode);
                               ZC_IF_SOME(literalValue, operandLiteral) {
                                 if (literalValue.type != binaryValue.operandType) return zc::none;
                                 return MirOperand::constant(binaryValue.operandType,
                                                             literalValue.value.clone());
                               }
-                              auto operandParameter = parameterReferenceFor(hirModule, operandNode);
+                              auto operandParameter = hirModule.parameterReferences(operandNode);
                               ZC_IF_SOME(parameter, operandParameter) {
                                 if (parameter.type != binaryValue.operandType) return zc::none;
                                 size_t parameterIndex = 0;
@@ -3545,7 +3302,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                               }
                               // A local operand reads the written user local
                               // (`x = x + 1`): a copy place-use of that local.
-                              auto operandLocal = localReferenceFor(hirModule, operandNode);
+                              auto operandLocal = hirModule.localReferences(operandNode);
                               ZC_IF_SOME(localRef, operandLocal) {
                                 if (localRef.type != binaryValue.operandType ||
                                     localRef.local != local.local) {
@@ -3587,7 +3344,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                             MirPlace(userLocalId, local.type, zc::mv(overwriteProjections),
                                      local.type),
                             zc::mv(ZC_ASSERT_NONNULL(rvalue)), MirInitializationKind::Overwrite,
-                            ZC_ASSERT_NONNULL(write).sourceSpan.clone()));
+                            ZC_ASSERT_NONNULL(write).sourceSpan));
                       }
                       if (!built) {
                         return rejectMir<BuiltMirCandidate>(
@@ -3599,17 +3356,16 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                           localId(static_cast<uint32_t>(conditionIndex) + 1);
                       zc::Vector<MirSourceScope> scopes;
                       zc::Maybe<MirSourceScopeId> noParent;
-                      scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent),
-                                                declaration.sourceSpan.clone()});
+                      scopes.add(
+                          MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
                       zc::Vector<MirLocalDeclaration> locals;
                       for (uint32_t p = 0; p < parameterCount; ++p) {
-                        locals.add(MirLocalDeclaration{
-                            localId(p + 1), MirLocalKind::Parameter, declaration.parameters[p].type,
-                            scopeId(1), declaration.parameters[p].sourceSpan.clone()});
+                        locals.add(MirLocalDeclaration{localId(p + 1), MirLocalKind::Parameter,
+                                                       declaration.parameters[p].type, scopeId(1),
+                                                       declaration.parameters[p].sourceSpan});
                       }
                       locals.add(MirLocalDeclaration{userLocalId, MirLocalKind::UserLocal,
-                                                     local.type, scopeId(1),
-                                                     local.sourceSpan.clone()});
+                                                     local.type, scopeId(1), local.sourceSpan});
                       zc::Vector<MirProjection> conditionProjections;
                       auto discriminant =
                           placeUse(proofs, copy,
@@ -3626,15 +3382,14 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                             static_cast<uint32_t>(pending.size() + 1));
                       }
                       zc::Vector<MirStatement> entryStatements;
-                      entryStatements.add(
-                          MirStatement::storageLive(userLocalId, local.sourceSpan.clone()));
+                      entryStatements.add(MirStatement::storageLive(userLocalId, local.sourceSpan));
                       zc::Vector<MirProjection> initializeProjections;
                       entryStatements.add(MirStatement::assign(
                           MirPlace(userLocalId, local.type, zc::mv(initializeProjections),
                                    local.type),
                           MirRvalue::use(
                               MirOperand::constant(local.type, initialValue.value.clone())),
-                          MirInitializationKind::Initialize, initialValue.sourceSpan.clone()));
+                          MirInitializationKind::Initialize, initialValue.sourceSpan));
                       zc::Vector<MirSwitchIntArm> arms;
                       const detail::LoopContext loopCtx{zc::none,     // label
                                                         blockId(2),   // header
@@ -3658,25 +3413,24 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                       zc::Vector<MirBasicBlock> blocks;
                       blocks.add(MirBasicBlock{
                           blockId(1), scopeId(1), zc::mv(entryStatements),
-                          MirTerminator::gotoTarget(loopCtx.header, loopValue.sourceSpan.clone())});
+                          MirTerminator::gotoTarget(loopCtx.header, loopValue.sourceSpan)});
                       blocks.add(MirBasicBlock{
                           loopCtx.header, scopeId(1), zc::Vector<MirStatement>{},
                           MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(discriminant)),
                                                    zc::mv(arms), loopCtx.exit,
-                                                   loopValue.sourceSpan.clone())});
-                      blocks.add(
-                          MirBasicBlock{loopCtx.body, scopeId(1), zc::mv(bodyStatements),
-                                        MirTerminator::gotoTarget(bodyTerminatorTarget,
-                                                                  bodyTerminatorSpan.clone())});
+                                                   loopValue.sourceSpan)});
+                      blocks.add(MirBasicBlock{
+                          loopCtx.body, scopeId(1), zc::mv(bodyStatements),
+                          MirTerminator::gotoTarget(bodyTerminatorTarget, bodyTerminatorSpan)});
                       blocks.add(MirBasicBlock{
                           loopCtx.exit, scopeId(1), zc::mv(exitStatements),
                           MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                     returnStatement.sourceSpan.clone())});
+                                                     returnStatement.sourceSpan)});
                       MirFunction function{declaration.definition,
                                            MirFunctionKind::Function,
                                            identity::DefinitionKind::Function,
                                            declaration.resultType,
-                                           declaration.sourceSpan.clone(),
+                                           declaration.sourceSpan,
                                            zc::mv(scopes),
                                            zc::mv(locals),
                                            zc::mv(blocks)};
@@ -3703,18 +3457,18 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
       // the reducible back-edge) or the exit (default); the exit returns a
       // place-use of x.
       if (block.statements.size() == 3) {
-        auto sourceLocal = localFor(hirModule, block.statements[0]);
-        auto loop = loopFor(hirModule, block.statements[1]);
-        auto sourceReturn = returnFor(hirModule, block.statements[2]);
+        auto sourceLocal = hirModule.locals(block.statements[0]);
+        auto loop = hirModule.loops(block.statements[1]);
+        auto sourceReturn = hirModule.returns(block.statements[2]);
         auto definition = identities.definition(declaration.definition);
         ZC_IF_SOME(local, sourceLocal) {
           ZC_IF_SOME(loopValue, loop) {
             ZC_IF_SOME(returnStatement, sourceReturn) {
               hir::HirNodeId initializerNode;
               ZC_IF_SOME(value, local.initializer) { initializerNode = value; }
-              auto initializer = expressionFor(hirModule, initializerNode);
-              auto reference = localReferenceFor(hirModule, returnStatement.value);
-              auto conditionBinary = primitiveBinaryFor(hirModule, loopValue.condition);
+              auto initializer = hirModule.expressions(initializerNode);
+              auto reference = hirModule.localReferences(returnStatement.value);
+              auto conditionBinary = hirModule.primitiveBinaryOperations(loopValue.condition);
               const uint32_t parameterCount = static_cast<uint32_t>(declaration.parameters.size());
               const auto userLocalId = localId(parameterCount + 1);
               const auto conditionTempId = localId(parameterCount + 2);
@@ -3728,8 +3482,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                         localReference.category == hir::HirValueCategory::Place &&
                         comparisonOperator != zc::none && condition.operandType == local.type &&
                         definition != zc::none) {
-                      auto conditionLeft = localReferenceFor(hirModule, condition.left);
-                      auto conditionRight = expressionFor(hirModule, condition.right);
+                      auto conditionLeft = hirModule.localReferences(condition.left);
+                      auto conditionRight = hirModule.expressions(condition.right);
                       ZC_IF_SOME(condLeft, conditionLeft) {
                         ZC_IF_SOME(condRight, conditionRight) {
                           if (condLeft.local != local.local || condLeft.type != local.type ||
@@ -3746,7 +3500,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                             bool built = true;
                             for (size_t writeIndex = 0; built && writeIndex < loopValue.body.size();
                                  ++writeIndex) {
-                              auto write = localWriteFor(hirModule, loopValue.body[writeIndex]);
+                              auto write = hirModule.localWrites(loopValue.body[writeIndex]);
                               if (write == zc::none ||
                                   ZC_ASSERT_NONNULL(write).local != local.local ||
                                   ZC_ASSERT_NONNULL(write).field != zc::none ||
@@ -3757,9 +3511,9 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                 break;
                               }
                               const auto valueNode = ZC_ASSERT_NONNULL(write).value;
-                              auto writeLiteral = expressionFor(hirModule, valueNode);
-                              auto writeParameter = parameterReferenceFor(hirModule, valueNode);
-                              auto writeBinary = primitiveBinaryFor(hirModule, valueNode);
+                              auto writeLiteral = hirModule.expressions(valueNode);
+                              auto writeParameter = hirModule.parameterReferences(valueNode);
+                              auto writeBinary = hirModule.primitiveBinaryOperations(valueNode);
                               zc::Maybe<MirRvalue> rvalue;
                               ZC_IF_SOME(literalValue, writeLiteral) {
                                 if (literalValue.type != local.type) {
@@ -3812,7 +3566,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                 } else {
                                   auto buildOperand =
                                       [&](hir::HirNodeId operandNode) -> zc::Maybe<MirOperand> {
-                                    auto operandLiteral = expressionFor(hirModule, operandNode);
+                                    auto operandLiteral = hirModule.expressions(operandNode);
                                     ZC_IF_SOME(literalValue, operandLiteral) {
                                       if (literalValue.type != binaryValue.operandType)
                                         return zc::none;
@@ -3820,7 +3574,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                   literalValue.value.clone());
                                     }
                                     auto operandParameter =
-                                        parameterReferenceFor(hirModule, operandNode);
+                                        hirModule.parameterReferences(operandNode);
                                     ZC_IF_SOME(parameter, operandParameter) {
                                       if (parameter.type != binaryValue.operandType)
                                         return zc::none;
@@ -3845,7 +3599,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                     // A local operand reads the written user
                                     // local (`x = x + 1`): a copy place-use
                                     // of that local.
-                                    auto operandLocal = localReferenceFor(hirModule, operandNode);
+                                    auto operandLocal = hirModule.localReferences(operandNode);
                                     ZC_IF_SOME(localRef, operandLocal) {
                                       if (localRef.type != binaryValue.operandType ||
                                           localRef.local != local.local) {
@@ -3888,7 +3642,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                            local.type),
                                   zc::mv(ZC_ASSERT_NONNULL(rvalue)),
                                   MirInitializationKind::Overwrite,
-                                  ZC_ASSERT_NONNULL(write).sourceSpan.clone()));
+                                  ZC_ASSERT_NONNULL(write).sourceSpan));
                             }
                             if (!built) {
                               return rejectMir<BuiltMirCandidate>(
@@ -3900,35 +3654,34 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                             zc::Vector<MirSourceScope> scopes;
                             zc::Maybe<MirSourceScopeId> noParent;
                             scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent),
-                                                      declaration.sourceSpan.clone()});
+                                                      declaration.sourceSpan});
                             zc::Vector<MirLocalDeclaration> locals;
                             for (uint32_t p = 0; p < parameterCount; ++p) {
-                              locals.add(MirLocalDeclaration{
-                                  localId(p + 1), MirLocalKind::Parameter,
-                                  declaration.parameters[p].type, scopeId(1),
-                                  declaration.parameters[p].sourceSpan.clone()});
+                              locals.add(
+                                  MirLocalDeclaration{localId(p + 1), MirLocalKind::Parameter,
+                                                      declaration.parameters[p].type, scopeId(1),
+                                                      declaration.parameters[p].sourceSpan});
                             }
                             locals.add(MirLocalDeclaration{userLocalId, MirLocalKind::UserLocal,
                                                            local.type, scopeId(1),
-                                                           local.sourceSpan.clone()});
+                                                           local.sourceSpan});
                             locals.add(MirLocalDeclaration{conditionTempId, MirLocalKind::Temporary,
                                                            condition.type, scopeId(1),
-                                                           condition.sourceSpan.clone()});
+                                                           condition.sourceSpan});
                             // Entry: StorageLive(x), StorageLive(temp),
                             // Assign(x = init, Initialize), Goto(bb2).
                             zc::Vector<MirStatement> entryStatements;
                             entryStatements.add(
-                                MirStatement::storageLive(userLocalId, local.sourceSpan.clone()));
-                            entryStatements.add(MirStatement::storageLive(
-                                conditionTempId, condition.sourceSpan.clone()));
+                                MirStatement::storageLive(userLocalId, local.sourceSpan));
+                            entryStatements.add(
+                                MirStatement::storageLive(conditionTempId, condition.sourceSpan));
                             zc::Vector<MirProjection> initializeProjections;
                             entryStatements.add(MirStatement::assign(
                                 MirPlace(userLocalId, local.type, zc::mv(initializeProjections),
                                          local.type),
                                 MirRvalue::use(
                                     MirOperand::constant(local.type, initialValue.value.clone())),
-                                MirInitializationKind::Initialize,
-                                initialValue.sourceSpan.clone()));
+                                MirInitializationKind::Initialize, initialValue.sourceSpan));
                             // Condition: Assign(temp = Comparison(op, copy(x),
                             // <lit>), Overwrite), SwitchInt(copy(temp),
                             // [true->bb2], default=bb4).
@@ -3959,7 +3712,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                     zc::mv(ZC_ASSERT_NONNULL(condLeftOperand)),
                                     MirOperand::constant(condRight.type, condRight.value.clone()),
                                     condition.type),
-                                MirInitializationKind::Overwrite, condition.sourceSpan.clone()));
+                                MirInitializationKind::Overwrite, condition.sourceSpan));
                             zc::Vector<MirProjection> discriminantProjections;
                             auto discriminant =
                                 placeUse(proofs, copy,
@@ -4006,42 +3759,41 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                             }
                             zc::Vector<MirStatement> exitStatements;
                             zc::Vector<MirBasicBlock> blocks;
-                            blocks.add(
-                                MirBasicBlock{blockId(1), scopeId(1), zc::mv(entryStatements),
-                                              MirTerminator::gotoTarget(
-                                                  blockId(2), loopValue.sourceSpan.clone())});
+                            blocks.add(MirBasicBlock{
+                                blockId(1), scopeId(1), zc::mv(entryStatements),
+                                MirTerminator::gotoTarget(blockId(2), loopValue.sourceSpan)});
                             if (loopValue.isDoWhile) {
                               // Do-while: bb2=body, bb3=condition.
-                              blocks.add(MirBasicBlock{
-                                  blockId(2), scopeId(1), zc::mv(bodyStatements),
-                                  MirTerminator::gotoTarget(bodyTerminatorTarget,
-                                                            bodyTerminatorSpan.clone())});
+                              blocks.add(
+                                  MirBasicBlock{blockId(2), scopeId(1), zc::mv(bodyStatements),
+                                                MirTerminator::gotoTarget(bodyTerminatorTarget,
+                                                                          bodyTerminatorSpan)});
                               blocks.add(MirBasicBlock{
                                   blockId(3), scopeId(1), zc::mv(conditionStatements),
                                   MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(discriminant)),
                                                            zc::mv(arms), loopCtx.exit,
-                                                           loopValue.sourceSpan.clone())});
+                                                           loopValue.sourceSpan)});
                             } else {
                               // While: bb2=condition, bb3=body.
                               blocks.add(MirBasicBlock{
                                   blockId(2), scopeId(1), zc::mv(conditionStatements),
                                   MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(discriminant)),
                                                            zc::mv(arms), loopCtx.exit,
-                                                           loopValue.sourceSpan.clone())});
-                              blocks.add(MirBasicBlock{
-                                  blockId(3), scopeId(1), zc::mv(bodyStatements),
-                                  MirTerminator::gotoTarget(bodyTerminatorTarget,
-                                                            bodyTerminatorSpan.clone())});
+                                                           loopValue.sourceSpan)});
+                              blocks.add(
+                                  MirBasicBlock{blockId(3), scopeId(1), zc::mv(bodyStatements),
+                                                MirTerminator::gotoTarget(bodyTerminatorTarget,
+                                                                          bodyTerminatorSpan)});
                             }
                             blocks.add(MirBasicBlock{
                                 blockId(4), scopeId(1), zc::mv(exitStatements),
                                 MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                           returnStatement.sourceSpan.clone())});
+                                                           returnStatement.sourceSpan)});
                             MirFunction function{declaration.definition,
                                                  MirFunctionKind::Function,
                                                  identity::DefinitionKind::Function,
                                                  declaration.resultType,
-                                                 declaration.sourceSpan.clone(),
+                                                 declaration.sourceSpan,
                                                  zc::mv(scopes),
                                                  zc::mv(locals),
                                                  zc::mv(blocks)};
@@ -4071,18 +3823,18 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
       // reducible back-edge); the exit initializes the result with the return
       // literal and returns it.
       if (block.statements.size() == 3) {
-        auto sourceLocal = localFor(hirModule, block.statements[0]);
-        auto loop = loopFor(hirModule, block.statements[1]);
-        auto sourceReturn = returnFor(hirModule, block.statements[2]);
+        auto sourceLocal = hirModule.locals(block.statements[0]);
+        auto loop = hirModule.loops(block.statements[1]);
+        auto sourceReturn = hirModule.returns(block.statements[2]);
         auto definition = identities.definition(declaration.definition);
         ZC_IF_SOME(local, sourceLocal) {
           ZC_IF_SOME(loopValue, loop) {
             ZC_IF_SOME(returnStatement, sourceReturn) {
               hir::HirNodeId initializerNode;
               ZC_IF_SOME(value, local.initializer) { initializerNode = value; }
-              auto initializer = expressionFor(hirModule, initializerNode);
-              auto conditionBinary = primitiveBinaryFor(hirModule, loopValue.condition);
-              auto returnLiteral = expressionFor(hirModule, returnStatement.value);
+              auto initializer = hirModule.expressions(initializerNode);
+              auto conditionBinary = hirModule.primitiveBinaryOperations(loopValue.condition);
+              auto returnLiteral = hirModule.expressions(returnStatement.value);
               const uint32_t parameterCount = static_cast<uint32_t>(declaration.parameters.size());
               const auto initLocalId = localId(parameterCount + 1);
               const auto conditionTempId = localId(parameterCount + 2);
@@ -4098,15 +3850,15 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                       // Not a for-loop shape; fall through to the next arm.
                     } else {
                       // Resolve the condition operands.
-                      auto conditionLeft = localReferenceFor(hirModule, condition.left);
-                      auto conditionRight = expressionFor(hirModule, condition.right);
+                      auto conditionLeft = hirModule.localReferences(condition.left);
+                      auto conditionRight = hirModule.expressions(condition.right);
                       // Resolve the update write and its arithmetic value.
-                      auto write = localWriteFor(hirModule, loopValue.body[0]);
+                      auto write = hirModule.localWrites(loopValue.body[0]);
                       ZC_IF_SOME(condLeft, conditionLeft) {
                         ZC_IF_SOME(condRight, conditionRight) {
                           ZC_IF_SOME(updateWrite, write) {
                             auto writeValueBinary =
-                                primitiveBinaryFor(hirModule, updateWrite.value);
+                                hirModule.primitiveBinaryOperations(updateWrite.value);
                             ZC_IF_SOME(writeValue, writeValueBinary) {
                               const auto arithmeticOperator =
                                   mirArithmeticOperatorFor(writeValue.operation);
@@ -4120,8 +3872,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                   writeValue.type != local.type) {
                                 // Not a for-loop shape; fall through.
                               } else {
-                                auto writeValueLeft = localReferenceFor(hirModule, writeValue.left);
-                                auto writeValueRight = expressionFor(hirModule, writeValue.right);
+                                auto writeValueLeft = hirModule.localReferences(writeValue.left);
+                                auto writeValueRight = hirModule.expressions(writeValue.right);
                                 ZC_IF_SOME(updateLeft, writeValueLeft) {
                                   ZC_IF_SOME(updateRight, writeValueRight) {
                                     if (updateLeft.local != local.local ||
@@ -4133,43 +3885,42 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                       zc::Vector<MirSourceScope> scopes;
                                       zc::Maybe<MirSourceScopeId> noParent;
                                       scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent),
-                                                                declaration.sourceSpan.clone()});
+                                                                declaration.sourceSpan});
                                       zc::Vector<MirLocalDeclaration> locals;
                                       for (uint32_t p = 0; p < parameterCount; ++p) {
                                         locals.add(MirLocalDeclaration{
                                             localId(p + 1), MirLocalKind::Parameter,
                                             declaration.parameters[p].type, scopeId(1),
-                                            declaration.parameters[p].sourceSpan.clone()});
+                                            declaration.parameters[p].sourceSpan});
                                       }
                                       locals.add(MirLocalDeclaration{
                                           initLocalId, MirLocalKind::UserLocal, local.type,
-                                          scopeId(1), local.sourceSpan.clone()});
+                                          scopeId(1), local.sourceSpan});
                                       locals.add(MirLocalDeclaration{
                                           conditionTempId, MirLocalKind::Temporary, condition.type,
-                                          scopeId(1), condition.sourceSpan.clone()});
+                                          scopeId(1), condition.sourceSpan});
                                       locals.add(MirLocalDeclaration{
                                           resultLocalId, MirLocalKind::FunctionResult,
                                           declaration.resultType, scopeId(1),
-                                          returnStatement.sourceSpan.clone()});
+                                          returnStatement.sourceSpan});
                                       // Entry: StorageLive(result), StorageLive(i),
                                       // StorageLive(temp), Assign(i = init, Initialize),
                                       // Assign(temp = Comparison(op, copy(i), <lit>),
                                       // Initialize), Goto(bb2).
                                       zc::Vector<MirStatement> entryStatements;
                                       entryStatements.add(MirStatement::storageLive(
-                                          resultLocalId, returnStatement.sourceSpan.clone()));
+                                          resultLocalId, returnStatement.sourceSpan));
+                                      entryStatements.add(
+                                          MirStatement::storageLive(initLocalId, local.sourceSpan));
                                       entryStatements.add(MirStatement::storageLive(
-                                          initLocalId, local.sourceSpan.clone()));
-                                      entryStatements.add(MirStatement::storageLive(
-                                          conditionTempId, condition.sourceSpan.clone()));
+                                          conditionTempId, condition.sourceSpan));
                                       zc::Vector<MirProjection> initProjections;
                                       entryStatements.add(MirStatement::assign(
                                           MirPlace(initLocalId, local.type, zc::mv(initProjections),
                                                    local.type),
                                           MirRvalue::use(MirOperand::constant(
                                               local.type, initValue.value.clone())),
-                                          MirInitializationKind::Initialize,
-                                          initValue.sourceSpan.clone()));
+                                          MirInitializationKind::Initialize, initValue.sourceSpan));
                                       // Condition comparison in the entry block.
                                       zc::Vector<MirProjection> entryCondLeftProjections;
                                       auto entryCondLeftOperand = placeUse(
@@ -4193,8 +3944,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                               MirOperand::constant(condRight.type,
                                                                    condRight.value.clone()),
                                               condition.type),
-                                          MirInitializationKind::Initialize,
-                                          condition.sourceSpan.clone()));
+                                          MirInitializationKind::Initialize, condition.sourceSpan));
                                       // Header: SwitchInt(copy(temp), [true -> bb3],
                                       // default = bb4).
                                       zc::Vector<MirProjection> discriminantProjections;
@@ -4244,7 +3994,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                    updateRight.value.clone()),
                                               writeValue.type),
                                           MirInitializationKind::Overwrite,
-                                          updateWrite.sourceSpan.clone()));
+                                          updateWrite.sourceSpan));
                                       // Recompute the condition at the end of the
                                       // body for the next iteration.
                                       zc::Vector<MirProjection> bodyCondLeftProjections;
@@ -4269,8 +4019,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                               MirOperand::constant(condRight.type,
                                                                    condRight.value.clone()),
                                               condition.type),
-                                          MirInitializationKind::Overwrite,
-                                          condition.sourceSpan.clone()));
+                                          MirInitializationKind::Overwrite, condition.sourceSpan));
                                       // Exit: Assign(result = <lit>, Initialize),
                                       // Return(placeUse(result)).
                                       zc::Vector<MirProjection> returnProjections;
@@ -4294,7 +4043,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                           MirRvalue::use(MirOperand::constant(
                                               declaration.resultType, returnValue.value.clone())),
                                           MirInitializationKind::Initialize,
-                                          returnValue.sourceSpan.clone()));
+                                          returnValue.sourceSpan));
                                       // A trailing break exits to the loop exit;
                                       // a trailing continue or a write-only body
                                       // jumps back to the header (the reducible
@@ -4312,26 +4061,26 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                       blocks.add(MirBasicBlock{
                                           blockId(1), scopeId(1), zc::mv(entryStatements),
                                           MirTerminator::gotoTarget(blockId(2),
-                                                                    loopValue.sourceSpan.clone())});
+                                                                    loopValue.sourceSpan)});
                                       blocks.add(MirBasicBlock{
                                           blockId(2), scopeId(1), zc::Vector<MirStatement>{},
                                           MirTerminator::switchInt(
                                               zc::mv(ZC_ASSERT_NONNULL(discriminant)), zc::mv(arms),
-                                              loopCtx.exit, loopValue.sourceSpan.clone())});
+                                              loopCtx.exit, loopValue.sourceSpan)});
                                       blocks.add(MirBasicBlock{
                                           blockId(3), scopeId(1), zc::mv(bodyStatements),
                                           MirTerminator::gotoTarget(bodyTerminatorTarget,
-                                                                    bodyTerminatorSpan.clone())});
+                                                                    bodyTerminatorSpan)});
                                       blocks.add(MirBasicBlock{
                                           blockId(4), scopeId(1), zc::mv(exitStatements),
                                           MirTerminator::returnValue(
                                               zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                              returnStatement.sourceSpan.clone())});
+                                              returnStatement.sourceSpan)});
                                       MirFunction function{declaration.definition,
                                                            MirFunctionKind::Function,
                                                            identity::DefinitionKind::Function,
                                                            declaration.resultType,
-                                                           declaration.sourceSpan.clone(),
+                                                           declaration.sourceSpan,
                                                            zc::mv(scopes),
                                                            zc::mv(locals),
                                                            zc::mv(blocks)};
@@ -4368,14 +4117,14 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
       // comparison temp is localId(P+4+N); the result local is localId(P+5+N).
       if (block.statements.size() >= 4) {
         const size_t accCount = block.statements.size() - 3;
-        auto sourceInitLocal = localFor(hirModule, block.statements[accCount]);
-        auto loop = loopFor(hirModule, block.statements[accCount + 1]);
-        auto sourceReturn = returnFor(hirModule, block.statements[accCount + 2]);
+        auto sourceInitLocal = hirModule.locals(block.statements[accCount]);
+        auto loop = hirModule.loops(block.statements[accCount + 1]);
+        auto sourceReturn = hirModule.returns(block.statements[accCount + 2]);
         auto definition = identities.definition(declaration.definition);
         zc::Vector<zc::Maybe<const hir::HirLocalBinding&>> sourceAccLocals;
         bool accLocalsOk = true;
         for (size_t k = 0; k < accCount; ++k) {
-          auto accLocal = localFor(hirModule, block.statements[k]);
+          auto accLocal = hirModule.locals(block.statements[k]);
           if (accLocal == zc::none) {
             accLocalsOk = false;
             break;
@@ -4391,9 +4140,9 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 // The outer loop body must have exactly three statements:
                 // inner-init local, inner loop, outer update write.
                 if (loopValue.body.size() == 3 && definition != zc::none) {
-                  auto innerInitLocal = localFor(hirModule, loopValue.body[0]);
-                  auto innerLoop = loopFor(hirModule, loopValue.body[1]);
-                  auto outerUpdateWrite = localWriteFor(hirModule, loopValue.body[2]);
+                  auto innerInitLocal = hirModule.locals(loopValue.body[0]);
+                  auto innerLoop = hirModule.loops(loopValue.body[1]);
+                  auto outerUpdateWrite = hirModule.localWrites(loopValue.body[2]);
                   ZC_IF_SOME(innerInit, innerInitLocal) {
                     ZC_IF_SOME(innerLoopValue, innerLoop) {
                       ZC_IF_SOME(outerWrite, outerUpdateWrite) {
@@ -4419,7 +4168,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                             const auto& accLocal = ZC_ASSERT_NONNULL(sourceAccLocals[k]);
                             hir::HirNodeId accInitializerNode;
                             ZC_IF_SOME(value, accLocal.initializer) { accInitializerNode = value; }
-                            auto accInitializer = expressionFor(hirModule, accInitializerNode);
+                            auto accInitializer = hirModule.expressions(accInitializerNode);
                             if (accInitializer == zc::none || accLocal.initializer == zc::none ||
                                 accLocal.local.ordinal() != static_cast<uint32_t>(k + 1)) {
                               shapeOk = false;
@@ -4433,15 +4182,15 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                           // inner condition, return reference.
                           hir::HirNodeId outerInitNode;
                           ZC_IF_SOME(value, initLocal.initializer) { outerInitNode = value; }
-                          auto outerInitExpr = expressionFor(hirModule, outerInitNode);
-                          auto outerCondBinary = primitiveBinaryFor(hirModule, loopValue.condition);
-                          auto returnReference =
-                              localReferenceFor(hirModule, returnStatement.value);
+                          auto outerInitExpr = hirModule.expressions(outerInitNode);
+                          auto outerCondBinary =
+                              hirModule.primitiveBinaryOperations(loopValue.condition);
+                          auto returnReference = hirModule.localReferences(returnStatement.value);
                           hir::HirNodeId innerInitNode;
                           ZC_IF_SOME(value, innerInit.initializer) { innerInitNode = value; }
-                          auto innerInitExpr = expressionFor(hirModule, innerInitNode);
+                          auto innerInitExpr = hirModule.expressions(innerInitNode);
                           auto innerCondBinary =
-                              primitiveBinaryFor(hirModule, innerLoopValue.condition);
+                              hirModule.primitiveBinaryOperations(innerLoopValue.condition);
                           if (shapeOk && outerInitExpr != zc::none && outerCondBinary != zc::none &&
                               returnReference != zc::none && innerInitExpr != zc::none &&
                               innerCondBinary != zc::none) {
@@ -4477,14 +4226,14 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                       } else {
                                         // Resolve outer condition operands.
                                         auto outerCondLeft =
-                                            localReferenceFor(hirModule, outerCond.left);
+                                            hirModule.localReferences(outerCond.left);
                                         auto outerCondRight =
-                                            expressionFor(hirModule, outerCond.right);
+                                            hirModule.expressions(outerCond.right);
                                         // Resolve inner condition operands.
                                         auto innerCondLeft =
-                                            localReferenceFor(hirModule, innerCond.left);
+                                            hirModule.localReferences(innerCond.left);
                                         auto innerCondRight =
-                                            expressionFor(hirModule, innerCond.right);
+                                            hirModule.expressions(innerCond.right);
                                         // Resolve N accumulator body writes.
                                         zc::Vector<zc::Maybe<const hir::HirLocalWriteStatement&>>
                                             bodyWrites;
@@ -4504,27 +4253,26 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                         zc::Vector<bool> bodyWriteRhsIsLiteral;
                                         bool bodyWritesOk = true;
                                         for (size_t k = 0; k < accCount; ++k) {
-                                          auto bw =
-                                              localWriteFor(hirModule, innerLoopValue.body[k]);
+                                          auto bw = hirModule.localWrites(innerLoopValue.body[k]);
                                           if (bw == zc::none) {
                                             bodyWritesOk = false;
                                             break;
                                           }
                                           const auto& bwRef = ZC_ASSERT_NONNULL(bw);
-                                          auto bwBin = primitiveBinaryFor(hirModule, bwRef.value);
+                                          auto bwBin =
+                                              hirModule.primitiveBinaryOperations(bwRef.value);
                                           if (bwBin == zc::none) {
                                             bodyWritesOk = false;
                                             break;
                                           }
                                           const auto& bwBinRef = ZC_ASSERT_NONNULL(bwBin);
-                                          auto bwLhs = localReferenceFor(hirModule, bwBinRef.left);
+                                          auto bwLhs = hirModule.localReferences(bwBinRef.left);
                                           if (bwLhs == zc::none) {
                                             bodyWritesOk = false;
                                             break;
                                           }
-                                          auto bwRhsRef =
-                                              localReferenceFor(hirModule, bwBinRef.right);
-                                          auto bwRhsLit = expressionFor(hirModule, bwBinRef.right);
+                                          auto bwRhsRef = hirModule.localReferences(bwBinRef.right);
+                                          auto bwRhsLit = hirModule.expressions(bwBinRef.right);
                                           const bool rhsIsLit =
                                               bwRhsRef == zc::none && bwRhsLit != zc::none;
                                           if (bwRhsRef == zc::none && bwRhsLit == zc::none) {
@@ -4546,15 +4294,16 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                         }
                                         // Resolve inner and outer update writes.
                                         auto innerUpdateWrite =
-                                            localWriteFor(hirModule, innerLoopValue.body[accCount]);
+                                            hirModule.localWrites(innerLoopValue.body[accCount]);
                                         if (bodyWritesOk && innerUpdateWrite != zc::none) {
                                           ZC_IF_SOME(outerCondLhs, outerCondLeft) {
                                             ZC_IF_SOME(outerCondRhs, outerCondRight) {
                                               ZC_IF_SOME(innerCondLhs, innerCondLeft) {
                                                 ZC_IF_SOME(innerCondRhs, innerCondRight) {
                                                   ZC_IF_SOME(innerWrite, innerUpdateWrite) {
-                                                    auto innerWriteBin = primitiveBinaryFor(
-                                                        hirModule, innerWrite.value);
+                                                    auto innerWriteBin =
+                                                        hirModule.primitiveBinaryOperations(
+                                                            innerWrite.value);
                                                     ZC_IF_SOME(innerWriteValue, innerWriteBin) {
                                                       const auto innerWriteOp =
                                                           mirArithmeticOperatorFor(
@@ -4622,14 +4371,16 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                       }
                                                       // Resolve inner update
                                                       // operands.
-                                                      auto innerWriteLeft = localReferenceFor(
-                                                          hirModule, innerWriteValue.left);
-                                                      auto innerWriteRight = expressionFor(
-                                                          hirModule, innerWriteValue.right);
+                                                      auto innerWriteLeft =
+                                                          hirModule.localReferences(
+                                                              innerWriteValue.left);
+                                                      auto innerWriteRight = hirModule.expressions(
+                                                          innerWriteValue.right);
                                                       // Resolve outer update
                                                       // operands.
-                                                      auto outerWriteBin = primitiveBinaryFor(
-                                                          hirModule, outerWrite.value);
+                                                      auto outerWriteBin =
+                                                          hirModule.primitiveBinaryOperations(
+                                                              outerWrite.value);
                                                       if (bodyWritesValid &&
                                                           innerWriteLeft != zc::none &&
                                                           innerWriteRight != zc::none &&
@@ -4643,11 +4394,11 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                   mirArithmeticOperatorFor(
                                                                       outerWriteValue.operation);
                                                               auto outerWriteLeft =
-                                                                  localReferenceFor(
-                                                                      hirModule,
+                                                                  hirModule.localReferences(
                                                                       outerWriteValue.left);
-                                                              auto outerWriteRight = expressionFor(
-                                                                  hirModule, outerWriteValue.right);
+                                                              auto outerWriteRight =
+                                                                  hirModule.expressions(
+                                                                      outerWriteValue.right);
                                                               if (innerWriteLhs.local !=
                                                                       innerInit.local ||
                                                                   innerWriteLhs.type !=
@@ -4694,8 +4445,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                       scopes.add(MirSourceScope{
                                                                           scopeId(1),
                                                                           zc::mv(noParent),
-                                                                          declaration.sourceSpan
-                                                                              .clone()});
+                                                                          declaration.sourceSpan});
                                                                       zc::Vector<
                                                                           MirLocalDeclaration>
                                                                           locals;
@@ -4713,8 +4463,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                                 scopeId(1),
                                                                                 declaration
                                                                                     .parameters[p]
-                                                                                    .sourceSpan
-                                                                                    .clone()});
+                                                                                    .sourceSpan});
                                                                       }
                                                                       for (size_t k = 0;
                                                                            k < accCount; ++k) {
@@ -4728,8 +4477,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                                     UserLocal,
                                                                                 accLocal.type,
                                                                                 scopeId(1),
-                                                                                accLocal.sourceSpan
-                                                                                    .clone()});
+                                                                                accLocal
+                                                                                    .sourceSpan});
                                                                       }
                                                                       locals.add(
                                                                           MirLocalDeclaration{
@@ -4738,8 +4487,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                                   UserLocal,
                                                                               initLocal.type,
                                                                               scopeId(1),
-                                                                              initLocal.sourceSpan
-                                                                                  .clone()});
+                                                                              initLocal
+                                                                                  .sourceSpan});
                                                                       locals.add(
                                                                           MirLocalDeclaration{
                                                                               outerCondTempId,
@@ -4747,8 +4496,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                                   Temporary,
                                                                               outerCond.type,
                                                                               scopeId(1),
-                                                                              outerCond.sourceSpan
-                                                                                  .clone()});
+                                                                              outerCond
+                                                                                  .sourceSpan});
                                                                       locals.add(
                                                                           MirLocalDeclaration{
                                                                               innerInitLocalId,
@@ -4756,8 +4505,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                                   UserLocal,
                                                                               innerInit.type,
                                                                               scopeId(1),
-                                                                              innerInit.sourceSpan
-                                                                                  .clone()});
+                                                                              innerInit
+                                                                                  .sourceSpan});
                                                                       locals.add(
                                                                           MirLocalDeclaration{
                                                                               innerCondTempId,
@@ -4765,8 +4514,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                                   Temporary,
                                                                               innerCond.type,
                                                                               scopeId(1),
-                                                                              innerCond.sourceSpan
-                                                                                  .clone()});
+                                                                              innerCond
+                                                                                  .sourceSpan});
                                                                       locals.add(
                                                                           MirLocalDeclaration{
                                                                               resultLocalId,
@@ -4776,8 +4525,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                                   .resultType,
                                                                               scopeId(1),
                                                                               returnStatement
-                                                                                  .sourceSpan
-                                                                                  .clone()});
+                                                                                  .sourceSpan});
                                                                       // bb1
                                                                       // (outer
                                                                       // entry):
@@ -4800,42 +4548,38 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                           MirStatement::storageLive(
                                                                               resultLocalId,
                                                                               returnStatement
-                                                                                  .sourceSpan
-                                                                                  .clone()));
+                                                                                  .sourceSpan));
                                                                       for (size_t k = 0;
                                                                            k < accCount; ++k) {
                                                                         const auto& accLocal =
                                                                             ZC_ASSERT_NONNULL(
                                                                                 sourceAccLocals[k]);
                                                                         entryStatements.add(
-                                                                            MirStatement::
-                                                                                storageLive(
-                                                                                    accMirLocalIds
-                                                                                        [k],
-                                                                                    accLocal
-                                                                                        .sourceSpan
-                                                                                        .clone()));
+                                                                            MirStatement::storageLive(
+                                                                                accMirLocalIds[k],
+                                                                                accLocal
+                                                                                    .sourceSpan));
                                                                       }
                                                                       entryStatements.add(
                                                                           MirStatement::storageLive(
                                                                               outerInitLocalId,
-                                                                              initLocal.sourceSpan
-                                                                                  .clone()));
+                                                                              initLocal
+                                                                                  .sourceSpan));
                                                                       entryStatements.add(
                                                                           MirStatement::storageLive(
                                                                               outerCondTempId,
-                                                                              outerCond.sourceSpan
-                                                                                  .clone()));
+                                                                              outerCond
+                                                                                  .sourceSpan));
                                                                       entryStatements.add(
                                                                           MirStatement::storageLive(
                                                                               innerInitLocalId,
-                                                                              innerInit.sourceSpan
-                                                                                  .clone()));
+                                                                              innerInit
+                                                                                  .sourceSpan));
                                                                       entryStatements.add(
                                                                           MirStatement::storageLive(
                                                                               innerCondTempId,
-                                                                              innerCond.sourceSpan
-                                                                                  .clone()));
+                                                                              innerCond
+                                                                                  .sourceSpan));
                                                                       for (size_t k = 0;
                                                                            k < accCount; ++k) {
                                                                         const auto& accLocal =
@@ -4865,8 +4609,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                                 MirInitializationKind::
                                                                                     Initialize,
                                                                                 accInitValue
-                                                                                    .sourceSpan
-                                                                                    .clone()));
+                                                                                    .sourceSpan));
                                                                       }
                                                                       zc::Vector<MirProjection>
                                                                           outerInitProjections;
@@ -4888,8 +4631,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                               MirInitializationKind::
                                                                                   Initialize,
                                                                               outerInitValue
-                                                                                  .sourceSpan
-                                                                                  .clone()));
+                                                                                  .sourceSpan));
                                                                       // Outer
                                                                       // condition
                                                                       // comparison
@@ -4943,8 +4685,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                               outerCond.type),
                                                                           MirInitializationKind::
                                                                               Initialize,
-                                                                          outerCond.sourceSpan
-                                                                              .clone()));
+                                                                          outerCond.sourceSpan));
                                                                       // bb2
                                                                       // (outer
                                                                       // header):
@@ -5061,8 +4802,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                               MirInitializationKind::
                                                                                   Overwrite,
                                                                               innerInitValue
-                                                                                  .sourceSpan
-                                                                                  .clone()));
+                                                                                  .sourceSpan));
                                                                       zc::Vector<MirProjection>
                                                                           innerCondLeftProjections;
                                                                       auto innerCondLeftOperand =
@@ -5113,8 +4853,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                                   innerCond.type),
                                                                               MirInitializationKind::
                                                                                   Overwrite,
-                                                                              innerCond.sourceSpan
-                                                                                  .clone()));
+                                                                              innerCond
+                                                                                  .sourceSpan));
                                                                       // bb4
                                                                       // (inner
                                                                       // header):
@@ -5270,7 +5010,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                                 bwValue.type),
                                                                             MirInitializationKind::
                                                                                 Overwrite,
-                                                                            bw.sourceSpan.clone()));
+                                                                            bw.sourceSpan));
                                                                       }
                                                                       // A labeled break/continue
                                                                       // targeting the outer loop
@@ -5339,8 +5079,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                                     .type),
                                                                             MirInitializationKind::
                                                                                 Overwrite,
-                                                                            innerWrite.sourceSpan
-                                                                                .clone()));
+                                                                            innerWrite.sourceSpan));
                                                                         // Recompute
                                                                         // inner
                                                                         // condition.
@@ -5395,8 +5134,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                                 innerCond.type),
                                                                             MirInitializationKind::
                                                                                 Overwrite,
-                                                                            innerCond.sourceSpan
-                                                                                .clone()));
+                                                                            innerCond.sourceSpan));
                                                                       }
                                                                       // bb6
                                                                       // (inner
@@ -5460,8 +5198,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                                       .type),
                                                                               MirInitializationKind::
                                                                                   Overwrite,
-                                                                              outerWrite.sourceSpan
-                                                                                  .clone()));
+                                                                              outerWrite
+                                                                                  .sourceSpan));
                                                                       // Recompute
                                                                       // outer
                                                                       // condition.
@@ -5515,8 +5253,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                                   outerCond.type),
                                                                               MirInitializationKind::
                                                                                   Overwrite,
-                                                                              outerCond.sourceSpan
-                                                                                  .clone()));
+                                                                              outerCond
+                                                                                  .sourceSpan));
                                                                       // bb7
                                                                       // (outer
                                                                       // exit):
@@ -5599,8 +5337,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                                       exitCopyOperand))),
                                                                               MirInitializationKind::
                                                                                   Initialize,
-                                                                              returnRef.sourceSpan
-                                                                                  .clone()));
+                                                                              returnRef
+                                                                                  .sourceSpan));
                                                                       zc::Vector<MirBasicBlock>
                                                                           blocks;
                                                                       blocks.add(MirBasicBlock{
@@ -5608,8 +5346,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                           zc::mv(entryStatements),
                                                                           MirTerminator::gotoTarget(
                                                                               blockId(2),
-                                                                              loopValue.sourceSpan
-                                                                                  .clone())});
+                                                                              loopValue
+                                                                                  .sourceSpan)});
                                                                       blocks.add(MirBasicBlock{
                                                                           blockId(2), scopeId(1),
                                                                           zc::Vector<
@@ -5619,8 +5357,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                                   outerDiscriminant)),
                                                                               zc::mv(outerArms),
                                                                               outerCtx.exit,
-                                                                              loopValue.sourceSpan
-                                                                                  .clone())});
+                                                                              loopValue
+                                                                                  .sourceSpan)});
                                                                       blocks.add(MirBasicBlock{
                                                                           blockId(3), scopeId(1),
                                                                           zc::mv(
@@ -5628,8 +5366,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                           MirTerminator::gotoTarget(
                                                                               blockId(4),
                                                                               innerLoopValue
-                                                                                  .sourceSpan
-                                                                                  .clone())});
+                                                                                  .sourceSpan)});
                                                                       blocks.add(MirBasicBlock{
                                                                           blockId(4), scopeId(1),
                                                                           zc::Vector<
@@ -5640,8 +5377,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                               zc::mv(innerArms),
                                                                               innerCtx.exit,
                                                                               innerLoopValue
-                                                                                  .sourceSpan
-                                                                                  .clone())});
+                                                                                  .sourceSpan)});
                                                                       blocks.add(MirBasicBlock{
                                                                           blockId(5), scopeId(1),
                                                                           zc::mv(
@@ -5655,16 +5391,15 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                                          : innerCtx
                                                                                                .continueTarget),
                                                                               innerLoopValue
-                                                                                  .sourceSpan
-                                                                                  .clone())});
+                                                                                  .sourceSpan)});
                                                                       blocks.add(MirBasicBlock{
                                                                           blockId(6), scopeId(1),
                                                                           zc::mv(
                                                                               outerContStatements),
                                                                           MirTerminator::gotoTarget(
                                                                               outerCtx.header,
-                                                                              loopValue.sourceSpan
-                                                                                  .clone())});
+                                                                              loopValue
+                                                                                  .sourceSpan)});
                                                                       blocks.add(MirBasicBlock{
                                                                           blockId(7), scopeId(1),
                                                                           zc::mv(exitStatements),
@@ -5673,16 +5408,14 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                                   ZC_ASSERT_NONNULL(
                                                                                       returnOperand)),
                                                                               returnStatement
-                                                                                  .sourceSpan
-                                                                                  .clone())});
+                                                                                  .sourceSpan)});
                                                                       MirFunction mirFunction{
                                                                           declaration.definition,
                                                                           MirFunctionKind::Function,
                                                                           identity::DefinitionKind::
                                                                               Function,
                                                                           declaration.resultType,
-                                                                          declaration.sourceSpan
-                                                                              .clone(),
+                                                                          declaration.sourceSpan,
                                                                           zc::mv(scopes),
                                                                           zc::mv(locals),
                                                                           zc::mv(blocks)};
@@ -5743,15 +5476,15 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
       // accumulator into the result and returns it.
       if (block.statements.size() >= 4) {
         const size_t accCount = block.statements.size() - 3;
-        auto sourceInitLocal = localFor(hirModule, block.statements[accCount]);
-        auto loop = loopFor(hirModule, block.statements[accCount + 1]);
-        auto sourceReturn = returnFor(hirModule, block.statements[accCount + 2]);
+        auto sourceInitLocal = hirModule.locals(block.statements[accCount]);
+        auto loop = hirModule.loops(block.statements[accCount + 1]);
+        auto sourceReturn = hirModule.returns(block.statements[accCount + 2]);
         auto definition = identities.definition(declaration.definition);
         // Resolve the N accumulator locals.
         zc::Vector<zc::Maybe<const hir::HirLocalBinding&>> sourceAccLocals;
         bool accLocalsOk = true;
         for (size_t k = 0; k < accCount; ++k) {
-          auto accLocal = localFor(hirModule, block.statements[k]);
+          auto accLocal = hirModule.locals(block.statements[k]);
           if (accLocal == zc::none) {
             accLocalsOk = false;
             break;
@@ -5781,7 +5514,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                   const auto& accLocal = ZC_ASSERT_NONNULL(sourceAccLocals[k]);
                   hir::HirNodeId accInitializerNode;
                   ZC_IF_SOME(value, accLocal.initializer) { accInitializerNode = value; }
-                  auto accInitializer = expressionFor(hirModule, accInitializerNode);
+                  auto accInitializer = hirModule.expressions(accInitializerNode);
                   if (accInitializer == zc::none || accLocal.initializer == zc::none ||
                       accLocal.local.ordinal() != static_cast<uint32_t>(k + 1)) {
                     shapeOk = false;
@@ -5792,19 +5525,20 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 }
                 hir::HirNodeId initInitializerNode;
                 ZC_IF_SOME(value, initLocal.initializer) { initInitializerNode = value; }
-                auto initInitializer = expressionFor(hirModule, initInitializerNode);
-                auto conditionBinary = primitiveBinaryFor(hirModule, loopValue.condition);
-                auto returnReference = localReferenceFor(hirModule, returnStatement.value);
+                auto initInitializer = hirModule.expressions(initInitializerNode);
+                auto conditionBinary = hirModule.primitiveBinaryOperations(loopValue.condition);
+                auto returnReference = hirModule.localReferences(returnStatement.value);
                 // Resolve the if-guarded break condition when present.
                 zc::Maybe<const hir::HirPrimitiveBinaryExpression&> breakConditionBinary;
                 zc::Maybe<const hir::HirLocalReferenceExpression&> breakConditionLeft;
                 zc::Maybe<const hir::HirScalarLiteralExpression&> breakConditionRight;
                 zc::Maybe<MirComparisonOperator> breakComparisonOperator;
                 if (hasBreakCondition) {
-                  breakConditionBinary = primitiveBinaryFor(hirModule, loopValue.breakCondition);
+                  breakConditionBinary =
+                      hirModule.primitiveBinaryOperations(loopValue.breakCondition);
                   ZC_IF_SOME(breakBinary, breakConditionBinary) {
-                    breakConditionLeft = localReferenceFor(hirModule, breakBinary.left);
-                    breakConditionRight = expressionFor(hirModule, breakBinary.right);
+                    breakConditionLeft = hirModule.localReferences(breakBinary.left);
+                    breakConditionRight = hirModule.expressions(breakBinary.right);
                     breakComparisonOperator = mirComparisonOperatorFor(breakBinary.operation);
                   }
                 }
@@ -5830,8 +5564,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                           // Not an accumulator shape; fall through.
                         } else {
                           // Resolve the condition operands.
-                          auto conditionLeft = localReferenceFor(hirModule, condition.left);
-                          auto conditionRight = expressionFor(hirModule, condition.right);
+                          auto conditionLeft = hirModule.localReferences(condition.left);
+                          auto conditionRight = hirModule.expressions(condition.right);
                           // Resolve the N body writes and the update write.
                           zc::Vector<zc::Maybe<const hir::HirLocalWriteStatement&>> bodyWrites;
                           zc::Vector<zc::Maybe<const hir::HirPrimitiveBinaryExpression&>>
@@ -5846,27 +5580,27 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                           zc::Vector<bool> bodyWriteRhsIsLiteral;
                           bool bodyWritesOk = true;
                           for (size_t k = 0; k < accCount; ++k) {
-                            auto bw = localWriteFor(hirModule, loopValue.body[k]);
+                            auto bw = hirModule.localWrites(loopValue.body[k]);
                             if (bw == zc::none) {
                               bodyWritesOk = false;
                               break;
                             }
                             const auto& bwRef = ZC_ASSERT_NONNULL(bw);
-                            auto bwBin = primitiveBinaryFor(hirModule, bwRef.value);
+                            auto bwBin = hirModule.primitiveBinaryOperations(bwRef.value);
                             if (bwBin == zc::none) {
                               bodyWritesOk = false;
                               break;
                             }
                             const auto& bwBinRef = ZC_ASSERT_NONNULL(bwBin);
-                            auto bwLhs = localReferenceFor(hirModule, bwBinRef.left);
+                            auto bwLhs = hirModule.localReferences(bwBinRef.left);
                             if (bwLhs == zc::none) {
                               bodyWritesOk = false;
                               break;
                             }
                             // The right operand is either a local reference to
                             // the init local or a scalar literal.
-                            auto bwRhsRef = localReferenceFor(hirModule, bwBinRef.right);
-                            auto bwRhsLit = expressionFor(hirModule, bwBinRef.right);
+                            auto bwRhsRef = hirModule.localReferences(bwBinRef.right);
+                            auto bwRhsLit = hirModule.expressions(bwBinRef.right);
                             const bool rhsIsLit = bwRhsRef == zc::none && bwRhsLit != zc::none;
                             if (bwRhsRef == zc::none && bwRhsLit == zc::none) {
                               bodyWritesOk = false;
@@ -5885,12 +5619,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                             bodyWriteOperators.add(ZC_ASSERT_NONNULL(bwOp));
                             bodyWriteRhsIsLiteral.add(rhsIsLit);
                           }
-                          auto updateWrite = localWriteFor(hirModule, loopValue.body[accCount]);
+                          auto updateWrite = hirModule.localWrites(loopValue.body[accCount]);
                           if (bodyWritesOk && updateWrite != zc::none) {
                             ZC_IF_SOME(condLeft, conditionLeft) {
                               ZC_IF_SOME(condRight, conditionRight) {
                                 ZC_IF_SOME(uw, updateWrite) {
-                                  auto uwBinary = primitiveBinaryFor(hirModule, uw.value);
+                                  auto uwBinary = hirModule.primitiveBinaryOperations(uw.value);
                                   ZC_IF_SOME(uwValue, uwBinary) {
                                     const auto uwOperator =
                                         mirArithmeticOperatorFor(uwValue.operation);
@@ -5936,8 +5670,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                         }
                                       }
                                     }
-                                    auto uwLeft = localReferenceFor(hirModule, uwValue.left);
-                                    auto uwRight = expressionFor(hirModule, uwValue.right);
+                                    auto uwLeft = hirModule.localReferences(uwValue.left);
+                                    auto uwRight = hirModule.expressions(uwValue.right);
                                     if (bodyWritesValid && uwLeft != zc::none &&
                                         uwRight != zc::none) {
                                       ZC_IF_SOME(uwLhs, uwLeft) {
@@ -5963,44 +5697,40 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                             // CFG.
                                             zc::Vector<MirSourceScope> scopes;
                                             zc::Maybe<MirSourceScopeId> noParent;
-                                            scopes.add(
-                                                MirSourceScope{scopeId(1), zc::mv(noParent),
-                                                               declaration.sourceSpan.clone()});
+                                            scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent),
+                                                                      declaration.sourceSpan});
                                             zc::Vector<MirLocalDeclaration> locals;
                                             for (uint32_t p = 0; p < parameterCount; ++p) {
                                               locals.add(MirLocalDeclaration{
                                                   localId(p + 1), MirLocalKind::Parameter,
                                                   declaration.parameters[p].type, scopeId(1),
-                                                  declaration.parameters[p].sourceSpan.clone()});
+                                                  declaration.parameters[p].sourceSpan});
                                             }
                                             for (size_t k = 0; k < accCount; ++k) {
                                               const auto& accLocal =
                                                   ZC_ASSERT_NONNULL(sourceAccLocals[k]);
                                               locals.add(MirLocalDeclaration{
                                                   accMirLocalIds[k], MirLocalKind::UserLocal,
-                                                  accLocal.type, scopeId(1),
-                                                  accLocal.sourceSpan.clone()});
+                                                  accLocal.type, scopeId(1), accLocal.sourceSpan});
                                             }
                                             locals.add(MirLocalDeclaration{
                                                 initLocalId, MirLocalKind::UserLocal,
-                                                initLocal.type, scopeId(1),
-                                                initLocal.sourceSpan.clone()});
+                                                initLocal.type, scopeId(1), initLocal.sourceSpan});
                                             locals.add(MirLocalDeclaration{
                                                 conditionTempId, MirLocalKind::Temporary,
-                                                condition.type, scopeId(1),
-                                                condition.sourceSpan.clone()});
+                                                condition.type, scopeId(1), condition.sourceSpan});
                                             if (hasBreakCondition) {
                                               const auto& breakBinary =
                                                   ZC_ASSERT_NONNULL(breakConditionBinary);
                                               locals.add(MirLocalDeclaration{
                                                   breakTempId, MirLocalKind::Temporary,
                                                   breakBinary.type, scopeId(1),
-                                                  breakBinary.sourceSpan.clone()});
+                                                  breakBinary.sourceSpan});
                                             }
                                             locals.add(MirLocalDeclaration{
                                                 resultLocalId, MirLocalKind::FunctionResult,
                                                 declaration.resultType, scopeId(1),
-                                                returnStatement.sourceSpan.clone()});
+                                                returnStatement.sourceSpan});
                                             // Entry: StorageLive(result),
                                             // StorageLive(acc_k)...,
                                             // StorageLive(i), StorageLive(temp),
@@ -6012,22 +5742,22 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                             // Goto(bb2).
                                             zc::Vector<MirStatement> entryStatements;
                                             entryStatements.add(MirStatement::storageLive(
-                                                resultLocalId, returnStatement.sourceSpan.clone()));
+                                                resultLocalId, returnStatement.sourceSpan));
                                             for (size_t k = 0; k < accCount; ++k) {
                                               const auto& accLocal =
                                                   ZC_ASSERT_NONNULL(sourceAccLocals[k]);
                                               entryStatements.add(MirStatement::storageLive(
-                                                  accMirLocalIds[k], accLocal.sourceSpan.clone()));
+                                                  accMirLocalIds[k], accLocal.sourceSpan));
                                             }
                                             entryStatements.add(MirStatement::storageLive(
-                                                initLocalId, initLocal.sourceSpan.clone()));
+                                                initLocalId, initLocal.sourceSpan));
                                             entryStatements.add(MirStatement::storageLive(
-                                                conditionTempId, condition.sourceSpan.clone()));
+                                                conditionTempId, condition.sourceSpan));
                                             if (hasBreakCondition) {
                                               const auto& breakBinary =
                                                   ZC_ASSERT_NONNULL(breakConditionBinary);
                                               entryStatements.add(MirStatement::storageLive(
-                                                  breakTempId, breakBinary.sourceSpan.clone()));
+                                                  breakTempId, breakBinary.sourceSpan));
                                             }
                                             for (size_t k = 0; k < accCount; ++k) {
                                               const auto& accLocal =
@@ -6042,7 +5772,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                   MirRvalue::use(MirOperand::constant(
                                                       accLocal.type, accInitValue.value.clone())),
                                                   MirInitializationKind::Initialize,
-                                                  accInitValue.sourceSpan.clone()));
+                                                  accInitValue.sourceSpan));
                                             }
                                             zc::Vector<MirProjection> initProjections;
                                             entryStatements.add(MirStatement::assign(
@@ -6051,7 +5781,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                 MirRvalue::use(MirOperand::constant(
                                                     initLocal.type, initValue.value.clone())),
                                                 MirInitializationKind::Initialize,
-                                                initValue.sourceSpan.clone()));
+                                                initValue.sourceSpan));
                                             // Condition comparison in the
                                             // entry block.
                                             zc::Vector<MirProjection> entryCondLeftProjections;
@@ -6079,7 +5809,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                          condRight.value.clone()),
                                                     condition.type),
                                                 MirInitializationKind::Initialize,
-                                                condition.sourceSpan.clone()));
+                                                condition.sourceSpan));
                                             // Header: SwitchInt(copy(temp),
                                             // [true -> bb3], default = bb4).
                                             zc::Vector<MirProjection> discriminantProjections;
@@ -6161,8 +5891,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                       zc::mv(ZC_ASSERT_NONNULL(bwLeftOperand)),
                                                       zc::mv(ZC_ASSERT_NONNULL(bwRightOperand)),
                                                       bwValue.type),
-                                                  MirInitializationKind::Overwrite,
-                                                  bw.sourceSpan.clone()));
+                                                  MirInitializationKind::Overwrite, bw.sourceSpan));
                                             }
                                             // Update write.
                                             zc::Vector<MirProjection> uwLeftProjections;
@@ -6189,8 +5918,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                     MirOperand::constant(uwRhs.type,
                                                                          uwRhs.value.clone()),
                                                     uwValue.type),
-                                                MirInitializationKind::Overwrite,
-                                                uw.sourceSpan.clone()));
+                                                MirInitializationKind::Overwrite, uw.sourceSpan));
                                             // Recompute the condition at
                                             // the end of the body for the
                                             // next iteration.
@@ -6219,7 +5947,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                                          condRight.value.clone()),
                                                     condition.type),
                                                 MirInitializationKind::Overwrite,
-                                                condition.sourceSpan.clone()));
+                                                condition.sourceSpan));
                                             // Exit: Assign(result =
                                             // copy(acc_0), Initialize),
                                             // Return(placeUse(result)).
@@ -6260,7 +5988,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                 MirRvalue::use(
                                                     zc::mv(ZC_ASSERT_NONNULL(exitCopyOperand))),
                                                 MirInitializationKind::Initialize,
-                                                returnRef.sourceSpan.clone()));
+                                                returnRef.sourceSpan));
                                             // Block layout: the four-block
                                             // CFG is entry/header/body/exit.
                                             // When an if-guarded break is
@@ -6334,7 +6062,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                           breakRight.value.clone()),
                                                       breakBinary.type),
                                                   MirInitializationKind::Overwrite,
-                                                  breakBinary.sourceSpan.clone()));
+                                                  breakBinary.sourceSpan));
                                               zc::Vector<MirProjection> guardDiscProjections;
                                               guardDiscriminant =
                                                   placeUse(proofs, copy,
@@ -6352,14 +6080,14 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                             zc::Vector<MirBasicBlock> blocks;
                                             blocks.add(MirBasicBlock{
                                                 blockId(1), scopeId(1), zc::mv(entryStatements),
-                                                MirTerminator::gotoTarget(
-                                                    blockId(2), loopValue.sourceSpan.clone())});
+                                                MirTerminator::gotoTarget(blockId(2),
+                                                                          loopValue.sourceSpan)});
                                             blocks.add(MirBasicBlock{
                                                 blockId(2), scopeId(1), zc::Vector<MirStatement>{},
                                                 MirTerminator::switchInt(
                                                     zc::mv(ZC_ASSERT_NONNULL(discriminant)),
                                                     zc::mv(arms), exitBlockId,
-                                                    loopValue.sourceSpan.clone())});
+                                                    loopValue.sourceSpan)});
                                             if (hasBreakCondition) {
                                               zc::Vector<MirSwitchIntArm> guardArms;
                                               guardArms.add(MirSwitchIntArm{
@@ -6372,24 +6100,23 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                       zc::mv(ZC_ASSERT_NONNULL(guardDiscriminant)),
                                                       zc::mv(guardArms), bodyBlockId,
                                                       ZC_ASSERT_NONNULL(breakConditionBinary)
-                                                          .sourceSpan.clone())});
+                                                          .sourceSpan)});
                                             }
                                             blocks.add(MirBasicBlock{
                                                 bodyBlockId, scopeId(1), zc::mv(bodyStatements),
-                                                MirTerminator::gotoTarget(
-                                                    bodyTerminatorTarget,
-                                                    bodyTerminatorSpan.clone())});
+                                                MirTerminator::gotoTarget(bodyTerminatorTarget,
+                                                                          bodyTerminatorSpan)});
                                             blocks.add(MirBasicBlock{
                                                 exitBlockId, scopeId(1), zc::mv(exitStatements),
                                                 MirTerminator::returnValue(
                                                     zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                    returnStatement.sourceSpan.clone())});
+                                                    returnStatement.sourceSpan)});
                                             MirFunction mirFunction{
                                                 declaration.definition,
                                                 MirFunctionKind::Function,
                                                 identity::DefinitionKind::Function,
                                                 declaration.resultType,
-                                                declaration.sourceSpan.clone(),
+                                                declaration.sourceSpan,
                                                 zc::mv(scopes),
                                                 zc::mv(locals),
                                                 zc::mv(blocks)};
@@ -6429,7 +6156,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
       {
         bool allLeadingLocals = isSequentialLocalReturnBlock(hirModule, block);
         auto sequentialReturn =
-            allLeadingLocals ? returnFor(hirModule, block.statements[block.statements.size() - 1])
+            allLeadingLocals ? hirModule.returns(block.statements[block.statements.size() - 1])
                              : zc::Maybe<const hir::HirReturnStatement&>();
         if (allLeadingLocals && sequentialReturn != zc::none) {
           const size_t bindingCount = block.statements.size() - 1;
@@ -6439,7 +6166,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
           bool valid = definition != zc::none;
           zc::Vector<const hir::HirLocalBinding*> bindings;
           for (size_t i = 0; valid && i < bindingCount; ++i) {
-            auto localBinding = localFor(hirModule, block.statements[i]);
+            auto localBinding = hirModule.locals(block.statements[i]);
             if (localBinding == zc::none) {
               valid = false;
               break;
@@ -6457,26 +6184,25 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
           }
           hir::HirNodeId returnValueNode;
           ZC_IF_SOME(returnStatement, sequentialReturn) { returnValueNode = returnStatement.value; }
-          auto returnLocalReference = localReferenceFor(hirModule, returnValueNode);
-          auto returnParameterReference = parameterReferenceFor(hirModule, returnValueNode);
+          auto returnLocalReference = hirModule.localReferences(returnValueNode);
+          auto returnParameterReference = hirModule.parameterReferences(returnValueNode);
           if (valid && returnLocalReference == zc::none && returnParameterReference == zc::none) {
             valid = false;
           }
           if (valid) {
             zc::Vector<MirSourceScope> scopes;
             zc::Maybe<MirSourceScopeId> noParent;
-            scopes.add(
-                MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+            scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
             zc::Vector<MirLocalDeclaration> locals;
             for (uint32_t p = 0; p < parameterCount; ++p) {
               locals.add(MirLocalDeclaration{localId(p + 1), MirLocalKind::Parameter,
                                              declaration.parameters[p].type, scopeId(1),
-                                             declaration.parameters[p].sourceSpan.clone()});
+                                             declaration.parameters[p].sourceSpan});
             }
             for (size_t i = 0; i < bindingCount; ++i) {
               locals.add(MirLocalDeclaration{localId(parameterCount + static_cast<uint32_t>(i) + 1),
                                              MirLocalKind::UserLocal, bindings[i]->type, scopeId(1),
-                                             bindings[i]->sourceSpan.clone()});
+                                             bindings[i]->sourceSpan});
             }
             // A nested operand (`a + b * c`) lowers to a synthesized Temporary
             // local holding the inner binary's result; the outer operand is then a
@@ -6487,10 +6213,11 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 [&](const hir::HirLocalBinding& binding) -> zc::Maybe<hir::HirNodeId> {
               hir::HirNodeId initializer;
               ZC_IF_SOME(value, binding.initializer) { initializer = value; }
-              auto outer = primitiveBinaryFor(hirModule, initializer);
+              auto outer = hirModule.primitiveBinaryOperations(initializer);
               ZC_IF_SOME(value, outer) {
-                if (primitiveBinaryFor(hirModule, value.left) != zc::none) return value.left;
-                if (primitiveBinaryFor(hirModule, value.right) != zc::none) return value.right;
+                if (hirModule.primitiveBinaryOperations(value.left) != zc::none) return value.left;
+                if (hirModule.primitiveBinaryOperations(value.right) != zc::none)
+                  return value.right;
               }
               return zc::none;
             };
@@ -6506,11 +6233,10 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 identity::SemanticTypeId tempType = bindings[i]->type;
                 hir::HirNodeId initializer;
                 ZC_IF_SOME(value, bindings[i]->initializer) { initializer = value; }
-                auto outer = primitiveBinaryFor(hirModule, initializer);
+                auto outer = hirModule.primitiveBinaryOperations(initializer);
                 ZC_IF_SOME(value, outer) { tempType = value.operandType; }
                 locals.add(MirLocalDeclaration{localId(tempOrdinal), MirLocalKind::Temporary,
-                                               tempType, scopeId(1),
-                                               bindings[i]->sourceSpan.clone()});
+                                               tempType, scopeId(1), bindings[i]->sourceSpan});
                 ++tempCount;
               } else {
                 zc::Maybe<uint32_t> noTemp;
@@ -6526,21 +6252,21 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
               const auto& local = *bindings[i];
               hir::HirNodeId initializerNode;
               ZC_IF_SOME(value, local.initializer) { initializerNode = value; }
-              auto literal = expressionFor(hirModule, initializerNode);
-              auto aggregate = aggregateFor(hirModule, initializerNode);
-              auto localReference = localReferenceFor(hirModule, initializerNode);
-              auto parameterReference = parameterReferenceFor(hirModule, initializerNode);
+              auto literal = hirModule.expressions(initializerNode);
+              auto aggregate = hirModule.aggregates(initializerNode);
+              auto localReference = hirModule.localReferences(initializerNode);
+              auto parameterReference = hirModule.parameterReferences(initializerNode);
               // The binding's own StorageLive is emitted after any nested-operand
               // temp statements (appended while building the rvalue below), so a
               // nested operand's temp pair precedes this binding's pair.
               zc::Maybe<MirRvalue> rvalue;
-              identity::SourceSpan assignSpan = local.sourceSpan.clone();
+              ir::CompactSpan assignSpan = local.sourceSpan;
               ZC_IF_SOME(value, literal) {
                 if (value.type != local.type || value.category != hir::HirValueCategory::Value) {
                   built = false;
                 } else {
                   rvalue = MirRvalue::use(MirOperand::constant(local.type, value.value.clone()));
-                  assignSpan = value.sourceSpan.clone();
+                  assignSpan = value.sourceSpan;
                 }
               }
               ZC_IF_SOME(value, aggregate) {
@@ -6554,7 +6280,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                   }
                   rvalue =
                       MirRvalue::nominalAggregate(value.definition, value.type, zc::mv(elements));
-                  assignSpan = value.sourceSpan.clone();
+                  assignSpan = value.sourceSpan;
                 }
               }
               ZC_IF_SOME(value, localReference) {
@@ -6571,7 +6297,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                     built = false;
                   } else {
                     rvalue = MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(operand)));
-                    assignSpan = value.sourceSpan.clone();
+                    assignSpan = value.sourceSpan;
                   }
                 }
               }
@@ -6598,7 +6324,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                     built = false;
                   } else {
                     rvalue = MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(operand)));
-                    assignSpan = value.sourceSpan.clone();
+                    assignSpan = value.sourceSpan;
                   }
                 }
               }
@@ -6606,7 +6332,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
               // Comparison rvalue assigned into the local. Each operand is a
               // constant (literal), a copy of a parameter local, or a copy of an
               // earlier user local.
-              auto binary = primitiveBinaryFor(hirModule, initializerNode);
+              auto binary = hirModule.primitiveBinaryOperations(initializerNode);
               ZC_IF_SOME(value, binary) {
                 const auto comparisonOperator = mirComparisonOperatorFor(value.operation);
                 const auto arithmeticOperator = mirArithmeticOperatorFor(value.operation);
@@ -6618,12 +6344,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 auto binaryLeaf =
                     [&](hir::HirNodeId operandNode,
                         identity::SemanticTypeId operandType) -> zc::Maybe<MirOperand> {
-                  auto operandLiteral = expressionFor(hirModule, operandNode);
+                  auto operandLiteral = hirModule.expressions(operandNode);
                   ZC_IF_SOME(literal, operandLiteral) {
                     if (literal.type != operandType) return zc::none;
                     return MirOperand::constant(operandType, literal.value.clone());
                   }
-                  auto operandParameter = parameterReferenceFor(hirModule, operandNode);
+                  auto operandParameter = hirModule.parameterReferences(operandNode);
                   ZC_IF_SOME(parameter, operandParameter) {
                     if (parameter.type != operandType) return zc::none;
                     size_t parameterIndex = 0;
@@ -6641,7 +6367,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                     MirPlace(localId(static_cast<uint32_t>(parameterIndex) + 1),
                                              operandType, zc::mv(projections), operandType));
                   }
-                  auto operandLocal = localReferenceFor(hirModule, operandNode);
+                  auto operandLocal = hirModule.localReferences(operandNode);
                   ZC_IF_SOME(reference, operandLocal) {
                     if (reference.type != operandType || reference.local.ordinal() == 0 ||
                         reference.local.ordinal() > static_cast<uint32_t>(i)) {
@@ -6663,7 +6389,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 // a nested operand, a copy of the synthesized temp (whose assignment
                 // this lambda also emits, once).
                 auto binaryOperand = [&](hir::HirNodeId operandNode) -> zc::Maybe<MirOperand> {
-                  auto nested = primitiveBinaryFor(hirModule, operandNode);
+                  auto nested = hirModule.primitiveBinaryOperations(operandNode);
                   ZC_IF_SOME(nestedValue, nested) {
                     if (tempOrdinal == zc::none) return zc::none;
                     uint32_t temp = 0;
@@ -6693,13 +6419,13 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                     zc::mv(ZC_ASSERT_NONNULL(nestedRight)),
                                                     nestedValue.type);
                     statements.add(
-                        MirStatement::storageLive(localId(temp), nestedValue.sourceSpan.clone()));
+                        MirStatement::storageLive(localId(temp), nestedValue.sourceSpan));
                     zc::Vector<MirProjection> tempProjections;
                     statements.add(MirStatement::assign(
                         MirPlace(localId(temp), nestedValue.type, zc::mv(tempProjections),
                                  nestedValue.type),
                         zc::mv(nestedRvalue), MirInitializationKind::Initialize,
-                        nestedValue.sourceSpan.clone()));
+                        nestedValue.sourceSpan));
                     zc::Vector<MirProjection> useProjections;
                     return placeUse(proofs, copy,
                                     MirPlace(localId(temp), value.operandType,
@@ -6727,13 +6453,13 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                          zc::mv(ZC_ASSERT_NONNULL(leftOperand)),
                                                          zc::mv(ZC_ASSERT_NONNULL(rightOperand)),
                                                          value.type);
-                    assignSpan = value.sourceSpan.clone();
+                    assignSpan = value.sourceSpan;
                   }
                 }
               }
               if (rvalue == zc::none) built = false;
               if (!built) break;
-              statements.add(MirStatement::storageLive(userLocalId(i), local.sourceSpan.clone()));
+              statements.add(MirStatement::storageLive(userLocalId(i), local.sourceSpan));
               zc::Vector<MirProjection> destinationProjections;
               statements.add(MirStatement::assign(
                   MirPlace(userLocalId(i), local.type, zc::mv(destinationProjections), local.type),
@@ -6743,7 +6469,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
             // Return operand: a user local or a parameter.
             zc::Maybe<MirOperand> returnOperand;
             identity::SemanticTypeId returnType = declaration.resultType;
-            identity::SourceSpan returnValueSpan = declaration.sourceSpan.clone();
+            ir::CompactSpan returnValueSpan = declaration.sourceSpan;
             ZC_IF_SOME(reference, returnLocalReference) {
               if (reference.local.ordinal() == 0 ||
                   reference.local.ordinal() > static_cast<uint32_t>(bindingCount) ||
@@ -6753,7 +6479,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
               } else {
                 zc::Vector<MirProjection> projections;
                 returnType = reference.type;
-                returnValueSpan = reference.sourceSpan.clone();
+                returnValueSpan = reference.sourceSpan;
                 returnOperand = placeUse(proofs, copy,
                                          MirPlace(userLocalId(reference.local.ordinal() - 1),
                                                   returnType, zc::mv(projections), returnType));
@@ -6775,7 +6501,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
               } else {
                 zc::Vector<MirProjection> projections;
                 returnType = reference.type;
-                returnValueSpan = reference.sourceSpan.clone();
+                returnValueSpan = reference.sourceSpan;
                 returnOperand =
                     placeUse(proofs, copy,
                              MirPlace(localId(static_cast<uint32_t>(parameterIndex) + 1),
@@ -6785,17 +6511,16 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
             (void)returnValueSpan;
             if (built && returnOperand != zc::none) {
               ZC_IF_SOME(unsafeNode, declaration.unsafeBlock) {
-                auto unsafeBlock = unsafeBlockFor(hirModule, unsafeNode);
+                auto unsafeBlock = hirModule.unsafeBlocks(unsafeNode);
                 if (unsafeBlock == zc::none) {
                   built = false;
                 } else {
                   ZC_IF_SOME(unsafe, unsafeBlock) {
-                    auto unsafeSpan = unsafe.sourceSpan.clone();
+                    auto unsafeSpan = unsafe.sourceSpan;
                     zc::Maybe<MirSourceScopeId> functionScope = scopeId(1);
-                    scopes.add(
-                        MirSourceScope{scopeId(2), zc::mv(functionScope), unsafeSpan.clone()});
+                    scopes.add(MirSourceScope{scopeId(2), zc::mv(functionScope), unsafeSpan});
                     statements.add(MirStatement::unsafeScopeBoundary(
-                        MirUnsafeScopeBoundaryKind::Enter, scopeId(2), unsafeSpan.clone()));
+                        MirUnsafeScopeBoundaryKind::Enter, scopeId(2), unsafeSpan));
                     statements.add(MirStatement::unsafeScopeBoundary(
                         MirUnsafeScopeBoundaryKind::Exit, scopeId(2), zc::mv(unsafeSpan)));
                   }
@@ -6812,11 +6537,11 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
             if (!built || returnOperand == zc::none) {
               return rejectMirCapability<BuiltMirCandidate>(
                   ir::IrFailureKind::UnsupportedSourceConstruct, declaration.definition, identities,
-                  block.sourceSpan.clone());
+                  hirModule.sourceFiles().expand(block.sourceSpan));
             }
-            identity::SourceSpan returnSpan = declaration.sourceSpan.clone();
+            ir::CompactSpan returnSpan = declaration.sourceSpan;
             ZC_IF_SOME(returnStatement, sequentialReturn) {
-              returnSpan = returnStatement.sourceSpan.clone();
+              returnSpan = returnStatement.sourceSpan;
             }
             zc::Vector<MirBasicBlock> blocks;
             blocks.add(
@@ -6827,7 +6552,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                  MirFunctionKind::Function,
                                  identity::DefinitionKind::Function,
                                  declaration.resultType,
-                                 declaration.sourceSpan.clone(),
+                                 declaration.sourceSpan,
                                  zc::mv(scopes),
                                  zc::mv(locals),
                                  zc::mv(blocks)};
@@ -6839,9 +6564,9 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
         }
       }
       bool returnsRootLocal = true;
-      auto finalReturn = returnFor(hirModule, block.statements[block.statements.size() - 1]);
+      auto finalReturn = hirModule.returns(block.statements[block.statements.size() - 1]);
       ZC_IF_SOME(returnStatement, finalReturn) {
-        returnsRootLocal = localFieldProjectionFor(hirModule, returnStatement.value) == zc::none;
+        returnsRootLocal = hirModule.localFieldProjections(returnStatement.value) == zc::none;
       }
       // The single-local write rail below models one storage: the local bound by
       // the first statement, written by every middle statement, read by the
@@ -6851,12 +6576,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
       // remaining rails and the capability drain handle those bodies.
       bool singleLocalWriteBody = block.statements.size() >= 4 && returnsRootLocal;
       if (singleLocalWriteBody) {
-        auto firstLocal = localFor(hirModule, block.statements[0]);
-        auto lastReturn = returnFor(hirModule, block.statements[block.statements.size() - 1]);
+        auto firstLocal = hirModule.locals(block.statements[0]);
+        auto lastReturn = hirModule.returns(block.statements[block.statements.size() - 1]);
         bool firstLocalIsReturned = false;
         ZC_IF_SOME(local, firstLocal) {
           ZC_IF_SOME(returnStatement, lastReturn) {
-            ZC_IF_SOME(reference, localReferenceFor(hirModule, returnStatement.value)) {
+            ZC_IF_SOME(reference, hirModule.localReferences(returnStatement.value)) {
               firstLocalIsReturned = local.local == reference.local;
             }
           }
@@ -6864,8 +6589,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
         singleLocalWriteBody = firstLocalIsReturned;
       }
       if (singleLocalWriteBody) {
-        auto sourceLocal = localFor(hirModule, block.statements[0]);
-        auto sourceReturn = returnFor(hirModule, block.statements[block.statements.size() - 1]);
+        auto sourceLocal = hirModule.locals(block.statements[0]);
+        auto sourceReturn = hirModule.returns(block.statements[block.statements.size() - 1]);
         auto definition = identities.definition(declaration.definition);
         if (sourceLocal == zc::none || sourceReturn == zc::none || definition == zc::none) {
           return rejectMir<BuiltMirCandidate>(
@@ -6873,14 +6598,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
               declaration.definition, identities, static_cast<uint32_t>(pending.size() + 1));
         }
         zc::Vector<MirStatement> statements;
-        identity::SourceSpan returnSpan = declaration.sourceSpan.clone();
-        ZC_IF_SOME(returnStatement, sourceReturn) {
-          returnSpan = returnStatement.sourceSpan.clone();
-        }
+        ir::CompactSpan returnSpan = declaration.sourceSpan;
+        ZC_IF_SOME(returnStatement, sourceReturn) { returnSpan = returnStatement.sourceSpan; }
         ZC_IF_SOME(local, sourceLocal) {
           hir::HirNodeId referenceNode;
           ZC_IF_SOME(returnStatement, sourceReturn) { referenceNode = returnStatement.value; }
-          auto reference = localReferenceFor(hirModule, referenceNode);
+          auto reference = hirModule.localReferences(referenceNode);
           if (reference == zc::none || local.local != ZC_ASSERT_NONNULL(reference).local ||
               local.type != declaration.resultType ||
               ZC_ASSERT_NONNULL(reference).type != local.type ||
@@ -6891,14 +6614,14 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
           }
           zc::Vector<MirSourceScope> scopes;
           zc::Maybe<MirSourceScopeId> noParent;
-          scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+          scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
           zc::Vector<MirLocalDeclaration> locals;
           locals.add(MirLocalDeclaration{localId(1), MirLocalKind::UserLocal, local.type,
-                                         scopeId(1), local.sourceSpan.clone()});
-          statements.add(MirStatement::storageLive(localId(1), local.sourceSpan.clone()));
+                                         scopeId(1), local.sourceSpan});
+          statements.add(MirStatement::storageLive(localId(1), local.sourceSpan));
           bool initialized = false;
           ZC_IF_SOME(initializerNode, local.initializer) {
-            auto initializer = expressionFor(hirModule, initializerNode);
+            auto initializer = hirModule.expressions(initializerNode);
             if (initializer == zc::none || ZC_ASSERT_NONNULL(initializer).type != local.type) {
               return rejectMir<BuiltMirCandidate>(ir::IrFailurePhase::MirConstruction,
                                                   ir::IrFailureKind::MissingRequiredFact, module,
@@ -6910,12 +6633,11 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 MirPlace(localId(1), local.type, zc::mv(projections), local.type),
                 MirRvalue::use(
                     MirOperand::constant(local.type, ZC_ASSERT_NONNULL(initializer).value.clone())),
-                MirInitializationKind::Initialize,
-                ZC_ASSERT_NONNULL(initializer).sourceSpan.clone()));
+                MirInitializationKind::Initialize, ZC_ASSERT_NONNULL(initializer).sourceSpan));
             initialized = true;
           }
           for (size_t writeIndex = 1; writeIndex + 1 < block.statements.size(); ++writeIndex) {
-            auto write = localWriteFor(hirModule, block.statements[writeIndex]);
+            auto write = hirModule.localWrites(block.statements[writeIndex]);
             if (write == zc::none || ZC_ASSERT_NONNULL(write).local != local.local ||
                 ZC_ASSERT_NONNULL(write).type != local.type ||
                 (!initialized &&
@@ -6926,7 +6648,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                   ir::IrFailurePhase::MirConstruction, ir::IrFailureKind::InvalidFact, module,
                   declaration.definition, identities, static_cast<uint32_t>(pending.size() + 1));
             }
-            auto value = expressionFor(hirModule, ZC_ASSERT_NONNULL(write).value);
+            auto value = hirModule.expressions(ZC_ASSERT_NONNULL(write).value);
             if (value == zc::none || ZC_ASSERT_NONNULL(value).type != local.type) {
               return rejectMir<BuiltMirCandidate>(ir::IrFailurePhase::MirConstruction,
                                                   ir::IrFailureKind::MissingRequiredFact, module,
@@ -6939,7 +6661,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 MirRvalue::use(
                     MirOperand::constant(local.type, ZC_ASSERT_NONNULL(value).value.clone())),
                 initialized ? MirInitializationKind::Overwrite : MirInitializationKind::Initialize,
-                ZC_ASSERT_NONNULL(write).sourceSpan.clone()));
+                ZC_ASSERT_NONNULL(write).sourceSpan));
             initialized = true;
           }
           zc::Vector<MirProjection> returnProjections;
@@ -6952,7 +6674,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 declaration.definition, identities, static_cast<uint32_t>(pending.size() + 1));
           }
           ZC_IF_SOME(unsafeNode, declaration.unsafeBlock) {
-            auto unsafeBlock = unsafeBlockFor(hirModule, unsafeNode);
+            auto unsafeBlock = hirModule.unsafeBlocks(unsafeNode);
             if (unsafeBlock == zc::none) {
               return rejectMir<BuiltMirCandidate>(ir::IrFailurePhase::MirConstruction,
                                                   ir::IrFailureKind::MissingRequiredFact, module,
@@ -6960,11 +6682,11 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                   static_cast<uint32_t>(pending.size() + 1));
             }
             ZC_IF_SOME(block, unsafeBlock) {
-              auto unsafeSpan = block.sourceSpan.clone();
+              auto unsafeSpan = block.sourceSpan;
               zc::Maybe<MirSourceScopeId> functionScope = scopeId(1);
-              scopes.add(MirSourceScope{scopeId(2), zc::mv(functionScope), unsafeSpan.clone()});
+              scopes.add(MirSourceScope{scopeId(2), zc::mv(functionScope), unsafeSpan});
               statements.add(MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Enter,
-                                                               scopeId(2), unsafeSpan.clone()));
+                                                               scopeId(2), unsafeSpan));
               statements.add(MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Exit,
                                                                scopeId(2), zc::mv(unsafeSpan)));
             }
@@ -6978,7 +6700,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                MirFunctionKind::Function,
                                identity::DefinitionKind::Function,
                                declaration.resultType,
-                               declaration.sourceSpan.clone(),
+                               declaration.sourceSpan,
                                zc::mv(scopes),
                                zc::mv(locals),
                                zc::mv(blocks)};
@@ -6989,11 +6711,11 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
         }
       }
       if (block.statements.size() >= 3) {
-        auto sourceLocal = localFor(hirModule, block.statements[0]);
-        auto sourceReturn = returnFor(hirModule, block.statements[block.statements.size() - 1]);
+        auto sourceLocal = hirModule.locals(block.statements[0]);
+        auto sourceReturn = hirModule.returns(block.statements[block.statements.size() - 1]);
         hir::HirNodeId referenceNode;
         ZC_IF_SOME(returnStatement, sourceReturn) { referenceNode = returnStatement.value; }
-        auto fieldProjection = localFieldProjectionFor(hirModule, referenceNode);
+        auto fieldProjection = hirModule.localFieldProjections(referenceNode);
         auto definition = identities.definition(declaration.definition);
         ZC_IF_SOME(local, sourceLocal) {
           ZC_IF_SOME(projection, fieldProjection) {
@@ -7003,19 +6725,19 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                   projection.type == declaration.resultType &&
                   projection.category == hir::HirValueCategory::Place && definition != zc::none) {
                 zc::Vector<MirStatement> statements;
-                statements.add(MirStatement::storageLive(localId(1), local.sourceSpan.clone()));
+                statements.add(MirStatement::storageLive(localId(1), local.sourceSpan));
                 zc::Vector<identity::DefId> initializedFields;
                 bool validWrites = true;
                 for (size_t writeIndex = 1; writeIndex + 1 < block.statements.size();
                      ++writeIndex) {
-                  auto write = localWriteFor(hirModule, block.statements[writeIndex]);
+                  auto write = hirModule.localWrites(block.statements[writeIndex]);
                   if (write == zc::none || ZC_ASSERT_NONNULL(write).local != local.local ||
                       ZC_ASSERT_NONNULL(write).field == zc::none) {
                     validWrites = false;
                     break;
                   }
                   const auto field = ZC_ASSERT_NONNULL(ZC_ASSERT_NONNULL(write).field);
-                  auto value = expressionFor(hirModule, ZC_ASSERT_NONNULL(write).value);
+                  auto value = hirModule.expressions(ZC_ASSERT_NONNULL(write).value);
                   if (value == zc::none ||
                       ZC_ASSERT_NONNULL(value).type != ZC_ASSERT_NONNULL(write).type) {
                     validWrites = false;
@@ -7044,7 +6766,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                           ZC_ASSERT_NONNULL(value).value.clone())),
                       initialized ? MirInitializationKind::Overwrite
                                   : MirInitializationKind::Initialize,
-                      ZC_ASSERT_NONNULL(write).sourceSpan.clone()));
+                      ZC_ASSERT_NONNULL(write).sourceSpan));
                   if (!initialized) initializedFields.add(field);
                 }
                 if (validWrites) {
@@ -7057,21 +6779,21 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                   if (returnOperand != zc::none) {
                     zc::Vector<MirSourceScope> scopes;
                     zc::Maybe<MirSourceScopeId> noParent;
-                    scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent),
-                                              declaration.sourceSpan.clone()});
+                    scopes.add(
+                        MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
                     zc::Vector<MirLocalDeclaration> locals;
                     locals.add(MirLocalDeclaration{localId(1), MirLocalKind::UserLocal, local.type,
-                                                   scopeId(1), local.sourceSpan.clone()});
+                                                   scopeId(1), local.sourceSpan});
                     zc::Vector<MirBasicBlock> blocks;
                     blocks.add(MirBasicBlock{
                         blockId(1), scopeId(1), zc::mv(statements),
                         MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                   returnStatement.sourceSpan.clone())});
+                                                   returnStatement.sourceSpan)});
                     MirFunction function{declaration.definition,
                                          MirFunctionKind::Function,
                                          identity::DefinitionKind::Function,
                                          declaration.resultType,
-                                         declaration.sourceSpan.clone(),
+                                         declaration.sourceSpan,
                                          zc::mv(scopes),
                                          zc::mv(locals),
                                          zc::mv(blocks)};
@@ -7087,16 +6809,16 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
         }
       }
       if (block.statements.size() >= 4) {
-        auto sourceLocal = localFor(hirModule, block.statements[0]);
-        auto sourceReturn = returnFor(hirModule, block.statements[block.statements.size() - 1]);
+        auto sourceLocal = hirModule.locals(block.statements[0]);
+        auto sourceReturn = hirModule.returns(block.statements[block.statements.size() - 1]);
         hir::HirNodeId initializerNode;
         hir::HirNodeId referenceNode;
         ZC_IF_SOME(local, sourceLocal) {
           ZC_IF_SOME(value, local.initializer) { initializerNode = value; }
         }
         ZC_IF_SOME(returnStatement, sourceReturn) { referenceNode = returnStatement.value; }
-        auto initializerAggregate = aggregateFor(hirModule, initializerNode);
-        auto fieldProjection = localFieldProjectionFor(hirModule, referenceNode);
+        auto initializerAggregate = hirModule.aggregates(initializerNode);
+        auto fieldProjection = hirModule.localFieldProjections(referenceNode);
         auto definition = identities.definition(declaration.definition);
         ZC_IF_SOME(local, sourceLocal) {
           ZC_IF_SOME(aggregate, initializerAggregate) {
@@ -7108,7 +6830,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                     aggregate.category == hir::HirValueCategory::Value &&
                     projection.category == hir::HirValueCategory::Place && definition != zc::none) {
                   zc::Vector<MirStatement> statements;
-                  statements.add(MirStatement::storageLive(localId(1), local.sourceSpan.clone()));
+                  statements.add(MirStatement::storageLive(localId(1), local.sourceSpan));
                   zc::Vector<MirNominalAggregateElement> elements;
                   for (const auto& element : aggregate.elements) {
                     elements.add(MirNominalAggregateElement{
@@ -7119,18 +6841,18 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                       MirPlace(localId(1), local.type, zc::mv(initializeProjections), local.type),
                       MirRvalue::nominalAggregate(aggregate.definition, aggregate.type,
                                                   zc::mv(elements)),
-                      MirInitializationKind::Initialize, aggregate.sourceSpan.clone()));
+                      MirInitializationKind::Initialize, aggregate.sourceSpan));
                   bool validWrites = true;
                   for (size_t writeIndex = 1; writeIndex + 1 < block.statements.size();
                        ++writeIndex) {
-                    auto write = localWriteFor(hirModule, block.statements[writeIndex]);
+                    auto write = hirModule.localWrites(block.statements[writeIndex]);
                     if (write == zc::none || ZC_ASSERT_NONNULL(write).local != local.local ||
                         ZC_ASSERT_NONNULL(write).field == zc::none ||
                         ZC_ASSERT_NONNULL(write).kind != hir::HirLocalWriteKind::Overwrite) {
                       validWrites = false;
                       break;
                     }
-                    auto replacement = expressionFor(hirModule, ZC_ASSERT_NONNULL(write).value);
+                    auto replacement = hirModule.expressions(ZC_ASSERT_NONNULL(write).value);
                     if (replacement == zc::none ||
                         ZC_ASSERT_NONNULL(replacement).type != ZC_ASSERT_NONNULL(write).type) {
                       validWrites = false;
@@ -7146,8 +6868,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                         MirRvalue::use(
                             MirOperand::constant(ZC_ASSERT_NONNULL(write).type,
                                                  ZC_ASSERT_NONNULL(replacement).value.clone())),
-                        MirInitializationKind::Overwrite,
-                        ZC_ASSERT_NONNULL(write).sourceSpan.clone()));
+                        MirInitializationKind::Overwrite, ZC_ASSERT_NONNULL(write).sourceSpan));
                   }
                   if (validWrites) {
                     zc::Vector<MirProjection> returnProjections;
@@ -7160,22 +6881,21 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                     if (returnOperand != zc::none) {
                       zc::Vector<MirSourceScope> scopes;
                       zc::Maybe<MirSourceScopeId> noParent;
-                      scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent),
-                                                declaration.sourceSpan.clone()});
+                      scopes.add(
+                          MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
                       zc::Vector<MirLocalDeclaration> locals;
                       locals.add(MirLocalDeclaration{localId(1), MirLocalKind::UserLocal,
-                                                     local.type, scopeId(1),
-                                                     local.sourceSpan.clone()});
+                                                     local.type, scopeId(1), local.sourceSpan});
                       zc::Vector<MirBasicBlock> blocks;
                       blocks.add(MirBasicBlock{
                           blockId(1), scopeId(1), zc::mv(statements),
                           MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                     returnStatement.sourceSpan.clone())});
+                                                     returnStatement.sourceSpan)});
                       MirFunction function{declaration.definition,
                                            MirFunctionKind::Function,
                                            identity::DefinitionKind::Function,
                                            declaration.resultType,
-                                           declaration.sourceSpan.clone(),
+                                           declaration.sourceSpan,
                                            zc::mv(scopes),
                                            zc::mv(locals),
                                            zc::mv(blocks)};
@@ -7194,14 +6914,14 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
         // is verified, so the source is valid and a dedicated lowering simply
         // does not exist yet: report the capability gap (ZOM4099) rather than an
         // internal incident.
-        return rejectMirCapability<BuiltMirCandidate>(ir::IrFailureKind::UnsupportedSourceConstruct,
-                                                      declaration.definition, identities,
-                                                      declaration.sourceSpan.clone());
+        return rejectMirCapability<BuiltMirCandidate>(
+            ir::IrFailureKind::UnsupportedSourceConstruct, declaration.definition, identities,
+            hirModule.sourceFiles().expand(declaration.sourceSpan));
       }
       if (block.statements.size() == 3) {
-        auto sourceLocal = localFor(hirModule, block.statements[0]);
-        auto sourceOverwrite = localWriteFor(hirModule, block.statements[1]);
-        auto sourceReturn = returnFor(hirModule, block.statements[2]);
+        auto sourceLocal = hirModule.locals(block.statements[0]);
+        auto sourceOverwrite = hirModule.localWrites(block.statements[1]);
+        auto sourceReturn = hirModule.returns(block.statements[2]);
         hir::HirNodeId initializerNode;
         hir::HirNodeId overwriteValueNode;
         hir::HirNodeId referenceNode;
@@ -7210,13 +6930,13 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
         }
         ZC_IF_SOME(overwrite, sourceOverwrite) { overwriteValueNode = overwrite.value; }
         ZC_IF_SOME(returnStatement, sourceReturn) { referenceNode = returnStatement.value; }
-        auto initializer = expressionFor(hirModule, initializerNode);
-        auto initializerAggregate = aggregateFor(hirModule, initializerNode);
-        auto overwriteValue = expressionFor(hirModule, overwriteValueNode);
-        auto overwriteParameter = parameterReferenceFor(hirModule, overwriteValueNode);
-        auto overwriteBinary = primitiveBinaryFor(hirModule, overwriteValueNode);
-        auto reference = localReferenceFor(hirModule, referenceNode);
-        auto fieldProjection = localFieldProjectionFor(hirModule, referenceNode);
+        auto initializer = hirModule.expressions(initializerNode);
+        auto initializerAggregate = hirModule.aggregates(initializerNode);
+        auto overwriteValue = hirModule.expressions(overwriteValueNode);
+        auto overwriteParameter = hirModule.parameterReferences(overwriteValueNode);
+        auto overwriteBinary = hirModule.primitiveBinaryOperations(overwriteValueNode);
+        auto reference = hirModule.localReferences(referenceNode);
+        auto fieldProjection = hirModule.localFieldProjections(referenceNode);
         auto definition = identities.definition(declaration.definition);
         ZC_IF_SOME(local, sourceLocal) {
           ZC_IF_SOME(write, sourceOverwrite) {
@@ -7233,20 +6953,20 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                       definition != zc::none) {
                     zc::Vector<MirSourceScope> scopes;
                     zc::Maybe<MirSourceScopeId> noParent;
-                    scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent),
-                                              declaration.sourceSpan.clone()});
+                    scopes.add(
+                        MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
                     zc::Vector<MirLocalDeclaration> locals;
                     locals.add(MirLocalDeclaration{localId(1), MirLocalKind::UserLocal, local.type,
-                                                   scopeId(1), local.sourceSpan.clone()});
+                                                   scopeId(1), local.sourceSpan});
                     zc::Vector<MirStatement> statements;
-                    statements.add(MirStatement::storageLive(localId(1), local.sourceSpan.clone()));
+                    statements.add(MirStatement::storageLive(localId(1), local.sourceSpan));
                     zc::Vector<MirProjection> initializeProjections;
                     initializeProjections.add(MirProjection::field(ZC_ASSERT_NONNULL(write.field),
                                                                    local.type, write.type));
                     statements.add(MirStatement::assign(
                         MirPlace(localId(1), local.type, zc::mv(initializeProjections), write.type),
                         MirRvalue::use(MirOperand::constant(write.type, replacement.value.clone())),
-                        MirInitializationKind::Initialize, write.sourceSpan.clone()));
+                        MirInitializationKind::Initialize, write.sourceSpan));
                     zc::Vector<MirProjection> returnProjections;
                     returnProjections.add(
                         MirProjection::field(projection.field, local.type, projection.type));
@@ -7264,12 +6984,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                     blocks.add(MirBasicBlock{
                         blockId(1), scopeId(1), zc::mv(statements),
                         MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                   returnStatement.sourceSpan.clone())});
+                                                   returnStatement.sourceSpan)});
                     MirFunction function{declaration.definition,
                                          MirFunctionKind::Function,
                                          identity::DefinitionKind::Function,
                                          declaration.resultType,
-                                         declaration.sourceSpan.clone(),
+                                         declaration.sourceSpan,
                                          zc::mv(scopes),
                                          zc::mv(locals),
                                          zc::mv(blocks)};
@@ -7296,15 +7016,13 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                         definition != zc::none) {
                       zc::Vector<MirSourceScope> scopes;
                       zc::Maybe<MirSourceScopeId> noParent;
-                      scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent),
-                                                declaration.sourceSpan.clone()});
+                      scopes.add(
+                          MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
                       zc::Vector<MirLocalDeclaration> locals;
                       locals.add(MirLocalDeclaration{localId(1), MirLocalKind::UserLocal,
-                                                     local.type, scopeId(1),
-                                                     local.sourceSpan.clone()});
+                                                     local.type, scopeId(1), local.sourceSpan});
                       zc::Vector<MirStatement> statements;
-                      statements.add(
-                          MirStatement::storageLive(localId(1), local.sourceSpan.clone()));
+                      statements.add(MirStatement::storageLive(localId(1), local.sourceSpan));
                       zc::Vector<MirNominalAggregateElement> elements;
                       for (const auto& element : aggregate.elements) {
                         elements.add(MirNominalAggregateElement{
@@ -7317,16 +7035,16 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                    local.type),
                           MirRvalue::nominalAggregate(aggregate.definition, aggregate.type,
                                                       zc::mv(elements)),
-                          MirInitializationKind::Initialize, aggregate.sourceSpan.clone()));
+                          MirInitializationKind::Initialize, aggregate.sourceSpan));
                       zc::Vector<MirProjection> overwriteProjections;
                       overwriteProjections.add(MirProjection::field(ZC_ASSERT_NONNULL(write.field),
                                                                     local.type, write.type));
-                      statements.add(MirStatement::assign(
-                          MirPlace(localId(1), local.type, zc::mv(overwriteProjections),
-                                   write.type),
-                          MirRvalue::use(
-                              MirOperand::constant(write.type, replacement.value.clone())),
-                          MirInitializationKind::Overwrite, write.sourceSpan.clone()));
+                      statements.add(
+                          MirStatement::assign(MirPlace(localId(1), local.type,
+                                                        zc::mv(overwriteProjections), write.type),
+                                               MirRvalue::use(MirOperand::constant(
+                                                   write.type, replacement.value.clone())),
+                                               MirInitializationKind::Overwrite, write.sourceSpan));
                       zc::Vector<MirProjection> returnProjections;
                       returnProjections.add(
                           MirProjection::field(projection.field, local.type, projection.type));
@@ -7344,12 +7062,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                       blocks.add(MirBasicBlock{
                           blockId(1), scopeId(1), zc::mv(statements),
                           MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                     returnStatement.sourceSpan.clone())});
+                                                     returnStatement.sourceSpan)});
                       MirFunction function{declaration.definition,
                                            MirFunctionKind::Function,
                                            identity::DefinitionKind::Function,
                                            declaration.resultType,
-                                           declaration.sourceSpan.clone(),
+                                           declaration.sourceSpan,
                                            zc::mv(scopes),
                                            zc::mv(locals),
                                            zc::mv(blocks)};
@@ -7375,22 +7093,21 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                     initialValue.type == local.type && localReference.type == local.type &&
                     localReference.category == hir::HirValueCategory::Place &&
                     definition != zc::none) {
-                  identity::SourceSpan returnSpan = declaration.sourceSpan.clone();
-                  ZC_IF_SOME(statement, sourceReturn) { returnSpan = statement.sourceSpan.clone(); }
+                  ir::CompactSpan returnSpan = declaration.sourceSpan;
+                  ZC_IF_SOME(statement, sourceReturn) { returnSpan = statement.sourceSpan; }
                   zc::Vector<MirSourceScope> scopes;
                   zc::Maybe<MirSourceScopeId> noParent;
-                  scopes.add(
-                      MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+                  scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
                   zc::Vector<MirLocalDeclaration> locals;
                   locals.add(MirLocalDeclaration{localId(1), MirLocalKind::UserLocal, local.type,
-                                                 scopeId(1), local.sourceSpan.clone()});
+                                                 scopeId(1), local.sourceSpan});
                   zc::Vector<MirStatement> statements;
-                  statements.add(MirStatement::storageLive(localId(1), local.sourceSpan.clone()));
+                  statements.add(MirStatement::storageLive(localId(1), local.sourceSpan));
                   zc::Vector<MirProjection> projections;
                   statements.add(MirStatement::assign(
                       MirPlace(localId(1), local.type, zc::mv(projections), local.type),
                       MirRvalue::use(MirOperand::constant(local.type, initialValue.value.clone())),
-                      MirInitializationKind::Initialize, write.sourceSpan.clone()));
+                      MirInitializationKind::Initialize, write.sourceSpan));
                   zc::Vector<MirProjection> returnProjections;
                   auto returnOperand = placeUse(
                       proofs, copy,
@@ -7410,7 +7127,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                        MirFunctionKind::Function,
                                        identity::DefinitionKind::Function,
                                        declaration.resultType,
-                                       declaration.sourceSpan.clone(),
+                                       declaration.sourceSpan,
                                        zc::mv(scopes),
                                        zc::mv(locals),
                                        zc::mv(blocks)};
@@ -7444,28 +7161,26 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                       declaration.parameters.size() == 1 &&
                       declaration.parameters[0].key == parameterValue.parameter &&
                       declaration.parameters[0].type == local.type && definition != zc::none) {
-                    identity::SourceSpan returnSpan = declaration.sourceSpan.clone();
-                    ZC_IF_SOME(statement, sourceReturn) {
-                      returnSpan = statement.sourceSpan.clone();
-                    }
+                    ir::CompactSpan returnSpan = declaration.sourceSpan;
+                    ZC_IF_SOME(statement, sourceReturn) { returnSpan = statement.sourceSpan; }
                     zc::Vector<MirSourceScope> scopes;
                     zc::Maybe<MirSourceScopeId> noParent;
-                    scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent),
-                                              declaration.sourceSpan.clone()});
+                    scopes.add(
+                        MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
                     zc::Vector<MirLocalDeclaration> locals;
                     locals.add(MirLocalDeclaration{localId(1), MirLocalKind::Parameter, local.type,
                                                    scopeId(1),
-                                                   declaration.parameters[0].sourceSpan.clone()});
+                                                   declaration.parameters[0].sourceSpan});
                     locals.add(MirLocalDeclaration{localId(2), MirLocalKind::UserLocal, local.type,
-                                                   scopeId(1), local.sourceSpan.clone()});
+                                                   scopeId(1), local.sourceSpan});
                     zc::Vector<MirStatement> statements;
-                    statements.add(MirStatement::storageLive(localId(2), local.sourceSpan.clone()));
+                    statements.add(MirStatement::storageLive(localId(2), local.sourceSpan));
                     zc::Vector<MirProjection> initializeProjections;
                     statements.add(MirStatement::assign(
                         MirPlace(localId(2), local.type, zc::mv(initializeProjections), local.type),
                         MirRvalue::use(
                             MirOperand::constant(local.type, initialValue.value.clone())),
-                        MirInitializationKind::Initialize, initialValue.sourceSpan.clone()));
+                        MirInitializationKind::Initialize, initialValue.sourceSpan));
                     zc::Vector<MirProjection> parameterProjections;
                     auto overwriteOperand = placeUse(
                         proofs, copy,
@@ -7480,7 +7195,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                     statements.add(MirStatement::assign(
                         MirPlace(localId(2), local.type, zc::mv(overwriteProjections), local.type),
                         MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(overwriteOperand))),
-                        MirInitializationKind::Overwrite, overwrite.sourceSpan.clone()));
+                        MirInitializationKind::Overwrite, overwrite.sourceSpan));
                     zc::Vector<MirProjection> returnProjections;
                     auto returnOperand = placeUse(
                         proofs, copy,
@@ -7500,7 +7215,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                          MirFunctionKind::Function,
                                          identity::DefinitionKind::Function,
                                          declaration.resultType,
-                                         declaration.sourceSpan.clone(),
+                                         declaration.sourceSpan,
                                          zc::mv(scopes),
                                          zc::mv(locals),
                                          zc::mv(blocks)};
@@ -7548,13 +7263,13 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                     // of the written user local (`x = x + 1`), of the operand
                     // type.
                     auto buildOperand = [&](hir::HirNodeId operandNode) -> zc::Maybe<MirOperand> {
-                      auto operandLiteral = expressionFor(hirModule, operandNode);
+                      auto operandLiteral = hirModule.expressions(operandNode);
                       ZC_IF_SOME(literalValue, operandLiteral) {
                         if (literalValue.type != binaryValue.operandType) return zc::none;
                         return MirOperand::constant(binaryValue.operandType,
                                                     literalValue.value.clone());
                       }
-                      auto operandParameter = parameterReferenceFor(hirModule, operandNode);
+                      auto operandParameter = hirModule.parameterReferences(operandNode);
                       ZC_IF_SOME(parameter, operandParameter) {
                         if (parameter.type != binaryValue.operandType) return zc::none;
                         size_t parameterIndex = 0;
@@ -7573,7 +7288,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                  binaryValue.operandType, zc::mv(projections),
                                                  binaryValue.operandType));
                       }
-                      auto operandLocal = localReferenceFor(hirModule, operandNode);
+                      auto operandLocal = hirModule.localReferences(operandNode);
                       ZC_IF_SOME(localRef, operandLocal) {
                         if (localRef.type != binaryValue.operandType) return zc::none;
                         if (localRef.local != localReference.local) return zc::none;
@@ -7592,32 +7307,29 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                           module, declaration.definition, identities,
                           static_cast<uint32_t>(pending.size() + 1));
                     }
-                    identity::SourceSpan returnSpan = declaration.sourceSpan.clone();
-                    ZC_IF_SOME(statement, sourceReturn) {
-                      returnSpan = statement.sourceSpan.clone();
-                    }
+                    ir::CompactSpan returnSpan = declaration.sourceSpan;
+                    ZC_IF_SOME(statement, sourceReturn) { returnSpan = statement.sourceSpan; }
                     zc::Vector<MirSourceScope> scopes;
                     zc::Maybe<MirSourceScopeId> noParent;
-                    scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent),
-                                              declaration.sourceSpan.clone()});
+                    scopes.add(
+                        MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
                     zc::Vector<MirLocalDeclaration> locals;
                     for (uint32_t p = 0; p < parameterCount; ++p) {
                       locals.add(MirLocalDeclaration{localId(p + 1), MirLocalKind::Parameter,
                                                      declaration.parameters[p].type, scopeId(1),
-                                                     declaration.parameters[p].sourceSpan.clone()});
+                                                     declaration.parameters[p].sourceSpan});
                     }
                     locals.add(MirLocalDeclaration{userLocalId, MirLocalKind::UserLocal, local.type,
-                                                   scopeId(1), local.sourceSpan.clone()});
+                                                   scopeId(1), local.sourceSpan});
                     zc::Vector<MirStatement> statements;
-                    statements.add(
-                        MirStatement::storageLive(userLocalId, local.sourceSpan.clone()));
+                    statements.add(MirStatement::storageLive(userLocalId, local.sourceSpan));
                     zc::Vector<MirProjection> initializeProjections;
                     statements.add(MirStatement::assign(
                         MirPlace(userLocalId, local.type, zc::mv(initializeProjections),
                                  local.type),
                         MirRvalue::use(
                             MirOperand::constant(local.type, initialValue.value.clone())),
-                        MirInitializationKind::Initialize, initialValue.sourceSpan.clone()));
+                        MirInitializationKind::Initialize, initialValue.sourceSpan));
                     auto overwriteRvalue =
                         isArithmeticBinary
                             ? MirRvalue::arithmetic(ZC_ASSERT_NONNULL(arithmeticOperator),
@@ -7632,7 +7344,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                     statements.add(MirStatement::assign(
                         MirPlace(userLocalId, local.type, zc::mv(overwriteProjections), local.type),
                         zc::mv(overwriteRvalue), MirInitializationKind::Overwrite,
-                        overwrite.sourceSpan.clone()));
+                        overwrite.sourceSpan));
                     zc::Vector<MirProjection> returnProjections;
                     auto returnOperand = placeUse(
                         proofs, copy,
@@ -7652,7 +7364,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                          MirFunctionKind::Function,
                                          identity::DefinitionKind::Function,
                                          declaration.resultType,
-                                         declaration.sourceSpan.clone(),
+                                         declaration.sourceSpan,
                                          zc::mv(scopes),
                                          zc::mv(locals),
                                          zc::mv(blocks)};
@@ -7673,8 +7385,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
               ir::IrFailurePhase::MirConstruction, ir::IrFailureKind::MissingRequiredFact, module,
               declaration.definition, identities, static_cast<uint32_t>(pending.size() + 1));
         }
-        identity::SourceSpan returnSpan = declaration.sourceSpan.clone();
-        ZC_IF_SOME(statement, sourceReturn) { returnSpan = statement.sourceSpan.clone(); }
+        ir::CompactSpan returnSpan = declaration.sourceSpan;
+        ZC_IF_SOME(statement, sourceReturn) { returnSpan = statement.sourceSpan; }
         ZC_IF_SOME(local, sourceLocal) {
           ZC_IF_SOME(overwrite, sourceOverwrite) {
             ZC_IF_SOME(initialValue, initializer) {
@@ -7692,23 +7404,22 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                   }
                   zc::Vector<MirSourceScope> scopes;
                   zc::Maybe<MirSourceScopeId> noParent;
-                  scopes.add(
-                      MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+                  scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
                   zc::Vector<MirLocalDeclaration> locals;
                   locals.add(MirLocalDeclaration{localId(1), MirLocalKind::UserLocal, local.type,
-                                                 scopeId(1), local.sourceSpan.clone()});
+                                                 scopeId(1), local.sourceSpan});
                   zc::Vector<MirStatement> statements;
-                  statements.add(MirStatement::storageLive(localId(1), local.sourceSpan.clone()));
+                  statements.add(MirStatement::storageLive(localId(1), local.sourceSpan));
                   zc::Vector<MirProjection> initializeProjections;
                   statements.add(MirStatement::assign(
                       MirPlace(localId(1), local.type, zc::mv(initializeProjections), local.type),
                       MirRvalue::use(MirOperand::constant(local.type, initialValue.value.clone())),
-                      MirInitializationKind::Initialize, initialValue.sourceSpan.clone()));
+                      MirInitializationKind::Initialize, initialValue.sourceSpan));
                   zc::Vector<MirProjection> overwriteProjections;
                   statements.add(MirStatement::assign(
                       MirPlace(localId(1), local.type, zc::mv(overwriteProjections), local.type),
                       MirRvalue::use(MirOperand::constant(local.type, replacement.value.clone())),
-                      MirInitializationKind::Overwrite, overwrite.sourceSpan.clone()));
+                      MirInitializationKind::Overwrite, overwrite.sourceSpan));
                   zc::Vector<MirProjection> returnProjections;
                   auto returnOperand = placeUse(
                       proofs, copy,
@@ -7728,7 +7439,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                        MirFunctionKind::Function,
                                        identity::DefinitionKind::Function,
                                        declaration.resultType,
-                                       declaration.sourceSpan.clone(),
+                                       declaration.sourceSpan,
                                        zc::mv(scopes),
                                        zc::mv(locals),
                                        zc::mv(blocks)};
@@ -7743,10 +7454,10 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
         }
       }
       if (block.statements.size() == 1) {
-        auto sourceReturn = returnFor(hirModule, block.statements[0]);
+        auto sourceReturn = hirModule.returns(block.statements[0]);
         hir::HirNodeId referenceNode;
         ZC_IF_SOME(returnStatement, sourceReturn) { referenceNode = returnStatement.value; }
-        auto reborrow = parameterReborrowFor(hirModule, referenceNode);
+        auto reborrow = hirModule.parameterReborrows(referenceNode);
         auto definition = identities.definition(declaration.definition);
         ZC_IF_SOME(returnStatement, sourceReturn) {
           ZC_IF_SOME(parameterReborrow, reborrow) {
@@ -7760,18 +7471,16 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
             }
             zc::Vector<MirSourceScope> scopes;
             zc::Maybe<MirSourceScopeId> noParent;
-            scopes.add(
-                MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+            scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
             zc::Vector<MirLocalDeclaration> locals;
             locals.add(MirLocalDeclaration{localId(1), MirLocalKind::Parameter,
                                            parameterReborrow.sourceType, scopeId(1),
-                                           declaration.parameters[0].sourceSpan.clone()});
+                                           declaration.parameters[0].sourceSpan});
             locals.add(MirLocalDeclaration{localId(2), MirLocalKind::Temporary,
                                            parameterReborrow.type, scopeId(1),
-                                           parameterReborrow.sourceSpan.clone()});
+                                           parameterReborrow.sourceSpan});
             zc::Vector<MirStatement> statements;
-            statements.add(
-                MirStatement::storageLive(localId(2), parameterReborrow.sourceSpan.clone()));
+            statements.add(MirStatement::storageLive(localId(2), parameterReborrow.sourceSpan));
             zc::Vector<MirProjection> destinationProjections;
             zc::Vector<MirProjection> sourceProjections;
             sourceProjections.add(
@@ -7784,7 +7493,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                     : MirBorrowKind::Mutable,
                 MirPlace(localId(1), parameterReborrow.sourceType, zc::mv(sourceProjections),
                          parameterReborrow.type),
-                parameterReborrow.sourceSpan.clone()));
+                parameterReborrow.sourceSpan));
             zc::Vector<MirProjection> returnProjections;
             auto returnOperand =
                 placeUse(proofs, copy,
@@ -7796,7 +7505,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                   declaration.definition, identities, static_cast<uint32_t>(pending.size() + 1));
             }
             ZC_IF_SOME(unsafeNode, declaration.unsafeBlock) {
-              auto unsafeBlock = unsafeBlockFor(hirModule, unsafeNode);
+              auto unsafeBlock = hirModule.unsafeBlocks(unsafeNode);
               if (unsafeBlock == zc::none) {
                 return rejectMir<BuiltMirCandidate>(ir::IrFailurePhase::MirConstruction,
                                                     ir::IrFailureKind::MissingRequiredFact, module,
@@ -7804,11 +7513,11 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                     static_cast<uint32_t>(pending.size() + 1));
               }
               ZC_IF_SOME(block, unsafeBlock) {
-                auto unsafeSpan = block.sourceSpan.clone();
+                auto unsafeSpan = block.sourceSpan;
                 zc::Maybe<MirSourceScopeId> functionScope = scopeId(1);
-                scopes.add(MirSourceScope{scopeId(2), zc::mv(functionScope), unsafeSpan.clone()});
+                scopes.add(MirSourceScope{scopeId(2), zc::mv(functionScope), unsafeSpan});
                 statements.add(MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Enter,
-                                                                 scopeId(2), unsafeSpan.clone()));
+                                                                 scopeId(2), unsafeSpan));
                 statements.add(MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Exit,
                                                                  scopeId(2), zc::mv(unsafeSpan)));
               }
@@ -7817,12 +7526,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
             blocks.add(
                 MirBasicBlock{blockId(1), scopeId(1), zc::mv(statements),
                               MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                         returnStatement.sourceSpan.clone())});
+                                                         returnStatement.sourceSpan)});
             MirFunction function{declaration.definition,
                                  MirFunctionKind::Function,
                                  identity::DefinitionKind::Function,
                                  declaration.resultType,
-                                 declaration.sourceSpan.clone(),
+                                 declaration.sourceSpan,
                                  zc::mv(scopes),
                                  zc::mv(locals),
                                  zc::mv(blocks)};
@@ -7831,15 +7540,15 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
             pending.add(PendingMirFunction{zc::mv(function), zc::mv(ownerKey)});
             continue;
           }
-          auto conditional = conditionalFor(hirModule, referenceNode);
+          auto conditional = hirModule.conditionals(referenceNode);
           ZC_IF_SOME(conditionalValue, conditional) {
-            auto conditionRef = parameterReferenceFor(hirModule, conditionalValue.condition);
+            auto conditionRef = hirModule.parameterReferences(conditionalValue.condition);
             // Each arm value resolves to a scalar-literal expression or a bare
             // parameter reference. Exactly one lookup succeeds per arm.
-            auto thenExpr = expressionFor(hirModule, conditionalValue.thenReturnValue);
-            auto elseExpr = expressionFor(hirModule, conditionalValue.elseReturnValue);
-            auto thenParam = parameterReferenceFor(hirModule, conditionalValue.thenReturnValue);
-            auto elseParam = parameterReferenceFor(hirModule, conditionalValue.elseReturnValue);
+            auto thenExpr = hirModule.expressions(conditionalValue.thenReturnValue);
+            auto elseExpr = hirModule.expressions(conditionalValue.elseReturnValue);
+            auto thenParam = hirModule.parameterReferences(conditionalValue.thenReturnValue);
+            auto elseParam = hirModule.parameterReferences(conditionalValue.elseReturnValue);
             const bool thenOk = (thenExpr != zc::none) != (thenParam != zc::none);
             const bool elseOk = (elseExpr != zc::none) != (elseParam != zc::none);
             ZC_IF_SOME(condition, conditionRef) {
@@ -7887,18 +7596,17 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                     localId(static_cast<uint32_t>(declaration.parameters.size() + 1));
                 zc::Vector<MirSourceScope> scopes;
                 zc::Maybe<MirSourceScopeId> noParent;
-                scopes.add(
-                    MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+                scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
                 zc::Vector<MirLocalDeclaration> locals;
                 for (size_t i = 0; i < declaration.parameters.size(); ++i) {
                   locals.add(MirLocalDeclaration{localId(static_cast<uint32_t>(i + 1)),
                                                  MirLocalKind::Parameter,
                                                  declaration.parameters[i].type, scopeId(1),
-                                                 declaration.parameters[i].sourceSpan.clone()});
+                                                 declaration.parameters[i].sourceSpan});
                 }
                 locals.add(MirLocalDeclaration{resultLocal, MirLocalKind::FunctionResult,
                                                declaration.resultType, scopeId(1),
-                                               returnStatement.sourceSpan.clone()});
+                                               returnStatement.sourceSpan});
                 zc::Vector<MirProjection> conditionProjections;
                 auto discriminant =
                     placeUse(proofs, copy,
@@ -7946,12 +7654,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                       declaration.definition, identities,
                                                       static_cast<uint32_t>(pending.size() + 1));
                 }
-                identity::SourceSpan thenSpan = conditionalValue.sourceSpan.clone();
-                identity::SourceSpan elseSpan = conditionalValue.sourceSpan.clone();
-                ZC_IF_SOME(value, thenExpr) { thenSpan = value.sourceSpan.clone(); }
-                ZC_IF_SOME(value, thenParam) { thenSpan = value.sourceSpan.clone(); }
-                ZC_IF_SOME(value, elseExpr) { elseSpan = value.sourceSpan.clone(); }
-                ZC_IF_SOME(value, elseParam) { elseSpan = value.sourceSpan.clone(); }
+                ir::CompactSpan thenSpan = conditionalValue.sourceSpan;
+                ir::CompactSpan elseSpan = conditionalValue.sourceSpan;
+                ZC_IF_SOME(value, thenExpr) { thenSpan = value.sourceSpan; }
+                ZC_IF_SOME(value, thenParam) { thenSpan = value.sourceSpan; }
+                ZC_IF_SOME(value, elseExpr) { elseSpan = value.sourceSpan; }
+                ZC_IF_SOME(value, elseParam) { elseSpan = value.sourceSpan; }
                 zc::Vector<MirSwitchIntArm> arms;
                 arms.add(MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true),
                                          blockId(2)});
@@ -7962,39 +7670,39 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 // block, which performs the one Return.
                 zc::Vector<MirStatement> entryStatements;
                 entryStatements.add(
-                    MirStatement::storageLive(resultLocal, returnStatement.sourceSpan.clone()));
+                    MirStatement::storageLive(resultLocal, returnStatement.sourceSpan));
                 zc::Vector<MirProjection> thenDestinationProjections;
                 zc::Vector<MirStatement> thenStatements;
                 thenStatements.add(MirStatement::assign(
                     MirPlace(resultLocal, declaration.resultType,
                              zc::mv(thenDestinationProjections), declaration.resultType),
                     MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(thenOperand))),
-                    MirInitializationKind::Initialize, thenSpan.clone()));
+                    MirInitializationKind::Initialize, thenSpan));
                 zc::Vector<MirProjection> elseDestinationProjections;
                 zc::Vector<MirStatement> elseStatements;
                 elseStatements.add(MirStatement::assign(
                     MirPlace(resultLocal, declaration.resultType,
                              zc::mv(elseDestinationProjections), declaration.resultType),
                     MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(elseOperand))),
-                    MirInitializationKind::Initialize, elseSpan.clone()));
+                    MirInitializationKind::Initialize, elseSpan));
                 zc::Vector<MirBasicBlock> blocks;
                 blocks.add(MirBasicBlock{
                     blockId(1), scopeId(1), zc::mv(entryStatements),
                     MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(discriminant)), zc::mv(arms),
-                                             blockId(3), conditionalValue.sourceSpan.clone())});
+                                             blockId(3), conditionalValue.sourceSpan)});
                 blocks.add(MirBasicBlock{blockId(2), scopeId(1), zc::mv(thenStatements),
-                                         MirTerminator::gotoTarget(blockId(4), thenSpan.clone())});
+                                         MirTerminator::gotoTarget(blockId(4), thenSpan)});
                 blocks.add(MirBasicBlock{blockId(3), scopeId(1), zc::mv(elseStatements),
-                                         MirTerminator::gotoTarget(blockId(4), elseSpan.clone())});
+                                         MirTerminator::gotoTarget(blockId(4), elseSpan)});
                 blocks.add(MirBasicBlock{
                     blockId(4), scopeId(1), zc::Vector<MirStatement>{},
                     MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                               returnStatement.sourceSpan.clone())});
+                                               returnStatement.sourceSpan)});
                 MirFunction function{declaration.definition,
                                      MirFunctionKind::Function,
                                      identity::DefinitionKind::Function,
                                      declaration.resultType,
-                                     declaration.sourceSpan.clone(),
+                                     declaration.sourceSpan,
                                      zc::mv(scopes),
                                      zc::mv(locals),
                                      zc::mv(blocks)};
@@ -8007,16 +7715,16 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
             // Equality-comparison condition `a == b`: the SwitchInt discriminant
             // is a bool temporary assigned from a Comparison rvalue in the entry
             // block. The two operands are copies of the compared parameter locals.
-            auto equality = primitiveBinaryFor(hirModule, conditionalValue.condition);
+            auto equality = hirModule.primitiveBinaryOperations(conditionalValue.condition);
             ZC_IF_SOME(equalityValue, equality) {
               if (thenOk && elseOk) {
                 // Each comparison operand is a scalar-literal expression or a
                 // parameter reference; exactly one lookup succeeds per operand,
                 // and at least one operand is a parameter.
-                auto leftLiteral = expressionFor(hirModule, equalityValue.left);
-                auto leftRef = parameterReferenceFor(hirModule, equalityValue.left);
-                auto rightLiteral = expressionFor(hirModule, equalityValue.right);
-                auto rightRef = parameterReferenceFor(hirModule, equalityValue.right);
+                auto leftLiteral = hirModule.expressions(equalityValue.left);
+                auto leftRef = hirModule.parameterReferences(equalityValue.left);
+                auto rightLiteral = hirModule.expressions(equalityValue.right);
+                auto rightRef = hirModule.parameterReferences(equalityValue.right);
                 const bool leftOperandOk = (leftLiteral != zc::none) != (leftRef != zc::none);
                 const bool rightOperandOk = (rightLiteral != zc::none) != (rightRef != zc::none);
                 auto parameterLocalIndex =
@@ -8089,20 +7797,19 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 identity::SemanticTypeId boolType = equalityValue.type;
                 zc::Vector<MirSourceScope> scopes;
                 zc::Maybe<MirSourceScopeId> noParent;
-                scopes.add(
-                    MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+                scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
                 zc::Vector<MirLocalDeclaration> locals;
                 for (size_t i = 0; i < declaration.parameters.size(); ++i) {
                   locals.add(MirLocalDeclaration{localId(static_cast<uint32_t>(i + 1)),
                                                  MirLocalKind::Parameter,
                                                  declaration.parameters[i].type, scopeId(1),
-                                                 declaration.parameters[i].sourceSpan.clone()});
+                                                 declaration.parameters[i].sourceSpan});
                 }
                 locals.add(MirLocalDeclaration{resultLocal, MirLocalKind::FunctionResult,
                                                declaration.resultType, scopeId(1),
-                                               returnStatement.sourceSpan.clone()});
+                                               returnStatement.sourceSpan});
                 locals.add(MirLocalDeclaration{conditionTemp, MirLocalKind::Temporary, boolType,
-                                               scopeId(1), equalityValue.sourceSpan.clone()});
+                                               scopeId(1), equalityValue.sourceSpan});
                 // Build each comparison operand: a literal operand becomes a
                 // constant; a parameter operand becomes a copy of its local.
                 auto comparisonOperand =
@@ -8162,12 +7869,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                       declaration.definition, identities,
                                                       static_cast<uint32_t>(pending.size() + 1));
                 }
-                identity::SourceSpan thenSpan = conditionalValue.sourceSpan.clone();
-                identity::SourceSpan elseSpan = conditionalValue.sourceSpan.clone();
-                ZC_IF_SOME(value, thenExpr) { thenSpan = value.sourceSpan.clone(); }
-                ZC_IF_SOME(value, thenParam) { thenSpan = value.sourceSpan.clone(); }
-                ZC_IF_SOME(value, elseExpr) { elseSpan = value.sourceSpan.clone(); }
-                ZC_IF_SOME(value, elseParam) { elseSpan = value.sourceSpan.clone(); }
+                ir::CompactSpan thenSpan = conditionalValue.sourceSpan;
+                ir::CompactSpan elseSpan = conditionalValue.sourceSpan;
+                ZC_IF_SOME(value, thenExpr) { thenSpan = value.sourceSpan; }
+                ZC_IF_SOME(value, thenParam) { thenSpan = value.sourceSpan; }
+                ZC_IF_SOME(value, elseExpr) { elseSpan = value.sourceSpan; }
+                ZC_IF_SOME(value, elseParam) { elseSpan = value.sourceSpan; }
                 zc::Vector<MirSwitchIntArm> arms;
                 arms.add(MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true),
                                          blockId(2)});
@@ -8177,9 +7884,9 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 // Comparison assignment feeding the SwitchInt discriminant.
                 zc::Vector<MirStatement> entryStatements;
                 entryStatements.add(
-                    MirStatement::storageLive(resultLocal, returnStatement.sourceSpan.clone()));
+                    MirStatement::storageLive(resultLocal, returnStatement.sourceSpan));
                 entryStatements.add(
-                    MirStatement::storageLive(conditionTemp, equalityValue.sourceSpan.clone()));
+                    MirStatement::storageLive(conditionTemp, equalityValue.sourceSpan));
                 zc::Vector<MirProjection> tempDestinationProjections;
                 entryStatements.add(MirStatement::assign(
                     MirPlace(conditionTemp, boolType, zc::mv(tempDestinationProjections), boolType),
@@ -8187,39 +7894,39 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                         ZC_ASSERT_NONNULL(mirComparisonOperatorFor(equalityValue.operation)),
                         zc::mv(ZC_ASSERT_NONNULL(leftOperand)),
                         zc::mv(ZC_ASSERT_NONNULL(rightOperand)), boolType),
-                    MirInitializationKind::Initialize, equalityValue.sourceSpan.clone()));
+                    MirInitializationKind::Initialize, equalityValue.sourceSpan));
                 zc::Vector<MirProjection> thenDestinationProjections;
                 zc::Vector<MirStatement> thenStatements;
                 thenStatements.add(MirStatement::assign(
                     MirPlace(resultLocal, declaration.resultType,
                              zc::mv(thenDestinationProjections), declaration.resultType),
                     MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(thenOperand))),
-                    MirInitializationKind::Initialize, thenSpan.clone()));
+                    MirInitializationKind::Initialize, thenSpan));
                 zc::Vector<MirProjection> elseDestinationProjections;
                 zc::Vector<MirStatement> elseStatements;
                 elseStatements.add(MirStatement::assign(
                     MirPlace(resultLocal, declaration.resultType,
                              zc::mv(elseDestinationProjections), declaration.resultType),
                     MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(elseOperand))),
-                    MirInitializationKind::Initialize, elseSpan.clone()));
+                    MirInitializationKind::Initialize, elseSpan));
                 zc::Vector<MirBasicBlock> blocks;
                 blocks.add(MirBasicBlock{
                     blockId(1), scopeId(1), zc::mv(entryStatements),
                     MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(discriminant)), zc::mv(arms),
-                                             blockId(3), conditionalValue.sourceSpan.clone())});
+                                             blockId(3), conditionalValue.sourceSpan)});
                 blocks.add(MirBasicBlock{blockId(2), scopeId(1), zc::mv(thenStatements),
-                                         MirTerminator::gotoTarget(blockId(4), thenSpan.clone())});
+                                         MirTerminator::gotoTarget(blockId(4), thenSpan)});
                 blocks.add(MirBasicBlock{blockId(3), scopeId(1), zc::mv(elseStatements),
-                                         MirTerminator::gotoTarget(blockId(4), elseSpan.clone())});
+                                         MirTerminator::gotoTarget(blockId(4), elseSpan)});
                 blocks.add(MirBasicBlock{
                     blockId(4), scopeId(1), zc::Vector<MirStatement>{},
                     MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                               returnStatement.sourceSpan.clone())});
+                                               returnStatement.sourceSpan)});
                 MirFunction function{declaration.definition,
                                      MirFunctionKind::Function,
                                      identity::DefinitionKind::Function,
                                      declaration.resultType,
-                                     declaration.sourceSpan.clone(),
+                                     declaration.sourceSpan,
                                      zc::mv(scopes),
                                      zc::mv(locals),
                                      zc::mv(blocks)};
@@ -8238,17 +7945,17 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
         // and returned directly (no branching). A comparison result is bool; an
         // arithmetic/bitwise result is the operand type. Each operand is a
         // scalar-literal constant or a copy of the operand parameter local.
-        auto sourceReturn = returnFor(hirModule, block.statements[0]);
+        auto sourceReturn = hirModule.returns(block.statements[0]);
         hir::HirNodeId referenceNode;
         ZC_IF_SOME(returnStatement, sourceReturn) { referenceNode = returnStatement.value; }
-        auto comparison = primitiveBinaryFor(hirModule, referenceNode);
+        auto comparison = hirModule.primitiveBinaryOperations(referenceNode);
         auto definition = identities.definition(declaration.definition);
         ZC_IF_SOME(returnStatement, sourceReturn) {
           ZC_IF_SOME(comparisonValue, comparison) {
-            auto leftLiteral = expressionFor(hirModule, comparisonValue.left);
-            auto leftRef = parameterReferenceFor(hirModule, comparisonValue.left);
-            auto rightLiteral = expressionFor(hirModule, comparisonValue.right);
-            auto rightRef = parameterReferenceFor(hirModule, comparisonValue.right);
+            auto leftLiteral = hirModule.expressions(comparisonValue.left);
+            auto leftRef = hirModule.parameterReferences(comparisonValue.left);
+            auto rightLiteral = hirModule.expressions(comparisonValue.right);
+            auto rightRef = hirModule.parameterReferences(comparisonValue.right);
             const bool leftOperandOk = (leftLiteral != zc::none) != (leftRef != zc::none);
             const bool rightOperandOk = (rightLiteral != zc::none) != (rightRef != zc::none);
             auto parameterLocalIndex = [&](const hir::HirParameterReferenceExpression& reference,
@@ -8307,18 +8014,17 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
               const identity::SemanticTypeId resultType = comparisonValue.type;
               zc::Vector<MirSourceScope> scopes;
               zc::Maybe<MirSourceScopeId> noParent;
-              scopes.add(
-                  MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+              scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
               zc::Vector<MirLocalDeclaration> locals;
               for (size_t i = 0; i < declaration.parameters.size(); ++i) {
                 locals.add(MirLocalDeclaration{localId(static_cast<uint32_t>(i + 1)),
                                                MirLocalKind::Parameter,
                                                declaration.parameters[i].type, scopeId(1),
-                                               declaration.parameters[i].sourceSpan.clone()});
+                                               declaration.parameters[i].sourceSpan});
               }
               locals.add(MirLocalDeclaration{resultLocal, MirLocalKind::FunctionResult,
                                              declaration.resultType, scopeId(1),
-                                             returnStatement.sourceSpan.clone()});
+                                             returnStatement.sourceSpan});
               // Build each operand: a literal operand becomes a constant; a
               // parameter operand becomes a copy of its local.
               auto comparisonOperand =
@@ -8351,8 +8057,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                     declaration.definition, identities, static_cast<uint32_t>(pending.size() + 1));
               }
               zc::Vector<MirStatement> statements;
-              statements.add(
-                  MirStatement::storageLive(resultLocal, returnStatement.sourceSpan.clone()));
+              statements.add(MirStatement::storageLive(resultLocal, returnStatement.sourceSpan));
               zc::Vector<MirProjection> destinationProjections;
               // A comparison lowers to a Comparison rvalue (result bool); an
               // arithmetic operator lowers to an Arithmetic rvalue (result the
@@ -8367,18 +8072,17 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                               zc::mv(ZC_ASSERT_NONNULL(rightOperand)), resultType);
               statements.add(MirStatement::assign(
                   MirPlace(resultLocal, resultType, zc::mv(destinationProjections), resultType),
-                  zc::mv(rvalue), MirInitializationKind::Initialize,
-                  comparisonValue.sourceSpan.clone()));
+                  zc::mv(rvalue), MirInitializationKind::Initialize, comparisonValue.sourceSpan));
               zc::Vector<MirBasicBlock> blocks;
               blocks.add(
                   MirBasicBlock{blockId(1), scopeId(1), zc::mv(statements),
                                 MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                           returnStatement.sourceSpan.clone())});
+                                                           returnStatement.sourceSpan)});
               MirFunction function{declaration.definition,
                                    MirFunctionKind::Function,
                                    identity::DefinitionKind::Function,
                                    declaration.resultType,
-                                   declaration.sourceSpan.clone(),
+                                   declaration.sourceSpan,
                                    zc::mv(scopes),
                                    zc::mv(locals),
                                    zc::mv(blocks)};
@@ -8391,25 +8095,24 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
         }
       }
       if (block.statements.size() == 2) {
-        auto sourceLocal = localFor(hirModule, block.statements[0]);
-        auto sourceReturn = returnFor(hirModule, block.statements[1]);
+        auto sourceLocal = hirModule.locals(block.statements[0]);
+        auto sourceReturn = hirModule.returns(block.statements[1]);
         hir::HirNodeId referenceNode;
         ZC_IF_SOME(returnStatement, sourceReturn) { referenceNode = returnStatement.value; }
-        auto localReference = localReferenceFor(hirModule, referenceNode);
-        auto fieldProjection = localFieldProjectionFor(hirModule, referenceNode);
+        auto localReference = hirModule.localReferences(referenceNode);
+        auto fieldProjection = hirModule.localFieldProjections(referenceNode);
         hir::HirNodeId aggregateNode;
         ZC_IF_SOME(local, sourceLocal) {
           ZC_IF_SOME(initializer, local.initializer) { aggregateNode = initializer; }
         }
-        auto aggregate = aggregateFor(hirModule, aggregateNode);
+        auto aggregate = hirModule.aggregates(aggregateNode);
         auto definition = identities.definition(declaration.definition);
         hir::HirNodeId reborrowInitializerNode;
         ZC_IF_SOME(local, sourceLocal) {
           ZC_IF_SOME(initializer, local.initializer) { reborrowInitializerNode = initializer; }
         }
-        auto reborrowInitializerParameter =
-            parameterReferenceFor(hirModule, reborrowInitializerNode);
-        auto localAliasReborrow = parameterReborrowFor(hirModule, referenceNode);
+        auto reborrowInitializerParameter = hirModule.parameterReferences(reborrowInitializerNode);
+        auto localAliasReborrow = hirModule.parameterReborrows(referenceNode);
         ZC_IF_SOME(local, sourceLocal) {
           ZC_IF_SOME(returnStatement, sourceReturn) {
             ZC_IF_SOME(initializer, reborrowInitializerParameter) {
@@ -8429,18 +8132,17 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 }
                 zc::Vector<MirSourceScope> scopes;
                 zc::Maybe<MirSourceScopeId> noParent;
-                scopes.add(
-                    MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+                scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
                 zc::Vector<MirLocalDeclaration> locals;
                 locals.add(MirLocalDeclaration{localId(1), MirLocalKind::Parameter,
                                                initializer.type, scopeId(1),
-                                               declaration.parameters[0].sourceSpan.clone()});
+                                               declaration.parameters[0].sourceSpan});
                 locals.add(MirLocalDeclaration{localId(2), MirLocalKind::UserLocal, local.type,
-                                               scopeId(1), local.sourceSpan.clone()});
+                                               scopeId(1), local.sourceSpan});
                 locals.add(MirLocalDeclaration{localId(3), MirLocalKind::Temporary, reborrow.type,
-                                               scopeId(1), reborrow.sourceSpan.clone()});
+                                               scopeId(1), reborrow.sourceSpan});
                 zc::Vector<MirStatement> statements;
-                statements.add(MirStatement::storageLive(localId(2), local.sourceSpan.clone()));
+                statements.add(MirStatement::storageLive(localId(2), local.sourceSpan));
                 zc::Vector<MirProjection> localProjections;
                 zc::Vector<MirProjection> parameterProjections;
                 auto initializerOperand =
@@ -8456,8 +8158,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 statements.add(MirStatement::assign(
                     MirPlace(localId(2), local.type, zc::mv(localProjections), local.type),
                     MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(initializerOperand))),
-                    MirInitializationKind::Initialize, initializer.sourceSpan.clone()));
-                statements.add(MirStatement::storageLive(localId(3), reborrow.sourceSpan.clone()));
+                    MirInitializationKind::Initialize, initializer.sourceSpan));
+                statements.add(MirStatement::storageLive(localId(3), reborrow.sourceSpan));
                 zc::Vector<MirProjection> destinationProjections;
                 zc::Vector<MirProjection> sourceProjections;
                 sourceProjections.add(
@@ -8470,7 +8172,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                         : MirBorrowKind::Mutable,
                     MirPlace(localId(2), reborrow.sourceType, zc::mv(sourceProjections),
                              reborrow.type),
-                    reborrow.sourceSpan.clone()));
+                    reborrow.sourceSpan));
                 zc::Vector<MirProjection> returnProjections;
                 auto returnOperand = placeUse(
                     proofs, copy,
@@ -8482,7 +8184,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                       static_cast<uint32_t>(pending.size() + 1));
                 }
                 ZC_IF_SOME(unsafeNode, declaration.unsafeBlock) {
-                  auto unsafeBlock = unsafeBlockFor(hirModule, unsafeNode);
+                  auto unsafeBlock = hirModule.unsafeBlocks(unsafeNode);
                   if (unsafeBlock == zc::none) {
                     return rejectMir<BuiltMirCandidate>(ir::IrFailurePhase::MirConstruction,
                                                         ir::IrFailureKind::MissingRequiredFact,
@@ -8490,12 +8192,11 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                         static_cast<uint32_t>(pending.size() + 1));
                   }
                   ZC_IF_SOME(block, unsafeBlock) {
-                    auto unsafeSpan = block.sourceSpan.clone();
+                    auto unsafeSpan = block.sourceSpan;
                     zc::Maybe<MirSourceScopeId> functionScope = scopeId(1);
-                    scopes.add(
-                        MirSourceScope{scopeId(2), zc::mv(functionScope), unsafeSpan.clone()});
+                    scopes.add(MirSourceScope{scopeId(2), zc::mv(functionScope), unsafeSpan});
                     statements.add(MirStatement::unsafeScopeBoundary(
-                        MirUnsafeScopeBoundaryKind::Enter, scopeId(2), unsafeSpan.clone()));
+                        MirUnsafeScopeBoundaryKind::Enter, scopeId(2), unsafeSpan));
                     statements.add(MirStatement::unsafeScopeBoundary(
                         MirUnsafeScopeBoundaryKind::Exit, scopeId(2), zc::mv(unsafeSpan)));
                   }
@@ -8504,12 +8205,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 blocks.add(MirBasicBlock{
                     blockId(1), scopeId(1), zc::mv(statements),
                     MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                               returnStatement.sourceSpan.clone())});
+                                               returnStatement.sourceSpan)});
                 MirFunction function{declaration.definition,
                                      MirFunctionKind::Function,
                                      identity::DefinitionKind::Function,
                                      declaration.resultType,
-                                     declaration.sourceSpan.clone(),
+                                     declaration.sourceSpan,
                                      zc::mv(scopes),
                                      zc::mv(locals),
                                      zc::mv(blocks)};
@@ -8523,7 +8224,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
         }
         ZC_IF_SOME(local, sourceLocal) {
           ZC_IF_SOME(returnStatement, sourceReturn) {
-            auto borrow = localBorrowFor(hirModule, referenceNode);
+            auto borrow = hirModule.localBorrows(referenceNode);
             ZC_IF_SOME(localBorrow, borrow) {
               if (local.local != localBorrow.local || local.type != localBorrow.sourceType ||
                   localBorrow.type != declaration.resultType || definition == zc::none) {
@@ -8533,17 +8234,16 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
               }
               zc::Vector<MirSourceScope> scopes;
               zc::Maybe<MirSourceScopeId> noParent;
-              scopes.add(
-                  MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+              scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
               zc::Vector<MirLocalDeclaration> locals;
               locals.add(MirLocalDeclaration{localId(1), MirLocalKind::UserLocal, local.type,
-                                             scopeId(1), local.sourceSpan.clone()});
+                                             scopeId(1), local.sourceSpan});
               locals.add(MirLocalDeclaration{localId(2), MirLocalKind::Temporary, localBorrow.type,
-                                             scopeId(1), localBorrow.sourceSpan.clone()});
+                                             scopeId(1), localBorrow.sourceSpan});
               zc::Vector<MirStatement> statements;
-              statements.add(MirStatement::storageLive(localId(1), local.sourceSpan.clone()));
+              statements.add(MirStatement::storageLive(localId(1), local.sourceSpan));
               ZC_IF_SOME(initializerNode, local.initializer) {
-                auto initializer = expressionFor(hirModule, initializerNode);
+                auto initializer = hirModule.expressions(initializerNode);
                 if (initializer == zc::none || ZC_ASSERT_NONNULL(initializer).type != local.type) {
                   return rejectMir<BuiltMirCandidate>(ir::IrFailurePhase::MirConstruction,
                                                       ir::IrFailureKind::MissingRequiredFact,
@@ -8555,10 +8255,9 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                     MirPlace(localId(1), local.type, zc::mv(projections), local.type),
                     MirRvalue::use(MirOperand::constant(
                         local.type, ZC_ASSERT_NONNULL(initializer).value.clone())),
-                    MirInitializationKind::Initialize,
-                    ZC_ASSERT_NONNULL(initializer).sourceSpan.clone()));
+                    MirInitializationKind::Initialize, ZC_ASSERT_NONNULL(initializer).sourceSpan));
               }
-              statements.add(MirStatement::storageLive(localId(2), localBorrow.sourceSpan.clone()));
+              statements.add(MirStatement::storageLive(localId(2), localBorrow.sourceSpan));
               zc::Vector<MirProjection> destinationProjections;
               zc::Vector<MirProjection> sourceProjections;
               statements.add(MirStatement::borrowCreation(
@@ -8569,7 +8268,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                       : MirBorrowKind::Mutable,
                   MirPlace(localId(1), localBorrow.sourceType, zc::mv(sourceProjections),
                            localBorrow.sourceType),
-                  localBorrow.sourceSpan.clone()));
+                  localBorrow.sourceSpan));
               zc::Vector<MirProjection> returnProjections;
               auto returnOperand = placeUse(proofs, copy,
                                             MirPlace(localId(2), localBorrow.type,
@@ -8580,7 +8279,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                     declaration.definition, identities, static_cast<uint32_t>(pending.size() + 1));
               }
               ZC_IF_SOME(unsafeNode, declaration.unsafeBlock) {
-                auto unsafeBlock = unsafeBlockFor(hirModule, unsafeNode);
+                auto unsafeBlock = hirModule.unsafeBlocks(unsafeNode);
                 if (unsafeBlock == zc::none) {
                   return rejectMir<BuiltMirCandidate>(ir::IrFailurePhase::MirConstruction,
                                                       ir::IrFailureKind::MissingRequiredFact,
@@ -8588,11 +8287,11 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                       static_cast<uint32_t>(pending.size() + 1));
                 }
                 ZC_IF_SOME(block, unsafeBlock) {
-                  auto unsafeSpan = block.sourceSpan.clone();
+                  auto unsafeSpan = block.sourceSpan;
                   zc::Maybe<MirSourceScopeId> functionScope = scopeId(1);
-                  scopes.add(MirSourceScope{scopeId(2), zc::mv(functionScope), unsafeSpan.clone()});
+                  scopes.add(MirSourceScope{scopeId(2), zc::mv(functionScope), unsafeSpan});
                   statements.add(MirStatement::unsafeScopeBoundary(
-                      MirUnsafeScopeBoundaryKind::Enter, scopeId(2), unsafeSpan.clone()));
+                      MirUnsafeScopeBoundaryKind::Enter, scopeId(2), unsafeSpan));
                   statements.add(MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Exit,
                                                                    scopeId(2), zc::mv(unsafeSpan)));
                 }
@@ -8601,12 +8300,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
               blocks.add(
                   MirBasicBlock{blockId(1), scopeId(1), zc::mv(statements),
                                 MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                           returnStatement.sourceSpan.clone())});
+                                                           returnStatement.sourceSpan)});
               MirFunction function{declaration.definition,
                                    MirFunctionKind::Function,
                                    identity::DefinitionKind::Function,
                                    declaration.resultType,
-                                   declaration.sourceSpan.clone(),
+                                   declaration.sourceSpan,
                                    zc::mv(scopes),
                                    zc::mv(locals),
                                    zc::mv(blocks)};
@@ -8631,13 +8330,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 }
                 zc::Vector<MirSourceScope> scopes;
                 zc::Maybe<MirSourceScopeId> noParent;
-                scopes.add(
-                    MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+                scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
                 zc::Vector<MirLocalDeclaration> locals;
                 locals.add(MirLocalDeclaration{localId(1), MirLocalKind::UserLocal, local.type,
-                                               scopeId(1), local.sourceSpan.clone()});
+                                               scopeId(1), local.sourceSpan});
                 zc::Vector<MirStatement> statements;
-                statements.add(MirStatement::storageLive(localId(1), local.sourceSpan.clone()));
+                statements.add(MirStatement::storageLive(localId(1), local.sourceSpan));
                 zc::Vector<MirProjection> returnProjections;
                 returnProjections.add(
                     MirProjection::field(projection.field, local.type, projection.type));
@@ -8654,12 +8352,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 blocks.add(MirBasicBlock{
                     blockId(1), scopeId(1), zc::mv(statements),
                     MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                               returnStatement.sourceSpan.clone())});
+                                               returnStatement.sourceSpan)});
                 MirFunction function{declaration.definition,
                                      MirFunctionKind::Function,
                                      identity::DefinitionKind::Function,
                                      declaration.resultType,
-                                     declaration.sourceSpan.clone(),
+                                     declaration.sourceSpan,
                                      zc::mv(scopes),
                                      zc::mv(locals),
                                      zc::mv(blocks)};
@@ -8682,13 +8380,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 }
                 zc::Vector<MirSourceScope> scopes;
                 zc::Maybe<MirSourceScopeId> noParent;
-                scopes.add(
-                    MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+                scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
                 zc::Vector<MirLocalDeclaration> locals;
                 locals.add(MirLocalDeclaration{localId(1), MirLocalKind::UserLocal, local.type,
-                                               scopeId(1), local.sourceSpan.clone()});
+                                               scopeId(1), local.sourceSpan});
                 zc::Vector<MirStatement> statements;
-                statements.add(MirStatement::storageLive(localId(1), local.sourceSpan.clone()));
+                statements.add(MirStatement::storageLive(localId(1), local.sourceSpan));
                 zc::Vector<MirNominalAggregateElement> elements;
                 for (const auto& element : sourceAggregate.elements) {
                   elements.add(MirNominalAggregateElement{
@@ -8699,7 +8396,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                     MirPlace(localId(1), local.type, zc::mv(destinationProjections), local.type),
                     MirRvalue::nominalAggregate(sourceAggregate.definition, sourceAggregate.type,
                                                 zc::mv(elements)),
-                    MirInitializationKind::Initialize, sourceAggregate.sourceSpan.clone()));
+                    MirInitializationKind::Initialize, sourceAggregate.sourceSpan));
                 zc::Vector<MirProjection> returnProjections;
                 auto returnOperand = placeUse(
                     proofs, copy,
@@ -8714,12 +8411,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 blocks.add(MirBasicBlock{
                     blockId(1), scopeId(1), zc::mv(statements),
                     MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                               returnStatement.sourceSpan.clone())});
+                                               returnStatement.sourceSpan)});
                 MirFunction function{declaration.definition,
                                      MirFunctionKind::Function,
                                      identity::DefinitionKind::Function,
                                      declaration.resultType,
-                                     declaration.sourceSpan.clone(),
+                                     declaration.sourceSpan,
                                      zc::mv(scopes),
                                      zc::mv(locals),
                                      zc::mv(blocks)};
@@ -8741,13 +8438,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 }
                 zc::Vector<MirSourceScope> scopes;
                 zc::Maybe<MirSourceScopeId> noParent;
-                scopes.add(
-                    MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+                scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
                 zc::Vector<MirLocalDeclaration> locals;
                 locals.add(MirLocalDeclaration{localId(1), MirLocalKind::UserLocal, local.type,
-                                               scopeId(1), local.sourceSpan.clone()});
+                                               scopeId(1), local.sourceSpan});
                 zc::Vector<MirStatement> statements;
-                statements.add(MirStatement::storageLive(localId(1), local.sourceSpan.clone()));
+                statements.add(MirStatement::storageLive(localId(1), local.sourceSpan));
                 zc::Vector<MirNominalAggregateElement> elements;
                 for (const auto& element : sourceAggregate.elements) {
                   elements.add(MirNominalAggregateElement{
@@ -8758,7 +8454,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                     MirPlace(localId(1), local.type, zc::mv(destinationProjections), local.type),
                     MirRvalue::nominalAggregate(sourceAggregate.definition, sourceAggregate.type,
                                                 zc::mv(elements)),
-                    MirInitializationKind::Initialize, sourceAggregate.sourceSpan.clone()));
+                    MirInitializationKind::Initialize, sourceAggregate.sourceSpan));
                 zc::Vector<MirProjection> returnProjections;
                 returnProjections.add(
                     MirProjection::field(projection.field, local.type, projection.type));
@@ -8775,12 +8471,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 blocks.add(MirBasicBlock{
                     blockId(1), scopeId(1), zc::mv(statements),
                     MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                               returnStatement.sourceSpan.clone())});
+                                               returnStatement.sourceSpan)});
                 MirFunction function{declaration.definition,
                                      MirFunctionKind::Function,
                                      identity::DefinitionKind::Function,
                                      declaration.resultType,
-                                     declaration.sourceSpan.clone(),
+                                     declaration.sourceSpan,
                                      zc::mv(scopes),
                                      zc::mv(locals),
                                      zc::mv(blocks)};
@@ -8792,7 +8488,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
             }
           }
         }
-        auto reference = localReferenceFor(hirModule, referenceNode);
+        auto reference = hirModule.localReferences(referenceNode);
         ZC_IF_SOME(local, sourceLocal) {
           if (local.initializer == zc::none) {
             ZC_IF_SOME(returnStatement, sourceReturn) {
@@ -8808,13 +8504,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 }
                 zc::Vector<MirSourceScope> scopes;
                 zc::Maybe<MirSourceScopeId> noParent;
-                scopes.add(
-                    MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+                scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
                 zc::Vector<MirLocalDeclaration> locals;
                 locals.add(MirLocalDeclaration{localId(1), MirLocalKind::UserLocal, local.type,
-                                               scopeId(1), local.sourceSpan.clone()});
+                                               scopeId(1), local.sourceSpan});
                 zc::Vector<MirStatement> statements;
-                statements.add(MirStatement::storageLive(localId(1), local.sourceSpan.clone()));
+                statements.add(MirStatement::storageLive(localId(1), local.sourceSpan));
                 zc::Vector<MirProjection> returnProjections;
                 auto returnOperand = placeUse(
                     proofs, copy,
@@ -8829,12 +8524,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 blocks.add(MirBasicBlock{
                     blockId(1), scopeId(1), zc::mv(statements),
                     MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                               returnStatement.sourceSpan.clone())});
+                                               returnStatement.sourceSpan)});
                 MirFunction function{declaration.definition,
                                      MirFunctionKind::Function,
                                      identity::DefinitionKind::Function,
                                      declaration.resultType,
-                                     declaration.sourceSpan.clone(),
+                                     declaration.sourceSpan,
                                      zc::mv(scopes),
                                      zc::mv(locals),
                                      zc::mv(blocks)};
@@ -8850,9 +8545,9 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
         ZC_IF_SOME(local, sourceLocal) {
           ZC_IF_SOME(initializer, local.initializer) { initializerNode = initializer; }
         }
-        auto initializer = expressionFor(hirModule, initializerNode);
-        auto initializerCall = callFor(hirModule, initializerNode);
-        auto initializerParameter = parameterReferenceFor(hirModule, initializerNode);
+        auto initializer = hirModule.expressions(initializerNode);
+        auto initializerCall = hirModule.calls(initializerNode);
+        auto initializerParameter = hirModule.parameterReferences(initializerNode);
         if (sourceLocal == zc::none || sourceReturn == zc::none ||
             ((initializer != zc::none) + (initializerCall != zc::none) +
                  (initializerParameter != zc::none) !=
@@ -8876,18 +8571,17 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 }
                 zc::Vector<MirSourceScope> scopes;
                 zc::Maybe<MirSourceScopeId> noParent;
-                scopes.add(
-                    MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+                scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
                 zc::Vector<MirLocalDeclaration> locals;
                 locals.add(MirLocalDeclaration{localId(1), MirLocalKind::UserLocal, local.type,
-                                               scopeId(1), local.sourceSpan.clone()});
+                                               scopeId(1), local.sourceSpan});
                 zc::Vector<MirStatement> statements;
-                statements.add(MirStatement::storageLive(localId(1), local.sourceSpan.clone()));
+                statements.add(MirStatement::storageLive(localId(1), local.sourceSpan));
                 zc::Vector<MirProjection> destinationProjections;
                 statements.add(MirStatement::assign(
                     MirPlace(localId(1), local.type, zc::mv(destinationProjections), local.type),
                     MirRvalue::use(MirOperand::constant(local.type, literal.value.clone())),
-                    MirInitializationKind::Initialize, literal.sourceSpan.clone()));
+                    MirInitializationKind::Initialize, literal.sourceSpan));
                 zc::Vector<MirProjection> returnProjections;
                 auto returnOperand = placeUse(
                     proofs, copy,
@@ -8899,7 +8593,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                       static_cast<uint32_t>(pending.size() + 1));
                 }
                 ZC_IF_SOME(unsafeNode, declaration.unsafeBlock) {
-                  auto unsafeBlock = unsafeBlockFor(hirModule, unsafeNode);
+                  auto unsafeBlock = hirModule.unsafeBlocks(unsafeNode);
                   if (unsafeBlock == zc::none) {
                     return rejectMir<BuiltMirCandidate>(ir::IrFailurePhase::MirConstruction,
                                                         ir::IrFailureKind::MissingRequiredFact,
@@ -8907,12 +8601,11 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                                         static_cast<uint32_t>(pending.size() + 1));
                   }
                   ZC_IF_SOME(block, unsafeBlock) {
-                    auto unsafeSpan = block.sourceSpan.clone();
+                    auto unsafeSpan = block.sourceSpan;
                     zc::Maybe<MirSourceScopeId> functionScope = scopeId(1);
-                    scopes.add(
-                        MirSourceScope{scopeId(2), zc::mv(functionScope), unsafeSpan.clone()});
+                    scopes.add(MirSourceScope{scopeId(2), zc::mv(functionScope), unsafeSpan});
                     statements.add(MirStatement::unsafeScopeBoundary(
-                        MirUnsafeScopeBoundaryKind::Enter, scopeId(2), unsafeSpan.clone()));
+                        MirUnsafeScopeBoundaryKind::Enter, scopeId(2), unsafeSpan));
                     statements.add(MirStatement::unsafeScopeBoundary(
                         MirUnsafeScopeBoundaryKind::Exit, scopeId(2), zc::mv(unsafeSpan)));
                   }
@@ -8921,12 +8614,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 blocks.add(MirBasicBlock{
                     blockId(1), scopeId(1), zc::mv(statements),
                     MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                               returnStatement.sourceSpan.clone())});
+                                               returnStatement.sourceSpan)});
                 MirFunction function{declaration.definition,
                                      MirFunctionKind::Function,
                                      identity::DefinitionKind::Function,
                                      declaration.resultType,
-                                     declaration.sourceSpan.clone(),
+                                     declaration.sourceSpan,
                                      zc::mv(scopes),
                                      zc::mv(locals),
                                      zc::mv(blocks)};
@@ -8955,16 +8648,14 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 }
                 zc::Vector<MirSourceScope> scopes;
                 zc::Maybe<MirSourceScopeId> noParent;
-                scopes.add(
-                    MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+                scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
                 zc::Vector<MirLocalDeclaration> locals;
                 locals.add(MirLocalDeclaration{localId(1), MirLocalKind::Parameter, parameter.type,
-                                               scopeId(1),
-                                               declaration.parameters[0].sourceSpan.clone()});
+                                               scopeId(1), declaration.parameters[0].sourceSpan});
                 locals.add(MirLocalDeclaration{localId(2), MirLocalKind::UserLocal, local.type,
-                                               scopeId(1), local.sourceSpan.clone()});
+                                               scopeId(1), local.sourceSpan});
                 zc::Vector<MirStatement> statements;
-                statements.add(MirStatement::storageLive(localId(2), local.sourceSpan.clone()));
+                statements.add(MirStatement::storageLive(localId(2), local.sourceSpan));
                 zc::Vector<MirProjection> destinationProjections;
                 zc::Vector<MirProjection> sourceProjections;
                 auto initializerOperand =
@@ -8980,7 +8671,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 statements.add(MirStatement::assign(
                     MirPlace(localId(2), local.type, zc::mv(destinationProjections), local.type),
                     MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(initializerOperand))),
-                    MirInitializationKind::Initialize, parameter.sourceSpan.clone()));
+                    MirInitializationKind::Initialize, parameter.sourceSpan));
                 zc::Vector<MirProjection> returnProjections;
                 auto returnOperand = placeUse(
                     proofs, copy,
@@ -8995,12 +8686,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 blocks.add(MirBasicBlock{
                     blockId(1), scopeId(1), zc::mv(statements),
                     MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                               returnStatement.sourceSpan.clone())});
+                                               returnStatement.sourceSpan)});
                 MirFunction function{declaration.definition,
                                      MirFunctionKind::Function,
                                      identity::DefinitionKind::Function,
                                      declaration.resultType,
-                                     declaration.sourceSpan.clone(),
+                                     declaration.sourceSpan,
                                      zc::mv(scopes),
                                      zc::mv(locals),
                                      zc::mv(blocks)};
@@ -9042,20 +8733,18 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 };
                 zc::Vector<MirSourceScope> scopes;
                 zc::Maybe<MirSourceScopeId> noParent;
-                scopes.add(
-                    MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+                scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
                 zc::Vector<MirLocalDeclaration> locals;
                 for (size_t i = 0; i < declaration.parameters.size(); ++i) {
                   locals.add(MirLocalDeclaration{localId(static_cast<uint32_t>(i + 1)),
                                                  MirLocalKind::Parameter,
                                                  declaration.parameters[i].type, scopeId(1),
-                                                 declaration.parameters[i].sourceSpan.clone()});
+                                                 declaration.parameters[i].sourceSpan});
                 }
                 locals.add(MirLocalDeclaration{resultLocal, MirLocalKind::UserLocal, local.type,
-                                               scopeId(1), local.sourceSpan.clone()});
+                                               scopeId(1), local.sourceSpan});
                 zc::Vector<MirStatement> entryStatements;
-                entryStatements.add(
-                    MirStatement::storageLive(resultLocal, local.sourceSpan.clone()));
+                entryStatements.add(MirStatement::storageLive(resultLocal, local.sourceSpan));
                 zc::Vector<MirProjection> destinationProjections;
                 zc::Vector<MirOperand> arguments;
                 bool argumentsResolved = true;
@@ -9092,7 +8781,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                     ZC_ASSERT_NONNULL(callIdentityFor(directCall, identities)), zc::mv(arguments),
                     MirCallEffect::noActivation(),
                     MirPlace(resultLocal, local.type, zc::mv(destinationProjections), local.type),
-                    blockId(2), zc::mv(noUnwind), directCall.sourceSpan.clone());
+                    blockId(2), zc::mv(noUnwind), directCall.sourceSpan);
                 zc::Vector<MirStatement> continuationStatements;
                 zc::Vector<MirProjection> returnProjections;
                 auto returnOperand = placeUse(
@@ -9110,12 +8799,12 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 blocks.add(MirBasicBlock{
                     blockId(2), scopeId(1), zc::mv(continuationStatements),
                     MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                               returnStatement.sourceSpan.clone())});
+                                               returnStatement.sourceSpan)});
                 MirFunction function{declaration.definition,
                                      MirFunctionKind::Function,
                                      identity::DefinitionKind::Function,
                                      declaration.resultType,
-                                     declaration.sourceSpan.clone(),
+                                     declaration.sourceSpan,
                                      zc::mv(scopes),
                                      zc::mv(locals),
                                      zc::mv(blocks)};
@@ -9133,11 +8822,11 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
     ZC_IF_SOME(value, sourceBlock) {
       if (value.statements.size() == 1) returnNode = value.statements[0];
     }
-    auto sourceReturn = returnFor(hirModule, returnNode);
+    auto sourceReturn = hirModule.returns(returnNode);
     hir::HirNodeId expressionNode;
     ZC_IF_SOME(value, sourceReturn) { expressionNode = value.value; }
-    auto expression = expressionFor(hirModule, expressionNode);
-    auto call = callFor(hirModule, expressionNode);
+    auto expression = hirModule.expressions(expressionNode);
+    auto call = hirModule.calls(expressionNode);
     auto definition = identities.definition(declaration.definition);
     auto semanticType = semanticTypes.get(declaration.resultType);
     if (sourceReturn == zc::none || (expression == zc::none) == (call == zc::none)) {
@@ -9157,9 +8846,9 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
             ir::IrFailurePhase::MirConstruction, ir::IrFailureKind::MissingRequiredFact, module,
             declaration.definition, identities, static_cast<uint32_t>(pending.size() + 1));
       }
-      return rejectMirCapability<BuiltMirCandidate>(ir::IrFailureKind::UnsupportedSourceConstruct,
-                                                    declaration.definition, identities,
-                                                    declaration.sourceSpan.clone());
+      return rejectMirCapability<BuiltMirCandidate>(
+          ir::IrFailureKind::UnsupportedSourceConstruct, declaration.definition, identities,
+          hirModule.sourceFiles().expand(declaration.sourceSpan));
     }
     if (definition == zc::none || !semanticType.is<type::SemanticTypeLookup>() ||
         !declaration.definition.belongsTo(hirModule.semanticContext()) ||
@@ -9169,42 +8858,41 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
           declaration.definition, identities, static_cast<uint32_t>(pending.size() + 1));
     }
     auto returnSpan = [&]() {
-      ZC_IF_SOME(value, sourceReturn) { return value.sourceSpan.clone(); }
+      ZC_IF_SOME(value, sourceReturn) { return value.sourceSpan; }
       ZC_UNREACHABLE
     }();
     ZC_IF_SOME(literal, expression) {
       zc::Vector<MirSourceScope> scopes;
       zc::Maybe<MirSourceScopeId> noParent;
-      scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+      scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
       zc::Vector<MirLocalDeclaration> locals;
       zc::Vector<MirStatement> statements;
       ZC_IF_SOME(unsafeNode, declaration.unsafeBlock) {
-        auto unsafeBlock = unsafeBlockFor(hirModule, unsafeNode);
+        auto unsafeBlock = hirModule.unsafeBlocks(unsafeNode);
         if (unsafeBlock == zc::none) {
           return rejectMir<BuiltMirCandidate>(
               ir::IrFailurePhase::MirConstruction, ir::IrFailureKind::MissingRequiredFact, module,
               declaration.definition, identities, static_cast<uint32_t>(pending.size() + 1));
         }
         ZC_IF_SOME(block, unsafeBlock) {
-          auto unsafeSpan = block.sourceSpan.clone();
+          auto unsafeSpan = block.sourceSpan;
           zc::Maybe<MirSourceScopeId> functionScope = scopeId(1);
-          scopes.add(MirSourceScope{scopeId(2), zc::mv(functionScope), unsafeSpan.clone()});
+          scopes.add(MirSourceScope{scopeId(2), zc::mv(functionScope), unsafeSpan});
           statements.add(MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Enter,
-                                                           scopeId(2), unsafeSpan.clone()));
+                                                           scopeId(2), unsafeSpan));
           statements.add(MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Exit,
                                                            scopeId(2), zc::mv(unsafeSpan)));
         }
       }
       auto returnOperand = MirOperand::constant(declaration.resultType, literal.value.clone());
       zc::Vector<MirBasicBlock> blocks;
-      blocks.add(
-          MirBasicBlock{blockId(1), scopeId(1), zc::mv(statements),
-                        MirTerminator::returnValue(zc::mv(returnOperand), returnSpan.clone())});
+      blocks.add(MirBasicBlock{blockId(1), scopeId(1), zc::mv(statements),
+                               MirTerminator::returnValue(zc::mv(returnOperand), returnSpan)});
       MirFunction function{declaration.definition,
                            MirFunctionKind::Function,
                            identity::DefinitionKind::Function,
                            declaration.resultType,
-                           declaration.sourceSpan.clone(),
+                           declaration.sourceSpan,
                            zc::mv(scopes),
                            zc::mv(locals),
                            zc::mv(blocks)};
@@ -9237,26 +8925,24 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
         };
         zc::Vector<MirSourceScope> scopes;
         zc::Maybe<MirSourceScopeId> noParent;
-        scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+        scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
         zc::Vector<MirLocalDeclaration> locals;
         for (size_t i = 0; i < declaration.parameters.size(); ++i) {
           locals.add(MirLocalDeclaration{localId(static_cast<uint32_t>(i + 1)),
                                          MirLocalKind::Parameter, declaration.parameters[i].type,
-                                         scopeId(1), declaration.parameters[i].sourceSpan.clone()});
+                                         scopeId(1), declaration.parameters[i].sourceSpan});
         }
         locals.add(MirLocalDeclaration{temporaryLocal, MirLocalKind::Temporary,
-                                       directCall.resultType, scopeId(1),
-                                       directCall.sourceSpan.clone()});
+                                       directCall.resultType, scopeId(1), directCall.sourceSpan});
         locals.add(MirLocalDeclaration{tagTempLocal, MirLocalKind::Temporary, tagType, scopeId(1),
-                                       directCall.sourceSpan.clone()});
+                                       directCall.sourceSpan});
         locals.add(MirLocalDeclaration{boolTempLocal, MirLocalKind::Temporary, boolType, scopeId(1),
-                                       directCall.sourceSpan.clone()});
+                                       directCall.sourceSpan});
         locals.add(MirLocalDeclaration{resultLocalId, MirLocalKind::FunctionResult,
-                                       declaration.resultType, scopeId(1), returnSpan.clone()});
+                                       declaration.resultType, scopeId(1), returnSpan});
         // Block 1 (entry): StorageLive(T) + Call(dest=T, continuation=block2).
         zc::Vector<MirStatement> entryStatements;
-        entryStatements.add(
-            MirStatement::storageLive(temporaryLocal, directCall.sourceSpan.clone()));
+        entryStatements.add(MirStatement::storageLive(temporaryLocal, directCall.sourceSpan));
         zc::Vector<MirProjection> destinationProjections;
         zc::Vector<MirOperand> arguments;
         bool argumentsResolved = true;
@@ -9293,11 +8979,11 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                 zc::mv(arguments), MirCallEffect::noActivation(),
                                 MirPlace(temporaryLocal, directCall.resultType,
                                          zc::mv(destinationProjections), directCall.resultType),
-                                blockId(2), zc::mv(noUnwind), directCall.sourceSpan.clone());
+                                blockId(2), zc::mv(noUnwind), directCall.sourceSpan);
         // Block 2 (test): ExtractField(tag from T, field 0) + Comparison(Eq,
         // tag, 0) + SwitchInt(bool, [true->block4, false->block3]).
         zc::Vector<MirStatement> testStatements;
-        testStatements.add(MirStatement::storageLive(tagTempLocal, returnSpan.clone()));
+        testStatements.add(MirStatement::storageLive(tagTempLocal, returnSpan));
         zc::Vector<MirProjection> tagSourceProjections;
         testStatements.add(MirStatement::assign(
             MirPlace(tagTempLocal, tagType, zc::Vector<MirProjection>{}, tagType),
@@ -9305,8 +8991,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 MirOperand::move(MirPlace(temporaryLocal, directCall.resultType,
                                           zc::mv(tagSourceProjections), directCall.resultType)),
                 0, tagType),
-            MirInitializationKind::Initialize, returnSpan.clone()));
-        testStatements.add(MirStatement::storageLive(boolTempLocal, returnSpan.clone()));
+            MirInitializationKind::Initialize, returnSpan));
+        testStatements.add(MirStatement::storageLive(boolTempLocal, returnSpan));
         zc::Vector<MirProjection> tagUseProjections;
         auto tagOperand = placeUse(
             proofs, copy, MirPlace(tagTempLocal, tagType, zc::mv(tagUseProjections), tagType));
@@ -9322,7 +9008,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
             MirPlace(boolTempLocal, boolType, zc::Vector<MirProjection>{}, boolType),
             MirRvalue::comparison(MirComparisonOperator::Eq, zc::mv(ZC_ASSERT_NONNULL(tagOperand)),
                                   MirOperand::constant(tagType, zc::mv(zeroConstant)), boolType),
-            MirInitializationKind::Initialize, returnSpan.clone()));
+            MirInitializationKind::Initialize, returnSpan));
         zc::Vector<MirProjection> discriminantProjections;
         auto discriminant =
             placeUse(proofs, copy,
@@ -9339,7 +9025,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
         // Block 4 (success): StorageLive(R) + Assign(R=ExtractField(T, field
         // 1)) + StorageDead(T) + Return(R).
         zc::Vector<MirStatement> successStatements;
-        successStatements.add(MirStatement::storageLive(resultLocalId, returnSpan.clone()));
+        successStatements.add(MirStatement::storageLive(resultLocalId, returnSpan));
         zc::Vector<MirProjection> payloadSourceProjections;
         successStatements.add(MirStatement::assign(
             MirPlace(resultLocalId, declaration.resultType, zc::Vector<MirProjection>{},
@@ -9348,8 +9034,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                 MirOperand::move(MirPlace(temporaryLocal, directCall.resultType,
                                           zc::mv(payloadSourceProjections), directCall.resultType)),
                 1, declaration.resultType),
-            MirInitializationKind::Initialize, returnSpan.clone()));
-        successStatements.add(MirStatement::storageDead(temporaryLocal, returnSpan.clone()));
+            MirInitializationKind::Initialize, returnSpan));
+        successStatements.add(MirStatement::storageDead(temporaryLocal, returnSpan));
         zc::Vector<MirProjection> returnProjections;
         auto returnOperand = placeUse(proofs, copy,
                                       MirPlace(resultLocalId, declaration.resultType,
@@ -9362,21 +9048,19 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
         zc::Vector<MirBasicBlock> blocks;
         blocks.add(
             MirBasicBlock{blockId(1), scopeId(1), zc::mv(entryStatements), zc::mv(callTerminator)});
-        blocks.add(
-            MirBasicBlock{blockId(2), scopeId(1), zc::mv(testStatements),
-                          MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(discriminant)),
-                                                   zc::mv(arms), blockId(3), returnSpan.clone())});
+        blocks.add(MirBasicBlock{blockId(2), scopeId(1), zc::mv(testStatements),
+                                 MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(discriminant)),
+                                                          zc::mv(arms), blockId(3), returnSpan)});
         blocks.add(MirBasicBlock{blockId(3), scopeId(1), zc::Vector<MirStatement>{},
-                                 MirTerminator::unreachable(returnSpan.clone())});
-        blocks.add(
-            MirBasicBlock{blockId(4), scopeId(1), zc::mv(successStatements),
-                          MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                     returnSpan.clone())});
+                                 MirTerminator::unreachable(returnSpan)});
+        blocks.add(MirBasicBlock{
+            blockId(4), scopeId(1), zc::mv(successStatements),
+            MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)), returnSpan)});
         MirFunction function{declaration.definition,
                              MirFunctionKind::Function,
                              identity::DefinitionKind::Function,
                              declaration.resultType,
-                             declaration.sourceSpan.clone(),
+                             declaration.sourceSpan,
                              zc::mv(scopes),
                              zc::mv(locals),
                              zc::mv(blocks)};
@@ -9404,20 +9088,19 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
       };
       zc::Vector<MirSourceScope> scopes;
       zc::Maybe<MirSourceScopeId> noParent;
-      scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan.clone()});
+      scopes.add(MirSourceScope{scopeId(1), zc::mv(noParent), declaration.sourceSpan});
       zc::Vector<MirLocalDeclaration> locals;
       for (size_t i = 0; i < declaration.parameters.size(); ++i) {
         locals.add(MirLocalDeclaration{localId(static_cast<uint32_t>(i + 1)),
                                        MirLocalKind::Parameter, declaration.parameters[i].type,
-                                       scopeId(1), declaration.parameters[i].sourceSpan.clone()});
+                                       scopeId(1), declaration.parameters[i].sourceSpan});
       }
       locals.add(MirLocalDeclaration{temporaryLocal, MirLocalKind::Temporary,
-                                     declaration.resultType, scopeId(1),
-                                     directCall.sourceSpan.clone()});
+                                     declaration.resultType, scopeId(1), directCall.sourceSpan});
       locals.add(MirLocalDeclaration{resultLocalId, MirLocalKind::FunctionResult,
-                                     declaration.resultType, scopeId(1), returnSpan.clone()});
+                                     declaration.resultType, scopeId(1), returnSpan});
       zc::Vector<MirStatement> entryStatements;
-      entryStatements.add(MirStatement::storageLive(temporaryLocal, directCall.sourceSpan.clone()));
+      entryStatements.add(MirStatement::storageLive(temporaryLocal, directCall.sourceSpan));
       zc::Vector<MirProjection> destinationProjections;
       zc::Vector<MirOperand> arguments;
       bool argumentsResolved = true;
@@ -9454,9 +9137,9 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                               zc::mv(arguments), MirCallEffect::noActivation(),
                               MirPlace(temporaryLocal, declaration.resultType,
                                        zc::mv(destinationProjections), declaration.resultType),
-                              blockId(2), zc::mv(noUnwind), directCall.sourceSpan.clone());
+                              blockId(2), zc::mv(noUnwind), directCall.sourceSpan);
       zc::Vector<MirStatement> continuationStatements;
-      continuationStatements.add(MirStatement::storageLive(resultLocalId, returnSpan.clone()));
+      continuationStatements.add(MirStatement::storageLive(resultLocalId, returnSpan));
       zc::Vector<MirProjection> resultProjections;
       zc::Vector<MirProjection> temporaryProjections;
       continuationStatements.add(MirStatement::assign(
@@ -9465,8 +9148,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
           MirRvalue::use(
               MirOperand::move(MirPlace(temporaryLocal, declaration.resultType,
                                         zc::mv(temporaryProjections), declaration.resultType))),
-          MirInitializationKind::Initialize, returnSpan.clone()));
-      continuationStatements.add(MirStatement::storageDead(temporaryLocal, returnSpan.clone()));
+          MirInitializationKind::Initialize, returnSpan));
+      continuationStatements.add(MirStatement::storageDead(temporaryLocal, returnSpan));
       zc::Vector<MirProjection> returnProjections;
       auto returnOperand = placeUse(proofs, copy,
                                     MirPlace(resultLocalId, declaration.resultType,
@@ -9479,14 +9162,14 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
       zc::Vector<MirBasicBlock> blocks;
       blocks.add(
           MirBasicBlock{blockId(1), scopeId(1), zc::mv(entryStatements), zc::mv(callTerminator)});
-      blocks.add(MirBasicBlock{blockId(2), scopeId(1), zc::mv(continuationStatements),
-                               MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                          returnSpan.clone())});
+      blocks.add(MirBasicBlock{
+          blockId(2), scopeId(1), zc::mv(continuationStatements),
+          MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)), returnSpan)});
       MirFunction function{declaration.definition,
                            MirFunctionKind::Function,
                            identity::DefinitionKind::Function,
                            declaration.resultType,
-                           declaration.sourceSpan.clone(),
+                           declaration.sourceSpan,
                            zc::mv(scopes),
                            zc::mv(locals),
                            zc::mv(blocks)};
@@ -9502,7 +9185,8 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
   zc::Vector<MirFunction> functions;
   zc::Vector<zc::Array<uint8_t>> canonicalFunctions;
   for (auto& item : pending) {
-    auto encoded = encodeFunction(item.function, module, identities, semanticTypes, input.records);
+    auto encoded = encodeFunction(item.function, module, hirModule.sourceFiles(), identities,
+                                  semanticTypes, input.records);
     if (encoded == zc::none) {
       return rejectMir<BuiltMirCandidate>(
           ir::IrFailurePhase::MirConstruction, ir::IrFailureKind::CanonicalCodecMismatch, module,
@@ -9627,11 +9311,31 @@ ir::IrOperationResult<VerifiedBuiltMir> BuiltMirVerifier::verify(BuiltMirCandida
       }
     }
     owners.erase(ZC_ASSERT_NONNULL(owner));
-    if (!verifyMirStructure(function, semanticTypes)) {
+    const auto& sourceFiles = hirModule.sourceFiles();
+    if (!verifyMirStructure(function, semanticTypes) ||
+        !sourceFiles.contains(function.sourceSpan)) {
       return rejectFunction(ir::IrFailureKind::InvalidFact);
+    }
+    for (const auto& scope : function.sourceScopes) {
+      if (!sourceFiles.contains(scope.sourceSpan)) {
+        return rejectFunction(ir::IrFailureKind::InvalidFact);
+      }
+    }
+    for (const auto& local : function.locals) {
+      if (!sourceFiles.contains(local.sourceSpan)) {
+        return rejectFunction(ir::IrFailureKind::InvalidFact);
+      }
     }
     for (const auto& block : function.blocks) {
       const auto& terminator = block.terminator;
+      if (!sourceFiles.contains(terminator.sourceSpan())) {
+        return rejectFunction(ir::IrFailureKind::InvalidFact);
+      }
+      for (const auto& statement : block.statements) {
+        if (!sourceFiles.contains(statement.sourceSpan())) {
+          return rejectFunction(ir::IrFailureKind::InvalidFact);
+        }
+      }
       if (terminator.kind() == MirTerminatorKind::Call &&
           !validCallee(terminator.callValue().callee)) {
         return rejectFunction(ir::IrFailureKind::InvalidFact);
@@ -9651,7 +9355,7 @@ ir::IrOperationResult<VerifiedBuiltMir> BuiltMirVerifier::verify(BuiltMirCandida
       hirModule.dispatchFactsRevision(), hirModule.borrowEvidenceRevision(),
       hirModule.retainAdmittedBoundModule(), hirModule.retainIdentityAuthority(),
       hirModule.borrowEvidenceLease().clone(), hirModule.borrowEvidenceCapability(),
-      zc::mv(candidate.builtFunctions), candidate.revision);
+      zc::mv(candidate.builtFunctions), candidate.revision, hirModule.sourceFiles());
   return ir::IrOperationResult<VerifiedBuiltMir>::verified(VerifiedBuiltMir(zc::mv(impl)));
 }
 

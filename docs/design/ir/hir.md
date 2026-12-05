@@ -39,8 +39,17 @@ before issuing `VerifiedHirModule`; `BuiltMirBuilder` consumes the result.
 
 ## Representation
 
-HIR is an expression-bearing, source-shaped IR of flat record pools keyed by
-one-based deterministic `HirNodeId`:
+HIR is an expression-bearing, source-shaped IR with one compact entry at
+`index[id - 1]` for each allocated `HirNodeId`. The eight-byte entry holds
+the kind and the offset in that kind's contiguous payload slice. Both the
+kind query and the typed payload query read the entry directly. Slice iteration
+retains deterministic emission order.
+
+`HirFnCtx` writes through the module's node builder. Lowering allocates IDs
+as each construct emits records, including any synthesized children. The
+verifier checks the index-to-payload correspondence and follows explicit
+references. Adding a child does not require assigning a fixed number of IDs
+to any HIR construct.
 
 | Group | Records |
 |---|---|
@@ -53,8 +62,11 @@ one-based deterministic `HirNodeId`:
 
 Expression records carry `HirValueCategory` (`Value` or `Place`); both are
 emitted on live paths (place-returning references and projections emit
-`Place`). Source ranges and canonical `DefId` values preserve traceability
-without making syntax-tree identity part of the HIR contract.
+`Place`). Twelve-byte `CompactSpan` values hold an artifact-local file ID
+and half-open byte offsets. The module's immutable `SourceFileTable` binds
+the file ID and file length to the retained parsed-source provenance. Canonical
+`DefId` values preserve definition identity. AST anchors serve candidate
+validation and are released when the candidate is published.
 
 ## Production Profile
 
@@ -84,7 +96,9 @@ leases still resolve. The structural checker indexes each node once and
 walks edges from declaration roots. It checks unique in-range IDs, target
 pool and type validity, graph acyclicity, and closure of child, parameter,
 local, definition, and branch references. Task records use the same graph
-checks with explicit argument and handle requirements. The check takes
+checks with explicit argument and handle requirements. Source spans, including
+nested arguments and aggregate elements, are checked against the retained
+source table before publication. The check takes
 linear time in the records, edges, and indexed definition inventory.
 
 The builder applies source admission and lowers verified checked facts.

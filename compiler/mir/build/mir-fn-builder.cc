@@ -10,33 +10,33 @@
 namespace zomlang::compiler::mir {
 namespace detail {
 
-MirSourceScopeId MirFnCtx::pushRootScope(identity::SourceSpan sourceSpan) {
+MirSourceScopeId MirFnCtx::pushRootScope(ir::CompactSpan sourceSpan) {
   const auto id = MirSourceScopeId::fromOrdinal(nextScope);
   ZC_IF_SOME(value, id) {
     ++nextScope;
     zc::Maybe<MirSourceScopeId> noParent;
-    scopes.add(MirSourceScope{value, zc::mv(noParent), zc::mv(sourceSpan)});
+    scopes.add(MirSourceScope{value, zc::mv(noParent), sourceSpan});
     return value;
   }
   ZC_UNREACHABLE
 }
 
-MirSourceScopeId MirFnCtx::pushScope(MirSourceScopeId parent, identity::SourceSpan sourceSpan) {
+MirSourceScopeId MirFnCtx::pushScope(MirSourceScopeId parent, ir::CompactSpan sourceSpan) {
   const auto id = MirSourceScopeId::fromOrdinal(nextScope);
   ZC_IF_SOME(value, id) {
     ++nextScope;
-    scopes.add(MirSourceScope{value, parent, zc::mv(sourceSpan)});
+    scopes.add(MirSourceScope{value, parent, sourceSpan});
     return value;
   }
   ZC_UNREACHABLE
 }
 
 MirLocalId MirFnCtx::declareLocal(MirLocalKind kind, identity::SemanticTypeId type,
-                                  MirSourceScopeId scope, identity::SourceSpan sourceSpan) {
+                                  MirSourceScopeId scope, ir::CompactSpan sourceSpan) {
   const auto id = MirLocalId::fromOrdinal(nextLocal);
   ZC_IF_SOME(value, id) {
     ++nextLocal;
-    locals.add(MirLocalDeclaration{value, kind, type, scope, zc::mv(sourceSpan)});
+    locals.add(MirLocalDeclaration{value, kind, type, scope, sourceSpan});
     return value;
   }
   ZC_UNREACHABLE
@@ -81,16 +81,15 @@ zc::Maybe<const LoopContext&> MirFnCtx::resolveLoopTarget(
 
 MirFunction MirFnCtx::finish(identity::DefId owner, MirFunctionKind kind,
                              identity::DefinitionKind sourceDefinitionKind,
-                             identity::SemanticTypeId resultType, identity::SourceSpan sourceSpan) {
+                             identity::SemanticTypeId resultType, ir::CompactSpan sourceSpan) {
   zc::Vector<MirBasicBlock> built;
   for (auto& block : blocks) {
     ZC_IREQUIRE(block.terminator != zc::none, "MIR block finished without a terminator");
     built.add(MirBasicBlock{block.id, block.sourceScope, zc::mv(block.statements),
                             zc::mv(ZC_ASSERT_NONNULL(block.terminator))});
   }
-  return MirFunction{
-      owner,          kind,           sourceDefinitionKind, resultType, zc::mv(sourceSpan),
-      zc::mv(scopes), zc::mv(locals), zc::mv(built)};
+  return MirFunction{owner,      kind,           sourceDefinitionKind, resultType,
+                     sourceSpan, zc::mv(scopes), zc::mv(locals),       zc::mv(built)};
 }
 
 }  // namespace detail

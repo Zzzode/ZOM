@@ -18,8 +18,8 @@ zc::Maybe<HirNodeId> lowerTrailingUnsafeBlock(PendingFunctionDeclaration& functi
                                               HirNodeId valueId, HirFnCtx& ctx) {
   if (function.unsafeBlockSpan == zc::none) { return zc::none; }
   const HirNodeId unsafeId = ctx.allocNode(ast::NodeId());
-  ctx.addUnsafeBlock(HirUnsafeBlockExpression{unsafeId, valueId, function.resultType,
-                                              ZC_ASSERT_NONNULL(function.unsafeBlockSpan).clone()});
+  ctx.add(HirUnsafeBlockExpression{unsafeId, valueId, function.resultType,
+                                   ZC_ASSERT_NONNULL(function.unsafeBlockSpan)});
   return unsafeId;
 }
 
@@ -42,18 +42,17 @@ void lowerParameterReborrowReturnFunction(PendingFunctionDeclaration&& function,
   const HirNodeId valueId = ctx.allocNode(function.returnValueNode);
   zc::Maybe<HirNodeId> unsafeBlockId = lowerTrailingUnsafeBlock(function, valueId, ctx);
 
-  ctx.addFunction(HirFunctionDeclaration{
-      functionId, function.definition, function.resultType, zc::mv(function.parameters), zc::none,
-      function.visibility.clone(), function.linkage, function.declarationSpan.clone(), bodyId,
-      zc::mv(unsafeBlockId)});
+  ctx.add(HirFunctionDeclaration{functionId, function.definition, function.resultType,
+                                 zc::mv(function.parameters), zc::none, function.visibility.clone(),
+                                 function.linkage, function.declarationSpan, bodyId,
+                                 zc::mv(unsafeBlockId)});
   zc::Vector<HirNodeId> statements;
   statements.add(returnId);
-  ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});
-  ctx.addReturn(
-      HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan.clone()});
-  ctx.addParameterReborrow(HirParameterReborrowExpression{
-      valueId, zc::mv(reborrow.parameter), zc::mv(sourceAlias), reborrow.sourceType, reborrow.type,
-      reborrow.mutability, reborrow.sourceSpan.clone()});
+  ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
+  ctx.add(HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan});
+  ctx.add(HirParameterReborrowExpression{valueId, zc::mv(reborrow.parameter), zc::mv(sourceAlias),
+                                         reborrow.sourceType, reborrow.type, reborrow.mutability,
+                                         reborrow.sourceSpan});
 }
 
 void lowerUnsafeScalarReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
@@ -69,18 +68,16 @@ void lowerUnsafeScalarReturnFunction(PendingFunctionDeclaration&& function, HirF
   const HirNodeId valueId = ctx.allocNode(function.returnValueNode);
   zc::Maybe<HirNodeId> unsafeBlockId = lowerTrailingUnsafeBlock(function, valueId, ctx);
 
-  ctx.addFunction(HirFunctionDeclaration{
-      functionId, function.definition, function.resultType, zc::mv(function.parameters), zc::none,
-      function.visibility.clone(), function.linkage, function.declarationSpan.clone(), bodyId,
-      zc::mv(unsafeBlockId)});
+  ctx.add(HirFunctionDeclaration{functionId, function.definition, function.resultType,
+                                 zc::mv(function.parameters), zc::none, function.visibility.clone(),
+                                 function.linkage, function.declarationSpan, bodyId,
+                                 zc::mv(unsafeBlockId)});
   zc::Vector<HirNodeId> statements;
   statements.add(returnId);
-  ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});
-  ctx.addReturn(
-      HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan.clone()});
-  ctx.addExpression(HirScalarLiteralExpression{valueId, function.resultType, zc::mv(literal),
-                                               HirValueCategory::Value,
-                                               function.valueSpan.clone()});
+  ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
+  ctx.add(HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan});
+  ctx.add(HirScalarLiteralExpression{valueId, function.resultType, zc::mv(literal),
+                                     HirValueCategory::Value, function.valueSpan});
 }
 
 void lowerRawDereferenceReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
@@ -96,25 +93,23 @@ void lowerRawDereferenceReturnFunction(PendingFunctionDeclaration&& function, Hi
   const HirNodeId valueId = ctx.allocNode(function.returnValueNode);
   zc::Maybe<HirNodeId> unsafeBlockId = lowerTrailingUnsafeBlock(function, valueId, ctx);
 
-  ctx.addFunction(HirFunctionDeclaration{
-      functionId, function.definition, function.resultType, zc::mv(function.parameters), zc::none,
-      function.visibility.clone(), function.linkage, function.declarationSpan.clone(), bodyId,
-      zc::mv(unsafeBlockId)});
+  ctx.add(HirFunctionDeclaration{functionId, function.definition, function.resultType,
+                                 zc::mv(function.parameters), zc::none, function.visibility.clone(),
+                                 function.linkage, function.declarationSpan, bodyId,
+                                 zc::mv(unsafeBlockId)});
   zc::Vector<HirNodeId> statements;
   statements.add(returnId);
-  ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});
-  ctx.addReturn(
-      HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan.clone()});
-  ctx.addParameterReference(HirParameterReferenceExpression{
-      valueId, zc::mv(source.parameter), source.type, source.category, source.sourceSpan.clone()});
+  ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
+  ctx.add(HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan});
+  ctx.add(HirParameterReferenceExpression{valueId, zc::mv(source.parameter), source.type,
+                                          source.category, source.sourceSpan});
 }
 
 void lowerLocalAliasReborrowReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
   auto& shape = function.shape.get<LocalAliasReborrowReturn>();
   const identity::SemanticTypeId localType = shape.local.type;
-  const identity::SourceSpan localSpan = shape.local.sourceSpan.clone();
-  const identity::SourceSpan initializerSpan =
-      ZC_ASSERT_NONNULL(shape.local.initializerSpan).clone();
+  const ir::CompactSpan localSpan = shape.local.sourceSpan;
+  const ir::CompactSpan initializerSpan = ZC_ASSERT_NONNULL(shape.local.initializerSpan);
   HirParameterReferenceExpression initializer = zc::mv(shape.parameterReference);
   HirParameterReborrowExpression reborrow = zc::mv(shape.parameterReborrow);
   // The local-alias reborrow always carries the sole user local; the pending
@@ -134,32 +129,30 @@ void lowerLocalAliasReborrowReturnFunction(PendingFunctionDeclaration&& function
   const HirNodeId valueId = ctx.allocNode(function.returnValueNode);
   zc::Maybe<HirNodeId> unsafeBlockId = lowerTrailingUnsafeBlock(function, valueId, ctx);
 
-  ctx.addFunction(HirFunctionDeclaration{
-      functionId, function.definition, function.resultType, zc::mv(function.parameters), zc::none,
-      function.visibility.clone(), function.linkage, function.declarationSpan.clone(), bodyId,
-      zc::mv(unsafeBlockId)});
+  ctx.add(HirFunctionDeclaration{functionId, function.definition, function.resultType,
+                                 zc::mv(function.parameters), zc::none, function.visibility.clone(),
+                                 function.linkage, function.declarationSpan, bodyId,
+                                 zc::mv(unsafeBlockId)});
   zc::Vector<HirNodeId> statements;
   statements.add(localId);
   statements.add(returnId);
-  ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});
-  ctx.addLocal(HirLocalBinding{localId, hirLocalId(1), localType, initializerId, localSpan.clone(),
-                               initializerSpan.clone()});
-  ctx.addParameterReference(HirParameterReferenceExpression{
-      initializerId, zc::mv(initializer.parameter), initializer.type, initializer.category,
-      initializer.sourceSpan.clone()});
-  ctx.addReturn(
-      HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan.clone()});
-  ctx.addParameterReborrow(HirParameterReborrowExpression{
-      valueId, zc::mv(reborrow.parameter), zc::mv(sourceAlias), reborrow.sourceType, reborrow.type,
-      reborrow.mutability, reborrow.sourceSpan.clone()});
+  ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
+  ctx.add(HirLocalBinding{localId, hirLocalId(1), localType, initializerId, localSpan,
+                          initializerSpan});
+  ctx.add(HirParameterReferenceExpression{initializerId, zc::mv(initializer.parameter),
+                                          initializer.type, initializer.category,
+                                          initializer.sourceSpan});
+  ctx.add(HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan});
+  ctx.add(HirParameterReborrowExpression{valueId, zc::mv(reborrow.parameter), zc::mv(sourceAlias),
+                                         reborrow.sourceType, reborrow.type, reborrow.mutability,
+                                         reborrow.sourceSpan});
 }
 
 void lowerLocalBorrowReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
   auto& shape = function.shape.get<LocalBorrowReturn>();
   const identity::SemanticTypeId localType = shape.local.type;
-  const identity::SourceSpan localSpan = shape.local.sourceSpan.clone();
-  const identity::SourceSpan initializerSpan =
-      ZC_ASSERT_NONNULL(shape.local.initializerSpan).clone();
+  const ir::CompactSpan localSpan = shape.local.sourceSpan;
+  const ir::CompactSpan initializerSpan = ZC_ASSERT_NONNULL(shape.local.initializerSpan);
   HirLocalBorrowExpression borrow = zc::mv(shape.localBorrow);
 
   // Fixed source-preorder stride matching the generic materializer:
@@ -174,32 +167,30 @@ void lowerLocalBorrowReturnFunction(PendingFunctionDeclaration&& function, HirFn
   const HirNodeId valueId = ctx.allocNode(function.returnValueNode);
   zc::Maybe<HirNodeId> unsafeBlockId = lowerTrailingUnsafeBlock(function, valueId, ctx);
 
-  ctx.addFunction(HirFunctionDeclaration{
-      functionId, function.definition, function.resultType, zc::mv(function.parameters), zc::none,
-      function.visibility.clone(), function.linkage, function.declarationSpan.clone(), bodyId,
-      zc::mv(unsafeBlockId)});
+  ctx.add(HirFunctionDeclaration{functionId, function.definition, function.resultType,
+                                 zc::mv(function.parameters), zc::none, function.visibility.clone(),
+                                 function.linkage, function.declarationSpan, bodyId,
+                                 zc::mv(unsafeBlockId)});
   zc::Vector<HirNodeId> statements;
   statements.add(localId);
   statements.add(returnId);
-  ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});
-  ctx.addLocal(HirLocalBinding{localId, hirLocalId(1), localType, initializerId, localSpan.clone(),
-                               initializerSpan.clone()});
+  ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
+  ctx.add(HirLocalBinding{localId, hirLocalId(1), localType, initializerId, localSpan,
+                          initializerSpan});
   if (shape.literal != zc::none) {
-    ctx.addExpression(HirScalarLiteralExpression{initializerId, localType,
-                                                 zc::mv(ZC_ASSERT_NONNULL(shape.literal)),
-                                                 HirValueCategory::Value, initializerSpan.clone()});
+    ctx.add(HirScalarLiteralExpression{initializerId, localType,
+                                       zc::mv(ZC_ASSERT_NONNULL(shape.literal)),
+                                       HirValueCategory::Value, initializerSpan});
   } else {
     HirParameterReferenceExpression initializer =
         zc::mv(ZC_ASSERT_NONNULL(shape.parameterReference));
-    ctx.addParameterReference(HirParameterReferenceExpression{
-        initializerId, zc::mv(initializer.parameter), initializer.type, initializer.category,
-        initializer.sourceSpan.clone()});
+    ctx.add(HirParameterReferenceExpression{initializerId, zc::mv(initializer.parameter),
+                                            initializer.type, initializer.category,
+                                            initializer.sourceSpan});
   }
-  ctx.addReturn(
-      HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan.clone()});
-  ctx.addLocalBorrow(HirLocalBorrowExpression{valueId, hirLocalId(1), borrow.sourceType,
-                                              borrow.type, borrow.mutability,
-                                              borrow.sourceSpan.clone()});
+  ctx.add(HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan});
+  ctx.add(HirLocalBorrowExpression{valueId, hirLocalId(1), borrow.sourceType, borrow.type,
+                                   borrow.mutability, borrow.sourceSpan});
 }
 
 }  // namespace detail

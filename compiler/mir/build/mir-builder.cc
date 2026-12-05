@@ -18,126 +18,10 @@
 namespace zomlang::compiler::mir {
 namespace {
 
-/// \brief Unique pool lookup returning none on zero or duplicate matches.
-///
-/// Replicates the legacy HIR accessor helper semantics so the recursive arms and
-/// the shape rail resolve a node identically; the duplicate-match case stays a
-/// delegation back to the legacy rejection path.
-template <typename Record>
-zc::Maybe<const Record&> uniqueRecordFor(zc::ArrayPtr<const Record> records, hir::HirNodeId node) {
-  zc::Maybe<const Record&> result;
-  for (const auto& record : records) {
-    if (record.node != node) continue;
-    if (result != zc::none) return zc::none;
-    result = record;
-  }
-  return result;
-}
-
-zc::Maybe<const hir::HirScalarLiteralExpression&> expressionFor(
-    const hir::VerifiedHirModule& module, hir::HirNodeId node) {
-  return uniqueRecordFor(module.expressions(), node);
-}
-
-zc::Maybe<const hir::HirDirectCallExpression&> callFor(const hir::VerifiedHirModule& module,
-                                                       hir::HirNodeId node) {
-  return uniqueRecordFor(module.calls(), node);
-}
-
-zc::Maybe<const hir::HirClosureAddressExpression&> closureAddressFor(
-    const hir::VerifiedHirModule& module, hir::HirNodeId node) {
-  return uniqueRecordFor(module.closureAddresses(), node);
-}
-
-zc::Maybe<const hir::HirIndirectCallExpression&> indirectCallFor(
-    const hir::VerifiedHirModule& module, hir::HirNodeId node) {
-  return uniqueRecordFor(module.indirectCalls(), node);
-}
-
-zc::Maybe<const hir::HirParameterReferenceExpression&> parameterReferenceFor(
-    const hir::VerifiedHirModule& module, hir::HirNodeId node) {
-  return uniqueRecordFor(module.parameterReferences(), node);
-}
-
-zc::Maybe<const hir::HirConditionalExpression&> conditionalFor(const hir::VerifiedHirModule& module,
-                                                               hir::HirNodeId node) {
-  return uniqueRecordFor(module.conditionals(), node);
-}
-
-zc::Maybe<const hir::HirReceiverCallExpression&> receiverCallFor(
-    const hir::VerifiedHirModule& module, hir::HirNodeId node) {
-  return uniqueRecordFor(module.receiverCalls(), node);
-}
-
 MirBlockId blockId(uint32_t ordinal) {
   auto value = MirBlockId::fromOrdinal(ordinal);
   ZC_IF_SOME(id, value) { return id; }
   ZC_UNREACHABLE
-}
-
-zc::Maybe<const hir::HirParameterReborrowExpression&> parameterReborrowFor(
-    const hir::VerifiedHirModule& module, hir::HirNodeId node) {
-  return uniqueRecordFor(module.parameterReborrows(), node);
-}
-
-zc::Maybe<const hir::HirLocalBinding&> localFor(const hir::VerifiedHirModule& module,
-                                                hir::HirNodeId node) {
-  return uniqueRecordFor(module.locals(), node);
-}
-
-zc::Maybe<const hir::HirLocalWriteStatement&> localWriteFor(const hir::VerifiedHirModule& module,
-                                                            hir::HirNodeId node) {
-  return uniqueRecordFor(module.localWrites(), node);
-}
-
-zc::Maybe<const hir::HirLocalReferenceExpression&> localReferenceFor(
-    const hir::VerifiedHirModule& module, hir::HirNodeId node) {
-  return uniqueRecordFor(module.localReferences(), node);
-}
-
-zc::Maybe<const hir::HirLocalFieldProjectionExpression&> localFieldProjectionFor(
-    const hir::VerifiedHirModule& module, hir::HirNodeId node) {
-  return uniqueRecordFor(module.localFieldProjections(), node);
-}
-
-zc::Maybe<const hir::HirLocalBorrowExpression&> localBorrowFor(const hir::VerifiedHirModule& module,
-                                                               hir::HirNodeId node) {
-  return uniqueRecordFor(module.localBorrows(), node);
-}
-
-zc::Maybe<const hir::HirParameterFieldProjectionExpression&> parameterFieldProjectionFor(
-    const hir::VerifiedHirModule& module, hir::HirNodeId node) {
-  return uniqueRecordFor(module.parameterFieldProjections(), node);
-}
-
-zc::Maybe<const hir::HirParameterFieldWriteStatement&> parameterFieldWriteFor(
-    const hir::VerifiedHirModule& module, hir::HirNodeId node) {
-  return uniqueRecordFor(module.parameterFieldWrites(), node);
-}
-
-zc::Maybe<const hir::HirRawPointerWriteStatement&> rawPointerWriteFor(
-    const hir::VerifiedHirModule& module, hir::HirNodeId node) {
-  return uniqueRecordFor(module.rawPointerWrites(), node);
-}
-
-zc::Maybe<const hir::HirNominalAggregateExpression&> aggregateFor(
-    const hir::VerifiedHirModule& module, hir::HirNodeId node) {
-  return uniqueRecordFor(module.aggregates(), node);
-}
-
-zc::Maybe<const hir::HirPrimitiveBinaryExpression&> primitiveBinaryFor(
-    const hir::VerifiedHirModule& module, hir::HirNodeId node) {
-  return uniqueRecordFor(module.primitiveBinaryOperations(), node);
-}
-
-zc::Maybe<const hir::HirReturnStatement&> returnFor(const hir::VerifiedHirModule& module,
-                                                    hir::HirNodeId node) {
-  return uniqueRecordFor(module.returns(), node);
-}
-
-zc::Maybe<const hir::HirLoopStatement&> loopFor(const hir::VerifiedHirModule& module,
-                                                hir::HirNodeId node) {
-  return uniqueRecordFor(module.loops(), node);
 }
 
 /// \brief Resolves whether a semantic type id names the canonical Unit primitive.
@@ -243,11 +127,11 @@ zc::Maybe<MirOperand> binaryLeafOperand(
     hir::HirNodeId operandNode, zc::ArrayPtr<MirLocalId> parameterLocals,
     zc::ArrayPtr<MirLocalId> userLocals, size_t bindingIndex, identity::SemanticTypeId operandType,
     checker::marker::MarkerProofEngine& proofs, identity::DefId copyMarker) {
-  if (auto literal = expressionFor(hirModule, operandNode); literal != zc::none) {
+  if (auto literal = hirModule.expressions(operandNode); literal != zc::none) {
     if (ZC_ASSERT_NONNULL(literal).type != operandType) return zc::none;
     return MirOperand::constant(operandType, ZC_ASSERT_NONNULL(literal).value.clone());
   }
-  if (auto parameter = parameterReferenceFor(hirModule, operandNode); parameter != zc::none) {
+  if (auto parameter = hirModule.parameterReferences(operandNode); parameter != zc::none) {
     const auto& value = ZC_ASSERT_NONNULL(parameter);
     auto index = parameterIndexFor(declaration, value.parameter);
     if (index == zc::none || value.type != operandType ||
@@ -259,7 +143,7 @@ zc::Maybe<MirOperand> binaryLeafOperand(
                     MirPlace(parameterLocals[ZC_ASSERT_NONNULL(index)], operandType,
                              zc::mv(projections), operandType));
   }
-  if (auto reference = localReferenceFor(hirModule, operandNode); reference != zc::none) {
+  if (auto reference = hirModule.localReferences(operandNode); reference != zc::none) {
     const auto& value = ZC_ASSERT_NONNULL(reference);
     if (value.type != operandType || value.category != hir::HirValueCategory::Place ||
         value.local.ordinal() == 0 || value.local.ordinal() > static_cast<uint32_t>(bindingIndex)) {
@@ -320,7 +204,7 @@ struct LoweringContext {
     auto def = identities.definition(decl.definition);
     ZC_IF_SOME(d, def) { isDestructor = d.record().kind() == identity::DefinitionKind::Destructor; }
     if (statementCount > 0) {
-      auto ret = returnFor(hirModule, block.statements[statementCount - 1]);
+      auto ret = hirModule.returns(block.statements[statementCount - 1]);
       ZC_IF_SOME(r, ret) {
         returnNode = r.node;
         valueNode = r.value;
@@ -331,7 +215,7 @@ struct LoweringContext {
 
   /// rief Returns the trailing return statement, or none when absent.
   zc::Maybe<const hir::HirReturnStatement&> sourceReturn() const {
-    return returnFor(hirModule, returnNode);
+    return hirModule.returns(returnNode);
   }
 };
 
@@ -359,7 +243,7 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
 
   auto definition = identities.definition(declaration.definition);
   if (definition == zc::none) return zc::none;
-  auto sourceReturn = returnFor(hirModule, block.statements[block.statements.size() - 1]);
+  auto sourceReturn = hirModule.returns(block.statements[block.statements.size() - 1]);
   if (sourceReturn == zc::none) return zc::none;
 
   // Resolve every leading binding; layer-local ordinals must be dense 1..N and
@@ -376,13 +260,13 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
   {
     const hir::HirLocalWriteStatement* pendingWrite = nullptr;
     for (size_t i = 0; i + 1 < block.statements.size(); ++i) {
-      auto write = localWriteFor(hirModule, block.statements[i]);
+      auto write = hirModule.localWrites(block.statements[i]);
       if (write != zc::none) {
         if (pendingWrite != nullptr) return zc::none;
         pendingWrite = &ZC_ASSERT_NONNULL(write);
         continue;
       }
-      auto sourceLocal = localFor(hirModule, block.statements[i]);
+      auto sourceLocal = hirModule.locals(block.statements[i]);
       if (sourceLocal == zc::none) return zc::none;
       const auto& binding = ZC_ASSERT_NONNULL(sourceLocal);
       if (binding.local.ordinal() != static_cast<uint32_t>(bindings.size() + 1) ||
@@ -407,10 +291,10 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
   const size_t bindingCount = bindings.size();
 
   const hir::HirNodeId returnNode = ZC_ASSERT_NONNULL(sourceReturn).value;
-  auto returnLocalReference = localReferenceFor(hirModule, returnNode);
-  auto returnParameterReference = parameterReferenceFor(hirModule, returnNode);
-  auto returnFieldProjection = localFieldProjectionFor(hirModule, returnNode);
-  auto returnBinary = primitiveBinaryFor(hirModule, returnNode);
+  auto returnLocalReference = hirModule.localReferences(returnNode);
+  auto returnParameterReference = hirModule.parameterReferences(returnNode);
+  auto returnFieldProjection = hirModule.localFieldProjections(returnNode);
+  auto returnBinary = hirModule.primitiveBinaryOperations(returnNode);
   if (returnFieldProjection != zc::none) return zc::none;
   if (returnLocalReference == zc::none && returnParameterReference == zc::none &&
       returnBinary == zc::none) {
@@ -429,7 +313,7 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
     ZC_IF_SOME(initializer, bindings[ternaryIndex]->initializer) {
       ternaryInitializerNode = initializer;
     }
-    auto conditional = conditionalFor(hirModule, ternaryInitializerNode);
+    auto conditional = hirModule.conditionals(ternaryInitializerNode);
     if (conditional != zc::none && returnLocalReference != zc::none &&
         ZC_ASSERT_NONNULL(returnLocalReference).local.ordinal() ==
             static_cast<uint32_t>(ternaryIndex + 1)) {
@@ -440,37 +324,37 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
       }
       const auto& cond = ZC_ASSERT_NONNULL(conditional);
       if (cond.type == declaration.resultType && cond.category == hir::HirValueCategory::Value) {
-        auto conditionParameter = parameterReferenceFor(hirModule, cond.condition);
-        auto conditionLocal = localReferenceFor(hirModule, cond.condition);
-        auto conditionLiteral = expressionFor(hirModule, cond.condition);
+        auto conditionParameter = hirModule.parameterReferences(cond.condition);
+        auto conditionLocal = hirModule.localReferences(cond.condition);
+        auto conditionLiteral = hirModule.expressions(cond.condition);
         if (conditionParameter != zc::none || conditionLocal != zc::none ||
             conditionLiteral != zc::none) {
-          auto thenLiteral = expressionFor(hirModule, cond.thenReturnValue);
-          auto elseLiteral = expressionFor(hirModule, cond.elseReturnValue);
+          auto thenLiteral = hirModule.expressions(cond.thenReturnValue);
+          auto elseLiteral = hirModule.expressions(cond.elseReturnValue);
           if (thenLiteral != zc::none && elseLiteral != zc::none &&
               ZC_ASSERT_NONNULL(thenLiteral).type == declaration.resultType &&
               ZC_ASSERT_NONNULL(elseLiteral).type == declaration.resultType) {
             detail::MirFnCtx ctx;
-            const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+            const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
             zc::Vector<MirLocalId> parameterLocals;
             for (size_t p = 0; p < declaration.parameters.size(); ++p) {
               parameterLocals.add(ctx.declareLocal(MirLocalKind::Parameter,
                                                    declaration.parameters[p].type, scope,
-                                                   declaration.parameters[p].sourceSpan.clone()));
+                                                   declaration.parameters[p].sourceSpan));
             }
             zc::Vector<MirLocalId> userLocals;
             for (size_t i = 0; i < bindingCount; ++i) {
               userLocals.add(ctx.declareLocal(MirLocalKind::UserLocal, bindings[i]->type, scope,
-                                              bindings[i]->sourceSpan.clone()));
+                                              bindings[i]->sourceSpan));
             }
             // A bool-literal condition needs a temporary to hold the value
             // for the SwitchInt discriminant.
             const bool conditionIsLiteral = conditionLiteral != zc::none;
             zc::Maybe<MirLocalId> conditionTemp;
             if (conditionIsLiteral) {
-              conditionTemp = ctx.declareLocal(
-                  MirLocalKind::Temporary, ZC_ASSERT_NONNULL(conditionLiteral).type, scope,
-                  ZC_ASSERT_NONNULL(conditionLiteral).sourceSpan.clone());
+              conditionTemp = ctx.declareLocal(MirLocalKind::Temporary,
+                                               ZC_ASSERT_NONNULL(conditionLiteral).type, scope,
+                                               ZC_ASSERT_NONNULL(conditionLiteral).sourceSpan);
             }
             const MirBlockId entry = ctx.beginBlock(scope);
             (void)entry;
@@ -479,12 +363,12 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
               const auto& binding = *bindings[i];
               hir::HirNodeId initializerNode;
               ZC_IF_SOME(initializer, binding.initializer) { initializerNode = initializer; }
-              auto literal = expressionFor(hirModule, initializerNode);
-              auto localReference = localReferenceFor(hirModule, initializerNode);
-              auto parameterReference = parameterReferenceFor(hirModule, initializerNode);
-              if (aggregateFor(hirModule, initializerNode) != zc::none ||
-                  primitiveBinaryFor(hirModule, initializerNode) != zc::none ||
-                  conditionalFor(hirModule, initializerNode) != zc::none) {
+              auto literal = hirModule.expressions(initializerNode);
+              auto localReference = hirModule.localReferences(initializerNode);
+              auto parameterReference = hirModule.parameterReferences(initializerNode);
+              if (hirModule.aggregates(initializerNode) != zc::none ||
+                  hirModule.primitiveBinaryOperations(initializerNode) != zc::none ||
+                  hirModule.conditionals(initializerNode) != zc::none) {
                 return zc::none;
               }
               const int present = (literal != zc::none ? 1 : 0) +
@@ -492,13 +376,13 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
                                   (parameterReference != zc::none ? 1 : 0);
               if (present != 1) return zc::none;
               zc::Maybe<MirRvalue> rvalue;
-              identity::SourceSpan assignSpan = binding.sourceSpan.clone();
+              ir::CompactSpan assignSpan = binding.sourceSpan;
               ZC_IF_SOME(value, literal) {
                 if (value.type != binding.type || value.category != hir::HirValueCategory::Value) {
                   return zc::none;
                 }
                 rvalue = MirRvalue::use(MirOperand::constant(binding.type, value.value.clone()));
-                assignSpan = value.sourceSpan.clone();
+                assignSpan = value.sourceSpan;
               }
               ZC_IF_SOME(value, localReference) {
                 if (value.type != binding.type || value.category != hir::HirValueCategory::Place ||
@@ -512,7 +396,7 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
                                                  binding.type, zc::mv(projections), binding.type));
                 if (operand == zc::none) return zc::none;
                 rvalue = MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(operand)));
-                assignSpan = value.sourceSpan.clone();
+                assignSpan = value.sourceSpan;
               }
               ZC_IF_SOME(value, parameterReference) {
                 auto parameterIndex = parameterIndexFor(declaration, value.parameter);
@@ -526,11 +410,10 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
                                                  binding.type, zc::mv(projections), binding.type));
                 if (operand == zc::none) return zc::none;
                 rvalue = MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(operand)));
-                assignSpan = value.sourceSpan.clone();
+                assignSpan = value.sourceSpan;
               }
               if (rvalue == zc::none) return zc::none;
-              ctx.appendStatement(
-                  MirStatement::storageLive(userLocals[i], binding.sourceSpan.clone()));
+              ctx.appendStatement(MirStatement::storageLive(userLocals[i], binding.sourceSpan));
               zc::Vector<MirProjection> destinationProjections;
               ctx.appendStatement(
                   MirStatement::assign(MirPlace(userLocals[i], binding.type,
@@ -539,18 +422,18 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
                                        MirInitializationKind::Initialize, zc::mv(assignSpan)));
             }
             // StorageLive the ternary local, then switch on the condition.
-            ctx.appendStatement(MirStatement::storageLive(
-                userLocals[ternaryIndex], bindings[ternaryIndex]->sourceSpan.clone()));
+            ctx.appendStatement(MirStatement::storageLive(userLocals[ternaryIndex],
+                                                          bindings[ternaryIndex]->sourceSpan));
             zc::Maybe<MirOperand> discriminant;
             ZC_IF_SOME(literal, conditionLiteral) {
               if (literal.category != hir::HirValueCategory::Value) { return zc::none; }
               const MirLocalId temp = ZC_ASSERT_NONNULL(conditionTemp);
-              ctx.appendStatement(MirStatement::storageLive(temp, literal.sourceSpan.clone()));
+              ctx.appendStatement(MirStatement::storageLive(temp, literal.sourceSpan));
               zc::Vector<MirProjection> tempProjections;
               ctx.appendStatement(MirStatement::assign(
                   MirPlace(temp, literal.type, zc::mv(tempProjections), literal.type),
                   MirRvalue::use(MirOperand::constant(literal.type, literal.value.clone())),
-                  MirInitializationKind::Initialize, literal.sourceSpan.clone()));
+                  MirInitializationKind::Initialize, literal.sourceSpan));
               zc::Vector<MirProjection> projections;
               discriminant =
                   placeUse(proofs, copyMarker,
@@ -586,8 +469,7 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
             arms.add(
                 MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(false), elseBlock});
             ctx.terminateBlock(MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(discriminant)),
-                                                        zc::mv(arms), elseBlock,
-                                                        cond.sourceSpan.clone()));
+                                                        zc::mv(arms), elseBlock, cond.sourceSpan));
             // Arm blocks: assign the branch literal then goto the join.
             const auto armBlock = [&](const hir::HirScalarLiteralExpression& literal) {
               (void)ctx.beginBlock(scope);
@@ -596,8 +478,8 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
                   MirPlace(userLocals[ternaryIndex], declaration.resultType, zc::mv(projections),
                            declaration.resultType),
                   MirRvalue::use(MirOperand::constant(literal.type, literal.value.clone())),
-                  MirInitializationKind::Initialize, literal.sourceSpan.clone()));
-              ctx.terminateBlock(MirTerminator::gotoTarget(joinBlock, literal.sourceSpan.clone()));
+                  MirInitializationKind::Initialize, literal.sourceSpan));
+              ctx.terminateBlock(MirTerminator::gotoTarget(joinBlock, literal.sourceSpan));
             };
             armBlock(ZC_ASSERT_NONNULL(thenLiteral));
             armBlock(ZC_ASSERT_NONNULL(elseLiteral));
@@ -611,11 +493,10 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
             if (returnOperand == zc::none) return zc::none;
             ctx.terminateBlock(
                 MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                           ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
-            MirFunction function =
-                ctx.finish(declaration.definition, MirFunctionKind::Function,
-                           identity::DefinitionKind::Function, declaration.resultType,
-                           declaration.sourceSpan.clone());
+                                           ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
+            MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
+                                              identity::DefinitionKind::Function,
+                                              declaration.resultType, declaration.sourceSpan);
             zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
             return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
           }
@@ -625,16 +506,16 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
   }
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   zc::Vector<MirLocalId> parameterLocals;
   for (size_t p = 0; p < declaration.parameters.size(); ++p) {
     parameterLocals.add(ctx.declareLocal(MirLocalKind::Parameter, declaration.parameters[p].type,
-                                         scope, declaration.parameters[p].sourceSpan.clone()));
+                                         scope, declaration.parameters[p].sourceSpan));
   }
   zc::Vector<MirLocalId> userLocals;
   for (size_t i = 0; i < bindingCount; ++i) {
     userLocals.add(ctx.declareLocal(MirLocalKind::UserLocal, bindings[i]->type, scope,
-                                    bindings[i]->sourceSpan.clone()));
+                                    bindings[i]->sourceSpan));
   }
 
   const MirBlockId entry = ctx.beginBlock(scope);
@@ -646,7 +527,7 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
     // before the binding's initializer reads the updated value. A postfix
     // write fires after the binding reads the old value.
     auto lowerIncrementWrite = [&](const hir::HirLocalWriteStatement& write) -> bool {
-      auto writeBinary = primitiveBinaryFor(hirModule, write.value);
+      auto writeBinary = hirModule.primitiveBinaryOperations(write.value);
       if (writeBinary == zc::none) return false;
       const auto& binaryValue = ZC_ASSERT_NONNULL(writeBinary);
       if (!binaryValue.isIncrementDesugar) return false;
@@ -669,10 +550,10 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
         return false;
       }
       zc::Vector<MirProjection> writeProjections;
-      ctx.appendStatement(MirStatement::assign(
-          MirPlace(userLocals[write.local.ordinal() - 1], write.type, zc::mv(writeProjections),
-                   write.type),
-          zc::mv(rvalue), MirInitializationKind::Overwrite, write.sourceSpan.clone()));
+      ctx.appendStatement(
+          MirStatement::assign(MirPlace(userLocals[write.local.ordinal() - 1], write.type,
+                                        zc::mv(writeProjections), write.type),
+                               zc::mv(rvalue), MirInitializationKind::Overwrite, write.sourceSpan));
       return true;
     };
     // Prefix write: lower before the binding's assignment.
@@ -681,11 +562,11 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
     }
     hir::HirNodeId initializerNode;
     ZC_IF_SOME(initializer, binding.initializer) { initializerNode = initializer; }
-    auto literal = expressionFor(hirModule, initializerNode);
-    auto aggregate = aggregateFor(hirModule, initializerNode);
-    auto localReference = localReferenceFor(hirModule, initializerNode);
-    auto parameterReference = parameterReferenceFor(hirModule, initializerNode);
-    auto binary = primitiveBinaryFor(hirModule, initializerNode);
+    auto literal = hirModule.expressions(initializerNode);
+    auto aggregate = hirModule.aggregates(initializerNode);
+    auto localReference = hirModule.localReferences(initializerNode);
+    auto parameterReference = hirModule.parameterReferences(initializerNode);
+    auto binary = hirModule.primitiveBinaryOperations(initializerNode);
     // Aggregate and nested-operand initializers stay on the legacy rail.
     if (aggregate != zc::none) return zc::none;
     // A primitive-binary initializer (no nested binary operand) lowers to an
@@ -697,8 +578,8 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
       }
       // Both operands must themselves be leaves (a nested binary operand is
       // the Temporary family, which stays on the legacy rail).
-      if (primitiveBinaryFor(hirModule, value.left) != zc::none ||
-          primitiveBinaryFor(hirModule, value.right) != zc::none) {
+      if (hirModule.primitiveBinaryOperations(value.left) != zc::none ||
+          hirModule.primitiveBinaryOperations(value.right) != zc::none) {
         return zc::none;
       }
       auto comparison = comparisonOperatorFor(value.operation);
@@ -722,12 +603,12 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
             MirRvalue::comparison(ZC_ASSERT_NONNULL(comparison), zc::mv(ZC_ASSERT_NONNULL(left)),
                                   zc::mv(ZC_ASSERT_NONNULL(right)), value.type);
       }
-      ctx.appendStatement(MirStatement::storageLive(userLocals[i], binding.sourceSpan.clone()));
+      ctx.appendStatement(MirStatement::storageLive(userLocals[i], binding.sourceSpan));
       zc::Vector<MirProjection> destinationProjections;
       ctx.appendStatement(MirStatement::assign(
           MirPlace(userLocals[i], binding.type, zc::mv(destinationProjections), binding.type),
           zc::mv(ZC_ASSERT_NONNULL(binaryRvalue)), MirInitializationKind::Initialize,
-          value.sourceSpan.clone()));
+          value.sourceSpan));
       continue;
     }
     const int present = (literal != zc::none ? 1 : 0) + (localReference != zc::none ? 1 : 0) +
@@ -735,13 +616,13 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
     if (present != 1) { return zc::none; }
 
     zc::Maybe<MirRvalue> rvalue;
-    identity::SourceSpan assignSpan = binding.sourceSpan.clone();
+    ir::CompactSpan assignSpan = binding.sourceSpan;
     ZC_IF_SOME(value, literal) {
       if (value.type != binding.type || value.category != hir::HirValueCategory::Value) {
         return zc::none;
       }
       rvalue = MirRvalue::use(MirOperand::constant(binding.type, value.value.clone()));
-      assignSpan = value.sourceSpan.clone();
+      assignSpan = value.sourceSpan;
     }
     ZC_IF_SOME(value, localReference) {
       if (value.type != binding.type || value.category != hir::HirValueCategory::Place ||
@@ -754,7 +635,7 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
                                        zc::mv(projections), binding.type));
       if (operand == zc::none) return zc::none;
       rvalue = MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(operand)));
-      assignSpan = value.sourceSpan.clone();
+      assignSpan = value.sourceSpan;
     }
     ZC_IF_SOME(value, parameterReference) {
       auto parameterIndex = parameterIndexFor(declaration, value.parameter);
@@ -768,11 +649,11 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
                                        binding.type, zc::mv(projections), binding.type));
       if (operand == zc::none) return zc::none;
       rvalue = MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(operand)));
-      assignSpan = value.sourceSpan.clone();
+      assignSpan = value.sourceSpan;
     }
     if (rvalue == zc::none) return zc::none;
 
-    ctx.appendStatement(MirStatement::storageLive(userLocals[i], binding.sourceSpan.clone()));
+    ctx.appendStatement(MirStatement::storageLive(userLocals[i], binding.sourceSpan));
     zc::Vector<MirProjection> destinationProjections;
     ctx.appendStatement(MirStatement::assign(
         MirPlace(userLocals[i], binding.type, zc::mv(destinationProjections), binding.type),
@@ -804,7 +685,7 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
           binaryLeafOperand(hirModule, declaration, operandNode, parameterLocals,
                             userLocals.asPtr(), bindingCount, operandType, proofs, copyMarker);
       if (leaf != zc::none) { return leaf; }
-      auto nested = primitiveBinaryFor(hirModule, operandNode);
+      auto nested = hirModule.primitiveBinaryOperations(operandNode);
       if (nested == zc::none) { return zc::none; }
       const auto& binary = ZC_ASSERT_NONNULL(nested);
       if (binary.type != operandType || binary.category != hir::HirValueCategory::Value) {
@@ -831,13 +712,13 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
                                              zc::mv(ZC_ASSERT_NONNULL(innerRight)), binary.type);
       }
       const MirLocalId nestedTemp =
-          ctx.declareLocal(MirLocalKind::Temporary, binary.type, scope, binary.sourceSpan.clone());
-      ctx.appendStatement(MirStatement::storageLive(nestedTemp, binary.sourceSpan.clone()));
+          ctx.declareLocal(MirLocalKind::Temporary, binary.type, scope, binary.sourceSpan);
+      ctx.appendStatement(MirStatement::storageLive(nestedTemp, binary.sourceSpan));
       zc::Vector<MirProjection> nestedProjections;
       ctx.appendStatement(MirStatement::assign(
           MirPlace(nestedTemp, binary.type, zc::mv(nestedProjections), binary.type),
           zc::mv(ZC_ASSERT_NONNULL(nestedRvalue)), MirInitializationKind::Initialize,
-          binary.sourceSpan.clone()));
+          binary.sourceSpan));
       zc::Vector<MirProjection> tempProjections;
       return placeUse(proofs, copyMarker,
                       MirPlace(nestedTemp, operandType, zc::mv(tempProjections), operandType));
@@ -845,9 +726,9 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
     auto binaryLeft = returnLeaf(binaryValue.left, binaryValue.operandType);
     auto binaryRight = returnLeaf(binaryValue.right, binaryValue.operandType);
     if (binaryLeft == zc::none || binaryRight == zc::none) { return zc::none; }
-    const MirLocalId binaryTemp = ctx.declareLocal(MirLocalKind::Temporary, binaryValue.type, scope,
-                                                   binaryValue.sourceSpan.clone());
-    ctx.appendStatement(MirStatement::storageLive(binaryTemp, binaryValue.sourceSpan.clone()));
+    const MirLocalId binaryTemp =
+        ctx.declareLocal(MirLocalKind::Temporary, binaryValue.type, scope, binaryValue.sourceSpan);
+    ctx.appendStatement(MirStatement::storageLive(binaryTemp, binaryValue.sourceSpan));
     zc::Maybe<MirRvalue> binaryRvalue;
     if (arithmetic != zc::none) {
       binaryRvalue = MirRvalue::arithmetic(
@@ -862,7 +743,7 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
     ctx.appendStatement(MirStatement::assign(
         MirPlace(binaryTemp, binaryValue.type, zc::mv(binaryProjections), binaryValue.type),
         zc::mv(ZC_ASSERT_NONNULL(binaryRvalue)), MirInitializationKind::Initialize,
-        binaryValue.sourceSpan.clone()));
+        binaryValue.sourceSpan));
     zc::Vector<MirProjection> resultProjections;
     returnOperand = placeUse(
         proofs, copyMarker,
@@ -892,13 +773,12 @@ zc::Maybe<RecursiveFunctionProduct> buildSequentialLocalReturn(const LoweringCon
                                       reference.type, zc::mv(projections), reference.type));
   }
   if (returnOperand == zc::none) return zc::none;
-  ctx.terminateBlock(
-      MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                 ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
+                                                ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -923,9 +803,9 @@ zc::Maybe<RecursiveFunctionProduct> buildScalarReturn(
 
   const bool isMethod = declaration.receiver != zc::none;
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   ZC_IF_SOME(receiver, declaration.receiver) {
-    ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope, receiver.sourceSpan.clone());
+    ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope, receiver.sourceSpan);
   }
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
@@ -933,29 +813,24 @@ zc::Maybe<RecursiveFunctionProduct> buildScalarReturn(
   // Unsafe blocks wrap the scalar body in Enter/Exit scope boundary statements
   // so the MIR verifier and ownership overlay can acknowledge the unsafe region.
   ZC_IF_SOME(unsafeNode, declaration.unsafeBlock) {
-    zc::Maybe<const hir::HirUnsafeBlockExpression&> unsafeBlock;
-    for (const auto& candidate : hirModule.unsafeBlocks()) {
-      if (candidate.node != unsafeNode) continue;
-      if (unsafeBlock != zc::none) return zc::none;
-      unsafeBlock = candidate;
-    }
+    const auto unsafeBlock = hirModule.unsafeBlocks(unsafeNode);
     if (unsafeBlock == zc::none) return zc::none;
     const auto& unsafe = ZC_ASSERT_NONNULL(unsafeBlock);
-    const auto unsafeScope = ctx.pushScope(scope, unsafe.sourceSpan.clone());
+    const auto unsafeScope = ctx.pushScope(scope, unsafe.sourceSpan);
     ctx.appendStatement(MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Enter,
-                                                          unsafeScope, unsafe.sourceSpan.clone()));
+                                                          unsafeScope, unsafe.sourceSpan));
     ctx.appendStatement(MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Exit,
-                                                          unsafeScope, unsafe.sourceSpan.clone()));
+                                                          unsafeScope, unsafe.sourceSpan));
   }
 
   ctx.terminateBlock(MirTerminator::returnValue(
       MirOperand::constant(declaration.resultType, literal.value.clone()),
-      sourceReturn.sourceSpan.clone()));
+      sourceReturn.sourceSpan));
 
   MirFunction function =
       ctx.finish(declaration.definition, MirFunctionKind::Function,
                  isMethod ? identity::DefinitionKind::Method : identity::DefinitionKind::Function,
-                 declaration.resultType, declaration.sourceSpan.clone());
+                 declaration.resultType, declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -984,25 +859,20 @@ zc::Maybe<RecursiveFunctionProduct> buildRawDereferenceReturn(
   const auto& param = declaration.parameters[ZC_ASSERT_NONNULL(paramIndex)];
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   const MirLocalId paramLocal =
-      ctx.declareLocal(MirLocalKind::Parameter, param.type, scope, source.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::Parameter, param.type, scope, source.sourceSpan);
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
 
   // Unsafe blocks wrap the body in Enter/Exit scope boundary statements so the
   // MIR verifier and ownership overlay can acknowledge the unsafe region.
-  zc::Maybe<const hir::HirUnsafeBlockExpression&> unsafeBlock;
-  for (const auto& candidate : hirModule.unsafeBlocks()) {
-    if (candidate.node != ZC_ASSERT_NONNULL(declaration.unsafeBlock)) continue;
-    if (unsafeBlock != zc::none) return zc::none;
-    unsafeBlock = candidate;
-  }
+  const auto unsafeBlock = hirModule.unsafeBlocks(ZC_ASSERT_NONNULL(declaration.unsafeBlock));
   if (unsafeBlock == zc::none) return zc::none;
   const auto& unsafe = ZC_ASSERT_NONNULL(unsafeBlock);
-  const auto unsafeScope = ctx.pushScope(scope, unsafe.sourceSpan.clone());
+  const auto unsafeScope = ctx.pushScope(scope, unsafe.sourceSpan);
   ctx.appendStatement(MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Enter,
-                                                        unsafeScope, unsafe.sourceSpan.clone()));
+                                                        unsafeScope, unsafe.sourceSpan));
 
   // Read the pointee inside the unsafe region. The dereference must be a
   // statement between Enter and Exit, not part of the Return terminator: the
@@ -1011,8 +881,8 @@ zc::Maybe<RecursiveFunctionProduct> buildRawDereferenceReturn(
   // acknowledgement to attach. The read therefore stores into a result local
   // that the Return then copies out.
   const MirLocalId result = ctx.declareLocal(MirLocalKind::FunctionResult, declaration.resultType,
-                                             scope, sourceReturn.sourceSpan.clone());
-  ctx.appendStatement(MirStatement::storageLive(result, sourceReturn.sourceSpan.clone()));
+                                             scope, sourceReturn.sourceSpan);
+  ctx.appendStatement(MirStatement::storageLive(result, sourceReturn.sourceSpan));
   zc::Vector<MirProjection> projections;
   projections.add(MirProjection::dereference(param.type, declaration.resultType));
   auto dereferenceOperand =
@@ -1024,10 +894,10 @@ zc::Maybe<RecursiveFunctionProduct> buildRawDereferenceReturn(
       MirStatement::assign(MirPlace(result, declaration.resultType, zc::mv(destinationProjections),
                                     declaration.resultType),
                            MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(dereferenceOperand))),
-                           MirInitializationKind::Initialize, sourceReturn.sourceSpan.clone()));
+                           MirInitializationKind::Initialize, sourceReturn.sourceSpan));
 
   ctx.appendStatement(MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Exit,
-                                                        unsafeScope, unsafe.sourceSpan.clone()));
+                                                        unsafeScope, unsafe.sourceSpan));
 
   zc::Vector<MirProjection> returnProjections;
   auto returnOperand = placeUse(
@@ -1036,11 +906,11 @@ zc::Maybe<RecursiveFunctionProduct> buildRawDereferenceReturn(
   if (returnOperand == zc::none) return zc::none;
 
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -1076,24 +946,20 @@ zc::Maybe<RecursiveFunctionProduct> buildRawPointerWriteReturn(
   const auto& param = declaration.parameters[ZC_ASSERT_NONNULL(paramIndex)];
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   const MirLocalId paramLocal =
-      ctx.declareLocal(MirLocalKind::Parameter, param.type, scope, source.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::Parameter, param.type, scope, source.sourceSpan);
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
 
   // Write unsafe scope: Enter/Exit boundary pair delimiting the write region.
-  zc::Maybe<const hir::HirUnsafeBlockExpression&> writeUnsafeBlock;
-  for (const auto& candidate : hirModule.unsafeBlocks()) {
-    if (candidate.node != ZC_ASSERT_NONNULL(declaration.writeUnsafeBlock)) continue;
-    if (writeUnsafeBlock != zc::none) return zc::none;
-    writeUnsafeBlock = candidate;
-  }
+  const auto writeUnsafeBlock =
+      hirModule.unsafeBlocks(ZC_ASSERT_NONNULL(declaration.writeUnsafeBlock));
   if (writeUnsafeBlock == zc::none) return zc::none;
   const auto& writeUnsafe = ZC_ASSERT_NONNULL(writeUnsafeBlock);
-  const auto writeUnsafeScope = ctx.pushScope(scope, writeUnsafe.sourceSpan.clone());
-  ctx.appendStatement(MirStatement::unsafeScopeBoundary(
-      MirUnsafeScopeBoundaryKind::Enter, writeUnsafeScope, writeUnsafe.sourceSpan.clone()));
+  const auto writeUnsafeScope = ctx.pushScope(scope, writeUnsafe.sourceSpan);
+  ctx.appendStatement(MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Enter,
+                                                        writeUnsafeScope, writeUnsafe.sourceSpan));
 
   // Overwrite the pointee through the [Dereference] projection.
   zc::Vector<MirProjection> writeProjections;
@@ -1101,31 +967,26 @@ zc::Maybe<RecursiveFunctionProduct> buildRawPointerWriteReturn(
   ctx.appendStatement(MirStatement::assign(
       MirPlace(paramLocal, param.type, zc::mv(writeProjections), declaration.resultType),
       MirRvalue::use(MirOperand::constant(declaration.resultType, writeLiteral.value.clone())),
-      MirInitializationKind::Overwrite, sourceWrite.sourceSpan.clone()));
+      MirInitializationKind::Overwrite, sourceWrite.sourceSpan));
 
-  ctx.appendStatement(MirStatement::unsafeScopeBoundary(
-      MirUnsafeScopeBoundaryKind::Exit, writeUnsafeScope, writeUnsafe.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Exit,
+                                                        writeUnsafeScope, writeUnsafe.sourceSpan));
 
   // Return unsafe scope: Enter/Exit boundary pair delimiting the read region.
-  zc::Maybe<const hir::HirUnsafeBlockExpression&> returnUnsafeBlock;
-  for (const auto& candidate : hirModule.unsafeBlocks()) {
-    if (candidate.node != ZC_ASSERT_NONNULL(declaration.unsafeBlock)) continue;
-    if (returnUnsafeBlock != zc::none) return zc::none;
-    returnUnsafeBlock = candidate;
-  }
+  const auto returnUnsafeBlock = hirModule.unsafeBlocks(ZC_ASSERT_NONNULL(declaration.unsafeBlock));
   if (returnUnsafeBlock == zc::none) return zc::none;
   const auto& returnUnsafe = ZC_ASSERT_NONNULL(returnUnsafeBlock);
-  const auto returnUnsafeScope = ctx.pushScope(scope, returnUnsafe.sourceSpan.clone());
+  const auto returnUnsafeScope = ctx.pushScope(scope, returnUnsafe.sourceSpan);
   ctx.appendStatement(MirStatement::unsafeScopeBoundary(
-      MirUnsafeScopeBoundaryKind::Enter, returnUnsafeScope, returnUnsafe.sourceSpan.clone()));
+      MirUnsafeScopeBoundaryKind::Enter, returnUnsafeScope, returnUnsafe.sourceSpan));
 
   // Read the pointee inside the return-unsafe region. A dereference carried by
   // the Return terminator would be observed by the ownership overlay after
   // Exit closed the region, leaving it unacknowledged, so the read stores into
   // a result local between Enter and Exit.
   const MirLocalId result = ctx.declareLocal(MirLocalKind::FunctionResult, declaration.resultType,
-                                             scope, sourceReturn.sourceSpan.clone());
-  ctx.appendStatement(MirStatement::storageLive(result, sourceReturn.sourceSpan.clone()));
+                                             scope, sourceReturn.sourceSpan);
+  ctx.appendStatement(MirStatement::storageLive(result, sourceReturn.sourceSpan));
   zc::Vector<MirProjection> readProjections;
   readProjections.add(MirProjection::dereference(param.type, declaration.resultType));
   auto readOperand =
@@ -1137,10 +998,10 @@ zc::Maybe<RecursiveFunctionProduct> buildRawPointerWriteReturn(
       MirStatement::assign(MirPlace(result, declaration.resultType,
                                     zc::mv(readDestinationProjections), declaration.resultType),
                            MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(readOperand))),
-                           MirInitializationKind::Initialize, sourceReturn.sourceSpan.clone()));
+                           MirInitializationKind::Initialize, sourceReturn.sourceSpan));
 
   ctx.appendStatement(MirStatement::unsafeScopeBoundary(
-      MirUnsafeScopeBoundaryKind::Exit, returnUnsafeScope, returnUnsafe.sourceSpan.clone()));
+      MirUnsafeScopeBoundaryKind::Exit, returnUnsafeScope, returnUnsafe.sourceSpan));
 
   zc::Vector<MirProjection> returnProjections;
   auto returnOperand = placeUse(
@@ -1149,11 +1010,11 @@ zc::Maybe<RecursiveFunctionProduct> buildRawPointerWriteReturn(
   if (returnOperand == zc::none) return zc::none;
 
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -1180,8 +1041,8 @@ zc::Maybe<RecursiveFunctionProduct> buildReceiverFieldReturn(
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
-  ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope, receiver.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
+  ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope, receiver.sourceSpan);
 
   zc::Vector<MirProjection> projections;
   // A borrowed Shared/Mutable receiver is a reference, so the field read starts
@@ -1204,11 +1065,11 @@ zc::Maybe<RecursiveFunctionProduct> buildReceiverFieldReturn(
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
-  MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
-                                    identity::DefinitionKind::Method, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+  MirFunction function =
+      ctx.finish(declaration.definition, MirFunctionKind::Function,
+                 identity::DefinitionKind::Method, declaration.resultType, declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -1239,10 +1100,10 @@ zc::Maybe<RecursiveFunctionProduct> buildByValueParameterFieldReturn(
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   const MirLocalId parameterLocal =
       ctx.declareLocal(MirLocalKind::Parameter, projection.receiverType, scope,
-                       declaration.parameters[0].sourceSpan.clone());
+                       declaration.parameters[0].sourceSpan);
   if (parameterLocal.ordinal() != 1) return zc::none;
 
   zc::Vector<MirProjection> projections;
@@ -1255,11 +1116,11 @@ zc::Maybe<RecursiveFunctionProduct> buildByValueParameterFieldReturn(
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -1288,11 +1149,11 @@ zc::Maybe<RecursiveFunctionProduct> buildMethodBinaryReturn(
   // Receiver-field and nested-binary operands keep their own lowering shapes.
   auto operandFor = [&](hir::HirNodeId operandNode,
                         zc::ArrayPtr<MirLocalId> parameterLocals) -> zc::Maybe<MirOperand> {
-    if (auto literal = expressionFor(hirModule, operandNode); literal != zc::none) {
+    if (auto literal = hirModule.expressions(operandNode); literal != zc::none) {
       if (ZC_ASSERT_NONNULL(literal).type != binary.operandType) return zc::none;
       return MirOperand::constant(binary.operandType, ZC_ASSERT_NONNULL(literal).value.clone());
     }
-    if (auto parameter = parameterReferenceFor(hirModule, operandNode); parameter != zc::none) {
+    if (auto parameter = hirModule.parameterReferences(operandNode); parameter != zc::none) {
       const auto& value = ZC_ASSERT_NONNULL(parameter);
       auto index = parameterIndexFor(declaration, value.parameter);
       if (index == zc::none || value.type != binary.operandType ||
@@ -1312,15 +1173,15 @@ zc::Maybe<RecursiveFunctionProduct> buildMethodBinaryReturn(
   const auto& receiver = ZC_ASSERT_NONNULL(declaration.receiver);
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
-  ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope, receiver.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
+  ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope, receiver.sourceSpan);
   zc::Vector<MirLocalId> parameterLocals;
   for (const auto& parameter : declaration.parameters) {
-    parameterLocals.add(ctx.declareLocal(MirLocalKind::Parameter, parameter.type, scope,
-                                         parameter.sourceSpan.clone()));
+    parameterLocals.add(
+        ctx.declareLocal(MirLocalKind::Parameter, parameter.type, scope, parameter.sourceSpan));
   }
   const MirLocalId result = ctx.declareLocal(MirLocalKind::FunctionResult, declaration.resultType,
-                                             scope, sourceReturn.sourceSpan.clone());
+                                             scope, sourceReturn.sourceSpan);
 
   auto left = operandFor(binary.left, parameterLocals.asPtr());
   auto right = operandFor(binary.right, parameterLocals.asPtr());
@@ -1337,24 +1198,23 @@ zc::Maybe<RecursiveFunctionProduct> buildMethodBinaryReturn(
 
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
-  ctx.appendStatement(MirStatement::storageLive(result, sourceReturn.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(result, sourceReturn.sourceSpan));
   zc::Vector<MirProjection> destinationProjections;
-  ctx.appendStatement(
-      MirStatement::assign(MirPlace(result, declaration.resultType, zc::mv(destinationProjections),
-                                    declaration.resultType),
-                           zc::mv(ZC_ASSERT_NONNULL(rvalue)), MirInitializationKind::Initialize,
-                           binary.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::assign(
+      MirPlace(result, declaration.resultType, zc::mv(destinationProjections),
+               declaration.resultType),
+      zc::mv(ZC_ASSERT_NONNULL(rvalue)), MirInitializationKind::Initialize, binary.sourceSpan));
   zc::Vector<MirProjection> returnProjections;
   auto returnOperand = placeUse(
       proofs, copyMarker,
       MirPlace(result, declaration.resultType, zc::mv(returnProjections), declaration.resultType));
   if (returnOperand == zc::none) return zc::none;
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
-  MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
-                                    identity::DefinitionKind::Method, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+  MirFunction function =
+      ctx.finish(declaration.definition, MirFunctionKind::Function,
+                 identity::DefinitionKind::Method, declaration.resultType, declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -1382,11 +1242,11 @@ zc::Maybe<RecursiveFunctionProduct> buildFreeFunctionBinaryReturn(
   // Each operand is a scalar literal or a place-use of an ordinary parameter.
   auto operandFor = [&](hir::HirNodeId operandNode,
                         zc::ArrayPtr<MirLocalId> parameterLocals) -> zc::Maybe<MirOperand> {
-    if (auto literal = expressionFor(hirModule, operandNode); literal != zc::none) {
+    if (auto literal = hirModule.expressions(operandNode); literal != zc::none) {
       if (ZC_ASSERT_NONNULL(literal).type != binary.operandType) return zc::none;
       return MirOperand::constant(binary.operandType, ZC_ASSERT_NONNULL(literal).value.clone());
     }
-    if (auto parameter = parameterReferenceFor(hirModule, operandNode); parameter != zc::none) {
+    if (auto parameter = hirModule.parameterReferences(operandNode); parameter != zc::none) {
       const auto& value = ZC_ASSERT_NONNULL(parameter);
       auto index = parameterIndexFor(declaration, value.parameter);
       if (index == zc::none || value.type != binary.operandType ||
@@ -1405,11 +1265,11 @@ zc::Maybe<RecursiveFunctionProduct> buildFreeFunctionBinaryReturn(
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   zc::Vector<MirLocalId> parameterLocals;
   for (const auto& parameter : declaration.parameters) {
-    parameterLocals.add(ctx.declareLocal(MirLocalKind::Parameter, parameter.type, scope,
-                                         parameter.sourceSpan.clone()));
+    parameterLocals.add(
+        ctx.declareLocal(MirLocalKind::Parameter, parameter.type, scope, parameter.sourceSpan));
   }
 
   const MirBlockId entry = ctx.beginBlock(scope);
@@ -1422,7 +1282,8 @@ zc::Maybe<RecursiveFunctionProduct> buildFreeFunctionBinaryReturn(
   // capability stays a drain.
   auto lowerOperandImpl = [&](auto&& self, hir::HirNodeId operandNode,
                               identity::SemanticTypeId operandType) -> zc::Maybe<MirOperand> {
-    if (auto nestedBinary = primitiveBinaryFor(hirModule, operandNode); nestedBinary != zc::none) {
+    if (auto nestedBinary = hirModule.primitiveBinaryOperations(operandNode);
+        nestedBinary != zc::none) {
       const auto& nested = ZC_ASSERT_NONNULL(nestedBinary);
       if (nested.type != operandType) { return zc::none; }
       auto nestedArithmetic = arithmeticOperatorFor(nested.operation);
@@ -1431,15 +1292,15 @@ zc::Maybe<RecursiveFunctionProduct> buildFreeFunctionBinaryReturn(
       auto nestedRight = self(self, nested.right, nested.operandType);
       if (nestedLeft == zc::none || nestedRight == zc::none) { return zc::none; }
       const MirLocalId temp =
-          ctx.declareLocal(MirLocalKind::Temporary, nested.type, scope, nested.sourceSpan.clone());
-      ctx.appendStatement(MirStatement::storageLive(temp, nested.sourceSpan.clone()));
+          ctx.declareLocal(MirLocalKind::Temporary, nested.type, scope, nested.sourceSpan);
+      ctx.appendStatement(MirStatement::storageLive(temp, nested.sourceSpan));
       zc::Vector<MirProjection> tempProjections;
       ctx.appendStatement(MirStatement::assign(
           MirPlace(temp, nested.type, zc::mv(tempProjections), nested.type),
           MirRvalue::arithmetic(ZC_ASSERT_NONNULL(nestedArithmetic),
                                 zc::mv(ZC_ASSERT_NONNULL(nestedLeft)),
                                 zc::mv(ZC_ASSERT_NONNULL(nestedRight)), nested.type),
-          MirInitializationKind::Initialize, nested.sourceSpan.clone()));
+          MirInitializationKind::Initialize, nested.sourceSpan));
       zc::Vector<MirProjection> useProjections;
       return placeUse(proofs, copyMarker,
                       MirPlace(temp, operandType, zc::mv(useProjections), operandType));
@@ -1467,25 +1328,24 @@ zc::Maybe<RecursiveFunctionProduct> buildFreeFunctionBinaryReturn(
   // stays [parameters ..., body temporaries ..., result], which the LIR scalar
   // body lowering relies on to identify the returned last local.
   const MirLocalId result = ctx.declareLocal(MirLocalKind::FunctionResult, declaration.resultType,
-                                             scope, sourceReturn.sourceSpan.clone());
-  ctx.appendStatement(MirStatement::storageLive(result, sourceReturn.sourceSpan.clone()));
+                                             scope, sourceReturn.sourceSpan);
+  ctx.appendStatement(MirStatement::storageLive(result, sourceReturn.sourceSpan));
   zc::Vector<MirProjection> destinationProjections;
-  ctx.appendStatement(
-      MirStatement::assign(MirPlace(result, declaration.resultType, zc::mv(destinationProjections),
-                                    declaration.resultType),
-                           zc::mv(ZC_ASSERT_NONNULL(rvalue)), MirInitializationKind::Initialize,
-                           binary.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::assign(
+      MirPlace(result, declaration.resultType, zc::mv(destinationProjections),
+               declaration.resultType),
+      zc::mv(ZC_ASSERT_NONNULL(rvalue)), MirInitializationKind::Initialize, binary.sourceSpan));
   zc::Vector<MirProjection> returnProjections;
   auto returnOperand = placeUse(
       proofs, copyMarker,
       MirPlace(result, declaration.resultType, zc::mv(returnProjections), declaration.resultType));
   if (returnOperand == zc::none) return zc::none;
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -1521,10 +1381,10 @@ zc::Maybe<RecursiveFunctionProduct> buildReceiverFieldBinaryReturn(
   const auto& receiver = ZC_ASSERT_NONNULL(declaration.receiver);
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
-  ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope, receiver.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
+  ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope, receiver.sourceSpan);
   const MirLocalId result = ctx.declareLocal(MirLocalKind::FunctionResult, declaration.resultType,
-                                             scope, sourceReturn.sourceSpan.clone());
+                                             scope, sourceReturn.sourceSpan);
 
   zc::Vector<MirProjection> fieldProjections;
   fieldProjections.add(MirProjection::dereference(receiver.type, projection.receiverType));
@@ -1549,24 +1409,23 @@ zc::Maybe<RecursiveFunctionProduct> buildReceiverFieldBinaryReturn(
 
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
-  ctx.appendStatement(MirStatement::storageLive(result, sourceReturn.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(result, sourceReturn.sourceSpan));
   zc::Vector<MirProjection> destinationProjections;
-  ctx.appendStatement(
-      MirStatement::assign(MirPlace(result, declaration.resultType, zc::mv(destinationProjections),
-                                    declaration.resultType),
-                           zc::mv(ZC_ASSERT_NONNULL(rvalue)), MirInitializationKind::Initialize,
-                           binary.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::assign(
+      MirPlace(result, declaration.resultType, zc::mv(destinationProjections),
+               declaration.resultType),
+      zc::mv(ZC_ASSERT_NONNULL(rvalue)), MirInitializationKind::Initialize, binary.sourceSpan));
   zc::Vector<MirProjection> returnProjections;
   auto returnOperand = placeUse(
       proofs, copyMarker,
       MirPlace(result, declaration.resultType, zc::mv(returnProjections), declaration.resultType));
   if (returnOperand == zc::none) return zc::none;
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
-  MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
-                                    identity::DefinitionKind::Method, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+  MirFunction function =
+      ctx.finish(declaration.definition, MirFunctionKind::Function,
+                 identity::DefinitionKind::Method, declaration.resultType, declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -1600,13 +1459,13 @@ zc::Maybe<RecursiveFunctionProduct> buildParameterReturn(
 
   const bool isMethod = declaration.receiver != zc::none;
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   ZC_IF_SOME(receiver, declaration.receiver) {
-    ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope, receiver.sourceSpan.clone());
+    ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope, receiver.sourceSpan);
   }
   for (size_t i = 0; i < declaration.parameters.size(); ++i) {
     ctx.declareLocal(MirLocalKind::Parameter, declaration.parameters[i].type, scope,
-                     declaration.parameters[i].sourceSpan.clone());
+                     declaration.parameters[i].sourceSpan);
   }
   const auto referencedLocal = ZC_ASSERT_NONNULL(
       MirLocalId::fromOrdinal(static_cast<uint32_t>(referencedIndex + 1 + (isMethod ? 1 : 0))));
@@ -1619,12 +1478,12 @@ zc::Maybe<RecursiveFunctionProduct> buildParameterReturn(
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
   MirFunction function =
       ctx.finish(declaration.definition, MirFunctionKind::Function,
                  isMethod ? identity::DefinitionKind::Method : identity::DefinitionKind::Function,
-                 declaration.resultType, declaration.sourceSpan.clone());
+                 declaration.resultType, declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -1650,17 +1509,17 @@ zc::Maybe<RecursiveFunctionProduct> buildParameterReborrowReturn(
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   const auto& param = declaration.parameters[0];
   const MirLocalId parameterLocal =
-      ctx.declareLocal(MirLocalKind::Parameter, param.type, scope, param.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::Parameter, param.type, scope, param.sourceSpan);
   const MirLocalId temporaryLocal =
-      ctx.declareLocal(MirLocalKind::Temporary, reborrow.type, scope, reborrow.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::Temporary, reborrow.type, scope, reborrow.sourceSpan);
 
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
 
-  ctx.appendStatement(MirStatement::storageLive(temporaryLocal, reborrow.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(temporaryLocal, reborrow.sourceSpan));
 
   zc::Vector<MirProjection> destinationProjections;
   zc::Vector<MirProjection> sourceProjections;
@@ -1672,24 +1531,19 @@ zc::Maybe<RecursiveFunctionProduct> buildParameterReborrowReturn(
       MirPlace(temporaryLocal, reborrow.type, zc::mv(destinationProjections), reborrow.type),
       borrowKind,
       MirPlace(parameterLocal, reborrow.sourceType, zc::mv(sourceProjections), reborrow.type),
-      reborrow.sourceSpan.clone()));
+      reborrow.sourceSpan));
 
   // A trailing unsafe block wraps the reborrow in a child scope with
   // Enter/Exit boundary statements, matching the legacy rail layout.
   ZC_IF_SOME(unsafeNode, declaration.unsafeBlock) {
-    zc::Maybe<const hir::HirUnsafeBlockExpression&> unsafeBlock;
-    for (const auto& candidate : hirModule.unsafeBlocks()) {
-      if (candidate.node != unsafeNode) continue;
-      if (unsafeBlock != zc::none) return zc::none;
-      unsafeBlock = candidate;
-    }
+    const auto unsafeBlock = hirModule.unsafeBlocks(unsafeNode);
     if (unsafeBlock == zc::none) return zc::none;
     const auto& unsafe = ZC_ASSERT_NONNULL(unsafeBlock);
-    const MirSourceScopeId unsafeScope = ctx.pushScope(scope, unsafe.sourceSpan.clone());
+    const MirSourceScopeId unsafeScope = ctx.pushScope(scope, unsafe.sourceSpan);
     ctx.appendStatement(MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Enter,
-                                                          unsafeScope, unsafe.sourceSpan.clone()));
+                                                          unsafeScope, unsafe.sourceSpan));
     ctx.appendStatement(MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Exit,
-                                                          unsafeScope, unsafe.sourceSpan.clone()));
+                                                          unsafeScope, unsafe.sourceSpan));
   }
 
   zc::Vector<MirProjection> returnProjections;
@@ -1699,11 +1553,11 @@ zc::Maybe<RecursiveFunctionProduct> buildParameterReborrowReturn(
   if (returnOperand == zc::none) return zc::none;
 
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -1731,18 +1585,17 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalAliasReborrowReturn(
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
-  const MirLocalId parameterLocal =
-      ctx.declareLocal(MirLocalKind::Parameter, initializer.type, scope,
-                       declaration.parameters[0].sourceSpan.clone());
-  const MirLocalId userLocal = ctx.declareLocal(MirLocalKind::UserLocal, sourceLocal.type, scope,
-                                                sourceLocal.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
+  const MirLocalId parameterLocal = ctx.declareLocal(MirLocalKind::Parameter, initializer.type,
+                                                     scope, declaration.parameters[0].sourceSpan);
+  const MirLocalId userLocal =
+      ctx.declareLocal(MirLocalKind::UserLocal, sourceLocal.type, scope, sourceLocal.sourceSpan);
   const MirLocalId temporary =
-      ctx.declareLocal(MirLocalKind::Temporary, reborrow.type, scope, reborrow.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::Temporary, reborrow.type, scope, reborrow.sourceSpan);
 
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
-  ctx.appendStatement(MirStatement::storageLive(userLocal, sourceLocal.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(userLocal, sourceLocal.sourceSpan));
   zc::Vector<MirProjection> parameterProjections;
   auto initializerOperand = placeUse(
       proofs, copyMarker,
@@ -1752,8 +1605,8 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalAliasReborrowReturn(
   ctx.appendStatement(MirStatement::assign(
       MirPlace(userLocal, sourceLocal.type, zc::mv(localProjections), sourceLocal.type),
       MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(initializerOperand))),
-      MirInitializationKind::Initialize, initializer.sourceSpan.clone()));
-  ctx.appendStatement(MirStatement::storageLive(temporary, reborrow.sourceSpan.clone()));
+      MirInitializationKind::Initialize, initializer.sourceSpan));
+  ctx.appendStatement(MirStatement::storageLive(temporary, reborrow.sourceSpan));
   const auto borrowKind = reborrow.mutability == type::semantic::Mutability::Const
                               ? MirBorrowKind::Shared
                               : MirBorrowKind::Mutable;
@@ -1763,24 +1616,19 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalAliasReborrowReturn(
   ctx.appendStatement(MirStatement::borrowCreation(
       MirPlace(temporary, reborrow.type, zc::mv(destinationProjections), reborrow.type), borrowKind,
       MirPlace(userLocal, reborrow.sourceType, zc::mv(sourceProjections), reborrow.type),
-      reborrow.sourceSpan.clone()));
+      reborrow.sourceSpan));
 
   // Trailing unsafe block: a child source scope plus Enter/Exit boundary
   // statements delimiting the reborrow region.
   ZC_IF_SOME(unsafeNode, declaration.unsafeBlock) {
-    zc::Maybe<const hir::HirUnsafeBlockExpression&> unsafeBlock;
-    for (const auto& candidate : hirModule.unsafeBlocks()) {
-      if (candidate.node != unsafeNode) continue;
-      if (unsafeBlock != zc::none) return zc::none;
-      unsafeBlock = candidate;
-    }
+    const auto unsafeBlock = hirModule.unsafeBlocks(unsafeNode);
     if (unsafeBlock == zc::none) return zc::none;
     const auto& unsafe = ZC_ASSERT_NONNULL(unsafeBlock);
-    const auto unsafeScope = ctx.pushScope(scope, unsafe.sourceSpan.clone());
+    const auto unsafeScope = ctx.pushScope(scope, unsafe.sourceSpan);
     ctx.appendStatement(MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Enter,
-                                                          unsafeScope, unsafe.sourceSpan.clone()));
+                                                          unsafeScope, unsafe.sourceSpan));
     ctx.appendStatement(MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Exit,
-                                                          unsafeScope, unsafe.sourceSpan.clone()));
+                                                          unsafeScope, unsafe.sourceSpan));
   }
 
   zc::Vector<MirProjection> returnProjections;
@@ -1789,11 +1637,11 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalAliasReborrowReturn(
                MirPlace(temporary, reborrow.type, zc::mv(returnProjections), reborrow.type));
   if (returnOperand == zc::none) return zc::none;
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -1817,29 +1665,29 @@ zc::Maybe<RecursiveFunctionProduct> buildScalarLocalReturn(
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
-  const MirLocalId userLocal = ctx.declareLocal(MirLocalKind::UserLocal, sourceLocal.type, scope,
-                                                sourceLocal.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
+  const MirLocalId userLocal =
+      ctx.declareLocal(MirLocalKind::UserLocal, sourceLocal.type, scope, sourceLocal.sourceSpan);
 
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
-  ctx.appendStatement(MirStatement::storageLive(userLocal, sourceLocal.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(userLocal, sourceLocal.sourceSpan));
   zc::Vector<MirProjection> destinationProjections;
   ctx.appendStatement(MirStatement::assign(
       MirPlace(userLocal, sourceLocal.type, zc::mv(destinationProjections), sourceLocal.type),
       MirRvalue::use(MirOperand::constant(sourceLocal.type, initializer.value.clone())),
-      MirInitializationKind::Initialize, initializer.sourceSpan.clone()));
+      MirInitializationKind::Initialize, initializer.sourceSpan));
   zc::Vector<MirProjection> returnProjections;
   auto returnOperand =
       placeUse(proofs, copyMarker,
                MirPlace(userLocal, sourceLocal.type, zc::mv(returnProjections), sourceLocal.type));
   if (returnOperand == zc::none) return zc::none;
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -1868,21 +1716,21 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalBorrowReturn(
   if (declaration.receiver != zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
-  const MirLocalId userLocal = ctx.declareLocal(MirLocalKind::UserLocal, sourceLocal.type, scope,
-                                                sourceLocal.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
+  const MirLocalId userLocal =
+      ctx.declareLocal(MirLocalKind::UserLocal, sourceLocal.type, scope, sourceLocal.sourceSpan);
   const MirLocalId borrowTemp =
-      ctx.declareLocal(MirLocalKind::Temporary, borrow.type, scope, borrow.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::Temporary, borrow.type, scope, borrow.sourceSpan);
 
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
-  ctx.appendStatement(MirStatement::storageLive(userLocal, sourceLocal.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(userLocal, sourceLocal.sourceSpan));
   zc::Vector<MirProjection> destinationProjections;
   ctx.appendStatement(MirStatement::assign(
       MirPlace(userLocal, sourceLocal.type, zc::mv(destinationProjections), sourceLocal.type),
       MirRvalue::use(MirOperand::constant(sourceLocal.type, initializer.value.clone())),
-      MirInitializationKind::Initialize, initializer.sourceSpan.clone()));
-  ctx.appendStatement(MirStatement::storageLive(borrowTemp, borrow.sourceSpan.clone()));
+      MirInitializationKind::Initialize, initializer.sourceSpan));
+  ctx.appendStatement(MirStatement::storageLive(borrowTemp, borrow.sourceSpan));
   zc::Vector<MirProjection> borrowDestProjections;
   zc::Vector<MirProjection> borrowSourceProjections;
   const MirBorrowKind borrowKind = borrow.mutability == type::semantic::Mutability::Const
@@ -1891,25 +1739,20 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalBorrowReturn(
   ctx.appendStatement(MirStatement::borrowCreation(
       MirPlace(borrowTemp, borrow.type, zc::mv(borrowDestProjections), borrow.type), borrowKind,
       MirPlace(userLocal, borrow.sourceType, zc::mv(borrowSourceProjections), borrow.sourceType),
-      borrow.sourceSpan.clone()));
+      borrow.sourceSpan));
 
   // A trailing unsafe block wraps the borrow in a child source scope with
   // Enter/Exit boundary statements so the MIR verifier and ownership overlay
   // can acknowledge the unsafe region.
   ZC_IF_SOME(unsafeNode, declaration.unsafeBlock) {
-    zc::Maybe<const hir::HirUnsafeBlockExpression&> unsafeBlock;
-    for (const auto& candidate : hirModule.unsafeBlocks()) {
-      if (candidate.node != unsafeNode) continue;
-      if (unsafeBlock != zc::none) return zc::none;
-      unsafeBlock = candidate;
-    }
+    const auto unsafeBlock = hirModule.unsafeBlocks(unsafeNode);
     if (unsafeBlock == zc::none) return zc::none;
     const auto& unsafe = ZC_ASSERT_NONNULL(unsafeBlock);
-    const auto unsafeScope = ctx.pushScope(scope, unsafe.sourceSpan.clone());
+    const auto unsafeScope = ctx.pushScope(scope, unsafe.sourceSpan);
     ctx.appendStatement(MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Enter,
-                                                          unsafeScope, unsafe.sourceSpan.clone()));
+                                                          unsafeScope, unsafe.sourceSpan));
     ctx.appendStatement(MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Exit,
-                                                          unsafeScope, unsafe.sourceSpan.clone()));
+                                                          unsafeScope, unsafe.sourceSpan));
   }
 
   zc::Vector<MirProjection> returnProjections;
@@ -1918,11 +1761,11 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalBorrowReturn(
                MirPlace(borrowTemp, borrow.type, zc::mv(returnProjections), borrow.type));
   if (returnOperand == zc::none) return zc::none;
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -1954,19 +1797,19 @@ zc::Maybe<RecursiveFunctionProduct> buildPrimitiveUnaryReturn(
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   // Parameters come first so the dense local ordinals match the ABI order the
   // rest of the MIR rail assumes.
   zc::Vector<MirLocalId> parameterLocals;
   for (size_t index = 0; index < declaration.parameters.size(); ++index) {
     parameterLocals.add(ctx.declareLocal(MirLocalKind::Parameter,
                                          declaration.parameters[index].type, scope,
-                                         declaration.parameters[index].sourceSpan.clone()));
+                                         declaration.parameters[index].sourceSpan));
   }
-  const MirLocalId userLocal = ctx.declareLocal(MirLocalKind::UserLocal, sourceLocal.type, scope,
-                                                sourceLocal.sourceSpan.clone());
+  const MirLocalId userLocal =
+      ctx.declareLocal(MirLocalKind::UserLocal, sourceLocal.type, scope, sourceLocal.sourceSpan);
   const MirLocalId result = ctx.declareLocal(MirLocalKind::FunctionResult, declaration.resultType,
-                                             scope, sourceReturn.sourceSpan.clone());
+                                             scope, sourceReturn.sourceSpan);
   zc::Vector<MirLocalId> userLocals;
   userLocals.add(userLocal);
 
@@ -1987,30 +1830,29 @@ zc::Maybe<RecursiveFunctionProduct> buildPrimitiveUnaryReturn(
 
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
-  ctx.appendStatement(MirStatement::storageLive(userLocal, sourceLocal.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(userLocal, sourceLocal.sourceSpan));
   zc::Vector<MirProjection> initProjections;
   ctx.appendStatement(MirStatement::assign(
       MirPlace(userLocal, sourceLocal.type, zc::mv(initProjections), sourceLocal.type),
       MirRvalue::use(MirOperand::constant(sourceLocal.type, initializer.value.clone())),
-      MirInitializationKind::Initialize, initializer.sourceSpan.clone()));
-  ctx.appendStatement(MirStatement::storageLive(result, sourceReturn.sourceSpan.clone()));
+      MirInitializationKind::Initialize, initializer.sourceSpan));
+  ctx.appendStatement(MirStatement::storageLive(result, sourceReturn.sourceSpan));
   zc::Vector<MirProjection> destinationProjections;
-  ctx.appendStatement(
-      MirStatement::assign(MirPlace(result, declaration.resultType, zc::mv(destinationProjections),
-                                    declaration.resultType),
-                           zc::mv(ZC_ASSERT_NONNULL(rvalue)), MirInitializationKind::Initialize,
-                           binary.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::assign(
+      MirPlace(result, declaration.resultType, zc::mv(destinationProjections),
+               declaration.resultType),
+      zc::mv(ZC_ASSERT_NONNULL(rvalue)), MirInitializationKind::Initialize, binary.sourceSpan));
   zc::Vector<MirProjection> returnProjections;
   auto returnOperand = placeUse(
       proofs, copyMarker,
       MirPlace(result, declaration.resultType, zc::mv(returnProjections), declaration.resultType));
   if (returnOperand == zc::none) return zc::none;
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -2030,20 +1872,20 @@ zc::Maybe<RecursiveFunctionProduct> buildArrayIndexFoldReturn(
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
-  const MirLocalId userLocal = ctx.declareLocal(MirLocalKind::UserLocal, sourceLocal.type, scope,
-                                                sourceLocal.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
+  const MirLocalId userLocal =
+      ctx.declareLocal(MirLocalKind::UserLocal, sourceLocal.type, scope, sourceLocal.sourceSpan);
 
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
-  ctx.appendStatement(MirStatement::storageLive(userLocal, sourceLocal.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(userLocal, sourceLocal.sourceSpan));
   ctx.terminateBlock(MirTerminator::returnValue(
       MirOperand::constant(declaration.resultType, foldLiteral.value.clone()),
-      sourceReturn.sourceSpan.clone()));
+      sourceReturn.sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -2066,7 +1908,7 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalWriteReturn(const LoweringContext&
   if (declaration.unsafeBlock != zc::none) return zc::none;
   if (block.statements.size() < 3) return zc::none;
 
-  auto sourceLocal = localFor(hirModule, block.statements[0]);
+  auto sourceLocal = hirModule.locals(block.statements[0]);
   if (sourceLocal == zc::none) { return zc::none; }
   const auto& binding = ZC_ASSERT_NONNULL(sourceLocal);
   if (binding.local.ordinal() != 1) { return zc::none; }
@@ -2075,7 +1917,7 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalWriteReturn(const LoweringContext&
   const size_t writeCount = block.statements.size() - 2;
   zc::Vector<const hir::HirLocalWriteStatement*> writes;
   for (size_t i = 0; i < writeCount; ++i) {
-    auto write = localWriteFor(hirModule, block.statements[1 + i]);
+    auto write = hirModule.localWrites(block.statements[1 + i]);
     if (write == zc::none) { return zc::none; }
     const auto& w = ZC_ASSERT_NONNULL(write);
     if (w.local != binding.local || w.field != zc::none || w.type != binding.type) {
@@ -2084,9 +1926,9 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalWriteReturn(const LoweringContext&
     writes.add(&w);
   }
 
-  auto sourceReturn = returnFor(hirModule, block.statements[block.statements.size() - 1]);
+  auto sourceReturn = hirModule.returns(block.statements[block.statements.size() - 1]);
   if (sourceReturn == zc::none) { return zc::none; }
-  auto reference = localReferenceFor(hirModule, ZC_ASSERT_NONNULL(sourceReturn).value);
+  auto reference = hirModule.localReferences(ZC_ASSERT_NONNULL(sourceReturn).value);
   if (reference == zc::none) { return zc::none; }
   if (ZC_ASSERT_NONNULL(reference).local != binding.local ||
       ZC_ASSERT_NONNULL(reference).type != binding.type ||
@@ -2097,33 +1939,33 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalWriteReturn(const LoweringContext&
   // Resolve the initializer (literal or parameter).
   hir::HirNodeId initializerNode;
   ZC_IF_SOME(initializer, binding.initializer) { initializerNode = initializer; }
-  auto initializerLiteral = expressionFor(hirModule, initializerNode);
-  auto initializerParameter = parameterReferenceFor(hirModule, initializerNode);
+  auto initializerLiteral = hirModule.expressions(initializerNode);
+  auto initializerParameter = hirModule.parameterReferences(initializerNode);
   if (initializerLiteral == zc::none && initializerParameter == zc::none) { return zc::none; }
 
   auto definition = identities.definition(declaration.definition);
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   zc::Vector<MirLocalId> parameterLocals;
   for (const auto& parameter : declaration.parameters) {
-    parameterLocals.add(ctx.declareLocal(MirLocalKind::Parameter, parameter.type, scope,
-                                         parameter.sourceSpan.clone()));
+    parameterLocals.add(
+        ctx.declareLocal(MirLocalKind::Parameter, parameter.type, scope, parameter.sourceSpan));
   }
   const MirLocalId userLocal =
-      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan);
 
   // Operand resolver for binary write values: literal, parameter, the user
   // local itself (compound assignment desugar), or a nested binary operation
   // lowered to a temporary local.
   auto operandForImpl = [&](auto&& self, hir::HirNodeId operandNode,
                             identity::SemanticTypeId operandType) -> zc::Maybe<MirOperand> {
-    if (auto literal = expressionFor(hirModule, operandNode); literal != zc::none) {
+    if (auto literal = hirModule.expressions(operandNode); literal != zc::none) {
       if (ZC_ASSERT_NONNULL(literal).type != operandType) return zc::none;
       return MirOperand::constant(operandType, ZC_ASSERT_NONNULL(literal).value.clone());
     }
-    if (auto parameter = parameterReferenceFor(hirModule, operandNode); parameter != zc::none) {
+    if (auto parameter = hirModule.parameterReferences(operandNode); parameter != zc::none) {
       const auto& value = ZC_ASSERT_NONNULL(parameter);
       auto index = parameterIndexFor(declaration, value.parameter);
       if (index == zc::none || value.type != operandType ||
@@ -2135,7 +1977,7 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalWriteReturn(const LoweringContext&
                       MirPlace(parameterLocals[ZC_ASSERT_NONNULL(index)], operandType,
                                zc::mv(projections), operandType));
     }
-    if (auto localRef = localReferenceFor(hirModule, operandNode); localRef != zc::none) {
+    if (auto localRef = hirModule.localReferences(operandNode); localRef != zc::none) {
       const auto& value = ZC_ASSERT_NONNULL(localRef);
       if (value.local != binding.local || value.type != operandType ||
           value.category != hir::HirValueCategory::Place) {
@@ -2147,7 +1989,8 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalWriteReturn(const LoweringContext&
     }
     // A nested binary operand: lower it to a temporary local assigned an
     // arithmetic rvalue, then return a place-use of that temporary.
-    if (auto nestedBinary = primitiveBinaryFor(hirModule, operandNode); nestedBinary != zc::none) {
+    if (auto nestedBinary = hirModule.primitiveBinaryOperations(operandNode);
+        nestedBinary != zc::none) {
       const auto& binary = ZC_ASSERT_NONNULL(nestedBinary);
       if (binary.type != operandType) return zc::none;
       auto arithmetic = arithmeticOperatorFor(binary.operation);
@@ -2156,14 +1999,14 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalWriteReturn(const LoweringContext&
       auto right = self(self, binary.right, binary.operandType);
       if (left == zc::none || right == zc::none) return zc::none;
       const MirLocalId temp =
-          ctx.declareLocal(MirLocalKind::Temporary, binary.type, scope, binary.sourceSpan.clone());
-      ctx.appendStatement(MirStatement::storageLive(temp, binary.sourceSpan.clone()));
+          ctx.declareLocal(MirLocalKind::Temporary, binary.type, scope, binary.sourceSpan);
+      ctx.appendStatement(MirStatement::storageLive(temp, binary.sourceSpan));
       zc::Vector<MirProjection> projections;
       ctx.appendStatement(MirStatement::assign(
           MirPlace(temp, binary.type, zc::mv(projections), binary.type),
           MirRvalue::arithmetic(ZC_ASSERT_NONNULL(arithmetic), zc::mv(ZC_ASSERT_NONNULL(left)),
                                 zc::mv(ZC_ASSERT_NONNULL(right)), binary.type),
-          MirInitializationKind::Initialize, binary.sourceSpan.clone()));
+          MirInitializationKind::Initialize, binary.sourceSpan));
       zc::Vector<MirProjection> tempProjections;
       return placeUse(proofs, copyMarker,
                       MirPlace(temp, operandType, zc::mv(tempProjections), operandType));
@@ -2176,15 +2019,15 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalWriteReturn(const LoweringContext&
 
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
-  ctx.appendStatement(MirStatement::storageLive(userLocal, binding.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(userLocal, binding.sourceSpan));
 
   // Initialize the user local.
   {
     zc::Maybe<MirRvalue> rvalue;
-    identity::SourceSpan initializerSpan = binding.sourceSpan.clone();
+    ir::CompactSpan initializerSpan = binding.sourceSpan;
     ZC_IF_SOME(literal, initializerLiteral) {
       rvalue = MirRvalue::use(MirOperand::constant(binding.type, literal.value.clone()));
-      initializerSpan = literal.sourceSpan.clone();
+      initializerSpan = literal.sourceSpan;
     }
     ZC_IF_SOME(parameter, initializerParameter) {
       auto index = parameterIndexFor(declaration, parameter.parameter);
@@ -2198,7 +2041,7 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalWriteReturn(const LoweringContext&
                                        zc::mv(projections), binding.type));
       if (operand == zc::none) return zc::none;
       rvalue = MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(operand)));
-      initializerSpan = parameter.sourceSpan.clone();
+      initializerSpan = parameter.sourceSpan;
     }
     zc::Vector<MirProjection> projections;
     ctx.appendStatement(
@@ -2210,9 +2053,9 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalWriteReturn(const LoweringContext&
   // Apply each write.
   for (size_t i = 0; i < writeCount; ++i) {
     const auto& write = *writes[i];
-    auto writeLiteral = expressionFor(hirModule, write.value);
-    auto writeParameter = parameterReferenceFor(hirModule, write.value);
-    auto writeBinary = primitiveBinaryFor(hirModule, write.value);
+    auto writeLiteral = hirModule.expressions(write.value);
+    auto writeParameter = hirModule.parameterReferences(write.value);
+    auto writeBinary = hirModule.primitiveBinaryOperations(write.value);
 
     zc::Maybe<MirRvalue> rvalue;
     if (writeLiteral != zc::none) {
@@ -2247,10 +2090,9 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalWriteReturn(const LoweringContext&
     }
 
     zc::Vector<MirProjection> projections;
-    ctx.appendStatement(
-        MirStatement::assign(MirPlace(userLocal, binding.type, zc::mv(projections), binding.type),
-                             zc::mv(ZC_ASSERT_NONNULL(rvalue)), MirInitializationKind::Overwrite,
-                             write.sourceSpan.clone()));
+    ctx.appendStatement(MirStatement::assign(
+        MirPlace(userLocal, binding.type, zc::mv(projections), binding.type),
+        zc::mv(ZC_ASSERT_NONNULL(rvalue)), MirInitializationKind::Overwrite, write.sourceSpan));
   }
 
   zc::Vector<MirProjection> returnProjections;
@@ -2258,13 +2100,12 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalWriteReturn(const LoweringContext&
       placeUse(proofs, copyMarker,
                MirPlace(userLocal, binding.type, zc::mv(returnProjections), binding.type));
   if (returnOperand == zc::none) return zc::none;
-  ctx.terminateBlock(
-      MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                 ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
+                                                ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -2301,14 +2142,14 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalFieldProjectionReturn(const Loweri
   if (declaration.unsafeBlock != zc::none) return zc::none;
   if (block.statements.size() < 3) return zc::none;
 
-  auto sourceLocal = localFor(hirModule, block.statements[0]);
+  auto sourceLocal = hirModule.locals(block.statements[0]);
   if (sourceLocal == zc::none) return zc::none;
   const auto& binding = ZC_ASSERT_NONNULL(sourceLocal);
   if (binding.local.ordinal() != 1) return zc::none;
 
-  auto sourceReturn = returnFor(hirModule, block.statements[block.statements.size() - 1]);
+  auto sourceReturn = hirModule.returns(block.statements[block.statements.size() - 1]);
   if (sourceReturn == zc::none) return zc::none;
-  auto returnProjection = localFieldProjectionFor(hirModule, ZC_ASSERT_NONNULL(sourceReturn).value);
+  auto returnProjection = hirModule.localFieldProjections(ZC_ASSERT_NONNULL(sourceReturn).value);
   if (returnProjection == zc::none) return zc::none;
   const auto& projection = ZC_ASSERT_NONNULL(returnProjection);
   if (projection.local != binding.local || projection.receiverType != binding.type ||
@@ -2321,7 +2162,7 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalFieldProjectionReturn(const Loweri
   // elements.
   zc::Maybe<const hir::HirNominalAggregateExpression&> initializerAggregate;
   ZC_IF_SOME(initializerNode, binding.initializer) {
-    auto aggregate = aggregateFor(hirModule, initializerNode);
+    auto aggregate = hirModule.aggregates(initializerNode);
     if (aggregate == zc::none) return zc::none;
     if (ZC_ASSERT_NONNULL(aggregate).type != binding.type ||
         ZC_ASSERT_NONNULL(aggregate).category != hir::HirValueCategory::Value) {
@@ -2334,11 +2175,11 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalFieldProjectionReturn(const Loweri
   const size_t writeCount = block.statements.size() - 2;
   zc::Vector<const hir::HirLocalWriteStatement*> writes;
   for (size_t i = 0; i < writeCount; ++i) {
-    auto write = localWriteFor(hirModule, block.statements[1 + i]);
+    auto write = hirModule.localWrites(block.statements[1 + i]);
     if (write == zc::none) return zc::none;
     const auto& w = ZC_ASSERT_NONNULL(write);
     if (w.local != binding.local || w.field == zc::none) return zc::none;
-    auto value = expressionFor(hirModule, w.value);
+    auto value = hirModule.expressions(w.value);
     if (value == zc::none || ZC_ASSERT_NONNULL(value).type != w.type) return zc::none;
     writes.add(&w);
   }
@@ -2347,13 +2188,13 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalFieldProjectionReturn(const Loweri
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   const MirLocalId userLocal =
-      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan);
 
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
-  ctx.appendStatement(MirStatement::storageLive(userLocal, binding.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(userLocal, binding.sourceSpan));
 
   // Aggregate initializer (when the binding is aggregate-initialized).
   ZC_IF_SOME(aggregate, initializerAggregate) {
@@ -2366,12 +2207,12 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalFieldProjectionReturn(const Loweri
     ctx.appendStatement(MirStatement::assign(
         MirPlace(userLocal, binding.type, zc::mv(initializeProjections), binding.type),
         MirRvalue::nominalAggregate(aggregate.definition, aggregate.type, zc::mv(elements)),
-        MirInitializationKind::Initialize, aggregate.sourceSpan.clone()));
+        MirInitializationKind::Initialize, aggregate.sourceSpan));
   }
 
   // Field writes.
   for (const auto* write : writes) {
-    auto value = expressionFor(hirModule, write->value);
+    auto value = hirModule.expressions(write->value);
     const auto& literal = ZC_ASSERT_NONNULL(value);
     zc::Vector<MirProjection> writeProjections;
     writeProjections.add(
@@ -2382,7 +2223,7 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalFieldProjectionReturn(const Loweri
     ctx.appendStatement(MirStatement::assign(
         MirPlace(userLocal, binding.type, zc::mv(writeProjections), write->type),
         MirRvalue::use(MirOperand::constant(write->type, literal.value.clone())), initKind,
-        write->sourceSpan.clone()));
+        write->sourceSpan));
   }
 
   // Return the projected field.
@@ -2392,13 +2233,12 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalFieldProjectionReturn(const Loweri
       placeUse(proofs, copyMarker,
                MirPlace(userLocal, binding.type, zc::mv(returnProjections), projection.type));
   if (returnOperand == zc::none) return zc::none;
-  ctx.terminateBlock(
-      MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                 ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
+                                                ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -2430,20 +2270,20 @@ zc::Maybe<RecursiveFunctionProduct> buildAggregateLocalReturn(const LoweringCont
   auto definition = identities.definition(declaration.definition);
   if (definition == zc::none) return zc::none;
 
-  auto sourceReturn = returnFor(hirModule, block.statements[block.statements.size() - 1]);
+  auto sourceReturn = hirModule.returns(block.statements[block.statements.size() - 1]);
   if (sourceReturn == zc::none) return zc::none;
 
-  auto sourceLocal = localFor(hirModule, block.statements[0]);
+  auto sourceLocal = hirModule.locals(block.statements[0]);
   if (sourceLocal == zc::none) return zc::none;
   const auto& binding = ZC_ASSERT_NONNULL(sourceLocal);
 
   hir::HirNodeId initializerNode;
   ZC_IF_SOME(initializer, binding.initializer) { initializerNode = initializer; }
-  auto aggregate = aggregateFor(hirModule, initializerNode);
+  auto aggregate = hirModule.aggregates(initializerNode);
   if (aggregate == zc::none) return zc::none;
-  auto returnLocalReference = localReferenceFor(hirModule, ZC_ASSERT_NONNULL(sourceReturn).value);
+  auto returnLocalReference = hirModule.localReferences(ZC_ASSERT_NONNULL(sourceReturn).value);
   auto returnFieldProjection =
-      localFieldProjectionFor(hirModule, ZC_ASSERT_NONNULL(sourceReturn).value);
+      hirModule.localFieldProjections(ZC_ASSERT_NONNULL(sourceReturn).value);
   if (returnLocalReference == zc::none && returnFieldProjection == zc::none) return zc::none;
 
   // Strict gate, self-contained.
@@ -2473,19 +2313,19 @@ zc::Maybe<RecursiveFunctionProduct> buildAggregateLocalReturn(const LoweringCont
   }
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   const MirLocalId userLocal =
-      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan);
 
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
-  ctx.appendStatement(MirStatement::storageLive(userLocal, binding.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(userLocal, binding.sourceSpan));
   zc::Vector<MirProjection> destinationProjections;
   ctx.appendStatement(MirStatement::assign(
       MirPlace(userLocal, binding.type, zc::mv(destinationProjections), binding.type),
       MirRvalue::nominalAggregate(sourceAggregate.definition, sourceAggregate.type,
                                   zc::mv(elements)),
-      MirInitializationKind::Initialize, sourceAggregate.sourceSpan.clone()));
+      MirInitializationKind::Initialize, sourceAggregate.sourceSpan));
 
   zc::Vector<MirProjection> returnProjections;
   identity::SemanticTypeId returnType = binding.type;
@@ -2497,13 +2337,12 @@ zc::Maybe<RecursiveFunctionProduct> buildAggregateLocalReturn(const LoweringCont
   auto returnOperand = placeUse(
       proofs, copyMarker, MirPlace(userLocal, binding.type, zc::mv(returnProjections), returnType));
   if (returnOperand == zc::none) return zc::none;
-  ctx.terminateBlock(
-      MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                 ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
+                                                ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -2529,14 +2368,14 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalFieldBinaryReturn(const LoweringCo
   if (declaration.unsafeBlock != zc::none) return zc::none;
   if (block.statements.size() != 2) return zc::none;
 
-  auto sourceLocal = localFor(hirModule, block.statements[0]);
-  auto sourceReturn = returnFor(hirModule, block.statements[1]);
+  auto sourceLocal = hirModule.locals(block.statements[0]);
+  auto sourceReturn = hirModule.returns(block.statements[1]);
   if (sourceLocal == zc::none || sourceReturn == zc::none) return zc::none;
   const auto& binding = ZC_ASSERT_NONNULL(sourceLocal);
   if (binding.initializer == zc::none) return zc::none;
 
-  auto aggregate = aggregateFor(hirModule, ZC_ASSERT_NONNULL(binding.initializer));
-  auto binary = primitiveBinaryFor(hirModule, ZC_ASSERT_NONNULL(sourceReturn).value);
+  auto aggregate = hirModule.aggregates(ZC_ASSERT_NONNULL(binding.initializer));
+  auto binary = hirModule.primitiveBinaryOperations(ZC_ASSERT_NONNULL(sourceReturn).value);
   if (aggregate == zc::none || binary == zc::none) return zc::none;
   const auto& sourceAggregate = ZC_ASSERT_NONNULL(aggregate);
   const auto& sourceBinary = ZC_ASSERT_NONNULL(binary);
@@ -2547,8 +2386,8 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalFieldBinaryReturn(const LoweringCo
     return zc::none;
   }
 
-  auto leftProjection = localFieldProjectionFor(hirModule, sourceBinary.left);
-  auto rightProjection = localFieldProjectionFor(hirModule, sourceBinary.right);
+  auto leftProjection = hirModule.localFieldProjections(sourceBinary.left);
+  auto rightProjection = hirModule.localFieldProjections(sourceBinary.right);
   if (leftProjection == zc::none || rightProjection == zc::none) return zc::none;
   const auto& left = ZC_ASSERT_NONNULL(leftProjection);
   const auto& right = ZC_ASSERT_NONNULL(rightProjection);
@@ -2587,32 +2426,32 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalFieldBinaryReturn(const LoweringCo
   }
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   const MirLocalId userLocal =
-      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan);
   const MirLocalId leftLocal =
-      ctx.declareLocal(MirLocalKind::Temporary, left.type, scope, left.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::Temporary, left.type, scope, left.sourceSpan);
   const MirLocalId rightLocal =
-      ctx.declareLocal(MirLocalKind::Temporary, right.type, scope, right.sourceSpan.clone());
-  const MirLocalId resultLocal = ctx.declareLocal(MirLocalKind::Temporary, sourceBinary.type, scope,
-                                                  sourceBinary.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::Temporary, right.type, scope, right.sourceSpan);
+  const MirLocalId resultLocal =
+      ctx.declareLocal(MirLocalKind::Temporary, sourceBinary.type, scope, sourceBinary.sourceSpan);
 
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
-  ctx.appendStatement(MirStatement::storageLive(userLocal, binding.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(userLocal, binding.sourceSpan));
   zc::Vector<MirProjection> destinationProjections;
   ctx.appendStatement(MirStatement::assign(
       MirPlace(userLocal, binding.type, zc::mv(destinationProjections), binding.type),
       MirRvalue::nominalAggregate(sourceAggregate.definition, sourceAggregate.type,
                                   zc::mv(elements)),
-      MirInitializationKind::Initialize, sourceAggregate.sourceSpan.clone()));
+      MirInitializationKind::Initialize, sourceAggregate.sourceSpan));
 
   // Materialize each field extraction as its own rvalue: the projection is not
   // folded, so MIR and LIR stay in one-to-one lockstep.
   const auto emitExtract = [&](const MirLocalId target,
                                const hir::HirLocalFieldProjectionExpression& projection,
                                uint32_t index) {
-    ctx.appendStatement(MirStatement::storageLive(target, projection.sourceSpan.clone()));
+    ctx.appendStatement(MirStatement::storageLive(target, projection.sourceSpan));
     zc::Vector<MirProjection> sourceProjections;
     auto sourceOperand =
         placeUse(proofs, copyMarker,
@@ -2621,7 +2460,7 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalFieldBinaryReturn(const LoweringCo
     ctx.appendStatement(MirStatement::assign(
         MirPlace(target, projection.type, zc::mv(targetProjections), projection.type),
         MirRvalue::extractField(zc::mv(ZC_ASSERT_NONNULL(sourceOperand)), index, projection.type),
-        MirInitializationKind::Initialize, projection.sourceSpan.clone()));
+        MirInitializationKind::Initialize, projection.sourceSpan));
   };
   emitExtract(leftLocal, left, ZC_ASSERT_NONNULL(leftIndex));
   emitExtract(rightLocal, right, ZC_ASSERT_NONNULL(rightIndex));
@@ -2644,25 +2483,24 @@ zc::Maybe<RecursiveFunctionProduct> buildLocalFieldBinaryReturn(const LoweringCo
         ZC_ASSERT_NONNULL(comparisonOperator), zc::mv(ZC_ASSERT_NONNULL(leftOperand)),
         zc::mv(ZC_ASSERT_NONNULL(rightOperand)), sourceBinary.type);
   }
-  ctx.appendStatement(MirStatement::storageLive(resultLocal, sourceBinary.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(resultLocal, sourceBinary.sourceSpan));
   zc::Vector<MirProjection> resultProjections;
   ctx.appendStatement(MirStatement::assign(
       MirPlace(resultLocal, sourceBinary.type, zc::mv(resultProjections), sourceBinary.type),
       zc::mv(ZC_ASSERT_NONNULL(resultRvalue)), MirInitializationKind::Initialize,
-      sourceBinary.sourceSpan.clone()));
+      sourceBinary.sourceSpan));
 
   zc::Vector<MirProjection> returnProjections;
   auto returnOperand = placeUse(
       proofs, copyMarker,
       MirPlace(resultLocal, sourceBinary.type, zc::mv(returnProjections), sourceBinary.type));
   if (returnOperand == zc::none) return zc::none;
-  ctx.terminateBlock(
-      MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                 ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
+                                                ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -2692,18 +2530,18 @@ zc::Maybe<RecursiveFunctionProduct> buildAggregateReturn(
   }
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
-  const MirLocalId tempLocal = ctx.declareLocal(MirLocalKind::Temporary, aggregate.type, scope,
-                                                aggregate.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
+  const MirLocalId tempLocal =
+      ctx.declareLocal(MirLocalKind::Temporary, aggregate.type, scope, aggregate.sourceSpan);
 
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
-  ctx.appendStatement(MirStatement::storageLive(tempLocal, aggregate.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(tempLocal, aggregate.sourceSpan));
   zc::Vector<MirProjection> destinationProjections;
   ctx.appendStatement(MirStatement::assign(
       MirPlace(tempLocal, aggregate.type, zc::mv(destinationProjections), aggregate.type),
       MirRvalue::nominalAggregate(aggregate.definition, aggregate.type, zc::mv(elements)),
-      MirInitializationKind::Initialize, aggregate.sourceSpan.clone()));
+      MirInitializationKind::Initialize, aggregate.sourceSpan));
 
   zc::Vector<MirProjection> returnProjections;
   auto returnOperand =
@@ -2711,11 +2549,11 @@ zc::Maybe<RecursiveFunctionProduct> buildAggregateReturn(
                MirPlace(tempLocal, aggregate.type, zc::mv(returnProjections), aggregate.type));
   if (returnOperand == zc::none) return zc::none;
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -2749,23 +2587,23 @@ zc::Maybe<RecursiveFunctionProduct> buildExistentialReturn(
   }
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
-  const MirLocalId concreteLocal = ctx.declareLocal(MirLocalKind::Temporary, erasure.sourceType,
-                                                    scope, aggregate.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
+  const MirLocalId concreteLocal =
+      ctx.declareLocal(MirLocalKind::Temporary, erasure.sourceType, scope, aggregate.sourceSpan);
   if (concreteLocal.ordinal() != 1) return zc::none;
-  const MirLocalId resultLocal = ctx.declareLocal(MirLocalKind::Temporary, erasure.targetType,
-                                                  scope, sourceReturn.sourceSpan.clone());
+  const MirLocalId resultLocal =
+      ctx.declareLocal(MirLocalKind::Temporary, erasure.targetType, scope, sourceReturn.sourceSpan);
   if (resultLocal.ordinal() != 2) return zc::none;
 
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
-  ctx.appendStatement(MirStatement::storageLive(concreteLocal, aggregate.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(concreteLocal, aggregate.sourceSpan));
   zc::Vector<MirProjection> concreteProjections;
   ctx.appendStatement(MirStatement::assign(
       MirPlace(concreteLocal, erasure.sourceType, zc::mv(concreteProjections), erasure.sourceType),
       MirRvalue::nominalAggregate(aggregate.definition, aggregate.type, zc::mv(elements)),
-      MirInitializationKind::Initialize, aggregate.sourceSpan.clone()));
-  ctx.appendStatement(MirStatement::storageLive(resultLocal, sourceReturn.sourceSpan.clone()));
+      MirInitializationKind::Initialize, aggregate.sourceSpan));
+  ctx.appendStatement(MirStatement::storageLive(resultLocal, sourceReturn.sourceSpan));
   zc::Vector<MirProjection> eraseProjections;
   zc::Vector<MirProjection> eraseSourceProjections;
   ctx.appendStatement(MirStatement::assign(
@@ -2774,7 +2612,7 @@ zc::Maybe<RecursiveFunctionProduct> buildExistentialReturn(
           MirOperand::move(MirPlace(concreteLocal, erasure.sourceType,
                                     zc::mv(eraseSourceProjections), erasure.sourceType)),
           erasure.sourceType, erasure.targetType),
-      MirInitializationKind::Initialize, sourceReturn.sourceSpan.clone()));
+      MirInitializationKind::Initialize, sourceReturn.sourceSpan));
 
   zc::Vector<MirProjection> returnProjections;
   auto returnOperand = placeUse(
@@ -2782,11 +2620,11 @@ zc::Maybe<RecursiveFunctionProduct> buildExistentialReturn(
       MirPlace(resultLocal, erasure.targetType, zc::mv(returnProjections), erasure.targetType));
   if (returnOperand == zc::none) return zc::none;
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -2823,7 +2661,7 @@ zc::Maybe<RecursiveFunctionProduct> buildDynFieldAggregateReturn(
   if (!hasErasure) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
 
@@ -2836,26 +2674,25 @@ zc::Maybe<RecursiveFunctionProduct> buildDynFieldAggregateReturn(
       const auto& erasure = ZC_ASSERT_NONNULL(element.erasure);
       // Concrete temporary for the inner aggregate.
       const MirLocalId concreteLocal = ctx.declareLocal(MirLocalKind::Temporary, erasure.sourceType,
-                                                        scope, aggregate.sourceSpan.clone());
+                                                        scope, aggregate.sourceSpan);
       // Build the inner aggregate elements from concreteElements.
       zc::Vector<MirNominalAggregateElement> innerElements;
       for (const auto& ce : element.concreteElements) {
         innerElements.add(
             MirNominalAggregateElement{ce.field, MirOperand::constant(ce.type, ce.value.clone())});
       }
-      ctx.appendStatement(MirStatement::storageLive(concreteLocal, aggregate.sourceSpan.clone()));
+      ctx.appendStatement(MirStatement::storageLive(concreteLocal, aggregate.sourceSpan));
       zc::Vector<MirProjection> concreteProjections;
       ctx.appendStatement(MirStatement::assign(
           MirPlace(concreteLocal, erasure.sourceType, zc::mv(concreteProjections),
                    erasure.sourceType),
           MirRvalue::nominalAggregate(erasure.concreteDefinition, erasure.sourceType,
                                       zc::mv(innerElements)),
-          MirInitializationKind::Initialize, aggregate.sourceSpan.clone()));
+          MirInitializationKind::Initialize, aggregate.sourceSpan));
       // Existential temporary receives the Erase rvalue.
       const MirLocalId existentialLocal = ctx.declareLocal(
-          MirLocalKind::Temporary, erasure.targetType, scope, sourceReturn.sourceSpan.clone());
-      ctx.appendStatement(
-          MirStatement::storageLive(existentialLocal, sourceReturn.sourceSpan.clone()));
+          MirLocalKind::Temporary, erasure.targetType, scope, sourceReturn.sourceSpan);
+      ctx.appendStatement(MirStatement::storageLive(existentialLocal, sourceReturn.sourceSpan));
       zc::Vector<MirProjection> eraseProjections;
       zc::Vector<MirProjection> eraseSourceProjections;
       ctx.appendStatement(MirStatement::assign(
@@ -2865,7 +2702,7 @@ zc::Maybe<RecursiveFunctionProduct> buildDynFieldAggregateReturn(
               MirOperand::move(MirPlace(concreteLocal, erasure.sourceType,
                                         zc::mv(eraseSourceProjections), erasure.sourceType)),
               erasure.sourceType, erasure.targetType),
-          MirInitializationKind::Initialize, sourceReturn.sourceSpan.clone()));
+          MirInitializationKind::Initialize, sourceReturn.sourceSpan));
       // The outer aggregate element is a move of the existential temporary.
       zc::Vector<MirProjection> elemProjections;
       outerElements.add(MirNominalAggregateElement{
@@ -2879,14 +2716,14 @@ zc::Maybe<RecursiveFunctionProduct> buildDynFieldAggregateReturn(
   }
 
   // Outer aggregate temporary receives the constructed struct.
-  const MirLocalId resultLocal = ctx.declareLocal(MirLocalKind::Temporary, aggregate.type, scope,
-                                                  sourceReturn.sourceSpan.clone());
-  ctx.appendStatement(MirStatement::storageLive(resultLocal, sourceReturn.sourceSpan.clone()));
+  const MirLocalId resultLocal =
+      ctx.declareLocal(MirLocalKind::Temporary, aggregate.type, scope, sourceReturn.sourceSpan);
+  ctx.appendStatement(MirStatement::storageLive(resultLocal, sourceReturn.sourceSpan));
   zc::Vector<MirProjection> resultProjections;
   ctx.appendStatement(MirStatement::assign(
       MirPlace(resultLocal, aggregate.type, zc::mv(resultProjections), aggregate.type),
       MirRvalue::nominalAggregate(aggregate.definition, aggregate.type, zc::mv(outerElements)),
-      MirInitializationKind::Initialize, sourceReturn.sourceSpan.clone()));
+      MirInitializationKind::Initialize, sourceReturn.sourceSpan));
 
   zc::Vector<MirProjection> returnProjections;
   auto returnOperand =
@@ -2894,11 +2731,11 @@ zc::Maybe<RecursiveFunctionProduct> buildDynFieldAggregateReturn(
                MirPlace(resultLocal, aggregate.type, zc::mv(returnProjections), aggregate.type));
   if (returnOperand == zc::none) { return zc::none; }
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -2930,7 +2767,7 @@ zc::Maybe<RecursiveFunctionProduct> buildDynFieldAccessReturn(
   if (call.arguments.size() != 0 || call.resultType != declaration.resultType) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
 
@@ -2941,24 +2778,23 @@ zc::Maybe<RecursiveFunctionProduct> buildDynFieldAccessReturn(
     if (element.erasure != zc::none) {
       const auto& erasure = ZC_ASSERT_NONNULL(element.erasure);
       const MirLocalId concreteLocal = ctx.declareLocal(MirLocalKind::Temporary, erasure.sourceType,
-                                                        scope, aggregate.sourceSpan.clone());
+                                                        scope, aggregate.sourceSpan);
       zc::Vector<MirNominalAggregateElement> innerElements;
       for (const auto& ce : element.concreteElements) {
         innerElements.add(
             MirNominalAggregateElement{ce.field, MirOperand::constant(ce.type, ce.value.clone())});
       }
-      ctx.appendStatement(MirStatement::storageLive(concreteLocal, aggregate.sourceSpan.clone()));
+      ctx.appendStatement(MirStatement::storageLive(concreteLocal, aggregate.sourceSpan));
       zc::Vector<MirProjection> concreteProjections;
       ctx.appendStatement(MirStatement::assign(
           MirPlace(concreteLocal, erasure.sourceType, zc::mv(concreteProjections),
                    erasure.sourceType),
           MirRvalue::nominalAggregate(erasure.concreteDefinition, erasure.sourceType,
                                       zc::mv(innerElements)),
-          MirInitializationKind::Initialize, aggregate.sourceSpan.clone()));
+          MirInitializationKind::Initialize, aggregate.sourceSpan));
       const MirLocalId existentialLocal = ctx.declareLocal(
-          MirLocalKind::Temporary, erasure.targetType, scope, sourceReturn.sourceSpan.clone());
-      ctx.appendStatement(
-          MirStatement::storageLive(existentialLocal, sourceReturn.sourceSpan.clone()));
+          MirLocalKind::Temporary, erasure.targetType, scope, sourceReturn.sourceSpan);
+      ctx.appendStatement(MirStatement::storageLive(existentialLocal, sourceReturn.sourceSpan));
       zc::Vector<MirProjection> eraseProjections;
       zc::Vector<MirProjection> eraseSourceProjections;
       ctx.appendStatement(MirStatement::assign(
@@ -2968,7 +2804,7 @@ zc::Maybe<RecursiveFunctionProduct> buildDynFieldAccessReturn(
               MirOperand::move(MirPlace(concreteLocal, erasure.sourceType,
                                         zc::mv(eraseSourceProjections), erasure.sourceType)),
               erasure.sourceType, erasure.targetType),
-          MirInitializationKind::Initialize, sourceReturn.sourceSpan.clone()));
+          MirInitializationKind::Initialize, sourceReturn.sourceSpan));
       zc::Vector<MirProjection> elemProjections;
       outerElements.add(MirNominalAggregateElement{
           element.field, MirOperand::move(MirPlace(existentialLocal, erasure.targetType,
@@ -2981,19 +2817,19 @@ zc::Maybe<RecursiveFunctionProduct> buildDynFieldAccessReturn(
 
   // Aggregate user local receives the constructed struct.
   const MirLocalId zooLocal = ctx.declareLocal(MirLocalKind::UserLocal, aggregateBinding.type,
-                                               scope, aggregateBinding.sourceSpan.clone());
-  ctx.appendStatement(MirStatement::storageLive(zooLocal, aggregateBinding.sourceSpan.clone()));
+                                               scope, aggregateBinding.sourceSpan);
+  ctx.appendStatement(MirStatement::storageLive(zooLocal, aggregateBinding.sourceSpan));
   zc::Vector<MirProjection> zooProjections;
   ctx.appendStatement(MirStatement::assign(
       MirPlace(zooLocal, aggregateBinding.type, zc::mv(zooProjections), aggregateBinding.type),
       MirRvalue::nominalAggregate(aggregate.definition, aggregate.type, zc::mv(outerElements)),
-      MirInitializationKind::Initialize, aggregate.sourceSpan.clone()));
+      MirInitializationKind::Initialize, aggregate.sourceSpan));
 
   // Field-read user local: extract the existential carrier from the aggregate
   // through a field projection.
-  const MirLocalId animalLocal = ctx.declareLocal(MirLocalKind::UserLocal, fieldBinding.type, scope,
-                                                  fieldBinding.sourceSpan.clone());
-  ctx.appendStatement(MirStatement::storageLive(animalLocal, fieldBinding.sourceSpan.clone()));
+  const MirLocalId animalLocal =
+      ctx.declareLocal(MirLocalKind::UserLocal, fieldBinding.type, scope, fieldBinding.sourceSpan);
+  ctx.appendStatement(MirStatement::storageLive(animalLocal, fieldBinding.sourceSpan));
   zc::Vector<MirProjection> fieldProjections;
   fieldProjections.add(
       MirProjection::field(projection.field, aggregateBinding.type, projection.type));
@@ -3004,12 +2840,12 @@ zc::Maybe<RecursiveFunctionProduct> buildDynFieldAccessReturn(
   ctx.appendStatement(MirStatement::assign(
       MirPlace(animalLocal, fieldBinding.type, zc::mv(animalDestProjections), fieldBinding.type),
       MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(fieldOperand))), MirInitializationKind::Initialize,
-      fieldBinding.sourceSpan.clone()));
+      fieldBinding.sourceSpan));
 
   // Indirect call through the existential carrier's vtable.
   const MirLocalId resultLocal =
-      ctx.declareLocal(MirLocalKind::Temporary, call.resultType, scope, call.sourceSpan.clone());
-  ctx.appendStatement(MirStatement::storageLive(resultLocal, call.sourceSpan.clone()));
+      ctx.declareLocal(MirLocalKind::Temporary, call.resultType, scope, call.sourceSpan);
+  ctx.appendStatement(MirStatement::storageLive(resultLocal, call.sourceSpan));
   zc::Vector<MirProjection> receiverProjections;
   auto receiverOperand = placeUse(proofs, copyMarker,
                                   MirPlace(animalLocal, receiverReference.type,
@@ -3021,7 +2857,7 @@ zc::Maybe<RecursiveFunctionProduct> buildDynFieldAccessReturn(
       ZC_ASSERT_NONNULL(call.interface), call.callee, zc::mv(ZC_ASSERT_NONNULL(receiverOperand)),
       zc::mv(arguments), MirCallEffect::noActivation(),
       MirPlace(resultLocal, call.resultType, zc::mv(resultProjections), call.resultType),
-      ctx.peekBlockIdAt(0), zc::mv(noUnwind), call.sourceSpan.clone()));
+      ctx.peekBlockIdAt(0), zc::mv(noUnwind), call.sourceSpan));
 
   // Block 2: return the result temporary.
   (void)ctx.beginBlock(scope);
@@ -3030,11 +2866,11 @@ zc::Maybe<RecursiveFunctionProduct> buildDynFieldAccessReturn(
       placeUse(proofs, copyMarker,
                MirPlace(resultLocal, call.resultType, zc::mv(returnProjections), call.resultType));
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -3056,15 +2892,15 @@ zc::Maybe<RecursiveFunctionProduct> buildByValueAggregateCallReturn(const Loweri
 
   if (declaration.receiver != zc::none || declaration.unsafeBlock != zc::none) { return zc::none; }
   if (block.statements.size() != 2 || declaration.parameters.size() != 0) { return zc::none; }
-  auto sourceReturn = returnFor(hirModule, block.statements[1]);
-  auto sourceLocal = localFor(hirModule, block.statements[0]);
+  auto sourceReturn = hirModule.returns(block.statements[1]);
+  auto sourceLocal = hirModule.locals(block.statements[0]);
   if (sourceReturn == zc::none || sourceLocal == zc::none) { return zc::none; }
   const auto& binding = ZC_ASSERT_NONNULL(sourceLocal);
   if (binding.local.ordinal() != 1 || binding.initializer == zc::none) { return zc::none; }
   hir::HirNodeId initializerNode;
   ZC_IF_SOME(initializer, binding.initializer) { initializerNode = initializer; }
-  auto aggregate = aggregateFor(hirModule, initializerNode);
-  auto call = callFor(hirModule, ZC_ASSERT_NONNULL(sourceReturn).value);
+  auto aggregate = hirModule.aggregates(initializerNode);
+  auto call = hirModule.calls(ZC_ASSERT_NONNULL(sourceReturn).value);
   if (aggregate == zc::none || call == zc::none) { return zc::none; }
   const auto& sourceAggregate = ZC_ASSERT_NONNULL(aggregate);
   const auto& sourceCall = ZC_ASSERT_NONNULL(call);
@@ -3085,25 +2921,25 @@ zc::Maybe<RecursiveFunctionProduct> buildByValueAggregateCallReturn(const Loweri
   }
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   const MirLocalId userLocal =
-      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan);
   if (userLocal.ordinal() != 1) { return zc::none; }
   const MirLocalId resultLocal = ctx.declareLocal(MirLocalKind::Temporary, sourceCall.resultType,
-                                                  scope, sourceCall.sourceSpan.clone());
+                                                  scope, sourceCall.sourceSpan);
   if (resultLocal.ordinal() != 2) { return zc::none; }
 
   // Block 1: initialize the aggregate local, copy it as the by-value call
   // argument, and call into block 2.
   (void)ctx.beginBlock(scope);
-  ctx.appendStatement(MirStatement::storageLive(userLocal, binding.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(userLocal, binding.sourceSpan));
   zc::Vector<MirProjection> destinationProjections;
   ctx.appendStatement(MirStatement::assign(
       MirPlace(userLocal, binding.type, zc::mv(destinationProjections), binding.type),
       MirRvalue::nominalAggregate(sourceAggregate.definition, sourceAggregate.type,
                                   zc::mv(elements)),
-      MirInitializationKind::Initialize, sourceAggregate.sourceSpan.clone()));
-  ctx.appendStatement(MirStatement::storageLive(resultLocal, sourceCall.sourceSpan.clone()));
+      MirInitializationKind::Initialize, sourceAggregate.sourceSpan));
+  ctx.appendStatement(MirStatement::storageLive(resultLocal, sourceCall.sourceSpan));
   zc::Vector<MirProjection> argumentProjections;
   auto argumentOperand =
       placeUse(proofs, copyMarker,
@@ -3118,7 +2954,7 @@ zc::Maybe<RecursiveFunctionProduct> buildByValueAggregateCallReturn(const Loweri
                                          MirPlace(resultLocal, sourceCall.resultType,
                                                   zc::mv(resultProjections), sourceCall.resultType),
                                          ctx.peekBlockIdAt(0), zc::mv(noUnwind),
-                                         sourceCall.sourceSpan.clone()));
+                                         sourceCall.sourceSpan));
 
   // Block 2: return the result temporary.
   (void)ctx.beginBlock(scope);
@@ -3127,13 +2963,12 @@ zc::Maybe<RecursiveFunctionProduct> buildByValueAggregateCallReturn(const Loweri
                                 MirPlace(resultLocal, sourceCall.resultType,
                                          zc::mv(returnProjections), sourceCall.resultType));
   if (returnOperand == zc::none) { return zc::none; }
-  ctx.terminateBlock(
-      MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                 ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
+                                                ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -3156,8 +2991,8 @@ zc::Maybe<RecursiveFunctionProduct> buildErasedAggregateCallReturn(const Lowerin
 
   if (declaration.receiver != zc::none || declaration.unsafeBlock != zc::none) { return zc::none; }
   if (block.statements.size() != 2 || declaration.parameters.size() != 0) { return zc::none; }
-  auto sourceReturn = returnFor(hirModule, block.statements[1]);
-  auto sourceLocal = localFor(hirModule, block.statements[0]);
+  auto sourceReturn = hirModule.returns(block.statements[1]);
+  auto sourceLocal = hirModule.locals(block.statements[0]);
   if (sourceReturn == zc::none || sourceLocal == zc::none) { return zc::none; }
   const auto& binding = ZC_ASSERT_NONNULL(sourceLocal);
   if (binding.local.ordinal() != 1 || binding.initializer == zc::none ||
@@ -3167,8 +3002,8 @@ zc::Maybe<RecursiveFunctionProduct> buildErasedAggregateCallReturn(const Lowerin
   const auto& erasure = ZC_ASSERT_NONNULL(binding.erasure);
   hir::HirNodeId initializerNode;
   ZC_IF_SOME(initializer, binding.initializer) { initializerNode = initializer; }
-  auto aggregate = aggregateFor(hirModule, initializerNode);
-  auto call = callFor(hirModule, ZC_ASSERT_NONNULL(sourceReturn).value);
+  auto aggregate = hirModule.aggregates(initializerNode);
+  auto call = hirModule.calls(ZC_ASSERT_NONNULL(sourceReturn).value);
   if (aggregate == zc::none || call == zc::none) { return zc::none; }
   const auto& sourceAggregate = ZC_ASSERT_NONNULL(aggregate);
   const auto& sourceCall = ZC_ASSERT_NONNULL(call);
@@ -3189,29 +3024,29 @@ zc::Maybe<RecursiveFunctionProduct> buildErasedAggregateCallReturn(const Lowerin
   }
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   const MirLocalId userLocal =
-      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan);
   if (userLocal.ordinal() != 1) { return zc::none; }
   const MirLocalId concreteLocal = ctx.declareLocal(MirLocalKind::Temporary, erasure.sourceType,
-                                                    scope, sourceAggregate.sourceSpan.clone());
+                                                    scope, sourceAggregate.sourceSpan);
   if (concreteLocal.ordinal() != 2) { return zc::none; }
   const MirLocalId resultLocal = ctx.declareLocal(MirLocalKind::Temporary, sourceCall.resultType,
-                                                  scope, sourceCall.sourceSpan.clone());
+                                                  scope, sourceCall.sourceSpan);
   if (resultLocal.ordinal() != 3) { return zc::none; }
 
   // Block 1: construct the concrete aggregate, erase it into the existential
   // user local, copy the existential as the call argument, and call into
   // block 2.
   (void)ctx.beginBlock(scope);
-  ctx.appendStatement(MirStatement::storageLive(concreteLocal, sourceAggregate.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(concreteLocal, sourceAggregate.sourceSpan));
   zc::Vector<MirProjection> concreteProjections;
   ctx.appendStatement(MirStatement::assign(
       MirPlace(concreteLocal, erasure.sourceType, zc::mv(concreteProjections), erasure.sourceType),
       MirRvalue::nominalAggregate(sourceAggregate.definition, sourceAggregate.type,
                                   zc::mv(elements)),
-      MirInitializationKind::Initialize, sourceAggregate.sourceSpan.clone()));
-  ctx.appendStatement(MirStatement::storageLive(userLocal, binding.sourceSpan.clone()));
+      MirInitializationKind::Initialize, sourceAggregate.sourceSpan));
+  ctx.appendStatement(MirStatement::storageLive(userLocal, binding.sourceSpan));
   zc::Vector<MirProjection> eraseProjections;
   zc::Vector<MirProjection> eraseSourceProjections;
   ctx.appendStatement(MirStatement::assign(
@@ -3220,8 +3055,8 @@ zc::Maybe<RecursiveFunctionProduct> buildErasedAggregateCallReturn(const Lowerin
           MirOperand::move(MirPlace(concreteLocal, erasure.sourceType,
                                     zc::mv(eraseSourceProjections), erasure.sourceType)),
           erasure.sourceType, erasure.targetType),
-      MirInitializationKind::Initialize, binding.sourceSpan.clone()));
-  ctx.appendStatement(MirStatement::storageLive(resultLocal, sourceCall.sourceSpan.clone()));
+      MirInitializationKind::Initialize, binding.sourceSpan));
+  ctx.appendStatement(MirStatement::storageLive(resultLocal, sourceCall.sourceSpan));
   zc::Vector<MirProjection> argumentProjections;
   auto argumentOperand =
       placeUse(proofs, copyMarker,
@@ -3236,7 +3071,7 @@ zc::Maybe<RecursiveFunctionProduct> buildErasedAggregateCallReturn(const Lowerin
                                          MirPlace(resultLocal, sourceCall.resultType,
                                                   zc::mv(resultProjections), sourceCall.resultType),
                                          ctx.peekBlockIdAt(0), zc::mv(noUnwind),
-                                         sourceCall.sourceSpan.clone()));
+                                         sourceCall.sourceSpan));
 
   // Block 2: return the result temporary.
   (void)ctx.beginBlock(scope);
@@ -3245,13 +3080,12 @@ zc::Maybe<RecursiveFunctionProduct> buildErasedAggregateCallReturn(const Lowerin
                                 MirPlace(resultLocal, sourceCall.resultType,
                                          zc::mv(returnProjections), sourceCall.resultType));
   if (returnOperand == zc::none) { return zc::none; }
-  ctx.terminateBlock(
-      MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                 ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
+                                                ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -3275,35 +3109,35 @@ zc::Maybe<RecursiveFunctionProduct> buildDirectCallReturn(
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   // An inherent method carries its implicit receiver as the leading parameter
   // local, ahead of the ordinary parameters. A receiver-field call argument
   // projects one field off that local.
   zc::Maybe<MirLocalId> receiverLocal;
   zc::Maybe<identity::CallableParameterKey> receiverKey;
   ZC_IF_SOME(receiver, declaration.receiver) {
-    receiverLocal = ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope,
-                                     receiver.sourceSpan.clone());
+    receiverLocal =
+        ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope, receiver.sourceSpan);
     receiverKey = receiver.key.clone();
   }
   const uint32_t receiverCount = declaration.receiver != zc::none ? 1u : 0u;
   zc::Vector<MirLocalId> parameterLocals;
   for (size_t p = 0; p < declaration.parameters.size(); ++p) {
     parameterLocals.add(ctx.declareLocal(MirLocalKind::Parameter, declaration.parameters[p].type,
-                                         scope, declaration.parameters[p].sourceSpan.clone()));
+                                         scope, declaration.parameters[p].sourceSpan));
   }
   const uint32_t totalParameterCount =
       static_cast<uint32_t>(declaration.parameters.size()) + receiverCount;
-  const MirLocalId temporaryLocal = ctx.declareLocal(
-      MirLocalKind::Temporary, declaration.resultType, scope, call.sourceSpan.clone());
+  const MirLocalId temporaryLocal =
+      ctx.declareLocal(MirLocalKind::Temporary, declaration.resultType, scope, call.sourceSpan);
   if (temporaryLocal.ordinal() != totalParameterCount + 1) { return zc::none; }
   const MirLocalId resultLocal = ctx.declareLocal(
-      MirLocalKind::FunctionResult, declaration.resultType, scope, sourceReturn.sourceSpan.clone());
+      MirLocalKind::FunctionResult, declaration.resultType, scope, sourceReturn.sourceSpan);
   if (resultLocal.ordinal() != totalParameterCount + 2) { return zc::none; }
 
   // Block 1: storage-live the call-result temporary, then call into block 2.
   (void)ctx.beginBlock(scope);
-  ctx.appendStatement(MirStatement::storageLive(temporaryLocal, call.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(temporaryLocal, call.sourceSpan));
   zc::Vector<MirOperand> arguments;
   for (const auto& argument : call.arguments) {
     if (argument.value != zc::none) {
@@ -3363,12 +3197,12 @@ zc::Maybe<RecursiveFunctionProduct> buildDirectCallReturn(
                           MirCallEffect::noActivation(),
                           MirPlace(temporaryLocal, declaration.resultType,
                                    zc::mv(temporaryProjections), declaration.resultType),
-                          ctx.peekBlockIdAt(0), zc::mv(noUnwind), call.sourceSpan.clone()));
+                          ctx.peekBlockIdAt(0), zc::mv(noUnwind), call.sourceSpan));
 
   // Block 2: move the temporary into the function result, storage-die the
   // temporary, and return the result.
   (void)ctx.beginBlock(scope);
-  ctx.appendStatement(MirStatement::storageLive(resultLocal, sourceReturn.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(resultLocal, sourceReturn.sourceSpan));
   zc::Vector<MirProjection> resultProjections;
   zc::Vector<MirProjection> temporaryMoveProjections;
   ctx.appendStatement(MirStatement::assign(
@@ -3377,19 +3211,19 @@ zc::Maybe<RecursiveFunctionProduct> buildDirectCallReturn(
       MirRvalue::use(
           MirOperand::move(MirPlace(temporaryLocal, declaration.resultType,
                                     zc::mv(temporaryMoveProjections), declaration.resultType))),
-      MirInitializationKind::Initialize, sourceReturn.sourceSpan.clone()));
-  ctx.appendStatement(MirStatement::storageDead(temporaryLocal, sourceReturn.sourceSpan.clone()));
+      MirInitializationKind::Initialize, sourceReturn.sourceSpan));
+  ctx.appendStatement(MirStatement::storageDead(temporaryLocal, sourceReturn.sourceSpan));
   zc::Vector<MirProjection> returnProjections;
   auto returnOperand = placeUse(proofs, copyMarker,
                                 MirPlace(resultLocal, declaration.resultType,
                                          zc::mv(returnProjections), declaration.resultType));
   if (returnOperand == zc::none) return zc::none;
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -3418,29 +3252,29 @@ zc::Maybe<RecursiveFunctionProduct> buildErrorUnwrapCallReturn(
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   zc::Vector<MirLocalId> parameterLocals;
   for (size_t p = 0; p < declaration.parameters.size(); ++p) {
     parameterLocals.add(ctx.declareLocal(MirLocalKind::Parameter, declaration.parameters[p].type,
-                                         scope, declaration.parameters[p].sourceSpan.clone()));
+                                         scope, declaration.parameters[p].sourceSpan));
   }
   const uint32_t parameterCount = static_cast<uint32_t>(declaration.parameters.size());
   const MirLocalId temporaryLocal =
-      ctx.declareLocal(MirLocalKind::Temporary, call.resultType, scope, call.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::Temporary, call.resultType, scope, call.sourceSpan);
   if (temporaryLocal.ordinal() != parameterCount + 1) return zc::none;
   const MirLocalId tagTempLocal =
-      ctx.declareLocal(MirLocalKind::Temporary, tagType, scope, call.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::Temporary, tagType, scope, call.sourceSpan);
   if (tagTempLocal.ordinal() != parameterCount + 2) return zc::none;
   const MirLocalId boolTempLocal =
-      ctx.declareLocal(MirLocalKind::Temporary, boolType, scope, call.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::Temporary, boolType, scope, call.sourceSpan);
   if (boolTempLocal.ordinal() != parameterCount + 3) return zc::none;
   const MirLocalId resultLocal = ctx.declareLocal(
-      MirLocalKind::FunctionResult, declaration.resultType, scope, sourceReturn.sourceSpan.clone());
+      MirLocalKind::FunctionResult, declaration.resultType, scope, sourceReturn.sourceSpan);
   if (resultLocal.ordinal() != parameterCount + 4) return zc::none;
 
   // Block 1 (entry): StorageLive(T) + Call(dest=T, continuation=block 2).
   (void)ctx.beginBlock(scope);
-  ctx.appendStatement(MirStatement::storageLive(temporaryLocal, call.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(temporaryLocal, call.sourceSpan));
   zc::Vector<MirOperand> arguments;
   for (const auto& argument : call.arguments) {
     if (argument.value != zc::none) {
@@ -3464,12 +3298,12 @@ zc::Maybe<RecursiveFunctionProduct> buildErrorUnwrapCallReturn(
       ZC_ASSERT_NONNULL(callIdentityFor(call, identities)), zc::mv(arguments),
       MirCallEffect::noActivation(),
       MirPlace(temporaryLocal, call.resultType, zc::mv(temporaryProjections), call.resultType),
-      ctx.peekBlockIdAt(0), zc::mv(noUnwind), call.sourceSpan.clone()));
+      ctx.peekBlockIdAt(0), zc::mv(noUnwind), call.sourceSpan));
 
   // Block 2 (test): ExtractField(tag from T, field 0) + Comparison(Eq, tag, 0)
   // + SwitchInt(bool, [true->block 4, false->block 3]).
   (void)ctx.beginBlock(scope);
-  ctx.appendStatement(MirStatement::storageLive(tagTempLocal, sourceReturn.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(tagTempLocal, sourceReturn.sourceSpan));
   zc::Vector<MirProjection> tagSourceProjections;
   ctx.appendStatement(MirStatement::assign(
       MirPlace(tagTempLocal, tagType, zc::Vector<MirProjection>{}, tagType),
@@ -3477,8 +3311,8 @@ zc::Maybe<RecursiveFunctionProduct> buildErrorUnwrapCallReturn(
           MirOperand::move(MirPlace(temporaryLocal, call.resultType, zc::mv(tagSourceProjections),
                                     call.resultType)),
           0, tagType),
-      MirInitializationKind::Initialize, sourceReturn.sourceSpan.clone()));
-  ctx.appendStatement(MirStatement::storageLive(boolTempLocal, sourceReturn.sourceSpan.clone()));
+      MirInitializationKind::Initialize, sourceReturn.sourceSpan));
+  ctx.appendStatement(MirStatement::storageLive(boolTempLocal, sourceReturn.sourceSpan));
   zc::Vector<MirProjection> tagUseProjections;
   auto tagOperand = placeUse(proofs, copyMarker,
                              MirPlace(tagTempLocal, tagType, zc::mv(tagUseProjections), tagType));
@@ -3490,7 +3324,7 @@ zc::Maybe<RecursiveFunctionProduct> buildErrorUnwrapCallReturn(
       MirPlace(boolTempLocal, boolType, zc::Vector<MirProjection>{}, boolType),
       MirRvalue::comparison(MirComparisonOperator::Eq, zc::mv(ZC_ASSERT_NONNULL(tagOperand)),
                             MirOperand::constant(tagType, zc::mv(zeroConstant)), boolType),
-      MirInitializationKind::Initialize, sourceReturn.sourceSpan.clone()));
+      MirInitializationKind::Initialize, sourceReturn.sourceSpan));
   zc::Vector<MirProjection> discriminantProjections;
   auto discriminant =
       placeUse(proofs, copyMarker,
@@ -3502,16 +3336,16 @@ zc::Maybe<RecursiveFunctionProduct> buildErrorUnwrapCallReturn(
   arms.add(MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true), successBlock});
   arms.add(MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(false), trapBlock});
   ctx.terminateBlock(MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(discriminant)), zc::mv(arms),
-                                              trapBlock, sourceReturn.sourceSpan.clone()));
+                                              trapBlock, sourceReturn.sourceSpan));
 
   // Block 3 (trap): Unreachable.
   (void)ctx.beginBlock(scope);
-  ctx.terminateBlock(MirTerminator::unreachable(sourceReturn.sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::unreachable(sourceReturn.sourceSpan));
 
   // Block 4 (success): StorageLive(R) + Assign(R=ExtractField(T, field 1)) +
   // StorageDead(T) + Return(R).
   (void)ctx.beginBlock(scope);
-  ctx.appendStatement(MirStatement::storageLive(resultLocal, sourceReturn.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(resultLocal, sourceReturn.sourceSpan));
   zc::Vector<MirProjection> payloadSourceProjections;
   ctx.appendStatement(MirStatement::assign(
       MirPlace(resultLocal, declaration.resultType, zc::Vector<MirProjection>{},
@@ -3520,19 +3354,19 @@ zc::Maybe<RecursiveFunctionProduct> buildErrorUnwrapCallReturn(
           MirOperand::move(MirPlace(temporaryLocal, call.resultType,
                                     zc::mv(payloadSourceProjections), call.resultType)),
           1, declaration.resultType),
-      MirInitializationKind::Initialize, sourceReturn.sourceSpan.clone()));
-  ctx.appendStatement(MirStatement::storageDead(temporaryLocal, sourceReturn.sourceSpan.clone()));
+      MirInitializationKind::Initialize, sourceReturn.sourceSpan));
+  ctx.appendStatement(MirStatement::storageDead(temporaryLocal, sourceReturn.sourceSpan));
   zc::Vector<MirProjection> returnProjections;
   auto returnOperand = placeUse(proofs, copyMarker,
                                 MirPlace(resultLocal, declaration.resultType,
                                          zc::mv(returnProjections), declaration.resultType));
   if (returnOperand == zc::none) return zc::none;
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -3560,10 +3394,10 @@ zc::Maybe<RecursiveFunctionProduct> buildScalarLocalCallReturn(const LoweringCon
     return zc::none;
   }
   const size_t localCount = block.statements.size() - 1;
-  auto sourceReturn = returnFor(hirModule, block.statements[localCount]);
+  auto sourceReturn = hirModule.returns(block.statements[localCount]);
   if (sourceReturn == zc::none) { return zc::none; }
   for (size_t index = 0; index < localCount; ++index) {
-    auto sourceLocal = localFor(hirModule, block.statements[index]);
+    auto sourceLocal = hirModule.locals(block.statements[index]);
     if (sourceLocal == zc::none) { return zc::none; }
     const auto& binding = ZC_ASSERT_NONNULL(sourceLocal);
     if (binding.local.ordinal() != index + 1 || binding.initializer == zc::none) {
@@ -3571,10 +3405,10 @@ zc::Maybe<RecursiveFunctionProduct> buildScalarLocalCallReturn(const LoweringCon
     }
     hir::HirNodeId initializerNode;
     ZC_IF_SOME(initializer, binding.initializer) { initializerNode = initializer; }
-    auto literal = expressionFor(hirModule, initializerNode);
+    auto literal = hirModule.expressions(initializerNode);
     if (literal == zc::none || ZC_ASSERT_NONNULL(literal).type != binding.type) { return zc::none; }
   }
-  auto call = callFor(hirModule, ZC_ASSERT_NONNULL(sourceReturn).value);
+  auto call = hirModule.calls(ZC_ASSERT_NONNULL(sourceReturn).value);
   if (call == zc::none) { return zc::none; }
   const auto& sourceCall = ZC_ASSERT_NONNULL(call);
   if (sourceCall.resultType != declaration.resultType ||
@@ -3582,7 +3416,7 @@ zc::Maybe<RecursiveFunctionProduct> buildScalarLocalCallReturn(const LoweringCon
     return zc::none;
   }
   for (size_t index = 0; index < localCount; ++index) {
-    const auto& binding = ZC_ASSERT_NONNULL(localFor(hirModule, block.statements[index]));
+    const auto& binding = ZC_ASSERT_NONNULL(hirModule.locals(block.statements[index]));
     const auto& argument = sourceCall.arguments[index];
     if (argument.value != zc::none || argument.parameter != zc::none ||
         argument.local != binding.local || argument.type != binding.type) {
@@ -3593,38 +3427,38 @@ zc::Maybe<RecursiveFunctionProduct> buildScalarLocalCallReturn(const LoweringCon
   if (definition == zc::none) { return zc::none; }
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   zc::Vector<MirLocalId> userLocals;
   for (size_t index = 0; index < localCount; ++index) {
-    const auto& binding = ZC_ASSERT_NONNULL(localFor(hirModule, block.statements[index]));
+    const auto& binding = ZC_ASSERT_NONNULL(hirModule.locals(block.statements[index]));
     const MirLocalId userLocal =
-        ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan.clone());
+        ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan);
     if (userLocal.ordinal() != userLocals.size() + 1) { return zc::none; }
     userLocals.add(userLocal);
   }
   const MirLocalId resultLocal = ctx.declareLocal(MirLocalKind::Temporary, sourceCall.resultType,
-                                                  scope, sourceCall.sourceSpan.clone());
+                                                  scope, sourceCall.sourceSpan);
   if (resultLocal.ordinal() != localCount + 1) { return zc::none; }
 
   // Block 1: initialize each scalar local from a constant, copy the locals as
   // by-value call arguments in order, and call into block 2.
   (void)ctx.beginBlock(scope);
   for (size_t index = 0; index < localCount; ++index) {
-    const auto& binding = ZC_ASSERT_NONNULL(localFor(hirModule, block.statements[index]));
+    const auto& binding = ZC_ASSERT_NONNULL(hirModule.locals(block.statements[index]));
     hir::HirNodeId initializerNode;
     ZC_IF_SOME(initializer, binding.initializer) { initializerNode = initializer; }
-    const auto& literal = ZC_ASSERT_NONNULL(expressionFor(hirModule, initializerNode));
-    ctx.appendStatement(MirStatement::storageLive(userLocals[index], binding.sourceSpan.clone()));
+    const auto& literal = ZC_ASSERT_NONNULL(hirModule.expressions(initializerNode));
+    ctx.appendStatement(MirStatement::storageLive(userLocals[index], binding.sourceSpan));
     zc::Vector<MirProjection> destinationProjections;
     ctx.appendStatement(MirStatement::assign(
         MirPlace(userLocals[index], binding.type, zc::mv(destinationProjections), binding.type),
         MirRvalue::use(MirOperand::constant(binding.type, literal.value.clone())),
-        MirInitializationKind::Initialize, literal.sourceSpan.clone()));
+        MirInitializationKind::Initialize, literal.sourceSpan));
   }
-  ctx.appendStatement(MirStatement::storageLive(resultLocal, sourceCall.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(resultLocal, sourceCall.sourceSpan));
   zc::Vector<MirOperand> arguments;
   for (size_t index = 0; index < localCount; ++index) {
-    const auto& binding = ZC_ASSERT_NONNULL(localFor(hirModule, block.statements[index]));
+    const auto& binding = ZC_ASSERT_NONNULL(hirModule.locals(block.statements[index]));
     zc::Vector<MirProjection> argumentProjections;
     auto argumentOperand = placeUse(
         proofs, copyMarker,
@@ -3639,7 +3473,7 @@ zc::Maybe<RecursiveFunctionProduct> buildScalarLocalCallReturn(const LoweringCon
                                          MirPlace(resultLocal, sourceCall.resultType,
                                                   zc::mv(resultProjections), sourceCall.resultType),
                                          ctx.peekBlockIdAt(0), zc::mv(noUnwind),
-                                         sourceCall.sourceSpan.clone()));
+                                         sourceCall.sourceSpan));
 
   // Block 2: return the result temporary.
   (void)ctx.beginBlock(scope);
@@ -3648,13 +3482,12 @@ zc::Maybe<RecursiveFunctionProduct> buildScalarLocalCallReturn(const LoweringCon
                                 MirPlace(resultLocal, sourceCall.resultType,
                                          zc::mv(returnProjections), sourceCall.resultType));
   if (returnOperand == zc::none) { return zc::none; }
-  ctx.terminateBlock(
-      MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                 ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
+                                                ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -3683,7 +3516,7 @@ zc::Maybe<RecursiveFunctionProduct> buildClosureValueCallReturn(const LoweringCo
     return zc::none;
   }
   const size_t bindingCount = block.statements.size() - 1;
-  auto sourceReturn = returnFor(hirModule, block.statements[bindingCount]);
+  auto sourceReturn = hirModule.returns(block.statements[bindingCount]);
   if (sourceReturn == zc::none) { return zc::none; }
   // Locate the pointer-chain origin: the unique binding initialized from a
   // closure-address expression. Every binding before it is a leading scalar
@@ -3694,14 +3527,14 @@ zc::Maybe<RecursiveFunctionProduct> buildClosureValueCallReturn(const LoweringCo
   identity::SemanticTypeId functionType{};
   bool originSeen = false;
   for (size_t slot = 0; slot < bindingCount; ++slot) {
-    auto sourceLocal = localFor(hirModule, block.statements[slot]);
+    auto sourceLocal = hirModule.locals(block.statements[slot]);
     if (sourceLocal == zc::none) { return zc::none; }
     const auto* binding = &ZC_ASSERT_NONNULL(sourceLocal);
     if (binding->initializer == zc::none) { return zc::none; }
     hir::HirNodeId initializerNode;
     ZC_IF_SOME(initializer, binding->initializer) { initializerNode = initializer; }
     if (!originSeen) {
-      auto address = closureAddressFor(hirModule, initializerNode);
+      auto address = hirModule.closureAddresses(initializerNode);
       if (address != zc::none) {
         originAddress = &ZC_ASSERT_NONNULL(address);
         functionType = originAddress->functionType;
@@ -3711,7 +3544,7 @@ zc::Maybe<RecursiveFunctionProduct> buildClosureValueCallReturn(const LoweringCo
         continue;
       }
       // A pre-origin binding must be a scalar-literal captured local.
-      auto literal = expressionFor(hirModule, initializerNode);
+      auto literal = hirModule.expressions(initializerNode);
       if (literal == zc::none || ZC_ASSERT_NONNULL(literal).type != binding->type) {
         return zc::none;
       }
@@ -3719,7 +3552,7 @@ zc::Maybe<RecursiveFunctionProduct> buildClosureValueCallReturn(const LoweringCo
       continue;
     }
     // Post-origin bindings are whole-local pointer copies.
-    auto reference = localReferenceFor(hirModule, initializerNode);
+    auto reference = hirModule.localReferences(initializerNode);
     if (reference == zc::none) { return zc::none; }
     const auto& ref = ZC_ASSERT_NONNULL(reference);
     if (ref.type != binding->type || ref.category != hir::HirValueCategory::Place ||
@@ -3739,19 +3572,19 @@ zc::Maybe<RecursiveFunctionProduct> buildClosureValueCallReturn(const LoweringCo
     if (chainBindings[index]->local.ordinal() != capturedCount + index + 1) { return zc::none; }
     if (index > 0) {
       auto reference =
-          localReferenceFor(hirModule, ZC_ASSERT_NONNULL(chainBindings[index]->initializer));
+          hirModule.localReferences(ZC_ASSERT_NONNULL(chainBindings[index]->initializer));
       if (reference == zc::none ||
           ZC_ASSERT_NONNULL(reference).local.ordinal() != capturedCount + index) {
         return zc::none;
       }
     }
   }
-  auto call = indirectCallFor(hirModule, ZC_ASSERT_NONNULL(sourceReturn).value);
+  auto call = hirModule.indirectCalls(ZC_ASSERT_NONNULL(sourceReturn).value);
   if (call == zc::none) { return zc::none; }
   const auto& sourceCall = ZC_ASSERT_NONNULL(call);
   if (sourceCall.resultType != declaration.resultType) { return zc::none; }
   if (sourceCall.callee != originAddress->closure) { return zc::none; }
-  auto functionReference = localReferenceFor(hirModule, sourceCall.function);
+  auto functionReference = hirModule.localReferences(sourceCall.function);
   if (functionReference == zc::none) { return zc::none; }
   if (ZC_ASSERT_NONNULL(functionReference).local.ordinal() != capturedCount + slotCount ||
       ZC_ASSERT_NONNULL(functionReference).type != functionType ||
@@ -3820,12 +3653,12 @@ zc::Maybe<RecursiveFunctionProduct> buildClosureValueCallReturn(const LoweringCo
   if (definition == zc::none) { return zc::none; }
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   zc::Vector<MirLocalId> capturedMirLocals;
   for (size_t index = 0; index < capturedCount; ++index) {
     const auto* binding = capturedBindings[index];
-    const MirLocalId capturedLocal = ctx.declareLocal(MirLocalKind::UserLocal, binding->type, scope,
-                                                      binding->sourceSpan.clone());
+    const MirLocalId capturedLocal =
+        ctx.declareLocal(MirLocalKind::UserLocal, binding->type, scope, binding->sourceSpan);
     if (capturedLocal.ordinal() != index + 1) { return zc::none; }
     capturedMirLocals.add(capturedLocal);
   }
@@ -3833,13 +3666,13 @@ zc::Maybe<RecursiveFunctionProduct> buildClosureValueCallReturn(const LoweringCo
   for (size_t slot = 0; slot < slotCount; ++slot) {
     const auto kind = slot == 0 ? MirLocalKind::Temporary : MirLocalKind::UserLocal;
     const MirLocalId chainLocal =
-        ctx.declareLocal(kind, functionType, scope, chainBindings[slot]->sourceSpan.clone());
+        ctx.declareLocal(kind, functionType, scope, chainBindings[slot]->sourceSpan);
     if (chainLocal.ordinal() != capturedCount + slot + 1) { return zc::none; }
     chainLocals.add(chainLocal);
   }
   const MirLocalId resultLocal =
       ctx.declareLocal(MirLocalKind::FunctionResult, declaration.resultType, scope,
-                       ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone());
+                       ZC_ASSERT_NONNULL(sourceReturn).sourceSpan);
   if (resultLocal.ordinal() != capturedCount + slotCount + 1) { return zc::none; }
   // Fill the by-value call arguments in declared-first order: explicit
   // constants lower to constants in place; captured-local arguments lower to
@@ -3872,41 +3705,39 @@ zc::Maybe<RecursiveFunctionProduct> buildClosureValueCallReturn(const LoweringCo
     const auto* binding = capturedBindings[index];
     hir::HirNodeId initializerNode;
     ZC_IF_SOME(initializer, binding->initializer) { initializerNode = initializer; }
-    const auto& literal = ZC_ASSERT_NONNULL(expressionFor(hirModule, initializerNode));
-    ctx.appendStatement(
-        MirStatement::storageLive(capturedMirLocals[index], binding->sourceSpan.clone()));
+    const auto& literal = ZC_ASSERT_NONNULL(hirModule.expressions(initializerNode));
+    ctx.appendStatement(MirStatement::storageLive(capturedMirLocals[index], binding->sourceSpan));
     zc::Vector<MirProjection> destinationProjections;
     ctx.appendStatement(MirStatement::assign(
         MirPlace(capturedMirLocals[index], binding->type, zc::mv(destinationProjections),
                  binding->type),
         MirRvalue::use(MirOperand::constant(binding->type, literal.value.clone())),
-        MirInitializationKind::Initialize, literal.sourceSpan.clone()));
+        MirInitializationKind::Initialize, literal.sourceSpan));
   }
   for (size_t slot = 0; slot < slotCount; ++slot) {
     ctx.appendStatement(
-        MirStatement::storageLive(chainLocals[slot], chainBindings[slot]->sourceSpan.clone()));
+        MirStatement::storageLive(chainLocals[slot], chainBindings[slot]->sourceSpan));
     zc::Vector<MirProjection> destinationProjections;
     MirPlace destination(chainLocals[slot], functionType, zc::mv(destinationProjections),
                          functionType);
     if (slot == 0) {
       ctx.appendStatement(MirStatement::assign(
           zc::mv(destination), MirRvalue::functionAddress(originAddress->closure, functionType),
-          MirInitializationKind::Initialize, originAddress->sourceSpan.clone()));
+          MirInitializationKind::Initialize, originAddress->sourceSpan));
     } else {
       zc::Vector<MirProjection> sourceProjections;
       auto source = placeUse(
           proofs, copyMarker,
           MirPlace(chainLocals[slot - 1], functionType, zc::mv(sourceProjections), functionType));
       if (source == zc::none) { return zc::none; }
-      const identity::SourceSpan& copySpan =
-          ZC_ASSERT_NONNULL(chainBindings[slot]->initializerSpan);
-      ctx.appendStatement(MirStatement::assign(
-          zc::mv(destination), MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(source))),
-          MirInitializationKind::Initialize, copySpan.clone()));
+      const ir::CompactSpan& copySpan = ZC_ASSERT_NONNULL(chainBindings[slot]->initializerSpan);
+      ctx.appendStatement(MirStatement::assign(zc::mv(destination),
+                                               MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(source))),
+                                               MirInitializationKind::Initialize, copySpan));
     }
   }
   ctx.appendStatement(
-      MirStatement::storageLive(resultLocal, ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+      MirStatement::storageLive(resultLocal, ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
   zc::Vector<MirProjection> pointerProjections;
   auto pointer = placeUse(
       proofs, copyMarker,
@@ -3918,7 +3749,7 @@ zc::Maybe<RecursiveFunctionProduct> buildClosureValueCallReturn(const LoweringCo
       zc::mv(ZC_ASSERT_NONNULL(pointer)), zc::mv(arguments), MirCallEffect::noActivation(),
       MirPlace(resultLocal, declaration.resultType, zc::mv(resultProjections),
                declaration.resultType),
-      ctx.peekBlockIdAt(0), zc::mv(noUnwind), sourceCall.sourceSpan.clone()));
+      ctx.peekBlockIdAt(0), zc::mv(noUnwind), sourceCall.sourceSpan));
 
   // Block 2: return the function result.
   (void)ctx.beginBlock(scope);
@@ -3927,13 +3758,12 @@ zc::Maybe<RecursiveFunctionProduct> buildClosureValueCallReturn(const LoweringCo
                                 MirPlace(resultLocal, declaration.resultType,
                                          zc::mv(returnProjections), declaration.resultType));
   if (returnOperand == zc::none) { return zc::none; }
-  ctx.terminateBlock(
-      MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                 ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
+                                                ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -3956,8 +3786,8 @@ zc::Maybe<RecursiveFunctionProduct> buildDirectExistentialCallReturn(const Lower
 
   if (declaration.receiver != zc::none || declaration.unsafeBlock != zc::none) { return zc::none; }
   if (block.statements.size() != 2 || declaration.parameters.size() != 0) { return zc::none; }
-  auto sourceReturn = returnFor(hirModule, block.statements[1]);
-  auto sourceLocal = localFor(hirModule, block.statements[0]);
+  auto sourceReturn = hirModule.returns(block.statements[1]);
+  auto sourceLocal = hirModule.locals(block.statements[0]);
   if (sourceReturn == zc::none || sourceLocal == zc::none) { return zc::none; }
   const auto& binding = ZC_ASSERT_NONNULL(sourceLocal);
   if (binding.local.ordinal() != 1 || binding.initializer == zc::none ||
@@ -3966,8 +3796,8 @@ zc::Maybe<RecursiveFunctionProduct> buildDirectExistentialCallReturn(const Lower
   }
   hir::HirNodeId initializerNode;
   ZC_IF_SOME(initializer, binding.initializer) { initializerNode = initializer; }
-  auto initCall = callFor(hirModule, initializerNode);
-  auto call = callFor(hirModule, ZC_ASSERT_NONNULL(sourceReturn).value);
+  auto initCall = hirModule.calls(initializerNode);
+  auto call = hirModule.calls(ZC_ASSERT_NONNULL(sourceReturn).value);
   if (initCall == zc::none || call == zc::none) { return zc::none; }
   const auto& sourceInitCall = ZC_ASSERT_NONNULL(initCall);
   const auto& sourceCall = ZC_ASSERT_NONNULL(call);
@@ -3982,18 +3812,18 @@ zc::Maybe<RecursiveFunctionProduct> buildDirectExistentialCallReturn(const Lower
   if (definition == zc::none) { return zc::none; }
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   const MirLocalId userLocal =
-      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan);
   if (userLocal.ordinal() != 1) { return zc::none; }
   const MirLocalId resultLocal = ctx.declareLocal(MirLocalKind::Temporary, sourceCall.resultType,
-                                                  scope, sourceCall.sourceSpan.clone());
+                                                  scope, sourceCall.sourceSpan);
   if (resultLocal.ordinal() != 2) { return zc::none; }
 
   // Block 1: call the initializer into the existential user local, then
   // continue to block 2.
   (void)ctx.beginBlock(scope);
-  ctx.appendStatement(MirStatement::storageLive(userLocal, binding.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(userLocal, binding.sourceSpan));
   zc::Vector<MirOperand> initArguments;
   zc::Maybe<MirBlockId> noUnwind;
   zc::Vector<MirProjection> initResultProjections;
@@ -4001,12 +3831,12 @@ zc::Maybe<RecursiveFunctionProduct> buildDirectExistentialCallReturn(const Lower
       ZC_ASSERT_NONNULL(callIdentityFor(sourceInitCall, identities)), zc::mv(initArguments),
       MirCallEffect::noActivation(),
       MirPlace(userLocal, binding.type, zc::mv(initResultProjections), binding.type),
-      ctx.peekBlockIdAt(0), zc::mv(noUnwind), sourceInitCall.sourceSpan.clone()));
+      ctx.peekBlockIdAt(0), zc::mv(noUnwind), sourceInitCall.sourceSpan));
 
   // Block 2: copy the existential as the call argument, call the return
   // function into the result temporary, and continue to block 3.
   (void)ctx.beginBlock(scope);
-  ctx.appendStatement(MirStatement::storageLive(resultLocal, sourceCall.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(resultLocal, sourceCall.sourceSpan));
   zc::Vector<MirProjection> argumentProjections;
   auto argumentOperand =
       placeUse(proofs, copyMarker,
@@ -4021,7 +3851,7 @@ zc::Maybe<RecursiveFunctionProduct> buildDirectExistentialCallReturn(const Lower
                                          MirPlace(resultLocal, sourceCall.resultType,
                                                   zc::mv(resultProjections), sourceCall.resultType),
                                          ctx.peekBlockIdAt(0), zc::mv(noUnwindReturn),
-                                         sourceCall.sourceSpan.clone()));
+                                         sourceCall.sourceSpan));
 
   // Block 3: return the result temporary.
   (void)ctx.beginBlock(scope);
@@ -4030,13 +3860,12 @@ zc::Maybe<RecursiveFunctionProduct> buildDirectExistentialCallReturn(const Lower
                                 MirPlace(resultLocal, sourceCall.resultType,
                                          zc::mv(returnProjections), sourceCall.resultType));
   if (returnOperand == zc::none) { return zc::none; }
-  ctx.terminateBlock(
-      MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                 ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
+                                                ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -4058,8 +3887,8 @@ zc::Maybe<RecursiveFunctionProduct> buildDirectCallInitializerReturn(const Lower
 
   if (declaration.receiver != zc::none || declaration.unsafeBlock != zc::none) return zc::none;
   if (block.statements.size() != 2) return zc::none;
-  auto sourceReturn = returnFor(hirModule, block.statements[1]);
-  auto sourceLocal = localFor(hirModule, block.statements[0]);
+  auto sourceReturn = hirModule.returns(block.statements[1]);
+  auto sourceLocal = hirModule.locals(block.statements[0]);
   if (sourceReturn == zc::none || sourceLocal == zc::none) return zc::none;
   const auto& binding = ZC_ASSERT_NONNULL(sourceLocal);
   if (binding.local.ordinal() != 1 || binding.initializer == zc::none ||
@@ -4068,8 +3897,8 @@ zc::Maybe<RecursiveFunctionProduct> buildDirectCallInitializerReturn(const Lower
   }
   hir::HirNodeId initializerNode;
   ZC_IF_SOME(initializer, binding.initializer) { initializerNode = initializer; }
-  auto initCall = callFor(hirModule, initializerNode);
-  auto reference = localReferenceFor(hirModule, ZC_ASSERT_NONNULL(sourceReturn).value);
+  auto initCall = hirModule.calls(initializerNode);
+  auto reference = hirModule.localReferences(ZC_ASSERT_NONNULL(sourceReturn).value);
   if (initCall == zc::none || reference == zc::none) return zc::none;
   const auto& sourceCall = ZC_ASSERT_NONNULL(initCall);
   const auto& sourceReference = ZC_ASSERT_NONNULL(reference);
@@ -4082,14 +3911,14 @@ zc::Maybe<RecursiveFunctionProduct> buildDirectCallInitializerReturn(const Lower
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   zc::Vector<MirLocalId> parameterLocals;
   for (size_t p = 0; p < declaration.parameters.size(); ++p) {
     parameterLocals.add(ctx.declareLocal(MirLocalKind::Parameter, declaration.parameters[p].type,
-                                         scope, declaration.parameters[p].sourceSpan.clone()));
+                                         scope, declaration.parameters[p].sourceSpan));
   }
   const MirLocalId userLocal =
-      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan);
   if (userLocal.ordinal() != static_cast<uint32_t>(declaration.parameters.size() + 1)) {
     return zc::none;
   }
@@ -4097,7 +3926,7 @@ zc::Maybe<RecursiveFunctionProduct> buildDirectCallInitializerReturn(const Lower
   // Block 1: storage-live the user local, then call the initializer into it
   // and continue to block 2.
   (void)ctx.beginBlock(scope);
-  ctx.appendStatement(MirStatement::storageLive(userLocal, binding.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(userLocal, binding.sourceSpan));
   zc::Vector<MirOperand> arguments;
   for (const auto& argument : sourceCall.arguments) {
     if (argument.value != zc::none) {
@@ -4121,7 +3950,7 @@ zc::Maybe<RecursiveFunctionProduct> buildDirectCallInitializerReturn(const Lower
       ZC_ASSERT_NONNULL(callIdentityFor(sourceCall, identities)), zc::mv(arguments),
       MirCallEffect::noActivation(),
       MirPlace(userLocal, binding.type, zc::mv(destinationProjections), binding.type),
-      ctx.peekBlockIdAt(0), zc::mv(noUnwind), sourceCall.sourceSpan.clone()));
+      ctx.peekBlockIdAt(0), zc::mv(noUnwind), sourceCall.sourceSpan));
 
   // Block 2: return the user local.
   (void)ctx.beginBlock(scope);
@@ -4130,13 +3959,12 @@ zc::Maybe<RecursiveFunctionProduct> buildDirectCallInitializerReturn(const Lower
       placeUse(proofs, copyMarker,
                MirPlace(userLocal, binding.type, zc::mv(returnProjections), binding.type));
   if (returnOperand == zc::none) return zc::none;
-  ctx.terminateBlock(
-      MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                 ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
+                                                ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -4170,9 +3998,9 @@ zc::Maybe<RecursiveFunctionProduct> buildCallThenLocalArithmetic(
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
-  const MirLocalId callLocalId = ctx.declareLocal(MirLocalKind::UserLocal, callBinding.type, scope,
-                                                  callBinding.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
+  const MirLocalId callLocalId =
+      ctx.declareLocal(MirLocalKind::UserLocal, callBinding.type, scope, callBinding.sourceSpan);
   // The three-binding form declares the constant local at ordinal 2; the
   // two-binding form has no constant, so the result local takes ordinal 2.
   const hir::HirLocalBinding* constantBinding = nullptr;
@@ -4180,10 +4008,10 @@ zc::Maybe<RecursiveFunctionProduct> buildCallThenLocalArithmetic(
   zc::Maybe<MirLocalId> constantLocalId;
   if (constantBinding != nullptr) {
     constantLocalId = ctx.declareLocal(MirLocalKind::UserLocal, constantBinding->type, scope,
-                                       constantBinding->sourceSpan.clone());
+                                       constantBinding->sourceSpan);
   }
   const MirLocalId resultLocalId = ctx.declareLocal(MirLocalKind::UserLocal, arithmeticBinding.type,
-                                                    scope, arithmeticBinding.sourceSpan.clone());
+                                                    scope, arithmeticBinding.sourceSpan);
   // The predicate pinned the HIR ordinals, and this builder declares the same
   // locals in the same order, so a mismatch is a broken invariant, not an
   // unadmitted shape.
@@ -4199,7 +4027,7 @@ zc::Maybe<RecursiveFunctionProduct> buildCallThenLocalArithmetic(
   // Block 1: storage-live the call destination, call the initializer into it,
   // and continue to block 2.
   (void)ctx.beginBlock(scope);
-  ctx.appendStatement(MirStatement::storageLive(callLocalId, callBinding.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(callLocalId, callBinding.sourceSpan));
   zc::Vector<MirOperand> arguments;
   zc::Maybe<MirBlockId> noUnwind;
   zc::Vector<MirProjection> destinationProjections;
@@ -4207,7 +4035,7 @@ zc::Maybe<RecursiveFunctionProduct> buildCallThenLocalArithmetic(
       ZC_ASSERT_NONNULL(callIdentityFor(parts.call, identities)), zc::mv(arguments),
       MirCallEffect::noActivation(),
       MirPlace(callLocalId, callBinding.type, zc::mv(destinationProjections), callBinding.type),
-      ctx.peekBlockIdAt(0), zc::mv(noUnwind), parts.call.sourceSpan.clone()));
+      ctx.peekBlockIdAt(0), zc::mv(noUnwind), parts.call.sourceSpan));
 
   // Block 2: initialize the constant local when the body declares one, compute
   // the arithmetic into the result local, and return it.
@@ -4220,14 +4048,14 @@ zc::Maybe<RecursiveFunctionProduct> buildCallThenLocalArithmetic(
     // branch, so a declared constant binding always carries its literal.
     ZC_IREQUIRE(parts.constant != zc::none,
                 "admitted constant binding must carry its scalar literal");
-    ctx.appendStatement(MirStatement::storageLive(constantId, constantBinding->sourceSpan.clone()));
+    ctx.appendStatement(MirStatement::storageLive(constantId, constantBinding->sourceSpan));
     zc::Vector<MirProjection> constantProjections;
     ZC_IF_SOME(constantValue, parts.constant) {
       ctx.appendStatement(MirStatement::assign(
           MirPlace(constantId, constantBinding->type, zc::mv(constantProjections),
                    constantBinding->type),
           MirRvalue::use(MirOperand::constant(constantBinding->type, constantValue.value.clone())),
-          MirInitializationKind::Initialize, constantValue.sourceSpan.clone()));
+          MirInitializationKind::Initialize, constantValue.sourceSpan));
     }
     precedingLocals.add(constantId);
   }
@@ -4243,26 +4071,25 @@ zc::Maybe<RecursiveFunctionProduct> buildCallThenLocalArithmetic(
                         precedingLocals.asPtr(), arithmeticBindingIndex, sourceBinary.operandType,
                         proofs, copyMarker);
   if (left == zc::none || right == zc::none) return zc::none;
-  ctx.appendStatement(
-      MirStatement::storageLive(resultLocalId, arithmeticBinding.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(resultLocalId, arithmeticBinding.sourceSpan));
   zc::Vector<MirProjection> resultProjections;
   ctx.appendStatement(MirStatement::assign(
       MirPlace(resultLocalId, arithmeticBinding.type, zc::mv(resultProjections),
                arithmeticBinding.type),
       MirRvalue::arithmetic(arithmetic, zc::mv(ZC_ASSERT_NONNULL(left)),
                             zc::mv(ZC_ASSERT_NONNULL(right)), sourceBinary.type),
-      MirInitializationKind::Initialize, sourceBinary.sourceSpan.clone()));
+      MirInitializationKind::Initialize, sourceBinary.sourceSpan));
   zc::Vector<MirProjection> returnProjections;
   auto returnOperand = placeUse(proofs, copyMarker,
                                 MirPlace(resultLocalId, arithmeticBinding.type,
                                          zc::mv(returnProjections), arithmeticBinding.type));
   if (returnOperand == zc::none) return zc::none;
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                parts.returnStatement.sourceSpan.clone()));
+                                                parts.returnStatement.sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -4287,31 +4114,30 @@ zc::Maybe<RecursiveFunctionProduct> buildMethodScalarLocalReturn(
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
-  (void)ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope,
-                         receiver.sourceSpan.clone());
-  const MirLocalId userLocal = ctx.declareLocal(MirLocalKind::UserLocal, sourceLocal.type, scope,
-                                                sourceLocal.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
+  (void)ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope, receiver.sourceSpan);
+  const MirLocalId userLocal =
+      ctx.declareLocal(MirLocalKind::UserLocal, sourceLocal.type, scope, sourceLocal.sourceSpan);
 
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
-  ctx.appendStatement(MirStatement::storageLive(userLocal, sourceLocal.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(userLocal, sourceLocal.sourceSpan));
   zc::Vector<MirProjection> destinationProjections;
   ctx.appendStatement(MirStatement::assign(
       MirPlace(userLocal, sourceLocal.type, zc::mv(destinationProjections), sourceLocal.type),
       MirRvalue::use(MirOperand::constant(sourceLocal.type, initializer.value.clone())),
-      MirInitializationKind::Initialize, initializer.sourceSpan.clone()));
+      MirInitializationKind::Initialize, initializer.sourceSpan));
   zc::Vector<MirProjection> returnProjections;
   auto returnOperand =
       placeUse(proofs, copyMarker,
                MirPlace(userLocal, sourceLocal.type, zc::mv(returnProjections), sourceLocal.type));
   if (returnOperand == zc::none) return zc::none;
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
-  MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
-                                    identity::DefinitionKind::Method, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+  MirFunction function =
+      ctx.finish(declaration.definition, MirFunctionKind::Function,
+                 identity::DefinitionKind::Method, declaration.resultType, declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -4342,9 +4168,9 @@ zc::Maybe<RecursiveFunctionProduct> buildReceiverFieldWriteReturn(
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   const MirLocalId receiverLocal =
-      ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope, receiver.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope, receiver.sourceSpan);
 
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
@@ -4355,7 +4181,7 @@ zc::Maybe<RecursiveFunctionProduct> buildReceiverFieldWriteReturn(
   ctx.appendStatement(MirStatement::assign(
       MirPlace(receiverLocal, receiver.type, zc::mv(writeProjections), projection.type),
       MirRvalue::use(MirOperand::constant(projection.type, writeLiteral.value.clone())),
-      MirInitializationKind::Overwrite, sourceWrite.sourceSpan.clone()));
+      MirInitializationKind::Overwrite, sourceWrite.sourceSpan));
 
   zc::Vector<MirProjection> returnProjections;
   returnProjections.add(MirProjection::dereference(receiver.type, projection.receiverType));
@@ -4367,11 +4193,11 @@ zc::Maybe<RecursiveFunctionProduct> buildReceiverFieldWriteReturn(
   if (returnOperand == zc::none) return zc::none;
 
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
-  MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
-                                    identity::DefinitionKind::Method, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+  MirFunction function =
+      ctx.finish(declaration.definition, MirFunctionKind::Function,
+                 identity::DefinitionKind::Method, declaration.resultType, declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -4408,12 +4234,12 @@ zc::Maybe<RecursiveFunctionProduct> buildReceiverFieldWriteVoidReturn(
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   const MirLocalId receiverLocal =
-      ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope, receiver.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope, receiver.sourceSpan);
   const MirLocalId parameterLocal =
       ctx.declareLocal(MirLocalKind::Parameter, declaration.parameters[0].type, scope,
-                       declaration.parameters[0].sourceSpan.clone());
+                       declaration.parameters[0].sourceSpan);
 
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
@@ -4429,15 +4255,15 @@ zc::Maybe<RecursiveFunctionProduct> buildReceiverFieldWriteVoidReturn(
   ctx.appendStatement(MirStatement::assign(
       MirPlace(receiverLocal, receiver.type, zc::mv(writeProjections), sourceWrite.type),
       MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(parameterOperand))), MirInitializationKind::Overwrite,
-      sourceWrite.sourceSpan.clone()));
+      sourceWrite.sourceSpan));
 
   // The void return has no HirReturnStatement to source a span from; the body
   // block span is the terminator span.
-  ctx.terminateBlock(MirTerminator::returnVoid(block.sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::returnVoid(block.sourceSpan));
 
-  MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
-                                    identity::DefinitionKind::Method, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+  MirFunction function =
+      ctx.finish(declaration.definition, MirFunctionKind::Function,
+                 identity::DefinitionKind::Method, declaration.resultType, declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -4467,17 +4293,17 @@ zc::Maybe<RecursiveFunctionProduct> buildVoidCallThenReceiverCallReturn(
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   const MirLocalId owner =
-      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan);
   const MirLocalId borrowMutable = ctx.declareLocal(
-      MirLocalKind::Temporary, discardedCall.receiverType, scope, setReceiver.sourceSpan.clone());
+      MirLocalKind::Temporary, discardedCall.receiverType, scope, setReceiver.sourceSpan);
   const MirLocalId unitTemp = ctx.declareLocal(MirLocalKind::Temporary, discardedCall.resultType,
-                                               scope, discardedCall.sourceSpan.clone());
+                                               scope, discardedCall.sourceSpan);
   const MirLocalId borrowShared = ctx.declareLocal(
-      MirLocalKind::Temporary, trailingCall.receiverType, scope, getReceiver.sourceSpan.clone());
+      MirLocalKind::Temporary, trailingCall.receiverType, scope, getReceiver.sourceSpan);
   const MirLocalId getResult = ctx.declareLocal(MirLocalKind::Temporary, trailingCall.resultType,
-                                                scope, trailingCall.sourceSpan.clone());
+                                                scope, trailingCall.sourceSpan);
 
   // Block 1: initialize the owner, create the discarded-call borrow, then call
   // the discarded method with the borrow as its receiver argument. A mutable
@@ -4485,7 +4311,7 @@ zc::Maybe<RecursiveFunctionProduct> buildVoidCallThenReceiverCallReturn(
   // argument; a shared zero-argument value call leaves the borrow unactivated
   // and passes no arguments, with the result discarded into a dead temporary.
   (void)ctx.beginBlock(scope);
-  ctx.appendStatement(MirStatement::storageLive(owner, binding.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(owner, binding.sourceSpan));
   zc::Vector<MirNominalAggregateElement> elements;
   for (const auto& element : aggregate.elements) {
     elements.add(MirNominalAggregateElement{
@@ -4495,8 +4321,8 @@ zc::Maybe<RecursiveFunctionProduct> buildVoidCallThenReceiverCallReturn(
   ctx.appendStatement(MirStatement::assign(
       MirPlace(owner, binding.type, zc::mv(ownerProjections), binding.type),
       MirRvalue::nominalAggregate(aggregate.definition, aggregate.type, zc::mv(elements)),
-      MirInitializationKind::Initialize, aggregate.sourceSpan.clone()));
-  ctx.appendStatement(MirStatement::storageLive(borrowMutable, setReceiver.sourceSpan.clone()));
+      MirInitializationKind::Initialize, aggregate.sourceSpan));
+  ctx.appendStatement(MirStatement::storageLive(borrowMutable, setReceiver.sourceSpan));
   zc::Vector<MirProjection> borrowMutableDest;
   zc::Vector<MirProjection> borrowMutableSource;
   ctx.appendStatement(MirStatement::borrowCreation(
@@ -4504,8 +4330,8 @@ zc::Maybe<RecursiveFunctionProduct> buildVoidCallThenReceiverCallReturn(
                discardedCall.receiverType),
       sharedDevirt ? MirBorrowKind::Shared : MirBorrowKind::Mutable,
       MirPlace(owner, binding.type, zc::mv(borrowMutableSource), binding.type),
-      setReceiver.sourceSpan.clone()));
-  ctx.appendStatement(MirStatement::storageLive(unitTemp, discardedCall.sourceSpan.clone()));
+      setReceiver.sourceSpan));
+  ctx.appendStatement(MirStatement::storageLive(unitTemp, discardedCall.sourceSpan));
   zc::Vector<MirProjection> receiverArgumentProjections;
   auto receiverArgument =
       placeUse(proofs, copyMarker,
@@ -4521,17 +4347,17 @@ zc::Maybe<RecursiveFunctionProduct> buildVoidCallThenReceiverCallReturn(
   }
   zc::Maybe<MirBlockId> noUnwindSet;
   zc::Vector<MirProjection> unitDestProjections;
-  ctx.terminateBlock(MirTerminator::call(
-      MirCallableIdentity::source(discardedCall.callee), zc::mv(setArguments),
-      sharedDevirt ? MirCallEffect::noActivation()
-                   : MirCallEffect::activateMutableReceiver(borrowMutable),
-      MirPlace(unitTemp, discardedCall.resultType, zc::mv(unitDestProjections),
-               discardedCall.resultType),
-      ctx.peekBlockIdAt(0), zc::mv(noUnwindSet), discardedCall.sourceSpan.clone()));
+  ctx.terminateBlock(
+      MirTerminator::call(MirCallableIdentity::source(discardedCall.callee), zc::mv(setArguments),
+                          sharedDevirt ? MirCallEffect::noActivation()
+                                       : MirCallEffect::activateMutableReceiver(borrowMutable),
+                          MirPlace(unitTemp, discardedCall.resultType, zc::mv(unitDestProjections),
+                                   discardedCall.resultType),
+                          ctx.peekBlockIdAt(0), zc::mv(noUnwindSet), discardedCall.sourceSpan));
 
   // Block 2: a distinct shared borrow of the same owner, then the getter call.
   (void)ctx.beginBlock(scope);
-  ctx.appendStatement(MirStatement::storageLive(borrowShared, getReceiver.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(borrowShared, getReceiver.sourceSpan));
   zc::Vector<MirProjection> borrowSharedDest;
   zc::Vector<MirProjection> borrowSharedSource;
   ctx.appendStatement(MirStatement::borrowCreation(
@@ -4539,8 +4365,8 @@ zc::Maybe<RecursiveFunctionProduct> buildVoidCallThenReceiverCallReturn(
                trailingCall.receiverType),
       MirBorrowKind::Shared,
       MirPlace(owner, binding.type, zc::mv(borrowSharedSource), binding.type),
-      getReceiver.sourceSpan.clone()));
-  ctx.appendStatement(MirStatement::storageLive(getResult, trailingCall.sourceSpan.clone()));
+      getReceiver.sourceSpan));
+  ctx.appendStatement(MirStatement::storageLive(getResult, trailingCall.sourceSpan));
   zc::Vector<MirProjection> getReceiverArgumentProjections;
   auto getReceiverArgument =
       placeUse(proofs, copyMarker,
@@ -4551,12 +4377,12 @@ zc::Maybe<RecursiveFunctionProduct> buildVoidCallThenReceiverCallReturn(
   getArguments.add(zc::mv(ZC_ASSERT_NONNULL(getReceiverArgument)));
   zc::Maybe<MirBlockId> noUnwindGet;
   zc::Vector<MirProjection> getResultProjections;
-  ctx.terminateBlock(MirTerminator::call(
-      MirCallableIdentity::source(trailingCall.callee), zc::mv(getArguments),
-      MirCallEffect::noActivation(),
-      MirPlace(getResult, trailingCall.resultType, zc::mv(getResultProjections),
-               trailingCall.resultType),
-      ctx.peekBlockIdAt(0), zc::mv(noUnwindGet), trailingCall.sourceSpan.clone()));
+  ctx.terminateBlock(
+      MirTerminator::call(MirCallableIdentity::source(trailingCall.callee), zc::mv(getArguments),
+                          MirCallEffect::noActivation(),
+                          MirPlace(getResult, trailingCall.resultType, zc::mv(getResultProjections),
+                                   trailingCall.resultType),
+                          ctx.peekBlockIdAt(0), zc::mv(noUnwindGet), trailingCall.sourceSpan));
 
   // Block 3: return the getter result.
   (void)ctx.beginBlock(scope);
@@ -4566,11 +4392,11 @@ zc::Maybe<RecursiveFunctionProduct> buildVoidCallThenReceiverCallReturn(
                                          zc::mv(returnProjections), trailingCall.resultType));
   if (returnOperand == zc::none) return zc::none;
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -4612,8 +4438,8 @@ zc::Maybe<RecursiveFunctionProduct> buildMethodConditionalReturn(
     return zc::none;
   }
   // Each arm is a scalar literal in this slice.
-  auto thenLiteral = expressionFor(hirModule, conditional.thenReturnValue);
-  auto elseLiteral = expressionFor(hirModule, conditional.elseReturnValue);
+  auto thenLiteral = hirModule.expressions(conditional.thenReturnValue);
+  auto elseLiteral = hirModule.expressions(conditional.elseReturnValue);
   if (thenLiteral == zc::none || elseLiteral == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(thenLiteral).type != declaration.resultType ||
       ZC_ASSERT_NONNULL(elseLiteral).type != declaration.resultType) {
@@ -4621,15 +4447,14 @@ zc::Maybe<RecursiveFunctionProduct> buildMethodConditionalReturn(
   }
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
-  (void)ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope,
-                         receiver.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
+  (void)ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope, receiver.sourceSpan);
   for (size_t i = 0; i < declaration.parameters.size(); ++i) {
     ctx.declareLocal(MirLocalKind::Parameter, declaration.parameters[i].type, scope,
-                     declaration.parameters[i].sourceSpan.clone());
+                     declaration.parameters[i].sourceSpan);
   }
   const MirLocalId resultLocal = ctx.declareLocal(
-      MirLocalKind::FunctionResult, declaration.resultType, scope, sourceReturn.sourceSpan.clone());
+      MirLocalKind::FunctionResult, declaration.resultType, scope, sourceReturn.sourceSpan);
   if (resultLocal.ordinal() != static_cast<uint32_t>(declaration.parameters.size() + 2)) {
     return zc::none;
   }
@@ -4652,7 +4477,7 @@ zc::Maybe<RecursiveFunctionProduct> buildMethodConditionalReturn(
   // Block 1: StorageLive(result); SwitchInt(bool) { true -> 2, false -> 3 },
   // default 3.
   (void)ctx.beginBlock(scope);
-  ctx.appendStatement(MirStatement::storageLive(resultLocal, sourceReturn.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(resultLocal, sourceReturn.sourceSpan));
   const MirBlockId thenBlock = ctx.peekBlockIdAt(0);
   const MirBlockId elseBlock = ctx.peekBlockIdAt(1);
   const MirBlockId joinBlock = ctx.peekBlockIdAt(2);
@@ -4660,7 +4485,7 @@ zc::Maybe<RecursiveFunctionProduct> buildMethodConditionalReturn(
   arms.add(MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true), thenBlock});
   arms.add(MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(false), elseBlock});
   ctx.terminateBlock(MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(discriminant)), zc::mv(arms),
-                                              elseBlock, conditional.sourceSpan.clone()));
+                                              elseBlock, conditional.sourceSpan));
   // Blocks 2 and 3: Initialize Assign of the arm constant then Goto block 4.
   const auto armBlock = [&](const hir::HirScalarLiteralExpression& literal) {
     (void)ctx.beginBlock(scope);
@@ -4668,19 +4493,19 @@ zc::Maybe<RecursiveFunctionProduct> buildMethodConditionalReturn(
     ctx.appendStatement(MirStatement::assign(
         MirPlace(resultLocal, declaration.resultType, zc::mv(projections), declaration.resultType),
         MirRvalue::use(MirOperand::constant(literal.type, literal.value.clone())),
-        MirInitializationKind::Initialize, literal.sourceSpan.clone()));
-    ctx.terminateBlock(MirTerminator::gotoTarget(joinBlock, literal.sourceSpan.clone()));
+        MirInitializationKind::Initialize, literal.sourceSpan));
+    ctx.terminateBlock(MirTerminator::gotoTarget(joinBlock, literal.sourceSpan));
   };
   armBlock(ZC_ASSERT_NONNULL(thenLiteral));
   armBlock(ZC_ASSERT_NONNULL(elseLiteral));
   // Block 4: empty join returning the result.
   (void)ctx.beginBlock(scope);
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
-  MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
-                                    identity::DefinitionKind::Method, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+  MirFunction function =
+      ctx.finish(declaration.definition, MirFunctionKind::Function,
+                 identity::DefinitionKind::Method, declaration.resultType, declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -4710,17 +4535,17 @@ zc::Maybe<RecursiveFunctionProduct> buildReceiverSelfCallReturn(
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   const MirLocalId receiverLocal =
-      ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope, receiver.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope, receiver.sourceSpan);
   const MirLocalId resultLocal =
-      ctx.declareLocal(MirLocalKind::Temporary, call.resultType, scope, call.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::Temporary, call.resultType, scope, call.sourceSpan);
 
   // Block 1: storage-live the result, then call forwarding the receiver
   // parameter directly as the sole receiver argument.
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
-  ctx.appendStatement(MirStatement::storageLive(resultLocal, call.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(resultLocal, call.sourceSpan));
   zc::Vector<MirProjection> receiverProjections;
   auto receiverArgument =
       placeUse(proofs, copyMarker,
@@ -4733,7 +4558,7 @@ zc::Maybe<RecursiveFunctionProduct> buildReceiverSelfCallReturn(
   auto callTerminator = MirTerminator::call(
       MirCallableIdentity::source(call.callee), zc::mv(arguments), MirCallEffect::noActivation(),
       MirPlace(resultLocal, call.resultType, zc::mv(resultProjections), call.resultType),
-      ctx.peekBlockIdAt(0), zc::mv(noUnwind), call.sourceSpan.clone());
+      ctx.peekBlockIdAt(0), zc::mv(noUnwind), call.sourceSpan);
   ctx.terminateBlock(zc::mv(callTerminator));
 
   // Block 2: return the result temporary.
@@ -4744,11 +4569,11 @@ zc::Maybe<RecursiveFunctionProduct> buildReceiverSelfCallReturn(
                MirPlace(resultLocal, call.resultType, zc::mv(returnProjections), call.resultType));
   if (returnOperand == zc::none) return zc::none;
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
-  MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
-                                    identity::DefinitionKind::Method, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+  MirFunction function =
+      ctx.finish(declaration.definition, MirFunctionKind::Function,
+                 identity::DefinitionKind::Method, declaration.resultType, declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -4771,7 +4596,7 @@ zc::Maybe<RecursiveFunctionProduct> buildParameterReceiverCallReturn(
   if (call.arguments.size() != 0 || call.resultType != declaration.resultType) { return zc::none; }
 
   // The receiver must be a parameter reference.
-  auto paramRef = parameterReferenceFor(hirModule, call.receiver);
+  auto paramRef = hirModule.parameterReferences(call.receiver);
   if (paramRef == zc::none) { return zc::none; }
   const auto& reference = ZC_ASSERT_NONNULL(paramRef);
 
@@ -4792,24 +4617,24 @@ zc::Maybe<RecursiveFunctionProduct> buildParameterReceiverCallReturn(
   if (definition == zc::none) { return zc::none; }
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
 
   // Declare parameter locals.
   for (size_t i = 0; i < declaration.parameters.size(); ++i) {
     ctx.declareLocal(MirLocalKind::Parameter, declaration.parameters[i].type, scope,
-                     declaration.parameters[i].sourceSpan.clone());
+                     declaration.parameters[i].sourceSpan);
   }
 
   auto receiverLocalMaybe = MirLocalId::fromOrdinal(static_cast<uint32_t>(receiverIndex + 1));
   if (receiverLocalMaybe == zc::none) { return zc::none; }
   const MirLocalId receiverLocal = ZC_ASSERT_NONNULL(receiverLocalMaybe);
   const MirLocalId resultLocal =
-      ctx.declareLocal(MirLocalKind::Temporary, call.resultType, scope, call.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::Temporary, call.resultType, scope, call.sourceSpan);
 
   // Block 1: storage-live the result, then indirect-call through the vtable.
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
-  ctx.appendStatement(MirStatement::storageLive(resultLocal, call.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(resultLocal, call.sourceSpan));
 
   zc::Vector<MirProjection> receiverProjections;
   auto receiverOperand = placeUse(
@@ -4824,7 +4649,7 @@ zc::Maybe<RecursiveFunctionProduct> buildParameterReceiverCallReturn(
       ZC_ASSERT_NONNULL(call.interface), call.callee, zc::mv(ZC_ASSERT_NONNULL(receiverOperand)),
       zc::mv(arguments), MirCallEffect::noActivation(),
       MirPlace(resultLocal, call.resultType, zc::mv(resultProjections), call.resultType),
-      ctx.peekBlockIdAt(0), zc::mv(noUnwind), call.sourceSpan.clone());
+      ctx.peekBlockIdAt(0), zc::mv(noUnwind), call.sourceSpan);
   ctx.terminateBlock(zc::mv(callTerminator));
 
   // Block 2: return the result temporary.
@@ -4835,11 +4660,11 @@ zc::Maybe<RecursiveFunctionProduct> buildParameterReceiverCallReturn(
                MirPlace(resultLocal, call.resultType, zc::mv(returnProjections), call.resultType));
   if (returnOperand == zc::none) { return zc::none; }
   ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                                sourceReturn.sourceSpan.clone()));
+                                                sourceReturn.sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -4867,12 +4692,12 @@ zc::Maybe<RecursiveFunctionProduct> buildLeadingLocalConditionalReturn(
 
   auto definition = identities.definition(declaration.definition);
   if (definition == zc::none) return zc::none;
-  auto sourceReturn = returnFor(hirModule, block.statements[bindingCount]);
+  auto sourceReturn = hirModule.returns(block.statements[bindingCount]);
   if (sourceReturn == zc::none) return zc::none;
 
   zc::Vector<const hir::HirLocalBinding*> bindings;
   for (size_t i = 0; i < bindingCount; ++i) {
-    auto sourceLocal = localFor(hirModule, block.statements[i]);
+    auto sourceLocal = hirModule.locals(block.statements[i]);
     if (sourceLocal == zc::none) return zc::none;
     const auto& binding = ZC_ASSERT_NONNULL(sourceLocal);
     if (binding.local.ordinal() != static_cast<uint32_t>(i + 1) ||
@@ -4883,7 +4708,7 @@ zc::Maybe<RecursiveFunctionProduct> buildLeadingLocalConditionalReturn(
   }
 
   const hir::HirNodeId conditionalNode = ZC_ASSERT_NONNULL(sourceReturn).value;
-  auto conditional = conditionalFor(hirModule, conditionalNode);
+  auto conditional = hirModule.conditionals(conditionalNode);
   if (conditional == zc::none) return zc::none;
   const auto& conditionalValue = ZC_ASSERT_NONNULL(conditional);
   if (conditionalValue.type != declaration.resultType ||
@@ -4893,9 +4718,9 @@ zc::Maybe<RecursiveFunctionProduct> buildLeadingLocalConditionalReturn(
   // The condition is either a primitive binary (comparison/logical) or a bare
   // bool local/parameter reference. A bare reference has no comparison node;
   // the condition temp receives a copy of the bool value directly.
-  auto equality = primitiveBinaryFor(hirModule, conditionalValue.condition);
-  auto conditionLocalRef = localReferenceFor(hirModule, conditionalValue.condition);
-  auto conditionParamRef = parameterReferenceFor(hirModule, conditionalValue.condition);
+  auto equality = hirModule.primitiveBinaryOperations(conditionalValue.condition);
+  auto conditionLocalRef = hirModule.localReferences(conditionalValue.condition);
+  auto conditionParamRef = hirModule.parameterReferences(conditionalValue.condition);
   const bool isBareCondition = equality == zc::none;
   if (isBareCondition && conditionLocalRef == zc::none && conditionParamRef == zc::none) {
     return zc::none;
@@ -4912,7 +4737,7 @@ zc::Maybe<RecursiveFunctionProduct> buildLeadingLocalConditionalReturn(
     if (conditionLocalRef != zc::none) return ZC_ASSERT_NONNULL(conditionLocalRef).type;
     return ZC_ASSERT_NONNULL(conditionParamRef).type;
   };
-  auto conditionSpan = [&]() -> const identity::SourceSpan& {
+  auto conditionSpan = [&]() -> const ir::CompactSpan& {
     if (!isBareCondition) return ZC_ASSERT_NONNULL(equality).sourceSpan;
     if (conditionLocalRef != zc::none) return ZC_ASSERT_NONNULL(conditionLocalRef).sourceSpan;
     return ZC_ASSERT_NONNULL(conditionParamRef).sourceSpan;
@@ -4931,33 +4756,33 @@ zc::Maybe<RecursiveFunctionProduct> buildLeadingLocalConditionalReturn(
     const hir::HirParameterFieldProjectionExpression* parameterFieldProjection = nullptr;
   };
   auto resolveArm = [&](hir::HirNodeId armNode) -> zc::Maybe<ArmValue> {
-    if (auto literal = expressionFor(hirModule, armNode); literal != zc::none) {
+    if (auto literal = hirModule.expressions(armNode); literal != zc::none) {
       const auto& value = ZC_ASSERT_NONNULL(literal);
       if (value.type != declaration.resultType) return zc::none;
       return ArmValue{ArmValue::Kind::Literal, &value, nullptr, nullptr, nullptr, nullptr};
     }
-    if (auto parameter = parameterReferenceFor(hirModule, armNode); parameter != zc::none) {
+    if (auto parameter = hirModule.parameterReferences(armNode); parameter != zc::none) {
       const auto& value = ZC_ASSERT_NONNULL(parameter);
       if (value.type != declaration.resultType || value.category != hir::HirValueCategory::Place) {
         return zc::none;
       }
       return ArmValue{ArmValue::Kind::Parameter, nullptr, &value, nullptr, nullptr, nullptr};
     }
-    if (auto local = localReferenceFor(hirModule, armNode); local != zc::none) {
+    if (auto local = hirModule.localReferences(armNode); local != zc::none) {
       const auto& value = ZC_ASSERT_NONNULL(local);
       if (value.type != declaration.resultType || value.category != hir::HirValueCategory::Place) {
         return zc::none;
       }
       return ArmValue{ArmValue::Kind::Local, nullptr, nullptr, &value, nullptr, nullptr};
     }
-    if (auto binary = primitiveBinaryFor(hirModule, armNode); binary != zc::none) {
+    if (auto binary = hirModule.primitiveBinaryOperations(armNode); binary != zc::none) {
       const auto& value = ZC_ASSERT_NONNULL(binary);
       if (value.type != declaration.resultType || value.category != hir::HirValueCategory::Value) {
         return zc::none;
       }
       return ArmValue{ArmValue::Kind::Binary, nullptr, nullptr, nullptr, &value, nullptr};
     }
-    if (auto projection = parameterFieldProjectionFor(hirModule, armNode); projection != zc::none) {
+    if (auto projection = hirModule.parameterFieldProjections(armNode); projection != zc::none) {
       const auto& value = ZC_ASSERT_NONNULL(projection);
       if (value.type != declaration.resultType || value.category != hir::HirValueCategory::Place) {
         return zc::none;
@@ -4972,26 +4797,26 @@ zc::Maybe<RecursiveFunctionProduct> buildLeadingLocalConditionalReturn(
   if (thenArm == zc::none || elseArm == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   zc::Vector<MirLocalId> parameterLocals;
   for (size_t p = 0; p < declaration.parameters.size(); ++p) {
     parameterLocals.add(ctx.declareLocal(MirLocalKind::Parameter, declaration.parameters[p].type,
-                                         scope, declaration.parameters[p].sourceSpan.clone()));
+                                         scope, declaration.parameters[p].sourceSpan));
   }
   zc::Vector<MirLocalId> userLocals;
   for (size_t i = 0; i < bindingCount; ++i) {
     userLocals.add(ctx.declareLocal(MirLocalKind::UserLocal, bindings[i]->type, scope,
-                                    bindings[i]->sourceSpan.clone()));
+                                    bindings[i]->sourceSpan));
   }
   const MirLocalId resultLocal =
       ctx.declareLocal(MirLocalKind::FunctionResult, declaration.resultType, scope,
-                       ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone());
+                       ZC_ASSERT_NONNULL(sourceReturn).sourceSpan);
   if (resultLocal.ordinal() !=
       static_cast<uint32_t>(declaration.parameters.size() + bindingCount + 1)) {
     return zc::none;
   }
   const MirLocalId conditionTemp =
-      ctx.declareLocal(MirLocalKind::Temporary, conditionType(), scope, conditionSpan().clone());
+      ctx.declareLocal(MirLocalKind::Temporary, conditionType(), scope, conditionSpan());
   if (conditionTemp.ordinal() !=
       static_cast<uint32_t>(declaration.parameters.size() + bindingCount + 2)) {
     return zc::none;
@@ -5005,17 +4830,17 @@ zc::Maybe<RecursiveFunctionProduct> buildLeadingLocalConditionalReturn(
     const auto& binding = *bindings[i];
     hir::HirNodeId initializerNode;
     ZC_IF_SOME(initializer, binding.initializer) { initializerNode = initializer; }
-    auto literal = expressionFor(hirModule, initializerNode);
-    auto localReference = localReferenceFor(hirModule, initializerNode);
-    auto parameterReference = parameterReferenceFor(hirModule, initializerNode);
-    if (aggregateFor(hirModule, initializerNode) != zc::none) { return zc::none; }
-    if (auto binary = primitiveBinaryFor(hirModule, initializerNode); binary != zc::none) {
+    auto literal = hirModule.expressions(initializerNode);
+    auto localReference = hirModule.localReferences(initializerNode);
+    auto parameterReference = hirModule.parameterReferences(initializerNode);
+    if (hirModule.aggregates(initializerNode) != zc::none) { return zc::none; }
+    if (auto binary = hirModule.primitiveBinaryOperations(initializerNode); binary != zc::none) {
       const auto& value = ZC_ASSERT_NONNULL(binary);
       if (value.category != hir::HirValueCategory::Value || value.type != binding.type) {
         return zc::none;
       }
-      if (primitiveBinaryFor(hirModule, value.left) != zc::none ||
-          primitiveBinaryFor(hirModule, value.right) != zc::none) {
+      if (hirModule.primitiveBinaryOperations(value.left) != zc::none ||
+          hirModule.primitiveBinaryOperations(value.right) != zc::none) {
         return zc::none;
       }
       auto arithmetic = arithmeticOperatorFor(value.operation);
@@ -5026,26 +4851,26 @@ zc::Maybe<RecursiveFunctionProduct> buildLeadingLocalConditionalReturn(
       auto right = binaryLeafOperand(hirModule, declaration, value.right, parameterLocals,
                                      userLocals.asPtr(), i, value.operandType, proofs, copyMarker);
       if (left == zc::none || right == zc::none) return zc::none;
-      ctx.appendStatement(MirStatement::storageLive(userLocals[i], binding.sourceSpan.clone()));
+      ctx.appendStatement(MirStatement::storageLive(userLocals[i], binding.sourceSpan));
       zc::Vector<MirProjection> destinationProjections;
       ctx.appendStatement(MirStatement::assign(
           MirPlace(userLocals[i], binding.type, zc::mv(destinationProjections), binding.type),
           MirRvalue::arithmetic(ZC_ASSERT_NONNULL(arithmetic), zc::mv(ZC_ASSERT_NONNULL(left)),
                                 zc::mv(ZC_ASSERT_NONNULL(right)), value.type),
-          MirInitializationKind::Initialize, value.sourceSpan.clone()));
+          MirInitializationKind::Initialize, value.sourceSpan));
       continue;
     }
     const int present = (literal != zc::none ? 1 : 0) + (localReference != zc::none ? 1 : 0) +
                         (parameterReference != zc::none ? 1 : 0);
     if (present != 1) return zc::none;
     zc::Maybe<MirRvalue> rvalue;
-    identity::SourceSpan assignSpan = binding.sourceSpan.clone();
+    ir::CompactSpan assignSpan = binding.sourceSpan;
     ZC_IF_SOME(value, literal) {
       if (value.type != binding.type || value.category != hir::HirValueCategory::Value) {
         return zc::none;
       }
       rvalue = MirRvalue::use(MirOperand::constant(binding.type, value.value.clone()));
-      assignSpan = value.sourceSpan.clone();
+      assignSpan = value.sourceSpan;
     }
     ZC_IF_SOME(value, localReference) {
       if (value.type != binding.type || value.category != hir::HirValueCategory::Place ||
@@ -5058,7 +4883,7 @@ zc::Maybe<RecursiveFunctionProduct> buildLeadingLocalConditionalReturn(
                                        zc::mv(projections), binding.type));
       if (operand == zc::none) return zc::none;
       rvalue = MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(operand)));
-      assignSpan = value.sourceSpan.clone();
+      assignSpan = value.sourceSpan;
     }
     ZC_IF_SOME(value, parameterReference) {
       auto parameterIndex = parameterIndexFor(declaration, value.parameter);
@@ -5072,10 +4897,10 @@ zc::Maybe<RecursiveFunctionProduct> buildLeadingLocalConditionalReturn(
                                        binding.type, zc::mv(projections), binding.type));
       if (operand == zc::none) return zc::none;
       rvalue = MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(operand)));
-      assignSpan = value.sourceSpan.clone();
+      assignSpan = value.sourceSpan;
     }
     if (rvalue == zc::none) return zc::none;
-    ctx.appendStatement(MirStatement::storageLive(userLocals[i], binding.sourceSpan.clone()));
+    ctx.appendStatement(MirStatement::storageLive(userLocals[i], binding.sourceSpan));
     zc::Vector<MirProjection> destinationProjections;
     ctx.appendStatement(MirStatement::assign(
         MirPlace(userLocals[i], binding.type, zc::mv(destinationProjections), binding.type),
@@ -5131,13 +4956,13 @@ zc::Maybe<RecursiveFunctionProduct> buildLeadingLocalConditionalReturn(
   }
 
   ctx.appendStatement(
-      MirStatement::storageLive(resultLocal, ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
-  ctx.appendStatement(MirStatement::storageLive(conditionTemp, conditionSpan().clone()));
+      MirStatement::storageLive(resultLocal, ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
+  ctx.appendStatement(MirStatement::storageLive(conditionTemp, conditionSpan()));
   zc::Vector<MirProjection> tempProjections;
   ctx.appendStatement(MirStatement::assign(
       MirPlace(conditionTemp, conditionType(), zc::mv(tempProjections), conditionType()),
       zc::mv(ZC_ASSERT_NONNULL(conditionRvalue)), MirInitializationKind::Initialize,
-      conditionSpan().clone()));
+      conditionSpan()));
   zc::Vector<MirProjection> discriminantProjections;
   auto discriminant = placeUse(
       proofs, copyMarker,
@@ -5150,7 +4975,7 @@ zc::Maybe<RecursiveFunctionProduct> buildLeadingLocalConditionalReturn(
   arms.add(MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true), thenBlock});
   arms.add(MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(false), elseBlock});
   ctx.terminateBlock(MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(discriminant)), zc::mv(arms),
-                                              elseBlock, conditionalValue.sourceSpan.clone()));
+                                              elseBlock, conditionalValue.sourceSpan));
   // Resolve one arm to its MIR rvalue and source span. A literal arm lowers to
   // a constant use; a parameter arm lowers to a place-use of the parameter
   // local; a local arm lowers to a place-use of the leading user local; a
@@ -5225,7 +5050,7 @@ zc::Maybe<RecursiveFunctionProduct> buildLeadingLocalConditionalReturn(
     }
     return zc::none;
   };
-  auto armSpan = [](const ArmValue& arm) -> const identity::SourceSpan& {
+  auto armSpan = [](const ArmValue& arm) -> const ir::CompactSpan& {
     switch (arm.kind) {
       case ArmValue::Kind::Literal:
         return ZC_ASSERT_NONNULL(arm.literal).sourceSpan;
@@ -5243,13 +5068,13 @@ zc::Maybe<RecursiveFunctionProduct> buildLeadingLocalConditionalReturn(
   auto thenRvalue = armRvalue(ZC_ASSERT_NONNULL(thenArm));
   auto elseRvalue = armRvalue(ZC_ASSERT_NONNULL(elseArm));
   if (thenRvalue == zc::none || elseRvalue == zc::none) return zc::none;
-  const auto armBlock = [&](MirRvalue rvalue, const identity::SourceSpan& span) {
+  const auto armBlock = [&](MirRvalue rvalue, const ir::CompactSpan& span) {
     (void)ctx.beginBlock(scope);
     zc::Vector<MirProjection> projections;
     ctx.appendStatement(MirStatement::assign(
         MirPlace(resultLocal, declaration.resultType, zc::mv(projections), declaration.resultType),
-        zc::mv(rvalue), MirInitializationKind::Initialize, span.clone()));
-    ctx.terminateBlock(MirTerminator::gotoTarget(joinBlock, span.clone()));
+        zc::mv(rvalue), MirInitializationKind::Initialize, span));
+    ctx.terminateBlock(MirTerminator::gotoTarget(joinBlock, span));
   };
   armBlock(zc::mv(ZC_ASSERT_NONNULL(thenRvalue)), armSpan(ZC_ASSERT_NONNULL(thenArm)));
   armBlock(zc::mv(ZC_ASSERT_NONNULL(elseRvalue)), armSpan(ZC_ASSERT_NONNULL(elseArm)));
@@ -5259,13 +5084,12 @@ zc::Maybe<RecursiveFunctionProduct> buildLeadingLocalConditionalReturn(
                                 MirPlace(resultLocal, declaration.resultType,
                                          zc::mv(returnProjections), declaration.resultType));
   if (returnOperand == zc::none) return zc::none;
-  ctx.terminateBlock(
-      MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                 ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
+                                                ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -5290,7 +5114,7 @@ zc::Maybe<RecursiveFunctionProduct> buildChainedConditionalReturn(const Lowering
 
   auto definition = identities.definition(declaration.definition);
   if (definition == zc::none) return zc::none;
-  auto sourceReturn = returnFor(hirModule, block.statements[0]);
+  auto sourceReturn = hirModule.returns(block.statements[0]);
   if (sourceReturn == zc::none) return zc::none;
 
   // Walk the nested conditional chain to extract N entries (equality + then
@@ -5306,11 +5130,11 @@ zc::Maybe<RecursiveFunctionProduct> buildChainedConditionalReturn(const Lowering
     ChainedValue thenValue;
   };
   const auto resolveValue = [&](hir::HirNodeId node) -> zc::Maybe<ChainedValue> {
-    if (auto expression = expressionFor(hirModule, node); expression != zc::none) {
+    if (auto expression = hirModule.expressions(node); expression != zc::none) {
       if (ZC_ASSERT_NONNULL(expression).type != declaration.resultType) return zc::none;
       return ChainedValue{&ZC_ASSERT_NONNULL(expression), nullptr};
     }
-    if (auto projection = parameterFieldProjectionFor(hirModule, node); projection != zc::none) {
+    if (auto projection = hirModule.parameterFieldProjections(node); projection != zc::none) {
       if (ZC_ASSERT_NONNULL(projection).type != declaration.resultType ||
           ZC_ASSERT_NONNULL(projection).fieldIndex == 0) {
         return zc::none;
@@ -5323,14 +5147,14 @@ zc::Maybe<RecursiveFunctionProduct> buildChainedConditionalReturn(const Lowering
   zc::Maybe<ChainedValue> elseValue;
   hir::HirNodeId currentNode = ZC_ASSERT_NONNULL(sourceReturn).value;
   while (true) {
-    auto conditional = conditionalFor(hirModule, currentNode);
+    auto conditional = hirModule.conditionals(currentNode);
     if (conditional == zc::none) return zc::none;
     const auto& conditionalValue = ZC_ASSERT_NONNULL(conditional);
     if (conditionalValue.type != declaration.resultType ||
         conditionalValue.category != hir::HirValueCategory::Value) {
       return zc::none;
     }
-    auto equality = primitiveBinaryFor(hirModule, conditionalValue.condition);
+    auto equality = hirModule.primitiveBinaryOperations(conditionalValue.condition);
     if (equality == zc::none) return zc::none;
     const auto& comparisonValue = ZC_ASSERT_NONNULL(equality);
     auto comparison = comparisonOperatorFor(comparisonValue.operation);
@@ -5353,29 +5177,29 @@ zc::Maybe<RecursiveFunctionProduct> buildChainedConditionalReturn(const Lowering
 
   const size_t armCount = entries.size();
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   zc::Vector<MirLocalId> parameterLocals;
   for (size_t p = 0; p < declaration.parameters.size(); ++p) {
     parameterLocals.add(ctx.declareLocal(MirLocalKind::Parameter, declaration.parameters[p].type,
-                                         scope, declaration.parameters[p].sourceSpan.clone()));
+                                         scope, declaration.parameters[p].sourceSpan));
   }
   const MirLocalId resultLocal =
       ctx.declareLocal(MirLocalKind::FunctionResult, declaration.resultType, scope,
-                       ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone());
+                       ZC_ASSERT_NONNULL(sourceReturn).sourceSpan);
   if (resultLocal.ordinal() != static_cast<uint32_t>(declaration.parameters.size() + 1)) {
     return zc::none;
   }
   zc::Vector<MirLocalId> conditionTemps;
   for (size_t i = 0; i < armCount; ++i) {
     conditionTemps.add(ctx.declareLocal(MirLocalKind::Temporary, entries[i].equality->type, scope,
-                                        entries[i].equality->sourceSpan.clone()));
+                                        entries[i].equality->sourceSpan));
     if (conditionTemps[i].ordinal() !=
         static_cast<uint32_t>(declaration.parameters.size() + 2 + i)) {
       return zc::none;
     }
   }
 
-  const auto armValueSpan = [&](const ChainedValue& value) -> const identity::SourceSpan& {
+  const auto armValueSpan = [&](const ChainedValue& value) -> const ir::CompactSpan& {
     return value.literal != nullptr ? value.literal->sourceSpan : value.projection->sourceSpan;
   };
   // A literal arm initializes the result from a constant; a destructure arm
@@ -5413,15 +5237,15 @@ zc::Maybe<RecursiveFunctionProduct> buildChainedConditionalReturn(const Lowering
     // Block 2k+1: entry k.
     (void)ctx.beginBlock(scope);
     if (k == 0) {
-      ctx.appendStatement(MirStatement::storageLive(
-          resultLocal, ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+      ctx.appendStatement(
+          MirStatement::storageLive(resultLocal, ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
       // StorageLive every condition temp in the entry block so that all temps
       // are live on every CFG path. Without this, a temp declared in a later
       // entry block is dead on paths that branch to the join before reaching
       // that block, producing an invalid join state (dead but may-be-initialized).
       for (size_t t = 0; t < armCount; ++t) {
         ctx.appendStatement(
-            MirStatement::storageLive(conditionTemps[t], entries[t].equality->sourceSpan.clone()));
+            MirStatement::storageLive(conditionTemps[t], entries[t].equality->sourceSpan));
       }
     }
 
@@ -5439,7 +5263,7 @@ zc::Maybe<RecursiveFunctionProduct> buildChainedConditionalReturn(const Lowering
                  entry.equality->type),
         MirRvalue::comparison(MirComparisonOperator::Eq, zc::mv(ZC_ASSERT_NONNULL(leftOperand)),
                               zc::mv(ZC_ASSERT_NONNULL(rightOperand)), entry.equality->type),
-        MirInitializationKind::Initialize, entry.equality->sourceSpan.clone()));
+        MirInitializationKind::Initialize, entry.equality->sourceSpan));
 
     zc::Vector<MirProjection> discriminantProjections;
     auto discriminant = placeUse(proofs, copyMarker,
@@ -5457,7 +5281,7 @@ zc::Maybe<RecursiveFunctionProduct> buildChainedConditionalReturn(const Lowering
                              blockId(elseBlockOrdinal)});
     ctx.terminateBlock(MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(discriminant)),
                                                 zc::mv(arms), blockId(elseBlockOrdinal),
-                                                entry.equality->sourceSpan.clone()));
+                                                entry.equality->sourceSpan));
 
     // Block 2k+2: then arm k.
     (void)ctx.beginBlock(scope);
@@ -5467,8 +5291,8 @@ zc::Maybe<RecursiveFunctionProduct> buildChainedConditionalReturn(const Lowering
     zc::Vector<MirProjection> projections;
     ctx.appendStatement(MirStatement::assign(
         MirPlace(resultLocal, declaration.resultType, zc::mv(projections), declaration.resultType),
-        zc::mv(ZC_ASSERT_NONNULL(rvalue)), MirInitializationKind::Initialize, valueSpan.clone()));
-    ctx.terminateBlock(MirTerminator::gotoTarget(blockId(joinBlockOrdinal), valueSpan.clone()));
+        zc::mv(ZC_ASSERT_NONNULL(rvalue)), MirInitializationKind::Initialize, valueSpan));
+    ctx.terminateBlock(MirTerminator::gotoTarget(blockId(joinBlockOrdinal), valueSpan));
   }
 
   // Block 2N+1: else arm.
@@ -5480,8 +5304,8 @@ zc::Maybe<RecursiveFunctionProduct> buildChainedConditionalReturn(const Lowering
     zc::Vector<MirProjection> projections;
     ctx.appendStatement(MirStatement::assign(
         MirPlace(resultLocal, declaration.resultType, zc::mv(projections), declaration.resultType),
-        zc::mv(ZC_ASSERT_NONNULL(rvalue)), MirInitializationKind::Initialize, valueSpan.clone()));
-    ctx.terminateBlock(MirTerminator::gotoTarget(blockId(joinBlockOrdinal), valueSpan.clone()));
+        zc::mv(ZC_ASSERT_NONNULL(rvalue)), MirInitializationKind::Initialize, valueSpan));
+    ctx.terminateBlock(MirTerminator::gotoTarget(blockId(joinBlockOrdinal), valueSpan));
   }
 
   // Block 2N+2: join.
@@ -5491,13 +5315,12 @@ zc::Maybe<RecursiveFunctionProduct> buildChainedConditionalReturn(const Lowering
                                 MirPlace(resultLocal, declaration.resultType,
                                          zc::mv(returnProjections), declaration.resultType));
   if (returnOperand == zc::none) return zc::none;
-  ctx.terminateBlock(
-      MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                 ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
+                                                ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -5524,10 +5347,10 @@ zc::Maybe<RecursiveFunctionProduct> buildConjunctiveConditionalReturn(const Lowe
 
   auto definition = identities.definition(declaration.definition);
   if (definition == zc::none) return zc::none;
-  auto sourceReturn = returnFor(hirModule, block.statements[0]);
+  auto sourceReturn = hirModule.returns(block.statements[0]);
   if (sourceReturn == zc::none) return zc::none;
 
-  auto conditional = conditionalFor(hirModule, ZC_ASSERT_NONNULL(sourceReturn).value);
+  auto conditional = hirModule.conditionals(ZC_ASSERT_NONNULL(sourceReturn).value);
   if (conditional == zc::none) return zc::none;
   const auto& conditionalValue = ZC_ASSERT_NONNULL(conditional);
   if (conditionalValue.type != declaration.resultType ||
@@ -5536,13 +5359,13 @@ zc::Maybe<RecursiveFunctionProduct> buildConjunctiveConditionalReturn(const Lowe
   }
 
   // The condition must be a conjunction (LogicalAnd lowered to BitAnd).
-  auto conjunction = primitiveBinaryFor(hirModule, conditionalValue.condition);
+  auto conjunction = hirModule.primitiveBinaryOperations(conditionalValue.condition);
   if (conjunction == zc::none) return zc::none;
   const auto& conjunctionValue = ZC_ASSERT_NONNULL(conjunction);
   if (conjunctionValue.operation != checker::PrimitiveOperation::LogicalAnd) return zc::none;
 
   // The left operand is the scrutinee bool parameter reference.
-  auto scrutineeRef = parameterReferenceFor(hirModule, conjunctionValue.left);
+  auto scrutineeRef = hirModule.parameterReferences(conjunctionValue.left);
   if (scrutineeRef == zc::none) return zc::none;
   const auto& scrutinee = ZC_ASSERT_NONNULL(scrutineeRef);
   auto scrutineeIndex = parameterIndexFor(declaration, scrutinee.parameter);
@@ -5553,17 +5376,17 @@ zc::Maybe<RecursiveFunctionProduct> buildConjunctiveConditionalReturn(const Lowe
 
   // The right operand is the guard comparison: one parameter reference and one
   // scalar literal.
-  auto guardComparison = primitiveBinaryFor(hirModule, conjunctionValue.right);
+  auto guardComparison = hirModule.primitiveBinaryOperations(conjunctionValue.right);
   if (guardComparison == zc::none) return zc::none;
   const auto& guardValue = ZC_ASSERT_NONNULL(guardComparison);
   auto guardComparisonOp = comparisonOperatorFor(guardValue.operation);
   if (guardComparisonOp == zc::none) return zc::none;
   if (guardValue.type != scrutinee.type) return zc::none;
 
-  auto guardLeftParam = parameterReferenceFor(hirModule, guardValue.left);
-  auto guardRightParam = parameterReferenceFor(hirModule, guardValue.right);
-  auto guardLeftLiteral = expressionFor(hirModule, guardValue.left);
-  auto guardRightLiteral = expressionFor(hirModule, guardValue.right);
+  auto guardLeftParam = hirModule.parameterReferences(guardValue.left);
+  auto guardRightParam = hirModule.parameterReferences(guardValue.right);
+  auto guardLeftLiteral = hirModule.expressions(guardValue.left);
+  auto guardRightLiteral = hirModule.expressions(guardValue.right);
   const bool guardLeftIsParam = guardLeftParam != zc::none;
   const bool guardRightIsParam = guardRightParam != zc::none;
   if (guardLeftIsParam == guardRightIsParam) return zc::none;
@@ -5582,8 +5405,8 @@ zc::Maybe<RecursiveFunctionProduct> buildConjunctiveConditionalReturn(const Lowe
   if (guardLiteral.type != guardValue.operandType) return zc::none;
 
   // The arms are scalar literals.
-  auto thenLiteral = expressionFor(hirModule, conditionalValue.thenReturnValue);
-  auto elseLiteral = expressionFor(hirModule, conditionalValue.elseReturnValue);
+  auto thenLiteral = hirModule.expressions(conditionalValue.thenReturnValue);
+  auto elseLiteral = hirModule.expressions(conditionalValue.elseReturnValue);
   if (thenLiteral == zc::none || elseLiteral == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(thenLiteral).type != declaration.resultType ||
       ZC_ASSERT_NONNULL(elseLiteral).type != declaration.resultType) {
@@ -5591,25 +5414,25 @@ zc::Maybe<RecursiveFunctionProduct> buildConjunctiveConditionalReturn(const Lowe
   }
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   zc::Vector<MirLocalId> parameterLocals;
   for (size_t p = 0; p < declaration.parameters.size(); ++p) {
     parameterLocals.add(ctx.declareLocal(MirLocalKind::Parameter, declaration.parameters[p].type,
-                                         scope, declaration.parameters[p].sourceSpan.clone()));
+                                         scope, declaration.parameters[p].sourceSpan));
   }
   const MirLocalId resultLocal =
       ctx.declareLocal(MirLocalKind::FunctionResult, declaration.resultType, scope,
-                       ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone());
+                       ZC_ASSERT_NONNULL(sourceReturn).sourceSpan);
   if (resultLocal.ordinal() != static_cast<uint32_t>(declaration.parameters.size() + 1)) {
     return zc::none;
   }
-  const MirLocalId guardTemp = ctx.declareLocal(MirLocalKind::Temporary, guardValue.type, scope,
-                                                guardValue.sourceSpan.clone());
+  const MirLocalId guardTemp =
+      ctx.declareLocal(MirLocalKind::Temporary, guardValue.type, scope, guardValue.sourceSpan);
   if (guardTemp.ordinal() != static_cast<uint32_t>(declaration.parameters.size() + 2)) {
     return zc::none;
   }
   const MirLocalId conjTemp = ctx.declareLocal(MirLocalKind::Temporary, conjunctionValue.type,
-                                               scope, conjunctionValue.sourceSpan.clone());
+                                               scope, conjunctionValue.sourceSpan);
   if (conjTemp.ordinal() != static_cast<uint32_t>(declaration.parameters.size() + 3)) {
     return zc::none;
   }
@@ -5620,8 +5443,8 @@ zc::Maybe<RecursiveFunctionProduct> buildConjunctiveConditionalReturn(const Lowe
   // SwitchInt(conjTemp) { true -> 2, false -> 3 }, default 3.
   (void)ctx.beginBlock(scope);
   ctx.appendStatement(
-      MirStatement::storageLive(resultLocal, ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
-  ctx.appendStatement(MirStatement::storageLive(guardTemp, guardValue.sourceSpan.clone()));
+      MirStatement::storageLive(resultLocal, ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
+  ctx.appendStatement(MirStatement::storageLive(guardTemp, guardValue.sourceSpan));
 
   // Guard comparison operands: parameter place-use and scalar constant.
   zc::Vector<MirProjection> guardParamProjections;
@@ -5640,10 +5463,10 @@ zc::Maybe<RecursiveFunctionProduct> buildConjunctiveConditionalReturn(const Lowe
       MirPlace(guardTemp, guardValue.type, zc::mv(guardTempProjections), guardValue.type),
       MirRvalue::comparison(ZC_ASSERT_NONNULL(guardComparisonOp), zc::mv(guardLeft),
                             zc::mv(guardRight), guardValue.type),
-      MirInitializationKind::Initialize, guardValue.sourceSpan.clone()));
+      MirInitializationKind::Initialize, guardValue.sourceSpan));
 
   // Conjunction: BitAnd(scrutinee, guardTemp).
-  ctx.appendStatement(MirStatement::storageLive(conjTemp, conjunctionValue.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(conjTemp, conjunctionValue.sourceSpan));
   zc::Vector<MirProjection> scrutineeProjections;
   auto scrutineeOperand =
       placeUse(proofs, copyMarker,
@@ -5661,7 +5484,7 @@ zc::Maybe<RecursiveFunctionProduct> buildConjunctiveConditionalReturn(const Lowe
       MirRvalue::arithmetic(MirArithmeticOperator::BitAnd,
                             zc::mv(ZC_ASSERT_NONNULL(scrutineeOperand)),
                             zc::mv(ZC_ASSERT_NONNULL(guardTempUse)), conjunctionValue.type),
-      MirInitializationKind::Initialize, conjunctionValue.sourceSpan.clone()));
+      MirInitializationKind::Initialize, conjunctionValue.sourceSpan));
 
   zc::Vector<MirProjection> discriminantProjections;
   auto discriminant = placeUse(proofs, copyMarker,
@@ -5675,7 +5498,7 @@ zc::Maybe<RecursiveFunctionProduct> buildConjunctiveConditionalReturn(const Lowe
   arms.add(MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true), thenBlock});
   arms.add(MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(false), elseBlock});
   ctx.terminateBlock(MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(discriminant)), zc::mv(arms),
-                                              elseBlock, conditionalValue.sourceSpan.clone()));
+                                              elseBlock, conditionalValue.sourceSpan));
 
   // Blocks 2 and 3: Initialize Assign of the arm constant then Goto block 4.
   const auto armBlock = [&](const hir::HirScalarLiteralExpression& literal) {
@@ -5684,8 +5507,8 @@ zc::Maybe<RecursiveFunctionProduct> buildConjunctiveConditionalReturn(const Lowe
     ctx.appendStatement(MirStatement::assign(
         MirPlace(resultLocal, declaration.resultType, zc::mv(projections), declaration.resultType),
         MirRvalue::use(MirOperand::constant(literal.type, literal.value.clone())),
-        MirInitializationKind::Initialize, literal.sourceSpan.clone()));
-    ctx.terminateBlock(MirTerminator::gotoTarget(joinBlock, literal.sourceSpan.clone()));
+        MirInitializationKind::Initialize, literal.sourceSpan));
+    ctx.terminateBlock(MirTerminator::gotoTarget(joinBlock, literal.sourceSpan));
   };
   armBlock(ZC_ASSERT_NONNULL(thenLiteral));
   armBlock(ZC_ASSERT_NONNULL(elseLiteral));
@@ -5697,13 +5520,12 @@ zc::Maybe<RecursiveFunctionProduct> buildConjunctiveConditionalReturn(const Lowe
                                 MirPlace(resultLocal, declaration.resultType,
                                          zc::mv(returnProjections), declaration.resultType));
   if (returnOperand == zc::none) return zc::none;
-  ctx.terminateBlock(
-      MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                 ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
+                                                ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -5727,10 +5549,10 @@ zc::Maybe<RecursiveFunctionProduct> buildCallConditionalReturn(const LoweringCon
 
   auto definition = identities.definition(declaration.definition);
   if (definition == zc::none) return zc::none;
-  auto sourceReturn = returnFor(hirModule, block.statements[0]);
+  auto sourceReturn = hirModule.returns(block.statements[0]);
   if (sourceReturn == zc::none) return zc::none;
 
-  auto conditional = conditionalFor(hirModule, ZC_ASSERT_NONNULL(sourceReturn).value);
+  auto conditional = hirModule.conditionals(ZC_ASSERT_NONNULL(sourceReturn).value);
   if (conditional == zc::none) return zc::none;
   const auto& conditionalValue = ZC_ASSERT_NONNULL(conditional);
   if (conditionalValue.type != declaration.resultType ||
@@ -5739,13 +5561,13 @@ zc::Maybe<RecursiveFunctionProduct> buildCallConditionalReturn(const LoweringCon
   }
 
   // The condition must be a direct call expression.
-  auto sourceCall = callFor(hirModule, conditionalValue.condition);
+  auto sourceCall = hirModule.calls(conditionalValue.condition);
   if (sourceCall == zc::none) return zc::none;
   const auto& call = ZC_ASSERT_NONNULL(sourceCall);
 
   // The arms are scalar literals.
-  auto thenLiteral = expressionFor(hirModule, conditionalValue.thenReturnValue);
-  auto elseLiteral = expressionFor(hirModule, conditionalValue.elseReturnValue);
+  auto thenLiteral = hirModule.expressions(conditionalValue.thenReturnValue);
+  auto elseLiteral = hirModule.expressions(conditionalValue.elseReturnValue);
   if (thenLiteral == zc::none || elseLiteral == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(thenLiteral).type != declaration.resultType ||
       ZC_ASSERT_NONNULL(elseLiteral).type != declaration.resultType) {
@@ -5753,20 +5575,20 @@ zc::Maybe<RecursiveFunctionProduct> buildCallConditionalReturn(const LoweringCon
   }
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   zc::Vector<MirLocalId> parameterLocals;
   for (size_t p = 0; p < declaration.parameters.size(); ++p) {
     parameterLocals.add(ctx.declareLocal(MirLocalKind::Parameter, declaration.parameters[p].type,
-                                         scope, declaration.parameters[p].sourceSpan.clone()));
+                                         scope, declaration.parameters[p].sourceSpan));
   }
   const MirLocalId resultLocal =
       ctx.declareLocal(MirLocalKind::FunctionResult, declaration.resultType, scope,
-                       ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone());
+                       ZC_ASSERT_NONNULL(sourceReturn).sourceSpan);
   if (resultLocal.ordinal() != static_cast<uint32_t>(declaration.parameters.size() + 1)) {
     return zc::none;
   }
   const MirLocalId callResultLocal =
-      ctx.declareLocal(MirLocalKind::Temporary, call.resultType, scope, call.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::Temporary, call.resultType, scope, call.sourceSpan);
   if (callResultLocal.ordinal() != static_cast<uint32_t>(declaration.parameters.size() + 2)) {
     return zc::none;
   }
@@ -5775,8 +5597,8 @@ zc::Maybe<RecursiveFunctionProduct> buildCallConditionalReturn(const LoweringCon
   // Call(callee, args -> callResult, normalTarget=block2).
   (void)ctx.beginBlock(scope);
   ctx.appendStatement(
-      MirStatement::storageLive(resultLocal, ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
-  ctx.appendStatement(MirStatement::storageLive(callResultLocal, call.sourceSpan.clone()));
+      MirStatement::storageLive(resultLocal, ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
+  ctx.appendStatement(MirStatement::storageLive(callResultLocal, call.sourceSpan));
 
   zc::Vector<MirOperand> arguments;
   for (const auto& argument : call.arguments) {
@@ -5801,7 +5623,7 @@ zc::Maybe<RecursiveFunctionProduct> buildCallConditionalReturn(const LoweringCon
       ZC_ASSERT_NONNULL(callIdentityFor(call, identities)), zc::mv(arguments),
       MirCallEffect::noActivation(),
       MirPlace(callResultLocal, call.resultType, zc::mv(callResultProjections), call.resultType),
-      ctx.peekBlockIdAt(0), zc::mv(noUnwind), call.sourceSpan.clone()));
+      ctx.peekBlockIdAt(0), zc::mv(noUnwind), call.sourceSpan));
 
   // Block 2: SwitchInt(callResult) { true -> 3, false -> 4 }, default 4.
   (void)ctx.beginBlock(scope);
@@ -5817,7 +5639,7 @@ zc::Maybe<RecursiveFunctionProduct> buildCallConditionalReturn(const LoweringCon
   arms.add(MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true), thenBlock});
   arms.add(MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(false), elseBlock});
   ctx.terminateBlock(MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(discriminant)), zc::mv(arms),
-                                              elseBlock, conditionalValue.sourceSpan.clone()));
+                                              elseBlock, conditionalValue.sourceSpan));
 
   // Blocks 3 and 4: Initialize Assign of the arm constant then Goto block 5.
   const auto armBlock = [&](const hir::HirScalarLiteralExpression& literal) {
@@ -5826,8 +5648,8 @@ zc::Maybe<RecursiveFunctionProduct> buildCallConditionalReturn(const LoweringCon
     ctx.appendStatement(MirStatement::assign(
         MirPlace(resultLocal, declaration.resultType, zc::mv(projections), declaration.resultType),
         MirRvalue::use(MirOperand::constant(literal.type, literal.value.clone())),
-        MirInitializationKind::Initialize, literal.sourceSpan.clone()));
-    ctx.terminateBlock(MirTerminator::gotoTarget(joinBlock, literal.sourceSpan.clone()));
+        MirInitializationKind::Initialize, literal.sourceSpan));
+    ctx.terminateBlock(MirTerminator::gotoTarget(joinBlock, literal.sourceSpan));
   };
   armBlock(ZC_ASSERT_NONNULL(thenLiteral));
   armBlock(ZC_ASSERT_NONNULL(elseLiteral));
@@ -5839,13 +5661,12 @@ zc::Maybe<RecursiveFunctionProduct> buildCallConditionalReturn(const LoweringCon
                                 MirPlace(resultLocal, declaration.resultType,
                                          zc::mv(returnProjections), declaration.resultType));
   if (returnOperand == zc::none) return zc::none;
-  ctx.terminateBlock(
-      MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                 ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
+                                                ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -5858,9 +5679,9 @@ using StrategyFn = zc::Maybe<RecursiveFunctionProduct> (*)(const LoweringContext
 /// statement with a Unit result.  Runs before trailing-return resolution.
 zc::Maybe<RecursiveFunctionProduct> strategyVoidWrite(const LoweringContext& lctx) {
   if (lctx.statementCount != 1 || !lctx.hasReceiver || lctx.hasUnsafeBlock) return zc::none;
-  auto write = parameterFieldWriteFor(lctx.hirModule, lctx.block.statements[0]);
+  auto write = lctx.hirModule.parameterFieldWrites(lctx.block.statements[0]);
   ZC_IF_SOME(sourceWrite, write) {
-    auto writeParameter = parameterReferenceFor(lctx.hirModule, sourceWrite.value);
+    auto writeParameter = lctx.hirModule.parameterReferences(sourceWrite.value);
     ZC_IF_SOME(parameter, writeParameter) {
       return buildReceiverFieldWriteVoidReturn(lctx, sourceWrite, parameter);
     }
@@ -5902,13 +5723,13 @@ zc::Maybe<RecursiveFunctionProduct> strategyCallConditional(const LoweringContex
 zc::Maybe<RecursiveFunctionProduct> strategyMethodConditional(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
   if (lctx.statementCount != 1 || !lctx.hasReceiver || lctx.hasUnsafeBlock) return zc::none;
-  auto methodConditional = conditionalFor(lctx.hirModule, lctx.valueNode);
+  auto methodConditional = lctx.hirModule.conditionals(lctx.valueNode);
   if (methodConditional == zc::none) return zc::none;
   const auto& conditional = ZC_ASSERT_NONNULL(methodConditional);
-  auto conditionReference = parameterReferenceFor(lctx.hirModule, conditional.condition);
+  auto conditionReference = lctx.hirModule.parameterReferences(conditional.condition);
   if (conditionReference == zc::none) return zc::none;
-  if (expressionFor(lctx.hirModule, conditional.thenReturnValue) == zc::none) return zc::none;
-  if (expressionFor(lctx.hirModule, conditional.elseReturnValue) == zc::none) return zc::none;
+  if (lctx.hirModule.expressions(conditional.thenReturnValue) == zc::none) return zc::none;
+  if (lctx.hirModule.expressions(conditional.elseReturnValue) == zc::none) return zc::none;
   return buildMethodConditionalReturn(lctx, conditional, ZC_ASSERT_NONNULL(conditionReference));
 }
 
@@ -5917,7 +5738,7 @@ zc::Maybe<RecursiveFunctionProduct> strategyMethodConditional(const LoweringCont
 zc::Maybe<RecursiveFunctionProduct> strategyDynFieldAggregate(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
   if (lctx.statementCount != 1 || lctx.hasUnsafeBlock) return zc::none;
-  auto aggregate = aggregateFor(lctx.hirModule, lctx.valueNode);
+  auto aggregate = lctx.hirModule.aggregates(lctx.valueNode);
   if (aggregate == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(aggregate).type != lctx.declaration.resultType) return zc::none;
   bool hasDynFieldErasure = false;
@@ -5935,7 +5756,7 @@ zc::Maybe<RecursiveFunctionProduct> strategyDynFieldAggregate(const LoweringCont
 zc::Maybe<RecursiveFunctionProduct> strategyAggregate(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
   if (lctx.statementCount != 1 || lctx.hasUnsafeBlock) return zc::none;
-  auto aggregate = aggregateFor(lctx.hirModule, lctx.valueNode);
+  auto aggregate = lctx.hirModule.aggregates(lctx.valueNode);
   if (aggregate == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(aggregate).type != lctx.declaration.resultType) return zc::none;
   for (const auto& elem : ZC_ASSERT_NONNULL(aggregate).elements) {
@@ -5950,7 +5771,7 @@ zc::Maybe<RecursiveFunctionProduct> strategyExistential(const LoweringContext& l
   if (!lctx.hasTrailingReturn) return zc::none;
   if (lctx.statementCount != 1 || lctx.hasUnsafeBlock) return zc::none;
   if (lctx.declaration.returnErasure == zc::none) return zc::none;
-  auto aggregate = aggregateFor(lctx.hirModule, lctx.valueNode);
+  auto aggregate = lctx.hirModule.aggregates(lctx.valueNode);
   if (aggregate == zc::none) return zc::none;
   const auto& erasure = ZC_ASSERT_NONNULL(lctx.declaration.returnErasure);
   if (ZC_ASSERT_NONNULL(aggregate).type != erasure.sourceType) return zc::none;
@@ -5962,8 +5783,8 @@ zc::Maybe<RecursiveFunctionProduct> strategyExistential(const LoweringContext& l
 zc::Maybe<RecursiveFunctionProduct> strategyScalarLiteral(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
   if (lctx.statementCount != 1) return zc::none;
-  auto literal = expressionFor(lctx.hirModule, lctx.valueNode);
-  auto directCall = callFor(lctx.hirModule, lctx.valueNode);
+  auto literal = lctx.hirModule.expressions(lctx.valueNode);
+  auto directCall = lctx.hirModule.calls(lctx.valueNode);
   if (literal == zc::none || directCall != zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(literal).type != lctx.declaration.resultType) return zc::none;
   return buildScalarReturn(lctx, ZC_ASSERT_NONNULL(literal));
@@ -5973,7 +5794,7 @@ zc::Maybe<RecursiveFunctionProduct> strategyScalarLiteral(const LoweringContext&
 zc::Maybe<RecursiveFunctionProduct> strategyRawDereference(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
   if (lctx.statementCount != 1 || !lctx.hasUnsafeBlock || lctx.hasReceiver) return zc::none;
-  auto paramRef = parameterReferenceFor(lctx.hirModule, lctx.valueNode);
+  auto paramRef = lctx.hirModule.parameterReferences(lctx.valueNode);
   if (paramRef == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(paramRef).type == lctx.declaration.resultType) return zc::none;
   if (ZC_ASSERT_NONNULL(paramRef).category != hir::HirValueCategory::Place) return zc::none;
@@ -5984,7 +5805,7 @@ zc::Maybe<RecursiveFunctionProduct> strategyRawDereference(const LoweringContext
 zc::Maybe<RecursiveFunctionProduct> strategyReceiverField(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
   if (lctx.statementCount != 1 || !lctx.hasReceiver || lctx.hasUnsafeBlock) return zc::none;
-  auto projection = parameterFieldProjectionFor(lctx.hirModule, lctx.valueNode);
+  auto projection = lctx.hirModule.parameterFieldProjections(lctx.valueNode);
   if (projection == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(projection).type != lctx.declaration.resultType) return zc::none;
   if (ZC_ASSERT_NONNULL(projection).category != hir::HirValueCategory::Place) return zc::none;
@@ -5995,7 +5816,7 @@ zc::Maybe<RecursiveFunctionProduct> strategyReceiverField(const LoweringContext&
 zc::Maybe<RecursiveFunctionProduct> strategyByValueParameterField(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
   if (lctx.statementCount != 1 || lctx.hasReceiver || lctx.hasUnsafeBlock) return zc::none;
-  auto projection = parameterFieldProjectionFor(lctx.hirModule, lctx.valueNode);
+  auto projection = lctx.hirModule.parameterFieldProjections(lctx.valueNode);
   if (projection == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(projection).type != lctx.declaration.resultType) return zc::none;
   if (ZC_ASSERT_NONNULL(projection).category != hir::HirValueCategory::Place) return zc::none;
@@ -6006,9 +5827,9 @@ zc::Maybe<RecursiveFunctionProduct> strategyByValueParameterField(const Lowering
 zc::Maybe<RecursiveFunctionProduct> strategyReceiverSelfCall(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
   if (lctx.statementCount != 1 || !lctx.hasReceiver || lctx.hasUnsafeBlock) return zc::none;
-  auto directCall = callFor(lctx.hirModule, lctx.valueNode);
+  auto directCall = lctx.hirModule.calls(lctx.valueNode);
   if (directCall != zc::none) return zc::none;
-  auto receiverCall = receiverCallFor(lctx.hirModule, lctx.valueNode);
+  auto receiverCall = lctx.hirModule.receiverCalls(lctx.valueNode);
   if (receiverCall == zc::none) return zc::none;
   return buildReceiverSelfCallReturn(lctx, ZC_ASSERT_NONNULL(receiverCall));
 }
@@ -6017,9 +5838,9 @@ zc::Maybe<RecursiveFunctionProduct> strategyReceiverSelfCall(const LoweringConte
 zc::Maybe<RecursiveFunctionProduct> strategyParameterReceiverCall(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
   if (lctx.statementCount != 1 || lctx.hasReceiver || lctx.hasUnsafeBlock) return zc::none;
-  auto directCall = callFor(lctx.hirModule, lctx.valueNode);
+  auto directCall = lctx.hirModule.calls(lctx.valueNode);
   if (directCall != zc::none) return zc::none;
-  auto receiverCall = receiverCallFor(lctx.hirModule, lctx.valueNode);
+  auto receiverCall = lctx.hirModule.receiverCalls(lctx.valueNode);
   if (receiverCall == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(receiverCall).interface == zc::none) return zc::none;
   return buildParameterReceiverCallReturn(lctx, ZC_ASSERT_NONNULL(receiverCall));
@@ -6029,21 +5850,20 @@ zc::Maybe<RecursiveFunctionProduct> strategyParameterReceiverCall(const Lowering
 zc::Maybe<RecursiveFunctionProduct> strategyReceiverFieldBinary(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
   if (lctx.statementCount != 1 || !lctx.hasReceiver || lctx.hasUnsafeBlock) return zc::none;
-  auto directCall = callFor(lctx.hirModule, lctx.valueNode);
+  auto directCall = lctx.hirModule.calls(lctx.valueNode);
   if (directCall != zc::none) return zc::none;
-  auto binary = primitiveBinaryFor(lctx.hirModule, lctx.valueNode);
+  auto binary = lctx.hirModule.primitiveBinaryOperations(lctx.valueNode);
   if (binary == zc::none) return zc::none;
-  auto fieldProjection =
-      parameterFieldProjectionFor(lctx.hirModule, ZC_ASSERT_NONNULL(binary).left);
+  auto fieldProjection = lctx.hirModule.parameterFieldProjections(ZC_ASSERT_NONNULL(binary).left);
   hir::HirNodeId literalOperandNode = ZC_ASSERT_NONNULL(binary).right;
   bool fieldIsLeft = true;
   if (fieldProjection == zc::none) {
-    fieldProjection = parameterFieldProjectionFor(lctx.hirModule, ZC_ASSERT_NONNULL(binary).right);
+    fieldProjection = lctx.hirModule.parameterFieldProjections(ZC_ASSERT_NONNULL(binary).right);
     literalOperandNode = ZC_ASSERT_NONNULL(binary).left;
     fieldIsLeft = false;
   }
   if (fieldProjection == zc::none) return zc::none;
-  auto literalExpression = expressionFor(lctx.hirModule, literalOperandNode);
+  auto literalExpression = lctx.hirModule.expressions(literalOperandNode);
   if (literalExpression == zc::none) return zc::none;
   return buildReceiverFieldBinaryReturn(lctx, ZC_ASSERT_NONNULL(binary),
                                         ZC_ASSERT_NONNULL(fieldProjection),
@@ -6054,12 +5874,12 @@ zc::Maybe<RecursiveFunctionProduct> strategyReceiverFieldBinary(const LoweringCo
 zc::Maybe<RecursiveFunctionProduct> strategyMethodBinary(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
   if (lctx.statementCount != 1 || !lctx.hasReceiver || lctx.hasUnsafeBlock) return zc::none;
-  auto directCall = callFor(lctx.hirModule, lctx.valueNode);
+  auto directCall = lctx.hirModule.calls(lctx.valueNode);
   if (directCall != zc::none) return zc::none;
-  auto binary = primitiveBinaryFor(lctx.hirModule, lctx.valueNode);
+  auto binary = lctx.hirModule.primitiveBinaryOperations(lctx.valueNode);
   if (binary == zc::none) return zc::none;
-  auto leftField = parameterFieldProjectionFor(lctx.hirModule, ZC_ASSERT_NONNULL(binary).left);
-  auto rightField = parameterFieldProjectionFor(lctx.hirModule, ZC_ASSERT_NONNULL(binary).right);
+  auto leftField = lctx.hirModule.parameterFieldProjections(ZC_ASSERT_NONNULL(binary).left);
+  auto rightField = lctx.hirModule.parameterFieldProjections(ZC_ASSERT_NONNULL(binary).right);
   if (leftField != zc::none || rightField != zc::none) return zc::none;
   return buildMethodBinaryReturn(lctx, ZC_ASSERT_NONNULL(binary));
 }
@@ -6068,9 +5888,9 @@ zc::Maybe<RecursiveFunctionProduct> strategyMethodBinary(const LoweringContext& 
 zc::Maybe<RecursiveFunctionProduct> strategyFreeBinary(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
   if (lctx.statementCount != 1 || lctx.hasReceiver || lctx.hasUnsafeBlock) return zc::none;
-  auto directCall = callFor(lctx.hirModule, lctx.valueNode);
+  auto directCall = lctx.hirModule.calls(lctx.valueNode);
   if (directCall != zc::none) return zc::none;
-  auto binary = primitiveBinaryFor(lctx.hirModule, lctx.valueNode);
+  auto binary = lctx.hirModule.primitiveBinaryOperations(lctx.valueNode);
   if (binary == zc::none) return zc::none;
   return buildFreeFunctionBinaryReturn(lctx, ZC_ASSERT_NONNULL(binary));
 }
@@ -6083,7 +5903,7 @@ zc::Maybe<RecursiveFunctionProduct> strategyFreeBinary(const LoweringContext& lc
 zc::Maybe<RecursiveFunctionProduct> strategyParameterReborrow(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
   if (lctx.statementCount != 1) return zc::none;
-  auto reborrow = parameterReborrowFor(lctx.hirModule, lctx.valueNode);
+  auto reborrow = lctx.hirModule.parameterReborrows(lctx.valueNode);
   if (reborrow == zc::none) return zc::none;
   if (lctx.declaration.parameters.size() != 1) return zc::none;
   const auto& param = lctx.declaration.parameters[0];
@@ -6097,8 +5917,8 @@ zc::Maybe<RecursiveFunctionProduct> strategyParameterReborrow(const LoweringCont
 zc::Maybe<RecursiveFunctionProduct> strategyParameter(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
   if (lctx.statementCount != 1) return zc::none;
-  auto parameterReference = parameterReferenceFor(lctx.hirModule, lctx.valueNode);
-  auto parameterReborrow = parameterReborrowFor(lctx.hirModule, lctx.valueNode);
+  auto parameterReference = lctx.hirModule.parameterReferences(lctx.valueNode);
+  auto parameterReborrow = lctx.hirModule.parameterReborrows(lctx.valueNode);
   if (parameterReference == zc::none || parameterReborrow != zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(parameterReference).type != lctx.declaration.resultType) return zc::none;
   if (ZC_ASSERT_NONNULL(parameterReference).category != hir::HirValueCategory::Place)
@@ -6110,10 +5930,10 @@ zc::Maybe<RecursiveFunctionProduct> strategyParameter(const LoweringContext& lct
 zc::Maybe<RecursiveFunctionProduct> strategyRawPointerWrite(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
   if (!lctx.hasWriteUnsafeBlock || lctx.statementCount != 2 || lctx.hasReceiver) return zc::none;
-  auto write = rawPointerWriteFor(lctx.hirModule, lctx.block.statements[0]);
-  auto paramRef = parameterReferenceFor(lctx.hirModule, lctx.valueNode);
+  auto write = lctx.hirModule.rawPointerWrites(lctx.block.statements[0]);
+  auto paramRef = lctx.hirModule.parameterReferences(lctx.valueNode);
   if (write == zc::none || paramRef == zc::none) return zc::none;
-  auto writeLiteral = expressionFor(lctx.hirModule, ZC_ASSERT_NONNULL(write).value);
+  auto writeLiteral = lctx.hirModule.expressions(ZC_ASSERT_NONNULL(write).value);
   if (writeLiteral == zc::none) return zc::none;
   return buildRawPointerWriteReturn(lctx, ZC_ASSERT_NONNULL(write), ZC_ASSERT_NONNULL(writeLiteral),
                                     ZC_ASSERT_NONNULL(paramRef));
@@ -6123,10 +5943,10 @@ zc::Maybe<RecursiveFunctionProduct> strategyRawPointerWrite(const LoweringContex
 zc::Maybe<RecursiveFunctionProduct> strategyReceiverFieldWrite(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
   if (lctx.statementCount != 2 || !lctx.hasReceiver || lctx.hasUnsafeBlock) return zc::none;
-  auto write = parameterFieldWriteFor(lctx.hirModule, lctx.block.statements[0]);
-  auto projection = parameterFieldProjectionFor(lctx.hirModule, lctx.valueNode);
+  auto write = lctx.hirModule.parameterFieldWrites(lctx.block.statements[0]);
+  auto projection = lctx.hirModule.parameterFieldProjections(lctx.valueNode);
   if (write == zc::none || projection == zc::none) return zc::none;
-  auto writeLiteral = expressionFor(lctx.hirModule, ZC_ASSERT_NONNULL(write).value);
+  auto writeLiteral = lctx.hirModule.expressions(ZC_ASSERT_NONNULL(write).value);
   if (writeLiteral == zc::none) return zc::none;
   return buildReceiverFieldWriteReturn(lctx, ZC_ASSERT_NONNULL(write),
                                        ZC_ASSERT_NONNULL(writeLiteral),
@@ -6137,23 +5957,23 @@ zc::Maybe<RecursiveFunctionProduct> strategyReceiverFieldWrite(const LoweringCon
 zc::Maybe<RecursiveFunctionProduct> strategyVoidCallThenReceiverCall(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
   if (lctx.statementCount != 3 || lctx.hasReceiver || lctx.hasUnsafeBlock) return zc::none;
-  auto bindingRecord = localFor(lctx.hirModule, lctx.block.statements[0]);
-  auto discardedRecord = receiverCallFor(lctx.hirModule, lctx.block.statements[1]);
+  auto bindingRecord = lctx.hirModule.locals(lctx.block.statements[0]);
+  auto discardedRecord = lctx.hirModule.receiverCalls(lctx.block.statements[1]);
   if (bindingRecord == zc::none || discardedRecord == zc::none) return zc::none;
   const auto& binding = ZC_ASSERT_NONNULL(bindingRecord);
   const auto& discardedCall = ZC_ASSERT_NONNULL(discardedRecord);
   hir::HirNodeId initializerNode;
   ZC_IF_SOME(initializer, binding.initializer) { initializerNode = initializer; }
-  auto aggregateRecord = aggregateFor(lctx.hirModule, initializerNode);
-  auto trailingCallRecord = receiverCallFor(lctx.hirModule, lctx.valueNode);
-  auto setReceiverRecord = localReferenceFor(lctx.hirModule, discardedCall.receiver);
+  auto aggregateRecord = lctx.hirModule.aggregates(initializerNode);
+  auto trailingCallRecord = lctx.hirModule.receiverCalls(lctx.valueNode);
+  auto setReceiverRecord = lctx.hirModule.localReferences(discardedCall.receiver);
   if (aggregateRecord == zc::none || trailingCallRecord == zc::none ||
       setReceiverRecord == zc::none)
     return zc::none;
   const auto& aggregate = ZC_ASSERT_NONNULL(aggregateRecord);
   const auto& trailingCall = ZC_ASSERT_NONNULL(trailingCallRecord);
   const auto& setReceiver = ZC_ASSERT_NONNULL(setReceiverRecord);
-  auto getReceiverRecord = localReferenceFor(lctx.hirModule, trailingCall.receiver);
+  auto getReceiverRecord = lctx.hirModule.localReferences(trailingCall.receiver);
   if (getReceiverRecord == zc::none) return zc::none;
   const auto& getReceiver = ZC_ASSERT_NONNULL(getReceiverRecord);
   const bool discardedMutableUnit =
@@ -6194,8 +6014,8 @@ zc::Maybe<RecursiveFunctionProduct> strategyVoidCallThenReceiverCall(const Lower
 zc::Maybe<RecursiveFunctionProduct> strategyDynFieldAccess(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
   if (lctx.statementCount != 3 || lctx.hasReceiver || lctx.hasUnsafeBlock) return zc::none;
-  auto aggregateBindingRecord = localFor(lctx.hirModule, lctx.block.statements[0]);
-  auto fieldBindingRecord = localFor(lctx.hirModule, lctx.block.statements[1]);
+  auto aggregateBindingRecord = lctx.hirModule.locals(lctx.block.statements[0]);
+  auto fieldBindingRecord = lctx.hirModule.locals(lctx.block.statements[1]);
   if (aggregateBindingRecord == zc::none || fieldBindingRecord == zc::none) return zc::none;
   const auto& aggregateBinding = ZC_ASSERT_NONNULL(aggregateBindingRecord);
   const auto& fieldBinding = ZC_ASSERT_NONNULL(fieldBindingRecord);
@@ -6203,15 +6023,15 @@ zc::Maybe<RecursiveFunctionProduct> strategyDynFieldAccess(const LoweringContext
   ZC_IF_SOME(init, aggregateBinding.initializer) { aggregateInitNode = init; }
   hir::HirNodeId fieldInitNode;
   ZC_IF_SOME(init, fieldBinding.initializer) { fieldInitNode = init; }
-  auto aggregateRecord = aggregateFor(lctx.hirModule, aggregateInitNode);
-  auto projectionRecord = localFieldProjectionFor(lctx.hirModule, fieldInitNode);
-  auto trailingCallRecord = receiverCallFor(lctx.hirModule, lctx.valueNode);
+  auto aggregateRecord = lctx.hirModule.aggregates(aggregateInitNode);
+  auto projectionRecord = lctx.hirModule.localFieldProjections(fieldInitNode);
+  auto trailingCallRecord = lctx.hirModule.receiverCalls(lctx.valueNode);
   if (aggregateRecord == zc::none || projectionRecord == zc::none || trailingCallRecord == zc::none)
     return zc::none;
   const auto& aggregate = ZC_ASSERT_NONNULL(aggregateRecord);
   const auto& projection = ZC_ASSERT_NONNULL(projectionRecord);
   const auto& trailingCall = ZC_ASSERT_NONNULL(trailingCallRecord);
-  auto receiverReferenceRecord = localReferenceFor(lctx.hirModule, trailingCall.receiver);
+  auto receiverReferenceRecord = lctx.hirModule.localReferences(trailingCall.receiver);
   if (receiverReferenceRecord == zc::none) return zc::none;
   const auto& receiverReference = ZC_ASSERT_NONNULL(receiverReferenceRecord);
   if (aggregateBinding.local.ordinal() == 1 && fieldBinding.local.ordinal() == 2 &&
@@ -6283,9 +6103,8 @@ zc::Maybe<RecursiveFunctionProduct> strategyDirectCallInitializerReturn(
 /// this strategy emits. There is deliberately no second shape gate here: a
 /// second predicate is exactly the drift this shared one removes.
 zc::Maybe<RecursiveFunctionProduct> strategyCallThenLocalArithmetic(const LoweringContext& lctx) {
-  auto parts = hir::detail::matchCallThenLocalArithmetic(
-      hir::detail::CallArithmeticPools::of(lctx.hirModule), lctx.semanticTypes, lctx.declaration,
-      lctx.block);
+  auto parts = hir::detail::matchCallThenLocalArithmetic(lctx.hirModule, lctx.semanticTypes,
+                                                         lctx.declaration, lctx.block);
   if (parts == zc::none) return zc::none;
   auto arithmetic = arithmeticOperatorFor(ZC_ASSERT_NONNULL(parts).operation);
   if (arithmetic == zc::none) return zc::none;
@@ -6304,7 +6123,7 @@ zc::Maybe<RecursiveFunctionProduct> strategyDirectCall(const LoweringContext& lc
   if (lctx.declaration.returnErasure != zc::none) return zc::none;
   const auto& sourceReturn = ZC_ASSERT_NONNULL(lctx.sourceReturn());
   if (sourceReturn.resultType != lctx.declaration.resultType) return zc::none;
-  auto call = callFor(lctx.hirModule, sourceReturn.value);
+  auto call = lctx.hirModule.calls(sourceReturn.value);
   if (call == zc::none) return zc::none;
   const auto& sourceCall = ZC_ASSERT_NONNULL(call);
   if (sourceCall.resultType != lctx.declaration.resultType) return zc::none;
@@ -6331,13 +6150,13 @@ zc::Maybe<RecursiveFunctionProduct> strategyDirectCall(const LoweringContext& lc
 zc::Maybe<RecursiveFunctionProduct> strategyArrayIndexFold(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
   if (lctx.statementCount != 2 || lctx.hasUnsafeBlock) return zc::none;
-  auto sourceLocal = localFor(lctx.hirModule, lctx.block.statements[0]);
+  auto sourceLocal = lctx.hirModule.locals(lctx.block.statements[0]);
   if (sourceLocal == zc::none) return zc::none;
   const auto& binding = ZC_ASSERT_NONNULL(sourceLocal);
   hir::HirNodeId initializerNode;
   ZC_IF_SOME(initializer, binding.initializer) { initializerNode = initializer; }
-  auto initializerLiteral = expressionFor(lctx.hirModule, initializerNode);
-  auto foldLiteral = expressionFor(lctx.hirModule, lctx.valueNode);
+  auto initializerLiteral = lctx.hirModule.expressions(initializerNode);
+  auto foldLiteral = lctx.hirModule.expressions(lctx.valueNode);
   if (initializerLiteral != zc::none || foldLiteral == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(foldLiteral).type != lctx.declaration.resultType) return zc::none;
   return buildArrayIndexFoldReturn(lctx, binding, ZC_ASSERT_NONNULL(foldLiteral));
@@ -6347,16 +6166,16 @@ zc::Maybe<RecursiveFunctionProduct> strategyArrayIndexFold(const LoweringContext
 zc::Maybe<RecursiveFunctionProduct> strategyScalarLocal(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
   if (lctx.statementCount != 2 || lctx.hasUnsafeBlock) return zc::none;
-  auto sourceLocal = localFor(lctx.hirModule, lctx.block.statements[0]);
+  auto sourceLocal = lctx.hirModule.locals(lctx.block.statements[0]);
   if (sourceLocal == zc::none) return zc::none;
   const auto& binding = ZC_ASSERT_NONNULL(sourceLocal);
   hir::HirNodeId initializerNode;
   ZC_IF_SOME(initializer, binding.initializer) { initializerNode = initializer; }
-  auto literal = expressionFor(lctx.hirModule, initializerNode);
-  auto reference = localReferenceFor(lctx.hirModule, lctx.valueNode);
-  auto fieldProjection = localFieldProjectionFor(lctx.hirModule, lctx.valueNode);
-  auto aggregate = aggregateFor(lctx.hirModule, initializerNode);
-  auto binary = primitiveBinaryFor(lctx.hirModule, initializerNode);
+  auto literal = lctx.hirModule.expressions(initializerNode);
+  auto reference = lctx.hirModule.localReferences(lctx.valueNode);
+  auto fieldProjection = lctx.hirModule.localFieldProjections(lctx.valueNode);
+  auto aggregate = lctx.hirModule.aggregates(initializerNode);
+  auto binary = lctx.hirModule.primitiveBinaryOperations(initializerNode);
   if (literal == zc::none || aggregate != zc::none || binary != zc::none) return zc::none;
   if (reference == zc::none || fieldProjection != zc::none) return zc::none;
   if (binding.initializer != ZC_ASSERT_NONNULL(literal).node) return zc::none;
@@ -6375,13 +6194,13 @@ zc::Maybe<RecursiveFunctionProduct> strategyScalarLocal(const LoweringContext& l
 zc::Maybe<RecursiveFunctionProduct> strategyPrimitiveUnary(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
   if (lctx.statementCount != 2 || lctx.hasUnsafeBlock || lctx.hasReceiver) return zc::none;
-  auto sourceLocal = localFor(lctx.hirModule, lctx.block.statements[0]);
+  auto sourceLocal = lctx.hirModule.locals(lctx.block.statements[0]);
   if (sourceLocal == zc::none) return zc::none;
   const auto& binding = ZC_ASSERT_NONNULL(sourceLocal);
   hir::HirNodeId initializerNode;
   ZC_IF_SOME(initializer, binding.initializer) { initializerNode = initializer; }
-  auto literal = expressionFor(lctx.hirModule, initializerNode);
-  auto binary = primitiveBinaryFor(lctx.hirModule, lctx.valueNode);
+  auto literal = lctx.hirModule.expressions(initializerNode);
+  auto binary = lctx.hirModule.primitiveBinaryOperations(lctx.valueNode);
   if (literal == zc::none || binary == zc::none) return zc::none;
   if (binding.initializer != ZC_ASSERT_NONNULL(literal).node) return zc::none;
   if (ZC_ASSERT_NONNULL(literal).type != binding.type) return zc::none;
@@ -6399,11 +6218,10 @@ zc::Maybe<RecursiveFunctionProduct> strategyPrimitiveUnary(const LoweringContext
   // explicit binary spelling can name the local on both sides (`return x + x;`),
   // so admission is per operand rather than requiring a complementary split.
   auto admittedOperand = [&](hir::HirNodeId operandNode) {
-    if (auto operandLiteral = expressionFor(lctx.hirModule, operandNode);
-        operandLiteral != zc::none) {
+    if (auto operandLiteral = lctx.hirModule.expressions(operandNode); operandLiteral != zc::none) {
       return ZC_ASSERT_NONNULL(operandLiteral).type == binding.type;
     }
-    auto operandLocal = localReferenceFor(lctx.hirModule, operandNode);
+    auto operandLocal = lctx.hirModule.localReferences(operandNode);
     if (operandLocal == zc::none) return false;
     const auto& value = ZC_ASSERT_NONNULL(operandLocal);
     return value.local == binding.local && value.type == binding.type &&
@@ -6437,14 +6255,14 @@ zc::Maybe<RecursiveFunctionProduct> strategyLocalFieldBinary(const LoweringConte
 zc::Maybe<RecursiveFunctionProduct> strategyLocalAliasReborrowReturn(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
   if (lctx.statementCount != 2 || lctx.hasReceiver) return zc::none;
-  auto sourceLocal = localFor(lctx.hirModule, lctx.block.statements[0]);
+  auto sourceLocal = lctx.hirModule.locals(lctx.block.statements[0]);
   if (sourceLocal == zc::none) return zc::none;
   const auto& binding = ZC_ASSERT_NONNULL(sourceLocal);
   if (binding.initializer == zc::none) return zc::none;
-  auto initializer = parameterReferenceFor(lctx.hirModule, ZC_ASSERT_NONNULL(binding.initializer));
+  auto initializer = lctx.hirModule.parameterReferences(ZC_ASSERT_NONNULL(binding.initializer));
   if (initializer == zc::none) return zc::none;
   const auto& init = ZC_ASSERT_NONNULL(initializer);
-  auto reborrow = parameterReborrowFor(lctx.hirModule, lctx.valueNode);
+  auto reborrow = lctx.hirModule.parameterReborrows(lctx.valueNode);
   if (reborrow == zc::none) return zc::none;
   const auto& borrow = ZC_ASSERT_NONNULL(reborrow);
   if (borrow.sourceAlias == zc::none) return zc::none;
@@ -6463,17 +6281,17 @@ zc::Maybe<RecursiveFunctionProduct> strategyLocalAliasReborrowReturn(const Lower
 zc::Maybe<RecursiveFunctionProduct> strategyLocalBorrowReturn(const LoweringContext& lctx) {
   if (!lctx.hasTrailingReturn) return zc::none;
   if (lctx.statementCount != 2 || lctx.hasReceiver) return zc::none;
-  auto sourceLocal = localFor(lctx.hirModule, lctx.block.statements[0]);
+  auto sourceLocal = lctx.hirModule.locals(lctx.block.statements[0]);
   if (sourceLocal == zc::none) return zc::none;
   const auto& binding = ZC_ASSERT_NONNULL(sourceLocal);
   if (binding.initializer == zc::none) return zc::none;
-  auto borrow = localBorrowFor(lctx.hirModule, lctx.valueNode);
+  auto borrow = lctx.hirModule.localBorrows(lctx.valueNode);
   if (borrow == zc::none) return zc::none;
   const auto& localBorrow = ZC_ASSERT_NONNULL(borrow);
   if (binding.local != localBorrow.local) return zc::none;
   if (binding.type != localBorrow.sourceType) return zc::none;
   if (localBorrow.type != lctx.declaration.resultType) return zc::none;
-  auto initializer = expressionFor(lctx.hirModule, ZC_ASSERT_NONNULL(binding.initializer));
+  auto initializer = lctx.hirModule.expressions(ZC_ASSERT_NONNULL(binding.initializer));
   if (initializer == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(initializer).type != binding.type) return zc::none;
   return buildLocalBorrowReturn(lctx, binding, ZC_ASSERT_NONNULL(initializer), localBorrow);
@@ -6503,7 +6321,7 @@ zc::Maybe<RecursiveFunctionProduct> strategyErrorUnwrapCallReturn(const Lowering
     return zc::none;
   }
   const auto& sourceReturn = ZC_ASSERT_NONNULL(lctx.sourceReturn());
-  auto call = callFor(lctx.hirModule, sourceReturn.value);
+  auto call = lctx.hirModule.calls(sourceReturn.value);
   if (call == zc::none) return zc::none;
   return buildErrorUnwrapCallReturn(lctx, ZC_ASSERT_NONNULL(call), sourceReturn);
 }
@@ -6524,11 +6342,11 @@ zc::Maybe<zc::Vector<MirStatement>> buildLoopBodyStatements(
 
   auto buildOperand = [&](hir::HirNodeId operandNode,
                           identity::SemanticTypeId operandType) -> zc::Maybe<MirOperand> {
-    if (auto literal = expressionFor(hirModule, operandNode); literal != zc::none) {
+    if (auto literal = hirModule.expressions(operandNode); literal != zc::none) {
       if (ZC_ASSERT_NONNULL(literal).type != operandType) return zc::none;
       return MirOperand::constant(operandType, ZC_ASSERT_NONNULL(literal).value.clone());
     }
-    if (auto parameter = parameterReferenceFor(hirModule, operandNode); parameter != zc::none) {
+    if (auto parameter = hirModule.parameterReferences(operandNode); parameter != zc::none) {
       const auto& value = ZC_ASSERT_NONNULL(parameter);
       auto index = parameterIndexFor(declaration, value.parameter);
       if (index == zc::none || value.type != operandType ||
@@ -6540,7 +6358,7 @@ zc::Maybe<zc::Vector<MirStatement>> buildLoopBodyStatements(
                       MirPlace(parameterLocals[ZC_ASSERT_NONNULL(index)], operandType,
                                zc::mv(projections), operandType));
     }
-    if (auto localRef = localReferenceFor(hirModule, operandNode); localRef != zc::none) {
+    if (auto localRef = hirModule.localReferences(operandNode); localRef != zc::none) {
       const auto& value = ZC_ASSERT_NONNULL(localRef);
       if (value.local != binding.local || value.type != operandType) return zc::none;
       zc::Vector<MirProjection> projections;
@@ -6552,7 +6370,7 @@ zc::Maybe<zc::Vector<MirStatement>> buildLoopBodyStatements(
 
   zc::Vector<MirStatement> bodyStatements;
   for (size_t writeIndex = 0; writeIndex < loopValue.body.size(); ++writeIndex) {
-    auto write = localWriteFor(hirModule, loopValue.body[writeIndex]);
+    auto write = hirModule.localWrites(loopValue.body[writeIndex]);
     if (write == zc::none) return zc::none;
     const auto& w = ZC_ASSERT_NONNULL(write);
     if (w.local != binding.local || w.field != zc::none || w.type != binding.type ||
@@ -6560,9 +6378,9 @@ zc::Maybe<zc::Vector<MirStatement>> buildLoopBodyStatements(
       return zc::none;
     }
 
-    auto writeLiteral = expressionFor(hirModule, w.value);
-    auto writeParameter = parameterReferenceFor(hirModule, w.value);
-    auto writeBinary = primitiveBinaryFor(hirModule, w.value);
+    auto writeLiteral = hirModule.expressions(w.value);
+    auto writeParameter = hirModule.parameterReferences(w.value);
+    auto writeBinary = hirModule.primitiveBinaryOperations(w.value);
 
     zc::Maybe<MirRvalue> rvalue;
     if (writeLiteral != zc::none) {
@@ -6610,7 +6428,7 @@ zc::Maybe<zc::Vector<MirStatement>> buildLoopBodyStatements(
     zc::Vector<MirProjection> projections;
     bodyStatements.add(MirStatement::assign(
         MirPlace(userLocal, binding.type, zc::mv(projections), binding.type),
-        zc::mv(ZC_ASSERT_NONNULL(rvalue)), MirInitializationKind::Overwrite, w.sourceSpan.clone()));
+        zc::mv(ZC_ASSERT_NONNULL(rvalue)), MirInitializationKind::Overwrite, w.sourceSpan));
   }
   return bodyStatements;
 }
@@ -6631,22 +6449,22 @@ zc::Maybe<RecursiveFunctionProduct> buildLoopBodyReturn(const LoweringContext& l
   if (declaration.unsafeBlock != zc::none) return zc::none;
   if (block.statements.size() != 3) return zc::none;
 
-  auto sourceLocal = localFor(hirModule, block.statements[0]);
+  auto sourceLocal = hirModule.locals(block.statements[0]);
   if (sourceLocal == zc::none) return zc::none;
   const auto& binding = ZC_ASSERT_NONNULL(sourceLocal);
   if (binding.local.ordinal() != 1) return zc::none;
   if (binding.type != declaration.resultType) return zc::none;
   if (binding.initializer == zc::none) return zc::none;
 
-  auto loop = loopFor(hirModule, block.statements[1]);
+  auto loop = hirModule.loops(block.statements[1]);
   if (loop == zc::none) return zc::none;
   const auto& loopValue = ZC_ASSERT_NONNULL(loop);
   if (loopValue.isDoWhile) return zc::none;
   if (loopValue.breakTargetsEnclosing || loopValue.continueTargetsEnclosing) return zc::none;
 
-  auto sourceReturn = returnFor(hirModule, block.statements[2]);
+  auto sourceReturn = hirModule.returns(block.statements[2]);
   if (sourceReturn == zc::none) return zc::none;
-  auto reference = localReferenceFor(hirModule, ZC_ASSERT_NONNULL(sourceReturn).value);
+  auto reference = hirModule.localReferences(ZC_ASSERT_NONNULL(sourceReturn).value);
   if (reference == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(reference).local != binding.local ||
       ZC_ASSERT_NONNULL(reference).type != binding.type ||
@@ -6656,7 +6474,7 @@ zc::Maybe<RecursiveFunctionProduct> buildLoopBodyReturn(const LoweringContext& l
 
   // The condition must be a bare parameter reference (comparison conditions
   // are the ComparisonLoopBodyReturn shape).
-  auto conditionRef = parameterReferenceFor(hirModule, loopValue.condition);
+  auto conditionRef = hirModule.parameterReferences(loopValue.condition);
   if (conditionRef == zc::none) return zc::none;
   const auto& condition = ZC_ASSERT_NONNULL(conditionRef);
   auto conditionIndex = parameterIndexFor(declaration, condition.parameter);
@@ -6666,7 +6484,7 @@ zc::Maybe<RecursiveFunctionProduct> buildLoopBodyReturn(const LoweringContext& l
   }
 
   // The initializer must be a literal.
-  auto initializer = expressionFor(hirModule, ZC_ASSERT_NONNULL(binding.initializer));
+  auto initializer = hirModule.expressions(ZC_ASSERT_NONNULL(binding.initializer));
   if (initializer == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(initializer).type != binding.type) return zc::none;
 
@@ -6674,14 +6492,14 @@ zc::Maybe<RecursiveFunctionProduct> buildLoopBodyReturn(const LoweringContext& l
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   zc::Vector<MirLocalId> parameterLocals;
   for (const auto& parameter : declaration.parameters) {
-    parameterLocals.add(ctx.declareLocal(MirLocalKind::Parameter, parameter.type, scope,
-                                         parameter.sourceSpan.clone()));
+    parameterLocals.add(
+        ctx.declareLocal(MirLocalKind::Parameter, parameter.type, scope, parameter.sourceSpan));
   }
   const MirLocalId userLocal =
-      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan);
 
   auto bodyStatements =
       buildLoopBodyStatements(lctx, binding, loopValue, parameterLocals, userLocal);
@@ -6701,16 +6519,16 @@ zc::Maybe<RecursiveFunctionProduct> buildLoopBodyReturn(const LoweringContext& l
   ctx.pushLoopContext(detail::LoopContext{zc::none, header, body, exit, header});
 
   // Entry block.
-  ctx.appendStatement(MirStatement::storageLive(userLocal, binding.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(userLocal, binding.sourceSpan));
   {
     zc::Vector<MirProjection> projections;
     ctx.appendStatement(MirStatement::assign(
         MirPlace(userLocal, binding.type, zc::mv(projections), binding.type),
         MirRvalue::use(
             MirOperand::constant(binding.type, ZC_ASSERT_NONNULL(initializer).value.clone())),
-        MirInitializationKind::Initialize, ZC_ASSERT_NONNULL(initializer).sourceSpan.clone()));
+        MirInitializationKind::Initialize, ZC_ASSERT_NONNULL(initializer).sourceSpan));
   }
-  ctx.terminateBlock(MirTerminator::gotoTarget(header, loopValue.sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::gotoTarget(header, loopValue.sourceSpan));
 
   // Header block: SwitchInt on the condition parameter.
   ctx.beginBlock(scope);
@@ -6724,7 +6542,7 @@ zc::Maybe<RecursiveFunctionProduct> buildLoopBodyReturn(const LoweringContext& l
     zc::Vector<MirSwitchIntArm> arms;
     arms.add(MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true), body});
     ctx.terminateBlock(MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(discriminant)),
-                                                zc::mv(arms), exit, loopValue.sourceSpan.clone()));
+                                                zc::mv(arms), exit, loopValue.sourceSpan));
   }
 
   // Body block: Overwrite writes + Goto(header or exit).
@@ -6736,12 +6554,12 @@ zc::Maybe<RecursiveFunctionProduct> buildLoopBodyReturn(const LoweringContext& l
     // A trailing break exits the body to the loop exit; a trailing continue
     // or a write-only body jumps back to the header (the reducible back-edge).
     const MirBlockId bodyTerminatorTarget = loopValue.breakSpan != zc::none ? exit : header;
-    const identity::SourceSpan& bodyTerminatorSpan =
+    const ir::CompactSpan& bodyTerminatorSpan =
         loopValue.breakSpan != zc::none
             ? ZC_ASSERT_NONNULL(loopValue.breakSpan)
             : (loopValue.continueSpan != zc::none ? ZC_ASSERT_NONNULL(loopValue.continueSpan)
                                                   : loopValue.sourceSpan);
-    ctx.terminateBlock(MirTerminator::gotoTarget(bodyTerminatorTarget, bodyTerminatorSpan.clone()));
+    ctx.terminateBlock(MirTerminator::gotoTarget(bodyTerminatorTarget, bodyTerminatorSpan));
   }
 
   // Exit block: ReturnValue of the user local.
@@ -6752,16 +6570,15 @@ zc::Maybe<RecursiveFunctionProduct> buildLoopBodyReturn(const LoweringContext& l
         placeUse(proofs, copyMarker,
                  MirPlace(userLocal, binding.type, zc::mv(returnProjections), binding.type));
     if (returnOperand == zc::none) return zc::none;
-    ctx.terminateBlock(
-        MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                   ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+    ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
+                                                  ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
   }
 
   ctx.popLoopContext();
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -6782,22 +6599,22 @@ zc::Maybe<RecursiveFunctionProduct> buildComparisonLoopBodyReturn(const Lowering
   if (declaration.unsafeBlock != zc::none) return zc::none;
   if (block.statements.size() != 3) return zc::none;
 
-  auto sourceLocal = localFor(hirModule, block.statements[0]);
+  auto sourceLocal = hirModule.locals(block.statements[0]);
   if (sourceLocal == zc::none) return zc::none;
   const auto& binding = ZC_ASSERT_NONNULL(sourceLocal);
   if (binding.local.ordinal() != 1) return zc::none;
   if (binding.type != declaration.resultType) return zc::none;
   if (binding.initializer == zc::none) return zc::none;
 
-  auto loop = loopFor(hirModule, block.statements[1]);
+  auto loop = hirModule.loops(block.statements[1]);
   if (loop == zc::none) return zc::none;
   const auto& loopValue = ZC_ASSERT_NONNULL(loop);
   if (loopValue.isDoWhile) return zc::none;
   if (loopValue.breakTargetsEnclosing || loopValue.continueTargetsEnclosing) return zc::none;
 
-  auto sourceReturn = returnFor(hirModule, block.statements[2]);
+  auto sourceReturn = hirModule.returns(block.statements[2]);
   if (sourceReturn == zc::none) return zc::none;
-  auto reference = localReferenceFor(hirModule, ZC_ASSERT_NONNULL(sourceReturn).value);
+  auto reference = hirModule.localReferences(ZC_ASSERT_NONNULL(sourceReturn).value);
   if (reference == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(reference).local != binding.local ||
       ZC_ASSERT_NONNULL(reference).type != binding.type ||
@@ -6807,26 +6624,26 @@ zc::Maybe<RecursiveFunctionProduct> buildComparisonLoopBodyReturn(const Lowering
 
   // The condition must be a comparison binary whose left operand is a
   // reference to the user local and whose right operand is a literal.
-  auto conditionBinary = primitiveBinaryFor(hirModule, loopValue.condition);
+  auto conditionBinary = hirModule.primitiveBinaryOperations(loopValue.condition);
   if (conditionBinary == zc::none) return zc::none;
   const auto& condition = ZC_ASSERT_NONNULL(conditionBinary);
   auto comparisonOperator = comparisonOperatorFor(condition.operation);
   if (comparisonOperator == zc::none) return zc::none;
   if (condition.operandType != binding.type) return zc::none;
 
-  auto conditionLeft = localReferenceFor(hirModule, condition.left);
+  auto conditionLeft = hirModule.localReferences(condition.left);
   if (conditionLeft == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(conditionLeft).local != binding.local ||
       ZC_ASSERT_NONNULL(conditionLeft).type != binding.type) {
     return zc::none;
   }
 
-  auto conditionRight = expressionFor(hirModule, condition.right);
+  auto conditionRight = hirModule.expressions(condition.right);
   if (conditionRight == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(conditionRight).type != binding.type) return zc::none;
 
   // The initializer must be a literal.
-  auto initializer = expressionFor(hirModule, ZC_ASSERT_NONNULL(binding.initializer));
+  auto initializer = hirModule.expressions(ZC_ASSERT_NONNULL(binding.initializer));
   if (initializer == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(initializer).type != binding.type) return zc::none;
 
@@ -6834,16 +6651,16 @@ zc::Maybe<RecursiveFunctionProduct> buildComparisonLoopBodyReturn(const Lowering
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   zc::Vector<MirLocalId> parameterLocals;
   for (const auto& parameter : declaration.parameters) {
-    parameterLocals.add(ctx.declareLocal(MirLocalKind::Parameter, parameter.type, scope,
-                                         parameter.sourceSpan.clone()));
+    parameterLocals.add(
+        ctx.declareLocal(MirLocalKind::Parameter, parameter.type, scope, parameter.sourceSpan));
   }
   const MirLocalId userLocal =
-      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan.clone());
-  const MirLocalId conditionTemp = ctx.declareLocal(MirLocalKind::Temporary, condition.type, scope,
-                                                    condition.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan);
+  const MirLocalId conditionTemp =
+      ctx.declareLocal(MirLocalKind::Temporary, condition.type, scope, condition.sourceSpan);
 
   auto bodyStatements =
       buildLoopBodyStatements(lctx, binding, loopValue, parameterLocals, userLocal);
@@ -6863,17 +6680,17 @@ zc::Maybe<RecursiveFunctionProduct> buildComparisonLoopBodyReturn(const Lowering
   ctx.pushLoopContext(detail::LoopContext{zc::none, header, body, exit, header});
 
   // Entry block.
-  ctx.appendStatement(MirStatement::storageLive(userLocal, binding.sourceSpan.clone()));
-  ctx.appendStatement(MirStatement::storageLive(conditionTemp, condition.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(userLocal, binding.sourceSpan));
+  ctx.appendStatement(MirStatement::storageLive(conditionTemp, condition.sourceSpan));
   {
     zc::Vector<MirProjection> projections;
     ctx.appendStatement(MirStatement::assign(
         MirPlace(userLocal, binding.type, zc::mv(projections), binding.type),
         MirRvalue::use(
             MirOperand::constant(binding.type, ZC_ASSERT_NONNULL(initializer).value.clone())),
-        MirInitializationKind::Initialize, ZC_ASSERT_NONNULL(initializer).sourceSpan.clone()));
+        MirInitializationKind::Initialize, ZC_ASSERT_NONNULL(initializer).sourceSpan));
   }
-  ctx.terminateBlock(MirTerminator::gotoTarget(header, loopValue.sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::gotoTarget(header, loopValue.sourceSpan));
 
   // Header block: evaluate the comparison into the temp, then switch on it.
   ctx.beginBlock(scope);
@@ -6891,7 +6708,7 @@ zc::Maybe<RecursiveFunctionProduct> buildComparisonLoopBodyReturn(const Lowering
                               MirOperand::constant(ZC_ASSERT_NONNULL(conditionRight).type,
                                                    ZC_ASSERT_NONNULL(conditionRight).value.clone()),
                               condition.type),
-        MirInitializationKind::Overwrite, condition.sourceSpan.clone()));
+        MirInitializationKind::Overwrite, condition.sourceSpan));
     zc::Vector<MirProjection> discriminantProjections;
     auto discriminant = placeUse(
         proofs, copyMarker,
@@ -6900,7 +6717,7 @@ zc::Maybe<RecursiveFunctionProduct> buildComparisonLoopBodyReturn(const Lowering
     zc::Vector<MirSwitchIntArm> arms;
     arms.add(MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true), body});
     ctx.terminateBlock(MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(discriminant)),
-                                                zc::mv(arms), exit, loopValue.sourceSpan.clone()));
+                                                zc::mv(arms), exit, loopValue.sourceSpan));
   }
 
   // Body block: Overwrite writes + Goto(header or exit).
@@ -6912,12 +6729,12 @@ zc::Maybe<RecursiveFunctionProduct> buildComparisonLoopBodyReturn(const Lowering
     // A trailing break exits the body to the loop exit; a trailing continue
     // or a write-only body jumps back to the header (the reducible back-edge).
     const MirBlockId bodyTerminatorTarget = loopValue.breakSpan != zc::none ? exit : header;
-    const identity::SourceSpan& bodyTerminatorSpan =
+    const ir::CompactSpan& bodyTerminatorSpan =
         loopValue.breakSpan != zc::none
             ? ZC_ASSERT_NONNULL(loopValue.breakSpan)
             : (loopValue.continueSpan != zc::none ? ZC_ASSERT_NONNULL(loopValue.continueSpan)
                                                   : loopValue.sourceSpan);
-    ctx.terminateBlock(MirTerminator::gotoTarget(bodyTerminatorTarget, bodyTerminatorSpan.clone()));
+    ctx.terminateBlock(MirTerminator::gotoTarget(bodyTerminatorTarget, bodyTerminatorSpan));
   }
 
   // Exit block: ReturnValue of the user local.
@@ -6928,16 +6745,15 @@ zc::Maybe<RecursiveFunctionProduct> buildComparisonLoopBodyReturn(const Lowering
         placeUse(proofs, copyMarker,
                  MirPlace(userLocal, binding.type, zc::mv(returnProjections), binding.type));
     if (returnOperand == zc::none) return zc::none;
-    ctx.terminateBlock(
-        MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                   ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+    ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
+                                                  ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
   }
 
   ctx.popLoopContext();
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -6961,22 +6777,22 @@ zc::Maybe<RecursiveFunctionProduct> buildDoWhileLoopBodyReturn(const LoweringCon
   if (declaration.unsafeBlock != zc::none) return zc::none;
   if (block.statements.size() != 3) return zc::none;
 
-  auto sourceLocal = localFor(hirModule, block.statements[0]);
+  auto sourceLocal = hirModule.locals(block.statements[0]);
   if (sourceLocal == zc::none) return zc::none;
   const auto& binding = ZC_ASSERT_NONNULL(sourceLocal);
   if (binding.local.ordinal() != 1) return zc::none;
   if (binding.type != declaration.resultType) return zc::none;
   if (binding.initializer == zc::none) return zc::none;
 
-  auto loop = loopFor(hirModule, block.statements[1]);
+  auto loop = hirModule.loops(block.statements[1]);
   if (loop == zc::none) return zc::none;
   const auto& loopValue = ZC_ASSERT_NONNULL(loop);
   if (!loopValue.isDoWhile) return zc::none;
   if (loopValue.breakTargetsEnclosing || loopValue.continueTargetsEnclosing) return zc::none;
 
-  auto sourceReturn = returnFor(hirModule, block.statements[2]);
+  auto sourceReturn = hirModule.returns(block.statements[2]);
   if (sourceReturn == zc::none) return zc::none;
-  auto reference = localReferenceFor(hirModule, ZC_ASSERT_NONNULL(sourceReturn).value);
+  auto reference = hirModule.localReferences(ZC_ASSERT_NONNULL(sourceReturn).value);
   if (reference == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(reference).local != binding.local ||
       ZC_ASSERT_NONNULL(reference).type != binding.type ||
@@ -6986,26 +6802,26 @@ zc::Maybe<RecursiveFunctionProduct> buildDoWhileLoopBodyReturn(const LoweringCon
 
   // The condition must be a comparison binary whose left operand is a
   // reference to the user local and whose right operand is a literal.
-  auto conditionBinary = primitiveBinaryFor(hirModule, loopValue.condition);
+  auto conditionBinary = hirModule.primitiveBinaryOperations(loopValue.condition);
   if (conditionBinary == zc::none) return zc::none;
   const auto& condition = ZC_ASSERT_NONNULL(conditionBinary);
   auto comparisonOperator = comparisonOperatorFor(condition.operation);
   if (comparisonOperator == zc::none) return zc::none;
   if (condition.operandType != binding.type) return zc::none;
 
-  auto conditionLeft = localReferenceFor(hirModule, condition.left);
+  auto conditionLeft = hirModule.localReferences(condition.left);
   if (conditionLeft == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(conditionLeft).local != binding.local ||
       ZC_ASSERT_NONNULL(conditionLeft).type != binding.type) {
     return zc::none;
   }
 
-  auto conditionRight = expressionFor(hirModule, condition.right);
+  auto conditionRight = hirModule.expressions(condition.right);
   if (conditionRight == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(conditionRight).type != binding.type) return zc::none;
 
   // The initializer must be a literal.
-  auto initializer = expressionFor(hirModule, ZC_ASSERT_NONNULL(binding.initializer));
+  auto initializer = hirModule.expressions(ZC_ASSERT_NONNULL(binding.initializer));
   if (initializer == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(initializer).type != binding.type) return zc::none;
 
@@ -7013,16 +6829,16 @@ zc::Maybe<RecursiveFunctionProduct> buildDoWhileLoopBodyReturn(const LoweringCon
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   zc::Vector<MirLocalId> parameterLocals;
   for (const auto& parameter : declaration.parameters) {
-    parameterLocals.add(ctx.declareLocal(MirLocalKind::Parameter, parameter.type, scope,
-                                         parameter.sourceSpan.clone()));
+    parameterLocals.add(
+        ctx.declareLocal(MirLocalKind::Parameter, parameter.type, scope, parameter.sourceSpan));
   }
   const MirLocalId userLocal =
-      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan.clone());
-  const MirLocalId conditionTemp = ctx.declareLocal(MirLocalKind::Temporary, condition.type, scope,
-                                                    condition.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan);
+  const MirLocalId conditionTemp =
+      ctx.declareLocal(MirLocalKind::Temporary, condition.type, scope, condition.sourceSpan);
 
   auto bodyStatements =
       buildLoopBodyStatements(lctx, binding, loopValue, parameterLocals, userLocal);
@@ -7042,17 +6858,17 @@ zc::Maybe<RecursiveFunctionProduct> buildDoWhileLoopBodyReturn(const LoweringCon
   ctx.pushLoopContext(detail::LoopContext{zc::none, conditionBlock, body, exit, conditionBlock});
 
   // Entry block.
-  ctx.appendStatement(MirStatement::storageLive(userLocal, binding.sourceSpan.clone()));
-  ctx.appendStatement(MirStatement::storageLive(conditionTemp, condition.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(userLocal, binding.sourceSpan));
+  ctx.appendStatement(MirStatement::storageLive(conditionTemp, condition.sourceSpan));
   {
     zc::Vector<MirProjection> projections;
     ctx.appendStatement(MirStatement::assign(
         MirPlace(userLocal, binding.type, zc::mv(projections), binding.type),
         MirRvalue::use(
             MirOperand::constant(binding.type, ZC_ASSERT_NONNULL(initializer).value.clone())),
-        MirInitializationKind::Initialize, ZC_ASSERT_NONNULL(initializer).sourceSpan.clone()));
+        MirInitializationKind::Initialize, ZC_ASSERT_NONNULL(initializer).sourceSpan));
   }
-  ctx.terminateBlock(MirTerminator::gotoTarget(body, loopValue.sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::gotoTarget(body, loopValue.sourceSpan));
 
   // Body block: Overwrite writes + Goto(condition).
   ctx.beginBlock(scope);
@@ -7063,12 +6879,12 @@ zc::Maybe<RecursiveFunctionProduct> buildDoWhileLoopBodyReturn(const LoweringCon
     // A trailing break exits the body to the loop exit; a trailing continue
     // or a write-only body jumps to the condition (the reducible back-edge).
     const MirBlockId bodyTerminatorTarget = loopValue.breakSpan != zc::none ? exit : conditionBlock;
-    const identity::SourceSpan& bodyTerminatorSpan =
+    const ir::CompactSpan& bodyTerminatorSpan =
         loopValue.breakSpan != zc::none
             ? ZC_ASSERT_NONNULL(loopValue.breakSpan)
             : (loopValue.continueSpan != zc::none ? ZC_ASSERT_NONNULL(loopValue.continueSpan)
                                                   : loopValue.sourceSpan);
-    ctx.terminateBlock(MirTerminator::gotoTarget(bodyTerminatorTarget, bodyTerminatorSpan.clone()));
+    ctx.terminateBlock(MirTerminator::gotoTarget(bodyTerminatorTarget, bodyTerminatorSpan));
   }
 
   // Condition block: evaluate the comparison into the temp, then switch on it.
@@ -7089,7 +6905,7 @@ zc::Maybe<RecursiveFunctionProduct> buildDoWhileLoopBodyReturn(const LoweringCon
                               MirOperand::constant(ZC_ASSERT_NONNULL(conditionRight).type,
                                                    ZC_ASSERT_NONNULL(conditionRight).value.clone()),
                               condition.type),
-        MirInitializationKind::Overwrite, condition.sourceSpan.clone()));
+        MirInitializationKind::Overwrite, condition.sourceSpan));
     zc::Vector<MirProjection> discriminantProjections;
     auto discriminant = placeUse(
         proofs, copyMarker,
@@ -7098,7 +6914,7 @@ zc::Maybe<RecursiveFunctionProduct> buildDoWhileLoopBodyReturn(const LoweringCon
     zc::Vector<MirSwitchIntArm> arms;
     arms.add(MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true), body});
     ctx.terminateBlock(MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(discriminant)),
-                                                zc::mv(arms), exit, loopValue.sourceSpan.clone()));
+                                                zc::mv(arms), exit, loopValue.sourceSpan));
   }
 
   // Exit block: ReturnValue of the user local.
@@ -7109,16 +6925,15 @@ zc::Maybe<RecursiveFunctionProduct> buildDoWhileLoopBodyReturn(const LoweringCon
         placeUse(proofs, copyMarker,
                  MirPlace(userLocal, binding.type, zc::mv(returnProjections), binding.type));
     if (returnOperand == zc::none) return zc::none;
-    ctx.terminateBlock(
-        MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                   ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+    ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
+                                                  ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
   }
 
   ctx.popLoopContext();
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -7140,13 +6955,13 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopReturn(const LoweringContext& lc
   if (declaration.unsafeBlock != zc::none) return zc::none;
   if (block.statements.size() != 3) return zc::none;
 
-  auto sourceLocal = localFor(hirModule, block.statements[0]);
+  auto sourceLocal = hirModule.locals(block.statements[0]);
   if (sourceLocal == zc::none) return zc::none;
   const auto& binding = ZC_ASSERT_NONNULL(sourceLocal);
   if (binding.local.ordinal() != 1) return zc::none;
   if (binding.initializer == zc::none) return zc::none;
 
-  auto loop = loopFor(hirModule, block.statements[1]);
+  auto loop = hirModule.loops(block.statements[1]);
   if (loop == zc::none) return zc::none;
   const auto& loopValue = ZC_ASSERT_NONNULL(loop);
   if (loopValue.isDoWhile) return zc::none;
@@ -7154,39 +6969,39 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopReturn(const LoweringContext& lc
   if (loopValue.body.size() != 1) return zc::none;
 
   // The return must be a literal (not a local reference).
-  auto sourceReturn = returnFor(hirModule, block.statements[2]);
+  auto sourceReturn = hirModule.returns(block.statements[2]);
   if (sourceReturn == zc::none) return zc::none;
-  auto returnLiteral = expressionFor(hirModule, ZC_ASSERT_NONNULL(sourceReturn).value);
+  auto returnLiteral = hirModule.expressions(ZC_ASSERT_NONNULL(sourceReturn).value);
   if (returnLiteral == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(returnLiteral).type != declaration.resultType) return zc::none;
 
   // The initializer must be a literal.
-  auto initializer = expressionFor(hirModule, ZC_ASSERT_NONNULL(binding.initializer));
+  auto initializer = hirModule.expressions(ZC_ASSERT_NONNULL(binding.initializer));
   if (initializer == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(initializer).type != binding.type) return zc::none;
 
   // The condition must be a comparison binary whose left operand is a
   // reference to the loop variable and whose right operand is a literal.
-  auto conditionBinary = primitiveBinaryFor(hirModule, loopValue.condition);
+  auto conditionBinary = hirModule.primitiveBinaryOperations(loopValue.condition);
   if (conditionBinary == zc::none) return zc::none;
   const auto& condition = ZC_ASSERT_NONNULL(conditionBinary);
   auto comparisonOperator = comparisonOperatorFor(condition.operation);
   if (comparisonOperator == zc::none) return zc::none;
   if (condition.operandType != binding.type) return zc::none;
 
-  auto conditionLeft = localReferenceFor(hirModule, condition.left);
+  auto conditionLeft = hirModule.localReferences(condition.left);
   if (conditionLeft == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(conditionLeft).local != binding.local ||
       ZC_ASSERT_NONNULL(conditionLeft).type != binding.type) {
     return zc::none;
   }
 
-  auto conditionRight = expressionFor(hirModule, condition.right);
+  auto conditionRight = hirModule.expressions(condition.right);
   if (conditionRight == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(conditionRight).type != binding.type) return zc::none;
 
   // The loop body must be a single update write targeting the loop variable.
-  auto updateWrite = localWriteFor(hirModule, loopValue.body[0]);
+  auto updateWrite = hirModule.localWrites(loopValue.body[0]);
   if (updateWrite == zc::none) return zc::none;
   const auto& write = ZC_ASSERT_NONNULL(updateWrite);
   if (write.local != binding.local || write.field != zc::none || write.type != binding.type ||
@@ -7196,21 +7011,21 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopReturn(const LoweringContext& lc
 
   // The update value must be an arithmetic binary whose left operand is a
   // reference to the loop variable and whose right operand is a literal.
-  auto writeValueBinary = primitiveBinaryFor(hirModule, write.value);
+  auto writeValueBinary = hirModule.primitiveBinaryOperations(write.value);
   if (writeValueBinary == zc::none) return zc::none;
   const auto& writeValue = ZC_ASSERT_NONNULL(writeValueBinary);
   auto arithmeticOperator = arithmeticOperatorFor(writeValue.operation);
   if (arithmeticOperator == zc::none) return zc::none;
   if (writeValue.operandType != binding.type || writeValue.type != binding.type) return zc::none;
 
-  auto updateLeft = localReferenceFor(hirModule, writeValue.left);
+  auto updateLeft = hirModule.localReferences(writeValue.left);
   if (updateLeft == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(updateLeft).local != binding.local ||
       ZC_ASSERT_NONNULL(updateLeft).type != binding.type) {
     return zc::none;
   }
 
-  auto updateRight = expressionFor(hirModule, writeValue.right);
+  auto updateRight = hirModule.expressions(writeValue.right);
   if (updateRight == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(updateRight).type != binding.type) return zc::none;
 
@@ -7218,17 +7033,17 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopReturn(const LoweringContext& lc
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   for (const auto& parameter : declaration.parameters) {
-    ctx.declareLocal(MirLocalKind::Parameter, parameter.type, scope, parameter.sourceSpan.clone());
+    ctx.declareLocal(MirLocalKind::Parameter, parameter.type, scope, parameter.sourceSpan);
   }
   const MirLocalId initLocal =
-      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan.clone());
-  const MirLocalId conditionTemp = ctx.declareLocal(MirLocalKind::Temporary, condition.type, scope,
-                                                    condition.sourceSpan.clone());
+      ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan);
+  const MirLocalId conditionTemp =
+      ctx.declareLocal(MirLocalKind::Temporary, condition.type, scope, condition.sourceSpan);
   const MirLocalId resultLocal =
       ctx.declareLocal(MirLocalKind::FunctionResult, declaration.resultType, scope,
-                       ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone());
+                       ZC_ASSERT_NONNULL(sourceReturn).sourceSpan);
 
   // Four-block reducible CFG:
   //   entry  (StorageLive + Initialize + Goto header)
@@ -7245,16 +7060,16 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopReturn(const LoweringContext& lc
 
   // Entry block.
   ctx.appendStatement(
-      MirStatement::storageLive(resultLocal, ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
-  ctx.appendStatement(MirStatement::storageLive(initLocal, binding.sourceSpan.clone()));
-  ctx.appendStatement(MirStatement::storageLive(conditionTemp, condition.sourceSpan.clone()));
+      MirStatement::storageLive(resultLocal, ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
+  ctx.appendStatement(MirStatement::storageLive(initLocal, binding.sourceSpan));
+  ctx.appendStatement(MirStatement::storageLive(conditionTemp, condition.sourceSpan));
   {
     zc::Vector<MirProjection> projections;
     ctx.appendStatement(MirStatement::assign(
         MirPlace(initLocal, binding.type, zc::mv(projections), binding.type),
         MirRvalue::use(
             MirOperand::constant(binding.type, ZC_ASSERT_NONNULL(initializer).value.clone())),
-        MirInitializationKind::Initialize, ZC_ASSERT_NONNULL(initializer).sourceSpan.clone()));
+        MirInitializationKind::Initialize, ZC_ASSERT_NONNULL(initializer).sourceSpan));
   }
   {
     // Condition comparison in the entry block (Initialize).
@@ -7271,9 +7086,9 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopReturn(const LoweringContext& lc
                               MirOperand::constant(ZC_ASSERT_NONNULL(conditionRight).type,
                                                    ZC_ASSERT_NONNULL(conditionRight).value.clone()),
                               condition.type),
-        MirInitializationKind::Initialize, condition.sourceSpan.clone()));
+        MirInitializationKind::Initialize, condition.sourceSpan));
   }
-  ctx.terminateBlock(MirTerminator::gotoTarget(header, loopValue.sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::gotoTarget(header, loopValue.sourceSpan));
 
   // Header block: SwitchInt on the condition temp.
   ctx.beginBlock(scope);
@@ -7286,7 +7101,7 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopReturn(const LoweringContext& lc
     zc::Vector<MirSwitchIntArm> arms;
     arms.add(MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true), body});
     ctx.terminateBlock(MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(discriminant)),
-                                                zc::mv(arms), exit, loopValue.sourceSpan.clone()));
+                                                zc::mv(arms), exit, loopValue.sourceSpan));
   }
 
   // Body block: Overwrite update + Overwrite condition recompute + Goto.
@@ -7307,7 +7122,7 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopReturn(const LoweringContext& lc
                               MirOperand::constant(ZC_ASSERT_NONNULL(updateRight).type,
                                                    ZC_ASSERT_NONNULL(updateRight).value.clone()),
                               writeValue.type),
-        MirInitializationKind::Overwrite, write.sourceSpan.clone()));
+        MirInitializationKind::Overwrite, write.sourceSpan));
   }
   {
     // Condition recompute: temp = i < 10 (Overwrite).
@@ -7324,18 +7139,18 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopReturn(const LoweringContext& lc
                               MirOperand::constant(ZC_ASSERT_NONNULL(conditionRight).type,
                                                    ZC_ASSERT_NONNULL(conditionRight).value.clone()),
                               condition.type),
-        MirInitializationKind::Overwrite, condition.sourceSpan.clone()));
+        MirInitializationKind::Overwrite, condition.sourceSpan));
   }
   {
     // A trailing break exits the body to the loop exit; a trailing continue
     // or a write-only body jumps back to the header (the reducible back-edge).
     const MirBlockId bodyTerminatorTarget = loopValue.breakSpan != zc::none ? exit : header;
-    const identity::SourceSpan& bodyTerminatorSpan =
+    const ir::CompactSpan& bodyTerminatorSpan =
         loopValue.breakSpan != zc::none
             ? ZC_ASSERT_NONNULL(loopValue.breakSpan)
             : (loopValue.continueSpan != zc::none ? ZC_ASSERT_NONNULL(loopValue.continueSpan)
                                                   : loopValue.sourceSpan);
-    ctx.terminateBlock(MirTerminator::gotoTarget(bodyTerminatorTarget, bodyTerminatorSpan.clone()));
+    ctx.terminateBlock(MirTerminator::gotoTarget(bodyTerminatorTarget, bodyTerminatorSpan));
   }
 
   // Exit block: Initialize result + ReturnValue.
@@ -7347,7 +7162,7 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopReturn(const LoweringContext& lc
                  declaration.resultType),
         MirRvalue::use(MirOperand::constant(declaration.resultType,
                                             ZC_ASSERT_NONNULL(returnLiteral).value.clone())),
-        MirInitializationKind::Initialize, ZC_ASSERT_NONNULL(returnLiteral).sourceSpan.clone()));
+        MirInitializationKind::Initialize, ZC_ASSERT_NONNULL(returnLiteral).sourceSpan));
   }
   {
     zc::Vector<MirProjection> returnProjections;
@@ -7355,16 +7170,15 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopReturn(const LoweringContext& lc
                                   MirPlace(resultLocal, declaration.resultType,
                                            zc::mv(returnProjections), declaration.resultType));
     if (returnOperand == zc::none) return zc::none;
-    ctx.terminateBlock(
-        MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                   ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+    ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
+                                                  ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
   }
 
   ctx.popLoopContext();
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -7392,7 +7206,7 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopAccumulatorReturn(const Lowering
   // Resolve the N accumulator locals.
   zc::Vector<const hir::HirLocalBinding*> accLocals;
   for (size_t k = 0; k < accCount; ++k) {
-    auto accLocal = localFor(hirModule, block.statements[k]);
+    auto accLocal = hirModule.locals(block.statements[k]);
     if (accLocal == zc::none) return zc::none;
     const auto& acc = ZC_ASSERT_NONNULL(accLocal);
     if (acc.initializer == zc::none || acc.local.ordinal() != static_cast<uint32_t>(k + 1) ||
@@ -7403,7 +7217,7 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopAccumulatorReturn(const Lowering
   }
 
   // Resolve the init local, loop, and return.
-  auto sourceInit = localFor(hirModule, block.statements[accCount]);
+  auto sourceInit = hirModule.locals(block.statements[accCount]);
   if (sourceInit == zc::none) return zc::none;
   const auto& initBinding = ZC_ASSERT_NONNULL(sourceInit);
   if (initBinding.initializer == zc::none ||
@@ -7411,7 +7225,7 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopAccumulatorReturn(const Lowering
     return zc::none;
   }
 
-  auto loop = loopFor(hirModule, block.statements[accCount + 1]);
+  auto loop = hirModule.loops(block.statements[accCount + 1]);
   if (loop == zc::none) return zc::none;
   const auto& loopValue = ZC_ASSERT_NONNULL(loop);
   if (loopValue.isDoWhile) return zc::none;
@@ -7419,9 +7233,9 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopAccumulatorReturn(const Lowering
   if (loopValue.body.size() != accCount + 1) return zc::none;
 
   // The return must be a local reference to the first accumulator.
-  auto sourceReturn = returnFor(hirModule, block.statements[accCount + 2]);
+  auto sourceReturn = hirModule.returns(block.statements[accCount + 2]);
   if (sourceReturn == zc::none) return zc::none;
-  auto returnRef = localReferenceFor(hirModule, ZC_ASSERT_NONNULL(sourceReturn).value);
+  auto returnRef = hirModule.localReferences(ZC_ASSERT_NONNULL(sourceReturn).value);
   if (returnRef == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(returnRef).local != accLocals[0]->local ||
       ZC_ASSERT_NONNULL(returnRef).type != accLocals[0]->type) {
@@ -7429,27 +7243,27 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopAccumulatorReturn(const Lowering
   }
 
   // The init initializer must be a literal.
-  auto initInitializer = expressionFor(hirModule, ZC_ASSERT_NONNULL(initBinding.initializer));
+  auto initInitializer = hirModule.expressions(ZC_ASSERT_NONNULL(initBinding.initializer));
   if (initInitializer == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(initInitializer).type != initBinding.type) return zc::none;
 
   // The condition must be a comparison binary whose left operand is a
   // reference to the init local and whose right operand is a literal.
-  auto conditionBinary = primitiveBinaryFor(hirModule, loopValue.condition);
+  auto conditionBinary = hirModule.primitiveBinaryOperations(loopValue.condition);
   if (conditionBinary == zc::none) return zc::none;
   const auto& condition = ZC_ASSERT_NONNULL(conditionBinary);
   auto comparisonOperator = comparisonOperatorFor(condition.operation);
   if (comparisonOperator == zc::none) return zc::none;
   if (condition.operandType != initBinding.type) return zc::none;
 
-  auto conditionLeft = localReferenceFor(hirModule, condition.left);
+  auto conditionLeft = hirModule.localReferences(condition.left);
   if (conditionLeft == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(conditionLeft).local != initBinding.local ||
       ZC_ASSERT_NONNULL(conditionLeft).type != initBinding.type) {
     return zc::none;
   }
 
-  auto conditionRight = expressionFor(hirModule, condition.right);
+  auto conditionRight = hirModule.expressions(condition.right);
   if (conditionRight == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(conditionRight).type != initBinding.type) return zc::none;
 
@@ -7462,17 +7276,17 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopAccumulatorReturn(const Lowering
   zc::Maybe<const hir::HirLocalReferenceExpression&> breakCondLeft;
   zc::Maybe<const hir::HirScalarLiteralExpression&> breakCondRight;
   if (hasBreakCondition) {
-    breakCondBinary = primitiveBinaryFor(hirModule, loopValue.breakCondition);
+    breakCondBinary = hirModule.primitiveBinaryOperations(loopValue.breakCondition);
     if (breakCondBinary == zc::none) return zc::none;
     breakCmpOp = comparisonOperatorFor(ZC_ASSERT_NONNULL(breakCondBinary).operation);
     if (breakCmpOp == zc::none) return zc::none;
-    breakCondLeft = localReferenceFor(hirModule, ZC_ASSERT_NONNULL(breakCondBinary).left);
+    breakCondLeft = hirModule.localReferences(ZC_ASSERT_NONNULL(breakCondBinary).left);
     if (breakCondLeft == zc::none) return zc::none;
     if (ZC_ASSERT_NONNULL(breakCondLeft).local != initBinding.local ||
         ZC_ASSERT_NONNULL(breakCondLeft).type != initBinding.type) {
       return zc::none;
     }
-    breakCondRight = expressionFor(hirModule, ZC_ASSERT_NONNULL(breakCondBinary).right);
+    breakCondRight = hirModule.expressions(ZC_ASSERT_NONNULL(breakCondBinary).right);
     if (breakCondRight == zc::none) return zc::none;
     if (ZC_ASSERT_NONNULL(breakCondRight).type != initBinding.type) return zc::none;
     if (ZC_ASSERT_NONNULL(breakCondBinary).operandType != initBinding.type) return zc::none;
@@ -7481,7 +7295,7 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopAccumulatorReturn(const Lowering
   // Resolve accumulator initializers (must all be literals).
   zc::Vector<const hir::HirScalarLiteralExpression*> accInitializers;
   for (size_t k = 0; k < accCount; ++k) {
-    auto accInit = expressionFor(hirModule, ZC_ASSERT_NONNULL(accLocals[k]->initializer));
+    auto accInit = hirModule.expressions(ZC_ASSERT_NONNULL(accLocals[k]->initializer));
     if (accInit == zc::none) return zc::none;
     if (ZC_ASSERT_NONNULL(accInit).type != accLocals[k]->type) return zc::none;
     accInitializers.add(&ZC_ASSERT_NONNULL(accInit));
@@ -7499,21 +7313,21 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopAccumulatorReturn(const Lowering
   };
   zc::Vector<AccWrite> accWrites;
   for (size_t k = 0; k < accCount; ++k) {
-    auto bw = localWriteFor(hirModule, loopValue.body[k]);
+    auto bw = hirModule.localWrites(loopValue.body[k]);
     if (bw == zc::none) return zc::none;
     const auto& write = ZC_ASSERT_NONNULL(bw);
     if (write.local != accLocals[k]->local || write.field != zc::none ||
         write.type != accLocals[k]->type || write.kind != hir::HirLocalWriteKind::Overwrite) {
       return zc::none;
     }
-    auto bwBin = primitiveBinaryFor(hirModule, write.value);
+    auto bwBin = hirModule.primitiveBinaryOperations(write.value);
     if (bwBin == zc::none) return zc::none;
     const auto& binary = ZC_ASSERT_NONNULL(bwBin);
     auto bwOp = arithmeticOperatorFor(binary.operation);
     if (bwOp == zc::none) return zc::none;
     if (binary.operandType != accLocals[k]->type || binary.type != accLocals[k]->type)
       return zc::none;
-    auto bwLhs = localReferenceFor(hirModule, binary.left);
+    auto bwLhs = hirModule.localReferences(binary.left);
     if (bwLhs == zc::none) return zc::none;
     if (ZC_ASSERT_NONNULL(bwLhs).local != accLocals[k]->local ||
         ZC_ASSERT_NONNULL(bwLhs).type != accLocals[k]->type) {
@@ -7521,8 +7335,8 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopAccumulatorReturn(const Lowering
     }
     // The right operand is either a local reference to the init local or a
     // scalar literal.
-    auto bwRhsRef = localReferenceFor(hirModule, binary.right);
-    auto bwRhsLit = expressionFor(hirModule, binary.right);
+    auto bwRhsRef = hirModule.localReferences(binary.right);
+    auto bwRhsLit = hirModule.expressions(binary.right);
     const bool rhsIsLit = bwRhsRef == zc::none && bwRhsLit != zc::none;
     if (bwRhsRef == zc::none && bwRhsLit == zc::none) return zc::none;
     if (!rhsIsLit) {
@@ -7538,26 +7352,26 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopAccumulatorReturn(const Lowering
   }
 
   // Resolve the update write (i = i <bin> <lit>).
-  auto updateWrite = localWriteFor(hirModule, loopValue.body[accCount]);
+  auto updateWrite = hirModule.localWrites(loopValue.body[accCount]);
   if (updateWrite == zc::none) return zc::none;
   const auto& uw = ZC_ASSERT_NONNULL(updateWrite);
   if (uw.local != initBinding.local || uw.field != zc::none || uw.type != initBinding.type ||
       uw.kind != hir::HirLocalWriteKind::Overwrite) {
     return zc::none;
   }
-  auto uwBinary = primitiveBinaryFor(hirModule, uw.value);
+  auto uwBinary = hirModule.primitiveBinaryOperations(uw.value);
   if (uwBinary == zc::none) return zc::none;
   const auto& uwBin = ZC_ASSERT_NONNULL(uwBinary);
   auto uwOp = arithmeticOperatorFor(uwBin.operation);
   if (uwOp == zc::none) return zc::none;
   if (uwBin.operandType != initBinding.type || uwBin.type != initBinding.type) return zc::none;
-  auto uwLhs = localReferenceFor(hirModule, uwBin.left);
+  auto uwLhs = hirModule.localReferences(uwBin.left);
   if (uwLhs == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(uwLhs).local != initBinding.local ||
       ZC_ASSERT_NONNULL(uwLhs).type != initBinding.type) {
     return zc::none;
   }
-  auto uwRhs = expressionFor(hirModule, uwBin.right);
+  auto uwRhs = hirModule.expressions(uwBin.right);
   if (uwRhs == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(uwRhs).type != initBinding.type) return zc::none;
 
@@ -7565,27 +7379,27 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopAccumulatorReturn(const Lowering
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   for (const auto& parameter : declaration.parameters) {
-    ctx.declareLocal(MirLocalKind::Parameter, parameter.type, scope, parameter.sourceSpan.clone());
+    ctx.declareLocal(MirLocalKind::Parameter, parameter.type, scope, parameter.sourceSpan);
   }
   zc::Vector<MirLocalId> accMirLocals;
   for (size_t k = 0; k < accCount; ++k) {
     accMirLocals.add(ctx.declareLocal(MirLocalKind::UserLocal, accLocals[k]->type, scope,
-                                      accLocals[k]->sourceSpan.clone()));
+                                      accLocals[k]->sourceSpan));
   }
-  const MirLocalId initLocal = ctx.declareLocal(MirLocalKind::UserLocal, initBinding.type, scope,
-                                                initBinding.sourceSpan.clone());
-  const MirLocalId conditionTemp = ctx.declareLocal(MirLocalKind::Temporary, condition.type, scope,
-                                                    condition.sourceSpan.clone());
+  const MirLocalId initLocal =
+      ctx.declareLocal(MirLocalKind::UserLocal, initBinding.type, scope, initBinding.sourceSpan);
+  const MirLocalId conditionTemp =
+      ctx.declareLocal(MirLocalKind::Temporary, condition.type, scope, condition.sourceSpan);
   zc::Maybe<MirLocalId> breakTemp;
   if (hasBreakCondition) {
     breakTemp = ctx.declareLocal(MirLocalKind::Temporary, ZC_ASSERT_NONNULL(breakCondBinary).type,
-                                 scope, ZC_ASSERT_NONNULL(breakCondBinary).sourceSpan.clone());
+                                 scope, ZC_ASSERT_NONNULL(breakCondBinary).sourceSpan);
   }
   const MirLocalId resultLocal =
       ctx.declareLocal(MirLocalKind::FunctionResult, declaration.resultType, scope,
-                       ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone());
+                       ZC_ASSERT_NONNULL(sourceReturn).sourceSpan);
 
   // Reducible CFG: entry / header / [guard] / body / exit.
   // Without a guarded break: four blocks (entry/header/body/exit).
@@ -7607,23 +7421,22 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopAccumulatorReturn(const Lowering
 
   // Entry block.
   ctx.appendStatement(
-      MirStatement::storageLive(resultLocal, ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+      MirStatement::storageLive(resultLocal, ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
   for (size_t k = 0; k < accCount; ++k) {
-    ctx.appendStatement(
-        MirStatement::storageLive(accMirLocals[k], accLocals[k]->sourceSpan.clone()));
+    ctx.appendStatement(MirStatement::storageLive(accMirLocals[k], accLocals[k]->sourceSpan));
   }
-  ctx.appendStatement(MirStatement::storageLive(initLocal, initBinding.sourceSpan.clone()));
-  ctx.appendStatement(MirStatement::storageLive(conditionTemp, condition.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(initLocal, initBinding.sourceSpan));
+  ctx.appendStatement(MirStatement::storageLive(conditionTemp, condition.sourceSpan));
   if (hasBreakCondition) {
-    ctx.appendStatement(MirStatement::storageLive(
-        ZC_ASSERT_NONNULL(breakTemp), ZC_ASSERT_NONNULL(breakCondBinary).sourceSpan.clone()));
+    ctx.appendStatement(MirStatement::storageLive(ZC_ASSERT_NONNULL(breakTemp),
+                                                  ZC_ASSERT_NONNULL(breakCondBinary).sourceSpan));
   }
   for (size_t k = 0; k < accCount; ++k) {
     zc::Vector<MirProjection> projections;
     ctx.appendStatement(MirStatement::assign(
         MirPlace(accMirLocals[k], accLocals[k]->type, zc::mv(projections), accLocals[k]->type),
         MirRvalue::use(MirOperand::constant(accLocals[k]->type, accInitializers[k]->value.clone())),
-        MirInitializationKind::Initialize, accInitializers[k]->sourceSpan.clone()));
+        MirInitializationKind::Initialize, accInitializers[k]->sourceSpan));
   }
   {
     zc::Vector<MirProjection> projections;
@@ -7631,7 +7444,7 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopAccumulatorReturn(const Lowering
         MirPlace(initLocal, initBinding.type, zc::mv(projections), initBinding.type),
         MirRvalue::use(MirOperand::constant(initBinding.type,
                                             ZC_ASSERT_NONNULL(initInitializer).value.clone())),
-        MirInitializationKind::Initialize, ZC_ASSERT_NONNULL(initInitializer).sourceSpan.clone()));
+        MirInitializationKind::Initialize, ZC_ASSERT_NONNULL(initInitializer).sourceSpan));
   }
   {
     // Condition comparison in the entry block (Initialize).
@@ -7648,9 +7461,9 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopAccumulatorReturn(const Lowering
                               MirOperand::constant(ZC_ASSERT_NONNULL(conditionRight).type,
                                                    ZC_ASSERT_NONNULL(conditionRight).value.clone()),
                               condition.type),
-        MirInitializationKind::Initialize, condition.sourceSpan.clone()));
+        MirInitializationKind::Initialize, condition.sourceSpan));
   }
-  ctx.terminateBlock(MirTerminator::gotoTarget(header, loopValue.sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::gotoTarget(header, loopValue.sourceSpan));
 
   // Header block: SwitchInt on the condition temp.
   ctx.beginBlock(scope);
@@ -7667,7 +7480,7 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopAccumulatorReturn(const Lowering
     arms.add(
         MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true), headerTrueTarget});
     ctx.terminateBlock(MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(discriminant)),
-                                                zc::mv(arms), exit, loopValue.sourceSpan.clone()));
+                                                zc::mv(arms), exit, loopValue.sourceSpan));
   }
 
   // Guard block (if-guarded break only): evaluate the break condition and
@@ -7690,7 +7503,7 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopAccumulatorReturn(const Lowering
               MirOperand::constant(ZC_ASSERT_NONNULL(breakCondRight).type,
                                    ZC_ASSERT_NONNULL(breakCondRight).value.clone()),
               ZC_ASSERT_NONNULL(breakCondBinary).type),
-          MirInitializationKind::Overwrite, ZC_ASSERT_NONNULL(breakCondBinary).sourceSpan.clone()));
+          MirInitializationKind::Overwrite, ZC_ASSERT_NONNULL(breakCondBinary).sourceSpan));
     }
     {
       zc::Vector<MirProjection> guardDiscProjections;
@@ -7701,9 +7514,9 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopAccumulatorReturn(const Lowering
       if (guardDiscriminant == zc::none) return zc::none;
       zc::Vector<MirSwitchIntArm> guardArms;
       guardArms.add(MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true), exit});
-      ctx.terminateBlock(
-          MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(guardDiscriminant)), zc::mv(guardArms),
-                                   body, ZC_ASSERT_NONNULL(breakCondBinary).sourceSpan.clone()));
+      ctx.terminateBlock(MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(guardDiscriminant)),
+                                                  zc::mv(guardArms), body,
+                                                  ZC_ASSERT_NONNULL(breakCondBinary).sourceSpan));
     }
   }
 
@@ -7735,7 +7548,7 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopAccumulatorReturn(const Lowering
                  accLocals[k]->type),
         MirRvalue::arithmetic(aw.op, zc::mv(ZC_ASSERT_NONNULL(bwLeftOperand)),
                               zc::mv(ZC_ASSERT_NONNULL(bwRightOperand)), aw.binary->type),
-        MirInitializationKind::Overwrite, aw.write->sourceSpan.clone()));
+        MirInitializationKind::Overwrite, aw.write->sourceSpan));
   }
   {
     // Update write: i = i + 1 (Overwrite).
@@ -7751,7 +7564,7 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopAccumulatorReturn(const Lowering
                               MirOperand::constant(ZC_ASSERT_NONNULL(uwRhs).type,
                                                    ZC_ASSERT_NONNULL(uwRhs).value.clone()),
                               uwBin.type),
-        MirInitializationKind::Overwrite, uw.sourceSpan.clone()));
+        MirInitializationKind::Overwrite, uw.sourceSpan));
   }
   {
     // Condition recompute: temp = i < 10 (Overwrite).
@@ -7768,18 +7581,18 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopAccumulatorReturn(const Lowering
                               MirOperand::constant(ZC_ASSERT_NONNULL(conditionRight).type,
                                                    ZC_ASSERT_NONNULL(conditionRight).value.clone()),
                               condition.type),
-        MirInitializationKind::Overwrite, condition.sourceSpan.clone()));
+        MirInitializationKind::Overwrite, condition.sourceSpan));
   }
   {
     // A trailing break exits the body to the loop exit; a trailing continue
     // or a write-only body jumps back to the header (the reducible back-edge).
     const MirBlockId bodyTerminatorTarget = loopValue.breakSpan != zc::none ? exit : header;
-    const identity::SourceSpan& bodyTerminatorSpan =
+    const ir::CompactSpan& bodyTerminatorSpan =
         loopValue.breakSpan != zc::none
             ? ZC_ASSERT_NONNULL(loopValue.breakSpan)
             : (loopValue.continueSpan != zc::none ? ZC_ASSERT_NONNULL(loopValue.continueSpan)
                                                   : loopValue.sourceSpan);
-    ctx.terminateBlock(MirTerminator::gotoTarget(bodyTerminatorTarget, bodyTerminatorSpan.clone()));
+    ctx.terminateBlock(MirTerminator::gotoTarget(bodyTerminatorTarget, bodyTerminatorSpan));
   }
 
   // Exit block: Initialize result from accumulator copy + ReturnValue.
@@ -7795,7 +7608,7 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopAccumulatorReturn(const Lowering
         MirPlace(resultLocal, declaration.resultType, zc::mv(resultProjections),
                  declaration.resultType),
         MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(exitCopyOperand))),
-        MirInitializationKind::Initialize, ZC_ASSERT_NONNULL(returnRef).sourceSpan.clone()));
+        MirInitializationKind::Initialize, ZC_ASSERT_NONNULL(returnRef).sourceSpan));
   }
   {
     zc::Vector<MirProjection> returnProjections;
@@ -7803,16 +7616,15 @@ zc::Maybe<RecursiveFunctionProduct> buildForLoopAccumulatorReturn(const Lowering
                                   MirPlace(resultLocal, declaration.resultType,
                                            zc::mv(returnProjections), declaration.resultType));
     if (returnOperand == zc::none) return zc::none;
-    ctx.terminateBlock(
-        MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                   ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+    ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
+                                                  ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
   }
 
   ctx.popLoopContext();
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -7841,7 +7653,7 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
   // Resolve the N accumulator locals.
   zc::Vector<const hir::HirLocalBinding*> accLocals;
   for (size_t k = 0; k < accCount; ++k) {
-    auto accLocal = localFor(hirModule, block.statements[k]);
+    auto accLocal = hirModule.locals(block.statements[k]);
     if (accLocal == zc::none) return zc::none;
     const auto& acc = ZC_ASSERT_NONNULL(accLocal);
     if (acc.initializer == zc::none || acc.local.ordinal() != static_cast<uint32_t>(k + 1) ||
@@ -7852,7 +7664,7 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
   }
 
   // Resolve the outer init local, outer loop, and return.
-  auto sourceOuterInit = localFor(hirModule, block.statements[accCount]);
+  auto sourceOuterInit = hirModule.locals(block.statements[accCount]);
   if (sourceOuterInit == zc::none) return zc::none;
   const auto& outerInitBinding = ZC_ASSERT_NONNULL(sourceOuterInit);
   if (outerInitBinding.initializer == zc::none ||
@@ -7860,7 +7672,7 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
     return zc::none;
   }
 
-  auto outerLoop = loopFor(hirModule, block.statements[accCount + 1]);
+  auto outerLoop = hirModule.loops(block.statements[accCount + 1]);
   if (outerLoop == zc::none) return zc::none;
   const auto& outerLoopValue = ZC_ASSERT_NONNULL(outerLoop);
   if (outerLoopValue.isDoWhile) return zc::none;
@@ -7872,9 +7684,9 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
   if (outerLoopValue.body.size() != 3) return zc::none;
 
   // The return must be a local reference to the first accumulator.
-  auto sourceReturn = returnFor(hirModule, block.statements[accCount + 2]);
+  auto sourceReturn = hirModule.returns(block.statements[accCount + 2]);
   if (sourceReturn == zc::none) return zc::none;
-  auto returnRef = localReferenceFor(hirModule, ZC_ASSERT_NONNULL(sourceReturn).value);
+  auto returnRef = hirModule.localReferences(ZC_ASSERT_NONNULL(sourceReturn).value);
   if (returnRef == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(returnRef).local != accLocals[0]->local ||
       ZC_ASSERT_NONNULL(returnRef).type != accLocals[0]->type) {
@@ -7882,7 +7694,7 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
   }
 
   // Resolve the inner init local, inner loop, and outer update write.
-  auto sourceInnerInit = localFor(hirModule, outerLoopValue.body[0]);
+  auto sourceInnerInit = hirModule.locals(outerLoopValue.body[0]);
   if (sourceInnerInit == zc::none) return zc::none;
   const auto& innerInitBinding = ZC_ASSERT_NONNULL(sourceInnerInit);
   if (innerInitBinding.initializer == zc::none ||
@@ -7890,7 +7702,7 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
     return zc::none;
   }
 
-  auto innerLoop = loopFor(hirModule, outerLoopValue.body[1]);
+  auto innerLoop = hirModule.loops(outerLoopValue.body[1]);
   if (innerLoop == zc::none) return zc::none;
   const auto& innerLoopValue = ZC_ASSERT_NONNULL(innerLoop);
   if (innerLoopValue.isDoWhile) return zc::none;
@@ -7899,7 +7711,7 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
   // the inner update write.
   if (innerLoopValue.body.size() != accCount + 1) return zc::none;
 
-  auto sourceOuterUpdate = localWriteFor(hirModule, outerLoopValue.body[2]);
+  auto sourceOuterUpdate = hirModule.localWrites(outerLoopValue.body[2]);
   if (sourceOuterUpdate == zc::none) return zc::none;
   const auto& outerUpdate = ZC_ASSERT_NONNULL(sourceOuterUpdate);
   if (outerUpdate.local != outerInitBinding.local || outerUpdate.field != zc::none ||
@@ -7910,58 +7722,58 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
 
   // Resolve and validate the outer init initializer (must be a literal).
   auto outerInitInitializer =
-      expressionFor(hirModule, ZC_ASSERT_NONNULL(outerInitBinding.initializer));
+      hirModule.expressions(ZC_ASSERT_NONNULL(outerInitBinding.initializer));
   if (outerInitInitializer == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(outerInitInitializer).type != outerInitBinding.type) return zc::none;
 
   // Resolve and validate the outer condition (comparison binary).
-  auto outerCondBinary = primitiveBinaryFor(hirModule, outerLoopValue.condition);
+  auto outerCondBinary = hirModule.primitiveBinaryOperations(outerLoopValue.condition);
   if (outerCondBinary == zc::none) return zc::none;
   const auto& outerCond = ZC_ASSERT_NONNULL(outerCondBinary);
   auto outerCmpOp = comparisonOperatorFor(outerCond.operation);
   if (outerCmpOp == zc::none) return zc::none;
   if (outerCond.operandType != outerInitBinding.type) return zc::none;
 
-  auto outerCondLeft = localReferenceFor(hirModule, outerCond.left);
+  auto outerCondLeft = hirModule.localReferences(outerCond.left);
   if (outerCondLeft == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(outerCondLeft).local != outerInitBinding.local ||
       ZC_ASSERT_NONNULL(outerCondLeft).type != outerInitBinding.type) {
     return zc::none;
   }
 
-  auto outerCondRight = expressionFor(hirModule, outerCond.right);
+  auto outerCondRight = hirModule.expressions(outerCond.right);
   if (outerCondRight == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(outerCondRight).type != outerInitBinding.type) return zc::none;
 
   // Resolve and validate the inner init initializer (must be a literal).
   auto innerInitInitializer =
-      expressionFor(hirModule, ZC_ASSERT_NONNULL(innerInitBinding.initializer));
+      hirModule.expressions(ZC_ASSERT_NONNULL(innerInitBinding.initializer));
   if (innerInitInitializer == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(innerInitInitializer).type != innerInitBinding.type) return zc::none;
 
   // Resolve and validate the inner condition (comparison binary).
-  auto innerCondBinary = primitiveBinaryFor(hirModule, innerLoopValue.condition);
+  auto innerCondBinary = hirModule.primitiveBinaryOperations(innerLoopValue.condition);
   if (innerCondBinary == zc::none) return zc::none;
   const auto& innerCond = ZC_ASSERT_NONNULL(innerCondBinary);
   auto innerCmpOp = comparisonOperatorFor(innerCond.operation);
   if (innerCmpOp == zc::none) return zc::none;
   if (innerCond.operandType != innerInitBinding.type) return zc::none;
 
-  auto innerCondLeft = localReferenceFor(hirModule, innerCond.left);
+  auto innerCondLeft = hirModule.localReferences(innerCond.left);
   if (innerCondLeft == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(innerCondLeft).local != innerInitBinding.local ||
       ZC_ASSERT_NONNULL(innerCondLeft).type != innerInitBinding.type) {
     return zc::none;
   }
 
-  auto innerCondRight = expressionFor(hirModule, innerCond.right);
+  auto innerCondRight = hirModule.expressions(innerCond.right);
   if (innerCondRight == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(innerCondRight).type != innerInitBinding.type) return zc::none;
 
   // Resolve accumulator initializers (must all be literals).
   zc::Vector<const hir::HirScalarLiteralExpression*> accInitializers;
   for (size_t k = 0; k < accCount; ++k) {
-    auto accInit = expressionFor(hirModule, ZC_ASSERT_NONNULL(accLocals[k]->initializer));
+    auto accInit = hirModule.expressions(ZC_ASSERT_NONNULL(accLocals[k]->initializer));
     if (accInit == zc::none) return zc::none;
     if (ZC_ASSERT_NONNULL(accInit).type != accLocals[k]->type) return zc::none;
     accInitializers.add(&ZC_ASSERT_NONNULL(accInit));
@@ -7979,21 +7791,21 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
   };
   zc::Vector<AccWrite> accWrites;
   for (size_t k = 0; k < accCount; ++k) {
-    auto bw = localWriteFor(hirModule, innerLoopValue.body[k]);
+    auto bw = hirModule.localWrites(innerLoopValue.body[k]);
     if (bw == zc::none) return zc::none;
     const auto& write = ZC_ASSERT_NONNULL(bw);
     if (write.local != accLocals[k]->local || write.field != zc::none ||
         write.type != accLocals[k]->type || write.kind != hir::HirLocalWriteKind::Overwrite) {
       return zc::none;
     }
-    auto bwBin = primitiveBinaryFor(hirModule, write.value);
+    auto bwBin = hirModule.primitiveBinaryOperations(write.value);
     if (bwBin == zc::none) return zc::none;
     const auto& binary = ZC_ASSERT_NONNULL(bwBin);
     auto bwOp = arithmeticOperatorFor(binary.operation);
     if (bwOp == zc::none) return zc::none;
     if (binary.operandType != accLocals[k]->type || binary.type != accLocals[k]->type)
       return zc::none;
-    auto bwLhs = localReferenceFor(hirModule, binary.left);
+    auto bwLhs = hirModule.localReferences(binary.left);
     if (bwLhs == zc::none) return zc::none;
     if (ZC_ASSERT_NONNULL(bwLhs).local != accLocals[k]->local ||
         ZC_ASSERT_NONNULL(bwLhs).type != accLocals[k]->type) {
@@ -8001,8 +7813,8 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
     }
     // The right operand is either a local reference to the inner init local
     // or a scalar literal.
-    auto bwRhsRef = localReferenceFor(hirModule, binary.right);
-    auto bwRhsLit = expressionFor(hirModule, binary.right);
+    auto bwRhsRef = hirModule.localReferences(binary.right);
+    auto bwRhsLit = hirModule.expressions(binary.right);
     const bool rhsIsLit = bwRhsRef == zc::none && bwRhsLit != zc::none;
     if (bwRhsRef == zc::none && bwRhsLit == zc::none) return zc::none;
     if (!rhsIsLit) {
@@ -8018,7 +7830,7 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
   }
 
   // Resolve the inner update write (j = j <bin> <lit>).
-  auto innerUpdateWrite = localWriteFor(hirModule, innerLoopValue.body[accCount]);
+  auto innerUpdateWrite = hirModule.localWrites(innerLoopValue.body[accCount]);
   if (innerUpdateWrite == zc::none) return zc::none;
   const auto& innerUpdate = ZC_ASSERT_NONNULL(innerUpdateWrite);
   if (innerUpdate.local != innerInitBinding.local || innerUpdate.field != zc::none ||
@@ -8026,7 +7838,7 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
       innerUpdate.kind != hir::HirLocalWriteKind::Overwrite) {
     return zc::none;
   }
-  auto innerUpdateBin = primitiveBinaryFor(hirModule, innerUpdate.value);
+  auto innerUpdateBin = hirModule.primitiveBinaryOperations(innerUpdate.value);
   if (innerUpdateBin == zc::none) return zc::none;
   const auto& innerUpdateBinary = ZC_ASSERT_NONNULL(innerUpdateBin);
   auto innerUpdateOp = arithmeticOperatorFor(innerUpdateBinary.operation);
@@ -8034,18 +7846,18 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
   if (innerUpdateBinary.operandType != innerInitBinding.type ||
       innerUpdateBinary.type != innerInitBinding.type)
     return zc::none;
-  auto innerUpdateLhs = localReferenceFor(hirModule, innerUpdateBinary.left);
+  auto innerUpdateLhs = hirModule.localReferences(innerUpdateBinary.left);
   if (innerUpdateLhs == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(innerUpdateLhs).local != innerInitBinding.local ||
       ZC_ASSERT_NONNULL(innerUpdateLhs).type != innerInitBinding.type) {
     return zc::none;
   }
-  auto innerUpdateRhs = expressionFor(hirModule, innerUpdateBinary.right);
+  auto innerUpdateRhs = hirModule.expressions(innerUpdateBinary.right);
   if (innerUpdateRhs == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(innerUpdateRhs).type != innerInitBinding.type) return zc::none;
 
   // Resolve the outer update write (i = i <bin> <lit>).
-  auto outerUpdateBin = primitiveBinaryFor(hirModule, outerUpdate.value);
+  auto outerUpdateBin = hirModule.primitiveBinaryOperations(outerUpdate.value);
   if (outerUpdateBin == zc::none) return zc::none;
   const auto& outerUpdateBinary = ZC_ASSERT_NONNULL(outerUpdateBin);
   auto outerUpdateOp = arithmeticOperatorFor(outerUpdateBinary.operation);
@@ -8053,13 +7865,13 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
   if (outerUpdateBinary.operandType != outerInitBinding.type ||
       outerUpdateBinary.type != outerInitBinding.type)
     return zc::none;
-  auto outerUpdateLhs = localReferenceFor(hirModule, outerUpdateBinary.left);
+  auto outerUpdateLhs = hirModule.localReferences(outerUpdateBinary.left);
   if (outerUpdateLhs == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(outerUpdateLhs).local != outerInitBinding.local ||
       ZC_ASSERT_NONNULL(outerUpdateLhs).type != outerInitBinding.type) {
     return zc::none;
   }
-  auto outerUpdateRhs = expressionFor(hirModule, outerUpdateBinary.right);
+  auto outerUpdateRhs = hirModule.expressions(outerUpdateBinary.right);
   if (outerUpdateRhs == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(outerUpdateRhs).type != outerInitBinding.type) return zc::none;
 
@@ -8068,26 +7880,26 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
 
   // Build the reducible seven-block CFG.
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
   for (const auto& parameter : declaration.parameters) {
-    ctx.declareLocal(MirLocalKind::Parameter, parameter.type, scope, parameter.sourceSpan.clone());
+    ctx.declareLocal(MirLocalKind::Parameter, parameter.type, scope, parameter.sourceSpan);
   }
   zc::Vector<MirLocalId> accMirLocals;
   for (size_t k = 0; k < accCount; ++k) {
     accMirLocals.add(ctx.declareLocal(MirLocalKind::UserLocal, accLocals[k]->type, scope,
-                                      accLocals[k]->sourceSpan.clone()));
+                                      accLocals[k]->sourceSpan));
   }
   const MirLocalId outerInitLocal = ctx.declareLocal(MirLocalKind::UserLocal, outerInitBinding.type,
-                                                     scope, outerInitBinding.sourceSpan.clone());
-  const MirLocalId outerCondTemp = ctx.declareLocal(MirLocalKind::Temporary, outerCond.type, scope,
-                                                    outerCond.sourceSpan.clone());
+                                                     scope, outerInitBinding.sourceSpan);
+  const MirLocalId outerCondTemp =
+      ctx.declareLocal(MirLocalKind::Temporary, outerCond.type, scope, outerCond.sourceSpan);
   const MirLocalId innerInitLocal = ctx.declareLocal(MirLocalKind::UserLocal, innerInitBinding.type,
-                                                     scope, innerInitBinding.sourceSpan.clone());
-  const MirLocalId innerCondTemp = ctx.declareLocal(MirLocalKind::Temporary, innerCond.type, scope,
-                                                    innerCond.sourceSpan.clone());
+                                                     scope, innerInitBinding.sourceSpan);
+  const MirLocalId innerCondTemp =
+      ctx.declareLocal(MirLocalKind::Temporary, innerCond.type, scope, innerCond.sourceSpan);
   const MirLocalId resultLocal =
       ctx.declareLocal(MirLocalKind::FunctionResult, declaration.resultType, scope,
-                       ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone());
+                       ZC_ASSERT_NONNULL(sourceReturn).sourceSpan);
 
   // Seven-block reducible CFG:
   //   bb1 entry        (StorageLive + Initialize + Goto bb2)
@@ -8115,24 +7927,21 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
 
   // --- bb1: entry ---
   ctx.appendStatement(
-      MirStatement::storageLive(resultLocal, ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+      MirStatement::storageLive(resultLocal, ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
   for (size_t k = 0; k < accCount; ++k) {
-    ctx.appendStatement(
-        MirStatement::storageLive(accMirLocals[k], accLocals[k]->sourceSpan.clone()));
+    ctx.appendStatement(MirStatement::storageLive(accMirLocals[k], accLocals[k]->sourceSpan));
   }
-  ctx.appendStatement(
-      MirStatement::storageLive(outerInitLocal, outerInitBinding.sourceSpan.clone()));
-  ctx.appendStatement(MirStatement::storageLive(outerCondTemp, outerCond.sourceSpan.clone()));
-  ctx.appendStatement(
-      MirStatement::storageLive(innerInitLocal, innerInitBinding.sourceSpan.clone()));
-  ctx.appendStatement(MirStatement::storageLive(innerCondTemp, innerCond.sourceSpan.clone()));
+  ctx.appendStatement(MirStatement::storageLive(outerInitLocal, outerInitBinding.sourceSpan));
+  ctx.appendStatement(MirStatement::storageLive(outerCondTemp, outerCond.sourceSpan));
+  ctx.appendStatement(MirStatement::storageLive(innerInitLocal, innerInitBinding.sourceSpan));
+  ctx.appendStatement(MirStatement::storageLive(innerCondTemp, innerCond.sourceSpan));
   // Initialize accumulators.
   for (size_t k = 0; k < accCount; ++k) {
     zc::Vector<MirProjection> projections;
     ctx.appendStatement(MirStatement::assign(
         MirPlace(accMirLocals[k], accLocals[k]->type, zc::mv(projections), accLocals[k]->type),
         MirRvalue::use(MirOperand::constant(accLocals[k]->type, accInitializers[k]->value.clone())),
-        MirInitializationKind::Initialize, accInitializers[k]->sourceSpan.clone()));
+        MirInitializationKind::Initialize, accInitializers[k]->sourceSpan));
   }
   // Initialize outer init local.
   {
@@ -8141,8 +7950,7 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
         MirPlace(outerInitLocal, outerInitBinding.type, zc::mv(projections), outerInitBinding.type),
         MirRvalue::use(MirOperand::constant(outerInitBinding.type,
                                             ZC_ASSERT_NONNULL(outerInitInitializer).value.clone())),
-        MirInitializationKind::Initialize,
-        ZC_ASSERT_NONNULL(outerInitInitializer).sourceSpan.clone()));
+        MirInitializationKind::Initialize, ZC_ASSERT_NONNULL(outerInitInitializer).sourceSpan));
   }
   // Outer condition comparison in the entry block (Initialize).
   {
@@ -8159,9 +7967,9 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
                               MirOperand::constant(ZC_ASSERT_NONNULL(outerCondRight).type,
                                                    ZC_ASSERT_NONNULL(outerCondRight).value.clone()),
                               outerCond.type),
-        MirInitializationKind::Initialize, outerCond.sourceSpan.clone()));
+        MirInitializationKind::Initialize, outerCond.sourceSpan));
   }
-  ctx.terminateBlock(MirTerminator::gotoTarget(outerHeader, outerLoopValue.sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::gotoTarget(outerHeader, outerLoopValue.sourceSpan));
 
   // --- bb2: outer header (SwitchInt) ---
   ctx.beginBlock(scope);
@@ -8174,8 +7982,7 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
     zc::Vector<MirSwitchIntArm> arms;
     arms.add(MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true), innerEntry});
     ctx.terminateBlock(MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(discriminant)),
-                                                zc::mv(arms), exit,
-                                                outerLoopValue.sourceSpan.clone()));
+                                                zc::mv(arms), exit, outerLoopValue.sourceSpan));
   }
 
   // --- bb3: inner entry (Overwrite inner init + Overwrite inner temp + Goto bb4) ---
@@ -8188,8 +7995,7 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
         MirPlace(innerInitLocal, innerInitBinding.type, zc::mv(projections), innerInitBinding.type),
         MirRvalue::use(MirOperand::constant(innerInitBinding.type,
                                             ZC_ASSERT_NONNULL(innerInitInitializer).value.clone())),
-        MirInitializationKind::Overwrite,
-        ZC_ASSERT_NONNULL(innerInitInitializer).sourceSpan.clone()));
+        MirInitializationKind::Overwrite, ZC_ASSERT_NONNULL(innerInitInitializer).sourceSpan));
   }
   {
     zc::Vector<MirProjection> condLeftProjections;
@@ -8205,9 +8011,9 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
                               MirOperand::constant(ZC_ASSERT_NONNULL(innerCondRight).type,
                                                    ZC_ASSERT_NONNULL(innerCondRight).value.clone()),
                               innerCond.type),
-        MirInitializationKind::Overwrite, innerCond.sourceSpan.clone()));
+        MirInitializationKind::Overwrite, innerCond.sourceSpan));
   }
-  ctx.terminateBlock(MirTerminator::gotoTarget(innerHeader, innerLoopValue.sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::gotoTarget(innerHeader, innerLoopValue.sourceSpan));
 
   // --- bb4: inner header (SwitchInt) ---
   ctx.beginBlock(scope);
@@ -8221,7 +8027,7 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
     arms.add(MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true), innerBody});
     ctx.terminateBlock(MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(discriminant)),
                                                 zc::mv(arms), outerCont,
-                                                innerLoopValue.sourceSpan.clone()));
+                                                innerLoopValue.sourceSpan));
   }
 
   // --- bb5: inner body (N acc Overwrites + inner update + inner temp recompute + Goto) ---
@@ -8251,7 +8057,7 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
                  accLocals[k]->type),
         MirRvalue::arithmetic(aw.op, zc::mv(ZC_ASSERT_NONNULL(bwLeftOperand)),
                               zc::mv(ZC_ASSERT_NONNULL(bwRightOperand)), aw.binary->type),
-        MirInitializationKind::Overwrite, aw.write->sourceSpan.clone()));
+        MirInitializationKind::Overwrite, aw.write->sourceSpan));
   }
   // A labeled break/continue targeting the outer loop skips the inner update
   // write and re-compare entirely.
@@ -8275,7 +8081,7 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
               MirOperand::constant(ZC_ASSERT_NONNULL(innerUpdateRhs).type,
                                    ZC_ASSERT_NONNULL(innerUpdateRhs).value.clone()),
               innerUpdateBinary.type),
-          MirInitializationKind::Overwrite, innerUpdate.sourceSpan.clone()));
+          MirInitializationKind::Overwrite, innerUpdate.sourceSpan));
     }
     // Recompute inner condition: temp = j < 3 (Overwrite).
     {
@@ -8292,14 +8098,14 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
               MirOperand::constant(ZC_ASSERT_NONNULL(innerCondRight).type,
                                    ZC_ASSERT_NONNULL(innerCondRight).value.clone()),
               innerCond.type),
-          MirInitializationKind::Overwrite, innerCond.sourceSpan.clone()));
+          MirInitializationKind::Overwrite, innerCond.sourceSpan));
     }
   }
   {
     const MirBlockId innerBodyTerminatorTarget =
         innerBreakTargetsOuter ? exit : (innerContinueTargetsOuter ? outerCont : innerHeader);
     ctx.terminateBlock(
-        MirTerminator::gotoTarget(innerBodyTerminatorTarget, innerLoopValue.sourceSpan.clone()));
+        MirTerminator::gotoTarget(innerBodyTerminatorTarget, innerLoopValue.sourceSpan));
   }
 
   // --- bb6: outer continuation (outer update + outer temp recompute + Goto bb2) ---
@@ -8321,7 +8127,7 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
                               MirOperand::constant(ZC_ASSERT_NONNULL(outerUpdateRhs).type,
                                                    ZC_ASSERT_NONNULL(outerUpdateRhs).value.clone()),
                               outerUpdateBinary.type),
-        MirInitializationKind::Overwrite, outerUpdate.sourceSpan.clone()));
+        MirInitializationKind::Overwrite, outerUpdate.sourceSpan));
   }
   {
     // Recompute outer condition: temp = i < 3 (Overwrite).
@@ -8338,9 +8144,9 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
                               MirOperand::constant(ZC_ASSERT_NONNULL(outerCondRight).type,
                                                    ZC_ASSERT_NONNULL(outerCondRight).value.clone()),
                               outerCond.type),
-        MirInitializationKind::Overwrite, outerCond.sourceSpan.clone()));
+        MirInitializationKind::Overwrite, outerCond.sourceSpan));
   }
-  ctx.terminateBlock(MirTerminator::gotoTarget(outerHeader, outerLoopValue.sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::gotoTarget(outerHeader, outerLoopValue.sourceSpan));
 
   // --- bb7: exit (Initialize result from acc_0 copy + ReturnValue) ---
   ctx.beginBlock(scope);
@@ -8355,7 +8161,7 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
         MirPlace(resultLocal, declaration.resultType, zc::mv(resultProjections),
                  declaration.resultType),
         MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(exitCopyOperand))),
-        MirInitializationKind::Initialize, ZC_ASSERT_NONNULL(returnRef).sourceSpan.clone()));
+        MirInitializationKind::Initialize, ZC_ASSERT_NONNULL(returnRef).sourceSpan));
   }
   {
     zc::Vector<MirProjection> returnProjections;
@@ -8363,9 +8169,8 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
                                   MirPlace(resultLocal, declaration.resultType,
                                            zc::mv(returnProjections), declaration.resultType));
     if (returnOperand == zc::none) return zc::none;
-    ctx.terminateBlock(
-        MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
-                                   ZC_ASSERT_NONNULL(sourceReturn).sourceSpan.clone()));
+    ctx.terminateBlock(MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(returnOperand)),
+                                                  ZC_ASSERT_NONNULL(sourceReturn).sourceSpan));
   }
 
   ctx.popLoopContext();  // inner
@@ -8373,7 +8178,7 @@ zc::Maybe<RecursiveFunctionProduct> buildNestedForLoopAccumulatorReturn(
 
   MirFunction function = ctx.finish(declaration.definition, MirFunctionKind::Function,
                                     identity::DefinitionKind::Function, declaration.resultType,
-                                    declaration.sourceSpan.clone());
+                                    declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -8444,14 +8249,14 @@ zc::Maybe<RecursiveFunctionProduct> strategyDestructorEmptyBody(const LoweringCo
   if (definition == zc::none) return zc::none;
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(lctx.declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(lctx.declaration.sourceSpan);
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
-  ctx.terminateBlock(MirTerminator::returnVoid(lctx.declaration.sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::returnVoid(lctx.declaration.sourceSpan));
 
-  MirFunction function = ctx.finish(
-      lctx.declaration.definition, MirFunctionKind::Function, identity::DefinitionKind::Destructor,
-      lctx.declaration.resultType, lctx.declaration.sourceSpan.clone());
+  MirFunction function = ctx.finish(lctx.declaration.definition, MirFunctionKind::Function,
+                                    identity::DefinitionKind::Destructor,
+                                    lctx.declaration.resultType, lctx.declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }
@@ -8468,40 +8273,40 @@ zc::Maybe<RecursiveFunctionProduct> strategyDestructorVoidLetBody(const Lowering
   // Validate: every statement is a local binding with a scalar literal
   // initializer whose type matches the binding type.
   for (size_t i = 0; i < lctx.statementCount; ++i) {
-    auto local = localFor(lctx.hirModule, lctx.block.statements[i]);
+    auto local = lctx.hirModule.locals(lctx.block.statements[i]);
     if (local == zc::none) return zc::none;
     const auto& binding = ZC_ASSERT_NONNULL(local);
     if (binding.initializer == zc::none) return zc::none;
-    auto literal = expressionFor(lctx.hirModule, ZC_ASSERT_NONNULL(binding.initializer));
+    auto literal = lctx.hirModule.expressions(ZC_ASSERT_NONNULL(binding.initializer));
     if (literal == zc::none) return zc::none;
     if (ZC_ASSERT_NONNULL(literal).type != binding.type) return zc::none;
   }
 
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(lctx.declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(lctx.declaration.sourceSpan);
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
 
   for (size_t i = 0; i < lctx.statementCount; ++i) {
-    auto local = localFor(lctx.hirModule, lctx.block.statements[i]);
+    auto local = lctx.hirModule.locals(lctx.block.statements[i]);
     const auto& binding = ZC_ASSERT_NONNULL(local);
-    auto literal = expressionFor(lctx.hirModule, ZC_ASSERT_NONNULL(binding.initializer));
+    auto literal = lctx.hirModule.expressions(ZC_ASSERT_NONNULL(binding.initializer));
     const auto& lit = ZC_ASSERT_NONNULL(literal);
     const MirLocalId mirLocal =
-        ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan.clone());
-    ctx.appendStatement(MirStatement::storageLive(mirLocal, binding.sourceSpan.clone()));
+        ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan);
+    ctx.appendStatement(MirStatement::storageLive(mirLocal, binding.sourceSpan));
     zc::Vector<MirProjection> projections;
     ctx.appendStatement(
         MirStatement::assign(MirPlace(mirLocal, binding.type, zc::mv(projections), binding.type),
                              MirRvalue::use(MirOperand::constant(lit.type, lit.value.clone())),
-                             MirInitializationKind::Initialize, lit.sourceSpan.clone()));
+                             MirInitializationKind::Initialize, lit.sourceSpan));
   }
 
-  ctx.terminateBlock(MirTerminator::returnVoid(lctx.declaration.sourceSpan.clone()));
+  ctx.terminateBlock(MirTerminator::returnVoid(lctx.declaration.sourceSpan));
 
-  MirFunction function = ctx.finish(
-      lctx.declaration.definition, MirFunctionKind::Function, identity::DefinitionKind::Destructor,
-      lctx.declaration.resultType, lctx.declaration.sourceSpan.clone());
+  MirFunction function = ctx.finish(lctx.declaration.definition, MirFunctionKind::Function,
+                                    identity::DefinitionKind::Destructor,
+                                    lctx.declaration.resultType, lctx.declaration.sourceSpan);
   zc::Array<uint8_t> ownerKey = ZC_ASSERT_NONNULL(definition).key().encode();
   return RecursiveFunctionProduct{zc::mv(function), zc::mv(ownerKey)};
 }

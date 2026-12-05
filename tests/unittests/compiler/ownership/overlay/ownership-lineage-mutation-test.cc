@@ -308,21 +308,20 @@ ZC_TEST("Ownership lineage mutation rejects a tampered presentation source span"
     if (function.blocks.size() == 2) callerOwner = function.owner;
   }
   ZC_REQUIRE(callerOwner != zc::none);
-  zc::Maybe<identity::SourceSpan> donor;
+  zc::Maybe<ir::CompactSpan> donor;
   ZC_IF_SOME(owner, callerOwner) {
     for (const auto& function : candidate.functions) {
       if (function.owner == owner) continue;
       ZC_REQUIRE(function.sourceMap.size() != 0);
-      donor = function.sourceMap[0].span.clone();
+      donor = function.sourceMap[0].span;
     }
     ZC_REQUIRE(donor != zc::none);
     for (auto& function : candidate.functions) {
       if (function.owner != owner) continue;
       ZC_REQUIRE(function.sourceMap.size() != 0);
       ZC_IF_SOME(span, donor) {
-        ZC_REQUIRE(function.sourceMap[0].span.byteStart() != span.byteStart() ||
-                   function.sourceMap[0].span.byteEnd() != span.byteEnd());
-        function.sourceMap[0].span = span.clone();
+        ZC_REQUIRE(function.sourceMap[0].span != span);
+        function.sourceMap[0].span = span;
       }
     }
   }

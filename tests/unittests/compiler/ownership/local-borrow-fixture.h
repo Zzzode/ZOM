@@ -51,17 +51,17 @@ public:
     const auto localPlace = [&] {
       return mir::MirPlace(local.id, local.type, zc::Vector<mir::MirProjection>{}, local.type);
     };
-    const auto span = statements[1].sourceSpan().clone();
+    const auto span = statements[1].sourceSpan();
     auto zero = checker::checked::CanonicalConstValue::integer(checker::signature::CanonicalInteger{
         checker::signature::IntegerSign::NonNegative, zc::Array<uint8_t>{}});
     zc::Vector<mir::MirStatement> localStatements;
-    localStatements.add(mir::MirStatement::storageLive(local.id, local.sourceSpan.clone()));
+    localStatements.add(mir::MirStatement::storageLive(local.id, local.sourceSpan));
     localStatements.add(mir::MirStatement::assign(
         localPlace(), mir::MirRvalue::use(mir::MirOperand::constant(local.type, zc::mv(zero))),
-        mir::MirInitializationKind::Initialize, local.sourceSpan.clone()));
+        mir::MirInitializationKind::Initialize, local.sourceSpan));
     localStatements.add(zc::mv(statements[0]));
-    localStatements.add(mir::MirStatement::borrowCreation(borrow.destination.clone(), kind,
-                                                          localPlace(), span.clone()));
+    localStatements.add(
+        mir::MirStatement::borrowCreation(borrow.destination.clone(), kind, localPlace(), span));
     statements = zc::mv(localStatements);
 
     auto encoded = seed.builtMir().encodeFunctionRecord(function, input.body.semanticTypes);

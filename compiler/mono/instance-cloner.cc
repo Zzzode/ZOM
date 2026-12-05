@@ -178,7 +178,7 @@ zc::Maybe<MirRvalue> substituteRvalue(const MirRvalue& rvalue, SubstitutionWalk&
 }
 
 zc::Maybe<MirStatement> substituteStatement(const MirStatement& statement, SubstitutionWalk& walk) {
-  auto span = statement.sourceSpan().clone();
+  auto span = statement.sourceSpan();
   switch (statement.kind()) {
     case mir::MirStatementKind::Assign: {
       const auto& assignment = statement.assignmentValue();
@@ -187,35 +187,35 @@ zc::Maybe<MirStatement> substituteStatement(const MirStatement& statement, Subst
       if (destination == zc::none || value == zc::none) { return zc::none; }
       return MirStatement::assign(zc::mv(ZC_ASSERT_NONNULL(destination)),
                                   zc::mv(ZC_ASSERT_NONNULL(value)), assignment.initialization,
-                                  zc::mv(span));
+                                  span);
     }
     case mir::MirStatementKind::StorageLive:
-      return MirStatement::storageLive(statement.storageLocal(), zc::mv(span));
+      return MirStatement::storageLive(statement.storageLocal(), span);
     case mir::MirStatementKind::StorageDead:
-      return MirStatement::storageDead(statement.storageLocal(), zc::mv(span));
+      return MirStatement::storageDead(statement.storageLocal(), span);
     case mir::MirStatementKind::BorrowCreation: {
       const auto& borrow = statement.borrowCreationValue();
       auto destination = substitutePlace(borrow.destination, walk);
       auto source = substitutePlace(borrow.source, walk);
       if (destination == zc::none || source == zc::none) { return zc::none; }
       return MirStatement::borrowCreation(zc::mv(ZC_ASSERT_NONNULL(destination)), borrow.kind,
-                                          zc::mv(ZC_ASSERT_NONNULL(source)), zc::mv(span));
+                                          zc::mv(ZC_ASSERT_NONNULL(source)), span);
     }
     case mir::MirStatementKind::SetDiscriminant: {
       const auto& discriminant = statement.setDiscriminantValue();
       auto destination = substitutePlace(discriminant.destination, walk);
       if (destination == zc::none) { return zc::none; }
       return MirStatement::setDiscriminant(zc::mv(ZC_ASSERT_NONNULL(destination)),
-                                           discriminant.variant, zc::mv(span));
+                                           discriminant.variant, span);
     }
     case mir::MirStatementKind::Deinitialize: {
       auto destination = substitutePlace(statement.deinitializeValue().destination, walk);
       if (destination == zc::none) { return zc::none; }
-      return MirStatement::deinitialize(zc::mv(ZC_ASSERT_NONNULL(destination)), zc::mv(span));
+      return MirStatement::deinitialize(zc::mv(ZC_ASSERT_NONNULL(destination)), span);
     }
     case mir::MirStatementKind::UnsafeScopeBoundary: {
       const auto& boundary = statement.unsafeScopeBoundaryValue();
-      return MirStatement::unsafeScopeBoundary(boundary.kind, boundary.scope, zc::mv(span));
+      return MirStatement::unsafeScopeBoundary(boundary.kind, boundary.scope, span);
     }
   }
   return zc::none;
@@ -223,19 +223,19 @@ zc::Maybe<MirStatement> substituteStatement(const MirStatement& statement, Subst
 
 zc::Maybe<MirTerminator> substituteTerminator(const MirTerminator& terminator,
                                               SubstitutionWalk& walk) {
-  auto span = terminator.sourceSpan().clone();
+  auto span = terminator.sourceSpan();
   switch (terminator.kind()) {
     case mir::MirTerminatorKind::Return: {
       const auto& ret = terminator.returnValue();
-      if (ret.value == zc::none) { return MirTerminator::returnVoid(zc::mv(span)); }
+      if (ret.value == zc::none) { return MirTerminator::returnVoid(span); }
       auto value = substituteOperand(ZC_ASSERT_NONNULL(ret.value), walk);
       if (value == zc::none) { return zc::none; }
-      return MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(value)), zc::mv(span));
+      return MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(value)), span);
     }
     case mir::MirTerminatorKind::Unreachable:
-      return MirTerminator::unreachable(zc::mv(span));
+      return MirTerminator::unreachable(span);
     case mir::MirTerminatorKind::Goto:
-      return MirTerminator::gotoTarget(terminator.gotoValue().target, zc::mv(span));
+      return MirTerminator::gotoTarget(terminator.gotoValue().target, span);
     case mir::MirTerminatorKind::Call: {
       const auto& call = terminator.callValue();
       auto destination = substitutePlace(call.destination, walk);
@@ -249,7 +249,7 @@ zc::Maybe<MirTerminator> substituteTerminator(const MirTerminator& terminator,
       zc::Maybe<mir::MirBlockId> unwindTarget = call.unwindTarget;
       return MirTerminator::call(call.callee.clone(), zc::mv(arguments), call.effect.clone(),
                                  zc::mv(ZC_ASSERT_NONNULL(destination)), call.normalTarget,
-                                 zc::mv(unwindTarget), zc::mv(span));
+                                 zc::mv(unwindTarget), span);
     }
     case mir::MirTerminatorKind::SwitchInt: {
       const auto& switchInt = terminator.switchIntValue();
@@ -260,7 +260,7 @@ zc::Maybe<MirTerminator> substituteTerminator(const MirTerminator& terminator,
         arms.add(MirSwitchIntArm{arm.value.clone(), arm.target});
       }
       return MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(discriminant)), zc::mv(arms),
-                                      switchInt.defaultTarget, zc::mv(span));
+                                      switchInt.defaultTarget, span);
     }
     case mir::MirTerminatorKind::IndirectCall: {
       const auto& indirect = terminator.indirectCallValue();
@@ -278,7 +278,7 @@ zc::Maybe<MirTerminator> substituteTerminator(const MirTerminator& terminator,
       return MirTerminator::indirectCall(
           indirect.interface, indirect.method, zc::mv(ZC_ASSERT_NONNULL(receiver)),
           zc::mv(arguments), indirect.effect.clone(), zc::mv(ZC_ASSERT_NONNULL(destination)),
-          indirect.normalTarget, zc::mv(unwindTarget), zc::mv(span));
+          indirect.normalTarget, zc::mv(unwindTarget), span);
     }
     case mir::MirTerminatorKind::CodePointerCall: {
       const auto& pointerCall = terminator.codePointerCallValue();
@@ -293,10 +293,10 @@ zc::Maybe<MirTerminator> substituteTerminator(const MirTerminator& terminator,
       auto destination = substitutePlace(pointerCall.destination, walk);
       if (destination == zc::none) { return zc::none; }
       zc::Maybe<mir::MirBlockId> unwindTarget = pointerCall.unwindTarget;
-      return MirTerminator::codePointerCall(
-          zc::mv(ZC_ASSERT_NONNULL(function)), zc::mv(arguments), pointerCall.effect.clone(),
-          zc::mv(ZC_ASSERT_NONNULL(destination)), pointerCall.normalTarget, zc::mv(unwindTarget),
-          zc::mv(span));
+      return MirTerminator::codePointerCall(zc::mv(ZC_ASSERT_NONNULL(function)), zc::mv(arguments),
+                                            pointerCall.effect.clone(),
+                                            zc::mv(ZC_ASSERT_NONNULL(destination)),
+                                            pointerCall.normalTarget, zc::mv(unwindTarget), span);
     }
     case mir::MirTerminatorKind::TaskSpawn: {
       const auto& spawn = terminator.taskSpawnValue();
@@ -306,7 +306,7 @@ zc::Maybe<MirTerminator> substituteTerminator(const MirTerminator& terminator,
       if (destination == zc::none) { return zc::none; }
       return MirTerminator::taskSpawn(spawn.entry.clone(), zc::mv(ZC_ASSERT_NONNULL(argument)),
                                       zc::mv(ZC_ASSERT_NONNULL(destination)), spawn.normalTarget,
-                                      zc::mv(span));
+                                      span);
     }
     case mir::MirTerminatorKind::TaskJoin: {
       const auto& join = terminator.taskJoinValue();
@@ -316,7 +316,7 @@ zc::Maybe<MirTerminator> substituteTerminator(const MirTerminator& terminator,
       if (destination == zc::none) { return zc::none; }
       return MirTerminator::taskJoin(zc::mv(ZC_ASSERT_NONNULL(handle)),
                                      zc::mv(ZC_ASSERT_NONNULL(destination)), join.normalTarget,
-                                     zc::mv(span));
+                                     span);
     }
   }
   return zc::none;
@@ -490,12 +490,12 @@ void forEachTerminatorTypeSlot(const MirTerminator& terminator,
 MirFunction cloneTemplateFunction(const MirFunction& templateFunction) {
   zc::Vector<MirSourceScope> sourceScopes;
   for (const auto& scope : templateFunction.sourceScopes) {
-    sourceScopes.add(MirSourceScope{scope.id, scope.parent, scope.sourceSpan.clone()});
+    sourceScopes.add(MirSourceScope{scope.id, scope.parent, scope.sourceSpan});
   }
   zc::Vector<MirLocalDeclaration> locals;
   for (const auto& local : templateFunction.locals) {
-    locals.add(MirLocalDeclaration{local.id, local.kind, local.type, local.sourceScope,
-                                   local.sourceSpan.clone()});
+    locals.add(
+        MirLocalDeclaration{local.id, local.kind, local.type, local.sourceScope, local.sourceSpan});
   }
   zc::Vector<MirBasicBlock> blocks;
   for (const auto& block : templateFunction.blocks) {
@@ -508,7 +508,7 @@ MirFunction cloneTemplateFunction(const MirFunction& templateFunction) {
                      templateFunction.kind,
                      templateFunction.sourceDefinitionKind,
                      templateFunction.resultType,
-                     templateFunction.sourceSpan.clone(),
+                     templateFunction.sourceSpan,
                      zc::mv(sourceScopes),
                      zc::mv(locals),
                      zc::mv(blocks)};

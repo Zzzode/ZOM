@@ -43,7 +43,6 @@ using identity::IdentityInternerSet;
 using identity::RegistryBrandIssuer;
 using identity::SemanticContextBrand;
 using identity::SemanticContextFactory;
-using identity::SourceSpan;
 using identity::StableGenericParameterOwnerKey;
 using ir::InstanceId;
 using mir::MirBasicBlock;
@@ -78,12 +77,7 @@ MirSourceScopeId scopeId(uint32_t ordinal) {
   return ZC_REQUIRE_NONNULL(MirSourceScopeId::fromOrdinal(ordinal));
 }
 
-SourceSpan span() {
-  auto snapshot = identity::ImmutableSourceSnapshot::from(tests::test_identity_detail::source(),
-                                                          zc::heapArray<uint8_t>(8, uint8_t{0}));
-  ZC_REQUIRE(snapshot != zc::none);
-  return ZC_REQUIRE_NONNULL(ZC_ASSERT_NONNULL(snapshot).span(1, 7));
-}
+ir::CompactSpan span() { return {ir::SourceFileId::ModuleSource, 1, 7}; }
 
 CanonicalConstValue integerConst(uint8_t value) {
   auto magnitude = zc::heapArray<uint8_t>(1, value);

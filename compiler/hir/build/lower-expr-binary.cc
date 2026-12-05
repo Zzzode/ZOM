@@ -15,7 +15,7 @@ void lowerComparisonReturnFunction(PendingFunctionDeclaration&& function, HirFnC
   const identity::SemanticTypeId operandType = comparison.operandType;
   const identity::SemanticTypeId resultType = comparison.type;
   const checker::PrimitiveOperation operation = comparison.operation;
-  const identity::SourceSpan binarySpan = comparison.sourceSpan.clone();
+  const ir::CompactSpan binarySpan = comparison.sourceSpan;
 
   // Fixed source-preorder stride matching the generic materializer:
   // function F, body F+1, left F+2, right F+3, binary F+4, return F+5. The
@@ -27,21 +27,20 @@ void lowerComparisonReturnFunction(PendingFunctionDeclaration&& function, HirFnC
   const HirNodeId binaryId = ctx.allocNode(comparison.sourceNode);
   const HirNodeId returnId = ctx.allocNode(function.returnNode);
 
-  ctx.addFunction(HirFunctionDeclaration{functionId, function.definition, function.resultType,
-                                         zc::mv(function.parameters), zc::mv(function.receiver),
-                                         function.visibility.clone(), function.linkage,
-                                         function.declarationSpan.clone(), bodyId, zc::none});
+  ctx.add(HirFunctionDeclaration{functionId, function.definition, function.resultType,
+                                 zc::mv(function.parameters), zc::mv(function.receiver),
+                                 function.visibility.clone(), function.linkage,
+                                 function.declarationSpan, bodyId, zc::none});
   zc::Vector<HirNodeId> statements;
   statements.add(returnId);
-  ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});
+  ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
 
   ctx.lowerArmLeaf(leftId, comparison.left);
   ctx.lowerArmLeaf(rightId, comparison.right);
-  ctx.addPrimitiveBinary(HirPrimitiveBinaryExpression{
-      binaryId, leftId, rightId, operandType, resultType, HirValueCategory::Value, operation,
-      binarySpan.clone(), comparison.isUnaryDesugar});
-  ctx.addReturn(
-      HirReturnStatement{returnId, function.resultType, binaryId, function.returnSpan.clone()});
+  ctx.add(HirPrimitiveBinaryExpression{binaryId, leftId, rightId, operandType, resultType,
+                                       HirValueCategory::Value, operation, binarySpan,
+                                       comparison.isUnaryDesugar});
+  ctx.add(HirReturnStatement{returnId, function.resultType, binaryId, function.returnSpan});
 }
 
 void lowerPrimitiveUnaryReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
@@ -50,11 +49,10 @@ void lowerPrimitiveUnaryReturnFunction(PendingFunctionDeclaration&& function, Hi
   const identity::SemanticTypeId operandType = comparison.operandType;
   const identity::SemanticTypeId resultType = comparison.type;
   const checker::PrimitiveOperation operation = comparison.operation;
-  const identity::SourceSpan binarySpan = comparison.sourceSpan.clone();
+  const ir::CompactSpan binarySpan = comparison.sourceSpan;
   const identity::SemanticTypeId localType = shape.local.type;
-  const identity::SourceSpan localSpan = shape.local.sourceSpan.clone();
-  const identity::SourceSpan initializerSpan =
-      ZC_ASSERT_NONNULL(shape.local.initializerSpan).clone();
+  const ir::CompactSpan localSpan = shape.local.sourceSpan;
+  const ir::CompactSpan initializerSpan = ZC_ASSERT_NONNULL(shape.local.initializerSpan);
 
   // Fixed source-preorder stride: function F, body F+1, local F+2,
   // initializer F+3, left F+4, right F+5, binary F+6, return F+7. The block
@@ -68,27 +66,26 @@ void lowerPrimitiveUnaryReturnFunction(PendingFunctionDeclaration&& function, Hi
   const HirNodeId binaryId = ctx.allocNode(comparison.sourceNode);
   const HirNodeId returnId = ctx.allocNode(function.returnNode);
 
-  ctx.addFunction(HirFunctionDeclaration{functionId, function.definition, function.resultType,
-                                         zc::mv(function.parameters), zc::mv(function.receiver),
-                                         function.visibility.clone(), function.linkage,
-                                         function.declarationSpan.clone(), bodyId, zc::none});
+  ctx.add(HirFunctionDeclaration{functionId, function.definition, function.resultType,
+                                 zc::mv(function.parameters), zc::mv(function.receiver),
+                                 function.visibility.clone(), function.linkage,
+                                 function.declarationSpan, bodyId, zc::none});
   zc::Vector<HirNodeId> statements;
   statements.add(localId);
   statements.add(returnId);
-  ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});
+  ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
 
-  ctx.addLocal(HirLocalBinding{localId, hirLocalId(1), localType, initializerId, localSpan.clone(),
-                               initializerSpan.clone()});
-  PendingConditionalArm initializerArm{zc::mv(shape.literal),   zc::none, zc::none,     localType,
-                                       initializerSpan.clone(), zc::none, ast::NodeId()};
+  ctx.add(HirLocalBinding{localId, hirLocalId(1), localType, initializerId, localSpan,
+                          initializerSpan});
+  PendingConditionalArm initializerArm{zc::mv(shape.literal), zc::none, zc::none,     localType,
+                                       initializerSpan,       zc::none, ast::NodeId()};
   ctx.lowerArmLeaf(initializerId, initializerArm);
   ctx.lowerArmLeaf(leftId, comparison.left);
   ctx.lowerArmLeaf(rightId, comparison.right);
-  ctx.addPrimitiveBinary(HirPrimitiveBinaryExpression{
-      binaryId, leftId, rightId, operandType, resultType, HirValueCategory::Value, operation,
-      binarySpan.clone(), comparison.isUnaryDesugar});
-  ctx.addReturn(
-      HirReturnStatement{returnId, function.resultType, binaryId, function.returnSpan.clone()});
+  ctx.add(HirPrimitiveBinaryExpression{binaryId, leftId, rightId, operandType, resultType,
+                                       HirValueCategory::Value, operation, binarySpan,
+                                       comparison.isUnaryDesugar});
+  ctx.add(HirReturnStatement{returnId, function.resultType, binaryId, function.returnSpan});
 }
 
 void lowerPrimitiveBinaryReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
@@ -97,11 +94,10 @@ void lowerPrimitiveBinaryReturnFunction(PendingFunctionDeclaration&& function, H
   const identity::SemanticTypeId operandType = comparison.operandType;
   const identity::SemanticTypeId resultType = comparison.type;
   const checker::PrimitiveOperation operation = comparison.operation;
-  const identity::SourceSpan binarySpan = comparison.sourceSpan.clone();
+  const ir::CompactSpan binarySpan = comparison.sourceSpan;
   const identity::SemanticTypeId localType = shape.local.type;
-  const identity::SourceSpan localSpan = shape.local.sourceSpan.clone();
-  const identity::SourceSpan initializerSpan =
-      ZC_ASSERT_NONNULL(shape.local.initializerSpan).clone();
+  const ir::CompactSpan localSpan = shape.local.sourceSpan;
+  const ir::CompactSpan initializerSpan = ZC_ASSERT_NONNULL(shape.local.initializerSpan);
 
   // Node stride matches the unary carrier: function F, body F+1, local F+2,
   // initializer F+3, left F+4, right F+5, binary F+6, return F+7. Unlike the
@@ -116,27 +112,26 @@ void lowerPrimitiveBinaryReturnFunction(PendingFunctionDeclaration&& function, H
   const HirNodeId binaryId = ctx.allocNode(comparison.sourceNode);
   const HirNodeId returnId = ctx.allocNode(function.returnNode);
 
-  ctx.addFunction(HirFunctionDeclaration{functionId, function.definition, function.resultType,
-                                         zc::mv(function.parameters), zc::mv(function.receiver),
-                                         function.visibility.clone(), function.linkage,
-                                         function.declarationSpan.clone(), bodyId, zc::none});
+  ctx.add(HirFunctionDeclaration{functionId, function.definition, function.resultType,
+                                 zc::mv(function.parameters), zc::mv(function.receiver),
+                                 function.visibility.clone(), function.linkage,
+                                 function.declarationSpan, bodyId, zc::none});
   zc::Vector<HirNodeId> statements;
   statements.add(localId);
   statements.add(returnId);
-  ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});
+  ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
 
-  ctx.addLocal(HirLocalBinding{localId, hirLocalId(1), localType, initializerId, localSpan.clone(),
-                               initializerSpan.clone()});
-  PendingConditionalArm initializerArm{zc::mv(shape.literal),   zc::none, zc::none,     localType,
-                                       initializerSpan.clone(), zc::none, ast::NodeId()};
+  ctx.add(HirLocalBinding{localId, hirLocalId(1), localType, initializerId, localSpan,
+                          initializerSpan});
+  PendingConditionalArm initializerArm{zc::mv(shape.literal), zc::none, zc::none,     localType,
+                                       initializerSpan,       zc::none, ast::NodeId()};
   ctx.lowerArmLeaf(initializerId, initializerArm);
   ctx.lowerArmLeaf(leftId, comparison.left);
   ctx.lowerArmLeaf(rightId, comparison.right);
-  ctx.addPrimitiveBinary(HirPrimitiveBinaryExpression{
-      binaryId, leftId, rightId, operandType, resultType, HirValueCategory::Value, operation,
-      binarySpan.clone(), comparison.isUnaryDesugar});
-  ctx.addReturn(
-      HirReturnStatement{returnId, function.resultType, binaryId, function.returnSpan.clone()});
+  ctx.add(HirPrimitiveBinaryExpression{binaryId, leftId, rightId, operandType, resultType,
+                                       HirValueCategory::Value, operation, binarySpan,
+                                       comparison.isUnaryDesugar});
+  ctx.add(HirReturnStatement{returnId, function.resultType, binaryId, function.returnSpan});
 }
 
 }  // namespace detail

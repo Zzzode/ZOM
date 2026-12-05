@@ -100,6 +100,23 @@ ZC_TEST("MonoSession.publishesOneInstanceForAdmittedGenericIdentityCall") {
   ZC_EXPECT(instance.identityFrame.size() > 0);
   ZC_EXPECT(instance.body.blocks.size() >= 1);
 
+  bool foundDemand = false;
+  for (const auto& function : fixture.builtMir().functions()) {
+    for (const auto& block : function.blocks) {
+      if (block.terminator.kind() != mir::MirTerminatorKind::Call) continue;
+      const auto& callee = block.terminator.callValue().callee;
+      if (callee.kind() != mir::MirCallableIdentityKind::Instance ||
+          callee.instanceValue() != instance.identity)
+        continue;
+      ZC_EXPECT(instance.callSiteSpan == block.terminator.sourceSpan());
+      const auto demand = fixture.builtMir().sourceFiles().expand(block.terminator.sourceSpan());
+      const auto published = monoSets[0].sourceFiles().expand(instance.callSiteSpan);
+      ZC_EXPECT(published.source() == demand.source());
+      foundDemand = true;
+    }
+  }
+  ZC_EXPECT(foundDemand);
+
   // The canonical object symbol uses a stable frame across independent sessions.
   mir::MirPipelineFixture rebuilt(kIdentityProgram);
   const auto rebuiltMono = rebuilt.sessionRef().getVerifiedMonoInstanceSets();

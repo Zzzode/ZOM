@@ -34,14 +34,14 @@ public:
   ZC_DISALLOW_COPY(MirFnCtx);
 
   /// \brief Allocates the function root source scope with no parent.
-  MirSourceScopeId pushRootScope(identity::SourceSpan sourceSpan);
+  MirSourceScopeId pushRootScope(ir::CompactSpan sourceSpan);
 
   /// \brief Allocates a child source scope with the given parent.
-  MirSourceScopeId pushScope(MirSourceScopeId parent, identity::SourceSpan sourceSpan);
+  MirSourceScopeId pushScope(MirSourceScopeId parent, ir::CompactSpan sourceSpan);
 
   /// \brief Declares the next dense local on the given source scope.
   MirLocalId declareLocal(MirLocalKind kind, identity::SemanticTypeId type, MirSourceScopeId scope,
-                          identity::SourceSpan sourceSpan);
+                          ir::CompactSpan sourceSpan);
 
   /// \brief Opens the next dense append-only basic block on the given scope.
   MirBlockId beginBlock(MirSourceScopeId scope);
@@ -70,7 +70,7 @@ public:
   /// \brief Assembles the finalized MirFunction, consuming every allocation.
   MirFunction finish(identity::DefId owner, MirFunctionKind kind,
                      identity::DefinitionKind sourceDefinitionKind,
-                     identity::SemanticTypeId resultType, identity::SourceSpan sourceSpan);
+                     identity::SemanticTypeId resultType, ir::CompactSpan sourceSpan);
 
 private:
   struct PendingBlock final {

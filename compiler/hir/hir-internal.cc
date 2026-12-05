@@ -5,16 +5,12 @@
 
 #include "compiler/hir/hir-internal.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/hir/hir-shape.h"
 #include "compiler/identity/key/definition-key.h"
 
 namespace zomlang::compiler::hir {
 namespace detail {
-
-bool sameSpan(const identity::SourceSpan& left, const identity::SourceSpan& right) {
-  return left.source().sameAs(right.source()) && left.byteStart() == right.byteStart() &&
-         left.byteEnd() == right.byteEnd();
-}
 
 bool isScalarLiteral(ast::SyntaxKind kind) noexcept {
   switch (kind) {
@@ -77,15 +73,6 @@ zc::Maybe<checker::PrimitiveOperation> compoundAssignmentBinaryOperation(
     default:
       return zc::none;
   }
-}
-
-zc::Maybe<size_t> definitionIndex(const binder::ImmutableDefinitionInventory& definitions,
-                                  identity::DefId definition) {
-  const auto entries = definitions.definitions();
-  for (size_t index = 0; index < entries.size(); ++index) {
-    if (entries[index].definition == definition) return index;
-  }
-  return zc::none;
 }
 
 zc::Maybe<const binder::PatternBindingSite&> patternBindingSite(
@@ -806,19 +793,10 @@ zc::Vector<const checker::checked::CheckedCaptureFact*> sortedClosureCaptureFact
     if (!entry.value.target.value().is<binder::OwnerLocalBindingTarget>()) { continue; }
     result.add(&entry.value);
   }
-  for (size_t i = 1; i < result.size(); ++i) {
-    for (size_t j = 0; j < i; ++j) {
-      const auto later =
-          result[i]->target.value().get<binder::OwnerLocalBindingTarget>().binding.index();
-      const auto earlier =
-          result[j]->target.value().get<binder::OwnerLocalBindingTarget>().binding.index();
-      if (later < earlier) {
-        auto* temporary = result[j];
-        result[j] = result[i];
-        result[i] = temporary;
-      }
-    }
-  }
+  basic::stableSort(result.asPtr(), [](const auto* left, const auto* right) {
+    return left->target.value().template get<binder::OwnerLocalBindingTarget>().binding.index() <
+           right->target.value().template get<binder::OwnerLocalBindingTarget>().binding.index();
+  });
   return result;
 }
 
@@ -861,68 +839,9 @@ zc::Maybe<identity::DefId> resolveClosureAliasCallee(
   return definitions.closureDefinitionAt(initializer);
 }
 
-zc::Maybe<checker::checked::CheckedNodeKey> checkedNodeKey(
-    const ast::Tree& tree, const binder::CanonicalParsedModule& parsedModule, ast::NodeId target) {
-  zc::Maybe<checker::checked::CheckedNodeKey> result;
-  uint32_t preorder = 0;
-  ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node& syntax) {
-    const uint32_t ordinal = preorder++;
-    if (node != target || result != zc::none) return;
-    auto sourceSpan = parsedModule.spanFor(syntax.range);
-    ZC_IF_SOME(span, sourceSpan) {
-      result = checker::checked::CheckedNodeKey{static_cast<uint32_t>(syntax.kind), ordinal,
-                                                span.clone()};
-    }
-  });
-  return result;
-}
-
-bool sameNodeKey(const checker::checked::CheckedNodeKey& left,
-                 const checker::checked::CheckedNodeKey& right) {
-  return left.syntaxKind == right.syntaxKind && left.schemaPreorder == right.schemaPreorder &&
-         sameSpan(left.sourceSpan, right.sourceSpan);
-}
-
-zc::Maybe<size_t> dispatchFactIndex(
-    zc::ArrayPtr<const checker::dispatch::VerifiedDispatchFact> facts,
-    const checker::checked::CheckedNodeKey& node) {
-  zc::Maybe<size_t> result;
-  for (size_t index = 0; index < facts.size(); ++index) {
-    if (!sameNodeKey(facts[index].checkedNode, node)) continue;
-    if (result != zc::none) return zc::none;
-    result = index;
-  }
-  return result;
-}
-
-zc::Maybe<size_t> signatureIndex(
-    zc::ArrayPtr<const checker::signature::SemanticSignature> signatures,
-    identity::DefId definition) {
-  zc::Maybe<size_t> result;
-  for (size_t index = 0; index < signatures.size(); ++index) {
-    if (signatures[index].definition != definition) continue;
-    if (result != zc::none) return zc::none;
-    result = index;
-  }
-  return result;
-}
-
-zc::Maybe<size_t> signatureRootIndex(
-    zc::ArrayPtr<const module_interface::SignatureRootAuthorization> roots,
-    identity::DefId definition) {
-  zc::Maybe<size_t> result;
-  for (size_t index = 0; index < roots.size(); ++index) {
-    if (roots[index].canonicalDefinition != definition) continue;
-    if (result != zc::none) return zc::none;
-    result = index;
-  }
-  return result;
-}
-
 bool definitionBelongsToModule(const binder::MaterializedDefinitionInventoryEntry& definition,
                                const binder::ImmutableDefinitionInventory& definitions) {
-  return definition.record.module().encode().asPtr() ==
-         definitions.identities().stableWitness().module().encode().asPtr();
+  return definition.record.module() == definitions.identities().stableWitness().module();
 }
 
 bool typeExists(identity::SemanticTypeId semanticType,

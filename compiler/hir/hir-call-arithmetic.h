@@ -12,24 +12,7 @@
 namespace zomlang::compiler::hir {
 namespace detail {
 
-/// \brief The HIR pools the call-then-local-arithmetic predicate reads.
-///
-/// The HIR builder passes its in-construction vectors; every consumer that
-/// already owns a verified module uses of() instead. One struct keeps the
-/// predicate independent of how the records were produced.
-struct CallArithmeticPools final {
-  zc::ArrayPtr<const HirFunctionDeclaration> functions;
-  zc::ArrayPtr<const HirBlockStatement> blocks;
-  zc::ArrayPtr<const HirReturnStatement> returns;
-  zc::ArrayPtr<const HirScalarLiteralExpression> expressions;
-  zc::ArrayPtr<const HirLocalBinding> locals;
-  zc::ArrayPtr<const HirLocalReferenceExpression> localReferences;
-  zc::ArrayPtr<const HirDirectCallExpression> calls;
-  zc::ArrayPtr<const HirPrimitiveBinaryExpression> primitiveBinaryOperations;
-
-  /// \brief Returns the pools of one verified module.
-  static CallArithmeticPools of(const VerifiedHirModule& module) noexcept;
-};
+class HirNodeTable;
 
 /// \brief The records the admitted bindings resolve to, so a lowering never
 /// re-derives the shape. Every reference points into the module the predicate
@@ -76,7 +59,7 @@ struct CallArithmeticParts final {
 /// ordinary parameter-free function returning the caller's type from a single
 /// integer literal.
 ///
-/// \param pools The HIR record pools to resolve against.
+/// \param module The HIR node table to resolve against.
 /// \param semanticTypes Session-owned type store that owns the result type.
 /// \param declaration The candidate function declaration.
 /// \param block The candidate function body block.
@@ -85,7 +68,11 @@ struct CallArithmeticParts final {
 /// Not `noexcept`: the primitive-kind allowlist consults the session type
 /// store, whose lookup raises an internal invariant on a malformed handle.
 ZC_NODISCARD zc::Maybe<CallArithmeticParts> matchCallThenLocalArithmetic(
-    const CallArithmeticPools& pools, const type::SemanticTypeStore& semanticTypes,
+    const VerifiedHirModule& module, const type::SemanticTypeStore& semanticTypes,
+    const HirFunctionDeclaration& declaration, const HirBlockStatement& block);
+
+ZC_NODISCARD zc::Maybe<CallArithmeticParts> matchCallThenLocalArithmetic(
+    const HirNodeTable& module, const type::SemanticTypeStore& semanticTypes,
     const HirFunctionDeclaration& declaration, const HirBlockStatement& block);
 
 }  // namespace detail

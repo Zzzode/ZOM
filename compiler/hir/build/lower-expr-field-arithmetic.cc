@@ -31,25 +31,22 @@ void lowerReceiverFieldArithmeticFunction(PendingFunctionDeclaration&& function,
   const HirNodeId fieldId = arithmetic.fieldIsLeft ? leftId : rightId;
   const HirNodeId literalId = arithmetic.fieldIsLeft ? rightId : leftId;
 
-  ctx.addFunction(HirFunctionDeclaration{functionId, function.definition, function.resultType,
-                                         zc::mv(function.parameters), zc::mv(function.receiver),
-                                         function.visibility.clone(), function.linkage,
-                                         function.declarationSpan.clone(), bodyId, zc::none});
+  ctx.add(HirFunctionDeclaration{functionId, function.definition, function.resultType,
+                                 zc::mv(function.parameters), zc::mv(function.receiver),
+                                 function.visibility.clone(), function.linkage,
+                                 function.declarationSpan, bodyId, zc::none});
   zc::Vector<HirNodeId> statements;
   statements.add(returnId);
-  ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});
+  ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
 
-  ctx.addParameterFieldProjection(HirParameterFieldProjectionExpression{
-      fieldId, field.parameter.clone(), field.receiverType, field.field, field.type,
-      HirValueCategory::Place, arithmetic.fieldSpan.clone()});
-  ctx.addExpression(HirScalarLiteralExpression{literalId, operandType, arithmetic.literal.clone(),
-                                               HirValueCategory::Value,
-                                               arithmetic.literalSpan.clone()});
-  ctx.addPrimitiveBinary(HirPrimitiveBinaryExpression{binaryId, leftId, rightId, operandType,
-                                                      operandType, HirValueCategory::Value,
-                                                      operation, arithmetic.binarySpan.clone()});
-  ctx.addReturn(
-      HirReturnStatement{returnId, function.resultType, binaryId, function.returnSpan.clone()});
+  ctx.add(HirParameterFieldProjectionExpression{fieldId, field.parameter.clone(),
+                                                field.receiverType, field.field, field.type,
+                                                HirValueCategory::Place, arithmetic.fieldSpan});
+  ctx.add(HirScalarLiteralExpression{literalId, operandType, arithmetic.literal.clone(),
+                                     HirValueCategory::Value, arithmetic.literalSpan});
+  ctx.add(HirPrimitiveBinaryExpression{binaryId, leftId, rightId, operandType, operandType,
+                                       HirValueCategory::Value, operation, arithmetic.binarySpan});
+  ctx.add(HirReturnStatement{returnId, function.resultType, binaryId, function.returnSpan});
 }
 
 }  // namespace detail

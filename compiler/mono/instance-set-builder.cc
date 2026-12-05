@@ -261,7 +261,7 @@ IrOperationResult<MonoInstanceSetCandidate> MonoInstanceSetBuilder::build(
     }
     return rejectMonoCapability<MonoInstanceSetCandidate>(
         IrFailureKind::RecursiveInstantiation, cycle.root, zc::mv(ZC_ASSERT_NONNULL(detail)),
-        cycle.span.clone(), resolver, 0);
+        input.checkedMir.builtMir().sourceFiles().expand(cycle.span), resolver, 0);
   }
   if (result.is<MonoBudgetError>()) {
     const auto& budget = result.get<MonoBudgetError>();
@@ -273,7 +273,7 @@ IrOperationResult<MonoInstanceSetCandidate> MonoInstanceSetBuilder::build(
     }
     return rejectMonoCapability<MonoInstanceSetCandidate>(
         IrFailureKind::InstantiationBudgetExceeded, budget.root, zc::mv(ZC_ASSERT_NONNULL(detail)),
-        budget.span.clone(), resolver, 0);
+        input.checkedMir.builtMir().sourceFiles().expand(budget.span), resolver, 0);
   }
   if (result.is<MonoUnresolvedEdgeError>()) {
     return rejectMonoIdentity<MonoInstanceSetCandidate>(invalidMonoIdentity());
@@ -283,8 +283,8 @@ IrOperationResult<MonoInstanceSetCandidate> MonoInstanceSetBuilder::build(
   sortInstancesByIdentity(collected);
   zc::Vector<MonoInstance> instances;
   for (auto& raw : collected) {
-    instances.add(MonoInstance{raw.identity, zc::mv(raw.body), zc::mv(raw.identityFrame),
-                               zc::mv(raw.callSiteSpan)});
+    instances.add(
+        MonoInstance{raw.identity, zc::mv(raw.body), zc::mv(raw.identityFrame), raw.callSiteSpan});
   }
   return IrOperationResult<MonoInstanceSetCandidate>::verified(
       MonoInstanceSetCandidate(input.checkedMir, zc::mv(instances)));
@@ -307,6 +307,7 @@ IrOperationResult<VerifiedMonoInstanceSet> MonoInstanceSetVerifier::verify(
         provider.templateFor(id.definition()) == zc::none ||
         provider.substitution(id.substitution()) == zc::none ||
         provider.witnessRecord(id.witnesses()) == zc::none || members.find(id) != zc::none ||
+        !input.checkedMir.builtMir().sourceFiles().contains(instance.callSiteSpan) ||
         instance.identityFrame.size() == 0 ||
         (previousFrame.size() != 0 && !lessBytes(previousFrame, instance.identityFrame.asPtr()))) {
       return rejectMonoIdentity<VerifiedMonoInstanceSet>(invalidMonoIdentity());
@@ -338,7 +339,7 @@ IrOperationResult<VerifiedMonoInstanceSet> MonoInstanceSetVerifier::verify(
                                               : ZC_ASSERT_NONNULL(edge).blockOrdinal;
       return rejectMonoCapability<VerifiedMonoInstanceSet>(
           IrFailureKind::UnsupportedSourceConstruct, instance.identity, IrFailureDetail::none(),
-          instance.callSiteSpan.clone(), resolver, block);
+          input.checkedMir.builtMir().sourceFiles().expand(instance.callSiteSpan), resolver, block);
     }
   }
   auto reached = zc::heapArray<bool>(candidate.instances.size());
@@ -369,7 +370,8 @@ IrOperationResult<VerifiedMonoInstanceSet> MonoInstanceSetVerifier::verify(
     return rejectMonoIdentity<VerifiedMonoInstanceSet>(invalidMonoIdentity());
   }
   return IrOperationResult<VerifiedMonoInstanceSet>::verified(publishMonoInstanceSet(
-      input.checkedMir.semanticContext(), input.checkedMir.module(), zc::mv(candidate.instances)));
+      input.checkedMir.semanticContext(), input.checkedMir.module(),
+      input.checkedMir.builtMir().sourceFiles(), zc::mv(candidate.instances)));
 }
 
 }  // namespace zomlang::compiler::mono

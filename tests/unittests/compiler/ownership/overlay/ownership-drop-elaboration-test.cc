@@ -576,16 +576,7 @@ ZC_TEST("Session publishes verified executable mir modules after checkSources") 
 
 namespace {
 
-identity::SourceSpan handSpan() {
-  auto snapshot = identity::ImmutableSourceSnapshot::from(tests::test_identity_detail::source(),
-                                                          zc::heapArray<uint8_t>(8, uint8_t{0}));
-  ZC_REQUIRE(snapshot != zc::none);
-  ZC_IF_SOME(value, snapshot) {
-    auto span = value.span(1, 7);
-    ZC_IF_SOME(admitted, span) { return zc::mv(admitted); }
-  }
-  ZC_FAIL_REQUIRE("invalid drop-elaboration hand-built source span");
-}
+ir::CompactSpan handSpan() { return {ir::SourceFileId::ModuleSource, 1, 7}; }
 
 mir::MirBlockId handBlockId(uint32_t ordinal) {
   return ZC_REQUIRE_NONNULL(mir::MirBlockId::fromOrdinal(ordinal));

@@ -213,7 +213,7 @@ def check(values: dict[Path, str]) -> list[str]:
         "MovePathBuilder::build(",
         "MovePathPair{",
         "bool sortFacts(",
-        "auto less = lessKey(",
+        "auto sortKey = projectionOrderKey(",
         "if (!sortFacts(facts, identities)) return zc::none;",
         "bool matchesPlace(const mir::MirFunction& function, const mir::MirPlace& place) {\n  if (!place.hasConsistentTypeChain()) return false;",
         "for (const auto& projection : place.projections()) {\n      if (!projection.isStructurallyValid()) return false;",
@@ -742,7 +742,7 @@ def check(values: dict[Path, str]) -> list[str]:
     mir = values.get(MIR, "")
     for marker in (
         "bool verifyMirStructure(const MirFunction& function,",
-        "if (!verifyMirStructure(function, semanticTypes)) {",
+        "verifyMirStructure(function, semanticTypes)",
         "ZC_IF_SOME(localReference, reference)",
     ):
         if marker not in mir:

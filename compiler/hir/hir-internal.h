@@ -149,17 +149,6 @@ ir::IrOperationResult<VerifiedValue> rejectHirCapability(
   ZC_UNREACHABLE
 }
 
-template <typename Map, typename Key>
-zc::Maybe<size_t> factIndex(const Map& map, const Key& key) {
-  const auto entries = map.entries();
-  for (size_t index = 0; index < entries.size(); ++index) {
-    if (entries[index].key == key) return index;
-  }
-  return zc::none;
-}
-
-bool sameSpan(const identity::SourceSpan& left, const identity::SourceSpan& right);
-
 bool isScalarLiteral(ast::SyntaxKind kind) noexcept;
 
 /// \brief Returns true when the syntactic assignment operator is a compound
@@ -174,9 +163,6 @@ bool isCompoundAssignment(ast::AssignmentOperatorKind op) noexcept;
 /// that is not an admitted compound assignment.
 zc::Maybe<checker::PrimitiveOperation> compoundAssignmentBinaryOperation(
     ast::AssignmentOperatorKind op) noexcept;
-
-zc::Maybe<size_t> definitionIndex(const binder::ImmutableDefinitionInventory& definitions,
-                                  identity::DefId definition);
 
 zc::Maybe<const binder::PatternBindingSite&> patternBindingSite(
     const binder::DefinitionInventory& inventory,
@@ -377,12 +363,6 @@ bool isI32SemanticType(const type::SemanticTypeStore& store, identity::SemanticT
 /// \brief Returns true when the semantic type is the primitive i64 type.
 bool isI64SemanticType(const type::SemanticTypeStore& store, identity::SemanticTypeId id);
 
-zc::Maybe<checker::checked::CheckedNodeKey> checkedNodeKey(
-    const ast::Tree& tree, const binder::CanonicalParsedModule& parsedModule, ast::NodeId target);
-
-bool sameNodeKey(const checker::checked::CheckedNodeKey& left,
-                 const checker::checked::CheckedNodeKey& right);
-
 /// Returns true when the identifier pattern and the identifier expression name
 /// the same source identifier.
 inline bool matchesLocalReference(const ast::Tree& tree, ast::NodeId pattern,
@@ -395,18 +375,6 @@ inline bool matchesLocalReference(const ast::Tree& tree, ast::NodeId pattern,
   return tree.node(pattern).payload.words[ast::kIdentifierPatternNameWord] ==
          tree.node(reference).payload.words[ast::kIdentExprNameWord];
 }
-
-zc::Maybe<size_t> dispatchFactIndex(
-    zc::ArrayPtr<const checker::dispatch::VerifiedDispatchFact> facts,
-    const checker::checked::CheckedNodeKey& node);
-
-zc::Maybe<size_t> signatureIndex(
-    zc::ArrayPtr<const checker::signature::SemanticSignature> signatures,
-    identity::DefId definition);
-
-zc::Maybe<size_t> signatureRootIndex(
-    zc::ArrayPtr<const module_interface::SignatureRootAuthorization> roots,
-    identity::DefId definition);
 
 bool definitionBelongsToModule(const binder::MaterializedDefinitionInventoryEntry& definition,
                                const binder::ImmutableDefinitionInventory& definitions);

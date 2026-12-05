@@ -35,12 +35,17 @@ namespace zomlang::compiler::hir::test {
 
 struct HirCandidateTestAccess final {
   static void exchangeLiteralIds(HirModuleCandidate& candidate) {
-    auto& impl = *candidate.impl;
-    const auto first = impl.expressions[0].node;
-    const auto second = impl.expressions[1].node;
-    impl.expressions[0].node = second;
-    impl.expressions[1].node = first;
-    for (auto& statement : impl.returns) {
+    auto& table = candidate.impl->nodes.table;
+    const auto first = table.expressionsRecords[0].node;
+    const auto second = table.expressionsRecords[1].node;
+    table.expressionsRecords[0].node = second;
+    table.expressionsRecords[1].node = first;
+    auto& firstEntry = table.index[first.ordinal() - 1];
+    auto& secondEntry = table.index[second.ordinal() - 1];
+    const auto savedEntry = firstEntry;
+    firstEntry = secondEntry;
+    secondEntry = savedEntry;
+    for (auto& statement : table.returnsRecords) {
       if (statement.value == first)
         statement.value = second;
       else if (statement.value == second)
@@ -49,24 +54,29 @@ struct HirCandidateTestAccess final {
   }
 
   static void duplicateId(HirModuleCandidate& candidate) {
-    auto& impl = *candidate.impl;
-    impl.expressions[0].node = impl.returns[0].node;
+    auto& table = candidate.impl->nodes.table;
+    table.expressionsRecords[0].node = table.returnsRecords[0].node;
+  }
+
+  static void giveLiteralWrongPayloadIndex(HirModuleCandidate& candidate) {
+    auto& table = candidate.impl->nodes.table;
+    table.index[table.expressionsRecords[0].node.ordinal() - 1].payloadIndex = UINT32_MAX;
   }
 
   static void giveBlockWrongOwner(HirModuleCandidate& candidate) {
-    auto& impl = *candidate.impl;
-    impl.functions[1].body = impl.functions[0].body;
+    auto& functions = candidate.impl->nodes.table.functionsRecords;
+    functions[1].body = functions[0].body;
   }
 
   static void makeBlockCyclic(HirModuleCandidate& candidate) {
-    auto& block = candidate.impl->blocks[0];
+    auto& block = candidate.impl->nodes.table.blocksRecords[0];
     block.statements.add(block.node);
   }
 
   static void giveReturnMissingOperand(HirModuleCandidate& candidate) {
-    auto& impl = *candidate.impl;
-    impl.returns[0].value =
-        ZC_ASSERT_NONNULL(HirNodeId::fromOrdinal(static_cast<uint32_t>(impl.sourceNodes.size())));
+    auto& table = candidate.impl->nodes.table;
+    table.returnsRecords[0].value =
+        ZC_ASSERT_NONNULL(HirNodeId::fromOrdinal(static_cast<uint32_t>(table.size() + 1)));
   }
 };
 
@@ -1125,6 +1135,7 @@ ZC_TEST("HirStructure rejects invalid candidate graph references") {
     ZC_EXPECT(result.isIrInvariantRejected());
   };
   verifyRejection(Access::duplicateId);
+  verifyRejection(Access::giveLiteralWrongPayloadIndex);
   verifyRejection(Access::giveBlockWrongOwner);
   verifyRejection(Access::makeBlockCyclic);
   verifyRejection(Access::giveReturnMissingOperand);

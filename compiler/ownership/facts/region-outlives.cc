@@ -14,6 +14,7 @@
 
 #include "compiler/ownership/facts/region-outlives.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/ir/diagnostics/ir-failure.h"
 
 namespace zomlang::compiler::ownership::facts {
@@ -120,17 +121,10 @@ bool lessOutlives(const RegionOutlivesFact& left, const RegionOutlivesFact& righ
   return left.to < right.to;
 }
 
-/// \brief Sorts outlives facts into canonical (from, to) order via insertion sort.
+/// \brief Sorts outlives facts into canonical (from, to) order.
 void sortOutlives(zc::Vector<RegionOutlivesFact>& outlives) {
-  for (size_t index = 1; index < outlives.size(); ++index) {
-    auto current = zc::mv(outlives[index]);
-    size_t insertion = index;
-    while (insertion > 0 && lessOutlives(current, outlives[insertion - 1])) {
-      outlives[insertion] = zc::mv(outlives[insertion - 1]);
-      --insertion;
-    }
-    outlives[insertion] = zc::mv(current);
-  }
+  basic::stableSort(outlives.asPtr(),
+                    [&](const auto& left, const auto& right) { return lessOutlives(left, right); });
 }
 
 /// \brief Returns true when every point in `subset` is also in `superset`.
@@ -148,17 +142,10 @@ bool isSubset(zc::ArrayPtr<const Point> subset, zc::ArrayPtr<const Point> supers
   return true;
 }
 
-/// \brief Sorts region keys into canonical order via insertion sort.
+/// \brief Sorts region keys into canonical order.
 void sortRegions(zc::Vector<RegionKey>& regions) {
-  for (size_t index = 1; index < regions.size(); ++index) {
-    auto current = zc::mv(regions[index]);
-    size_t insertion = index;
-    while (insertion > 0 && current < regions[insertion - 1]) {
-      regions[insertion] = zc::mv(regions[insertion - 1]);
-      --insertion;
-    }
-    regions[insertion] = zc::mv(current);
-  }
+  basic::stableSort(regions.asPtr(),
+                    [&](const auto& left, const auto& right) { return left < right; });
 }
 
 zc::Vector<RegionOutlivesFact> deriveOutlives(zc::ArrayPtr<const RegionMembership> memberships) {

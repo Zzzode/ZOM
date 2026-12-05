@@ -54,15 +54,27 @@ zc::Array<uint8_t> decoded(zc::StringPtr hex) {
   return zc::mv(ZC_REQUIRE_NONNULL(bytes));
 }
 
-identity::SourceSpan sourceSpan() {
-  auto snapshot = identity::ImmutableSourceSnapshot::from(tests::test_identity_detail::source(),
-                                                          zc::heapArray<uint8_t>(8, uint8_t{0}));
-  ZC_REQUIRE(snapshot != zc::none);
-  ZC_IF_SOME(value, snapshot) {
-    auto span = value.span(1, 7);
-    ZC_IF_SOME(admitted, span) { return zc::mv(admitted); }
-  }
-  ZC_FAIL_REQUIRE("invalid Built MIR source span fixture");
+ir::CompactSpan sourceSpan() { return {ir::SourceFileId::ModuleSource, 1, 7}; }
+
+ZC_TEST("Compact spans preserve canonical source encoding and enforce artifact bounds") {
+  const auto key = tests::test_identity_detail::source();
+  const ir::SourceFileTable table(key, 8);
+  const auto span = ZC_REQUIRE_NONNULL(table.span(1, 7));
+  ZC_EXPECT(span == sourceSpan());
+  ZC_EXPECT(table.find(span.file) != zc::none);
+  ZC_EXPECT(table.span(7, 1) == zc::none);
+  ZC_EXPECT(table.span(1, 9) == zc::none);
+  const ir::CompactSpan foreign{static_cast<ir::SourceFileId>(2), 1, 7};
+  ZC_EXPECT(!table.contains(foreign));
+  ZC_EXPECT(table.find(foreign.file) == zc::none);
+  const auto expanded = table.expand(span);
+  ZC_EXPECT(expanded.source() == key);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(table.compact(expanded)) == span);
+  identity::CanonicalEncoder expandedEncoder;
+  expanded.encode(expandedEncoder);
+  identity::CanonicalEncoder compactEncoder;
+  ZC_REQUIRE(table.encode(compactEncoder, span));
+  ZC_EXPECT(expandedEncoder.finish().asPtr() == compactEncoder.finish().asPtr());
 }
 
 MirPlace place(MirLocalId localValue, identity::SemanticTypeId type, identity::DefId field,
@@ -270,8 +282,8 @@ ZC_TEST("Built MIR value algebras clone every supported projection statement and
   ZC_EXPECT(borrow.borrowCreationValue().kind == MirBorrowKind::Mutable);
   ZC_EXPECT(discriminant.setDiscriminantValue().variant == variant);
   ZC_EXPECT(deinitialize.deinitializeValue().destination.local() == firstLocal);
-  ZC_EXPECT(assignment.sourceSpan().byteStart() == 1);
-  ZC_EXPECT(assignment.clone().sourceSpan().byteEnd() == 7);
+  ZC_EXPECT(assignment.sourceSpan().byteStart == 1);
+  ZC_EXPECT(assignment.clone().sourceSpan().byteEnd == 7);
   ZC_EXPECT(assignment.clone().kind() == MirStatementKind::Assign);
   ZC_EXPECT(storageLive.clone().kind() == MirStatementKind::StorageLive);
   ZC_EXPECT(storageDead.clone().kind() == MirStatementKind::StorageDead);
@@ -287,8 +299,8 @@ ZC_TEST("Built MIR value algebras clone every supported projection statement and
   ZC_REQUIRE(returning.returnValue().value != zc::none);
   ZC_EXPECT(voidReturn.returnValue().value == zc::none);
   ZC_EXPECT(unreachable.kind() == MirTerminatorKind::Unreachable);
-  ZC_EXPECT(returning.sourceSpan().byteStart() == 1);
-  ZC_EXPECT(returning.clone().sourceSpan().byteEnd() == 7);
+  ZC_EXPECT(returning.sourceSpan().byteStart == 1);
+  ZC_EXPECT(returning.clone().sourceSpan().byteEnd == 7);
   ZC_EXPECT(returning.clone().kind() == MirTerminatorKind::Return);
   ZC_EXPECT(voidReturn.clone().kind() == MirTerminatorKind::Return);
   ZC_EXPECT(unreachable.clone().kind() == MirTerminatorKind::Unreachable);
@@ -301,7 +313,7 @@ ZC_TEST("Built MIR value algebras clone every supported projection statement and
   auto clonedGoto = gotoTerminator.clone();
   ZC_EXPECT(clonedGoto.kind() == MirTerminatorKind::Goto);
   ZC_EXPECT(clonedGoto.gotoValue().target == ZC_REQUIRE_NONNULL(gotoTarget));
-  ZC_EXPECT(clonedGoto.sourceSpan().byteEnd() == 7);
+  ZC_EXPECT(clonedGoto.sourceSpan().byteEnd == 7);
 
   zc::Vector<MirSwitchIntArm> arms;
   const auto armTarget = MirBlockId::fromOrdinal(3);
@@ -326,7 +338,7 @@ ZC_TEST("Built MIR value algebras clone every supported projection statement and
   ZC_REQUIRE(clonedSwitchIntValue.arms.size() == 1);
   ZC_EXPECT(clonedSwitchIntValue.arms[0].target == ZC_REQUIRE_NONNULL(armTarget));
   ZC_EXPECT(clonedSwitchIntValue.defaultTarget == ZC_REQUIRE_NONNULL(defaultTarget));
-  ZC_EXPECT(clonedSwitchInt.sourceSpan().byteStart() == 1);
+  ZC_EXPECT(clonedSwitchInt.sourceSpan().byteStart == 1);
 }
 
 ZC_TEST("Built MIR function address rvalue and code pointer call terminator retain their fields") {
@@ -374,7 +386,7 @@ ZC_TEST("Built MIR function address rvalue and code pointer call terminator reta
   ZC_REQUIRE(clonedPointerCallValue.arguments.size() == 1);
   ZC_EXPECT(clonedPointerCallValue.destination.local() == resultLocal);
   ZC_EXPECT(clonedPointerCallValue.normalTarget.ordinal() == 2);
-  ZC_EXPECT(clonedPointerCall.sourceSpan().byteStart() == 1);
+  ZC_EXPECT(clonedPointerCall.sourceSpan().byteStart == 1);
 }
 
 ZC_TEST("Built MIR task spawn terminator retains its entry argument destination and target") {
@@ -409,7 +421,7 @@ ZC_TEST("Built MIR task spawn terminator retains its entry argument destination 
   ZC_EXPECT(clonedValue.argument.kind() == MirOperandKind::Constant);
   ZC_EXPECT(clonedValue.destination.local() == handleLocal);
   ZC_EXPECT(clonedValue.normalTarget.ordinal() == 2);
-  ZC_EXPECT(cloned.sourceSpan().byteEnd() == 7);
+  ZC_EXPECT(cloned.sourceSpan().byteEnd == 7);
 }
 
 ZC_TEST("Built MIR task join terminator models the handle as a linear move") {
@@ -489,7 +501,7 @@ ZC_TEST("Built MIR unsafe scope boundary statement retains kind scope and clone"
   ZC_EXPECT(enter.kind() == MirStatementKind::UnsafeScopeBoundary);
   ZC_EXPECT(enter.unsafeScopeBoundaryValue().kind == MirUnsafeScopeBoundaryKind::Enter);
   ZC_EXPECT(enter.unsafeScopeBoundaryValue().scope == sourceScope(1));
-  ZC_EXPECT(enter.sourceSpan().byteStart() == 1);
+  ZC_EXPECT(enter.sourceSpan().byteStart == 1);
   const auto exit = MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Exit,
                                                       sourceScope(2), sourceSpan());
   ZC_EXPECT(exit.unsafeScopeBoundaryValue().kind == MirUnsafeScopeBoundaryKind::Exit);
@@ -498,7 +510,7 @@ ZC_TEST("Built MIR unsafe scope boundary statement retains kind scope and clone"
   ZC_EXPECT(clonedEnter.kind() == MirStatementKind::UnsafeScopeBoundary);
   ZC_EXPECT(clonedEnter.unsafeScopeBoundaryValue().kind == MirUnsafeScopeBoundaryKind::Enter);
   ZC_EXPECT(clonedEnter.unsafeScopeBoundaryValue().scope == sourceScope(1));
-  ZC_EXPECT(clonedEnter.sourceSpan().byteEnd() == 7);
+  ZC_EXPECT(clonedEnter.sourceSpan().byteEnd == 7);
 }
 
 zc::String framedFunctionDigest(zc::ArrayPtr<const uint8_t> functionRecord) {
@@ -1190,7 +1202,7 @@ ZC_TEST("Built MIR assign statement retains destination value initialization and
   ZC_EXPECT(statement.assignmentValue().initialization == MirInitializationKind::Overwrite);
   ZC_EXPECT(statement.assignmentValue().destination.local() == localId);
   ZC_EXPECT(statement.assignmentValue().value.kind() == MirRvalueKind::Use);
-  ZC_EXPECT(statement.sourceSpan().byteStart() == 1);
+  ZC_EXPECT(statement.sourceSpan().byteStart == 1);
 }
 
 ZC_TEST("Built MIR storage statements retain their local") {
@@ -1293,7 +1305,7 @@ ZC_TEST("Built MIR return terminators distinguish value presence") {
 ZC_TEST("Built MIR unreachable terminator retains kind and span") {
   auto terminator = MirTerminator::unreachable(sourceSpan());
   ZC_EXPECT(terminator.kind() == MirTerminatorKind::Unreachable);
-  ZC_EXPECT(terminator.sourceSpan().byteEnd() == 7);
+  ZC_EXPECT(terminator.sourceSpan().byteEnd == 7);
   ZC_EXPECT(terminator.clone().kind() == MirTerminatorKind::Unreachable);
 }
 

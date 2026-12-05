@@ -27,16 +27,7 @@ namespace mir = zomlang::compiler::mir;
 namespace identity = zomlang::compiler::identity;
 namespace checker = zomlang::compiler::checker;
 
-identity::SourceSpan testSpan() {
-  auto snapshot = identity::ImmutableSourceSnapshot::from(tests::test_identity_detail::source(),
-                                                          zc::heapArray<uint8_t>(8, uint8_t{0}));
-  ZC_REQUIRE(snapshot != zc::none);
-  ZC_IF_SOME(value, snapshot) {
-    auto span = value.span(1, 7);
-    ZC_IF_SOME(admitted, span) { return zc::mv(admitted); }
-  }
-  ZC_FAIL_REQUIRE("invalid flow-subset test source span");
-}
+ir::CompactSpan testSpan() { return {ir::SourceFileId::ModuleSource, 1, 7}; }
 
 mir::MirBlockId blockId(uint32_t ordinal) {
   auto result = mir::MirBlockId::fromOrdinal(ordinal);

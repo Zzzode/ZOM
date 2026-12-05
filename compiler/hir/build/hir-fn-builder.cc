@@ -10,146 +10,6 @@
 namespace zomlang::compiler::hir {
 namespace detail {
 
-HirFnCtx::HirFnCtx(
-    uint32_t& nextNode, zc::Vector<HirFunctionDeclaration>& functions,
-    zc::Vector<HirBlockStatement>& blocks, zc::Vector<HirReturnStatement>& returns,
-    zc::Vector<HirScalarLiteralExpression>& expressions,
-    zc::Vector<HirParameterReferenceExpression>& parameterReferences,
-    zc::Vector<HirLocalBinding>& locals, zc::Vector<HirLocalWriteStatement>& localWrites,
-    zc::Vector<HirLocalReferenceExpression>& localReferences,
-    zc::Vector<HirPrimitiveBinaryExpression>& primitiveBinaryOperations,
-    zc::Vector<HirNominalAggregateExpression>& aggregates,
-    zc::Vector<HirLocalFieldProjectionExpression>& localFieldProjections,
-    zc::Vector<HirParameterFieldProjectionExpression>& parameterFieldProjections,
-    zc::Vector<HirParameterFieldWriteStatement>& parameterFieldWrites,
-    zc::Vector<HirRawPointerWriteStatement>& rawPointerWrites,
-    zc::Vector<HirUnsafeBlockExpression>& unsafeBlocks,
-    zc::Vector<HirParameterReborrowExpression>& parameterReborrows,
-    zc::Vector<HirLocalBorrowExpression>& localBorrows, zc::Vector<HirDirectCallExpression>& calls,
-    zc::Vector<HirClosureAddressExpression>& closureAddresses,
-    zc::Vector<HirIndirectCallExpression>& indirectCalls,
-    zc::Vector<HirReceiverCallExpression>& receiverCalls,
-    zc::Vector<HirTaskSpawnExpression>& taskSpawns, zc::Vector<HirTaskJoinExpression>& taskJoins,
-    zc::Vector<HirConditionalExpression>& conditionals, zc::Vector<HirLoopStatement>& loops,
-    zc::Vector<HirConditionalLocalWriteStatement>& conditionalLocalWrites,
-    zc::Vector<ast::NodeId>& sourceNodes) noexcept
-    : nextNode(&nextNode),
-      functions(&functions),
-      blocks(&blocks),
-      returns(&returns),
-      expressions(&expressions),
-      parameterReferences(&parameterReferences),
-      locals(&locals),
-      localWrites(&localWrites),
-      localReferences(&localReferences),
-      primitiveBinaryOperations(&primitiveBinaryOperations),
-      aggregates(&aggregates),
-      localFieldProjections(&localFieldProjections),
-      parameterFieldProjections(&parameterFieldProjections),
-      parameterFieldWrites(&parameterFieldWrites),
-      rawPointerWrites(&rawPointerWrites),
-      unsafeBlocks(&unsafeBlocks),
-      parameterReborrows(&parameterReborrows),
-      localBorrows(&localBorrows),
-      calls(&calls),
-      closureAddresses(&closureAddresses),
-      indirectCalls(&indirectCalls),
-      receiverCalls(&receiverCalls),
-      taskSpawns(&taskSpawns),
-      taskJoins(&taskJoins),
-      conditionals(&conditionals),
-      loops(&loops),
-      conditionalLocalWrites(&conditionalLocalWrites),
-      sourceNodes(&sourceNodes) {}
-
-HirNodeId HirFnCtx::allocNode(ast::NodeId source) {
-  HirNodeId id = hirId(*nextNode);
-  ++(*nextNode);
-  sourceNodes->add(source);
-  return id;
-}
-
-void HirFnCtx::addFunction(HirFunctionDeclaration declaration) {
-  functions->add(zc::mv(declaration));
-}
-
-void HirFnCtx::addBlock(HirBlockStatement block) { blocks->add(zc::mv(block)); }
-
-void HirFnCtx::addReturn(HirReturnStatement statement) { returns->add(zc::mv(statement)); }
-
-void HirFnCtx::addExpression(HirScalarLiteralExpression expression) {
-  expressions->add(zc::mv(expression));
-}
-
-void HirFnCtx::addParameterReference(HirParameterReferenceExpression reference) {
-  parameterReferences->add(zc::mv(reference));
-}
-
-void HirFnCtx::addLocal(HirLocalBinding local) { locals->add(zc::mv(local)); }
-
-void HirFnCtx::addLocalWrite(HirLocalWriteStatement write) { localWrites->add(zc::mv(write)); }
-
-void HirFnCtx::addLocalReference(HirLocalReferenceExpression reference) {
-  localReferences->add(zc::mv(reference));
-}
-
-void HirFnCtx::addPrimitiveBinary(HirPrimitiveBinaryExpression operation) {
-  primitiveBinaryOperations->add(zc::mv(operation));
-}
-
-void HirFnCtx::addAggregate(HirNominalAggregateExpression aggregate) {
-  aggregates->add(zc::mv(aggregate));
-}
-
-void HirFnCtx::addLocalFieldProjection(HirLocalFieldProjectionExpression projection) {
-  localFieldProjections->add(zc::mv(projection));
-}
-
-void HirFnCtx::addParameterFieldProjection(HirParameterFieldProjectionExpression projection) {
-  parameterFieldProjections->add(zc::mv(projection));
-}
-
-void HirFnCtx::addParameterFieldWrite(HirParameterFieldWriteStatement write) {
-  parameterFieldWrites->add(zc::mv(write));
-}
-
-void HirFnCtx::addRawPointerWrite(HirRawPointerWriteStatement write) {
-  rawPointerWrites->add(zc::mv(write));
-}
-
-void HirFnCtx::addUnsafeBlock(HirUnsafeBlockExpression block) { unsafeBlocks->add(zc::mv(block)); }
-
-void HirFnCtx::addParameterReborrow(HirParameterReborrowExpression reborrow) {
-  parameterReborrows->add(zc::mv(reborrow));
-}
-
-void HirFnCtx::addLocalBorrow(HirLocalBorrowExpression borrow) {
-  localBorrows->add(zc::mv(borrow));
-}
-
-void HirFnCtx::addDirectCall(HirDirectCallExpression call) { calls->add(zc::mv(call)); }
-
-void HirFnCtx::addClosureAddress(HirClosureAddressExpression closureAddress) {
-  closureAddresses->add(zc::mv(closureAddress));
-}
-
-void HirFnCtx::addIndirectCall(HirIndirectCallExpression call) { indirectCalls->add(zc::mv(call)); }
-
-void HirFnCtx::addReceiverCall(HirReceiverCallExpression call) { receiverCalls->add(zc::mv(call)); }
-
-void HirFnCtx::addTaskSpawn(HirTaskSpawnExpression spawn) { taskSpawns->add(zc::mv(spawn)); }
-
-void HirFnCtx::addTaskJoin(HirTaskJoinExpression join) { taskJoins->add(zc::mv(join)); }
-
-void HirFnCtx::addConditional(HirConditionalExpression conditional) {
-  conditionals->add(zc::mv(conditional));
-}
-
-void HirFnCtx::addLoop(HirLoopStatement loop) { loops->add(zc::mv(loop)); }
-void HirFnCtx::addConditionalLocalWrite(HirConditionalLocalWriteStatement statement) {
-  conditionalLocalWrites->add(zc::mv(statement));
-}
-
 void HirFnCtx::pushLoopContext(LoopContext context) { loopContexts.push(zc::mv(context)); }
 
 void HirFnCtx::popLoopContext() noexcept { loopContexts.pop(); }
@@ -161,26 +21,25 @@ zc::Maybe<const LoopContext&> HirFnCtx::resolveLoopTarget(
 
 void HirFnCtx::lowerArmLeaf(HirNodeId destination, const PendingConditionalArm& leaf) {
   ZC_IF_SOME(reference, leaf.parameter) {
-    addParameterReference(HirParameterReferenceExpression{destination, reference.parameter.clone(),
-                                                          leaf.type, HirValueCategory::Place,
-                                                          leaf.sourceSpan.clone()});
+    add(HirParameterReferenceExpression{destination, reference.parameter.clone(), leaf.type,
+                                        HirValueCategory::Place, leaf.sourceSpan});
     return;
   }
   ZC_IF_SOME(local, leaf.local) {
-    addLocalReference(HirLocalReferenceExpression{destination, local.local, local.type,
-                                                  local.category, local.sourceSpan.clone()});
+    add(HirLocalReferenceExpression{destination, local.local, local.type, local.category,
+                                    local.sourceSpan});
     return;
   }
   ZC_IF_SOME(projection, leaf.fieldProjection) {
-    addLocalFieldProjection(HirLocalFieldProjectionExpression{
-        destination, projection.local, projection.field, projection.receiverType, leaf.type,
-        HirValueCategory::Value, leaf.sourceSpan.clone()});
+    add(HirLocalFieldProjectionExpression{destination, projection.local, projection.field,
+                                          projection.receiverType, leaf.type,
+                                          HirValueCategory::Value, leaf.sourceSpan});
     return;
   }
   ZC_IF_SOME(projection, leaf.parameterFieldProjection) {
-    addParameterFieldProjection(HirParameterFieldProjectionExpression{
+    add(HirParameterFieldProjectionExpression{
         destination, projection.parameter.clone(), projection.receiverType, projection.field,
-        projection.type, HirValueCategory::Place, leaf.sourceSpan.clone(), projection.fieldIndex});
+        projection.type, HirValueCategory::Place, leaf.sourceSpan, projection.fieldIndex});
     return;
   }
   ZC_IF_SOME(binary, leaf.binary) {
@@ -191,14 +50,13 @@ void HirFnCtx::lowerArmLeaf(HirNodeId destination, const PendingConditionalArm& 
     const HirNodeId rightId = allocNode(binary.right->sourceNode);
     lowerArmLeaf(leftId, *binary.left);
     lowerArmLeaf(rightId, *binary.right);
-    addPrimitiveBinary(HirPrimitiveBinaryExpression{
-        destination, leftId, rightId, binary.operandType, leaf.type, HirValueCategory::Value,
-        binary.operation, leaf.sourceSpan.clone()});
+    add(HirPrimitiveBinaryExpression{destination, leftId, rightId, binary.operandType, leaf.type,
+                                     HirValueCategory::Value, binary.operation, leaf.sourceSpan});
     return;
   }
   ZC_IF_SOME(literal, leaf.literal) {
-    addExpression(HirScalarLiteralExpression{destination, leaf.type, literal.clone(),
-                                             HirValueCategory::Value, leaf.sourceSpan.clone()});
+    add(HirScalarLiteralExpression{destination, leaf.type, literal.clone(), HirValueCategory::Value,
+                                   leaf.sourceSpan});
   }
 }
 
@@ -209,9 +67,8 @@ HirNodeId HirFnCtx::lowerArmValue(const PendingConditionalArm& arm) {
     const HirNodeId binaryId = allocNode(arm.sourceNode);
     lowerArmLeaf(leftId, *binary.left);
     lowerArmLeaf(rightId, *binary.right);
-    addPrimitiveBinary(HirPrimitiveBinaryExpression{binaryId, leftId, rightId, binary.operandType,
-                                                    arm.type, HirValueCategory::Value,
-                                                    binary.operation, arm.sourceSpan.clone()});
+    add(HirPrimitiveBinaryExpression{binaryId, leftId, rightId, binary.operandType, arm.type,
+                                     HirValueCategory::Value, binary.operation, arm.sourceSpan});
     return binaryId;
   }
   const HirNodeId valueId = allocNode(arm.sourceNode);
@@ -232,7 +89,7 @@ HirFunctionDeclaration lowerFunctionHeader(HirNodeId functionId, HirNodeId bodyI
                                 zc::mv(function.receiver),
                                 function.visibility.clone(),
                                 function.linkage,
-                                function.declarationSpan.clone(),
+                                function.declarationSpan,
                                 bodyId,
                                 zc::none};
 }
@@ -245,21 +102,20 @@ void lowerScalarReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& 
   const HirNodeId returnId = ctx.allocNode(function.returnNode);
   const HirNodeId valueId = ctx.allocNode(function.returnValueNode);
 
-  ctx.addFunction(lowerFunctionHeader(functionId, bodyId, function));
+  ctx.add(lowerFunctionHeader(functionId, bodyId, function));
   zc::Vector<HirNodeId> statements;
   statements.add(returnId);
-  ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});
+  ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
   if (function.shape.is<ScalarLiteralReturn>()) {
-    ctx.addExpression(HirScalarLiteralExpression{
-        valueId, function.resultType, zc::mv(function.shape.get<ScalarLiteralReturn>().literal),
-        HirValueCategory::Value, function.valueSpan.clone()});
+    ctx.add(HirScalarLiteralExpression{valueId, function.resultType,
+                                       zc::mv(function.shape.get<ScalarLiteralReturn>().literal),
+                                       HirValueCategory::Value, function.valueSpan});
   } else {
     const auto& ref = function.shape.get<ParameterReferenceReturn>().parameterReference;
-    ctx.addParameterReference(HirParameterReferenceExpression{
-        valueId, ref.parameter.clone(), ref.type, ref.category, ref.sourceSpan.clone()});
+    ctx.add(HirParameterReferenceExpression{valueId, ref.parameter.clone(), ref.type, ref.category,
+                                            ref.sourceSpan});
   }
-  ctx.addReturn(
-      HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan.clone()});
+  ctx.add(HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan});
 }
 
 void lowerLocalReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
@@ -273,11 +129,11 @@ void lowerLocalReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& c
   const HirNodeId returnId = ctx.allocNode(function.returnNode);
   const HirNodeId valueId = ctx.allocNode(function.returnValueNode);
 
-  ctx.addFunction(lowerFunctionHeader(functionId, bodyId, function));
+  ctx.add(lowerFunctionHeader(functionId, bodyId, function));
   zc::Vector<HirNodeId> statements;
   statements.add(localId);
   statements.add(returnId);
-  ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});
+  ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
 
   if (isIndexFold || isLengthFold) {
     // The folded array has no runtime initializer. Retain the local so MIR can
@@ -285,68 +141,63 @@ void lowerLocalReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& c
     const HirLocalBinding& foldLocal = isIndexFold
                                            ? function.shape.get<ArrayIndexFoldReturn>().local
                                            : function.shape.get<LengthFoldReturn>().local;
-    ctx.addLocal(HirLocalBinding{localId, hirLocalId(1), foldLocal.type, zc::none,
-                                 foldLocal.sourceSpan.clone(),
-                                 ZC_ASSERT_NONNULL(foldLocal.initializerSpan).clone()});
+    ctx.add(HirLocalBinding{localId, hirLocalId(1), foldLocal.type, zc::none, foldLocal.sourceSpan,
+                            ZC_ASSERT_NONNULL(foldLocal.initializerSpan)});
     if (isIndexFold) {
-      ctx.addExpression(HirScalarLiteralExpression{
-          valueId, function.resultType, zc::mv(function.shape.get<ArrayIndexFoldReturn>().literal),
-          HirValueCategory::Value, function.valueSpan.clone()});
+      ctx.add(HirScalarLiteralExpression{valueId, function.resultType,
+                                         zc::mv(function.shape.get<ArrayIndexFoldReturn>().literal),
+                                         HirValueCategory::Value, function.valueSpan});
     } else {
-      ctx.addExpression(HirScalarLiteralExpression{
-          valueId, function.resultType, zc::mv(function.shape.get<LengthFoldReturn>().literal),
-          HirValueCategory::Value, function.valueSpan.clone()});
+      ctx.add(HirScalarLiteralExpression{valueId, function.resultType,
+                                         zc::mv(function.shape.get<LengthFoldReturn>().literal),
+                                         HirValueCategory::Value, function.valueSpan});
     }
   } else {
     const auto& shape = function.shape.get<LocalReturn>();
     const identity::SemanticTypeId localType = shape.local.type;
-    const identity::SourceSpan localSpan = shape.local.sourceSpan.clone();
-    const identity::SourceSpan initializerSpan =
-        ZC_ASSERT_NONNULL(shape.local.initializerSpan).clone();
+    const ir::CompactSpan localSpan = shape.local.sourceSpan;
+    const ir::CompactSpan initializerSpan = ZC_ASSERT_NONNULL(shape.local.initializerSpan);
     const identity::SemanticTypeId placeType = shape.localReference.type;
     const HirValueCategory placeCategory = shape.localReference.category;
-    const identity::SourceSpan placeSpan = shape.localReference.sourceSpan.clone();
-    ctx.addLocal(HirLocalBinding{localId, hirLocalId(1), localType, initializerId,
-                                 localSpan.clone(), initializerSpan.clone()});
+    const ir::CompactSpan placeSpan = shape.localReference.sourceSpan;
+    ctx.add(HirLocalBinding{localId, hirLocalId(1), localType, initializerId, localSpan,
+                            initializerSpan});
     if (shape.literal != zc::none) {
-      ctx.addExpression(HirScalarLiteralExpression{
-          initializerId, localType, ZC_ASSERT_NONNULL(shape.literal).clone(),
-          HirValueCategory::Value, initializerSpan.clone()});
+      ctx.add(HirScalarLiteralExpression{initializerId, localType,
+                                         ZC_ASSERT_NONNULL(shape.literal).clone(),
+                                         HirValueCategory::Value, initializerSpan});
     } else {
       const auto& ref = ZC_ASSERT_NONNULL(shape.parameterReference);
-      ctx.addParameterReference(HirParameterReferenceExpression{
-          initializerId, ref.parameter.clone(), ref.type, ref.category, ref.sourceSpan.clone()});
+      ctx.add(HirParameterReferenceExpression{initializerId, ref.parameter.clone(), ref.type,
+                                              ref.category, ref.sourceSpan});
     }
-    ctx.addLocalReference(HirLocalReferenceExpression{valueId, hirLocalId(1), placeType,
-                                                      placeCategory, placeSpan.clone()});
+    ctx.add(
+        HirLocalReferenceExpression{valueId, hirLocalId(1), placeType, placeCategory, placeSpan});
   }
-  ctx.addReturn(
-      HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan.clone()});
+  ctx.add(HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan});
 }
 
 void lowerUninitializedLocalReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
   const auto& shape = function.shape.get<UninitializedLocalReturn>();
-  // Source-preorder stride: function, body, local, return, value. No
-  // initializer node — the binding is uninitialized.
+  // The uninitialized binding does not emit an initializer node.
   const HirNodeId functionId = ctx.allocNode(function.sourceNode);
   const HirNodeId bodyId = ctx.allocNode(function.bodyNode);
   const HirNodeId localId = ctx.allocNode(ast::NodeId());
   const HirNodeId returnId = ctx.allocNode(function.returnNode);
   const HirNodeId valueId = ctx.allocNode(function.returnValueNode);
 
-  ctx.addFunction(lowerFunctionHeader(functionId, bodyId, function));
+  ctx.add(lowerFunctionHeader(functionId, bodyId, function));
   zc::Vector<HirNodeId> statements;
   statements.add(localId);
   statements.add(returnId);
-  ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});
+  ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
 
-  ctx.addLocal(HirLocalBinding{localId, hirLocalId(1), shape.local.type, zc::none,
-                               shape.local.sourceSpan.clone(), zc::none});
-  ctx.addLocalReference(HirLocalReferenceExpression{
-      valueId, hirLocalId(1), shape.localReference.type, shape.localReference.category,
-      shape.localReference.sourceSpan.clone()});
-  ctx.addReturn(
-      HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan.clone()});
+  ctx.add(HirLocalBinding{localId, hirLocalId(1), shape.local.type, zc::none,
+                          shape.local.sourceSpan, zc::none});
+  ctx.add(HirLocalReferenceExpression{valueId, hirLocalId(1), shape.localReference.type,
+                                      shape.localReference.category,
+                                      shape.localReference.sourceSpan});
+  ctx.add(HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan});
 }
 
 void lowerSequentialLocalReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
@@ -482,15 +333,15 @@ void lowerSequentialLocalReturnFunction(PendingFunctionDeclaration&& function, H
   zc::Maybe<HirNodeId> unsafeBlockId;
   if (function.unsafeBlockSpan != zc::none) {
     unsafeBlockId = ctx.allocNode(ast::NodeId());
-    ctx.addUnsafeBlock(HirUnsafeBlockExpression{
-        ZC_ASSERT_NONNULL(unsafeBlockId), returnValueId, function.resultType,
-        ZC_ASSERT_NONNULL(function.unsafeBlockSpan).clone()});
+    ctx.add(HirUnsafeBlockExpression{ZC_ASSERT_NONNULL(unsafeBlockId), returnValueId,
+                                     function.resultType,
+                                     ZC_ASSERT_NONNULL(function.unsafeBlockSpan)});
   }
 
-  ctx.addFunction(HirFunctionDeclaration{
-      functionId, function.definition, function.resultType, zc::mv(function.parameters), zc::none,
-      function.visibility.clone(), function.linkage, function.declarationSpan.clone(), bodyId,
-      zc::mv(unsafeBlockId)});
+  ctx.add(HirFunctionDeclaration{functionId, function.definition, function.resultType,
+                                 zc::mv(function.parameters), zc::none, function.visibility.clone(),
+                                 function.linkage, function.declarationSpan, bodyId,
+                                 zc::mv(unsafeBlockId)});
   zc::Vector<HirNodeId> statements;
   for (size_t index = 0; index < bindingCount; ++index) {
     // Prefix writes precede the binding (write first, then read the new value);
@@ -511,62 +362,58 @@ void lowerSequentialLocalReturnFunction(PendingFunctionDeclaration&& function, H
     switch (write.valueKind) {
       case SequentialInitializerKind::Literal: {
         ZC_IF_SOME(literal, write.literal) {
-          ctx.addExpression(HirScalarLiteralExpression{trailingWriteValueIds[index], writeType,
-                                                       literal.clone(), HirValueCategory::Value,
-                                                       targetBinding.initializerSpan.clone()});
+          ctx.add(HirScalarLiteralExpression{trailingWriteValueIds[index], writeType,
+                                             literal.clone(), HirValueCategory::Value,
+                                             targetBinding.initializerSpan});
         }
         break;
       }
       case SequentialInitializerKind::ParameterReference: {
         ZC_IF_SOME(key, write.parameter) {
-          ctx.addParameterReference(HirParameterReferenceExpression{
-              trailingWriteValueIds[index], key.clone(), writeType, HirValueCategory::Place,
-              targetBinding.initializerSpan.clone()});
+          ctx.add(HirParameterReferenceExpression{trailingWriteValueIds[index], key.clone(),
+                                                  writeType, HirValueCategory::Place,
+                                                  targetBinding.initializerSpan});
         }
         break;
       }
       case SequentialInitializerKind::LocalReference: {
-        ctx.addLocalReference(HirLocalReferenceExpression{
+        ctx.add(HirLocalReferenceExpression{
             trailingWriteValueIds[index],
             hirLocalId(static_cast<uint32_t>(write.referencedBinding) + 1), writeType,
-            HirValueCategory::Place, targetBinding.initializerSpan.clone()});
+            HirValueCategory::Place, targetBinding.initializerSpan});
         break;
       }
       default:
         break;
     }
-    ctx.addLocalWrite(HirLocalWriteStatement{
-        trailingWriteIds[index], target, zc::none, writeType, trailingWriteValueIds[index],
-        HirLocalWriteKind::Overwrite, targetBinding.patternSpan.clone(),
-        targetBinding.initializerSpan.clone()});
+    ctx.add(HirLocalWriteStatement{trailingWriteIds[index], target, zc::none, writeType,
+                                   trailingWriteValueIds[index], HirLocalWriteKind::Overwrite,
+                                   targetBinding.patternSpan, targetBinding.initializerSpan});
     statements.add(trailingWriteIds[index]);
   }
   statements.add(returnId);
-  ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});
-  ctx.addReturn(HirReturnStatement{returnId, function.resultType, returnValueId,
-                                   function.returnSpan.clone()});
+  ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
+  ctx.add(HirReturnStatement{returnId, function.resultType, returnValueId, function.returnSpan});
 
   // Lowers one binary leaf (never itself a nested binary) into its destination.
   auto lowerBinaryLeaf = [&](HirNodeId leafId, const PendingSequentialBinaryLeafOperand& leaf) {
     switch (leaf.kind) {
       case SequentialBinaryOperandKind::Literal:
         ZC_IF_SOME(literal, leaf.literal) {
-          ctx.addExpression(HirScalarLiteralExpression{leafId, leaf.type, literal.clone(),
-                                                       HirValueCategory::Value,
-                                                       leaf.sourceSpan.clone()});
+          ctx.add(HirScalarLiteralExpression{leafId, leaf.type, literal.clone(),
+                                             HirValueCategory::Value, leaf.sourceSpan});
         }
         break;
       case SequentialBinaryOperandKind::ParameterReference:
         ZC_IF_SOME(parameter, leaf.parameter) {
-          ctx.addParameterReference(
-              HirParameterReferenceExpression{leafId, parameter.clone(), leaf.type,
-                                              HirValueCategory::Place, leaf.sourceSpan.clone()});
+          ctx.add(HirParameterReferenceExpression{leafId, parameter.clone(), leaf.type,
+                                                  HirValueCategory::Place, leaf.sourceSpan});
         }
         break;
       case SequentialBinaryOperandKind::LocalReference:
-        ctx.addLocalReference(HirLocalReferenceExpression{
+        ctx.add(HirLocalReferenceExpression{
             leafId, hirLocalId(static_cast<uint32_t>(leaf.referencedLocal + 1)), leaf.type,
-            HirValueCategory::Place, leaf.sourceSpan.clone()});
+            HirValueCategory::Place, leaf.sourceSpan});
         break;
       case SequentialBinaryOperandKind::NestedBinary:
         break;
@@ -578,22 +425,20 @@ void lowerSequentialLocalReturnFunction(PendingFunctionDeclaration&& function, H
     switch (operand.kind) {
       case SequentialBinaryOperandKind::Literal:
         ZC_IF_SOME(literal, operand.literal) {
-          ctx.addExpression(HirScalarLiteralExpression{operandId, operand.type, literal.clone(),
-                                                       HirValueCategory::Value,
-                                                       operand.sourceSpan.clone()});
+          ctx.add(HirScalarLiteralExpression{operandId, operand.type, literal.clone(),
+                                             HirValueCategory::Value, operand.sourceSpan});
         }
         break;
       case SequentialBinaryOperandKind::ParameterReference:
         ZC_IF_SOME(parameter, operand.parameter) {
-          ctx.addParameterReference(
-              HirParameterReferenceExpression{operandId, parameter.clone(), operand.type,
-                                              HirValueCategory::Place, operand.sourceSpan.clone()});
+          ctx.add(HirParameterReferenceExpression{operandId, parameter.clone(), operand.type,
+                                                  HirValueCategory::Place, operand.sourceSpan});
         }
         break;
       case SequentialBinaryOperandKind::LocalReference:
-        ctx.addLocalReference(HirLocalReferenceExpression{
+        ctx.add(HirLocalReferenceExpression{
             operandId, hirLocalId(static_cast<uint32_t>(operand.referencedLocal + 1)), operand.type,
-            HirValueCategory::Place, operand.sourceSpan.clone()});
+            HirValueCategory::Place, operand.sourceSpan});
         break;
       case SequentialBinaryOperandKind::NestedBinary: {
         HirNodeId leafLeftId;
@@ -603,9 +448,9 @@ void lowerSequentialLocalReturnFunction(PendingFunctionDeclaration&& function, H
         ZC_IF_SOME(leaf, operand.nestedLeft) { lowerBinaryLeaf(leafLeftId, leaf); }
         ZC_IF_SOME(leaf, operand.nestedRight) { lowerBinaryLeaf(leafRightId, leaf); }
         ZC_IF_SOME(operation, operand.nestedOperation) {
-          ctx.addPrimitiveBinary(HirPrimitiveBinaryExpression{
-              operandId, leafLeftId, leafRightId, operand.type, operand.type,
-              HirValueCategory::Value, operation, operand.sourceSpan.clone()});
+          ctx.add(HirPrimitiveBinaryExpression{operandId, leafLeftId, leafRightId, operand.type,
+                                               operand.type, HirValueCategory::Value, operation,
+                                               operand.sourceSpan});
         }
         break;
       }
@@ -624,28 +469,27 @@ void lowerSequentialLocalReturnFunction(PendingFunctionDeclaration&& function, H
       case SequentialInitializerKind::FoldedLiteralArithmetic:
       case SequentialInitializerKind::FoldedLiteralUnary:
         ZC_IF_SOME(literal, binding.literal) {
-          ctx.addExpression(HirScalarLiteralExpression{initializerNodeId, binding.type,
-                                                       literal.clone(), HirValueCategory::Value,
-                                                       binding.initializerSpan.clone()});
+          ctx.add(HirScalarLiteralExpression{initializerNodeId, binding.type, literal.clone(),
+                                             HirValueCategory::Value, binding.initializerSpan});
         }
         break;
       case SequentialInitializerKind::Aggregate:
         ZC_IF_SOME(aggregate, binding.aggregate) {
-          ctx.addAggregate(HirNominalAggregateExpression{
-              initializerNodeId, aggregate.definition, aggregate.type, zc::mv(aggregate.elements),
-              aggregate.category, aggregate.sourceSpan.clone()});
+          ctx.add(HirNominalAggregateExpression{initializerNodeId, aggregate.definition,
+                                                aggregate.type, zc::mv(aggregate.elements),
+                                                aggregate.category, aggregate.sourceSpan});
         }
         break;
       case SequentialInitializerKind::LocalReference:
-        ctx.addLocalReference(HirLocalReferenceExpression{
+        ctx.add(HirLocalReferenceExpression{
             initializerNodeId, hirLocalId(static_cast<uint32_t>(binding.referencedLocal + 1)),
-            binding.type, HirValueCategory::Place, binding.initializerSpan.clone()});
+            binding.type, HirValueCategory::Place, binding.initializerSpan});
         break;
       case SequentialInitializerKind::ParameterReference:
         ZC_IF_SOME(parameter, binding.parameter) {
-          ctx.addParameterReference(HirParameterReferenceExpression{
-              initializerNodeId, parameter.clone(), binding.type, HirValueCategory::Place,
-              binding.initializerSpan.clone()});
+          ctx.add(HirParameterReferenceExpression{initializerNodeId, parameter.clone(),
+                                                  binding.type, HirValueCategory::Place,
+                                                  binding.initializerSpan});
         }
         break;
       case SequentialInitializerKind::PrimitiveBinary: {
@@ -662,9 +506,9 @@ void lowerSequentialLocalReturnFunction(PendingFunctionDeclaration&& function, H
                              rightNestedLeafRightIds[index]);
         }
         ZC_IF_SOME(operation, binding.operation) {
-          ctx.addPrimitiveBinary(HirPrimitiveBinaryExpression{
+          ctx.add(HirPrimitiveBinaryExpression{
               initializerNodeId, leftOperandId, rightOperandId, binding.operandType, binding.type,
-              HirValueCategory::Value, operation, binding.initializerSpan.clone()});
+              HirValueCategory::Value, operation, binding.initializerSpan});
         }
         break;
       }
@@ -685,10 +529,9 @@ void lowerSequentialLocalReturnFunction(PendingFunctionDeclaration&& function, H
                              rightNestedLeafRightIds[index]);
         }
         ZC_IF_SOME(operation, binding.operation) {
-          ctx.addPrimitiveBinary(HirPrimitiveBinaryExpression{
+          ctx.add(HirPrimitiveBinaryExpression{
               initializerNodeId, leftOperandId, rightOperandId, binding.operandType, binding.type,
-              HirValueCategory::Value, operation, binding.initializerSpan.clone(),
-              binding.isUnaryDesugar});
+              HirValueCategory::Value, operation, binding.initializerSpan, binding.isUnaryDesugar});
         }
         break;
       }
@@ -720,19 +563,19 @@ void lowerSequentialLocalReturnFunction(PendingFunctionDeclaration&& function, H
         ZC_IF_SOME(id, incrementBinaryIds[index]) { binaryId = id; }
         ZC_IF_SOME(id, incrementWriteIds[index]) { writeId = id; }
         ZC_IF_SOME(operation, binding.operation) {
-          ctx.addPrimitiveBinary(HirPrimitiveBinaryExpression{
+          ctx.add(HirPrimitiveBinaryExpression{
               binaryId, leftOperandId, rightOperandId, binding.operandType, binding.type,
-              HirValueCategory::Value, operation, binding.initializerSpan.clone(), false, true});
+              HirValueCategory::Value, operation, binding.initializerSpan, false, true});
         }
-        ctx.addLocalWrite(HirLocalWriteStatement{
+        ctx.add(HirLocalWriteStatement{
             writeId, hirLocalId(static_cast<uint32_t>(binding.referencedLocal + 1)), zc::none,
-            binding.operandType, binaryId, HirLocalWriteKind::Overwrite,
-            binding.initializerSpan.clone(), binding.initializerSpan.clone()});
+            binding.operandType, binaryId, HirLocalWriteKind::Overwrite, binding.initializerSpan,
+            binding.initializerSpan});
         // The binding's initializer is a local reference to the incremented
         // local (the write's new value is read back through the reference).
-        ctx.addLocalReference(HirLocalReferenceExpression{
+        ctx.add(HirLocalReferenceExpression{
             initializerNodeId, hirLocalId(static_cast<uint32_t>(binding.referencedLocal + 1)),
-            binding.type, HirValueCategory::Place, binding.initializerSpan.clone()});
+            binding.type, HirValueCategory::Place, binding.initializerSpan});
         break;
       }
       case SequentialInitializerKind::Cast:
@@ -740,18 +583,17 @@ void lowerSequentialLocalReturnFunction(PendingFunctionDeclaration&& function, H
         // an identifier inner is an identity conversion that copies the
         // parameter or earlier binding verbatim and pools no expression record.
         ZC_IF_SOME(literal, binding.literal) {
-          ctx.addExpression(HirScalarLiteralExpression{initializerNodeId, binding.type,
-                                                       literal.clone(), HirValueCategory::Value,
-                                                       binding.initializerSpan.clone()});
+          ctx.add(HirScalarLiteralExpression{initializerNodeId, binding.type, literal.clone(),
+                                             HirValueCategory::Value, binding.initializerSpan});
         } else if (binding.castInnerIsLocal) {
-          ctx.addLocalReference(HirLocalReferenceExpression{
+          ctx.add(HirLocalReferenceExpression{
               initializerNodeId, hirLocalId(static_cast<uint32_t>(binding.referencedLocal + 1)),
-              binding.type, HirValueCategory::Place, binding.initializerSpan.clone()});
+              binding.type, HirValueCategory::Place, binding.initializerSpan});
         } else {
           ZC_IF_SOME(parameter, binding.parameter) {
-            ctx.addParameterReference(HirParameterReferenceExpression{
-                initializerNodeId, parameter.clone(), binding.type, HirValueCategory::Place,
-                binding.initializerSpan.clone()});
+            ctx.add(HirParameterReferenceExpression{initializerNodeId, parameter.clone(),
+                                                    binding.type, HirValueCategory::Place,
+                                                    binding.initializerSpan});
           }
         }
         break;
@@ -768,35 +610,35 @@ void lowerSequentialLocalReturnFunction(PendingFunctionDeclaration&& function, H
         ZC_IF_SOME(id, ternaryElseIds[index]) { elseId = id; }
         if (binding.ternaryConditionIsLiteral) {
           ZC_IF_SOME(literal, binding.ternaryConditionLiteral) {
-            ctx.addExpression(HirScalarLiteralExpression{
-                conditionId, binding.ternaryConditionType, literal.clone(), HirValueCategory::Value,
-                ZC_ASSERT_NONNULL(binding.ternaryConditionSpan).clone()});
+            ctx.add(HirScalarLiteralExpression{conditionId, binding.ternaryConditionType,
+                                               literal.clone(), HirValueCategory::Value,
+                                               ZC_ASSERT_NONNULL(binding.ternaryConditionSpan)});
           }
         } else if (binding.ternaryConditionIsLocal) {
-          ctx.addLocalReference(HirLocalReferenceExpression{
+          ctx.add(HirLocalReferenceExpression{
               conditionId, hirLocalId(static_cast<uint32_t>(binding.ternaryConditionLocal + 1)),
               binding.ternaryConditionType, HirValueCategory::Place,
-              ZC_ASSERT_NONNULL(binding.ternaryConditionSpan).clone()});
+              ZC_ASSERT_NONNULL(binding.ternaryConditionSpan)});
         } else {
           ZC_IF_SOME(parameter, binding.ternaryConditionParameter) {
-            ctx.addParameterReference(HirParameterReferenceExpression{
+            ctx.add(HirParameterReferenceExpression{
                 conditionId, parameter.clone(), binding.ternaryConditionType,
-                HirValueCategory::Place, ZC_ASSERT_NONNULL(binding.ternaryConditionSpan).clone()});
+                HirValueCategory::Place, ZC_ASSERT_NONNULL(binding.ternaryConditionSpan)});
           }
         }
         ZC_IF_SOME(literal, binding.ternaryThenLiteral) {
-          ctx.addExpression(HirScalarLiteralExpression{
-              thenId, binding.type, literal.clone(), HirValueCategory::Value,
-              ZC_ASSERT_NONNULL(binding.ternaryThenSpan).clone()});
+          ctx.add(HirScalarLiteralExpression{thenId, binding.type, literal.clone(),
+                                             HirValueCategory::Value,
+                                             ZC_ASSERT_NONNULL(binding.ternaryThenSpan)});
         }
         ZC_IF_SOME(literal, binding.ternaryElseLiteral) {
-          ctx.addExpression(HirScalarLiteralExpression{
-              elseId, binding.type, literal.clone(), HirValueCategory::Value,
-              ZC_ASSERT_NONNULL(binding.ternaryElseSpan).clone()});
+          ctx.add(HirScalarLiteralExpression{elseId, binding.type, literal.clone(),
+                                             HirValueCategory::Value,
+                                             ZC_ASSERT_NONNULL(binding.ternaryElseSpan)});
         }
-        ctx.addConditional(HirConditionalExpression{initializerNodeId, conditionId, thenId, elseId,
-                                                    binding.type, HirValueCategory::Value,
-                                                    binding.initializerSpan.clone()});
+        ctx.add(HirConditionalExpression{initializerNodeId, conditionId, thenId, elseId,
+                                         binding.type, HirValueCategory::Value,
+                                         binding.initializerSpan});
         break;
       }
       case SequentialInitializerKind::EnumVariantConstruction:
@@ -809,16 +651,15 @@ void lowerSequentialLocalReturnFunction(PendingFunctionDeclaration&& function, H
         // call is the binding's initializer node, so the statement it
         // contributes is exactly the local node emitted after this switch.
         ZC_IF_SOME(call, binding.call) {
-          ctx.addDirectCall(HirDirectCallExpression{
+          ctx.add(HirDirectCallExpression{
               initializerNodeId, call.callee, call.calleeType, call.resultType,
               zc::mv(call.arguments), zc::Maybe<checker::checked::CanonicalSubstitutionId>(),
-              zc::Maybe<checker::checked::WitnessArgumentsId>(), call.sourceSpan.clone()});
+              zc::Maybe<checker::checked::WitnessArgumentsId>(), call.sourceSpan});
         }
         break;
     }
-    ctx.addLocal(HirLocalBinding{localNodeId, hirLocalId(static_cast<uint32_t>(index + 1)),
-                                 binding.type, initializerNodeId, binding.patternSpan.clone(),
-                                 binding.initializerSpan.clone()});
+    ctx.add(HirLocalBinding{localNodeId, hirLocalId(static_cast<uint32_t>(index + 1)), binding.type,
+                            initializerNodeId, binding.patternSpan, binding.initializerSpan});
   }
 
   if (sequential.returnBinary != zc::none) {
@@ -835,22 +676,20 @@ void lowerSequentialLocalReturnFunction(PendingFunctionDeclaration&& function, H
       switch (leaf.kind) {
         case SequentialBinaryOperandKind::Literal:
           ZC_IF_SOME(literal, leaf.literal) {
-            ctx.addExpression(HirScalarLiteralExpression{nodeId, leaf.type, literal.clone(),
-                                                         HirValueCategory::Value,
-                                                         leaf.sourceSpan.clone()});
+            ctx.add(HirScalarLiteralExpression{nodeId, leaf.type, literal.clone(),
+                                               HirValueCategory::Value, leaf.sourceSpan});
           }
           break;
         case SequentialBinaryOperandKind::ParameterReference:
           ZC_IF_SOME(parameter, leaf.parameter) {
-            ctx.addParameterReference(
-                HirParameterReferenceExpression{nodeId, parameter.clone(), leaf.type,
-                                                HirValueCategory::Place, leaf.sourceSpan.clone()});
+            ctx.add(HirParameterReferenceExpression{nodeId, parameter.clone(), leaf.type,
+                                                    HirValueCategory::Place, leaf.sourceSpan});
           }
           break;
         case SequentialBinaryOperandKind::LocalReference:
-          ctx.addLocalReference(HirLocalReferenceExpression{
+          ctx.add(HirLocalReferenceExpression{
               nodeId, hirLocalId(static_cast<uint32_t>(leaf.referencedLocal + 1)), leaf.type,
-              HirValueCategory::Place, leaf.sourceSpan.clone()});
+              HirValueCategory::Place, leaf.sourceSpan});
           break;
         case SequentialBinaryOperandKind::NestedBinary:
           break;
@@ -860,22 +699,20 @@ void lowerSequentialLocalReturnFunction(PendingFunctionDeclaration&& function, H
       switch (operand.kind) {
         case SequentialBinaryOperandKind::Literal:
           ZC_IF_SOME(literal, operand.literal) {
-            ctx.addExpression(HirScalarLiteralExpression{operandId, operand.type, literal.clone(),
-                                                         HirValueCategory::Value,
-                                                         operand.sourceSpan.clone()});
+            ctx.add(HirScalarLiteralExpression{operandId, operand.type, literal.clone(),
+                                               HirValueCategory::Value, operand.sourceSpan});
           }
           break;
         case SequentialBinaryOperandKind::ParameterReference:
           ZC_IF_SOME(parameter, operand.parameter) {
-            ctx.addParameterReference(HirParameterReferenceExpression{
-                operandId, parameter.clone(), operand.type, HirValueCategory::Place,
-                operand.sourceSpan.clone()});
+            ctx.add(HirParameterReferenceExpression{operandId, parameter.clone(), operand.type,
+                                                    HirValueCategory::Place, operand.sourceSpan});
           }
           break;
         case SequentialBinaryOperandKind::LocalReference:
-          ctx.addLocalReference(HirLocalReferenceExpression{
+          ctx.add(HirLocalReferenceExpression{
               operandId, hirLocalId(static_cast<uint32_t>(operand.referencedLocal + 1)),
-              operand.type, HirValueCategory::Place, operand.sourceSpan.clone()});
+              operand.type, HirValueCategory::Place, operand.sourceSpan});
           break;
         case SequentialBinaryOperandKind::NestedBinary:
           // The nested operand owns its own HirPrimitiveBinaryExpression at
@@ -883,9 +720,9 @@ void lowerSequentialLocalReturnFunction(PendingFunctionDeclaration&& function, H
           ZC_IF_SOME(leaf, operand.nestedLeft) { emitLeaf(nestedLeafLeftId, leaf); }
           ZC_IF_SOME(leaf, operand.nestedRight) { emitLeaf(nestedLeafRightId, leaf); }
           ZC_IF_SOME(operation, operand.nestedOperation) {
-            ctx.addPrimitiveBinary(HirPrimitiveBinaryExpression{
+            ctx.add(HirPrimitiveBinaryExpression{
                 operandId, nestedLeafLeftId, nestedLeafRightId, operand.type, operand.type,
-                HirValueCategory::Value, operation, operand.sourceSpan.clone()});
+                HirValueCategory::Value, operation, operand.sourceSpan});
           }
           break;
       }
@@ -893,26 +730,24 @@ void lowerSequentialLocalReturnFunction(PendingFunctionDeclaration&& function, H
     ZC_IF_SOME(left, binary.leftOperand) { emitOperand(leftOperandId, left); }
     ZC_IF_SOME(right, binary.rightOperand) { emitOperand(rightOperandId, right); }
     ZC_IF_SOME(operation, binary.operation) {
-      ctx.addPrimitiveBinary(HirPrimitiveBinaryExpression{
-          returnValueId, leftOperandId, rightOperandId, binary.operandType, binary.type,
-          HirValueCategory::Value, operation, sequential.returnValueSpan.clone()});
+      ctx.add(HirPrimitiveBinaryExpression{returnValueId, leftOperandId, rightOperandId,
+                                           binary.operandType, binary.type, HirValueCategory::Value,
+                                           operation, sequential.returnValueSpan});
     }
     return;
   }
   ZC_IF_SOME(literal, sequential.returnLiteral) {
-    ctx.addExpression(HirScalarLiteralExpression{returnValueId, sequential.type, literal.clone(),
-                                                 HirValueCategory::Value,
-                                                 sequential.returnValueSpan.clone()});
+    ctx.add(HirScalarLiteralExpression{returnValueId, sequential.type, literal.clone(),
+                                       HirValueCategory::Value, sequential.returnValueSpan});
   }
   ZC_IF_SOME(parameter, sequential.returnParameter) {
-    ctx.addParameterReference(HirParameterReferenceExpression{
-        returnValueId, parameter.clone(), sequential.type, HirValueCategory::Place,
-        sequential.returnValueSpan.clone()});
+    ctx.add(HirParameterReferenceExpression{returnValueId, parameter.clone(), sequential.type,
+                                            HirValueCategory::Place, sequential.returnValueSpan});
   }
   if (sequential.returnParameter == zc::none && sequential.returnLiteral == zc::none) {
-    ctx.addLocalReference(HirLocalReferenceExpression{
+    ctx.add(HirLocalReferenceExpression{
         returnValueId, hirLocalId(static_cast<uint32_t>(sequential.returnLocal + 1)),
-        sequential.type, HirValueCategory::Place, sequential.returnValueSpan.clone()});
+        sequential.type, HirValueCategory::Place, sequential.returnValueSpan});
   }
 }
 
@@ -936,15 +771,14 @@ void lowerReceiverFieldReturnFunction(PendingFunctionDeclaration&& function, Hir
   const HirNodeId returnId = ctx.allocNode(function.returnNode);
   const HirNodeId valueId = ctx.allocNode(function.returnValueNode);
 
-  ctx.addFunction(lowerFunctionHeader(functionId, bodyId, function));
+  ctx.add(lowerFunctionHeader(functionId, bodyId, function));
   zc::Vector<HirNodeId> statements;
   statements.add(returnId);
-  ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});
-  ctx.addParameterFieldProjection(HirParameterFieldProjectionExpression{
-      valueId, projection.parameter.clone(), receiverType, field, resultType, category,
-      projection.sourceSpan.clone()});
-  ctx.addReturn(
-      HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan.clone()});
+  ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
+  ctx.add(HirParameterFieldProjectionExpression{valueId, projection.parameter.clone(), receiverType,
+                                                field, resultType, category,
+                                                projection.sourceSpan});
+  ctx.add(HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan});
 }
 
 void lowerReceiverFieldWriteReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
@@ -966,21 +800,20 @@ void lowerReceiverFieldWriteReturnFunction(PendingFunctionDeclaration&& function
   const HirNodeId returnId = ctx.allocNode(function.returnNode);
   const HirNodeId valueId = ctx.allocNode(function.returnValueNode);
 
-  ctx.addFunction(lowerFunctionHeader(functionId, bodyId, function));
+  ctx.add(lowerFunctionHeader(functionId, bodyId, function));
   zc::Vector<HirNodeId> statements;
   statements.add(writeId);
   statements.add(returnId);
-  ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});
-  ctx.addParameterFieldWrite(HirParameterFieldWriteStatement{
-      writeId, write.parameter.clone(), receiverType, field, resultType, writeValueId,
-      write.sourceSpan.clone(), write.valueSpan.clone()});
-  ctx.addExpression(HirScalarLiteralExpression{writeValueId, resultType, literal.clone(),
-                                               HirValueCategory::Value, write.valueSpan.clone()});
-  ctx.addParameterFieldProjection(HirParameterFieldProjectionExpression{
-      valueId, projection.parameter.clone(), receiverType, field, resultType,
-      HirValueCategory::Place, projection.sourceSpan.clone()});
-  ctx.addReturn(
-      HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan.clone()});
+  ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
+  ctx.add(HirParameterFieldWriteStatement{writeId, write.parameter.clone(), receiverType, field,
+                                          resultType, writeValueId, write.sourceSpan,
+                                          write.valueSpan});
+  ctx.add(HirScalarLiteralExpression{writeValueId, resultType, literal.clone(),
+                                     HirValueCategory::Value, write.valueSpan});
+  ctx.add(HirParameterFieldProjectionExpression{valueId, projection.parameter.clone(), receiverType,
+                                                field, resultType, HirValueCategory::Place,
+                                                projection.sourceSpan});
+  ctx.add(HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan});
 }
 
 void lowerRawPointerWriteReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
@@ -1011,28 +844,27 @@ void lowerRawPointerWriteReturnFunction(PendingFunctionDeclaration&& function, H
                                             zc::none,
                                             function.visibility.clone(),
                                             function.linkage,
-                                            function.declarationSpan.clone(),
+                                            function.declarationSpan,
                                             bodyId,
                                             returnUnsafeId};
   declaration.writeUnsafeBlock = writeUnsafeId;
-  ctx.addFunction(zc::mv(declaration));
+  ctx.add(zc::mv(declaration));
   zc::Vector<HirNodeId> statements;
   statements.add(writeId);
   statements.add(returnId);
-  ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});
-  ctx.addRawPointerWrite(
-      HirRawPointerWriteStatement{writeId, write.parameter.clone(), write.pointerType, pointeeType,
-                                  writeValueId, write.sourceSpan.clone(), write.valueSpan.clone()});
-  ctx.addExpression(HirScalarLiteralExpression{writeValueId, pointeeType, literal.clone(),
-                                               HirValueCategory::Value, write.valueSpan.clone()});
-  ctx.addParameterReference(HirParameterReferenceExpression{
-      valueId, source.parameter.clone(), source.type, source.category, source.sourceSpan.clone()});
-  ctx.addReturn(
-      HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan.clone()});
-  ctx.addUnsafeBlock(HirUnsafeBlockExpression{writeUnsafeId, writeId, pointeeType,
-                                              shape.writeUnsafeBlockSpan.clone()});
-  ctx.addUnsafeBlock(HirUnsafeBlockExpression{returnUnsafeId, valueId, function.resultType,
-                                              ZC_ASSERT_NONNULL(function.unsafeBlockSpan).clone()});
+  ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
+  ctx.add(HirRawPointerWriteStatement{writeId, write.parameter.clone(), write.pointerType,
+                                      pointeeType, writeValueId, write.sourceSpan,
+                                      write.valueSpan});
+  ctx.add(HirScalarLiteralExpression{writeValueId, pointeeType, literal.clone(),
+                                     HirValueCategory::Value, write.valueSpan});
+  ctx.add(HirParameterReferenceExpression{valueId, source.parameter.clone(), source.type,
+                                          source.category, source.sourceSpan});
+  ctx.add(HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan});
+  ctx.add(
+      HirUnsafeBlockExpression{writeUnsafeId, writeId, pointeeType, shape.writeUnsafeBlockSpan});
+  ctx.add(HirUnsafeBlockExpression{returnUnsafeId, valueId, function.resultType,
+                                   ZC_ASSERT_NONNULL(function.unsafeBlockSpan)});
 }
 
 }  // namespace detail

@@ -166,7 +166,6 @@ class MirPlace final {
 public:
   MirPlace(MirLocalId local, identity::SemanticTypeId rootType,
            zc::Vector<MirProjection>&& projections, identity::SemanticTypeId resultType) noexcept;
-  ~MirPlace() noexcept(false);
   MirPlace(MirPlace&&) noexcept;
   MirPlace& operator=(MirPlace&&) noexcept;
   ZC_DISALLOW_COPY(MirPlace);
@@ -179,9 +178,13 @@ public:
   ZC_NODISCARD bool hasConsistentTypeChain() const noexcept;
 
 private:
-  struct Impl;
-  zc::Own<Impl> impl;
+  zc::Vector<MirProjection> projectionPath;
+  identity::SemanticTypeId rootTypeId;
+  identity::SemanticTypeId resultTypeId;
+  MirLocalId localId;
 };
+
+static_assert(sizeof(MirPlace) <= 88);
 
 enum class MirOperandKind : uint8_t { Copy = 0x01, Move = 0x02, Constant = 0x03 };
 
@@ -461,25 +464,25 @@ public:
 
   ZC_NODISCARD static MirStatement assign(MirPlace&& destination, MirRvalue&& value,
                                           MirInitializationKind initialization,
-                                          identity::SourceSpan&& sourceSpan) noexcept;
+                                          ir::CompactSpan sourceSpan) noexcept;
   ZC_NODISCARD static MirStatement storageLive(MirLocalId local,
-                                               identity::SourceSpan&& sourceSpan) noexcept;
+                                               ir::CompactSpan sourceSpan) noexcept;
   ZC_NODISCARD static MirStatement storageDead(MirLocalId local,
-                                               identity::SourceSpan&& sourceSpan) noexcept;
+                                               ir::CompactSpan sourceSpan) noexcept;
   ZC_NODISCARD static MirStatement borrowCreation(MirPlace&& destination, MirBorrowKind kind,
                                                   MirPlace&& source,
-                                                  identity::SourceSpan&& sourceSpan) noexcept;
+                                                  ir::CompactSpan sourceSpan) noexcept;
   ZC_NODISCARD static MirStatement setDiscriminant(MirPlace&& destination, identity::DefId variant,
-                                                   identity::SourceSpan&& sourceSpan) noexcept;
+                                                   ir::CompactSpan sourceSpan) noexcept;
   ZC_NODISCARD static MirStatement deinitialize(MirPlace&& destination,
-                                                identity::SourceSpan&& sourceSpan) noexcept;
+                                                ir::CompactSpan sourceSpan) noexcept;
   ZC_NODISCARD static MirStatement unsafeScopeBoundary(MirUnsafeScopeBoundaryKind kind,
                                                        MirSourceScopeId scope,
-                                                       identity::SourceSpan&& sourceSpan) noexcept;
+                                                       ir::CompactSpan sourceSpan) noexcept;
   ZC_NODISCARD MirStatement clone() const;
   ZC_NODISCARD MirStatementKind kind() const noexcept;
   /// \brief Returns presentation-only source ownership for this MIR operation.
-  ZC_NODISCARD const identity::SourceSpan& sourceSpan() const noexcept;
+  ZC_NODISCARD ir::CompactSpan sourceSpan() const noexcept;
   ZC_NODISCARD const MirAssignmentStatement& assignmentValue() const;
   ZC_NODISCARD MirLocalId storageLocal() const;
   ZC_NODISCARD const MirBorrowCreationStatement& borrowCreationValue() const;
@@ -488,18 +491,18 @@ public:
   ZC_NODISCARD const MirUnsafeScopeBoundaryStatement& unsafeScopeBoundaryValue() const;
 
 private:
-  MirStatement(MirAssignmentStatement&& value, identity::SourceSpan&& sourceSpan) noexcept;
-  MirStatement(MirStorageLiveStatement value, identity::SourceSpan&& sourceSpan) noexcept;
-  MirStatement(MirStorageDeadStatement value, identity::SourceSpan&& sourceSpan) noexcept;
-  MirStatement(MirBorrowCreationStatement&& value, identity::SourceSpan&& sourceSpan) noexcept;
-  MirStatement(MirSetDiscriminantStatement&& value, identity::SourceSpan&& sourceSpan) noexcept;
-  MirStatement(MirDeinitializeStatement&& value, identity::SourceSpan&& sourceSpan) noexcept;
-  MirStatement(MirUnsafeScopeBoundaryStatement value, identity::SourceSpan&& sourceSpan) noexcept;
+  MirStatement(MirAssignmentStatement&& value, ir::CompactSpan sourceSpan) noexcept;
+  MirStatement(MirStorageLiveStatement value, ir::CompactSpan sourceSpan) noexcept;
+  MirStatement(MirStorageDeadStatement value, ir::CompactSpan sourceSpan) noexcept;
+  MirStatement(MirBorrowCreationStatement&& value, ir::CompactSpan sourceSpan) noexcept;
+  MirStatement(MirSetDiscriminantStatement&& value, ir::CompactSpan sourceSpan) noexcept;
+  MirStatement(MirDeinitializeStatement&& value, ir::CompactSpan sourceSpan) noexcept;
+  MirStatement(MirUnsafeScopeBoundaryStatement value, ir::CompactSpan sourceSpan) noexcept;
   zc::OneOf<MirAssignmentStatement, MirStorageLiveStatement, MirStorageDeadStatement,
             MirBorrowCreationStatement, MirSetDiscriminantStatement, MirDeinitializeStatement,
             MirUnsafeScopeBoundaryStatement>
       value;
-  identity::SourceSpan sourceSpanValue;
+  ir::CompactSpan sourceSpanValue;
 };
 
 enum class MirTerminatorKind : uint8_t {
@@ -686,43 +689,43 @@ public:
   ZC_DISALLOW_COPY(MirTerminator);
 
   ZC_NODISCARD static MirTerminator returnValue(MirOperand&& value,
-                                                identity::SourceSpan&& sourceSpan) noexcept;
-  ZC_NODISCARD static MirTerminator returnVoid(identity::SourceSpan&& sourceSpan) noexcept;
-  ZC_NODISCARD static MirTerminator unreachable(identity::SourceSpan&& sourceSpan) noexcept;
+                                                ir::CompactSpan sourceSpan) noexcept;
+  ZC_NODISCARD static MirTerminator returnVoid(ir::CompactSpan sourceSpan) noexcept;
+  ZC_NODISCARD static MirTerminator unreachable(ir::CompactSpan sourceSpan) noexcept;
   ZC_NODISCARD static MirTerminator call(MirCallableIdentity&& callee,
                                          zc::Vector<MirOperand>&& arguments, MirCallEffect&& effect,
                                          MirPlace&& destination, MirBlockId normalTarget,
                                          zc::Maybe<MirBlockId>&& unwindTarget,
-                                         identity::SourceSpan&& sourceSpan) noexcept;
+                                         ir::CompactSpan sourceSpan) noexcept;
   ZC_NODISCARD static MirTerminator gotoTarget(MirBlockId target,
-                                               identity::SourceSpan&& sourceSpan) noexcept;
+                                               ir::CompactSpan sourceSpan) noexcept;
   ZC_NODISCARD static MirTerminator switchInt(MirOperand&& discriminant,
                                               zc::Vector<MirSwitchIntArm>&& arms,
                                               MirBlockId defaultTarget,
-                                              identity::SourceSpan&& sourceSpan) noexcept;
+                                              ir::CompactSpan sourceSpan) noexcept;
   ZC_NODISCARD static MirTerminator indirectCall(identity::DefId interface, identity::DefId method,
                                                  MirOperand&& receiver,
                                                  zc::Vector<MirOperand>&& arguments,
                                                  MirCallEffect&& effect, MirPlace&& destination,
                                                  MirBlockId normalTarget,
                                                  zc::Maybe<MirBlockId>&& unwindTarget,
-                                                 identity::SourceSpan&& sourceSpan) noexcept;
+                                                 ir::CompactSpan sourceSpan) noexcept;
   ZC_NODISCARD static MirTerminator codePointerCall(MirOperand&& function,
                                                     zc::Vector<MirOperand>&& arguments,
                                                     MirCallEffect&& effect, MirPlace&& destination,
                                                     MirBlockId normalTarget,
                                                     zc::Maybe<MirBlockId>&& unwindTarget,
-                                                    identity::SourceSpan&& sourceSpan) noexcept;
+                                                    ir::CompactSpan sourceSpan) noexcept;
   ZC_NODISCARD static MirTerminator taskSpawn(MirCallableIdentity&& entry, MirOperand&& argument,
                                               MirPlace&& destination, MirBlockId normalTarget,
-                                              identity::SourceSpan&& sourceSpan) noexcept;
+                                              ir::CompactSpan sourceSpan) noexcept;
   ZC_NODISCARD static MirTerminator taskJoin(MirOperand&& handle, MirPlace&& destination,
                                              MirBlockId normalTarget,
-                                             identity::SourceSpan&& sourceSpan) noexcept;
+                                             ir::CompactSpan sourceSpan) noexcept;
   ZC_NODISCARD MirTerminator clone() const;
   ZC_NODISCARD MirTerminatorKind kind() const noexcept;
   /// \brief Returns presentation-only source ownership for this MIR terminator.
-  ZC_NODISCARD const identity::SourceSpan& sourceSpan() const noexcept;
+  ZC_NODISCARD ir::CompactSpan sourceSpan() const noexcept;
   ZC_NODISCARD const MirReturnTerminator& returnValue() const;
   ZC_NODISCARD const MirCallTerminator& callValue() const;
   ZC_NODISCARD const MirGotoTerminator& gotoValue() const;
@@ -733,20 +736,20 @@ public:
   ZC_NODISCARD const MirTaskJoinTerminator& taskJoinValue() const;
 
 private:
-  MirTerminator(MirReturnTerminator&& value, identity::SourceSpan&& sourceSpan) noexcept;
-  MirTerminator(MirUnreachableTerminator value, identity::SourceSpan&& sourceSpan) noexcept;
-  MirTerminator(MirCallTerminator&& value, identity::SourceSpan&& sourceSpan) noexcept;
-  MirTerminator(MirGotoTerminator&& value, identity::SourceSpan&& sourceSpan) noexcept;
-  MirTerminator(MirSwitchIntTerminator&& value, identity::SourceSpan&& sourceSpan) noexcept;
-  MirTerminator(MirIndirectCallTerminator&& value, identity::SourceSpan&& sourceSpan) noexcept;
-  MirTerminator(MirCodePointerCallTerminator&& value, identity::SourceSpan&& sourceSpan) noexcept;
-  MirTerminator(MirTaskSpawnTerminator&& value, identity::SourceSpan&& sourceSpan) noexcept;
-  MirTerminator(MirTaskJoinTerminator&& value, identity::SourceSpan&& sourceSpan) noexcept;
+  MirTerminator(MirReturnTerminator&& value, ir::CompactSpan sourceSpan) noexcept;
+  MirTerminator(MirUnreachableTerminator value, ir::CompactSpan sourceSpan) noexcept;
+  MirTerminator(MirCallTerminator&& value, ir::CompactSpan sourceSpan) noexcept;
+  MirTerminator(MirGotoTerminator&& value, ir::CompactSpan sourceSpan) noexcept;
+  MirTerminator(MirSwitchIntTerminator&& value, ir::CompactSpan sourceSpan) noexcept;
+  MirTerminator(MirIndirectCallTerminator&& value, ir::CompactSpan sourceSpan) noexcept;
+  MirTerminator(MirCodePointerCallTerminator&& value, ir::CompactSpan sourceSpan) noexcept;
+  MirTerminator(MirTaskSpawnTerminator&& value, ir::CompactSpan sourceSpan) noexcept;
+  MirTerminator(MirTaskJoinTerminator&& value, ir::CompactSpan sourceSpan) noexcept;
   zc::OneOf<MirReturnTerminator, MirUnreachableTerminator, MirCallTerminator, MirGotoTerminator,
             MirSwitchIntTerminator, MirIndirectCallTerminator, MirCodePointerCallTerminator,
             MirTaskSpawnTerminator, MirTaskJoinTerminator>
       value;
-  identity::SourceSpan sourceSpanValue;
+  ir::CompactSpan sourceSpanValue;
 };
 
 enum class MirLocalKind : uint8_t {
@@ -761,7 +764,7 @@ enum class MirFunctionKind : uint8_t { ModuleInitializer = 0x01, Function = 0x02
 struct MirSourceScope final {
   MirSourceScopeId id;
   zc::Maybe<MirSourceScopeId> parent;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
 };
 
 struct MirLocalDeclaration final {
@@ -769,7 +772,7 @@ struct MirLocalDeclaration final {
   MirLocalKind kind;
   identity::SemanticTypeId type;
   MirSourceScopeId sourceScope;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
 };
 
 struct MirBasicBlock final {
@@ -785,7 +788,7 @@ struct MirFunction final {
   MirFunctionKind kind;
   identity::DefinitionKind sourceDefinitionKind;
   identity::SemanticTypeId resultType;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
   zc::Vector<MirSourceScope> sourceScopes;
   zc::Vector<MirLocalDeclaration> locals;
   zc::Vector<MirBasicBlock> blocks;
@@ -882,6 +885,9 @@ public:
   VerifiedBuiltMir(VerifiedBuiltMir&&) noexcept;
   VerifiedBuiltMir& operator=(VerifiedBuiltMir&&) noexcept;
   ZC_DISALLOW_COPY(VerifiedBuiltMir);
+
+  /// \brief Return the immutable source provenance for this module's compact spans.
+  ZC_NODISCARD const ir::SourceFileTable& sourceFiles() const noexcept;
 
   ZC_NODISCARD identity::SemanticContextBrand semanticContext() const noexcept;
   ZC_NODISCARD const identity::ContextFingerprint& contextFingerprint() const noexcept;
