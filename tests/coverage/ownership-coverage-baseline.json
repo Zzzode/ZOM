@@ -1,49 +1,309 @@
 {
   "schema": "zom.rfc0027.ownership-coverage-baseline",
   "aggregate": {
-    "coveredLines": 183772,
-    "lineCount": 233358,
-    "linePercent": 78.75
+    "coveredLines": 235738,
+    "lineCount": 284615,
+    "linePercent": 82.83
   },
   "perFileBaselines": {
+    "compiler/ast/dump.cc": {
+      "coveredLines": 279,
+      "lineCount": 406,
+      "linePercent": 68.72
+    },
+    "compiler/basic/string-escape.cc": {
+      "coveredLines": 29,
+      "lineCount": 63,
+      "linePercent": 46.03
+    },
+    "compiler/binder/canonical/canonical-header-verifier.cc": {
+      "coveredLines": 757,
+      "lineCount": 1083,
+      "linePercent": 69.9
+    },
+    "compiler/binder/diagnostics/binder-diagnostic-id.cc": {
+      "coveredLines": 1,
+      "lineCount": 28,
+      "linePercent": 3.57
+    },
+    "compiler/binder/diagnostics/binding-source-diagnostic-projector.cc": {
+      "coveredLines": 100,
+      "lineCount": 150,
+      "linePercent": 66.67
+    },
+    "compiler/binder/metadata/binding-metadata.cc": {
+      "coveredLines": 214,
+      "lineCount": 307,
+      "linePercent": 69.71
+    },
+    "compiler/binder/metadata/immutable-definition-inventory.cc": {
+      "coveredLines": 346,
+      "lineCount": 574,
+      "linePercent": 60.28
+    },
+    "compiler/checker/body/body-aggregates.cc": {
+      "coveredLines": 229,
+      "lineCount": 420,
+      "linePercent": 54.52
+    },
+    "compiler/checker/body/body-calls.cc": {
+      "coveredLines": 450,
+      "lineCount": 817,
+      "linePercent": 55.08
+    },
+    "compiler/checker/body/body-checker.cc": {
+      "coveredLines": 811,
+      "lineCount": 1195,
+      "linePercent": 67.87
+    },
+    "compiler/checker/body/body-diagnostics.cc": {
+      "coveredLines": 401,
+      "lineCount": 881,
+      "linePercent": 45.52
+    },
+    "compiler/checker/body/body-statements.cc": {
+      "coveredLines": 288,
+      "lineCount": 452,
+      "linePercent": 63.72
+    },
+    "compiler/checker/body/body-types.cc": {
+      "coveredLines": 1278,
+      "lineCount": 1982,
+      "linePercent": 64.48
+    },
+    "compiler/checker/diagnostics/borrow-interface-diagnostic-projector.cc": {
+      "coveredLines": 0,
+      "lineCount": 53,
+      "linePercent": 0.0
+    },
+    "compiler/checker/diagnostics/checker-diagnostic-id.cc": {
+      "coveredLines": 20,
+      "lineCount": 48,
+      "linePercent": 41.67
+    },
+    "compiler/checker/operator-kind.cc": {
+      "coveredLines": 328,
+      "lineCount": 521,
+      "linePercent": 62.96
+    },
+    "compiler/diagnostics/incident/diagnostic-incident-projector.cc": {
+      "coveredLines": 0,
+      "lineCount": 23,
+      "linePercent": 0.0
+    },
+    "compiler/driver/package/linux-native-sandbox.cc": {
+      "coveredLines": 89,
+      "lineCount": 131,
+      "linePercent": 67.94
+    },
     "compiler/driver/package/source-record.cc": {
       "coveredLines": 68,
       "lineCount": 124,
       "linePercent": 54.84
     },
+    "compiler/driver/package/workspace-loader.cc": {
+      "coveredLines": 67,
+      "lineCount": 114,
+      "linePercent": 58.77
+    },
+    "compiler/driver/query/binding/named-identity-inventory-query.cc": {
+      "coveredLines": 758,
+      "lineCount": 1113,
+      "linePercent": 68.1
+    },
+    "compiler/driver/query/binding/named-item-query.cc": {
+      "coveredLines": 514,
+      "lineCount": 738,
+      "linePercent": 69.65
+    },
+    "compiler/driver/query/module-graph/module-skeleton-query.cc": {
+      "coveredLines": 1500,
+      "lineCount": 2144,
+      "linePercent": 69.96
+    },
+    "compiler/driver/session/backend-pipeline.cc": {
+      "coveredLines": 337,
+      "lineCount": 531,
+      "linePercent": 63.47
+    },
+    "compiler/driver/session/compiler-session.cc": {
+      "coveredLines": 190,
+      "lineCount": 390,
+      "linePercent": 48.72
+    },
+    "compiler/hir/build/collect-callable-body.cc": {
+      "coveredLines": 6038,
+      "lineCount": 8656,
+      "linePercent": 69.76
+    },
+    "compiler/hir/build/collect-loop-facts.cc": {
+      "coveredLines": 545,
+      "lineCount": 1830,
+      "linePercent": 29.78
+    },
+    "compiler/hir/build/collect-specialized-callables.cc": {
+      "coveredLines": 2662,
+      "lineCount": 4862,
+      "linePercent": 54.75
+    },
+    "compiler/hir/build/lower-expr-binary.cc": {
+      "coveredLines": 64,
+      "lineCount": 102,
+      "linePercent": 62.75
+    },
+    "compiler/hir/build/lower-generic.cc": {
+      "coveredLines": 70,
+      "lineCount": 220,
+      "linePercent": 31.82
+    },
+    "compiler/hir/build/lower-stmt-control.cc": {
+      "coveredLines": 557,
+      "lineCount": 1056,
+      "linePercent": 52.75
+    },
+    "compiler/hir/hir-call-arithmetic.cc": {
+      "coveredLines": 0,
+      "lineCount": 168,
+      "linePercent": 0.0
+    },
+    "compiler/hir/hir-internal.cc": {
+      "coveredLines": 420,
+      "lineCount": 798,
+      "linePercent": 52.63
+    },
+    "compiler/hir/hir-module.cc": {
+      "coveredLines": 801,
+      "lineCount": 1231,
+      "linePercent": 65.07
+    },
+    "compiler/ide/snapshot/snapshot-outline.cc": {
+      "coveredLines": 14,
+      "lineCount": 31,
+      "linePercent": 45.16
+    },
+    "compiler/ide/snapshot/snapshot-token.cc": {
+      "coveredLines": 22,
+      "lineCount": 35,
+      "linePercent": 62.86
+    },
+    "compiler/identity/canonical/header-type-compound.cc": {
+      "coveredLines": 81,
+      "lineCount": 124,
+      "linePercent": 65.32
+    },
     "compiler/identity/source/source-snapshot.cc": {
-      "coveredLines": 24,
-      "lineCount": 46,
-      "linePercent": 52.17
+      "coveredLines": 28,
+      "lineCount": 57,
+      "linePercent": 49.12
+    },
+    "compiler/ir/diagnostics/ir-capability-failure-projector.cc": {
+      "coveredLines": 142,
+      "lineCount": 257,
+      "linePercent": 55.25
+    },
+    "compiler/ir/diagnostics/ir-diagnostic-projector.cc": {
+      "coveredLines": 71,
+      "lineCount": 105,
+      "linePercent": 67.62
     },
     "compiler/ir/diagnostics/ir-failure.cc": {
-      "coveredLines": 463,
-      "lineCount": 783,
-      "linePercent": 59.13
+      "coveredLines": 548,
+      "lineCount": 821,
+      "linePercent": 66.75
     },
-    "compiler/ownership/overlay/drop-elaborated-mir.cc": {
-      "coveredLines": 135,
-      "lineCount": 193,
-      "linePercent": 69.95
+    "compiler/lir/mir-to-lir.cc": {
+      "coveredLines": 425,
+      "lineCount": 1873,
+      "linePercent": 22.69
+    },
+    "compiler/lir/verify/lir-verification-failure.cc": {
+      "coveredLines": 35,
+      "lineCount": 54,
+      "linePercent": 64.81
+    },
+    "compiler/mono/instance-cloner.cc": {
+      "coveredLines": 222,
+      "lineCount": 502,
+      "linePercent": 44.22
+    },
+    "compiler/mono/instance-set-builder.cc": {
+      "coveredLines": 159,
+      "lineCount": 296,
+      "linePercent": 53.72
+    },
+    "compiler/ownership/admission/surface-admission.cc": {
+      "coveredLines": 743,
+      "lineCount": 1077,
+      "linePercent": 68.99
+    },
+    "compiler/ownership/facts/borrow-source.cc": {
+      "coveredLines": 267,
+      "lineCount": 645,
+      "linePercent": 41.4
+    },
+    "compiler/ownership/facts/capture.cc": {
+      "coveredLines": 38,
+      "lineCount": 114,
+      "linePercent": 33.33
+    },
+    "compiler/ownership/facts/escape.cc": {
+      "coveredLines": 186,
+      "lineCount": 306,
+      "linePercent": 60.78
+    },
+    "compiler/ownership/facts/flow.cc": {
+      "coveredLines": 264,
+      "lineCount": 399,
+      "linePercent": 66.17
+    },
+    "compiler/ownership/facts/loans.cc": {
+      "coveredLines": 252,
+      "lineCount": 362,
+      "linePercent": 69.61
+    },
+    "compiler/ownership/facts/refs.cc": {
+      "coveredLines": 268,
+      "lineCount": 385,
+      "linePercent": 69.61
+    },
+    "compiler/ownership/facts/region-membership.cc": {
+      "coveredLines": 303,
+      "lineCount": 516,
+      "linePercent": 58.72
+    },
+    "compiler/ownership/facts/region-outlives.cc": {
+      "coveredLines": 106,
+      "lineCount": 182,
+      "linePercent": 58.24
+    },
+    "compiler/ownership/facts/regions.cc": {
+      "coveredLines": 130,
+      "lineCount": 215,
+      "linePercent": 60.47
+    },
+    "compiler/ownership/facts/states.cc": {
+      "coveredLines": 80,
+      "lineCount": 164,
+      "linePercent": 48.78
     },
     "compiler/ownership/overlay/ownership-checked-mir.cc": {
-      "coveredLines": 50,
-      "lineCount": 153,
-      "linePercent": 32.68
+      "coveredLines": 47,
+      "lineCount": 134,
+      "linePercent": 35.07
     },
-    "compiler/ownership/overlay/ownership-event-overlay.cc": {
-      "coveredLines": 1544,
-      "lineCount": 2295,
-      "linePercent": 67.28
+    "compiler/source/location.cc": {
+      "coveredLines": 6,
+      "lineCount": 27,
+      "linePercent": 22.22
     },
-    "compiler/source/core-source-admission.cc": {
-      "coveredLines": 169,
-      "lineCount": 284,
-      "linePercent": 59.51
+    "compiler/source/manager.cc": {
+      "coveredLines": 182,
+      "lineCount": 311,
+      "linePercent": 58.52
     }
   },
-  "llvmCovExportSha256": "64ad37aae3821bd07188485d246aa8b089c4c1e8ef0855beb0b517f54db4946a",
-  "headRevision": "900a50d1212546afd4e09cc1bd2f2677259fb01c",
+  "llvmCovExportSha256": "be3fb2626425d8b5104a4e563db378743bfd3e963c8ea80cb24cd435708026d4",
+  "headRevision": "53a86a1fc9ef1674891f73405bd5b16ba280f12f",
   "baseRevision": "109947943519ec2d380a3e8d71813b40bc68bde5",
-  "recordedAt": "2026-08-20"
+  "recordedAt": "2026-12-06"
 }
