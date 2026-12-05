@@ -14,9 +14,9 @@
 
 #include "compiler/identity/key/module-resolution-key.h"
 
-#include "zc/core/debug.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
+#include "zc/core/debug.h"
 
 namespace zomlang::compiler::identity {
 namespace {
@@ -545,6 +545,12 @@ zc::Maybe<zc::StringPtr> ModuleResolutionKey::dependencyAlias() const noexcept {
 
 const ModuleResolutionPolicyKey& ModuleResolutionKey::policy() const noexcept {
   return policyValue;
+}
+
+bool ModuleResolutionKey::operator==(const ModuleResolutionKey& other) const noexcept {
+  return requester() == other.requester() && dependencyKind() == other.dependencyKind() &&
+         normalizedPath() == other.normalizedPath() &&
+         dependencyAlias() == other.dependencyAlias() && policy() == other.policy();
 }
 
 zc::Array<uint8_t> ModuleResolutionKey::encode() const {

@@ -28,6 +28,23 @@ void encodeSequence(CanonicalEncoder& encoder, zc::ArrayPtr<const Value> values)
 
 }  // namespace
 
+bool CanonicalNamedHeaderType::operator==(const CanonicalNamedHeaderType& other) const noexcept {
+  return *impl == *other.impl;
+}
+
+bool CanonicalObjectTypeMember::operator==(const CanonicalObjectTypeMember& other) const noexcept {
+  return *impl == *other.impl;
+}
+
+bool CanonicalAssociatedBinding::operator==(
+    const CanonicalAssociatedBinding& other) const noexcept {
+  return *impl == *other.impl;
+}
+
+bool CanonicalHeaderTypeSyntax::operator==(const CanonicalHeaderTypeSyntax& other) const noexcept {
+  return impl->value == other.impl->value;
+}
+
 void CanonicalHeaderTypeSyntax::encode(CanonicalEncoder& encoder) const {
   const auto typeKind = kind();
   encoder.encodeUint8(static_cast<uint8_t>(typeKind));

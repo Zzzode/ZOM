@@ -103,6 +103,10 @@ zc::ArrayPtr<const CanonicalPathSegment> CanonicalRelativePath::segments() const
   return value.asPtr();
 }
 
+bool CanonicalRelativePath::operator==(const CanonicalRelativePath& other) const noexcept {
+  return segments() == other.segments();
+}
+
 void CanonicalRelativePath::encode(CanonicalEncoder& encoder) const {
   encodeSegments(encoder, value.asPtr());
 }
@@ -145,6 +149,11 @@ uint32_t CanonicalWorkspaceRelativePath::leadingParents() const noexcept { retur
 
 zc::ArrayPtr<const CanonicalPathSegment> CanonicalWorkspaceRelativePath::segments() const noexcept {
   return value.asPtr();
+}
+
+bool CanonicalWorkspaceRelativePath::operator==(
+    const CanonicalWorkspaceRelativePath& other) const noexcept {
+  return leadingParents() == other.leadingParents() && segments() == other.segments();
 }
 
 void CanonicalWorkspaceRelativePath::encode(CanonicalEncoder& encoder) const {
@@ -201,6 +210,10 @@ VcsRevision VcsRevision::clone(zc::MemoryResource& resource) const {
 VcsRevisionAlgorithm VcsRevision::algorithm() const noexcept { return algorithmValue; }
 
 zc::ArrayPtr<const uint8_t> VcsRevision::digest() const noexcept { return digestValue.asPtr(); }
+
+bool VcsRevision::operator==(const VcsRevision& other) const noexcept {
+  return algorithm() == other.algorithm() && digest() == other.digest();
+}
 
 void VcsRevision::encode(CanonicalEncoder& encoder) const {
   encoder.encodeUint8(static_cast<uint8_t>(algorithmValue));
@@ -351,6 +364,20 @@ const CanonicalWorkspaceRelativePath& CanonicalPackageSource::localPath() const 
   return value.get<LocalPathPackageSource>().canonicalPath;
 }
 
+bool CanonicalPackageSource::operator==(const CanonicalPackageSource& other) const noexcept {
+  if (kind() != other.kind()) { return false; }
+  switch (kind()) {
+    case PackageSourceKind::Registry:
+      return registryIdentity() == other.registryIdentity();
+    case PackageSourceKind::Vcs:
+      return vcsRepository() == other.vcsRepository() && vcsRevision() == other.vcsRevision() &&
+             vcsSubdirectory() == other.vcsSubdirectory();
+    case PackageSourceKind::LocalPath:
+      return localPath() == other.localPath();
+  }
+  ZC_UNREACHABLE
+}
+
 void CanonicalPackageSource::encode(CanonicalEncoder& encoder) const {
   encoder.encodeUint8(static_cast<uint8_t>(kind()));
   ZC_SWITCH_ONEOF(value) {
@@ -462,6 +489,11 @@ zc::StringPtr PackageKey::name() const noexcept { return nameValue.text(); }
 zc::StringPtr PackageKey::version() const noexcept { return versionValue.text(); }
 zc::ArrayPtr<const FeatureName> PackageKey::features() const noexcept {
   return featureValue.values();
+}
+
+bool PackageKey::operator==(const PackageKey& other) const noexcept {
+  return source() == other.source() && name() == other.name() && version() == other.version() &&
+         features() == other.features();
 }
 
 void PackageKey::encode(CanonicalEncoder& encoder) const {

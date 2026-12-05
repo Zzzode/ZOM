@@ -7,10 +7,10 @@
 
 #include <cstdint>
 
+#include "compiler/driver/query/module-graph/module-graph-query-input.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/vector.h"
-#include "compiler/driver/query/module-graph/module-graph-query-input.h"
 
 namespace zomlang::compiler::driver::module_graph_query {
 
@@ -111,6 +111,8 @@ public:
   ZC_NODISCARD bool cyclic() const noexcept;
   ZC_NODISCARD zc::Array<uint8_t> encodeCanonical() const;
 
+  bool operator==(const ModuleGraphSccComponent& other) const noexcept = default;
+
 private:
   ModuleGraphSccComponent(zc::Vector<identity::ModuleKey>&& modules, bool cyclic) noexcept;
   zc::Vector<identity::ModuleKey> moduleValues;
@@ -133,6 +135,8 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const ModuleGraphSccComponent> components() const noexcept;
   ZC_NODISCARD zc::Array<uint8_t> encodeCanonical() const;
   ZC_NODISCARD bool hasCycle(const ModuleGraphRecord& graph) const;
+
+  bool operator==(const ModuleGraphSccRecord& other) const noexcept = default;
 
 private:
   ModuleGraphSccRecord(const identity::Sha256Digest& graphDigest,

@@ -248,6 +248,9 @@ struct BindingVisibility final {
                                                              const Key& key);
   ZC_NODISCARD static bool verify(query::QueryContext& context, const Key& key,
                                   const query::TypedQueryResult<Value>& result);
+
+private:
+  ZC_NODISCARD static bool isValidKey(const Key& key);
 };
 
 /// \brief Registers the stable header and module-skeleton semantic descriptors.

@@ -2,9 +2,9 @@
 
 #include "compiler/binder/graph/module-binding-allocation-plan.h"
 #include "compiler/binder/graph/module-skeleton-query.h"
+#include "compiler/binder/stable/stable-binding-facts.h"
 #include "compiler/binder/surface/owner-body-query.h"
 #include "compiler/binder/surface/owner-body-syntax.h"
-#include "compiler/binder/stable/stable-binding-facts.h"
 #include "compiler/diagnostics/fact/diagnostic-fact.h"
 #include "compiler/driver/query/binding/contextual-binding-key.h"
 #include "compiler/query/query-database.h"
@@ -77,9 +77,8 @@ struct OwnerBodyProvenanceQuery final {
   ZC_NODISCARD static zc::Maybe<Key> decodeKey(zc::ArrayPtr<const uint8_t> bytes);
   ZC_NODISCARD static query::CapabilityProviderResult<OwnerBodyProvenanceQuery> provide(
       query::CapabilityQueryContext<OwnerBodyProvenanceQuery>& context, const Key& key);
-  ZC_NODISCARD static zc::Maybe<zc::Array<uint8_t>> verify(
-      query::CapabilityQueryContext<OwnerBodyProvenanceQuery>& context, const Key& key,
-      const Capability& candidate);
+  ZC_NODISCARD static bool verify(query::CapabilityQueryContext<OwnerBodyProvenanceQuery>& context,
+                                  const Key& key, const Capability& candidate);
 };
 
 }  // namespace zomlang::compiler::driver::incremental_binding_query
@@ -135,16 +134,6 @@ struct ModuleBindingAllocationPlanQuery final {
 }  // namespace zomlang::compiler::binder
 
 namespace zomlang::compiler::query {
-
-template <>
-class CapabilityCandidateContract<driver::incremental_binding_query::OwnerBodyProvenanceQuery>
-    final {
-public:
-  using Descriptor = driver::incremental_binding_query::OwnerBodyProvenanceQuery;
-  ZC_NODISCARD static StableWitnessBytes encode(const Descriptor::Capability& candidate);
-  ZC_NODISCARD static zc::Maybe<zc::Own<Descriptor::Capability>> decode(
-      zc::ArrayPtr<const uint8_t> bytes);
-};
 
 template <>
 class CapabilityFailureContract<driver::incremental_binding_query::OwnerBodyProvenanceQuery,

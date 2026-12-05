@@ -5,11 +5,11 @@
 
 #pragma once
 
+#include "compiler/binder/graph/module-resolution.h"
+#include "compiler/query/query-database.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/vector.h"
-#include "compiler/binder/graph/module-resolution.h"
-#include "compiler/query/query-database.h"
 
 namespace zomlang::compiler::driver::incremental_module_resolution_query {
 
@@ -79,6 +79,10 @@ public:
   ZC_NODISCARD const identity::CrateKey& crate() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const binder::ModuleSearchRoot> roots() const noexcept;
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
+
+  bool operator==(const CanonicalModuleSearchRoots& other) const noexcept {
+    return roots() == other.roots();
+  }
 
 private:
   explicit CanonicalModuleSearchRoots(zc::Vector<binder::ModuleSearchRoot>&& roots) noexcept;

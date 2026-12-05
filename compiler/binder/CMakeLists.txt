@@ -5,6 +5,7 @@ set(BINDER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/canonical/canonical-impl-header-producer.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/canonical/canonical-input-payload-digest.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/graph/materialized-module-skeleton.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/graph/module-skeleton-query-codec.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/graph/module-binding-allocation-plan.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/graph/module-dependency-requests.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/graph/module-graph-revision.cc
@@ -43,3 +44,9 @@ set(BINDER_SRC
 
 add_library(binder STATIC ${BINDER_SRC})
 target_link_libraries(binder PUBLIC ast diagnostics identity parser query)
+
+add_library(binder_materialization STATIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/query/materialized-module-skeleton-query.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/query/materialized-owner-body-query.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/query/verified-bound-module-query.cc)
+target_link_libraries(binder_materialization PUBLIC driver_module_graph)

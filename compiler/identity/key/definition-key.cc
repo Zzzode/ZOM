@@ -249,6 +249,14 @@ zc::Maybe<const ImplKey&> EnclosingStableOwnerKey::implKey() const noexcept {
   ZC_IF_SOME(owner, value.tryGet<StableImplementationOwner>()) { return owner.key; }
   return zc::none;
 }
+bool EnclosingStableOwnerKey::operator==(const EnclosingStableOwnerKey& other) const noexcept {
+  return kind() == other.kind() && (kind() == EnclosingStableOwnerKind::Definition
+                                        ? value.get<StableDefinitionOwner>().key ==
+                                              other.value.get<StableDefinitionOwner>().key
+                                        : value.get<StableImplementationOwner>().key ==
+                                              other.value.get<StableImplementationOwner>().key);
+}
+
 void EnclosingStableOwnerKey::encode(CanonicalEncoder& encoder) const {
   encoder.encodeUint8(static_cast<uint8_t>(kind()));
   if (value.is<StableDefinitionOwner>()) {
@@ -351,6 +359,12 @@ zc::Maybe<const OverloadHeaderDigest&> DefinitionIdentityRecord::overloadHeader(
   ZC_IF_SOME(value, impl->overloadHeader) { return value; }
   return zc::none;
 }
+bool DefinitionIdentityRecord::operator==(const DefinitionIdentityRecord& other) const noexcept {
+  return module() == other.module() && owners() == other.owners() && kind() == other.kind() &&
+         nameSpace() == other.nameSpace() && name() == other.name() &&
+         impl->overloadHeader == other.impl->overloadHeader;
+}
+
 void DefinitionIdentityRecord::encode(CanonicalEncoder& encoder) const {
   impl->module.encode(encoder);
   encodeSequence(encoder, impl->owners.asPtr());
@@ -408,6 +422,10 @@ zc::ArrayPtr<const EnclosingStableOwnerKey> ImplIdentityRecord::owners() const n
   return impl->owners.asPtr();
 }
 const ImplHeader& ImplIdentityRecord::header() const noexcept { return impl->header; }
+bool ImplIdentityRecord::operator==(const ImplIdentityRecord& other) const noexcept {
+  return module() == other.module() && owners() == other.owners() && header() == other.header();
+}
+
 void ImplIdentityRecord::encode(CanonicalEncoder& encoder) const {
   impl->module.encode(encoder);
   encodeSequence(encoder, impl->owners.asPtr());
@@ -618,6 +636,11 @@ const StableGenericParameterOwnerKey& GenericParameterIdentityRecord::owner() co
 }
 GenericParameterKind GenericParameterIdentityRecord::kind() const noexcept { return impl->kind; }
 uint32_t GenericParameterIdentityRecord::ordinal() const noexcept { return impl->ordinal; }
+bool GenericParameterIdentityRecord::operator==(
+    const GenericParameterIdentityRecord& other) const noexcept {
+  return owner() == other.owner() && kind() == other.kind() && ordinal() == other.ordinal();
+}
+
 void GenericParameterIdentityRecord::encode(CanonicalEncoder& encoder) const {
   impl->owner.encode(encoder);
   encoder.encodeUint8(static_cast<uint8_t>(impl->kind));
@@ -728,6 +751,11 @@ const DefinitionKey& CallableParameterIdentityRecord::owner() const noexcept { r
 CallableParameterPosition CallableParameterIdentityRecord::position() const noexcept {
   return impl->position;
 }
+bool CallableParameterIdentityRecord::operator==(
+    const CallableParameterIdentityRecord& other) const noexcept {
+  return owner() == other.owner() && position() == other.position();
+}
+
 void CallableParameterIdentityRecord::encode(CanonicalEncoder& encoder) const {
   impl->owner.encode(encoder);
   impl->position.encode(encoder);

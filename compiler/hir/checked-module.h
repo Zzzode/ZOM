@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "compiler/checker/checker-bound-module-view.h"
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/checker/facts/checked-facts-repository.h"
 #include "compiler/checker/facts/dispatch-facts.h"
@@ -12,7 +13,6 @@
 #include "compiler/driver/interface/borrow-evidence.h"
 #include "compiler/driver/interface/interface-source.h"
 #include "compiler/driver/interface/module-interface.h"
-#include "compiler/driver/query/module-graph/materialized-module-graph-query.h"
 #include "compiler/identity/semantic/context-fingerprint.h"
 #include "compiler/ir/diagnostics/ir-failure.h"
 #include "compiler/type/semantic-type-store.h"

@@ -5,8 +5,8 @@
 
 #include "compiler/driver/query/binding/named-item-query.h"
 
-#include "zc/ztest/test.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
+#include "zc/ztest/test.h"
 
 namespace zomlang::compiler::driver::incremental_binding_query {
 namespace {
@@ -88,14 +88,12 @@ ZC_TEST("NamedItemQueryTest.SyntaxAndProvenanceCodecsRejectTrailingBytes") {
   auto provenance = require(
       binder::ModuleBodyProvenance::from(tests::test_identity_detail::source(), zc::mv(entries)));
   auto itemProvenance = require(binder::NamedItemProvenance::from(zc::mv(provenance)));
-  auto witness =
-      query::CapabilityCandidateContract<NamedItemProvenanceQuery>::encode(itemProvenance);
-  auto decodedProvenance =
-      query::CapabilityCandidateContract<NamedItemProvenanceQuery>::decode(witness.bytes());
+  auto provenanceBytes = itemProvenance.encodeCanonical();
+  auto decodedProvenance = binder::NamedItemProvenance::decodeCanonical(provenanceBytes.asPtr());
   ZC_REQUIRE(decodedProvenance != zc::none);
-  ZC_EXPECT(*ZC_REQUIRE_NONNULL(decodedProvenance) == itemProvenance);
-  ZC_EXPECT(query::CapabilityCandidateContract<NamedItemProvenanceQuery>::decode(
-                withTrailingByte(witness.bytes()).asPtr()) == zc::none);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(decodedProvenance) == itemProvenance);
+  ZC_EXPECT(binder::NamedItemProvenance::decodeCanonical(
+                withTrailingByte(provenanceBytes.asPtr()).asPtr()) == zc::none);
 }
 
 ZC_TEST("NamedItemQueryTest.KeyFailureCodecPreservesDefinitionOwner") {

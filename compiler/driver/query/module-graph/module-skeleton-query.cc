@@ -29,46 +29,8 @@ namespace binding_query = driver::incremental_binding_query;
 namespace graph_query = driver::module_graph_query;
 namespace resolution_query = driver::incremental_module_resolution_query;
 
-constexpr uint64_t kMaximumProjectionValueBytes = 134217728;
-
 template <typename T>
 zc::Maybe<CanonicalSequence<T>> admitFacts(zc::Vector<T>&& values);
-
-bool hasProjectionDomain(zc::ArrayPtr<const uint8_t> bytes, zc::StringPtr domain) {
-  return bytes.size() > domain.size() && bytes[domain.size()] == 0x00 &&
-         bytes.first(domain.size()) == domain.asBytes();
-}
-
-zc::Array<uint8_t> withProjectionDomain(zc::StringPtr domain, zc::ArrayPtr<const uint8_t> record) {
-  zc::Vector<uint8_t> result(domain.size() + 1 + record.size());
-  result.addAll(domain.asBytes());
-  result.add(0x00);
-  result.addAll(record);
-  return result.releaseAsArray();
-}
-
-template <typename T>
-zc::Array<uint8_t> encodeProjectionValue(zc::StringPtr domain, const T& value) {
-  identity::CanonicalEncoder record;
-  const auto encoded = StableBindingCodec<T>::encode(value);
-  record.encodeByteString(encoded.asPtr());
-  return withProjectionDomain(domain, record.finish().asPtr());
-}
-
-template <typename T>
-zc::Maybe<T> decodeProjectionValue(zc::StringPtr domain, zc::ArrayPtr<const uint8_t> bytes) {
-  if (bytes.size() > kMaximumProjectionValueBytes || !hasProjectionDomain(bytes, domain)) {
-    return zc::none;
-  }
-  identity::CanonicalDecoder decoder(bytes.slice(domain.size() + 1, bytes.size()));
-  auto encoded = decoder.decodeByteString(kMaximumProjectionValueBytes);
-  if (encoded == zc::none || !decoder.finished()) { return zc::none; }
-  auto value = StableBindingCodec<T>::decode(ZC_ASSERT_NONNULL(encoded).asPtr());
-  return value != zc::none &&
-                 encodeProjectionValue(domain, ZC_ASSERT_NONNULL(value)).asPtr() == bytes
-             ? zc::mv(value)
-             : zc::none;
-}
 
 bool sameBindingName(const BindingNameKey& left, const BindingNameKey& right) {
   return StableBindingCodec<BindingNameKey>::encode(left).asPtr() ==
@@ -85,12 +47,6 @@ zc::Maybe<identity::ModuleKey> scopeModule(const StableScopeOwnerKey& scope) {
     return value.get<StableImplementationOccurrenceScope>().occurrence.module().clone();
   }
   return zc::none;
-}
-
-bool isBindingVisibilityKey(const StableBindingTargetKey& key) {
-  const auto& value = key.value();
-  return !value.is<StableOwnerLocalBindingTarget>() &&
-         !value.is<StableAnonymousOwnerBindingTarget>();
 }
 
 zc::Maybe<identity::DefinitionNamespace> semanticNamespace(Namespace nameSpace) {
@@ -405,13 +361,16 @@ zc::Maybe<StableDeclarationFact> declarationForNode(
 zc::Maybe<ModuleAliasExportNamesRevision> moduleAliasExportNamesRevision(
     const identity::ModuleKey& module, const CanonicalSequence<BindingNameKey>& exportNames) {
   identity::CanonicalEncoder record;
+  for (const auto byte : "zom.binder.module-alias-target-surface"_zc.asBytes()) {
+    record.encodeUint8(byte);
+  }
+  record.encodeUint8(0);
   const auto moduleBytes = module.encode();
   const auto exportBytes =
       StableBindingCodec<CanonicalSequence<BindingNameKey>>::encode(exportNames);
   record.encodeByteString(moduleBytes.asPtr());
   record.encodeByteString(exportBytes.asPtr());
-  const auto preimage =
-      withProjectionDomain("zom.binder.module-alias-target-surface"_zcc, record.finish().asPtr());
+  const auto preimage = record.finish();
   auto digest = identity::sha256(preimage.asPtr());
   if (digest == zc::none) { return zc::none; }
   return ModuleAliasExportNamesRevision::fromDigest(ZC_ASSERT_NONNULL(digest));
@@ -860,78 +819,6 @@ zc::Maybe<CanonicalSequence<StableLocalExportFact>> verifyLocalExportFacts(
     }
   }
   return admitFacts(zc::mv(exports));
-}
-
-zc::Array<uint8_t> encodeBindingVisibilityValue(const zc::Maybe<MemberVisibility>& value) {
-  identity::CanonicalEncoder record;
-  ZC_IF_SOME(visibility, value) {
-    record.encodeSome();
-    record.encodeUint8(static_cast<uint8_t>(visibility));
-  } else {
-    record.encodeNone();
-  }
-  return withProjectionDomain("zom.query.binding-visibility-value"_zcc, record.finish().asPtr());
-}
-
-zc::Maybe<zc::Maybe<MemberVisibility>> decodeBindingVisibilityValue(
-    zc::ArrayPtr<const uint8_t> bytes) {
-  constexpr auto domain = "zom.query.binding-visibility-value"_zcc;
-  if (bytes.size() > kMaximumProjectionValueBytes || !hasProjectionDomain(bytes, domain)) {
-    return zc::none;
-  }
-  identity::CanonicalDecoder decoder(bytes.slice(domain.size() + 1, bytes.size()));
-  auto tag = decoder.decodeUint8();
-  if (tag == zc::none) { return zc::none; }
-  zc::Maybe<MemberVisibility> result;
-  if (ZC_ASSERT_NONNULL(tag) == 0x01) {
-    auto encoded = decoder.decodeUint8();
-    if (encoded == zc::none) { return zc::none; }
-    const auto visibility = static_cast<MemberVisibility>(ZC_ASSERT_NONNULL(encoded));
-    if (visibility < MemberVisibility::Public || visibility > MemberVisibility::Protected) {
-      return zc::none;
-    }
-    result = visibility;
-  } else if (ZC_ASSERT_NONNULL(tag) != 0x00) {
-    return zc::none;
-  }
-  return decoder.finished() && encodeBindingVisibilityValue(result).asPtr() == bytes
-             ? zc::Maybe<zc::Maybe<MemberVisibility>>(zc::mv(result))
-             : zc::none;
-}
-
-zc::Array<uint8_t> encodeImportTargetValue(const zc::Maybe<StableImportFact>& value) {
-  identity::CanonicalEncoder record;
-  ZC_IF_SOME(import, value) {
-    const auto encoded = StableBindingCodec<StableImportFact>::encode(import);
-    record.encodeSome();
-    record.encodeByteString(encoded.asPtr());
-  } else {
-    record.encodeNone();
-  }
-  return withProjectionDomain("zom.query.import-target-value"_zcc, record.finish().asPtr());
-}
-
-zc::Maybe<zc::Maybe<StableImportFact>> decodeImportTargetValue(zc::ArrayPtr<const uint8_t> bytes) {
-  constexpr auto domain = "zom.query.import-target-value"_zcc;
-  if (bytes.size() > kMaximumProjectionValueBytes || !hasProjectionDomain(bytes, domain)) {
-    return zc::none;
-  }
-  identity::CanonicalDecoder decoder(bytes.slice(domain.size() + 1, bytes.size()));
-  auto tag = decoder.decodeUint8();
-  if (tag == zc::none) { return zc::none; }
-  zc::Maybe<StableImportFact> result;
-  if (ZC_ASSERT_NONNULL(tag) == 0x01) {
-    auto encoded = decoder.decodeByteString(kMaximumProjectionValueBytes);
-    if (encoded == zc::none) { return zc::none; }
-    auto import = StableBindingCodec<StableImportFact>::decode(ZC_ASSERT_NONNULL(encoded).asPtr());
-    if (import == zc::none) { return zc::none; }
-    result = zc::mv(ZC_ASSERT_NONNULL(import));
-  } else if (ZC_ASSERT_NONNULL(tag) != 0x00) {
-    return zc::none;
-  }
-  return decoder.finished() && encodeImportTargetValue(result).asPtr() == bytes
-             ? zc::Maybe<zc::Maybe<StableImportFact>>(zc::mv(result))
-             : zc::none;
 }
 
 query::TypedQueryResult<zc::Maybe<MemberVisibility>> readDefinitionVisibility(
@@ -1790,24 +1677,6 @@ zc::Maybe<BoundModuleSkeleton> rebuildModuleSkeletonForVerification(
 
 }  // namespace
 
-zc::Array<uint8_t> DefinitionHeaderSyntax::encodeKey(const Key& key) {
-  return key.encodeCanonical();
-}
-
-zc::Maybe<DefinitionHeaderSyntax::Key> DefinitionHeaderSyntax::decodeKey(
-    zc::ArrayPtr<const uint8_t> bytes) {
-  return Key::decodeCanonical(bytes);
-}
-
-zc::Array<uint8_t> DefinitionHeaderSyntax::encodeValue(const Value& value) {
-  return StableBindingCodec<Value>::encode(value);
-}
-
-zc::Maybe<DefinitionHeaderSyntax::Value> DefinitionHeaderSyntax::decodeValue(
-    zc::ArrayPtr<const uint8_t> bytes) {
-  return StableBindingCodec<Value>::decode(bytes);
-}
-
 query::TypedQueryResult<DefinitionHeaderSyntax::Value> DefinitionHeaderSyntax::provide(
     query::QueryContext& context, const Key& key) {
   auto read = readHeaderProviderAuthority<binding_query::NamedDefinitionInventoryQuery,
@@ -1884,24 +1753,6 @@ bool DefinitionHeaderSyntax::verify(query::QueryContext& context, const Key& key
                                       authority.implementations, authority.definitionSites,
                                       authority.implementationSites},
       key, value.value);
-}
-
-zc::Array<uint8_t> ImplementationOccurrenceHeaderSyntax::encodeKey(const Key& key) {
-  return key.encodeCanonical();
-}
-
-zc::Maybe<ImplementationOccurrenceHeaderSyntax::Key>
-ImplementationOccurrenceHeaderSyntax::decodeKey(zc::ArrayPtr<const uint8_t> bytes) {
-  return Key::decodeCanonical(bytes);
-}
-
-zc::Array<uint8_t> ImplementationOccurrenceHeaderSyntax::encodeValue(const Value& value) {
-  return StableBindingCodec<Value>::encode(value);
-}
-
-zc::Maybe<ImplementationOccurrenceHeaderSyntax::Value>
-ImplementationOccurrenceHeaderSyntax::decodeValue(zc::ArrayPtr<const uint8_t> bytes) {
-  return StableBindingCodec<Value>::decode(bytes);
 }
 
 query::TypedQueryResult<ImplementationOccurrenceHeaderSyntax::Value>
@@ -1983,25 +1834,6 @@ bool ImplementationOccurrenceHeaderSyntax::verify(query::QueryContext& context, 
                                       authority.implementations, authority.definitionSites,
                                       authority.implementationSites},
       key, value.value);
-}
-
-zc::Array<uint8_t> BindModuleSkeleton::encodeKey(const Key& key) { return key.encode(); }
-
-zc::Maybe<BindModuleSkeleton::Key> BindModuleSkeleton::decodeKey(
-    zc::ArrayPtr<const uint8_t> bytes) {
-  identity::CanonicalDecoder decoder(bytes);
-  auto key = identity::ModuleKey::decodeCanonical(decoder);
-  if (key == zc::none || !decoder.finished()) { return zc::none; }
-  return key;
-}
-
-zc::Array<uint8_t> BindModuleSkeleton::encodeValue(const Value& value) {
-  return StableBindingCodec<Value>::encode(value);
-}
-
-zc::Maybe<BindModuleSkeleton::Value> BindModuleSkeleton::decodeValue(
-    zc::ArrayPtr<const uint8_t> bytes) {
-  return StableBindingCodec<Value>::decode(bytes);
 }
 
 query::TypedQueryResult<BindModuleSkeleton::Value> BindModuleSkeleton::provide(
@@ -2095,24 +1927,6 @@ bool BindModuleSkeleton::verify(query::QueryContext& context, const Key& key,
   return expected != zc::none && ZC_ASSERT_NONNULL(expected) == value.value;
 }
 
-zc::Array<uint8_t> ModuleExportNames::encodeKey(const Key& key) { return key.encode(); }
-
-zc::Maybe<ModuleExportNames::Key> ModuleExportNames::decodeKey(zc::ArrayPtr<const uint8_t> bytes) {
-  identity::CanonicalDecoder decoder(bytes);
-  auto key = identity::ModuleKey::decodeCanonical(decoder);
-  if (key == zc::none || !decoder.finished()) { return zc::none; }
-  return key;
-}
-
-zc::Array<uint8_t> ModuleExportNames::encodeValue(const Value& value) {
-  return StableBindingCodec<Value>::encode(value);
-}
-
-zc::Maybe<ModuleExportNames::Value> ModuleExportNames::decodeValue(
-    zc::ArrayPtr<const uint8_t> bytes) {
-  return StableBindingCodec<Value>::decode(bytes);
-}
-
 query::TypedQueryResult<ModuleExportNames::Value> ModuleExportNames::provide(
     query::QueryContext& context, const Key& key) {
   auto source = readProjectionSkeleton(context, key);
@@ -2172,24 +1986,6 @@ bool ModuleExportNames::verify(query::QueryContext& context, const Key& key,
   }
   auto expected = admitFacts(zc::mv(names));
   return expected != zc::none && ZC_ASSERT_NONNULL(expected) == result.value();
-}
-
-zc::Array<uint8_t> ImplementationBindingHeader::encodeKey(const Key& key) {
-  return key.encodeCanonical();
-}
-
-zc::Maybe<ImplementationBindingHeader::Key> ImplementationBindingHeader::decodeKey(
-    zc::ArrayPtr<const uint8_t> bytes) {
-  return Key::decodeCanonical(bytes);
-}
-
-zc::Array<uint8_t> ImplementationBindingHeader::encodeValue(const Value& value) {
-  return StableBindingCodec<Value>::encode(value);
-}
-
-zc::Maybe<ImplementationBindingHeader::Value> ImplementationBindingHeader::decodeValue(
-    zc::ArrayPtr<const uint8_t> bytes) {
-  return StableBindingCodec<Value>::decode(bytes);
 }
 
 query::TypedQueryResult<ImplementationBindingHeader::Value> ImplementationBindingHeader::provide(
@@ -2253,24 +2049,6 @@ bool ImplementationBindingHeader::verify(query::QueryContext& context, const Key
   return expected != zc::none && ZC_ASSERT_NONNULL(expected) == result.value();
 }
 
-zc::Array<uint8_t> DefinitionBindingHeader::encodeKey(const Key& key) {
-  return key.encodeCanonical();
-}
-
-zc::Maybe<DefinitionBindingHeader::Key> DefinitionBindingHeader::decodeKey(
-    zc::ArrayPtr<const uint8_t> bytes) {
-  return Key::decodeCanonical(bytes);
-}
-
-zc::Array<uint8_t> DefinitionBindingHeader::encodeValue(const Value& value) {
-  return encodeProjectionValue("zom.query.definition-binding-header-value"_zcc, value);
-}
-
-zc::Maybe<DefinitionBindingHeader::Value> DefinitionBindingHeader::decodeValue(
-    zc::ArrayPtr<const uint8_t> bytes) {
-  return decodeProjectionValue<Value>("zom.query.definition-binding-header-value"_zcc, bytes);
-}
-
 query::TypedQueryResult<DefinitionBindingHeader::Value> DefinitionBindingHeader::provide(
     query::QueryContext& context, const Key& key) {
   auto source = readProjectionSkeleton(context, key.module());
@@ -2332,22 +2110,6 @@ bool DefinitionBindingHeader::verify(query::QueryContext& context, const Key& ke
   if (selected == zc::none) { return result.kind() == query::QueryValueKind::Absence; }
   return result.kind() == query::QueryValueKind::Value &&
          ZC_ASSERT_NONNULL(selected) == result.value();
-}
-
-zc::Array<uint8_t> ExportedBinding::encodeKey(const Key& key) {
-  return StableBindingCodec<Key>::encode(key);
-}
-
-zc::Maybe<ExportedBinding::Key> ExportedBinding::decodeKey(zc::ArrayPtr<const uint8_t> bytes) {
-  return StableBindingCodec<Key>::decode(bytes);
-}
-
-zc::Array<uint8_t> ExportedBinding::encodeValue(const Value& value) {
-  return encodeProjectionValue("zom.query.exported-binding-value"_zcc, value);
-}
-
-zc::Maybe<ExportedBinding::Value> ExportedBinding::decodeValue(zc::ArrayPtr<const uint8_t> bytes) {
-  return decodeProjectionValue<Value>("zom.query.exported-binding-value"_zcc, bytes);
 }
 
 query::TypedQueryResult<ExportedBinding::Value> ExportedBinding::provide(
@@ -2426,19 +2188,6 @@ bool ExportedBinding::verify(query::QueryContext& context, const Key& key,
   return expected == zc::none ? result.kind() == query::QueryValueKind::Absence
                               : result.kind() == query::QueryValueKind::Value &&
                                     ZC_ASSERT_NONNULL(expected) == result.value();
-}
-
-zc::Array<uint8_t> ScopeNameBucket::encodeKey(const Key& key) {
-  return StableBindingCodec<Key>::encode(key);
-}
-zc::Maybe<ScopeNameBucket::Key> ScopeNameBucket::decodeKey(zc::ArrayPtr<const uint8_t> bytes) {
-  return StableBindingCodec<Key>::decode(bytes);
-}
-zc::Array<uint8_t> ScopeNameBucket::encodeValue(const Value& value) {
-  return StableBindingCodec<Value>::encode(value);
-}
-zc::Maybe<ScopeNameBucket::Value> ScopeNameBucket::decodeValue(zc::ArrayPtr<const uint8_t> bytes) {
-  return StableBindingCodec<Value>::decode(bytes);
 }
 
 query::TypedQueryResult<ScopeNameBucket::Value> ScopeNameBucket::provide(
@@ -2543,22 +2292,6 @@ bool ScopeNameBucket::verify(query::QueryContext& context, const Key& key,
   return expected != zc::none && ZC_ASSERT_NONNULL(expected) == result.value();
 }
 
-zc::Array<uint8_t> ImportTarget::encodeKey(const Key& key) {
-  return StableBindingCodec<Key>::encode(key);
-}
-
-zc::Maybe<ImportTarget::Key> ImportTarget::decodeKey(zc::ArrayPtr<const uint8_t> bytes) {
-  return StableBindingCodec<Key>::decode(bytes);
-}
-
-zc::Array<uint8_t> ImportTarget::encodeValue(const Value& value) {
-  return encodeImportTargetValue(value);
-}
-
-zc::Maybe<ImportTarget::Value> ImportTarget::decodeValue(zc::ArrayPtr<const uint8_t> bytes) {
-  return decodeImportTargetValue(bytes);
-}
-
 query::TypedQueryResult<ImportTarget::Value> ImportTarget::provide(query::QueryContext& context,
                                                                    const Key& key) {
   auto source = readProjectionSkeleton(context, key.requester());
@@ -2619,24 +2352,6 @@ bool ImportTarget::verify(query::QueryContext& context, const Key& key,
   return expected == result.value();
 }
 
-zc::Array<uint8_t> BindingVisibility::encodeKey(const Key& key) {
-  return StableBindingCodec<Key>::encode(key);
-}
-
-zc::Maybe<BindingVisibility::Key> BindingVisibility::decodeKey(zc::ArrayPtr<const uint8_t> bytes) {
-  auto key = StableBindingCodec<Key>::decode(bytes);
-  return key != zc::none && isBindingVisibilityKey(ZC_ASSERT_NONNULL(key)) ? zc::mv(key) : zc::none;
-}
-
-zc::Array<uint8_t> BindingVisibility::encodeValue(const Value& value) {
-  return encodeBindingVisibilityValue(value);
-}
-
-zc::Maybe<BindingVisibility::Value> BindingVisibility::decodeValue(
-    zc::ArrayPtr<const uint8_t> bytes) {
-  return decodeBindingVisibilityValue(bytes);
-}
-
 query::TypedQueryResult<BindingVisibility::Value> BindingVisibility::provide(
     query::QueryContext& context, const Key& key) {
   const auto& target = key.value();
@@ -2656,7 +2371,7 @@ query::TypedQueryResult<BindingVisibility::Value> BindingVisibility::provide(
 
 bool BindingVisibility::verify(query::QueryContext& context, const Key& key,
                                const query::TypedQueryResult<Value>& result) {
-  if (!isBindingVisibilityKey(key)) { return false; }
+  if (!isValidKey(key)) { return false; }
   const auto& target = key.value();
   if (target.is<StableDefinitionBindingTarget>()) {
     auto definition = context.get<DefinitionBindingHeader>(

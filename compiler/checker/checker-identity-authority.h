@@ -5,7 +5,7 @@
 
 #pragma once
 
-#include "compiler/driver/query/module-graph/materialized-module-graph-query.h"
+#include "compiler/checker/checker-bound-module-view.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/memory.h"

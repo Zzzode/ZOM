@@ -8,6 +8,7 @@
 #include "compiler/ast/generated/node-traverse.h"
 #include "compiler/ast/schema-verifier.h"
 #include "compiler/binder/graph/parsed-module.h"
+#include "compiler/binder/query/binding-query-rejection.h"
 #include "compiler/binder/stable/stable-binding-codec.h"
 #include "compiler/binder/stable/stable-binding-diagnostic-fact.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
@@ -20,12 +21,11 @@
 namespace zomlang::compiler::driver::module_graph_query {
 namespace {
 
-constexpr zc::StringPtr kWitnessDomain = "zom.query.module-dependency-provenance-witness"_zc;
 constexpr uint64_t kMaximumDependencySitesOrGraphEdges = 1024 * 1024;
 constexpr uint64_t kMaximumModuleKeyBytes = 64 * 1024;
 
 bool sameModule(const identity::ModuleKey& left, const identity::ModuleKey& right) {
-  return left.encode().asPtr() == right.encode().asPtr();
+  return left == right;
 }
 
 bool sameSource(const identity::SourceFileKey& left, const identity::SourceFileKey& right) {
@@ -67,59 +67,6 @@ zc::Array<uint8_t> dependencySignature(identity::ModuleDependencyKind kind,
   encoder.encodeSequenceSize(path.size());
   for (const auto& segment : path) { segment.encode(encoder); }
   return encoder.finish();
-}
-
-zc::Maybe<identity::Sha256Digest> providerWitness(
-    const identity::ModuleKey& module, const identity::SourceFileKey& source,
-    const identity::Sha256Digest& sourceDigest, const DetachedModuleDependencySiteSet& sites,
-    const ModuleDependencyRequestSetRecord& requests) {
-  if (!sameModule(module, sites.module()) || !sameSource(source, sites.source()) ||
-      sourceDigest != sites.sourceDigest()) {
-    return zc::none;
-  }
-  const auto moduleBytes = module.encode();
-  const auto sourceBytes = source.encode();
-  const auto siteBytes = sites.encodeCanonical();
-  const auto requestBytes = requests.encodeCanonical();
-  identity::CanonicalEncoder frames;
-  frames.encodeByteString(moduleBytes.asPtr());
-  frames.encodeByteString(sourceBytes.asPtr());
-  frames.encodeByteString(sourceDigest.bytes());
-  frames.encodeByteString(siteBytes.asPtr());
-  frames.encodeByteString(requestBytes.asPtr());
-  const auto framedBytes = frames.finish();
-  zc::Vector<uint8_t> witnessBytes(kWitnessDomain.size() + 1 + framedBytes.size());
-  witnessBytes.addAll(kWitnessDomain.asBytes());
-  witnessBytes.add(0x00);
-  witnessBytes.addAll(framedBytes.asPtr());
-  return identity::sha256(witnessBytes.asPtr());
-}
-
-zc::Maybe<identity::Sha256Digest> verifierWitness(
-    const identity::ModuleKey& module, const identity::SourceFileKey& source,
-    const identity::Sha256Digest& sourceDigest, const DetachedModuleDependencySiteSet& sites,
-    const ModuleDependencyRequestSetRecord& requests) {
-  if (sites.module().encode().asPtr() != module.encode().asPtr() ||
-      sites.source().encode().asPtr() != source.encode().asPtr() ||
-      sites.sourceDigest() != sourceDigest) {
-    return zc::none;
-  }
-  zc::Vector<zc::Array<uint8_t>> fields;
-  fields.add(module.encode());
-  fields.add(source.encode());
-  fields.add(zc::heapArray<uint8_t>(sourceDigest.bytes()));
-  fields.add(sites.encodeCanonical());
-  fields.add(requests.encodeCanonical());
-  identity::CanonicalEncoder frames;
-  for (const auto& field : fields) { frames.encodeByteString(field.asPtr()); }
-  const auto payload = frames.finish();
-  identity::Sha256Hasher hasher;
-  if (!hasher.update(kWitnessDomain.asBytes())) { return zc::none; }
-  const uint8_t separator = 0;
-  if (!hasher.update(zc::arrayPtr(&separator, 1)) || !hasher.update(payload.asPtr())) {
-    return zc::none;
-  }
-  return hasher.finish();
 }
 
 template <typename Context>
@@ -224,11 +171,12 @@ zc::Maybe<ModuleDependencyProvenanceMap> buildProviderCandidate(
     entries.add(
         ModuleDependencyProvenanceEntry(request.clone(), zc::mv(ZC_ASSERT_NONNULL(origin))));
   }
-  auto witness = providerWitness(module, parsed.source(), parsed.contentDigest(), sites, requests);
-  if (witness == zc::none) { return zc::none; }
+  if (module != sites.module() || !parsed.source().sameAs(sites.source()) ||
+      parsed.contentDigest() != sites.sourceDigest()) {
+    return zc::none;
+  }
   return ModuleDependencyProvenanceMap::from(module.clone(), parsed.source().clone(),
-                                             parsed.contentDigest(), zc::mv(entries),
-                                             ZC_ASSERT_NONNULL(witness));
+                                             parsed.contentDigest(), zc::mv(entries));
 }
 
 zc::Maybe<ModuleDependencyProvenanceMap> buildVerifierCandidate(
@@ -304,11 +252,12 @@ zc::Maybe<ModuleDependencyProvenanceMap> buildVerifierCandidate(
     entries.add(
         ModuleDependencyProvenanceEntry(request.clone(), zc::mv(ZC_ASSERT_NONNULL(origin))));
   }
-  auto witness = verifierWitness(module, parsed.source(), parsed.contentDigest(), sites, requests);
-  if (witness == zc::none) { return zc::none; }
+  if (module != sites.module() || !parsed.source().sameAs(sites.source()) ||
+      parsed.contentDigest() != sites.sourceDigest()) {
+    return zc::none;
+  }
   return ModuleDependencyProvenanceMap::from(module.clone(), parsed.source().clone(),
-                                             parsed.contentDigest(), zc::mv(entries),
-                                             ZC_ASSERT_NONNULL(witness));
+                                             parsed.contentDigest(), zc::mv(entries));
 }
 
 zc::Maybe<binder::BinderKeyFailure> missingSourceFailure(const identity::ModuleKey& module) {
@@ -316,24 +265,6 @@ zc::Maybe<binder::BinderKeyFailure> missingSourceFailure(const identity::ModuleK
   return binder::BinderKeyFailure::from(binder::BinderKeyFailureKind::MissingSelectedModuleSource,
                                         binder::BinderQueryOwner::module(module.clone()),
                                         zc::mv(noPath));
-}
-
-template <typename SourceDescriptor>
-query::CapabilityProviderResult<ModuleDependencyProvenance> forwardSourceRejection(
-    const query::CapabilityDemandResult<SourceDescriptor>& source) {
-  using SourceContract =
-      query::CapabilityFailureContract<SourceDescriptor,
-                                       query::SourceRejection<diagnostics::DiagnosticFact>>;
-  using TargetContract =
-      query::CapabilityFailureContract<ModuleDependencyProvenance,
-                                       query::SourceRejection<diagnostics::DiagnosticFact>>;
-  auto decoded = TargetContract::decode(SourceContract::encode(source.diagnostics()).asPtr());
-  if (decoded == zc::none) {
-    return query::CapabilityProviderResult<ModuleDependencyProvenance>::runtimeRejected(
-        query::QueryRuntimeFailure::InvariantViolation);
-  }
-  return query::CapabilityProviderResult<ModuleDependencyProvenance>::sourceRejected<
-      diagnostics::DiagnosticFact>(zc::mv(ZC_ASSERT_NONNULL(decoded)));
 }
 
 query::CapabilityRejectionCheck verifySourceRejection(
@@ -347,12 +278,8 @@ query::CapabilityRejectionCheck verifySourceRejection(
   if (sourceKey == zc::none) { return query::CapabilityRejectionCheck::Rejected; }
   auto parsed = context.getCapability<parser::ParseSourceQuery>(ZC_ASSERT_NONNULL(sourceKey));
   if (!parsed.isSourceRejected()) { return query::CapabilityRejectionCheck::Rejected; }
-  auto actual = binder::encodeStableBindingDiagnosticFacts(diagnostics);
-  auto expected = binder::encodeStableBindingDiagnosticFacts(parsed.diagnostics().values());
-  return actual != zc::none && expected != zc::none &&
-                 ZC_ASSERT_NONNULL(actual).asPtr() == ZC_ASSERT_NONNULL(expected).asPtr()
-             ? query::CapabilityRejectionCheck::Verified
-             : query::CapabilityRejectionCheck::Rejected;
+  return diagnostics == parsed.diagnostics().values() ? query::CapabilityRejectionCheck::Verified
+                                                      : query::CapabilityRejectionCheck::Rejected;
 }
 
 query::CapabilityRejectionCheck verifyKeyRejection(
@@ -446,19 +373,16 @@ const ModuleDependencyProvenanceOrigin& ModuleDependencyProvenanceEntry::origin(
 ModuleDependencyProvenanceMap::ModuleDependencyProvenanceMap(
     identity::ModuleKey&& module, identity::SourceFileKey&& source,
     const identity::Sha256Digest& sourceDigest,
-    zc::Vector<ModuleDependencyProvenanceEntry>&& entries,
-    const identity::Sha256Digest& stableWitness) noexcept
+    zc::Vector<ModuleDependencyProvenanceEntry>&& entries) noexcept
     : moduleValue(zc::mv(module)),
       sourceValue(zc::mv(source)),
       sourceDigestValue(sourceDigest),
-      entryValues(zc::mv(entries)),
-      stableWitnessValue(stableWitness) {}
+      entryValues(zc::mv(entries)) {}
 
 zc::Maybe<ModuleDependencyProvenanceMap> ModuleDependencyProvenanceMap::from(
     identity::ModuleKey&& module, identity::SourceFileKey&& source,
     const identity::Sha256Digest& sourceDigest,
-    zc::Vector<ModuleDependencyProvenanceEntry>&& entries,
-    const identity::Sha256Digest& stableWitness) {
+    zc::Vector<ModuleDependencyProvenanceEntry>&& entries) {
   if (!source.belongsTo(module.crate()) || entries.size() > kMaximumDependencySitesOrGraphEdges) {
     return zc::none;
   }
@@ -491,14 +415,14 @@ zc::Maybe<ModuleDependencyProvenanceMap> ModuleDependencyProvenanceMap::from(
     }
   }
   return ModuleDependencyProvenanceMap(zc::mv(module), zc::mv(source), sourceDigest,
-                                       zc::mv(entries), stableWitness);
+                                       zc::mv(entries));
 }
 
 ModuleDependencyProvenanceMap ModuleDependencyProvenanceMap::clone() const {
   zc::Vector<ModuleDependencyProvenanceEntry> entries(entryValues.size());
   for (const auto& entry : entryValues) { entries.add(entry.clone()); }
   return ModuleDependencyProvenanceMap(moduleValue.clone(), sourceValue.clone(), sourceDigestValue,
-                                       zc::mv(entries), stableWitnessValue);
+                                       zc::mv(entries));
 }
 
 const identity::ModuleKey& ModuleDependencyProvenanceMap::module() const noexcept {
@@ -518,22 +442,16 @@ zc::ArrayPtr<const ModuleDependencyProvenanceEntry> ModuleDependencyProvenanceMa
   return entryValues.asPtr();
 }
 
-const identity::Sha256Digest& ModuleDependencyProvenanceMap::stableWitness() const noexcept {
-  return stableWitnessValue;
-}
-
 bool ModuleDependencyProvenanceMap::sameAs(const ModuleDependencyProvenanceMap& other) const {
   if (!sameModule(moduleValue, other.moduleValue) || !sameSource(sourceValue, other.sourceValue) ||
       sourceDigestValue != other.sourceDigestValue ||
-      stableWitnessValue != other.stableWitnessValue ||
       entryValues.size() != other.entryValues.size()) {
     return false;
   }
   for (size_t index = 0; index < entryValues.size(); ++index) {
     const auto& left = entryValues[index];
     const auto& right = other.entryValues[index];
-    if (left.request().encode().asPtr() != right.request().encode().asPtr() ||
-        left.origin().kind() != right.origin().kind() ||
+    if (left.request() != right.request() || left.origin().kind() != right.origin().kind() ||
         left.origin().sites().size() != right.origin().sites().size()) {
       return false;
     }
@@ -603,7 +521,10 @@ query::CapabilityProviderResult<ModuleDependencyProvenance> ModuleDependencyProv
     return query::CapabilityProviderResult<ModuleDependencyProvenance>::runtimeRejected(
         parse.runtimeFailure());
   }
-  if (parse.isSourceRejected()) { return forwardSourceRejection(parse); }
+  if (parse.isSourceRejected()) {
+    return binder::forwardBindingSourceRejection<
+        query::CapabilityProviderResult<ModuleDependencyProvenance>>(parse);
+  }
   if (!parse.isPublished()) {
     return query::CapabilityProviderResult<ModuleDependencyProvenance>::runtimeRejected(
         query::QueryRuntimeFailure::InvariantViolation);
@@ -620,12 +541,10 @@ query::CapabilityProviderResult<ModuleDependencyProvenance> ModuleDependencyProv
         query::QueryRuntimeFailure::InvariantViolation);
   }
   auto owned = zc::heap<Capability>(zc::mv(ZC_ASSERT_NONNULL(candidate)));
-  auto witness = query::CapabilityCandidateContract<ModuleDependencyProvenance>::encode(*owned);
-  return query::CapabilityProviderResult<ModuleDependencyProvenance>::candidate(zc::mv(owned),
-                                                                                zc::mv(witness));
+  return query::CapabilityProviderResult<ModuleDependencyProvenance>::candidate(zc::mv(owned));
 }
 
-zc::Maybe<zc::Array<uint8_t>> ModuleDependencyProvenance::verify(
+bool ModuleDependencyProvenance::verify(
     query::CapabilityQueryContext<ModuleDependencyProvenance>& context, const Key& key,
     const Capability& candidate) {
   auto selected = context.get<SelectedModuleSource>(key);
@@ -635,15 +554,13 @@ zc::Maybe<zc::Array<uint8_t>> ModuleDependencyProvenance::verify(
       selected.kind() != query::QueryValueKind::Value ||
       sites.kind() != query::QueryValueKind::Value ||
       requests.kind() != query::QueryValueKind::Value) {
-    return zc::none;
+    return false;
   }
   auto parsed = loadParsedModule(context, key, selected.value());
-  if (parsed.isRuntimeFailure() || parsed.kind() != query::QueryValueKind::Value) {
-    return zc::none;
-  }
+  if (parsed.isRuntimeFailure() || parsed.kind() != query::QueryValueKind::Value) { return false; }
   auto expected = buildVerifierCandidate(key, parsed.value(), sites.value(), requests.value());
-  if (expected == zc::none || !ZC_ASSERT_NONNULL(expected).sameAs(candidate)) { return zc::none; }
-  return zc::heapArray<uint8_t>(ZC_ASSERT_NONNULL(expected).stableWitness().bytes());
+  if (expected == zc::none || !ZC_ASSERT_NONNULL(expected).sameAs(candidate)) { return false; }
+  return true;
 }
 
 }  // namespace zomlang::compiler::driver::module_graph_query
@@ -651,16 +568,6 @@ zc::Maybe<zc::Array<uint8_t>> ModuleDependencyProvenance::verify(
 namespace zomlang::compiler::query {
 
 using ModuleDependencyProvenanceDescriptor = driver::module_graph_query::ModuleDependencyProvenance;
-
-StableWitnessBytes CapabilityCandidateContract<ModuleDependencyProvenanceDescriptor>::encode(
-    const ModuleDependencyProvenanceDescriptor::Capability& candidate) {
-  return StableWitnessBytes(zc::heapArray<uint8_t>(candidate.stableWitness().bytes()));
-}
-
-zc::Maybe<zc::Own<ModuleDependencyProvenanceDescriptor::Capability>> CapabilityCandidateContract<
-    ModuleDependencyProvenanceDescriptor>::decode(zc::ArrayPtr<const uint8_t>) {
-  return zc::none;
-}
 
 zc::Array<uint8_t> CapabilityFailureContract<
     ModuleDependencyProvenanceDescriptor,

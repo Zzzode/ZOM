@@ -90,6 +90,7 @@ public:
   ZC_NODISCARD zc::Maybe<const CanonicalHeaderTypeSyntax&> defaultType() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
+  bool operator==(const CanonicalGenericParameter& other) const noexcept;
 
 private:
   explicit CanonicalGenericParameter(
@@ -114,6 +115,7 @@ public:
   ZC_NODISCARD const CanonicalHeaderTypeSyntax& bound() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
+  bool operator==(const CanonicalBoundObligation& other) const noexcept;
 
 private:
   explicit CanonicalBoundObligation(

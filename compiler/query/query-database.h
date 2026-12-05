@@ -14,10 +14,10 @@
 
 #pragma once
 
+#include "compiler/query/query-types.h"
 #include "zc/core/debug.h"
 #include "zc/core/function.h"
 #include "zc/core/one-of.h"
-#include "compiler/query/query-types.h"
 
 namespace zomlang::compiler::basic {
 class ThreadPool;
@@ -41,10 +41,6 @@ class QuerySnapshot;
 
 namespace _query_detail {
 class CapabilityMemoBuilderBase;
-class FinalSealPreparation;
-class FinalSealPreparationResult;
-class FinalSealPreparationState;
-class VerifiedFinalSealAuthority;
 }  // namespace _query_detail
 
 /// \brief Typed deterministic provider or demand result.
@@ -113,22 +109,20 @@ namespace _query_detail {
 template <typename Descriptor>
 class CandidateCapabilityProvider final {
 public:
-  CandidateCapabilityProvider(zc::Own<typename Descriptor::Capability>&& candidate,
-                              StableWitnessBytes&& stableWitness) noexcept
-      : candidateField(zc::mv(candidate)), stableWitnessField(zc::mv(stableWitness)) {}
+  explicit CandidateCapabilityProvider(
+      zc::Own<typename Descriptor::Capability>&& candidate) noexcept
+      : candidateField(zc::mv(candidate)) {}
 
   zc::Own<typename Descriptor::Capability> candidateField;
-  StableWitnessBytes stableWitnessField;
 };
 
-template <typename Diagnostic>
+template <typename Sequence>
 class SourceRejectedCapabilityProvider final {
 public:
-  explicit SourceRejectedCapabilityProvider(
-      CanonicalNonEmptySequence<Diagnostic>&& diagnostics) noexcept
+  explicit SourceRejectedCapabilityProvider(Sequence&& diagnostics) noexcept
       : diagnosticsField(zc::mv(diagnostics)) {}
 
-  CanonicalNonEmptySequence<Diagnostic> diagnosticsField;
+  Sequence diagnosticsField;
 };
 
 template <typename KeyFailure>
@@ -148,16 +142,16 @@ public:
   QueryRuntimeFailure failureField;
 };
 
-template <typename Alternative>
+template <typename Descriptor, typename Alternative>
 struct CapabilityProviderAlternative;
 
-template <typename Diagnostic>
-struct CapabilityProviderAlternative<SourceRejection<Diagnostic>> final {
-  using Type = SourceRejectedCapabilityProvider<Diagnostic>;
+template <typename Descriptor, typename Diagnostic>
+struct CapabilityProviderAlternative<Descriptor, SourceRejection<Diagnostic>> final {
+  using Type = SourceRejectedCapabilityProvider<SourceFailureSequence<Descriptor, Diagnostic>>;
 };
 
-template <typename KeyFailure>
-struct CapabilityProviderAlternative<KeyRejection<KeyFailure>> final {
+template <typename Descriptor, typename KeyFailure>
+struct CapabilityProviderAlternative<Descriptor, KeyRejection<KeyFailure>> final {
   using Type = KeyRejectedCapabilityProvider<KeyFailure>;
 };
 
@@ -175,7 +169,7 @@ struct CapabilityProviderStorage<Descriptor, CapabilityFailureList<Alternatives.
                 "capability descriptor lists more than one key rejection");
 
   using Type = zc::OneOf<CandidateCapabilityProvider<Descriptor>,
-                         typename CapabilityProviderAlternative<Alternatives>::Type...,
+                         typename CapabilityProviderAlternative<Descriptor, Alternatives>::Type...,
                          RuntimeRejectedCapabilityProvider>;
 };
 
@@ -192,22 +186,22 @@ public:
   CapabilityProviderResult& operator=(CapabilityProviderResult&&) noexcept = default;
   ZC_DISALLOW_COPY(CapabilityProviderResult);
 
-  ZC_NODISCARD static CapabilityProviderResult candidate(zc::Own<Capability>&& candidate,
-                                                         StableWitnessBytes&& stableWitness) {
+  ZC_NODISCARD static CapabilityProviderResult candidate(zc::Own<Capability>&& candidate) {
     ZC_IREQUIRE(candidate.get() != nullptr, "capability provider returned no candidate");
-    return CapabilityProviderResult(CapabilityProviderResultKind::Candidate,
-                                    _query_detail::CandidateCapabilityProvider<Descriptor>(
-                                        zc::mv(candidate), zc::mv(stableWitness)));
+    return CapabilityProviderResult(
+        CapabilityProviderResultKind::Candidate,
+        _query_detail::CandidateCapabilityProvider<Descriptor>(zc::mv(candidate)));
   }
 
   template <typename Diagnostic>
     requires(_query_detail::CapabilityFailureListContains<SourceRejection<Diagnostic>,
                                                           FailureAlternatives>::value)
   ZC_NODISCARD static CapabilityProviderResult sourceRejected(
-      CanonicalNonEmptySequence<Diagnostic>&& diagnostics) {
+      _query_detail::SourceFailureSequence<Descriptor, Diagnostic>&& diagnostics) {
     return CapabilityProviderResult(
         CapabilityProviderResultKind::SourceRejected,
-        _query_detail::SourceRejectedCapabilityProvider<Diagnostic>(zc::mv(diagnostics)));
+        _query_detail::SourceRejectedCapabilityProvider<
+            _query_detail::SourceFailureSequence<Descriptor, Diagnostic>>(zc::mv(diagnostics)));
   }
 
   template <typename KeyFailure>
@@ -252,18 +246,13 @@ public:
     return *storageField.template get<_query_detail::CandidateCapabilityProvider<Descriptor>>()
                 .candidateField;
   }
-  ZC_NODISCARD zc::ArrayPtr<const uint8_t> stableWitness() const ZC_LIFETIMEBOUND {
-    ZC_IREQUIRE(isCandidate(), "capability provider result has no stable witness");
-    return storageField.template get<_query_detail::CandidateCapabilityProvider<Descriptor>>()
-        .stableWitnessField.bytes();
-  }
-
   template <typename Alternatives = FailureAlternatives>
     requires(_query_detail::CapabilityFailureListShape<Alternatives>::sourceCount == 1)
   ZC_NODISCARD const auto& diagnostics() const ZC_LIFETIMEBOUND {
     ZC_IREQUIRE(isSourceRejected(), "capability provider result has no source diagnostics");
     using Diagnostic = typename _query_detail::CapabilityFailurePayloads<Alternatives>::Source;
-    return storageField.template get<_query_detail::SourceRejectedCapabilityProvider<Diagnostic>>()
+    using Sequence = _query_detail::SourceFailureSequence<Descriptor, Diagnostic>;
+    return storageField.template get<_query_detail::SourceRejectedCapabilityProvider<Sequence>>()
         .diagnosticsField;
   }
 
@@ -284,6 +273,27 @@ public:
   }
 
 private:
+  template <typename Alternatives = FailureAlternatives>
+    requires(_query_detail::CapabilityFailureListShape<Alternatives>::sourceCount == 1)
+  ZC_NODISCARD auto takeDiagnostics() && {
+    using Diagnostic = typename _query_detail::CapabilityFailurePayloads<Alternatives>::Source;
+    using Sequence = _query_detail::SourceFailureSequence<Descriptor, Diagnostic>;
+    return zc::mv(storageField)
+        .template get<_query_detail::SourceRejectedCapabilityProvider<Sequence>>()
+        .diagnosticsField;
+  }
+
+  template <typename Alternatives = FailureAlternatives>
+    requires(_query_detail::CapabilityFailureListShape<Alternatives>::keyCount == 1)
+  ZC_NODISCARD auto takeKeyFailure() && {
+    using KeyFailure = typename _query_detail::CapabilityFailurePayloads<Alternatives>::Key;
+    return zc::mv(storageField)
+        .template get<_query_detail::KeyRejectedCapabilityProvider<KeyFailure>>()
+        .failureField;
+  }
+
+  friend class QueryDatabase;
+
   using Storage =
       typename _query_detail::CapabilityProviderStorage<Descriptor, FailureAlternatives>::Type;
 
@@ -532,8 +542,6 @@ concept CapabilityQueryDescriptor =
       Descriptor::decodeKey(bytes);
       Descriptor::provide(context, key);
       Descriptor::verify(context, key, candidate);
-      CapabilityCandidateContract<Descriptor>::encode(candidate);
-      CapabilityCandidateContract<Descriptor>::decode(bytes);
     } &&
     zc::isSameType<zc::RemoveConst<decltype(Descriptor::descriptor)>,
                    CapabilityDescriptorMetadata>() &&
@@ -548,13 +556,7 @@ concept CapabilityQueryDescriptor =
                        zc::instance<CapabilityQueryContext<Descriptor>&>(),
                        zc::instance<const typename Descriptor::Key&>(),
                        zc::instance<const typename Descriptor::Capability&>())),
-                   zc::Maybe<zc::Array<uint8_t>>>() &&
-    zc::isSameType<decltype(CapabilityCandidateContract<Descriptor>::encode(
-                       zc::instance<const typename Descriptor::Capability&>())),
-                   StableWitnessBytes>() &&
-    zc::isSameType<decltype(CapabilityCandidateContract<Descriptor>::decode(
-                       zc::instance<zc::ArrayPtr<const uint8_t>>())),
-                   zc::Maybe<zc::Own<typename Descriptor::Capability>>>();
+                   bool>();
 
 /// \brief Exact generated inventory role allowed to publish the final input seal.
 template <typename Descriptor>
@@ -783,98 +785,14 @@ private:
   zc::OneOf<Snapshot, QueryRuntimeFailure> storageField;
 };
 
-namespace _query_detail {
-
-class FinalSealPreparation final {
-public:
-  FinalSealPreparation(FinalSealPreparation&&) noexcept;
-  FinalSealPreparation& operator=(FinalSealPreparation&&) noexcept;
-  ~FinalSealPreparation() noexcept(false);
-  ZC_DISALLOW_COPY(FinalSealPreparation);
-
-private:
-  FinalSealPreparation(QueryDatabaseIdentity&& database, DatabaseRevision revision,
-                       CanonicalQueryKey&& contextKey,
-                       zc::Arc<const FinalSealPreparationState>&& state) noexcept;
-
-  QueryDatabaseIdentity databaseField;
-  DatabaseRevision revisionField;
-  CanonicalQueryKey contextKeyField;
-  zc::Arc<const FinalSealPreparationState> stateField;
-
-  friend class ::zomlang::compiler::query::QueryDatabase;
-};
-
-class FinalSealPreparationResult final {
-public:
-  FinalSealPreparationResult(FinalSealPreparationResult&&) noexcept = default;
-  FinalSealPreparationResult& operator=(FinalSealPreparationResult&&) noexcept = default;
-  ZC_DISALLOW_COPY(FinalSealPreparationResult);
-
-  ZC_NODISCARD static FinalSealPreparationResult prepared(FinalSealPreparation&& preparation) {
-    return FinalSealPreparationResult(zc::mv(preparation));
-  }
-  ZC_NODISCARD static FinalSealPreparationResult rejected(InputTransactionFailure failure) {
-    return FinalSealPreparationResult(failure);
-  }
-  ZC_NODISCARD bool isPrepared() const noexcept {
-    return storageField.template is<FinalSealPreparation>();
-  }
-  ZC_NODISCARD FinalSealPreparation takePreparation() && {
-    ZC_IREQUIRE(isPrepared(), "rejected final seal preparation has no preparation");
-    return zc::mv(storageField).template get<FinalSealPreparation>();
-  }
-  ZC_NODISCARD InputTransactionFailure failure() const {
-    ZC_IREQUIRE(!isPrepared(), "prepared final seal has no failure");
-    return storageField.template get<InputTransactionFailure>();
-  }
-
-private:
-  template <typename Alternative>
-  explicit FinalSealPreparationResult(Alternative&& alternative)
-      : storageField(zc::fwd<Alternative>(alternative)) {}
-
-  zc::OneOf<FinalSealPreparation, InputTransactionFailure> storageField;
-};
-
-/// \brief Private proof that final-context authority was independently verified.
-class VerifiedFinalSealAuthority final {
-public:
-  VerifiedFinalSealAuthority(VerifiedFinalSealAuthority&&) noexcept = default;
-  VerifiedFinalSealAuthority& operator=(VerifiedFinalSealAuthority&&) noexcept = default;
-  ZC_DISALLOW_COPY(VerifiedFinalSealAuthority);
-
-private:
-  VerifiedFinalSealAuthority(QueryDatabaseIdentity&& database, DatabaseRevision revision,
-                             CanonicalQueryKey&& contextKey, FinalSnapshotClosureKind closureKind,
-                             zc::Array<uint8_t>&& finalWitness) noexcept
-      : databaseField(zc::mv(database)),
-        revisionField(revision),
-        contextKeyField(zc::mv(contextKey)),
-        closureKindField(closureKind),
-        finalWitnessField(zc::mv(finalWitness)) {}
-
-  QueryDatabaseIdentity databaseField;
-  DatabaseRevision revisionField;
-  CanonicalQueryKey contextKeyField;
-  FinalSnapshotClosureKind closureKindField;
-  zc::Array<uint8_t> finalWitnessField;
-
-  friend class ::zomlang::compiler::query::QueryDatabase;
-};
-
-}  // namespace _query_detail
-
 /// \brief Session-owned typed query registry, input root, memo graph, and flight authority.
 class QueryDatabase final {
 public:
   using ErasedKeyValidator = bool (*)(zc::ArrayPtr<const uint8_t>);
-  using ErasedProvider =
-      zc::Function<QueryRequestResult(QueryContext&, zc::ArrayPtr<const uint8_t>)>;
-  using ErasedVerifier =
-      zc::Function<bool(QueryContext&, zc::ArrayPtr<const uint8_t>, const QueryValue&)>;
-  using ErasedCapabilityEvaluator =
-      zc::Function<QueryRequestResult(QueryContext&, zc::ArrayPtr<const uint8_t>)>;
+  using ErasedProvider = QueryRequestResult (*)(QueryContext&, zc::ArrayPtr<const uint8_t>);
+  using ErasedVerifier = bool (*)(QueryContext&, zc::ArrayPtr<const uint8_t>, const QueryValue&);
+  using ErasedCapabilityEvaluator = QueryRequestResult (*)(QueryContext&,
+                                                           zc::ArrayPtr<const uint8_t>);
 
   /// \brief Constructs a query database that borrows the session scheduler.
   ///
@@ -915,24 +833,16 @@ private:
                     ErasedKeyValidator&& keyValidator, zc::Maybe<ErasedProvider>&& provider,
                     zc::Maybe<ErasedVerifier>&& verifier,
                     zc::Maybe<ErasedCapabilityEvaluator>&& capabilityEvaluator);
-  ZC_NODISCARD _query_detail::FinalSealPreparationResult prepareFinalSeal(
-      const QuerySnapshot& snapshot, zc::StringPtr domain, zc::Array<uint8_t>&& keyBytes);
+  ZC_NODISCARD zc::Maybe<InputTransactionFailure> checkSealAuthority(const QuerySnapshot& snapshot,
+                                                                     zc::StringPtr domain) const;
   ZC_NODISCARD zc::Maybe<InputTransactionFailure> publishFinalSeal(
-      _query_detail::FinalSealPreparation&& preparation,
-      _query_detail::VerifiedFinalSealAuthority&& authority,
-      zc::ArrayPtr<const uint8_t> suppliedWitness);
-  ZC_NODISCARD InputTransactionFailure
-  rejectFinalSeal(_query_detail::FinalSealPreparation&& preparation);
+      const QuerySnapshot& snapshot, zc::StringPtr domain, zc::Array<uint8_t>&& keyBytes,
+      FinalSnapshotClosureKind closureKind, zc::ArrayPtr<const uint8_t> witness);
   ZC_NODISCARD zc::Maybe<QueryRuntimeFailure> validateSnapshotAdmission(
       QuerySnapshot& snapshot, const QueryDatabaseIdentity& sealDatabase,
       DatabaseRevision sealRevision, zc::StringPtr descriptorDomain,
       zc::Array<uint8_t>&& contextKeyBytes, FinalSnapshotClosureKind closureKind,
       zc::ArrayPtr<const uint8_t> finalWitness);
-  void armFinalSealPhaseTwoGateForTest();
-  void waitForFinalSealPhaseTwoGateForTest();
-  void releaseFinalSealPhaseTwoGateForTest();
-  void pauseAtFinalSealPhaseTwoGate();
-
   zc::Own<Impl> impl;
 
   friend class QueryContext;
@@ -958,17 +868,23 @@ private:
 
   ZC_NODISCARD static QueryRequestResult capabilityPublished(
       zc::Arc<RevisionLocalCapabilityMemoBase>&& memo) {
-    return QueryRequestResult(zc::mv(memo));
+    const auto revision = memoRevision(*memo.get());
+    QueryRequestResult result(zc::mv(memo));
+    result.capabilityObservationField = revision;
+    return result;
   }
 
-  ZC_NODISCARD static QueryRequestResult capabilityRejected(CapabilityFailureEnvelope&& rejection) {
+  ZC_NODISCARD static QueryRequestResult capabilityRejected(
+      zc::Arc<const CapabilityFailureEnvelope>&& rejection) {
     return QueryRequestResult(zc::mv(rejection));
   }
 
-  ZC_NODISCARD static CapabilityFailureEnvelope verifiedCapabilityRejection(
-      zc::StringPtr descriptorDomain, CapabilityFailureKind kind,
-      zc::Array<uint8_t>&& canonicalPayload) {
-    return CapabilityFailureEnvelope(zc::str(descriptorDomain), kind, zc::mv(canonicalPayload));
+  template <typename Payload>
+  ZC_NODISCARD static QueryRequestResult verifiedCapabilityRejection(QueryKindId descriptor,
+                                                                     CapabilityFailureKind kind,
+                                                                     Payload&& payload) {
+    return capabilityRejected(
+        zc::arc<CapabilityFailurePayload<Payload>>(descriptor, kind, zc::mv(payload)));
   }
 
   ZC_NODISCARD static QueryRequestResult runtimeRejected(QueryRuntimeFailure failure) {
@@ -984,7 +900,7 @@ private:
   }
 
   ZC_NODISCARD static bool isCapabilityRejected(const QueryRequestResult& result) {
-    return result.storageField.template is<CapabilityFailureEnvelope>();
+    return result.storageField.template is<zc::Arc<const CapabilityFailureEnvelope>>();
   }
 
   ZC_NODISCARD static bool isRuntimeRejected(const QueryRequestResult& result) {
@@ -1010,23 +926,28 @@ private:
     return zc::mv(result.storageField).template get<zc::Arc<RevisionLocalCapabilityMemoBase>>();
   }
 
-  ZC_NODISCARD static const CapabilityFailureEnvelope& capabilityRejection(
+  ZC_NODISCARD static const zc::Arc<const CapabilityFailureEnvelope>& capabilityRejection(
       const QueryRequestResult& result) {
-    return result.storageField.template get<CapabilityFailureEnvelope>();
+    return result.storageField.template get<zc::Arc<const CapabilityFailureEnvelope>>();
   }
 
   ZC_NODISCARD static QueryRuntimeFailure runtimeFailure(const QueryRequestResult& result) {
     return result.storageField.template get<QueryRuntimeFailure>();
   }
 
+  static void observeCapabilityAt(QueryRequestResult& result, DatabaseRevision revision) {
+    if (isCapabilityPublished(result)) { result.capabilityObservationField = revision; }
+  }
+
   ZC_NODISCARD static QueryRequestResult retain(const QueryRequestResult& result) {
     if (isSemantic(result)) { return semantic(semanticValue(result).clone()); }
-    if (isCapabilityPublished(result)) { return capabilityPublished(retainCapabilityMemo(result)); }
+    if (isCapabilityPublished(result)) {
+      auto retained = capabilityPublished(retainCapabilityMemo(result));
+      retained.capabilityObservationField = result.capabilityObservationField;
+      return retained;
+    }
     if (isCapabilityRejected(result)) {
-      const auto& rejection = capabilityRejection(result);
-      auto decoded = rejection.decodeCanonical();
-      ZC_IREQUIRE(decoded != zc::none, "verified capability rejection lost canonical framing");
-      return capabilityRejected(zc::mv(ZC_REQUIRE_NONNULL(decoded)));
+      return capabilityRejected(capabilityRejection(result).addRef());
     }
     return runtimeRejected(runtimeFailure(result));
   }
@@ -1051,9 +972,9 @@ private:
     return memo.arena().revision();
   }
 
-  ZC_NODISCARD static zc::ArrayPtr<const uint8_t> memoStableWitness(
-      const RevisionLocalCapabilityMemoBase& memo) {
-    return memo.stableWitness();
+  ZC_NODISCARD static uint64_t memoPublicationFingerprint(
+      const RevisionLocalCapabilityMemoBase& memo) noexcept {
+    return memo.revision().value();
   }
 
   static void retainCapabilityDependency(
@@ -1106,8 +1027,8 @@ class CapabilityMemoBuilder final : public CapabilityMemoBuilderBase {
 public:
   using Capability = typename Descriptor::Capability;
 
-  CapabilityMemoBuilder(zc::Own<Capability>&& candidate, zc::Array<uint8_t>&& stableWitness)
-      : candidateField(zc::mv(candidate)), stableWitnessField(zc::mv(stableWitness)) {}
+  explicit CapabilityMemoBuilder(zc::Own<Capability>&& candidate)
+      : candidateField(zc::mv(candidate)) {}
 
   zc::Arc<RevisionLocalCapabilityMemoBase> publish(
       QueryDatabaseIdentity&& database, CanonicalQueryKey&& key, DatabaseRevision revision,
@@ -1115,12 +1036,11 @@ public:
       zc::Vector<zc::Arc<RevisionLocalCapabilityMemoBase>>&& retainedDependencies) override {
     return zc::arc<RevisionLocalCapabilityMemo<Capability>>(
         zc::mv(database), zc::mv(key), revision, zc::mv(arena), zc::mv(retainedDependencies),
-        zc::mv(stableWitnessField), zc::mv(candidateField));
+        zc::mv(candidateField));
   }
 
 private:
   zc::Own<Capability> candidateField;
-  zc::Array<uint8_t> stableWitnessField;
 };
 
 template <typename Spec>
@@ -1187,15 +1107,6 @@ TypedQueryResult<typename Spec::Value> decodeValueForVerifier(const QueryValue& 
   return TypedQueryResult<Value>::runtimeFailure(QueryRuntimeFailure::InvariantViolation);
 }
 
-inline bool canonicalBytesEqual(zc::ArrayPtr<const uint8_t> left,
-                                zc::ArrayPtr<const uint8_t> right) {
-  if (left.size() != right.size()) { return false; }
-  for (size_t index = 0; index < left.size(); ++index) {
-    if (left[index] != right[index]) { return false; }
-  }
-  return true;
-}
-
 }  // namespace _query_detail
 
 template <typename Spec>
@@ -1226,45 +1137,31 @@ private:
       const auto& memo = _query_detail::QueryRequestResultAccess::capabilityMemo(result);
       if (_query_detail::QueryRequestResultAccess::memoKey(memo).kind() != descriptorKind ||
           _query_detail::QueryRequestResultAccess::memoDatabase(memo) != database ||
-          _query_detail::QueryRequestResultAccess::memoRevision(memo) != revision) {
+          result.capabilityObservationField != revision) {
         return Result::runtimeRejected(QueryRuntimeFailure::InvariantViolation);
       }
       auto erased = _query_detail::QueryRequestResultAccess::takeCapabilityMemo(zc::mv(result));
       auto typed = erased.template downcast<RevisionLocalCapabilityMemo<Capability>>();
-      return Result::published(Lease(zc::mv(typed)));
+      return Result::published(Lease(zc::mv(typed), revision));
     }
     if (!_query_detail::QueryRequestResultAccess::isCapabilityRejected(result)) {
       return Result::runtimeRejected(QueryRuntimeFailure::InvariantViolation);
     }
-    const auto& encodedRejection =
-        _query_detail::QueryRequestResultAccess::capabilityRejection(result);
-    auto decodedRejection = encodedRejection.decodeCanonical();
-    if (decodedRejection == zc::none) {
+    const auto& rejection = _query_detail::QueryRequestResultAccess::capabilityRejection(result);
+    if (rejection->descriptor() != descriptorKind) {
       return Result::runtimeRejected(QueryRuntimeFailure::InvariantViolation);
     }
-    auto rejection = zc::mv(ZC_REQUIRE_NONNULL(decodedRejection));
-    if (rejection.descriptorDomain() != Spec::descriptor.domain) {
-      return Result::runtimeRejected(QueryRuntimeFailure::InvariantViolation);
-    }
-    switch (rejection.kind()) {
+    switch (rejection->kind()) {
       case CapabilityFailureKind::SourceRejected:
         if constexpr (_query_detail::CapabilityFailureListShape<FailureAlternatives>::sourceCount ==
                       1) {
           using Diagnostic =
               typename _query_detail::CapabilityFailurePayloads<FailureAlternatives>::Source;
-          using Alternative = SourceRejection<Diagnostic>;
-          auto decoded =
-              CapabilityFailureContract<Spec, Alternative>::decode(rejection.canonicalPayload());
-          if (decoded == zc::none) {
-            return Result::runtimeRejected(QueryRuntimeFailure::InvariantViolation);
-          }
-          auto canonical =
-              CapabilityFailureContract<Spec, Alternative>::encode(ZC_REQUIRE_NONNULL(decoded));
-          if (!_query_detail::canonicalBytesEqual(canonical.asPtr(),
-                                                  rejection.canonicalPayload())) {
-            return Result::runtimeRejected(QueryRuntimeFailure::InvariantViolation);
-          }
-          return Result::template sourceRejected<Diagnostic>(zc::mv(ZC_REQUIRE_NONNULL(decoded)));
+          using Sequence = _query_detail::SourceFailureSequence<Spec, Diagnostic>;
+          auto retained = rejection.addRef();
+          return Result::template sourceRejected<Diagnostic>(
+              retained
+                  .template downcast<const _query_detail::CapabilityFailurePayload<Sequence>>());
         }
         break;
       case CapabilityFailureKind::KeyRejected:
@@ -1272,19 +1169,10 @@ private:
                       1) {
           using KeyFailure =
               typename _query_detail::CapabilityFailurePayloads<FailureAlternatives>::Key;
-          using Alternative = KeyRejection<KeyFailure>;
-          auto decoded =
-              CapabilityFailureContract<Spec, Alternative>::decode(rejection.canonicalPayload());
-          if (decoded == zc::none) {
-            return Result::runtimeRejected(QueryRuntimeFailure::InvariantViolation);
-          }
-          auto canonical =
-              CapabilityFailureContract<Spec, Alternative>::encode(ZC_REQUIRE_NONNULL(decoded));
-          if (!_query_detail::canonicalBytesEqual(canonical.asPtr(),
-                                                  rejection.canonicalPayload())) {
-            return Result::runtimeRejected(QueryRuntimeFailure::InvariantViolation);
-          }
-          return Result::template keyRejected<KeyFailure>(zc::mv(ZC_REQUIRE_NONNULL(decoded)));
+          auto retained = rejection.addRef();
+          return Result::template keyRejected<KeyFailure>(
+              retained
+                  .template downcast<const _query_detail::CapabilityFailurePayload<KeyFailure>>());
         }
         break;
     }
@@ -1410,11 +1298,10 @@ FinalSealResult<typename CompleteContextInput::Key, FinalWitness> QueryDatabase:
     const QuerySnapshot& finalSnapshot, const typename CompleteContextInput::Key& contextRoots,
     const FinalWitness& finalWitness) {
   using Result = FinalSealResult<typename CompleteContextInput::Key, FinalWitness>;
-  auto preparation = prepareFinalSeal(finalSnapshot, CompleteContextInput::descriptor.domain,
-                                      CompleteContextInput::encodeKey(contextRoots));
-  if (!preparation.isPrepared()) { return Result::rejected(preparation.failure()); }
+  ZC_IF_SOME(failure, checkSealAuthority(finalSnapshot, CompleteContextInput::descriptor.domain)) {
+    return Result::rejected(failure);
+  }
 
-  pauseAtFinalSealPhaseTwoGate();
   auto authority = finalSnapshot.get<CompleteContextInput>(contextRoots);
   auto authorityCheck = FinalAuthorityCheck::Rejected;
   if (!authority.isRuntimeFailure() && authority.kind() == QueryValueKind::Value) {
@@ -1422,25 +1309,22 @@ FinalSealResult<typename CompleteContextInput::Key, FinalWitness> QueryDatabase:
                                                                 authority.value(), finalWitness);
   }
 
-  auto prepared = zc::mv(preparation).takePreparation();
   if (authorityCheck == FinalAuthorityCheck::Rejected) {
-    return Result::rejected(rejectFinalSeal(zc::mv(prepared)));
+    return Result::rejected(InputTransactionFailure::InvalidFinalSealAuthority);
   }
   const auto closureKind = authorityCheck == FinalAuthorityCheck::VerifiedSuccess
                                ? FinalSnapshotClosureKind::Success
                                : FinalSnapshotClosureKind::Failure;
 
-  _query_detail::VerifiedFinalSealAuthority verified(
-      prepared.databaseField.retain(), prepared.revisionField, prepared.contextKeyField.clone(),
-      closureKind, zc::heapArray<uint8_t>(finalWitness.bytes()));
-  ZC_IF_SOME(failure, publishFinalSeal(zc::mv(prepared), zc::mv(verified), finalWitness.bytes())) {
+  auto keyBytes = CompleteContextInput::encodeKey(contextRoots);
+  auto retainedRoots = CompleteContextInput::decodeKey(keyBytes.asPtr());
+  ZC_IREQUIRE(retainedRoots != zc::none,
+              "verified complete-context key did not survive canonical round trip");
+  ZC_IF_SOME(failure, publishFinalSeal(finalSnapshot, CompleteContextInput::descriptor.domain,
+                                       zc::mv(keyBytes), closureKind, finalWitness.bytes())) {
     return Result::rejected(failure);
   }
 
-  auto retainedRoots =
-      CompleteContextInput::decodeKey(CompleteContextInput::encodeKey(contextRoots));
-  ZC_IREQUIRE(retainedRoots != zc::none,
-              "verified complete-context key did not survive canonical round trip");
   return Result::sealed(FinalSnapshotSeal<typename CompleteContextInput::Key, FinalWitness>(
       finalSnapshot.databaseIdentity().retain(), finalSnapshot.revision(),
       zc::mv(ZC_REQUIRE_NONNULL(retainedRoots)), closureKind, finalWitness));
@@ -1649,11 +1533,9 @@ DescriptorRegistrationResult QueryDatabase::registerDescriptor() {
               return _query_detail::QueryRequestResultAccess::runtimeRejected(
                   QueryRuntimeFailure::VerifierRejected);
             }
-            auto payload =
-                CapabilityFailureContract<Spec, Alternative>::encode(candidate.diagnostics());
-            auto envelope = _query_detail::QueryRequestResultAccess::verifiedCapabilityRejection(
-                Spec::descriptor.domain, CapabilityFailureKind::SourceRejected, zc::mv(payload));
-            return _query_detail::QueryRequestResultAccess::capabilityRejected(zc::mv(envelope));
+            return _query_detail::QueryRequestResultAccess::verifiedCapabilityRejection(
+                QueryKindId(Binding::ordinal), CapabilityFailureKind::SourceRejected,
+                zc::mv(candidate).takeDiagnostics());
           }
         }
         if constexpr (_query_detail::CapabilityFailureListShape<FailureAlternatives>::keyCount ==
@@ -1678,30 +1560,24 @@ DescriptorRegistrationResult QueryDatabase::registerDescriptor() {
               return _query_detail::QueryRequestResultAccess::runtimeRejected(
                   QueryRuntimeFailure::VerifierRejected);
             }
-            auto payload =
-                CapabilityFailureContract<Spec, Alternative>::encode(candidate.keyFailure());
-            auto envelope = _query_detail::QueryRequestResultAccess::verifiedCapabilityRejection(
-                Spec::descriptor.domain, CapabilityFailureKind::KeyRejected, zc::mv(payload));
-            return _query_detail::QueryRequestResultAccess::capabilityRejected(zc::mv(envelope));
+            return _query_detail::QueryRequestResultAccess::verifiedCapabilityRejection(
+                QueryKindId(Binding::ordinal), CapabilityFailureKind::KeyRejected,
+                zc::mv(candidate).takeKeyFailure());
           }
         }
         if (!candidate.isCandidate()) {
           return _query_detail::QueryRequestResultAccess::runtimeRejected(
               QueryRuntimeFailure::InvariantViolation);
         }
-        auto verifiedWitness =
-            Spec::verify(capabilityContext, ZC_REQUIRE_NONNULL(key), candidate.candidate());
-        if (verifiedWitness == zc::none ||
-            ZC_REQUIRE_NONNULL(verifiedWitness).asPtr() != candidate.stableWitness()) {
+        if (!Spec::verify(capabilityContext, ZC_REQUIRE_NONNULL(key), candidate.candidate())) {
           return _query_detail::QueryRequestResultAccess::runtimeRejected(
               QueryRuntimeFailure::VerifierRejected);
         }
         ZC_IF_SOME(failure, context.capabilityPublicationFailure()) {
           return _query_detail::QueryRequestResultAccess::runtimeRejected(failure);
         }
-        auto stableWitness = zc::heapArray<uint8_t>(candidate.stableWitness());
-        auto builder = zc::heap<_query_detail::CapabilityMemoBuilder<Spec>>(
-            zc::mv(candidate).takeCandidate(), zc::mv(stableWitness));
+        auto builder =
+            zc::heap<_query_detail::CapabilityMemoBuilder<Spec>>(zc::mv(candidate).takeCandidate());
         return context.publishCapability(zc::mv(builder));
       });
     }

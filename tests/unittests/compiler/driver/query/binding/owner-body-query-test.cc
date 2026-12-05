@@ -5,8 +5,8 @@
 
 #include "compiler/driver/query/binding/owner-body-query.h"
 
-#include "zc/ztest/test.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
+#include "zc/ztest/test.h"
 
 namespace zomlang::compiler::driver::incremental_binding_query {
 namespace {
@@ -97,14 +97,12 @@ ZC_TEST("OwnerBodyQueryTest.ValuesAndWitnessesRejectTrailingBytes") {
   auto bodyProvenance = require(binder::OwnerBodyProvenance::from(
       binder::StableBodyOwnerKey::module(tests::test_identity_detail::module()),
       zc::mv(provenance)));
-  auto witness =
-      query::CapabilityCandidateContract<OwnerBodyProvenanceQuery>::encode(bodyProvenance);
-  auto decodedProvenance =
-      query::CapabilityCandidateContract<OwnerBodyProvenanceQuery>::decode(witness.bytes());
+  auto provenanceBytes = bodyProvenance.encodeCanonical();
+  auto decodedProvenance = binder::OwnerBodyProvenance::decodeCanonical(provenanceBytes.asPtr());
   ZC_REQUIRE(decodedProvenance != zc::none);
-  ZC_EXPECT(*ZC_REQUIRE_NONNULL(decodedProvenance) == bodyProvenance);
-  ZC_EXPECT(query::CapabilityCandidateContract<OwnerBodyProvenanceQuery>::decode(
-                withTrailingByte(witness.bytes()).asPtr()) == zc::none);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(decodedProvenance) == bodyProvenance);
+  ZC_EXPECT(binder::OwnerBodyProvenance::decodeCanonical(
+                withTrailingByte(provenanceBytes.asPtr()).asPtr()) == zc::none);
 }
 
 ZC_TEST("OwnerBodyQueryTest.KeyFailureCodecPreservesBodyOwner") {

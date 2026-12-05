@@ -12,7 +12,7 @@ add_ztest_unit_test("materialized-module-skeleton-test" "graph/materialized-modu
 add_ztest_unit_test("owner-body-syntax-traversal-test" "surface/owner-body-query-test.cc" LIBRARIES binder)
 add_ztest_unit_test("stable-binding-facts-test" "stable/stable-binding-facts-test.cc" LIBRARIES binder)
 set_tests_properties(stable-binding-facts-test PROPERTIES TIMEOUT 180)
-add_ztest_unit_test("stable-binding-query-test" "stable/stable-binding-query-test.cc" LIBRARIES driver_module_graph)
+add_ztest_unit_test("stable-binding-query-test" "stable/stable-binding-query-test.cc" LIBRARIES binder)
 add_ztest_unit_test("stable-binding-diagnostic-fact-test" "stable/stable-binding-diagnostic-fact-test.cc" LIBRARIES binder)
 add_ztest_unit_test("stable-definition-header-producer-test" "stable/definition/header-producer-test.cc" LIBRARIES binder)
 add_ztest_unit_test("stable-header-verifier-test" "stable/header/verifier-test.cc" LIBRARIES binder)

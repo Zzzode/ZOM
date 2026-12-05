@@ -164,6 +164,36 @@ zc::Maybe<zc::String> SourceOriginKey::logicalFileName() const {
   return zc::str(segments.back().text());
 }
 
+bool SourceOriginKey::operator==(const SourceOriginKey& other) const noexcept {
+  if (kind() != other.kind()) { return false; }
+  switch (kind()) {
+    case SourceOriginKind::LocalFile:
+      return value.get<LocalFileSourceOrigin>().canonicalPath ==
+             other.value.get<LocalFileSourceOrigin>().canonicalPath;
+    case SourceOriginKind::RegistryFile: {
+      const auto& left = value.get<RegistryFileSourceOrigin>();
+      const auto& right = other.value.get<RegistryFileSourceOrigin>();
+      return left.package == right.package && left.path == right.path;
+    }
+    case SourceOriginKind::VcsFile: {
+      const auto& left = value.get<VcsFileSourceOrigin>();
+      const auto& right = other.value.get<VcsFileSourceOrigin>();
+      return left.package == right.package && left.path == right.path;
+    }
+    case SourceOriginKind::GeneratedFile: {
+      const auto& left = value.get<GeneratedFileSourceOrigin>();
+      const auto& right = other.value.get<GeneratedFileSourceOrigin>();
+      return left.producer == right.producer && left.logicalPath == right.logicalPath;
+    }
+    case SourceOriginKind::CoreFile: {
+      const auto& left = value.get<CoreFileSourceOrigin>();
+      const auto& right = other.value.get<CoreFileSourceOrigin>();
+      return left.toolchain == right.toolchain && left.path == right.path;
+    }
+  }
+  ZC_UNREACHABLE
+}
+
 void SourceOriginKey::encode(CanonicalEncoder& encoder) const {
   encoder.encodeUint8(static_cast<uint8_t>(kind()));
   ZC_SWITCH_ONEOF(value) {
@@ -218,15 +248,9 @@ zc::Maybe<zc::String> SourceFileKey::logicalFileName() const {
   return originValue.logicalFileName();
 }
 
-bool SourceFileKey::sameAs(const SourceFileKey& other) const {
-  auto left = encode();
-  auto right = other.encode();
-  return left.asPtr() == right.asPtr();
-}
+bool SourceFileKey::sameAs(const SourceFileKey& other) const { return *this == other; }
 
-bool SourceFileKey::belongsTo(const CrateKey& crate) const {
-  return crateValue.encodedBytes() == crate.encodedBytes();
-}
+bool SourceFileKey::belongsTo(const CrateKey& crate) const { return crateValue == crate; }
 
 void SourceFileKey::encode(CanonicalEncoder& encoder) const {
   crateValue.encode(encoder);
@@ -305,22 +329,21 @@ const CrateKey& ModuleKey::crate() const noexcept { return crateValue; }
 
 zc::ArrayPtr<const ModulePathSegment> ModuleKey::path() const noexcept { return pathValue.asPtr(); }
 
+bool ModuleKey::operator==(const ModuleKey& other) const noexcept {
+  return crate() == other.crate() && path() == other.path();
+}
+
 void ModuleKey::encode(CanonicalEncoder& encoder) const {
   crateValue.encode(encoder);
   encoder.encodeSequenceSize(pathValue.size());
   for (const auto& segment : pathValue) { segment.encode(encoder); }
 }
 
-zc::ArrayPtr<const uint8_t> ModuleKey::encodedBytes() const {
-  if (encodedBytesCache == zc::none) {
-    noteCanonicalEncodeMiss();
-    CanonicalEncoder encoder;
-    encode(encoder);
-    encodedBytesCache = encoder.finish();
-  }
-  return ZC_ASSERT_NONNULL(encodedBytesCache).asPtr();
+zc::Array<uint8_t> ModuleKey::encode() const {
+  noteCanonicalEncodeMiss();
+  CanonicalEncoder encoder;
+  encode(encoder);
+  return encoder.finish();
 }
-
-zc::Array<uint8_t> ModuleKey::encode() const { return zc::heapArray(encodedBytes()); }
 
 }  // namespace zomlang::compiler::identity

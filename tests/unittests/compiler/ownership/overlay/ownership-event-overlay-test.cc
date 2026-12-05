@@ -22,6 +22,7 @@
 #include "compiler/type/semantic-type-data.h"
 #include "compiler/type/semantic-type-store.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
+#include "tests/unittests/compiler/ownership/local-borrow-fixture.h"
 #include "tests/unittests/compiler/ownership/ownership-facts-differential-oracle.h"
 #include "zc/core/time.h"
 #include "zc/ztest/test.h"
@@ -284,68 +285,6 @@ private:
   driver::CompilerSession session;
 };
 
-/// Fixture that runs the session pipeline for a source the borrow checker
-/// rejects at the borrow-source stage (a returned function-local borrow,
-/// ZOM4061). checkSources() fails, so the committed ownership facts are
-/// unavailable; the Built MIR, event overlay, and borrow-evidence repository
-/// staged just before the rejection are exposed for fact reconstruction.
-class RejectedBorrowPipelineFixture final {
-public:
-  explicit RejectedBorrowPipelineFixture(zc::StringPtr sourceText)
-      : session(contextFactory, languageOptions, compilerOptions) {
-    auto registry = targetRegistry();
-    auto input = driver::VerifiedPackageSessionInput::from(
-        compilationRequest(registry), verifiedTargetSelection(registry),
-        verifiedTargetSelection(registry),
-        resolution(session.getPackageResolutionMemoryResource(), sourceText),
-        resolvedSnapshots(sourceText));
-    ZC_REQUIRE(input != zc::none);
-    ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
-    driver::core_library_test::installCoreSources(session);
-    const auto roots = session.getFinalizedCompilationRoots();
-    ZC_REQUIRE(roots.size() == 1);
-    ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
-    ZC_REQUIRE(session.parseSources());
-    ZC_REQUIRE(session.bindSources());
-    ZC_REQUIRE(!session.checkSources());
-    ZC_REQUIRE(session.hasDiagnosticErrors());
-    ZC_REQUIRE(session.firstStagedBorrowSourceRejectionForTesting() != zc::none);
-  }
-
-  const mir::VerifiedBuiltMir& builtMir() const {
-    ZC_IF_SOME(staged, session.firstStagedBorrowSourceRejectionForTesting()) {
-      return staged.builtMir;
-    }
-    ZC_UNREACHABLE
-  }
-
-  const VerifiedOwnershipEventOverlay& overlay() const {
-    ZC_IF_SOME(staged, session.firstStagedBorrowSourceRejectionForTesting()) {
-      return staged.eventOverlay;
-    }
-    ZC_UNREACHABLE
-  }
-
-  driver::borrow_evidence::VerifiedBorrowEvidence cloneBorrowEvidence() const {
-    ZC_IF_SOME(staged, session.firstStagedBorrowSourceRejectionForTesting()) {
-      const auto evidence =
-          staged.borrowEvidence.capability().lookup(builtMir().borrowEvidenceLease());
-      ZC_REQUIRE(evidence.isResolved());
-      return evidence.evidence().clone();
-    }
-    ZC_UNREACHABLE
-  }
-
-  driver::CompilerSession& compilerSession() noexcept { return session; }
-  const driver::CompilerSession& compilerSession() const noexcept { return session; }
-
-private:
-  basic::LangOptions languageOptions;
-  basic::CompilerOptions compilerOptions;
-  identity::SemanticContextFactory contextFactory;
-  driver::CompilerSession session;
-};
-
 ir::IrOperationResult<EventOverlayCandidate> buildOverlay(const OwnershipPipelineFixture& fixture) {
   return EventOverlayBuilder::build(fixture.overlayInput());
 }
@@ -426,10 +365,7 @@ ir::IrOperationResult<facts::VerifiedOwnershipInputs> verifyOwnershipInputs(
 }
 
 /// Fact families rebuilt from a rejected-borrow fixture's staged Built MIR and
-/// event overlay. The borrow checker rejects the only sources that produce a
-/// function-local loan, so these families cannot be read from committed session
-/// facts and are reconstructed here from the same builders the production
-/// pipeline runs.
+/// event overlay. Build each fact family using the production builders.
 struct RejectedBorrowInventory final {
   facts::VerifiedMovePaths movePaths;
   facts::VerifiedFlow flow;
@@ -441,7 +377,7 @@ struct RejectedBorrowInventory final {
   facts::VerifiedOwnershipResourceFacts resources;
 };
 
-RejectedBorrowInventory buildRejectedBorrowInventory(const RejectedBorrowPipelineFixture& fixture) {
+RejectedBorrowInventory buildRejectedBorrowInventory(const test::LocalBorrowFixture& fixture) {
   const auto& builtMir = fixture.builtMir();
   const auto& overlay = fixture.overlay();
 
@@ -1751,8 +1687,7 @@ ZC_TEST("Move-path dereference and deep field chains separate sibling fields at 
 }
 
 ZC_TEST("Local borrow reference definitions derive a StorageLive origin") {
-  RejectedBorrowPipelineFixture fixture(
-      "fn borrow_local() -> &i32 { let value: i32 = 0; return &value; }"_zc);
+  test::LocalBorrowFixture fixture;
   const auto inventory = buildRejectedBorrowInventory(fixture);
 
   ZC_REQUIRE(inventory.references.definitions().size() == 1);
@@ -1773,8 +1708,7 @@ ZC_TEST("Local borrow reference definitions derive a StorageLive origin") {
 }
 
 ZC_TEST("Local borrow loan facts record a shared borrow kind") {
-  RejectedBorrowPipelineFixture fixture(
-      "fn borrow_local() -> &i32 { let value: i32 = 0; return &value; }"_zc);
+  test::LocalBorrowFixture fixture;
   const auto inventory = buildRejectedBorrowInventory(fixture);
 
   ZC_REQUIRE(inventory.loans.loans().size() == 1);
@@ -1785,8 +1719,7 @@ ZC_TEST("Local borrow loan facts record a shared borrow kind") {
 }
 
 ZC_TEST("Mutable local borrow reference definitions derive a StorageLive origin") {
-  RejectedBorrowPipelineFixture fixture(
-      "fn borrow_local_mut() -> &mut i32 { mut value: i32 = 0; return &mut value; }"_zc);
+  test::LocalBorrowFixture fixture(mir::MirBorrowKind::Mutable);
   const auto inventory = buildRejectedBorrowInventory(fixture);
 
   ZC_REQUIRE(inventory.loans.loans().size() == 1);
@@ -3845,11 +3778,8 @@ void expectOracleMatchesInventory(const OwnershipPipelineFixture& fixture) {
   }
 }
 
-/// Differential oracle check for a source the borrow checker rejects: the
-/// oracle is compared against fact families rebuilt from the staged Built MIR
-/// rather than committed session facts, exercising the identical comparisons as
-/// expectOracleMatchesInventory.
-void expectOracleMatchesRejectedInventory(const RejectedBorrowPipelineFixture& fixture) {
+/// Compare the differential oracle with fact families for an escaping local.
+void expectOracleMatchesRejectedInventory(const test::LocalBorrowFixture& fixture) {
   const auto& builtMir = fixture.builtMir();
   const auto& overlay = fixture.overlay();
   auto evidence = fixture.cloneBorrowEvidence();
@@ -3954,14 +3884,12 @@ ZC_TEST("Differential oracle matches production facts for a parameter reborrow")
 }
 
 ZC_TEST("Differential oracle matches production facts for a local borrow") {
-  RejectedBorrowPipelineFixture fixture(
-      "fn borrow_local() -> &i32 { let value: i32 = 0; return &value; }"_zc);
+  test::LocalBorrowFixture fixture;
   expectOracleMatchesRejectedInventory(fixture);
 }
 
 ZC_TEST("Differential oracle matches production facts for a mutable local borrow") {
-  RejectedBorrowPipelineFixture fixture(
-      "fn borrow_local_mut() -> &mut i32 { mut value: i32 = 0; return &mut value; }"_zc);
+  test::LocalBorrowFixture fixture(mir::MirBorrowKind::Mutable);
   expectOracleMatchesRejectedInventory(fixture);
 }
 

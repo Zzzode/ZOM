@@ -134,28 +134,28 @@ ZC_NODISCARD zc::Maybe<identity::Sha256Digest> computeCompleteCompilationContext
 ZC_NODISCARD zc::Maybe<binder::CanonicalInputPayloadDigest> computeCanonicalInputPayloadDigest(
     zc::StringPtr transactionDomain, zc::ArrayPtr<const uint8_t> payloadBytes);
 
-/// \brief Frozen witness installed by the complete structural-input transaction.
+/// \brief Snapshot witness installed by the complete structural-input transaction.
 struct ModuleStructureTransactionWitnessInput final {
   using Key = incremental_binding_query::CompilationRootSetQueryKey;
   using Value = binder::CanonicalInputPayloadDigest;
 
   static constexpr query::InputDescriptorMetadata descriptor{
       "ModuleStructureTransactionWitnessInput"_zcc,
-      "zom.query.module-structure-transaction-witness"_zcc, query::Durability::Frozen};
+      "zom.query.module-structure-transaction-witness"_zcc, query::Durability::Low};
   ZC_NODISCARD static zc::Array<uint8_t> encodeKey(const Key& key);
   ZC_NODISCARD static zc::Maybe<Key> decodeKey(zc::ArrayPtr<const uint8_t> bytes);
   ZC_NODISCARD static zc::Array<uint8_t> encodeValue(const Value& value);
   ZC_NODISCARD static zc::Maybe<Value> decodeValue(zc::ArrayPtr<const uint8_t> bytes);
 };
 
-/// \brief Frozen witness installed by the complete contextual-authority transaction.
+/// \brief Snapshot witness installed by the complete contextual-authority transaction.
 struct ContextualIdentityAuthorityTransactionWitnessInput final {
   using Key = incremental_binding_query::CompilationRootSetQueryKey;
   using Value = binder::CanonicalInputPayloadDigest;
 
   static constexpr query::InputDescriptorMetadata descriptor{
       "ContextualIdentityAuthorityTransactionWitnessInput"_zcc,
-      "zom.query.contextual-identity-authority-transaction-witness"_zcc, query::Durability::Frozen};
+      "zom.query.contextual-identity-authority-transaction-witness"_zcc, query::Durability::Low};
   ZC_NODISCARD static zc::Array<uint8_t> encodeKey(const Key& key);
   ZC_NODISCARD static zc::Maybe<Key> decodeKey(zc::ArrayPtr<const uint8_t> bytes);
   ZC_NODISCARD static zc::Array<uint8_t> encodeValue(const Value& value);
@@ -167,14 +167,14 @@ ZC_NODISCARD zc::Maybe<identity::Sha256Digest> computeFinalSnapshotWitness(
     const query::QuerySnapshot& snapshot,
     const incremental_binding_query::CompilationRootSetQueryKey& contextRoots);
 
-/// \brief Frozen complete-context input required by final snapshot admission.
+/// \brief Complete-context input required by final snapshot admission.
 struct CompleteCompilationContextAuthorityInput final {
   using Key = incremental_binding_query::CompilationRootSetQueryKey;
   using Value = CompleteCompilationContextAuthority;
 
   static constexpr query::InputDescriptorMetadata descriptor{
       "CompleteCompilationContextAuthorityInput"_zcc,
-      "zom.input.complete-compilation-context-authority"_zcc, query::Durability::Frozen};
+      "zom.input.complete-compilation-context-authority"_zcc, query::Durability::Low};
   ZC_NODISCARD static zc::Array<uint8_t> encodeKey(const Key& key);
   ZC_NODISCARD static zc::Maybe<Key> decodeKey(zc::ArrayPtr<const uint8_t> bytes);
   ZC_NODISCARD static zc::Array<uint8_t> encodeValue(const Value& value);

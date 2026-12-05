@@ -324,7 +324,7 @@ def validate_rows(
             or complete.name != COMPLETE_CONTEXT_NAME
             or complete.domain != COMPLETE_CONTEXT_DOMAIN
             or complete.owner != COMPLETE_CONTEXT_OWNER
-            or complete.first_policy != "Frozen"
+            or complete.first_policy != "Low"
         ):
             raise SchemaError(
                 f"{path}: complete-context row does not name the exact production authority"
@@ -338,10 +338,10 @@ def validate_rows(
                 or witness.descriptor_type != descriptor_type
                 or witness.name != name
                 or witness.domain != domain
-            or witness.first_policy != "Frozen"
-            or witness.second_policy is not None
-            or witness.third_policy is not None
-            or witness.owner != TRANSACTION_WITNESS_OWNER
+                or witness.first_policy != "Low"
+                or witness.second_policy is not None
+                or witness.third_policy is not None
+                or witness.owner != TRANSACTION_WITNESS_OWNER
             ):
                 raise SchemaError(
                     f"{path}: transaction-witness row {ordinal} is not exact"
@@ -563,6 +563,14 @@ def run_self_test() -> None:
     )
     fixtures = [
         (
+            "frozen complete-context authority",
+            production_text.replace(
+                f'"{COMPLETE_CONTEXT_DOMAIN}", Low,',
+                f'"{COMPLETE_CONTEXT_DOMAIN}", Frozen,',
+                1,
+            ),
+        ),
+        (
             "missing witness",
             production_text.replace(witness_lines[0] + "\n", ""),
         ),
@@ -602,10 +610,10 @@ def run_self_test() -> None:
             ),
         ),
         (
-            "mutable witness",
+            "frozen revision witness",
             production_text.replace(
                 witness_lines[0],
-                witness_lines[0].replace(", Frozen,", ", Low,"),
+                witness_lines[0].replace(", Low,", ", Frozen,"),
             ),
         ),
         (

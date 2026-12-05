@@ -20,8 +20,11 @@ set(CHECKER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/inference/inference-recovery-context.cc
 )
 
+add_library(checker_bound_module STATIC checker-bound-module-view.cc)
+target_link_libraries(checker_bound_module PUBLIC binder_materialization)
+
 add_library(checker STATIC "${CHECKER_SRC}")
 target_sources(checker PRIVATE ../driver/core/marker-authority.cc)
 target_link_libraries(
-  checker PUBLIC binder core_distribution driver_module_graph type
+  checker PUBLIC binder checker_bound_module core_distribution type
           PRIVATE surface_admission)

@@ -27,7 +27,7 @@ int compareBytes(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> r
 bool sameModule(const identity::ModuleKey& left, const identity::ModuleKey& right) {
   // Compare the keys' canonical bytes without materializing a fresh owning copy
   // per comparison: each key object encodes at most once.
-  return left.encodedBytes() == right.encodedBytes();
+  return left == right;
 }
 
 void sortDefinitions(zc::Vector<NamedDefinitionInventoryInput>& inputs) {

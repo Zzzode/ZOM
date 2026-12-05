@@ -127,6 +127,12 @@ const ToolchainUnitKey& CompilationUnitIdentity::toolchain() const {
   return value.get<ToolchainCompilationUnit>().toolchain;
 }
 
+bool CompilationUnitIdentity::operator==(const CompilationUnitIdentity& other) const noexcept {
+  if (kind() != other.kind()) { return false; }
+  return kind() == CompilationUnitKind::Toolchain ? toolchain() == other.toolchain()
+                                                  : userPackage() == other.userPackage();
+}
+
 void CompilationUnitIdentity::encode(CanonicalEncoder& encoder) const {
   encoder.encodeUint8(static_cast<uint8_t>(kind()));
   ZC_SWITCH_ONEOF(value) {

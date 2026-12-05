@@ -5,12 +5,138 @@
 
 #include "compiler/driver/package/canonical-package-compilation-request.h"
 
-#include "zc/core/debug.h"
-#include "zc/core/vector.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
+#include "zc/core/debug.h"
+#include "zc/core/vector.h"
 
 namespace zomlang::compiler::driver::package {
+
+namespace {
+
+bool digestIsZero(const identity::Sha256Digest& digest) {
+  for (const auto value : digest.bytes()) {
+    if (value != 0) { return false; }
+  }
+  return true;
+}
+
+zc::Array<uint8_t> rootSortKey(const VerifiedCompilationRoot& root) {
+  identity::CanonicalEncoder encoder;
+  const auto package = root.packageKey().encode();
+  encoder.encodeByteString(package);
+  encoder.encodeUint8(static_cast<uint8_t>(root.targetKind()));
+  encoder.encodeByteString(root.targetName().asBytes());
+  encoder.encodeUint32(root.editionYear());
+  encoder.encodeBool(root.requiresBuildScript());
+  root.sourcePath().encode(encoder);
+  return encoder.finish();
+}
+
+void sortRoots(zc::Vector<VerifiedCompilationRoot>& roots) {
+  for (size_t index = 1; index < roots.size(); ++index) {
+    auto current = zc::mv(roots[index]);
+    auto currentBytes = rootSortKey(current);
+    size_t insertion = index;
+    while (insertion != 0 && currentBytes.asPtr() < rootSortKey(roots[insertion - 1]).asPtr()) {
+      roots[insertion] = zc::mv(roots[insertion - 1]);
+      --insertion;
+    }
+    roots[insertion] = zc::mv(current);
+  }
+}
+
+}  // namespace
+
+VerifiedCompilationRoot::VerifiedCompilationRoot(
+    identity::PackageKey&& package, identity::CrateTargetKind targetKind,
+    identity::TargetName&& targetName, uint32_t editionYear, bool requiresBuildScript,
+    identity::CanonicalRelativePath&& sourcePath) noexcept
+    : packageValue(zc::mv(package)),
+      targetKindValue(targetKind),
+      targetNameValue(zc::mv(targetName)),
+      editionYearValue(editionYear),
+      requiresBuildScriptValue(requiresBuildScript),
+      sourcePathValue(zc::mv(sourcePath)) {}
+
+VerifiedCompilationRoot VerifiedCompilationRoot::from(
+    identity::PackageKey&& package, identity::CrateTargetKind targetKind,
+    identity::TargetName&& targetName, uint32_t editionYear, bool requiresBuildScript,
+    identity::CanonicalRelativePath&& sourcePath) {
+  return VerifiedCompilationRoot(zc::mv(package), targetKind, zc::mv(targetName), editionYear,
+                                 requiresBuildScript, zc::mv(sourcePath));
+}
+
+const identity::PackageKey& VerifiedCompilationRoot::packageKey() const noexcept {
+  return packageValue;
+}
+
+identity::CrateTargetKind VerifiedCompilationRoot::targetKind() const noexcept {
+  return targetKindValue;
+}
+
+zc::StringPtr VerifiedCompilationRoot::targetName() const noexcept {
+  return targetNameValue.text();
+}
+
+uint32_t VerifiedCompilationRoot::editionYear() const noexcept { return editionYearValue; }
+
+bool VerifiedCompilationRoot::requiresBuildScript() const noexcept {
+  return requiresBuildScriptValue;
+}
+
+const identity::CanonicalRelativePath& VerifiedCompilationRoot::sourcePath() const noexcept {
+  return sourcePathValue;
+}
+
+VerifiedPackageCompilationRequest::VerifiedPackageCompilationRequest(
+    zc::Vector<VerifiedCompilationRoot>&& roots, RegisteredTargetSelection&& hostTarget,
+    RegisteredTargetSelection&& target, SelectedLanguageOptions languageOptions,
+    PackageLockMode lockMode) noexcept
+    : rootValues(zc::mv(roots)),
+      hostTargetValue(zc::mv(hostTarget)),
+      targetValue(zc::mv(target)),
+      languageOptionValues(languageOptions),
+      lockModeValue(lockMode) {}
+
+zc::Maybe<VerifiedPackageCompilationRequest> VerifiedPackageCompilationRequest::from(
+    zc::Vector<VerifiedCompilationRoot>&& roots, RegisteredTargetSelection&& hostTarget,
+    RegisteredTargetSelection&& target, SelectedLanguageOptions languageOptions,
+    PackageLockMode lockMode) {
+  if (roots.size() == 0 || digestIsZero(hostTarget.registryRevision()) ||
+      hostTarget.registryRevision() != target.registryRevision()) {
+    return zc::none;
+  }
+  sortRoots(roots);
+  for (size_t index = 1; index < roots.size(); ++index) {
+    if (rootSortKey(roots[index - 1]).asPtr() == rootSortKey(roots[index]).asPtr()) {
+      return zc::none;
+    }
+  }
+  return VerifiedPackageCompilationRequest(zc::mv(roots), zc::mv(hostTarget), zc::mv(target),
+                                           languageOptions, lockMode);
+}
+
+zc::ArrayPtr<const VerifiedCompilationRoot> VerifiedPackageCompilationRequest::roots()
+    const noexcept {
+  return rootValues;
+}
+
+const RegisteredTargetSelection& VerifiedPackageCompilationRequest::hostTarget() const noexcept {
+  return hostTargetValue;
+}
+
+const RegisteredTargetSelection& VerifiedPackageCompilationRequest::target() const noexcept {
+  return targetValue;
+}
+
+const SelectedLanguageOptions& VerifiedPackageCompilationRequest::languageOptions() const noexcept {
+  return languageOptionValues;
+}
+
+PackageLockMode VerifiedPackageCompilationRequest::lockMode() const noexcept {
+  return lockModeValue;
+}
 
 // Canonical wire foundation and compilation root record.
 

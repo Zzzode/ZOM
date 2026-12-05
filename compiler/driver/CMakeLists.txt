@@ -17,7 +17,7 @@ add_library(driver_module_graph STATIC
   query/module-graph/module-graph-query.cc
   query/module-graph/module-graph-query-input.cc
   query/module-graph/module-skeleton-query.cc)
-target_link_libraries(driver_module_graph PUBLIC binder core_distribution driver_package)
+target_link_libraries(driver_module_graph PUBLIC binder core_distribution driver_package_request)
 
 add_library(driver_interface STATIC
   diagnostics/module-interface-diagnostic-projector.cc
@@ -28,6 +28,10 @@ add_library(driver_interface STATIC
 target_link_libraries(driver_interface PUBLIC checker ir PRIVATE surface_admission)
 
 add_library(driver STATIC
+  package/package-graph-query-projection.cc
+  session/backend-pipeline.cc
   session/compiler-session.cc
+  session/frontend-pipeline.cc
+  session/package-workspace.cc
   core/diagnostic-projector.cc)
 target_link_libraries(driver PUBLIC mono PRIVATE driver_package trace)

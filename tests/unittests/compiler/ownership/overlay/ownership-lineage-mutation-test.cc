@@ -34,6 +34,7 @@
 #include "compiler/ownership/overlay/ownership-event-overlay.h"
 #include "compiler/source/manager.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
+#include "tests/unittests/compiler/ownership/local-borrow-fixture.h"
 #include "zc/ztest/test.h"
 
 namespace zomlang::compiler::ownership {
@@ -263,56 +264,6 @@ private:
   driver::CompilerSession session;
 };
 
-/// Fixture for sources the borrow-source verifier rejects (for example a
-/// returned function-local borrow). checkSources() fails, so the Built MIR and
-/// event overlay are read from the staged rejection view instead of the
-/// published ownership-checked modules. This lets fact-derivation tests
-/// reconstruct inventories for the only source shape that produces a local
-/// loan.
-class RejectedBorrowPipelineFixture final {
-public:
-  explicit RejectedBorrowPipelineFixture(zc::StringPtr sourceText)
-      : session(contextFactory, languageOptions, compilerOptions) {
-    auto registry = targetRegistry();
-    auto input = driver::VerifiedPackageSessionInput::from(
-        compilationRequest(registry), verifiedTargetSelection(registry),
-        verifiedTargetSelection(registry),
-        resolution(session.getPackageResolutionMemoryResource(), sourceText),
-        resolvedSnapshots(sourceText));
-    ZC_REQUIRE(input != zc::none);
-    ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
-    driver::core_library_test::installCoreSources(session);
-    const auto roots = session.getFinalizedCompilationRoots();
-    ZC_REQUIRE(roots.size() == 1);
-    ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
-    ZC_REQUIRE(session.parseSources());
-    ZC_REQUIRE(session.bindSources());
-    ZC_REQUIRE(!session.checkSources());
-    ZC_REQUIRE(session.hasDiagnosticErrors());
-    ZC_REQUIRE(session.firstStagedBorrowSourceRejectionForTesting() != zc::none);
-  }
-
-  const mir::VerifiedBuiltMir& builtMir() const {
-    ZC_IF_SOME(staged, session.firstStagedBorrowSourceRejectionForTesting()) {
-      return staged.builtMir;
-    }
-    ZC_UNREACHABLE
-  }
-
-  const VerifiedOwnershipEventOverlay& overlay() const {
-    ZC_IF_SOME(staged, session.firstStagedBorrowSourceRejectionForTesting()) {
-      return staged.eventOverlay;
-    }
-    ZC_UNREACHABLE
-  }
-
-private:
-  basic::LangOptions languageOptions;
-  basic::CompilerOptions compilerOptions;
-  identity::SemanticContextFactory contextFactory;
-  driver::CompilerSession session;
-};
-
 ir::IrOperationResult<EventOverlayCandidate> buildOverlay(const OwnershipPipelineFixture& fixture) {
   return EventOverlayBuilder::build(fixture.overlayInput());
 }
@@ -412,12 +363,11 @@ ZC_TEST("Ownership escape derivation produces no escapes for a scalar function")
 // A returned local borrow roots at the loan region, not at an input region. The
 // escape proof names the reference's complete live point set so the loan region
 // can be checked for containment at every required point. The borrow-source
-// rejection makes the pipeline reject the module, so the escape inventory is
-// reconstructed from the staged Built MIR rather than the published facts.
+// check itself is covered by the source pipeline tests. This fixture exercises
+// fact derivation for the verified MIR body before source admission.
 
 ZC_TEST("Ownership escape derivation produces a contained return escape for a local borrow") {
-  RejectedBorrowPipelineFixture fixture(
-      "fn entry() -> &i32 { let value: i32 = 0; return &value; }"_zc);
+  test::LocalBorrowFixture fixture;
   const auto& builtMir = fixture.builtMir();
   const auto& overlay = fixture.overlay();
 

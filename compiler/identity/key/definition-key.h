@@ -7,14 +7,14 @@
 
 #include <cstdint>
 
+#include "compiler/identity/canonical/impl-header.h"
+#include "compiler/identity/crypto/overload-header-digest.h"
+#include "compiler/identity/key/source-key.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/memory.h"
 #include "zc/core/one-of.h"
 #include "zc/core/vector.h"
-#include "compiler/identity/canonical/impl-header.h"
-#include "compiler/identity/crypto/overload-header-digest.h"
-#include "compiler/identity/key/source-key.h"
 
 namespace zomlang::compiler::identity {
 
@@ -126,6 +126,7 @@ public:
   ZC_NODISCARD zc::Maybe<const ImplKey&> implKey() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
+  bool operator==(const EnclosingStableOwnerKey& other) const noexcept;
 
 private:
   explicit EnclosingStableOwnerKey(StableDefinitionOwner&& owner) noexcept;
@@ -170,6 +171,7 @@ public:
   ZC_NODISCARD zc::Maybe<const OverloadHeaderDigest&> overloadHeader() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
+  bool operator==(const DefinitionIdentityRecord& other) const noexcept;
 
 private:
   explicit DefinitionIdentityRecord(
@@ -198,6 +200,7 @@ public:
   ZC_NODISCARD const ImplHeader& header() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
+  bool operator==(const ImplIdentityRecord& other) const noexcept;
 
 private:
   explicit ImplIdentityRecord(
@@ -270,6 +273,7 @@ public:
   ZC_NODISCARD zc::Maybe<const DefinitionKey&> definitionKey() const noexcept;
   ZC_NODISCARD zc::Maybe<const ImplKey&> implKey() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
+  bool operator==(const StableGenericParameterOwnerKey& other) const noexcept = default;
 
 private:
   explicit StableGenericParameterOwnerKey(EnclosingStableOwnerKey&& owner) noexcept;
@@ -318,6 +322,7 @@ public:
   ZC_NODISCARD uint32_t ordinal() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
+  bool operator==(const GenericParameterIdentityRecord& other) const noexcept;
 
 private:
   explicit GenericParameterIdentityRecord(
@@ -357,6 +362,7 @@ public:
   ZC_NODISCARD CallableParameterPositionKind kind() const noexcept;
   ZC_NODISCARD zc::Maybe<uint32_t> ordinal() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
+  bool operator==(const CallableParameterPosition& other) const noexcept = default;
 
 private:
   CallableParameterPosition(CallableParameterPositionKind kind, uint32_t ordinal) noexcept;
@@ -403,6 +409,7 @@ public:
   ZC_NODISCARD CallableParameterPosition position() const noexcept;
   void encode(CanonicalEncoder& encoder) const;
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
+  bool operator==(const CallableParameterIdentityRecord& other) const noexcept;
 
 private:
   explicit CallableParameterIdentityRecord(

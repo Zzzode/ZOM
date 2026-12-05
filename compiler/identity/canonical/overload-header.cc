@@ -184,6 +184,10 @@ zc::Maybe<const CanonicalHeaderTypeSyntax&> CanonicalGenericParameter::defaultTy
   ZC_IF_SOME(value, impl->defaultType) { return value; }
   return zc::none;
 }
+bool CanonicalGenericParameter::operator==(const CanonicalGenericParameter& other) const noexcept {
+  return impl->defaultType == other.impl->defaultType;
+}
+
 void CanonicalGenericParameter::encode(CanonicalEncoder& encoder) const {
   ZC_IF_SOME(value, impl->defaultType) {
     encoder.encodeSome();
@@ -227,6 +231,10 @@ const CanonicalHeaderTypeSyntax& CanonicalBoundObligation::subject() const noexc
 
 const CanonicalHeaderTypeSyntax& CanonicalBoundObligation::bound() const noexcept {
   return impl->bound;
+}
+
+bool CanonicalBoundObligation::operator==(const CanonicalBoundObligation& other) const noexcept {
+  return subject() == other.subject() && bound() == other.bound();
 }
 
 void CanonicalBoundObligation::encode(CanonicalEncoder& encoder) const {

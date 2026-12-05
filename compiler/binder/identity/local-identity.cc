@@ -280,8 +280,7 @@ bool StableBodyOwnerKey::operator==(const StableBodyOwnerKey& other) const {
     return impl->owner.get<identity::DefinitionKey>() ==
            other.impl->owner.get<identity::DefinitionKey>();
   }
-  return impl->owner.get<identity::ModuleKey>().encodedBytes() ==
-         other.impl->owner.get<identity::ModuleKey>().encodedBytes();
+  return impl->owner.get<identity::ModuleKey>() == other.impl->owner.get<identity::ModuleKey>();
 }
 
 OwnerLocalBindingKey::OwnerLocalBindingKey(

@@ -32,6 +32,7 @@
 #include "compiler/ide/snapshot/snapshot-token.h"
 #include "compiler/identity/source/source-query-input.h"
 #include "compiler/ir/target/target-registry.h"
+#include "compiler/parser/query/effective-source-query.h"
 #include "compiler/parser/query/parse-source-query.h"
 #include "query-descriptor-inventory.generated.h"
 #include "zc/core/vector.h"
@@ -510,7 +511,29 @@ ZC_TEST("resolveSemanticSnapshot resolves rejected overlay ranges against the ov
   ZC_REQUIRE(write.commit().isCommitted());
 
   auto key = SemanticSnapshotKey::bind(sourceKey.clone(), DocumentVersion::initial(13));
-  auto snapshot = resolveSemanticSnapshot(database, key);
+  auto querySnapshot = database.snapshot();
+  auto rejection = querySnapshot.getCapability<parser::ParseSourceQuery>(sourceKey);
+  ZC_REQUIRE(rejection.isSourceRejected());
+  const auto& retained = rejection.diagnostics();
+  ZC_EXPECT(retained.provenance().sourceByteLength() == overlayLength);
+  ZC_EXPECT(retained.contentDigest() == overlay.contentDigest());
+
+  auto replay = querySnapshot.getCapability<parser::ParseSourceQuery>(sourceKey);
+  ZC_REQUIRE(replay.isSourceRejected());
+  ZC_EXPECT(&replay.diagnostics() == &retained);
+
+  const auto countSourceReads = [&]() {
+    size_t reads = 0;
+    using Binding = query::QueryDescriptorInventoryBinding<parser::EffectiveSourceSnapshot>;
+    for (const auto& event : querySnapshot.events()) {
+      if (event.key().kind() == query::QueryKindId(Binding::ordinal)) { ++reads; }
+    }
+    return reads;
+  };
+  const size_t sourceReads = countSourceReads();
+  ZC_REQUIRE(sourceReads > 0);
+  auto snapshot = resolveSemanticSnapshot(querySnapshot, key);
+  ZC_EXPECT(countSourceReads() == sourceReads);
 
   ZC_REQUIRE(snapshot.isSourceRejected());
   ZC_REQUIRE(snapshot.diagnostics().size() != 0);

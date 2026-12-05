@@ -16,6 +16,7 @@
 
 #include <cstdint>
 
+#include "compiler/query/semantic-context-capability-arena.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/debug.h"
@@ -24,7 +25,6 @@
 #include "zc/core/refcount.h"
 #include "zc/core/string.h"
 #include "zc/core/vector.h"
-#include "compiler/query/semantic-context-capability-arena.h"
 
 namespace zomlang::compiler::identity {
 class Sha256Digest;
@@ -38,8 +38,6 @@ class QueryContext;
 class InputTransaction;
 template <typename Spec>
 class CapabilityResultDecoder;
-template <typename Descriptor>
-class CapabilityCandidateContract;
 template <typename ContextRoots, typename FinalWitness>
 class FinalSnapshotSeal;
 
@@ -86,7 +84,6 @@ private:
 enum class InputTransactionFailure : uint8_t {
   TransactionAlreadyOpen = 0x01,
   TransactionClosed = 0x02,
-  InputMutationAfterFinalSeal = 0x03,
   UnknownDescriptor = 0x04,
   DescriptorKindMismatch = 0x05,
   InvalidKeyEncoding = 0x06,
@@ -96,10 +93,8 @@ enum class InputTransactionFailure : uint8_t {
   DuplicateInputOperation = 0x0a,
   StaleBaseRevision = 0x0b,
   RevisionExhausted = 0x0c,
-  OpenTransactionDuringFinalSeal = 0x0d,
   FinalSealAlreadyPublished = 0x0e,
   ForeignSnapshot = 0x0f,
-  StaleSnapshot = 0x10,
   InvalidFinalSealAuthority = 0x11
 };
 
@@ -684,28 +679,6 @@ private:
 class SnapshotCapabilityArena;
 class RevisionLocalCapabilityMemoBase;
 
-/// \brief Descriptor-codec-owned canonical witness for one capability candidate.
-class StableWitnessBytes final {
-public:
-  StableWitnessBytes(StableWitnessBytes&&) noexcept = default;
-  StableWitnessBytes& operator=(StableWitnessBytes&&) noexcept = default;
-  ZC_DISALLOW_COPY(StableWitnessBytes);
-
-  ZC_NODISCARD zc::ArrayPtr<const uint8_t> bytes() const ZC_LIFETIMEBOUND {
-    return bytesField.asPtr();
-  }
-
-private:
-  explicit StableWitnessBytes(zc::Array<uint8_t>&& bytes) : bytesField(zc::mv(bytes)) {
-    ZC_IREQUIRE(bytesField.size() != 0, "stable capability witness must not be empty");
-  }
-
-  zc::Array<uint8_t> bytesField;
-
-  template <typename Descriptor>
-  friend class CapabilityCandidateContract;
-};
-
 /// \brief Immutable lifetime anchor created once for one query snapshot.
 class SnapshotCapabilityArena final : public zc::AtomicRefcounted {
 public:
@@ -735,8 +708,7 @@ private:
   RevisionLocalCapabilityMemoBase(
       QueryDatabaseIdentity&& database, CanonicalQueryKey&& key, DatabaseRevision revision,
       zc::Arc<SnapshotCapabilityArena>&& arena,
-      zc::Vector<zc::Arc<RevisionLocalCapabilityMemoBase>>&& retainedDependencies,
-      zc::Array<uint8_t>&& stableWitness);
+      zc::Vector<zc::Arc<RevisionLocalCapabilityMemoBase>>&& retainedDependencies);
 
 private:
   ZC_NODISCARD const QueryDatabaseIdentity& database() const ZC_LIFETIMEBOUND;
@@ -745,7 +717,6 @@ private:
   ZC_NODISCARD const SnapshotCapabilityArena& arena() const ZC_LIFETIMEBOUND;
   ZC_NODISCARD zc::ArrayPtr<const zc::Arc<RevisionLocalCapabilityMemoBase>> retainedDependencies()
       const ZC_LIFETIMEBOUND;
-  ZC_NODISCARD zc::ArrayPtr<const uint8_t> stableWitness() const ZC_LIFETIMEBOUND;
 
   struct Impl;
   zc::Own<Impl> impl;
@@ -771,9 +742,9 @@ public:
       QueryDatabaseIdentity&& database, CanonicalQueryKey&& key, DatabaseRevision revision,
       zc::Arc<SnapshotCapabilityArena>&& arena,
       zc::Vector<zc::Arc<RevisionLocalCapabilityMemoBase>>&& retainedDependencies,
-      zc::Array<uint8_t>&& stableWitness, zc::Own<Capability>&& capability)
+      zc::Own<Capability>&& capability)
       : RevisionLocalCapabilityMemoBase(zc::mv(database), zc::mv(key), revision, zc::mv(arena),
-                                        zc::mv(retainedDependencies), zc::mv(stableWitness)),
+                                        zc::mv(retainedDependencies)),
         capabilityField(zc::mv(capability)) {}
 
 private:
@@ -801,15 +772,19 @@ public:
 
   /// \brief Retains the same memo generation without copying its capability.
   ZC_NODISCARD QueryCapabilityLease retain() const {
-    return QueryCapabilityLease(memoField.addRef());
+    return QueryCapabilityLease(memoField.addRef(), revisionField);
   }
   ZC_NODISCARD const StoredCapability& capability() const ZC_LIFETIMEBOUND {
     return memoField->capability();
   }
   ZC_NODISCARD const StoredCapability& operator*() const ZC_LIFETIMEBOUND { return capability(); }
-  ZC_NODISCARD DatabaseRevision revision() const noexcept { return memoField->revision(); }
-  ZC_NODISCARD zc::ArrayPtr<const uint8_t> stableWitness() const ZC_LIFETIMEBOUND {
-    return memoField->stableWitness();
+  ZC_NODISCARD DatabaseRevision revision() const noexcept { return revisionField; }
+  /// \brief Stable generation for this exact database and query key.
+  ZC_NODISCARD uint64_t publicationFingerprint() const noexcept {
+    return memoField->revision().value();
+  }
+  ZC_NODISCARD bool samePublication(const QueryCapabilityLease& other) const noexcept {
+    return memoField == other.memoField;
   }
   ZC_NODISCARD const CanonicalQueryKey& key() const ZC_LIFETIMEBOUND { return memoField->key(); }
   ZC_NODISCARD size_t retainedDependencyCount() const noexcept {
@@ -820,11 +795,12 @@ public:
   }
 
 private:
-  explicit QueryCapabilityLease(
-      zc::Arc<RevisionLocalCapabilityMemo<StoredCapability>>&& memo) noexcept
-      : memoField(zc::mv(memo)) {}
+  explicit QueryCapabilityLease(zc::Arc<RevisionLocalCapabilityMemo<StoredCapability>>&& memo,
+                                DatabaseRevision revision) noexcept
+      : memoField(zc::mv(memo)), revisionField(revision) {}
 
   zc::Arc<RevisionLocalCapabilityMemo<StoredCapability>> memoField;
+  DatabaseRevision revisionField;
 
   template <typename Spec>
   friend class CapabilityResultDecoder;
@@ -860,44 +836,39 @@ enum class CapabilityFailureKind : uint8_t { SourceRejected = 0x01, KeyRejected 
 /// \brief Independent verification outcome for one descriptor-owned rejection.
 enum class CapabilityRejectionCheck : uint8_t { Verified = 0x01, Rejected = 0x02 };
 
-/// \brief Verified type-erased capability rejection passed through the evaluator.
-class CapabilityFailureEnvelope final {
+/// \brief Immutable, verified capability rejection tagged by its descriptor and alternative.
+class CapabilityFailureEnvelope : public zc::AtomicRefcounted {
 public:
-  CapabilityFailureEnvelope(CapabilityFailureEnvelope&&) noexcept = default;
-  CapabilityFailureEnvelope& operator=(CapabilityFailureEnvelope&&) noexcept = default;
-  ZC_DISALLOW_COPY(CapabilityFailureEnvelope);
+  ~CapabilityFailureEnvelope() noexcept(false) override = default;
+  ZC_DISALLOW_COPY_AND_MOVE(CapabilityFailureEnvelope);
+
+  ZC_NODISCARD QueryKindId descriptor() const noexcept { return descriptorField; }
+  ZC_NODISCARD CapabilityFailureKind kind() const noexcept { return kindField; }
+
+protected:
+  CapabilityFailureEnvelope(QueryKindId descriptor, CapabilityFailureKind kind) noexcept
+      : descriptorField(descriptor), kindField(kind) {}
 
 private:
-  CapabilityFailureEnvelope(zc::String&& descriptorDomain, CapabilityFailureKind kind,
-                            zc::Array<uint8_t>&& canonicalPayload);
-
-  ZC_NODISCARD static zc::Maybe<CapabilityFailureEnvelope> decodeCanonical(
-      zc::ArrayPtr<const uint8_t> bytes);
-  ZC_NODISCARD zc::Maybe<CapabilityFailureEnvelope> decodeCanonical() const {
-    return decodeCanonical(canonicalBytesField.asPtr());
-  }
-
-  ZC_NODISCARD zc::StringPtr descriptorDomain() const ZC_LIFETIMEBOUND {
-    return descriptorDomainField;
-  }
-  ZC_NODISCARD CapabilityFailureKind kind() const noexcept { return kindField; }
-  ZC_NODISCARD zc::ArrayPtr<const uint8_t> canonicalPayload() const ZC_LIFETIMEBOUND {
-    return canonicalPayloadField.asPtr();
-  }
-  ZC_NODISCARD zc::ArrayPtr<const uint8_t> canonicalBytes() const ZC_LIFETIMEBOUND {
-    return canonicalBytesField.asPtr();
-  }
-
-  zc::String descriptorDomainField;
+  QueryKindId descriptorField;
   CapabilityFailureKind kindField;
-  zc::Array<uint8_t> canonicalPayloadField;
-  zc::Array<uint8_t> canonicalBytesField;
-
-  friend class QueryDatabase;
-  friend class _query_detail::QueryRequestResultAccess;
-  template <typename Spec>
-  friend class CapabilityResultDecoder;
 };
+
+namespace _query_detail {
+
+template <typename Payload>
+class CapabilityFailurePayload final : public CapabilityFailureEnvelope {
+public:
+  CapabilityFailurePayload(QueryKindId descriptor, CapabilityFailureKind kind, Payload&& payload)
+      : CapabilityFailureEnvelope(descriptor, kind), payloadField(zc::mv(payload)) {}
+
+  ZC_NODISCARD const Payload& payload() const ZC_LIFETIMEBOUND { return payloadField; }
+
+private:
+  Payload payloadField;
+};
+
+}  // namespace _query_detail
 
 /// \brief Closed descriptor-owned list of legal capability rejection alternatives.
 template <typename... Alternatives>
@@ -921,6 +892,10 @@ public:
   CanonicalNonEmptySequence(CanonicalNonEmptySequence&&) noexcept = default;
   CanonicalNonEmptySequence& operator=(CanonicalNonEmptySequence&&) noexcept = default;
   ZC_DISALLOW_COPY(CanonicalNonEmptySequence);
+
+  ZC_NODISCARD static CanonicalNonEmptySequence fromValues(zc::Vector<T>&& values) {
+    return CanonicalNonEmptySequence(zc::mv(values));
+  }
 
   ZC_NODISCARD zc::ArrayPtr<const T> values() const ZC_LIFETIMEBOUND { return valuesField.asPtr(); }
 
@@ -1028,23 +1003,24 @@ public:
   QueryCapabilityLease<const typename Descriptor::Capability> leaseField;
 };
 
-template <typename Diagnostic>
+template <typename Sequence>
 class SourceRejectedCapabilityDemand final {
 public:
   explicit SourceRejectedCapabilityDemand(
-      CanonicalNonEmptySequence<Diagnostic>&& diagnostics) noexcept
+      zc::Arc<const CapabilityFailurePayload<Sequence>>&& diagnostics) noexcept
       : diagnosticsField(zc::mv(diagnostics)) {}
 
-  CanonicalNonEmptySequence<Diagnostic> diagnosticsField;
+  zc::Arc<const CapabilityFailurePayload<Sequence>> diagnosticsField;
 };
 
 template <typename KeyFailure>
 class KeyRejectedCapabilityDemand final {
 public:
-  explicit KeyRejectedCapabilityDemand(KeyFailure&& failure) noexcept
+  explicit KeyRejectedCapabilityDemand(
+      zc::Arc<const CapabilityFailurePayload<KeyFailure>>&& failure) noexcept
       : failureField(zc::mv(failure)) {}
 
-  KeyFailure failureField;
+  zc::Arc<const CapabilityFailurePayload<KeyFailure>> failureField;
 };
 
 class RuntimeRejectedCapabilityDemand final {
@@ -1055,16 +1031,20 @@ public:
   QueryRuntimeFailure failureField;
 };
 
-template <typename Alternative>
+template <typename Descriptor, typename Diagnostic>
+using SourceFailureSequence =
+    typename CapabilityFailureContract<Descriptor, SourceRejection<Diagnostic>>::Sequence;
+
+template <typename Descriptor, typename Alternative>
 struct CapabilityDemandAlternative;
 
-template <typename Diagnostic>
-struct CapabilityDemandAlternative<SourceRejection<Diagnostic>> final {
-  using Type = SourceRejectedCapabilityDemand<Diagnostic>;
+template <typename Descriptor, typename Diagnostic>
+struct CapabilityDemandAlternative<Descriptor, SourceRejection<Diagnostic>> final {
+  using Type = SourceRejectedCapabilityDemand<SourceFailureSequence<Descriptor, Diagnostic>>;
 };
 
-template <typename KeyFailure>
-struct CapabilityDemandAlternative<KeyRejection<KeyFailure>> final {
+template <typename Descriptor, typename KeyFailure>
+struct CapabilityDemandAlternative<Descriptor, KeyRejection<KeyFailure>> final {
   using Type = KeyRejectedCapabilityDemand<KeyFailure>;
 };
 
@@ -1082,7 +1062,7 @@ struct CapabilityDemandStorage<Descriptor, CapabilityFailureList<Alternatives...
                 "capability descriptor lists more than one key rejection");
 
   using Type = zc::OneOf<PublishedCapabilityDemand<Descriptor>,
-                         typename CapabilityDemandAlternative<Alternatives>::Type...,
+                         typename CapabilityDemandAlternative<Descriptor, Alternatives>::Type...,
                          RuntimeRejectedCapabilityDemand>;
 };
 
@@ -1109,16 +1089,19 @@ public:
     requires(_query_detail::CapabilityFailureListContains<SourceRejection<Diagnostic>,
                                                           FailureAlternatives>::value)
   ZC_NODISCARD static CapabilityDemandResult sourceRejected(
-      CanonicalNonEmptySequence<Diagnostic>&& diagnostics) {
+      zc::Arc<const _query_detail::CapabilityFailurePayload<
+          _query_detail::SourceFailureSequence<Descriptor, Diagnostic>>>&& diagnostics) {
     return CapabilityDemandResult(
         CapabilityDemandResultKind::SourceRejected,
-        _query_detail::SourceRejectedCapabilityDemand<Diagnostic>(zc::mv(diagnostics)));
+        _query_detail::SourceRejectedCapabilityDemand<
+            _query_detail::SourceFailureSequence<Descriptor, Diagnostic>>(zc::mv(diagnostics)));
   }
 
   template <typename KeyFailure>
     requires(_query_detail::CapabilityFailureListContains<KeyRejection<KeyFailure>,
                                                           FailureAlternatives>::value)
-  ZC_NODISCARD static CapabilityDemandResult keyRejected(KeyFailure&& failure) {
+  ZC_NODISCARD static CapabilityDemandResult keyRejected(
+      zc::Arc<const _query_detail::CapabilityFailurePayload<KeyFailure>>&& failure) {
     return CapabilityDemandResult(
         CapabilityDemandResultKind::KeyRejected,
         _query_detail::KeyRejectedCapabilityDemand<KeyFailure>(zc::mv(failure)));
@@ -1165,8 +1148,9 @@ public:
   ZC_NODISCARD const auto& diagnostics() const ZC_LIFETIMEBOUND {
     ZC_IREQUIRE(isSourceRejected(), "capability demand has no source diagnostics");
     using Diagnostic = typename _query_detail::CapabilityFailurePayloads<Alternatives>::Source;
-    return storageField.template get<_query_detail::SourceRejectedCapabilityDemand<Diagnostic>>()
-        .diagnosticsField;
+    using Sequence = _query_detail::SourceFailureSequence<Descriptor, Diagnostic>;
+    return storageField.template get<_query_detail::SourceRejectedCapabilityDemand<Sequence>>()
+        .diagnosticsField->payload();
   }
 
   template <typename Alternatives = FailureAlternatives>
@@ -1175,7 +1159,7 @@ public:
     ZC_IREQUIRE(isKeyRejected(), "capability demand has no key failure");
     using KeyFailure = typename _query_detail::CapabilityFailurePayloads<Alternatives>::Key;
     return storageField.template get<_query_detail::KeyRejectedCapabilityDemand<KeyFailure>>()
-        .failureField;
+        .failureField->payload();
   }
 
   ZC_NODISCARD QueryRuntimeFailure runtimeFailure() const noexcept {
@@ -1204,7 +1188,7 @@ public:
 
 private:
   using Storage = zc::OneOf<QueryValue, zc::Arc<RevisionLocalCapabilityMemoBase>,
-                            CapabilityFailureEnvelope, QueryRuntimeFailure>;
+                            zc::Arc<const CapabilityFailureEnvelope>, QueryRuntimeFailure>;
 
   explicit QueryRequestResult(QueryValue&& value) : storageField(zc::mv(value)) {}
   explicit QueryRequestResult(zc::Arc<RevisionLocalCapabilityMemoBase>&& capabilityMemo)
@@ -1212,11 +1196,12 @@ private:
     ZC_IREQUIRE(storageField.template get<zc::Arc<RevisionLocalCapabilityMemoBase>>() != nullptr,
                 "published capability result requires a memo");
   }
-  explicit QueryRequestResult(CapabilityFailureEnvelope&& rejection)
+  explicit QueryRequestResult(zc::Arc<const CapabilityFailureEnvelope>&& rejection)
       : storageField(zc::mv(rejection)) {}
   explicit QueryRequestResult(QueryRuntimeFailure failure) : storageField(failure) {}
 
   Storage storageField;
+  DatabaseRevision capabilityObservationField;
 
   friend class QueryDatabase;
   friend class _query_detail::QueryRequestResultAccess;
@@ -1241,19 +1226,22 @@ public:
   ZC_NODISCARD zc::Maybe<InputProbeObservation> inputProbeObservation() const noexcept {
     return inputProbeObservationField;
   }
-  ZC_NODISCARD zc::Maybe<zc::ArrayPtr<const uint8_t>> stableWitness() const noexcept;
+  ZC_NODISCARD zc::Maybe<uint64_t> publicationFingerprint() const noexcept {
+    return publicationFingerprintField;
+  }
 
   /// \brief Constructs a tracked dependency on one revision-local capability.
-  ZC_NODISCARD static DependencyRecord revisionLocalCapability(
-      CanonicalQueryKey&& key, DatabaseRevision changedAt, Durability durability,
-      zc::ArrayPtr<const uint8_t> stableWitness);
+  ZC_NODISCARD static DependencyRecord revisionLocalCapability(CanonicalQueryKey&& key,
+                                                               DatabaseRevision changedAt,
+                                                               Durability durability,
+                                                               uint64_t publicationFingerprint);
 
 private:
   CanonicalQueryKey keyField;
   DatabaseRevision changedAtField;
   Durability durabilityField;
   zc::Maybe<InputProbeObservation> inputProbeObservationField;
-  zc::Maybe<zc::Array<uint8_t>> stableWitnessField;
+  zc::Maybe<uint64_t> publicationFingerprintField;
 };
 
 /// \brief Deterministic sequential or explicitly parallel dependency execution group.

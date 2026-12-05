@@ -61,11 +61,16 @@ ZC_TEST("QueryDatabaseTest.GeneratedRegistryRejectsDuplicateAndLateRegistration"
 ZC_TEST("QueryDatabaseTest.GeneratedInventoryRetainsFinalFailureProjections") {
   const auto inventory = queryTestDescriptorInventory();
   const zc::LiteralStringConst expectedNames[] = {
-      "RevisionLocalDefinitionSitesQuery"_zcc, "RevisionLocalImplementationSitesQuery"_zcc,
-      "ModuleBodyProvenanceQuery"_zcc,         "NamedItemProvenanceQuery"_zcc,
-      "OwnerBodyProvenanceQuery"_zcc,          "ModuleDependencyProvenance"_zcc,
-      "MaterializeModuleGraph"_zcc,       "MaterializeModuleSkeleton"_zcc,
-      "MaterializeOwnerBody"_zcc,         "VerifyBoundModule"_zcc,
+      "RevisionLocalDefinitionSitesQuery"_zcc,
+      "RevisionLocalImplementationSitesQuery"_zcc,
+      "ModuleBodyProvenanceQuery"_zcc,
+      "NamedItemProvenanceQuery"_zcc,
+      "OwnerBodyProvenanceQuery"_zcc,
+      "ModuleDependencyProvenance"_zcc,
+      "MaterializeModuleGraph"_zcc,
+      "MaterializeModuleSkeleton"_zcc,
+      "MaterializeOwnerBody"_zcc,
+      "VerifyBoundModule"_zcc,
   };
 
   size_t observed = 0;
@@ -330,7 +335,7 @@ ZC_TEST("QueryDatabaseTest.InputProbeTracksPresenceWithoutTombstonesOrContextPoi
   ZC_EXPECT(ZC_REQUIRE_NONNULL(evictedObservation) == InputProbeObservation::Absent);
 }
 
-ZC_TEST("QueryDatabaseTest.FinalSealIsOneShotRevisionNeutralAndIrreversible") {
+ZC_TEST("QueryDatabaseTest.SnapshotAdmissionSurvivesLaterRevisions") {
   auto database = queryTestDatabase();
   registerFinalSealInput(database);
   auto snapshot = publishCompleteContext(database, 7, 7);
@@ -345,10 +350,22 @@ ZC_TEST("QueryDatabaseTest.FinalSealIsOneShotRevisionNeutralAndIrreversible") {
   ZC_EXPECT(repeated.failure() == InputTransactionFailure::FinalSealAlreadyPublished);
 
   auto mutation = database.beginInputTransaction(revision);
-  ZC_REQUIRE(!mutation.isOpened());
-  ZC_EXPECT(mutation.failure() == InputTransactionFailure::InputMutationAfterFinalSeal);
+  ZC_REQUIRE(mutation.isOpened());
+  auto transaction = zc::mv(mutation).takeTransaction();
+  ZC_REQUIRE(transaction.set<CompleteContext>(8, 8).isApplied());
+  ZC_REQUIRE(transaction.commit().isCommitted());
 
-  auto admitted = database.admitFinalSnapshot<CompleteContext>(database.snapshot(), result.seal());
+  auto newer = database.snapshot();
+  ZC_EXPECT(newer.revision() == revision.next());
+  ZC_EXPECT(newer.get<CompleteContext>(8).value() == 8);
+  auto newerSeal = database.sealInputs<CompleteContext>(newer, 8, repeatedDigest(8));
+  ZC_REQUIRE(newerSeal.isSealed());
+  auto mismatched = database.admitFinalSnapshot<CompleteContext>(zc::mv(newer), result.seal());
+  ZC_REQUIRE(!mismatched.isAdmitted());
+  ZC_EXPECT(mismatched.failure() == QueryRuntimeFailure::FinalSealMismatch);
+
+  ZC_EXPECT(snapshot.get<CompleteContext>(7).value() == 7);
+  auto admitted = database.admitFinalSnapshot<CompleteContext>(zc::mv(snapshot), result.seal());
   ZC_REQUIRE(admitted.isAdmitted());
   ZC_EXPECT(zc::mv(admitted).takeSnapshot().revision() == revision);
 }
@@ -366,17 +383,10 @@ ZC_TEST("QueryDatabaseTest.FinalFailureClosureAdmitsItsExactSnapshot") {
   ZC_REQUIRE(admitted.isAdmitted());
 }
 
-ZC_TEST("QueryDatabaseTest.FinalSealRejectsPhaseOneAndAuthorityFailuresExactly") {
+ZC_TEST("QueryDatabaseTest.SnapshotVerificationRejectsForeignSnapshotAndInvalidAuthority") {
   auto database = queryTestDatabase();
   registerFinalSealInput(database);
-  auto stale = publishCompleteContext(database, 7, 7);
-  auto nextWrite = beginTransaction(database);
-  ZC_REQUIRE(nextWrite.set<LowInput>(1, 1).isApplied());
-  ZC_REQUIRE(nextWrite.commit().isCommitted());
-
-  auto staleResult = database.sealInputs<CompleteContext>(stale, 7, repeatedDigest(7));
-  ZC_REQUIRE(!staleResult.isSealed());
-  ZC_EXPECT(staleResult.failure() == InputTransactionFailure::StaleSnapshot);
+  auto own = publishCompleteContext(database, 7, 7);
 
   auto foreignDatabase = queryTestDatabase();
   registerFinalSealInput(foreignDatabase);
@@ -385,16 +395,7 @@ ZC_TEST("QueryDatabaseTest.FinalSealRejectsPhaseOneAndAuthorityFailuresExactly")
   ZC_REQUIRE(!foreignResult.isSealed());
   ZC_EXPECT(foreignResult.failure() == InputTransactionFailure::ForeignSnapshot);
 
-  auto open = database.beginInputTransaction(database.snapshot().revision());
-  ZC_REQUIRE(open.isOpened());
-  auto openWrite = zc::mv(open).takeTransaction();
-  auto openResult = database.sealInputs<CompleteContext>(database.snapshot(), 7, repeatedDigest(7));
-  ZC_REQUIRE(!openResult.isSealed());
-  ZC_EXPECT(openResult.failure() == InputTransactionFailure::OpenTransactionDuringFinalSeal);
-  openWrite.abandon();
-
-  auto invalidAuthority =
-      database.sealInputs<CompleteContext>(database.snapshot(), 7, repeatedDigest(8));
+  auto invalidAuthority = database.sealInputs<CompleteContext>(own, 7, repeatedDigest(8));
   ZC_REQUIRE(!invalidAuthority.isSealed());
   ZC_EXPECT(invalidAuthority.failure() == InputTransactionFailure::InvalidFinalSealAuthority);
 }
@@ -423,89 +424,26 @@ ZC_TEST("QueryDatabaseTest.FinalAdmissionRejectsForeignSnapshotAndSealCoordinate
   ZC_EXPECT(missingAdmission.failure() == QueryRuntimeFailure::FinalSealRequired);
 }
 
-ZC_TEST("QueryDatabaseTest.FinalSealRaceReturnsStaleSnapshotAfterWinningCommit") {
+ZC_TEST("QueryDatabaseTest.CapturedRevisionCanBeAdmittedDuringConcurrentCommit") {
   auto database = queryTestDatabase();
   registerFinalSealInput(database);
   auto snapshot = publishCompleteContext(database, 4, 4);
-  QueryRuntimeTestAccess::armFinalSealPhaseTwoGate(database);
+  auto transaction = beginTransaction(database);
+  ZC_REQUIRE(transaction.set<CompleteContext>(5, 5).isApplied());
+
   zc::Maybe<CompleteContextSealResult> result;
   {
-    zc::Thread sealing(
+    zc::Thread worker(
         [&]() { result = database.sealInputs<CompleteContext>(snapshot, 4, repeatedDigest(4)); });
-    QueryRuntimeTestAccess::waitForFinalSealPhaseTwoGate(database);
-    auto write = beginTransaction(database);
-    ZC_REQUIRE(write.set<LowInput>(1, 1).isApplied());
-    ZC_REQUIRE(write.commit().isCommitted());
-    QueryRuntimeTestAccess::releaseFinalSealPhaseTwoGate(database);
+    ZC_REQUIRE(transaction.commit().isCommitted());
   }
-  ZC_REQUIRE(result != zc::none);
-  ZC_REQUIRE(!ZC_REQUIRE_NONNULL(result).isSealed());
-  ZC_EXPECT(ZC_REQUIRE_NONNULL(result).failure() == InputTransactionFailure::StaleSnapshot);
-}
+  auto& seal = ZC_REQUIRE_NONNULL(result);
+  ZC_REQUIRE(seal.isSealed());
+  ZC_EXPECT(database.snapshot().get<CompleteContext>(5).value() == 5);
+  ZC_EXPECT(snapshot.get<CompleteContext>(4).value() == 4);
 
-ZC_TEST("QueryDatabaseTest.FinalSealRaceReturnsOpenTransactionBeforeStaleness") {
-  auto database = queryTestDatabase();
-  registerFinalSealInput(database);
-  auto snapshot = publishCompleteContext(database, 4, 4);
-  QueryRuntimeTestAccess::armFinalSealPhaseTwoGate(database);
-  zc::Maybe<CompleteContextSealResult> result;
-  zc::Maybe<InputTransaction> openWrite;
-  {
-    zc::Thread sealing(
-        [&]() { result = database.sealInputs<CompleteContext>(snapshot, 4, repeatedDigest(4)); });
-    QueryRuntimeTestAccess::waitForFinalSealPhaseTwoGate(database);
-    auto open = database.beginInputTransaction(snapshot.revision());
-    ZC_REQUIRE(open.isOpened());
-    openWrite = zc::mv(open).takeTransaction();
-    QueryRuntimeTestAccess::releaseFinalSealPhaseTwoGate(database);
-  }
-  ZC_REQUIRE(result != zc::none);
-  ZC_REQUIRE(!ZC_REQUIRE_NONNULL(result).isSealed());
-  ZC_EXPECT(ZC_REQUIRE_NONNULL(result).failure() ==
-            InputTransactionFailure::OpenTransactionDuringFinalSeal);
-  ZC_REQUIRE(openWrite != zc::none);
-  ZC_REQUIRE_NONNULL(openWrite).abandon();
-}
-
-ZC_TEST("QueryDatabaseTest.FinalSealRaceReturnsPublishedSealBeforeVerifierRejection") {
-  auto database = queryTestDatabase();
-  registerFinalSealInput(database);
-  auto snapshot = publishCompleteContext(database, 6, 6);
-  QueryRuntimeTestAccess::armFinalSealPhaseTwoGate(database);
-  zc::Maybe<CompleteContextSealResult> firstResult;
-  {
-    zc::Thread first([&]() {
-      firstResult = database.sealInputs<CompleteContext>(snapshot, 6, repeatedDigest(7));
-    });
-    QueryRuntimeTestAccess::waitForFinalSealPhaseTwoGate(database);
-    auto winner = database.sealInputs<CompleteContext>(snapshot, 6, repeatedDigest(6));
-    ZC_REQUIRE(winner.isSealed());
-    QueryRuntimeTestAccess::releaseFinalSealPhaseTwoGate(database);
-  }
-  ZC_REQUIRE(firstResult != zc::none);
-  ZC_REQUIRE(!ZC_REQUIRE_NONNULL(firstResult).isSealed());
-  ZC_EXPECT(ZC_REQUIRE_NONNULL(firstResult).failure() ==
-            InputTransactionFailure::FinalSealAlreadyPublished);
-}
-
-ZC_TEST("QueryDatabaseTest.FinalSealRacePrioritizesCommitOverVerifierRejection") {
-  auto database = queryTestDatabase();
-  registerFinalSealInput(database);
-  auto snapshot = publishCompleteContext(database, 9, 8);
-  QueryRuntimeTestAccess::armFinalSealPhaseTwoGate(database);
-  zc::Maybe<CompleteContextSealResult> result;
-  {
-    zc::Thread sealing(
-        [&]() { result = database.sealInputs<CompleteContext>(snapshot, 9, repeatedDigest(9)); });
-    QueryRuntimeTestAccess::waitForFinalSealPhaseTwoGate(database);
-    auto write = beginTransaction(database);
-    ZC_REQUIRE(write.set<LowInput>(2, 2).isApplied());
-    ZC_REQUIRE(write.commit().isCommitted());
-    QueryRuntimeTestAccess::releaseFinalSealPhaseTwoGate(database);
-  }
-  ZC_REQUIRE(result != zc::none);
-  ZC_REQUIRE(!ZC_REQUIRE_NONNULL(result).isSealed());
-  ZC_EXPECT(ZC_REQUIRE_NONNULL(result).failure() == InputTransactionFailure::StaleSnapshot);
+  auto admitted = database.admitFinalSnapshot<CompleteContext>(zc::mv(snapshot), seal.seal());
+  ZC_EXPECT(admitted.isAdmitted());
 }
 
 }  // namespace zomlang::compiler::query::test

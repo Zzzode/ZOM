@@ -4139,10 +4139,7 @@ bool registerModuleGraphQueries(query::QueryDatabase& database) {
          database.registerDescriptor<ModuleDependencyRequests>().isRegistered() &&
          database.registerDescriptor<ModuleDependencyProvenance>().isRegistered() &&
          database.registerDescriptor<ModuleDependencies>().isRegistered() &&
-         database.registerDescriptor<MaterializeModuleGraph>().isRegistered() &&
-         database.registerDescriptor<MaterializeModuleSkeleton>().isRegistered() &&
-         database.registerDescriptor<MaterializeOwnerBody>().isRegistered() &&
-         database.registerDescriptor<VerifyBoundModule>().isRegistered();
+         database.registerDescriptor<MaterializeModuleGraph>().isRegistered();
 }
 
 }  // namespace zomlang::compiler::driver::module_graph_query

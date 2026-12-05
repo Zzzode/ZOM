@@ -6,7 +6,7 @@ add_ztest_unit_test(
   LIBRARIES driver_interface)
 add_ztest_unit_test(
   graph-module-discovery-test graph/module-discovery-test.cc
-  LIBRARIES driver_module_graph)
+  LIBRARIES driver_module_graph driver_package)
 add_ztest_unit_test(interface-borrow-evidence-test interface/borrow-evidence-test.cc LIBRARIES driver)
 add_ztest_unit_test(
   interface-module-interface-test interface/module-interface-test.cc

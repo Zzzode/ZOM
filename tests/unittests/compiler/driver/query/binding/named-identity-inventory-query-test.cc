@@ -5,9 +5,9 @@
 
 #include "compiler/driver/query/binding/named-identity-inventory-query.h"
 
-#include "zc/ztest/test.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
+#include "zc/ztest/test.h"
 
 namespace zomlang::compiler::driver::incremental_binding_query {
 namespace {
@@ -112,9 +112,9 @@ identity::ImplHeader implementationHeader(zc::StringPtr traitName) {
       identity::CanonicalHeaderTypeSyntax::predefined(identity::PredefinedTypeKind::I32);
   zc::Vector<identity::CanonicalGenericParameter> generics;
   zc::Vector<identity::CanonicalBoundObligation> obligations;
-  auto result = identity::ImplHeader::from(
-      zc::mv(generics), identity::ImplPolarity::Positive, identity::ImplSafety::Safe,
-      require(zc::mv(trait)), require(zc::mv(selfType)), zc::mv(obligations));
+  auto result = identity::ImplHeader::from(zc::mv(generics), identity::ImplPolarity::Positive,
+                                           identity::ImplSafety::Safe, require(zc::mv(trait)),
+                                           require(zc::mv(selfType)), zc::mv(obligations));
   return require(zc::mv(result));
 }
 
@@ -191,19 +191,13 @@ ZC_TEST("NamedIdentityInventoryQueryTest.DescriptorsUseExactAdmissionAndKeyCodec
             query::CapabilityAdmission::FinalSealedSnapshot);
 }
 
-ZC_TEST("NamedIdentityInventoryQueryTest.PrivateAdmissionWitnessesAreStableAndOpaque") {
+ZC_TEST("NamedIdentityInventoryQueryTest.AdmissionRecordsRetainStructuralEquality") {
   zc::Vector<binder::IdentitySyntaxSiteInventoryEntry> siteEntries;
   auto inventory = require(binder::IdentitySyntaxSiteInventory::fromVerified(
       tests::test_identity_detail::module(), tests::test_identity_detail::source(),
       tests::test_identity_detail::digest(0x31), 0, zc::mv(siteEntries)));
   auto inventoryClone = inventory.clone();
-  auto firstInventoryWitness =
-      query::CapabilityCandidateContract<IdentitySyntaxSiteInventoryQuery>::encode(inventory);
-  auto secondInventoryWitness =
-      query::CapabilityCandidateContract<IdentitySyntaxSiteInventoryQuery>::encode(inventoryClone);
-  ZC_EXPECT(firstInventoryWitness.bytes() == secondInventoryWitness.bytes());
-  ZC_EXPECT(query::CapabilityCandidateContract<IdentitySyntaxSiteInventoryQuery>::decode(
-                firstInventoryWitness.bytes()) == zc::none);
+  ZC_EXPECT(inventory == inventoryClone);
 
   zc::Vector<binder::StableIdentityAdmissionDefinition> definitions;
   zc::Vector<binder::StableIdentityAdmissionImplementation> implementations;
@@ -211,13 +205,7 @@ ZC_TEST("NamedIdentityInventoryQueryTest.PrivateAdmissionWitnessesAreStableAndOp
       tests::test_identity_detail::module(), tests::test_identity_detail::source(),
       tests::test_identity_detail::digest(0x32), zc::mv(definitions), zc::mv(implementations)));
   auto admissionClone = admission.clone();
-  auto firstAdmissionWitness =
-      query::CapabilityCandidateContract<StableIdentityAdmissionQuery>::encode(admission);
-  auto secondAdmissionWitness =
-      query::CapabilityCandidateContract<StableIdentityAdmissionQuery>::encode(admissionClone);
-  ZC_EXPECT(firstAdmissionWitness.bytes() == secondAdmissionWitness.bytes());
-  ZC_EXPECT(query::CapabilityCandidateContract<StableIdentityAdmissionQuery>::decode(
-                firstAdmissionWitness.bytes()) == zc::none);
+  ZC_EXPECT(admission == admissionClone);
 }
 
 ZC_TEST("NamedIdentityInventoryQueryTest.SemanticAndRevisionLocalCodecsRejectTrailingBytes") {
@@ -246,31 +234,25 @@ ZC_TEST("NamedIdentityInventoryQueryTest.SemanticAndRevisionLocalCodecsRejectTra
   auto revisionDefinitions = require(binder::RevisionLocalDefinitionSites::fromVerified(
       tests::test_identity_detail::module(), tests::test_identity_detail::source(), definitions,
       zc::mv(definitionSites)));
-  auto definitionWitness =
-      query::CapabilityCandidateContract<RevisionLocalDefinitionSitesQuery>::encode(
-          revisionDefinitions);
+  auto definitionSiteBytes = revisionDefinitions.encodeCanonical();
   auto decodedRevisionDefinitions =
-      query::CapabilityCandidateContract<RevisionLocalDefinitionSitesQuery>::decode(
-          definitionWitness.bytes());
+      binder::RevisionLocalDefinitionSites::decodeCanonical(definitionSiteBytes.asPtr());
   ZC_REQUIRE(decodedRevisionDefinitions != zc::none);
-  ZC_EXPECT(ZC_REQUIRE_NONNULL(decodedRevisionDefinitions)->sameAs(revisionDefinitions));
-  ZC_EXPECT(query::CapabilityCandidateContract<RevisionLocalDefinitionSitesQuery>::decode(
-                withTrailingByte(definitionWitness.bytes()).asPtr()) == zc::none);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(decodedRevisionDefinitions).sameAs(revisionDefinitions));
+  ZC_EXPECT(binder::RevisionLocalDefinitionSites::decodeCanonical(
+                withTrailingByte(definitionSiteBytes.asPtr()).asPtr()) == zc::none);
 
   zc::Vector<binder::RevisionLocalImplementationSite> implementationSites;
   auto revisionImplementations = require(binder::RevisionLocalImplementationSites::fromVerified(
       tests::test_identity_detail::module(), tests::test_identity_detail::source(), implementations,
       zc::mv(implementationSites)));
-  auto implementationWitness =
-      query::CapabilityCandidateContract<RevisionLocalImplementationSitesQuery>::encode(
-          revisionImplementations);
+  auto implementationSiteBytes = revisionImplementations.encodeCanonical();
   auto decodedRevisionImplementations =
-      query::CapabilityCandidateContract<RevisionLocalImplementationSitesQuery>::decode(
-          implementationWitness.bytes());
+      binder::RevisionLocalImplementationSites::decodeCanonical(implementationSiteBytes.asPtr());
   ZC_REQUIRE(decodedRevisionImplementations != zc::none);
-  ZC_EXPECT(ZC_REQUIRE_NONNULL(decodedRevisionImplementations)->sameAs(revisionImplementations));
-  ZC_EXPECT(query::CapabilityCandidateContract<RevisionLocalImplementationSitesQuery>::decode(
-                withTrailingByte(implementationWitness.bytes()).asPtr()) == zc::none);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(decodedRevisionImplementations).sameAs(revisionImplementations));
+  ZC_EXPECT(binder::RevisionLocalImplementationSites::decodeCanonical(
+                withTrailingByte(implementationSiteBytes.asPtr()).asPtr()) == zc::none);
 }
 
 ZC_TEST("NamedIdentityInventoryQueryTest.DefinitionInventoryRetainsCanonicalRecordsAndBodies") {

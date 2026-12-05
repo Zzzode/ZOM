@@ -16,12 +16,12 @@
 
 #include <cstdint>
 
+#include "compiler/identity/canonical/header-type.h"
+#include "compiler/identity/canonical/overload-header.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/memory.h"
 #include "zc/core/vector.h"
-#include "compiler/identity/canonical/header-type.h"
-#include "compiler/identity/canonical/overload-header.h"
 
 namespace zomlang::compiler::identity {
 
@@ -55,6 +55,7 @@ public:
   /// \brief Encodes the name followed by the ordered argument sequence without a wrapper.
   void encode(CanonicalEncoder& encoder) const;
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
+  bool operator==(const CanonicalTraitReference& other) const noexcept;
 
 private:
   explicit CanonicalTraitReference(
@@ -92,6 +93,7 @@ public:
   /// \brief Encodes fields inline without a record or byte-string wrapper.
   void encode(CanonicalEncoder& encoder) const;
   ZC_NODISCARD zc::Array<uint8_t> encode() const;
+  bool operator==(const ImplHeader& other) const noexcept;
 
 private:
   explicit ImplHeader(

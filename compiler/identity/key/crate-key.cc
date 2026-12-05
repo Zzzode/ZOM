@@ -147,6 +147,15 @@ uint32_t CanonicalTargetSpecificationKey::pointerWidth() const noexcept {
 
 Endianness CanonicalTargetSpecificationKey::endianness() const noexcept { return endiannessValue; }
 
+bool CanonicalTargetSpecificationKey::operator==(
+    const CanonicalTargetSpecificationKey& other) const noexcept {
+  return architectureValue == other.architectureValue && vendorValue == other.vendorValue &&
+         operatingSystemValue == other.operatingSystemValue &&
+         environmentValue == other.environmentValue && abiValue == other.abiValue &&
+         pointerWidthValue == other.pointerWidthValue && endiannessValue == other.endiannessValue &&
+         featureValue.values() == other.featureValue.values();
+}
+
 void CanonicalTargetSpecificationKey::encode(CanonicalEncoder& encoder) const {
   architectureValue.encode(encoder);
   vendorValue.encode(encoder);
@@ -311,6 +320,12 @@ bool CompilationConfigKey::hasBuildScriptProducer() const noexcept {
   return buildScriptProducerValue != zc::none;
 }
 
+bool CompilationConfigKey::operator==(const CompilationConfigKey& other) const noexcept {
+  return domainValue == other.domainValue && targetValue == other.targetValue &&
+         semanticOptionsValue == other.semanticOptionsValue &&
+         buildScriptProducerValue == other.buildScriptProducerValue;
+}
+
 void CompilationConfigKey::encode(CanonicalEncoder& encoder) const {
   encoder.encodeUint8(static_cast<uint8_t>(domainValue));
   targetValue.encode(encoder);
@@ -386,6 +401,11 @@ const SemanticCompilerOptionsKey& CrateKey::semanticOptions() const noexcept {
   return compilationValue.semanticOptions();
 }
 
+bool CrateKey::operator==(const CrateKey& other) const noexcept {
+  return unitValue == other.unitValue && kindValue == other.kindValue &&
+         targetNameValue == other.targetNameValue && compilationValue == other.compilationValue;
+}
+
 void CrateKey::encode(CanonicalEncoder& encoder) const {
   unitValue.encode(encoder);
   encoder.encodeUint8(static_cast<uint8_t>(kindValue));
@@ -393,17 +413,12 @@ void CrateKey::encode(CanonicalEncoder& encoder) const {
   compilationValue.encode(encoder);
 }
 
-zc::ArrayPtr<const uint8_t> CrateKey::encodedBytes() const {
-  if (encodedBytesCache == zc::none) {
-    noteCanonicalEncodeMiss();
-    CanonicalEncoder encoder;
-    encode(encoder);
-    encodedBytesCache = encoder.finish();
-  }
-  return ZC_ASSERT_NONNULL(encodedBytesCache).asPtr();
+zc::Array<uint8_t> CrateKey::encode() const {
+  noteCanonicalEncodeMiss();
+  CanonicalEncoder encoder;
+  encode(encoder);
+  return encoder.finish();
 }
-
-zc::Array<uint8_t> CrateKey::encode() const { return zc::heapArray(encodedBytes()); }
 
 zc::Maybe<CrateKey> projectToolchainCoreCrate(const CrateKey& consumer) {
   if (!isUserPackage(consumer.unit()) ||

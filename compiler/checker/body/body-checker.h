@@ -5,12 +5,12 @@
 
 #pragma once
 
+#include "compiler/checker/checker-bound-module-view.h"
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/checker/facts/coherence-facts.h"
 #include "compiler/checker/facts/cross-module-facts.h"
 #include "compiler/checker/facts/signature-facts.h"
 #include "compiler/checker/inference/checked-facts.h"
-#include "compiler/driver/query/module-graph/materialized-module-graph-query.h"
 #include "compiler/identity/brand.h"
 #include "compiler/identity/key/crate-key.h"
 #include "compiler/identity/semantic/context-fingerprint.h"

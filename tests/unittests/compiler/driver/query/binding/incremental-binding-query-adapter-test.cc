@@ -463,7 +463,7 @@ ZC_TEST("Incremental binding query parses one source from its exact tracked inpu
   ZC_EXPECT(!snapshot.evictValue<parser::ParseSourceQuery>(sourceKey));
   auto repeated = snapshot.getCapability<parser::ParseSourceQuery>(sourceKey);
   ZC_REQUIRE(repeated.isPublished());
-  ZC_EXPECT(repeated.lease().stableWitness() == encoded.asPtr());
+  ZC_EXPECT(repeated.lease().samePublication(result.lease()));
   ZC_EXPECT(repeated.lease().revision() == result.lease().revision());
   ZC_EXPECT(repeated.lease().arenaRevision() == result.lease().arenaRevision());
   ZC_EXPECT(snapshot.hasRetainedValue<parser::ParseSourceQuery>(sourceKey));
@@ -474,12 +474,22 @@ ZC_TEST("Incremental binding query parses one source from its exact tracked inpu
   ZC_REQUIRE(equalWrite.set<CompilationOptionsInput>(crateKey(), options).isApplied());
   ZC_REQUIRE(equalWrite.commit().isCommitted());
   auto nextSnapshot = database.snapshot();
-  ZC_EXPECT(!nextSnapshot.hasRetainedValue<parser::ParseSourceQuery>(sourceKey));
+  ZC_EXPECT(nextSnapshot.hasRetainedValue<parser::ParseSourceQuery>(sourceKey));
   auto next = nextSnapshot.getCapability<parser::ParseSourceQuery>(sourceKey);
   ZC_REQUIRE(next.isPublished());
   ZC_EXPECT(firstLease.revision() != next.lease().revision());
-  ZC_EXPECT(firstLease.arenaRevision() != next.lease().arenaRevision());
-  ZC_EXPECT(firstLease.stableWitness() == next.lease().stableWitness());
+  ZC_EXPECT(firstLease.arenaRevision() == next.lease().arenaRevision());
+  ZC_EXPECT(firstLease.samePublication(next.lease()));
+  const auto parseFingerprint = nextSnapshot.keyFingerprint<parser::ParseSourceQuery>(sourceKey);
+  ZC_REQUIRE(parseFingerprint != zc::none);
+  size_t greenParses = 0;
+  for (const auto& event : nextSnapshot.events()) {
+    if (event.key().fingerprint() == ZC_REQUIRE_NONNULL(parseFingerprint) &&
+        event.kind() == query::QueryEventKind::GreenReused) {
+      ++greenParses;
+    }
+  }
+  ZC_EXPECT(greenParses == 1);
   ZC_EXPECT(firstLease.capability().sourceBytes() == sourceValue.bytes());
   ZC_EXPECT(firstLease.capability().tree().node(firstLease.capability().tree().root()).kind ==
             ast::SyntaxKind::SourceFile);
