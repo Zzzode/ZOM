@@ -41,6 +41,10 @@ LINK_PUBLICATION_INTERNAL_ALLOWED = (
     IR_ROOT / "publication/executable-publication.cc",
     IR_ROOT / "link/invoke-linker.cc",
 )
+HIR_HEADER = Path("compiler/hir/hir-module.h")
+HIR_NODE_TABLE = HIR_HEADER.with_name("hir-node-table.h")
+IR_SOURCE_TABLE = IR_ROOT / "source-file-table.h"
+LIR_HEADER = Path("compiler/lir/lir-module.h")
 MIR_HEADER = MIR_ROOT / "built-mir.h"
 MIR_SOURCE = MIR_ROOT / "built-mir.cc"
 MIR_CMAKE = MIR_ROOT / "CMakeLists.txt"
@@ -333,6 +337,23 @@ def check_target_registry(files: dict[Path, str], errors: list[str]) -> None:
             errors.append(f"{IR_ROOT}: target registry depends on forbidden semantic marker {marker}")
 
 
+def check_ir_storage(files: dict[Path, str], errors: list[str]) -> None:
+    required = {
+        HIR_HEADER: ("lookupHirNodeKind(HirNodeId", "const ir::SourceFileTable& sourceFiles()"),
+        HIR_NODE_TABLE: ("static_assert(sizeof(HirNodeIndex) == 8);",),
+        IR_SOURCE_TABLE: ("static_assert(sizeof(CompactSpan) == 12);",),
+        MIR_HEADER: ("const ir::SourceFileTable& sourceFiles()", "static_assert(sizeof(MirPlace)"),
+        LIR_HEADER: ("static_assert(sizeof(Terminator)",),
+    }
+    for path, markers in required.items():
+        for marker in markers:
+            if marker not in files.get(path, ""):
+                errors.append(f"{path}: missing compact IR storage contract {marker}")
+    for path in (HIR_HEADER, MIR_HEADER):
+        if "identity::SourceSpan sourceSpan" in files.get(path, ""):
+            errors.append(f"{path}: an IR node embeds a canonical source key")
+
+
 def check_built_mir(files: dict[Path, str], errors: list[str]) -> None:
     header = files.get(MIR_HEADER, "")
     source = files.get(MIR_SOURCE, "")
@@ -434,6 +455,7 @@ def analyze(files: dict[Path, str]) -> list[str]:
     check_canonical_mir_domain(files, errors)
     check_target_registry(files, errors)
     check_built_mir(files, errors)
+    check_ir_storage(files, errors)
     check_failure_contract(files, errors)
     check_wiring(files, errors)
     check_cli_surface(files, errors)
@@ -480,6 +502,18 @@ def run_self_test() -> int:
         return 1
 
     failures: list[str] = []
+    failures += expect_rejection(
+        baseline,
+        "Compact span size lock removed",
+        lambda files: remove_once(files, IR_SOURCE_TABLE, "static_assert(sizeof(CompactSpan) == 12);"),
+        "missing compact IR storage contract",
+    )
+    failures += expect_rejection(
+        baseline,
+        "Canonical span embedded in a MIR record",
+        lambda files: append_source(files, MIR_HEADER, "\nidentity::SourceSpan sourceSpan;\n"),
+        "an IR node embeds a canonical source key",
+    )
     failures += expect_rejection(
         baseline,
         "irgen source restored",

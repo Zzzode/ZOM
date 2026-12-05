@@ -425,7 +425,46 @@ def check_design_stream_contract() -> None:
                 fail(f"{rel(path)} contains obsolete lexer stream contract term: {term}")
 
 
+def token_layout_violations(token_header: str, token_source: str, cursor_source: str) -> list[str]:
+    violations = []
+    if "static_assert(sizeof(Token) <= 40);" not in token_header:
+        violations.append("Token must retain its compile-time size bound")
+    if "Token::Impl" in token_source or "zc::Own<Impl>" in token_header:
+        violations.append("Token must store its value inline")
+    if "tokens.add(zc::mv(token));" not in cursor_source:
+        violations.append("TokenStream must move the completed token into its buffer")
+    return violations
+
+
+def read_token_layout_sources() -> tuple[str, str, str]:
+    paths = (LEXER_DIR / "token.h", TOKEN_CC, PARSER_DIR / "token-cursor.cc")
+    return tuple(path.read_text(encoding="utf-8") for path in paths)
+
+
+def run_self_test() -> int:
+    header, implementation, cursor = read_token_layout_sources()
+    fixtures = (
+        (header.replace("static_assert(sizeof(Token) <= 40);", "", 1), implementation, cursor),
+        (header, implementation + "\nstruct Token::Impl {};\n", cursor),
+        (header, implementation, cursor.replace("tokens.add(zc::mv(token));", "tokens.add(token);", 1)),
+    )
+    if token_layout_violations(header, implementation, cursor) or any(
+        len(token_layout_violations(*fixture)) != 1 for fixture in fixtures
+    ):
+        print("Lexer token layout self-test failed.", file=sys.stderr)
+        return 1
+    print("Lexer token layout self-test passed (3 mutations).")
+    return 0
+
+
 def main() -> int:
+    if sys.argv[1:] == ["--self-test"]:
+        return run_self_test()
+    if sys.argv[1:] not in ([], ["--check"]):
+        print("usage: check-lexer-architecture.py [--check | --self-test]", file=sys.stderr)
+        return 2
+    for violation in token_layout_violations(*read_token_layout_sources()):
+        fail(violation)
     check_token_inventory_alignment()
     check_lexical_conformance_metadata()
     check_unicode_data()

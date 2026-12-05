@@ -36,7 +36,8 @@ run "binder architecture self-test" $PY scripts/check-binder-architecture.py --s
 run "stable binding schema"        $PY scripts/check-stable-binding-schema.py --check
 run "stable binding schema self-test" $PY scripts/check-stable-binding-schema.py --self-test
 run "stable landing scope self-test" $PY scripts/check-landing-scope.py --self-test
-run "lexer architecture"           $PY scripts/check-lexer-architecture.py
+run "lexer architecture"           $PY scripts/check-lexer-architecture.py --check
+run "lexer architecture self-test" $PY scripts/check-lexer-architecture.py --self-test
 run "spec alignment"               $PY scripts/check-spec-alignment.py --check
 run "spec alignment self-test"     $PY scripts/check-spec-alignment.py --self-test
 run "parser coverage"              $PY scripts/check-parser-coverage.py
