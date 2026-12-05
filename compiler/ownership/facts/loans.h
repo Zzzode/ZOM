@@ -34,27 +34,6 @@ struct LoanFact final {
   MovePathKey destination;
 };
 
-/// \brief Untrusted current-subset loan inventory awaiting independent reconstruction.
-class LoanCandidate final {
-public:
-  LoanCandidate(identity::SemanticContextBrand semanticContext,
-                identity::ContextFingerprint&& contextFingerprint, identity::ModuleId module,
-                mir::MirRevisionId builtRevision, EventOverlayRevision overlayRevision,
-                driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision,
-                zc::Vector<LoanFact>&& loans) noexcept;
-  LoanCandidate(LoanCandidate&&) noexcept = default;
-  LoanCandidate& operator=(LoanCandidate&&) noexcept = delete;
-  ZC_DISALLOW_COPY(LoanCandidate);
-
-  identity::SemanticContextBrand semanticContext;
-  identity::ContextFingerprint contextFingerprint;
-  identity::ModuleId module;
-  mir::MirRevisionId builtRevision;
-  EventOverlayRevision overlayRevision;
-  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
-  zc::Vector<LoanFact> loans;
-};
-
 /// \brief Immutable loan inventory bound to exact MIR, overlay, and borrow evidence revisions.
 class VerifiedLoanFacts final {
 public:
@@ -77,23 +56,15 @@ private:
   explicit VerifiedLoanFacts(zc::Own<Impl>&& impl) noexcept;
   zc::Own<Impl> impl;
 
-  friend class LoanVerifier;
+  friend class LoanBuilder;
 };
 
 /// \brief Derives one loan fact for every currently admitted MIR borrow creation.
 class LoanBuilder final {
 public:
-  ZC_NODISCARD static ir::IrOperationResult<LoanCandidate> build(
+  ZC_NODISCARD static ir::IrOperationResult<VerifiedLoanFacts> build(
       const VerifiedMovePaths& movePaths, const mir::VerifiedBuiltMir& builtMir,
       const VerifiedOwnershipEventOverlay& overlay);
-};
-
-/// \brief Independently reconstructs the loan inventory from MIR and ownership events.
-class LoanVerifier final {
-public:
-  ZC_NODISCARD static ir::IrOperationResult<VerifiedLoanFacts> verify(
-      LoanCandidate&& candidate, const VerifiedMovePaths& movePaths,
-      const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay);
 };
 
 }  // namespace zomlang::compiler::ownership::facts

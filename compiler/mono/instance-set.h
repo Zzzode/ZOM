@@ -7,17 +7,15 @@
 
 #include <cstdint>
 
-#include "zc/core/array.h"
-#include "zc/core/common.h"
-#include "zc/core/memory.h"
-#include "zc/core/vector.h"
 #include "compiler/identity/brand.h"
 #include "compiler/identity/semantic/context-fingerprint.h"
 #include "compiler/ir/diagnostics/ir-failure.h"
 #include "compiler/ir/ir-identity.h"
 #include "compiler/mir/built-mir.h"
-#include "compiler/ownership/facts/ownership-facts-revision.h"
-#include "compiler/ownership/overlay/ownership-event-overlay.h"
+#include "zc/core/array.h"
+#include "zc/core/common.h"
+#include "zc/core/memory.h"
+#include "zc/core/vector.h"
 
 namespace zomlang::compiler::ownership {
 class CheckedMir;
@@ -35,71 +33,32 @@ constexpr uint64_t kMonomorphizationInstanceBudget = 256;
 /// \brief Fixed budget on type carrier slots rewritten across all instances.
 constexpr uint64_t kMonomorphizationSubstitutionNodeBudget = 1ull << 20;
 
-/// \brief Domain-separated immutable revision of one verified instance set.
-class MonoInstanceSetRevisionId final {
-public:
-  constexpr MonoInstanceSetRevisionId() noexcept = default;
-
-  ZC_NODISCARD static MonoInstanceSetRevisionId fromDigest(
-      const identity::Sha256Digest& digest) noexcept;
-  ZC_NODISCARD const identity::Sha256Digest& digest() const noexcept { return digestValue; }
-
-private:
-  explicit MonoInstanceSetRevisionId(const identity::Sha256Digest& digest) noexcept
-      : digestValue(digest) {}
-
-  identity::Sha256Digest digestValue;
-};
-
-/// \brief Canonical revision framing for the RFC 0056 instance-set artifact.
-///
-/// Separate from MirRevisionCodec: the frame folds the context fingerprint,
-/// expanded module key, the post-elaboration lineage triple, and every
-/// instance as one length-framed expanded identity followed by its canonical
-/// substituted body, in byte-sorted identity order.
-class MonoInstanceSetRevisionCodec final {
-public:
-  ZC_NODISCARD static zc::Maybe<zc::Array<uint8_t>> encodeFramed(
-      const identity::Sha256Digest& contextFingerprint,
-      zc::ArrayPtr<const uint8_t> expandedModuleKey,
-      const identity::Sha256Digest& builtRevision,
-      const identity::Sha256Digest& eventOverlayRevision,
-      const identity::Sha256Digest& factsRevision,
-      zc::ArrayPtr<const zc::Array<uint8_t>> sortedIdentityFrames,
-      zc::ArrayPtr<const zc::Array<uint8_t>> canonicalBodies);
-  ZC_NODISCARD static zc::Maybe<MonoInstanceSetRevisionId> computeFramed(
-      const identity::Sha256Digest& contextFingerprint,
-      zc::ArrayPtr<const uint8_t> expandedModuleKey,
-      const identity::Sha256Digest& builtRevision,
-      const identity::Sha256Digest& eventOverlayRevision,
-      const identity::Sha256Digest& factsRevision,
-      zc::ArrayPtr<const zc::Array<uint8_t>> sortedIdentityFrames,
-      zc::ArrayPtr<const zc::Array<uint8_t>> canonicalBodies);
-};
-
-/// \brief One monomorphized instance paired with its identity and canonical bytes.
+/// \brief One monomorphized instance paired with its canonical symbol identity.
 struct MonoInstance final {
   ir::InstanceId identity;
   mir::MirFunction body;
   /// \brief Length-framed canonical instance identity, also the final sort key.
   zc::Array<uint8_t> identityFrame;
-  /// \brief Canonical encoding of the substituted body, re-derived by the verifier.
-  zc::Array<uint8_t> canonicalBody;
   /// \brief Source span of the root call edge that first demanded this instance.
   identity::SourceSpan callSiteSpan;
 };
 
-/// \brief Untrusted fixpoint output admitted only by the independent verifier.
+/// \brief Private fixpoint output awaiting structure validation.
 class MonoInstanceSetCandidate final {
 public:
-  MonoInstanceSetCandidate(zc::Vector<MonoInstance>&& instances,
-                           MonoInstanceSetRevisionId revision) noexcept;
   MonoInstanceSetCandidate(MonoInstanceSetCandidate&&) noexcept = default;
   MonoInstanceSetCandidate& operator=(MonoInstanceSetCandidate&&) noexcept = delete;
   ZC_DISALLOW_COPY(MonoInstanceSetCandidate);
 
+private:
+  MonoInstanceSetCandidate(const ownership::CheckedMir& source,
+                           zc::Vector<MonoInstance>&& instances) noexcept;
+
+  const ownership::CheckedMir& source;
   zc::Vector<MonoInstance> instances;
-  MonoInstanceSetRevisionId revision;
+
+  friend class MonoInstanceSetBuilder;
+  friend class MonoInstanceSetVerifier;
 };
 
 /// \brief Immutable verified monomorphized instance set for one module.
@@ -116,10 +75,6 @@ public:
 
   ZC_NODISCARD identity::SemanticContextBrand semanticContext() const noexcept;
   ZC_NODISCARD identity::ModuleId module() const noexcept;
-  ZC_NODISCARD const mir::MirRevisionId& builtRevision() const noexcept;
-  ZC_NODISCARD const ownership::EventOverlayRevision& eventOverlayRevision() const noexcept;
-  ZC_NODISCARD const ownership::facts::FactsRevision& factsRevision() const noexcept;
-  ZC_NODISCARD const MonoInstanceSetRevisionId& revision() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const MonoInstance> instances() const noexcept;
 
 private:
@@ -129,16 +84,12 @@ private:
 
   friend VerifiedMonoInstanceSet publishMonoInstanceSet(
       identity::SemanticContextBrand semanticContext, identity::ModuleId module,
-      mir::MirRevisionId builtRevision, ownership::EventOverlayRevision eventOverlayRevision,
-      ownership::facts::FactsRevision factsRevision, MonoInstanceSetRevisionId revision,
       zc::Vector<MonoInstance>&& instances) noexcept;
 };
 
 /// \brief Internal publication entry point defined beside the artifact Impl.
-ZC_NODISCARD VerifiedMonoInstanceSet publishMonoInstanceSet(
-    identity::SemanticContextBrand semanticContext, identity::ModuleId module,
-    mir::MirRevisionId builtRevision, ownership::EventOverlayRevision eventOverlayRevision,
-    ownership::facts::FactsRevision factsRevision, MonoInstanceSetRevisionId revision,
-    zc::Vector<MonoInstance>&& instances) noexcept;
+ZC_NODISCARD VerifiedMonoInstanceSet
+publishMonoInstanceSet(identity::SemanticContextBrand semanticContext, identity::ModuleId module,
+                       zc::Vector<MonoInstance>&& instances) noexcept;
 
 }  // namespace zomlang::compiler::mono

@@ -257,111 +257,63 @@ private:
 };
 
 ir::IrOperationResult<facts::VerifiedOwnershipInputs> verifyOwnershipInputs(
-    const DropElaborationFixture& fixture,
-    const driver::borrow_evidence::VerifiedBorrowEvidenceLease& lease,
+    const EventOverlayInput& overlayInput, const VerifiedOwnershipEventOverlay& overlay,
     const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& capability) {
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
+  const auto& builtMir = overlayInput.built;
 
-  auto movePathCandidate = facts::MovePathBuilder::build(builtMir, overlay);
-  ZC_REQUIRE(movePathCandidate.isVerified());
-  auto movePaths =
-      facts::MovePathVerifier::verify(zc::mv(movePathCandidate).takeVerified(), builtMir, overlay);
+  auto movePaths = facts::MovePathBuilder::build(builtMir, overlay);
   ZC_REQUIRE(movePaths.isVerified());
 
-  auto flowCandidate = facts::FlowBuilder::build(builtMir, overlay);
-  ZC_REQUIRE(flowCandidate.isVerified());
-  auto flow = facts::FlowVerifier::verify(zc::mv(flowCandidate).takeVerified(), builtMir, overlay);
+  auto flow = facts::FlowBuilder::build(builtMir, overlay);
   ZC_REQUIRE(flow.isVerified());
 
-  auto initializationCandidate = facts::InitializationBuilder::build(
-      builtMir, overlay, flow.verifiedValue(), movePaths.verifiedValue());
-  ZC_REQUIRE(initializationCandidate.isVerified());
-  auto initialization = facts::InitializationVerifier::verify(
-      zc::mv(initializationCandidate).takeVerified(), builtMir, overlay, flow.verifiedValue(),
-      movePaths.verifiedValue());
+  auto initialization = facts::InitializationBuilder::build(builtMir, overlay, flow.verifiedValue(),
+                                                            movePaths.verifiedValue());
   ZC_REQUIRE(initialization.isVerified());
 
-  auto loanCandidate = facts::LoanBuilder::build(movePaths.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(loanCandidate.isVerified());
-  auto loans = facts::LoanVerifier::verify(zc::mv(loanCandidate).takeVerified(),
-                                           movePaths.verifiedValue(), builtMir, overlay);
+  auto loans = facts::LoanBuilder::build(movePaths.verifiedValue(), builtMir, overlay);
   ZC_REQUIRE(loans.isVerified());
 
-  auto referenceCandidate = facts::ReferenceDefinitionBuilder::build(
+  auto references = facts::ReferenceDefinitionBuilder::build(
       movePaths.verifiedValue(), loans.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(referenceCandidate.isVerified());
-  auto references = facts::ReferenceDefinitionVerifier::verify(
-      zc::mv(referenceCandidate).takeVerified(), movePaths.verifiedValue(), loans.verifiedValue(),
-      builtMir, overlay);
   ZC_REQUIRE(references.isVerified());
 
-  auto regionCandidate = facts::ReborrowRegionBuilder::build(
-      flow.verifiedValue(), loans.verifiedValue(), references.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(regionCandidate.isVerified());
-  auto regions = facts::ReborrowRegionVerifier::verify(
-      zc::mv(regionCandidate).takeVerified(), flow.verifiedValue(), loans.verifiedValue(),
-      references.verifiedValue(), builtMir, overlay);
+  auto regions = facts::ReborrowRegionBuilder::build(flow.verifiedValue(), loans.verifiedValue(),
+                                                     references.verifiedValue(), builtMir, overlay);
   ZC_REQUIRE(regions.isVerified());
 
-  auto stateCandidate = facts::ReborrowStateBuilder::build(
-      references.verifiedValue(), regions.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(stateCandidate.isVerified());
-  auto states = facts::ReborrowStateVerifier::verify(zc::mv(stateCandidate).takeVerified(),
-                                                     references.verifiedValue(),
-                                                     regions.verifiedValue(), builtMir, overlay);
+  auto states = facts::ReborrowStateBuilder::build(references.verifiedValue(),
+                                                   regions.verifiedValue(), builtMir, overlay);
   ZC_REQUIRE(states.isVerified());
 
-  auto resourceCandidate =
-      facts::ResourceBuilder::build(movePaths.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(resourceCandidate.isVerified());
-  auto resources = facts::ResourceVerifier::verify(zc::mv(resourceCandidate).takeVerified(),
-                                                   movePaths.verifiedValue(), builtMir, overlay);
+  auto resources = facts::ResourceBuilder::build(movePaths.verifiedValue(), builtMir, overlay);
   ZC_REQUIRE(resources.isVerified());
 
-  auto captureCandidate =
-      facts::CaptureBuilder::build(movePaths.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(captureCandidate.isVerified());
-  auto captures = facts::CaptureVerifier::verify(zc::mv(captureCandidate).takeVerified(),
-                                                 movePaths.verifiedValue(), builtMir, overlay);
+  auto captures = facts::CaptureBuilder::build(movePaths.verifiedValue(), builtMir, overlay);
   ZC_REQUIRE(captures.isVerified());
 
-  auto membershipCandidate = facts::RegionMembershipBuilder::build(
+  auto memberships = facts::RegionMembershipBuilder::build(
       flow.verifiedValue(), loans.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(membershipCandidate.isVerified());
-  auto memberships = facts::RegionMembershipVerifier::verify(
-      zc::mv(membershipCandidate).takeVerified(), flow.verifiedValue(), loans.verifiedValue(),
-      builtMir, overlay);
   ZC_REQUIRE(memberships.isVerified());
 
-  auto escapeCandidate = facts::EscapeBuilder::build(
-      flow.verifiedValue(), loans.verifiedValue(), references.verifiedValue(),
-      resources.verifiedValue(), captures.verifiedValue(), memberships.verifiedValue(), builtMir,
-      overlay);
-  ZC_REQUIRE(escapeCandidate.isVerified());
-  auto escapes = facts::EscapeVerifier::verify(
-      zc::mv(escapeCandidate).takeVerified(), flow.verifiedValue(), loans.verifiedValue(),
-      references.verifiedValue(), resources.verifiedValue(), captures.verifiedValue(),
-      memberships.verifiedValue(), builtMir, overlay);
+  auto escapes = facts::EscapeBuilder::build(flow.verifiedValue(), loans.verifiedValue(),
+                                             references.verifiedValue(), resources.verifiedValue(),
+                                             captures.verifiedValue(), memberships.verifiedValue(),
+                                             builtMir, overlay);
   ZC_REQUIRE(escapes.isVerified());
 
-  auto outlivesCandidate =
+  auto outlives =
       facts::RegionOutlivesBuilder::build(memberships.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(outlivesCandidate.isVerified());
-  auto outlives = facts::RegionOutlivesVerifier::verify(
-      zc::mv(outlivesCandidate).takeVerified(), memberships.verifiedValue(), builtMir, overlay);
   ZC_REQUIRE(outlives.isVerified());
 
-  auto overlayInput = fixture.overlayInput();
   return facts::InputVerifier::verify(
       zc::mv(movePaths).takeVerified(), zc::mv(flow).takeVerified(),
       zc::mv(initialization).takeVerified(), zc::mv(loans).takeVerified(),
       zc::mv(references).takeVerified(), zc::mv(regions).takeVerified(),
       zc::mv(states).takeVerified(), zc::mv(resources).takeVerified(),
       zc::mv(escapes).takeVerified(), zc::mv(captures).takeVerified(),
-      zc::mv(outlives).takeVerified(), builtMir, overlay, lease, capability,
-      overlayInput.body.semanticTypes);
+      zc::mv(outlives).takeVerified(), memberships.verifiedValue(), builtMir, overlay,
+      builtMir.borrowEvidenceLease(), capability, overlayInput.body.semanticTypes);
 }
 
 ir::IrOperationResult<CheckedMir> buildCheckedMir(
@@ -375,20 +327,20 @@ ir::IrOperationResult<CheckedMir> buildCheckedMir(
   ZC_REQUIRE(verifiedMir.isVerified());
   auto builtMir = zc::mv(verifiedMir).takeVerified();
 
-  auto overlayCandidate = EventOverlayBuilder::build(overlayInput);
+  const EventOverlayInput rebuiltInput{overlayInput.admitted, overlayInput.checked,
+                                       overlayInput.hir, builtMir, zc::mv(overlayInput.body)};
+  auto overlayCandidate = EventOverlayBuilder::build(rebuiltInput);
   ZC_REQUIRE(overlayCandidate.isVerified());
   auto verifiedOverlay =
-      EventOverlayVerifier::verify(zc::mv(overlayCandidate).takeVerified(), overlayInput);
+      EventOverlayVerifier::verify(zc::mv(overlayCandidate).takeVerified(), rebuiltInput);
   ZC_REQUIRE(verifiedOverlay.isVerified());
   auto overlay = zc::mv(verifiedOverlay).takeVerified();
 
-  const auto& lease = builtMir.borrowEvidenceLease();
-  auto inputs = verifyOwnershipInputs(fixture, lease, capability);
+  auto inputs = verifyOwnershipInputs(rebuiltInput, overlay, capability);
   ZC_REQUIRE(inputs.isVerified());
 
   return Finalizer::finalizeOwnership(zc::mv(builtMir), zc::mv(overlay),
-                                      zc::mv(inputs).takeVerified(), capability,
-                                      overlayInput.body.semanticTypes);
+                                      zc::mv(inputs).takeVerified(), capability);
 }
 
 }  // namespace

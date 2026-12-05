@@ -141,7 +141,7 @@ struct BorrowDoesNotLiveLongEnoughFailure final {
 
 /// \brief Linear value is not consumed on all normal paths.
 ///
-/// Produced by `ResourceVerifier::verifyLinearSource` for a linear
+/// Produced by `LinearSourceVerifier::verify` for a linear
 /// obligation whose consumptions sequence is empty on a normal exit. With the
 /// current straight-line MIR subset, an obligation is pending at the normal
 /// exit exactly when it has no Return or ConsumingCall consumption.

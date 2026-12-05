@@ -56,25 +56,6 @@ struct MovePathFunction final {
 /// alias. A place that is a projection prefix of another conflicts with it.
 ZC_NODISCARD bool placesConflict(const mir::MirPlace& first, const mir::MirPlace& second) noexcept;
 
-/// \brief Untrusted move-path inventory awaiting independent reconstruction.
-class MovePathCandidate final {
-public:
-  MovePathCandidate(identity::SemanticContextBrand semanticContext,
-                    identity::ContextFingerprint&& contextFingerprint, identity::ModuleId module,
-                    mir::MirRevisionId builtRevision, EventOverlayRevision overlayRevision,
-                    zc::Vector<MovePathFunction>&& functions) noexcept;
-  MovePathCandidate(MovePathCandidate&&) noexcept = default;
-  MovePathCandidate& operator=(MovePathCandidate&&) noexcept = delete;
-  ZC_DISALLOW_COPY(MovePathCandidate);
-
-  identity::SemanticContextBrand semanticContext;
-  identity::ContextFingerprint contextFingerprint;
-  identity::ModuleId module;
-  mir::MirRevisionId builtRevision;
-  EventOverlayRevision overlayRevision;
-  zc::Vector<MovePathFunction> functions;
-};
-
 /// \brief Immutable move-path inventory bound to one Built MIR and event overlay.
 class VerifiedMovePaths final {
 public:
@@ -96,22 +77,14 @@ private:
   explicit VerifiedMovePaths(zc::Own<Impl>&& impl) noexcept;
   zc::Own<Impl> impl;
 
-  friend class MovePathVerifier;
+  friend class MovePathBuilder;
 };
 
 /// \brief Derives exact root and projection-prefix move paths from admitted MIR.
 class MovePathBuilder final {
 public:
-  ZC_NODISCARD static ir::IrOperationResult<MovePathCandidate> build(
+  ZC_NODISCARD static ir::IrOperationResult<VerifiedMovePaths> build(
       const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay);
-};
-
-/// \brief Independently validates and publishes one move-path inventory.
-class MovePathVerifier final {
-public:
-  ZC_NODISCARD static ir::IrOperationResult<VerifiedMovePaths> verify(
-      MovePathCandidate&& candidate, const mir::VerifiedBuiltMir& builtMir,
-      const VerifiedOwnershipEventOverlay& overlay);
 };
 
 }  // namespace zomlang::compiler::ownership::facts

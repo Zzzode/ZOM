@@ -101,8 +101,7 @@ struct HirModuleCandidate::Impl final {
   zc::Vector<HirConditionalLocalWriteStatement> conditionalLocalWrites;
   /// Side-table mapping HirNodeId ordinal to the source AST node. Index 0 is a
   /// dummy so the one-based HirNodeId ordinal is the direct vector index. A
-  /// default-constructed ast::NodeId (value 0) marks a synthetic HIR node with
-  /// no AST correspondence; the per-node validator skips sentinel entries.
+  /// default-constructed ast::NodeId (value 0) marks a synthetic HIR node.
   zc::Vector<ast::NodeId> sourceNodes;
 };
 

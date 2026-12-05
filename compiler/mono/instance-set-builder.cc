@@ -5,13 +5,14 @@
 
 #include "compiler/mono/instance-set-builder.h"
 
-#include "zc/core/debug.h"
 #include "compiler/checker/facts/checked-facts-repository.h"
 #include "compiler/identity/diagnostics/identity-invariant.h"
 #include "compiler/ir/instance-identity.h"
 #include "compiler/mono/instance-fixpoint.h"
 #include "compiler/mono/instance-set.h"
 #include "compiler/ownership/overlay/ownership-checked-mir.h"
+#include "zc/core/debug.h"
+#include "zc/core/map.h"
 
 namespace zomlang::compiler::mono {
 namespace {
@@ -41,25 +42,30 @@ public:
                               const checker::signature::VerifiedSignatureFacts& signatures,
                               const CheckedFactsRecordView& records,
                               const checker::CheckerIdentityAuthority& identities)
-      : checkedMir(checkedMir), signatures(signatures), records(records), identities(identities) {}
+      : facts(records.facts()), identities(identities) {
+    for (const auto& function : checkedMir.builtMir().functions()) {
+      templates.insert(function.owner, function);
+    }
+    for (const auto& signature : signatures.signatures()) {
+      const auto& payload = signature.payload.variant();
+      if (!payload.is<checker::signature::CallableSignature>()) { continue; }
+      const auto& callable = payload.get<checker::signature::CallableSignature>();
+      if (!callable.genericParameters.empty()) { generics.insert(signature.definition, callable); }
+    }
+  }
 
   zc::Maybe<const MirFunction&> templateFor(identity::DefId definition) const override {
-    for (const auto& function : checkedMir.builtMir().functions()) {
-      if (function.owner == definition) { return function; }
-    }
+    ZC_IF_SOME(function, templates.find(definition)) { return function; }
     return zc::none;
   }
 
+  bool isGeneric(identity::DefId definition) const { return generics.find(definition) != zc::none; }
+
   zc::Maybe<zc::Vector<identity::GenericParameterKey>> genericParameterKeys(
       identity::DefId definition) const override {
-    for (const auto& signature : signatures.signatures()) {
-      if (signature.definition != definition) { continue; }
-      const auto& payload = signature.payload.variant();
-      if (!payload.is<checker::signature::CallableSignature>()) { return zc::none; }
-      const auto& callable = payload.get<checker::signature::CallableSignature>();
-      if (callable.genericParameters.empty()) { return zc::none; }
+    ZC_IF_SOME(callable, generics.find(definition)) {
       zc::Vector<identity::GenericParameterKey> keys;
-      for (const auto& parameter : callable.genericParameters) {
+      for (const auto& parameter : ZC_ASSERT_NONNULL(callable).genericParameters) {
         keys.add(parameter.parameter.clone());
       }
       return zc::mv(keys);
@@ -68,14 +74,26 @@ public:
   }
 
   zc::Maybe<const SubstitutionData&> substitution(CanonicalSubstitutionId id) const override {
-    return records.substitution(id);
+    ZC_IF_SOME(checked, facts) {
+      return checked.substitutionStore().lookup(id).map(
+          [](const auto& record) -> const SubstitutionData& { return record.value; });
+    }
+    return zc::none;
   }
-  zc::Maybe<zc::ArrayPtr<const uint8_t>> substitutionRecord(CanonicalSubstitutionId id)
-      const override {
-    return records.substitutionRecord(id);
+  zc::Maybe<zc::ArrayPtr<const uint8_t>> substitutionRecord(
+      CanonicalSubstitutionId id) const override {
+    ZC_IF_SOME(checked, facts) {
+      return checked.substitutionStore().lookup(id).map(
+          [](const auto& record) { return record.canonicalRecord.asPtr(); });
+    }
+    return zc::none;
   }
   zc::Maybe<zc::ArrayPtr<const uint8_t>> witnessRecord(WitnessArgumentsId id) const override {
-    return records.witnessRecord(id);
+    ZC_IF_SOME(checked, facts) {
+      return checked.witnessStore().lookup(id).map(
+          [](const auto& record) { return record.canonicalRecord.asPtr(); });
+    }
+    return zc::none;
   }
   zc::Maybe<zc::Array<uint8_t>> definitionKey(identity::DefId definition) const override {
     auto entry = identities.definition(definition);
@@ -84,9 +102,9 @@ public:
   }
 
 private:
-  const ownership::CheckedMir& checkedMir;
-  const checker::signature::VerifiedSignatureFacts& signatures;
-  const CheckedFactsRecordView& records;
+  zc::HashMap<identity::DefId, zc::Maybe<const MirFunction&>> templates;
+  zc::HashMap<identity::DefId, zc::Maybe<const checker::signature::CallableSignature&>> generics;
+  zc::Maybe<const checker::checked::VerifiedCheckedFacts&> facts;
   const checker::CheckerIdentityAuthority& identities;
 };
 
@@ -116,9 +134,9 @@ public:
     if (definition == zc::none || substitution == zc::none || witness == zc::none) {
       return rejectIdentity();
     }
-    auto frame = ir::encodeInstanceIdentity(ZC_ASSERT_NONNULL(definition).key().encode().asPtr(),
-                                            ZC_ASSERT_NONNULL(substitution),
-                                            ZC_ASSERT_NONNULL(witness));
+    auto frame =
+        ir::encodeInstanceIdentity(ZC_ASSERT_NONNULL(definition).key().encode().asPtr(),
+                                   ZC_ASSERT_NONNULL(substitution), ZC_ASSERT_NONNULL(witness));
     if (frame == zc::none) { return rejectIdentity(); }
     return encodeExpanded(zc::mv(ZC_ASSERT_NONNULL(frame)));
   }
@@ -168,9 +186,11 @@ IrOperationResult<VerifiedValue> rejectMonoIdentity(IdentityInvariant invariant)
 /// Mono descriptors are constructed exclusively in legal 0x0a matrix rows; the
 /// fallback context (needed by the admission API) is therefore never consumed.
 template <typename VerifiedValue>
-IrOperationResult<VerifiedValue> rejectMonoCapability(
-    IrFailureKind kind, InstanceId owner, IrFailureDetail&& detail, zc::Maybe<SourceSpan> span,
-    const ir::IrFailureIdentityResolver& resolver, uint32_t ordinal) {
+IrOperationResult<VerifiedValue> rejectMonoCapability(IrFailureKind kind, InstanceId owner,
+                                                      IrFailureDetail&& detail,
+                                                      zc::Maybe<SourceSpan> span,
+                                                      const ir::IrFailureIdentityResolver& resolver,
+                                                      uint32_t ordinal) {
   zc::Maybe<ir::IrFailureSite> site;
   auto descriptor = ir::IrFailureDescriptor::decoded(
       ir::IrRejectedBranch::CapabilityRejected, ir::IrFailurePhase::Monomorphization, kind,
@@ -202,12 +222,10 @@ IrOperationResult<VerifiedValue> rejectMonoCapability(
 
 /// \brief Selects the non-generic source roots in deterministic MIR order.
 zc::Vector<const MirFunction*> sourceRoots(const ownership::CheckedMir& checkedMir,
-                                           const MonoEvidenceProvider& provider) {
+                                           const SessionMonoEvidenceProvider& provider) {
   zc::Vector<const MirFunction*> roots;
   for (const auto& function : checkedMir.builtMir().functions()) {
-    if (provider.genericParameterKeys(function.owner) == zc::none) {
-      roots.add(&function);
-    }
+    if (!provider.isGeneric(function.owner)) { roots.add(&function); }
   }
   return roots;
 }
@@ -218,16 +236,11 @@ zc::Vector<InstanceId> cloneChain(zc::ArrayPtr<const InstanceId> chain) {
   return cloned;
 }
 
-/// \brief Encodes one substituted body with the shared MIR function codec.
-zc::Maybe<zc::Array<uint8_t>> encodeBody(const MirFunction& body,
-                                         const ownership::CheckedMir& checkedMir,
-                                         const checker::CheckerIdentityAuthority& identities,
-                                         const CheckedFactsRecordView& records,
-                                         const SemanticTypeStore& semanticTypes) {
-  zc::Maybe<CheckedFactsRecordView> recordView;
-  recordView.emplace(records);
-  return mir::MirFunctionCanonicalCodec::encode(body, checkedMir.module(), identities,
-                                                semanticTypes, zc::mv(recordView));
+bool lessBytes(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> right) {
+  for (size_t i = 0; i < left.size() && i < right.size(); ++i) {
+    if (left[i] != right[i]) { return left[i] < right[i]; }
+  }
+  return left.size() < right.size();
 }
 
 }  // namespace
@@ -243,7 +256,9 @@ IrOperationResult<MonoInstanceSetCandidate> MonoInstanceSetBuilder::build(
   if (result.is<MonoCycleError>()) {
     const auto& cycle = result.get<MonoCycleError>();
     auto detail = ir::IrFailureDetail::instantiationCycle(cycle.root, cloneChain(cycle.chain));
-    if (detail == zc::none) { return rejectMonoIdentity<MonoInstanceSetCandidate>(invalidMonoIdentity()); }
+    if (detail == zc::none) {
+      return rejectMonoIdentity<MonoInstanceSetCandidate>(invalidMonoIdentity());
+    }
     return rejectMonoCapability<MonoInstanceSetCandidate>(
         IrFailureKind::RecursiveInstantiation, cycle.root, zc::mv(ZC_ASSERT_NONNULL(detail)),
         cycle.span.clone(), resolver, 0);
@@ -252,12 +267,13 @@ IrOperationResult<MonoInstanceSetCandidate> MonoInstanceSetBuilder::build(
     const auto& budget = result.get<MonoBudgetError>();
     auto detail = ir::IrFailureDetail::instantiationBudget(
         budget.root, cloneChain(budget.chain), budget.requestedInstanceCount,
-        budget.requestedSubstitutionNodeCount, budget.instanceLimit,
-        budget.substitutionNodeLimit);
-    if (detail == zc::none) { return rejectMonoIdentity<MonoInstanceSetCandidate>(invalidMonoIdentity()); }
+        budget.requestedSubstitutionNodeCount, budget.instanceLimit, budget.substitutionNodeLimit);
+    if (detail == zc::none) {
+      return rejectMonoIdentity<MonoInstanceSetCandidate>(invalidMonoIdentity());
+    }
     return rejectMonoCapability<MonoInstanceSetCandidate>(
-        IrFailureKind::InstantiationBudgetExceeded, budget.root,
-        zc::mv(ZC_ASSERT_NONNULL(detail)), budget.span.clone(), resolver, 0);
+        IrFailureKind::InstantiationBudgetExceeded, budget.root, zc::mv(ZC_ASSERT_NONNULL(detail)),
+        budget.span.clone(), resolver, 0);
   }
   if (result.is<MonoUnresolvedEdgeError>()) {
     return rejectMonoIdentity<MonoInstanceSetCandidate>(invalidMonoIdentity());
@@ -267,189 +283,93 @@ IrOperationResult<MonoInstanceSetCandidate> MonoInstanceSetBuilder::build(
   sortInstancesByIdentity(collected);
   zc::Vector<MonoInstance> instances;
   for (auto& raw : collected) {
-    auto encoded = encodeBody(raw.body, input.checkedMir, input.identities, input.records,
-                              input.semanticTypes);
-    if (encoded == zc::none) {
-      return rejectMonoIdentity<MonoInstanceSetCandidate>(invalidMonoIdentity());
-    }
     instances.add(MonoInstance{raw.identity, zc::mv(raw.body), zc::mv(raw.identityFrame),
-                               zc::mv(ZC_ASSERT_NONNULL(encoded)), zc::mv(raw.callSiteSpan)});
-  }
-  zc::Vector<zc::Array<uint8_t>> canonicalBodies;
-  for (const auto& instance : instances) {
-    canonicalBodies.add(zc::heapArray(instance.canonicalBody.asPtr()));
-  }
-  zc::Vector<zc::Array<uint8_t>> identityFrames;
-  for (const auto& instance : instances) {
-    identityFrames.add(zc::heapArray(instance.identityFrame.asPtr()));
-  }
-  auto moduleEntry = input.identities.module(input.checkedMir.module());
-  if (moduleEntry == zc::none) {
-    return rejectMonoIdentity<MonoInstanceSetCandidate>(invalidMonoIdentity());
-  }
-  auto expandedModuleKey = ZC_ASSERT_NONNULL(moduleEntry).key().encode();
-  auto revision = MonoInstanceSetRevisionCodec::computeFramed(
-      input.checkedMir.contextFingerprint().digest(), expandedModuleKey.asPtr(),
-      input.checkedMir.builtRevision().digest(),
-      input.checkedMir.eventOverlayRevision().digest(),
-      input.checkedMir.factsRevision().digest(), identityFrames.asPtr(), canonicalBodies.asPtr());
-  if (revision == zc::none) {
-    return rejectMonoIdentity<MonoInstanceSetCandidate>(invalidMonoIdentity());
+                               zc::mv(raw.callSiteSpan)});
   }
   return IrOperationResult<MonoInstanceSetCandidate>::verified(
-      MonoInstanceSetCandidate(zc::mv(instances), ZC_ASSERT_NONNULL(revision)));
+      MonoInstanceSetCandidate(input.checkedMir, zc::mv(instances)));
 }
-
-namespace {
-
-bool sameByteSlice(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> right) {
-  if (left.size() != right.size()) { return false; }
-  for (size_t index = 0; index < left.size(); ++index) {
-    if (left[index] != right[index]) { return false; }
-  }
-  return true;
-}
-
-bool instanceIsMember(zc::ArrayPtr<const MonoRawInstance> instances, const InstanceId& instance) {
-  for (const auto& member : instances) {
-    if (member.identity == instance) { return true; }
-  }
-  return false;
-}
-
-}  // namespace
 
 IrOperationResult<VerifiedMonoInstanceSet> MonoInstanceSetVerifier::verify(
     MonoInstanceSetCandidate&& candidate, const MonomorphizationInput& input) {
+  if (&candidate.source != &input.checkedMir || candidate.instances.size() > input.instanceBudget) {
+    return rejectMonoIdentity<VerifiedMonoInstanceSet>(invalidMonoIdentity());
+  }
   SessionMonoEvidenceProvider provider(input.checkedMir, input.signatures, input.records,
                                        input.identities);
   MonoIdentityResolver resolver(input.identities, input.records);
-  auto roots = sourceRoots(input.checkedMir, provider);
-  auto result = collectInstances(roots.asPtr(), provider, input.semanticTypes, input.instanceBudget,
-                                 input.substitutionNodeBudget);
-  if (result.is<MonoCycleError>()) {
-    const auto& cycle = result.get<MonoCycleError>();
-    auto detail = ir::IrFailureDetail::instantiationCycle(cycle.root, cloneChain(cycle.chain));
-    if (detail == zc::none) { return rejectMonoIdentity<VerifiedMonoInstanceSet>(invalidMonoIdentity()); }
-    return rejectMonoCapability<VerifiedMonoInstanceSet>(
-        IrFailureKind::RecursiveInstantiation, cycle.root, zc::mv(ZC_ASSERT_NONNULL(detail)),
-        cycle.span.clone(), resolver, 0);
-  }
-  if (result.is<MonoBudgetError>()) {
-    const auto& budget = result.get<MonoBudgetError>();
-    auto detail = ir::IrFailureDetail::instantiationBudget(
-        budget.root, cloneChain(budget.chain), budget.requestedInstanceCount,
-        budget.requestedSubstitutionNodeCount, budget.instanceLimit,
-        budget.substitutionNodeLimit);
-    if (detail == zc::none) { return rejectMonoIdentity<VerifiedMonoInstanceSet>(invalidMonoIdentity()); }
-    return rejectMonoCapability<VerifiedMonoInstanceSet>(
-        IrFailureKind::InstantiationBudgetExceeded, budget.root,
-        zc::mv(ZC_ASSERT_NONNULL(detail)), budget.span.clone(), resolver, 0);
-  }
-  if (result.is<MonoUnresolvedEdgeError>()) {
-    return rejectMonoIdentity<VerifiedMonoInstanceSet>(invalidMonoIdentity());
-  }
-
-  auto expected = zc::mv(result.get<zc::Vector<MonoRawInstance>>());
-  sortInstancesByIdentity(expected);
-  if (!instancesAreFrameSorted(expected.asPtr()) || expected.size() != candidate.instances.size()) {
-    return rejectMonoIdentity<VerifiedMonoInstanceSet>(invalidMonoIdentity());
-  }
-  uint64_t substitutedNodes = 0;
-  for (size_t index = 0; index < expected.size(); ++index) {
-    const auto& derived = expected[index];
-    const auto& published = candidate.instances[index];
-    substitutedNodes += derived.substitutedNodeCount;
-    if (derived.identity != published.identity ||
-        !sameByteSlice(derived.identityFrame.asPtr(), published.identityFrame.asPtr())) {
+  zc::HashMap<InstanceId, size_t> members;
+  zc::ArrayPtr<const uint8_t> previousFrame;
+  for (size_t index = 0; index < candidate.instances.size(); ++index) {
+    const auto& instance = candidate.instances[index];
+    const auto id = instance.identity;
+    if (!id.isValid() || id.definition() != instance.body.owner ||
+        provider.templateFor(id.definition()) == zc::none ||
+        provider.substitution(id.substitution()) == zc::none ||
+        provider.witnessRecord(id.witnesses()) == zc::none || members.find(id) != zc::none ||
+        instance.identityFrame.size() == 0 ||
+        (previousFrame.size() != 0 && !lessBytes(previousFrame, instance.identityFrame.asPtr()))) {
       return rejectMonoIdentity<VerifiedMonoInstanceSet>(invalidMonoIdentity());
     }
-    // Every frame must be a valid domain-tagged instance expansion whose
-    // components belong to this semantic context.
-    auto decoded = ir::decodeInstanceIdentity(published.identityFrame.asPtr());
-    if (decoded == zc::none) {
-      return rejectMonoIdentity<VerifiedMonoInstanceSet>(invalidMonoIdentity());
-    }
-    auto contextual = ir::InstanceId::from(
-        input.checkedMir.semanticContext(), published.identity.definition(),
-        published.identity.substitution(), published.identity.witnesses());
-    if (contextual == zc::none ||
-        ZC_ASSERT_NONNULL(contextual) != published.identity) {
-      return rejectMonoIdentity<VerifiedMonoInstanceSet>(invalidMonoIdentity());
-    }
-    auto encoded = encodeBody(derived.body, input.checkedMir, input.identities, input.records,
-                              input.semanticTypes);
-    if (encoded == zc::none ||
-        !sameByteSlice(ZC_ASSERT_NONNULL(encoded).asPtr(), published.canonicalBody.asPtr())) {
-      return rejectMonoIdentity<VerifiedMonoInstanceSet>(invalidMonoIdentity());
-    }
-    auto keys = provider.genericParameterKeys(derived.identity.definition());
+    members.insert(id, index);
+    previousFrame = instance.identityFrame.asPtr();
+  }
+  auto successors = zc::heapArray<zc::Vector<size_t>>(candidate.instances.size());
+  // Preserve the canonical identity order of body diagnostics while
+  // recording the edges used by the root reachability check.
+  for (size_t index = 0; index < candidate.instances.size(); ++index) {
+    const auto& instance = candidate.instances[index];
+    auto recordEdge = [&](InstanceId id) {
+      ZC_IF_SOME(target, members.find(id)) {
+        successors[index].add(target);
+        return true;
+      }
+      return false;
+    };
+    auto keys = provider.genericParameterKeys(instance.identity.definition());
     if (keys == zc::none) {
       return rejectMonoIdentity<VerifiedMonoInstanceSet>(invalidMonoIdentity());
     }
-    auto bodyRejection =
-        validateInstanceBody(derived.body, ZC_ASSERT_NONNULL(keys).asPtr(), input.semanticTypes);
-    if (bodyRejection != zc::none) {
-      zc::Maybe<SourceSpan> span = published.callSiteSpan.clone();
+    auto body =
+        validateInstanceBody(instance.body, ZC_ASSERT_NONNULL(keys).asPtr(), input.semanticTypes);
+    auto edge = validateCallEdges(instance.body, provider, recordEdge);
+    if (body != zc::none || edge != zc::none) {
+      const uint32_t block = body != zc::none ? ZC_ASSERT_NONNULL(body).blockOrdinal
+                                              : ZC_ASSERT_NONNULL(edge).blockOrdinal;
       return rejectMonoCapability<VerifiedMonoInstanceSet>(
-          IrFailureKind::UnsupportedSourceConstruct, derived.identity, IrFailureDetail::none(),
-          zc::mv(span), resolver, ZC_ASSERT_NONNULL(bodyRejection).blockOrdinal);
-    }
-    auto edgeRejection = validateCallEdges(derived.body, provider, [&](InstanceId instance) {
-      return instanceIsMember(expected.asPtr(), instance);
-    });
-    if (edgeRejection != zc::none) {
-      zc::Maybe<SourceSpan> span = published.callSiteSpan.clone();
-      return rejectMonoCapability<VerifiedMonoInstanceSet>(
-          IrFailureKind::UnsupportedSourceConstruct, derived.identity, IrFailureDetail::none(),
-          zc::mv(span), resolver, ZC_ASSERT_NONNULL(edgeRejection).blockOrdinal);
+          IrFailureKind::UnsupportedSourceConstruct, instance.identity, IrFailureDetail::none(),
+          instance.callSiteSpan.clone(), resolver, block);
     }
   }
-  if (expected.size() > input.instanceBudget ||
-      substitutedNodes > input.substitutionNodeBudget) {
-    return rejectMonoIdentity<VerifiedMonoInstanceSet>(invalidMonoIdentity());
-  }
-  // Root Instance edges must close over the published member set; a root edge
-  // that fails key or arity validation is malformed checked evidence, not a
-  // user capability failure.
-  for (const auto* root : roots) {
-    auto edgeRejection = validateCallEdges(*root, provider, [&](InstanceId instance) {
-      return instanceIsMember(expected.asPtr(), instance);
-    });
-    if (edgeRejection != zc::none) {
+  auto reached = zc::heapArray<bool>(candidate.instances.size());
+  for (auto& visited : reached) { visited = false; }
+  zc::Vector<size_t> pending;
+  const auto mark = [&](size_t index) {
+    if (!reached[index]) {
+      reached[index] = true;
+      pending.add(index);
+    }
+  };
+  auto markRootEdges = [&](InstanceId id) {
+    ZC_IF_SOME(index, members.find(id)) {
+      mark(index);
+      return true;
+    }
+    return false;
+  };
+  for (const auto* root : sourceRoots(input.checkedMir, provider)) {
+    if (validateCallEdges(*root, provider, markRootEdges) != zc::none) {
       return rejectMonoIdentity<VerifiedMonoInstanceSet>(invalidMonoIdentity());
     }
   }
-
-  zc::Vector<zc::Array<uint8_t>> canonicalBodies;
-  zc::Vector<zc::Array<uint8_t>> identityFrames;
-  for (const auto& instance : candidate.instances) {
-    canonicalBodies.add(zc::heapArray(instance.canonicalBody.asPtr()));
-    identityFrames.add(zc::heapArray(instance.identityFrame.asPtr()));
+  for (size_t next = 0; next < pending.size(); ++next) {
+    for (const auto successor : successors[pending[next]]) { mark(successor); }
   }
-  auto moduleEntry = input.identities.module(input.checkedMir.module());
-  if (moduleEntry == zc::none) {
+  if (pending.size() != candidate.instances.size()) {
     return rejectMonoIdentity<VerifiedMonoInstanceSet>(invalidMonoIdentity());
   }
-  auto expandedModuleKey = ZC_ASSERT_NONNULL(moduleEntry).key().encode();
-  auto revision = MonoInstanceSetRevisionCodec::computeFramed(
-      input.checkedMir.contextFingerprint().digest(), expandedModuleKey.asPtr(),
-      input.checkedMir.builtRevision().digest(),
-      input.checkedMir.eventOverlayRevision().digest(),
-      input.checkedMir.factsRevision().digest(), identityFrames.asPtr(), canonicalBodies.asPtr());
-  if (revision == zc::none ||
-      ZC_ASSERT_NONNULL(revision).digest() != candidate.revision.digest()) {
-    return rejectMonoIdentity<VerifiedMonoInstanceSet>(invalidMonoIdentity());
-  }
-
-  auto overlayRevision =
-      ownership::EventOverlayRevision::fromDigest(input.checkedMir.eventOverlayRevision().digest());
-  auto factsRevision =
-      ownership::facts::FactsRevision::fromDigest(input.checkedMir.factsRevision().digest());
   return IrOperationResult<VerifiedMonoInstanceSet>::verified(publishMonoInstanceSet(
-      input.checkedMir.semanticContext(), input.checkedMir.module(),
-      input.checkedMir.builtRevision(), zc::mv(overlayRevision), zc::mv(factsRevision),
-      ZC_ASSERT_NONNULL(revision), zc::mv(candidate.instances)));
+      input.checkedMir.semanticContext(), input.checkedMir.module(), zc::mv(candidate.instances)));
 }
 
 }  // namespace zomlang::compiler::mono

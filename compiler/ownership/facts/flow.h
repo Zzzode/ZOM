@@ -33,25 +33,6 @@ struct FlowFunction final {
   zc::Vector<FlowEdge> edges;
 };
 
-/// \brief Untrusted ownership flow inventory awaiting independent reconstruction.
-class FlowCandidate final {
-public:
-  FlowCandidate(identity::SemanticContextBrand semanticContext,
-                identity::ContextFingerprint&& contextFingerprint, identity::ModuleId module,
-                mir::MirRevisionId builtRevision, EventOverlayRevision overlayRevision,
-                zc::Vector<FlowFunction>&& functions) noexcept;
-  FlowCandidate(FlowCandidate&&) noexcept = default;
-  FlowCandidate& operator=(FlowCandidate&&) noexcept = delete;
-  ZC_DISALLOW_COPY(FlowCandidate);
-
-  identity::SemanticContextBrand semanticContext;
-  identity::ContextFingerprint contextFingerprint;
-  identity::ModuleId module;
-  mir::MirRevisionId builtRevision;
-  EventOverlayRevision overlayRevision;
-  zc::Vector<FlowFunction> functions;
-};
-
 /// \brief Immutable reachable ownership point and edge inventory for Built MIR.
 class VerifiedFlow final {
 public:
@@ -72,22 +53,14 @@ private:
   explicit VerifiedFlow(zc::Own<Impl>&& impl) noexcept;
   zc::Own<Impl> impl;
 
-  friend class FlowVerifier;
+  friend class FlowBuilder;
 };
 
 /// \brief Derives reachable CFG and event cutpoints for the supported MIR flow subset.
 class FlowBuilder final {
 public:
-  ZC_NODISCARD static ir::IrOperationResult<FlowCandidate> build(
+  ZC_NODISCARD static ir::IrOperationResult<VerifiedFlow> build(
       const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay);
-};
-
-/// \brief Independently reconstructs and validates the ownership flow inventory.
-class FlowVerifier final {
-public:
-  ZC_NODISCARD static ir::IrOperationResult<VerifiedFlow> verify(
-      FlowCandidate&& candidate, const mir::VerifiedBuiltMir& builtMir,
-      const VerifiedOwnershipEventOverlay& overlay);
 };
 
 }  // namespace zomlang::compiler::ownership::facts

@@ -104,13 +104,13 @@ private:
   zc::Own<Impl> impl;
 };
 
-/// \brief Untrusted candidate map entry with an independently checked canonical key.
+/// \brief Imported surface paired with its expected module.
 struct ImportedBorrowSurfaceCandidate final {
   identity::ModuleId module;
   ImportedBorrowSurface surface;
 };
 
-/// \brief Untrusted mutable candidate consumed by the independent verifier.
+/// \brief Build product awaiting structural verification.
 struct BorrowEvidenceCandidate final {
   identity::SemanticContextBrand semanticContext;
   identity::ContextFingerprint contextFingerprint;
@@ -120,8 +120,30 @@ struct BorrowEvidenceCandidate final {
   module_interface::ModuleInterfaceRevision ownInterfaceRevision;
   checker::borrow::BorrowInterfaceRevision ownBorrowRevision;
   zc::Vector<ImportedBorrowSurfaceCandidate> importedSurfaces;
-  BorrowEvidenceRevision revision;
-  zc::Array<uint8_t> canonicalRecord;
+  ZC_NODISCARD const BorrowEvidenceRevision& revision() const noexcept { return revisionValue; }
+
+private:
+  BorrowEvidenceCandidate(identity::SemanticContextBrand semanticContext,
+                          identity::ContextFingerprint&& fingerprint, identity::ModuleId module,
+                          checker::signature::SignatureFactsRevision signatures,
+                          zc::Vector<checker::borrow::BorrowSignatureSummary>&& summaries,
+                          module_interface::ModuleInterfaceRevision ownInterface,
+                          checker::borrow::BorrowInterfaceRevision ownBorrow,
+                          zc::Vector<ImportedBorrowSurfaceCandidate>&& imports,
+                          BorrowEvidenceRevision revision)
+      : semanticContext(semanticContext),
+        contextFingerprint(zc::mv(fingerprint)),
+        module(module),
+        localSignatureFactsRevision(signatures),
+        localSummaries(zc::mv(summaries)),
+        ownInterfaceRevision(ownInterface),
+        ownBorrowRevision(ownBorrow),
+        importedSurfaces(zc::mv(imports)),
+        revisionValue(revision) {}
+
+  BorrowEvidenceRevision revisionValue;
+
+  friend class BorrowEvidenceBuilder;
 };
 
 /// \brief Complete verified-only inputs for borrow-evidence construction and verification.

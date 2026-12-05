@@ -338,6 +338,14 @@ def check_built_mir(files: dict[Path, str], errors: list[str]) -> None:
     for marker in REQUIRED_BUILT_MIR_MARKERS:
         if marker not in header:
             errors.append(f"{MIR_HEADER}: missing direct Built MIR marker {marker}")
+    verifier = source.partition("BuiltMirVerifier::verify(")[2]
+    if "verifyMirStructure(function, semanticTypes)" not in verifier:
+        errors.append(f"{MIR_SOURCE}: Built MIR must check structure before publication")
+    for marker in ("decodeInstanceIdentity(", "encodeFunction(", "MirRevisionCodec::computeBuilt("):
+        if marker in verifier:
+            errors.append(f"{MIR_SOURCE}: Built MIR verifier must not invoke codec {marker}")
+    if "canonicalFunctionRecords()" in header:
+        errors.append(f"{MIR_HEADER}: Built MIR must encode dump records on demand")
     if 'constexpr char domain[] = "zom.mir-revision"' not in source:
         errors.append(f"{MIR_SOURCE}: missing canonical MIR revision domain")
     if '#include "compiler/mir/built-mir.h"' not in source:
@@ -498,6 +506,18 @@ def run_self_test() -> int:
         "Built MIR verifier removed",
         lambda files: remove_once(files, MIR_HEADER, "class BuiltMirVerifier final"),
         "missing direct Built MIR marker",
+    )
+    failures += expect_rejection(
+        baseline,
+        "Built MIR structure check removed",
+        lambda files: remove_once(files, MIR_SOURCE, "verifyMirStructure(function, semanticTypes)"),
+        "Built MIR must check structure",
+    )
+    failures += expect_rejection(
+        baseline,
+        "Built MIR verifier round trip restored",
+        lambda files: append_source(files, MIR_SOURCE, "\ndecodeInstanceIdentity(frame);\n"),
+        "Built MIR verifier must not invoke codec",
     )
     failures += expect_rejection(
         baseline,

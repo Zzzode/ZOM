@@ -18,6 +18,7 @@
 #include "compiler/mir/cfg-utils.h"
 #include "compiler/ownership/admission/surface-admission.h"
 #include "compiler/type/semantic-type-store.h"
+#include "zc/core/map.h"
 
 namespace zomlang::compiler::mir {
 
@@ -792,14 +793,6 @@ bool lessBytes(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> rig
     if (left[index] != right[index]) return left[index] < right[index];
   }
   return left.size() < right.size();
-}
-
-bool sameByteSlice(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> right) noexcept {
-  if (left.size() != right.size()) return false;
-  for (size_t index = 0; index < left.size(); ++index) {
-    if (left[index] != right[index]) return false;
-  }
-  return true;
 }
 
 identity::IdentityInvariant invalidIdentity(identity::IdentityAllocationPhase phase,
@@ -1878,102 +1871,6 @@ zc::Maybe<MirOperand> placeUse(checker::marker::MarkerProofEngine& proofs, ident
   ZC_UNREACHABLE
 }
 
-// Validates the RFC 0007 unsafe-scope boundary structural contract: every
-// boundary names a nonzero source scope owned by the enclosing function,
-// enter and exit markers are properly nested (an exit closes only the
-// innermost open scope), and every enter has one matching exit. Dominance and
-// the per-path exit-cut rule require CFG analysis and remain future work.
-bool validateUnsafeScopeBoundaries(const MirFunction& function) {
-  for (const auto& scope : function.sourceScopes) {
-    if (!scope.id.isValid()) return false;
-  }
-  zc::Vector<MirSourceScopeId> openScopes;
-  for (const auto& block : function.blocks) {
-    for (const auto& statement : block.statements) {
-      if (statement.kind() != MirStatementKind::UnsafeScopeBoundary) continue;
-      const auto& boundary = statement.unsafeScopeBoundaryValue();
-      if (!boundary.scope.isValid()) return false;
-      bool ownsScope = false;
-      for (const auto& scope : function.sourceScopes) {
-        if (scope.id == boundary.scope) {
-          ownsScope = true;
-          break;
-        }
-      }
-      if (!ownsScope) return false;
-      if (boundary.kind == MirUnsafeScopeBoundaryKind::Enter) {
-        for (const auto& open : openScopes) {
-          if (open == boundary.scope) return false;
-        }
-        openScopes.add(boundary.scope);
-      } else if (boundary.kind == MirUnsafeScopeBoundaryKind::Exit) {
-        if (openScopes.empty() || openScopes[openScopes.size() - 1] != boundary.scope) {
-          return false;
-        }
-        openScopes.removeLast();
-      } else {
-        return false;
-      }
-    }
-  }
-  return openScopes.empty();
-}
-
-bool blockExists(const MirFunction& function, MirBlockId id) {
-  for (const auto& block : function.blocks) {
-    if (block.id == id) return true;
-  }
-  return false;
-}
-
-/// \brief Validates that every terminator edge targets a block in the same
-/// function. Return and Unreachable carry no edges; Call, Goto, and
-/// SwitchInt targets must resolve.
-bool validateTerminatorTargets(const MirFunction& function) {
-  for (const auto& block : function.blocks) {
-    const auto& terminator = block.terminator;
-    if (terminator.kind() == MirTerminatorKind::Call) {
-      const auto& call = terminator.callValue();
-      if (!call.normalTarget.isValid() || !blockExists(function, call.normalTarget)) return false;
-      ZC_IF_SOME(unwind, call.unwindTarget) {
-        if (!unwind.isValid() || !blockExists(function, unwind)) return false;
-      }
-    } else if (terminator.kind() == MirTerminatorKind::CodePointerCall) {
-      const auto& pointerCall = terminator.codePointerCallValue();
-      if (!pointerCall.normalTarget.isValid() || !blockExists(function, pointerCall.normalTarget)) {
-        return false;
-      }
-      ZC_IF_SOME(unwind, pointerCall.unwindTarget) {
-        if (!unwind.isValid() || !blockExists(function, unwind)) return false;
-      }
-    } else if (terminator.kind() == MirTerminatorKind::Goto) {
-      const auto& gotoTerminator = terminator.gotoValue();
-      if (!gotoTerminator.target.isValid() || !blockExists(function, gotoTerminator.target)) {
-        return false;
-      }
-    } else if (terminator.kind() == MirTerminatorKind::TaskSpawn) {
-      const auto& spawn = terminator.taskSpawnValue();
-      if (!spawn.normalTarget.isValid() || !blockExists(function, spawn.normalTarget)) {
-        return false;
-      }
-    } else if (terminator.kind() == MirTerminatorKind::TaskJoin) {
-      const auto& join = terminator.taskJoinValue();
-      if (!join.normalTarget.isValid() || !blockExists(function, join.normalTarget)) {
-        return false;
-      }
-    } else if (terminator.kind() == MirTerminatorKind::SwitchInt) {
-      const auto& switchInt = terminator.switchIntValue();
-      for (const auto& arm : switchInt.arms) {
-        if (!arm.target.isValid() || !blockExists(function, arm.target)) return false;
-      }
-      if (!switchInt.defaultTarget.isValid() || !blockExists(function, switchInt.defaultTarget)) {
-        return false;
-      }
-    }
-  }
-  return true;
-}
-
 }  // namespace
 
 /// \brief Extracts the result type from an operand.
@@ -2005,344 +1902,27 @@ static identity::SemanticTypeId rvalueResultType(const MirRvalue& rvalue) {
   ZC_UNREACHABLE
 }
 
-bool validateInitializationLattice(const MirFunction& function) {
-  // RFC 0055 definite-assignment lattice, computed per block over the CFG. A
-  // place is either Uninitialized or Initialized; a block's entry state is the
-  // intersection (AND meet) of its predecessors' exit states, so a place is
-  // initialized at a join only when every reaching path initialized it.
-  //
-  // The lattice cells are places, not just locals: in addition to every
-  // local's root cell, each distinct projected destination (`pair.left`,
-  // `*p.x[0]`) is its own cell. Initializing one field therefore leaves the
-  // root and the sibling fields uninitialized, which is the partial
-  // aggregate initialization the ownership move-path and initialization
-  // facts model. A field is also effectively initialized when its root is
-  // initialized (an aggregate initializer or a parameter covers every field),
-  // so the projection lattice is a refinement of the root lattice.
-  //
-  // Parameters start initialized on the entry block's root cell; every other
-  // cell starts uninitialized until an Initialize assign. An Initialize assign
-  // requires an uninitialized cell entry and an Overwrite assign an
-  // initialized one; reads on an uninitialized place are deliberately NOT
-  // rejected here because they are the error-preserving carrier for the
-  // ownership rail's ZOM4093.
-  const size_t localCount = function.locals.size();
-  const size_t blockCount = function.blocks.size();
-  if (localCount == 0 || blockCount == 0) return true;
-  auto localIndex = [&](MirLocalId id) -> zc::Maybe<size_t> {
-    for (size_t i = 0; i < localCount; ++i) {
-      if (function.locals[i].id == id) return i;
-    }
-    return zc::none;
+bool verifyMirStructure(const MirFunction& function,
+                        zc::Maybe<const type::SemanticTypeStore&> semanticTypes) {
+  const auto validType = [&](identity::SemanticTypeId id) {
+    ZC_IF_SOME(store, semanticTypes) { return store.get(id).is<type::SemanticTypeLookup>(); }
+    return id.isValid();
   };
-  // Detect any back edge (a terminator edge to an equal-or-earlier dense block
-  // is a back edge in this reducible ordering) and skip the per-block
-  // discipline for cyclic functions. Cyclic CFGs encode loop induction
-  // variables with a StorageLive + Overwrite reset idiom whose first-visit
-  // Overwrite targets a StorageLive-fresh slot.
-  bool cyclic = false;
-  for (size_t b = 0; b < blockCount && !cyclic; ++b) {
-    const auto checkEdge = [&](MirBlockId target) {
-      for (size_t t = 0; t < blockCount; ++t) {
-        if (function.blocks[t].id == target && t <= b) cyclic = true;
-      }
-    };
-    const auto& terminator = function.blocks[b].terminator;
-    if (terminator.kind() == MirTerminatorKind::Goto) {
-      checkEdge(terminator.gotoValue().target);
-    } else if (terminator.kind() == MirTerminatorKind::SwitchInt) {
-      for (const auto& arm : terminator.switchIntValue().arms) { checkEdge(arm.target); }
-      checkEdge(terminator.switchIntValue().defaultTarget);
-    } else if (terminator.kind() == MirTerminatorKind::Call) {
-      checkEdge(terminator.callValue().normalTarget);
-      ZC_IF_SOME(unwind, terminator.callValue().unwindTarget) { checkEdge(unwind); }
-    } else if (terminator.kind() == MirTerminatorKind::CodePointerCall) {
-      checkEdge(terminator.codePointerCallValue().normalTarget);
-      ZC_IF_SOME(unwind, terminator.codePointerCallValue().unwindTarget) { checkEdge(unwind); }
-    } else if (terminator.kind() == MirTerminatorKind::TaskSpawn) {
-      checkEdge(terminator.taskSpawnValue().normalTarget);
-    } else if (terminator.kind() == MirTerminatorKind::TaskJoin) {
-      checkEdge(terminator.taskJoinValue().normalTarget);
+  const auto taskCarrier = [&](identity::SemanticTypeId id, bool allowsNominal) {
+    ZC_IF_SOME(store, semanticTypes) {
+      auto found = store.get(id);
+      if (!found.is<type::SemanticTypeLookup>()) return false;
+      const auto& data = found.get<type::SemanticTypeLookup>().data();
+      return data.primitiveKind() == type::semantic::PrimitiveKind::I64 ||
+             (allowsNominal && data.tag() == type::semantic::TypeDataTag::Nominal);
     }
-  }
-  if (cyclic) return true;
-  // One lattice cell: a disciplined local plus a structural projection path.
-  // The root cell carries an empty path. Projections compare by kind and
-  // payload (field/variant identity, index local, subslice bounds), mirroring
-  // the ownership move-path place identity.
-  struct ProjectionKey {
-    MirProjectionKind kind;
-    identity::DefId definition;
-    MirLocalId index;
-    uint32_t first = 0;
-    uint32_t pastLast = 0;
+    return id.isValid();
   };
-  struct PlaceCell {
-    MirLocalId local;
-    zc::Vector<ProjectionKey> path;
+  const auto validDefinition = [&](identity::DefId id) {
+    ZC_IF_SOME(store, semanticTypes) { return id.belongsTo(store.context()); }
+    return id.isValid();
   };
-  auto projectionKey = [&](const MirProjection& projection) -> ProjectionKey {
-    ProjectionKey key{projection.kind(), identity::DefId(), MirLocalId(), 0, 0};
-    switch (projection.kind()) {
-      case MirProjectionKind::Field:
-        key.definition = projection.fieldValue().field;
-        break;
-      case MirProjectionKind::Index:
-        key.index = projection.indexValue().index;
-        break;
-      case MirProjectionKind::Dereference:
-        break;
-      case MirProjectionKind::Downcast:
-        key.definition = projection.downcastValue().variant;
-        break;
-      case MirProjectionKind::Subslice:
-        key.first = projection.subsliceValue().first;
-        key.pastLast = projection.subsliceValue().pastLast;
-        break;
-    }
-    return key;
-  };
-  auto sameProjectionKey = [](const ProjectionKey& left, const ProjectionKey& right) {
-    if (left.kind != right.kind) return false;
-    switch (left.kind) {
-      case MirProjectionKind::Field:
-      case MirProjectionKind::Downcast:
-        return left.definition == right.definition;
-      case MirProjectionKind::Index:
-        return left.index == right.index;
-      case MirProjectionKind::Dereference:
-        return true;
-      case MirProjectionKind::Subslice:
-        return left.first == right.first && left.pastLast == right.pastLast;
-    }
-    return false;
-  };
-  auto sameCell = [&](const PlaceCell& left, const PlaceCell& right) {
-    if (left.local != right.local || left.path.size() != right.path.size()) return false;
-    for (size_t i = 0; i < left.path.size(); ++i) {
-      if (!sameProjectionKey(left.path[i], right.path[i])) return false;
-    }
-    return true;
-  };
-  auto localIsDisciplined = [&](size_t index) {
-    const auto kind = function.locals[index].kind;
-    return kind == MirLocalKind::UserLocal || kind == MirLocalKind::FunctionResult;
-  };
-  // Collect every disciplined place cell: one root per disciplined local, plus
-  // one cell per distinct projected assignment destination.
-  zc::Vector<PlaceCell> cells;
-  for (size_t i = 0; i < localCount; ++i) {
-    if (!localIsDisciplined(i)) continue;
-    PlaceCell root;
-    root.local = function.locals[i].id;
-    cells.add(zc::mv(root));
-  }
-  for (const auto& block : function.blocks) {
-    for (const auto& statement : block.statements) {
-      if (statement.kind() != MirStatementKind::Assign) continue;
-      const auto& assign = statement.assignmentValue();
-      auto index = localIndex(assign.destination.local());
-      if (index == zc::none || !localIsDisciplined(ZC_ASSERT_NONNULL(index))) continue;
-      PlaceCell cell;
-      cell.local = assign.destination.local();
-      for (const auto& projection : assign.destination.projections()) {
-        cell.path.add(projectionKey(projection));
-      }
-      bool known = false;
-      for (const auto& candidate : cells) {
-        if (sameCell(candidate, cell)) {
-          known = true;
-          break;
-        }
-      }
-      if (!known) cells.add(zc::mv(cell));
-    }
-  }
-  const size_t cellCount = cells.size();
-  auto cellIndex = [&](const MirPlace& place) -> zc::Maybe<size_t> {
-    PlaceCell key;
-    key.local = place.local();
-    for (const auto& projection : place.projections()) { key.path.add(projectionKey(projection)); }
-    for (size_t i = 0; i < cellCount; ++i) {
-      if (sameCell(cells[i], key)) return i;
-    }
-    return zc::none;
-  };
-  // Build predecessor lists from terminators.
-  zc::Vector<zc::Vector<uint32_t>> predecessors;
-  predecessors.resize(blockCount);
-  for (size_t b = 0; b < blockCount; ++b) {
-    const auto addEdge = [&](MirBlockId target) {
-      for (size_t t = 0; t < blockCount; ++t) {
-        if (function.blocks[t].id == target) predecessors[t].add(static_cast<uint32_t>(b));
-      }
-    };
-    const auto& terminator = function.blocks[b].terminator;
-    if (terminator.kind() == MirTerminatorKind::Goto) {
-      addEdge(terminator.gotoValue().target);
-    } else if (terminator.kind() == MirTerminatorKind::SwitchInt) {
-      for (const auto& arm : terminator.switchIntValue().arms) { addEdge(arm.target); }
-      addEdge(terminator.switchIntValue().defaultTarget);
-    } else if (terminator.kind() == MirTerminatorKind::Call) {
-      addEdge(terminator.callValue().normalTarget);
-      ZC_IF_SOME(unwind, terminator.callValue().unwindTarget) { addEdge(unwind); }
-    } else if (terminator.kind() == MirTerminatorKind::CodePointerCall) {
-      addEdge(terminator.codePointerCallValue().normalTarget);
-      ZC_IF_SOME(unwind, terminator.codePointerCallValue().unwindTarget) { addEdge(unwind); }
-    } else if (terminator.kind() == MirTerminatorKind::TaskSpawn) {
-      addEdge(terminator.taskSpawnValue().normalTarget);
-    } else if (terminator.kind() == MirTerminatorKind::TaskJoin) {
-      addEdge(terminator.taskJoinValue().normalTarget);
-    }
-  }
-  // A projected cell is effectively initialized when its own cell or any
-  // ancestor prefix cell (its root in particular) is initialized. The owner
-  // local being initialized covers every field.
-  auto isPrefixCell = [&](size_t ancestor, size_t descendant) {
-    if (cells[ancestor].local != cells[descendant].local) return false;
-    if (cells[ancestor].path.size() > cells[descendant].path.size()) return false;
-    for (size_t i = 0; i < cells[ancestor].path.size(); ++i) {
-      if (!sameProjectionKey(cells[ancestor].path[i], cells[descendant].path[i])) return false;
-    }
-    return true;
-  };
-  auto effectiveInitialized = [&](const zc::Vector<bool>& state, size_t cell) -> bool {
-    for (size_t ancestor = 0; ancestor < cellCount; ++ancestor) {
-      if (state[ancestor] && isPrefixCell(ancestor, cell)) return true;
-    }
-    return false;
-  };
-  // entry[b][i] is the greatest-fixpoint initialized state at block entry.
-  // Seed with all-initialized (the AND-meet top); the worklist lowers entries
-  // when a predecessor exits uninitialized. The entry block is seeded with
-  // parameter root cells initialized and every other cell uninitialized.
-  zc::Vector<zc::Vector<bool>> entry;
-  entry.resize(blockCount);
-  for (size_t b = 0; b < blockCount; ++b) {
-    entry[b].resize(cellCount);
-    for (size_t i = 0; i < cellCount; ++i) { entry[b][i] = true; }
-  }
-  for (size_t i = 0; i < cellCount; ++i) {
-    if (cells[i].path.size() != 0) {
-      entry[0][i] = false;
-      continue;
-    }
-    auto local = localIndex(cells[i].local);
-    entry[0][i] = local != zc::none &&
-                  function.locals[ZC_ASSERT_NONNULL(local)].kind == MirLocalKind::Parameter;
-  }
-  // Propagates initialized state through one block without enforcing write-kind
-  // discipline: an assign to a disciplined place cell leaves that cell
-  // initialized. A field assign never closes the root, and a root assign never
-  // closes a sibling field; the meet over distinct cells keeps them apart.
-  auto propagateExit = [&](size_t b, const zc::Vector<bool>& entryState) {
-    zc::Vector<bool> exitState;
-    exitState.resize(cellCount);
-    for (size_t i = 0; i < cellCount; ++i) { exitState[i] = entryState[i]; }
-    for (const auto& statement : function.blocks[b].statements) {
-      if (statement.kind() != MirStatementKind::Assign) continue;
-      auto index = cellIndex(statement.assignmentValue().destination);
-      ZC_IF_SOME(cell, index) { exitState[cell] = true; }
-    }
-    return exitState;
-  };
-  // Enforces the Initialize/Overwrite discipline per place cell over a block's
-  // converged entry state, treating an initialized ancestor as covering its
-  // projected descendants.
-  auto admitsAssignKinds = [&](size_t b, const zc::Vector<bool>& entryState) -> bool {
-    zc::Vector<bool> state;
-    state.resize(cellCount);
-    for (size_t i = 0; i < cellCount; ++i) { state[i] = entryState[i]; }
-    for (const auto& statement : function.blocks[b].statements) {
-      if (statement.kind() != MirStatementKind::Assign) continue;
-      const auto& assign = statement.assignmentValue();
-      auto index = cellIndex(assign.destination);
-      if (index == zc::none) continue;
-      const size_t cell = ZC_ASSERT_NONNULL(index);
-      auto local = localIndex(assign.destination.local());
-      if (local == zc::none || !localIsDisciplined(ZC_ASSERT_NONNULL(local))) continue;
-      const bool initialized = effectiveInitialized(state, cell);
-      if (assign.initialization == MirInitializationKind::Initialize) {
-        if (initialized) return false;
-        state[cell] = true;
-      } else if (assign.initialization == MirInitializationKind::Overwrite) {
-        if (!initialized) return false;
-      }
-    }
-    return true;
-  };
-  zc::Vector<uint32_t> worklist;
-  for (uint32_t b = 0; b < blockCount; ++b) { worklist.add(b); }
-  while (!worklist.empty()) {
-    const uint32_t b = worklist[worklist.size() - 1];
-    worklist.removeLast();
-    // Recompute the entry meet from current predecessor exits.
-    zc::Vector<bool> meet;
-    meet.resize(cellCount);
-    if (b == 0) {
-      for (size_t i = 0; i < cellCount; ++i) {
-        if (cells[i].path.size() != 0) {
-          meet[i] = false;
-          continue;
-        }
-        auto local = localIndex(cells[i].local);
-        meet[i] = local != zc::none &&
-                  function.locals[ZC_ASSERT_NONNULL(local)].kind == MirLocalKind::Parameter;
-      }
-    } else {
-      for (size_t i = 0; i < cellCount; ++i) { meet[i] = true; }
-      for (uint32_t pred : predecessors[b]) {
-        auto predExit = propagateExit(pred, entry[pred]);
-        for (size_t i = 0; i < cellCount; ++i) { meet[i] = meet[i] && predExit[i]; }
-      }
-    }
-    bool changed = false;
-    for (size_t i = 0; i < cellCount; ++i) {
-      if (meet[i] != entry[b][i]) {
-        // The AND meet only lowers during fixpoint.
-        if (entry[b][i] && !meet[i]) {
-          entry[b][i] = false;
-          changed = true;
-        } else if (!entry[b][i] && meet[i]) {
-          return false;  // meet cannot raise a lowered entry
-        }
-      }
-    }
-    if (changed) {
-      const auto& terminator = function.blocks[b].terminator;
-      const auto enqueueTarget = [&](MirBlockId target) {
-        for (size_t t = 0; t < blockCount; ++t) {
-          if (function.blocks[t].id == target) worklist.add(static_cast<uint32_t>(t));
-        }
-      };
-      if (terminator.kind() == MirTerminatorKind::Goto) {
-        enqueueTarget(terminator.gotoValue().target);
-      } else if (terminator.kind() == MirTerminatorKind::SwitchInt) {
-        for (const auto& arm : terminator.switchIntValue().arms) { enqueueTarget(arm.target); }
-        enqueueTarget(terminator.switchIntValue().defaultTarget);
-      } else if (terminator.kind() == MirTerminatorKind::Call) {
-        enqueueTarget(terminator.callValue().normalTarget);
-        ZC_IF_SOME(unwind, terminator.callValue().unwindTarget) { enqueueTarget(unwind); }
-      } else if (terminator.kind() == MirTerminatorKind::CodePointerCall) {
-        enqueueTarget(terminator.codePointerCallValue().normalTarget);
-        ZC_IF_SOME(unwind, terminator.codePointerCallValue().unwindTarget) {
-          enqueueTarget(unwind);
-        }
-      } else if (terminator.kind() == MirTerminatorKind::TaskSpawn) {
-        enqueueTarget(terminator.taskSpawnValue().normalTarget);
-      } else if (terminator.kind() == MirTerminatorKind::TaskJoin) {
-        enqueueTarget(terminator.taskJoinValue().normalTarget);
-      }
-    }
-  }
-  // Final validation: every block must admit its assign kinds at fixpoint.
-  for (size_t b = 0; b < blockCount; ++b) {
-    if (!admitsAssignKinds(b, entry[b])) return false;
-  }
-  return true;
-}
-
-bool validateStructuralWellFormedness(const MirFunction& function) {
+  if (!validType(function.resultType)) { return false; }
   // Dense contiguous ordinals: ids are 1-indexed and match vector position.
   for (size_t i = 0; i < function.sourceScopes.size(); ++i) {
     if (function.sourceScopes[i].id != scopeId(static_cast<uint32_t>(i + 1))) return false;
@@ -2353,39 +1933,21 @@ bool validateStructuralWellFormedness(const MirFunction& function) {
   for (size_t i = 0; i < function.blocks.size(); ++i) {
     if (function.blocks[i].id != blockId(static_cast<uint32_t>(i + 1))) return false;
   }
-  // Scope parent references: every parent must have a lower ordinal.
+  const auto validScope = [&](MirSourceScopeId scope) {
+    return scope.isValid() && scope.ordinal() <= function.sourceScopes.size();
+  };
   for (const auto& scope : function.sourceScopes) {
     ZC_IF_SOME(parent, scope.parent) {
-      bool found = false;
-      for (const auto& candidate : function.sourceScopes) {
-        if (candidate.id == parent) {
-          found = true;
-          break;
-        }
-      }
-      if (!found) return false;
+      if (!validScope(parent) || parent.ordinal() >= scope.id.ordinal()) return false;
+    } else if (scope.id.ordinal() != 1) {
+      return false;
     }
   }
-  // Local and block sourceScope references must resolve.
   for (const auto& local : function.locals) {
-    bool found = false;
-    for (const auto& scope : function.sourceScopes) {
-      if (scope.id == local.sourceScope) {
-        found = true;
-        break;
-      }
-    }
-    if (!found) return false;
+    if (!validScope(local.sourceScope) || !validType(local.type)) return false;
   }
   for (const auto& block : function.blocks) {
-    bool found = false;
-    for (const auto& scope : function.sourceScopes) {
-      if (scope.id == block.sourceScope) {
-        found = true;
-        break;
-      }
-    }
-    if (!found) return false;
+    if (!validScope(block.sourceScope)) return false;
   }
   // Parameter locals must precede all non-parameter locals.
   bool seenNonParameter = false;
@@ -2396,53 +1958,65 @@ bool validateStructuralWellFormedness(const MirFunction& function) {
       seenNonParameter = true;
     }
   }
-  // Reachable CFG: every block must be reachable from block 0.
+  // Follow every successor once and reject edges outside the function.
   if (function.blocks.empty()) return false;
-  zc::Vector<bool> reached;
-  reached.resize(function.blocks.size());
-  for (size_t i = 0; i < function.blocks.size(); ++i) { reached[i] = false; }
+  auto reached = zc::heapArray<bool>(function.blocks.size());
+  for (auto& value : reached) { value = false; }
   zc::Vector<uint32_t> worklist;
   worklist.add(0);
   reached[0] = true;
+  size_t visited = 0;
   while (!worklist.empty()) {
-    const uint32_t index = worklist[worklist.size() - 1];
+    const uint32_t index = worklist.back();
     worklist.removeLast();
-    const auto& block = function.blocks[index];
+    ++visited;
     const auto addTarget = [&](MirBlockId target) {
-      for (size_t i = 0; i < function.blocks.size(); ++i) {
-        if (function.blocks[i].id == target && !reached[i]) {
-          reached[i] = true;
-          worklist.add(static_cast<uint32_t>(i));
-        }
+      if (!target.isValid() || target.ordinal() > function.blocks.size()) return false;
+      const uint32_t successor = target.ordinal() - 1;
+      if (!reached[successor]) {
+        reached[successor] = true;
+        worklist.add(successor);
       }
+      return true;
     };
-    const auto& terminator = block.terminator;
-    if (terminator.kind() == MirTerminatorKind::Call) {
-      addTarget(terminator.callValue().normalTarget);
-      ZC_IF_SOME(unwind, terminator.callValue().unwindTarget) { addTarget(unwind); }
-    } else if (terminator.kind() == MirTerminatorKind::IndirectCall) {
-      // A dyn-trait method call transfers to its normal target like a direct
-      // call; omitting it makes every block after the dispatch look
-      // unreachable and fails the whole function.
-      addTarget(terminator.indirectCallValue().normalTarget);
-      ZC_IF_SOME(unwind, terminator.indirectCallValue().unwindTarget) { addTarget(unwind); }
-    } else if (terminator.kind() == MirTerminatorKind::CodePointerCall) {
-      addTarget(terminator.codePointerCallValue().normalTarget);
-      ZC_IF_SOME(unwind, terminator.codePointerCallValue().unwindTarget) { addTarget(unwind); }
-    } else if (terminator.kind() == MirTerminatorKind::TaskSpawn) {
-      addTarget(terminator.taskSpawnValue().normalTarget);
-    } else if (terminator.kind() == MirTerminatorKind::TaskJoin) {
-      addTarget(terminator.taskJoinValue().normalTarget);
-    } else if (terminator.kind() == MirTerminatorKind::Goto) {
-      addTarget(terminator.gotoValue().target);
-    } else if (terminator.kind() == MirTerminatorKind::SwitchInt) {
-      for (const auto& arm : terminator.switchIntValue().arms) { addTarget(arm.target); }
-      addTarget(terminator.switchIntValue().defaultTarget);
+    const auto addCallTargets = [&](const auto& call) {
+      if (!addTarget(call.normalTarget)) return false;
+      ZC_IF_SOME(unwind, call.unwindTarget) { return addTarget(unwind); }
+      return true;
+    };
+    const auto& terminator = function.blocks[index].terminator;
+    switch (terminator.kind()) {
+      case MirTerminatorKind::Return:
+      case MirTerminatorKind::Unreachable:
+        break;
+      case MirTerminatorKind::Call:
+        if (!addCallTargets(terminator.callValue())) return false;
+        break;
+      case MirTerminatorKind::IndirectCall:
+        if (!addCallTargets(terminator.indirectCallValue())) return false;
+        break;
+      case MirTerminatorKind::CodePointerCall:
+        if (!addCallTargets(terminator.codePointerCallValue())) return false;
+        break;
+      case MirTerminatorKind::TaskSpawn:
+        if (!addTarget(terminator.taskSpawnValue().normalTarget)) return false;
+        break;
+      case MirTerminatorKind::TaskJoin:
+        if (!addTarget(terminator.taskJoinValue().normalTarget)) return false;
+        break;
+      case MirTerminatorKind::Goto:
+        if (!addTarget(terminator.gotoValue().target)) return false;
+        break;
+      case MirTerminatorKind::SwitchInt:
+        for (const auto& arm : terminator.switchIntValue().arms) {
+          if (!addTarget(arm.target)) return false;
+        }
+        if (!addTarget(terminator.switchIntValue().defaultTarget)) return false;
+        break;
     }
   }
-  for (bool r : reached) {
-    if (!r) return false;
-  }
+  if (visited != function.blocks.size()) return false;
+
   // StorageLive before first use: every non-parameter local must have a
   // StorageLive statement before any statement or terminator that references
   // it. This is a linear scan over block order; it is a conservative
@@ -2457,17 +2031,40 @@ bool validateStructuralWellFormedness(const MirFunction& function) {
       storageLive[i] = false;
     }
   }
-  const auto checkPlace = [&](const MirPlace& place) -> bool {
-    for (size_t i = 0; i < function.locals.size(); ++i) {
-      if (function.locals[i].id == place.local() && !storageLive[i]) return false;
+  const auto validLocal = [&](MirLocalId id) {
+    return id.isValid() && id.ordinal() <= function.locals.size();
+  };
+  const auto liveLocal = [&](MirLocalId id) {
+    return validLocal(id) && storageLive[id.ordinal() - 1];
+  };
+  const auto checkPlace = [&](const MirPlace& place) {
+    if (!liveLocal(place.local()) || !place.hasConsistentTypeChain() ||
+        place.rootType() != function.locals[place.local().ordinal() - 1].type) {
+      return false;
+    }
+    for (const auto& projection : place.projections()) {
+      if (!projection.isStructurallyValid() || !validType(projection.resultType()) ||
+          (projection.kind() == MirProjectionKind::Index &&
+           !liveLocal(projection.indexValue().index)) ||
+          (projection.kind() == MirProjectionKind::Field &&
+           !validDefinition(projection.fieldValue().field)) ||
+          (projection.kind() == MirProjectionKind::Downcast &&
+           !validDefinition(projection.downcastValue().variant))) {
+        return false;
+      }
     }
     return true;
   };
-  const auto checkOperand = [&](const MirOperand& operand) -> bool {
-    if (operand.kind() == MirOperandKind::Constant) return true;
+  const auto checkOperand = [&](const MirOperand& operand) {
+    if (operand.kind() == MirOperandKind::Constant) return validType(operand.constantValue().type);
     return checkPlace(operand.place());
   };
+  const auto checkCallEffect = [&](const MirCallEffect& effect) {
+    ZC_IF_SOME(local, effect.activatedMutableReceiver()) { return liveLocal(local); }
+    return true;
+  };
   const auto checkRvalue = [&](const MirRvalue& rvalue) -> bool {
+    if (!validType(rvalueResultType(rvalue))) return false;
     switch (rvalue.kind()) {
       case MirRvalueKind::Use:
         return checkOperand(rvalue.useValue().operand);
@@ -2484,9 +2081,12 @@ bool validateStructuralWellFormedness(const MirFunction& function) {
         return checkOperand(rvalue.arithmeticValue().left) &&
                checkOperand(rvalue.arithmeticValue().right);
       case MirRvalueKind::Erase:
-        return checkOperand(rvalue.eraseValue().source);
+        return validType(rvalue.eraseValue().sourceType) &&
+               checkOperand(rvalue.eraseValue().source);
       case MirRvalueKind::ErrorUnion:
-        return checkOperand(rvalue.errorUnionValue().payload);
+        return validType(rvalue.errorUnionValue().successType) &&
+               validType(rvalue.errorUnionValue().residualType) &&
+               rvalue.errorUnionValue().tag <= 1 && checkOperand(rvalue.errorUnionValue().payload);
       case MirRvalueKind::ExtractField:
         return checkOperand(rvalue.extractFieldValue().source);
       case MirRvalueKind::FunctionAddress:
@@ -2494,17 +2094,35 @@ bool validateStructuralWellFormedness(const MirFunction& function) {
     }
     ZC_UNREACHABLE
   };
+  auto openUnsafe = zc::heapArray<bool>(function.sourceScopes.size());
+  for (auto& value : openUnsafe) { value = false; }
+  zc::Vector<MirSourceScopeId> unsafeStack;
   for (const auto& block : function.blocks) {
     for (const auto& statement : block.statements) {
-      if (statement.kind() == MirStatementKind::StorageLive) {
-        const auto liveLocal = statement.storageLocal();
-        for (size_t i = 0; i < function.locals.size(); ++i) {
-          if (function.locals[i].id == liveLocal) {
-            storageLive[i] = true;
-            break;
-          }
+      if (statement.kind() == MirStatementKind::StorageLive ||
+          statement.kind() == MirStatementKind::StorageDead) {
+        const auto local = statement.storageLocal();
+        if (!validLocal(local)) return false;
+        if (statement.kind() == MirStatementKind::StorageLive) {
+          storageLive[local.ordinal() - 1] = true;
         }
         continue;
+      }
+      if (statement.kind() == MirStatementKind::UnsafeScopeBoundary) {
+        const auto& boundary = statement.unsafeScopeBoundaryValue();
+        if (!validScope(boundary.scope)) return false;
+        const auto index = boundary.scope.ordinal() - 1;
+        if (boundary.kind == MirUnsafeScopeBoundaryKind::Enter) {
+          if (openUnsafe[index]) return false;
+          openUnsafe[index] = true;
+          unsafeStack.add(boundary.scope);
+        } else {
+          if (boundary.kind != MirUnsafeScopeBoundaryKind::Exit || unsafeStack.empty() ||
+              unsafeStack.back() != boundary.scope)
+            return false;
+          openUnsafe[index] = false;
+          unsafeStack.removeLast();
+        }
       }
       if (statement.kind() == MirStatementKind::Assign) {
         const auto& assign = statement.assignmentValue();
@@ -2545,7 +2163,7 @@ bool validateStructuralWellFormedness(const MirFunction& function) {
       for (const auto& argument : call.arguments) {
         if (!checkOperand(argument)) return false;
       }
-      if (!checkPlace(call.destination)) return false;
+      if (!checkPlace(call.destination) || !checkCallEffect(call.effect)) return false;
     } else if (terminator.kind() == MirTerminatorKind::SwitchInt) {
       if (!checkOperand(terminator.switchIntValue().discriminant)) return false;
     } else if (terminator.kind() == MirTerminatorKind::IndirectCall) {
@@ -2554,37 +2172,33 @@ bool validateStructuralWellFormedness(const MirFunction& function) {
       for (const auto& argument : call.arguments) {
         if (!checkOperand(argument)) return false;
       }
-      if (!checkPlace(call.destination)) return false;
+      if (!checkPlace(call.destination) || !checkCallEffect(call.effect)) return false;
     } else if (terminator.kind() == MirTerminatorKind::CodePointerCall) {
       const auto& call = terminator.codePointerCallValue();
       if (!checkOperand(call.function)) return false;
       for (const auto& argument : call.arguments) {
         if (!checkOperand(argument)) return false;
       }
-      if (!checkPlace(call.destination)) return false;
+      if (!checkPlace(call.destination) || !checkCallEffect(call.effect)) return false;
     } else if (terminator.kind() == MirTerminatorKind::TaskSpawn) {
       const auto& spawn = terminator.taskSpawnValue();
-      if (!checkOperand(spawn.argument)) return false;
-      if (!checkPlace(spawn.destination)) return false;
+      if (!checkOperand(spawn.argument) || !checkPlace(spawn.destination) ||
+          !taskCarrier(operandResultType(spawn.argument), false) ||
+          !taskCarrier(spawn.destination.resultType(), true))
+        return false;
     } else if (terminator.kind() == MirTerminatorKind::TaskJoin) {
       const auto& join = terminator.taskJoinValue();
-      if (!checkOperand(join.handle)) return false;
-      if (!checkPlace(join.destination)) return false;
+      if (join.handle.kind() != MirOperandKind::Move || !checkOperand(join.handle) ||
+          !checkPlace(join.destination) || !taskCarrier(operandResultType(join.handle), true) ||
+          !taskCarrier(join.destination.resultType(), false))
+        return false;
     }
   }
-  return validateInitializationLattice(function);
+  return unsafeStack.empty();
 }
 
 MirRevisionId MirRevisionId::fromDigest(const identity::Sha256Digest& digest) noexcept {
   return MirRevisionId(digest);
-}
-
-zc::Maybe<zc::Array<uint8_t>> MirFunctionCanonicalCodec::encode(
-    const MirFunction& function, identity::ModuleId module,
-    const checker::CheckerIdentityAuthority& identities,
-    const type::SemanticTypeStore& semanticTypes,
-    zc::Maybe<checker::checked::CheckedFactsRecordView> records) {
-  return encodeFunction(function, module, identities, semanticTypes, zc::mv(records));
 }
 
 zc::Maybe<zc::Array<uint8_t>> MirRevisionCodec::encodeBuiltFramed(
@@ -2644,12 +2258,8 @@ zc::Maybe<MirRevisionId> MirRevisionCodec::computeBuilt(
 
 BuiltMirCandidate::BuiltMirCandidate(const hir::VerifiedHirModule& sourceHir,
                                      zc::Vector<MirFunction>&& functions,
-                                     zc::Vector<zc::Array<uint8_t>>&& canonicalFunctions,
                                      MirRevisionId revision) noexcept
-    : sourceHir(sourceHir),
-      functions(zc::mv(functions)),
-      canonicalFunctions(zc::mv(canonicalFunctions)),
-      revision(revision) {}
+    : sourceHir(sourceHir), builtFunctions(zc::mv(functions)), revision(revision) {}
 
 struct VerifiedBuiltMir::Impl final {
   Impl(identity::SemanticContextBrand semanticContext,
@@ -2662,8 +2272,7 @@ struct VerifiedBuiltMir::Impl final {
        ownership::AdmittedBoundModule&& boundModule, checker::CheckerIdentityAuthority&& identities,
        driver::borrow_evidence::VerifiedBorrowEvidenceLease&& borrowEvidenceLease,
        driver::borrow_evidence::BorrowEvidenceRepositoryCapability&& borrowEvidenceCapability,
-       zc::Vector<MirFunction>&& functions, zc::Vector<zc::Array<uint8_t>>&& canonicalFunctions,
-       MirRevisionId revision) noexcept
+       zc::Vector<MirFunction>&& functions, MirRevisionId revision) noexcept
       : boundModule(zc::mv(boundModule)),
         identities(zc::mv(identities)),
         semanticContext(semanticContext),
@@ -2676,7 +2285,6 @@ struct VerifiedBuiltMir::Impl final {
         borrowEvidenceRevision(borrowEvidenceRevision),
         borrowEvidenceCapability(zc::mv(borrowEvidenceCapability)),
         functions(zc::mv(functions)),
-        canonicalFunctions(zc::mv(canonicalFunctions)),
         revision(revision),
         borrowEvidenceLease(zc::mv(borrowEvidenceLease)) {}
 
@@ -2692,7 +2300,6 @@ struct VerifiedBuiltMir::Impl final {
   driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
   driver::borrow_evidence::BorrowEvidenceRepositoryCapability borrowEvidenceCapability;
   zc::Vector<MirFunction> functions;
-  zc::Vector<zc::Array<uint8_t>> canonicalFunctions;
   MirRevisionId revision;
   driver::borrow_evidence::VerifiedBorrowEvidenceLease borrowEvidenceLease;
 };
@@ -2782,8 +2389,10 @@ zc::ArrayPtr<const MirFunction> VerifiedBuiltMir::functions() const noexcept {
   return impl->functions.asPtr();
 }
 
-zc::ArrayPtr<const zc::Array<uint8_t>> VerifiedBuiltMir::canonicalFunctionRecords() const noexcept {
-  return impl->canonicalFunctions.asPtr();
+zc::Maybe<zc::Array<uint8_t>> VerifiedBuiltMir::encodeFunctionRecord(
+    const MirFunction& function, const type::SemanticTypeStore& semanticTypes,
+    zc::Maybe<checker::checked::CheckedFactsRecordView> records) const {
+  return encodeFunction(function, module(), impl->identities, semanticTypes, zc::mv(records));
 }
 
 ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirInput& input) {
@@ -2808,7 +2417,10 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
   const auto evidence = borrowCapability.lookup(hirModule.borrowEvidenceLease());
   size_t uninitializedLocalReturnCount = 0;
   for (const auto& local : hirModule.locals()) {
-    if (local.initializer == zc::none) ++uninitializedLocalReturnCount;
+    // A folded initializer still has source provenance.
+    if (local.initializer == zc::none && local.initializerSpan == zc::none) {
+      ++uninitializedLocalReturnCount;
+    }
   }
   const auto parameterReturnCount = hirModule.parameterReferences().size();
   const auto parameterReborrowCount = hirModule.parameterReborrows().size();
@@ -9920,7 +9532,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
   }
   ZC_IF_SOME(value, revision) {
     return ir::IrOperationResult<BuiltMirCandidate>::verified(
-        BuiltMirCandidate(hirModule, zc::mv(functions), zc::mv(canonicalFunctions), value));
+        BuiltMirCandidate(hirModule, zc::mv(functions), value));
   }
   ZC_UNREACHABLE
 }
@@ -9936,180 +9548,102 @@ ir::IrOperationResult<VerifiedBuiltMir> BuiltMirVerifier::verify(BuiltMirCandida
                                        ir::IrFailureKind::InputRevisionMismatch, module,
                                        firstDefinition(hirModule), identities, 0);
   }
-  auto proofInput = checker::marker::MarkerProofInput::from(input.body);
-  if (proofInput == zc::none) {
-    return rejectMir<VerifiedBuiltMir>(ir::IrFailurePhase::BuiltMirVerification,
-                                       ir::IrFailureKind::InputRevisionMismatch, module,
-                                       firstDefinition(hirModule), identities, 0);
-  }
   const auto borrowCapability = hirModule.borrowEvidenceCapability();
   const auto evidence = borrowCapability.lookup(hirModule.borrowEvidenceLease());
+  const auto rejectModule = [&](ir::IrFailureKind kind) {
+    return rejectMir<VerifiedBuiltMir>(ir::IrFailurePhase::BuiltMirVerification, kind, module,
+                                       firstDefinition(hirModule), identities, 0);
+  };
   if (!evidence.isResolved() ||
       evidence.evidence().revision().digest() != hirModule.borrowEvidenceRevision().digest() ||
-      candidate.functions.size() !=
-          hirModule.declarations().size() + hirModule.functions().size() ||
-      candidate.canonicalFunctions.size() != candidate.functions.size()) {
-    return rejectMir<VerifiedBuiltMir>(ir::IrFailurePhase::BuiltMirVerification,
-                                       ir::IrFailureKind::InputRevisionMismatch, module,
-                                       firstDefinition(hirModule), identities, 0);
+      candidate.builtFunctions.size() !=
+          hirModule.declarations().size() + hirModule.functions().size()) {
+    return rejectModule(ir::IrFailureKind::InputRevisionMismatch);
   }
 
-  zc::Vector<zc::Array<uint8_t>> recomputedFunctions;
-  zc::Array<uint8_t> previousOwner;
-  for (size_t index = 0; index < candidate.functions.size(); ++index) {
-    const auto& function = candidate.functions[index];
-    if (!validateUnsafeScopeBoundaries(function)) {
-      return rejectMir<VerifiedBuiltMir>(
-          ir::IrFailurePhase::BuiltMirVerification, ir::IrFailureKind::InvalidControlFlow, module,
-          function.owner, identities, static_cast<uint32_t>(index + 1));
+  struct SourceOwner {
+    identity::SemanticTypeId type;
+    zc::Maybe<identity::DefinitionKind> valueKind;
+  };
+  zc::HashMap<identity::DefId, SourceOwner> owners;
+  for (const auto& declaration : hirModule.declarations()) {
+    owners.insert(declaration.definition,
+                  SourceOwner{declaration.inferredType, declaration.definitionKind});
+  }
+  for (const auto& function : hirModule.functions()) {
+    owners.insert(function.definition, SourceOwner{function.resultType, zc::none});
+  }
+  using identity::DefinitionKind;
+  zc::HashMap<identity::DefId, DefinitionKind> definitions;
+  for (const auto& retained : identities.modules()) {
+    const auto& inventory = retained.definitions();
+    for (const auto& entry : inventory.identities().definitions()) {
+      definitions.upsert(entry.handle(), entry.record().kind());
     }
-    if (!validateTerminatorTargets(function)) {
-      return rejectMir<VerifiedBuiltMir>(
-          ir::IrFailurePhase::BuiltMirVerification, ir::IrFailureKind::InvalidControlFlow, module,
-          function.owner, identities, static_cast<uint32_t>(index + 1));
+    for (const auto& closure : inventory.closureDefinitions()) {
+      definitions.upsert(closure.definition, DefinitionKind::Closure);
     }
-    if (!validateStructuralWellFormedness(function)) {
-      return rejectMir<VerifiedBuiltMir>(ir::IrFailurePhase::BuiltMirVerification,
-                                         ir::IrFailureKind::InvalidFact, module, function.owner,
-                                         identities, static_cast<uint32_t>(index + 1));
+  }
+  zc::HashSet<identity::DefId> emittedFunctions;
+  for (const auto& function : hirModule.functions()) {
+    emittedFunctions.insert(function.definition);
+  }
+  zc::Maybe<const checker::checked::VerifiedCheckedFacts&> facts;
+  ZC_IF_SOME(records, input.records) { facts = records.facts(); }
+  const auto validCallee = [&](const MirCallableIdentity& callee) {
+    if (callee.kind() == MirCallableIdentityKind::Source) {
+      return definitions.find(callee.sourceValue()) != zc::none;
     }
-    // Independently validate every direct-call identity slot: a Source edge
-    // must resolve through the authority; an Instance edge must be context-valid
-    // and its frame (re-derived from the frozen records) must round-trip through
-    // the domain-separated decoder with exact component bytes.
+    const auto instance = callee.instanceValue();
+    ZC_IF_SOME(checked, facts) {
+      return instance.isValid() && definitions.find(instance.definition()) != zc::none &&
+             checked.substitutionStore().contains(instance.substitution()) &&
+             checked.witnessStore().contains(instance.witnesses());
+    }
+    return false;
+  };
+  for (size_t index = 0; index < candidate.builtFunctions.size(); ++index) {
+    const auto& function = candidate.builtFunctions[index];
+    const auto rejectFunction = [&](ir::IrFailureKind kind) {
+      return rejectMir<VerifiedBuiltMir>(ir::IrFailurePhase::BuiltMirVerification, kind, module,
+                                         function.owner, identities,
+                                         static_cast<uint32_t>(index + 1));
+    };
+    auto owner = owners.findEntry(function.owner);
+    if (owner == zc::none) { return rejectFunction(ir::IrFailureKind::AdditionalFact); }
+    const auto& source = ZC_ASSERT_NONNULL(owner).value;
+    if (source.type != function.resultType) return rejectFunction(ir::IrFailureKind::InvalidFact);
+    ZC_IF_SOME(kind, source.valueKind) {
+      if (function.kind != MirFunctionKind::ModuleInitializer ||
+          function.sourceDefinitionKind != kind) {
+        return rejectFunction(ir::IrFailureKind::InvalidFact);
+      }
+    } else {
+      const auto kind = definitions.find(function.owner);
+      if (kind == zc::none || function.kind != MirFunctionKind::Function ||
+          (ZC_ASSERT_NONNULL(kind) == DefinitionKind::Destructor) !=
+              (function.sourceDefinitionKind == DefinitionKind::Destructor)) {
+        return rejectFunction(ir::IrFailureKind::InvalidFact);
+      }
+    }
+    owners.erase(ZC_ASSERT_NONNULL(owner));
+    if (!verifyMirStructure(function, semanticTypes)) {
+      return rejectFunction(ir::IrFailureKind::InvalidFact);
+    }
     for (const auto& block : function.blocks) {
-      if (block.terminator.kind() != MirTerminatorKind::Call) { continue; }
-      const auto& callee = block.terminator.callValue().callee;
-      if (callee.kind() == MirCallableIdentityKind::Source) {
-        if (identities.definition(callee.sourceValue()) == zc::none) {
-          return rejectMir<VerifiedBuiltMir>(
-              ir::IrFailurePhase::BuiltMirVerification, ir::IrFailureKind::CanonicalCodecMismatch,
-              module, function.owner, identities, static_cast<uint32_t>(index + 1));
+      const auto& terminator = block.terminator;
+      if (terminator.kind() == MirTerminatorKind::Call &&
+          !validCallee(terminator.callValue().callee)) {
+        return rejectFunction(ir::IrFailureKind::InvalidFact);
+      }
+      if (terminator.kind() == MirTerminatorKind::TaskSpawn) {
+        const auto& entry = terminator.taskSpawnValue().entry;
+        if (entry.kind() != MirCallableIdentityKind::Source ||
+            !emittedFunctions.contains(entry.sourceValue())) {
+          return rejectFunction(ir::IrFailureKind::InvalidFact);
         }
-        continue;
-      }
-      const auto instance = callee.instanceValue();
-      if (!instance.isValid() || !instance.definition().belongsTo(identities.semanticContext()) ||
-          !instance.substitution().belongsTo(identities.semanticContext()) ||
-          !instance.witnesses().belongsTo(identities.semanticContext()) ||
-          input.records == zc::none) {
-        return rejectMir<VerifiedBuiltMir>(
-            ir::IrFailurePhase::BuiltMirVerification, ir::IrFailureKind::CanonicalCodecMismatch,
-            module, function.owner, identities, static_cast<uint32_t>(index + 1));
-      }
-      const auto& records = ZC_ASSERT_NONNULL(input.records);
-      auto substitutionBytes = records.substitutionRecord(instance.substitution());
-      auto witnessBytes = records.witnessRecord(instance.witnesses());
-      auto definition = identities.definition(instance.definition());
-      if (substitutionBytes == zc::none || witnessBytes == zc::none || definition == zc::none) {
-        return rejectMir<VerifiedBuiltMir>(
-            ir::IrFailurePhase::BuiltMirVerification, ir::IrFailureKind::CanonicalCodecMismatch,
-            module, function.owner, identities, static_cast<uint32_t>(index + 1));
-      }
-      auto definitionKey = ZC_ASSERT_NONNULL(definition).key().encode();
-      auto framed =
-          ir::encodeInstanceIdentity(definitionKey.asPtr(), ZC_ASSERT_NONNULL(substitutionBytes),
-                                     ZC_ASSERT_NONNULL(witnessBytes));
-      auto decoded = framed == zc::none
-                         ? zc::none
-                         : ir::decodeInstanceIdentity(ZC_ASSERT_NONNULL(framed).asPtr());
-      if (decoded == zc::none ||
-          !sameByteSlice(ZC_ASSERT_NONNULL(decoded).definitionKey.asPtr(), definitionKey.asPtr()) ||
-          !sameByteSlice(ZC_ASSERT_NONNULL(decoded).substitutionRecord.asPtr(),
-                         ZC_ASSERT_NONNULL(substitutionBytes)) ||
-          !sameByteSlice(ZC_ASSERT_NONNULL(decoded).witnessRecord.asPtr(),
-                         ZC_ASSERT_NONNULL(witnessBytes))) {
-        return rejectMir<VerifiedBuiltMir>(
-            ir::IrFailurePhase::BuiltMirVerification, ir::IrFailureKind::CanonicalCodecMismatch,
-            module, function.owner, identities, static_cast<uint32_t>(index + 1));
       }
     }
-    zc::Maybe<const hir::HirValueDeclaration&> declaration;
-    for (const auto& value : hirModule.declarations()) {
-      if (value.definition != function.owner) continue;
-      if (declaration != zc::none) {
-        return rejectMir<VerifiedBuiltMir>(
-            ir::IrFailurePhase::BuiltMirVerification, ir::IrFailureKind::AdditionalFact, module,
-            function.owner, identities, static_cast<uint32_t>(index + 1));
-      }
-      declaration = value;
-    }
-    zc::Maybe<const hir::HirFunctionDeclaration&> sourceFunction;
-    for (const auto& value : hirModule.functions()) {
-      if (value.definition != function.owner) continue;
-      if (sourceFunction != zc::none) {
-        return rejectMir<VerifiedBuiltMir>(
-            ir::IrFailurePhase::BuiltMirVerification, ir::IrFailureKind::AdditionalFact, module,
-            function.owner, identities, static_cast<uint32_t>(index + 1));
-      }
-      sourceFunction = value;
-    }
-    if ((declaration == zc::none) == (sourceFunction == zc::none)) {
-      return rejectMir<VerifiedBuiltMir>(ir::IrFailurePhase::BuiltMirVerification,
-                                         ir::IrFailureKind::AdditionalFact, module, function.owner,
-                                         identities, static_cast<uint32_t>(index + 1));
-    }
-    // Canonical codec round-trip: every function must encode to the same
-    // bytes the builder published, and owners must be in ascending order.
-    // Structural well-formedness is already validated above; the recursive
-    // MIR builder constructs each function by destination-driven construction,
-    // so per-shape positional matching is no longer required.
-    auto owner = identities.definition(function.owner);
-    auto record = encodeFunction(function, module, identities, semanticTypes, input.records);
-    if (owner == zc::none || record == zc::none) {
-      return rejectMir<VerifiedBuiltMir>(
-          ir::IrFailurePhase::BuiltMirVerification, ir::IrFailureKind::CanonicalCodecMismatch,
-          module, function.owner, identities, static_cast<uint32_t>(index + 1));
-    }
-    zc::Array<uint8_t> ownerBytes;
-    ZC_IF_SOME(value, owner) { ownerBytes = value.key().encode(); }
-    if (index != 0 && !lessBytes(previousOwner.asPtr(), ownerBytes.asPtr())) {
-      return rejectMir<VerifiedBuiltMir>(ir::IrFailurePhase::BuiltMirVerification,
-                                         ir::IrFailureKind::InvalidFact, module, function.owner,
-                                         identities, static_cast<uint32_t>(index + 1));
-    }
-    previousOwner = zc::mv(ownerBytes);
-    ZC_IF_SOME(value, record) {
-      if (value.asPtr() != candidate.canonicalFunctions[index].asPtr()) {
-        return rejectMir<VerifiedBuiltMir>(
-            ir::IrFailurePhase::BuiltMirVerification, ir::IrFailureKind::CanonicalCodecMismatch,
-            module, function.owner, identities, static_cast<uint32_t>(index + 1));
-      }
-      recomputedFunctions.add(zc::mv(value));
-    }
-  }
-
-  auto moduleKey = identities.module(module);
-  zc::Maybe<MirRevisionId> recomputedRevision;
-  if (moduleKey != zc::none) {
-    ZC_IF_SOME(key, moduleKey) {
-      auto expanded = key.key().encode();
-      recomputedRevision = MirRevisionCodec::computeBuilt(
-          hirModule.contextFingerprint(), expanded.asPtr(), hirModule.checkedFactsRevision(),
-          hirModule.dispatchFactsRevision(), hirModule.borrowEvidenceRevision(),
-          recomputedFunctions.asPtr());
-    }
-  }
-  if (recomputedRevision == zc::none) {
-    return rejectMir<VerifiedBuiltMir>(ir::IrFailurePhase::BuiltMirVerification,
-                                       ir::IrFailureKind::CanonicalCodecMismatch, module,
-                                       firstDefinition(hirModule), identities, 0);
-  }
-  bool revisionMatches = false;
-  ZC_IF_SOME(value, recomputedRevision) {
-    revisionMatches = value.digest() == candidate.revision.digest();
-  }
-  if (!revisionMatches) {
-    return rejectMir<VerifiedBuiltMir>(ir::IrFailurePhase::BuiltMirVerification,
-                                       ir::IrFailureKind::InputRevisionMismatch, module,
-                                       firstDefinition(hirModule), identities, 0);
-  }
-  const auto resolvedEvidence = borrowCapability.lookup(hirModule.borrowEvidenceLease());
-  if (!resolvedEvidence.isResolved() || resolvedEvidence.evidence().revision().digest() !=
-                                            hirModule.borrowEvidenceRevision().digest()) {
-    return rejectMir<VerifiedBuiltMir>(ir::IrFailurePhase::BuiltMirVerification,
-                                       ir::IrFailureKind::InputRevisionMismatch, module,
-                                       firstDefinition(hirModule), identities, 0);
   }
   auto impl = zc::heap<VerifiedBuiltMir::Impl>(
       hirModule.semanticContext(), hirModule.contextFingerprint().clone(),
@@ -10117,7 +9651,7 @@ ir::IrOperationResult<VerifiedBuiltMir> BuiltMirVerifier::verify(BuiltMirCandida
       hirModule.dispatchFactsRevision(), hirModule.borrowEvidenceRevision(),
       hirModule.retainAdmittedBoundModule(), hirModule.retainIdentityAuthority(),
       hirModule.borrowEvidenceLease().clone(), hirModule.borrowEvidenceCapability(),
-      zc::mv(candidate.functions), zc::mv(recomputedFunctions), candidate.revision);
+      zc::mv(candidate.builtFunctions), candidate.revision);
   return ir::IrOperationResult<VerifiedBuiltMir>::verified(VerifiedBuiltMir(zc::mv(impl)));
 }
 

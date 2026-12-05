@@ -258,16 +258,8 @@ private:
 
 /// Asserts that a rejected ownership operation published exactly one invariant
 /// failure of the expected kind and produced no verified ownership output.
-template <typename Result>
-void expectPublishedRejection(const Result& result, ir::IrFailureKind expected) {
-  ZC_EXPECT(!result.isVerified());
-  ZC_REQUIRE(result.isIrInvariantRejected());
-  ZC_EXPECT(result.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(result.invariantFailures().facts()[0].kind() == expected);
-}
-
 /// Builds a region-membership candidate from the fixture's verified inputs.
-ir::IrOperationResult<facts::RegionMembershipCandidate> buildRegionMemberships(
+ir::IrOperationResult<facts::VerifiedRegionMemberships> buildRegionMemberships(
     const OwnershipPipelineFixture& fixture) {
   return facts::RegionMembershipBuilder::build(fixture.inputs().flow(), fixture.inputs().loans(),
                                                fixture.builtMir(), fixture.overlay());
@@ -278,14 +270,11 @@ ir::IrOperationResult<facts::VerifiedRegionMemberships> buildAndVerifyRegionMemb
     const OwnershipPipelineFixture& fixture) {
   auto candidateResult = buildRegionMemberships(fixture);
   ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  return facts::RegionMembershipVerifier::verify(zc::mv(candidate), fixture.inputs().flow(),
-                                                 fixture.inputs().loans(), fixture.builtMir(),
-                                                 fixture.overlay());
+  return zc::mv(candidateResult);
 }
 
 /// Builds a region-outlives candidate from verified memberships.
-ir::IrOperationResult<facts::RegionOutlivesCandidate> buildRegionOutlives(
+ir::IrOperationResult<facts::VerifiedRegionOutlives> buildRegionOutlives(
     const facts::VerifiedRegionMemberships& memberships, const OwnershipPipelineFixture& fixture) {
   return facts::RegionOutlivesBuilder::build(memberships, fixture.builtMir(), fixture.overlay());
 }
@@ -297,9 +286,7 @@ ir::IrOperationResult<facts::VerifiedRegionOutlives> buildAndVerifyRegionOutlive
   ZC_REQUIRE(memberships.isVerified());
   auto candidateResult = buildRegionOutlives(memberships.verifiedValue(), fixture);
   ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  return facts::RegionOutlivesVerifier::verify(zc::mv(candidate), memberships.verifiedValue(),
-                                               fixture.builtMir(), fixture.overlay());
+  return zc::mv(candidateResult);
 }
 
 /// Returns true when the outlives inventory contains the (from, to) relation.
@@ -326,10 +313,6 @@ facts::RegionMembership makeMembership(facts::RegionKey region, facts::Point poi
 }
 
 }  // namespace
-
-// A scalar function has no reference parameters and no loans, so the region
-// liveness dataflow produces an empty membership inventory and the outlives
-// relation is empty as well.
 
 ZC_TEST("Region outlives produces empty inventory for a scalar function") {
   OwnershipPipelineFixture fixture("fn entry() -> i32 { return 0; }"_zc);
@@ -426,145 +409,12 @@ ZC_TEST("Region outlives unrelated loans have no relation") {
 // field must make the independent verifier reject the candidate with an input
 // revision mismatch.
 
-ZC_TEST("Region outlives rejects a foreign semantic context brand") {
-  OwnershipPipelineFixture fixture("fn reborrow(value: &i32) -> &i32 { return &*value; }"_zc);
-  auto memberships = buildAndVerifyRegionMemberships(fixture);
-  ZC_REQUIRE(memberships.isVerified());
-  auto candidateResult = buildRegionOutlives(memberships.verifiedValue(), fixture);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  candidate.semanticContext = identity::SemanticContextBrand{};
-  ZC_REQUIRE(candidate.semanticContext != fixture.builtMir().semanticContext());
-
-  auto verified = facts::RegionOutlivesVerifier::verify(
-      zc::mv(candidate), memberships.verifiedValue(), fixture.builtMir(), fixture.overlay());
-  expectPublishedRejection(verified, ir::IrFailureKind::InputRevisionMismatch);
-}
-
-ZC_TEST("Region outlives rejects a foreign context fingerprint") {
-  OwnershipPipelineFixture fixture("fn reborrow(value: &i32) -> &i32 { return &*value; }"_zc);
-  auto memberships = buildAndVerifyRegionMemberships(fixture);
-  ZC_REQUIRE(memberships.isVerified());
-  auto candidateResult = buildRegionOutlives(memberships.verifiedValue(), fixture);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  candidate.contextFingerprint =
-      identity::ContextFingerprint::fromCanonicalDigest(identity::Sha256Digest{});
-  ZC_REQUIRE(candidate.contextFingerprint.digest() !=
-             fixture.builtMir().contextFingerprint().digest());
-
-  auto verified = facts::RegionOutlivesVerifier::verify(
-      zc::mv(candidate), memberships.verifiedValue(), fixture.builtMir(), fixture.overlay());
-  expectPublishedRejection(verified, ir::IrFailureKind::InputRevisionMismatch);
-}
-
-ZC_TEST("Region outlives rejects a foreign module identity") {
-  OwnershipPipelineFixture fixture("fn reborrow(value: &i32) -> &i32 { return &*value; }"_zc);
-  auto memberships = buildAndVerifyRegionMemberships(fixture);
-  ZC_REQUIRE(memberships.isVerified());
-  auto candidateResult = buildRegionOutlives(memberships.verifiedValue(), fixture);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  candidate.module = identity::ModuleId{};
-  ZC_REQUIRE(candidate.module != fixture.builtMir().module());
-
-  auto verified = facts::RegionOutlivesVerifier::verify(
-      zc::mv(candidate), memberships.verifiedValue(), fixture.builtMir(), fixture.overlay());
-  expectPublishedRejection(verified, ir::IrFailureKind::InputRevisionMismatch);
-}
-
-ZC_TEST("Region outlives rejects a foreign built revision") {
-  OwnershipPipelineFixture fixture("fn reborrow(value: &i32) -> &i32 { return &*value; }"_zc);
-  auto memberships = buildAndVerifyRegionMemberships(fixture);
-  ZC_REQUIRE(memberships.isVerified());
-  auto candidateResult = buildRegionOutlives(memberships.verifiedValue(), fixture);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  candidate.builtRevision = mir::MirRevisionId::fromDigest(identity::Sha256Digest{});
-  ZC_REQUIRE(candidate.builtRevision.digest() != fixture.builtMir().revision().digest());
-
-  auto verified = facts::RegionOutlivesVerifier::verify(
-      zc::mv(candidate), memberships.verifiedValue(), fixture.builtMir(), fixture.overlay());
-  expectPublishedRejection(verified, ir::IrFailureKind::InputRevisionMismatch);
-}
-
-ZC_TEST("Region outlives rejects a foreign overlay revision") {
-  OwnershipPipelineFixture fixture("fn reborrow(value: &i32) -> &i32 { return &*value; }"_zc);
-  auto memberships = buildAndVerifyRegionMemberships(fixture);
-  ZC_REQUIRE(memberships.isVerified());
-  auto candidateResult = buildRegionOutlives(memberships.verifiedValue(), fixture);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  candidate.overlayRevision = EventOverlayRevision::fromDigest(identity::Sha256Digest{});
-  ZC_REQUIRE(candidate.overlayRevision.digest() != fixture.overlay().revision().digest());
-
-  auto verified = facts::RegionOutlivesVerifier::verify(
-      zc::mv(candidate), memberships.verifiedValue(), fixture.builtMir(), fixture.overlay());
-  expectPublishedRejection(verified, ir::IrFailureKind::InputRevisionMismatch);
-}
-
-ZC_TEST("Region outlives rejects a foreign borrow evidence revision") {
-  OwnershipPipelineFixture fixture("fn reborrow(value: &i32) -> &i32 { return &*value; }"_zc);
-  // BorrowEvidenceRevision has no public digest constructor, so a second,
-  // genuinely different compilation donates a foreign-but-valid revision.
-  OwnershipPipelineFixture foreign("fn entry() -> i32 { return 0; }"_zc);
-  ZC_REQUIRE(fixture.builtMir().borrowEvidenceRevision().digest() !=
-             foreign.builtMir().borrowEvidenceRevision().digest());
-  auto memberships = buildAndVerifyRegionMemberships(fixture);
-  ZC_REQUIRE(memberships.isVerified());
-  auto candidateResult = buildRegionOutlives(memberships.verifiedValue(), fixture);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  candidate.borrowEvidenceRevision = foreign.builtMir().borrowEvidenceRevision();
-  ZC_REQUIRE(candidate.borrowEvidenceRevision.digest() !=
-             fixture.builtMir().borrowEvidenceRevision().digest());
-
-  auto verified = facts::RegionOutlivesVerifier::verify(
-      zc::mv(candidate), memberships.verifiedValue(), fixture.builtMir(), fixture.overlay());
-  expectPublishedRejection(verified, ir::IrFailureKind::InputRevisionMismatch);
-}
-
 // The verifier independently reconstructs the expected outlives inventory. A
 // candidate that carries a relation the reconstruction cannot derive (a
 // spurious edge on an otherwise empty scalar function) must be rejected.
 
-ZC_TEST("Region outlives rejects a spurious fact on a scalar function") {
-  OwnershipPipelineFixture fixture("fn entry() -> i32 { return 0; }"_zc);
-  auto memberships = buildAndVerifyRegionMemberships(fixture);
-  ZC_REQUIRE(memberships.isVerified());
-  auto candidateResult = buildRegionOutlives(memberships.verifiedValue(), fixture);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.outlives.size() == 0);
-
-  // Fabricate a well-formed outlives fact the reconstruction cannot derive.
-  const auto owner = fixture.builtMir().functions()[0].owner;
-  candidate.outlives.add(facts::RegionOutlivesFact{
-      facts::RegionKey::staticRegion(owner),
-      facts::RegionKey::inputRegion(owner, facts::BorrowInputKey::parameter(0))});
-
-  auto verified = facts::RegionOutlivesVerifier::verify(
-      zc::mv(candidate), memberships.verifiedValue(), fixture.builtMir(), fixture.overlay());
-  expectPublishedRejection(verified, ir::IrFailureKind::InvalidOwnershipProof);
-}
-
 // The verifier independently reconstructs the expected outlives inventory. A
 // candidate that drops every relation the reconstruction derives (an empty
 // candidate on a reborrow function) must be rejected.
-
-ZC_TEST("Region outlives rejects a missing fact on a reborrow function") {
-  OwnershipPipelineFixture fixture("fn reborrow(value: &i32) -> &i32 { return &*value; }"_zc);
-  auto memberships = buildAndVerifyRegionMemberships(fixture);
-  ZC_REQUIRE(memberships.isVerified());
-  auto candidateResult = buildRegionOutlives(memberships.verifiedValue(), fixture);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.outlives.size() != 0);
-  candidate.outlives.clear();
-
-  auto verified = facts::RegionOutlivesVerifier::verify(
-      zc::mv(candidate), memberships.verifiedValue(), fixture.builtMir(), fixture.overlay());
-  expectPublishedRejection(verified, ir::IrFailureKind::InvalidOwnershipProof);
-}
 
 }  // namespace zomlang::compiler::ownership

@@ -6,6 +6,7 @@
 #include "compiler/driver/interface/borrow-evidence.h"
 
 #include "compiler/identity/canonical/canonical-encoder.h"
+#include "zc/core/map.h"
 
 namespace zomlang::compiler::driver::borrow_evidence {
 namespace {
@@ -91,10 +92,15 @@ struct EncodedImportedSurface final {
   zc::Array<uint8_t> expandedKey;
 };
 
-struct ForeignSummaryProof final {
-  identity::DefId callable;
-  zc::Array<uint8_t> record;
-};
+bool sameSummary(const checker::borrow::BorrowSignatureSummary& left,
+                 const checker::borrow::BorrowSignatureSummary& right) {
+  if (left.callable != right.callable || left.directInputs.asPtr() != right.directInputs.asPtr() ||
+      left.returnRelation.tag() != right.returnRelation.tag()) {
+    return false;
+  }
+  return left.returnRelation.tag() == checker::borrow::BorrowReturnRelationTag::None ||
+         left.returnRelation.source() == right.returnRelation.source();
+}
 
 struct ExpectedInventory final {
   zc::Vector<EncodedSummary> local;
@@ -156,7 +162,8 @@ ExpectedInventoryResult deriveExpectedInventory(const BorrowEvidenceBuildInput& 
     return lessBytes(left.expandedKey.asPtr(), right.expandedKey.asPtr());
   });
 
-  zc::Vector<ForeignSummaryProof> foreignProofs;
+  zc::HashMap<identity::DefId, zc::Maybe<const checker::borrow::BorrowSignatureSummary&>>
+      foreignSummaries;
   for (const auto& imported : input.importedSignatures.modules()) {
     if (!imported.sourceModule().belongsTo(context) || imported.sourceModule() == module) {
       return reject(ir::IrFailureKind::InvalidFact, 4, 1);
@@ -201,20 +208,13 @@ ExpectedInventoryResult deriveExpectedInventory(const BorrowEvidenceBuildInput& 
         auto summary = findSummary(signature.definition, surface);
         if (summary == zc::none) { return reject(ir::IrFailureKind::MissingRequiredFact, 10, 1); }
         ZC_IF_SOME(value, summary) {
-          auto encoded = encodeSummary(value, input.identities);
-          if (encoded == zc::none) {
-            return reject(ir::IrFailureKind::CanonicalCodecMismatch, 11, 1);
-          }
-          ZC_IF_SOME(record, encoded) {
-            for (const auto& proof : foreignProofs) {
-              if (proof.callable != signature.definition) continue;
-              if (proof.record.asPtr() != record.record.asPtr()) {
-                return reject(ir::IrFailureKind::InvalidFact, 12, 1);
-              }
-              return zc::none;
+          ZC_IF_SOME(prior, foreignSummaries.find(signature.definition)) {
+            if (!sameSummary(ZC_ASSERT_NONNULL(prior), value)) {
+              return reject(ir::IrFailureKind::InvalidFact, 12, 1);
             }
-            foreignProofs.add(ForeignSummaryProof{signature.definition, zc::mv(record.record)});
+            return zc::none;
           }
+          foreignSummaries.insert(signature.definition, value);
         }
         return zc::none;
       };
@@ -410,8 +410,7 @@ BorrowEvidenceCandidateResult BorrowEvidenceBuilder::build(const BorrowEvidenceB
                                      input.ownInterface.revision(),
                                      input.ownInterface.borrowSurface().revision(),
                                      zc::mv(imported),
-                                     BorrowEvidenceRevision(revision),
-                                     zc::mv(record)};
+                                     BorrowEvidenceRevision(revision)};
     }
   }
   ZC_UNREACHABLE
@@ -426,7 +425,7 @@ struct VerifiedBorrowEvidence::Impl final {
         localSummaries(zc::mv(candidate.localSummaries)),
         ownInterfaceRevision(candidate.ownInterfaceRevision),
         ownBorrowRevision(candidate.ownBorrowRevision),
-        revision(candidate.revision) {
+        revision(candidate.revision()) {
     for (auto& imported : candidate.importedSurfaces) {
       importedSurfaces.add(zc::mv(imported.surface));
     }
@@ -509,13 +508,8 @@ const BorrowEvidenceRevision& VerifiedBorrowEvidence::revision() const noexcept 
 
 BorrowEvidenceVerificationResult BorrowEvidenceVerifier::verify(
     BorrowEvidenceCandidate&& candidate, const BorrowEvidenceBuildInput& input) {
-  auto derived = deriveExpectedInventory(input);
-  if (derived.is<BorrowEvidenceInvariantRejected>()) {
-    return zc::mv(derived).get<BorrowEvidenceInvariantRejected>();
-  }
-  auto expected = zc::mv(derived).get<ExpectedInventory>();
-
   if (candidate.semanticContext != input.localSignatureFacts.semanticContext() ||
+      candidate.semanticContext != input.identities.semanticContext() ||
       candidate.module != input.localSignatureFacts.module() ||
       !sameFingerprint(candidate.contextFingerprint,
                        input.localSignatureFacts.contextFingerprint()) ||
@@ -527,168 +521,82 @@ BorrowEvidenceVerificationResult BorrowEvidenceVerifier::verify(
     return reject(ir::IrFailureKind::InputRevisionMismatch, 16, 3);
   }
 
+  zc::HashMap<identity::DefId, zc::Maybe<const checker::borrow::BorrowSignatureSummary&>> local;
+  zc::HashMap<identity::ModuleId, zc::Maybe<const ImportedBorrowSurfaceCandidate&>> imports;
   size_t duplicateCount = 0;
-  for (size_t index = 0; index < candidate.localSummaries.size(); ++index) {
-    for (size_t prior = 0; prior < index; ++prior) {
-      if (candidate.localSummaries[prior].callable == candidate.localSummaries[index].callable) {
-        ++duplicateCount;
-        break;
-      }
+  for (const auto& summary : candidate.localSummaries) {
+    if (local.find(summary.callable) != zc::none) {
+      ++duplicateCount;
+    } else {
+      local.insert(summary.callable, summary);
     }
   }
-  for (size_t index = 0; index < candidate.importedSurfaces.size(); ++index) {
-    for (size_t prior = 0; prior < index; ++prior) {
-      if (candidate.importedSurfaces[prior].module == candidate.importedSurfaces[index].module) {
-        ++duplicateCount;
-        break;
-      }
+  for (const auto& imported : candidate.importedSurfaces) {
+    if (imports.find(imported.module) != zc::none) {
+      ++duplicateCount;
+    } else {
+      imports.insert(imported.module, imported);
     }
   }
   if (duplicateCount != 0) {
     return rejectCount(ir::IrFailureKind::AdditionalFact, 17, 3, duplicateCount);
   }
+
+  size_t expectedLocals = 0;
   size_t missingCount = 0;
-  for (const auto& wanted : expected.local) {
-    bool found = false;
-    for (const auto& actual : candidate.localSummaries) {
-      if (actual.callable == wanted.summary.callable) {
-        found = true;
-        break;
-      }
-    }
-    if (!found) ++missingCount;
+  for (const auto& signature : input.localSignatureFacts.signatures()) {
+    if (!isCallable(signature)) continue;
+    ++expectedLocals;
+    if (local.find(signature.definition) == zc::none) ++missingCount;
   }
-  for (const auto& wanted : expected.imported) {
-    bool found = false;
-    for (const auto& actual : candidate.importedSurfaces) {
-      if (actual.module == wanted.value.module()) {
-        found = true;
-        break;
-      }
-    }
-    if (!found) ++missingCount;
+  const auto importedModules = input.importedSignatures.modules();
+  for (const auto& imported : importedModules) {
+    if (imports.find(imported.sourceModule()) == zc::none) ++missingCount;
   }
   if (missingCount != 0) {
     return rejectCount(ir::IrFailureKind::MissingRequiredFact, 19, 3, missingCount);
   }
-
-  size_t additionalCount = 0;
-  for (const auto& actual : candidate.localSummaries) {
-    bool found = false;
-    for (const auto& wanted : expected.local) {
-      if (actual.callable == wanted.summary.callable) {
-        found = true;
-        break;
-      }
-    }
-    if (!found) ++additionalCount;
-  }
-  for (const auto& actual : candidate.importedSurfaces) {
-    bool found = false;
-    for (const auto& wanted : expected.imported) {
-      if (actual.module == wanted.value.module()) {
-        found = true;
-        break;
-      }
-    }
-    if (!found) ++additionalCount;
-  }
+  const size_t additionalCount =
+      local.size() - expectedLocals + imports.size() - importedModules.size();
   if (additionalCount != 0) {
     return rejectCount(ir::IrFailureKind::AdditionalFact, 20, 3, additionalCount);
   }
 
-  zc::Vector<EncodedSummary> candidateSummaries;
-  for (const auto& summary : candidate.localSummaries) {
-    auto encoded = encodeSummary(summary, input.identities);
-    if (encoded == zc::none) { return reject(ir::IrFailureKind::CanonicalCodecMismatch, 21, 3); }
-    ZC_IF_SOME(value, encoded) { candidateSummaries.add(zc::mv(value)); }
-  }
-  for (size_t index = 0; index < expected.local.size(); ++index) {
-    if (candidateSummaries[index].summary.callable != expected.local[index].summary.callable) {
-      bool keyExists = false;
-      for (const auto& summary : expected.local) {
-        keyExists =
-            keyExists || summary.summary.callable == candidateSummaries[index].summary.callable;
-      }
-      return reject(keyExists ? ir::IrFailureKind::CanonicalCodecMismatch
-                              : ir::IrFailureKind::MissingRequiredFact,
-                    22, 3);
-    }
-    if (candidateSummaries[index].record.asPtr() != expected.local[index].record.asPtr()) {
-      return reject(ir::IrFailureKind::InvalidFact, 23, 3);
+  for (const auto& summary : input.ownInterface.borrowSurface().summaries()) {
+    ZC_IF_SOME(actual, local.find(summary.callable)) {
+      if (!sameSummary(ZC_ASSERT_NONNULL(actual), summary))
+        return reject(ir::IrFailureKind::InvalidFact, 23, 3);
+      local.erase(summary.callable);
     }
   }
+  if (local.size() != 0) return reject(ir::IrFailureKind::InvalidFact, 23, 3);
 
-  zc::Vector<EncodedImportedSurface> candidateImported;
-  for (const auto& imported : candidate.importedSurfaces) {
-    if (imported.module != imported.surface.module()) {
-      return reject(ir::IrFailureKind::InvalidFact, 24, 3);
+  zc::HashMap<identity::ModuleId, zc::Maybe<const VerifiedModuleInterface&>> available;
+  for (const auto& source : input.availableInterfaces) {
+    if (imports.find(source.interface.module()) == zc::none) continue;
+    if (available.find(source.interface.module()) != zc::none) {
+      return reject(ir::IrFailureKind::AdditionalFact, 24, 3);
     }
-    auto module = input.identities.module(imported.module);
-    if (module == zc::none) { return reject(ir::IrFailureKind::InvalidFact, 24, 3); }
-    ZC_IF_SOME(value, module) {
-      candidateImported.add(EncodedImportedSurface{imported.surface.clone(), value.key().encode()});
-    }
+    available.insert(source.interface.module(), source.interface);
   }
-  for (size_t index = 0; index < expected.imported.size(); ++index) {
-    const auto& actual = candidateImported[index].value;
-    const auto& wanted = expected.imported[index].value;
-    if (actual.module() != wanted.module()) {
-      bool keyExists = false;
-      for (const auto& imported : expected.imported) {
-        keyExists = keyExists || imported.value.module() == actual.module();
-      }
-      return reject(keyExists ? ir::IrFailureKind::CanonicalCodecMismatch
-                              : ir::IrFailureKind::MissingRequiredFact,
-                    25, 3);
-    }
-    if (actual.interfaceRevision().digest() != wanted.interfaceRevision().digest()) {
+  for (const auto& imported : importedModules) {
+    const auto module = imported.sourceModule();
+    auto expected = available.find(module);
+    if (expected == zc::none) return reject(ir::IrFailureKind::MissingRequiredFact, 25, 3);
+    const auto& interface = ZC_ASSERT_NONNULL(ZC_ASSERT_NONNULL(expected));
+    const auto& actual = ZC_ASSERT_NONNULL(ZC_ASSERT_NONNULL(imports.find(module))).surface;
+    if (actual.module() != module) return reject(ir::IrFailureKind::InvalidFact, 24, 3);
+    if (actual.interfaceRevision().digest() != interface.revision().digest() ||
+        imported.interfaceRevision().variant().value.digest() != interface.revision().digest() ||
+        imported.bindingSurfaceRevision().variant().value.digest() !=
+            interface.bindingSurface().revision().digest()) {
       return reject(ir::IrFailureKind::InputRevisionMismatch, 26, 3);
     }
-    const auto& actualSurface = actual.surface();
-    const auto& wantedSurface = wanted.surface();
-    if (actualSurface.semanticContext() != candidate.semanticContext ||
-        actualSurface.module() != actual.module() ||
-        !sameFingerprint(actualSurface.contextFingerprint(), candidate.contextFingerprint) ||
-        actualSurface.revision().digest() != wantedSurface.revision().digest() ||
-        actualSurface.signatureFactsRevision().digest() !=
-            wantedSurface.signatureFactsRevision().digest() ||
-        actualSurface.importedSignatureViewRevision().digest() !=
-            wantedSurface.importedSignatureViewRevision().digest() ||
-        actualSurface.summaries().size() != wantedSurface.summaries().size()) {
+    const auto& surface = actual.surface();
+    if (surface.semanticContext() != candidate.semanticContext || surface.module() != module ||
+        !sameFingerprint(surface.contextFingerprint(), candidate.contextFingerprint) ||
+        surface.revision().digest() != interface.borrowSurface().revision().digest()) {
       return reject(ir::IrFailureKind::InvalidFact, 27, 3);
-    }
-    for (size_t summaryIndex = 0; summaryIndex < actualSurface.summaries().size(); ++summaryIndex) {
-      auto actualRecord = encodeSummary(actualSurface.summaries()[summaryIndex], input.identities);
-      auto wantedRecord = encodeSummary(wantedSurface.summaries()[summaryIndex], input.identities);
-      if (actualRecord == zc::none || wantedRecord == zc::none) {
-        return reject(ir::IrFailureKind::CanonicalCodecMismatch, 28, 3);
-      }
-      ZC_IF_SOME(actualValue, actualRecord) {
-        ZC_IF_SOME(wantedValue, wantedRecord) {
-          if (actualValue.record.asPtr() != wantedValue.record.asPtr()) {
-            return reject(ir::IrFailureKind::InvalidFact, 29, 3);
-          }
-        }
-      }
-    }
-  }
-
-  auto canonical = encodeInventory(
-      candidate.contextFingerprint, candidate.module, candidate.localSignatureFactsRevision,
-      candidateSummaries.asPtr(), candidate.ownInterfaceRevision, candidate.ownBorrowRevision,
-      candidateImported.asPtr(), input.identities);
-  if (canonical == zc::none) { return reject(ir::IrFailureKind::CanonicalCodecMismatch, 30, 3); }
-  ZC_IF_SOME(record, canonical) {
-    if (record.asPtr() != candidate.canonicalRecord.asPtr()) {
-      return reject(ir::IrFailureKind::CanonicalCodecMismatch, 31, 3);
-    }
-    auto digest = identity::sha256(record.asPtr());
-    if (digest == zc::none) { return reject(ir::IrFailureKind::CanonicalCodecMismatch, 32, 3); }
-    ZC_IF_SOME(value, digest) {
-      if (value != candidate.revision.digest()) {
-        return reject(ir::IrFailureKind::CanonicalCodecMismatch, 33, 3);
-      }
     }
   }
   return VerifiedBorrowEvidence(zc::heap<VerifiedBorrowEvidence::Impl>(zc::mv(candidate)));

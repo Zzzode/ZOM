@@ -110,14 +110,6 @@ ir::IrOperationResult<Result> reject(const mir::VerifiedBuiltMir& builtMir,
   ZC_UNREACHABLE
 }
 
-bool sameMembers(zc::ArrayPtr<const Point> left, zc::ArrayPtr<const Point> right) {
-  if (left.size() != right.size()) return false;
-  for (size_t index = 0; index < left.size(); ++index) {
-    if (left[index] != right[index]) return false;
-  }
-  return true;
-}
-
 bool inputsMatch(const VerifiedFlow& flow, const VerifiedLoanFacts& loans,
                  const VerifiedReferenceDefinitions& references,
                  const mir::VerifiedBuiltMir& builtMir,
@@ -133,9 +125,9 @@ bool inputsMatch(const VerifiedFlow& flow, const VerifiedLoanFacts& loans,
          flow.builtRevision().digest() == builtMir.revision().digest() &&
          loans.builtRevision().digest() == builtMir.revision().digest() &&
          references.builtRevision().digest() == builtMir.revision().digest() &&
-         flow.overlayRevision().digest() == overlay.revision().digest() &&
-         loans.overlayRevision().digest() == overlay.revision().digest() &&
-         references.overlayRevision().digest() == overlay.revision().digest() &&
+         flow.overlayRevision() == overlay.revision() &&
+         loans.overlayRevision() == overlay.revision() &&
+         references.overlayRevision() == overlay.revision() &&
          loans.borrowEvidenceRevision().digest() == builtMir.borrowEvidenceRevision().digest() &&
          references.borrowEvidenceRevision().digest() == builtMir.borrowEvidenceRevision().digest();
 }
@@ -233,38 +225,16 @@ zc::Maybe<zc::Vector<ReborrowRegion>> derive(const VerifiedFlow& flow,
   return regions;
 }
 
-bool sameRegions(zc::ArrayPtr<const ReborrowRegion> left,
-                 zc::ArrayPtr<const ReborrowRegion> right) {
-  if (left.size() != right.size()) return false;
-  for (size_t index = 0; index < left.size(); ++index) {
-    if (left[index].owner != right[index].owner || left[index].entry != right[index].entry ||
-        left[index].loan != right[index].loan || left[index].origin != right[index].origin ||
-        !sameMembers(left[index].members.asPtr(), right[index].members.asPtr())) {
-      return false;
-    }
-  }
-  return true;
-}
-
 }  // namespace
 
-ReborrowRegionCandidate::ReborrowRegionCandidate(
-    identity::SemanticContextBrand semanticContext,
-    identity::ContextFingerprint&& contextFingerprint, identity::ModuleId module,
-    mir::MirRevisionId builtRevision, EventOverlayRevision overlayRevision,
-    driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision,
-    zc::Vector<ReborrowRegion>&& regions) noexcept
-    : semanticContext(semanticContext),
-      contextFingerprint(zc::mv(contextFingerprint)),
-      module(module),
-      builtRevision(builtRevision),
-      overlayRevision(overlayRevision),
-      borrowEvidenceRevision(borrowEvidenceRevision),
-      regions(zc::mv(regions)) {}
-
 struct VerifiedReborrowRegions::Impl final {
-  explicit Impl(ReborrowRegionCandidate&& candidate) noexcept : candidate(zc::mv(candidate)) {}
-  ReborrowRegionCandidate candidate;
+  identity::SemanticContextBrand semanticContext;
+  identity::ContextFingerprint contextFingerprint;
+  identity::ModuleId module;
+  mir::MirRevisionId builtRevision;
+  EventOverlayRevision overlayRevision;
+  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
+  zc::Vector<ReborrowRegion> regions;
 };
 
 VerifiedReborrowRegions::VerifiedReborrowRegions(zc::Own<Impl>&& impl) noexcept
@@ -274,72 +244,48 @@ VerifiedReborrowRegions::VerifiedReborrowRegions(VerifiedReborrowRegions&&) noex
 VerifiedReborrowRegions& VerifiedReborrowRegions::operator=(VerifiedReborrowRegions&&) noexcept =
     default;
 identity::SemanticContextBrand VerifiedReborrowRegions::semanticContext() const noexcept {
-  return impl->candidate.semanticContext;
+  return impl->semanticContext;
 }
 const identity::ContextFingerprint& VerifiedReborrowRegions::contextFingerprint() const noexcept {
-  return impl->candidate.contextFingerprint;
+  return impl->contextFingerprint;
 }
-identity::ModuleId VerifiedReborrowRegions::module() const noexcept {
-  return impl->candidate.module;
-}
+identity::ModuleId VerifiedReborrowRegions::module() const noexcept { return impl->module; }
 const mir::MirRevisionId& VerifiedReborrowRegions::builtRevision() const noexcept {
-  return impl->candidate.builtRevision;
+  return impl->builtRevision;
 }
 const EventOverlayRevision& VerifiedReborrowRegions::overlayRevision() const noexcept {
-  return impl->candidate.overlayRevision;
+  return impl->overlayRevision;
 }
 const driver::borrow_evidence::BorrowEvidenceRevision&
 VerifiedReborrowRegions::borrowEvidenceRevision() const noexcept {
-  return impl->candidate.borrowEvidenceRevision;
+  return impl->borrowEvidenceRevision;
 }
 zc::ArrayPtr<const ReborrowRegion> VerifiedReborrowRegions::regions() const noexcept {
-  return impl->candidate.regions.asPtr();
+  return impl->regions.asPtr();
 }
 
-ir::IrOperationResult<ReborrowRegionCandidate> ReborrowRegionBuilder::build(
+ir::IrOperationResult<VerifiedReborrowRegions> ReborrowRegionBuilder::build(
     const VerifiedFlow& flow, const VerifiedLoanFacts& loans,
     const VerifiedReferenceDefinitions& references, const mir::VerifiedBuiltMir& builtMir,
     const VerifiedOwnershipEventOverlay& overlay) {
   const auto identities = builtMir.retainIdentityAuthority();
   if (!inputsMatch(flow, loans, references, builtMir, overlay)) {
-    return reject<ReborrowRegionCandidate>(builtMir, identities,
+    return reject<VerifiedReborrowRegions>(builtMir, identities,
                                            ir::IrFailureKind::InputRevisionMismatch, 0);
   }
   auto regions = derive(flow, loans, references);
   if (regions == zc::none) {
-    return reject<ReborrowRegionCandidate>(builtMir, identities,
+    return reject<VerifiedReborrowRegions>(builtMir, identities,
                                            ir::IrFailureKind::InvalidOwnershipProof, 1);
   }
   ZC_IF_SOME(value, regions) {
-    return ir::IrOperationResult<ReborrowRegionCandidate>::verified(ReborrowRegionCandidate(
-        builtMir.semanticContext(), builtMir.contextFingerprint().clone(), builtMir.module(),
-        builtMir.revision(), overlay.revision(), builtMir.borrowEvidenceRevision(), zc::mv(value)));
+    return ir::IrOperationResult<VerifiedReborrowRegions>::verified(VerifiedReborrowRegions(
+        zc::heap<VerifiedReborrowRegions::Impl>(VerifiedReborrowRegions::Impl{
+            builtMir.semanticContext(), builtMir.contextFingerprint().clone(), builtMir.module(),
+            builtMir.revision(), overlay.revision(), builtMir.borrowEvidenceRevision(),
+            zc::mv(value)})));
   }
   ZC_UNREACHABLE
-}
-
-ir::IrOperationResult<VerifiedReborrowRegions> ReborrowRegionVerifier::verify(
-    ReborrowRegionCandidate&& candidate, const VerifiedFlow& flow, const VerifiedLoanFacts& loans,
-    const VerifiedReferenceDefinitions& references, const mir::VerifiedBuiltMir& builtMir,
-    const VerifiedOwnershipEventOverlay& overlay) {
-  const auto identities = builtMir.retainIdentityAuthority();
-  if (candidate.semanticContext != builtMir.semanticContext() ||
-      candidate.contextFingerprint.digest() != builtMir.contextFingerprint().digest() ||
-      candidate.module != builtMir.module() ||
-      candidate.builtRevision.digest() != builtMir.revision().digest() ||
-      candidate.overlayRevision.digest() != overlay.revision().digest() ||
-      candidate.borrowEvidenceRevision.digest() != builtMir.borrowEvidenceRevision().digest() ||
-      !inputsMatch(flow, loans, references, builtMir, overlay)) {
-    return reject<VerifiedReborrowRegions>(builtMir, identities,
-                                           ir::IrFailureKind::InputRevisionMismatch, 0);
-  }
-  auto expected = derive(flow, loans, references);
-  if (expected == zc::none || !sameRegions(candidate.regions, ZC_ASSERT_NONNULL(expected))) {
-    return reject<VerifiedReborrowRegions>(builtMir, identities,
-                                           ir::IrFailureKind::InvalidOwnershipProof, 1);
-  }
-  return ir::IrOperationResult<VerifiedReborrowRegions>::verified(
-      VerifiedReborrowRegions(zc::heap<VerifiedReborrowRegions::Impl>(zc::mv(candidate))));
 }
 
 }  // namespace zomlang::compiler::ownership::facts

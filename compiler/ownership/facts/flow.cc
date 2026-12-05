@@ -111,36 +111,6 @@ ir::IrOperationResult<Result> reject(const mir::VerifiedBuiltMir& builtMir,
   ZC_UNREACHABLE
 }
 
-bool sameEdges(zc::ArrayPtr<const FlowEdge> left, zc::ArrayPtr<const FlowEdge> right) {
-  if (left.size() != right.size()) return false;
-  for (size_t index = 0; index < left.size(); ++index) {
-    if (left[index].from != right[index].from || left[index].to != right[index].to) {
-      return false;
-    }
-  }
-  return true;
-}
-
-bool samePoints(zc::ArrayPtr<const Point> left, zc::ArrayPtr<const Point> right) {
-  if (left.size() != right.size()) return false;
-  for (size_t index = 0; index < left.size(); ++index) {
-    if (left[index] != right[index]) return false;
-  }
-  return true;
-}
-
-bool sameFunctions(zc::ArrayPtr<const FlowFunction> left, zc::ArrayPtr<const FlowFunction> right) {
-  if (left.size() != right.size()) return false;
-  for (size_t index = 0; index < left.size(); ++index) {
-    if (left[index].owner != right[index].owner ||
-        !samePoints(left[index].points.asPtr(), right[index].points.asPtr()) ||
-        !sameEdges(left[index].edges.asPtr(), right[index].edges.asPtr())) {
-      return false;
-    }
-  }
-  return true;
-}
-
 bool inputsMatch(const mir::VerifiedBuiltMir& builtMir,
                  const VerifiedOwnershipEventOverlay& overlay) {
   return overlay.semanticContext() == builtMir.semanticContext() &&
@@ -448,21 +418,13 @@ FlowOutcome derive(const mir::VerifiedBuiltMir& builtMir,
 
 }  // namespace
 
-FlowCandidate::FlowCandidate(identity::SemanticContextBrand semanticContext,
-                             identity::ContextFingerprint&& contextFingerprint,
-                             identity::ModuleId module, mir::MirRevisionId builtRevision,
-                             EventOverlayRevision overlayRevision,
-                             zc::Vector<FlowFunction>&& functions) noexcept
-    : semanticContext(semanticContext),
-      contextFingerprint(zc::mv(contextFingerprint)),
-      module(module),
-      builtRevision(builtRevision),
-      overlayRevision(overlayRevision),
-      functions(zc::mv(functions)) {}
-
 struct VerifiedFlow::Impl final {
-  explicit Impl(FlowCandidate&& candidate) noexcept : candidate(zc::mv(candidate)) {}
-  FlowCandidate candidate;
+  identity::SemanticContextBrand semanticContext;
+  identity::ContextFingerprint contextFingerprint;
+  identity::ModuleId module;
+  mir::MirRevisionId builtRevision;
+  EventOverlayRevision overlayRevision;
+  zc::Vector<FlowFunction> functions;
 };
 
 VerifiedFlow::VerifiedFlow(zc::Own<Impl>&& impl) noexcept : impl(zc::mv(impl)) {}
@@ -470,73 +432,45 @@ VerifiedFlow::~VerifiedFlow() noexcept(false) = default;
 VerifiedFlow::VerifiedFlow(VerifiedFlow&&) noexcept = default;
 VerifiedFlow& VerifiedFlow::operator=(VerifiedFlow&&) noexcept = default;
 identity::SemanticContextBrand VerifiedFlow::semanticContext() const noexcept {
-  return impl->candidate.semanticContext;
+  return impl->semanticContext;
 }
 const identity::ContextFingerprint& VerifiedFlow::contextFingerprint() const noexcept {
-  return impl->candidate.contextFingerprint;
+  return impl->contextFingerprint;
 }
-identity::ModuleId VerifiedFlow::module() const noexcept { return impl->candidate.module; }
+identity::ModuleId VerifiedFlow::module() const noexcept { return impl->module; }
 const mir::MirRevisionId& VerifiedFlow::builtRevision() const noexcept {
-  return impl->candidate.builtRevision;
+  return impl->builtRevision;
 }
 const EventOverlayRevision& VerifiedFlow::overlayRevision() const noexcept {
-  return impl->candidate.overlayRevision;
+  return impl->overlayRevision;
 }
 zc::ArrayPtr<const FlowFunction> VerifiedFlow::functions() const noexcept {
-  return impl->candidate.functions.asPtr();
+  return impl->functions.asPtr();
 }
 
-ir::IrOperationResult<FlowCandidate> FlowBuilder::build(
+ir::IrOperationResult<VerifiedFlow> FlowBuilder::build(
     const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay) {
   const auto identities = builtMir.retainIdentityAuthority();
   if (!inputsMatch(builtMir, overlay)) {
-    return reject<FlowCandidate>(builtMir, identities, ir::IrFailureKind::InputRevisionMismatch, 0);
-  }
-  if (!allFunctionsAdmitted(builtMir)) {
-    return reject<FlowCandidate>(builtMir, identities, ir::IrFailureKind::InvalidControlFlow, 2);
-  }
-  auto derived = derive(builtMir, overlay);
-  if (derived.functions == zc::none) {
-    if (derived.rejection == FlowRejection::ControlFlow) {
-      return reject<FlowCandidate>(builtMir, identities, ir::IrFailureKind::InvalidControlFlow, 2);
-    }
-    return reject<FlowCandidate>(builtMir, identities, ir::IrFailureKind::InvalidOwnershipProof, 1);
-  }
-  ZC_IF_SOME(value, derived.functions) {
-    return ir::IrOperationResult<FlowCandidate>::verified(
-        FlowCandidate(builtMir.semanticContext(), builtMir.contextFingerprint().clone(),
-                      builtMir.module(), builtMir.revision(), overlay.revision(), zc::mv(value)));
-  }
-  ZC_UNREACHABLE
-}
-
-ir::IrOperationResult<VerifiedFlow> FlowVerifier::verify(
-    FlowCandidate&& candidate, const mir::VerifiedBuiltMir& builtMir,
-    const VerifiedOwnershipEventOverlay& overlay) {
-  const auto identities = builtMir.retainIdentityAuthority();
-  if (candidate.semanticContext != builtMir.semanticContext() ||
-      candidate.contextFingerprint.digest() != builtMir.contextFingerprint().digest() ||
-      candidate.module != builtMir.module() ||
-      candidate.builtRevision.digest() != builtMir.revision().digest() ||
-      candidate.overlayRevision.digest() != overlay.revision().digest() ||
-      !inputsMatch(builtMir, overlay)) {
     return reject<VerifiedFlow>(builtMir, identities, ir::IrFailureKind::InputRevisionMismatch, 0);
   }
   if (!allFunctionsAdmitted(builtMir)) {
     return reject<VerifiedFlow>(builtMir, identities, ir::IrFailureKind::InvalidControlFlow, 2);
   }
-  auto expected = derive(builtMir, overlay);
-  if (expected.functions == zc::none) {
-    if (expected.rejection == FlowRejection::ControlFlow) {
+  auto derived = derive(builtMir, overlay);
+  if (derived.functions == zc::none) {
+    if (derived.rejection == FlowRejection::ControlFlow) {
       return reject<VerifiedFlow>(builtMir, identities, ir::IrFailureKind::InvalidControlFlow, 2);
     }
     return reject<VerifiedFlow>(builtMir, identities, ir::IrFailureKind::InvalidOwnershipProof, 1);
   }
-  if (!sameFunctions(candidate.functions, ZC_ASSERT_NONNULL(expected.functions))) {
-    return reject<VerifiedFlow>(builtMir, identities, ir::IrFailureKind::InvalidOwnershipProof, 1);
+  ZC_IF_SOME(value, derived.functions) {
+    return ir::IrOperationResult<VerifiedFlow>::verified(
+        VerifiedFlow(zc::heap<VerifiedFlow::Impl>(VerifiedFlow::Impl{
+            builtMir.semanticContext(), builtMir.contextFingerprint().clone(), builtMir.module(),
+            builtMir.revision(), overlay.revision(), zc::mv(value)})));
   }
-  return ir::IrOperationResult<VerifiedFlow>::verified(
-      VerifiedFlow(zc::heap<VerifiedFlow::Impl>(zc::mv(candidate))));
+  ZC_UNREACHABLE
 }
 
 }  // namespace zomlang::compiler::ownership::facts

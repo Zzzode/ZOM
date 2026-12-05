@@ -17,6 +17,7 @@
 #include <cstdint>
 
 #include "compiler/ownership/overlay/ownership-event-overlay.h"
+#include "zc/core/hash.h"
 
 namespace zomlang::compiler::ownership::facts {
 
@@ -78,6 +79,19 @@ public:
     return false;
   }
   bool operator!=(const Point& other) const noexcept { return !(*this == other); }
+
+  ZC_NODISCARD uint32_t hashCode() const noexcept {
+    const auto tag = static_cast<uint8_t>(kind());
+    switch (kind()) {
+      case PointKind::Cfg:
+        return zc::hashCode(tag, cfgValue().point);
+      case PointKind::BeforeEvent:
+        return zc::hashCode(tag, beforeEventValue().event);
+      case PointKind::AfterEvent:
+        return zc::hashCode(tag, afterEventValue().event);
+    }
+    ZC_UNREACHABLE
+  }
 
 private:
   explicit Point(CfgPoint point) noexcept : value(zc::mv(point)) {}

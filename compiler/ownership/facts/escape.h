@@ -348,27 +348,6 @@ ZC_NODISCARD bool addressOnlyEscapeProofAdmissible(
     zc::ArrayPtr<const EscapeOriginCause> origins,
     zc::ArrayPtr<const RawProvenanceCarrierKey> rawCarriers) noexcept;
 
-/// \brief Untrusted escape inventory awaiting independent reconstruction.
-class EscapeCandidate final {
-public:
-  EscapeCandidate(identity::SemanticContextBrand semanticContext,
-                  identity::ContextFingerprint&& contextFingerprint, identity::ModuleId module,
-                  mir::MirRevisionId builtRevision, EventOverlayRevision overlayRevision,
-                  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision,
-                  zc::Vector<EscapeFact>&& escapes) noexcept;
-  EscapeCandidate(EscapeCandidate&&) noexcept = default;
-  EscapeCandidate& operator=(EscapeCandidate&&) noexcept = delete;
-  ZC_DISALLOW_COPY(EscapeCandidate);
-
-  identity::SemanticContextBrand semanticContext;
-  identity::ContextFingerprint contextFingerprint;
-  identity::ModuleId module;
-  mir::MirRevisionId builtRevision;
-  EventOverlayRevision overlayRevision;
-  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
-  zc::Vector<EscapeFact> escapes;
-};
-
 /// \brief Immutable escape inventory bound to one verified ownership input snapshot.
 class VerifiedEscapeFacts final {
 public:
@@ -391,7 +370,7 @@ private:
   explicit VerifiedEscapeFacts(zc::Own<Impl>&& impl) noexcept;
   zc::Own<Impl> impl;
 
-  friend class EscapeVerifier;
+  friend class EscapeBuilder;
 };
 
 /// \brief Derives escape facts for the admitted escape-operand subset.
@@ -403,19 +382,8 @@ private:
 /// AddressOnly proofs as infrastructure for those admitted subsets.
 class EscapeBuilder final {
 public:
-  ZC_NODISCARD static ir::IrOperationResult<EscapeCandidate> build(
+  ZC_NODISCARD static ir::IrOperationResult<VerifiedEscapeFacts> build(
       const VerifiedFlow& flow, const VerifiedLoanFacts& loans,
-      const VerifiedReferenceDefinitions& references,
-      const VerifiedOwnershipResourceFacts& resources, const VerifiedCaptureFacts& captures,
-      const VerifiedRegionMemberships& memberships, const mir::VerifiedBuiltMir& builtMir,
-      const VerifiedOwnershipEventOverlay& overlay);
-};
-
-/// \brief Independently reconstructs the escape inventory.
-class EscapeVerifier final {
-public:
-  ZC_NODISCARD static ir::IrOperationResult<VerifiedEscapeFacts> verify(
-      EscapeCandidate&& candidate, const VerifiedFlow& flow, const VerifiedLoanFacts& loans,
       const VerifiedReferenceDefinitions& references,
       const VerifiedOwnershipResourceFacts& resources, const VerifiedCaptureFacts& captures,
       const VerifiedRegionMemberships& memberships, const mir::VerifiedBuiltMir& builtMir,

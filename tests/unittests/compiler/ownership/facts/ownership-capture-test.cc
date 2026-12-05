@@ -255,14 +255,6 @@ private:
 
 /// Asserts that a rejected ownership operation published exactly one invariant
 /// failure of the expected kind and produced no verified ownership output.
-template <typename Result>
-void expectPublishedRejection(const Result& result, ir::IrFailureKind expected) {
-  ZC_EXPECT(!result.isVerified());
-  ZC_REQUIRE(result.isIrInvariantRejected());
-  ZC_EXPECT(result.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(result.invariantFailures().facts()[0].kind() == expected);
-}
-
 // Closures are not yet admitted by surface admission, so every admitted
 // function produces an empty capture inventory. The builder derives the empty
 // inventory and the verifier independently confirms it; the session pipeline
@@ -289,153 +281,11 @@ ZC_TEST("Ownership capture derivation produces no captures for a reborrow functi
 // candidate that carries a capture the reconstruction cannot derive must be
 // rejected as an invalid ownership proof.
 
-ZC_TEST("Ownership capture derivation rejects a spurious capture fact") {
-  CapturePipelineFixture fixture("fn entry() -> i32 { let x = 42; return x; }"_zc);
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = fixture.overlay();
-  const auto& inputs = fixture.inputs();
-
-  auto candidateResult = facts::CaptureBuilder::build(inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.captures.size() == 0);
-
-  // Fabricate a well-formed capture the reconstruction cannot derive. Donate a
-  // real move-path key from the fixture to keep the fabricated row well-formed.
-  const auto& movePathFunctions = inputs.movePaths().functions();
-  ZC_REQUIRE(movePathFunctions.size() != 0);
-  ZC_REQUIRE(movePathFunctions[0].facts.size() != 0);
-  facts::MovePathKey closure{movePathFunctions[0].facts[0].key.owner,
-                             movePathFunctions[0].facts[0].key.place.clone()};
-  facts::MovePathKey captured{movePathFunctions[0].facts[0].key.owner,
-                              movePathFunctions[0].facts[0].key.place.clone()};
-  const auto construction = MirEventKey{MirLocation{identity::DefId{}, MirPoint::entry()}, 0};
-  candidate.captures.add(facts::CaptureFact{
-      construction, zc::mv(closure), zc::mv(captured),
-      facts::RegionKey::closureValueRegion(
-          construction, facts::MovePathKey{movePathFunctions[0].facts[0].key.owner,
-                                           movePathFunctions[0].facts[0].key.place.clone()}),
-      facts::RegionKey::staticRegion(identity::DefId{})});
-
-  auto verifiedResult =
-      facts::CaptureVerifier::verify(zc::mv(candidate), inputs.movePaths(), builtMir, overlay);
-  expectPublishedRejection(verifiedResult, ir::IrFailureKind::InvalidOwnershipProof);
-}
-
 // Every ownership candidate carries the semantic-context brand, context
 // fingerprint, module identity, built/overlay revisions, and borrow-evidence
 // revision that bind it to its inputs. Tampering any one lineage field must
 // make the independent verifier reject the candidate with an input revision
 // mismatch, publishing the rejection instead of an ownership output.
-
-ZC_TEST("Ownership capture derivation rejects a foreign semantic context brand") {
-  CapturePipelineFixture fixture("fn entry() -> i32 { return 0; }"_zc);
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = fixture.overlay();
-  const auto& inputs = fixture.inputs();
-
-  auto candidateResult = facts::CaptureBuilder::build(inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  candidate.semanticContext = identity::SemanticContextBrand{};
-  ZC_REQUIRE(candidate.semanticContext != builtMir.semanticContext());
-
-  auto verifiedResult =
-      facts::CaptureVerifier::verify(zc::mv(candidate), inputs.movePaths(), builtMir, overlay);
-  expectPublishedRejection(verifiedResult, ir::IrFailureKind::InputRevisionMismatch);
-}
-
-ZC_TEST("Ownership capture derivation rejects a foreign context fingerprint") {
-  CapturePipelineFixture fixture("fn entry() -> i32 { return 0; }"_zc);
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = fixture.overlay();
-  const auto& inputs = fixture.inputs();
-
-  auto candidateResult = facts::CaptureBuilder::build(inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  candidate.contextFingerprint =
-      identity::ContextFingerprint::fromCanonicalDigest(identity::Sha256Digest{});
-  ZC_REQUIRE(candidate.contextFingerprint.digest() != builtMir.contextFingerprint().digest());
-
-  auto verifiedResult =
-      facts::CaptureVerifier::verify(zc::mv(candidate), inputs.movePaths(), builtMir, overlay);
-  expectPublishedRejection(verifiedResult, ir::IrFailureKind::InputRevisionMismatch);
-}
-
-ZC_TEST("Ownership capture derivation rejects a foreign module identity") {
-  CapturePipelineFixture fixture("fn entry() -> i32 { return 0; }"_zc);
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = fixture.overlay();
-  const auto& inputs = fixture.inputs();
-
-  auto candidateResult = facts::CaptureBuilder::build(inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  candidate.module = identity::ModuleId{};
-  ZC_REQUIRE(candidate.module != builtMir.module());
-
-  auto verifiedResult =
-      facts::CaptureVerifier::verify(zc::mv(candidate), inputs.movePaths(), builtMir, overlay);
-  expectPublishedRejection(verifiedResult, ir::IrFailureKind::InputRevisionMismatch);
-}
-
-ZC_TEST("Ownership capture derivation rejects a foreign built revision") {
-  CapturePipelineFixture fixture("fn entry() -> i32 { return 0; }"_zc);
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = fixture.overlay();
-  const auto& inputs = fixture.inputs();
-
-  auto candidateResult = facts::CaptureBuilder::build(inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  candidate.builtRevision = mir::MirRevisionId::fromDigest(identity::Sha256Digest{});
-  ZC_REQUIRE(candidate.builtRevision.digest() != builtMir.revision().digest());
-
-  auto verifiedResult =
-      facts::CaptureVerifier::verify(zc::mv(candidate), inputs.movePaths(), builtMir, overlay);
-  expectPublishedRejection(verifiedResult, ir::IrFailureKind::InputRevisionMismatch);
-}
-
-ZC_TEST("Ownership capture derivation rejects a foreign overlay revision") {
-  CapturePipelineFixture fixture("fn entry() -> i32 { return 0; }"_zc);
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = fixture.overlay();
-  const auto& inputs = fixture.inputs();
-
-  auto candidateResult = facts::CaptureBuilder::build(inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  candidate.overlayRevision = EventOverlayRevision::fromDigest(identity::Sha256Digest{});
-  ZC_REQUIRE(candidate.overlayRevision.digest() != overlay.revision().digest());
-
-  auto verifiedResult =
-      facts::CaptureVerifier::verify(zc::mv(candidate), inputs.movePaths(), builtMir, overlay);
-  expectPublishedRejection(verifiedResult, ir::IrFailureKind::InputRevisionMismatch);
-}
-
-ZC_TEST("Ownership capture derivation rejects a foreign borrow evidence revision") {
-  CapturePipelineFixture fixture("fn entry() -> i32 { return 0; }"_zc);
-  // BorrowEvidenceRevision has no public digest constructor, so a second,
-  // genuinely different compilation donates a foreign-but-valid revision.
-  CapturePipelineFixture foreign("fn other() -> i32 { return 1; }"_zc);
-  ZC_REQUIRE(fixture.builtMir().borrowEvidenceRevision().digest() !=
-             foreign.builtMir().borrowEvidenceRevision().digest());
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = fixture.overlay();
-  const auto& inputs = fixture.inputs();
-
-  auto candidateResult = facts::CaptureBuilder::build(inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  candidate.borrowEvidenceRevision = foreign.builtMir().borrowEvidenceRevision();
-  ZC_REQUIRE(candidate.borrowEvidenceRevision.digest() !=
-             builtMir.borrowEvidenceRevision().digest());
-
-  auto verifiedResult =
-      facts::CaptureVerifier::verify(zc::mv(candidate), inputs.movePaths(), builtMir, overlay);
-  expectPublishedRejection(verifiedResult, ir::IrFailureKind::InputRevisionMismatch);
-}
 
 }  // namespace
 }  // namespace zomlang::compiler::ownership

@@ -258,25 +258,6 @@ struct ResourceFunction final {
   zc::Vector<RawProvenanceFact> rawProvenance;
 };
 
-/// \brief Untrusted logical resource inventory awaiting independent reconstruction.
-class ResourceCandidate final {
-public:
-  ResourceCandidate(identity::SemanticContextBrand semanticContext,
-                    identity::ContextFingerprint&& contextFingerprint, identity::ModuleId module,
-                    mir::MirRevisionId builtRevision, EventOverlayRevision overlayRevision,
-                    zc::Vector<ResourceFunction>&& functions) noexcept;
-  ResourceCandidate(ResourceCandidate&&) noexcept = default;
-  ResourceCandidate& operator=(ResourceCandidate&&) noexcept = delete;
-  ZC_DISALLOW_COPY(ResourceCandidate);
-
-  identity::SemanticContextBrand semanticContext;
-  identity::ContextFingerprint contextFingerprint;
-  identity::ModuleId module;
-  mir::MirRevisionId builtRevision;
-  EventOverlayRevision overlayRevision;
-  zc::Vector<ResourceFunction> functions;
-};
-
 /// \brief Immutable logical resource facts bound to one Built MIR and event overlay.
 class VerifiedOwnershipResourceFacts final {
 public:
@@ -297,24 +278,20 @@ private:
   explicit VerifiedOwnershipResourceFacts(zc::Own<Impl>&& impl) noexcept;
   zc::Own<Impl> impl;
 
-  friend class ResourceVerifier;
+  friend class ResourceBuilder;
 };
 
 /// \brief Projects checker-authorized logical resources into immutable ownership inputs.
 class ResourceBuilder final {
 public:
-  ZC_NODISCARD static ir::IrOperationResult<ResourceCandidate> build(
+  ZC_NODISCARD static ir::IrOperationResult<VerifiedOwnershipResourceFacts> build(
       const VerifiedMovePaths& movePaths, const mir::VerifiedBuiltMir& builtMir,
       const VerifiedOwnershipEventOverlay& overlay);
 };
 
-/// \brief Independently reconstructs logical resources from verified overlay and MIR inputs.
-class ResourceVerifier final {
+/// \brief Checks source-level uses of analysis-discovered linear resources.
+class LinearSourceVerifier final {
 public:
-  ZC_NODISCARD static ir::IrOperationResult<VerifiedOwnershipResourceFacts> verify(
-      ResourceCandidate&& candidate, const VerifiedMovePaths& movePaths,
-      const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay);
-
   /// \brief Validates linear obligations against verified resource facts and
   /// emits one `LinearNotConsumedFailure` per obligation whose consumptions
   /// sequence is empty on a normal exit.
@@ -326,12 +303,12 @@ public:
   /// iterates each obligation exactly once. The result is separate from RFC
   /// 0010 feature-boundary results; ownership source rejections are legal only
   /// at ownership proof validation.
-  ZC_NODISCARD static LinearSourceVerificationResult verifyLinearSource(
+  ZC_NODISCARD static LinearSourceVerificationResult verify(
       const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
       const VerifiedOwnershipResourceFacts& resources);
 
 private:
-  ZC_NODISCARD static LinearSourceVerificationResult rejectLinearSource(
+  ZC_NODISCARD static LinearSourceVerificationResult reject(
       const mir::VerifiedBuiltMir& builtMir, const checker::CheckerIdentityAuthority& identities,
       ir::IrFailureKind kind, uint32_t ordinal);
 };

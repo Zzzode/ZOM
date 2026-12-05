@@ -263,13 +263,13 @@ void lowerScalarReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& 
 }
 
 void lowerLocalReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
-  // Fixed source-preorder stride for the one-binding shape, matching the
-  // generic materializer: function F, body F+1, local F+2, initializer F+3,
-  // return F+4, value F+5. The block lists [local, return].
+  const bool isIndexFold = function.shape.is<ArrayIndexFoldReturn>();
+  const bool isLengthFold = function.shape.is<LengthFoldReturn>();
   const HirNodeId functionId = ctx.allocNode(function.sourceNode);
   const HirNodeId bodyId = ctx.allocNode(function.bodyNode);
   const HirNodeId localId = ctx.allocNode(ast::NodeId());
-  const HirNodeId initializerId = ctx.allocNode(ast::NodeId());
+  const HirNodeId initializerId =
+      isIndexFold || isLengthFold ? HirNodeId() : ctx.allocNode(ast::NodeId());
   const HirNodeId returnId = ctx.allocNode(function.returnNode);
   const HirNodeId valueId = ctx.allocNode(function.returnValueNode);
 
@@ -279,16 +279,13 @@ void lowerLocalReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& c
   statements.add(returnId);
   ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});
 
-  const bool isIndexFold = function.shape.is<ArrayIndexFoldReturn>();
-  const bool isLengthFold = function.shape.is<LengthFoldReturn>();
   if (isIndexFold || isLengthFold) {
-    // Array index or length fold: the local binding exists with an initializer
-    // node (the array literal is validated by the builder but not lowered to a
-    // HIR expression), and the return value is the folded scalar literal.
+    // The folded array has no runtime initializer. Retain the local so MIR can
+    // declare its storage, and emit the scalar result as the return value.
     const HirLocalBinding& foldLocal = isIndexFold
                                            ? function.shape.get<ArrayIndexFoldReturn>().local
                                            : function.shape.get<LengthFoldReturn>().local;
-    ctx.addLocal(HirLocalBinding{localId, hirLocalId(1), foldLocal.type, initializerId,
+    ctx.addLocal(HirLocalBinding{localId, hirLocalId(1), foldLocal.type, zc::none,
                                  foldLocal.sourceSpan.clone(),
                                  ZC_ASSERT_NONNULL(foldLocal.initializerSpan).clone()});
     if (isIndexFold) {

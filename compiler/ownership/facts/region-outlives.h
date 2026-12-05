@@ -31,28 +31,6 @@ struct RegionOutlivesFact final {
   RegionKey to;
 };
 
-/// \brief Untrusted region-outlives inventory awaiting independent reconstruction.
-class RegionOutlivesCandidate final {
-public:
-  RegionOutlivesCandidate(identity::SemanticContextBrand semanticContext,
-                          identity::ContextFingerprint&& contextFingerprint,
-                          identity::ModuleId module, mir::MirRevisionId builtRevision,
-                          EventOverlayRevision overlayRevision,
-                          driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision,
-                          zc::Vector<RegionOutlivesFact>&& outlives) noexcept;
-  RegionOutlivesCandidate(RegionOutlivesCandidate&&) noexcept = default;
-  RegionOutlivesCandidate& operator=(RegionOutlivesCandidate&&) noexcept = delete;
-  ZC_DISALLOW_COPY(RegionOutlivesCandidate);
-
-  identity::SemanticContextBrand semanticContext;
-  identity::ContextFingerprint contextFingerprint;
-  identity::ModuleId module;
-  mir::MirRevisionId builtRevision;
-  EventOverlayRevision overlayRevision;
-  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
-  zc::Vector<RegionOutlivesFact> outlives;
-};
-
 /// \brief Immutable region-outlives inventory bound to one verified ownership input snapshot.
 class VerifiedRegionOutlives final {
 public:
@@ -75,7 +53,7 @@ private:
   explicit VerifiedRegionOutlives(zc::Own<Impl>&& impl) noexcept;
   zc::Own<Impl> impl;
 
-  friend class RegionOutlivesVerifier;
+  friend class RegionOutlivesBuilder;
 };
 
 /// \brief Derives the region outlives relation from verified region memberships.
@@ -99,17 +77,9 @@ public:
   ZC_NODISCARD static zc::Vector<RegionOutlivesFact> derive(
       zc::ArrayPtr<const RegionMembership> memberships);
 
-  ZC_NODISCARD static ir::IrOperationResult<RegionOutlivesCandidate> build(
+  ZC_NODISCARD static ir::IrOperationResult<VerifiedRegionOutlives> build(
       const VerifiedRegionMemberships& memberships, const mir::VerifiedBuiltMir& builtMir,
       const VerifiedOwnershipEventOverlay& overlay);
-};
-
-/// \brief Independently reconstructs the region outlives relation from verified memberships.
-class RegionOutlivesVerifier final {
-public:
-  ZC_NODISCARD static ir::IrOperationResult<VerifiedRegionOutlives> verify(
-      RegionOutlivesCandidate&& candidate, const VerifiedRegionMemberships& memberships,
-      const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay);
 };
 
 }  // namespace zomlang::compiler::ownership::facts

@@ -49,7 +49,6 @@
 #include "compiler/ownership/overlay/drop-elaborated-mir.h"
 #include "compiler/ownership/overlay/ownership-checked-mir.h"
 #include "compiler/ownership/overlay/ownership-event-overlay.h"
-#include "compiler/ownership/overlay/ownership-proof-validation.h"
 #include "compiler/type/semantic-type-store.h"
 #include "zc/core/memory.h"
 #include "zc/core/string.h"
@@ -231,12 +230,6 @@ public:
   /// ownership facts; access the payload through CheckedMir::builtMir,
   /// eventOverlay, and facts.
   ZC_NODISCARD zc::ArrayPtr<const ownership::CheckedMir> getOwnershipCheckedMirModules()
-      const noexcept;
-  /// \brief Returns immutable RFC 0013 validated ownership proofs in dependency order.
-  ///
-  /// Each validated proof owns the escape proofs, region memberships, capture
-  /// facts, and the validation report for one module.
-  ZC_NODISCARD zc::ArrayPtr<const ownership::ValidatedOwnershipProofs> getValidatedOwnershipProofs()
       const noexcept;
   /// \brief Returns immutable RFC 0007 verified executable MIR wrappers in dependency order.
   ///

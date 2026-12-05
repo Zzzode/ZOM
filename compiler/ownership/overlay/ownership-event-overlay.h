@@ -21,7 +21,6 @@
 #include "compiler/hir/hir-module.h"
 #include "compiler/identity/brand.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
-#include "compiler/identity/crypto/sha256.h"
 #include "compiler/identity/semantic/context-fingerprint.h"
 #include "compiler/ir/diagnostics/ir-failure.h"
 #include "compiler/ir/ir-identity.h"
@@ -31,27 +30,32 @@
 #include "zc/core/common.h"
 #include "zc/core/memory.h"
 #include "zc/core/one-of.h"
+#include "zc/core/refcount.h"
 #include "zc/core/vector.h"
 
 namespace zomlang::compiler::ownership {
 
-/// \brief Revision-bound digest of one complete ownership event overlay.
+/// \brief In-memory identity of one published ownership event overlay.
 class EventOverlayRevision final {
 public:
-  constexpr EventOverlayRevision() noexcept = default;
-  ZC_NODISCARD static EventOverlayRevision fromDigest(
-      const identity::Sha256Digest& digest) noexcept {
-    return EventOverlayRevision(digest);
+  EventOverlayRevision() noexcept = default;
+  EventOverlayRevision(const EventOverlayRevision& other) : token(other.token.addRef()) {}
+  EventOverlayRevision& operator=(const EventOverlayRevision& other) {
+    token = other.token.addRef();
+    return *this;
   }
-  ZC_NODISCARD const identity::Sha256Digest& digest() const noexcept { return value; }
-  constexpr bool operator==(EventOverlayRevision other) const noexcept {
-    return value == other.value;
-  }
-  constexpr bool operator!=(EventOverlayRevision other) const noexcept { return !(*this == other); }
+  EventOverlayRevision(EventOverlayRevision&&) noexcept = default;
+  EventOverlayRevision& operator=(EventOverlayRevision&&) noexcept = default;
+
+  bool operator==(const EventOverlayRevision& other) const noexcept { return token == other.token; }
 
 private:
-  explicit EventOverlayRevision(const identity::Sha256Digest& digest) noexcept : value(digest) {}
-  identity::Sha256Digest value;
+  struct Token final : zc::AtomicRefcounted {};
+  explicit EventOverlayRevision(zc::Arc<Token>&& token) noexcept : token(zc::mv(token)) {}
+
+  zc::Arc<Token> token;
+
+  friend class EventOverlayVerifier;
 };
 
 /// \brief Closed kind algebra for canonical MIR control-flow points.
@@ -122,6 +126,7 @@ public:
   bool operator==(const MirPoint& other) const noexcept;
   bool operator!=(const MirPoint& other) const noexcept { return !(*this == other); }
   bool operator<(const MirPoint& other) const noexcept;
+  ZC_NODISCARD uint32_t hashCode() const noexcept;
 
 private:
   explicit MirPoint(MirEntryPoint value) noexcept;
@@ -155,6 +160,7 @@ struct MirEventKey final {
     return location == other.location && operandOrdinal == other.operandOrdinal;
   }
   bool operator!=(const MirEventKey& other) const noexcept { return !(*this == other); }
+  ZC_NODISCARD uint32_t hashCode() const noexcept;
 };
 
 /// \brief Phase of one ownership event relative to its MIR source.
@@ -349,9 +355,8 @@ struct CastResourceRoute final {
 
 /// \brief One verified checked-cast resource plan in the event overlay.
 ///
-/// The overlay builder computes and the verifier independently recomputes one
-/// plan for each RFC 0005 CheckedCastFact that reaches a MIR checked-cast
-/// terminator. The plan records the carrier/result types, the mode and kind,
+/// The overlay builder computes one plan for each RFC 0005 CheckedCastFact
+/// that reaches Built MIR. The plan records the carrier/result types, the mode and kind,
 /// the carrier-initialization and success-transfer event keys, and the
 /// complete sorted unique route set.
 struct VerifiedCastResourcePlanFact final {
@@ -365,6 +370,15 @@ struct VerifiedCastResourcePlanFact final {
   MirEventKey successPlan;
   zc::Vector<CastResourceRoute> routes;
 };
+
+/// \brief Checks a point against the dense block and successor ranges of verified Built MIR.
+ZC_NODISCARD bool isOwnershipPointInFunction(const MirPoint& point,
+                                             const mir::MirFunction& function);
+
+/// \brief Checks a place's local root and projection chain in its owning MIR function.
+ZC_NODISCARD bool isOwnershipPlaceInFunction(const mir::MirPlace& place,
+                                             const mir::MirFunction& function,
+                                             const type::SemanticTypeStore& types);
 
 /// \brief Exact live checker and IR capabilities required to construct one ownership overlay.
 struct EventOverlayInput final {
@@ -436,29 +450,6 @@ private:
   zc::Own<Impl> impl;
 
   friend class EventOverlayVerifier;
-};
-
-/// \brief Exact canonical ownership event overlay framing codec.
-class EventOverlayCodec final {
-public:
-  ZC_NODISCARD static zc::Maybe<zc::Array<uint8_t>> encodeFramed(
-      const identity::Sha256Digest& contextFingerprint,
-      zc::ArrayPtr<const uint8_t> expandedModuleKey,
-      const identity::Sha256Digest& checkedFactsRevision,
-      const identity::Sha256Digest& builtRevisionDigest,
-      zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctions);
-  ZC_NODISCARD static zc::Maybe<zc::Array<uint8_t>> encode(
-      const identity::ContextFingerprint& contextFingerprint,
-      zc::ArrayPtr<const uint8_t> expandedModuleKey,
-      const checker::checked::CheckedFactsRevision& checkedFactsRevision,
-      const mir::MirRevisionId& builtRevision,
-      zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctions);
-  ZC_NODISCARD static zc::Maybe<EventOverlayRevision> compute(
-      const identity::ContextFingerprint& contextFingerprint,
-      zc::ArrayPtr<const uint8_t> expandedModuleKey,
-      const checker::checked::CheckedFactsRevision& checkedFactsRevision,
-      const mir::MirRevisionId& builtRevision,
-      zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctions);
 };
 
 /// \brief Builds the ownership event overlay from one exact live checker-to-MIR handoff.

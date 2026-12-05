@@ -1,7 +1,6 @@
 set(OWNERSHIP_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/overlay/ownership-event-overlay.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/overlay/ownership-checked-mir.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/overlay/ownership-proof-validation.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/overlay/drop-elaborated-mir.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/ownership-source-diagnostic-projector.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/source-suppression.cc
@@ -12,8 +11,6 @@ set(OWNERSHIP_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/borrow-source.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/loans.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/ownership-budget.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/facts/ownership-facts-codec.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/facts/ownership-facts-revision.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/paths.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/resources.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/escape.cc

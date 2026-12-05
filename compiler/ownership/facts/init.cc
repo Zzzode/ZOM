@@ -112,11 +112,6 @@ ir::IrOperationResult<Result> rejectInvariant(const mir::VerifiedBuiltMir& built
   ZC_UNREACHABLE
 }
 
-bool validState(InitializationState state) {
-  return state.storageLive ? (!state.mustBeInitialized || state.mayBeInitialized)
-                           : !state.mayBeInitialized && !state.mustBeInitialized;
-}
-
 bool samePlace(const mir::MirPlace& left, const mir::MirPlace& right);
 
 MirEventKey cloneEvent(const MirEventKey& event);
@@ -246,43 +241,6 @@ bool validLocalPlace(const mir::MirFunction& function, const mir::MirPlace& plac
     return place.projections().size() != 0 || place.resultType() == local.type;
   }
   ZC_UNREACHABLE
-}
-
-bool sameLossCause(const InitializationLossCause& left, const InitializationLossCause& right) {
-  return left.kind == right.kind && left.event == right.event &&
-         left.path.owner == right.path.owner && samePlace(left.path.place, right.path.place);
-}
-
-bool validLossCause(const InitializationLossCause& cause, identity::DefId owner,
-                    mir::MirLocalId local) {
-  if (cause.path.owner != owner || cause.path.place.local() != local ||
-      cause.event.location.owner != owner || !cause.path.place.local().isValid()) {
-    return false;
-  }
-  switch (cause.kind) {
-    case InitializationLossKind::NeverInitialized:
-    case InitializationLossKind::Moved:
-    case InitializationLossKind::Deinitialized:
-    case InitializationLossKind::StorageEnded:
-      return true;
-  }
-  return false;
-}
-
-bool sameLossCauses(zc::ArrayPtr<const InitializationLossCause> left,
-                    zc::ArrayPtr<const InitializationLossCause> right, identity::DefId owner,
-                    mir::MirLocalId local, InitializationState state) {
-  if (left.size() != right.size() ||
-      (state == InitializationState::initialized() ? left.size() != 0 : left.size() == 0)) {
-    return false;
-  }
-  for (size_t index = 0; index < left.size(); ++index) {
-    if (!validLossCause(left[index], owner, local) || !validLossCause(right[index], owner, local) ||
-        !sameLossCause(left[index], right[index])) {
-      return false;
-    }
-  }
-  return true;
 }
 
 bool samePlace(const mir::MirPlace& left, const mir::MirPlace& right) {
@@ -1116,29 +1074,6 @@ bool lessLossCause(const InitializationLossCause& left, const InitializationLoss
   return lessPlace(left.path.place, right.path.place);
 }
 
-bool sameFunctions(zc::ArrayPtr<const InitializationFunction> left,
-                   zc::ArrayPtr<const InitializationFunction> right) {
-  if (left.size() != right.size()) return false;
-  for (size_t index = 0; index < left.size(); ++index) {
-    if (left[index].owner != right[index].owner ||
-        left[index].facts.size() != right[index].facts.size()) {
-      return false;
-    }
-    for (size_t fact = 0; fact < left[index].facts.size(); ++fact) {
-      const auto& first = left[index].facts[fact];
-      const auto& second = right[index].facts[fact];
-      if (first.point != second.point || first.key.owner != left[index].owner ||
-          second.key.owner != right[index].owner || !samePlace(first.key.place, second.key.place) ||
-          first.state != second.state || !validState(first.state) ||
-          !sameLossCauses(first.lossCauses.asPtr(), second.lossCauses.asPtr(), left[index].owner,
-                          first.key.place.local(), first.state)) {
-        return false;
-      }
-    }
-  }
-  return true;
-}
-
 size_t analyzedFunctionCount(const mir::VerifiedBuiltMir& builtMir) {
   size_t count = 0;
   for (const auto& function : builtMir.functions()) {
@@ -1158,13 +1093,12 @@ bool inputsMatch(const mir::VerifiedBuiltMir& builtMir,
       flow.semanticContext() != builtMir.semanticContext() || flow.module() != builtMir.module() ||
       flow.contextFingerprint().digest() != builtMir.contextFingerprint().digest() ||
       flow.builtRevision().digest() != builtMir.revision().digest() ||
-      flow.overlayRevision().digest() != overlay.revision().digest() ||
-      flow.functions().size() != analyzedCount ||
+      flow.overlayRevision() != overlay.revision() || flow.functions().size() != analyzedCount ||
       movePaths.semanticContext() != builtMir.semanticContext() ||
       movePaths.module() != builtMir.module() ||
       movePaths.contextFingerprint().digest() != builtMir.contextFingerprint().digest() ||
       movePaths.builtRevision().digest() != builtMir.revision().digest() ||
-      movePaths.overlayRevision().digest() != overlay.revision().digest() ||
+      movePaths.overlayRevision() != overlay.revision() ||
       movePaths.functions().size() != analyzedCount) {
     return false;
   }
@@ -1624,27 +1558,7 @@ zc::Vector<InitializationLossCause> InitializationLattice::mergeLossCauses(
   return merged;
 }
 
-InitializationCandidate::InitializationCandidate(
-    identity::SemanticContextBrand semanticContext,
-    identity::ContextFingerprint&& contextFingerprint, identity::ModuleId module,
-    mir::MirRevisionId builtRevision, EventOverlayRevision overlayRevision,
-    zc::Vector<InitializationFunction>&& functions) noexcept
-    : semanticContext(semanticContext),
-      contextFingerprint(zc::mv(contextFingerprint)),
-      module(module),
-      builtRevision(builtRevision),
-      overlayRevision(overlayRevision),
-      functions(zc::mv(functions)) {}
-
 struct VerifiedInitializationFacts::Impl final {
-  explicit Impl(InitializationCandidate&& candidate) noexcept
-      : semanticContext(candidate.semanticContext),
-        contextFingerprint(zc::mv(candidate.contextFingerprint)),
-        module(candidate.module),
-        builtRevision(candidate.builtRevision),
-        overlayRevision(candidate.overlayRevision),
-        functions(zc::mv(candidate.functions)) {}
-
   identity::SemanticContextBrand semanticContext;
   identity::ContextFingerprint contextFingerprint;
   identity::ModuleId module;
@@ -1685,7 +1599,7 @@ InitializationSourceVerificationResult InitializationSourceVerifier::verify(
       initialization.contextFingerprint().digest() != builtMir.contextFingerprint().digest() ||
       initialization.module() != builtMir.module() ||
       initialization.builtRevision().digest() != builtMir.revision().digest() ||
-      initialization.overlayRevision().digest() != overlay.revision().digest() ||
+      initialization.overlayRevision() != overlay.revision() ||
       overlay.semanticContext() != builtMir.semanticContext() ||
       overlay.contextFingerprint().digest() != builtMir.contextFingerprint().digest() ||
       overlay.module() != builtMir.module() ||
@@ -1731,42 +1645,11 @@ zc::Maybe<InitializationFunction> InitializationBuilder::deriveFunctionForTestin
   return deriveFunction(function, flow, paths);
 }
 
-ir::IrOperationResult<InitializationCandidate> InitializationBuilder::build(
+ir::IrOperationResult<VerifiedInitializationFacts> InitializationBuilder::build(
     const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
     const VerifiedFlow& flow, const VerifiedMovePaths& movePaths) {
   const auto identities = builtMir.retainIdentityAuthority();
   if (!inputsMatch(builtMir, overlay, flow, movePaths)) {
-    return rejectInvariant<InitializationCandidate>(builtMir, identities,
-                                                    ir::IrFailureKind::InputRevisionMismatch, 0);
-  }
-  if (!allFunctionsAdmitted(builtMir)) {
-    return rejectInvariant<InitializationCandidate>(builtMir, identities,
-                                                    ir::IrFailureKind::InvalidControlFlow, 2);
-  }
-  auto functions = derive(builtMir, overlay, flow, movePaths);
-  if (functions == zc::none) {
-    return rejectInvariant<InitializationCandidate>(builtMir, identities,
-                                                    ir::IrFailureKind::InvalidOwnershipProof, 0);
-  }
-  ZC_IF_SOME(value, functions) {
-    return ir::IrOperationResult<InitializationCandidate>::verified(InitializationCandidate(
-        builtMir.semanticContext(), builtMir.contextFingerprint().clone(), builtMir.module(),
-        builtMir.revision(), overlay.revision(), zc::mv(value)));
-  }
-  ZC_UNREACHABLE
-}
-
-ir::IrOperationResult<VerifiedInitializationFacts> InitializationVerifier::verify(
-    InitializationCandidate&& candidate, const mir::VerifiedBuiltMir& builtMir,
-    const VerifiedOwnershipEventOverlay& overlay, const VerifiedFlow& flow,
-    const VerifiedMovePaths& movePaths) {
-  const auto identities = builtMir.retainIdentityAuthority();
-  if (candidate.semanticContext != builtMir.semanticContext() ||
-      candidate.module != builtMir.module() ||
-      candidate.contextFingerprint.digest() != builtMir.contextFingerprint().digest() ||
-      candidate.builtRevision.digest() != builtMir.revision().digest() ||
-      candidate.overlayRevision.digest() != overlay.revision().digest() ||
-      !inputsMatch(builtMir, overlay, flow, movePaths)) {
     return rejectInvariant<VerifiedInitializationFacts>(
         builtMir, identities, ir::IrFailureKind::InputRevisionMismatch, 0);
   }
@@ -1774,13 +1657,18 @@ ir::IrOperationResult<VerifiedInitializationFacts> InitializationVerifier::verif
     return rejectInvariant<VerifiedInitializationFacts>(builtMir, identities,
                                                         ir::IrFailureKind::InvalidControlFlow, 2);
   }
-  auto expected = derive(builtMir, overlay, flow, movePaths);
-  if (expected == zc::none || !sameFunctions(candidate.functions, ZC_ASSERT_NONNULL(expected))) {
+  auto functions = derive(builtMir, overlay, flow, movePaths);
+  if (functions == zc::none) {
     return rejectInvariant<VerifiedInitializationFacts>(
-        builtMir, identities, ir::IrFailureKind::InvalidOwnershipProof, 1);
+        builtMir, identities, ir::IrFailureKind::InvalidOwnershipProof, 0);
   }
-  return ir::IrOperationResult<VerifiedInitializationFacts>::verified(
-      VerifiedInitializationFacts(zc::heap<VerifiedInitializationFacts::Impl>(zc::mv(candidate))));
+  ZC_IF_SOME(value, functions) {
+    return ir::IrOperationResult<VerifiedInitializationFacts>::verified(VerifiedInitializationFacts(
+        zc::heap<VerifiedInitializationFacts::Impl>(VerifiedInitializationFacts::Impl{
+            builtMir.semanticContext(), builtMir.contextFingerprint().clone(), builtMir.module(),
+            builtMir.revision(), overlay.revision(), zc::mv(value)})));
+  }
+  ZC_UNREACHABLE
 }
 
 }  // namespace zomlang::compiler::ownership::facts

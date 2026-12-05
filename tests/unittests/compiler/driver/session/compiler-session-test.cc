@@ -2606,7 +2606,7 @@ ZC_TEST("CompilerSessionTest.PublishesSharedParameterReborrow") {
   const auto& regions = inputs.regions();
   const auto& states = inputs.states();
   ZC_EXPECT(inputs.builtRevision().digest() == mir.revision().digest());
-  ZC_EXPECT(inputs.overlayRevision().digest() == checkedMir[0].eventOverlay().revision().digest());
+  ZC_EXPECT(inputs.overlayRevision() == checkedMir[0].eventOverlay().revision());
   ZC_EXPECT(inputs.borrowEvidenceRevision().digest() == mir.borrowEvidenceRevision().digest());
   ZC_REQUIRE(loans.loans().size() == 1);
   const auto& loan = loans.loans()[0];
@@ -2745,7 +2745,7 @@ ZC_TEST("CompilerSessionTest.PublishesMutableParameterReborrow") {
   ZC_EXPECT(checkedMir[0].eventOverlay().functions()[0].owner == function.owner);
   ZC_EXPECT(loans.builtRevision().digest() ==
             session->getOwnershipCheckedMirModules()[0].builtMir().revision().digest());
-  ZC_EXPECT(loans.overlayRevision().digest() == checkedMir[0].eventOverlay().revision().digest());
+  ZC_EXPECT(loans.overlayRevision() == checkedMir[0].eventOverlay().revision());
   ZC_EXPECT(
       loans.borrowEvidenceRevision().digest() ==
       session->getOwnershipCheckedMirModules()[0].builtMir().borrowEvidenceRevision().digest());

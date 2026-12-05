@@ -489,8 +489,8 @@ ZC_TEST("Flow builder derives the edge points of a conditional-return diamond") 
   auto candidateResult = facts::FlowBuilder::build(builtMir, overlay);
   ZC_REQUIRE(candidateResult.isVerified());
   auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  const auto& flow = candidate.functions[0];
+  ZC_REQUIRE(candidate.functions().size() == 1);
+  const auto& flow = candidate.functions()[0];
 
   // The entry block switches on the condition parameter: true arm (ordinal 0)
   // to bb2, false arm (ordinal 1) and default (ordinal 2) to bb3.
@@ -500,17 +500,13 @@ ZC_TEST("Flow builder derives the edge points of a conditional-return diamond") 
   // Both branches Goto the join block bb4.
   ZC_EXPECT(flowHasEdgePoint(flow, blockId(2), 0, blockId(4)));
   ZC_EXPECT(flowHasEdgePoint(flow, blockId(3), 0, blockId(4)));
-
-  auto verifiedResult = facts::FlowVerifier::verify(zc::mv(candidate), builtMir, overlay);
-  ZC_EXPECT(verifiedResult.isVerified());
 }
 
 // The region-membership worklist fixpoint must converge on the conditional
 // diamond exactly as the former topological pass did. The condition parameter
 // seeds an Input region that propagates through both branches, so the
 // converged inventory is non-empty; the assertion is that the fixpoint
-// terminates on a multi-block SwitchInt function and the independent
-// verifier reconstructs the same memberships.
+// terminates on a multi-block SwitchInt function and yields memberships.
 
 ZC_TEST("Region membership fixpoint converges on a conditional diamond") {
   LoopPipelineFixture fixture(
@@ -520,12 +516,7 @@ ZC_TEST("Region membership fixpoint converges on a conditional diamond") {
       fixture.inputs().flow(), fixture.inputs().loans(), fixture.builtMir(), fixture.overlay());
   ZC_REQUIRE(candidateResult.isVerified());
   auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_EXPECT(candidate.memberships.size() != 0);
-
-  auto verifiedResult = facts::RegionMembershipVerifier::verify(
-      zc::mv(candidate), fixture.inputs().flow(), fixture.inputs().loans(), fixture.builtMir(),
-      fixture.overlay());
-  ZC_EXPECT(verifiedResult.isVerified());
+  ZC_EXPECT(candidate.memberships().size() != 0);
 }
 
 }  // namespace

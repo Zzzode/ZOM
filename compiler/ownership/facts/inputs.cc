@@ -15,8 +15,8 @@
 #include "compiler/ownership/facts/inputs.h"
 
 #include "compiler/ir/diagnostics/ir-failure.h"
-#include "compiler/ownership/facts/ownership-facts-codec.h"
 #include "compiler/type/semantic-type-store.h"
+#include "zc/core/map.h"
 
 namespace zomlang::compiler::ownership::facts {
 namespace {
@@ -76,7 +76,7 @@ private:
 
 ir::IrOperationResult<VerifiedOwnershipInputs> reject(
     const mir::VerifiedBuiltMir& builtMir, const checker::CheckerIdentityAuthority& identities,
-    uint32_t ordinal) {
+    ir::IrFailureKind kind) {
   identity::DefId definition;
   if (builtMir.functions().size() != 0) definition = builtMir.functions()[0].owner;
   AuthorityIdentityResolver resolver(identities);
@@ -87,9 +87,9 @@ ir::IrOperationResult<VerifiedOwnershipInputs> reject(
   zc::Maybe<identity::SourceSpan> noSpan;
   zc::Vector<uint32_t> noPath;
   auto descriptor = ir::IrFailureDescriptor::decoded(
-      ir::IrRejectedBranch::IrInvariantRejected, ir::IrFailurePhase::ProofValidation,
-      ir::IrFailureKind::InputRevisionMismatch, ir::IrFailureOwner::definition(definition),
-      zc::mv(noSite), ir::IrFailureDetail::none(), zc::mv(noSpan), zc::mv(noPath), ordinal);
+      ir::IrRejectedBranch::IrInvariantRejected, ir::IrFailurePhase::ProofValidation, kind,
+      ir::IrFailureOwner::definition(definition), zc::mv(noSite), ir::IrFailureDetail::none(),
+      zc::mv(noSpan), zc::mv(noPath), 0);
   ZC_IF_SOME(fallbackValue, fallback) {
     auto admitted = ir::IrFailureFactory::admit(zc::mv(descriptor), fallbackValue, resolver);
     if (admitted.is<ir::IdentityRejectedIrFailureDescriptor>()) {
@@ -177,17 +177,17 @@ bool matches(const VerifiedMovePaths& movePaths, const VerifiedFlow& flow,
          escapes.builtRevision().digest() == builtMir.revision().digest() &&
          captures.builtRevision().digest() == builtMir.revision().digest() &&
          outlives.builtRevision().digest() == builtMir.revision().digest() &&
-         movePaths.overlayRevision().digest() == overlay.revision().digest() &&
-         flow.overlayRevision().digest() == overlay.revision().digest() &&
-         initialization.overlayRevision().digest() == overlay.revision().digest() &&
-         loans.overlayRevision().digest() == overlay.revision().digest() &&
-         references.overlayRevision().digest() == overlay.revision().digest() &&
-         regions.overlayRevision().digest() == overlay.revision().digest() &&
-         states.overlayRevision().digest() == overlay.revision().digest() &&
-         resources.overlayRevision().digest() == overlay.revision().digest() &&
-         escapes.overlayRevision().digest() == overlay.revision().digest() &&
-         captures.overlayRevision().digest() == overlay.revision().digest() &&
-         outlives.overlayRevision().digest() == overlay.revision().digest() &&
+         movePaths.overlayRevision() == overlay.revision() &&
+         flow.overlayRevision() == overlay.revision() &&
+         initialization.overlayRevision() == overlay.revision() &&
+         loans.overlayRevision() == overlay.revision() &&
+         references.overlayRevision() == overlay.revision() &&
+         regions.overlayRevision() == overlay.revision() &&
+         states.overlayRevision() == overlay.revision() &&
+         resources.overlayRevision() == overlay.revision() &&
+         escapes.overlayRevision() == overlay.revision() &&
+         captures.overlayRevision() == overlay.revision() &&
+         outlives.overlayRevision() == overlay.revision() &&
          loans.borrowEvidenceRevision().digest() == builtMir.borrowEvidenceRevision().digest() &&
          references.borrowEvidenceRevision().digest() ==
              builtMir.borrowEvidenceRevision().digest() &&
@@ -196,6 +196,391 @@ bool matches(const VerifiedMovePaths& movePaths, const VerifiedFlow& flow,
          escapes.borrowEvidenceRevision().digest() == builtMir.borrowEvidenceRevision().digest() &&
          captures.borrowEvidenceRevision().digest() == builtMir.borrowEvidenceRevision().digest() &&
          outlives.borrowEvidenceRevision().digest() == builtMir.borrowEvidenceRevision().digest();
+}
+
+bool sameProjection(const mir::MirProjection& left, const mir::MirProjection& right) {
+  return left.inputType() == right.inputType() && left.resultType() == right.resultType() &&
+         !lessProjectionKey(left, right) && !lessProjectionKey(right, left);
+}
+
+bool isImmediateParent(const mir::MirPlace& parent, const mir::MirPlace& child) {
+  if (parent.local() != child.local() || parent.rootType() != child.rootType() ||
+      parent.projections().size() + 1 != child.projections().size()) {
+    return false;
+  }
+  for (size_t index = 0; index < parent.projections().size(); ++index) {
+    if (!sameProjection(parent.projections()[index], child.projections()[index])) return false;
+  }
+  return true;
+}
+
+struct PlaceKey final {
+  const mir::MirPlace& place;
+
+  bool operator==(const PlaceKey& other) const noexcept {
+    if (place.local() != other.place.local() || place.rootType() != other.place.rootType() ||
+        place.resultType() != other.place.resultType() ||
+        place.projections().size() != other.place.projections().size()) {
+      return false;
+    }
+    for (size_t index = 0; index < place.projections().size(); ++index) {
+      if (!sameProjection(place.projections()[index], other.place.projections()[index])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  uint32_t hashCode() const noexcept {
+    uint32_t hash = zc::hashCode(place.local().ordinal(), place.rootType(), place.resultType());
+    for (const auto& projection : place.projections()) {
+      hash = zc::hashCode(hash, static_cast<uint8_t>(projection.kind()), projection.inputType(),
+                          projection.resultType());
+      switch (projection.kind()) {
+        case mir::MirProjectionKind::Field:
+          hash = zc::hashCode(hash, projection.fieldValue().field);
+          break;
+        case mir::MirProjectionKind::Index:
+          hash = zc::hashCode(hash, projection.indexValue().index.ordinal());
+          break;
+        case mir::MirProjectionKind::Downcast:
+          hash = zc::hashCode(hash, projection.downcastValue().variant);
+          break;
+        case mir::MirProjectionKind::Subslice:
+          hash = zc::hashCode(hash, projection.subsliceValue().first,
+                              projection.subsliceValue().pastLast);
+          break;
+        case mir::MirProjectionKind::Dereference:
+          break;
+      }
+    }
+    return hash;
+  }
+};
+
+struct FunctionStructure final {
+  const mir::MirFunction& body;
+  zc::HashSet<PlaceKey> places;
+  zc::HashSet<MirEventKey> events;
+  zc::HashSet<Point> points;
+  zc::HashSet<MirEventKey> loans;
+  zc::HashSet<MirEventKey> regions;
+  zc::HashSet<MirEventKey> references;
+
+  bool hasPlace(const MovePathKey& path) const {
+    return path.owner == body.owner && places.contains(PlaceKey{path.place});
+  }
+
+  bool validPoint(const Point& point) const {
+    switch (point.kind()) {
+      case PointKind::Cfg:
+        return isOwnershipPointInFunction(point.cfgValue().point, body);
+      case PointKind::BeforeEvent:
+        return events.contains(point.beforeEventValue().event);
+      case PointKind::AfterEvent:
+        return events.contains(point.afterEventValue().event);
+    }
+    ZC_UNREACHABLE
+  }
+
+  bool hasRegion(const RegionKey& region) const {
+    if (region.isStatic()) return region.staticValue().owner == body.owner;
+    if (region.isInput()) {
+      const auto& input = region.inputValue();
+      return input.owner == body.owner && (!input.input.isParameter() ||
+                                           input.input.parameterValue().index < body.locals.size());
+    }
+    if (region.isLoan()) return loans.contains(region.loanValue().loan.issue);
+    if (region.isStorage()) {
+      return events.contains(region.storageValue().live) && hasPlace(region.storageValue().root);
+    }
+    if (region.isLocalValue()) {
+      return events.contains(region.localValueValue().introduction) &&
+             hasPlace(region.localValueValue().destination);
+    }
+    return events.contains(region.closureValueValue().construction) &&
+           hasPlace(region.closureValueValue().closure);
+  }
+
+  bool hasRawCarrier(const RawProvenanceCarrierKey& carrier) const {
+    return events.contains(carrier.introduction) && hasPlace(carrier.destination);
+  }
+};
+
+identity::DefId regionOwner(const RegionKey& region) {
+  if (region.isStatic()) return region.staticValue().owner;
+  if (region.isInput()) return region.inputValue().owner;
+  if (region.isLoan()) return region.loanValue().loan.issue.location.owner;
+  if (region.isStorage()) return region.storageValue().live.location.owner;
+  if (region.isLocalValue()) return region.localValueValue().introduction.location.owner;
+  return region.closureValueValue().construction.location.owner;
+}
+
+bool verifyResourceStructure(const ResourceFunction& resources, const FunctionStructure& index,
+                             const type::SemanticTypeStore& types) {
+  const auto validDropSubject = [&](const DropResourceSubject& subject) {
+    return index.events.contains(subject.introduction) && index.hasPlace(subject.origin) &&
+           types.get(subject.originType).is<type::SemanticTypeLookup>();
+  };
+  for (const auto& resource : resources.facts) {
+    if (!validDropSubject(resource.subject)) return false;
+  }
+  const auto validTransfer = [&](const auto& transfer) {
+    return index.events.contains(transfer.event) && index.hasPlace(transfer.from) &&
+           index.hasPlace(transfer.to);
+  };
+  for (const auto& transfer : resources.transfers) {
+    if (!validTransfer(transfer)) return false;
+  }
+  for (const auto& route : resources.castRoutes) {
+    if (!validDropSubject(route.subject) || !validTransfer(route)) return false;
+  }
+  for (const auto& plan : resources.dropPlans) {
+    if (!validDropSubject(plan.subject)) return false;
+    for (const auto& component : plan.components) {
+      if (component.factOrdinal >= resources.facts.size()) return false;
+    }
+  }
+  const auto validObligation = [&](const LinearObligationKey& obligation) {
+    return index.events.contains(obligation.introduction) && index.hasPlace(obligation.place);
+  };
+  const auto validCarrier = [&](const LinearCarrierKey& carrier) {
+    return validObligation(carrier.obligation) && index.events.contains(carrier.creation) &&
+           index.hasPlace(carrier.place);
+  };
+  for (const auto& obligation : resources.linearObligations) {
+    if (!validObligation(obligation.key) ||
+        !types.get(obligation.subject).is<type::SemanticTypeLookup>()) {
+      return false;
+    }
+    for (const auto& transfer : obligation.transfers) {
+      if (!validTransfer(transfer)) return false;
+    }
+    for (const auto& consumption : obligation.consumptions) {
+      if (!index.hasPlace(consumption.place) || !index.events.contains(consumption.event)) {
+        return false;
+      }
+    }
+  }
+  for (const auto& carrier : resources.linearCarriers) {
+    if (!validCarrier(carrier.key)) return false;
+    for (const auto& incoming : carrier.incoming) {
+      if (!validCarrier(incoming.predecessor) || !validTransfer(incoming.transfer)) return false;
+    }
+  }
+  for (const auto& component : resources.linearSccs) {
+    for (const auto& carrier : component.carriers) {
+      if (!validCarrier(carrier)) return false;
+    }
+  }
+  for (const auto& carrier : resources.rawProvenance) {
+    if (!index.hasRawCarrier(carrier.key)) return false;
+    for (const auto& predecessor : carrier.predecessors) {
+      if (!index.hasRawCarrier(predecessor)) return false;
+    }
+  }
+  return true;
+}
+
+bool verifyOwnershipStructure(
+    const VerifiedMovePaths& movePaths, const VerifiedFlow& flow,
+    const VerifiedInitializationFacts& initialization, const VerifiedLoanFacts& loans,
+    const VerifiedReferenceDefinitions& references, const VerifiedReborrowRegions& regions,
+    const VerifiedReborrowStates& states, const VerifiedOwnershipResourceFacts& resources,
+    const VerifiedEscapeFacts& escapes, const VerifiedCaptureFacts& captures,
+    const VerifiedRegionMemberships& memberships, const VerifiedRegionOutlives& outlives,
+    const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
+    const type::SemanticTypeStore& types) {
+  if (types.context() != builtMir.semanticContext()) return false;
+
+  zc::Vector<FunctionStructure> indices;
+  zc::HashMap<identity::DefId, size_t> functionIndex;
+  for (const auto& body : builtMir.functions()) {
+    if (!mir::isOwnershipAnalyzedFunction(body)) continue;
+    functionIndex.insert(body.owner, indices.size());
+    indices.add(FunctionStructure{body, {}, {}, {}, {}, {}, {}});
+  }
+  const auto at = [&](identity::DefId owner) -> zc::Maybe<FunctionStructure&> {
+    ZC_IF_SOME(index, functionIndex.find(owner)) { return indices[index]; }
+    return zc::none;
+  };
+  if (movePaths.functions().size() != indices.size() || flow.functions().size() != indices.size() ||
+      initialization.functions().size() != indices.size() ||
+      resources.functions().size() != indices.size()) {
+    return false;
+  }
+
+  for (const auto& function : overlay.functions()) {
+    auto index = at(function.owner);
+    if (index == zc::none) return false;
+    auto& view = ZC_ASSERT_NONNULL(index);
+    for (const auto& slot : function.slots) { view.events.insert(slot.key); }
+  }
+  for (const auto& function : movePaths.functions()) {
+    auto index = at(function.owner);
+    if (index == zc::none) return false;
+    auto& view = ZC_ASSERT_NONNULL(index);
+    for (const auto& path : function.facts) {
+      if (path.key.owner != function.owner ||
+          !isOwnershipPlaceInFunction(path.key.place, view.body, types) ||
+          view.places.contains(PlaceKey{path.key.place})) {
+        return false;
+      }
+      view.places.insert(PlaceKey{path.key.place});
+    }
+    for (const auto& path : function.facts) {
+      ZC_IF_SOME(parent, path.parent) {
+        if (!view.hasPlace(parent) || !isImmediateParent(parent.place, path.key.place)) {
+          return false;
+        }
+      } else if (path.key.place.projections().size() != 0) {
+        return false;
+      }
+    }
+    for (const auto& conflict : function.conflicts) {
+      if (!view.hasPlace(conflict.first) || !view.hasPlace(conflict.second) ||
+          PlaceKey{conflict.first.place} == PlaceKey{conflict.second.place}) {
+        return false;
+      }
+    }
+  }
+  for (const auto& function : flow.functions()) {
+    auto index = at(function.owner);
+    if (index == zc::none) return false;
+    auto& view = ZC_ASSERT_NONNULL(index);
+    for (const auto& point : function.points) {
+      if (!view.validPoint(point) || view.points.contains(point)) return false;
+      view.points.insert(point);
+    }
+    for (const auto& edge : function.edges) {
+      if (edge.from == edge.to || !view.points.contains(edge.from) ||
+          !view.points.contains(edge.to)) {
+        return false;
+      }
+    }
+  }
+  for (const auto& function : initialization.functions()) {
+    const auto index = at(function.owner);
+    if (index == zc::none) return false;
+    const auto& view = ZC_ASSERT_NONNULL(index);
+    for (const auto& fact : function.facts) {
+      if (!view.hasPlace(fact.key) || !view.points.contains(Point::cfg(fact.point)) ||
+          (fact.state.mustBeInitialized && !fact.state.mayBeInitialized)) {
+        return false;
+      }
+      for (const auto& loss : fact.lossCauses) {
+        if (!view.events.contains(loss.event) || !view.hasPlace(loss.path) ||
+            loss.path.place.local() != fact.key.place.local()) {
+          return false;
+        }
+      }
+    }
+  }
+  for (const auto& loan : loans.loans()) {
+    auto index = at(loan.owner);
+    if (index == zc::none) return false;
+    auto& view = ZC_ASSERT_NONNULL(index);
+    if (!view.events.contains(loan.issue) || view.loans.contains(loan.issue) ||
+        !view.events.contains(loan.commit) || !view.points.contains(loan.activeFrom) ||
+        !view.hasPlace(loan.source) || !view.hasPlace(loan.destination)) {
+      return false;
+    }
+    view.loans.insert(loan.issue);
+  }
+  for (const auto& reference : references.definitions()) {
+    auto index = at(reference.owner);
+    if (index == zc::none) return false;
+    auto& view = ZC_ASSERT_NONNULL(index);
+    const auto& live = reference.livePoints;
+    if (!view.events.contains(reference.introduction) ||
+        view.references.contains(reference.introduction) || !view.loans.contains(reference.loan) ||
+        !view.events.contains(reference.origin.entry) ||
+        !view.events.contains(reference.returned) || !view.hasPlace(reference.origin.referent) ||
+        !view.hasPlace(reference.destination) ||
+        !view.points.contains(reference.origin.activation) ||
+        !view.points.contains(live.afterCommit) || !view.points.contains(live.afterCommitCfg) ||
+        !view.points.contains(live.beforeReturnCfg) || !view.points.contains(live.beforeReturn) ||
+        !view.points.contains(live.afterReturn)) {
+      return false;
+    }
+    view.references.insert(reference.introduction);
+  }
+  for (const auto& region : regions.regions()) {
+    auto index = at(region.owner);
+    if (index == zc::none) return false;
+    auto& view = ZC_ASSERT_NONNULL(index);
+    if (!view.events.contains(region.entry) || !view.loans.contains(region.loan) ||
+        view.regions.contains(region.loan)) {
+      return false;
+    }
+    view.regions.insert(region.loan);
+    for (const auto& point : region.members) {
+      if (!view.points.contains(point)) return false;
+    }
+  }
+  for (const auto& state : states.states()) {
+    const auto index = at(state.owner);
+    if (index == zc::none) return false;
+    const auto& view = ZC_ASSERT_NONNULL(index);
+    if (!view.regions.contains(state.loan) || !view.points.contains(state.point) ||
+        !view.hasPlace(state.destination)) {
+      return false;
+    }
+  }
+  for (const auto& function : resources.functions()) {
+    const auto index = at(function.owner);
+    if (index == zc::none || !verifyResourceStructure(function, ZC_ASSERT_NONNULL(index), types)) {
+      return false;
+    }
+  }
+  for (const auto& row : memberships.memberships()) {
+    const auto index = at(regionOwner(row.region));
+    if (index == zc::none || !ZC_ASSERT_NONNULL(index).hasRegion(row.region) ||
+        !ZC_ASSERT_NONNULL(index).points.contains(row.point)) {
+      return false;
+    }
+  }
+  for (const auto& edge : outlives.outlives()) {
+    const auto index = at(regionOwner(edge.from));
+    if (index == zc::none || edge.from == edge.to ||
+        !ZC_ASSERT_NONNULL(index).hasRegion(edge.from) ||
+        !ZC_ASSERT_NONNULL(index).hasRegion(edge.to)) {
+      return false;
+    }
+  }
+  for (const auto& capture : captures.captures()) {
+    const auto index = at(capture.construction.location.owner);
+    if (index == zc::none) return false;
+    const auto& view = ZC_ASSERT_NONNULL(index);
+    if (!view.events.contains(capture.construction) || !view.hasPlace(capture.closure) ||
+        !view.hasPlace(capture.captured) || !view.hasRegion(capture.closureRegion) ||
+        !view.hasRegion(capture.capturedRegion)) {
+      return false;
+    }
+  }
+  for (const auto& escape : escapes.escapes()) {
+    const auto index = at(escape.key.location.owner);
+    if (index == zc::none) return false;
+    const auto& view = ZC_ASSERT_NONNULL(index);
+    if (!view.events.contains(escape.key) || !view.hasPlace(escape.source)) return false;
+    for (const auto& cause : escape.origins) {
+      const auto& origin = cause.origin;
+      if (!view.hasRegion(origin.root.region) || !view.hasRegion(origin.active) ||
+          !view.hasPlace(origin.root.referent) || !view.events.contains(origin.root.introduction) ||
+          !view.events.contains(origin.activation)) {
+        return false;
+      }
+    }
+    for (const auto& carrier : escape.rawCarriers) {
+      if (!view.hasRawCarrier(carrier)) return false;
+    }
+    if (escape.proof.isContained()) {
+      for (const auto& point : escape.proof.containedValue().requiredPoints) {
+        if (!view.points.contains(point)) return false;
+      }
+    }
+  }
+  return true;
 }
 
 }  // namespace
@@ -237,7 +622,6 @@ struct VerifiedOwnershipInputs::Impl final {
   VerifiedRegionOutlives outlives;
   driver::borrow_evidence::VerifiedBorrowEvidenceLease borrowEvidenceLease;
   driver::borrow_evidence::BorrowEvidenceRepositoryCapability borrowEvidenceCapability;
-  FactsRevision factsRevision;
 };
 
 VerifiedOwnershipInputs::VerifiedOwnershipInputs(zc::Own<Impl>&& impl) noexcept
@@ -264,12 +648,6 @@ const EventOverlayRevision& VerifiedOwnershipInputs::overlayRevision() const noe
 const driver::borrow_evidence::BorrowEvidenceRevision&
 VerifiedOwnershipInputs::borrowEvidenceRevision() const noexcept {
   return impl->loans.borrowEvidenceRevision();
-}
-const FactsRevision& VerifiedOwnershipInputs::factsRevision() const noexcept {
-  return impl->factsRevision;
-}
-void VerifiedOwnershipInputs::setFactsRevision(FactsRevision revision) noexcept {
-  impl->factsRevision = revision;
 }
 bool VerifiedOwnershipInputs::hasLiveBorrowEvidence() const noexcept {
   const auto evidence = impl->borrowEvidenceCapability.lookup(impl->borrowEvidenceLease);
@@ -314,8 +692,8 @@ ir::IrOperationResult<VerifiedOwnershipInputs> InputVerifier::verify(
     VerifiedReferenceDefinitions&& references, VerifiedReborrowRegions&& regions,
     VerifiedReborrowStates&& states, VerifiedOwnershipResourceFacts&& resources,
     VerifiedEscapeFacts&& escapes, VerifiedCaptureFacts&& captures,
-    VerifiedRegionOutlives&& outlives, const mir::VerifiedBuiltMir& builtMir,
-    const VerifiedOwnershipEventOverlay& overlay,
+    VerifiedRegionOutlives&& outlives, const VerifiedRegionMemberships& memberships,
+    const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
     const driver::borrow_evidence::VerifiedBorrowEvidenceLease& lease,
     const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& capability,
     const type::SemanticTypeStore& semanticTypes) {
@@ -324,7 +702,16 @@ ir::IrOperationResult<VerifiedOwnershipInputs> InputVerifier::verify(
   if (!matches(movePaths, flow, initialization, loans, references, regions, states, resources,
                escapes, captures, outlives, builtMir, overlay, lease, capability, evidence) ||
       !builtMir.matchesBorrowEvidenceInput(lease, capability)) {
-    return reject(builtMir, identities, 0);
+    return reject(builtMir, identities, ir::IrFailureKind::InputRevisionMismatch);
+  }
+  if (memberships.module() != builtMir.module() ||
+      memberships.semanticContext() != builtMir.semanticContext() ||
+      memberships.builtRevision().digest() != builtMir.revision().digest() ||
+      memberships.overlayRevision() != overlay.revision() ||
+      !verifyOwnershipStructure(movePaths, flow, initialization, loans, references, regions, states,
+                                resources, escapes, captures, memberships, outlives, builtMir,
+                                overlay, semanticTypes)) {
+    return reject(builtMir, identities, ir::IrFailureKind::InvalidOwnershipProof);
   }
   auto retainedLease = builtMir.retainBorrowEvidenceLease();
   auto retainedCapability = builtMir.retainBorrowEvidenceCapability();
@@ -332,9 +719,6 @@ ir::IrOperationResult<VerifiedOwnershipInputs> InputVerifier::verify(
       zc::mv(movePaths), zc::mv(flow), zc::mv(initialization), zc::mv(loans), zc::mv(references),
       zc::mv(regions), zc::mv(states), zc::mv(resources), zc::mv(escapes), zc::mv(captures),
       zc::mv(outlives), zc::mv(retainedLease), zc::mv(retainedCapability)));
-  auto revision = FactsCodec::compute(inputs, overlay, identities, semanticTypes);
-  if (revision == zc::none) { return reject(builtMir, identities, 0); }
-  ZC_IF_SOME(value, revision) { inputs.setFactsRevision(value); }
   return ir::IrOperationResult<VerifiedOwnershipInputs>::verified(zc::mv(inputs));
 }
 

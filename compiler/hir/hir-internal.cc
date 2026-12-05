@@ -51,10 +51,6 @@ bool isCompoundAssignment(ast::AssignmentOperatorKind op) noexcept {
   }
 }
 
-bool isPrefixIncrementOrDecrement(ast::UnaryOperatorKind op) noexcept {
-  return op == ast::UnaryOperatorKind::PreIncrement || op == ast::UnaryOperatorKind::PreDecrement;
-}
-
 zc::Maybe<checker::PrimitiveOperation> compoundAssignmentBinaryOperation(
     ast::AssignmentOperatorKind op) noexcept {
   switch (op) {
@@ -86,15 +82,6 @@ zc::Maybe<checker::PrimitiveOperation> compoundAssignmentBinaryOperation(
 zc::Maybe<size_t> definitionIndex(const binder::ImmutableDefinitionInventory& definitions,
                                   identity::DefId definition) {
   const auto entries = definitions.definitions();
-  for (size_t index = 0; index < entries.size(); ++index) {
-    if (entries[index].definition == definition) return index;
-  }
-  return zc::none;
-}
-
-zc::Maybe<size_t> closureDefinitionIndex(const binder::ImmutableDefinitionInventory& definitions,
-                                         identity::DefId definition) {
-  const auto entries = definitions.closureDefinitions();
   for (size_t index = 0; index < entries.size(); ++index) {
     if (entries[index].definition == definition) return index;
   }
@@ -580,20 +567,6 @@ bool isCallArgumentEraseInitializer(const ast::Tree& tree,
     return allCallArguments;
   }
   return false;
-}
-
-zc::Vector<ast::NodeId> deadEraseInitializerNodes(
-    const ast::Tree& tree, const binder::ImmutableDefinitionInventory& definitions,
-    const checker::checked::VerifiedCheckedFacts& facts) {
-  zc::Vector<ast::NodeId> nodes;
-  for (const auto& entry : facts.coercions().entries()) {
-    if (entry.value.site == checker::checked::CoercionSite::AnnotatedInitializer &&
-        isSingleDynEraseAdjustment(entry.value) &&
-        isDeadErasedInitializer(tree, definitions, entry.key)) {
-      nodes.add(entry.key);
-    }
-  }
-  return nodes;
 }
 
 bool isEnumConstructionCall(const ast::Tree& tree, ast::NodeId node) {

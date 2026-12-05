@@ -150,12 +150,12 @@ bool inputsMatch(const VerifiedMovePaths& movePaths, const VerifiedLoanFacts& lo
          movePaths.contextFingerprint().digest() == builtMir.contextFingerprint().digest() &&
          movePaths.module() == builtMir.module() &&
          movePaths.builtRevision().digest() == builtMir.revision().digest() &&
-         movePaths.overlayRevision().digest() == overlay.revision().digest() &&
+         movePaths.overlayRevision() == overlay.revision() &&
          loans.semanticContext() == builtMir.semanticContext() &&
          loans.contextFingerprint().digest() == builtMir.contextFingerprint().digest() &&
          loans.module() == builtMir.module() &&
          loans.builtRevision().digest() == builtMir.revision().digest() &&
-         loans.overlayRevision().digest() == overlay.revision().digest() &&
+         loans.overlayRevision() == overlay.revision() &&
          loans.borrowEvidenceRevision().digest() == builtMir.borrowEvidenceRevision().digest();
 }
 
@@ -393,51 +393,16 @@ zc::Maybe<zc::Vector<ReferenceDefinition>> derive(
   return definitions;
 }
 
-bool sameDefinitions(zc::ArrayPtr<const ReferenceDefinition> left,
-                     zc::ArrayPtr<const ReferenceDefinition> right) {
-  if (left.size() != right.size()) return false;
-  for (size_t index = 0; index < left.size(); ++index) {
-    if (left[index].owner != right[index].owner ||
-        left[index].introduction != right[index].introduction ||
-        left[index].loan != right[index].loan ||
-        left[index].origin.entry != right[index].origin.entry ||
-        left[index].origin.activation != right[index].origin.activation ||
-        left[index].origin.detail != right[index].origin.detail ||
-        left[index].origin.referent.owner != right[index].origin.referent.owner ||
-        !samePlace(left[index].origin.referent.place, right[index].origin.referent.place) ||
-        left[index].returned != right[index].returned ||
-        left[index].destination.owner != right[index].destination.owner ||
-        !samePlace(left[index].destination.place, right[index].destination.place) ||
-        left[index].livePoints.afterCommit != right[index].livePoints.afterCommit ||
-        left[index].livePoints.afterCommitCfg != right[index].livePoints.afterCommitCfg ||
-        left[index].livePoints.beforeReturnCfg != right[index].livePoints.beforeReturnCfg ||
-        left[index].livePoints.beforeReturn != right[index].livePoints.beforeReturn ||
-        left[index].livePoints.afterReturn != right[index].livePoints.afterReturn) {
-      return false;
-    }
-  }
-  return true;
-}
-
 }  // namespace
 
-ReferenceDefinitionCandidate::ReferenceDefinitionCandidate(
-    identity::SemanticContextBrand semanticContext,
-    identity::ContextFingerprint&& contextFingerprint, identity::ModuleId module,
-    mir::MirRevisionId builtRevision, EventOverlayRevision overlayRevision,
-    driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision,
-    zc::Vector<ReferenceDefinition>&& definitions) noexcept
-    : semanticContext(semanticContext),
-      contextFingerprint(zc::mv(contextFingerprint)),
-      module(module),
-      builtRevision(builtRevision),
-      overlayRevision(overlayRevision),
-      borrowEvidenceRevision(borrowEvidenceRevision),
-      definitions(zc::mv(definitions)) {}
-
 struct VerifiedReferenceDefinitions::Impl final {
-  explicit Impl(ReferenceDefinitionCandidate&& candidate) noexcept : candidate(zc::mv(candidate)) {}
-  ReferenceDefinitionCandidate candidate;
+  identity::SemanticContextBrand semanticContext;
+  identity::ContextFingerprint contextFingerprint;
+  identity::ModuleId module;
+  mir::MirRevisionId builtRevision;
+  EventOverlayRevision overlayRevision;
+  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
+  zc::Vector<ReferenceDefinition> definitions;
 };
 
 VerifiedReferenceDefinitions::VerifiedReferenceDefinitions(zc::Own<Impl>&& impl) noexcept
@@ -448,87 +413,55 @@ VerifiedReferenceDefinitions::VerifiedReferenceDefinitions(
 VerifiedReferenceDefinitions& VerifiedReferenceDefinitions::operator=(
     VerifiedReferenceDefinitions&&) noexcept = default;
 identity::SemanticContextBrand VerifiedReferenceDefinitions::semanticContext() const noexcept {
-  return impl->candidate.semanticContext;
+  return impl->semanticContext;
 }
 const identity::ContextFingerprint& VerifiedReferenceDefinitions::contextFingerprint()
     const noexcept {
-  return impl->candidate.contextFingerprint;
+  return impl->contextFingerprint;
 }
-identity::ModuleId VerifiedReferenceDefinitions::module() const noexcept {
-  return impl->candidate.module;
-}
+identity::ModuleId VerifiedReferenceDefinitions::module() const noexcept { return impl->module; }
 const mir::MirRevisionId& VerifiedReferenceDefinitions::builtRevision() const noexcept {
-  return impl->candidate.builtRevision;
+  return impl->builtRevision;
 }
 const EventOverlayRevision& VerifiedReferenceDefinitions::overlayRevision() const noexcept {
-  return impl->candidate.overlayRevision;
+  return impl->overlayRevision;
 }
 const driver::borrow_evidence::BorrowEvidenceRevision&
 VerifiedReferenceDefinitions::borrowEvidenceRevision() const noexcept {
-  return impl->candidate.borrowEvidenceRevision;
+  return impl->borrowEvidenceRevision;
 }
 zc::ArrayPtr<const ReferenceDefinition> VerifiedReferenceDefinitions::definitions() const noexcept {
-  return impl->candidate.definitions.asPtr();
+  return impl->definitions.asPtr();
 }
 
-ir::IrOperationResult<ReferenceDefinitionCandidate> ReferenceDefinitionBuilder::build(
+ir::IrOperationResult<VerifiedReferenceDefinitions> ReferenceDefinitionBuilder::build(
     const VerifiedMovePaths& movePaths, const VerifiedLoanFacts& loans,
     const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay) {
   const auto identities = builtMir.retainIdentityAuthority();
   if (!inputsMatch(movePaths, loans, builtMir, overlay)) {
-    return reject<ReferenceDefinitionCandidate>(builtMir, identities,
+    return reject<VerifiedReferenceDefinitions>(builtMir, identities,
                                                 ir::IrFailureKind::InputRevisionMismatch, 0);
   }
   const auto evidence = builtMir.borrowEvidence();
   if (!evidence.isResolved() ||
       evidence.evidence().revision().digest() != builtMir.borrowEvidenceRevision().digest()) {
-    return reject<ReferenceDefinitionCandidate>(builtMir, identities,
+    return reject<VerifiedReferenceDefinitions>(builtMir, identities,
                                                 ir::IrFailureKind::InputRevisionMismatch, 0);
   }
   auto definitions = derive(movePaths, loans, builtMir, overlay, evidence.evidence());
   if (definitions == zc::none) {
-    return reject<ReferenceDefinitionCandidate>(builtMir, identities,
+    return reject<VerifiedReferenceDefinitions>(builtMir, identities,
                                                 ir::IrFailureKind::InvalidOwnershipProof, 1);
   }
   ZC_IF_SOME(value, definitions) {
-    return ir::IrOperationResult<ReferenceDefinitionCandidate>::verified(
-        ReferenceDefinitionCandidate(builtMir.semanticContext(),
-                                     builtMir.contextFingerprint().clone(), builtMir.module(),
-                                     builtMir.revision(), overlay.revision(),
-                                     builtMir.borrowEvidenceRevision(), zc::mv(value)));
+    return ir::IrOperationResult<VerifiedReferenceDefinitions>::verified(
+        VerifiedReferenceDefinitions(
+            zc::heap<VerifiedReferenceDefinitions::Impl>(VerifiedReferenceDefinitions::Impl{
+                builtMir.semanticContext(), builtMir.contextFingerprint().clone(),
+                builtMir.module(), builtMir.revision(), overlay.revision(),
+                builtMir.borrowEvidenceRevision(), zc::mv(value)})));
   }
   ZC_UNREACHABLE
-}
-
-ir::IrOperationResult<VerifiedReferenceDefinitions> ReferenceDefinitionVerifier::verify(
-    ReferenceDefinitionCandidate&& candidate, const VerifiedMovePaths& movePaths,
-    const VerifiedLoanFacts& loans, const mir::VerifiedBuiltMir& builtMir,
-    const VerifiedOwnershipEventOverlay& overlay) {
-  const auto identities = builtMir.retainIdentityAuthority();
-  if (candidate.semanticContext != builtMir.semanticContext() ||
-      candidate.contextFingerprint.digest() != builtMir.contextFingerprint().digest() ||
-      candidate.module != builtMir.module() ||
-      candidate.builtRevision.digest() != builtMir.revision().digest() ||
-      candidate.overlayRevision.digest() != overlay.revision().digest() ||
-      candidate.borrowEvidenceRevision.digest() != builtMir.borrowEvidenceRevision().digest() ||
-      !inputsMatch(movePaths, loans, builtMir, overlay)) {
-    return reject<VerifiedReferenceDefinitions>(builtMir, identities,
-                                                ir::IrFailureKind::InputRevisionMismatch, 0);
-  }
-  const auto evidence = builtMir.borrowEvidence();
-  if (!evidence.isResolved() ||
-      evidence.evidence().revision().digest() != builtMir.borrowEvidenceRevision().digest()) {
-    return reject<VerifiedReferenceDefinitions>(builtMir, identities,
-                                                ir::IrFailureKind::InputRevisionMismatch, 0);
-  }
-  auto expected = derive(movePaths, loans, builtMir, overlay, evidence.evidence());
-  if (expected == zc::none ||
-      !sameDefinitions(candidate.definitions, ZC_ASSERT_NONNULL(expected))) {
-    return reject<VerifiedReferenceDefinitions>(builtMir, identities,
-                                                ir::IrFailureKind::InvalidOwnershipProof, 1);
-  }
-  return ir::IrOperationResult<VerifiedReferenceDefinitions>::verified(VerifiedReferenceDefinitions(
-      zc::heap<VerifiedReferenceDefinitions::Impl>(zc::mv(candidate))));
 }
 
 }  // namespace zomlang::compiler::ownership::facts

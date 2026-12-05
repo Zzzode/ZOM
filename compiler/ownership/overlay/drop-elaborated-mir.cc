@@ -140,7 +140,7 @@ bool matches(const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEvent
          facts.contextFingerprint().digest() == builtMir.contextFingerprint().digest() &&
          facts.module() == builtMir.module() &&
          facts.builtRevision().digest() == builtMir.revision().digest() &&
-         facts.overlayRevision().digest() == overlay.revision().digest() &&
+         facts.overlayRevision() == overlay.revision() &&
          facts.borrowEvidenceRevision().digest() == builtMir.borrowEvidenceRevision().digest();
 }
 

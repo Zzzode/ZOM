@@ -67,28 +67,6 @@ struct ReferenceDefinition final {
   ReferenceLivePoints livePoints;
 };
 
-/// \brief Untrusted reference-definition inventory awaiting independent reconstruction.
-class ReferenceDefinitionCandidate final {
-public:
-  ReferenceDefinitionCandidate(
-      identity::SemanticContextBrand semanticContext,
-      identity::ContextFingerprint&& contextFingerprint, identity::ModuleId module,
-      mir::MirRevisionId builtRevision, EventOverlayRevision overlayRevision,
-      driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision,
-      zc::Vector<ReferenceDefinition>&& definitions) noexcept;
-  ReferenceDefinitionCandidate(ReferenceDefinitionCandidate&&) noexcept = default;
-  ReferenceDefinitionCandidate& operator=(ReferenceDefinitionCandidate&&) noexcept = delete;
-  ZC_DISALLOW_COPY(ReferenceDefinitionCandidate);
-
-  identity::SemanticContextBrand semanticContext;
-  identity::ContextFingerprint contextFingerprint;
-  identity::ModuleId module;
-  mir::MirRevisionId builtRevision;
-  EventOverlayRevision overlayRevision;
-  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
-  zc::Vector<ReferenceDefinition> definitions;
-};
-
 /// \brief Immutable reference definitions bound to one verified ownership input snapshot.
 class VerifiedReferenceDefinitions final {
 public:
@@ -111,24 +89,15 @@ private:
   explicit VerifiedReferenceDefinitions(zc::Own<Impl>&& impl) noexcept;
   zc::Own<Impl> impl;
 
-  friend class ReferenceDefinitionVerifier;
+  friend class ReferenceDefinitionBuilder;
 };
 
 /// \brief Derives reference definitions from verified immediate loan commits.
 class ReferenceDefinitionBuilder final {
 public:
-  ZC_NODISCARD static ir::IrOperationResult<ReferenceDefinitionCandidate> build(
+  ZC_NODISCARD static ir::IrOperationResult<VerifiedReferenceDefinitions> build(
       const VerifiedMovePaths& movePaths, const VerifiedLoanFacts& loans,
       const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay);
-};
-
-/// \brief Independently validates and publishes the current reference-definition inventory.
-class ReferenceDefinitionVerifier final {
-public:
-  ZC_NODISCARD static ir::IrOperationResult<VerifiedReferenceDefinitions> verify(
-      ReferenceDefinitionCandidate&& candidate, const VerifiedMovePaths& movePaths,
-      const VerifiedLoanFacts& loans, const mir::VerifiedBuiltMir& builtMir,
-      const VerifiedOwnershipEventOverlay& overlay);
 };
 
 }  // namespace zomlang::compiler::ownership::facts
