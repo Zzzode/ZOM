@@ -14,6 +14,7 @@
 
 #include "compiler/identity/semantic/context-fingerprint.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "zc/core/vector.h"
 
@@ -56,16 +57,9 @@ bool appendSortedSequence(zc::Vector<uint8_t>& output, zc::ArrayPtr<const Value>
   zc::Vector<EncodedValue> encoded(values.size());
   for (const auto& value : values) { encoded.add(EncodedValue(value.encode())); }
 
-  for (size_t index = 1; index < encoded.size(); ++index) {
-    auto current = zc::mv(encoded[index]);
-    size_t insertion = index;
-    while (insertion > 0 &&
-           lessBytes(current.value.asPtr(), encoded[insertion - 1].value.asPtr())) {
-      encoded[insertion] = zc::mv(encoded[insertion - 1]);
-      --insertion;
-    }
-    encoded[insertion] = zc::mv(current);
-  }
+  basic::stableSort(encoded.asPtr(), [&](const auto& left, const auto& right) {
+    return lessBytes(left.value.asPtr(), right.value.asPtr());
+  });
 
   for (size_t index = 1; index < encoded.size(); ++index) {
     if (sameBytes(encoded[index - 1].value.asPtr(), encoded[index].value.asPtr())) { return false; }

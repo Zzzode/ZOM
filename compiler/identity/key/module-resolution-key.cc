@@ -14,6 +14,7 @@
 
 #include "compiler/identity/key/module-resolution-key.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "zc/core/debug.h"
@@ -584,16 +585,9 @@ ModuleResolutionCandidates::ModuleResolutionCandidates(zc::Vector<ModuleKey>&& c
 zc::Maybe<ModuleResolutionCandidates> ModuleResolutionCandidates::from(
     zc::Vector<ModuleKey>&& candidates) {
   if (candidates.size() > kMaximumModuleResolutionCandidates) { return zc::none; }
-  for (size_t index = 1; index < candidates.size(); ++index) {
-    auto current = zc::mv(candidates[index]);
-    size_t insertion = index;
-    while (insertion != 0 &&
-           compareBytes(current.encode().asPtr(), candidates[insertion - 1].encode().asPtr()) < 0) {
-      candidates[insertion] = zc::mv(candidates[insertion - 1]);
-      --insertion;
-    }
-    candidates[insertion] = zc::mv(current);
-  }
+  basic::stableSort(candidates.asPtr(), [&](const auto& left, const auto& right) {
+    return compareBytes(left.encode().asPtr(), right.encode().asPtr()) < 0;
+  });
   zc::Vector<ModuleKey> unique(candidates.size());
   for (auto& candidate : candidates) {
     if (unique.size() == 0 || !sameKey(unique.back(), candidate)) { unique.add(zc::mv(candidate)); }

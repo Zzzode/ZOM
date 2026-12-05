@@ -14,6 +14,7 @@
 
 #include "compiler/ir/target/target-registry.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 
 namespace zomlang::compiler::ir {
@@ -80,16 +81,9 @@ identity::Sha256Digest computeTargetSpecId(zc::StringPtr triple, zc::StringPtr d
 }
 
 template <typename Value, typename Less>
-void insertionSort(zc::Vector<Value>& values, Less&& less) {
-  for (size_t index = 1; index < values.size(); ++index) {
-    auto current = zc::mv(values[index]);
-    size_t insertion = index;
-    while (insertion != 0 && less(current, values[insertion - 1])) {
-      values[insertion] = zc::mv(values[insertion - 1]);
-      --insertion;
-    }
-    values[insertion] = zc::mv(current);
-  }
+void sortCanonical(zc::Vector<Value>& values, Less&& less) {
+  basic::stableSort(values.asPtr(),
+                    [&](const auto& left, const auto& right) { return less(left, right); });
 }
 
 zc::Maybe<uint32_t> defaultPointerWidth(zc::ArrayPtr<const char> component) {
@@ -293,7 +287,7 @@ zc::Maybe<CanonicalTargetSpec> CanonicalTargetSpec::from(
        objectFormat != ObjectFormat::Coff && objectFormat != ObjectFormat::Wasm)) {
     return zc::none;
   }
-  insertionSort(features,
+  sortCanonical(features,
                 [](const auto& left, const auto& right) { return left.name() < right.name(); });
   for (size_t index = 1; index < features.size(); ++index) {
     if (features[index - 1].name() == features[index].name()) { return zc::none; }
@@ -356,12 +350,12 @@ zc::Maybe<RegisteredTargetProfileRecord> RegisteredTargetProfileRecord::from(
     identity::CanonicalTargetSpecificationKey&& semanticProjection,
     zc::Vector<identity::TargetFeatureName>&& semanticFeatures,
     zc::Vector<CanonicalTargetSpec>&& specifications) {
-  insertionSort(semanticFeatures,
+  sortCanonical(semanticFeatures,
                 [](const auto& left, const auto& right) { return left.text() < right.text(); });
   for (size_t index = 1; index < semanticFeatures.size(); ++index) {
     if (semanticFeatures[index - 1] == semanticFeatures[index]) { return zc::none; }
   }
-  insertionSort(specifications, [](const auto& left, const auto& right) {
+  sortCanonical(specifications, [](const auto& left, const auto& right) {
     return static_cast<uint8_t>(left.panicStrategy()) < static_cast<uint8_t>(right.panicStrategy());
   });
   if (specifications.size() == 0) { return zc::none; }
@@ -410,7 +404,7 @@ zc::Maybe<TargetRegistrySnapshot> TargetRegistrySnapshot::from(
     driver::package::RegisteredTargetProfileName&& hostProfile,
     zc::Vector<RegisteredTargetProfileRecord>&& profiles) {
   if (profiles.size() == 0) { return zc::none; }
-  insertionSort(profiles, [](const auto& left, const auto& right) {
+  sortCanonical(profiles, [](const auto& left, const auto& right) {
     return left.nameValue.text() < right.nameValue.text();
   });
   bool foundHost = false;

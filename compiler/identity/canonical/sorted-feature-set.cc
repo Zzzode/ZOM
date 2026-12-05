@@ -14,6 +14,7 @@
 
 #include "compiler/identity/canonical/sorted-feature-set.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 
@@ -32,15 +33,8 @@ bool encodedLess(const Scalar& left, const Scalar& right) {
 
 template <typename Scalar>
 void sortCanonical(zc::Vector<Scalar>& values) {
-  for (size_t index = 1; index < values.size(); ++index) {
-    auto current = zc::mv(values[index]);
-    size_t insertion = index;
-    while (insertion > 0 && encodedLess(current, values[insertion - 1])) {
-      values[insertion] = zc::mv(values[insertion - 1]);
-      --insertion;
-    }
-    values[insertion] = zc::mv(current);
-  }
+  basic::stableSort(values.asPtr(),
+                    [&](const auto& left, const auto& right) { return encodedLess(left, right); });
 }
 
 }  // namespace

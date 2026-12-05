@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and limitations under
 // the License.
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/header-type-data.h"
 #include "compiler/identity/canonical/header-type.h"
 
@@ -43,16 +44,9 @@ template <typename Value>
 zc::Vector<Value> sortUnique(zc::Vector<Value>&& values) {
   zc::Vector<EncodedValue<Value>> encoded(values.size());
   for (auto& value : values) { encoded.add(EncodedValue<Value>{value.encode(), zc::mv(value)}); }
-  for (size_t index = 1; index < encoded.size(); ++index) {
-    auto current = zc::mv(encoded[index]);
-    size_t insertion = index;
-    while (insertion > 0 &&
-           lessBytes(current.bytes.asPtr(), encoded[insertion - 1].bytes.asPtr())) {
-      encoded[insertion] = zc::mv(encoded[insertion - 1]);
-      --insertion;
-    }
-    encoded[insertion] = zc::mv(current);
-  }
+  basic::stableSort(encoded.asPtr(), [&](const auto& left, const auto& right) {
+    return lessBytes(left.bytes.asPtr(), right.bytes.asPtr());
+  });
   zc::Vector<Value> result(encoded.size());
   for (size_t index = 0; index < encoded.size(); ++index) {
     if (index == 0 || encoded[index - 1].bytes.asPtr() != encoded[index].bytes.asPtr()) {
