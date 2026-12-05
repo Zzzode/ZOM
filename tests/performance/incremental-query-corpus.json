@@ -9,10 +9,10 @@
       ],
       "cold_invocations_per_sample": 16,
       "elapsed_measurement": "ztest-monotonic-sum",
-      "executable": "tests/unittests/compiler/driver/incremental-binding-query-adapter-test",
+      "executable": "tests/unittests/compiler/driver/query-binding-incremental-binding-query-adapter-test",
       "id": "binder-incremental-projections",
       "source_files": [
-        "tests/unittests/compiler/driver/incremental-binding-query-adapter-test.cc"
+        "tests/unittests/compiler/driver/query/binding/incremental-binding-query-adapter-test.cc"
       ]
     },
     {
@@ -22,10 +22,23 @@
       ],
       "cold_invocations_per_sample": 16,
       "elapsed_measurement": "ztest-monotonic-sum",
-      "executable": "tests/unittests/compiler/driver/incremental-module-resolution-query-test",
+      "executable": "tests/unittests/compiler/driver/query-module-graph-incremental-module-resolution-query-test",
       "id": "module-resolution-projection-shielding",
       "source_files": [
-        "tests/unittests/compiler/driver/incremental-module-resolution-query-test.cc"
+        "tests/unittests/compiler/driver/query/module-graph/incremental-module-resolution-query-test.cc"
+      ]
+    },
+    {
+      "arguments": [],
+      "coverage": [
+        "cross-revision-capability-reuse"
+      ],
+      "cold_invocations_per_sample": 16,
+      "elapsed_measurement": "ztest-monotonic-sum",
+      "executable": "tests/unittests/compiler/query/query-capability-test",
+      "id": "retained-capability-revisions",
+      "source_files": [
+        "tests/unittests/compiler/query/query-capability-test.cc"
       ]
     }
   ],

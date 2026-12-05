@@ -65,6 +65,7 @@ run "diagnostic coverage"          $PY scripts/check-diagnostic-coverage.py --ch
 run "diagnostic coverage self-test" $PY scripts/check-diagnostic-coverage.py --self-test
 run "lit exec root"                $PY scripts/check-lit-exec-root.py --check
 run "lit exec root self-test"      $PY scripts/check-lit-exec-root.py --self-test
+run "incremental query benchmark corpus" $PY scripts/run-incremental-query-benchmarks.py --check-corpus
 run "incremental query benchmark runner self-test" \
                                    $PY scripts/run-incremental-query-benchmarks.py --self-test
 

@@ -325,8 +325,8 @@ in-repo corpus that must become source diagnostics.
 - L1. Review the structural verification contract and native behavior tests
   under RFC 0053 before moving the RFC from DRAFT to REVIEW.
 - L2. Incremental query closure (RFC 0017/0018/0019/0020/0027/0028): the
-  IDE unsealed path works but production query final-seal lifecycle is a
-  known gap; complete one-shot/batch terminal sealing.
+  IDE and batch paths share revisioned snapshots. Extend tracked dependencies
+  through Checker and IR to increase the scope of incremental reuse.
 - L3. Re-record the IR/process parity baseline once remaining checker ICEs
   reach zero (currently 9/61 sample ICE).
 - L4. Coverage CI lane with backend-enabled instrumented build.

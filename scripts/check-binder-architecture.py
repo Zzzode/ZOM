@@ -33,7 +33,7 @@ STABLE_IDENTITY_VERIFIER_SOURCE = BINDER / "stable/candidate/verifier.cc"
 STABLE_HEADER_VERIFIER_HEADER = BINDER / "stable/header/verifier.h"
 STABLE_HEADER_VERIFIER_SOURCE = BINDER / "stable/header/verifier.cc"
 STABLE_HEADER_VERIFIER_TEST = TESTS / "stable/header/verifier-test.cc"
-STABLE_BINDING_QUERY_TEST = TESTS / "stable-binding-query-test.cc"
+STABLE_BINDING_QUERY_TEST = TESTS / "stable/stable-binding-query-test.cc"
 CANONICAL_HEADER_VERIFIER_HEADER = BINDER / "canonical/canonical-header-verifier.h"
 CANONICAL_HEADER_VERIFIER_SOURCE = BINDER / "canonical/canonical-header-verifier.cc"
 BINDER_CMAKE = BINDER / "CMakeLists.txt"
@@ -217,6 +217,10 @@ CURRENT_BINDER_COMPONENTS = (
     "metadata/immutable-binding-metadata.cc",
     "metadata/immutable-definition-inventory.cc",
     "graph/materialized-module-skeleton.cc",
+    "graph/module-skeleton-query-codec.cc",
+    "query/materialized-module-skeleton-query.cc",
+    "query/materialized-owner-body-query.cc",
+    "query/verified-bound-module-query.cc",
     "surface/materialized-export-surface-verifier.cc",
     "graph/module-binding-allocation-plan.cc",
     "graph/module-graph-revision.cc",
@@ -269,6 +273,12 @@ def current_check(files: dict[Path, str]) -> list[str]:
     ):
         if not any(marker in text for text in files.values()):
             errors.append(f"current Binder architecture is missing: {marker}")
+    codec = BINDER / "graph/module-skeleton-query-codec.cc"
+    if re.search(r'#include "compiler/driver/', files.get(codec, "")):
+        errors.append(f"{codec}: Binder codecs must be independent of the driver")
+    if not re.search(r'stable/stable-binding-query-test\.cc"\s+LIBRARIES\s+binder\)', test_cmake):
+        errors.append(f"{TEST_CMAKE}: stable Binder codec oracle must link only Binder")
+
     for marker in (
         'add_ztest_unit_test("materialized-module-skeleton-test"',
         'add_ztest_unit_test("owner-body-syntax-traversal-test"',
@@ -288,6 +298,18 @@ def current_check(files: dict[Path, str]) -> list[str]:
 
 def current_self_test(files: dict[Path, str]) -> list[str]:
     cases = (
+        (
+            TEST_CMAKE,
+            '"stable/stable-binding-query-test.cc" LIBRARIES binder)',
+            '"stable/stable-binding-query-test.cc" LIBRARIES driver_module_graph)',
+            "stable Binder codec oracle must link only Binder",
+        ),
+        (
+            BINDER / "graph/module-skeleton-query-codec.cc",
+            '#include "compiler/binder/graph/module-skeleton-query.h"',
+            '#include "compiler/driver/query/module-graph/module-graph-query.h"',
+            "Binder codecs must be independent of the driver",
+        ),
         (
             PARSE_SOURCE_PROVIDER,
             "ParseSourceQuery::provide",

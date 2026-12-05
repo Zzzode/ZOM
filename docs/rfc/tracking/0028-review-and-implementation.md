@@ -119,6 +119,15 @@ It adds only `binding-input.cc`, `module-body-syntax.h`,
 existing atomic union. RFC 0029 `R29-14` remains the sole source landing
 authority.
 
+### Revision-Scoped Runtime Contract
+
+The Wave 2B implementation attaches complete-context authority to the
+captured snapshot state and permits input commits to proceed. The query
+runtime indexes versions by canonical key and retains immutable capability
+results, including parse rejections with byte provenance. The implementation
+uses real concurrent transactions and retained snapshots to exercise the
+admission boundary.
+
 ## Implementation Tracker
 
 | Task | Owner | Depends On | Deliverable | Verification | Status |

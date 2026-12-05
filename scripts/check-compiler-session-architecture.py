@@ -12,6 +12,13 @@ COMPILER_ROOT = ROOT / "compiler"
 UTILS_ROOT = ROOT / "utils"
 SESSION_HEADER = Path("compiler/driver/session/compiler-session.h")
 SESSION_SOURCE = Path("compiler/driver/session/compiler-session.cc")
+SESSION_IMPL = SESSION_SOURCE.with_name("session-impl.h")
+FRONTEND_SOURCE = SESSION_SOURCE.with_name("frontend-pipeline.cc")
+BACKEND_SOURCE = SESSION_SOURCE.with_name("backend-pipeline.cc")
+WORKSPACE_SOURCE = SESSION_SOURCE.with_name("package-workspace.cc")
+SESSION_IMPLEMENTATION = (
+    SESSION_SOURCE, SESSION_IMPL, WORKSPACE_SOURCE, FRONTEND_SOURCE, BACKEND_SOURCE
+)
 DRIVER_ROOT = Path("compiler/driver")
 CORE_ROOT = DRIVER_ROOT / "core"
 CRATE_GRAPH_HEADER = Path("compiler/driver/graph/crate-graph.h")
@@ -138,11 +145,12 @@ BINDING_INPUT_SOURCE = Path("compiler/binder/binding-input.cc")
 # CLI and the IDE workspace service share one verify-and-build entry point; the
 # required-presence check below keeps that ownership anchored to this file.
 VERIFIED_PACKAGE_INPUTS_SOURCE = Path("compiler/driver/package/verified-package-inputs.cc")
+PACKAGE_GRAPH_PROJECTION_SOURCE = DRIVER_ROOT / "package/package-graph-query-projection.cc"
 
 EXPECTED_DRIVER_FILES = {
     DRIVER_CMAKE,
     SESSION_HEADER,
-    SESSION_SOURCE,
+    *SESSION_IMPLEMENTATION,
     CRATE_GRAPH_HEADER,
     CRATE_GRAPH_SOURCE,
     MODULE_DISCOVERY_HEADER,
@@ -191,7 +199,11 @@ EXPECTED_DRIVER_FILES = {
 }
 
 DRIVER_TARGET_SOURCES = {
-    "driver": {SESSION_SOURCE, CORE_ROOT / "diagnostic-projector.cc"},
+    "driver": {
+        *(path for path in SESSION_IMPLEMENTATION if path.suffix == ".cc"),
+        PACKAGE_GRAPH_PROJECTION_SOURCE,
+        CORE_ROOT / "diagnostic-projector.cc",
+    },
     "driver_interface": {
         path for path in EXPECTED_DRIVER_FILES
         if path.suffix == ".cc"
@@ -251,6 +263,12 @@ SESSION_SOURCE_MARKERS = (
     "snapshot.snapshot().readVerifiedFile(sourcePath)",
     "registerVerifiedSource(",
     "parseSnapshot.getCapability<parser::ParseSourceQuery>",
+    "parsed.diagnostics().provenance()",
+    "struct PackageWorkspace final",
+    "struct FrontendPipeline final",
+    "struct BackendPipeline final",
+    "CompilerSession::Impl::BackendPipeline::lower(",
+    "impl->backend.lower(*impl, backendInput, stagedBackend)",
     "binder::ParsedModuleVerifier::verifyQueryResult(",
     "extractStructuralModuleDependencyRequests(parsed.lease().capability().tree())",
     "incremental_binding_query::StableIdentityAdmissionQuery",
@@ -267,7 +285,7 @@ SESSION_SOURCE_MARKERS = (
     "authorityStagingSnapshot.get<graph_query::ModuleGraph>(",
     "authorityStagingSnapshot.get<graph_query::ModuleGraphScc>(",
     "snapshot.getCapability<module_graph_query::MaterializeModuleGraph>(roots)",
-    "finalSealedSnapshot = zc::mv(admitted).takeSnapshot();",
+    "compilationSnapshot = zc::mv(admitted).takeSnapshot();",
     "VerifiedPreparatoryCrateGraph::build(request, node, resolution, plan, completed)",
     "executor.execute(node, graph.get<VerifiedPreparatoryCrateGraph>(), completed)",
     "zc::Maybe<identity::RegistryBrandIssuer> factStoreBrands;",
@@ -288,9 +306,9 @@ SESSION_SOURCE_MARKERS = (
     "hir::CheckedModuleBuilder::build(",
     "hir::HirBuilder::build(",
     "hir::HirVerifier::verify(",
-    "impl->dispatchFacts = zc::mv(ordinaryDispatchFacts);",
-    "impl->borrowEvidenceRepository = zc::mv(stagedBorrowEvidenceRepository);",
-    "impl->hirModules = zc::mv(stagedHirModules);",
+    "impl->frontend.dispatchFacts = zc::mv(ordinaryDispatchFacts);",
+    "impl->frontend.borrowEvidenceRepository = zc::mv(stagedBorrowEvidenceRepository);",
+    "impl->backend.products = zc::mv(stagedBackend);",
     "bool verifiedCheckedSources = false;",
 )
 
@@ -298,27 +316,26 @@ ORDINARY_MODULE_PARTITION_MARKERS = (
     "zc::Vector<size_t> ordinaryBoundModuleIndices;",
     "ZC_ASSERT_NONNULL(crate).key().unit().kind() == identity::CompilationUnitKind::UserPackage",
     "ordinaryBoundModuleIndices.add(index);",
-    "for (size_t ordinaryIndex = 0; ordinaryIndex < ordinaryBoundModuleIndices.size();",
-    "const auto boundIndex = ordinaryBoundModuleIndices[ordinaryIndex];",
-    "checkerBound, ordinarySignatureFacts[ordinaryIndex],",
-    "ordinaryModuleInterfaces[ordinaryIndex], ordinaryImportedSignatureViews[ordinaryIndex],",
-    "checkedModuleInterfaceSources.asPtr(), ordinaryCheckedEvidence[ordinaryIndex],",
-    "*stagedCheckedFactsRepository, ordinaryDispatchFacts[ordinaryIndex],",
-    "const mir::BuiltMirInput mirInput{stagedHirModules[ordinaryIndex], bodyInput, mirRecords};",
+    "for (size_t ordinaryIndex = 0; ordinaryIndex < input.ordinaryModuleIndices.size();",
+    "const auto boundIndex = input.ordinaryModuleIndices[ordinaryIndex];",
+    "checkerBound, input.signatures[ordinaryIndex],",
+    "input.interfaces[ordinaryIndex], input.importedSignatures[ordinaryIndex],",
+    "input.interfaceSources, input.checkedEvidence[ordinaryIndex],",
+    "input.checkedRepository, input.dispatchFacts[ordinaryIndex],",
+    "const mir::BuiltMirInput mirInput{staged.hirModules[ordinaryIndex], bodyInput, mirRecords};",
     "mir::BuiltMirBuilder::build(mirInput)",
     "mir::BuiltMirVerifier::verify(",
     "ownership::facts::InputVerifier::verify(",
     "mono::MonoInstanceSetVerifier::verify(",
-    "stagedHirModules.size() != ordinaryBoundModuleIndices.size()",
-    "stagedOwnershipCheckedMir.size() != ordinaryBoundModuleIndices.size()",
-    "stagedMonoInstanceSets.size() != ordinaryBoundModuleIndices.size()",
-    "zc::Vector<mono::VerifiedMonoInstanceSet> stagedMonoInstanceSets;",
+    "staged.hirModules.size() != input.ordinaryModuleIndices.size()",
+    "staged.ownershipCheckedMirModules.size() != input.ordinaryModuleIndices.size()",
+    "staged.monoInstanceSets.size() != input.ordinaryModuleIndices.size()",
+    "zc::Vector<mono::VerifiedMonoInstanceSet> monoInstanceSets;",
     "mono::MonoInstanceSetBuilder::build(monoInput)",
     "mono::MonoInstanceSetVerifier::verify(zc::mv(monoCandidate).takeVerified(), monoInput)",
-    "stagedMonoInstanceSets.add(zc::mv(verifiedMono).takeVerified());",
+    "staged.monoInstanceSets.add(zc::mv(verifiedMono).takeVerified());",
     "ownership::Finalizer::finalizeOwnership(",
-    "impl->ownershipCheckedMirModules = zc::mv(stagedOwnershipCheckedMir);",
-    "impl->monoInstanceSets = zc::mv(stagedMonoInstanceSets);",
+    "impl->backend.products = zc::mv(stagedBackend);",
     "for (const auto index : ordinaryBoundModuleIndices)",
     "const auto factIndex = checkerFactIndexByModule[index];",
     "ordinarySignatureFacts.add(zc::mv(stagedSignatureFacts[factIndex]));",
@@ -327,11 +344,11 @@ ORDINARY_MODULE_PARTITION_MARKERS = (
     "ordinaryModuleInterfaces.add(zc::mv(stagedModuleInterfaces[factIndex]));",
     "ordinaryCheckedEvidence.add(zc::mv(stagedCheckedEvidence[factIndex]));",
     "ordinaryDispatchFacts.add(zc::mv(stagedDispatchFacts[factIndex]));",
-    "impl->signatureFacts = zc::mv(ordinarySignatureFacts);",
-    "impl->importedSignatureViews = zc::mv(ordinaryImportedSignatureViews);",
-    "impl->moduleInterfaces = zc::mv(ordinaryModuleInterfaces);",
-    "impl->checkedEvidence = zc::mv(ordinaryCheckedEvidence);",
-    "impl->dispatchFacts = zc::mv(ordinaryDispatchFacts);",
+    "impl->frontend.signatureFacts = zc::mv(ordinarySignatureFacts);",
+    "impl->frontend.importedSignatureViews = zc::mv(ordinaryImportedSignatureViews);",
+    "impl->frontend.moduleInterfaces = zc::mv(ordinaryModuleInterfaces);",
+    "impl->frontend.checkedEvidence = zc::mv(ordinaryCheckedEvidence);",
+    "impl->frontend.dispatchFacts = zc::mv(ordinaryDispatchFacts);",
 )
 
 
@@ -363,6 +380,21 @@ def production_sources() -> dict[Path, str]:
     for path in (DRIVER_CMAKE, PACKAGE_CMAKE):
         result[path] = (ROOT / path).read_text(encoding="utf-8")
     return result
+
+
+def session_source(files: dict[Path, str]) -> str:
+    return "\n".join(files.get(path, "") for path in SESSION_IMPLEMENTATION)
+
+
+def replace_session_fragment(
+    files: dict[Path, str], old: str, new: str, count: int = 0
+) -> None:
+    pattern = re.compile(r"\s*".join(re.escape(part) for part in old.split()))
+    for path in SESSION_IMPLEMENTATION:
+        text = files.get(path, "")
+        if pattern.search(text):
+            files[path] = pattern.sub(lambda _: new, text, count=count)
+            return
 
 
 def strip_cpp_comments_and_literals(text: str) -> str:
@@ -478,7 +510,7 @@ def check_session_ownership(
     scan_paths: set[Path] | None
 ) -> None:
     header = files.get(SESSION_HEADER, "")
-    source = files.get(SESSION_SOURCE, "")
+    source = session_source(files)
     for marker in SESSION_HEADER_MARKERS:
         if not contains_format_independent_marker(header, marker):
             errors.append(f"{SESSION_HEADER}: missing session contract marker: {marker}")
@@ -490,6 +522,7 @@ def check_session_ownership(
         "getFileSystemSourceBufferID(",
         "HashMap<source::BufferId, ast::Tree>",
         "basic::performParse(",
+        "reconstructParseRejection(",
     )
     for forbidden in forbidden_source_authority:
         if forbidden in source:
@@ -506,6 +539,8 @@ def check_session_ownership(
     for forbidden in ("addSourceFile(", "addPackageSourceFile(", "getASTs("):
         if forbidden in header:
             errors.append(f"{SESSION_HEADER}: forbidden raw source API remains: {forbidden}")
+    if "StagedOwnershipMirForTesting" in header or "StagedOwnershipMirForTesting" in source:
+        errors.append(f"{SESSION_HEADER}: failed ownership IR must not be retained for tests")
     if "getParsedModules(" in header:
         errors.append(f"{SESSION_HEADER}: obsolete retained parser-result API remains")
     for forbidden in (
@@ -519,7 +554,7 @@ def check_session_ownership(
         if forbidden in source:
             errors.append(f"{SESSION_SOURCE}: obsolete session ledger remains: {forbidden}")
 
-    if source.count("while (true) {") != 1:
+    if files.get(FRONTEND_SOURCE, "").count("while (true) {") != 1:
         errors.append(f"{SESSION_SOURCE}: must own exactly one discovery fixed-point scheduler")
     if (
         source.count(
@@ -531,7 +566,7 @@ def check_session_ownership(
     if "binder::VerifiedModuleGraphBuilder::build(" in source:
         errors.append(f"{SESSION_SOURCE}: session-owned module graph publication is forbidden")
     if source.count("getCapability<module_graph_query::MaterializeModuleGraph>") != 3:
-        errors.append(f"{SESSION_SOURCE}: sealed materialized graph demand is missing")
+        errors.append(f"{SESSION_SOURCE}: verified materialized graph demand is missing")
     if "resolver.resolve(zc::mv(request))" in source:
         errors.append(f"{SESSION_SOURCE}: batch module resolution authority is forbidden")
     if "identity::ModuleId identity;" in source:
@@ -549,17 +584,17 @@ def check_session_ownership(
 
 
 def check_ordinary_module_partition(files: dict[Path, str], errors: list[str]) -> None:
-    source = files.get(SESSION_SOURCE, "")
+    source = session_source(files)
     for marker in ORDINARY_MODULE_PARTITION_MARKERS:
         if not contains_format_independent_marker(source, marker):
             errors.append(f"{SESSION_SOURCE}: missing ordinary-module partition marker: {marker}")
 
     forbidden_publications = (
-        "impl->signatureFacts = zc::mv(stagedSignatureFacts);",
-        "impl->importedSignatureViews = zc::mv(stagedImportedSignatureViews);",
-        "impl->moduleInterfaces = zc::mv(stagedModuleInterfaces);",
-        "impl->checkedEvidence = zc::mv(stagedCheckedEvidence);",
-        "impl->dispatchFacts = zc::mv(stagedDispatchFacts);",
+        "impl->frontend.signatureFacts = zc::mv(stagedSignatureFacts);",
+        "impl->frontend.importedSignatureViews = zc::mv(stagedImportedSignatureViews);",
+        "impl->frontend.moduleInterfaces = zc::mv(stagedModuleInterfaces);",
+        "impl->frontend.checkedEvidence = zc::mv(stagedCheckedEvidence);",
+        "impl->frontend.dispatchFacts = zc::mv(stagedDispatchFacts);",
     )
     for publication in forbidden_publications:
         if contains_format_independent_marker(source, publication):
@@ -570,7 +605,7 @@ def check_ordinary_module_partition(files: dict[Path, str], errors: list[str]) -
 
     if (contains_format_independent_marker(source, "checkerBound, stagedSignatureFacts[") or
             contains_format_independent_marker(
-                source, "checkerBound, ordinarySignatureFacts[factIndex],")):
+                source, "checkerBound, input.signatures[factIndex],")):
         errors.append(
             f"{SESSION_SOURCE}: ordinary HIR lowering must use the stable ordinary-module container"
         )
@@ -596,13 +631,13 @@ def check_single_scheduler(
         if path in infrastructure or (scan_paths is not None and path not in scan_paths):
             continue
         if (
-            path != SESSION_SOURCE
+            path != SESSION_IMPL
             and "ThreadPool" in text
             and thread_pool_declaration.search(text)
         ):
             errors.append(f"{path}: secondary ThreadPool scheduler is forbidden")
         if (
-            path != SESSION_SOURCE
+            path != SESSION_IMPL
             and "threadPool" in text
             and re.search(r"\bthreadPool\s*\.\s*enqueue\s*\(", text)
         ):
@@ -736,12 +771,12 @@ def check_crate_graph_authority(
             continue
         if "finalizeRoots(" in text and path.suffix in {".h", ".cc"}:
             errors.append(f"{path}: final crate identity bypasses VerifiedCrateGraph")
-    if "collectCrate(root.crateKey().clone()" in files.get(SESSION_SOURCE, ""):
+    if "collectCrate(root.crateKey().clone()" in session_source(files):
         errors.append(f"{SESSION_SOURCE}: root-only crate freeze bypasses VerifiedCrateGraph")
-    session = files.get(SESSION_SOURCE, "")
-    if session.count("finalSealedSnapshot = zc::mv(admitted).takeSnapshot();") != 1:
+    session = session_source(files)
+    if session.count("compilationSnapshot = zc::mv(admitted).takeSnapshot();") != 1:
         errors.append(
-            f"{SESSION_SOURCE}: final query snapshot must have exactly one sealed publication"
+            f"{SESSION_SOURCE}: compilation snapshot must have exactly one verified publication"
         )
     if "noToolchainInputs" in session:
         errors.append(f"{SESSION_SOURCE}: empty toolchain semantic context bypass is forbidden")
@@ -888,35 +923,26 @@ def run_self_test() -> int:
     failures += expect_rejection(
         baseline, baseline_stripped_sources,
         "missing scheduler injection",
-        lambda files: files.__setitem__(
-            SESSION_SOURCE,
-            files[SESSION_SOURCE].replace(
+        lambda files: replace_session_fragment(files,
                 "queryDatabase(queryScheduler,",
                 "queryDatabase(querySchedulerRemoved,",
                 1,
-            ),
         ),
         "missing session ownership marker",
     )
     failures += expect_rejection(
         baseline, baseline_stripped_sources,
         "missing canonical interner owner",
-        lambda files: files.__setitem__(
-            SESSION_SOURCE,
-            files[SESSION_SOURCE].replace(
+        lambda files: replace_session_fragment(files,
                 "mutable zc::Maybe<identity::IdentityInternerSet> identityInternerSet;", ""
-            ),
         ),
         "missing session ownership marker",
     )
     failures += expect_rejection(
         baseline, baseline_stripped_sources,
         "session module handle cache",
-        lambda files: files.__setitem__(
-            SESSION_SOURCE,
-            files[SESSION_SOURCE].replace(
+        lambda files: replace_session_fragment(files,
                 "identity::ModuleKey key;", "identity::ModuleId identity;", 1
-            ),
         ),
         "session-owned persistent module handle cache is forbidden",
     )
@@ -990,6 +1016,17 @@ def run_self_test() -> int:
     )
     failures += expect_rejection(
         baseline, baseline_stripped_sources,
+        "missing package graph projection wiring",
+        lambda files: files.__setitem__(
+            DRIVER_CMAKE,
+            files[DRIVER_CMAKE].replace(
+                PACKAGE_GRAPH_PROJECTION_SOURCE.relative_to(DRIVER_ROOT).as_posix(), "",
+            ),
+        ),
+        f"driver is missing source {PACKAGE_GRAPH_PROJECTION_SOURCE}",
+    )
+    failures += expect_rejection(
+        baseline, baseline_stripped_sources,
         "missing crate graph wiring",
         lambda files: files.__setitem__(
             PACKAGE_CMAKE,
@@ -1045,13 +1082,10 @@ def run_self_test() -> int:
     failures += expect_rejection(
         baseline, baseline_stripped_sources,
         "missing preparatory crate graph",
-        lambda files: files.__setitem__(
-            SESSION_SOURCE,
-            files[SESSION_SOURCE].replace(
+        lambda files: replace_session_fragment(files,
                 "VerifiedPreparatoryCrateGraph::build(request, node, resolution, plan, completed)",
                 "bypassPreparatoryCrateGraph(request, node, resolution, plan, completed)",
                 1,
-            ),
         ),
         "missing session ownership marker",
     )
@@ -1115,35 +1149,29 @@ def run_self_test() -> int:
     failures += expect_rejection(
         baseline, baseline_stripped_sources,
         "missing stable module graph input staging",
-        lambda files: files.__setitem__(
-            SESSION_SOURCE,
-            files[SESSION_SOURCE].replace(
+        lambda files: replace_session_fragment(files,
                 "graph_query::VerifiedModuleGraphInputTransaction::prepare(",
                 "removedModuleGraphInputTransaction(",
                 1,
-            ),
         ),
         "missing session ownership marker",
     )
     failures += expect_rejection(
         baseline, baseline_stripped_sources,
         "missing stable module graph demand",
-        lambda files: files.__setitem__(
-            SESSION_SOURCE,
-            files[SESSION_SOURCE].replace(
+        lambda files: replace_session_fragment(files,
                 "snapshot.getCapability<module_graph_query::MaterializeModuleGraph>",
                 "snapshot.getCapability<module_graph_query::RemovedModuleGraphQuery>",
                 1,
-            ),
         ),
-        "sealed materialized graph demand is missing",
+        "verified materialized graph demand is missing",
     )
     failures += expect_rejection(
         baseline, baseline_stripped_sources,
         "batch module resolution authority",
         lambda files: files.__setitem__(
-            SESSION_SOURCE,
-            files[SESSION_SOURCE]
+            WORKSPACE_SOURCE,
+            files[WORKSPACE_SOURCE]
             + "\nvoid resolve_batch() { auto resolved = resolver.resolve(zc::mv(request)); }\n",
         ),
         "batch module resolution authority is forbidden",
@@ -1151,57 +1179,44 @@ def run_self_test() -> int:
     failures += expect_rejection(
         baseline, baseline_stripped_sources,
         "missing atomic dispatch publication",
-        lambda files: files.__setitem__(
-            SESSION_SOURCE,
-            files[SESSION_SOURCE].replace(
-                "impl->dispatchFacts = zc::mv(ordinaryDispatchFacts);", ""
-            ),
+        lambda files: replace_session_fragment(files,
+                "impl->frontend.dispatchFacts = zc::mv(ordinaryDispatchFacts);", ""
         ),
         "missing session ownership marker",
     )
     failures += expect_rejection(
         baseline, baseline_stripped_sources,
         "missing ordinary module classification",
-        lambda files: files.__setitem__(
-            SESSION_SOURCE,
-            files[SESSION_SOURCE].replace("ordinaryBoundModuleIndices.add(index);", "", 1),
+        lambda files: replace_session_fragment(
+            files, "ordinaryBoundModuleIndices.add(index);", "", 1
         ),
         "missing ordinary-module partition marker",
     )
     failures += expect_rejection(
         baseline, baseline_stripped_sources,
         "ordinary HIR uses a staging index for bound facts",
-        lambda files: files.__setitem__(
-            SESSION_SOURCE,
-            files[SESSION_SOURCE].replace(
-                "checkerBound, ordinarySignatureFacts[ordinaryIndex],",
-                "checkerBound, ordinarySignatureFacts[factIndex],",
+        lambda files: replace_session_fragment(files,
+                "checkerBound, input.signatures[ordinaryIndex],",
+                "checkerBound, input.signatures[factIndex],",
                 1,
-            ),
         ),
         "ordinary HIR lowering must use the stable ordinary-module container",
     )
     failures += expect_rejection(
         baseline, baseline_stripped_sources,
         "core dispatch facts enter ordinary publication",
-        lambda files: files.__setitem__(
-            SESSION_SOURCE,
-            files[SESSION_SOURCE].replace(
-                "impl->dispatchFacts = zc::mv(ordinaryDispatchFacts);",
-                "impl->dispatchFacts = zc::mv(stagedDispatchFacts);",
+        lambda files: replace_session_fragment(files,
+                "impl->frontend.dispatchFacts = zc::mv(ordinaryDispatchFacts);",
+                "impl->frontend.dispatchFacts = zc::mv(stagedDispatchFacts);",
                 1,
-            ),
         ),
         "core module facts must not enter ordinary publication",
     )
     failures += expect_rejection(
         baseline, baseline_stripped_sources,
         "missing atomic borrow evidence publication",
-        lambda files: files.__setitem__(
-            SESSION_SOURCE,
-            files[SESSION_SOURCE].replace(
-                "impl->borrowEvidenceRepository = zc::mv(stagedBorrowEvidenceRepository);", ""
-            ),
+        lambda files: replace_session_fragment(files,
+                "impl->frontend.borrowEvidenceRepository = zc::mv(stagedBorrowEvidenceRepository);", ""
         ),
         "missing session ownership marker",
     )
@@ -1231,50 +1246,57 @@ def run_self_test() -> int:
     failures += expect_rejection(
         baseline, baseline_stripped_sources,
         "RFC 0056 mono staged vector removed",
-        lambda files: files.__setitem__(
-            SESSION_SOURCE,
-            files[SESSION_SOURCE].replace(
-                "zc::Vector<mono::VerifiedMonoInstanceSet> stagedMonoInstanceSets;", "", 1
-            ),
+        lambda files: replace_session_fragment(files,
+                "zc::Vector<mono::VerifiedMonoInstanceSet> monoInstanceSets;", "", 1
         ),
-        "partition marker: zc::Vector<mono::VerifiedMonoInstanceSet> stagedMonoInstanceSets;",
+        "partition marker: zc::Vector<mono::VerifiedMonoInstanceSet> monoInstanceSets;",
     )
     failures += expect_rejection(
         baseline, baseline_stripped_sources,
         "RFC 0056 mono count invariant removed",
-        lambda files: files.__setitem__(
-            SESSION_SOURCE,
-            files[SESSION_SOURCE].replace(
-                "stagedMonoInstanceSets.size() != ordinaryBoundModuleIndices.size()", "", 1
-            ),
+        lambda files: replace_session_fragment(files,
+                "staged.monoInstanceSets.size() != input.ordinaryModuleIndices.size()", "", 1
         ),
-        "partition marker: stagedMonoInstanceSets.size() != ordinaryBoundModuleIndices.size()",
+        "partition marker: staged.monoInstanceSets.size() != input.ordinaryModuleIndices.size()",
     )
     failures += expect_rejection(
         baseline, baseline_stripped_sources,
         "RFC 0056 mono atomic publication removed",
-        lambda files: files.__setitem__(
-            SESSION_SOURCE,
-            files[SESSION_SOURCE].replace(
-                "impl->monoInstanceSets = zc::mv(stagedMonoInstanceSets);",
+        lambda files: replace_session_fragment(files,
+                "impl->backend.products = zc::mv(stagedBackend);",
                 "",
                 1,
-            ),
         ),
-        "partition marker: impl->monoInstanceSets",
+        "partition marker: impl->backend.products",
     )
     failures += expect_rejection(
         baseline, baseline_stripped_sources,
         "RFC 0056 mono verify transaction removed",
-        lambda files: files.__setitem__(
-            SESSION_SOURCE,
-            files[SESSION_SOURCE].replace(
+        lambda files: replace_session_fragment(files,
                 "mono::MonoInstanceSetBuilder::build(monoInput)",
                 "",
                 1,
-            ),
         ),
         "partition marker: mono::MonoInstanceSetBuilder::build(monoInput)",
+    )
+
+    failures += expect_rejection(
+        baseline, baseline_stripped_sources,
+        "reparse for source diagnostic provenance",
+        lambda files: files.__setitem__(
+            FRONTEND_SOURCE,
+            files[FRONTEND_SOURCE] + "\nvoid reparse() { reconstructParseRejection(); }\n",
+        ),
+        "forbidden raw source authority remains",
+    )
+    failures += expect_rejection(
+        baseline, baseline_stripped_sources,
+        "retained failed ownership IR",
+        lambda files: files.__setitem__(
+            SESSION_IMPL,
+            files[SESSION_IMPL] + "\nstruct StagedOwnershipMirForTesting {};\n",
+        ),
+        "failed ownership IR must not be retained for tests",
     )
 
     if failures:
@@ -1282,7 +1304,7 @@ def run_self_test() -> int:
         for failure in failures:
             print(f"  - {failure}", file=sys.stderr)
         return 1
-    print("CompilerSession architecture negative fixtures passed (39/39).")
+    print("CompilerSession architecture negative fixtures passed (42/42).")
     return 0
 
 

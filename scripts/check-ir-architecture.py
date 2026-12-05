@@ -48,6 +48,9 @@ MONO_CMAKE = Path("compiler/mono/CMakeLists.txt")
 COMPILER_CMAKE = Path("compiler/CMakeLists.txt")
 SESSION_HEADER = Path("compiler/driver/session/compiler-session.h")
 SESSION_SOURCE = Path("compiler/driver/session/compiler-session.cc")
+SESSION_IMPL = SESSION_SOURCE.with_name("session-impl.h")
+FRONTEND_PIPELINE = SESSION_SOURCE.with_name("frontend-pipeline.cc")
+BACKEND_PIPELINE = SESSION_SOURCE.with_name("backend-pipeline.cc")
 CLI_SOURCE = Path("utils/zomc/zomc.cc")
 ZOMC_CMAKE = Path("utils/zomc/CMakeLists.txt")
 RUNTIME_CMAKE = Path("runtime/CMakeLists.txt")
@@ -131,13 +134,12 @@ REQUIRED_BUILT_MIR_MARKERS = (
     "class BuiltMirVerifier final",
 )
 
-REQUIRED_SESSION_MIR_MARKERS = (
-    "zc::Vector<ownership::CheckedMir> ownershipCheckedMirModules",
-    "getOwnershipCheckedMirModules",
-    "mir::BuiltMirBuilder::build",
-    "mir::BuiltMirVerifier::verify",
-    "impl->ownershipCheckedMirModules = zc::mv(stagedOwnershipCheckedMir)",
-)
+REQUIRED_SESSION_MIR_MARKERS = {
+    SESSION_IMPL: ("zc::Vector<ownership::CheckedMir> ownershipCheckedMirModules",),
+    SESSION_HEADER: ("getOwnershipCheckedMirModules",),
+    BACKEND_PIPELINE: ("mir::BuiltMirBuilder::build", "mir::BuiltMirVerifier::verify"),
+    FRONTEND_PIPELINE: ("impl->backend.products = zc::mv(stagedBackend);",),
+}
 
 FORBIDDEN_BUILT_MIR_DEPENDENCIES = (
     "compiler/irgen/",
@@ -360,10 +362,10 @@ def check_built_mir(files: dict[Path, str], errors: list[str]) -> None:
             errors.append(
                 f"{MIR_ROOT}: Built MIR duplicate borrow issuance marker is forbidden: {marker}"
             )
-    session = files.get(SESSION_HEADER, "") + files.get(SESSION_SOURCE, "")
-    for marker in REQUIRED_SESSION_MIR_MARKERS:
-        if marker not in session:
-            errors.append(f"{SESSION_SOURCE}: missing atomic Built MIR session marker {marker}")
+    for path, markers in REQUIRED_SESSION_MIR_MARKERS.items():
+        for marker in markers:
+            if marker not in files.get(path, ""):
+                errors.append(f"{path}: missing atomic Built MIR session marker {marker}")
 
 
 def check_failure_contract(files: dict[Path, str], errors: list[str]) -> None:
@@ -543,7 +545,7 @@ def run_self_test() -> int:
         baseline,
         "Built MIR session publication removed",
         lambda files: remove_once(
-            files, SESSION_SOURCE, "impl->ownershipCheckedMirModules = zc::mv(stagedOwnershipCheckedMir)"
+            files, FRONTEND_PIPELINE, "impl->backend.products = zc::mv(stagedBackend);"
         ),
         "missing atomic Built MIR session marker",
     )

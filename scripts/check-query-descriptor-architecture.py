@@ -71,12 +71,6 @@ TEST_ACCESS_ALLOWED = {
     QUERY_DATABASE_TEST,
     QUERY_CAPABILITY_TEST,
 }
-FINAL_SEAL_GATE_ALLOWED = {
-    QUERY_DATABASE_HEADER,
-    QUERY_DATABASE_IMPLEMENTATION,
-    QUERY_TEST_SPECS,
-    QUERY_DATABASE_TEST,
-}
 GENERATOR_LOADER = SourceFileLoader(
     "query_descriptor_generator",
     str(ROOT / "scripts/generate-query-descriptor-schema.py"),
@@ -530,9 +524,9 @@ def check_runtime_test_boundaries(
             errors.append(
                 f"{relative(path)}: query runtime test access escaped its owned files"
             )
-        if "FinalSealPhaseTwoGate" in text and path not in FINAL_SEAL_GATE_ALLOWED:
+        if "FinalSealPhaseTwoGate" in text:
             errors.append(
-                f"{relative(path)}: final-seal test gate escaped its owned files"
+                f"{relative(path)}: snapshot admission contains a retired test gate"
             )
         if (
             path.parent == COMPILER_ROOT / "query"
@@ -1567,15 +1561,9 @@ def run_self_test() -> None:
     boundary_baseline = {
         QUERY_TYPES: "namespace test { class QueryRuntimeTestAccess; }",
         QUERY_DATABASE_HEADER: "friend class test::QueryRuntimeTestAccess;",
-        QUERY_DATABASE_IMPLEMENTATION: "void pauseAtFinalSealPhaseTwoGate();",
-        QUERY_TEST_SPECS: (
-            "class QueryRuntimeTestAccess final {};\n"
-            "void armFinalSealPhaseTwoGate();"
-        ),
-        QUERY_DATABASE_TEST: (
-            "QueryRuntimeTestAccess access;\n"
-            "void waitForFinalSealPhaseTwoGate();"
-        ),
+        QUERY_DATABASE_IMPLEMENTATION: "",
+        QUERY_TEST_SPECS: "class QueryRuntimeTestAccess final {};",
+        QUERY_DATABASE_TEST: "QueryRuntimeTestAccess access;",
         QUERY_CAPABILITY_TEST: "QueryRuntimeTestAccess access;",
     }
     boundary_cmake = "\n".join(
@@ -1599,7 +1587,7 @@ def run_self_test() -> None:
     ] = "QueryRuntimeTestAccess"
     escaped_gate = dict(boundary_baseline)
     escaped_gate[
-        ROOT / "compiler/example/escaped.cc"
+        QUERY_DATABASE_IMPLEMENTATION
     ] = "FinalSealPhaseTwoGate"
     production_definition = dict(boundary_baseline)
     production_definition[
@@ -1615,12 +1603,12 @@ def run_self_test() -> None:
             "test access escaped",
         ),
         (
-            "escaped final-seal gate",
+            "retired snapshot admission test gate",
             escaped_gate,
             set(NEGATIVE_CASES),
             boundary_cmake,
             boundary_fixture,
-            "test gate escaped",
+            "contains a retired test gate",
         ),
         (
             "production test access definition",

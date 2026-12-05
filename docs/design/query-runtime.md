@@ -7,23 +7,11 @@ Owner: `module-system`
 Required technical reviewers: `runtime-memory`, `verification`, and the owner
 of every descriptor family changed by a patch.
 
-Last verified: 2026-09-14 at
-`4380f5d41377cf629255a3b79b81c1b8defbdff8`.
-
-This is a living reference for the in-process compiler query runtime. The
-language specification is not an authority for this internal subsystem.
-Accepted RFCs define approved contracts, while production code and
-project-native tests establish the implementation claims below.
-
-The generated descriptor inventory, explicit-input transactions, immutable
-snapshots, semantic red-green evaluation, revision-local capability leases,
-single-flight evaluation, cancellation, final-seal runtime, and deterministic
-telemetry are implemented. `CompilerSession` uses the production inventory and
-publishes/admits the final-sealed production snapshot on every successful bind
-path: final-sealed materialization and provenance capabilities are production
-Binder roots. The ceremony itself is under open re-review in DRAFT
-[RFC 0051](../rfc/0051-query-final-seal-and-text-scanning-evidence.md), which
-is a proposal, not a change to the current behavior.
+This page describes the in-process compiler query runtime. The production
+paths below use the generated descriptor inventory, immutable input revisions,
+red-green dependency validation, retained capability leases, and per-revision
+admission of complete compilation contexts. Both the batch compiler and the
+IDE evaluate queries through the same snapshot API.
 
 ## Audience And Outcome
 
@@ -40,8 +28,8 @@ reading it, a contributor should be able to:
 ## Mental Model
 
 The runtime is a revisioned dependency graph. A descriptor declares one
-operation. Its canonical key identifies one graph node. A snapshot fixes the
-input root and memo state observed by a demand. Providers can reach other
+operation. Its canonical key identifies one graph node. A snapshot fixes the input revision observed by a demand. Memo stamps and
+input validity ranges select the data visible at that revision. Providers can reach other
 nodes only through their query context, so every dependency needed for reuse
 is recorded.
 
@@ -70,21 +58,20 @@ whose authority was read outside `QueryContext` or
 | Descriptor inventory | The generated, target-specific ordered set of legal input, semantic, and capability descriptors |
 | Descriptor | A compile-time declaration of key shape, metadata, provider, verifier, and any capability failure alternatives |
 | Database revision | The process-local ordinal of one committed explicit-input root |
-| Snapshot | An immutable lease on one database revision and its memo state |
+| Snapshot | An immutable lease on one database revision |
 | Canonical query key | Inventory ordinal, SHA-256 fingerprint, and retained canonical key bytes |
 | Semantic query | A canonical value, absence, or semantic-failure computation eligible for red-green reuse |
-| Capability query | A revision-local verified object returned through a retained `QueryCapabilityLease` |
+| Capability query | A verified immutable object returned through a retained `QueryCapabilityLease` |
 | Dependency group | One sequential dependency or one explicitly parallel, canonically recorded set |
-| Final seal | A one-shot, revision-neutral proof that the complete input context is immutable |
-| Final admission | Snapshot-local authority required before a final-sealed capability can execute |
+| Complete-context admission | A verified authority attached to a captured revision. Descriptors marked `FinalSealedSnapshot` require this authority. |
 
 ## Current Model
 
 ### Descriptor inventory and registration
 
 `query-descriptor-schema.def` is the production inventory source. It currently
-contains 84 contiguous rows (43 semantic, 17 capability, 23 input, and one
-complete-context input). Each row fixes:
+contains 73 contiguous rows: 37 semantic, 13 capability, 22 ordinary inputs,
+and one complete-context input. Each row fixes:
 
 - the inventory ordinal;
 - complete C++ descriptor type;
@@ -110,11 +97,13 @@ is rejected.
 
 ### Inputs and revisions
 
-Only one `InputTransaction` can be open. It starts from an expected database
-revision, stages a complete next input root, and commits atomically. A changed
-input advances the revision and updates the appropriate durability clocks.
-An equal replacement retains the prior `changedAt` revision. Erasure removes
-the input from the next root; the runtime stores no tombstone.
+An input transaction starts from an expected database revision and stages
+operations by canonical key. Commit appends only the versions for affected input
+keys and publishes the next revision atomically. An equal replacement retains
+the prior `changedAt` revision. Erasure ends the previous version's validity
+range. A retained snapshot keeps observing the input values valid at its own
+revision. The hash indexes use the stable key digest to find a key and verify
+the canonical bytes for collision detection.
 
 `get<InputSpec>()` is a required read. Missing input produces
 `MissingInput`. `probeInput<InputSpec>()` records explicit `Present` or
@@ -131,9 +120,9 @@ A prior semantic memo is green when either:
 
 1. the durability fast path proves that no input at or above its minimum
    durability changed after `verifiedAt`; or
-2. every recorded dependency validates, every required dependency has
-   `changedAt <= verifiedAt`, and every probed input still has the same
-   presence alternative.
+2. every required dependency still has the recorded `changedAt` and any
+   recorded capability fingerprint still matches. A probed input must also
+   retain its recorded presence alternative.
 
 If the memo is green, the runtime reuses its value and dependency groups at the
 new snapshot revision. If validation fails, the provider and verifier run
@@ -163,87 +152,62 @@ sequenceDiagram
     end
 ```
 
-### Revision-local capabilities
+### Retained capabilities
 
-A capability descriptor supplies:
+A capability descriptor provides an immutable candidate, a structural
+verifier, and a closed list of source or key rejection types. The evaluator
+retains the verified object, its original arena, and the capability leases
+needed to interpret it. A demand lease reports the requested revision and
+exposes the originating arena revision separately.
 
-- a capability type;
-- a provider and independent verifier;
-- a descriptor-owned candidate witness codec; and
-- a closed `FailureAlternatives` list with one canonical contract for each
-  reachable source or key rejection.
+A green result reuses the same process-local publication. A recomputed
+capability has a new publication fingerprint for its query key. The
+fingerprint is a generation stamp, so dependency validation can stop without
+reconstructing or encoding an object. Capability rejections retain an
+immutable typed payload under the same dependency validation rules. Runtime
+failures remain transient.
 
-The evaluator publishes one retained capability memo only after provider and
-verifier agreement. A `QueryCapabilityLease` retains the capability memo,
-snapshot arena, semantic-context resources, stable witness, and transitive
-capability dependencies. Capability memos are revision-local and are never
-backdated into another revision.
+The batch compiler and IDE both demand `ParseSourceQuery`. A successful parse
+shares the immutable AST and original source buffer. The verifier checks
+source identity, content, options, AST schema, and diagnostic ownership. A
+syntax rejection retains its diagnostic facts and the byte provenance created
+by that parse. Session and IDE materializers read those retained ranges.
 
-Capability demands return exactly one of the descriptor's reachable published,
-source-rejected, key-rejected, or runtime-rejected alternatives. Source and key
-rejections are independently decoded and verified. Runtime failures are not
-semantic values and are not reusable rejection payloads.
+The driver owns module graph orchestration. Binder owns skeleton, owner-body,
+and verified bound-module materialization under `compiler/binder/query`.
+Checker owns the bound-module projection under `compiler/checker`.
 
-`CompilerSession` demands capabilities from both admission classes. The
-any-snapshot parse entry (`ParseSourceQuery`) is a production root for the
-compiler and the IDE facade. Its successful capability shares the immutable
-AST and its original source buffer. The descriptor constructs the canonical
-witness once and verifies source identity, content, options, AST schema, and
-diagnostic ownership before publication. The source snapshot supplies the
-content digest. Source rejections carry canonical syntax diagnostics, and
-materialization reconstructs their source provenance on demand.
+### Complete-context admission
 
-The final-sealed family is the production root
-for binding and checking: provenance queries
-(`RevisionLocalDefinitionSitesQuery`, `RevisionLocalImplementationSitesQuery`,
-`ModuleBodyProvenanceQuery`, `NamedItemProvenanceQuery`,
-`OwnerBodyProvenanceQuery`, `ModuleDependencyProvenance`), module graph
-materialization (`MaterializeModuleGraph`, `MaterializeModuleSkeleton`,
-`MaterializeOwnerBody`, `VerifyBoundModule`). Core library modules are
-standard ZOM packages and go through the same module graph materialization
-path as user code; the compiler discovers `Copy` and `Linear` by name in
-the checked `core::marker` module during two-phase checking. Fourteen
-capability rows in total require `FinalSealedSnapshot`; the remaining
-capabilities admit any snapshot.
+`sealInputs()` verifies the exact complete-context authority in a captured
+snapshot and attaches the resulting admission to that snapshot state. It
+performs query evaluation outside the database input lock.
+`admitFinalSnapshot()` verifies the database, revision, roots, and proof
+before returning a `SealedQuerySnapshot`. Nested demands inherit the typed
+admission.
 
-### Final sealing and admission
-
-The runtime supports one complete-context input row selected by the generated
-inventory. `sealInputs()`:
-
-1. retains the exact current snapshot and descriptor row;
-2. demands the complete-context input outside the database data lock;
-3. calls the input's independent final-authority verifier; and
-4. publishes one immutable final-seal admission only if database, revision,
-   key, descriptor, and witness coordinates still match.
-
-Sealing does not create a revision. It is irreversible. After publication,
-input transactions are rejected. `admitFinalSnapshot()` checks the seal
-against an unadmitted current snapshot and returns a move-only
-`SealedQuerySnapshot`.
-
-A descriptor marked `FinalSealedSnapshot` fails before provider execution
-unless its demand inherits the exact admission. Nested capability demands
-retain that admission. The runtime implementation and race ordering are
-covered by native tests.
-
-Production `CompilerSession` performs the seal on every successful bind path
-(`sealFinalSnapshot` in `compiler-session.cc`), and checking then demands the
-sealed module graph, provenance, bound module, owner body, and core role seed
-capabilities from the admitted snapshot. The IDE edit-reuse loop intentionally
-remains an unsealed any-snapshot consumer; sealing is the batch compilation
-root, not a database lifecycle requirement. The three-phase seal ceremony is
-the subject of the open DRAFT RFC 0051 re-review.
+Each revision may be admitted independently while input transactions continue.
+An older admitted handle keeps its original inputs and authority after a
+commit. `CompilerSession` verifies its batch context in the frontend
+coordinator. The IDE can continue publishing source edits through the same
+input transaction and snapshot types.
 
 ### Concurrency, cancellation, and ordering
 
+Exact memo hits acquire shared access and increment the revision's atomic
+reuse counter. Versioned memo records share immutable payloads and dependency
+groups. Telemetry is collected and sorted on request.
+
 Equal key-and-revision demands join one flight. The requester that owns the
-flight evaluates the provider; joiners wait for the same result. A cancelled
-requester does not cancel a shared flight owned by another request.
+flight evaluates the provider. Joiners wait for completion or cancellation
+notifications. A requester can cancel its own wait. The shared evaluation is cancelled
+when every interested requester cancels.
 
 Providers may create an explicit parallel dependency group. Results preserve
 caller key order, while recorded dependencies use canonical query-key order.
-Nested parallel groups fail closed to avoid bounded-pool starvation. Direct
+The caller may claim pending tasks in its own group if worker threads are
+occupied. A group entered on a pool worker evaluates its required synchronous
+queries and rejects nested parallel groups. Direct
 cycles and cross-worker wait cycles publish no memo. Cancellation before
 publication also publishes no value, capability, or dependencies.
 
@@ -288,8 +252,8 @@ allocation failures.
 Canonical descriptor codecs must reject malformed and trailing bytes. The
 inventory generator rejects non-contiguous ordinals, duplicate identities,
 invalid domains, illegal policy combinations, and any second complete-context
-authority. Capability rejection envelopes are descriptor-domain bound and
-publish no partial capability.
+authority. Capability rejection envelopes carry the generated descriptor ordinal and
+a verified, typed payload.
 
 The query engine is in-process and memory-resident. It has no persisted cache,
 network input, cross-process identity, or stable external wire format.
@@ -305,7 +269,10 @@ Descriptor-specific canonical formats own their byte and element limits.
 - `events()` for execution, reuse, recomputation, cancellation, cycles,
   verifier rejection, joined flights, and eviction;
 - `keyFingerprint<Descriptor>(key)` for canonical identity checks; and
-- `hasRetainedValue()` and `evictValue()` for allowed semantic memo tests.
+- `hasRetainedValue()` for the presence of a retained current or earlier
+  publication. Use `metadata()` or perform a demand to determine validity at
+  the requested revision.
+- `evictValue()` for an evictable semantic memo.
 
 The primary native commands are:
 
@@ -328,7 +295,7 @@ To add or change a query:
 2. Define the descriptor with literal metadata and exact key codecs.
 3. For a semantic query, add canonical value codecs, a provider, and an
    independent verifier.
-4. For a capability query, add the capability type, candidate witness codec,
+4. For a capability query, add the capability type, structural verifier,
    closed failure list, and independent failure contracts.
 5. Register the descriptor from its owning subsystem before the database
    publishes a snapshot.
@@ -367,14 +334,9 @@ descriptor beside its replacement.
   has no descriptor rows and there is no disk cache code.
 - Query telemetry is available through in-process snapshot inspection; there
   is no user-facing query graph dump.
-- Final sealing is a batch compilation root; alternative session shapes for
-  IDE consumption use the unsealed path and do not seal. The ceremony's
-  proportionality is under open re-review (DRAFT RFC 0051).
-
-## Maintenance Triggers
-
-Update this page in the same logical change when:
-
+- The batch frontend admits a complete compilation context. IDE source
+  queries use ordinary snapshots. Checker and IR stages still run under
+  the session coordinators.
 - a descriptor kind, inventory row, policy, or registration rule changes;
 - input transaction, revision, durability, or presence semantics change;
 - memo validation, equality, backdating, eviction, or dependency grouping

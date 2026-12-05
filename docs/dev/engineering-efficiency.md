@@ -69,6 +69,12 @@ slice into its own independent full closeout.
    the fail-closed control. Mis-attribution costs a rebuild cycle and, worse,
    puts a pre-existing gap in the delivery report as new work.
 
+7. **Link representative consumers of a split static archive.** Enumerate
+   which targets call the moved constructors and builder methods. Build
+   the smallest executable that exercises each side of the cut, including
+   native test fixtures that used to inherit the archive. Use those links
+   before the full build to catch stale dependency edges.
+
 ---
 
 ## 3. Code-change efficiency and safety rules
@@ -449,3 +455,18 @@ capability rejection sites before deletion and add the corresponding accepting
 and rejecting fixtures to the focused sweep. Exercise each matched production
 entry point before the full corpus comparison. Use the complete corpus once the
 focused cases match the baseline.
+
+
+### 2026-12 - Isolating immutable package requests
+
+The module graph and Checker now link the immutable package request archive.
+The first integration links found two classes of stale transitive dependency.
+The module discovery test builds source trees through the full package archive.
+The IDE and binding fixtures construct verified package requests through the
+immutable request archive. The request constructor belongs with the immutable
+records. The source-tree builder stays with package construction, and its
+native test links that archive explicitly.
+
+The focused gate for this split includes the module discovery, binding query
+adapter, and semantic snapshot facade test executables. Their actual links
+exercise the production target edges and the fixture's explicit dependency.

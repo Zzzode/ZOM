@@ -38,7 +38,20 @@ DRIVER_OWNER_BODY_QUERY = COMPILER_ROOT / "driver/query/binding/owner-body-query
 DRIVER_MODULE_RESOLUTION_QUERY = COMPILER_ROOT / "driver/query/module-graph/incremental-module-resolution-query.cc"
 DRIVER_MODULE_GRAPH_INPUT = COMPILER_ROOT / "driver/query/module-graph/module-graph-query-input.cc"
 DRIVER_MODULE_GRAPH_QUERY = COMPILER_ROOT / "driver/query/module-graph/module-graph-query.cc"
-BINDER_GRAPH_BRIDGE = DRIVER_MATERIALIZED_MODULE_GRAPH
+DRIVER_WORKSPACE = DRIVER_SESSION.with_name("package-workspace.cc")
+DRIVER_FRONTEND = DRIVER_SESSION.with_name("frontend-pipeline.cc")
+DRIVER_BACKEND = DRIVER_SESSION.with_name("backend-pipeline.cc")
+DRIVER_SESSION_IMPL = DRIVER_SESSION.with_name("session-impl.h")
+SESSION_SOURCES = (
+    DRIVER_SESSION, DRIVER_WORKSPACE, DRIVER_FRONTEND, DRIVER_BACKEND, DRIVER_SESSION_IMPL
+)
+IDE_SNAPSHOT = COMPILER_ROOT / "ide/snapshot/semantic-snapshot-facade.cc"
+BINDER_MATERIALIZERS = {
+    COMPILER_ROOT / "binder/query/materialized-module-skeleton-query.cc": "MaterializeModuleSkeleton",
+    COMPILER_ROOT / "binder/query/materialized-owner-body-query.cc": "MaterializeOwnerBody",
+    COMPILER_ROOT / "binder/query/verified-bound-module-query.cc": "VerifyBoundModule",
+}
+CHECKER_BOUND_VIEW = COMPILER_ROOT / "checker/checker-bound-module-view.cc"
 DRIVER_PACKAGE_GRAPH_INPUT = COMPILER_ROOT / "driver/query/binding/incremental-package-graph-query-input.cc"
 IDENTITY_SOURCE_QUERY_INPUT = COMPILER_ROOT / "identity/source/source-query-input.cc"
 PARSER_PARSE_SOURCE_QUERY = COMPILER_ROOT / "parser/query/parse-source-query.cc"
@@ -326,7 +339,7 @@ def check_input_probe_contract(files: dict[Path, str], errors: list[str]) -> Non
         (
             query_source,
             QUERY_DATABASE_SOURCE,
-            "kind.descriptor.durability",
+            "descriptor.descriptor.durability",
             "absent probe durability",
         ),
         (
@@ -348,7 +361,7 @@ def check_input_probe_contract(files: dict[Path, str], errors: list[str]) -> Non
         errors.append(f"{QUERY_DATABASE_HEADER}: parallel optional input probing is forbidden")
 
 
-def check_final_seal_contract(files: dict[Path, str], errors: list[str]) -> None:
+def check_revision_contract(files: dict[Path, str], errors: list[str]) -> None:
     header = files.get(QUERY_DATABASE_HEADER, "")
     source = files.get(QUERY_DATABASE_SOURCE, "")
     database_test = files.get(QUERY_DATABASE_TEST, "")
@@ -358,7 +371,7 @@ def check_final_seal_contract(files: dict[Path, str], errors: list[str]) -> None
             QUERY_DATABASE_HEADER,
             header,
             "FinalSealResult<typename CompleteContextInput::Key, FinalWitness> sealInputs",
-            "typed final-seal transaction",
+            "typed per-snapshot admission",
         ),
         (
             QUERY_DATABASE_HEADER,
@@ -369,8 +382,8 @@ def check_final_seal_contract(files: dict[Path, str], errors: list[str]) -> None
         (
             QUERY_DATABASE_SOURCE,
             source,
-            "InputTransactionFailure::InputMutationAfterFinalSeal",
-            "irreversible post-seal input barrier",
+            "GreenReused",
+            "incremental memo reuse",
         ),
         (
             QUERY_DATABASE_SOURCE,
@@ -387,14 +400,14 @@ def check_final_seal_contract(files: dict[Path, str], errors: list[str]) -> None
         (
             QUERY_DATABASE_TEST,
             database_test,
-            "FinalSealIsOneShotRevisionNeutralAndIrreversible",
-            "one-shot final-seal regression",
+            "SnapshotAdmissionSurvivesLaterRevisions",
+            "snapshot admission survives revisions regression",
         ),
         (
             QUERY_DATABASE_TEST,
             database_test,
-            "FinalSealRaceReturnsStaleSnapshotAfterWinningCommit",
-            "final-seal precedence regression",
+            "CapturedRevisionCanBeAdmittedDuringConcurrentCommit",
+            "snapshot admission and concurrent commit regression",
         ),
         (
             QUERY_CAPABILITY_TEST,
@@ -450,7 +463,7 @@ def check_active_definition_authority(files: dict[Path, str], errors: list[str])
     authority = files.get(DRIVER_AUTHORITY_QUERY, "")
     session = files.get(DRIVER_AUTHORITY_SESSION, "")
     named_item = files.get(DRIVER_NAMED_ITEM_QUERY, "")
-    compiler_session = files.get(DRIVER_SESSION, "")
+    compiler_session = "\n".join(files.get(path, "") for path in SESSION_SOURCES)
     test = files.get(DRIVER_AUTHORITY_SESSION_TEST, "")
     for text, path, marker, description in (
         (
@@ -577,8 +590,8 @@ def check_active_definition_authority(files: dict[Path, str], errors: list[str])
         (
             compiler_session,
             DRIVER_SESSION,
-            "finalSealedSnapshot",
-            "sealed snapshot publication",
+            "verifyCompilationSnapshot(",
+            "captured snapshot admission",
         ),
         (
             test,
@@ -916,11 +929,10 @@ def check_nested_parallel_demands(files: dict[Path, str], errors: list[str]) -> 
 
 
 def check_production_topology_integration(files: dict[Path, str], errors: list[str]) -> None:
-    session = files.get(DRIVER_SESSION, "")
+    session = "\n".join(files.get(path, "") for path in SESSION_SOURCES)
     adapter = files.get(DRIVER_TOPOLOGY_ADAPTER, "")
     graph_input = files.get(DRIVER_MODULE_GRAPH_INPUT, "")
     graph_query = files.get(DRIVER_MODULE_GRAPH_QUERY, "")
-    graph_bridge = files.get(BINDER_GRAPH_BRIDGE, "")
     resolution_query = files.get(DRIVER_MODULE_RESOLUTION_QUERY, "")
     source_query = files.get(IDENTITY_SOURCE_QUERY_INPUT, "")
     parse_query = files.get(PARSER_PARSE_SOURCE_QUERY, "")
@@ -967,7 +979,7 @@ def check_production_topology_integration(files: dict[Path, str], errors: list[s
         ),
         (
             "getCapability<module_graph_query::MaterializeModuleGraph>",
-            "sealed graph materialization",
+            "admitted graph materialization",
         ),
         ("checkerFactIndexByModule", "checker module index"),
     ):
@@ -1016,24 +1028,26 @@ def check_production_topology_integration(files: dict[Path, str], errors: list[s
         if marker not in graph_query:
             errors.append(f"{DRIVER_MODULE_GRAPH_QUERY}: missing {description}: {marker}")
 
-    for marker, description in (
-        ("acquireVerifierContext(", "independent final root reconstruction"),
-        ("acquireVerifierModules(", "independent final module demand"),
-        ("VerifierSourceContent", "independent final source reconstruction"),
-        ("stableEdgesMatchGraph(", "independent final edge projection"),
-        ("computeVerifierGraphRevision(", "independent final revision reconstruction"),
-        (
-            "identity::source_query::StableSourceQueryKey::fromVerified(",
-            "independent final source-key demand",
-        ),
-        (
-            "context.getCapability<parser::ParseSourceQuery>",
-            "independent final parser capability demand",
-        ),
-        ("rootsMatchMaterializedEntries(", "independent final root membership proof"),
+    for path, descriptor in BINDER_MATERIALIZERS.items():
+        for phase in ("provide", "verify"):
+            marker = f"{descriptor}::{phase}("
+            if marker not in files.get(path, ""):
+                errors.append(f"{path}: missing Binder-owned materializer {marker}")
+            if marker in files.get(DRIVER_MATERIALIZED_MODULE_GRAPH, ""):
+                errors.append(f"{DRIVER_MATERIALIZED_MODULE_GRAPH}: misplaced Binder materializer {marker}")
+    if "CheckerBoundModuleView::from(" not in files.get(CHECKER_BOUND_VIEW, ""):
+        errors.append(f"{CHECKER_BOUND_VIEW}: missing Checker-owned bound module view")
+    for path, forbidden in (
+        (QUERY_DATABASE_SOURCE, "FinalSealPhaseTwoGate"),
+        (QUERY_DATABASE_SOURCE, "InputMutationAfterFinalSeal"),
+        (QUERY_DATABASE_HEADER, "StableWitnessBytes"),
+        (DRIVER_MATERIALIZED_MODULE_GRAPH, "acquireVerifierContext("),
+        (DRIVER_MATERIALIZED_MODULE_GRAPH, "VerifierSourceContent"),
+        (PARSER_PARSE_SOURCE_QUERY, "reconstructParseRejection("),
+        (IDE_SNAPSHOT, "reconstructParseRejection("),
     ):
-        if marker not in graph_bridge:
-            errors.append(f"{BINDER_GRAPH_BRIDGE}: missing {description}: {marker}")
+        if forbidden in files.get(path, ""):
+            errors.append(f"{path}: retired query mechanism {forbidden}")
 
     for marker, description in (
         ("stageModuleResolutionQueryInputs(", "resolver input staging"),
@@ -1068,7 +1082,7 @@ def check_production_topology_integration(files: dict[Path, str], errors: list[s
     ):
         if marker not in parse_query:
             errors.append(f"{PARSER_PARSE_SOURCE_QUERY}: missing {description}: {marker}")
-    if "zc::Maybe<zc::Array<uint8_t>> ParseSourceQuery::verify" not in parse_verifier:
+    if "bool ParseSourceQuery::verify" not in parse_verifier:
         errors.append(f"{PARSER_PARSE_SOURCE_QUERY_VERIFIER}: missing independent parser verifier")
 
     for text, path, markers in (
@@ -1155,7 +1169,7 @@ def check_files(files: dict[Path, str]) -> list[str]:
     check_routing(files, errors)
     check_query_leaf(files, errors)
     check_input_probe_contract(files, errors)
-    check_final_seal_contract(files, errors)
+    check_revision_contract(files, errors)
     check_provider_registration(files, errors)
     check_active_definition_authority(files, errors)
     check_active_identity_materialization(files, errors)
@@ -1223,18 +1237,26 @@ def self_test() -> list[str]:
         "REMOVED_FINAL_SEAL_TRANSACTION",
         1,
     )
-    expect_failure(mutation, "typed final-seal transaction", failures)
+    expect_failure(mutation, "typed per-snapshot admission", failures)
+
+    mutation = dict(base)
+    mutation[QUERY_DATABASE_SOURCE] += "\nstruct FinalSealPhaseTwoGateState {};\n"
+    expect_failure(mutation, "retired query mechanism FinalSealPhaseTwoGate", failures)
+
+    mutation = dict(base)
+    mutation[IDE_SNAPSHOT] += "\nvoid reconstructParseRejection();\n"
+    expect_failure(mutation, "retired query mechanism reconstructParseRejection", failures)
 
     for path, marker, description in (
         (
-            DRIVER_SESSION,
+            DRIVER_WORKSPACE,
             "graph_query::VerifiedModuleGraphInputTransaction::prepare(",
             "atomic graph input transaction",
         ),
         (
-            DRIVER_SESSION,
+            DRIVER_FRONTEND,
             "getCapability<module_graph_query::MaterializeModuleGraph>",
-            "sealed graph materialization",
+            "admitted graph materialization",
         ),
         (
             DRIVER_MODULE_GRAPH_INPUT,
@@ -1317,33 +1339,8 @@ def self_test() -> list[str]:
             "tracked active-identity materialization",
         ),
         (
-            BINDER_GRAPH_BRIDGE,
-            "acquireVerifierContext(",
-            "independent final root reconstruction",
-        ),
-        (
-            BINDER_GRAPH_BRIDGE,
-            "VerifierSourceContent",
-            "independent final source reconstruction",
-        ),
-        (
-            BINDER_GRAPH_BRIDGE,
-            "context.getCapability<parser::ParseSourceQuery>",
-            "independent final parser capability demand",
-        ),
-        (
-            BINDER_GRAPH_BRIDGE,
-            "stableEdgesMatchGraph(",
-            "independent final edge projection",
-        ),
-        (
-            BINDER_GRAPH_BRIDGE,
-            "computeVerifierGraphRevision(",
-            "independent final revision reconstruction",
-        ),
-        (
             PARSER_PARSE_SOURCE_QUERY_VERIFIER,
-            "zc::Maybe<zc::Array<uint8_t>> ParseSourceQuery::verify",
+            "bool ParseSourceQuery::verify",
             "independent parser verifier",
         ),
         (
