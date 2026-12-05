@@ -14,6 +14,7 @@
 
 #include "compiler/ast/tree.h"
 
+#include "compiler/ast/generated/node-traverse.h"
 #include "zc/core/arena.h"
 #include "zc/core/debug.h"
 #include "zc/core/map.h"
@@ -54,6 +55,12 @@ size_t indexOf(FloatId id) {
 struct Tree::Impl {
   zc::Arena stringArena;
   zc::Vector<Node> nodes;
+  zc::Vector<NodeId> parents;
+  zc::Vector<NodeId> unsafeBlocks;
+  zc::Vector<uint32_t> preorders;
+  zc::Vector<NodeId> lastParents;
+  zc::Vector<uint32_t> lastPreorders;
+  zc::Vector<uint8_t> matchArmPatterns;
   zc::Vector<NodeId> listStorage;
   zc::Vector<IdentId> identListStorage;
   zc::Vector<zc::StringPtr> strings;
@@ -112,6 +119,34 @@ bool Tree::contains(FloatId id) const {
 const Node& Tree::node(NodeId id) const {
   ZC_IREQUIRE(contains(id), "AST node id is outside this tree");
   return impl->nodes[indexOf(id)];
+}
+
+NodeId Tree::parentOf(NodeId id) const {
+  return contains(id) ? impl->parents[indexOf(id)] : NodeId();
+}
+
+NodeId Tree::lastParentOf(NodeId id) const {
+  if (!contains(id)) { return NodeId(); }
+  return impl->lastParents.empty() ? parentOf(id) : impl->lastParents[indexOf(id)];
+}
+
+NodeId Tree::enclosingUnsafeBlock(NodeId id) const {
+  return contains(id) ? impl->unsafeBlocks[indexOf(id)] : NodeId();
+}
+
+zc::Maybe<uint32_t> Tree::schemaPreorder(NodeId id) const {
+  if (!contains(id) || (id != root() && !parentOf(id))) { return zc::none; }
+  return impl->preorders[indexOf(id)];
+}
+
+zc::Maybe<uint32_t> Tree::lastSchemaPreorder(NodeId id) const {
+  if (impl->lastPreorders.empty()) { return schemaPreorder(id); }
+  if (!contains(id) || (id != root() && !parentOf(id))) { return zc::none; }
+  return impl->lastPreorders[indexOf(id)];
+}
+
+bool Tree::isMatchArmPattern(NodeId id) const {
+  return contains(id) && impl->matchArmPatterns[indexOf(id)] != 0;
 }
 
 zc::ArrayPtr<const Node> Tree::nodes() const { return impl->nodes.asPtr(); }
@@ -255,7 +290,121 @@ FloatId TreeBuilder::internFloat(zc::StringPtr value) { return tree.appendFloat(
 
 void TreeBuilder::setRoot(NodeId id) { tree.setRoot(id); }
 
-Tree TreeBuilder::finish() { return zc::mv(tree); }
+void Tree::indexReachableNodes() {
+  impl->parents.resize(nodeCount());
+  impl->unsafeBlocks.resize(nodeCount());
+  impl->preorders.resize(nodeCount());
+  impl->matchArmPatterns.resize(nodeCount());
+  for (auto& mark : impl->matchArmPatterns) { mark = 0; }
+  const auto rootNode = root();
+  if (!contains(rootNode)) { return; }
+
+  struct PendingNode {
+    NodeId id;
+    NodeId parent;
+  };
+  zc::Vector<PendingNode> pending;
+  zc::Vector<uint32_t> subtreeSizes;
+  subtreeSizes.resize(nodeCount());
+  for (auto& count : subtreeSizes) { count = 0; }
+  zc::Vector<NodeId> postorder;
+  bool sharedSubtree = false;
+  bool cycle = false;
+  uint32_t nextPreorder = 0;
+  auto markPattern = [&](NodeId pattern) {
+    if (contains(pattern)) { impl->matchArmPatterns[indexOf(pattern)] = 1; }
+  };
+  const auto indexChildren = [&](NodeId id) {
+    impl->preorders[indexOf(id)] = nextPreorder++;
+    pending.add(PendingNode{id, {}});
+    const auto& syntax = node(id);
+    switch (syntax.kind) {
+      case SyntaxKind::MatchArmStmt:
+        markPattern(NodeId(syntax.payload.words[kMatchArmStmtPatternWord]));
+        break;
+      case SyntaxKind::MatchArmExpr:
+        markPattern(NodeId(syntax.payload.words[kMatchArmExprPatternWord]));
+        break;
+      case SyntaxKind::EnumPattern: {
+        const NodeList args{syntax.payload.words[kEnumPatternArgsFirstWord],
+                            syntax.payload.words[kEnumPatternArgsSizeWord]};
+        if (contains(args)) {
+          for (auto arg : list(args)) { markPattern(arg); }
+        }
+        break;
+      }
+      default:
+        break;
+    }
+    const auto firstChild = pending.size();
+    visitChildNodeIds(*this, syntax, [&](NodeId child) { pending.add(PendingNode{child, id}); });
+    // The stack visits the earliest source child first, including when traversing
+    // a syntax graph with more than one edge to a recovered node.
+    const auto childCount = pending.size() - firstChild;
+    for (size_t offset = 0; offset < childCount / 2; ++offset) {
+      auto& left = pending[firstChild + offset];
+      auto& right = pending[pending.size() - offset - 1];
+      const auto child = left;
+      left = right;
+      right = child;
+    }
+  };
+
+  if (node(rootNode).kind == SyntaxKind::UnsafeBlockExpr) {
+    impl->unsafeBlocks[indexOf(rootNode)] = rootNode;
+  }
+  indexChildren(rootNode);
+  while (!pending.empty()) {
+    const auto child = pending.back();
+    pending.removeLast();
+    const auto index = indexOf(child.id);
+    if (!child.parent) {
+      subtreeSizes[index] = nextPreorder - impl->preorders[index];
+      postorder.add(child.id);
+      continue;
+    }
+    if (child.id == rootNode || impl->parents[index]) {
+      // A shared subtree contributes all its visits to later preorder positions.
+      sharedSubtree = true;
+      cycle |= subtreeSizes[index] == 0;
+      nextPreorder += subtreeSizes[index];
+      continue;
+    }
+    impl->parents[index] = child.parent;
+    impl->unsafeBlocks[index] = node(child.id).kind == SyntaxKind::UnsafeBlockExpr
+                                    ? child.id
+                                    : impl->unsafeBlocks[indexOf(child.parent)];
+    indexChildren(child.id);
+  }
+
+  if (!sharedSubtree || cycle) { return; }
+  // Each parent's last occurrence determines the final candidate for each
+  // child edge. Process parents before children in reverse finish order.
+  impl->lastParents.resize(nodeCount());
+  impl->lastPreorders.resize(nodeCount());
+  for (const auto id : postorder) {
+    impl->lastParents[indexOf(id)] = impl->parents[indexOf(id)];
+    impl->lastPreorders[indexOf(id)] = impl->preorders[indexOf(id)];
+  }
+  while (!postorder.empty()) {
+    const auto parent = postorder.back();
+    postorder.removeLast();
+    uint32_t nextChild = impl->lastPreorders[indexOf(parent)] + 1;
+    visitChildNodeIds(*this, node(parent), [&](NodeId child) {
+      const auto index = indexOf(child);
+      if (nextChild >= impl->lastPreorders[index]) {
+        impl->lastPreorders[index] = nextChild;
+        impl->lastParents[index] = parent;
+      }
+      nextChild += subtreeSizes[index];
+    });
+  }
+}
+
+Tree TreeBuilder::finish() {
+  tree.indexReachableNodes();
+  return zc::mv(tree);
+}
 
 }  // namespace ast
 }  // namespace compiler
