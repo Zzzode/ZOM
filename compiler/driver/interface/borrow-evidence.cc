@@ -5,6 +5,7 @@
 
 #include "compiler/driver/interface/borrow-evidence.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "zc/core/map.h"
 
@@ -20,16 +21,8 @@ bool lessBytes(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> rig
 }
 
 template <typename Value, typename Less>
-void insertionSort(zc::Vector<Value>& values, Less&& comparator) {
-  for (size_t index = 1; index < values.size(); ++index) {
-    auto current = zc::mv(values[index]);
-    size_t insertion = index;
-    while (insertion != 0 && comparator(current, values[insertion - 1])) {
-      values[insertion] = zc::mv(values[insertion - 1]);
-      --insertion;
-    }
-    values[insertion] = zc::mv(current);
-  }
+void sortCanonical(zc::Vector<Value>& values, Less&& comparator) {
+  basic::stableSort(values.asPtr(), comparator);
 }
 
 BorrowEvidenceInvariantRejected reject(ir::IrFailureKind kind, uint32_t ordinal, uint32_t field) {
@@ -158,7 +151,7 @@ ExpectedInventoryResult deriveExpectedInventory(const BorrowEvidenceBuildInput& 
       ZC_IF_SOME(record, encoded) { expected.local.add(zc::mv(record)); }
     }
   }
-  insertionSort(expected.local, [](const EncodedSummary& left, const EncodedSummary& right) {
+  sortCanonical(expected.local, [](const EncodedSummary& left, const EncodedSummary& right) {
     return lessBytes(left.expandedKey.asPtr(), right.expandedKey.asPtr());
   });
 
@@ -237,7 +230,7 @@ ExpectedInventoryResult deriveExpectedInventory(const BorrowEvidenceBuildInput& 
       }
     }
   }
-  insertionSort(expected.imported,
+  sortCanonical(expected.imported,
                 [](const EncodedImportedSurface& left, const EncodedImportedSurface& right) {
                   return lessBytes(left.expandedKey.asPtr(), right.expandedKey.asPtr());
                 });
@@ -661,13 +654,9 @@ BorrowEvidenceLookupResult BorrowEvidenceRepositoryCapability::lookup(
   if (!lease.evidenceKey.module.belongsTo(state->context)) {
     return BorrowEvidenceLookupResult(ir::IrFailureKind::InputRevisionMismatch);
   }
-  for (const auto index : state->sortedIndices) {
-    const auto& entry = state->entries[index];
-    if (entry.evidence.module() == lease.evidenceKey.module &&
-        entry.evidence.revision().digest() == lease.evidenceKey.revision.digest()) {
-      return BorrowEvidenceLookupResult(entry.evidence);
-    }
-  }
+  const detail::BorrowEvidenceRepositoryState::EvidenceIndexKey key{
+      lease.evidenceKey.module, lease.evidenceKey.revision.digest()};
+  ZC_IF_SOME(evidence, state->entries.find(key)) { return BorrowEvidenceLookupResult(evidence); }
   return BorrowEvidenceLookupResult(ir::IrFailureKind::InputRevisionMismatch);
 }
 
@@ -702,42 +691,17 @@ BorrowEvidenceAdoptionResult BorrowEvidenceRepository::adopt(
       !evidence.module().belongsTo(state->context)) {
     return BorrowEvidenceRepositoryRejected{ir::IrFailureKind::InputRevisionMismatch};
   }
-  auto module = identities.module(evidence.module());
-  if (module == zc::none) {
+  if (identities.module(evidence.module()) == zc::none) {
     return BorrowEvidenceRepositoryRejected{ir::IrFailureKind::InvalidFact};
   }
-  for (const auto& entry : state->entries) {
-    if (entry.evidence.module() == evidence.module() &&
-        entry.evidence.revision().digest() == evidence.revision().digest()) {
-      return BorrowEvidenceRepositoryRejected{ir::IrFailureKind::AdditionalFact};
-    }
-  }
-  if (state->entries.size() == state->expectedEntryCount) {
+  BorrowEvidenceKey leaseKey{evidence.module(), evidence.revision()};
+  const detail::BorrowEvidenceRepositoryState::EvidenceIndexKey indexKey{
+      leaseKey.module, leaseKey.revision.digest()};
+  if (state->entries.size() == state->expectedEntryCount ||
+      state->entries.find(indexKey) != zc::none) {
     return BorrowEvidenceRepositoryRejected{ir::IrFailureKind::AdditionalFact};
   }
-  zc::Array<uint8_t> expanded;
-  ZC_IF_SOME(value, module) { expanded = value.key().encode(); }
-  BorrowEvidenceKey leaseKey{evidence.module(), evidence.revision()};
-  const auto entryIndex = static_cast<uint32_t>(state->entries.size());
-  state->entries.add(
-      detail::BorrowEvidenceRepositoryState::Entry{zc::mv(expanded), zc::mv(evidence)});
-  const auto& entry = state->entries[entryIndex];
-  size_t insertion = 0;
-  while (insertion < state->sortedIndices.size()) {
-    const auto& existing = state->entries[state->sortedIndices[insertion]];
-    if (lessBytes(entry.expandedModuleKey.asPtr(), existing.expandedModuleKey.asPtr()) ||
-        (entry.expandedModuleKey.asPtr() == existing.expandedModuleKey.asPtr() &&
-         lessBytes(entry.evidence.revision().digest().bytes(),
-                   existing.evidence.revision().digest().bytes()))) {
-      break;
-    }
-    ++insertion;
-  }
-  state->sortedIndices.add(entryIndex);
-  for (size_t index = state->sortedIndices.size() - 1; index > insertion; --index) {
-    state->sortedIndices[index] = state->sortedIndices[index - 1];
-  }
-  state->sortedIndices[insertion] = entryIndex;
+  state->entries.insert(indexKey, zc::mv(evidence));
   return VerifiedBorrowEvidenceLease(state->context, state->repository, leaseKey);
 }
 
@@ -748,13 +712,10 @@ BorrowEvidenceRepositoryCapability BorrowEvidenceRepository::capability() const 
 zc::Maybe<VerifiedBorrowEvidenceLease> BorrowEvidenceRepository::lease(
     identity::ModuleId module, const BorrowEvidenceRevision& revision) const noexcept {
   if (!module.belongsTo(state->context)) return zc::none;
-  for (const auto index : state->sortedIndices) {
-    const auto& entry = state->entries[index];
-    if (entry.evidence.module() == module &&
-        entry.evidence.revision().digest() == revision.digest()) {
-      return VerifiedBorrowEvidenceLease(state->context, state->repository,
-                                         BorrowEvidenceKey{module, revision});
-    }
+  const detail::BorrowEvidenceRepositoryState::EvidenceIndexKey key{module, revision.digest()};
+  if (state->entries.find(key) != zc::none) {
+    return VerifiedBorrowEvidenceLease(state->context, state->repository,
+                                       BorrowEvidenceKey{module, revision});
   }
   return zc::none;
 }

@@ -14,6 +14,7 @@
 
 #include "compiler/driver/package/source-inventory.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 
 namespace zomlang::compiler::driver::package {
@@ -33,16 +34,9 @@ PackageSourceInventory::PackageSourceInventory(
 
 zc::Maybe<PackageSourceInventory> PackageSourceInventory::from(
     zc::Vector<identity::CanonicalRelativePath>&& regularFiles) {
-  for (size_t index = 1; index < regularFiles.size(); ++index) {
-    auto current = zc::mv(regularFiles[index]);
-    size_t insertion = index;
-    while (insertion > 0 &&
-           encodePath(current).asPtr() < encodePath(regularFiles[insertion - 1]).asPtr()) {
-      regularFiles[insertion] = zc::mv(regularFiles[insertion - 1]);
-      --insertion;
-    }
-    regularFiles[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      regularFiles, [](const auto& value) { return encodePath(value); },
+      [](const auto& left, const auto& right) { return left.asPtr() < right.asPtr(); });
   for (size_t index = 1; index < regularFiles.size(); ++index) {
     if (encodePath(regularFiles[index - 1]).asPtr() == encodePath(regularFiles[index]).asPtr()) {
       return zc::none;

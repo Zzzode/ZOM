@@ -14,9 +14,10 @@
 
 #include "compiler/driver/package/build-script-runtime.h"
 
-#include "zc/core/encoding.h"
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
+#include "zc/core/encoding.h"
 
 namespace zomlang::compiler::driver::package {
 namespace {
@@ -30,16 +31,9 @@ zc::Array<uint8_t> encodePath(const identity::CanonicalRelativePath& path) {
 }
 
 void sortPaths(zc::Vector<identity::CanonicalRelativePath>& paths) {
-  for (size_t index = 1; index < paths.size(); ++index) {
-    auto current = zc::mv(paths[index]);
-    const auto currentBytes = encodePath(current);
-    size_t insertion = index;
-    while (insertion != 0 && currentBytes.asPtr() < encodePath(paths[insertion - 1]).asPtr()) {
-      paths[insertion] = zc::mv(paths[insertion - 1]);
-      --insertion;
-    }
-    paths[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      paths, [](const auto& value) { return encodePath(value); },
+      [](const auto& left, const auto& right) { return left.asPtr() < right.asPtr(); });
 }
 
 bool uniquePaths(zc::ArrayPtr<const identity::CanonicalRelativePath> paths) {
@@ -50,15 +44,8 @@ bool uniquePaths(zc::ArrayPtr<const identity::CanonicalRelativePath> paths) {
 }
 
 void sortEnvironment(zc::Vector<BuildScriptEnvironmentValue>& values) {
-  for (size_t index = 1; index < values.size(); ++index) {
-    auto current = zc::mv(values[index]);
-    size_t insertion = index;
-    while (insertion != 0 && current.name() < values[insertion - 1].name()) {
-      values[insertion] = zc::mv(values[insertion - 1]);
-      --insertion;
-    }
-    values[insertion] = zc::mv(current);
-  }
+  basic::stableSort(values.asPtr(),
+                    [](const auto& left, const auto& right) { return left.name() < right.name(); });
 }
 
 bool uniqueEnvironment(zc::ArrayPtr<const BuildScriptEnvironmentValue> values) {
@@ -89,16 +76,9 @@ zc::Array<uint8_t> copyBytes(zc::ArrayPtr<const uint8_t> input) {
 
 template <typename Value, typename Encode>
 bool sortUniqueEncoded(zc::Vector<Value>& values, Encode encode) {
-  for (size_t index = 1; index < values.size(); ++index) {
-    auto current = zc::mv(values[index]);
-    const auto currentBytes = encode(current);
-    size_t insertion = index;
-    while (insertion != 0 && currentBytes.asPtr() < encode(values[insertion - 1]).asPtr()) {
-      values[insertion] = zc::mv(values[insertion - 1]);
-      --insertion;
-    }
-    values[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      values, [&](const auto& value) { return encode(value); },
+      [](const auto& left, const auto& right) { return left.asPtr() < right.asPtr(); });
   for (size_t index = 1; index < values.size(); ++index) {
     if (encode(values[index - 1]).asPtr() == encode(values[index]).asPtr()) { return false; }
   }
@@ -278,10 +258,9 @@ void TrustedBuildRuntimeKey::encode(identity::CanonicalEncoder& encoder) const {
 
 BuildScriptExecutionKey::BuildScriptExecutionKey(
     identity::PreparatoryBuildScriptKey&& preparatory,
-    identity::ContextFingerprint&& preparatoryContext,
-    BuildScriptExecutableKey&& executable, TrustedBuildRuntimeKey&& trustedRuntime,
-    CanonicalBuildScriptManifest&& contract, identity::CrateKey&& rootCrate,
-    zc::Vector<identity::CrateKey>&& reachableHostCrates,
+    identity::ContextFingerprint&& preparatoryContext, BuildScriptExecutableKey&& executable,
+    TrustedBuildRuntimeKey&& trustedRuntime, CanonicalBuildScriptManifest&& contract,
+    identity::CrateKey&& rootCrate, zc::Vector<identity::CrateKey>&& reachableHostCrates,
     zc::Vector<identity::CrateDependencyEdgeKey>&& reachableHostEdges,
     zc::Vector<identity::BuildScriptDigestEntry>&& inputDigests,
     zc::Vector<identity::BuildScriptEnvironmentEntry>&& declaredEnvironment,
@@ -300,10 +279,9 @@ BuildScriptExecutionKey::BuildScriptExecutionKey(
 
 zc::Maybe<BuildScriptExecutionKey> BuildScriptExecutionKey::from(
     identity::PreparatoryBuildScriptKey&& preparatory,
-    identity::ContextFingerprint&& preparatoryContext,
-    BuildScriptExecutableKey&& executable, TrustedBuildRuntimeKey&& trustedRuntime,
-    CanonicalBuildScriptManifest&& contract, identity::CrateKey&& rootCrate,
-    zc::Vector<identity::CrateKey>&& reachableHostCrates,
+    identity::ContextFingerprint&& preparatoryContext, BuildScriptExecutableKey&& executable,
+    TrustedBuildRuntimeKey&& trustedRuntime, CanonicalBuildScriptManifest&& contract,
+    identity::CrateKey&& rootCrate, zc::Vector<identity::CrateKey>&& reachableHostCrates,
     zc::Vector<identity::CrateDependencyEdgeKey>&& reachableHostEdges,
     zc::Vector<identity::BuildScriptDigestEntry>&& inputDigests,
     zc::Vector<identity::BuildScriptEnvironmentEntry>&& declaredEnvironment,
@@ -1001,32 +979,19 @@ VerifiedBuildScriptResultSet::VerifiedBuildScriptResultSet(zc::Own<Impl>&& impl)
 namespace {
 
 void sortPlanKeys(zc::Vector<identity::PreparatoryBuildScriptKey>& keys) {
-  for (size_t index = 1; index < keys.size(); ++index) {
-    auto current = zc::mv(keys[index]);
-    const auto currentProducer = current.producerKey();
+  basic::stableSort(keys.asPtr(), [&](const auto& left, const auto& right) {
+    const auto currentProducer = left.producerKey();
     const auto currentBytes = currentProducer.digest().bytes();
-    size_t insertion = index;
-    while (insertion != 0 && currentBytes < keys[insertion - 1].producerKey().digest().bytes()) {
-      keys[insertion] = zc::mv(keys[insertion - 1]);
-      --insertion;
-    }
-    keys[insertion] = zc::mv(current);
-  }
+    return currentBytes < right.producerKey().digest().bytes();
+  });
 }
 
 void sortBuildResults(zc::Vector<VerifiedBuildScriptResult>& results) {
-  for (size_t index = 1; index < results.size(); ++index) {
-    auto current = zc::mv(results[index]);
-    const auto currentProducer = current.output().producerKey();
+  basic::stableSort(results.asPtr(), [&](const auto& left, const auto& right) {
+    const auto currentProducer = left.output().producerKey();
     const auto currentBytes = currentProducer.digest().bytes();
-    size_t insertion = index;
-    while (insertion != 0 &&
-           currentBytes < results[insertion - 1].output().producerKey().digest().bytes()) {
-      results[insertion] = zc::mv(results[insertion - 1]);
-      --insertion;
-    }
-    results[insertion] = zc::mv(current);
-  }
+    return currentBytes < right.output().producerKey().digest().bytes();
+  });
 }
 
 bool validFrozenResult(const VerifiedBuildScriptResult& result) {

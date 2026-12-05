@@ -14,6 +14,7 @@
 
 #include "compiler/driver/package/feature-resolver.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 
 namespace zomlang::compiler::driver::package {
@@ -128,16 +129,6 @@ size_t activateDependency(Allocation& allocation, zc::Vector<MutableDependency>&
   ZC_UNREACHABLE
 }
 
-template <typename Allocation>
-bool dependencyLess(Allocation& allocation, const ActivatedDependency& left,
-                    const ActivatedDependency& right) {
-  auto leftEncoder = allocation.encoder();
-  auto rightEncoder = allocation.encoder();
-  left.encode(leftEncoder);
-  right.encode(rightEncoder);
-  return leftEncoder.finish().asPtr() < rightEncoder.finish().asPtr();
-}
-
 template <typename Allocation, typename Manifest>
 FeatureExpansionResult expandFeatures(Allocation& allocation, const Manifest& manifest,
                                       FeatureActivationDomain domain,
@@ -184,11 +175,13 @@ FeatureExpansionResult expandFeatures(Allocation& allocation, const Manifest& ma
           if (edge.kind() == FeatureEdgeKind::EnableDependencyFeature) {
             addFeature(allocation, dependencies[dependency].features, edge.dependencyFeature());
           }
+        } else {
+          return FeatureIssue::UnknownDependency;
         }
-        else { return FeatureIssue::UnknownDependency; }
       }
+    } else {
+      return FeatureIssue::UnknownFeature;
     }
-    else { return FeatureIssue::UnknownFeature; }
   }
 
   auto sortedActive = identity::SortedFeatureSet::from(zc::mv(active));
@@ -201,15 +194,14 @@ FeatureExpansionResult expandFeatures(Allocation& allocation, const Manifest& ma
       activated.add(ActivatedDependency::from(zc::mv(dependency.alias), zc::mv(value)));
     }
   }
-  for (size_t index = 1; index < activated.size(); ++index) {
-    auto current = zc::mv(activated[index]);
-    size_t insertion = index;
-    while (insertion != 0 && dependencyLess(allocation, current, activated[insertion - 1])) {
-      activated[insertion] = zc::mv(activated[insertion - 1]);
-      --insertion;
-    }
-    activated[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      activated,
+      [&](const ActivatedDependency& dependency) {
+        auto encoder = allocation.encoder();
+        dependency.encode(encoder);
+        return encoder.finish();
+      },
+      [](const auto& left, const auto& right) { return left.asPtr() < right.asPtr(); });
   ZC_IF_SOME(features, sortedActive) {
     return ExpandedFeatureActivation::from(domain, zc::mv(features), zc::mv(activated));
   }

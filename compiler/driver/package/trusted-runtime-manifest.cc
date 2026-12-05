@@ -14,6 +14,7 @@
 
 #include "compiler/driver/package/trusted-runtime-manifest.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 
 namespace zomlang::compiler::driver::package {
@@ -33,16 +34,9 @@ identity::Sha256Digest digest(zc::ArrayPtr<const uint8_t> input) {
 
 template <typename Value>
 bool sortUnique(zc::Vector<Value>& values) {
-  for (size_t index = 1; index < values.size(); ++index) {
-    auto current = zc::mv(values[index]);
-    const auto currentBytes = current.encode();
-    size_t insertion = index;
-    while (insertion > 0 && currentBytes.asPtr() < values[insertion - 1].encode().asPtr()) {
-      values[insertion] = zc::mv(values[insertion - 1]);
-      --insertion;
-    }
-    values[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      values, [](const auto& value) { return value.encode(); },
+      [](const auto& left, const auto& right) { return left.asPtr() < right.asPtr(); });
   for (size_t index = 1; index < values.size(); ++index) {
     if (values[index - 1].encode().asPtr() == values[index].encode().asPtr()) { return false; }
   }

@@ -5,6 +5,7 @@
 
 #include "compiler/driver/graph/crate-graph.h"
 
+#include "compiler/basic/sort.h"
 #include "zc/core/vector.h"
 
 namespace zomlang::compiler::driver {
@@ -16,16 +17,9 @@ bool sameBytes(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> rig
 
 template <typename Value>
 void canonicalSort(zc::Vector<Value>& values) {
-  for (size_t index = 1; index < values.size(); ++index) {
-    auto current = zc::mv(values[index]);
-    const auto currentBytes = current.encode();
-    size_t insertion = index;
-    while (insertion != 0 && currentBytes.asPtr() < values[insertion - 1].encode().asPtr()) {
-      values[insertion] = zc::mv(values[insertion - 1]);
-      --insertion;
-    }
-    values[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      values, [](const auto& value) { return value.encode(); },
+      [](const auto& left, const auto& right) { return left.asPtr() < right.asPtr(); });
 }
 
 template <typename Value>
@@ -39,17 +33,9 @@ bool hasDuplicate(const zc::Vector<Value>& values) {
 }
 
 void canonicalSortRoots(zc::Vector<package::FinalizedCompilationRoot>& roots) {
-  for (size_t index = 1; index < roots.size(); ++index) {
-    auto current = zc::mv(roots[index]);
-    const auto currentBytes = current.crateKey().encode();
-    size_t insertion = index;
-    while (insertion != 0 &&
-           currentBytes.asPtr() < roots[insertion - 1].crateKey().encode().asPtr()) {
-      roots[insertion] = zc::mv(roots[insertion - 1]);
-      --insertion;
-    }
-    roots[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      roots, [](const auto& value) { return value.crateKey().encode(); },
+      [](const auto& left, const auto& right) { return left.asPtr() < right.asPtr(); });
 }
 
 bool hasDuplicateRoots(const zc::Vector<package::FinalizedCompilationRoot>& roots) {
@@ -897,8 +883,7 @@ zc::ArrayPtr<const identity::CrateDependencyEdgeKey> VerifiedPreparatoryCrateGra
   return impl->edges;
 }
 
-const identity::ContextFingerprint& VerifiedPreparatoryCrateGraph::fingerprint()
-    const noexcept {
+const identity::ContextFingerprint& VerifiedPreparatoryCrateGraph::fingerprint() const noexcept {
   return impl->fingerprint;
 }
 

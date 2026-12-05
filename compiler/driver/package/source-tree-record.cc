@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and limitations under
 // the License.
 
+#include "compiler/basic/sort.h"
 #include "compiler/driver/package/source-tree.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 
@@ -22,10 +23,6 @@ zc::Array<uint8_t> encodePath(const identity::CanonicalRelativePath& path) {
   identity::CanonicalEncoder encoder;
   path.encode(encoder);
   return encoder.finish();
-}
-
-bool encodedLess(const SourceTreeFile& left, const SourceTreeFile& right) {
-  return encodePath(left.path()).asPtr() < encodePath(right.path()).asPtr();
 }
 
 zc::Maybe<identity::Sha256Digest> computeTreeDigest(zc::ArrayPtr<const SourceTreeFile> files) {
@@ -81,15 +78,9 @@ SourceTreeRecord::SourceTreeRecord(zc::Vector<SourceTreeFile>&& files,
     : fileValues(zc::mv(files)), digestValue(digest) {}
 
 zc::Maybe<SourceTreeRecord> SourceTreeRecord::from(zc::Vector<SourceTreeFile>&& files) {
-  for (size_t index = 1; index < files.size(); ++index) {
-    auto current = zc::mv(files[index]);
-    size_t insertion = index;
-    while (insertion != 0 && encodedLess(current, files[insertion - 1])) {
-      files[insertion] = zc::mv(files[insertion - 1]);
-      --insertion;
-    }
-    files[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      files, [](const auto& value) { return encodePath(value.path()); },
+      [](const auto& left, const auto& right) { return left.asPtr() < right.asPtr(); });
   for (size_t index = 1; index < files.size(); ++index) {
     if (encodePath(files[index - 1].path()).asPtr() == encodePath(files[index].path()).asPtr()) {
       return zc::none;

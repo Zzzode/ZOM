@@ -8,6 +8,7 @@
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/ast/generated/node-traverse.h"
 #include "compiler/ast/schema-verifier.h"
+#include "compiler/basic/sort.h"
 #include "compiler/binder/graph/module-resolution.h"
 #include "compiler/driver/package/package-compilation-request.h"
 #include "compiler/driver/query/binding/active-definition-authority-query.h"
@@ -345,15 +346,9 @@ zc::Maybe<DetachedModuleDependencySite> decodeSite(zc::ArrayPtr<const uint8_t> b
 
 template <typename T, typename Bytes>
 void sortByBytes(zc::Vector<T>& values, Bytes bytes) {
-  for (size_t index = 1; index < values.size(); ++index) {
-    auto current = zc::mv(values[index]);
-    size_t insertion = index;
-    while (insertion != 0 && compareBytes(bytes(current), bytes(values[insertion - 1])) < 0) {
-      values[insertion] = zc::mv(values[insertion - 1]);
-      --insertion;
-    }
-    values[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(values, bytes, [](const auto& left, const auto& right) {
+    return compareBytes(left, right) < 0;
+  });
 }
 
 template <typename T, typename Decode>
@@ -2225,22 +2220,20 @@ zc::Maybe<DetachedModuleDependencySiteSet> DetachedModuleDependencySiteSet::from
   if (!source.belongsTo(module.crate()) || sites.size() > kMaximumDependencySites) {
     return zc::none;
   }
-  for (size_t index = 1; index < sites.size(); ++index) {
-    auto current = zc::mv(sites[index]);
-    const auto currentBytes = current.encodeCanonical();
-    size_t insertion = index;
-    while (insertion != 0) {
-      const auto& prior = sites[insertion - 1];
-      if (current.schemaPreorderOrdinal() > prior.schemaPreorderOrdinal() ||
-          (current.schemaPreorderOrdinal() == prior.schemaPreorderOrdinal() &&
-           compareBytes(currentBytes.asPtr(), prior.encodeCanonical().asPtr()) >= 0)) {
-        break;
-      }
-      sites[insertion] = zc::mv(sites[insertion - 1]);
-      --insertion;
-    }
-    sites[insertion] = zc::mv(current);
-  }
+  struct SiteKey final {
+    uint32_t ordinal;
+    zc::Array<uint8_t> bytes;
+  };
+  basic::stableSortByKey(
+      sites,
+      [](const auto& site) {
+        return SiteKey{site.schemaPreorderOrdinal(), site.encodeCanonical()};
+      },
+      [](const SiteKey& left, const SiteKey& right) {
+        return left.ordinal < right.ordinal ||
+               (left.ordinal == right.ordinal &&
+                compareBytes(left.bytes.asPtr(), right.bytes.asPtr()) < 0);
+      });
   for (size_t index = 1; index < sites.size(); ++index) {
     if (sites[index - 1].schemaPreorderOrdinal() == sites[index].schemaPreorderOrdinal()) {
       return zc::none;
@@ -3008,15 +3001,8 @@ VerifiedModuleGraphInputLedger VerifiedModuleGraphInputLedger::empty() {
 zc::Maybe<VerifiedModuleGraphInputLedger> VerifiedModuleGraphInputLedger::from(
     zc::Vector<ModuleGraphInputLedgerEntry>&& entries) {
   if (entries.size() > kMaximumLedgerEntries) { return zc::none; }
-  for (size_t index = 1; index < entries.size(); ++index) {
-    auto current = zc::mv(entries[index]);
-    size_t insertion = index;
-    while (insertion != 0 && current < entries[insertion - 1]) {
-      entries[insertion] = zc::mv(entries[insertion - 1]);
-      --insertion;
-    }
-    entries[insertion] = zc::mv(current);
-  }
+  basic::stableSort(entries.asPtr(),
+                    [](const auto& left, const auto& right) { return left < right; });
   for (size_t index = 1; index < entries.size(); ++index) {
     if (entries[index - 1] == entries[index]) { return zc::none; }
   }

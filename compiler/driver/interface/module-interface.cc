@@ -5,6 +5,7 @@
 
 #include "compiler/driver/interface/module-interface.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/checker/borrow/borrow-interface.h"
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/checker/facts/cross-module-facts.h"
@@ -178,16 +179,9 @@ struct EncodedProjection final {
 
 template <typename Value>
 void sortEncoded(zc::Vector<EncodedProjection<Value>>& values) {
-  for (size_t outer = 1; outer < values.size(); ++outer) {
-    size_t index = outer;
-    while (index != 0 &&
-           canonicalLess(values[index].encoded.asPtr(), values[index - 1].encoded.asPtr())) {
-      auto temporary = zc::mv(values[index]);
-      values[index] = zc::mv(values[index - 1]);
-      values[index - 1] = zc::mv(temporary);
-      --index;
-    }
-  }
+  basic::stableSort(values.asPtr(), [](const auto& left, const auto& right) {
+    return canonicalLess(left.encoded, right.encoded);
+  });
 }
 
 bool sameName(const binder::BindingNameKey& left, const binder::BindingNameKey& right) {

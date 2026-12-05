@@ -5,6 +5,7 @@
 
 #include "compiler/driver/query/binding/active-definition-authority-query.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/identity/crypto/sha256.h"
@@ -119,16 +120,9 @@ ActiveDefinitionAuthorityProjection::ActiveDefinitionAuthorityProjection(
 zc::Maybe<ActiveDefinitionAuthorityProjection> ActiveDefinitionAuthorityProjection::from(
     const CompilationRootSetQueryKey& contextRoots,
     zc::Vector<ActiveDefinitionAuthorityRecord>&& records) {
-  for (size_t index = 1; index < records.size(); ++index) {
-    auto current = zc::mv(records[index]);
-    size_t insertion = index;
-    while (insertion != 0 &&
-           compareBytes(current.key().bytes(), records[insertion - 1].key().bytes()) < 0) {
-      records[insertion] = zc::mv(records[insertion - 1]);
-      --insertion;
-    }
-    records[insertion] = zc::mv(current);
-  }
+  basic::stableSort(records.asPtr(), [&](const auto& left, const auto& right) {
+    return compareBytes(left.key().bytes(), right.key().bytes()) < 0;
+  });
   zc::Vector<ActiveDefinitionAuthorityRecord> unique(records.size());
   for (auto& record : records) {
     if (unique.size() != 0 && unique.back().key() == record.key()) {

@@ -19,6 +19,7 @@
 #include "compiler/ir/diagnostics/ir-failure.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
+#include "zc/core/map.h"
 #include "zc/core/memory.h"
 #include "zc/core/one-of.h"
 #include "zc/core/refcount.h"
@@ -258,19 +259,21 @@ namespace detail {
 /// \brief Shared storage retained by a repository and every issued capability.
 class BorrowEvidenceRepositoryState final : public zc::AtomicRefcounted {
 public:
-  struct Entry final {
-    zc::Array<uint8_t> expandedModuleKey;
-    VerifiedBorrowEvidence evidence;
+  struct EvidenceIndexKey final {
+    identity::ModuleId module;
+    identity::Sha256Digest revision;
+
+    bool operator==(const EvidenceIndexKey&) const noexcept = default;
+    auto hashCode() const noexcept { return zc::hashCode(module, revision.bytes()); }
   };
 
   BorrowEvidenceRepositoryState(identity::SemanticContextBrand context,
                                 identity::RegistryBrand repository,
                                 uint32_t expectedEntryCount) noexcept
-      : context(context),
-        repository(repository),
-        expectedEntryCount(expectedEntryCount),
-        entries(expectedEntryCount),
-        sortedIndices(expectedEntryCount) {}
+      : context(context), repository(repository), expectedEntryCount(expectedEntryCount) {
+    // Issued lookup results borrow stable addresses for the repository's lifetime.
+    entries.reserve(expectedEntryCount);
+  }
   ~BorrowEvidenceRepositoryState() noexcept(false) override = default;
   ZC_DISALLOW_COPY_AND_MOVE(BorrowEvidenceRepositoryState);
 
@@ -280,8 +283,7 @@ public:
   identity::SemanticContextBrand context;
   identity::RegistryBrand repository;
   uint32_t expectedEntryCount;
-  mutable zc::Vector<Entry> entries;
-  mutable zc::Vector<uint32_t> sortedIndices;
+  mutable zc::HashMap<EvidenceIndexKey, VerifiedBorrowEvidence> entries;
 
 private:
   mutable std::atomic_bool live = true;

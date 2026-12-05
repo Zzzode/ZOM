@@ -5,6 +5,7 @@
 
 #include "compiler/driver/query/binding/incremental-binding-query-adapter.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/binder/graph/module-skeleton-query.h"
 #include "compiler/driver/query/binding/active-definition-authority-query.h"
 #include "compiler/driver/query/binding/active-identity-membership-query.h"
@@ -99,15 +100,8 @@ zc::Maybe<PackageRootSetKey> PackageRootSetKey::fromVerified(
 
 zc::Maybe<PackageRootSetKey> PackageRootSetKey::from(zc::Vector<StablePackageQueryKey>&& packages) {
   if (packages.size() == 0 || packages.size() > kMaximumPackageRoots) { return zc::none; }
-  for (size_t index = 1; index < packages.size(); ++index) {
-    auto current = zc::mv(packages[index]);
-    size_t insertion = index;
-    while (insertion != 0 && current < packages[insertion - 1]) {
-      packages[insertion] = zc::mv(packages[insertion - 1]);
-      --insertion;
-    }
-    packages[insertion] = zc::mv(current);
-  }
+  basic::stableSort(packages.asPtr(),
+                    [](const auto& left, const auto& right) { return left < right; });
   zc::Vector<StablePackageQueryKey> unique(packages.size());
   for (auto& package : packages) {
     if (unique.size() == 0 || unique.back() != package) { unique.add(zc::mv(package)); }
@@ -354,15 +348,8 @@ zc::Maybe<CompilationRootSetQueryKey> CompilationRootSetQueryKey::singletonToolc
 zc::Maybe<CompilationRootSetQueryKey> CompilationRootSetQueryKey::from(
     zc::Vector<CompilationRootKey>&& roots) {
   if (roots.size() == 0 || roots.size() > kMaximumCompilationRoots) { return zc::none; }
-  for (size_t index = 1; index < roots.size(); ++index) {
-    auto current = zc::mv(roots[index]);
-    size_t insertion = index;
-    while (insertion != 0 && current < roots[insertion - 1]) {
-      roots[insertion] = zc::mv(roots[insertion - 1]);
-      --insertion;
-    }
-    roots[insertion] = zc::mv(current);
-  }
+  basic::stableSort(roots.asPtr(),
+                    [](const auto& left, const auto& right) { return left < right; });
   for (size_t index = 1; index < roots.size(); ++index) {
     if (roots[index - 1] == roots[index]) { return zc::none; }
   }
@@ -435,15 +422,8 @@ CanonicalCrateSet::CanonicalCrateSet(zc::Vector<StableCrateQueryKey>&& crates) n
 
 zc::Maybe<CanonicalCrateSet> CanonicalCrateSet::from(zc::Vector<StableCrateQueryKey>&& crates) {
   if (crates.size() == 0 || crates.size() > kMaximumActiveCrates) { return zc::none; }
-  for (size_t index = 1; index < crates.size(); ++index) {
-    auto current = zc::mv(crates[index]);
-    size_t insertion = index;
-    while (insertion != 0 && current < crates[insertion - 1]) {
-      crates[insertion] = zc::mv(crates[insertion - 1]);
-      --insertion;
-    }
-    crates[insertion] = zc::mv(current);
-  }
+  basic::stableSort(crates.asPtr(),
+                    [](const auto& left, const auto& right) { return left < right; });
   zc::Vector<StableCrateQueryKey> unique(crates.size());
   for (auto& crate : crates) {
     if (unique.size() == 0 || unique.back() != crate) { unique.add(zc::mv(crate)); }
@@ -553,15 +533,8 @@ CanonicalSourceSet::CanonicalSourceSet(
 zc::Maybe<CanonicalSourceSet> CanonicalSourceSet::from(
     zc::Vector<identity::source_query::StableSourceQueryKey>&& sources) {
   if (sources.size() == 0 || sources.size() > kMaximumActiveSources) { return zc::none; }
-  for (size_t index = 1; index < sources.size(); ++index) {
-    auto current = zc::mv(sources[index]);
-    size_t insertion = index;
-    while (insertion != 0 && current < sources[insertion - 1]) {
-      sources[insertion] = zc::mv(sources[insertion - 1]);
-      --insertion;
-    }
-    sources[insertion] = zc::mv(current);
-  }
+  basic::stableSort(sources.asPtr(),
+                    [](const auto& left, const auto& right) { return left < right; });
   zc::Vector<identity::source_query::StableSourceQueryKey> unique(sources.size());
   for (auto& source : sources) {
     if (unique.size() == 0 || unique.back() != source) { unique.add(zc::mv(source)); }

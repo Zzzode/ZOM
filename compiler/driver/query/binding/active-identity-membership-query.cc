@@ -5,6 +5,7 @@
 
 #include "compiler/driver/query/binding/active-identity-membership-query.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/binder/graph/module-skeleton-query.h"
 #include "compiler/driver/query/binding/active-definition-authority-query.h"
 #include "compiler/driver/query/binding/incremental-binding-query-adapter.h"
@@ -161,17 +162,11 @@ zc::Maybe<ActiveCompilationUnitMembership> ActiveCompilationUnitMembership::from
   for (const auto& crate : activeCrates) {
     if (!sameUnit(crate.unit(), unit)) { return zc::none; }
   }
-  for (size_t index = 1; index < activeCrates.size(); ++index) {
-    auto current = zc::mv(activeCrates[index]);
-    const auto currentBytes = current.encode();
-    size_t insertion = index;
-    while (insertion != 0 &&
-           compareBytes(currentBytes.asPtr(), activeCrates[insertion - 1].encode().asPtr()) < 0) {
-      activeCrates[insertion] = zc::mv(activeCrates[insertion - 1]);
-      --insertion;
-    }
-    activeCrates[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      activeCrates, [](const auto& value) { return value.encode(); },
+      [](const auto& left, const auto& right) {
+        return compareBytes(left.asPtr(), right.asPtr()) < 0;
+      });
   for (size_t index = 1; index < activeCrates.size(); ++index) {
     if (sameIdentity(activeCrates[index - 1], activeCrates[index])) { return zc::none; }
   }

@@ -14,6 +14,7 @@
 
 #include "compiler/driver/package/package-resolver.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/driver/package/registry-record.h"
 #include "compiler/driver/package/source-record.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
@@ -65,15 +66,9 @@ bool addFeature(zc::MemoryResource& resource, zc::Vector<identity::FeatureName>&
 }
 
 void sortByteArrays(zc::Vector<zc::Array<uint8_t>>& values) {
-  for (size_t index = 1; index < values.size(); ++index) {
-    auto current = zc::mv(values[index]);
-    size_t insertion = index;
-    while (insertion != 0 && current.asPtr() < values[insertion - 1].asPtr()) {
-      values[insertion] = zc::mv(values[insertion - 1]);
-      --insertion;
-    }
-    values[insertion] = zc::mv(current);
-  }
+  basic::stableSort(values.asPtr(), [](const auto& left, const auto& right) {
+    return left.asPtr() < right.asPtr();
+  });
 }
 
 struct Selection final {
@@ -282,34 +277,27 @@ bool eligible(zc::MemoryResource& resource, const ResolverRelease& release,
 
 void sortCandidates(zc::MemoryResource& resource, zc::Vector<size_t>& candidates,
                     zc::ArrayPtr<const ResolverRelease> releases) {
-  for (size_t index = 1; index < candidates.size(); ++index) {
-    const size_t current = candidates[index];
-    size_t insertion = index;
-    auto currentVersion =
-        identity::ResolvedVersion::fromCanonical(resource, releases[current].base().version());
-    ZC_IF_SOME(currentValue, currentVersion) {
-      while (insertion != 0) {
-        auto previousVersion = identity::ResolvedVersion::fromCanonical(
-            resource, releases[candidates[insertion - 1]].base().version());
-        bool movePrevious = false;
-        ZC_IF_SOME(previousValue, previousVersion) {
-          if (previousValue < currentValue) {
-            movePrevious = true;
-          } else if (!(currentValue < previousValue)) {
-            identity::CanonicalEncoder currentEncoder(resource);
-            identity::CanonicalEncoder previousEncoder(resource);
-            releases[current].encode(currentEncoder);
-            releases[candidates[insertion - 1]].encode(previousEncoder);
-            movePrevious = currentEncoder.finish().asPtr() < previousEncoder.finish().asPtr();
-          }
+  struct CandidateKey final {
+    identity::ResolvedVersion version;
+    zc::Array<uint8_t> bytes;
+  };
+  basic::stableSortByKey(
+      candidates,
+      [&](size_t candidate) {
+        const auto& release = releases[candidate];
+        auto version = identity::ResolvedVersion::fromCanonical(resource, release.base().version());
+        ZC_IF_SOME(value, version) {
+          identity::CanonicalEncoder encoder(resource);
+          release.encode(encoder);
+          return CandidateKey{zc::mv(value), encoder.finish()};
         }
-        if (!movePrevious) { break; }
-        candidates[insertion] = candidates[insertion - 1];
-        --insertion;
-      }
-    }
-    candidates[insertion] = current;
-  }
+        ZC_UNREACHABLE
+      },
+      [](const CandidateKey& left, const CandidateKey& right) {
+        if (right.version < left.version) return true;
+        if (left.version < right.version) return false;
+        return left.bytes.asPtr() < right.bytes.asPtr();
+      });
 }
 
 zc::Array<uint8_t> releaseLookupBytes(zc::MemoryResource& resource,
@@ -482,15 +470,9 @@ IncompatibilityGraph incompatibilityGraph(zc::MemoryResource& resource,
     dependencyRecords.add(
         dependencyIncompatibility(resource, group.coordinate, group.constraints[index], cause));
   }
-  for (size_t index = 1; index < dependencyRecords.size(); ++index) {
-    auto current = zc::mv(dependencyRecords[index]);
-    size_t insertion = index;
-    while (insertion != 0 && current.id().bytes() < dependencyRecords[insertion - 1].id().bytes()) {
-      dependencyRecords[insertion] = zc::mv(dependencyRecords[insertion - 1]);
-      --insertion;
-    }
-    dependencyRecords[insertion] = zc::mv(current);
-  }
+  basic::stableSort(dependencyRecords.asPtr(), [&](const auto& left, const auto& right) {
+    return left.id().bytes() < right.id().bytes();
+  });
 
   zc::Vector<IncompatibilityRecord> records(resource);
   records.add(noVersionsIncompatibility(resource, group.coordinate));
@@ -502,15 +484,9 @@ IncompatibilityGraph incompatibilityGraph(zc::MemoryResource& resource,
     root = derived.id();
     records.add(zc::mv(derived));
   }
-  for (size_t index = 1; index < records.size(); ++index) {
-    auto current = zc::mv(records[index]);
-    size_t insertion = index;
-    while (insertion != 0 && current.id().bytes() < records[insertion - 1].id().bytes()) {
-      records[insertion] = zc::mv(records[insertion - 1]);
-      --insertion;
-    }
-    records[insertion] = zc::mv(current);
-  }
+  basic::stableSort(records.asPtr(), [&](const auto& left, const auto& right) {
+    return left.id().bytes() < right.id().bytes();
+  });
   return IncompatibilityGraph::from(root, zc::mv(records));
 }
 

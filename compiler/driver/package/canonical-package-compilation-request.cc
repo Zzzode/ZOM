@@ -5,6 +5,7 @@
 
 #include "compiler/driver/package/canonical-package-compilation-request.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "zc/core/debug.h"
@@ -34,16 +35,9 @@ zc::Array<uint8_t> rootSortKey(const VerifiedCompilationRoot& root) {
 }
 
 void sortRoots(zc::Vector<VerifiedCompilationRoot>& roots) {
-  for (size_t index = 1; index < roots.size(); ++index) {
-    auto current = zc::mv(roots[index]);
-    auto currentBytes = rootSortKey(current);
-    size_t insertion = index;
-    while (insertion != 0 && currentBytes.asPtr() < rootSortKey(roots[insertion - 1]).asPtr()) {
-      roots[insertion] = zc::mv(roots[insertion - 1]);
-      --insertion;
-    }
-    roots[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      roots, [](const auto& value) { return rootSortKey(value); },
+      [](const auto& left, const auto& right) { return left.asPtr() < right.asPtr(); });
 }
 
 }  // namespace
