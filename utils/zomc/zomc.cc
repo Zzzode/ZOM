@@ -12,6 +12,8 @@
 // License for the specific language governing permissions and limitations under
 // the License.
 
+#include <stdio.h>
+
 #if defined(__linux__) || defined(__APPLE__)
 #include <unistd.h>
 
