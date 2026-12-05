@@ -52,6 +52,9 @@ MIR_BUILDER = Path("compiler/mir/build/mir-builder.cc")
 BUILT_MIR_TEST = Path("tests/unittests/compiler/mir/built-mir-test.cc")
 OWNERSHIP_CMAKE = Path("compiler/ownership/CMakeLists.txt")
 SESSION = Path("compiler/driver/session/compiler-session.cc")
+SESSION_IMPL = SESSION.with_name("session-impl.h")
+FRONTEND = SESSION.with_name("frontend-pipeline.cc")
+BACKEND = SESSION.with_name("backend-pipeline.cc")
 SOURCE_PROJECTOR = Path(
     "compiler/ownership/diagnostics/ownership-source-diagnostic-projector.cc"
 )
@@ -105,6 +108,9 @@ REQUIRED = (
     BUILT_MIR_TEST,
     OWNERSHIP_CMAKE,
     SESSION,
+    SESSION_IMPL,
+    FRONTEND,
+    BACKEND,
     SOURCE_PROJECTOR,
     TEST,
     HIR_TEST,
@@ -542,7 +548,8 @@ def check(values: dict[Path, str]) -> list[str]:
         "RegionOutlivesVerifier",
     )
     ownership_sources = (MOVE_PATHS, FLOW, INITIALIZATION, LOANS, REFERENCES, REGIONS,
-                         STATES, RESOURCES, INPUTS, OWNERSHIP_CHECKED_MIR, SESSION)
+                         STATES, RESOURCES, INPUTS, OWNERSHIP_CHECKED_MIR, SESSION,
+                         FRONTEND, BACKEND)
     for path in ownership_sources:
         source = values.get(path, "")
         for marker in (*removed_passes, "FactsCodec::", "ownership::ProofValidation::validate("):
@@ -660,34 +667,44 @@ def check(values: dict[Path, str]) -> list[str]:
             errors.append(f"{MIR}: missing explicit evidence capability use: {marker}")
 
     session = values.get(SESSION, "")
-    for marker in (
-        "zc::Vector<ownership::AdmittedBoundModule> checkerModules(",
-        "ownership::SurfaceAdmissionBuilder::admit(boundModule.retain())",
-        "admission.is<ownership::SurfaceSourceRejected>()",
-        "stagedOwnershipEventOverlays.add(zc::mv(verifiedOwnership).takeVerified());",
-        "stagedOwnershipInputs.add(zc::mv(verifiedOwnershipInputs).takeVerified());",
-        "zc::mv(stagedOwnershipInputs[index]),",
-        "ownership::Finalizer::finalizeOwnership(",
-        "impl->ownershipCheckedMirModules = zc::mv(stagedOwnershipCheckedMir);",
-        "zc::Vector<ownership::AdmittedBoundModule> ownershipAdmittedModules;",
-        "stagedOwnershipAdmittedModules.add(checkerBound.retain());",
-        "impl->ownershipAdmittedModules = zc::mv(stagedOwnershipAdmittedModules);",
-        "ownershipAdmittedModules.clear();",
-        "ownershipCheckedMirModules.clear();",
-        "ReferenceDefinitionBuilder::build(",
-        "ReborrowRegionBuilder::build(",
-        "InitializationSourceVerifier::verify(",
-        "if (initializationSource.isSourceRejected())",
-        "zc::mv(initializationSource).takeSourceFailures()",
-        "verifiedFlow.verifiedValue(), verifiedLoans.verifiedValue()",
-        "ReborrowStateBuilder::build(",
-        "ResourceBuilder::build(",
-        "FlowBuilder::build(",
-        "verifiedFlow.verifiedValue(), verifiedMovePaths.verifiedValue()",
-        "InputVerifier::verify(",
-    ):
-        if marker not in session:
-            errors.append(f"{SESSION}: missing ownership publication contract: {marker}")
+    frontend = values.get(FRONTEND, "")
+    backend = values.get(BACKEND, "")
+    for path, markers in {
+        SESSION: (
+            "backend.products.ownershipAdmittedModules.clear();",
+            "backend.products.ownershipCheckedMirModules.clear();",
+        ),
+        SESSION_IMPL: ("zc::Vector<ownership::AdmittedBoundModule> ownershipAdmittedModules;",),
+        FRONTEND: (
+            "zc::Vector<ownership::AdmittedBoundModule> checkerModules(",
+            "ownership::SurfaceAdmissionBuilder::admit(boundModule.retain())",
+            "admission.is<ownership::SurfaceSourceRejected>()",
+            "if (!impl->backend.lower(*impl, backendInput, stagedBackend)) { return false; }",
+            "impl->backend.products = zc::mv(stagedBackend);",
+        ),
+        BACKEND: (
+            "stagedOwnershipEventOverlays.add(zc::mv(verifiedOwnership).takeVerified());",
+            "stagedOwnershipInputs.add(zc::mv(verifiedOwnershipInputs).takeVerified());",
+            "zc::mv(stagedOwnershipInputs[index]),",
+            "ownership::Finalizer::finalizeOwnership(",
+            "staged.ownershipCheckedMirModules.add(zc::mv(verified).takeCheckedMir());",
+            "staged.ownershipAdmittedModules.add(checkerBound.retain());",
+            "ReferenceDefinitionBuilder::build(",
+            "ReborrowRegionBuilder::build(",
+            "InitializationSourceVerifier::verify(",
+            "if (initializationSource.isSourceRejected())",
+            "zc::mv(initializationSource).takeSourceFailures()",
+            "verifiedFlow.verifiedValue(), verifiedLoans.verifiedValue()",
+            "ReborrowStateBuilder::build(",
+            "ResourceBuilder::build(",
+            "FlowBuilder::build(",
+            "verifiedFlow.verifiedValue(), verifiedMovePaths.verifiedValue()",
+            "InputVerifier::verify(",
+        ),
+    }.items():
+        for marker in markers:
+            if marker not in values.get(path, ""):
+                errors.append(f"{path}: missing ownership publication contract: {marker}")
 
     source_projector = values.get(SOURCE_PROJECTOR, "")
     for marker in (
@@ -698,14 +715,14 @@ def check(values: dict[Path, str]) -> list[str]:
             errors.append(
                 f"{SOURCE_PROJECTOR}: missing ownership surface diagnostic projection: {marker}"
             )
-    finalize_call = session.find("ownership::Finalizer::finalizeOwnership(")
-    checked_commit = session.find("impl->ownershipCheckedMirModules = zc::mv(stagedOwnershipCheckedMir);")
-    if (
-        finalize_call != -1
-        and checked_commit != -1
-        and not finalize_call < checked_commit
-    ):
-        errors.append(f"{SESSION}: ownership finalize must run before the checked-MIR commit")
+    finalize_call = backend.find("ownership::Finalizer::finalizeOwnership(")
+    checked_stage = backend.find("staged.ownershipCheckedMirModules.add(")
+    if not 0 <= finalize_call < checked_stage:
+        errors.append(f"{BACKEND}: ownership finalize must run before checked MIR is staged")
+    backend_success = frontend.find("if (!impl->backend.lower(")
+    products_commit = frontend.find("impl->backend.products = zc::mv(stagedBackend);")
+    if not 0 <= backend_success < products_commit:
+        errors.append(f"{FRONTEND}: IR products may publish only after successful lowering")
     checked_release = session.find("ownershipCheckedMirModules.clear();")
     admitted_release = session.find("ownershipAdmittedModules.clear();")
     if (
@@ -714,13 +731,13 @@ def check(values: dict[Path, str]) -> list[str]:
         and not checked_release < admitted_release
     ):
         errors.append(f"{SESSION}: ownership checked MIR must release before admitted modules")
-    source_verifier = session.find("InitializationSourceVerifier::verify(")
-    source_rejection = session.find("if (initializationSource.isSourceRejected())")
-    loan_builder = session.find("LoanBuilder::build(")
+    source_verifier = backend.find("InitializationSourceVerifier::verify(")
+    source_rejection = backend.find("if (initializationSource.isSourceRejected())")
+    loan_builder = backend.find("LoanBuilder::build(")
     if source_verifier == -1 or source_rejection == -1 or loan_builder == -1 or not (
         source_verifier < source_rejection < loan_builder
     ):
-        errors.append(f"{SESSION}: initialization source rejection must precede loan publication")
+        errors.append(f"{BACKEND}: initialization source rejection must precede loan publication")
 
     mir = values.get(MIR, "")
     for marker in (
@@ -841,7 +858,7 @@ def main() -> int:
             print("ownership evidence lease-clone architecture self-test escaped")
             return 1
         admission_mutation = dict(values)
-        admission_mutation[SESSION] = admission_mutation.get(SESSION, "").replace(
+        admission_mutation[FRONTEND] = admission_mutation.get(FRONTEND, "").replace(
             "ownership::SurfaceAdmissionBuilder::admit(boundModule.retain())",
             "ownership::SurfaceAdmissionBuilder::admit(unverifiedBoundModule.retain())",
             1,
@@ -857,8 +874,10 @@ def main() -> int:
             print("ownership surface diagnostic projection self-test escaped")
             return 1
         admitted_publication_mutation = dict(values)
-        admitted_publication_mutation[SESSION] = admitted_publication_mutation.get(SESSION, "").replace(
-            "impl->ownershipAdmittedModules = zc::mv(stagedOwnershipAdmittedModules);", "", 1
+        admitted_publication_mutation[BACKEND] = admitted_publication_mutation.get(
+            BACKEND, ""
+        ).replace(
+            "staged.ownershipAdmittedModules.add(checkerBound.retain());", "", 1
         )
         if not check(admitted_publication_mutation):
             print("ownership admitted-publication architecture self-test escaped")
@@ -984,8 +1003,8 @@ def main() -> int:
             print("ownership source-result verifier authority self-test escaped")
             return 1
         initialization_source_session_mutation = dict(values)
-        initialization_source_session_mutation[SESSION] = initialization_source_session_mutation.get(
-            SESSION, ""
+        initialization_source_session_mutation[BACKEND] = initialization_source_session_mutation.get(
+            BACKEND, ""
         ).replace(
             "if (initializationSource.isSourceRejected())",
             "if (initializationSource.isStaleSourceRejected())",
@@ -1122,7 +1141,7 @@ def main() -> int:
             print("ownership region-origin architecture self-test escaped")
             return 1
         region_session_mutation = dict(values)
-        region_session_mutation[SESSION] = region_session_mutation.get(SESSION, "").replace(
+        region_session_mutation[BACKEND] = region_session_mutation.get(BACKEND, "").replace(
             "ReborrowRegionBuilder::build(", "ReborrowRegionBuilder::staleBuild(", 1
         )
         if not check(region_session_mutation):
@@ -1212,7 +1231,7 @@ def main() -> int:
             print("ownership resource-build architecture self-test escaped")
             return 1
         resource_session_mutation = dict(values)
-        resource_session_mutation[SESSION] = resource_session_mutation.get(SESSION, "").replace(
+        resource_session_mutation[BACKEND] = resource_session_mutation.get(BACKEND, "").replace(
             "ResourceBuilder::build(", "ResourceBuilder::staleBuild(", 1
         )
         if not check(resource_session_mutation):
@@ -1257,16 +1276,14 @@ def main() -> int:
         if not check(capability_identity_mutation):
             print("ownership capability-identity architecture self-test escaped")
             return 1
-        for marker in (
-            "ReferenceDefinitionBuilder::build(",
-            "InputVerifier::verify(",
-            "stagedOwnershipInputs.add(zc::mv(verifiedOwnershipInputs).takeVerified());",
-            "impl->ownershipCheckedMirModules = zc::mv(stagedOwnershipCheckedMir);",
+        for path, marker in (
+            (BACKEND, "ReferenceDefinitionBuilder::build("),
+            (BACKEND, "InputVerifier::verify("),
+            (BACKEND, "stagedOwnershipInputs.add(zc::mv(verifiedOwnershipInputs).takeVerified());"),
+            (FRONTEND, "impl->backend.products = zc::mv(stagedBackend);"),
         ):
             publication_mutation = dict(values)
-            publication_mutation[SESSION] = publication_mutation.get(SESSION, "").replace(
-                marker, "", 1
-            )
+            publication_mutation[path] = publication_mutation[path].replace(marker, "", 1)
             if not check(publication_mutation):
                 print("ownership publication architecture self-test escaped")
                 return 1

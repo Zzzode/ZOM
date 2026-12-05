@@ -59,7 +59,7 @@ the entire stage.
 | `compiler/lexer` | Produce tokens on demand | parser-consumed tokens |
 | `compiler/parser` | Parse a retained source snapshot directly into schema-verified syntax | `ast::Tree`, `ParsedTokenSnapshot`, and opt-in `RecoverableSyntaxTree` |
 | `compiler/cst` | Validate the byte-covering lexeme and recovery streams and replay explicit tooling events | `VerifiedLexemeStream`, `RecoverableSyntaxTree`, and `ParseSyntaxVerifier` |
-| `compiler/query` | Own tracked inputs, immutable snapshots, dependency validation, red-green memo reuse, revision-local capabilities, final-seal admission, and deterministic demand telemetry | `QueryDatabase`, `QuerySnapshot`, `QueryCapabilityLease`, dependency groups, and memo metadata; see [Incremental Query Runtime](query-runtime.md) |
+| `compiler/query` | Own tracked inputs, immutable snapshots, dependency validation, red-green memo reuse, revision-local capabilities, complete-context snapshot admission, and deterministic demand telemetry | `QueryDatabase`, `QuerySnapshot`, `QueryCapabilityLease`, dependency groups, and memo metadata; see [Incremental Query Runtime](query-runtime.md) |
 | `compiler/ast` | Own immutable schema-backed syntax | `Tree`, `NodeId`, schema verification, deterministic dumps |
 | `compiler/identity` | Define and freeze canonical semantic identities | context-branded package, crate, source, module, definition, impl, and type handles |
 | `compiler/driver/package` | Resolve packages, targets, source snapshots, and build scripts | verified package-session inputs and finalized compilation roots |
@@ -163,7 +163,7 @@ dependency, selected-source, and source-snapshot inputs and verifies the
 query-derived module order against the frozen module graph. It then refreshes
 the complete active-definition authority map in one transaction and restores
 readiness only with the complete set fingerprint. The session publishes and
-admits the final input seal on the successful bind path, so final-sealed
+admits the captured compilation context on the successful bind path, so
 named-item, owner-body, module-graph, and bound-module provenance capabilities
 are production Binder roots (see [Incremental Query Runtime](query-runtime.md)).
 No query provider may scan session registries or other untracked state.

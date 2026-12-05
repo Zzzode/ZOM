@@ -56,7 +56,8 @@ SEMANTIC_TYPE_KEY_HEADER = TYPE_ROOT / "semantic-type-key.h"
 SEMANTIC_TYPE_KEY_SOURCE = TYPE_ROOT / "semantic-type-key.cc"
 SEMANTIC_TYPE_STORE_HEADER = TYPE_ROOT / "semantic-type-store.h"
 SEMANTIC_TYPE_STORE_SOURCE = TYPE_ROOT / "semantic-type-store.cc"
-SESSION_SOURCE = Path("compiler/driver/session/compiler-session.cc")
+SESSION_SOURCE = Path("compiler/driver/session/frontend-pipeline.cc")
+SESSION_IMPL = SESSION_SOURCE.with_name("session-impl.h")
 TEST_CMAKE = Path("tests/conformance/CMakeLists.txt")
 CHECKER_DIAGNOSTICS = Path("compiler/diagnostics/defs/diagnostics-checker.def")
 CHECKER_SOURCE_DIAGNOSTICS = CHECKER_ROOT / "checker-source-diagnostics.def"
@@ -126,6 +127,7 @@ VERIFIED_SIGNATURE_FACTS_ALLOWED = {
     Path("compiler/mono/instance-set-builder.h"),
     Path("compiler/mono/instance-set-builder.cc"),
     Path("compiler/driver/session/compiler-session.h"),
+    SESSION_IMPL,
     SESSION_SOURCE,
     MARKER_PROOF_TEST,
 }
@@ -670,8 +672,8 @@ def check_marker_proof_authority(files: dict[Path, str], errors: list[str]) -> N
     for marker in (
         "zc::Maybe<core::VerifiedCoreStandardMarkerAuthority> standardMarkerAuthority;",
     ):
-        if marker not in session:
-            errors.append(f"{SESSION_SOURCE}: missing retained standard marker authority {marker}")
+        if marker not in files.get(SESSION_IMPL, ""):
+            errors.append(f"{SESSION_IMPL}: missing retained standard marker authority {marker}")
     for path, text in files.items():
         if path in {MARKER_PROOF_HEADER, MARKER_PROOF_SOURCE} or path.suffix not in {".h", ".cc"}:
             continue
@@ -1045,7 +1047,7 @@ def check_diagnostic_registry(files: dict[Path, str], errors: list[str]) -> None
 def check_production_session(files: dict[Path, str], errors: list[str]) -> None:
     session = files.get(SESSION_SOURCE, "")
     required = (
-        "bool CompilerSession::checkSources()",
+        "bool CompilerSession::Impl::FrontendPipeline::check(",
         "SignatureFactsBuilder::build",
         "ImportedSignatureViewProjector::build",
         "ModuleInterfaceVerifier::build",
@@ -1058,9 +1060,9 @@ def check_production_session(files: dict[Path, str], errors: list[str]) -> None:
         "DispatchSiteInventoryBuilder::build",
         "DispatchFactsBuilder::build",
         "DispatchFactsVerifier::verify",
-        "impl->dispatchFacts = zc::mv(ordinaryDispatchFacts);",
-        "impl->checkedFactsRepository = zc::mv(stagedCheckedFactsRepository);",
-        "impl->verifiedCheckedSources = true;",
+        "impl->frontend.dispatchFacts = zc::mv(ordinaryDispatchFacts);",
+        "impl->frontend.checkedFactsRepository = zc::mv(stagedCheckedFactsRepository);",
+        "impl->frontend.verifiedCheckedSources = true;",
     )
     for marker in required:
         if marker not in session:
@@ -1792,7 +1794,7 @@ def run_self_test() -> int:
         lambda files: remove_once(
             files,
             SESSION_SOURCE,
-            "impl->checkedFactsRepository = zc::mv(stagedCheckedFactsRepository);",
+            "impl->frontend.checkedFactsRepository = zc::mv(stagedCheckedFactsRepository);",
         ),
         "missing production Checker marker",
     )
@@ -1802,7 +1804,7 @@ def run_self_test() -> int:
         lambda files: remove_once(
             files,
             SESSION_SOURCE,
-            "impl->dispatchFacts = zc::mv(ordinaryDispatchFacts);",
+            "impl->frontend.dispatchFacts = zc::mv(ordinaryDispatchFacts);",
         ),
         "missing production Checker marker",
     )

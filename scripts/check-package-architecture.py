@@ -53,6 +53,8 @@ CONFORMANCE_CMAKE = Path("tests/conformance/CMakeLists.txt")
 CMAKE_PRESETS = Path("CMakePresets.json")
 SESSION_HEADER = Path("compiler/driver/session/compiler-session.h")
 SESSION_SOURCE = Path("compiler/driver/session/compiler-session.cc")
+SESSION_IMPL = SESSION_SOURCE.with_name("session-impl.h")
+PACKAGE_WORKSPACE = SESSION_SOURCE.with_name("package-workspace.cc")
 
 REQUIRED_FILES = (
     CLI_SOURCE,
@@ -80,6 +82,8 @@ REQUIRED_FILES = (
     CMAKE_PRESETS,
     SESSION_HEADER,
     SESSION_SOURCE,
+    SESSION_IMPL,
+    PACKAGE_WORKSPACE,
 )
 
 OLD_INSTALL_APIS = (
@@ -567,11 +571,8 @@ def check_resolver_resource_gate(files: dict[Path, str], errors: list[str]) -> N
     )
     require_markers(
         files,
-        SESSION_SOURCE,
-        (
-            "zc::MemoryResource packageResolutionMemory;",
-            "CompilerSession::getPackageResolutionMemoryResource() noexcept",
-        ),
+        PACKAGE_WORKSPACE,
+        ("CompilerSession::getPackageResolutionMemoryResource() noexcept",),
         "session-owned resolver allocation implementation",
         errors,
     )
@@ -598,12 +599,12 @@ def check_resolver_resource_gate(files: dict[Path, str], errors: list[str]) -> N
     ):
         errors.append(f"{RESOLVER_HEADER}: no-resource resolver overload is forbidden")
 
-    session = files.get(SESSION_SOURCE, "")
+    session = files.get(SESSION_IMPL, "")
     resource_position = session.find("zc::MemoryResource packageResolutionMemory;")
     graph_position = session.find("zc::Maybe<package::ResolutionOutput> packageGraph;")
     if resource_position < 0 or graph_position < 0 or resource_position > graph_position:
         errors.append(
-            f"{SESSION_SOURCE}: package resolution resource must be declared before the graph"
+            f"{SESSION_IMPL}: package resolution resource must be declared before the graph"
         )
 
     no_resource_call = re.compile(

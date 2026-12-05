@@ -62,6 +62,8 @@ MODULE_RESOLUTION_IMPLEMENTATION = Path(
     "compiler/binder/graph/module-resolution.cc"
 )
 COMPILER_SESSION = Path("compiler/driver/session/compiler-session.cc")
+SESSION_IMPL = COMPILER_SESSION.with_name("session-impl.h")
+FRONTEND_SOURCE = COMPILER_SESSION.with_name("frontend-pipeline.cc")
 CRATE_GRAPH = Path("compiler/driver/graph/crate-graph.h")
 CRATE_GRAPH_IMPLEMENTATION = Path("compiler/driver/graph/crate-graph.cc")
 PACKAGE_COMPILATION_REQUEST = Path(
@@ -2360,15 +2362,19 @@ def check_semantic_type_store_architecture(
         "    : public module_graph_query::ModuleGraphIdentityMaterializationResources",
         "issueSemanticTypeStoreConstructionToken(resources->contextBrand)",
         "zc::Own<type::SemanticTypeStore> semanticTypeStore;",
-        "zc::Own<type::SemanticTypeStore>& semanticTypeStore;",
     )
     for marker in required_session_markers:
         if marker not in session:
             errors.append(f"{COMPILER_SESSION}: missing semantic type store owner marker {marker}")
 
-    if session.count("finalSealedSnapshot = zc::mv(admitted).takeSnapshot();") != 1:
+    session_impl = read_text(SESSION_IMPL, overrides)
+    if "zc::Own<type::SemanticTypeStore>& semanticTypeStore;" not in session_impl:
+        errors.append(f"{SESSION_IMPL}: missing reference to the arena-owned semantic type store")
+
+    frontend = read_text(FRONTEND_SOURCE, overrides)
+    if frontend.count("compilationSnapshot = zc::mv(admitted).takeSnapshot();") != 1:
         errors.append(
-            f"{COMPILER_SESSION}: final sealed snapshot must publish exactly once"
+            f"{FRONTEND_SOURCE}: verified compilation snapshot must publish exactly once"
         )
 
     if "ZC_DISALLOW_COPY_AND_MOVE(SemanticTypeStore);" not in store:
@@ -2830,16 +2836,16 @@ def run_self_test() -> int:
 
     cases.append(
         (
-            "missing final sealed publication",
+            "missing verified compilation snapshot publication",
             copy.deepcopy(baseline),
             {
-                COMPILER_SESSION: session_text.replace(
-                    "finalSealedSnapshot = zc::mv(admitted).takeSnapshot();",
-                    "finalSealedSnapshot = zc::mv(rejected).takeSnapshot();",
+                FRONTEND_SOURCE: (ROOT / FRONTEND_SOURCE).read_text(encoding="utf-8").replace(
+                    "compilationSnapshot = zc::mv(admitted).takeSnapshot();",
+                    "compilationSnapshot = zc::mv(rejected).takeSnapshot();",
                     1,
                 )
             },
-            "final sealed snapshot must publish exactly once",
+            "verified compilation snapshot must publish exactly once",
         )
     )
 

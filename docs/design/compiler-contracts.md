@@ -37,7 +37,7 @@ flowchart LR
 
 Every materialization capability has an independent verifier and a retained
 lease. `CompilerSession` publishes `CheckerBoundModuleView` values from the
-final-sealed snapshot; checked modules, HIR, Built MIR, and ownership overlays
+admitted compilation snapshot; checked modules, HIR, Built MIR, and ownership overlays
 retain that lineage. Every checker, interface, evidence, CheckedModule, HIR,
 and Built MIR result is staged and independently verified before session
 publication. Ownership/drop/executable-MIR and native backend paths exist for
@@ -118,7 +118,7 @@ publishes one module owner plus only definitions in the closed executable-root
 set, sorted by complete owner bytes. `OwnerBodySyntax` then reads only the
 matching module-body or named-item syntax alternative.
 
-`OwnerBodyProvenance` is a retained final-sealed capability. Its provider and
+`OwnerBodyProvenance` is a retained capability requiring complete-context admission. Its provider and
 verifier read `OwnerBodySyntax` and exactly the matching module-body or
 named-item provenance alternative, and reject missing, extra, duplicate,
 foreign-source, or boundary-crossing paths. These descriptors and their native
@@ -128,24 +128,21 @@ and `VerifyBoundModule` retains every admitted owner-body lease.
 
 #### Q-06 Capability publication
 
-A revision-local capability provider receives only
-`CapabilityQueryContext<Descriptor>`. Candidate construction, stable witness
-encoding, independent verification, and each reachable source or key rejection
-belong to that descriptor. Success publishes one retained
-`QueryCapabilityLease`; cancellation, cycles, verifier disagreement, illegal
-failure alternatives, and runtime invariant failures publish no capability.
+A capability provider receives `CapabilityQueryContext<Descriptor>`. Its
+independent verifier checks the immutable candidate or the descriptor's typed
+rejection. A green demand retains the same publication and its original
+arena after dependency validation. A parse rejection carries the byte
+provenance for its diagnostic facts.
 
-#### Q-07 Final seal
+#### Q-07 Complete-context admission
 
-The query runtime can publish one revision-neutral, irreversible final input
-seal through the sole generated complete-context input row. A sealed snapshot
-must match database identity, revision, context key, and final witness.
-Final-sealed descriptors reject missing or unequal admission before provider
-execution, and an admitted parent propagates the same authority to nested
-capability demands. `CompilerSession` seals the binding snapshot, materializes
-the graph and every bound module, and gives the checker lease-owning bound
-module views. Nested production providers use sequential demands because worker
-contexts cannot form nested parallel dependency groups.
+The query runtime attaches revision-neutral authority to the captured
+snapshot through the generated complete-context input row. Authority matches
+database identity, revision, context key, and witness. An admitted parent
+propagates that authority to nested demands. Input transactions can publish
+later revisions while admitted snapshots retain their original context.
+`CompilerSession` admits the binding snapshot and gives Checker lease-owning
+bound module views. Nested providers make sequential demands.
 
 ## 3. Lexer To Parser Contract
 

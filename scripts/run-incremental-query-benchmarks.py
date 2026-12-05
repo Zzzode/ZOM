@@ -43,6 +43,7 @@ def parse_arguments() -> argparse.Namespace:
     mode.add_argument("--record-baseline", action="store_true")
     mode.add_argument("--compare", action="store_true")
     mode.add_argument("--self-test", action="store_true")
+    mode.add_argument("--check-corpus", action="store_true")
     return parser.parse_args()
 
 
@@ -176,6 +177,7 @@ def load_corpus(path: Path) -> dict[str, Any]:
         "equal-body-only-edit",
         "definition-add-remove-rename",
         "unrelated-module-edit",
+        "cross-revision-capability-reuse",
     }
     observed_coverage: set[str] = set()
     for case in cases:
@@ -625,6 +627,17 @@ def validate_baseline_catalog(catalog: dict[str, Any]) -> None:
 
 def main() -> int:
     arguments = parse_arguments()
+    if arguments.check_corpus:
+        repository = arguments.repository or Path(__file__).resolve().parents[1]
+        path = arguments.corpus or Path("tests/performance/incremental-query-corpus.json")
+        corpus = load_corpus(resolve_argument_path(path, repository))
+        for case in corpus["cases"]:
+            for source in case["source_files"]:
+                file = require_within(repository / source, repository, "case source")
+                if not file.is_file():
+                    raise BenchmarkError(f"benchmark source is missing: {file}")
+        print("incremental-query corpus check passed")
+        return 0
     if arguments.self_test:
         run_self_tests()
         print("incremental-query benchmark runner self-test passed")

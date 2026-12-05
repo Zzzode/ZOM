@@ -8,7 +8,7 @@ review-manager: rfc
 required-owners: [task-router, rfc, module-system, lexer-parser, binder-checker, spec-audit, verification]
 approvers: [task-router, rfc, module-system, lexer-parser, binder-checker, spec-audit, verification]
 created: 2026-07-27
-updated: 2026-08-02
+updated: 2026-12-05
 area: compiler
 requires: [17, 18, 19, 20, 25, 26, 27]
 supersedes: []
@@ -22,6 +22,10 @@ tracking-issue: docs/rfc/tracking/0028-review-and-implementation.md#implementati
 # RFC 0028: Query Runtime Final-Seal And Descriptor Closure
 
 ## Summary
+
+The runtime uses captured input revisions and validates complete-context
+admission on each snapshot independently. Retained, verified query objects
+can cross revisions after red-green validation of their tracked dependencies.
 
 This RFC defines the complete query-runtime contract required to implement the
 final-snapshot materializers accepted by RFCs 0025 through 0027.
@@ -54,7 +58,7 @@ because the accepted design does not specify:
 
 - how an unforgeable database identity is owned and propagated without mutable
   global state;
-- how a final seal is bound to one database, current snapshot, context root,
+- how a final seal is bound to one database, captured snapshot, context root,
   and final witness;
 - how final-seal admission reaches nested capability demands without consulting
   mutable ambient state;
@@ -83,7 +87,7 @@ source implementation continues.
 
 - Give every database, snapshot, demand frame, final seal, and surviving
   capability memo one exact unforgeable process-local database identity.
-- Define irreversible final sealing against one current snapshot, context-root
+- Verify complete-context authority against a captured snapshot, context-root
   input, and final witness.
 - Define a closed input-transaction and final-seal failure algebra.
 - Replace runtime descriptor construction with literal compile-time metadata
@@ -113,7 +117,6 @@ source implementation continues.
 - This RFC does not define the stable Binder facts already closed by RFC 0027.
 - This RFC does not implement the identity interner, Binder materializers,
   Checker handoff, IR lineage, or source-backed core roles.
-- This RFC does not authorize input mutation after final sealing.
 - This RFC does not permit wildcard materializer permissions or runtime
   descriptor-name dispatch.
 
@@ -391,93 +394,22 @@ database.
 
 ### Input Transaction Failure Algebra
 
-The closed failure enum is:
+A transaction opens against an expected revision and stages at most one
+operation per canonical input key. Commit publishes one revision atomically.
+The database uses a hash index with per-key version histories, so commit
+records only changed inputs. The prior validity range ends on a successful
+replacement or erase. A rejected operation leaves the staging state intact,
+and a rejected commit closes the transaction without publication.
 
-```text
-InputTransactionFailure =
-    TransactionAlreadyOpen
-  | TransactionClosed
-  | InputMutationAfterFinalSeal
-  | UnknownDescriptor
-  | DescriptorKindMismatch
-  | InvalidKeyEncoding
-  | FingerprintCollision
-  | FrozenInputMutation
-  | MissingInputForErase
-  | DuplicateInputOperation
-  | StaleBaseRevision
-  | RevisionExhausted
-  | OpenTransactionDuringFinalSeal
-  | FinalSealAlreadyPublished
-  | ForeignSnapshot
-  | StaleSnapshot
-  | InvalidFinalSealAuthority
-```
+The typed operation results are `InputTransactionOpenResult`,
+`InputMutationResult`, and `InputCommitResult`. Their failure alternatives
+distinguish an open or closed transaction, a stale base, revision exhaustion,
+descriptor and key validation, duplicate operations, frozen-input mutation,
+and erasing an absent input. `abandon()` is idempotent.
 
-The operation results are:
-
-```text
-InputTransactionOpenResult =
-    Opened(InputTransaction)
-  | Rejected(InputTransactionFailure)
-
-InputMutationResult =
-    Applied
-  | Rejected(InputTransactionFailure)
-
-InputCommitResult =
-    Committed(DatabaseRevision)
-  | Rejected(InputTransactionFailure)
-
-FinalSealResult<ContextRoots, FinalWitness> =
-    Sealed(FinalSnapshotSeal<ContextRoots, FinalWitness>)
-  | Rejected(InputTransactionFailure)
-```
-
-No input operation uses `bool`, an empty optional value, or an unrelated query
-runtime failure to encode these outcomes.
-
-`beginInputTransaction(expectedPreviousRevision)` verifies the expected
-revision under the input lock and captures that base revision. A transaction
-records at most one operation for each complete canonical input key. Duplicate
-operations return `DuplicateInputOperation`.
-
-Failure atomicity is:
-
-- a rejected `set` or `erase` leaves the staged root unchanged and keeps the
-  transaction open;
-- a rejected `commit` publishes neither a root nor a revision and closes the
-  transaction;
-- `abandon` closes an open transaction without publication;
-- a rejected final seal changes no seal state; and
-- after final sealing, `begin`, `set`, `erase`, and `commit` first return
-  `InputMutationAfterFinalSeal`, including calls through an already closed
-  transaction handle.
-
-`UnknownDescriptor`, `DescriptorKindMismatch`, `InvalidKeyEncoding`, and
-`FingerprintCollision` are detected before a staged root mutation.
-`FrozenInputMutation` applies to unequal replacement or erase of a committed
-frozen input. `MissingInputForErase` applies only when the complete key is
-absent at the transaction base. `RevisionExhausted` rejects publication before
-allocating or installing the next snapshot.
-
-Transaction failures are process-local control results. They are not semantic
-query values, diagnostics, persisted bytes, or fallback success states.
-
-Failure precedence is deterministic and operation-specific:
-
-| Operation | Checks in exact first-failure order |
-|---|---|
-| `begin` | final seal; another open transaction; expected previous revision |
-| `set` | final seal; closed transaction; descriptor registration; input descriptor kind; canonical key encoding; fingerprint collision; duplicate operation; unequal frozen mutation |
-| `erase` | final seal; closed transaction; descriptor registration; input descriptor kind; canonical key encoding; fingerprint collision; duplicate operation; frozen descriptor; missing base input |
-| `commit` | final seal; closed transaction; stale base revision; revision exhaustion |
-| `sealInputs` | existing final seal; open transaction; foreign snapshot; stale snapshot; descriptor registration; input descriptor kind; canonical context-key encoding; final authority verification |
-
-Each row stops at the first failed check. `abandon` is idempotent, returns no
-failure, releases the open-transaction state exactly once, and never publishes
-an input root. No descriptor, key, value, or revision check follows a
-higher-priority failure.
+Snapshot admission is revision-neutral and has a separate operation result
+`FinalSealResult<ContextRoots, FinalWitness>`. Input transaction operations
+and admission can proceed concurrently against their respective states.
 
 ### Query Runtime Failure Algebra
 
@@ -506,7 +438,7 @@ witness differs from the private final-seal record. Input transaction failures
 never enter this enum. A malformed capability failure envelope is
 `InvariantViolation`; provider/verifier disagreement is `VerifierRejected`.
 
-### Final Snapshot Seal
+### Complete-Context Snapshot Admission
 
 Complete-context authority is a separate compile-time input role, not a
 runtime metadata field. The production inventory uses exactly one
@@ -553,11 +485,12 @@ same new revision as their semantic inputs, and return `InputCommitResult`.
 They never discover their base revision internally and never publish a witness
 through a second transaction.
 
-The production inventory contains three `Frozen` transaction-witness input
-descriptors. `CoreDistributionTransactionWitnessInput`,
+The production inventory contains transaction witness input descriptors.
+`CoreDistributionTransactionWitnessInput`,
 `ModuleStructureTransactionWitnessInput`, and
-`ContextualIdentityAuthorityTransactionWitnessInput` occupy ordinals 56, 57,
-and 58 respectively. Each uses the complete context roots as its key and its
+`ContextualIdentityAuthorityTransactionWitnessInput` have distinct inventory roles. The module structure and contextual identity witnesses
+use `Low` durability so each captured revision can prove its own context.
+Each uses the complete context roots as its key and its
 transaction's `CanonicalInputPayloadDigest` as its value. Each transaction
 owns exactly one descriptor and installs it with its semantic inputs in the
 same revision. The final authority verifier probes the three static descriptor
@@ -565,9 +498,8 @@ types in that order. No tagged key, aggregate input, runtime descriptor-name
 dispatch, or additional descriptor kind exists.
 
 The descriptor generator and its self-test enforce all three exact production
-rows, their order, input kind, domain, `Frozen` durability, and the ordinal-59
-start of the contiguous test tail. Missing, duplicate, reordered, renamed,
-mistyped, mutable, or test-tail witness rows are rejected.
+rows, their order, input kind, domain, and durability. The test inventory
+starts with the exact production prefix and appends test-only rows.
 
 RFC 0027 T1 migrates all three production mutation callers in
 `compiler-session.cc` in the same landing: core distribution, module structure,
@@ -578,87 +510,21 @@ Boolean adapter, or retained refresh path. This narrow call-site cutover does
 not implement the T2A session state machine, named snapshots, semantic resource
 interface, or final capability root.
 
-Only `QueryDatabase::sealInputs` may turn `Verified` into the private
-nonconstructible `VerifiedFinalSealAuthority`, after phase three repeats all
-higher-priority state checks. The generator rejects zero or multiple complete
-rows, a non-input row, a missing or wrong verifier signature, a runtime
-function pointer, and a call to `sealInputs` with an ordinary input descriptor.
+The exact complete-context descriptor verifies the authority inputs in the
+immutable snapshot captured by the caller. It can demand the graph, SCC,
+readiness, and transaction proofs without holding the input lock. The
+evaluator attaches verified authority only to that snapshot state. An
+unrelated commit and an open transaction cannot change the captured inputs.
+A concurrent publication for the same snapshot elects one authority.
 
-The final operation is:
+`sealInputs()` returns a move-only proof of database identity, revision,
+complete context roots, and witness. A repeat publication on the same
+snapshot fails with `FinalSealAlreadyPublished`. A foreign snapshot fails
+with `ForeignSnapshot`, and a rejected complete-context proof fails with
+`InvalidFinalSealAuthority`. The production authority witness is
+`identity::Sha256Digest`.
 
-```cpp
-template <typename CompleteContextInput, typename FinalWitness>
-FinalSealResult<typename CompleteContextInput::Key, FinalWitness> sealInputs(
-    const QuerySnapshot& finalSnapshot,
-    const typename CompleteContextInput::Key& contextRoots,
-    const FinalWitness& finalWitness);
-```
-
-`CompleteContextInput` must be an `Input` descriptor. Its key and value codecs
-must be canonical and its descriptor must declare complete-context authority.
-
-Final sealing uses three phases and never demands a query while holding the
-database data lock.
-
-Phase one acquires the exclusive input lock and performs the `sealInputs`
-precedence row through canonical context-key encoding. It retains the immutable
-snapshot state, canonical context key, and descriptor registration, then
-releases the lock without changing seal state.
-
-Phase two runs completely without the database data lock. It reads the exact
-complete-context input from `finalSnapshot`, decodes it canonically, and calls
-the descriptor-specific final-authority verifier. Provider-independent
-collection re-demands the graph, SCC, authority, readiness, and transaction
-witness inputs from the immutable snapshot and compares the supplied final
-witness. Success creates one private, nonconstructible
-`VerifiedFinalSealAuthority` containing the database identity, snapshot
-revision, canonical context key, and final witness.
-
-Phase three reacquires the exclusive input lock and repeats the complete
-`sealInputs` precedence row:
-
-1. no final seal exists;
-2. no input transaction is open;
-3. the snapshot and verified token database identity equal this database;
-4. the snapshot and verified token revision equal the current revision;
-5. the descriptor remains installed at its inventory kind;
-6. the canonical context key remains byte-equal; and
-7. the verified token witness equals the supplied final witness.
-
-Only phase three publishes the final admission. A transaction or seal that
-wins the race between phases changes the final result according to the repeated
-precedence checks. A committed input revision returns `StaleSnapshot`. An
-authority verification failure publishes nothing and returns
-`InvalidFinalSealAuthority` only after the phase-three higher-priority state
-checks are repeated.
-
-Success creates no revision. It stores one immutable private record:
-
-```text
-FinalSealAdmission {
-  database: QueryDatabaseIdentity,
-  revision: DatabaseRevision,
-  completeContextKey: CanonicalQueryKey,
-  finalWitness: Sha256Digest,
-}
-```
-
-`FinalWitness` for this RFC is `identity::Sha256Digest`. The template keeps the query
-runtime testable with an equivalent fixed-width witness type, but production
-registration accepts only `Sha256Digest`.
-
-The returned move-only seal contains the same database identity, revision,
-typed context-root key, and final witness. It cannot be publicly constructed.
-The database retains the admission independently of the returned object.
-
-The final seal is irreversible. A repeated seal returns
-`FinalSealAlreadyPublished`. An open transaction returns
-`OpenTransactionDuringFinalSeal`. A foreign snapshot returns
-`ForeignSnapshot`. A prior revision returns `StaleSnapshot`. A missing,
-noncanonical, unequal, or independently rejected context authority returns
-`InvalidFinalSealAuthority`.
-
-### Sealed Root Demand And Admission Propagation
+### Admitted Root Demand And Admission Propagation
 
 A final-sealed capability root is demanded through:
 
@@ -666,8 +532,8 @@ A final-sealed capability root is demanded through:
 SealedQuerySnapshot<ContextRoots, FinalWitness>
 ```
 
-The only constructor consumes a `QuerySnapshot` for the same database and
-revision and borrows the matching `FinalSnapshotSeal` for validation. The
+Admission borrows a `QuerySnapshot` and its matching `FinalSnapshotSeal`
+for validation. The
 sealed snapshot compares the seal's database, revision, canonical context-root
 key, and witness with the private admission, then retains the snapshot state
 and immutable admission while borrowing the database implementation.
@@ -695,20 +561,16 @@ flowchart LR
     C --> N["Nested capability demand"]
 ```
 
-Nested demands inherit the same admission. Providers and verifiers do not
-re-read a mutable database seal flag. Before invoking a final-sealed provider,
-the evaluator verifies:
+Nested demands inherit admission from the captured snapshot. The evaluator
+requires a matching database identity and observation revision before it
+looks up an admitted memo. The explicit admission step checks the complete
+context key and proof. Cross-revision reuse of an admitted capability also
+requires the same canonical context roots and closure kind.
 
-- inherited admission is present;
-- its database identity, revision, canonical complete-context key, and witness
-  are byte-equal to the database's private immutable admission; and
-- its database identity and revision equal the demand database and snapshot.
-
-A capability key never projects or reconstructs
-`CompilationRootSetQueryKey`. Descriptors keyed by `ModuleKey` use the same
-database-global admission. A materializer that needs root completeness
-independently demands `CompleteCompilationContextAuthority` and the exact
-contextual membership descriptor before any interner access.
+Descriptors keyed by `ModuleKey` receive this snapshot admission without
+projecting a root set from that key. A materializer that needs root
+completeness independently demands `CompleteCompilationContextAuthority`
+and checks exact tracked membership before interner access.
 
 Failure occurs before provider code, membership demand, interner access, memo
 lookup, or memo publication. Final admission mismatch maps to
@@ -743,220 +605,38 @@ Retained dependency behavior remains:
 
 ### Capability Failure Bridge
 
-The type-erased evaluator result is:
+The type-erased result contains a semantic value, a retained capability memo,
+a retained capability rejection, or a transient runtime failure. A capability
+provider returns an owned candidate or a rejection declared by its
+`FailureAlternatives`. The independent candidate verifier checks the
+candidate's structural and dependency invariants. The rejection verifier
+checks its descriptor-specific typed payload.
 
-```text
-QueryRequestResult =
-    Semantic(QueryValue)
-  | CapabilityPublished(Arc<RevisionLocalCapabilityMemoBase>)
-  | CapabilityRejected(CapabilityFailureEnvelope)
-  | RuntimeRejected(QueryRuntimeFailure)
-```
+A published capability memo retains its database, key, originating revision,
+arena, and required transitive capability leases. The decoder checks the generated descriptor ordinal, database identity, and
+evaluator-stamped observation revision before exposing a typed lease. The
+evaluator can stamp an earlier publication for the requested revision after
+validating the memo. The lease reports the
+requested revision separately from the arena's originating revision.
 
-`Semantic(QueryValue)` is legal only for input and semantic descriptors.
-`CapabilityPublished` and `CapabilityRejected` are legal only for
-revision-local capability descriptors. `RuntimeRejected` applies to every
-descriptor kind. A capability provider cannot create a `QueryValue`, and a
-capability rejection never enters `QueryValue::SemanticFailure`.
+A rejection envelope holds the generated descriptor ordinal, the source or
+key rejection tag, and an immutable typed payload. The matching contract owns
+the source sequence type and verification rule. `ParseSourceQuery` carries
+`ParseRejected`, which contains source identity, content digest, parser
+options, syntax facts, and source byte provenance. Binder failure sequences
+can preserve this ordering when projecting the facts they consume.
+Successful and rejected capability objects are retained directly.
 
-Only the evaluator constructs `CapabilityPublished`, after candidate
-verification, complete witness validation, dependency retention, and canonical
-capability memo publication. The alternative owns one
-`zc::Arc<RevisionLocalCapabilityMemoBase>` to that exact published memo. A
-capability cache hit returns a fresh arc to the same memo without rerunning the
-provider. Candidate publication creates exactly one capability memo and no
-semantic memo; source, key, and runtime rejection publish neither memo kind.
+Memo versions share immutable results and dependency groups. The per-key
+publication generation supplies a lightweight dependency fingerprint. A green
+demand reuses the same publication after the durability proof or exact
+dependency validation. Recomputing a capability publishes a new generation.
 
-`QueryRequestResult` is move-only and exposes no public base-memo observer or
-clone operation. `CapabilityResultDecoder<Descriptor>` consumes it as an
-rvalue. For `CapabilityPublished`, the decoder verifies that the memo's complete
-canonical key kind equals the generated ordinal of `Descriptor` and that its
-database identity and revision equal the current demand. Its private
-evaluator-owned caster may then transfer the arc into
-`QueryCapabilityLease<const Descriptor::Capability>`.
-
-The cast is sound because the database-bound descriptor inventory is immutable,
-registration already proved the ordinal binding, and the evaluator's only memo
-construction template binds one ordinal to one
-`RevisionLocalCapabilityMemo<Descriptor::Capability>` allocation. There is no
-RTTI, public downcast, runtime type-name dispatch, alternate memo factory, or
-independent decoder inventory coordinate. Kind, database, or revision
-disagreement is `QueryRuntimeFailure::InvariantViolation` and returns no lease.
-
-The provider-side result and public demand result are descriptor-dependent:
-
-```cpp
-CapabilityProviderResult<Descriptor>
-CapabilityDemandResult<Descriptor>
-```
-
-Every capability descriptor declares exactly one closed list:
-
-```cpp
-struct ParseSourceQuery final {
-  using FailureAlternatives = query::CapabilityFailureList<
-      query::SourceRejection<diagnostics::DiagnosticFact>>;
-};
-
-struct ModuleDependencyProvenance final {
-  using Capability = ModuleDependencyProvenanceMap;
-  using FailureAlternatives = query::CapabilityFailureList<
-      query::SourceRejection<diagnostics::DiagnosticFact>,
-      query::KeyRejection<binder::BinderKeyFailure>>;
-};
-```
-
-The synchronized RFC 0031 stable-Binder schema records both aliases for each
-capability descriptor. `R28-13A` prepares the query-type review partition;
-RFC 0029 `R29-13A` owns the generic
-`CapabilityDemandResult<Descriptor>` runtime sum, and `R29-13C` owns its
-native and mutation coverage. A descriptor-owning task activates only its own
-schema row and compiles exact type equality between the hand-written
-`Descriptor::Capability` and `Descriptor::FailureAlternatives` aliases and the
-row's `capabilityType` and failure-alternative list. Future descriptor rows
-remain inert. The final architecture gate rejects any implemented descriptor
-that lacks either equality check.
-
-The list may contain either wrapper at most once and may be empty. A
-compile-time transformation produces the exact internal `zc::OneOf` storage,
-constructors, codecs, and public observers for only the listed wrappers.
-`Candidate(Own<Descriptor::Capability>, StableWitnessBytes)` and
-`RuntimeRejected(QueryRuntimeFailure)` always exist.
-`SourceRejected(CanonicalNonEmptySequence<Diagnostic>)` exists only when the
-list contains `SourceRejection<Diagnostic>`. `KeyRejected(KeyFailure)` exists
-only when it contains `KeyRejection<KeyFailure>`.
-
-There is no primary `Descriptor::Diagnostic` or `Descriptor::KeyFailure`
-requirement, no dummy type, empty type, placeholder payload, sentinel, or
-whole-result specialization. A listed wrapper has one
-`CapabilityFailureContract<Descriptor, Wrapper>` specialization containing
-its canonical codec and independent verifier. The query layer owns only the
-wrapper templates and transformation; parser, Binder, and diagnostics types
-remain in their owning subsystems.
-
-The exact descriptor shapes are:
-
-```text
-ParseSource =
-    Candidate
-  | SourceRejected(CanonicalNonEmptySequence<diagnostics::DiagnosticFact>)
-  | RuntimeRejected(QueryRuntimeFailure)
-
-ModuleDependencyProvenance =
-    Candidate
-  | SourceRejected(CanonicalNonEmptySequence<diagnostics::DiagnosticFact>)
-  | KeyRejected(BinderKeyFailure)
-  | RuntimeRejected(QueryRuntimeFailure)
-```
-
-`QuerySnapshot::getCapability<Descriptor>` and
-`CapabilityQueryContext<ParentDescriptor>::getCapability<Descriptor>` use the
-same `CapabilityResultDecoder<Descriptor>` and return the exact transformed
-`CapabilityDemandResult<Descriptor>`. No public path returns a generic lease
-plus opaque failure bytes.
-
-The type-erased evaluator carries a verified rejection through one canonical
-envelope:
-
-```text
-CapabilityFailureKind =
-    SourceRejected // 0x01
-  | KeyRejected    // 0x02
-
-CapabilityFailureEnvelope {
-  descriptorDomain: NonEmptyAsciiBytes,
-  kind: CapabilityFailureKind,
-  payload: NonEmptyCanonicalBytes,
-}
-```
-
-The envelope domain is `zom.query.capability-failure`. Encoding is that domain,
-one zero byte, framed descriptor-domain bytes, the one-byte kind, and framed
-payload bytes in declaration order. Decoding is bounded before allocation,
-exactly consumed, and re-encoded byte-for-byte. The descriptor domain must
-equal the demanded descriptor literal.
-
-For `SourceRejected`, the payload is the listed source-rejection wrapper's
-canonical nonempty diagnostic sequence. For `KeyRejected`, it is the listed
-key-rejection wrapper's canonical key-failure record. The generator and C++
-concepts reject a constructor, codec, verifier, or observer for an unlisted
-alternative.
-
-Before returning an envelope, the evaluator calls exactly one independent
-descriptor verifier. `CapabilityRejectionCheck` is the closed result
-`Verified | Rejected`. The two allowed contract shapes are:
-
-```cpp
-static zc::Array<uint8_t> encode(
-    const CanonicalNonEmptySequence<Diagnostic>& diagnostics);
-static zc::Maybe<CanonicalNonEmptySequence<Diagnostic>> decode(
-    zc::ArrayPtr<const uint8_t> bytes);
-static CapabilityRejectionCheck verify(
-    CapabilityQueryContext<Descriptor>& context,
-    const typename Descriptor::Key& key,
-    const CanonicalNonEmptySequence<Diagnostic>& diagnostics);
-
-static zc::Array<uint8_t> encode(const KeyFailure& failure);
-static zc::Maybe<KeyFailure> decode(zc::ArrayPtr<const uint8_t> bytes);
-static CapabilityRejectionCheck verify(
-    CapabilityQueryContext<Descriptor>& context,
-    const typename Descriptor::Key& key,
-    const KeyFailure& failure);
-```
-
-Each shape exists only in the matching
-`CapabilityFailureContract<Descriptor, Wrapper>` specialization.
-
-Canonical failure payload construction is private to the matching descriptor
-contract. It requires a nonempty sequence, independently valid elements,
-descriptor-declared canonical order, successful encoding, complete decoding,
-and byte-identical re-encoding. A downstream descriptor forwards an upstream
-`DiagnosticFact` sequence byte-for-byte without sorting, merging,
-deduplicating, or reconstructing it. `StableWitnessBytes` is accepted only
-after independent reconstruction, complete decode, candidate equality, and
-byte-identical re-encoding.
-
-The verifier re-demands the exact failure-producing inputs and compares the
-complete typed payload. Failure returns
-`QueryRuntimeFailure::VerifierRejected`. Runtime rejection is never encoded.
-A candidate follows the capability candidate verifier and publishes only after
-its stable witness matches. No rejection alternative creates a semantic memo
-or capability memo.
-
-For `CapabilityRejected`, `CapabilityResultDecoder<Descriptor>` validates the
-envelope, invokes the descriptor payload decoder, requires canonical
-re-encoding, and constructs the matching public `CapabilityDemandResult`. A
-malformed domain, tag, framing, payload, diagnostic sequence, key failure, or
-trailing byte returns
-`RuntimeRejected(QueryRuntimeFailure::InvariantViolation)`.
-A globally known tag that is absent from the descriptor's
-`FailureAlternatives` is likewise an invariant violation and never instantiates
-the absent wrapper type.
-
-The fixed evaluation precedence is:
-
-1. descriptor registration and canonical key decode;
-2. final-admission presence and exact equality;
-3. cancellation observed at the evaluator entry checkpoint;
-4. cycle detection against the active demand chain;
-5. dependency demands in the descriptor's declared canonical read order,
-   checking cancellation before each read and after the final read;
-6. the first dependency runtime failure returned by that order;
-7. typed provider result;
-8. the matching independent candidate or rejection verifier;
-9. canonical failure-envelope encoding for a verified rejection;
-10. memo publication for a verified candidate; and
-11. descriptor-specific public decoding.
-
-One evaluator thread performs these checks in order. A cancellation observed at
-a checkpoint wins over work after that checkpoint. A dependency failure
-already returned before the next cancellation checkpoint is the result.
-Concurrent state does not create another precedence rule: immutable snapshot
-reads preserve declaration order, and final admission was fixed before
-provider execution.
-
-This bridge is part of the atomic query-runtime cutover and applies to parse,
-provenance, graph, Binder, core, and downstream revision-local capabilities.
+Before execution, the evaluator checks descriptor identity, canonical key
+admission, required snapshot authority, cancellation, and cycles.
+Configuration and source reads use the tracked query context. Cancellation,
+cycles, and rejected verification produce runtime failures and prevent
+publication.
 
 ### Stable Identity Admission And Provenance
 
@@ -980,38 +660,11 @@ traversal. Selected-source absence produces
 forwarded unchanged; malformed topology after parse success is
 `InvariantViolation`.
 
-The descriptor-private witness is:
-
-```text
-IdentitySyntaxSiteInventoryWitness {
-  module: ModuleKey,
-  source: SourceFileKey,
-  sourceDigest: Sha256Digest,
-  sites: CanonicalSequence<IdentitySyntaxSiteWitness>,
-}
-
-IdentitySyntaxSiteWitness {
-  key: IdentitySyntaxSiteKey,
-  schemaPreorderOrdinal: uint32,
-  source: SourceSpan,
-}
-```
-
-The witness domain is
-`zom.query.identity-syntax-site-inventory-witness`. Sites sort by complete
-`IdentitySyntaxSiteKey`; ordinals are unique, in range, and resolve to the exact
-node. Keys repeat the outer module and selected source. A legal module with no
-identity syntax sites encodes an empty canonical sequence; neither provider nor
-verifier fabricates a module-root site.
-
-`SourceSpan` has no public standalone decoder. The witness decoder reads the
-encoded `SourceFileKey`, `byteStart`, and `byteEnd`, proves agreement with the
-witness source and retained `ImmutableSourceSnapshot`, proves the retained
-digest equals `sourceDigest`, and reconstructs only through
-`ImmutableSourceSnapshot::span(byteStart, byteEnd)`. Missing bounds, source or
-digest disagreement, or disagreement with the ordinal-selected node span
-rejects the witness. Decode is bounded, completely consumed, and
-byte-identically re-encoded.
+The immutable inventory retains its module, source, content digest, and
+ordered syntax sites. Each site records the identity key, schema-preorder
+ordinal, and original source span. Verification proves that the ordinal
+selects the exact node and span in the retained parse. A module with no
+identity syntax sites has an empty sequence.
 
 `ResolveDiagnosticProvenance` for
 `DiagnosticProvenanceKey::IdentitySyntaxSite(key)` derives the exact module key,
@@ -1031,15 +684,9 @@ rejection.
 | Cycle | `Reject` |
 | Failures | `SourceRejection<DiagnosticFact>`, `KeyRejection<BinderKeyFailure>` |
 
-It owns the verified stable-identity candidate inventory and retains the exact
-`ParseSourceQuery` and `IdentitySyntaxSiteInventoryQuery` leases. Its
-descriptor-private witness uses domain
-`zom.query.stable-identity-admission-witness` and contains the module, source,
-source digest, and canonical definition and implementation sequences. Each
-entry records the checked schema-preorder ordinal, complete identity authority,
-`IdentitySyntaxSiteKey`, and `SourceSpan`. Decode requires the exact domain,
-complete consumption, valid and canonically ordered ordinals, matching source
-and digest, complete equality, and byte-identical re-encoding.
+The capability retains the verified definition and implementation inventory
+and the exact parse and syntax-site publications. Each candidate entry
+records its ordinal, identity authority, syntax site key, and source span.
 
 The provider reads in this exact order:
 
@@ -1050,8 +697,7 @@ The provider reads in this exact order:
 5. `CandidateVerifier`.
 
 The independent verifier repeats the selected-source and parse demands,
-reconstructs without provider state, compares the complete inventory, and
-verifies the witness. Selected-source absence produces
+reconstructs the inventory and compares its typed records. Selected-source absence produces
 `MissingSelectedModuleSource(Module(key.module), none)` and parse rejection is
 forwarded unchanged.
 
@@ -1362,21 +1008,6 @@ The capability memo retains the exact final `ParseSource` capability. It does
 not copy a context root, seal, parse lease, resolved target, graph, registry,
 session, or semantic handle into the runtime payload.
 
-The stable witness is:
-
-```text
-SHA256(
-  "zom.query.module-dependency-provenance-witness" || 0x00 ||
-  framed(module-bytes) ||
-  framed(source-bytes) ||
-  framed(source-digest) ||
-  framed(detached-site-set-canonical-bytes) ||
-  framed(stable-request-set-canonical-bytes)
-)
-```
-
-Provider and verifier compute the witness through separate collection code.
-
 The synchronized RFC 0031 stable-Binder capability row is exact:
 
 ```text
@@ -1432,8 +1063,7 @@ The candidate invariants are:
 
 The independent verifier re-demands the same four inputs, traverses the AST
 with separate reverse-collection code, rebuilds the ordinal-to-node map,
-rejoins requests to sites, recomputes spans and the stable witness, and compares
-every candidate field. It does not call provider collection helpers.
+rejoins requests to sites and compares typed request, node, and span records. It does not call provider collection helpers.
 
 Failure mapping is:
 
@@ -1448,7 +1078,7 @@ Failure mapping is:
 | canonical-key fingerprint collision | `RuntimeRejected(FingerprintCollision)` |
 | absent final admission | `RuntimeRejected(FinalSealRequired)` |
 | foreign or stale final admission | `RuntimeRejected(FinalSealMismatch)` |
-| contradictory retained source, request, node, span, or witness invariant | `RuntimeRejected(InvariantViolation)` |
+| contradictory retained source, request, node, or span invariant | `RuntimeRejected(InvariantViolation)` |
 | allocation failure | `RuntimeRejected(AllocationFailure)` |
 | candidate or rejection verifier disagreement | `RuntimeRejected(VerifierRejected)` |
 | valid candidate | `Published` |
@@ -1636,7 +1266,7 @@ The required synchronized replacements are:
 | RFC 0018 | bind `QueryKindId` to the explicit inventory ordinal; require literal query and failure-envelope domains plus complete canonical authority equality; remove registration-order identity and runtime-computed descriptor domains |
 | RFC 0019 | remove the `ClosureEnvironmentMap` catalog and read-set rows; make final Binder capabilities use sealed admission, typed contexts, exact capability-result decoding, and direct `BoundOwnerBody` closure facts |
 | RFC 0020 | define `ActiveMembershipResult<Record>`, conditional readiness, exact authority equality, and admission-before-membership-before-interner order; remove runtime membership dispatch, variadic authority, boolean membership, and ambient readiness |
-| RFC 0025 | bind the session state machine to explicit transaction results and `SealedQuerySnapshot`; require capability failure decoding and the twenty permission rows before core materializers; bind schema, codec, diagnostic, runtime, provenance, and verification work to RFC 0029's dependency order |
+| RFC 0025 | bind the session state machine to explicit transaction results and `SealedQuerySnapshot`; require typed capability failure verification and the twenty permission rows before core materializers; bind schema, codec, diagnostic, runtime, provenance, and verification work to RFC 0029's dependency order |
 | RFC 0026 | bind `MaterializeModuleGraph` to sealed root demand and the runtime-only `ModuleDependencyProvenanceMap`; require retained final parse lineage and remove any ambient sealed-state or session graph authority |
 | RFC 0027 | move `S1`, `S2`, `S3`, and `S6` before runtime, land `S1` plus `S2` plus `S3` as the exact RFC 0030 build-visible foundation transaction, remove `ClosureEnvironmentMap`, add complete contextual keys, identity-site provenance, stable identity admission, five exact Binder capability failure contracts, explicit descriptor ordinals, affected-owner routing, and corrected downstream dependencies |
 | RFC 0028 | replace numeric identity with the retained token; separate `CapabilityPublished` from semantic values; retain only independently reachable decoder coordinates; add the complete identity-site, stable-admission, contextual-key, five-descriptor, and `ModuleBodySyntaxQuery` invariant contracts; preserve bounded review partitions and one atomic runtime landing |
@@ -1761,9 +1391,8 @@ consumer, duplicates the stable owner-body facts, and requires an additional
 failure-preserving result domain. Direct owner-body consumption is smaller and
 complete.
 
-A stable codec for module dependency provenance was considered. Current AST
-nodes and spans are revision-local coordinates and have no cross-revision
-meaning, so the capability has a stable witness but no value codec.
+Module dependency provenance uses an immutable, typed process-local publication
+whose AST nodes and spans remain tied to the originating parse.
 
 ## Compatibility And Rollout
 
@@ -1810,8 +1439,8 @@ configuration. Release readiness requires:
 - deterministic descriptor inventory generation;
 - registration-order permutation coverage;
 - no measurable retained dependency regression;
-- no input transaction after final seal;
-- worker-count deterministic query witnesses; and
+- input commits through independently admitted revisions;
+- worker-count deterministic query results; and
 - the existing Release incremental-query compare gate.
 
 ## Acceptance Criteria
@@ -1824,9 +1453,9 @@ configuration. Release readiness requires:
   propagated to every snapshot, seal, admission, demand frame, and capability
   memo.
 - Every input and sealing failure has one explicit closed result.
-- Final sealing creates no revision and is irreversible.
-- Foreign, stale, context-unequal, and witness-unequal admission fails before
-  provider execution.
+- Complete-context admission is revision-neutral and scoped to the snapshot.
+- Foreign, context-unequal, and witness-unequal admission fails before provider
+  execution. Older admitted snapshots retain their original authority.
 - Every production query descriptor appears exactly once in the literal
   inventory.
 - Registration order cannot change query-kind identity.
@@ -1834,11 +1463,10 @@ configuration. Release readiness requires:
   `CompleteContextAuthorityInput`, and ordinary inputs cannot enter
   `sealInputs`.
 - Every capability provider receives `CapabilityQueryContext<Descriptor>`.
-- Capability rejection storage, constructors, codecs, verifiers, and observers
-  exist only for the descriptor's listed failure alternatives.
-- Capability failure envelopes enforce exact descriptor domain, kind, framing,
-  canonical payload, complete consumption, independent rejection verification,
-  and rejection-without-memo publication.
+- Capability rejection storage, constructors, verifiers, and observers exist
+  for the descriptor's listed failure alternatives.
+- Capability rejection envelopes retain independently verified payloads tagged
+  with the exact descriptor ordinal and rejection kind.
 - `QueryRequestResult` keeps semantic values, published capabilities, verified
   capability rejections, and runtime rejections in distinct alternatives;
   capability decoding checks only independently reachable descriptor,
@@ -1964,20 +1592,15 @@ that the test inventory still contains the complete updated production prefix.
     retained after database teardown, and never exposed as integers or
     addresses;
   - foreign database identity is rejected;
-  - final sealing creates no revision;
-  - repeat, open-transaction, foreign-snapshot, stale-snapshot,
-    context-authority, and witness mutations return exact failures;
-  - a transaction commit that wins during seal phase two makes phase three
-    return `StaleSnapshot`;
-  - another seal that wins during seal phase two makes phase three return
-    `FinalSealAlreadyPublished`;
-  - a transaction opened during seal phase two makes phase three return
-    `OpenTransactionDuringFinalSeal`;
-  - an authority-verifier rejection racing with a higher-priority phase-three
-    state change returns the phase-three failure and publishes no admission;
-  - the per-database one-shot phase-two gate proves the database data lock is
-    released before the static verifier, without sleep, callback injection, or
-    verifier replacement;
+  - complete-context admission is revision-neutral and cannot be transferred
+    across database or snapshot identity;
+  - a captured revision can finish admission while another thread commits,
+    and subsequent writes preserve earlier admitted results;
+  - concurrent exact memo hits retain their own revisions;
+  - cancellation wakes a joined waiter while the owner can continue;
+  - a source edit invalidates changed parses and Binder leaves and reuses
+    untouched publications after dependency validation;
+  - parser rejections retain the original byte provenance for materialization;
   - every transaction failure preserves the specified state;
   - descriptor metadata rejects illegal combinations and duplicate domains;
   - production-prefix plus test-tail inventory construction has no slot
@@ -2095,3 +1718,4 @@ None
 | 2026-07-30 | IMPLEMENTING | Transaction `rfc0027-transaction-witness-inventory-20260730-ddd640c8` binds the static transaction-witness inventory correction to independently approved exact four-document pre-evidence Git diff SHA-256 `ddd640c83235ff8d178b615f8a532f7179588b21d477ae58fe293f0ba5e87b60`; production ordinals 56 through 58 are the three static witness inputs, the test tail starts at ordinal 59, and generator checks own the complete negative matrix. No implementation task is completed. |
 | 2026-07-30 | IMPLEMENTING | Transaction `rfc0027-transaction-callers-20260730-490a96eb` binds the complete production mutation-caller scope correction to independently approved exact four-document pre-evidence Git diff SHA-256 `490a96eba8bbb8b8b1f96008c864fd9d1eb5ef2781771385e2ce74682d57b5cf`; all three compiler-session mutation paths use the direct closed transactions, the refresh path has no adapter, and T2A ownership remains unchanged. No implementation task is completed. |
 | 2026-08-02 | IMPLEMENTING | R28-19 re-audited the landed `ModuleDependencyProvenance` transaction. Its focused sanitizer test, production and test descriptor inventories, descriptor architecture check and self-test, generator check, CompilerSession architecture check, and RFC structure check pass. RFC 0028 remains IMPLEMENTING because its materializer closure still depends on RFC 0027 R27-21, R27-22, and R27-28A. |
+| 2026-12-05 | IMPLEMENTING | Scope complete-context admission to the captured revision and retain verified capability publications with typed rejections across green evaluations. |
