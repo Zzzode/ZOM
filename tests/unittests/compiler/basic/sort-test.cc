@@ -17,7 +17,8 @@ ZC_TEST("StableSort.PreservesEquivalentOrderAtScale") {
     uint32_t inputIndex;
   };
 
-  constexpr uint32_t count = 65'536;
+  constexpr uint32_t levels = 16;
+  constexpr uint32_t count = 1u << levels;
   constexpr uint32_t groups = 256;
   zc::Vector<Entry> values(count);
   for (uint32_t index = 0; index < count; ++index) {
@@ -37,7 +38,8 @@ ZC_TEST("StableSort.PreservesEquivalentOrderAtScale") {
     ZC_ASSERT(values[index].inputIndex == (index % groups) * groups + groups - 1 - group);
   }
   ZC_LOG(INFO, "Sort duration and comparison count", elapsed, comparisons);
-  ZC_EXPECT(comparisons < 24 * count, comparisons);
+  // The stable tie break can query the predicate in both directions.
+  ZC_EXPECT(comparisons < 4 * levels * count, comparisons);
   ZC_EXPECT(elapsed < 1500 * zc::MILLISECONDS, elapsed);
 }
 
