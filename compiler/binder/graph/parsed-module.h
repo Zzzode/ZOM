@@ -82,6 +82,8 @@ public:
   ZC_NODISCARD const ast::Tree& tree() const noexcept;
   ZC_NODISCARD const ParsedModuleReceipt& receipt() const noexcept;
   ZC_NODISCARD identity::SourceSpan rootSpan() const;
+  /// \brief Resolve a location owned by this immutable parsed source to a byte offset.
+  ZC_NODISCARD zc::Maybe<uint64_t> byteOffsetFor(source::SourceLoc location) const;
   ZC_NODISCARD zc::Maybe<identity::SourceSpan> spanFor(source::SourceRange range) const;
   ZC_NODISCARD zc::Maybe<identity::SourceSpan> retainedTokenSpan(
       ast::NodeId owner, uint32_t tokenOrdinal, ast::SyntaxKind expectedKind) const;

@@ -7,6 +7,7 @@
 
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/ast/generated/node-traverse.h"
+#include "compiler/basic/sort.h"
 #include "compiler/binder/graph/parsed-module.h"
 #include "compiler/binder/metadata/immutable-definition-inventory.h"
 #include "compiler/checker/checker-bound-module-view.h"
@@ -42,19 +43,9 @@ bool sameBytes(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> rig
   return left.size() == right.size() && !lessBytes(left, right) && !lessBytes(right, left);
 }
 
-bool sameSpan(const identity::SourceSpan& left, const identity::SourceSpan& right) {
-  identity::CanonicalEncoder leftEncoder;
-  identity::CanonicalEncoder rightEncoder;
-  left.encode(leftEncoder);
-  right.encode(rightEncoder);
-  auto leftBytes = leftEncoder.finish();
-  auto rightBytes = rightEncoder.finish();
-  return sameBytes(leftBytes.asPtr(), rightBytes.asPtr());
-}
-
 bool sameNode(const checked::CheckedNodeKey& left, const checked::CheckedNodeKey& right) {
   return left.syntaxKind == right.syntaxKind && left.schemaPreorder == right.schemaPreorder &&
-         sameSpan(left.sourceSpan, right.sourceSpan);
+         left.sourceSpan == right.sourceSpan;
 }
 
 checked::CheckedNodeKey cloneNode(const checked::CheckedNodeKey& value) {
@@ -201,7 +192,7 @@ public:
   zc::Maybe<zc::Array<uint8_t>> encode(const checked::CheckedNodeKey& checkedNode,
                                        const DispatchFact& fact) {
     if (!checkedNode.sourceSpan.belongsTo(source) || !fact.sourceSpan.belongsTo(source) ||
-        !sameSpan(checkedNode.sourceSpan, fact.sourceSpan)) {
+        checkedNode.sourceSpan != fact.sourceSpan) {
       return zc::none;
     }
     identity::CanonicalEncoder encoder;
@@ -1288,15 +1279,8 @@ zc::Maybe<DispatchFactsRevision> DispatchFactsRevision::computeFramedDigest(
     if (record.size() == 0) return zc::none;
     sorted.add(record);
   }
-  for (size_t index = 1; index < sorted.size(); ++index) {
-    const auto current = sorted[index];
-    size_t insertion = index;
-    while (insertion != 0 && lessBytes(current, sorted[insertion - 1])) {
-      sorted[insertion] = sorted[insertion - 1];
-      --insertion;
-    }
-    sorted[insertion] = current;
-  }
+  basic::stableSort(sorted.asPtr(),
+                    [&](const auto& left, const auto& right) { return lessBytes(left, right); });
   for (size_t index = 1; index < sorted.size(); ++index) {
     if (sameBytes(sorted[index - 1], sorted[index])) return zc::none;
   }
@@ -1647,7 +1631,7 @@ DispatchVerificationResult DispatchFactsVerifier::verify(
         ZC_IF_SOME(value, envelope) {
           ZC_IF_SOME(span, checkedSpan) {
             exactEnvelope =
-                sameSpan(span, entry.fact.sourceSpan) &&
+                span == entry.fact.sourceSpan &&
                 matchesEnvelope(entry.fact, value, required, input.nodeProjections, encoder);
           }
         }
@@ -1659,17 +1643,9 @@ DispatchVerificationResult DispatchFactsVerifier::verify(
       }
     }
 
-    for (size_t index = 1; index < candidate.impl->facts.size(); ++index) {
-      auto current = zc::mv(candidate.impl->facts[index]);
-      size_t insertion = index;
-      while (insertion != 0 &&
-             lessBytes(current.canonicalRecord.asPtr(),
-                       candidate.impl->facts[insertion - 1].canonicalRecord.asPtr())) {
-        candidate.impl->facts[insertion] = zc::mv(candidate.impl->facts[insertion - 1]);
-        --insertion;
-      }
-      candidate.impl->facts[insertion] = zc::mv(current);
-    }
+    basic::stableSort(candidate.impl->facts.asPtr(), [&](const auto& left, const auto& right) {
+      return lessBytes(left.canonicalRecord.asPtr(), right.canonicalRecord.asPtr());
+    });
     zc::Vector<zc::ArrayPtr<const uint8_t>> records(candidate.impl->facts.size());
     for (const auto& entry : candidate.impl->facts) records.add(entry.canonicalRecord.asPtr());
     auto moduleBytes = moduleKey.encode();

@@ -15,6 +15,7 @@
 #include "compiler/binder/surface/owner-body-query.h"
 
 #include "compiler/ast/generated/node-schema.h"
+#include "compiler/basic/sort.h"
 #include "compiler/binder/stable/stable-binding-codec.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "zc/core/debug.h"
@@ -455,33 +456,11 @@ bool verifierOwnsRootScope(const StableOwnerBodyQueryKey& owner,
 }
 
 template <typename T>
-void sortProviderCanonical(zc::Vector<T>& values) {
-  for (size_t index = 1; index < values.size(); ++index) {
-    auto current = zc::mv(values[index]);
-    const auto currentBytes = StableBindingCodec<T>::encode(current);
-    size_t insertion = index;
-    while (insertion != 0) {
-      const auto previousBytes = StableBindingCodec<T>::encode(values[insertion - 1]);
-      if (previousBytes.asPtr() < currentBytes.asPtr()) { break; }
-      values[insertion] = zc::mv(values[insertion - 1]);
-      --insertion;
-    }
-    values[insertion] = zc::mv(current);
-  }
-}
-
-template <typename T>
-void sortVerifierCanonical(zc::Vector<T>& values) {
-  for (size_t tail = values.size(); tail > 1; --tail) {
-    for (size_t index = 1; index < tail; ++index) {
-      const auto previous = StableBindingCodec<T>::encode(values[index - 1]);
-      const auto current = StableBindingCodec<T>::encode(values[index]);
-      if (previous.asPtr() <= current.asPtr()) { continue; }
-      auto displaced = zc::mv(values[index - 1]);
-      values[index - 1] = zc::mv(values[index]);
-      values[index] = zc::mv(displaced);
-    }
-  }
+void sortCanonical(zc::Vector<T>& values) {
+  basic::stableSortByKey(
+      values, StableBindingCodec<T>::encode, [](const auto& left, const auto& right) {
+        return stable_binding_codec_detail::compareBytes(left.asPtr(), right.asPtr()) < 0;
+      });
 }
 
 bool sameModule(const identity::ModuleKey& left, const identity::ModuleKey& right) {
@@ -1050,7 +1029,7 @@ zc::Maybe<StableFailedLookupOutcome> ambiguousLookupOutcome(const LookupCandidat
   if (candidates.values.size() < 2) { return zc::none; }
   zc::Vector<StableBindingTargetKey> targets(candidates.values.size());
   for (const auto& candidate : candidates.values) { targets.add(candidate.binding.clone()); }
-  sortProviderCanonical(targets);
+  sortCanonical(targets);
   auto admitted =
       StableBindingSequenceBuilder<StableBindingTargetKey>::fromNonEmpty(zc::mv(targets));
   if (admitted == zc::none) { return zc::none; }
@@ -1064,7 +1043,7 @@ zc::Maybe<StableFailedLookupOutcome> verifierAmbiguousLookupOutcome(
   for (size_t index = candidates.values.size(); index != 0; --index) {
     targets.add(candidates.values[index - 1].binding.clone());
   }
-  sortVerifierCanonical(targets);
+  sortCanonical(targets);
   auto admitted =
       StableBindingSequenceBuilder<StableBindingTargetKey>::fromNonEmpty(zc::mv(targets));
   if (admitted == zc::none) { return zc::none; }
@@ -1304,8 +1283,8 @@ zc::Maybe<OwnerBodyLookupFacts> projectOwnerBodyLookups(
                                          entries, failedLookups)) {
     return zc::none;
   }
-  sortProviderCanonical(resolutions);
-  sortProviderCanonical(failedLookups);
+  sortCanonical(resolutions);
+  sortCanonical(failedLookups);
   auto admittedResolutions =
       StableBindingSequenceBuilder<StableResolutionFact>::from(zc::mv(resolutions));
   auto admittedFailedLookups =
@@ -1739,8 +1718,8 @@ zc::Maybe<OwnerBodyScopeProjection> OwnerBodyScopeProjection::from(
     nodeScopeFacts.add(zc::mv(ZC_ASSERT_NONNULL(fact)));
     scopeAtNode.add(zc::mv(currentScope));
   }
-  sortProviderCanonical(scopeFacts);
-  sortProviderCanonical(nodeScopeFacts);
+  sortCanonical(scopeFacts);
+  sortCanonical(nodeScopeFacts);
   auto scopes = StableBindingSequenceBuilder<StableBodyScopeFact>::from(zc::mv(scopeFacts));
   auto nodeScopes =
       StableBindingSequenceBuilder<StableBodyNodeScopeFact>::from(zc::mv(nodeScopeFacts));
@@ -1813,8 +1792,8 @@ bool OwnerBodyScopeProjection::verify(
     pending.removeLast();
   }
   if (!pending.empty() || rootIndex != syntax.rootCount()) { return false; }
-  sortVerifierCanonical(expectedScopes);
-  sortVerifierCanonical(expectedNodeScopes);
+  sortCanonical(expectedScopes);
+  sortCanonical(expectedNodeScopes);
   auto admittedScopes =
       StableBindingSequenceBuilder<StableBodyScopeFact>::from(zc::mv(expectedScopes));
   auto admittedNodeScopes =
@@ -1884,7 +1863,7 @@ zc::Maybe<OwnerBodyBindingProjection> OwnerBodyBindingProjection::from(
     if (fact == zc::none) { return zc::none; }
     facts.add(zc::mv(ZC_ASSERT_NONNULL(fact)));
   }
-  sortProviderCanonical(facts);
+  sortCanonical(facts);
   auto bindings = StableBindingSequenceBuilder<StableOwnerLocalBindingFact>::from(zc::mv(facts));
   if (bindings == zc::none) { return zc::none; }
   return OwnerBodyBindingProjection(
@@ -1971,7 +1950,7 @@ bool OwnerBodyBindingProjection::verify(
                                              node.childCount(), 0});
     }
   }
-  sortVerifierCanonical(expected);
+  sortCanonical(expected);
   auto admitted = StableBindingSequenceBuilder<StableOwnerLocalBindingFact>::from(zc::mv(expected));
   return admitted != zc::none && ZC_ASSERT_NONNULL(admitted) == bindings;
 }
@@ -2295,8 +2274,8 @@ bool OwnerBodyLookupProjection::verify(
       expectedFailedLookups.add(zc::mv(ZC_ASSERT_NONNULL(fact)));
     }
   }
-  sortVerifierCanonical(expectedResolutions);
-  sortVerifierCanonical(expectedFailedLookups);
+  sortCanonical(expectedResolutions);
+  sortCanonical(expectedFailedLookups);
   auto admittedResolutions =
       StableBindingSequenceBuilder<StableResolutionFact>::from(zc::mv(expectedResolutions));
   auto admittedFailedLookups =
@@ -2342,7 +2321,7 @@ zc::Maybe<OwnerBodySelfTypeProjection> OwnerBodySelfTypeProjection::from(
     if (fact == zc::none) { return zc::none; }
     facts.add(zc::mv(ZC_ASSERT_NONNULL(fact)));
   }
-  sortProviderCanonical(facts);
+  sortCanonical(facts);
   auto selfTypes = StableBindingSequenceBuilder<StableSelfTypeFact>::from(zc::mv(facts));
   if (selfTypes == zc::none) { return zc::none; }
   return OwnerBodySelfTypeProjection(
@@ -2372,7 +2351,7 @@ bool OwnerBodySelfTypeProjection::verify(const StableOwnerBodyQueryKey& owner,
     if (fact == zc::none) { return false; }
     expected.add(zc::mv(ZC_ASSERT_NONNULL(fact)));
   }
-  sortVerifierCanonical(expected);
+  sortCanonical(expected);
   auto admitted = StableBindingSequenceBuilder<StableSelfTypeFact>::from(zc::mv(expected));
   return admitted != zc::none && ZC_ASSERT_NONNULL(admitted) == selfTypes;
 }
@@ -2422,7 +2401,7 @@ zc::Maybe<OwnerBodyReceiverProjection> OwnerBodyReceiverProjection::from(
     if (binding == zc::none) { return zc::none; }
     bindings.add(zc::mv(ZC_ASSERT_NONNULL(binding)));
   }
-  sortProviderCanonical(bindings);
+  sortCanonical(bindings);
   auto admitted = StableBindingSequenceBuilder<StableThisBindingFact>::from(zc::mv(bindings));
   if (admitted == zc::none) { return zc::none; }
   return OwnerBodyReceiverProjection(
@@ -2458,7 +2437,7 @@ bool OwnerBodyReceiverProjection::verify(const StableOwnerBodyQueryKey& owner,
     if (binding == zc::none) { return false; }
     expected.add(zc::mv(ZC_ASSERT_NONNULL(binding)));
   }
-  sortVerifierCanonical(expected);
+  sortCanonical(expected);
   auto admitted = StableBindingSequenceBuilder<StableThisBindingFact>::from(zc::mv(expected));
   return admitted != zc::none && ZC_ASSERT_NONNULL(admitted) == bindings;
 }
@@ -2590,7 +2569,7 @@ zc::Maybe<OwnerBodyDeferredMemberProjection> OwnerBodyDeferredMemberProjection::
     if (fact == zc::none) { return zc::none; }
     facts.add(zc::mv(ZC_ASSERT_NONNULL(fact)));
   }
-  sortProviderCanonical(facts);
+  sortCanonical(facts);
   auto deferredMembers =
       StableBindingSequenceBuilder<StableDeferredMemberFact>::from(zc::mv(facts));
   if (deferredMembers == zc::none) { return zc::none; }
@@ -2720,7 +2699,7 @@ bool OwnerBodyDeferredMemberProjection::verify(
     if (fact == zc::none) { return false; }
     expected.add(zc::mv(ZC_ASSERT_NONNULL(fact)));
   }
-  sortVerifierCanonical(expected);
+  sortCanonical(expected);
   auto admitted = StableBindingSequenceBuilder<StableDeferredMemberFact>::from(zc::mv(expected));
   return admitted != zc::none && ZC_ASSERT_NONNULL(admitted) == deferredMembers;
 }
@@ -2761,7 +2740,7 @@ zc::Maybe<OwnerBodyClosureProjection> OwnerBodyClosureProjection::from(
     if (closureFact == zc::none) { return zc::none; }
     closureFacts.add(zc::mv(ZC_ASSERT_NONNULL(closureFact)));
   }
-  sortProviderCanonical(closureFacts);
+  sortCanonical(closureFacts);
   auto closures = StableBindingSequenceBuilder<StableClosureFact>::from(zc::mv(closureFacts));
   if (closures == zc::none) { return zc::none; }
   return OwnerBodyClosureProjection(
@@ -2815,7 +2794,7 @@ bool OwnerBodyClosureProjection::verify(
     pending.removeLast();
   }
   if (!pending.empty() || rootIndex != syntax.rootCount()) { return false; }
-  sortVerifierCanonical(expectedClosures);
+  sortCanonical(expectedClosures);
   auto admittedClosures =
       StableBindingSequenceBuilder<StableClosureFact>::from(zc::mv(expectedClosures));
   return admittedClosures != zc::none && ZC_ASSERT_NONNULL(admittedClosures) == closures;
@@ -2874,14 +2853,14 @@ zc::Maybe<OwnerBodyFreeVariableProjection> OwnerBodyFreeVariableProjection::from
   for (auto& closure : pending) {
     zc::Vector<StableClosureFreeVariable> variables(closure.variables.size());
     for (auto& variable : closure.variables) {
-      sortProviderCanonical(variable.referencePaths);
+      sortCanonical(variable.referencePaths);
       auto references = StableBindingSequenceBuilder<LocalSyntaxPath>::fromNonEmpty(
           zc::mv(variable.referencePaths));
       if (references == zc::none) { return zc::none; }
       variables.add(StableClosureFreeVariable::from(zc::mv(variable.target),
                                                     zc::mv(ZC_ASSERT_NONNULL(references))));
     }
-    sortProviderCanonical(variables);
+    sortCanonical(variables);
     auto admittedVariables =
         StableBindingSequenceBuilder<StableClosureFreeVariable>::from(zc::mv(variables));
     if (admittedVariables == zc::none) { return zc::none; }
@@ -2890,7 +2869,7 @@ zc::Maybe<OwnerBodyFreeVariableProjection> OwnerBodyFreeVariableProjection::from
     if (fact == zc::none) { return zc::none; }
     facts.add(zc::mv(ZC_ASSERT_NONNULL(fact)));
   }
-  sortProviderCanonical(facts);
+  sortCanonical(facts);
   auto admitted = StableBindingSequenceBuilder<StableClosureFreeVariableFact>::from(zc::mv(facts));
   if (admitted == zc::none) { return zc::none; }
   return OwnerBodyFreeVariableProjection(
@@ -2945,14 +2924,14 @@ bool OwnerBodyFreeVariableProjection::verify(
     zc::Vector<StableClosureFreeVariable> variables(closure.variables.size());
     for (size_t variableIndex = closure.variables.size(); variableIndex != 0; --variableIndex) {
       auto& variable = closure.variables[variableIndex - 1];
-      sortVerifierCanonical(variable.referencePaths);
+      sortCanonical(variable.referencePaths);
       auto references = StableBindingSequenceBuilder<LocalSyntaxPath>::fromNonEmpty(
           zc::mv(variable.referencePaths));
       if (references == zc::none) { return false; }
       variables.add(StableClosureFreeVariable::from(zc::mv(variable.target),
                                                     zc::mv(ZC_ASSERT_NONNULL(references))));
     }
-    sortVerifierCanonical(variables);
+    sortCanonical(variables);
     auto admittedVariables =
         StableBindingSequenceBuilder<StableClosureFreeVariable>::from(zc::mv(variables));
     if (admittedVariables == zc::none) { return false; }
@@ -2961,7 +2940,7 @@ bool OwnerBodyFreeVariableProjection::verify(
     if (fact == zc::none) { return false; }
     expected.add(zc::mv(ZC_ASSERT_NONNULL(fact)));
   }
-  sortVerifierCanonical(expected);
+  sortCanonical(expected);
   auto admitted =
       StableBindingSequenceBuilder<StableClosureFreeVariableFact>::from(zc::mv(expected));
   return admitted != zc::none && ZC_ASSERT_NONNULL(admitted) == freeVariables;
@@ -3060,7 +3039,7 @@ zc::Maybe<OwnerBodyExplicitCaptureProjection> OwnerBodyExplicitCaptureProjection
       if (capture == zc::none) return zc::none;
       captures.add(zc::mv(ZC_ASSERT_NONNULL(capture)));
     }
-    sortProviderCanonical(captures);
+    sortCanonical(captures);
     auto admitted =
         StableBindingSequenceBuilder<StableExplicitCaptureBindingFact>::from(zc::mv(captures));
     if (admitted == zc::none) return zc::none;
@@ -3070,7 +3049,7 @@ zc::Maybe<OwnerBodyExplicitCaptureProjection> OwnerBodyExplicitCaptureProjection
     if (row == zc::none) return zc::none;
     rows.add(zc::mv(ZC_ASSERT_NONNULL(row)));
   }
-  sortProviderCanonical(rows);
+  sortCanonical(rows);
   auto admitted =
       StableBindingSequenceBuilder<StableExplicitClosureCaptureFact>::from(zc::mv(rows));
   if (admitted == zc::none) return zc::none;
@@ -3266,7 +3245,7 @@ zc::Maybe<OwnerBodyLabelProjection> OwnerBodyLabelProjection::from(
     if (fact == zc::none) { return zc::none; }
     facts.add(zc::mv(ZC_ASSERT_NONNULL(fact)));
   }
-  sortProviderCanonical(facts);
+  sortCanonical(facts);
   auto labels = StableBindingSequenceBuilder<StableLabelFact>::from(zc::mv(facts));
   if (labels == zc::none) { return zc::none; }
   return OwnerBodyLabelProjection(zc::heap<owner_body_query_detail::OwnerBodyLabelProjectionData>(
@@ -3353,7 +3332,7 @@ bool OwnerBodyLabelProjection::verify(const StableOwnerBodyQueryKey& owner,
     if (fact == zc::none) { return false; }
     expected.add(zc::mv(ZC_ASSERT_NONNULL(fact)));
   }
-  sortVerifierCanonical(expected);
+  sortCanonical(expected);
   auto admitted = StableBindingSequenceBuilder<StableLabelFact>::from(zc::mv(expected));
   return admitted != zc::none && ZC_ASSERT_NONNULL(admitted) == labels;
 }
@@ -3443,8 +3422,8 @@ zc::Maybe<OwnerBodyControlProjection> OwnerBodyControlProjection::from(
     if (fact == zc::none) { return zc::none; }
     facts.add(zc::mv(ZC_ASSERT_NONNULL(fact)));
   }
-  sortProviderCanonical(facts);
-  sortProviderCanonical(failedFacts);
+  sortCanonical(facts);
+  sortCanonical(failedFacts);
   auto transfers = StableBindingSequenceBuilder<StableControlTransferFact>::from(zc::mv(facts));
   auto failedTransfers =
       StableBindingSequenceBuilder<StableFailedControlTransferFact>::from(zc::mv(failedFacts));
@@ -3561,8 +3540,8 @@ bool OwnerBodyControlProjection::verify(
     if (fact == zc::none) { return false; }
     expected.add(zc::mv(ZC_ASSERT_NONNULL(fact)));
   }
-  sortVerifierCanonical(expected);
-  sortVerifierCanonical(expectedFailed);
+  sortCanonical(expected);
+  sortCanonical(expectedFailed);
   auto admitted = StableBindingSequenceBuilder<StableControlTransferFact>::from(zc::mv(expected));
   auto admittedFailed =
       StableBindingSequenceBuilder<StableFailedControlTransferFact>::from(zc::mv(expectedFailed));

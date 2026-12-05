@@ -14,11 +14,10 @@
 
 #include "compiler/checker/facts/signature-facts.h"
 
-#include <algorithm>
-
 #include "compiler/ast/generated/node-accessors.h"
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/ast/generated/node-traverse.h"
+#include "compiler/basic/sort.h"
 #include "compiler/binder/metadata/definition-inventory.h"
 #include "compiler/binder/metadata/immutable-definition-inventory.h"
 #include "compiler/checker/checker-bound-module-view.h"
@@ -28,44 +27,11 @@
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/ownership/admission/surface-admission.h"
+#include "zc/core/map.h"
 #include "zc/core/one-of.h"
 
 namespace zomlang::compiler::checker::signature {
 namespace {
-
-struct ConstInteger final {
-  CanonicalInteger value;
-};
-struct ConstFloat32 final {
-  uint32_t bits;
-};
-struct ConstFloat64 final {
-  uint64_t bits;
-};
-struct ConstBool final {
-  bool value;
-};
-struct ConstChar final {
-  uint32_t scalar;
-};
-struct ConstString final {
-  zc::Array<uint8_t> bytes;
-};
-struct ConstNull final {};
-struct ConstUnit final {};
-struct ConstTuple final {
-  zc::Vector<CanonicalConstValue> values;
-};
-struct ConstArray final {
-  zc::Vector<CanonicalConstValue> values;
-};
-struct ConstObject final {
-  zc::Vector<ConstObjectField> fields;
-};
-struct ConstEnum final {
-  identity::DefId variant;
-  zc::Vector<CanonicalConstValue> payload;
-};
 
 bool lessBytes(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> right) {
   const size_t shared = left.size() < right.size() ? left.size() : right.size();
@@ -124,24 +90,14 @@ bool sameTypeHead(const CanonicalTypeHead& left, const CanonicalTypeHead& right)
          rightValue.get<ExistentialTypeHead>().interface;
 }
 
-zc::Maybe<uint32_t> schemaPreorder(const ast::Tree& tree, ast::NodeId target) {
-  uint64_t ordinal = 0;
-  zc::Maybe<uint32_t> result;
-  ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node&) {
-    if (node == target && ordinal <= UINT32_MAX) { result = static_cast<uint32_t>(ordinal); }
-    ++ordinal;
-  });
-  return result;
-}
-
 zc::Maybe<SignatureSourceFailureRef> signatureSourceFailure(
     SignatureSourceDiagnostic diagnostic,
     const driver::module_graph_query::CheckerBoundModuleView& input, ast::NodeId owner,
     ast::NodeId primary, uint32_t itemOrdinal = 0) {
   const auto& tree = input.tree();
   if (!tree.contains(owner) || !tree.contains(primary)) return zc::none;
-  auto ownerOrdinal = schemaPreorder(tree, owner);
-  auto siteOrdinal = schemaPreorder(tree, primary);
+  auto ownerOrdinal = tree.lastSchemaPreorder(owner);
+  auto siteOrdinal = tree.lastSchemaPreorder(primary);
   auto span = input.parsedModule().spanFor(tree.node(primary).range);
   if (ownerOrdinal == zc::none || siteOrdinal == zc::none || span == zc::none) return zc::none;
   uint32_t ownerValue = 0;
@@ -761,23 +717,9 @@ SignatureFactsInvariantRejected buildReject(identity::IdentityInvariant&& fact) 
   return SignatureFactsInvariantRejected{zc::mv(failures)};
 }
 
-bool sameSourceKey(const identity::SourceFileKey& left, const identity::SourceFileKey& right) {
-  const auto leftBytes = left.encode();
-  const auto rightBytes = right.encode();
-  return sameBytes(leftBytes.asPtr(), rightBytes.asPtr());
-}
-
-bool sameDefinitionKey(const identity::DefinitionKey& left, const identity::DefinitionKey& right) {
-  const auto leftBytes = left.encode();
-  const auto rightBytes = right.encode();
-  return sameBytes(leftBytes.asPtr(), rightBytes.asPtr());
-}
-
 zc::Maybe<const binder::MaterializedDefinitionInventoryEntry&> materializedDefinition(
     const binder::ImmutableDefinitionInventory& definitions, identity::DefId definition) {
-  for (const auto& candidate : definitions.definitions()) {
-    if (candidate.definition == definition) return candidate;
-  }
+  ZC_IF_SOME(index, definitions.indexOf(definition)) { return definitions.definitions()[index]; }
   return zc::none;
 }
 
@@ -804,19 +746,12 @@ zc::Maybe<identity::DefId> enclosingDefinitionOwner(
     if (owner.kind() != identity::EnclosingStableOwnerKind::Definition) { continue; }
     auto ownerKey = owner.definitionKey();
     ZC_IF_SOME(key, ownerKey) {
-      for (const auto& candidate : definitions.definitions()) {
-        if (sameDefinitionKey(candidate.key, key)) return candidate.definition;
-      }
+      ZC_IF_SOME(local, definitions.namedDefinition(key)) { return local; }
       ZC_IF_SOME(entry, identities.definition(key)) { return entry.handle(); }
     }
     return zc::none;
   }
   return zc::none;
-}
-
-bool sameSpan(const identity::SourceSpan& left, const identity::SourceSpan& right) {
-  return sameSourceKey(left.source(), right.source()) && left.byteStart() == right.byteStart() &&
-         left.byteEnd() == right.byteEnd();
 }
 
 bool sameDefinitionSite(const binder::DefinitionSite& left, const binder::DefinitionSite& right) {
@@ -856,7 +791,7 @@ bool bindingInventoryMatches(const driver::module_graph_query::CheckerBoundModul
     if (match == zc::none) { return false; }
     ZC_IF_SOME(bound, match) {
       if (bound.kind != frozen.record.kind() || !sameDefinitionSite(bound.site, frozen.site) ||
-          !sameSpan(bound.source, frozen.source)) {
+          bound.source != frozen.source) {
         return false;
       }
     }
@@ -876,7 +811,7 @@ bool bindingInventoryMatches(const driver::module_graph_query::CheckerBoundModul
     if (match == zc::none) { return false; }
     ZC_IF_SOME(bound, match) {
       if (bound.authority != frozen.authority || bound.node != frozen.node ||
-          !sameSpan(bound.source, frozen.source)) {
+          bound.source != frozen.source) {
         return false;
       }
     }
@@ -949,19 +884,13 @@ zc::Maybe<ast::BindingDeclarationKind> declarationKindForDeclarator(const ast::T
 zc::Maybe<checked::CheckedNodeKey> checkedNodeKey(
     const driver::module_graph_query::CheckerBoundModuleView& boundModule, ast::NodeId target) {
   if (!boundModule.tree().contains(target)) return zc::none;
-  zc::Maybe<uint32_t> preorder;
-  uint32_t next = 0;
-  ast::visitTreePreOrder(boundModule.tree(), boundModule.tree().root(),
-                         [&](ast::NodeId node, const ast::Node&) {
-                           if (node == target && preorder == zc::none) preorder = next;
-                           ++next;
-                         });
+  const auto preorder = boundModule.tree().schemaPreorder(target);
   auto span = boundModule.parsedModule().spanFor(boundModule.tree().node(target).range);
   if (preorder == zc::none || span == zc::none) return zc::none;
   ZC_IF_SOME(ordinal, preorder) {
     ZC_IF_SOME(sourceSpan, span) {
       return checked::CheckedNodeKey{static_cast<uint32_t>(boundModule.tree().node(target).kind),
-                                     ordinal, sourceSpan.clone()};
+                                     ordinal, zc::mv(sourceSpan)};
     }
   }
   return zc::none;
@@ -1017,23 +946,6 @@ zc::Maybe<uint64_t> enumVariantSourceIndex(const ast::Tree& tree,
     }
   }
   return zc::none;
-}
-
-/// \brief Encode a non-negative integer as a canonical big-endian magnitude.
-///
-/// Zero is the empty magnitude: the canonical form trims leading zero bytes, so
-/// a zero value carries none.
-CanonicalInteger canonicalIntegerForIndex(uint64_t value) {
-  zc::Vector<uint8_t> littleEndian;
-  while (value != 0) {
-    littleEndian.add(static_cast<uint8_t>(value & 0xff));
-    value >>= 8;
-  }
-  auto magnitude = zc::heapArray<uint8_t>(littleEndian.size());
-  for (size_t index = 0; index < littleEndian.size(); ++index) {
-    magnitude[index] = littleEndian[littleEndian.size() - index - 1];
-  }
-  return CanonicalInteger{IntegerSign::NonNegative, zc::mv(magnitude)};
 }
 
 zc::Maybe<const binder::ScopeRecord&> findScope(const binder::ImmutableBindingMetadata& metadata,
@@ -2727,15 +2639,9 @@ private:
       }
       retained.add(zc::mv(member));
     }
-    for (size_t index = 1; index < retained.size(); ++index) {
-      auto current = zc::mv(retained[index]);
-      size_t insertion = index;
-      while (insertion > 0 && lessBytes(current.key.asPtr(), retained[insertion - 1].key.asPtr())) {
-        retained[insertion] = zc::mv(retained[insertion - 1]);
-        --insertion;
-      }
-      retained[insertion] = zc::mv(current);
-    }
+    basic::stableSort(retained.asPtr(), [](const auto& left, const auto& right) {
+      return lessBytes(left.key.asPtr(), right.key.asPtr());
+    });
     zc::Vector<BuiltSetMember> unique(retained.size());
     for (auto& member : retained) {
       if (unique.size() != 0 && sameBytes(unique.back().key.asPtr(), member.key.asPtr())) {
@@ -2760,11 +2666,9 @@ private:
       orderedPatterns.add(
           KeyedPattern{zc::mv(member.value.pattern), zc::mv(ZC_ASSERT_NONNULL(key))});
     }
-    // zc provides no comparison sort for a mutable array view.
-    std::sort(orderedPatterns.begin(), orderedPatterns.end(),
-              [](const auto& left, const auto& right) {
-                return lessBytes(left.key.bytes(), right.key.bytes());
-              });
+    basic::stableSort(orderedPatterns.asPtr(), [](const auto& left, const auto& right) {
+      return lessBytes(left.key.bytes(), right.key.bytes());
+    });
     zc::Vector<TypeKeyPattern> patterns(orderedPatterns.size());
     for (auto& entry : orderedPatterns) { patterns.add(zc::mv(entry.pattern)); }
     if (isUnion) {
@@ -2841,15 +2745,9 @@ private:
         }
       }
     }
-    for (size_t index = 1; index < fields.size(); ++index) {
-      auto current = zc::mv(fields[index]);
-      size_t insertion = index;
-      while (insertion > 0 && lessBytes(current.key.asPtr(), fields[insertion - 1].key.asPtr())) {
-        fields[insertion] = zc::mv(fields[insertion - 1]);
-        --insertion;
-      }
-      fields[insertion] = zc::mv(current);
-    }
+    basic::stableSort(fields.asPtr(), [](const auto& left, const auto& right) {
+      return lessBytes(left.key.asPtr(), right.key.asPtr());
+    });
     for (size_t index = 1; index < fields.size(); ++index) {
       if (sameBytes(fields[index - 1].key.asPtr(), fields[index].key.asPtr())) return zc::none;
     }
@@ -3073,15 +2971,37 @@ zc::Maybe<Built> takeListBuildValue(zc::Maybe<zc::OneOf<Built, SourceListRejecte
   return zc::mv(value.template get<Built>());
 }
 
-zc::Maybe<SourceGenericParametersBuildResult> buildSourceGenericParameters(
-    const SignatureFactsBuildInput& input, identity::DefId owner) {
-  zc::Maybe<const identity::DefinitionKey&> ownerKey;
-  for (const auto& definition : input.boundModule.definitions().definitions()) {
-    if (definition.definition != owner) continue;
-    if (ownerKey != zc::none) return zc::none;
-    ownerKey = definition.key;
+class SourceGenericParameterIndex final {
+public:
+  explicit SourceGenericParameterIndex(const binder::ImmutableDefinitionInventory& inventory) {
+    const auto entries = inventory.genericParameters();
+    for (size_t position = 0; position < entries.size(); ++position) {
+      const auto& entry = entries[position];
+      valid &= entry.record.kind() == identity::GenericParameterKind::Type;
+      ZC_IF_SOME(owner, entry.record.owner().definitionKey()) {
+        const auto key = owner.bytes();
+        byOwner.findOrCreate(key, [&] { return decltype(byOwner)::Entry{key, {}}; }).add(position);
+      }
+    }
   }
-  if (ownerKey == zc::none) return zc::none;
+
+  ZC_NODISCARD bool isValid() const noexcept { return valid; }
+  ZC_NODISCARD zc::ArrayPtr<const size_t> parameters(
+      const identity::DefinitionKey& owner) const noexcept {
+    ZC_IF_SOME(entries, byOwner.find(owner.bytes())) { return entries.asPtr(); }
+    return {};
+  }
+
+private:
+  zc::HashMap<zc::ArrayPtr<const uint8_t>, zc::Vector<size_t>> byOwner;
+  bool valid = true;
+};
+
+zc::Maybe<SourceGenericParametersBuildResult> buildSourceGenericParameters(
+    const SignatureFactsBuildInput& input, const SourceGenericParameterIndex& genericIndex,
+    identity::DefId owner) {
+  const auto ownerDefinition = materializedDefinition(input.boundModule.definitions(), owner);
+  if (ownerDefinition == zc::none || !genericIndex.isValid()) return zc::none;
 
   struct ParameterEntry final {
     identity::GenericParameterId parameter;
@@ -3089,32 +3009,19 @@ zc::Maybe<SourceGenericParametersBuildResult> buildSourceGenericParameters(
     ast::NodeId node;
     uint32_t ordinal;
   };
-  zc::Vector<ParameterEntry> entries;
-  ZC_IF_SOME(expectedOwner, ownerKey) {
-    for (const auto& entry : input.boundModule.definitions().genericParameters()) {
-      if (entry.record.kind() != identity::GenericParameterKind::Type) return zc::none;
-      auto parameterOwner = entry.record.owner().definitionKey();
-      if (parameterOwner == zc::none) continue;
-      ZC_IF_SOME(actualOwner, parameterOwner) {
-        if (!sameDefinitionKey(expectedOwner, actualOwner)) continue;
-      }
-      auto registeredKey = materializedGenericParameterKey(input.identities, entry);
-      if (registeredKey == zc::none) return zc::none;
-      ZC_IF_SOME(key, registeredKey) {
-        entries.add(
-            ParameterEntry{entry.parameter, key.clone(), entry.node, entry.record.ordinal()});
-      }
+  const auto parameters = genericIndex.parameters(ZC_ASSERT_NONNULL(ownerDefinition).key);
+  zc::Vector<ParameterEntry> entries(parameters.size());
+  for (const auto parameter : parameters) {
+    const auto& entry = input.boundModule.definitions().genericParameters()[parameter];
+    auto registeredKey = materializedGenericParameterKey(input.identities, entry);
+    if (registeredKey == zc::none) return zc::none;
+    ZC_IF_SOME(key, registeredKey) {
+      entries.add(ParameterEntry{entry.parameter, zc::mv(key), entry.node, entry.record.ordinal()});
     }
   }
-  for (size_t index = 1; index < entries.size(); ++index) {
-    auto current = zc::mv(entries[index]);
-    size_t insertion = index;
-    while (insertion > 0 && current.ordinal < entries[insertion - 1].ordinal) {
-      entries[insertion] = zc::mv(entries[insertion - 1]);
-      --insertion;
-    }
-    entries[insertion] = zc::mv(current);
-  }
+  basic::stableSort(entries.asPtr(), [](const auto& left, const auto& right) {
+    return left.ordinal < right.ordinal;
+  });
   if (entries.size() > UINT32_MAX) return zc::none;
   for (size_t index = 0; index < entries.size(); ++index) {
     if (entries[index].ordinal != index) return zc::none;
@@ -3235,16 +3142,9 @@ zc::Maybe<SourceGenericParametersBuildResult> buildSourceGenericParameters(
       if (record == zc::none) { return zc::none; }
       sortedBounds.add(SortedParameterBound{zc::mv(bound), zc::mv(ZC_ASSERT_NONNULL(record))});
     }
-    for (size_t boundIndex = 1; boundIndex < sortedBounds.size(); ++boundIndex) {
-      auto current = zc::mv(sortedBounds[boundIndex]);
-      size_t insertion = boundIndex;
-      while (insertion > 0 &&
-             lessBytes(current.record.asPtr(), sortedBounds[insertion - 1].record.asPtr())) {
-        sortedBounds[insertion] = zc::mv(sortedBounds[insertion - 1]);
-        --insertion;
-      }
-      sortedBounds[insertion] = zc::mv(current);
-    }
+    basic::stableSort(sortedBounds.asPtr(), [](const auto& left, const auto& right) {
+      return lessBytes(left.record.asPtr(), right.record.asPtr());
+    });
     bounds = zc::Vector<InterfaceInstantiation>(sortedBounds.size());
     for (auto& bound : sortedBounds) { bounds.add(zc::mv(bound.instantiation)); }
     struct SortedParameterMarker final {
@@ -3259,16 +3159,9 @@ zc::Maybe<SourceGenericParametersBuildResult> buildSourceGenericParameters(
       ZC_ASSERT_NONNULL(markerEntry).key().encode(markerEncoder);
       sortedMarkers.add(SortedParameterMarker{marker, markerEncoder.finish()});
     }
-    for (size_t markerIndex = 1; markerIndex < sortedMarkers.size(); ++markerIndex) {
-      auto current = zc::mv(sortedMarkers[markerIndex]);
-      size_t insertion = markerIndex;
-      while (insertion > 0 &&
-             lessBytes(current.key.asPtr(), sortedMarkers[insertion - 1].key.asPtr())) {
-        sortedMarkers[insertion] = zc::mv(sortedMarkers[insertion - 1]);
-        --insertion;
-      }
-      sortedMarkers[insertion] = zc::mv(current);
-    }
+    basic::stableSort(sortedMarkers.asPtr(), [](const auto& left, const auto& right) {
+      return lessBytes(left.key.asPtr(), right.key.asPtr());
+    });
     markerBounds = zc::Vector<identity::DefId>(sortedMarkers.size());
     for (const auto& marker : sortedMarkers) { markerBounds.add(marker.marker); }
     signatures.add(GenericParameterSignature{entry.key.clone(), static_cast<uint32_t>(index),
@@ -3333,15 +3226,9 @@ zc::Maybe<SourceCallableParametersBuildResult> buildCallableParameters(
     return zc::none;
   }
   const size_t receiverCount = parameterNodes.size - entries.size();
-  for (size_t index = 1; index < entries.size(); ++index) {
-    auto current = zc::mv(entries[index]);
-    size_t insertion = index;
-    while (insertion > 0 && current.ordinal < entries[insertion - 1].ordinal) {
-      entries[insertion] = zc::mv(entries[insertion - 1]);
-      --insertion;
-    }
-    entries[insertion] = zc::mv(current);
-  }
+  basic::stableSort(entries.asPtr(), [](const auto& left, const auto& right) {
+    return left.ordinal < right.ordinal;
+  });
   for (size_t index = 0; index < entries.size(); ++index) {
     if (entries[index].ordinal != index ||
         entries[index].node != tree.list(parameterNodes)[receiverCount + index]) {
@@ -3468,37 +3355,17 @@ zc::Maybe<ReceiverSignature> buildCallableReceiver(const SignatureFactsBuildInpu
 
 bool sortUniqueDefinitionIds(zc::Vector<identity::DefId>& definitions,
                              const binder::ImmutableDefinitionInventory& inventory) {
-  for (size_t index = 1; index < definitions.size(); ++index) {
-    const auto current = definitions[index];
-    auto currentEntry = materializedDefinition(inventory, current);
-    if (currentEntry == zc::none) return false;
-    size_t insertion = index;
-    while (insertion > 0) {
-      auto previousEntry = materializedDefinition(inventory, definitions[insertion - 1]);
-      if (previousEntry == zc::none) return false;
-      bool currentBeforePrevious = false;
-      ZC_IF_SOME(left, currentEntry) {
-        ZC_IF_SOME(right, previousEntry) {
-          currentBeforePrevious = lessBytes(left.key.encode().asPtr(), right.key.encode().asPtr());
-        }
-      }
-      if (!currentBeforePrevious) break;
-      definitions[insertion] = definitions[insertion - 1];
-      --insertion;
-    }
-    definitions[insertion] = current;
+  const auto key = [&](identity::DefId definition) -> const identity::DefinitionKey& {
+    return inventory.definitions()[ZC_ASSERT_NONNULL(inventory.indexOf(definition))].key;
+  };
+  for (const auto definition : definitions) {
+    if (inventory.indexOf(definition) == zc::none) return false;
   }
+  basic::stableSort(definitions.asPtr(), [&](identity::DefId left, identity::DefId right) {
+    return key(left) < key(right);
+  });
   for (size_t index = 1; index < definitions.size(); ++index) {
-    auto previousEntry = materializedDefinition(inventory, definitions[index - 1]);
-    auto currentEntry = materializedDefinition(inventory, definitions[index]);
-    if (previousEntry == zc::none || currentEntry == zc::none) return false;
-    bool duplicate = false;
-    ZC_IF_SOME(previous, previousEntry) {
-      ZC_IF_SOME(current, currentEntry) {
-        duplicate = sameDefinitionKey(previous.key, current.key);
-      }
-    }
-    if (duplicate) return false;
+    if (key(definitions[index - 1]) == key(definitions[index])) return false;
   }
   return true;
 }
@@ -3971,15 +3838,7 @@ bool encodeSortedRecordBytes(identity::CanonicalEncoder& encoder,
                              zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> records) {
   zc::Vector<zc::ArrayPtr<const uint8_t>> sorted(records.size());
   for (const auto record : records) { sorted.add(record); }
-  for (size_t index = 1; index < sorted.size(); ++index) {
-    auto current = sorted[index];
-    size_t insertion = index;
-    while (insertion > 0 && lessBytes(current, sorted[insertion - 1])) {
-      sorted[insertion] = sorted[insertion - 1];
-      --insertion;
-    }
-    sorted[insertion] = current;
-  }
+  basic::stableSort(sorted.asPtr(), lessBytes);
   for (size_t index = 1; index < sorted.size(); ++index) {
     if (sameBytes(sorted[index - 1], sorted[index])) return false;
   }
@@ -4043,127 +3902,143 @@ SourceTypeResolution resolveSourceType(
   return result;
 }
 
-struct CanonicalConstValue::Impl final {
-  explicit Impl(ConstInteger&& value) : value(zc::mv(value)) {}
-  explicit Impl(ConstFloat32 value) : value(value) {}
-  explicit Impl(ConstFloat64 value) : value(value) {}
-  explicit Impl(ConstBool value) : value(value) {}
-  explicit Impl(ConstChar value) : value(value) {}
-  explicit Impl(ConstString&& value) : value(zc::mv(value)) {}
-  explicit Impl(ConstNull value) : value(value) {}
-  explicit Impl(ConstUnit value) : value(value) {}
-  explicit Impl(ConstTuple&& value) : value(zc::mv(value)) {}
-  explicit Impl(ConstArray&& value) : value(zc::mv(value)) {}
-  explicit Impl(ConstObject&& value) : value(zc::mv(value)) {}
-  explicit Impl(ConstEnum&& value) : value(zc::mv(value)) {}
+IntegerMagnitude::Inline IntegerMagnitude::copyInline(zc::ArrayPtr<const uint8_t> bytes) noexcept {
+  Inline result{static_cast<uint8_t>(bytes.size()), {}};
+  for (size_t index = 0; index < bytes.size(); ++index) { result.bytes[index] = bytes[index]; }
+  return result;
+}
 
-  zc::OneOf<ConstInteger, ConstFloat32, ConstFloat64, ConstBool, ConstChar, ConstString, ConstNull,
-            ConstUnit, ConstTuple, ConstArray, ConstObject, ConstEnum>
-      value;
-};
+IntegerMagnitude::IntegerMagnitude(zc::ArrayPtr<const uint8_t> bytes) {
+  if (bytes.size() <= sizeof(Inline::bytes)) {
+    value = copyInline(bytes);
+  } else {
+    value = zc::heapArray<uint8_t>(bytes);
+  }
+}
 
-CanonicalConstValue::CanonicalConstValue(zc::Own<Impl>&& impl) noexcept : impl(zc::mv(impl)) {}
+IntegerMagnitude::IntegerMagnitude(zc::Array<uint8_t>&& bytes) noexcept {
+  if (bytes.size() <= sizeof(Inline::bytes)) {
+    value = copyInline(bytes.asPtr());
+  } else {
+    value = zc::mv(bytes);
+  }
+}
+
+zc::ArrayPtr<const uint8_t> IntegerMagnitude::asPtr() const {
+  ZC_IF_SOME(inlineBytes, value.tryGet<Inline>()) {
+    return zc::arrayPtr(inlineBytes.bytes).first(inlineBytes.size);
+  }
+  return value.get<zc::Array<uint8_t>>().asPtr();
+}
+
+CanonicalInteger CanonicalInteger::fromScalar(IntegerSign sign, uint64_t magnitude) {
+  uint8_t bytes[8];
+  size_t first = sizeof(bytes);
+  while (magnitude != 0) {
+    bytes[--first] = static_cast<uint8_t>(magnitude & 0xff);
+    magnitude >>= 8;
+  }
+  return CanonicalInteger(sign, zc::arrayPtr(bytes).slice(first, sizeof(bytes)).asConst());
+}
+
+CanonicalConstValue::CanonicalConstValue(Value&& value) noexcept : value(zc::mv(value)) {}
 CanonicalConstValue::~CanonicalConstValue() noexcept(false) = default;
 CanonicalConstValue::CanonicalConstValue(CanonicalConstValue&&) noexcept = default;
 CanonicalConstValue& CanonicalConstValue::operator=(CanonicalConstValue&&) noexcept = default;
 
 CanonicalConstValue CanonicalConstValue::integer(CanonicalInteger&& value) {
-  return CanonicalConstValue(zc::heap<Impl>(ConstInteger{zc::mv(value)}));
+  return CanonicalConstValue(Value(ConstInteger{zc::mv(value)}));
 }
 CanonicalConstValue CanonicalConstValue::float32(uint32_t bits) {
-  return CanonicalConstValue(zc::heap<Impl>(ConstFloat32{bits}));
+  return CanonicalConstValue(Value(ConstFloat32{bits}));
 }
 CanonicalConstValue CanonicalConstValue::float64(uint64_t bits) {
-  return CanonicalConstValue(zc::heap<Impl>(ConstFloat64{bits}));
+  return CanonicalConstValue(Value(ConstFloat64{bits}));
 }
 CanonicalConstValue CanonicalConstValue::boolean(bool value) {
-  return CanonicalConstValue(zc::heap<Impl>(ConstBool{value}));
+  return CanonicalConstValue(Value(ConstBool{value}));
 }
 CanonicalConstValue CanonicalConstValue::character(uint32_t scalar) {
-  return CanonicalConstValue(zc::heap<Impl>(ConstChar{scalar}));
+  return CanonicalConstValue(Value(ConstChar{scalar}));
 }
 CanonicalConstValue CanonicalConstValue::string(zc::Array<uint8_t>&& bytes) {
-  return CanonicalConstValue(zc::heap<Impl>(ConstString{zc::mv(bytes)}));
+  return CanonicalConstValue(Value(ConstString{zc::mv(bytes)}));
 }
-CanonicalConstValue CanonicalConstValue::null() {
-  return CanonicalConstValue(zc::heap<Impl>(ConstNull{}));
-}
-CanonicalConstValue CanonicalConstValue::unit() {
-  return CanonicalConstValue(zc::heap<Impl>(ConstUnit{}));
-}
+CanonicalConstValue CanonicalConstValue::null() { return CanonicalConstValue(Value(ConstNull{})); }
+CanonicalConstValue CanonicalConstValue::unit() { return CanonicalConstValue(Value(ConstUnit{})); }
 CanonicalConstValue CanonicalConstValue::tuple(zc::Vector<CanonicalConstValue>&& values) {
-  return CanonicalConstValue(zc::heap<Impl>(ConstTuple{zc::mv(values)}));
+  return CanonicalConstValue(Value(ConstTuple{values.releaseAsArray()}));
 }
 CanonicalConstValue CanonicalConstValue::array(zc::Vector<CanonicalConstValue>&& values) {
-  return CanonicalConstValue(zc::heap<Impl>(ConstArray{zc::mv(values)}));
+  return CanonicalConstValue(Value(ConstArray{values.releaseAsArray()}));
 }
 CanonicalConstValue CanonicalConstValue::object(zc::Vector<ConstObjectField>&& fields) {
-  return CanonicalConstValue(zc::heap<Impl>(ConstObject{zc::mv(fields)}));
+  return CanonicalConstValue(Value(ConstObject{fields.releaseAsArray()}));
 }
 CanonicalConstValue CanonicalConstValue::enumeration(identity::DefId variant,
                                                      zc::Vector<CanonicalConstValue>&& payload) {
-  return CanonicalConstValue(zc::heap<Impl>(ConstEnum{variant, zc::mv(payload)}));
+  return CanonicalConstValue(Value(ConstEnum{variant, payload.releaseAsArray()}));
 }
 
 CanonicalConstValueTag CanonicalConstValue::tag() const noexcept {
-  if (impl->value.is<ConstInteger>()) return CanonicalConstValueTag::Integer;
-  if (impl->value.is<ConstFloat32>() || impl->value.is<ConstFloat64>()) {
+  if (value.is<ConstInteger>()) return CanonicalConstValueTag::Integer;
+  if (value.is<ConstFloat32>() || value.is<ConstFloat64>()) {
     return CanonicalConstValueTag::Float;
   }
-  if (impl->value.is<ConstBool>()) return CanonicalConstValueTag::Bool;
-  if (impl->value.is<ConstChar>()) return CanonicalConstValueTag::Char;
-  if (impl->value.is<ConstString>()) return CanonicalConstValueTag::String;
-  if (impl->value.is<ConstNull>()) return CanonicalConstValueTag::Null;
-  if (impl->value.is<ConstUnit>()) return CanonicalConstValueTag::Unit;
-  if (impl->value.is<ConstTuple>()) return CanonicalConstValueTag::Tuple;
-  if (impl->value.is<ConstArray>()) return CanonicalConstValueTag::Array;
-  if (impl->value.is<ConstObject>()) return CanonicalConstValueTag::Object;
+  if (value.is<ConstBool>()) return CanonicalConstValueTag::Bool;
+  if (value.is<ConstChar>()) return CanonicalConstValueTag::Char;
+  if (value.is<ConstString>()) return CanonicalConstValueTag::String;
+  if (value.is<ConstNull>()) return CanonicalConstValueTag::Null;
+  if (value.is<ConstUnit>()) return CanonicalConstValueTag::Unit;
+  if (value.is<ConstTuple>()) return CanonicalConstValueTag::Tuple;
+  if (value.is<ConstArray>()) return CanonicalConstValueTag::Array;
+  if (value.is<ConstObject>()) return CanonicalConstValueTag::Object;
   return CanonicalConstValueTag::Enum;
 }
 
 zc::Maybe<const CanonicalInteger&> CanonicalConstValue::integerValue() const noexcept {
-  ZC_IF_SOME(value, impl->value.tryGet<ConstInteger>()) { return value.value; }
+  ZC_IF_SOME(value, this->value.tryGet<ConstInteger>()) { return value.value; }
   return zc::none;
 }
 
 zc::Maybe<CanonicalFloat> CanonicalConstValue::floatValue() const noexcept {
-  ZC_IF_SOME(value, impl->value.tryGet<ConstFloat32>()) {
+  ZC_IF_SOME(value, this->value.tryGet<ConstFloat32>()) {
     return CanonicalFloat{CanonicalFloatWidth::Bits32, value.bits};
   }
-  ZC_IF_SOME(value, impl->value.tryGet<ConstFloat64>()) {
+  ZC_IF_SOME(value, this->value.tryGet<ConstFloat64>()) {
     return CanonicalFloat{CanonicalFloatWidth::Bits64, value.bits};
   }
   return zc::none;
 }
 
 zc::Maybe<bool> CanonicalConstValue::booleanValue() const noexcept {
-  ZC_IF_SOME(value, impl->value.tryGet<ConstBool>()) { return value.value; }
+  ZC_IF_SOME(value, this->value.tryGet<ConstBool>()) { return value.value; }
   return zc::none;
 }
 
 zc::Maybe<uint32_t> CanonicalConstValue::characterValue() const noexcept {
-  ZC_IF_SOME(value, impl->value.tryGet<ConstChar>()) { return value.scalar; }
+  ZC_IF_SOME(value, this->value.tryGet<ConstChar>()) { return value.scalar; }
   return zc::none;
 }
 
 zc::Maybe<zc::ArrayPtr<const uint8_t>> CanonicalConstValue::stringValue() const noexcept {
-  ZC_IF_SOME(value, impl->value.tryGet<ConstString>()) { return value.bytes.asPtr(); }
+  ZC_IF_SOME(value, this->value.tryGet<ConstString>()) { return value.bytes.asPtr(); }
   return zc::none;
 }
 
 zc::Maybe<zc::ArrayPtr<const CanonicalConstValue>> CanonicalConstValue::elements() const noexcept {
-  ZC_IF_SOME(value, impl->value.tryGet<ConstTuple>()) { return value.values.asPtr(); }
-  ZC_IF_SOME(value, impl->value.tryGet<ConstArray>()) { return value.values.asPtr(); }
+  ZC_IF_SOME(value, this->value.tryGet<ConstTuple>()) { return value.values.asPtr(); }
+  ZC_IF_SOME(value, this->value.tryGet<ConstArray>()) { return value.values.asPtr(); }
   return zc::none;
 }
 
 zc::Maybe<zc::ArrayPtr<const ConstObjectField>> CanonicalConstValue::objectFields() const noexcept {
-  ZC_IF_SOME(value, impl->value.tryGet<ConstObject>()) { return value.fields.asPtr(); }
+  ZC_IF_SOME(value, this->value.tryGet<ConstObject>()) { return value.fields.asPtr(); }
   return zc::none;
 }
 
 zc::Maybe<CanonicalEnumerationView> CanonicalConstValue::enumerationValue() const noexcept {
-  ZC_IF_SOME(value, impl->value.tryGet<ConstEnum>()) {
+  ZC_IF_SOME(value, this->value.tryGet<ConstEnum>()) {
     return CanonicalEnumerationView{value.variant, value.payload.asPtr()};
   }
   return zc::none;
@@ -4256,11 +4131,9 @@ zc::Vector<CanonicalConstraint> cloneConstraints(zc::ArrayPtr<const CanonicalCon
 }  // namespace
 
 CanonicalConstValue CanonicalConstValue::clone() const {
-  const auto& value = impl->value;
   if (value.is<ConstInteger>()) {
     const auto& integerValue = value.get<ConstInteger>().value;
-    return integer(CanonicalInteger{integerValue.sign,
-                                    zc::heapArray<uint8_t>(integerValue.magnitude.asPtr())});
+    return integer(CanonicalInteger{integerValue.sign, integerValue.magnitude.asPtr()});
   }
   if (value.is<ConstFloat32>()) return float32(value.get<ConstFloat32>().bits);
   if (value.is<ConstFloat64>()) return float64(value.get<ConstFloat64>().bits);
@@ -4289,7 +4162,6 @@ CanonicalConstValue CanonicalConstValue::clone() const {
 }
 
 void CanonicalConstValue::appendReferencedDefinitions(zc::Vector<identity::DefId>& output) const {
-  const auto& value = impl->value;
   if (value.is<ConstTuple>()) {
     for (const auto& element : value.get<ConstTuple>().values) {
       element.appendReferencedDefinitions(output);
@@ -5500,53 +5372,55 @@ private:
   bool encodeConst(identity::CanonicalEncoder& encoder, const CanonicalConstValue& value,
                    uint32_t ordinal) {
     encoder.encodeUint8(static_cast<uint8_t>(value.tag()));
-    const auto& variant = value.impl->value;
-    if (variant.is<ConstInteger>()) {
-      return encodeInteger(encoder, variant.get<ConstInteger>().value);
+    const auto& variant = value.value;
+    if (variant.is<CanonicalConstValue::ConstInteger>()) {
+      return encodeInteger(encoder, variant.get<CanonicalConstValue::ConstInteger>().value);
     }
-    if (variant.is<ConstFloat32>()) {
+    if (variant.is<CanonicalConstValue::ConstFloat32>()) {
       encoder.encodeUint8(0x01);
-      encoder.encodeUint32(variant.get<ConstFloat32>().bits);
+      encoder.encodeUint32(variant.get<CanonicalConstValue::ConstFloat32>().bits);
       return true;
     }
-    if (variant.is<ConstFloat64>()) {
+    if (variant.is<CanonicalConstValue::ConstFloat64>()) {
       encoder.encodeUint8(0x02);
-      encoder.encodeUint64(variant.get<ConstFloat64>().bits);
+      encoder.encodeUint64(variant.get<CanonicalConstValue::ConstFloat64>().bits);
       return true;
     }
-    if (variant.is<ConstBool>()) {
-      encoder.encodeBool(variant.get<ConstBool>().value);
+    if (variant.is<CanonicalConstValue::ConstBool>()) {
+      encoder.encodeBool(variant.get<CanonicalConstValue::ConstBool>().value);
       return true;
     }
-    if (variant.is<ConstChar>()) {
-      const auto scalar = variant.get<ConstChar>().scalar;
+    if (variant.is<CanonicalConstValue::ConstChar>()) {
+      const auto scalar = variant.get<CanonicalConstValue::ConstChar>().scalar;
       if (scalar > 0x10ffff || (scalar >= 0xd800 && scalar <= 0xdfff)) return false;
       encoder.encodeUint32(scalar);
       return true;
     }
-    if (variant.is<ConstString>()) {
-      encoder.encodeByteString(variant.get<ConstString>().bytes.asPtr());
+    if (variant.is<CanonicalConstValue::ConstString>()) {
+      encoder.encodeByteString(variant.get<CanonicalConstValue::ConstString>().bytes.asPtr());
       return true;
     }
-    if (variant.is<ConstNull>() || variant.is<ConstUnit>()) return true;
-    if (variant.is<ConstTuple>()) {
-      const auto& values = variant.get<ConstTuple>().values;
+    if (variant.is<CanonicalConstValue::ConstNull>() ||
+        variant.is<CanonicalConstValue::ConstUnit>())
+      return true;
+    if (variant.is<CanonicalConstValue::ConstTuple>()) {
+      const auto& values = variant.get<CanonicalConstValue::ConstTuple>().values;
       encoder.encodeSequenceSize(values.size());
       for (const auto& item : values) {
         if (!encodeConst(encoder, item, ordinal)) return false;
       }
       return true;
     }
-    if (variant.is<ConstArray>()) {
-      const auto& values = variant.get<ConstArray>().values;
+    if (variant.is<CanonicalConstValue::ConstArray>()) {
+      const auto& values = variant.get<CanonicalConstValue::ConstArray>().values;
       encoder.encodeSequenceSize(values.size());
       for (const auto& item : values) {
         if (!encodeConst(encoder, item, ordinal)) return false;
       }
       return true;
     }
-    if (variant.is<ConstObject>()) {
-      const auto& fields = variant.get<ConstObject>().fields;
+    if (variant.is<CanonicalConstValue::ConstObject>()) {
+      const auto& fields = variant.get<CanonicalConstValue::ConstObject>().fields;
       zc::Vector<zc::Array<uint8_t>> names(fields.size());
       zc::Vector<zc::Array<uint8_t>> records(fields.size());
       for (const auto& field : fields) {
@@ -5565,7 +5439,7 @@ private:
       for (const auto& record : records) { encodeRaw(encoder, record.asPtr()); }
       return true;
     }
-    const auto& enumeration = variant.get<ConstEnum>();
+    const auto& enumeration = variant.get<CanonicalConstValue::ConstEnum>();
     if (!encodeDefinition(encoder, enumeration.variant, ordinal)) return false;
     encoder.encodeSequenceSize(enumeration.payload.size());
     for (const auto& item : enumeration.payload) {
@@ -6717,52 +6591,54 @@ zc::Maybe<zc::Array<uint8_t>> SignatureFactsCanonicalCodec::encodeCanonicalConst
   const auto encodeValue = [&](auto&& self, identity::CanonicalEncoder& encoder,
                                const CanonicalConstValue& current) -> bool {
     encoder.encodeUint8(static_cast<uint8_t>(current.tag()));
-    const auto& variant = current.impl->value;
-    if (variant.is<ConstInteger>())
-      return encodeInteger(encoder, variant.get<ConstInteger>().value);
-    if (variant.is<ConstFloat32>()) {
+    const auto& variant = current.value;
+    if (variant.is<CanonicalConstValue::ConstInteger>())
+      return encodeInteger(encoder, variant.get<CanonicalConstValue::ConstInteger>().value);
+    if (variant.is<CanonicalConstValue::ConstFloat32>()) {
       encoder.encodeUint8(0x01);
-      encoder.encodeUint32(variant.get<ConstFloat32>().bits);
+      encoder.encodeUint32(variant.get<CanonicalConstValue::ConstFloat32>().bits);
       return true;
     }
-    if (variant.is<ConstFloat64>()) {
+    if (variant.is<CanonicalConstValue::ConstFloat64>()) {
       encoder.encodeUint8(0x02);
-      encoder.encodeUint64(variant.get<ConstFloat64>().bits);
+      encoder.encodeUint64(variant.get<CanonicalConstValue::ConstFloat64>().bits);
       return true;
     }
-    if (variant.is<ConstBool>()) {
-      encoder.encodeBool(variant.get<ConstBool>().value);
+    if (variant.is<CanonicalConstValue::ConstBool>()) {
+      encoder.encodeBool(variant.get<CanonicalConstValue::ConstBool>().value);
       return true;
     }
-    if (variant.is<ConstChar>()) {
-      const auto scalar = variant.get<ConstChar>().scalar;
+    if (variant.is<CanonicalConstValue::ConstChar>()) {
+      const auto scalar = variant.get<CanonicalConstValue::ConstChar>().scalar;
       if (scalar > 0x10ffff || (scalar >= 0xd800 && scalar <= 0xdfff)) return false;
       encoder.encodeUint32(scalar);
       return true;
     }
-    if (variant.is<ConstString>()) {
-      encoder.encodeByteString(variant.get<ConstString>().bytes.asPtr());
+    if (variant.is<CanonicalConstValue::ConstString>()) {
+      encoder.encodeByteString(variant.get<CanonicalConstValue::ConstString>().bytes.asPtr());
       return true;
     }
-    if (variant.is<ConstNull>() || variant.is<ConstUnit>()) return true;
-    if (variant.is<ConstTuple>()) {
-      const auto& values = variant.get<ConstTuple>().values;
+    if (variant.is<CanonicalConstValue::ConstNull>() ||
+        variant.is<CanonicalConstValue::ConstUnit>())
+      return true;
+    if (variant.is<CanonicalConstValue::ConstTuple>()) {
+      const auto& values = variant.get<CanonicalConstValue::ConstTuple>().values;
       encoder.encodeSequenceSize(values.size());
       for (const auto& item : values) {
         if (!self(self, encoder, item)) return false;
       }
       return true;
     }
-    if (variant.is<ConstArray>()) {
-      const auto& values = variant.get<ConstArray>().values;
+    if (variant.is<CanonicalConstValue::ConstArray>()) {
+      const auto& values = variant.get<CanonicalConstValue::ConstArray>().values;
       encoder.encodeSequenceSize(values.size());
       for (const auto& item : values) {
         if (!self(self, encoder, item)) return false;
       }
       return true;
     }
-    if (variant.is<ConstObject>()) {
-      const auto& fields = variant.get<ConstObject>().fields;
+    if (variant.is<CanonicalConstValue::ConstObject>()) {
+      const auto& fields = variant.get<CanonicalConstValue::ConstObject>().fields;
       zc::Vector<zc::Array<uint8_t>> names(fields.size());
       zc::Vector<zc::Array<uint8_t>> records(fields.size());
       for (const auto& field : fields) {
@@ -6781,7 +6657,7 @@ zc::Maybe<zc::Array<uint8_t>> SignatureFactsCanonicalCodec::encodeCanonicalConst
       for (const auto& record : records) encodeRaw(encoder, record.asPtr());
       return true;
     }
-    const auto& enumeration = variant.get<ConstEnum>();
+    const auto& enumeration = variant.get<CanonicalConstValue::ConstEnum>();
     ZC_IF_SOME(entry, identities.definition(enumeration.variant)) {
       entry.key().encode(encoder);
       encoder.encodeSequenceSize(enumeration.payload.size());
@@ -6797,47 +6673,57 @@ zc::Maybe<zc::Array<uint8_t>> SignatureFactsCanonicalCodec::encodeCanonicalConst
   return encoder.finish();
 }
 
-namespace {
+bool detail::scopeGraphIsValid(zc::ArrayPtr<const SemanticSignature> signatures) {
+  constexpr size_t noOwner = SIZE_MAX;
+  zc::HashMap<identity::DefId, size_t> indices;
+  indices.reserve(signatures.size());
+  for (size_t index = 0; index < signatures.size(); ++index) {
+    const auto definition = signatures[index].definition;
+    if (indices.find(definition) != zc::none) return false;
+    indices.insert(definition, index);
+  }
 
-bool scopeGraphIsValid(zc::ArrayPtr<const SemanticSignature> signatures) {
-  const auto find = [&](identity::DefId id) -> zc::Maybe<const SemanticSignature&> {
-    for (const auto& signature : signatures) {
-      if (signature.definition == id) return signature;
+  auto owners = zc::heapArray<size_t>(signatures.size());
+  for (size_t index = 0; index < signatures.size(); ++index) {
+    const auto& scope = signatures[index].scope.variant();
+    if (scope.is<ModuleDefinitionSignatureScope>()) {
+      owners[index] = noOwner;
+      continue;
     }
-    return zc::none;
-  };
+    const auto member = scope.tryGet<MemberSignatureScope>();
+    const auto owner = member != zc::none ? ZC_ASSERT_NONNULL(member).owner
+                                          : scope.get<EnclosedSignatureScope>().owner;
+    const auto target = indices.find(owner);
+    if (target == zc::none) return false;
+    owners[index] = ZC_ASSERT_NONNULL(target);
+    if (member != zc::none) {
+      const auto& payload = signatures[owners[index]].payload.variant();
+      if (!payload.is<NominalSignature>() && !payload.is<InterfaceSignature>()) return false;
+    }
+  }
 
-  for (const auto& signature : signatures) {
-    identity::DefId current = signature.definition;
-    for (size_t depth = 0; depth <= signatures.size(); ++depth) {
-      auto found = find(current);
-      if (found == zc::none) return false;
-      bool complete = false;
-      ZC_IF_SOME(value, found) {
-        const auto& scope = value.scope.variant();
-        if (scope.is<ModuleDefinitionSignatureScope>()) {
-          complete = true;
-        } else if (scope.is<MemberSignatureScope>()) {
-          const auto owner = scope.get<MemberSignatureScope>().owner;
-          auto ownerSignature = find(owner);
-          if (ownerSignature == zc::none) return false;
-          ZC_IF_SOME(ownerValue, ownerSignature) {
-            const auto& ownerPayload = ownerValue.payload.variant();
-            if (!ownerPayload.is<NominalSignature>() && !ownerPayload.is<InterfaceSignature>()) {
-              return false;
-            }
-          }
-          current = owner;
-        } else {
-          current = scope.get<EnclosedSignatureScope>().owner;
-        }
-      }
-      if (complete) break;
-      if (depth == signatures.size()) return false;
+  enum class Visit : uint8_t { Unseen, Active, Complete };
+  auto colors = zc::heapArray<Visit>(signatures.size());
+  for (auto& color : colors) { color = Visit::Unseen; }
+
+  // Each signature has at most one parent, so the active DFS path is the owner chain.
+  for (size_t root = 0; root < signatures.size(); ++root) {
+    size_t index = root;
+    while (index != noOwner && colors[index] == Visit::Unseen) {
+      colors[index] = Visit::Active;
+      index = owners[index];
+    }
+    if (index != noOwner && colors[index] == Visit::Active) return false;
+    index = root;
+    while (index != noOwner && colors[index] == Visit::Active) {
+      colors[index] = Visit::Complete;
+      index = owners[index];
     }
   }
   return true;
 }
+
+namespace {
 
 /// \brief True when an enum variant's published discriminant is the one its
 /// declaration implies.
@@ -6872,7 +6758,8 @@ bool variantDiscriminantAgreesWithSource(const SemanticSignature& signature,
   if (sourceIndex == zc::none) return false;
   if (!tree.contains(variantNode)) return false;
   // The value the source implies.
-  CanonicalInteger expected = canonicalIntegerForIndex(ZC_ASSERT_NONNULL(sourceIndex));
+  CanonicalInteger expected =
+      CanonicalInteger::fromScalar(IntegerSign::NonNegative, ZC_ASSERT_NONNULL(sourceIndex));
   bool expectedExplicit = false;
   const auto& syntax = tree.node(variantNode);
   ast::NodeId discriminantNode;
@@ -6886,9 +6773,7 @@ bool variantDiscriminantAgreesWithSource(const SemanticSignature& signature,
   if (tree.contains(discriminantNode)) {
     auto written = scalar_literal::integerLiteralNodeValue(tree, discriminantNode);
     if (written == zc::none) return false;
-    ZC_IF_SOME(value, written) {
-      expected = CanonicalInteger{value.sign, zc::heapArray<uint8_t>(value.magnitude.asPtr())};
-    }
+    ZC_IF_SOME(value, written) { expected = CanonicalInteger{value.sign, value.magnitude.asPtr()}; }
     expectedExplicit = true;
   }
   if (published.explicitValue != expectedExplicit) return false;
@@ -6928,76 +6813,41 @@ bool declaredFieldsAgreeWithFields(const SemanticSignature& signature) {
   const auto fields = nominal.fields.asPtr();
   const auto declared = nominal.declaredFields.asPtr();
   if (fields.size() != declared.size()) return false;
-  // Each declared field must occur in `fields`, and appear exactly once among the
-  // declared fields (no duplicate).
-  for (size_t i = 0; i < declared.size(); ++i) {
-    bool inFields = false;
-    for (const auto field : fields) {
-      if (field == declared[i]) {
-        inFields = true;
-        break;
-      }
-    }
-    if (!inFields) return false;
-    for (size_t j = i + 1; j < declared.size(); ++j) {
-      if (declared[j] == declared[i]) return false;
-    }
+  zc::HashSet<identity::DefId> remaining;
+  remaining.reserve(fields.size());
+  for (const auto field : fields) {
+    if (remaining.contains(field)) return false;
+    remaining.insert(field);
+  }
+  for (const auto field : declared) {
+    const auto found = remaining.find(field);
+    if (found == zc::none) return false;
+    remaining.erase(ZC_ASSERT_NONNULL(found));
   }
   return true;
 }
 
-bool containsRequirement(zc::ArrayPtr<const SignatureDefinitionRequirement> requirements,
-                         identity::DefId definition, identity::DefinitionKind kind) {
-  for (const auto& requirement : requirements) {
-    if (requirement.definition == definition && requirement.definitionKind == kind) return true;
-  }
-  return false;
-}
+struct DefinitionAndKind final {
+  identity::DefId definition;
+  identity::DefinitionKind kind;
 
-bool containsSignature(zc::ArrayPtr<const SemanticSignature> signatures,
-                       const SignatureDefinitionRequirement& requirement) {
-  for (const auto& signature : signatures) {
-    if (signature.definition == requirement.definition &&
-        signature.definitionKind == requirement.definitionKind) {
-      return true;
-    }
-  }
-  return false;
-}
+  bool operator==(const DefinitionAndKind&) const noexcept = default;
+  uint32_t hashCode() const noexcept { return zc::hashCode(definition, kind); }
+};
 
-bool sameMarkerKey(const MarkerFactKey& left, const MarkerFactKey& right) {
-  return left.marker == right.marker && left.subject == right.subject;
-}
+struct MarkerAndSubject final {
+  identity::DefId marker;
+  identity::SemanticTypeId subject;
 
-bool containsImplRequirement(zc::ArrayPtr<const ImplHeadRequirement> requirements,
-                             identity::ImplId implementation) {
-  for (const auto& requirement : requirements) {
-    if (requirement.implementation == implementation) return true;
-  }
-  return false;
-}
+  bool operator==(const MarkerAndSubject&) const noexcept = default;
+  uint32_t hashCode() const noexcept { return zc::hashCode(marker, subject); }
+};
 
-bool containsImplHead(zc::ArrayPtr<const ImplHead> heads, const ImplHeadRequirement& requirement) {
-  for (const auto& head : heads) {
-    if (head.impl == requirement.implementation) return true;
-  }
-  return false;
-}
-
-bool containsMarkerRequirement(zc::ArrayPtr<const MarkerFactRequirement> requirements,
-                               const MarkerFactKey& key) {
-  for (const auto& requirement : requirements) {
-    if (sameMarkerKey(requirement.key, key)) return true;
-  }
-  return false;
-}
-
-bool containsMarkerFact(zc::ArrayPtr<const MarkerFact> facts,
-                        const MarkerFactRequirement& requirement) {
-  for (const auto& fact : facts) {
-    if (sameMarkerKey(fact.key, requirement.key)) return true;
-  }
-  return false;
+template <typename Key>
+bool insertIfMissing(zc::HashSet<Key>& set, Key key) {
+  if (set.contains(key)) return false;
+  set.insert(key);
+  return true;
 }
 
 }  // namespace
@@ -7172,16 +7022,9 @@ zc::Maybe<MarkerPolicyConfiguration> MarkerPolicyConfiguration::from(
     if (record == zc::none) return zc::none;
     ZC_IF_SOME(value, record) { encoded.add(EncodedEntry{zc::mv(entry), zc::mv(value)}); }
   }
-  for (size_t index = 1; index < encoded.size(); ++index) {
-    auto current = zc::mv(encoded[index]);
-    size_t insertion = index;
-    while (insertion > 0 &&
-           lessBytes(current.record.asPtr(), encoded[insertion - 1].record.asPtr())) {
-      encoded[insertion] = zc::mv(encoded[insertion - 1]);
-      --insertion;
-    }
-    encoded[insertion] = zc::mv(current);
-  }
+  basic::stableSort(encoded.asPtr(), [](const auto& left, const auto& right) {
+    return lessBytes(left.record.asPtr(), right.record.asPtr());
+  });
   zc::Vector<zc::ArrayPtr<const uint8_t>> records(encoded.size());
   zc::Vector<MarkerPolicyConfigurationEntry> sorted(encoded.size());
   for (auto& entry : encoded) {
@@ -7490,16 +7333,9 @@ MarkerShapeInventoryBuildResult MarkerShapeInventoryBuilder::build(
     }
   }
 
-  for (size_t index = 1; index < encodedShapes.size(); ++index) {
-    auto current = zc::mv(encodedShapes[index]);
-    size_t insertion = index;
-    while (insertion > 0 &&
-           lessBytes(current.bytes.asPtr(), encodedShapes[insertion - 1].bytes.asPtr())) {
-      encodedShapes[insertion] = zc::mv(encodedShapes[insertion - 1]);
-      --insertion;
-    }
-    encodedShapes[insertion] = zc::mv(current);
-  }
+  basic::stableSort(encodedShapes.asPtr(), [](const auto& left, const auto& right) {
+    return lessBytes(left.bytes.asPtr(), right.bytes.asPtr());
+  });
   for (size_t index = 1; index < encodedShapes.size(); ++index) {
     if (sameBytes(encodedShapes[index - 1].bytes.asPtr(), encodedShapes[index].bytes.asPtr())) {
       return buildReject(checkerInvariant(CheckerInvariantKind::CanonicalCodecMismatch,
@@ -7655,15 +7491,7 @@ zc::Maybe<SignatureFactsRevision> SignatureFactsRevision::computeFramed(
   const auto encodeRecords = [&](zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> records) {
     zc::Vector<zc::ArrayPtr<const uint8_t>> sorted(records.size());
     for (const auto record : records) { sorted.add(record); }
-    for (size_t index = 1; index < sorted.size(); ++index) {
-      auto current = sorted[index];
-      size_t insertion = index;
-      while (insertion > 0 && lessBytes(current, sorted[insertion - 1])) {
-        sorted[insertion] = sorted[insertion - 1];
-        --insertion;
-      }
-      sorted[insertion] = current;
-    }
+    basic::stableSort(sorted.asPtr(), lessBytes);
     for (size_t index = 1; index < sorted.size(); ++index) {
       if (sameBytes(sorted[index - 1], sorted[index])) return false;
     }
@@ -7939,29 +7767,36 @@ SignatureFactsVerificationResult SignatureFactsVerifier::verify(
       }
     }
 
+    zc::HashMap<identity::DefId, identity::DefinitionKind> signatureKinds;
+    signatureKinds.reserve(candidate.signatures.size());
     for (size_t index = 0; index < candidate.signatures.size(); ++index) {
-      for (size_t previous = 0; previous < index; ++previous) {
-        if (candidate.signatures[previous].definition == candidate.signatures[index].definition) {
-          return reject(checkerInvariant(CheckerInvariantKind::AdditionalFact, candidate.module,
-                                         static_cast<uint32_t>(index)));
-        }
+      const auto& signature = candidate.signatures[index];
+      if (signatureKinds.find(signature.definition) != zc::none) {
+        return reject(checkerInvariant(CheckerInvariantKind::AdditionalFact, candidate.module,
+                                       static_cast<uint32_t>(index)));
       }
+      signatureKinds.insert(signature.definition, signature.definitionKind);
     }
+    zc::HashSet<identity::ImplId> implHeads;
+    implHeads.reserve(candidate.implHeads.size());
     for (size_t index = 0; index < candidate.implHeads.size(); ++index) {
-      for (size_t previous = 0; previous < index; ++previous) {
-        if (candidate.implHeads[previous].impl == candidate.implHeads[index].impl) {
-          return reject(checkerInvariant(CheckerInvariantKind::AdditionalFact, candidate.module,
-                                         static_cast<uint32_t>(index)));
-        }
+      if (!insertIfMissing(implHeads, candidate.implHeads[index].impl)) {
+        return reject(checkerInvariant(CheckerInvariantKind::AdditionalFact, candidate.module,
+                                       static_cast<uint32_t>(index)));
       }
     }
+    zc::HashSet<MarkerAndSubject> markers;
+    zc::HashMap<identity::ImplId, size_t> markersByImpl;
+    markers.reserve(candidate.markerFacts.size());
+    markersByImpl.reserve(candidate.markerFacts.size());
     for (size_t index = 0; index < candidate.markerFacts.size(); ++index) {
-      for (size_t previous = 0; previous < index; ++previous) {
-        if (sameMarkerKey(candidate.markerFacts[previous].key, candidate.markerFacts[index].key)) {
-          return reject(checkerInvariant(CheckerInvariantKind::AdditionalFact, candidate.module,
-                                         static_cast<uint32_t>(index)));
-        }
+      const auto& fact = candidate.markerFacts[index];
+      if (!insertIfMissing(markers, MarkerAndSubject{fact.key.marker, fact.key.subject})) {
+        return reject(checkerInvariant(CheckerInvariantKind::AdditionalFact, candidate.module,
+                                       static_cast<uint32_t>(index)));
       }
+      const auto implementation = fact.evidence.variant().get<ExplicitMarkerEvidence>().impl;
+      markersByImpl.upsert(implementation, 1, [](size_t& count, size_t&&) { ++count; });
     }
 
     if (candidate.signatures.size() < input.sourceSignatureCensus.size() ||
@@ -7973,117 +7808,101 @@ SignatureFactsVerificationResult SignatureFactsVerifier::verify(
         candidate.implHeads.size() + candidate.markerFacts.size() > input.sourceImplCensus.size()) {
       return reject(checkerInvariant(CheckerInvariantKind::AdditionalFact, candidate.module, 0));
     }
+    zc::HashSet<DefinitionAndKind> sourceSignatures;
+    sourceSignatures.reserve(input.sourceSignatureCensus.size());
     for (const auto& expected : input.sourceSignatureCensus) {
-      size_t matches = 0;
-      for (const auto& signature : candidate.signatures) {
-        if (signature.definition == expected.definition &&
-            signature.definitionKind == expected.definitionKind) {
-          ++matches;
-        }
+      const auto actualKind = signatureKinds.find(expected.definition);
+      if (actualKind == zc::none || ZC_ASSERT_NONNULL(actualKind) != expected.definitionKind) {
+        return reject(
+            checkerInvariant(CheckerInvariantKind::MissingRequiredFact, candidate.module, 0));
       }
-      if (matches != 1) {
-        return reject(checkerInvariant(matches == 0 ? CheckerInvariantKind::MissingRequiredFact
-                                                    : CheckerInvariantKind::AdditionalFact,
-                                       candidate.module, 0));
-      }
+      insertIfMissing(sourceSignatures,
+                      DefinitionAndKind{expected.definition, expected.definitionKind});
     }
     for (const auto& signature : candidate.signatures) {
-      bool found = false;
-      for (const auto& expected : input.sourceSignatureCensus) {
-        if (signature.definition == expected.definition &&
-            signature.definitionKind == expected.definitionKind) {
-          found = true;
-          break;
-        }
-      }
-      if (!found) {
+      if (!sourceSignatures.contains(
+              DefinitionAndKind{signature.definition, signature.definitionKind})) {
         return reject(checkerInvariant(CheckerInvariantKind::AdditionalFact, candidate.module, 0));
       }
     }
+
+    zc::HashSet<identity::ImplId> sourceImpls;
+    sourceImpls.reserve(input.sourceImplCensus.size());
     for (const auto& expected : input.sourceImplCensus) {
-      size_t behaviorMatches = 0;
+      const bool behavior = implHeads.contains(expected.implementation);
       size_t markerMatches = 0;
-      for (const auto& head : candidate.implHeads) {
-        if (head.impl == expected.implementation) ++behaviorMatches;
-      }
-      for (const auto& fact : candidate.markerFacts) {
-        if (fact.evidence.variant().get<ExplicitMarkerEvidence>().impl == expected.implementation) {
-          ++markerMatches;
-        }
-      }
-      const bool exactBehavior = expected.kind == ImplAuthorityKind::Behavior &&
-                                 behaviorMatches == 1 && markerMatches == 0;
+      ZC_IF_SOME(count, markersByImpl.find(expected.implementation)) { markerMatches = count; }
+      const bool exactBehavior =
+          expected.kind == ImplAuthorityKind::Behavior && behavior && markerMatches == 0;
       const bool exactMarker =
-          expected.kind == ImplAuthorityKind::Marker && behaviorMatches == 0 && markerMatches == 1;
+          expected.kind == ImplAuthorityKind::Marker && !behavior && markerMatches == 1;
       if (!exactBehavior && !exactMarker) {
-        return reject(checkerInvariant(behaviorMatches + markerMatches == 0
+        return reject(checkerInvariant(!behavior && markerMatches == 0
                                            ? CheckerInvariantKind::MissingRequiredFact
                                            : CheckerInvariantKind::InvalidFact,
                                        candidate.module, 0));
       }
+      insertIfMissing(sourceImpls, expected.implementation);
     }
     for (const auto& head : candidate.implHeads) {
-      bool found = false;
-      for (const auto& expected : input.sourceImplCensus) {
-        if (expected.implementation == head.impl && expected.kind == ImplAuthorityKind::Behavior) {
-          found = true;
-          break;
-        }
-      }
-      if (!found) {
+      if (!sourceImpls.contains(head.impl)) {
         return reject(checkerInvariant(CheckerInvariantKind::AdditionalFact, candidate.module, 0));
       }
     }
     for (const auto& fact : candidate.markerFacts) {
       const auto implementation = fact.evidence.variant().get<ExplicitMarkerEvidence>().impl;
-      bool found = false;
-      for (const auto& expected : input.sourceImplCensus) {
-        if (expected.implementation == implementation &&
-            expected.kind == ImplAuthorityKind::Marker) {
-          found = true;
-          break;
-        }
-      }
-      if (!found) {
+      if (!sourceImpls.contains(implementation)) {
         return reject(checkerInvariant(CheckerInvariantKind::AdditionalFact, candidate.module, 0));
       }
     }
 
+    zc::HashSet<DefinitionAndKind> requiredSignatures;
+    requiredSignatures.reserve(input.requiredSignatures.size());
     for (const auto& requirement : input.requiredSignatures) {
-      if (!containsSignature(candidate.signatures.asPtr(), requirement)) {
+      const auto actualKind = signatureKinds.find(requirement.definition);
+      if (actualKind == zc::none || ZC_ASSERT_NONNULL(actualKind) != requirement.definitionKind) {
         return reject(
             checkerInvariant(CheckerInvariantKind::MissingRequiredFact, candidate.module, 0));
       }
+      insertIfMissing(requiredSignatures,
+                      DefinitionAndKind{requirement.definition, requirement.definitionKind});
     }
     for (const auto& signature : candidate.signatures) {
-      if (!containsRequirement(input.requiredSignatures, signature.definition,
-                               signature.definitionKind)) {
+      if (!requiredSignatures.contains(
+              DefinitionAndKind{signature.definition, signature.definitionKind})) {
         return reject(checkerInvariant(CheckerInvariantKind::AdditionalFact, candidate.module, 0));
       }
     }
+    zc::HashSet<identity::ImplId> requiredImpls;
+    requiredImpls.reserve(input.requiredImplHeads.size());
     for (const auto& requirement : input.requiredImplHeads) {
-      if (!containsImplHead(candidate.implHeads.asPtr(), requirement)) {
+      if (!implHeads.contains(requirement.implementation)) {
         return reject(
             checkerInvariant(CheckerInvariantKind::MissingRequiredFact, candidate.module, 0));
       }
+      insertIfMissing(requiredImpls, requirement.implementation);
     }
     for (const auto& head : candidate.implHeads) {
-      if (!containsImplRequirement(input.requiredImplHeads, head.impl)) {
+      if (!requiredImpls.contains(head.impl)) {
         return reject(checkerInvariant(CheckerInvariantKind::AdditionalFact, candidate.module, 0));
       }
     }
+    zc::HashSet<MarkerAndSubject> requiredMarkers;
+    requiredMarkers.reserve(input.requiredMarkerFacts.size());
     for (const auto& requirement : input.requiredMarkerFacts) {
-      if (!containsMarkerFact(candidate.markerFacts.asPtr(), requirement)) {
+      const MarkerAndSubject key{requirement.key.marker, requirement.key.subject};
+      if (!markers.contains(key)) {
         return reject(
             checkerInvariant(CheckerInvariantKind::MissingRequiredFact, candidate.module, 0));
       }
+      insertIfMissing(requiredMarkers, key);
     }
     for (const auto& fact : candidate.markerFacts) {
-      if (!containsMarkerRequirement(input.requiredMarkerFacts, fact.key)) {
+      if (!requiredMarkers.contains(MarkerAndSubject{fact.key.marker, fact.key.subject})) {
         return reject(checkerInvariant(CheckerInvariantKind::AdditionalFact, candidate.module, 0));
       }
     }
-    if (!scopeGraphIsValid(candidate.signatures.asPtr())) {
+    if (!detail::scopeGraphIsValid(candidate.signatures.asPtr())) {
       return reject(checkerInvariant(CheckerInvariantKind::InvalidFact, candidate.module, 0));
     }
 
@@ -8155,8 +7974,7 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
     ZC_IF_SOME(sourceValue, sourceEntry) {
       const auto& owner = moduleValue.key();
       const auto& source = sourceValue.key();
-      if (!sameSourceKey(input.boundModule.parsedModule().source(), source) ||
-          !source.belongsTo(owner.crate()) ||
+      if (input.boundModule.parsedModule().source() != source || !source.belongsTo(owner.crate()) ||
           !input.boundModule.parsedModule().rootSpan().belongsTo(source)) {
         return buildReject(checkerInvariant(CheckerInvariantKind::InputReceiptMismatch, module, 0));
       }
@@ -8263,6 +8081,8 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
       }
     }
   }
+  const SourceGenericParameterIndex genericIndex(input.boundModule.definitions());
+
   struct BuiltSignatureCensusEntry final {
     SignatureDefinitionCensusEntry entry;
     zc::Array<uint8_t> key;
@@ -8276,16 +8096,9 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
           definition.key.encode()});
     }
   }
-  for (size_t index = 1; index < builtSignatureCensus.size(); ++index) {
-    auto current = zc::mv(builtSignatureCensus[index]);
-    size_t insertion = index;
-    while (insertion > 0 &&
-           lessBytes(current.key.asPtr(), builtSignatureCensus[insertion - 1].key.asPtr())) {
-      builtSignatureCensus[insertion] = zc::mv(builtSignatureCensus[insertion - 1]);
-      --insertion;
-    }
-    builtSignatureCensus[insertion] = zc::mv(current);
-  }
+  basic::stableSort(builtSignatureCensus.asPtr(), [](const auto& left, const auto& right) {
+    return lessBytes(left.key.asPtr(), right.key.asPtr());
+  });
   zc::Vector<SignatureDefinitionCensusEntry> sourceSignatureCensus(builtSignatureCensus.size());
   for (auto& value : builtSignatureCensus) { sourceSignatureCensus.add(zc::mv(value.entry)); }
   const auto definitionInventory = binder::DefinitionInventory::collect(tree);
@@ -8334,16 +8147,9 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
           ImplAuthorityCensusEntry{authority.implementation, kind}, authority.key.encode()});
     }
   }
-  for (size_t index = 1; index < builtImplCensus.size(); ++index) {
-    auto current = zc::mv(builtImplCensus[index]);
-    size_t insertion = index;
-    while (insertion > 0 &&
-           lessBytes(current.key.asPtr(), builtImplCensus[insertion - 1].key.asPtr())) {
-      builtImplCensus[insertion] = zc::mv(builtImplCensus[insertion - 1]);
-      --insertion;
-    }
-    builtImplCensus[insertion] = zc::mv(current);
-  }
+  basic::stableSort(builtImplCensus.asPtr(), [](const auto& left, const auto& right) {
+    return lessBytes(left.key.asPtr(), right.key.asPtr());
+  });
   zc::Vector<ImplAuthorityCensusEntry> sourceImplCensus(builtImplCensus.size());
   for (auto& value : builtImplCensus) { sourceImplCensus.add(zc::mv(value.entry)); }
 
@@ -8807,7 +8613,8 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
               checkerInvariant(CheckerInvariantKind::InvalidFact, module, definition.node.value));
         }
         const auto& associatedSyntax = tree.node(definition.node);
-        auto associatedGenerics = buildSourceGenericParameters(input, definition.definition);
+        auto associatedGenerics =
+            buildSourceGenericParameters(input, genericIndex, definition.definition);
         bool associatedGenericsRejected = false;
         auto associatedGenericValues =
             takeListBuildValue(associatedGenerics, sourceFailures, associatedGenericsRejected);
@@ -9005,16 +8812,9 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
           }
           sortedBounds.add(SortedAssociatedBound{zc::mv(bound), zc::mv(ZC_ASSERT_NONNULL(record))});
         }
-        for (size_t index = 1; index < sortedBounds.size(); ++index) {
-          auto current = zc::mv(sortedBounds[index]);
-          size_t insertion = index;
-          while (insertion > 0 &&
-                 lessBytes(current.record.asPtr(), sortedBounds[insertion - 1].record.asPtr())) {
-            sortedBounds[insertion] = zc::mv(sortedBounds[insertion - 1]);
-            --insertion;
-          }
-          sortedBounds[insertion] = zc::mv(current);
-        }
+        basic::stableSort(sortedBounds.asPtr(), [](const auto& left, const auto& right) {
+          return lessBytes(left.record.asPtr(), right.record.asPtr());
+        });
         for (size_t index = 1; index < sortedBounds.size(); ++index) {
           if (sameBytes(sortedBounds[index - 1].record.asPtr(),
                         sortedBounds[index].record.asPtr())) {
@@ -9039,16 +8839,9 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
                                                 definition.node.value));
           }
         }
-        for (size_t index = 1; index < sortedMarkers.size(); ++index) {
-          auto current = zc::mv(sortedMarkers[index]);
-          size_t insertion = index;
-          while (insertion > 0 &&
-                 lessBytes(current.key.asPtr(), sortedMarkers[insertion - 1].key.asPtr())) {
-            sortedMarkers[insertion] = zc::mv(sortedMarkers[insertion - 1]);
-            --insertion;
-          }
-          sortedMarkers[insertion] = zc::mv(current);
-        }
+        basic::stableSort(sortedMarkers.asPtr(), [](const auto& left, const auto& right) {
+          return lessBytes(left.key.asPtr(), right.key.asPtr());
+        });
         for (size_t index = 1; index < sortedMarkers.size(); ++index) {
           if (sameBytes(sortedMarkers[index - 1].key.asPtr(), sortedMarkers[index].key.asPtr())) {
             return buildReject(
@@ -9116,7 +8909,8 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
             ZC_UNREACHABLE
         }
 
-        auto builtGenerics = buildSourceGenericParameters(input, definition.definition);
+        auto builtGenerics =
+            buildSourceGenericParameters(input, genericIndex, definition.definition);
         bool listRejected = false;
         auto builtGenericValues = takeListBuildValue(builtGenerics, sourceFailures, listRejected);
         if (builtGenericValues == zc::none) {
@@ -9223,7 +9017,7 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
         const auto& syntax = tree.node(definition.node);
         identity::DefId ownerDefinition;
         ZC_IF_SOME(value, owner) { ownerDefinition = value; }
-        auto ownerGenerics = buildSourceGenericParameters(input, ownerDefinition);
+        auto ownerGenerics = buildSourceGenericParameters(input, genericIndex, ownerDefinition);
         bool ownerGenericsRejected = false;
         auto ownerGenericValues =
             takeListBuildValue(ownerGenerics, sourceFailures, ownerGenericsRejected);
@@ -9301,7 +9095,7 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
         }
         identity::DefId ownerDefinition;
         ZC_IF_SOME(value, owner) { ownerDefinition = value; }
-        auto ownerGenerics = buildSourceGenericParameters(input, ownerDefinition);
+        auto ownerGenerics = buildSourceGenericParameters(input, genericIndex, ownerDefinition);
         bool ownerGenericsRejected = false;
         auto ownerGenericValues =
             takeListBuildValue(ownerGenerics, sourceFailures, ownerGenericsRejected);
@@ -9374,12 +9168,12 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
               checkerInvariant(CheckerInvariantKind::InvalidFact, module, definition.node.value));
         }
         EnumVariantDiscriminant resolvedDiscriminant = EnumVariantDiscriminant{
-            canonicalIntegerForIndex(ZC_ASSERT_NONNULL(sourceIndex)), false};
+            CanonicalInteger::fromScalar(IntegerSign::NonNegative, ZC_ASSERT_NONNULL(sourceIndex)),
+            false};
         if (writtenDiscriminant != zc::none) {
           ZC_IF_SOME(value, writtenDiscriminant) {
             resolvedDiscriminant = EnumVariantDiscriminant{
-                CanonicalInteger{value.sign, zc::heapArray<uint8_t>(value.magnitude.asPtr())},
-                true};
+                CanonicalInteger{value.sign, value.magnitude.asPtr()}, true};
           }
         }
         SignatureScope variantScope(EnclosedSignatureScope{ownerDefinition});
@@ -9439,7 +9233,8 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
           continue;
         }
 
-        auto builtGenerics = buildSourceGenericParameters(input, definition.definition);
+        auto builtGenerics =
+            buildSourceGenericParameters(input, genericIndex, definition.definition);
         bool builtGenericsRejected = false;
         auto builtGenericParams =
             takeListBuildValue(builtGenerics, sourceFailures, builtGenericsRejected);
@@ -9504,16 +9299,9 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
           }
         }
         if (parentRejected) { continue; }
-        for (size_t index = 1; index < builtParents.size(); ++index) {
-          auto current = zc::mv(builtParents[index]);
-          size_t insertion = index;
-          while (insertion > 0 &&
-                 lessBytes(current.record.asPtr(), builtParents[insertion - 1].record.asPtr())) {
-            builtParents[insertion] = zc::mv(builtParents[insertion - 1]);
-            --insertion;
-          }
-          builtParents[insertion] = zc::mv(current);
-        }
+        basic::stableSort(builtParents.asPtr(), [](const auto& left, const auto& right) {
+          return lessBytes(left.record.asPtr(), right.record.asPtr());
+        });
         for (size_t index = 1; index < builtParents.size(); ++index) {
           if (sameBytes(builtParents[index - 1].record.asPtr(),
                         builtParents[index].record.asPtr())) {
@@ -9571,16 +9359,9 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
           }
         }
         const auto sortDefinitionRefs = [](zc::Vector<BuiltDefinitionRef>& values) {
-          for (size_t index = 1; index < values.size(); ++index) {
-            auto current = zc::mv(values[index]);
-            size_t insertion = index;
-            while (insertion > 0 &&
-                   lessBytes(current.key.asPtr(), values[insertion - 1].key.asPtr())) {
-              values[insertion] = zc::mv(values[insertion - 1]);
-              --insertion;
-            }
-            values[insertion] = zc::mv(current);
-          }
+          basic::stableSort(values.asPtr(), [](const auto& left, const auto& right) {
+            return lessBytes(left.key.asPtr(), right.key.asPtr());
+          });
         };
         sortDefinitionRefs(memberRefs);
         sortDefinitionRefs(associatedRefs);
@@ -9649,7 +9430,8 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
       // and receiver-bearing ones. An unsupported BODY is drained later (ZOM4099) by the
       // checker body / HIR stage; suppressing the signature here would hide those impls from
       // coherence.
-      auto callableGenerics = buildSourceGenericParameters(input, definition.definition);
+      auto callableGenerics =
+          buildSourceGenericParameters(input, genericIndex, definition.definition);
       bool callableGenericsRejected = false;
       auto callableGenericParams =
           takeListBuildValue(callableGenerics, sourceFailures, callableGenericsRejected);
@@ -9686,7 +9468,8 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
                                                ownerKind == identity::DefinitionKind::Enum ||
                                                ownerKind == identity::DefinitionKind::Error;
             if (ownerIsGenericNominal) {
-              auto ownerGenerics = buildSourceGenericParameters(input, ZC_ASSERT_NONNULL(owner));
+              auto ownerGenerics =
+                  buildSourceGenericParameters(input, genericIndex, ZC_ASSERT_NONNULL(owner));
               bool ownerGenericsRejected = false;
               auto ownerGenericValues =
                   takeListBuildValue(ownerGenerics, sourceFailures, ownerGenericsRejected);
@@ -10027,29 +9810,15 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
   // rows appended on the closure rail. Both census and signature rows are
   // content-addressed and are sorted by key below.
   for (auto& entry : closureCensus) { builtSignatureCensus.add(zc::mv(entry)); }
-  for (size_t index = 1; index < builtSignatureCensus.size(); ++index) {
-    auto current = zc::mv(builtSignatureCensus[index]);
-    size_t insertion = index;
-    while (insertion > 0 &&
-           lessBytes(current.key.asPtr(), builtSignatureCensus[insertion - 1].key.asPtr())) {
-      builtSignatureCensus[insertion] = zc::mv(builtSignatureCensus[insertion - 1]);
-      --insertion;
-    }
-    builtSignatureCensus[insertion] = zc::mv(current);
-  }
+  basic::stableSort(builtSignatureCensus.asPtr(), [](const auto& left, const auto& right) {
+    return lessBytes(left.key.asPtr(), right.key.asPtr());
+  });
   sourceSignatureCensus = zc::Vector<SignatureDefinitionCensusEntry>(builtSignatureCensus.size());
   for (auto& value : builtSignatureCensus) { sourceSignatureCensus.add(zc::mv(value.entry)); }
 
-  for (size_t index = 1; index < built.size(); ++index) {
-    auto current = zc::mv(built[index]);
-    size_t insertion = index;
-    while (insertion > 0 &&
-           lessBytes(current.definitionKey.asPtr(), built[insertion - 1].definitionKey.asPtr())) {
-      built[insertion] = zc::mv(built[insertion - 1]);
-      --insertion;
-    }
-    built[insertion] = zc::mv(current);
-  }
+  basic::stableSort(built.asPtr(), [](const auto& left, const auto& right) {
+    return lessBytes(left.definitionKey.asPtr(), right.definitionKey.asPtr());
+  });
 
   zc::Vector<SemanticSignature> signatures(built.size());
   zc::Vector<SignatureDefinitionRequirement> requirements(built.size());
@@ -10192,16 +9961,9 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
         }
       }
       if (predicateRejected) { continue; }
-      for (size_t index = 1; index < builtConstraints.size(); ++index) {
-        auto current = zc::mv(builtConstraints[index]);
-        size_t insertion = index;
-        while (insertion > 0 &&
-               lessBytes(current.record.asPtr(), builtConstraints[insertion - 1].record.asPtr())) {
-          builtConstraints[insertion] = zc::mv(builtConstraints[insertion - 1]);
-          --insertion;
-        }
-        builtConstraints[insertion] = zc::mv(current);
-      }
+      basic::stableSort(builtConstraints.asPtr(), [](const auto& left, const auto& right) {
+        return lessBytes(left.record.asPtr(), right.record.asPtr());
+      });
       for (size_t index = 1; index < builtConstraints.size(); ++index) {
         if (sameBytes(builtConstraints[index - 1].record.asPtr(),
                       builtConstraints[index].record.asPtr())) {
@@ -10452,16 +10214,9 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
         }
       }
       if (!sourceFailures.empty()) { continue; }
-      for (size_t index = 1; index < builtAssociatedBindings.size(); ++index) {
-        auto current = zc::mv(builtAssociatedBindings[index]);
-        size_t insertion = index;
-        while (insertion > 0 &&
-               lessBytes(current.key.asPtr(), builtAssociatedBindings[insertion - 1].key.asPtr())) {
-          builtAssociatedBindings[insertion] = zc::mv(builtAssociatedBindings[insertion - 1]);
-          --insertion;
-        }
-        builtAssociatedBindings[insertion] = zc::mv(current);
-      }
+      basic::stableSort(builtAssociatedBindings.asPtr(), [](const auto& left, const auto& right) {
+        return lessBytes(left.key.asPtr(), right.key.asPtr());
+      });
       for (size_t index = 1; index < builtAssociatedBindings.size(); ++index) {
         if (sameBytes(builtAssociatedBindings[index - 1].key.asPtr(),
                       builtAssociatedBindings[index].key.asPtr())) {
@@ -10638,58 +10393,30 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
     }
   }
 
-  for (size_t index = 1; index < sourceFailures.size(); ++index) {
-    auto current = zc::mv(sourceFailures[index]);
-    size_t insertion = index;
-    const auto lessFailure = [](const SignatureSourceFailureRef& left,
-                                const SignatureSourceFailureRef& right) {
-      if (left.emitterOrdinal.ownerSchemaPreorder != right.emitterOrdinal.ownerSchemaPreorder) {
-        return left.emitterOrdinal.ownerSchemaPreorder < right.emitterOrdinal.ownerSchemaPreorder;
-      }
-      if (left.emitterOrdinal.siteSchemaPreorder != right.emitterOrdinal.siteSchemaPreorder) {
-        return left.emitterOrdinal.siteSchemaPreorder < right.emitterOrdinal.siteSchemaPreorder;
-      }
-      if (left.emitterOrdinal.itemOrdinal != right.emitterOrdinal.itemOrdinal) {
-        return left.emitterOrdinal.itemOrdinal < right.emitterOrdinal.itemOrdinal;
-      }
-      return static_cast<uint16_t>(left.diagnostic) < static_cast<uint16_t>(right.diagnostic);
-    };
-    while (insertion > 0 && lessFailure(current, sourceFailures[insertion - 1])) {
-      sourceFailures[insertion] = zc::mv(sourceFailures[insertion - 1]);
-      --insertion;
+  const auto lessFailure = [](const SignatureSourceFailureRef& left,
+                              const SignatureSourceFailureRef& right) {
+    if (left.emitterOrdinal.ownerSchemaPreorder != right.emitterOrdinal.ownerSchemaPreorder) {
+      return left.emitterOrdinal.ownerSchemaPreorder < right.emitterOrdinal.ownerSchemaPreorder;
     }
-    sourceFailures[insertion] = zc::mv(current);
-  }
+    if (left.emitterOrdinal.siteSchemaPreorder != right.emitterOrdinal.siteSchemaPreorder) {
+      return left.emitterOrdinal.siteSchemaPreorder < right.emitterOrdinal.siteSchemaPreorder;
+    }
+    if (left.emitterOrdinal.itemOrdinal != right.emitterOrdinal.itemOrdinal) {
+      return left.emitterOrdinal.itemOrdinal < right.emitterOrdinal.itemOrdinal;
+    }
+    return static_cast<uint16_t>(left.diagnostic) < static_cast<uint16_t>(right.diagnostic);
+  };
+  basic::stableSort(sourceFailures.asPtr(), lessFailure);
   if (!sourceFailures.empty()) {
     return SignatureFactsSourceRejected{zc::mv(sourceFailures), zc::mv(advisories)};
   }
 
-  const auto sortImpls = [&]() {
-    for (size_t index = 1; index < builtImplHeads.size(); ++index) {
-      auto current = zc::mv(builtImplHeads[index]);
-      size_t insertion = index;
-      while (insertion > 0 &&
-             lessBytes(current.record.asPtr(), builtImplHeads[insertion - 1].record.asPtr())) {
-        builtImplHeads[insertion] = zc::mv(builtImplHeads[insertion - 1]);
-        --insertion;
-      }
-      builtImplHeads[insertion] = zc::mv(current);
-    }
-  };
-  const auto sortMarkers = [&]() {
-    for (size_t index = 1; index < builtMarkerFacts.size(); ++index) {
-      auto current = zc::mv(builtMarkerFacts[index]);
-      size_t insertion = index;
-      while (insertion > 0 &&
-             lessBytes(current.record.asPtr(), builtMarkerFacts[insertion - 1].record.asPtr())) {
-        builtMarkerFacts[insertion] = zc::mv(builtMarkerFacts[insertion - 1]);
-        --insertion;
-      }
-      builtMarkerFacts[insertion] = zc::mv(current);
-    }
-  };
-  sortImpls();
-  sortMarkers();
+  basic::stableSort(builtImplHeads.asPtr(), [](const auto& left, const auto& right) {
+    return lessBytes(left.record.asPtr(), right.record.asPtr());
+  });
+  basic::stableSort(builtMarkerFacts.asPtr(), [](const auto& left, const auto& right) {
+    return lessBytes(left.record.asPtr(), right.record.asPtr());
+  });
   zc::Vector<ImplHead> implHeads(builtImplHeads.size());
   zc::Vector<ImplHeadRequirement> implRequirements(builtImplHeads.size());
   for (auto& value : builtImplHeads) {

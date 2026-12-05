@@ -6,6 +6,7 @@
 #include "compiler/checker/checker-identity-authority.h"
 
 #include "compiler/binder/identity/identity-pre-admission.h"
+#include "zc/core/map.h"
 
 namespace zomlang::compiler::checker {
 namespace {
@@ -25,41 +26,53 @@ template <typename Entry, typename Key, typename Entries>
 zc::Maybe<const Entry&> findUniqueByKey(Entries entries, const Key& key) {
   zc::Maybe<const Entry&> result;
   for (const auto& entry : entries) {
-    if (entry.key().encode().asPtr() != key.encode().asPtr()) { continue; }
+    if (entry.key() != key) { continue; }
     if (result != zc::none) { return zc::none; }
     result = entry;
   }
   return result;
 }
 
-template <typename Entry, typename Handle, typename Lookup>
-zc::Maybe<const Entry&> findInModules(
-    zc::ArrayPtr<const CheckerIdentityAuthority::BoundModuleView> modules, Handle handle,
-    Lookup lookup) {
-  zc::Maybe<const Entry&> result;
-  for (const auto& module : modules) {
-    auto entry = lookup(module.definitions(), handle);
-    if (entry == zc::none) { continue; }
-    if (result != zc::none) { return zc::none; }
-    ZC_IF_SOME(value, entry) { result = value; }
+template <typename Key, typename Entry>
+class UniqueIdentityIndex final {
+public:
+  void add(Key key, const Entry& entry) {
+    values.upsert(key, zc::Maybe<const Entry&>(entry),
+                  [](auto& existing, auto&&) { existing = zc::none; });
   }
-  return result;
-}
 
-template <typename Entry, typename Key, typename Lookup>
-zc::Maybe<const Entry&> findInModulesByKey(
-    zc::ArrayPtr<const CheckerIdentityAuthority::BoundModuleView> modules, const Key& key,
-    Lookup lookup) {
-  zc::Maybe<const Entry&> result;
-  for (const auto& module : modules) {
-    for (const auto& entry : lookup(module.definitions().identities())) {
-      if (entry.key().encode().asPtr() != key.encode().asPtr()) { continue; }
-      if (result != zc::none) { return zc::none; }
-      result = entry;
+  zc::Maybe<const Entry&> find(const Key& key) const noexcept {
+    ZC_IF_SOME(value, values.find(key)) { return value; }
+    return zc::none;
+  }
+
+private:
+  zc::HashMap<Key, zc::Maybe<const Entry&>> values;
+};
+
+template <typename Entry, typename Handle>
+class MaterializedIdentityIndex final {
+public:
+  void add(zc::ArrayPtr<const Entry> entries) {
+    for (const auto& entry : entries) {
+      handles.add(entry.handle(), entry);
+      keys.add(entry.key().bytes(), entry);
     }
   }
-  return result;
-}
+
+  void addLocal(zc::ArrayPtr<const Entry> entries) {
+    for (const auto& entry : entries) { handles.add(entry.handle(), entry); }
+  }
+
+  zc::Maybe<const Entry&> find(Handle handle) const noexcept { return handles.find(handle); }
+  zc::Maybe<const Entry&> find(zc::ArrayPtr<const uint8_t> key) const noexcept {
+    return keys.find(key);
+  }
+
+private:
+  UniqueIdentityIndex<Handle, Entry> handles;
+  UniqueIdentityIndex<zc::ArrayPtr<const uint8_t>, Entry> keys;
+};
 
 bool hasMatchingGraphMembership(const CheckerIdentityAuthority::BoundModuleView& module,
                                 const driver::module_graph_query::MaterializedModuleGraph& graph) {
@@ -79,12 +92,12 @@ bool hasMatchingGraphMembership(const CheckerIdentityAuthority::BoundModuleView&
   for (const auto& entry : graph.sources()) {
     if (entry.handle() != module.sourceFile()) { continue; }
     ++sourceMatches;
-    sourceKeyMatches = entry.key().encode().asPtr() == bound.source().encode().asPtr();
+    sourceKeyMatches = entry.key() == bound.source();
   }
   for (const auto& entry : graph.modules()) {
     if (entry.handle() != module.module()) { continue; }
     ++moduleMatches;
-    moduleKeyMatches = entry.key().encode().asPtr() == bound.module().encode().asPtr();
+    moduleKeyMatches = entry.key() == bound.module();
   }
   return compilationUnitMatches == 1 && crateMatches == 1 && sourceMatches == 1 &&
          moduleMatches == 1 && sourceKeyMatches && moduleKeyMatches;
@@ -95,18 +108,50 @@ bool hasMatchingIdentityAdmission(const CheckerIdentityAuthority::BoundModuleVie
   const auto& skeleton = bound.skeletonLease().capability();
   const auto& admission = skeleton.identityAdmissionLease().capability();
   return skeleton.identityAdmissionLease().revision() == bound.revision() &&
-         admission.module().encode().asPtr() == bound.module().encode().asPtr() &&
-         admission.source().encode().asPtr() == bound.source().encode().asPtr();
+         admission.module() == bound.module() && admission.source() == bound.source();
 }
 
 }  // namespace
 
 struct CheckerIdentityAuthority::Impl final {
-  Impl(GraphLease&& graph, zc::Vector<BoundModuleView>&& modules) noexcept
-      : graph(zc::mv(graph)), modules(zc::mv(modules)) {}
+  Impl(GraphLease&& graph, zc::Vector<BoundModuleView>&& modules)
+      : graph(zc::mv(graph)), modules(zc::mv(modules)) {
+    for (const auto& module : this->modules) {
+      const auto& definitions = module.definitions();
+      const auto& identities = definitions.identities();
+      namedDefinitions.add(identities.definitions());
+      namedDefinitions.addLocal(definitions.closureDefinitionIdentities());
+      implementations.add(identities.implementations());
+      genericParameters.add(identities.genericParameters());
+      callableParameters.add(identities.callableParameters());
+    }
+    for (const auto& module : this->modules) {
+      const auto& skeleton = module.boundModuleLease().capability().skeletonLease().capability();
+      const auto& admission = skeleton.identityAdmissionLease().capability();
+      for (const auto& candidate : admission.definitions()) {
+        ZC_IF_SOME(entry, namedDefinitions.find(candidate.authority.key().bytes())) {
+          if (candidate.authority.record() == entry.record()) {
+            definitionAuthorities.add(entry.handle(), candidate.authority);
+          }
+        }
+      }
+    }
+  }
 
   GraphLease graph;
   zc::Vector<BoundModuleView> modules;
+  // All references in these indexes are owned by the retained module capabilities.
+  MaterializedIdentityIndex<binder::MaterializedDefinitionIdentityEntry, identity::DefId>
+      namedDefinitions;
+  MaterializedIdentityIndex<binder::MaterializedImplementationIdentityEntry, identity::ImplId>
+      implementations;
+  MaterializedIdentityIndex<binder::MaterializedGenericParameterIdentityEntry,
+                            identity::GenericParameterId>
+      genericParameters;
+  MaterializedIdentityIndex<binder::MaterializedCallableParameterIdentityEntry,
+                            identity::CallableParameterId>
+      callableParameters;
+  UniqueIdentityIndex<identity::DefId, identity::DefinitionIdentityAuthority> definitionAuthorities;
 };
 
 CheckerIdentityAuthority::CheckerIdentityAuthority(zc::Own<Impl>&& impl) noexcept
@@ -214,7 +259,7 @@ zc::Maybe<const driver::module_graph_query::MaterializedSourceEntry&>
 CheckerIdentityAuthority::sourceFile(const identity::SourceFileKey& key) const noexcept {
   zc::Maybe<const driver::module_graph_query::MaterializedSourceEntry&> result;
   for (const auto& entry : impl->graph.capability().sources()) {
-    if (entry.key().encode().asPtr() != key.encode().asPtr()) { continue; }
+    if (entry.key() != key) { continue; }
     if (result != zc::none) { return zc::none; }
     result = entry;
   }
@@ -235,93 +280,53 @@ CheckerIdentityAuthority::module(const identity::ModuleKey& key) const noexcept 
 
 zc::Maybe<const binder::MaterializedDefinitionIdentityEntry&> CheckerIdentityAuthority::definition(
     identity::DefId handle) const noexcept {
-  return findInModules<binder::MaterializedDefinitionIdentityEntry>(
-      modules(), handle,
-      [](const binder::ImmutableDefinitionInventory& definitions, identity::DefId target) {
-        return definitions.definition(target);
-      });
+  return impl->namedDefinitions.find(handle);
 }
 
 zc::Maybe<const binder::MaterializedDefinitionIdentityEntry&> CheckerIdentityAuthority::definition(
     const identity::DefinitionKey& key) const noexcept {
-  return findInModulesByKey<binder::MaterializedDefinitionIdentityEntry>(
-      modules(), key, [](const binder::MaterializedModuleSkeletonIdentities& identities) {
-        return identities.definitions();
-      });
+  return impl->namedDefinitions.find(key.bytes());
 }
 
 zc::Maybe<const identity::DefinitionIdentityAuthority&>
 CheckerIdentityAuthority::definitionAuthority(identity::DefId handle) const noexcept {
-  auto materialized = definition(handle);
-  if (materialized == zc::none) { return zc::none; }
-  ZC_IF_SOME(entry, materialized) {
-    zc::Maybe<const identity::DefinitionIdentityAuthority&> result;
-    for (const auto& module : modules()) {
-      const auto& skeleton = module.boundModuleLease().capability().skeletonLease().capability();
-      const auto& admission = skeleton.identityAdmissionLease().capability();
-      for (const auto& candidate : admission.definitions()) {
-        if (candidate.authority.key() != entry.key() ||
-            candidate.authority.record().encode().asPtr() != entry.record().encode().asPtr()) {
-          continue;
-        }
-        if (!candidate.authority.verify() || result != zc::none) { return zc::none; }
-        result = candidate.authority;
-      }
-    }
-    return result;
+  if (definition(handle) == zc::none) return zc::none;
+  ZC_IF_SOME(authority, impl->definitionAuthorities.find(handle)) {
+    if (authority.verify()) return authority;
   }
   return zc::none;
 }
 
 zc::Maybe<const binder::MaterializedImplementationIdentityEntry&>
 CheckerIdentityAuthority::implementation(identity::ImplId handle) const noexcept {
-  return findInModules<binder::MaterializedImplementationIdentityEntry>(
-      modules(), handle,
-      [](const binder::ImmutableDefinitionInventory& definitions, identity::ImplId target) {
-        return definitions.implementation(target);
-      });
+  return impl->implementations.find(handle);
 }
 
 zc::Maybe<const binder::MaterializedImplementationIdentityEntry&>
 CheckerIdentityAuthority::implementation(const identity::ImplKey& key) const noexcept {
-  return findInModulesByKey<binder::MaterializedImplementationIdentityEntry>(
-      modules(), key, [](const binder::MaterializedModuleSkeletonIdentities& identities) {
-        return identities.implementations();
-      });
+  return impl->implementations.find(key.bytes());
 }
 
 zc::Maybe<const binder::MaterializedGenericParameterIdentityEntry&>
 CheckerIdentityAuthority::genericParameter(identity::GenericParameterId handle) const noexcept {
-  return findInModules<binder::MaterializedGenericParameterIdentityEntry>(
-      modules(), handle,
-      [](const binder::ImmutableDefinitionInventory& definitions,
-         identity::GenericParameterId target) { return definitions.genericParameter(target); });
+  return impl->genericParameters.find(handle);
 }
 
 zc::Maybe<const binder::MaterializedGenericParameterIdentityEntry&>
 CheckerIdentityAuthority::genericParameter(
     const identity::GenericParameterKey& key) const noexcept {
-  return findInModulesByKey<binder::MaterializedGenericParameterIdentityEntry>(
-      modules(), key, [](const binder::MaterializedModuleSkeletonIdentities& identities) {
-        return identities.genericParameters();
-      });
+  return impl->genericParameters.find(key.bytes());
 }
 
 zc::Maybe<const binder::MaterializedCallableParameterIdentityEntry&>
 CheckerIdentityAuthority::callableParameter(identity::CallableParameterId handle) const noexcept {
-  return findInModules<binder::MaterializedCallableParameterIdentityEntry>(
-      modules(), handle,
-      [](const binder::ImmutableDefinitionInventory& definitions,
-         identity::CallableParameterId target) { return definitions.callableParameter(target); });
+  return impl->callableParameters.find(handle);
 }
 
 zc::Maybe<const binder::MaterializedCallableParameterIdentityEntry&>
 CheckerIdentityAuthority::callableParameter(
     const identity::CallableParameterKey& key) const noexcept {
-  return findInModulesByKey<binder::MaterializedCallableParameterIdentityEntry>(
-      modules(), key, [](const binder::MaterializedModuleSkeletonIdentities& identities) {
-        return identities.callableParameters();
-      });
+  return impl->callableParameters.find(key.bytes());
 }
 
 }  // namespace zomlang::compiler::checker

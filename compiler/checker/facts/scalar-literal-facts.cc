@@ -184,14 +184,38 @@ IntegerLiteralParseResult parseIntegerLiteral(zc::StringPtr text, uint8_t base,
   }
   if (start == end) return MalformedIntegerLiteral{};
 
+  uint64_t scalar = 0;
+  size_t index = start;
+  for (; index < end; ++index) {
+    const uint8_t digit = digitValue(text[index]);
+    if (digit >= base) return MalformedIntegerLiteral{};
+    if (scalar > (UINT64_MAX - digit) / base) break;
+    scalar = scalar * base + digit;
+  }
+  if (index == end) {
+    namespace semantic = type::semantic;
+    auto primitive = semantic::PrimitiveKind::U64;
+    if (scalar <= INT32_MAX) {
+      primitive = semantic::PrimitiveKind::I32;
+    } else if (scalar <= INT64_MAX) {
+      primitive = semantic::PrimitiveKind::I64;
+    }
+    return ParsedIntegerLiteral{
+        signature::CanonicalInteger::fromScalar(signature::IntegerSign::NonNegative, scalar),
+        primitive};
+  }
+
   zc::Vector<uint8_t> littleEndian;
-  for (size_t index = start; index < end; ++index) {
+  for (uint64_t value = scalar; value != 0; value >>= 8) {
+    littleEndian.add(static_cast<uint8_t>(value & 0xff));
+  }
+  for (; index < end; ++index) {
     const uint8_t digit = digitValue(text[index]);
     if (digit >= base) return MalformedIntegerLiteral{};
     uint32_t carry = digit;
-    for (size_t byteIndex = 0; byteIndex < littleEndian.size(); ++byteIndex) {
-      const uint32_t expanded = static_cast<uint32_t>(littleEndian[byteIndex]) * base + carry;
-      littleEndian[byteIndex] = static_cast<uint8_t>(expanded & 0xff);
+    for (auto& byte : littleEndian) {
+      const uint32_t expanded = static_cast<uint32_t>(byte) * base + carry;
+      byte = static_cast<uint8_t>(expanded & 0xff);
       carry = expanded >> 8;
     }
     while (carry != 0) {
@@ -199,30 +223,13 @@ IntegerLiteralParseResult parseIntegerLiteral(zc::StringPtr text, uint8_t base,
       carry >>= 8;
     }
   }
-  while (!littleEndian.empty() && littleEndian.back() == 0) littleEndian.removeLast();
 
   auto magnitude = zc::heapArray<uint8_t>(littleEndian.size());
-  for (size_t index = 0; index < littleEndian.size(); ++index) {
-    magnitude[index] = littleEndian[littleEndian.size() - index - 1];
+  for (size_t byte = 0; byte < littleEndian.size(); ++byte) {
+    magnitude[byte] = littleEndian[littleEndian.size() - byte - 1];
   }
-
-  constexpr uint8_t maxI32Bytes[] = {0x7f, 0xff, 0xff, 0xff};
-  constexpr uint8_t maxI64Bytes[] = {0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
-  constexpr uint8_t maxU64Bytes[] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
-  type::semantic::PrimitiveKind primitive;
-  if (magnitudeFits(magnitude.asPtr(), zc::arrayPtr(maxI32Bytes))) {
-    primitive = type::semantic::PrimitiveKind::I32;
-  } else if (magnitudeFits(magnitude.asPtr(), zc::arrayPtr(maxI64Bytes))) {
-    primitive = type::semantic::PrimitiveKind::I64;
-  } else if (magnitudeFits(magnitude.asPtr(), zc::arrayPtr(maxU64Bytes))) {
-    primitive = type::semantic::PrimitiveKind::U64;
-  } else {
-    return OutOfRangeIntegerLiteral{
-        signature::CanonicalInteger{signature::IntegerSign::NonNegative, zc::mv(magnitude)}};
-  }
-  return ParsedIntegerLiteral{
-      signature::CanonicalInteger{signature::IntegerSign::NonNegative, zc::mv(magnitude)},
-      primitive};
+  return OutOfRangeIntegerLiteral{
+      signature::CanonicalInteger{signature::IntegerSign::NonNegative, zc::mv(magnitude)}};
 }
 
 bool hasValidDecimalFloatSyntax(zc::StringPtr text) noexcept {

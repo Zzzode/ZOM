@@ -19,6 +19,7 @@
 #include "tests/unittests/compiler/checker/checker-authority-test-fixture.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
 #include "zc/core/encoding.h"
+#include "zc/core/time.h"
 #include "zc/ztest/test.h"
 
 namespace zomlang::compiler::checker::signature {
@@ -757,6 +758,61 @@ ZC_TEST("MarkerPolicyRegistryRevision.MatchesNormativeNonEmptyFramingOracle") {
                 "5cb8da449247154b7dee5d3b6269f5a30dab11f1b1f032561590d590e24c2475"_zc);
     }
   }
+}
+
+ZC_TEST("SignatureFactsVerifier validates a 4096-deep scope chain and rejects a cycle") {
+  constexpr size_t count = 4096;
+  const auto ids = tests::makeTestDefinitionIds(count);
+  auto snapshot = identity::ImmutableSourceSnapshot::from(tests::test_identity_detail::source(),
+                                                          zc::heapArray<uint8_t>(1));
+  ZC_REQUIRE(snapshot != zc::none);
+  const auto span = ZC_ASSERT_NONNULL(snapshot).span(0, 1);
+  ZC_REQUIRE(span != zc::none);
+  zc::Vector<SemanticSignature> signatures(count);
+  for (size_t index = 0; index < count; ++index) {
+    auto scope = index + 1 == count ? SignatureScope(ModuleDefinitionSignatureScope{})
+                                    : SignatureScope(EnclosedSignatureScope{ids[index + 1]});
+    signatures.add(SemanticSignature{ids[index],
+                                     identity::DefinitionKind::TypeAlias,
+                                     zc::mv(scope),
+                                     {},
+                                     {},
+                                     SemanticSignaturePayload(TypeAliasSignature{{}, {}}),
+                                     ZC_ASSERT_NONNULL(span).clone()});
+  }
+
+  const auto& clock = zc::systemPreciseMonotonicClock();
+  const auto start = clock.now();
+  ZC_EXPECT(detail::scopeGraphIsValid(signatures.asPtr()));
+  signatures.back().scope = SignatureScope(EnclosedSignatureScope{ids[0]});
+  ZC_EXPECT(!detail::scopeGraphIsValid(signatures.asPtr()));
+  const auto elapsed = clock.now() - start;
+  ZC_LOG(INFO, "Scope graph validation elapsed in microseconds", elapsed / zc::MICROSECONDS);
+  ZC_EXPECT(elapsed < 250 * zc::MILLISECONDS);
+
+  signatures.back().scope = SignatureScope(EnclosedSignatureScope{identity::DefId{}});
+  ZC_EXPECT(!detail::scopeGraphIsValid(signatures.asPtr()));
+  signatures.back().scope = SignatureScope(MemberSignatureScope{ids[0], MemberVisibility::Public});
+  ZC_EXPECT(!detail::scopeGraphIsValid(signatures.asPtr()));
+}
+
+ZC_TEST("CanonicalConstValue preserves inline and arbitrary-width integer magnitudes") {
+  const auto scalar =
+      CanonicalConstValue::integer(CanonicalInteger::fromScalar(IntegerSign::Negative, UINT64_MAX));
+  const auto scalarCopy = scalar.clone();
+  const auto integer = scalarCopy.integerValue();
+  ZC_REQUIRE(integer != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(integer).sign == IntegerSign::Negative);
+  const uint8_t expectedScalar[] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+  ZC_EXPECT(ZC_ASSERT_NONNULL(integer).magnitude.asPtr() == zc::arrayPtr(expectedScalar));
+
+  const uint8_t expectedWide[] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+  const auto wide = CanonicalConstValue::integer(
+      CanonicalInteger(IntegerSign::NonNegative, zc::arrayPtr(expectedWide)));
+  const auto wideCopy = wide.clone();
+  const auto wideInteger = wideCopy.integerValue();
+  ZC_REQUIRE(wideInteger != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(wideInteger).magnitude.asPtr() == zc::arrayPtr(expectedWide));
 }
 
 ZC_TEST("SignatureFactsVerifier.VerifiesAndRejectsAuthorityBackedSignatures") {

@@ -5,6 +5,8 @@
 
 #include "compiler/binder/graph/materialized-module-skeleton.h"
 
+#include "compiler/basic/sort.h"
+
 namespace zomlang::compiler::binder {
 namespace {
 
@@ -25,16 +27,9 @@ bool sameModule(const identity::ModuleKey& left, const identity::ModuleKey& righ
 
 template <typename Entry>
 void sortByKey(zc::Vector<Entry>& entries) {
-  for (size_t index = 1; index < entries.size(); ++index) {
-    auto current = zc::mv(entries[index]);
-    size_t insertion = index;
-    while (insertion != 0 && compareBytes(current.key().encode().asPtr(),
-                                          entries[insertion - 1].key().encode().asPtr()) < 0) {
-      entries[insertion] = zc::mv(entries[insertion - 1]);
-      --insertion;
-    }
-    entries[insertion] = zc::mv(current);
-  }
+  basic::stableSort(entries.asPtr(), [](const auto& left, const auto& right) {
+    return compareBytes(left.key().bytes(), right.key().bytes()) < 0;
+  });
 }
 
 template <typename Entry, typename Handle, typename Key, typename Record, typename Intern,

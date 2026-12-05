@@ -5,6 +5,7 @@
 
 #include "compiler/binder/graph/module-resolution.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "zc/core/encoding.h"
@@ -30,18 +31,9 @@ bool nonzero(const identity::Sha256Digest& digest) noexcept {
 
 template <typename Value, typename EncodeKey>
 bool canonicalSort(zc::Vector<Value>& values, EncodeKey&& encodeKey) {
-  for (size_t index = 1; index < values.size(); ++index) {
-    auto current = zc::mv(values[index]);
-    auto currentKey = encodeKey(current);
-    size_t insertion = index;
-    while (insertion > 0) {
-      auto priorKey = encodeKey(values[insertion - 1]);
-      if (!lessBytes(currentKey.asPtr(), priorKey.asPtr())) { break; }
-      values[insertion] = zc::mv(values[insertion - 1]);
-      --insertion;
-    }
-    values[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(values, encodeKey, [](const auto& left, const auto& right) {
+    return lessBytes(left.asPtr(), right.asPtr());
+  });
   for (size_t index = 1; index < values.size(); ++index) {
     if (encodeKey(values[index - 1]).asPtr() == encodeKey(values[index]).asPtr()) { return false; }
   }

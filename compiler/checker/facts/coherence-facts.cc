@@ -5,6 +5,7 @@
 
 #include "compiler/checker/facts/coherence-facts.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 
 namespace zomlang::compiler::checker::coherence {
@@ -133,18 +134,6 @@ struct EncodedFailure final {
   CoherenceFailureRef failure;
   zc::Array<uint8_t> orderingKey;
 };
-
-template <typename Value, typename Key>
-void insertSorted(zc::Vector<Value>& values, Value&& value, Key key) {
-  size_t insertion = values.size();
-  values.add(zc::mv(value));
-  while (insertion > 0 && lessBytes(key(values[insertion]), key(values[insertion - 1]))) {
-    auto current = zc::mv(values[insertion]);
-    values[insertion] = zc::mv(values[insertion - 1]);
-    values[insertion - 1] = zc::mv(current);
-    --insertion;
-  }
-}
 
 zc::Vector<checked::CheckerDisplayArgument> failureArguments(identity::DefId interface,
                                                              identity::SemanticTypeId selfType) {
@@ -292,8 +281,7 @@ zc::ArrayPtr<const zc::Array<uint8_t>> CoherenceModuleInput::markerFactRecords()
 }
 
 struct FrozenCoherenceView::Impl final {
-  Impl(identity::SemanticContextBrand context,
-       const identity::ContextFingerprint& fingerprint,
+  Impl(identity::SemanticContextBrand context, const identity::ContextFingerprint& fingerprint,
        signature::MarkerPolicyRegistryRevision markerPolicyRegistryRevision,
        cross_module::CoherenceViewRevision revision,
        zc::Vector<ModuleInterfaceRevisionEntry>&& modules, zc::Vector<signature::ImplHead>&& impls,
@@ -323,8 +311,7 @@ FrozenCoherenceView& FrozenCoherenceView::operator=(FrozenCoherenceView&&) noexc
 identity::SemanticContextBrand FrozenCoherenceView::semanticContext() const noexcept {
   return impl->context;
 }
-const identity::ContextFingerprint& FrozenCoherenceView::contextFingerprint()
-    const noexcept {
+const identity::ContextFingerprint& FrozenCoherenceView::contextFingerprint() const noexcept {
   return impl->fingerprint;
 }
 const signature::MarkerPolicyRegistryRevision& FrozenCoherenceView::markerPolicyRegistryRevision()
@@ -391,11 +378,9 @@ CoherenceBuildResult CoherenceVerifier::verify(
                               module.module(), ordinal));
     }
     ZC_IF_SOME(record, moduleRecord) {
-      insertSorted(
-          modules,
+      modules.add(
           EncodedModule{ModuleInterfaceRevisionEntry{module.module(), module.interfaceRevision()},
-                        zc::mv(record)},
-          [](const EncodedModule& value) { return value.record.asPtr(); });
+                        zc::mv(record)});
     }
     for (size_t index = 0; index < module.implHeads().size(); ++index) {
       const auto& head = module.implHeads()[index];
@@ -407,10 +392,8 @@ CoherenceBuildResult CoherenceVerifier::verify(
                                 module.module(), ordinal));
       }
       ZC_IF_SOME(keyValue, key) {
-        insertSorted(
-            impls,
-            EncodedImpl{module.module(), head.clone(), keyValue.key().encode(), cloneBytes(record)},
-            [](const EncodedImpl& value) { return value.orderingKey.asPtr(); });
+        impls.add(EncodedImpl{module.module(), head.clone(), keyValue.key().encode(),
+                              cloneBytes(record)});
       }
     }
     for (size_t index = 0; index < module.markerFacts().size(); ++index) {
@@ -427,11 +410,20 @@ CoherenceBuildResult CoherenceVerifier::verify(
               invariant(signature::CheckerInvariantKind::InvalidFact, module.module(), ordinal));
         }
       }
-      insertSorted(markers, EncodedMarker{module.module(), fact.clone(), cloneBytes(record)},
-                   [](const EncodedMarker& item) { return item.record.asPtr(); });
+      markers.add(EncodedMarker{module.module(), fact.clone(), cloneBytes(record)});
     }
     ++ordinal;
   }
+
+  basic::stableSort(modules.asPtr(), [](const auto& left, const auto& right) {
+    return lessBytes(left.record.asPtr(), right.record.asPtr());
+  });
+  basic::stableSort(impls.asPtr(), [](const auto& left, const auto& right) {
+    return lessBytes(left.orderingKey.asPtr(), right.orderingKey.asPtr());
+  });
+  basic::stableSort(markers.asPtr(), [](const auto& left, const auto& right) {
+    return lessBytes(left.record.asPtr(), right.record.asPtr());
+  });
 
   for (size_t index = 1; index < modules.size(); ++index) {
     if (modules[index - 1].entry.module == modules[index].entry.module ||
@@ -454,10 +446,7 @@ CoherenceBuildResult CoherenceVerifier::verify(
         return reject(invariant(signature::CheckerInvariantKind::InvalidFact, current.module,
                                 static_cast<uint32_t>(index)));
       }
-      ZC_IF_SOME(value, failure) {
-        insertSorted(sourceFailures, zc::mv(value),
-                     [](const EncodedFailure& item) { return item.orderingKey.asPtr(); });
-      }
+      ZC_IF_SOME(value, failure) { sourceFailures.add(zc::mv(value)); }
     }
     for (size_t previous = 0; previous < index; ++previous) {
       const auto& earlier = impls[previous];
@@ -486,10 +475,7 @@ CoherenceBuildResult CoherenceVerifier::verify(
           return reject(invariant(signature::CheckerInvariantKind::InvalidFact, current.module,
                                   static_cast<uint32_t>(index)));
         }
-        ZC_IF_SOME(item, failure) {
-          insertSorted(sourceFailures, zc::mv(item),
-                       [](const EncodedFailure& entry) { return entry.orderingKey.asPtr(); });
-        }
+        ZC_IF_SOME(item, failure) { sourceFailures.add(zc::mv(item)); }
       }
     }
   }
@@ -522,13 +508,13 @@ CoherenceBuildResult CoherenceVerifier::verify(
         return reject(invariant(signature::CheckerInvariantKind::InvalidFact, current.module,
                                 static_cast<uint32_t>(index)));
       }
-      ZC_IF_SOME(item, failure) {
-        insertSorted(sourceFailures, zc::mv(item),
-                     [](const EncodedFailure& entry) { return entry.orderingKey.asPtr(); });
-      }
+      ZC_IF_SOME(item, failure) { sourceFailures.add(zc::mv(item)); }
     }
   }
 
+  basic::stableSort(sourceFailures.asPtr(), [](const auto& left, const auto& right) {
+    return lessBytes(left.orderingKey.asPtr(), right.orderingKey.asPtr());
+  });
   if (!sourceFailures.empty()) {
     zc::Vector<CoherenceFailureRef> failures(sourceFailures.size());
     for (auto& failure : sourceFailures) { failures.add(zc::mv(failure.failure)); }

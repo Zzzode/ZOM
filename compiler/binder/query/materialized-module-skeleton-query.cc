@@ -6,6 +6,7 @@
 #include "compiler/binder/query/materialized-module-skeleton-query.h"
 
 #include "compiler/ast/generated/node-payload.h"
+#include "compiler/basic/sort.h"
 #include "compiler/binder/graph/module-skeleton-query.h"
 #include "compiler/binder/query/binding-query-rejection.h"
 #include "compiler/binder/query/binding-source-span.h"
@@ -15,6 +16,7 @@
 #include "compiler/identity/source/source-query-input.h"
 #include "compiler/parser/query/parse-source-query.h"
 #include "query-descriptor-inventory.generated.h"
+#include "zc/core/map.h"
 
 namespace zomlang::compiler::driver::module_graph_query {
 
@@ -1593,60 +1595,55 @@ zc::Maybe<zc::Vector<binder::ScopeId>> MaterializedModuleSkeleton::materializeSc
     identity::ModuleId module, const binder::BoundModuleSkeleton& stableWitness) {
   const auto scopes = stableWitness.scopes().values();
   if (scopes.size() > static_cast<size_t>(0xffffffffu)) { return zc::none; }
-  zc::Vector<zc::Maybe<uint32_t>> depths;
-  depths.resize(scopes.size());
-  zc::Vector<uint8_t> states;
-  states.resize(scopes.size());
-  for (auto& state : states) { state = 0; }
-  auto depthFor = [&](auto&& self, size_t index) -> zc::Maybe<uint32_t> {
-    if (index >= scopes.size() || states[index] == 1) { return zc::none; }
-    ZC_IF_SOME(value, depths[index]) { return value; }
-    states[index] = 1;
-    uint32_t depth = 0;
-    ZC_IF_SOME(parent, scopes[index].parent()) {
-      zc::Maybe<size_t> parentIndex;
-      for (size_t candidate = 0; candidate < scopes.size(); ++candidate) {
-        if (scopes[candidate].owner() != parent) { continue; }
-        if (parentIndex != zc::none) { return zc::none; }
-        parentIndex = candidate;
-      }
-      if (parentIndex == zc::none) { return zc::none; }
-      auto parentDepth = self(self, ZC_ASSERT_NONNULL(parentIndex));
-      if (parentDepth == zc::none || ZC_ASSERT_NONNULL(parentDepth) == 0xffffffffu) {
-        return zc::none;
-      }
-      depth = ZC_ASSERT_NONNULL(parentDepth) + 1;
-    }
-    states[index] = 2;
-    depths[index] = depth;
-    return depth;
-  };
-  zc::Vector<size_t> order(scopes.size());
+  using OwnerCodec = binder::StableBindingCodec<binder::StableScopeOwnerKey>;
+  constexpr size_t noParent = SIZE_MAX;
+  zc::Vector<zc::Array<uint8_t>> keys(scopes.size());
+  zc::HashMap<zc::ArrayPtr<const uint8_t>, size_t> indexByOwner;
+  indexByOwner.reserve(scopes.size());
   for (size_t index = 0; index < scopes.size(); ++index) {
-    if (depthFor(depthFor, index) == zc::none) { return zc::none; }
-    order.add(index);
+    keys.add(OwnerCodec::encode(scopes[index].owner()));
+    indexByOwner.upsert(keys.back().asPtr(), index,
+                        [](size_t& existing, size_t&&) { existing = noParent; });
   }
-  for (size_t index = 1; index < order.size(); ++index) {
-    const auto current = order[index];
-    size_t insertion = index;
-    while (insertion != 0) {
-      const auto previous = order[insertion - 1];
-      const auto currentDepth = ZC_ASSERT_NONNULL(depths[current]);
-      const auto previousDepth = ZC_ASSERT_NONNULL(depths[previous]);
-      const auto currentBytes =
-          binder::StableBindingCodec<binder::StableScopeOwnerKey>::encode(scopes[current].owner());
-      const auto previousBytes =
-          binder::StableBindingCodec<binder::StableScopeOwnerKey>::encode(scopes[previous].owner());
-      if (currentDepth > previousDepth || (currentDepth == previousDepth &&
-                                           binder::stable_binding_codec_detail::compareBytes(
-                                               currentBytes.asPtr(), previousBytes.asPtr()) >= 0)) {
-        break;
-      }
-      order[insertion] = previous;
-      --insertion;
+
+  auto parents = zc::heapArray<size_t>(scopes.size());
+  for (size_t index = 0; index < scopes.size(); ++index) {
+    parents[index] = noParent;
+    ZC_IF_SOME(parent, scopes[index].parent()) {
+      const auto key = OwnerCodec::encode(parent);
+      const auto parentIndex = indexByOwner.find(key.asPtr());
+      if (parentIndex == zc::none || ZC_ASSERT_NONNULL(parentIndex) == noParent) return zc::none;
+      parents[index] = ZC_ASSERT_NONNULL(parentIndex);
     }
-    order[insertion] = current;
   }
+
+  constexpr uint32_t unseen = UINT32_MAX;
+  constexpr uint32_t active = UINT32_MAX - 1;
+  auto depths = zc::heapArray<uint32_t>(scopes.size());
+  for (auto& depth : depths) { depth = unseen; }
+  zc::Vector<size_t> path;
+  zc::Vector<size_t> order(scopes.size());
+  for (size_t root = 0; root < scopes.size(); ++root) {
+    size_t index = root;
+    while (index != noParent && depths[index] == unseen) {
+      path.add(index);
+      depths[index] = active;
+      index = parents[index];
+    }
+    if (index != noParent && depths[index] == active) return zc::none;
+    uint32_t depth = index == noParent ? 0 : depths[index] + 1;
+    while (!path.empty()) {
+      if (depth == active) return zc::none;
+      depths[path.back()] = depth++;
+      path.removeLast();
+    }
+    order.add(root);
+  }
+  basic::stableSort(order.asPtr(), [&](size_t left, size_t right) {
+    if (depths[left] != depths[right]) return depths[left] < depths[right];
+    return binder::stable_binding_codec_detail::compareBytes(keys[left].asPtr(),
+                                                             keys[right].asPtr()) < 0;
+  });
   zc::Vector<zc::Maybe<binder::ScopeId>> slots;
   slots.resize(scopes.size());
   for (size_t index = 0; index < order.size(); ++index) {

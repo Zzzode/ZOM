@@ -1,5 +1,6 @@
 #include "compiler/binder/identity/revision-local-identity-sites.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "zc/core/debug.h"
@@ -48,16 +49,9 @@ bool containsImplementation(const NamedImplementationInventory& inventory,
 
 template <typename Site, typename KeyBytes>
 void sortSites(zc::Vector<Site>& sites, KeyBytes&& keyBytes) {
-  for (size_t index = 1; index < sites.size(); ++index) {
-    auto current = zc::mv(sites[index]);
-    size_t insertion = index;
-    while (insertion != 0 &&
-           compareBytes(keyBytes(current).asPtr(), keyBytes(sites[insertion - 1]).asPtr()) < 0) {
-      sites[insertion] = zc::mv(sites[insertion - 1]);
-      --insertion;
-    }
-    sites[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(sites, keyBytes, [](const auto& left, const auto& right) {
+    return compareBytes(left.asPtr(), right.asPtr()) < 0;
+  });
 }
 
 bool validDefinitionSites(const identity::ModuleKey& module, const identity::SourceFileKey& source,

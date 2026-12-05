@@ -8,6 +8,7 @@
 #include "compiler/ast/generated/node-accessors.h"
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/ast/generated/node-schema.h"
+#include "compiler/basic/sort.h"
 #include "compiler/binder/metadata/definition-inventory.h"
 #include "compiler/binder/stable/candidate/verifier.h"
 #include "compiler/binder/stable/stable-binding-codec.h"
@@ -263,21 +264,10 @@ zc::Maybe<MemberVisibility> visibility(const ast::Tree& tree,
 
 template <typename T>
 void sortCanonical(zc::Vector<T>& values) {
-  for (size_t index = 1; index < values.size(); ++index) {
-    auto current = zc::mv(values[index]);
-    const auto currentBytes = StableBindingCodec<T>::encode(current);
-    size_t insertion = index;
-    while (insertion != 0) {
-      const auto previousBytes = StableBindingCodec<T>::encode(values[insertion - 1]);
-      if (stable_binding_codec_detail::compareBytes(previousBytes.asPtr(), currentBytes.asPtr()) <
-          0) {
-        break;
-      }
-      values[insertion] = zc::mv(values[insertion - 1]);
-      --insertion;
-    }
-    values[insertion] = zc::mv(current);
-  }
+  basic::stableSortByKey(
+      values, StableBindingCodec<T>::encode, [](const auto& left, const auto& right) {
+        return stable_binding_codec_detail::compareBytes(left.asPtr(), right.asPtr()) < 0;
+      });
 }
 
 zc::Maybe<CanonicalSequence<StableHeaderGenericParameter>> buildGenericParameters(

@@ -8,10 +8,6 @@
 #include <climits>
 #include <cstdint>
 
-#include "zc/core/debug.h"
-#include "zc/core/encoding.h"
-#include "zc/core/io.h"
-#include "zc/core/vector.h"
 #include "compiler/ast/dump.h"
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/ast/generated/node-schema.h"
@@ -19,6 +15,10 @@
 #include "compiler/diagnostics/core/diagnostic-info.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/crypto/sha256.h"
+#include "zc/core/debug.h"
+#include "zc/core/encoding.h"
+#include "zc/core/io.h"
+#include "zc/core/vector.h"
 
 namespace zomlang::compiler::binder {
 namespace {
@@ -224,9 +224,13 @@ SourceBackedSyntaxView VerifiedParsedModule::sourceBackedSyntax() const noexcept
 const CanonicalParsedModule& VerifiedParsedModule::syntax() const noexcept { return impl->syntax; }
 const ParsedModuleReceipt& VerifiedParsedModule::receipt() const noexcept { return impl->receipt; }
 
+zc::Maybe<uint64_t> CanonicalParsedModule::byteOffsetFor(source::SourceLoc location) const {
+  return sourceOffset(impl->parsedSource, location);
+}
+
 zc::Maybe<identity::SourceSpan> CanonicalParsedModule::spanFor(source::SourceRange range) const {
-  auto start = sourceOffset(impl->parsedSource, range.getStart());
-  auto end = sourceOffset(impl->parsedSource, range.getEnd());
+  auto start = byteOffsetFor(range.getStart());
+  auto end = byteOffsetFor(range.getEnd());
   if (start == zc::none || end == zc::none || ZC_ASSERT_NONNULL(start) > ZC_ASSERT_NONNULL(end)) {
     return zc::none;
   }

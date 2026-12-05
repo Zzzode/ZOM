@@ -135,9 +135,38 @@ struct ParameterSignature final {
 
 enum class IntegerSign : uint8_t { NonNegative = 0x01, Negative = 0x02 };
 
+/// \brief Canonical big-endian bytes with inline storage for scalar integers.
+class IntegerMagnitude final {
+public:
+  explicit IntegerMagnitude(zc::ArrayPtr<const uint8_t> bytes);
+  explicit IntegerMagnitude(zc::Array<uint8_t>&& bytes) noexcept;
+
+  ZC_NODISCARD zc::ArrayPtr<const uint8_t> asPtr() const ZC_LIFETIMEBOUND;
+  ZC_NODISCARD size_t size() const noexcept { return asPtr().size(); }
+  ZC_NODISCARD uint8_t operator[](size_t index) const { return asPtr()[index]; }
+  ZC_NODISCARD auto begin() const ZC_LIFETIMEBOUND { return asPtr().begin(); }
+  ZC_NODISCARD auto end() const ZC_LIFETIMEBOUND { return asPtr().end(); }
+
+private:
+  struct Inline final {
+    uint8_t size;
+    uint8_t bytes[8];
+  };
+
+  static Inline copyInline(zc::ArrayPtr<const uint8_t> bytes) noexcept;
+  zc::OneOf<Inline, zc::Array<uint8_t>> value;
+};
+
 struct CanonicalInteger final {
+  CanonicalInteger(IntegerSign sign, zc::ArrayPtr<const uint8_t> magnitude)
+      : sign(sign), magnitude(magnitude) {}
+  CanonicalInteger(IntegerSign sign, zc::Array<uint8_t>&& magnitude) noexcept
+      : sign(sign), magnitude(zc::mv(magnitude)) {}
+
+  ZC_NODISCARD static CanonicalInteger fromScalar(IntegerSign sign, uint64_t magnitude);
+
   IntegerSign sign;
-  zc::Array<uint8_t> magnitude;
+  IntegerMagnitude magnitude;
 };
 
 class CanonicalConstValue;
@@ -206,13 +235,51 @@ public:
   void appendReferencedDefinitions(zc::Vector<identity::DefId>& output) const;
 
 private:
-  struct Impl;
-  explicit CanonicalConstValue(zc::Own<Impl>&& impl) noexcept;
-  zc::Own<Impl> impl;
+  struct ConstInteger final {
+    CanonicalInteger value;
+  };
+  struct ConstFloat32 final {
+    uint32_t bits;
+  };
+  struct ConstFloat64 final {
+    uint64_t bits;
+  };
+  struct ConstBool final {
+    bool value;
+  };
+  struct ConstChar final {
+    uint32_t scalar;
+  };
+  struct ConstString final {
+    zc::Array<uint8_t> bytes;
+  };
+  struct ConstNull final {};
+  struct ConstUnit final {};
+  struct ConstTuple final {
+    zc::Array<CanonicalConstValue> values;
+  };
+  struct ConstArray final {
+    zc::Array<CanonicalConstValue> values;
+  };
+  struct ConstObject final {
+    zc::Array<ConstObjectField> fields;
+  };
+  struct ConstEnum final {
+    identity::DefId variant;
+    zc::Array<CanonicalConstValue> payload;
+  };
+  using Value =
+      zc::OneOf<ConstInteger, ConstFloat32, ConstFloat64, ConstBool, ConstChar, ConstString,
+                ConstNull, ConstUnit, ConstTuple, ConstArray, ConstObject, ConstEnum>;
+
+  explicit CanonicalConstValue(Value&& value) noexcept;
+  Value value;
 
   friend class SignatureFactsCanonicalEncoder;
   friend class SignatureFactsCanonicalCodec;
 };
+
+static_assert(sizeof(CanonicalConstValue) <= 48);
 
 struct ConstObjectField final {
   identity::SemanticIdentifier name;
@@ -417,9 +484,8 @@ struct EnumVariantDiscriminant final {
   bool explicitValue;
 
   ZC_NODISCARD EnumVariantDiscriminant clone() const {
-    return EnumVariantDiscriminant{
-        CanonicalInteger{value.sign, zc::heapArray<uint8_t>(value.magnitude.asPtr())},
-        explicitValue};
+    return EnumVariantDiscriminant{CanonicalInteger{value.sign, value.magnitude.asPtr()},
+                                   explicitValue};
   }
 };
 
@@ -463,6 +529,13 @@ struct SemanticSignature final {
 
   ZC_NODISCARD SemanticSignature clone() const;
 };
+
+namespace detail {
+
+/// \brief Validates owner existence, member owner kind, and acyclicity.
+ZC_NODISCARD bool scopeGraphIsValid(zc::ArrayPtr<const SemanticSignature> signatures);
+
+}  // namespace detail
 
 enum class Polarity : uint8_t { Positive = 0x01, Negative = 0x02 };
 enum class ImplSafety : uint8_t { Safe = 0x01, UnsafeAssertion = 0x02 };

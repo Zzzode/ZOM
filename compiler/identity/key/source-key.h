@@ -24,6 +24,10 @@
 #include "zc/core/string.h"
 #include "zc/core/vector.h"
 
+namespace zomlang::compiler::ir {
+class SourceFileTable;
+}
+
 namespace zomlang::compiler::identity {
 
 class CanonicalDecoder;
@@ -134,6 +138,7 @@ public:
   ZC_NODISCARD bool belongsTo(const SourceFileKey& source) const;
   ZC_NODISCARD uint64_t byteStart() const noexcept;
   ZC_NODISCARD uint64_t byteEnd() const noexcept;
+  bool operator==(const SourceSpan&) const noexcept = default;
   void encode(CanonicalEncoder& encoder) const;
 
 private:
@@ -144,6 +149,7 @@ private:
   uint64_t endValue;
 
   friend class ImmutableSourceSnapshot;
+  friend class ir::SourceFileTable;
 };
 
 /// \brief Edit-stable canonical module identity under one crate.

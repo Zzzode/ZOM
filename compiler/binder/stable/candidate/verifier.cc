@@ -8,6 +8,7 @@
 #include <cstdint>
 
 #include "compiler/ast/generated/node-traverse.h"
+#include "compiler/basic/sort.h"
 #include "compiler/binder/canonical/canonical-header-verifier.h"
 #include "compiler/binder/metadata/definition-inventory.h"
 #include "zc/core/debug.h"
@@ -703,16 +704,9 @@ private:
   }
 
   void sortReferences() {
-    for (size_t index = 1; index < stableReferences.size(); ++index) {
-      auto current = zc::mv(stableReferences[index]);
-      size_t insertion = index;
-      while (insertion != 0 &&
-             comparePath(current.path.asPtr(), stableReferences[insertion - 1].path.asPtr()) < 0) {
-        stableReferences[insertion] = zc::mv(stableReferences[insertion - 1]);
-        --insertion;
-      }
-      stableReferences[insertion] = zc::mv(current);
-    }
+    basic::stableSort(stableReferences.asPtr(), [&](const auto& left, const auto& right) {
+      return comparePath(left.path.asPtr(), right.path.asPtr()) < 0;
+    });
   }
 
   const ast::Tree& tree;
@@ -1296,16 +1290,9 @@ StableDefinitionRedeclarationValidation CandidateVerifier::findDefinitionRedecla
   for (size_t index = 0; index < definitions.size(); ++index) {
     order.add(static_cast<uint32_t>(index));
   }
-  for (size_t index = 1; index < order.size(); ++index) {
-    const uint32_t current = order[index];
-    size_t insertion = index;
-    while (insertion != 0 &&
-           sourceOrderLess(definitions[current], definitions[order[insertion - 1]])) {
-      order[insertion] = order[insertion - 1];
-      --insertion;
-    }
-    order[insertion] = current;
-  }
+  basic::stableSort(order.asPtr(), [&](const auto& left, const auto& right) {
+    return sourceOrderLess(definitions[left], definitions[right]);
+  });
 
   zc::Vector<uint32_t> firstIndices;
   zc::Vector<uint32_t> firstFreeFunctionBases;
