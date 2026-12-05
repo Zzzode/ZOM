@@ -121,7 +121,7 @@ bool inputsMatch(const VerifiedMovePaths& movePaths, const mir::VerifiedBuiltMir
          movePaths.contextFingerprint().digest() == builtMir.contextFingerprint().digest() &&
          movePaths.module() == builtMir.module() &&
          movePaths.builtRevision().digest() == builtMir.revision().digest() &&
-         movePaths.overlayRevision().digest() == overlay.revision().digest();
+         movePaths.overlayRevision() == overlay.revision();
 }
 
 /// \brief Derives the capture inventory for the admitted subset.
@@ -137,28 +137,18 @@ zc::Vector<CaptureFact> derive() { return zc::Vector<CaptureFact>{}; }
 // CaptureCandidate
 // ---------------------------------------------------------------------------
 
-CaptureCandidate::CaptureCandidate(
-    identity::SemanticContextBrand semanticContext,
-    identity::ContextFingerprint&& contextFingerprint, identity::ModuleId module,
-    mir::MirRevisionId builtRevision, EventOverlayRevision overlayRevision,
-    driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision,
-    zc::Vector<CaptureFact>&& captures) noexcept
-    : semanticContext(semanticContext),
-      contextFingerprint(zc::mv(contextFingerprint)),
-      module(module),
-      builtRevision(builtRevision),
-      overlayRevision(overlayRevision),
-      borrowEvidenceRevision(borrowEvidenceRevision),
-      captures(zc::mv(captures)) {}
-
 // ---------------------------------------------------------------------------
 // VerifiedCaptureFacts
 // ---------------------------------------------------------------------------
 
 struct VerifiedCaptureFacts::Impl final {
-  explicit Impl(CaptureCandidate&& candidate) noexcept : candidate(zc::mv(candidate)) {}
-
-  CaptureCandidate candidate;
+  identity::SemanticContextBrand semanticContext;
+  identity::ContextFingerprint contextFingerprint;
+  identity::ModuleId module;
+  mir::MirRevisionId builtRevision;
+  EventOverlayRevision overlayRevision;
+  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
+  zc::Vector<CaptureFact> captures;
 };
 
 VerifiedCaptureFacts::VerifiedCaptureFacts(zc::Own<Impl>&& impl) noexcept : impl(zc::mv(impl)) {}
@@ -167,71 +157,42 @@ VerifiedCaptureFacts& VerifiedCaptureFacts::operator=(VerifiedCaptureFacts&&) no
 VerifiedCaptureFacts::~VerifiedCaptureFacts() noexcept(false) = default;
 
 identity::SemanticContextBrand VerifiedCaptureFacts::semanticContext() const noexcept {
-  return impl->candidate.semanticContext;
+  return impl->semanticContext;
 }
 const identity::ContextFingerprint& VerifiedCaptureFacts::contextFingerprint() const noexcept {
-  return impl->candidate.contextFingerprint;
+  return impl->contextFingerprint;
 }
-identity::ModuleId VerifiedCaptureFacts::module() const noexcept { return impl->candidate.module; }
+identity::ModuleId VerifiedCaptureFacts::module() const noexcept { return impl->module; }
 const mir::MirRevisionId& VerifiedCaptureFacts::builtRevision() const noexcept {
-  return impl->candidate.builtRevision;
+  return impl->builtRevision;
 }
 const EventOverlayRevision& VerifiedCaptureFacts::overlayRevision() const noexcept {
-  return impl->candidate.overlayRevision;
+  return impl->overlayRevision;
 }
 const driver::borrow_evidence::BorrowEvidenceRevision&
 VerifiedCaptureFacts::borrowEvidenceRevision() const noexcept {
-  return impl->candidate.borrowEvidenceRevision;
+  return impl->borrowEvidenceRevision;
 }
 zc::ArrayPtr<const CaptureFact> VerifiedCaptureFacts::captures() const noexcept {
-  return impl->candidate.captures.asPtr();
+  return impl->captures.asPtr();
 }
 
 // ---------------------------------------------------------------------------
 // CaptureBuilder
 // ---------------------------------------------------------------------------
 
-ir::IrOperationResult<CaptureCandidate> CaptureBuilder::build(
+ir::IrOperationResult<VerifiedCaptureFacts> CaptureBuilder::build(
     const VerifiedMovePaths& movePaths, const mir::VerifiedBuiltMir& builtMir,
     const VerifiedOwnershipEventOverlay& overlay) {
   const auto identities = builtMir.retainIdentityAuthority();
   if (!inputsMatch(movePaths, builtMir, overlay)) {
-    return reject<CaptureCandidate>(builtMir, identities, ir::IrFailureKind::InputRevisionMismatch,
-                                    0);
-  }
-  return ir::IrOperationResult<CaptureCandidate>::verified(CaptureCandidate(
-      builtMir.semanticContext(), builtMir.contextFingerprint().clone(), builtMir.module(),
-      builtMir.revision(), overlay.revision(), builtMir.borrowEvidenceRevision(), derive()));
-}
-
-// ---------------------------------------------------------------------------
-// CaptureVerifier
-// ---------------------------------------------------------------------------
-
-ir::IrOperationResult<VerifiedCaptureFacts> CaptureVerifier::verify(
-    CaptureCandidate&& candidate, const VerifiedMovePaths& movePaths,
-    const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay) {
-  const auto identities = builtMir.retainIdentityAuthority();
-  if (candidate.semanticContext != builtMir.semanticContext() ||
-      candidate.contextFingerprint.digest() != builtMir.contextFingerprint().digest() ||
-      candidate.module != builtMir.module() ||
-      candidate.builtRevision.digest() != builtMir.revision().digest() ||
-      candidate.overlayRevision.digest() != overlay.revision().digest() ||
-      candidate.borrowEvidenceRevision.digest() != builtMir.borrowEvidenceRevision().digest() ||
-      !inputsMatch(movePaths, builtMir, overlay)) {
     return reject<VerifiedCaptureFacts>(builtMir, identities,
                                         ir::IrFailureKind::InputRevisionMismatch, 0);
   }
-  // Independently reconstruct the expected inventory. The admitted subset
-  // admits no closures, so the expected inventory is empty and any candidate
-  // row is an invalid ownership proof.
-  auto expected = derive();
-  if (candidate.captures.size() != expected.size()) {
-    return reject<VerifiedCaptureFacts>(builtMir, identities,
-                                        ir::IrFailureKind::InvalidOwnershipProof, 1);
-  }
   return ir::IrOperationResult<VerifiedCaptureFacts>::verified(
-      VerifiedCaptureFacts(zc::heap<VerifiedCaptureFacts::Impl>(zc::mv(candidate))));
+      VerifiedCaptureFacts(zc::heap<VerifiedCaptureFacts::Impl>(VerifiedCaptureFacts::Impl{
+          builtMir.semanticContext(), builtMir.contextFingerprint().clone(), builtMir.module(),
+          builtMir.revision(), overlay.revision(), builtMir.borrowEvidenceRevision(), derive()})));
 }
 
 }  // namespace zomlang::compiler::ownership::facts

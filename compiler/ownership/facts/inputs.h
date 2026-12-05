@@ -19,7 +19,6 @@
 #include "compiler/ownership/facts/escape.h"
 #include "compiler/ownership/facts/flow.h"
 #include "compiler/ownership/facts/init.h"
-#include "compiler/ownership/facts/ownership-facts-revision.h"
 #include "compiler/ownership/facts/region-outlives.h"
 #include "compiler/ownership/facts/resources.h"
 #include "compiler/ownership/facts/states.h"
@@ -50,7 +49,6 @@ public:
   ZC_NODISCARD const EventOverlayRevision& overlayRevision() const noexcept;
   ZC_NODISCARD const driver::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision()
       const noexcept;
-  ZC_NODISCARD const FactsRevision& factsRevision() const noexcept;
   ZC_NODISCARD bool hasLiveBorrowEvidence() const noexcept;
   ZC_NODISCARD const VerifiedMovePaths& movePaths() const noexcept;
   ZC_NODISCARD const VerifiedFlow& flow() const noexcept;
@@ -67,7 +65,6 @@ public:
 private:
   struct Impl;
   explicit VerifiedOwnershipInputs(zc::Own<Impl>&& impl) noexcept;
-  void setFactsRevision(FactsRevision revision) noexcept;
   zc::Own<Impl> impl;
 
   friend class InputVerifier;
@@ -82,8 +79,8 @@ public:
       VerifiedReferenceDefinitions&& references, VerifiedReborrowRegions&& regions,
       VerifiedReborrowStates&& states, VerifiedOwnershipResourceFacts&& resources,
       VerifiedEscapeFacts&& escapes, VerifiedCaptureFacts&& captures,
-      VerifiedRegionOutlives&& outlives, const mir::VerifiedBuiltMir& builtMir,
-      const VerifiedOwnershipEventOverlay& overlay,
+      VerifiedRegionOutlives&& outlives, const VerifiedRegionMemberships& memberships,
+      const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
       const driver::borrow_evidence::VerifiedBorrowEvidenceLease& lease,
       const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& capability,
       const type::SemanticTypeStore& semanticTypes);

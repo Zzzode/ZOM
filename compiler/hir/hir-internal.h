@@ -169,11 +169,6 @@ bool isScalarLiteral(ast::SyntaxKind kind) noexcept;
 /// compound operators stay unsupported.
 bool isCompoundAssignment(ast::AssignmentOperatorKind op) noexcept;
 
-/// \brief Returns true when the syntactic unary operator is a prefix
-/// increment (`++x`) or decrement (`--x`) that desugars to a primitive binary
-/// write (`x = x + 1` / `x = x - 1`).
-bool isPrefixIncrementOrDecrement(ast::UnaryOperatorKind op) noexcept;
-
 /// \brief Maps a syntactic compound assignment operator to the primitive
 /// binary operation its desugared write applies. Returns none for an operator
 /// that is not an admitted compound assignment.
@@ -182,12 +177,6 @@ zc::Maybe<checker::PrimitiveOperation> compoundAssignmentBinaryOperation(
 
 zc::Maybe<size_t> definitionIndex(const binder::ImmutableDefinitionInventory& definitions,
                                   identity::DefId definition);
-
-/// \brief Finds a closure definition's slot on the separate closureDefinitions
-/// rail. Closures are not skeleton definitions, so definitionIndex never sees
-/// them.
-zc::Maybe<size_t> closureDefinitionIndex(const binder::ImmutableDefinitionInventory& definitions,
-                                         identity::DefId definition);
 
 zc::Maybe<const binder::PatternBindingSite&> patternBindingSite(
     const binder::DefinitionInventory& inventory,
@@ -292,23 +281,9 @@ bool isCallArgumentEraseInitializer(const ast::Tree& tree,
                                     const binder::ImmutableDefinitionInventory& definitions,
                                     ast::NodeId initializerNode);
 
-/// Collects the initializer nodes of admitted dead-erase coercions:
-/// AnnotatedInitializer, single-step DynErase sites whose erased local is never
-/// read in its enclosing body. The builder drains these coercions instead of
-/// rejecting them; the sequential-local dead-binding filter may remove a dead
-/// binding only when its initializer is in this set (or it is referenced only
-/// by bindings that are themselves removed). The builder and the verifier both
-/// derive the set from the same checked facts, guaranteeing one identical
-/// filtered shape.
-zc::Vector<ast::NodeId> deadEraseInitializerNodes(
-    const ast::Tree& tree, const binder::ImmutableDefinitionInventory& definitions,
-    const checker::checked::VerifiedCheckedFacts& facts);
-
 /// Collects the initializer nodes of enum tuple-variant construction calls
-/// (`Enum::Variant(args)`). The builder and the verifier both derive the set
-/// from the same AST, then filter to bindings that are never read so only
-/// dead constructions are erased; a live construction lowers to a nominal
-/// aggregate.
+/// (`Enum::Variant(args)`). Unread bindings can be erased, and live
+/// construction lowers to a nominal aggregate.
 zc::Vector<ast::NodeId> enumConstructionInitializerNodes(const ast::Tree& tree);
 
 /// True when `node` is a call expression whose callee is a qualified member

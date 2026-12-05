@@ -148,10 +148,6 @@ MovePathKey cloneMovePathKey(const MovePathKey& key) {
   return MovePathKey{key.owner, key.place.clone()};
 }
 
-bool sameMovePathKey(const MovePathKey& left, const MovePathKey& right) {
-  return left.owner == right.owner && samePlace(left.place, right.place);
-}
-
 bool hasBorrowIssue(const VerifiedOwnershipEventOverlay& overlay, identity::DefId owner,
                     const MirPoint& point) {
   for (const auto& function : overlay.functions()) {
@@ -370,27 +366,13 @@ zc::Maybe<zc::Vector<LoanFact>> derive(const VerifiedMovePaths& movePaths,
   return loans;
 }
 
-bool sameLoans(zc::ArrayPtr<const LoanFact> left, zc::ArrayPtr<const LoanFact> right) {
-  if (left.size() != right.size()) return false;
-  for (size_t index = 0; index < left.size(); ++index) {
-    if (left[index].owner != right[index].owner || left[index].kind != right[index].kind ||
-        left[index].issue != right[index].issue || left[index].commit != right[index].commit ||
-        left[index].activeFrom != right[index].activeFrom ||
-        !sameMovePathKey(left[index].source, right[index].source) ||
-        !sameMovePathKey(left[index].destination, right[index].destination)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 bool inputsMatch(const VerifiedMovePaths& movePaths, const mir::VerifiedBuiltMir& builtMir,
                  const VerifiedOwnershipEventOverlay& overlay) {
   return movePaths.semanticContext() == builtMir.semanticContext() &&
          movePaths.contextFingerprint().digest() == builtMir.contextFingerprint().digest() &&
          movePaths.module() == builtMir.module() &&
          movePaths.builtRevision().digest() == builtMir.revision().digest() &&
-         movePaths.overlayRevision().digest() == overlay.revision().digest() &&
+         movePaths.overlayRevision() == overlay.revision() &&
          builtMir.semanticContext() == overlay.semanticContext() &&
          builtMir.contextFingerprint().digest() == overlay.contextFingerprint().digest() &&
          builtMir.module() == overlay.module() &&
@@ -400,23 +382,14 @@ bool inputsMatch(const VerifiedMovePaths& movePaths, const mir::VerifiedBuiltMir
 
 }  // namespace
 
-LoanCandidate::LoanCandidate(identity::SemanticContextBrand semanticContext,
-                             identity::ContextFingerprint&& contextFingerprint,
-                             identity::ModuleId module, mir::MirRevisionId builtRevision,
-                             EventOverlayRevision overlayRevision,
-                             driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision,
-                             zc::Vector<LoanFact>&& loans) noexcept
-    : semanticContext(semanticContext),
-      contextFingerprint(zc::mv(contextFingerprint)),
-      module(module),
-      builtRevision(builtRevision),
-      overlayRevision(overlayRevision),
-      borrowEvidenceRevision(borrowEvidenceRevision),
-      loans(zc::mv(loans)) {}
-
 struct VerifiedLoanFacts::Impl final {
-  explicit Impl(LoanCandidate&& candidate) noexcept : candidate(zc::mv(candidate)) {}
-  LoanCandidate candidate;
+  identity::SemanticContextBrand semanticContext;
+  identity::ContextFingerprint contextFingerprint;
+  identity::ModuleId module;
+  mir::MirRevisionId builtRevision;
+  EventOverlayRevision overlayRevision;
+  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
+  zc::Vector<LoanFact> loans;
 };
 
 VerifiedLoanFacts::VerifiedLoanFacts(zc::Own<Impl>&& impl) noexcept : impl(zc::mv(impl)) {}
@@ -424,66 +397,47 @@ VerifiedLoanFacts::~VerifiedLoanFacts() noexcept(false) = default;
 VerifiedLoanFacts::VerifiedLoanFacts(VerifiedLoanFacts&&) noexcept = default;
 VerifiedLoanFacts& VerifiedLoanFacts::operator=(VerifiedLoanFacts&&) noexcept = default;
 identity::SemanticContextBrand VerifiedLoanFacts::semanticContext() const noexcept {
-  return impl->candidate.semanticContext;
+  return impl->semanticContext;
 }
 const identity::ContextFingerprint& VerifiedLoanFacts::contextFingerprint() const noexcept {
-  return impl->candidate.contextFingerprint;
+  return impl->contextFingerprint;
 }
-identity::ModuleId VerifiedLoanFacts::module() const noexcept { return impl->candidate.module; }
+identity::ModuleId VerifiedLoanFacts::module() const noexcept { return impl->module; }
 const mir::MirRevisionId& VerifiedLoanFacts::builtRevision() const noexcept {
-  return impl->candidate.builtRevision;
+  return impl->builtRevision;
 }
 const EventOverlayRevision& VerifiedLoanFacts::overlayRevision() const noexcept {
-  return impl->candidate.overlayRevision;
+  return impl->overlayRevision;
 }
 const driver::borrow_evidence::BorrowEvidenceRevision& VerifiedLoanFacts::borrowEvidenceRevision()
     const noexcept {
-  return impl->candidate.borrowEvidenceRevision;
+  return impl->borrowEvidenceRevision;
 }
 zc::ArrayPtr<const LoanFact> VerifiedLoanFacts::loans() const noexcept {
-  return impl->candidate.loans.asPtr();
+  return impl->loans.asPtr();
 }
 
-ir::IrOperationResult<LoanCandidate> LoanBuilder::build(
+ir::IrOperationResult<VerifiedLoanFacts> LoanBuilder::build(
     const VerifiedMovePaths& movePaths, const mir::VerifiedBuiltMir& builtMir,
     const VerifiedOwnershipEventOverlay& overlay) {
   const auto identities = builtMir.retainIdentityAuthority();
   if (!inputsMatch(movePaths, builtMir, overlay)) {
-    return reject<LoanCandidate>(builtMir, identities, ir::IrFailureKind::InputRevisionMismatch, 0);
-  }
-  auto loans = derive(movePaths, builtMir, overlay);
-  if (loans == zc::none) {
-    return reject<LoanCandidate>(builtMir, identities, ir::IrFailureKind::InvalidOwnershipProof, 1);
-  }
-  ZC_IF_SOME(value, loans) {
-    return ir::IrOperationResult<LoanCandidate>::verified(LoanCandidate(
-        builtMir.semanticContext(), builtMir.contextFingerprint().clone(), builtMir.module(),
-        builtMir.revision(), overlay.revision(), builtMir.borrowEvidenceRevision(), zc::mv(value)));
-  }
-  ZC_UNREACHABLE
-}
-
-ir::IrOperationResult<VerifiedLoanFacts> LoanVerifier::verify(
-    LoanCandidate&& candidate, const VerifiedMovePaths& movePaths,
-    const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay) {
-  const auto identities = builtMir.retainIdentityAuthority();
-  if (candidate.semanticContext != builtMir.semanticContext() ||
-      candidate.contextFingerprint.digest() != builtMir.contextFingerprint().digest() ||
-      candidate.module != builtMir.module() ||
-      candidate.builtRevision.digest() != builtMir.revision().digest() ||
-      candidate.overlayRevision.digest() != overlay.revision().digest() ||
-      candidate.borrowEvidenceRevision.digest() != builtMir.borrowEvidenceRevision().digest() ||
-      !inputsMatch(movePaths, builtMir, overlay)) {
     return reject<VerifiedLoanFacts>(builtMir, identities, ir::IrFailureKind::InputRevisionMismatch,
                                      0);
   }
-  auto expected = derive(movePaths, builtMir, overlay);
-  if (expected == zc::none || !sameLoans(candidate.loans, ZC_ASSERT_NONNULL(expected))) {
+  auto loans = derive(movePaths, builtMir, overlay);
+  if (loans == zc::none) {
     return reject<VerifiedLoanFacts>(builtMir, identities, ir::IrFailureKind::InvalidOwnershipProof,
                                      1);
   }
-  return ir::IrOperationResult<VerifiedLoanFacts>::verified(
-      VerifiedLoanFacts(zc::heap<VerifiedLoanFacts::Impl>(zc::mv(candidate))));
+  ZC_IF_SOME(value, loans) {
+    return ir::IrOperationResult<VerifiedLoanFacts>::verified(
+        VerifiedLoanFacts(zc::heap<VerifiedLoanFacts::Impl>(VerifiedLoanFacts::Impl{
+            builtMir.semanticContext(), builtMir.contextFingerprint().clone(), builtMir.module(),
+            builtMir.revision(), overlay.revision(), builtMir.borrowEvidenceRevision(),
+            zc::mv(value)})));
+  }
+  ZC_UNREACHABLE
 }
 
 }  // namespace zomlang::compiler::ownership::facts

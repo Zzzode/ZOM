@@ -28,28 +28,6 @@ struct RegionMembership final {
   Point point;
 };
 
-/// \brief Untrusted region-membership inventory awaiting independent reconstruction.
-class RegionMembershipCandidate final {
-public:
-  RegionMembershipCandidate(identity::SemanticContextBrand semanticContext,
-                            identity::ContextFingerprint&& contextFingerprint,
-                            identity::ModuleId module, mir::MirRevisionId builtRevision,
-                            EventOverlayRevision overlayRevision,
-                            driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision,
-                            zc::Vector<RegionMembership>&& memberships) noexcept;
-  RegionMembershipCandidate(RegionMembershipCandidate&&) noexcept = default;
-  RegionMembershipCandidate& operator=(RegionMembershipCandidate&&) noexcept = delete;
-  ZC_DISALLOW_COPY(RegionMembershipCandidate);
-
-  identity::SemanticContextBrand semanticContext;
-  identity::ContextFingerprint contextFingerprint;
-  identity::ModuleId module;
-  mir::MirRevisionId builtRevision;
-  EventOverlayRevision overlayRevision;
-  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
-  zc::Vector<RegionMembership> memberships;
-};
-
 /// \brief Immutable region-membership inventory bound to one verified ownership input snapshot.
 class VerifiedRegionMemberships final {
 public:
@@ -72,7 +50,7 @@ private:
   explicit VerifiedRegionMemberships(zc::Own<Impl>&& impl) noexcept;
   zc::Own<Impl> impl;
 
-  friend class RegionMembershipVerifier;
+  friend class RegionMembershipBuilder;
 };
 
 /// \brief Derives region liveness for the admitted ownership subset via forward dataflow.
@@ -85,18 +63,9 @@ private:
 /// a single topological pass.
 class RegionMembershipBuilder final {
 public:
-  ZC_NODISCARD static ir::IrOperationResult<RegionMembershipCandidate> build(
+  ZC_NODISCARD static ir::IrOperationResult<VerifiedRegionMemberships> build(
       const VerifiedFlow& flow, const VerifiedLoanFacts& loans,
       const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay);
-};
-
-/// \brief Independently reconstructs region liveness from verified ownership inputs.
-class RegionMembershipVerifier final {
-public:
-  ZC_NODISCARD static ir::IrOperationResult<VerifiedRegionMemberships> verify(
-      RegionMembershipCandidate&& candidate, const VerifiedFlow& flow,
-      const VerifiedLoanFacts& loans, const mir::VerifiedBuiltMir& builtMir,
-      const VerifiedOwnershipEventOverlay& overlay);
 };
 
 }  // namespace zomlang::compiler::ownership::facts

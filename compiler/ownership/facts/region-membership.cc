@@ -204,17 +204,6 @@ bool sameRegionSet(zc::ArrayPtr<const RegionKey> left, zc::ArrayPtr<const Region
 // Membership and lineage comparison
 // ---------------------------------------------------------------------------
 
-bool sameMemberships(zc::ArrayPtr<const RegionMembership> left,
-                     zc::ArrayPtr<const RegionMembership> right) {
-  if (left.size() != right.size()) return false;
-  for (size_t index = 0; index < left.size(); ++index) {
-    if (left[index].region != right[index].region || left[index].point != right[index].point) {
-      return false;
-    }
-  }
-  return true;
-}
-
 bool inputsMatch(const VerifiedFlow& flow, const VerifiedLoanFacts& loans,
                  const mir::VerifiedBuiltMir& builtMir,
                  const VerifiedOwnershipEventOverlay& overlay) {
@@ -225,8 +214,8 @@ bool inputsMatch(const VerifiedFlow& flow, const VerifiedLoanFacts& loans,
          flow.module() == builtMir.module() && loans.module() == builtMir.module() &&
          flow.builtRevision().digest() == builtMir.revision().digest() &&
          loans.builtRevision().digest() == builtMir.revision().digest() &&
-         flow.overlayRevision().digest() == overlay.revision().digest() &&
-         loans.overlayRevision().digest() == overlay.revision().digest() &&
+         flow.overlayRevision() == overlay.revision() &&
+         loans.overlayRevision() == overlay.revision() &&
          loans.borrowEvidenceRevision().digest() == builtMir.borrowEvidenceRevision().digest();
 }
 
@@ -623,23 +612,14 @@ zc::Maybe<zc::Vector<RegionMembership>> derive(const VerifiedFlow& flow,
 
 }  // namespace
 
-RegionMembershipCandidate::RegionMembershipCandidate(
-    identity::SemanticContextBrand semanticContext,
-    identity::ContextFingerprint&& contextFingerprint, identity::ModuleId module,
-    mir::MirRevisionId builtRevision, EventOverlayRevision overlayRevision,
-    driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision,
-    zc::Vector<RegionMembership>&& memberships) noexcept
-    : semanticContext(semanticContext),
-      contextFingerprint(zc::mv(contextFingerprint)),
-      module(module),
-      builtRevision(builtRevision),
-      overlayRevision(overlayRevision),
-      borrowEvidenceRevision(borrowEvidenceRevision),
-      memberships(zc::mv(memberships)) {}
-
 struct VerifiedRegionMemberships::Impl final {
-  explicit Impl(RegionMembershipCandidate&& candidate) noexcept : candidate(zc::mv(candidate)) {}
-  RegionMembershipCandidate candidate;
+  identity::SemanticContextBrand semanticContext;
+  identity::ContextFingerprint contextFingerprint;
+  identity::ModuleId module;
+  mir::MirRevisionId builtRevision;
+  EventOverlayRevision overlayRevision;
+  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
+  zc::Vector<RegionMembership> memberships;
 };
 
 VerifiedRegionMemberships::VerifiedRegionMemberships(zc::Own<Impl>&& impl) noexcept
@@ -650,71 +630,47 @@ VerifiedRegionMemberships::VerifiedRegionMemberships(VerifiedRegionMemberships&&
 VerifiedRegionMemberships& VerifiedRegionMemberships::operator=(
     VerifiedRegionMemberships&&) noexcept = default;
 identity::SemanticContextBrand VerifiedRegionMemberships::semanticContext() const noexcept {
-  return impl->candidate.semanticContext;
+  return impl->semanticContext;
 }
 const identity::ContextFingerprint& VerifiedRegionMemberships::contextFingerprint() const noexcept {
-  return impl->candidate.contextFingerprint;
+  return impl->contextFingerprint;
 }
-identity::ModuleId VerifiedRegionMemberships::module() const noexcept {
-  return impl->candidate.module;
-}
+identity::ModuleId VerifiedRegionMemberships::module() const noexcept { return impl->module; }
 const mir::MirRevisionId& VerifiedRegionMemberships::builtRevision() const noexcept {
-  return impl->candidate.builtRevision;
+  return impl->builtRevision;
 }
 const EventOverlayRevision& VerifiedRegionMemberships::overlayRevision() const noexcept {
-  return impl->candidate.overlayRevision;
+  return impl->overlayRevision;
 }
 const driver::borrow_evidence::BorrowEvidenceRevision&
 VerifiedRegionMemberships::borrowEvidenceRevision() const noexcept {
-  return impl->candidate.borrowEvidenceRevision;
+  return impl->borrowEvidenceRevision;
 }
 zc::ArrayPtr<const RegionMembership> VerifiedRegionMemberships::memberships() const noexcept {
-  return impl->candidate.memberships.asPtr();
+  return impl->memberships.asPtr();
 }
 
-ir::IrOperationResult<RegionMembershipCandidate> RegionMembershipBuilder::build(
+ir::IrOperationResult<VerifiedRegionMemberships> RegionMembershipBuilder::build(
     const VerifiedFlow& flow, const VerifiedLoanFacts& loans, const mir::VerifiedBuiltMir& builtMir,
     const VerifiedOwnershipEventOverlay& overlay) {
   const auto identities = builtMir.retainIdentityAuthority();
   if (!inputsMatch(flow, loans, builtMir, overlay)) {
-    return reject<RegionMembershipCandidate>(builtMir, identities,
+    return reject<VerifiedRegionMemberships>(builtMir, identities,
                                              ir::IrFailureKind::InputRevisionMismatch, 0);
   }
   auto memberships = derive(flow, loans, builtMir, overlay);
   if (memberships == zc::none) {
-    return reject<RegionMembershipCandidate>(builtMir, identities,
+    return reject<VerifiedRegionMemberships>(builtMir, identities,
                                              ir::IrFailureKind::InvalidOwnershipProof, 1);
   }
   ZC_IF_SOME(value, memberships) {
-    return ir::IrOperationResult<RegionMembershipCandidate>::verified(RegionMembershipCandidate(
-        builtMir.semanticContext(), builtMir.contextFingerprint().clone(), builtMir.module(),
-        builtMir.revision(), overlay.revision(), builtMir.borrowEvidenceRevision(), zc::mv(value)));
+    return ir::IrOperationResult<VerifiedRegionMemberships>::verified(VerifiedRegionMemberships(
+        zc::heap<VerifiedRegionMemberships::Impl>(VerifiedRegionMemberships::Impl{
+            builtMir.semanticContext(), builtMir.contextFingerprint().clone(), builtMir.module(),
+            builtMir.revision(), overlay.revision(), builtMir.borrowEvidenceRevision(),
+            zc::mv(value)})));
   }
   ZC_UNREACHABLE
-}
-
-ir::IrOperationResult<VerifiedRegionMemberships> RegionMembershipVerifier::verify(
-    RegionMembershipCandidate&& candidate, const VerifiedFlow& flow, const VerifiedLoanFacts& loans,
-    const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay) {
-  const auto identities = builtMir.retainIdentityAuthority();
-  if (candidate.semanticContext != builtMir.semanticContext() ||
-      candidate.contextFingerprint.digest() != builtMir.contextFingerprint().digest() ||
-      candidate.module != builtMir.module() ||
-      candidate.builtRevision.digest() != builtMir.revision().digest() ||
-      candidate.overlayRevision.digest() != overlay.revision().digest() ||
-      candidate.borrowEvidenceRevision.digest() != builtMir.borrowEvidenceRevision().digest() ||
-      !inputsMatch(flow, loans, builtMir, overlay)) {
-    return reject<VerifiedRegionMemberships>(builtMir, identities,
-                                             ir::IrFailureKind::InputRevisionMismatch, 0);
-  }
-  auto expected = derive(flow, loans, builtMir, overlay);
-  if (expected == zc::none ||
-      !sameMemberships(candidate.memberships.asPtr(), ZC_ASSERT_NONNULL(expected).asPtr())) {
-    return reject<VerifiedRegionMemberships>(builtMir, identities,
-                                             ir::IrFailureKind::InvalidOwnershipProof, 1);
-  }
-  return ir::IrOperationResult<VerifiedRegionMemberships>::verified(
-      VerifiedRegionMemberships(zc::heap<VerifiedRegionMemberships::Impl>(zc::mv(candidate))));
 }
 
 }  // namespace zomlang::compiler::ownership::facts

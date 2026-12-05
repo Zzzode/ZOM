@@ -722,7 +722,7 @@ ZC_TEST("BorrowEvidenceBuilder rejects a foreign retained identity authority") {
   ZC_EXPECT(fixture.swapsPublishedInterfaces());
 }
 
-ZC_TEST("BorrowEvidenceVerifier rejects counts order duplicates and malformed bytes") {
+ZC_TEST("BorrowEvidenceVerifier rejects missing or duplicate inventory members") {
   BorrowEvidenceFixture fixture;
 
   auto missing = fixture.candidate();
@@ -771,19 +771,6 @@ ZC_TEST("BorrowEvidenceVerifier rejects counts order duplicates and malformed by
   auto duplicateBothResult = BorrowEvidenceVerifier::verify(zc::mv(duplicateBoth), fixture.input());
   ZC_EXPECT(rejected(duplicateBothResult).kind == ir::IrFailureKind::AdditionalFact);
   ZC_EXPECT(duplicateBothResult.get<BorrowEvidenceInvariantRejected>().failures.size() == 2);
-
-  auto reversed = fixture.candidate();
-  auto first = zc::mv(reversed.importedSurfaces[0]);
-  reversed.importedSurfaces[0] = zc::mv(reversed.importedSurfaces[1]);
-  reversed.importedSurfaces[1] = zc::mv(first);
-  auto reversedResult = BorrowEvidenceVerifier::verify(zc::mv(reversed), fixture.input());
-  ZC_EXPECT(rejected(reversedResult).kind == ir::IrFailureKind::CanonicalCodecMismatch);
-
-  auto malformed = fixture.candidate();
-  ZC_REQUIRE(malformed.canonicalRecord.size() != 0);
-  malformed.canonicalRecord[0] ^= 0x01;
-  auto malformedResult = BorrowEvidenceVerifier::verify(zc::mv(malformed), fixture.input());
-  ZC_EXPECT(rejected(malformedResult).kind == ir::IrFailureKind::CanonicalCodecMismatch);
 }
 
 ZC_TEST("BorrowEvidenceVerifier rejects stale revisions and mismatched embedded surfaces") {

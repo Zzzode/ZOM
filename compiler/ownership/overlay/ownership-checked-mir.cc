@@ -15,7 +15,6 @@
 #include "compiler/ownership/overlay/ownership-checked-mir.h"
 
 #include "compiler/ir/diagnostics/ir-failure.h"
-#include "compiler/ownership/facts/ownership-facts-codec.h"
 #include "compiler/type/semantic-type-store.h"
 
 namespace zomlang::compiler::ownership {
@@ -140,7 +139,7 @@ bool matches(const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEvent
          facts.contextFingerprint().digest() == builtMir.contextFingerprint().digest() &&
          facts.module() == builtMir.module() &&
          facts.builtRevision().digest() == builtMir.revision().digest() &&
-         facts.overlayRevision().digest() == overlay.revision().digest() &&
+         facts.overlayRevision() == overlay.revision() &&
          facts.borrowEvidenceRevision().digest() == builtMir.borrowEvidenceRevision().digest();
 }
 
@@ -176,12 +175,6 @@ const facts::VerifiedOwnershipInputs& CheckedMir::facts() const noexcept { retur
 const mir::MirRevisionId& CheckedMir::builtRevision() const noexcept {
   return impl->builtMir.revision();
 }
-const EventOverlayRevision& CheckedMir::eventOverlayRevision() const noexcept {
-  return impl->eventOverlay.revision();
-}
-const facts::FactsRevision& CheckedMir::factsRevision() const noexcept {
-  return impl->facts.factsRevision();
-}
 const driver::borrow_evidence::BorrowEvidenceRevision& CheckedMir::borrowEvidenceRevision()
     const noexcept {
   return impl->builtMir.borrowEvidenceRevision();
@@ -190,20 +183,13 @@ const driver::borrow_evidence::BorrowEvidenceRevision& CheckedMir::borrowEvidenc
 ir::IrOperationResult<CheckedMir> Finalizer::finalizeOwnership(
     mir::VerifiedBuiltMir&& builtMir, VerifiedOwnershipEventOverlay&& eventOverlay,
     facts::VerifiedOwnershipInputs&& facts,
-    const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& repository,
-    const type::SemanticTypeStore& semanticTypes) {
+    const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& repository) {
   const auto identities = builtMir.retainIdentityAuthority();
   const auto& lease = builtMir.borrowEvidenceLease();
   const auto evidence = repository.lookup(lease);
   if (!matches(builtMir, eventOverlay, facts, lease, repository, evidence) ||
       !builtMir.matchesBorrowEvidenceInput(lease, repository)) {
     return reject(builtMir, identities, 0);
-  }
-  auto recomputedFactsRevision =
-      facts::FactsCodec::compute(facts, eventOverlay, identities, semanticTypes);
-  if (recomputedFactsRevision == zc::none) { return reject(builtMir, identities, 0); }
-  ZC_IF_SOME(recomputed, recomputedFactsRevision) {
-    if (recomputed != facts.factsRevision()) { return reject(builtMir, identities, 0); }
   }
   return ir::IrOperationResult<CheckedMir>::verified(CheckedMir(
       zc::heap<CheckedMir::Impl>(zc::mv(builtMir), zc::mv(eventOverlay), zc::mv(facts))));

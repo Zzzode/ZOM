@@ -29,28 +29,6 @@ struct ReborrowState final {
   MovePathKey destination;
 };
 
-/// \brief Untrusted reference-state inventory awaiting independent reconstruction.
-class ReborrowStateCandidate final {
-public:
-  ReborrowStateCandidate(identity::SemanticContextBrand semanticContext,
-                         identity::ContextFingerprint&& contextFingerprint,
-                         identity::ModuleId module, mir::MirRevisionId builtRevision,
-                         EventOverlayRevision overlayRevision,
-                         driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision,
-                         zc::Vector<ReborrowState>&& states) noexcept;
-  ReborrowStateCandidate(ReborrowStateCandidate&&) noexcept = default;
-  ReborrowStateCandidate& operator=(ReborrowStateCandidate&&) noexcept = delete;
-  ZC_DISALLOW_COPY(ReborrowStateCandidate);
-
-  identity::SemanticContextBrand semanticContext;
-  identity::ContextFingerprint contextFingerprint;
-  identity::ModuleId module;
-  mir::MirRevisionId builtRevision;
-  EventOverlayRevision overlayRevision;
-  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
-  zc::Vector<ReborrowState> states;
-};
-
 /// \brief Immutable bounded reference states for admitted reference origins.
 class VerifiedReborrowStates final {
 public:
@@ -73,24 +51,15 @@ private:
   explicit VerifiedReborrowStates(zc::Own<Impl>&& impl) noexcept;
   zc::Own<Impl> impl;
 
-  friend class ReborrowStateVerifier;
+  friend class ReborrowStateBuilder;
 };
 
 /// \brief Derives point-exact reference values for the admitted reference-origin shape.
 class ReborrowStateBuilder final {
 public:
-  ZC_NODISCARD static ir::IrOperationResult<ReborrowStateCandidate> build(
+  ZC_NODISCARD static ir::IrOperationResult<VerifiedReborrowStates> build(
       const VerifiedReferenceDefinitions& references, const VerifiedReborrowRegions& regions,
       const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay);
-};
-
-/// \brief Independently reconstructs bounded reference states.
-class ReborrowStateVerifier final {
-public:
-  ZC_NODISCARD static ir::IrOperationResult<VerifiedReborrowStates> verify(
-      ReborrowStateCandidate&& candidate, const VerifiedReferenceDefinitions& references,
-      const VerifiedReborrowRegions& regions, const mir::VerifiedBuiltMir& builtMir,
-      const VerifiedOwnershipEventOverlay& overlay);
 };
 
 }  // namespace zomlang::compiler::ownership::facts

@@ -5,17 +5,17 @@
 
 #pragma once
 
-#include "zc/core/common.h"
-#include "zc/core/function.h"
+#include "compiler/checker/checker-identity-authority.h"
 #include "compiler/checker/facts/checked-facts-repository.h"
 #include "compiler/checker/facts/signature-facts.h"
-#include "compiler/checker/checker-identity-authority.h"
 #include "compiler/identity/handle.h"
 #include "compiler/ir/diagnostics/ir-failure.h"
 #include "compiler/mir/built-mir.h"
 #include "compiler/mono/instance-cloner.h"
 #include "compiler/mono/instance-set.h"
 #include "compiler/type/semantic-type-store.h"
+#include "zc/core/common.h"
+#include "zc/core/function.h"
 
 namespace zomlang::compiler::ownership {
 class CheckedMir;
@@ -53,10 +53,7 @@ public:
 
 /// \brief Sole publisher of immutable verified monomorphized instance sets.
 ///
-/// Independently re-derives each identity frame, re-encodes every body, and
-/// enforces the six RFC 0056 predicates: residual generic keys, admitted
-/// carrier membership, ownership triviality, template lineage, edge keys and
-/// arity closure, and identity ordering with fixed budgets.
+/// Checks instance identity membership, ground body shape, and call closure.
 class MonoInstanceSetVerifier final {
 public:
   ZC_NODISCARD static ir::IrOperationResult<VerifiedMonoInstanceSet> verify(

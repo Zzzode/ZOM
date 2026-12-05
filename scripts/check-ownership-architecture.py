@@ -35,12 +35,6 @@ RESOURCES = Path("compiler/ownership/facts/resources.cc")
 RESOURCES_HEADER = Path("compiler/ownership/facts/resources.h")
 INPUTS = Path("compiler/ownership/facts/inputs.cc")
 INPUTS_HEADER = Path("compiler/ownership/facts/inputs.h")
-FACTS_REVISION = Path("compiler/ownership/facts/ownership-facts-revision.cc")
-FACTS_REVISION_HEADER = Path(
-    "compiler/ownership/facts/ownership-facts-revision.h"
-)
-FACTS_CODEC = Path("compiler/ownership/facts/ownership-facts-codec.cc")
-FACTS_CODEC_HEADER = Path("compiler/ownership/facts/ownership-facts-codec.h")
 OWNERSHIP_CHECKED_MIR = Path("compiler/ownership/overlay/ownership-checked-mir.cc")
 OWNERSHIP_CHECKED_MIR_HEADER = Path(
     "compiler/ownership/overlay/ownership-checked-mir.h"
@@ -96,10 +90,6 @@ REQUIRED = (
     RESOURCES_HEADER,
     INPUTS,
     INPUTS_HEADER,
-    FACTS_REVISION,
-    FACTS_REVISION_HEADER,
-    FACTS_CODEC,
-    FACTS_CODEC_HEADER,
     OWNERSHIP_CHECKED_MIR,
     OWNERSHIP_CHECKED_MIR_HEADER,
     BORROW_EVIDENCE_HEADER,
@@ -148,6 +138,9 @@ def check(values: dict[Path, str]) -> list[str]:
         "markerUses",
         "EventOverlayBuilder::build(",
         "EventOverlayVerifier::verify(",
+        "verifyOverlayStructure(function, builtMir.functions()[",
+        "if (!validDropAction(action, component.valueType, input)) return false;",
+        "if (occurrence.key.unsafeOrdinal != ordinal++) return false;",
     ):
         if marker not in overlay:
             errors.append(f"{OVERLAY}: missing required retained-overlay contract: {marker}")
@@ -212,7 +205,6 @@ def check(values: dict[Path, str]) -> list[str]:
     move_paths = values.get(MOVE_PATHS, "")
     for marker in (
         "MovePathBuilder::build(",
-        "MovePathVerifier::verify(",
         "MovePathPair{",
         "bool sortFacts(",
         "auto less = lessKey(",
@@ -239,11 +231,9 @@ def check(values: dict[Path, str]) -> list[str]:
     flow = values.get(FLOW, "")
     for marker in (
         "FlowBuilder::build(",
-        "FlowVerifier::verify(",
         "MirPoint::edge(block.id, edgeOrdinal, target)",
         "chainEdge(0, call.normalTarget)",
         "hasAllSlotPoints(flow, overlay)",
-        "sameFunctions(candidate.functions",
     ):
         if marker not in flow:
             errors.append(f"{FLOW}: missing ownership-flow production contract: {marker}")
@@ -261,7 +251,6 @@ def check(values: dict[Path, str]) -> list[str]:
     initialization = values.get(INITIALIZATION, "")
     for marker in (
         "InitializationBuilder::build(",
-        "InitializationVerifier::verify(",
         "const auto& flowFunction = flow.functions()[analyzedIndex];",
         "factsUseFlow(value, flowFunction)",
         "rootKey(",
@@ -302,7 +291,6 @@ def check(values: dict[Path, str]) -> list[str]:
     loans = values.get(LOANS, "")
     for marker in (
         "LoanBuilder::build(",
-        "LoanVerifier::verify(",
         "EventRole::BorrowIssue",
         "hasBorrowCommit(overlay, function.owner, point)",
         "builtMir.borrowEvidenceRevision()",
@@ -318,7 +306,7 @@ def check(values: dict[Path, str]) -> list[str]:
         "Point activeFrom;",
         "MovePathKey source;",
         "MovePathKey destination;",
-        "BorrowEvidenceRevision borrowEvidenceRevision;",
+        "const driver::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision()",
         "class VerifiedLoanFacts final",
     ):
         if marker not in loans_header:
@@ -346,7 +334,6 @@ def check(values: dict[Path, str]) -> list[str]:
     references = values.get(REFERENCES, "")
     for marker in (
         "ReferenceDefinitionBuilder::build(",
-        "ReferenceDefinitionVerifier::verify(",
         "loan.commit",
         "loan.issue",
         "hasEntryRoot(overlay, loan.owner, ordinal)",
@@ -377,11 +364,9 @@ def check(values: dict[Path, str]) -> list[str]:
     regions = values.get(REGIONS, "")
     for marker in (
         "ReborrowRegionBuilder::build(",
-        "ReborrowRegionVerifier::verify(",
         "flowContainsMembers(flow, reference.owner, members.asPtr())",
         "reference.livePoints.afterCommit",
         "reference.livePoints.afterReturn",
-        "sameRegions(candidate.regions",
     ):
         if marker not in regions:
             errors.append(f"{REGIONS}: missing bounded region production contract: {marker}")
@@ -400,10 +385,8 @@ def check(values: dict[Path, str]) -> list[str]:
     states = values.get(STATES, "")
     for marker in (
         "ReborrowStateBuilder::build(",
-        "ReborrowStateVerifier::verify(",
         "regionFor(regions, reference)",
         "value.members.size() != 6",
-        "sameStates(candidate.states",
     ):
         if marker not in states:
             errors.append(f"{STATES}: missing bounded reference-state production contract: {marker}")
@@ -422,7 +405,6 @@ def check(values: dict[Path, str]) -> list[str]:
     resources = values.get(RESOURCES, "")
     for marker in (
         "ResourceBuilder::build(",
-        "ResourceVerifier::verify(",
         "value.logicalDropPlans",
         "zc::Maybe<DropRequirement> requirement(",
         "positive(component.copyDecision, overlay)",
@@ -432,9 +414,6 @@ def check(values: dict[Path, str]) -> list[str]:
         "moveTransferInitialization(",
         "isParameterRootTransfer(",
         "resourceAt(",
-        "sameTransfers(",
-        "sameCastRoutes(",
-        "sameFunctions(candidate.functions",
     ):
         if marker not in resources:
             errors.append(f"{RESOURCES}: missing logical-resource production contract: {marker}")
@@ -488,7 +467,6 @@ def check(values: dict[Path, str]) -> list[str]:
         if marker not in mir:
             errors.append(f"{MIR}: missing ownership borrow-evidence resolution: {marker}")
     for marker in (
-        "bool validateUnsafeScopeBoundaries(const MirFunction& function)",
         "MirUnsafeScopeBoundaryKind::Enter",
         "MirUnsafeScopeBoundaryKind::Exit",
     ):
@@ -533,79 +511,48 @@ def check(values: dict[Path, str]) -> list[str]:
         if marker not in inputs_header:
             errors.append(f"{INPUTS_HEADER}: missing ownership-input bundle contract: {marker}")
     for marker in (
-        "const FactsRevision& factsRevision() const noexcept;",
-        "void setFactsRevision(FactsRevision revision) noexcept;",
-    ):
-        if marker not in inputs_header:
-            errors.append(f"{INPUTS_HEADER}: missing ownership facts-revision contract: {marker}")
-
-    inputs = values.get(INPUTS, "")
-    for marker in (
-        "FactsCodec::compute(inputs, overlay, identities, semanticTypes)",
-        "inputs.setFactsRevision(value);",
+        "verifyOwnershipStructure(movePaths, flow, initialization, loans, references, regions,",
+        "view.points.contains(edge.from)",
+        "component.factOrdinal >= resources.facts.size()",
+        "memberships.overlayRevision() != overlay.revision()",
     ):
         if marker not in inputs:
-            errors.append(f"{INPUTS}: missing ownership facts-revision computation: {marker}")
-
-    facts_revision_header = values.get(FACTS_REVISION_HEADER, "")
-    for marker in (
-        "class FactsRevision final",
-        "static FactsRevision fromDigest(",
-        "const identity::Sha256Digest& digest) noexcept;",
-        "const identity::Sha256Digest& digest() const noexcept;",
-    ):
-        if marker not in facts_revision_header:
-            errors.append(f"{FACTS_REVISION_HEADER}: missing facts-revision contract: {marker}")
-
-    facts_revision = values.get(FACTS_REVISION, "")
-    for marker in (
-        "FactsRevision::fromDigest(",
-        "FactsRevision::digest() const noexcept",
-    ):
-        if marker not in facts_revision:
-            errors.append(f"{FACTS_REVISION}: missing facts-revision implementation: {marker}")
-
-    facts_codec_header = values.get(FACTS_CODEC_HEADER, "")
-    for marker in (
-        "class FactsCodec final",
-        "static zc::Maybe<zc::Array<uint8_t>> encodeFramed(",
-        "static zc::Maybe<zc::Array<uint8_t>> encode(",
-        "static zc::Maybe<FactsRevision> compute(",
-    ):
-        if marker not in facts_codec_header:
-            errors.append(f"{FACTS_CODEC_HEADER}: missing facts-codec contract: {marker}")
-
-    facts_codec = values.get(FACTS_CODEC, "")
-    for marker in (
-        'constexpr char domain[] = "zom.ownership-facts";',
-        "canonicalGroups.size() != 13",
-        "FactsCodec::encodeFramed(",
-        "FactsCodec::encode(",
-        "FactsCodec::compute(",
-        "FactsRevision::fromDigest(hash)",
-    ):
-        if marker not in facts_codec:
-            errors.append(f"{FACTS_CODEC}: missing facts-codec implementation: {marker}")
+            errors.append(f"{INPUTS}: missing ownership structure contract: {marker}")
 
     ownership_checked_mir = values.get(OWNERSHIP_CHECKED_MIR, "")
-    for marker in (
-        "facts::FactsCodec::compute(facts, eventOverlay, identities, semanticTypes)",
-        "if (recomputed != facts.factsRevision())",
-    ):
-        if marker not in ownership_checked_mir:
-            errors.append(
-                f"{OWNERSHIP_CHECKED_MIR}: missing facts-revision recompute contract: {marker}"
-            )
+    if "facts.overlayRevision() == overlay.revision()" not in ownership_checked_mir:
+        errors.append(f"{OWNERSHIP_CHECKED_MIR}: must retain exact overlay lineage")
 
     ownership_checked_mir_header = values.get(OWNERSHIP_CHECKED_MIR_HEADER, "")
-    for marker in (
-        "const facts::FactsRevision& factsRevision() const noexcept;",
-        "friend class Finalizer;",
-    ):
-        if marker not in ownership_checked_mir_header:
-            errors.append(
-                f"{OWNERSHIP_CHECKED_MIR_HEADER}: missing checked-MIR facts-revision contract: {marker}"
-            )
+    if "friend class Finalizer;" not in ownership_checked_mir_header:
+        errors.append(f"{OWNERSHIP_CHECKED_MIR_HEADER}: must seal checked MIR finalization")
+
+    removed_passes = (
+        "MovePathVerifier",
+        "FlowVerifier",
+        "InitializationVerifier",
+        "LoanVerifier",
+        "ReferenceDefinitionVerifier",
+        "ReborrowRegionVerifier",
+        "ReborrowStateVerifier",
+        "ResourceVerifier",
+        "CaptureVerifier",
+        "RegionMembershipVerifier",
+        "EscapeVerifier",
+        "RegionOutlivesVerifier",
+    )
+    ownership_sources = (MOVE_PATHS, FLOW, INITIALIZATION, LOANS, REFERENCES, REGIONS,
+                         STATES, RESOURCES, INPUTS, OWNERSHIP_CHECKED_MIR, SESSION)
+    for path in ownership_sources:
+        source = values.get(path, "")
+        for marker in (*removed_passes, "FactsCodec::", "ownership::ProofValidation::validate("):
+            if marker in source:
+                errors.append(f"{path}: repeated ownership validation is forbidden: {marker}")
+    verify_overlay = overlay.split("EventOverlayVerifier::verify(", 1)[-1]
+    for marker in ("projectCandidateFunctions(", "reconstructExpectedFunctions(",
+                   "EventOverlayCodec::", "sha256("):
+        if marker in verify_overlay:
+            errors.append(f"{OVERLAY}: overlay verification must use structure: {marker}")
 
     compiler_session_test = values.get(COMPILER_SESSION_TEST, "")
     for marker in (
@@ -623,8 +570,6 @@ def check(values: dict[Path, str]) -> list[str]:
         "${CMAKE_CURRENT_SOURCE_DIR}/facts/inputs.cc",
         "${CMAKE_CURRENT_SOURCE_DIR}/facts/flow.cc",
         "${CMAKE_CURRENT_SOURCE_DIR}/facts/loans.cc",
-        "${CMAKE_CURRENT_SOURCE_DIR}/facts/ownership-facts-codec.cc",
-        "${CMAKE_CURRENT_SOURCE_DIR}/facts/ownership-facts-revision.cc",
         "${CMAKE_CURRENT_SOURCE_DIR}/facts/resources.cc",
         "${CMAKE_CURRENT_SOURCE_DIR}/facts/regions.cc",
         "${CMAKE_CURRENT_SOURCE_DIR}/facts/refs.cc",
@@ -720,10 +665,8 @@ def check(values: dict[Path, str]) -> list[str]:
         "ownership::SurfaceAdmissionBuilder::admit(boundModule.retain())",
         "admission.is<ownership::SurfaceSourceRejected>()",
         "stagedOwnershipEventOverlays.add(zc::mv(verifiedOwnership).takeVerified());",
-        "ownership::ProofValidation::validate(",
-        "zc::mv(verifiedOwnershipInputs).takeVerified(),",
-        "stagedValidatedOwnershipProofs.add(zc::mv(validatedOwnershipProofs).takeVerified());",
-        "zc::mv(stagedValidatedOwnershipProofs[index]).takeInputs(),",
+        "stagedOwnershipInputs.add(zc::mv(verifiedOwnershipInputs).takeVerified());",
+        "zc::mv(stagedOwnershipInputs[index]),",
         "ownership::Finalizer::finalizeOwnership(",
         "impl->ownershipCheckedMirModules = zc::mv(stagedOwnershipCheckedMir);",
         "zc::Vector<ownership::AdmittedBoundModule> ownershipAdmittedModules;",
@@ -732,19 +675,14 @@ def check(values: dict[Path, str]) -> list[str]:
         "ownershipAdmittedModules.clear();",
         "ownershipCheckedMirModules.clear();",
         "ReferenceDefinitionBuilder::build(",
-        "ReferenceDefinitionVerifier::verify(",
         "ReborrowRegionBuilder::build(",
-        "ReborrowRegionVerifier::verify(",
         "InitializationSourceVerifier::verify(",
         "if (initializationSource.isSourceRejected())",
         "zc::mv(initializationSource).takeSourceFailures()",
         "verifiedFlow.verifiedValue(), verifiedLoans.verifiedValue()",
         "ReborrowStateBuilder::build(",
-        "ReborrowStateVerifier::verify(",
         "ResourceBuilder::build(",
-        "ResourceVerifier::verify(",
         "FlowBuilder::build(",
-        "FlowVerifier::verify(",
         "verifiedFlow.verifiedValue(), verifiedMovePaths.verifiedValue()",
         "InputVerifier::verify(",
     ):
@@ -786,8 +724,8 @@ def check(values: dict[Path, str]) -> list[str]:
 
     mir = values.get(MIR, "")
     for marker in (
-        "bool validateStructuralWellFormedness(const MirFunction& function)",
-        "if (!validateStructuralWellFormedness(function)) {",
+        "bool verifyMirStructure(const MirFunction& function,",
+        "if (!verifyMirStructure(function, semanticTypes)) {",
         "ZC_IF_SOME(localReference, reference)",
     ):
         if marker not in mir:
@@ -804,6 +742,7 @@ def check(values: dict[Path, str]) -> list[str]:
     test = values.get(TEST, "")
     for marker in (
         "Ownership event overlay verifier rejects a tampered function slot count",
+        "Ownership event overlay rejects duplicate unsafe occurrence ordinals",
         "Ownership event overlay verifier rejects a tampered slot role",
         "Ownership event overlay verifier rejects a foreign event owner",
         "CompilerSession publishes verified ownership event overlays",
@@ -811,20 +750,6 @@ def check(values: dict[Path, str]) -> list[str]:
         "Ownership event overlay verifier rejects a missing marker use",
         "Ownership event overlay verifier rejects a missing logical drop plan",
         "Ownership event overlay verifier rejects a spurious scalar drop component",
-        "Move-path verifier rejects a tampered root path type chain",
-        "Move-path verifier rejects a root path with a parent",
-        "Move-path verifier rejects a self conflict pair",
-        "Move-path verifier rejects a reversed aggregate path order",
-        "Move-path verifier rejects a reversed aggregate conflict pair",
-        "Move-path verifier rejects a missing aggregate field conflict",
-        "Initialization verifier rejects a tampered local state",
-        "ownershipInputs(foreignFixture.compilerSession()).flow()",
-        "Initialization verifier rejects a tampered field path state",
-        "Loan verifier rejects a tampered active point, issue, commit, and foreign lineage",
-        "Reference definition verifier rejects tampered definition inputs",
-        "Parameter reborrow region verifier rejects tampered members",
-        "Parameter reborrow reference-state verifier rejects tampered point",
-        "Flow verifier rejects a tampered direct-call continuation",
         "Flow inventory connects direct-call continuation cutpoints",
         "Ownership input verifier rejects facts from a foreign analysis snapshot",
         "foreignFixture.builtMir().borrowEvidenceLease()",
@@ -873,6 +798,10 @@ def main() -> int:
     mode.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     values = files()
+    errors = check(values)
+    if errors:
+        print("\n".join(errors))
+        return 1
     if args.self_test:
         mutated = dict(values)
         mutated[OVERLAY] = mutated.get(OVERLAY, "").replace(
@@ -1083,8 +1012,8 @@ def main() -> int:
             return 1
         loan_lineage_mutation = dict(values)
         loan_lineage_mutation[LOANS_HEADER] = loan_lineage_mutation.get(LOANS_HEADER, "").replace(
-            "BorrowEvidenceRevision borrowEvidenceRevision;",
-            "BorrowEvidenceRevision staleBorrowEvidenceRevision;",
+            "const driver::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision()",
+        "const driver::borrow_evidence::BorrowEvidenceRevision& staleBorrowEvidenceRevision()",
             1,
         )
         if not check(loan_lineage_mutation):
@@ -1194,7 +1123,7 @@ def main() -> int:
             return 1
         region_session_mutation = dict(values)
         region_session_mutation[SESSION] = region_session_mutation.get(SESSION, "").replace(
-            "ReborrowRegionVerifier::verify(", "ReborrowRegionVerifier::staleVerify(", 1
+            "ReborrowRegionBuilder::build(", "ReborrowRegionBuilder::staleBuild(", 1
         )
         if not check(region_session_mutation):
             print("ownership region-session architecture self-test escaped")
@@ -1271,7 +1200,7 @@ def main() -> int:
         resource_cast_route_mutation = dict(values)
         resource_cast_route_mutation[RESOURCES] = resource_cast_route_mutation.get(
             RESOURCES, ""
-        ).replace("sameCastRoutes(", "staleSameCastRoutes(")
+        ).replace("castRoutes.add(CastResourceRoute{", "castRoutes.add(RemovedCastRoute{", 1)
         if not check(resource_cast_route_mutation):
             print("ownership resource-cast-route architecture self-test escaped")
             return 1
@@ -1284,7 +1213,7 @@ def main() -> int:
             return 1
         resource_session_mutation = dict(values)
         resource_session_mutation[SESSION] = resource_session_mutation.get(SESSION, "").replace(
-            "ResourceVerifier::verify(", "ResourceVerifier::staleVerify(", 1
+            "ResourceBuilder::build(", "ResourceBuilder::staleBuild(", 1
         )
         if not check(resource_session_mutation):
             print("ownership resource-session architecture self-test escaped")
@@ -1330,10 +1259,8 @@ def main() -> int:
             return 1
         for marker in (
             "ReferenceDefinitionBuilder::build(",
-            "ReferenceDefinitionVerifier::verify(",
             "InputVerifier::verify(",
-            "ownership::ProofValidation::validate(",
-            "stagedValidatedOwnershipProofs.add(zc::mv(validatedOwnershipProofs).takeVerified());",
+            "stagedOwnershipInputs.add(zc::mv(verifiedOwnershipInputs).takeVerified());",
             "impl->ownershipCheckedMirModules = zc::mv(stagedOwnershipCheckedMir);",
         ):
             publication_mutation = dict(values)
@@ -1387,78 +1314,22 @@ def main() -> int:
         if not check(drop_elaborated_test_mutation):
             print("ownership drop-elaboration test architecture self-test escaped")
             return 1
-        facts_revision_header_mutation = dict(values)
-        facts_revision_header_mutation[FACTS_REVISION_HEADER] = (
-            facts_revision_header_mutation.get(FACTS_REVISION_HEADER, "").replace(
-                "class FactsRevision final",
-                "class RemovedOwnershipFactsRevision final",
-                1,
-            )
-        )
-        if not check(facts_revision_header_mutation):
-            print("ownership facts-revision header architecture self-test escaped")
-            return 1
-        facts_revision_source_mutation = dict(values)
-        facts_revision_source_mutation[FACTS_REVISION] = facts_revision_source_mutation.get(
-            FACTS_REVISION, ""
-        ).replace("FactsRevision::fromDigest(", "FactsRevision::staleFromDigest(", 1)
-        if not check(facts_revision_source_mutation):
-            print("ownership facts-revision source architecture self-test escaped")
-            return 1
-        facts_codec_header_mutation = dict(values)
-        facts_codec_header_mutation[FACTS_CODEC_HEADER] = facts_codec_header_mutation.get(
-            FACTS_CODEC_HEADER, ""
-        ).replace("class FactsCodec final", "class RemovedOwnershipFactsCodec final", 1)
-        if not check(facts_codec_header_mutation):
-            print("ownership facts-codec header architecture self-test escaped")
-            return 1
-        facts_codec_domain_mutation = dict(values)
-        facts_codec_domain_mutation[FACTS_CODEC] = facts_codec_domain_mutation.get(
-            FACTS_CODEC, ""
-        ).replace(
-            'constexpr char domain[] = "zom.ownership-facts";',
-            'constexpr char domain[] = "zom.ownership-facts-stale";',
-            1,
-        )
-        if not check(facts_codec_domain_mutation):
-            print("ownership facts-codec domain architecture self-test escaped")
-            return 1
-        facts_codec_group_count_mutation = dict(values)
-        facts_codec_group_count_mutation[FACTS_CODEC] = facts_codec_group_count_mutation.get(
-            FACTS_CODEC, ""
-        ).replace("canonicalGroups.size() != 13", "canonicalGroups.size() != 12", 1)
-        if not check(facts_codec_group_count_mutation):
-            print("ownership facts-codec group-count architecture self-test escaped")
-            return 1
-        facts_codec_compute_mutation = dict(values)
-        facts_codec_compute_mutation[FACTS_CODEC] = facts_codec_compute_mutation.get(
-            FACTS_CODEC, ""
-        ).replace("FactsCodec::compute(", "FactsCodec::staleCompute(", 1)
-        if not check(facts_codec_compute_mutation):
-            print("ownership facts-codec compute architecture self-test escaped")
-            return 1
-        inputs_facts_revision_mutation = dict(values)
-        inputs_facts_revision_mutation[INPUTS] = inputs_facts_revision_mutation.get(
-            INPUTS, ""
-        ).replace(
-            "FactsCodec::compute(inputs, overlay, identities, semanticTypes)",
-            "FactsCodec::staleCompute(inputs, overlay, identities, semanticTypes)",
-            1,
-        )
-        if not check(inputs_facts_revision_mutation):
-            print("ownership inputs facts-revision architecture self-test escaped")
-            return 1
-        checked_mir_recompute_mutation = dict(values)
-        checked_mir_recompute_mutation[OWNERSHIP_CHECKED_MIR] = checked_mir_recompute_mutation.get(
-            OWNERSHIP_CHECKED_MIR, ""
-        ).replace(
-            "facts::FactsCodec::compute(facts, eventOverlay, identities, semanticTypes)",
-            "facts::FactsCodec::staleCompute(facts, eventOverlay, identities, semanticTypes)",
-            1,
-        )
-        if not check(checked_mir_recompute_mutation):
-            print("ownership checked-MIR recompute architecture self-test escaped")
-            return 1
+        for path, before, after in (
+            (INPUTS, "verifyOwnershipStructure(movePaths, flow, initialization, loans, references, regions,",
+             "skipOwnershipStructure(movePaths, flow, initialization, loans, references, regions,"),
+            (OWNERSHIP_CHECKED_MIR, "facts.overlayRevision() == overlay.revision()", "true"),
+            (OVERLAY, "verifyOverlayStructure(function, builtMir.functions()[",
+             "skipOverlayStructure(function, builtMir.functions()["),
+            (OVERLAY, "auto bodyIndex = bodies.find(function.owner);",
+             "auto bodyIndex = bodies.find(function.owner); reconstructExpectedFunctions(input, identities);"),
+            (INPUTS, "auto retainedLease = builtMir.retainBorrowEvidenceLease();",
+             "auto retainedLease = builtMir.retainBorrowEvidenceLease(); FactsCodec::compute();"),
+        ):
+            mutation = dict(values)
+            mutation[path] = values[path].replace(before, after, 1)
+            if not check(mutation):
+                print(f"ownership structure architecture self-test escaped for {path}: {before}")
+                return 1
         mir_unsafe_boundary_kind_mutation = dict(values)
         mir_unsafe_boundary_kind_mutation[MIR_HEADER] = mir_unsafe_boundary_kind_mutation.get(
             MIR_HEADER, ""
@@ -1484,8 +1355,8 @@ def main() -> int:
         mir_unsafe_boundary_validation_mutation = dict(values)
         mir_unsafe_boundary_validation_mutation[MIR] = (
             mir_unsafe_boundary_validation_mutation.get(MIR, "").replace(
-                "bool validateUnsafeScopeBoundaries(const MirFunction& function)",
-                "bool staleValidateUnsafeScopeBoundaries(const MirFunction& function)",
+                        "bool verifyMirStructure(const MirFunction& function,",
+                "bool staleVerifyMirStructure(const MirFunction& function,",
                 1,
             )
         )
@@ -1503,26 +1374,8 @@ def main() -> int:
         if not check(built_mir_oracle_mutation):
             print("ownership built-MIR oracle architecture self-test escaped")
             return 1
-        facts_codec_cmake_mutation = dict(values)
-        facts_codec_cmake_mutation[OWNERSHIP_CMAKE] = facts_codec_cmake_mutation.get(
-            OWNERSHIP_CMAKE, ""
-        ).replace("${CMAKE_CURRENT_SOURCE_DIR}/facts/ownership-facts-codec.cc", "", 1)
-        if not check(facts_codec_cmake_mutation):
-            print("ownership facts-codec build architecture self-test escaped")
-            return 1
-        facts_revision_cmake_mutation = dict(values)
-        facts_revision_cmake_mutation[OWNERSHIP_CMAKE] = facts_revision_cmake_mutation.get(
-            OWNERSHIP_CMAKE, ""
-        ).replace("${CMAKE_CURRENT_SOURCE_DIR}/facts/ownership-facts-revision.cc", "", 1)
-        if not check(facts_revision_cmake_mutation):
-            print("ownership facts-revision build architecture self-test escaped")
-            return 1
         print("ownership architecture self-test passed")
         return 0
-    errors = check(values)
-    if errors:
-        print("\n".join(errors))
-        return 1
     print("ownership architecture check passed")
     return 0
 

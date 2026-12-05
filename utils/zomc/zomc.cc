@@ -1241,18 +1241,32 @@ public:
         compilerOpts.emission.outputPath, ASTDumpFormat::Tree, DumpOutputKind::Mir);
     ZC_IF_SOME(stream, outputStream) {
       const auto modules = session->getOwnershipCheckedMirModules();
+      const auto types = session->getSemanticTypeStore();
+      const auto repository = session->getCheckedFactsRepository();
+      if (types == zc::none || repository == zc::none) { return "MIR dump is unavailable."; }
+      const auto leases = session->getCheckedEvidenceLeases();
       for (size_t moduleIndex = 0; moduleIndex < modules.size(); ++moduleIndex) {
         const auto& built = modules[moduleIndex].builtMir();
-        const auto records = built.canonicalFunctionRecords();
+        zc::Maybe<checker::checked::CheckedFactsRecordView> records;
+        for (const auto& lease : leases) {
+          if (lease.module() == built.module()) {
+            records.emplace(ZC_ASSERT_NONNULL(repository), lease);
+            break;
+          }
+        }
+        const auto functions = built.functions();
         stream->write(zc::str("=== module ", moduleIndex, " revision ",
                               zc::encodeHex(built.revision().digest().bytes()), " functions ",
-                              records.size(), " ===\n")
+                              functions.size(), " ===\n")
                           .asBytes());
-        for (size_t functionIndex = 0; functionIndex < records.size(); ++functionIndex) {
-          stream->write(zc::str("--- function ", functionIndex, " bytes ",
-                                records[functionIndex].size(), " ---\n")
-                            .asBytes());
-          stream->write(zc::encodeHex(records[functionIndex].asPtr()).asBytes());
+        for (size_t functionIndex = 0; functionIndex < functions.size(); ++functionIndex) {
+          auto encoded = built.encodeFunctionRecord(functions[functionIndex],
+                                                    ZC_ASSERT_NONNULL(types), records);
+          if (encoded == zc::none) { return "MIR function encoding failed."; }
+          const auto& bytes = ZC_ASSERT_NONNULL(encoded);
+          stream->write(
+              zc::str("--- function ", functionIndex, " bytes ", bytes.size(), " ---\n").asBytes());
+          stream->write(zc::encodeHex(bytes.asPtr()).asBytes());
           stream->write("\n"_zcb);
         }
       }
@@ -1260,30 +1274,31 @@ public:
       // render in their own deterministic section in byte-sorted identity
       // order: the derived object symbol, the length-framed identity, and the
       // canonical substituted body. A module with zero instances prints
-      // nothing (the empty-set revision is covered by the mono session
-      // ztests), so generic-parametric-only and instance-free sources keep
+      // nothing, so generic-parametric-only and instance-free sources keep
       // their source-only dump. Generic templates stay in the source function
       // section above; instances never replace them there.
       const auto monoSets = session->getVerifiedMonoInstanceSets();
       for (size_t moduleIndex = 0; moduleIndex < monoSets.size(); ++moduleIndex) {
         const auto& instances = monoSets[moduleIndex].instances();
         if (instances.size() == 0) { continue; }
-        stream->write(
-            zc::str("=== module ", moduleIndex, " instances ", instances.size(), " revision ",
-                    zc::encodeHex(monoSets[moduleIndex].revision().digest().bytes()), " ===\n")
-                .asBytes());
+        stream->write(zc::str("=== module ", moduleIndex, " instances ", instances.size(), " ===\n")
+                          .asBytes());
         for (size_t instanceIndex = 0; instanceIndex < instances.size(); ++instanceIndex) {
           const auto& instance = instances[instanceIndex];
           auto symbol = ir::deriveMonoInstanceSymbol(instance.identityFrame.asPtr());
           if (symbol == zc::none) { return "Mono instance identity frame is malformed."; }
+          const auto& built = modules[moduleIndex].builtMir();
+          auto encoded = built.encodeFunctionRecord(instance.body, ZC_ASSERT_NONNULL(types));
+          if (encoded == zc::none) { return "Mono instance body encoding failed."; }
+          const auto& body = ZC_ASSERT_NONNULL(encoded);
           stream->write(zc::str("--- instance ", instanceIndex, " symbol ",
                                 ZC_ASSERT_NONNULL(symbol), " identity ",
-                                instance.identityFrame.size(), " bytes body ",
-                                instance.canonicalBody.size(), " bytes ---\n")
+                                instance.identityFrame.size(), " bytes body ", body.size(),
+                                " bytes ---\n")
                             .asBytes());
           stream->write(zc::encodeHex(instance.identityFrame.asPtr()).asBytes());
           stream->write("\n"_zcb);
-          stream->write(zc::encodeHex(instance.canonicalBody.asPtr()).asBytes());
+          stream->write(zc::encodeHex(body.asPtr()).asBytes());
           stream->write("\n"_zcb);
         }
       }

@@ -18,7 +18,6 @@
 #include "compiler/ir/diagnostics/ir-failure.h"
 #include "compiler/mir/built-mir.h"
 #include "compiler/ownership/facts/inputs.h"
-#include "compiler/ownership/facts/ownership-facts-revision.h"
 #include "compiler/ownership/overlay/ownership-event-overlay.h"
 #include "zc/core/memory.h"
 
@@ -38,8 +37,7 @@ namespace zomlang::compiler::ownership {
 /// its consumed local input and returns no predecessor or partial successor.
 ///
 /// The wrapper stores the Built MIR, verified event overlay, facts, and the
-/// exact revision triple. It does not retain a repository pointer or
-/// capability in the encoded or runtime wrapper; every successor operation
+/// exact Built MIR, overlay and borrow-evidence lineage. Every successor operation
 /// receives a live capability again and resolves the embedded lease before
 /// inspecting or moving the predecessor payload.
 class CheckedMir final {
@@ -59,8 +57,6 @@ public:
   /// \brief Returns the owned immutable verified ownership facts bundle.
   ZC_NODISCARD const facts::VerifiedOwnershipInputs& facts() const noexcept;
   ZC_NODISCARD const mir::MirRevisionId& builtRevision() const noexcept;
-  ZC_NODISCARD const EventOverlayRevision& eventOverlayRevision() const noexcept;
-  ZC_NODISCARD const facts::FactsRevision& factsRevision() const noexcept;
   ZC_NODISCARD const driver::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision()
       const noexcept;
 
@@ -75,21 +71,14 @@ private:
 /// \brief Sole publisher of immutable ownership-checked MIR wrappers.
 ///
 /// The finalizer consumes Built MIR, the verified event overlay, and the
-/// verified ownership facts and rechecks, without dereferencing unvalidated
-/// handles: semantic context brand and fingerprint; module identity; the
-/// canonical Built MIR artifact and exact MirRevisionId; the exact event
-/// overlay revision; the facts revision triple; the resolved lease
-/// BorrowEvidenceRevision; and byte equality between the analyzed lease and
-/// VerifiedBuiltMir.borrowEvidenceLease. A foreign, missing, stale, swapped,
-/// or post-teardown lease or capability selects RFC 0010 InputRevisionMismatch
-/// before candidate construction.
+/// verified ownership inputs. It checks the context, module, Built MIR revision,
+/// overlay identity and live borrow-evidence lease before publishing the wrapper.
 class Finalizer final {
 public:
   ZC_NODISCARD static ir::IrOperationResult<CheckedMir> finalizeOwnership(
       mir::VerifiedBuiltMir&& builtMir, VerifiedOwnershipEventOverlay&& eventOverlay,
       facts::VerifiedOwnershipInputs&& facts,
-      const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& repository,
-      const type::SemanticTypeStore& semanticTypes);
+      const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& repository);
 };
 
 }  // namespace zomlang::compiler::ownership

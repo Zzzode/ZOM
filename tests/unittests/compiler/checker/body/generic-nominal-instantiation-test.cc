@@ -21,6 +21,7 @@
 #include "compiler/driver/package/source-record.h"
 #include "compiler/driver/session/compiler-session.h"
 #include "compiler/hir/checked-module.h"
+#include "compiler/hir/hir-candidate-impl.h"
 #include "compiler/hir/hir-module.h"
 #include "compiler/ir/diagnostics/ir-failure.h"
 #include "compiler/mir/built-mir.h"
@@ -29,6 +30,47 @@
 #include "zc/core/filesystem.h"
 #include "zc/core/time.h"
 #include "zc/ztest/test.h"
+
+namespace zomlang::compiler::hir::test {
+
+struct HirCandidateTestAccess final {
+  static void exchangeLiteralIds(HirModuleCandidate& candidate) {
+    auto& impl = *candidate.impl;
+    const auto first = impl.expressions[0].node;
+    const auto second = impl.expressions[1].node;
+    impl.expressions[0].node = second;
+    impl.expressions[1].node = first;
+    for (auto& statement : impl.returns) {
+      if (statement.value == first)
+        statement.value = second;
+      else if (statement.value == second)
+        statement.value = first;
+    }
+  }
+
+  static void duplicateId(HirModuleCandidate& candidate) {
+    auto& impl = *candidate.impl;
+    impl.expressions[0].node = impl.returns[0].node;
+  }
+
+  static void giveBlockWrongOwner(HirModuleCandidate& candidate) {
+    auto& impl = *candidate.impl;
+    impl.functions[1].body = impl.functions[0].body;
+  }
+
+  static void makeBlockCyclic(HirModuleCandidate& candidate) {
+    auto& block = candidate.impl->blocks[0];
+    block.statements.add(block.node);
+  }
+
+  static void giveReturnMissingOperand(HirModuleCandidate& candidate) {
+    auto& impl = *candidate.impl;
+    impl.returns[0].value =
+        ZC_ASSERT_NONNULL(HirNodeId::fromOrdinal(static_cast<uint32_t>(impl.sourceNodes.size())));
+  }
+};
+
+}  // namespace zomlang::compiler::hir::test
 
 namespace zomlang::compiler::checker::body {
 namespace {
@@ -1055,6 +1097,39 @@ ZC_TEST("TaskIntrinsicFacts.CoreModuleSpawnAndJoinCallsEmitVerifiedFacts") {
   ZC_EXPECT(spawn.entryCallee.isValid());
 }
 
+ZC_TEST("HirStructure rejects invalid candidate graph references") {
+  const auto source =
+      "module structure;\n"
+      "fn one() -> i64 { return 1; }\n"
+      "fn two() -> i64 { return 2; }\n"_zc;
+  driver::CoreSourceInput core{zc::heapString("core.structure"_zc),
+                               zc::heapString("core/structure.zom"_zc),
+                               zc::heapArray<zc::byte>(source.asBytes())};
+  GenericNominalFixture fixture(""_zc, zc::mv(core));
+  const auto& facts = fixture.adoptVerifiedFacts();
+  const auto dispatchFacts = fixture.buildDispatchFacts(facts);
+  using Access = hir::test::HirCandidateTestAccess;
+  {
+    auto candidate = fixture.buildHirCandidate(dispatchFacts);
+    ZC_REQUIRE(candidate.isVerified());
+    auto value = zc::mv(candidate).takeVerified();
+    Access::exchangeLiteralIds(value);
+    ZC_EXPECT(hir::HirVerifier::verify(zc::mv(value)).isVerified());
+  }
+  auto verifyRejection = [&](const auto& mutate) {
+    auto candidate = fixture.buildHirCandidate(dispatchFacts);
+    ZC_REQUIRE(candidate.isVerified());
+    auto value = zc::mv(candidate).takeVerified();
+    mutate(value);
+    const auto result = hir::HirVerifier::verify(zc::mv(value));
+    ZC_EXPECT(result.isIrInvariantRejected());
+  };
+  verifyRejection(Access::duplicateId);
+  verifyRejection(Access::giveBlockWrongOwner);
+  verifyRejection(Access::makeBlockCyclic);
+  verifyRejection(Access::giveReturnMissingOperand);
+}
+
 // The production session lowers only user-package modules, while intrinsic
 // declarations are restricted to the Toolchain/Core component, so a module
 // that calls a body-less intrinsic never reaches HirBuilder through a session.
@@ -1490,10 +1565,7 @@ ZC_TEST("TaskIntrinsicFacts.TaskStridePreservesFollowingFunctionOrdinals") {
   ZC_EXPECT(secondLiteralPooled);
 }
 
-// RFC 0066 G4: the verifier's function base id is declarationCount*3+1. A
-// module-level declaration ahead of the task function must shift the seven-
-// node stride without breaking its fixed layout.
-ZC_TEST("TaskIntrinsicFacts.TaskStrideWithModuleDeclarationVerifies") {
+ZC_TEST("TaskIntrinsicFacts.TaskJoinWithModuleDeclarationVerifies") {
   const zc::StringPtr kDeclaredSource =
       "module task;\n"
       "\n"
@@ -1520,9 +1592,9 @@ ZC_TEST("TaskIntrinsicFacts.TaskStrideWithModuleDeclarationVerifies") {
   ZC_REQUIRE(hirModule.functions().size() == 1);
   ZC_EXPECT(hirModule.declarations().size() == 1);
   const auto& joinHir = hirModule.taskJoins()[0];
-  ZC_EXPECT(joinHir.node.isValid());
-  // The single function starts after the declaration's three-node stride.
-  ZC_EXPECT(joinHir.node.ordinal() == 1 + 3 * hirModule.declarations().size() + 3);
+  ZC_REQUIRE(hirModule.locals().size() == 1);
+  ZC_EXPECT(hirModule.locals()[0].initializer == joinHir.node);
+  ZC_EXPECT(hirModule.declarations()[0].initializer != joinHir.node);
 }
 
 // RFC 0066 G4-2: the join HIR node lowers through the recursive MIR builder
@@ -1553,24 +1625,14 @@ ZC_TEST("TaskIntrinsicFacts.TaskJoinLowersToMirTaskJoinTerminator") {
   ZC_REQUIRE(mirResult.isVerified());
   const auto& candidate = mirResult.verifiedValue();
   // Only the run function is emitted; the body-less intrinsic has no MIR body.
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  const auto& function = candidate.functions[0];
+  ZC_REQUIRE(candidate.functions().size() == 1);
+  const auto& function = candidate.functions()[0];
   ZC_REQUIRE(function.blocks.size() == 2);
   ZC_EXPECT(function.blocks[0].terminator.kind() == mir::MirTerminatorKind::TaskJoin);
   const auto& join = function.blocks[0].terminator.taskJoinValue();
   ZC_EXPECT(join.handle.kind() == mir::MirOperandKind::Move);
   ZC_EXPECT(join.normalTarget == function.blocks[1].id);
   ZC_EXPECT(function.blocks[1].terminator.kind() == mir::MirTerminatorKind::Return);
-  // A canonical byte record is published for the two-block function. The
-  // TaskJoin terminator tag (0x09) must appear in the wire encoding.
-  ZC_REQUIRE(candidate.canonicalFunctions.size() == 1);
-  const auto& joinRecord = candidate.canonicalFunctions[0];
-  ZC_EXPECT(joinRecord.size() > 0);
-  bool joinTagEncoded = false;
-  for (uint8_t byte : joinRecord) {
-    if (byte == static_cast<uint8_t>(mir::MirTerminatorKind::TaskJoin)) { joinTagEncoded = true; }
-  }
-  ZC_EXPECT(joinTagEncoded);
 }
 
 // RFC 0066 G4-2: the spawn HIR node lowers to a TaskSpawn terminator naming the
@@ -1606,32 +1668,24 @@ ZC_TEST("TaskIntrinsicFacts.TaskSpawnLowersToMirTaskSpawnTerminator") {
   // Locate the run function as the unique function carrying a TaskSpawn
   // terminator; the entry thunk compute is an ordinary sibling and body-less
   // intrinsics emit nothing.
-  const mir::MirFunction* runFunction = nullptr;
-  size_t runIndex = 0;
-  for (size_t index = 0; index < candidate.functions.size(); ++index) {
-    for (const auto& block : candidate.functions[index].blocks) {
+  zc::Maybe<const mir::MirFunction&> runFunction;
+  for (const auto& function : candidate.functions()) {
+    for (const auto& block : function.blocks) {
       if (block.terminator.kind() == mir::MirTerminatorKind::TaskSpawn) {
-        runFunction = &candidate.functions[index];
-        runIndex = index;
+        ZC_REQUIRE(runFunction == zc::none);
+        runFunction = function;
       }
     }
   }
-  ZC_REQUIRE(runFunction != nullptr);
-  ZC_REQUIRE(runFunction->blocks.size() == 2);
-  ZC_EXPECT(runFunction->blocks[0].terminator.kind() == mir::MirTerminatorKind::TaskSpawn);
-  const auto& spawn = runFunction->blocks[0].terminator.taskSpawnValue();
+  ZC_REQUIRE(runFunction != zc::none);
+  const auto& blocks = ZC_ASSERT_NONNULL(runFunction).blocks;
+  ZC_REQUIRE(blocks.size() == 2);
+  ZC_EXPECT(blocks[0].terminator.kind() == mir::MirTerminatorKind::TaskSpawn);
+  const auto& spawn = blocks[0].terminator.taskSpawnValue();
   ZC_EXPECT(spawn.argument.kind() == mir::MirOperandKind::Constant);
-  ZC_EXPECT(spawn.normalTarget == runFunction->blocks[1].id);
+  ZC_EXPECT(spawn.normalTarget == blocks[1].id);
   ZC_EXPECT(spawn.entry.isSourceFor(spawnFact.entryCallee));
   ZC_EXPECT(spawn.destination.resultType() == spawnFact.handleType);
-  // The canonical record for the run function carries the TaskSpawn tag (0x08).
-  ZC_REQUIRE(runIndex < candidate.canonicalFunctions.size());
-  const auto& spawnRecord = candidate.canonicalFunctions[runIndex];
-  bool spawnTagEncoded = false;
-  for (uint8_t byte : spawnRecord) {
-    if (byte == static_cast<uint8_t>(mir::MirTerminatorKind::TaskSpawn)) { spawnTagEncoded = true; }
-  }
-  ZC_EXPECT(spawnTagEncoded);
 }
 
 // RFC 0060 R2 W4: a spawn whose i64 argument is a user local rather than a
@@ -1682,7 +1736,7 @@ ZC_TEST("TaskIntrinsicFacts.TaskSpawnWithParameterArgumentLowersToPlaceOperand")
   ZC_REQUIRE(mirResult.isVerified());
   const auto& candidate = mirResult.verifiedValue();
   const mir::MirFunction* runFunction = nullptr;
-  for (const auto& function : candidate.functions) {
+  for (const auto& function : candidate.functions()) {
     for (const auto& block : function.blocks) {
       if (block.terminator.kind() == mir::MirTerminatorKind::TaskSpawn) { runFunction = &function; }
     }
@@ -1740,7 +1794,7 @@ ZC_TEST("TaskIntrinsicFacts.TaskSpawnWithOwnerLocalArgumentLowersToPlaceOperand"
   ZC_REQUIRE(mirResult.isVerified());
   const auto& candidate = mirResult.verifiedValue();
   const mir::MirFunction* runFunction = nullptr;
-  for (const auto& function : candidate.functions) {
+  for (const auto& function : candidate.functions()) {
     for (const auto& block : function.blocks) {
       if (block.terminator.kind() == mir::MirTerminatorKind::TaskSpawn) { runFunction = &function; }
     }

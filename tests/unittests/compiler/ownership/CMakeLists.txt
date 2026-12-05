@@ -32,14 +32,10 @@ add_ztest_unit_test(
   SHARDS 8)
 add_ztest_unit_test(
   overlay-ownership-lineage-mutation-test overlay/ownership-lineage-mutation-test.cc
-  LIBRARIES driver
-  SHARDS 6)
+  LIBRARIES driver)
 add_ztest_unit_test(
   overlay-ownership-private-constructors-test overlay/ownership-private-constructors-test.cc
   LIBRARIES ownership)
-add_ztest_unit_test(
-  overlay-ownership-proof-validation-test overlay/ownership-proof-validation-test.cc
-  LIBRARIES driver)
 
 # Shard boundaries are derived at configure time; one executable, many CTest
 # entries, so these full-pipeline suites run their cases concurrently with the
@@ -48,10 +44,7 @@ foreach(ZTEST_SHARD_INDEX RANGE 0 7)
   set_tests_properties(overlay-ownership-event-overlay-test-shard${ZTEST_SHARD_INDEX}
                        PROPERTIES TIMEOUT 900)
 endforeach()
-foreach(ZTEST_SHARD_INDEX RANGE 0 5)
-  set_tests_properties(overlay-ownership-lineage-mutation-test-shard${ZTEST_SHARD_INDEX}
-                       PROPERTIES TIMEOUT 900)
-endforeach()
+set_tests_properties(overlay-ownership-lineage-mutation-test PROPERTIES TIMEOUT 900)
 set_tests_properties(overlay-ownership-drop-elaboration-test PROPERTIES TIMEOUT 1800)
 set_tests_properties(facts-ownership-linear-source-test PROPERTIES TIMEOUT 1800)
 set_tests_properties(facts-ownership-capture-test PROPERTIES TIMEOUT 1800)

@@ -44,27 +44,6 @@ struct CaptureFact final {
   RegionKey capturedRegion;
 };
 
-/// \brief Untrusted capture inventory awaiting independent reconstruction.
-class CaptureCandidate final {
-public:
-  CaptureCandidate(identity::SemanticContextBrand semanticContext,
-                   identity::ContextFingerprint&& contextFingerprint, identity::ModuleId module,
-                   mir::MirRevisionId builtRevision, EventOverlayRevision overlayRevision,
-                   driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision,
-                   zc::Vector<CaptureFact>&& captures) noexcept;
-  CaptureCandidate(CaptureCandidate&&) noexcept = default;
-  CaptureCandidate& operator=(CaptureCandidate&&) noexcept = delete;
-  ZC_DISALLOW_COPY(CaptureCandidate);
-
-  identity::SemanticContextBrand semanticContext;
-  identity::ContextFingerprint contextFingerprint;
-  identity::ModuleId module;
-  mir::MirRevisionId builtRevision;
-  EventOverlayRevision overlayRevision;
-  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
-  zc::Vector<CaptureFact> captures;
-};
-
 /// \brief Immutable capture inventory bound to one verified ownership input snapshot.
 class VerifiedCaptureFacts final {
 public:
@@ -87,7 +66,7 @@ private:
   explicit VerifiedCaptureFacts(zc::Own<Impl>&& impl) noexcept;
   zc::Own<Impl> impl;
 
-  friend class CaptureVerifier;
+  friend class CaptureBuilder;
 };
 
 /// \brief Derives capture facts for the admitted closure subset.
@@ -97,20 +76,9 @@ private:
 /// once closure construction reaches MIR.
 class CaptureBuilder final {
 public:
-  ZC_NODISCARD static ir::IrOperationResult<CaptureCandidate> build(
+  ZC_NODISCARD static ir::IrOperationResult<VerifiedCaptureFacts> build(
       const VerifiedMovePaths& movePaths, const mir::VerifiedBuiltMir& builtMir,
       const VerifiedOwnershipEventOverlay& overlay);
-};
-
-/// \brief Independently reconstructs the capture inventory.
-///
-/// The verifier independently confirms that the admitted subset admits no
-/// captures and rejects any non-empty candidate as an invalid ownership proof.
-class CaptureVerifier final {
-public:
-  ZC_NODISCARD static ir::IrOperationResult<VerifiedCaptureFacts> verify(
-      CaptureCandidate&& candidate, const VerifiedMovePaths& movePaths,
-      const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay);
 };
 
 }  // namespace zomlang::compiler::ownership::facts

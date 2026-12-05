@@ -254,7 +254,12 @@ zc::Maybe<MirFunction> buildRecursiveFunction(const VerifiedHirModule& hirModule
 
       ctx.appendStatement(MirStatement::storageLive(userLocal, binding->sourceSpan.clone()));
 
-      if (binding->initializer == zc::none) continue;
+      if (binding->initializer == zc::none) {
+        // The array-fold strategy handles bindings whose source initializer
+        // was entirely folded away before HIR.
+        if (binding->initializerSpan != zc::none) return zc::none;
+        continue;
+      }
 
       // Lower the initializer expression.
       const HirNodeId initNode = ZC_ASSERT_NONNULL(binding->initializer);

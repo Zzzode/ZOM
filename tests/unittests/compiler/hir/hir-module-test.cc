@@ -260,12 +260,18 @@ const driver::module_graph_query::CheckerBoundModuleView& checkerBoundModule(
 // Fetches the live canonical MIR function record for one owning definition. The
 // record is produced by the production canonical encoder; no bytes are fabricated.
 zc::Maybe<zc::Array<uint8_t>> canonicalRecordForOwner(const mir::VerifiedBuiltMir& verified,
-                                                      identity::DefId owner) {
-  ZC_REQUIRE(verified.functions().size() == verified.canonicalFunctionRecords().size());
-  for (size_t index = 0; index < verified.functions().size(); ++index) {
-    if (verified.functions()[index].owner == owner) {
-      return zc::heapArray(verified.canonicalFunctionRecords()[index].asPtr());
+                                                      identity::DefId owner,
+                                                      const driver::CompilerSession& session) {
+  zc::Maybe<checker::checked::CheckedFactsRecordView> records;
+  for (const auto& lease : session.getCheckedEvidenceLeases()) {
+    if (lease.module() == verified.module()) {
+      records.emplace(ZC_REQUIRE_NONNULL(session.getCheckedFactsRepository()), lease);
+      break;
     }
+  }
+  const auto& types = ZC_REQUIRE_NONNULL(session.getSemanticTypeStore());
+  for (const auto& function : verified.functions()) {
+    if (function.owner == owner) { return verified.encodeFunctionRecord(function, types, records); }
   }
   return zc::none;
 }
@@ -2891,7 +2897,9 @@ ZC_TEST("HIR pipeline lowers a bare direct call through exact node strides") {
   // byte identity is enforced by the corpus --ir parity channel.
   zc::Maybe<zc::Array<uint8_t>> record;
   zc::Maybe<const mir::VerifiedBuiltMir&> verified = builtMir[0].builtMir();
-  ZC_IF_SOME(mir, verified) { record = canonicalRecordForOwner(mir, caller.definition); }
+  ZC_IF_SOME(mir, verified) {
+    record = canonicalRecordForOwner(mir, caller.definition, fixture.compilerSession());
+  }
   ZC_REQUIRE(record != zc::none);
   zc::Array<uint8_t> canonical = zc::mv(ZC_REQUIRE_NONNULL(record));
   const auto baseline = framedRecordDigest(canonical.asPtr());
@@ -2977,7 +2985,9 @@ ZC_TEST("HIR pipeline lowers a direct-call initializer with a literal argument")
   // corpus --ir parity channel.
   zc::Maybe<zc::Array<uint8_t>> record;
   zc::Maybe<const mir::VerifiedBuiltMir&> verified = builtMir[0].builtMir();
-  ZC_IF_SOME(mir, verified) { record = canonicalRecordForOwner(mir, entry.definition); }
+  ZC_IF_SOME(mir, verified) {
+    record = canonicalRecordForOwner(mir, entry.definition, fixture.compilerSession());
+  }
   ZC_REQUIRE(record != zc::none);
   zc::Array<uint8_t> canonical = zc::mv(ZC_REQUIRE_NONNULL(record));
   const auto baseline = framedRecordDigest(canonical.asPtr());
@@ -3028,7 +3038,9 @@ ZC_TEST("HIR pipeline lowers a three-function caller-callee-leaf call chain") {
   const auto expectByteStable = [&](identity::DefId owner) {
     zc::Maybe<zc::Array<uint8_t>> record;
     zc::Maybe<const mir::VerifiedBuiltMir&> verified = builtMir[0].builtMir();
-    ZC_IF_SOME(mir, verified) { record = canonicalRecordForOwner(mir, owner); }
+    ZC_IF_SOME(mir, verified) {
+      record = canonicalRecordForOwner(mir, owner, fixture.compilerSession());
+    }
     ZC_REQUIRE(record != zc::none);
     zc::Array<uint8_t> canonical = zc::mv(ZC_REQUIRE_NONNULL(record));
     const auto baseline = framedRecordDigest(canonical.asPtr());
@@ -3119,7 +3131,9 @@ ZC_TEST("HIR pipeline lowers a mutable-receiver call through exact node strides"
   // corpus --ir parity channel.
   zc::Maybe<zc::Array<uint8_t>> record;
   zc::Maybe<const mir::VerifiedBuiltMir&> verified = builtMir[0].builtMir();
-  ZC_IF_SOME(mir, verified) { record = canonicalRecordForOwner(mir, entry.definition); }
+  ZC_IF_SOME(mir, verified) {
+    record = canonicalRecordForOwner(mir, entry.definition, fixture.compilerSession());
+  }
   ZC_REQUIRE(record != zc::none);
   zc::Array<uint8_t> canonical = zc::mv(ZC_REQUIRE_NONNULL(record));
   const auto baseline = framedRecordDigest(canonical.asPtr());
@@ -3893,7 +3907,8 @@ ZC_TEST("HIR control arm lowers a parameter-condition conditional through exact 
   ZC_REQUIRE(builtMir.size() == 1);
   zc::Maybe<const mir::VerifiedBuiltMir&> verified = builtMir[0].builtMir();
   ZC_IF_SOME(mir, verified) {
-    zc::Maybe<zc::Array<uint8_t>> record = canonicalRecordForOwner(mir, function.definition);
+    zc::Maybe<zc::Array<uint8_t>> record =
+        canonicalRecordForOwner(mir, function.definition, fixture.compilerSession());
     ZC_EXPECT(record != zc::none);
   }
 }
@@ -3947,7 +3962,8 @@ ZC_TEST("HIR control arm lowers a comparison-condition conditional through exact
   ZC_REQUIRE(builtMir.size() == 1);
   zc::Maybe<const mir::VerifiedBuiltMir&> verified = builtMir[0].builtMir();
   ZC_IF_SOME(mir, verified) {
-    zc::Maybe<zc::Array<uint8_t>> record = canonicalRecordForOwner(mir, function.definition);
+    zc::Maybe<zc::Array<uint8_t>> record =
+        canonicalRecordForOwner(mir, function.definition, fixture.compilerSession());
     ZC_EXPECT(record != zc::none);
   }
 }
@@ -4073,7 +4089,8 @@ ZC_TEST("HIR control arm lowers a loop-body write composite through exact node s
   ZC_REQUIRE(builtMir.size() == 1);
   zc::Maybe<const mir::VerifiedBuiltMir&> verified = builtMir[0].builtMir();
   ZC_IF_SOME(mir, verified) {
-    zc::Maybe<zc::Array<uint8_t>> record = canonicalRecordForOwner(mir, function.definition);
+    zc::Maybe<zc::Array<uint8_t>> record =
+        canonicalRecordForOwner(mir, function.definition, fixture.compilerSession());
     ZC_EXPECT(record != zc::none);
   }
 }
@@ -4297,11 +4314,7 @@ ZC_TEST("Built MIR comparison rvalue byte oracle is stable and mutation sensitiv
   // The record is produced by the live canonical encoder; no bytes are fabricated.
   zc::Maybe<zc::Array<uint8_t>> comparisonRecord;
   ZC_IF_SOME(mir, verified) {
-    ZC_REQUIRE(mir.functions().size() == mir.canonicalFunctionRecords().size());
-    for (size_t index = 0; index < mir.functions().size(); ++index) {
-      if (mir.functions()[index].owner != function.definition) continue;
-      comparisonRecord = zc::heapArray(mir.canonicalFunctionRecords()[index].asPtr());
-    }
+    comparisonRecord = canonicalRecordForOwner(mir, function.definition, fixture.compilerSession());
   }
   ZC_REQUIRE(comparisonRecord != zc::none);
 
@@ -4375,11 +4388,7 @@ ZC_TEST(
   // are fabricated.
   zc::Maybe<zc::Array<uint8_t>> comparisonRecord;
   ZC_IF_SOME(mir, verified) {
-    ZC_REQUIRE(mir.functions().size() == mir.canonicalFunctionRecords().size());
-    for (size_t index = 0; index < mir.functions().size(); ++index) {
-      if (mir.functions()[index].owner != function.definition) continue;
-      comparisonRecord = zc::heapArray(mir.canonicalFunctionRecords()[index].asPtr());
-    }
+    comparisonRecord = canonicalRecordForOwner(mir, function.definition, fixture.compilerSession());
   }
   ZC_REQUIRE(comparisonRecord != zc::none);
 
@@ -4703,11 +4712,7 @@ ZC_TEST("Built MIR arithmetic rvalue byte oracle is stable and mutation sensitiv
   // then two Copy operands (0x01) and the operand result type.
   zc::Maybe<zc::Array<uint8_t>> arithmeticRecord;
   ZC_IF_SOME(mir, verified) {
-    ZC_REQUIRE(mir.functions().size() == mir.canonicalFunctionRecords().size());
-    for (size_t index = 0; index < mir.functions().size(); ++index) {
-      if (mir.functions()[index].owner != function.definition) continue;
-      arithmeticRecord = zc::heapArray(mir.canonicalFunctionRecords()[index].asPtr());
-    }
+    arithmeticRecord = canonicalRecordForOwner(mir, function.definition, fixture.compilerSession());
   }
   ZC_REQUIRE(arithmeticRecord != zc::none);
 
@@ -5061,7 +5066,7 @@ ZC_TEST("HIR pipeline lowers a discarded unit receiver call and a parameter-RHS 
   ZC_REQUIRE(verified != zc::none);
   ZC_IF_SOME(mir, verified) {
     for (identity::DefId owner : {set.definition, entry.definition}) {
-      auto record = canonicalRecordForOwner(mir, owner);
+      auto record = canonicalRecordForOwner(mir, owner, fixture.compilerSession());
       ZC_REQUIRE(record != zc::none);
       auto canonical = zc::mv(ZC_REQUIRE_NONNULL(record));
       const auto baseline = framedRecordDigest(canonical.asPtr());
@@ -6226,7 +6231,8 @@ ZC_TEST("HIR pipeline lowers a constant array index fold return") {
   const auto& local = module.locals()[0];
   const auto& literal = module.expressions()[0];
   const auto& returnStatement = module.returns()[0];
-  ZC_EXPECT(local.initializer != zc::none);
+  ZC_EXPECT(local.initializer == zc::none);
+  ZC_EXPECT(local.initializerSpan != zc::none);
   ZC_EXPECT(returnStatement.value == literal.node);
   ZC_EXPECT(literal.type == function.resultType);
   ZC_EXPECT(literal.value.tag() == checker::signature::CanonicalConstValueTag::Integer);
@@ -6239,14 +6245,15 @@ ZC_TEST("HIR pipeline lowers an array length fold return") {
   ZC_REQUIRE(module.functions().size() == 1);
   ZC_REQUIRE(module.returns().size() == 1);
   ZC_REQUIRE(module.locals().size() == 1);
-  // The length read is folded to the fixed element count at compile time; the
-  // local binding survives with an initializer node but no expression record.
+  // The length read folds to the fixed element count. The local retains its
+  // source initializer span.
   ZC_REQUIRE(module.expressions().size() == 1);
   const auto& function = module.functions()[0];
   const auto& local = module.locals()[0];
   const auto& literal = module.expressions()[0];
   const auto& returnStatement = module.returns()[0];
-  ZC_EXPECT(local.initializer != zc::none);
+  ZC_EXPECT(local.initializer == zc::none);
+  ZC_EXPECT(local.initializerSpan != zc::none);
   ZC_EXPECT(returnStatement.value == literal.node);
   ZC_EXPECT(literal.type == function.resultType);
   ZC_EXPECT(literal.value.tag() == checker::signature::CanonicalConstValueTag::Integer);
@@ -6258,15 +6265,15 @@ ZC_TEST("HIR pipeline lowers a string length fold return") {
   ZC_REQUIRE(module.functions().size() == 1);
   ZC_REQUIRE(module.returns().size() == 1);
   ZC_REQUIRE(module.locals().size() == 1);
-  // The string length read is folded to the UTF-8 byte length at compile time;
-  // the local binding survives with an initializer node but no expression
-  // record.
+  // The string length read folds to the UTF-8 byte length. The local retains
+  // its source initializer span.
   ZC_REQUIRE(module.expressions().size() == 1);
   const auto& function = module.functions()[0];
   const auto& local = module.locals()[0];
   const auto& literal = module.expressions()[0];
   const auto& returnStatement = module.returns()[0];
-  ZC_EXPECT(local.initializer != zc::none);
+  ZC_EXPECT(local.initializer == zc::none);
+  ZC_EXPECT(local.initializerSpan != zc::none);
   ZC_EXPECT(returnStatement.value == literal.node);
   ZC_EXPECT(literal.type == function.resultType);
   ZC_EXPECT(literal.value.tag() == checker::signature::CanonicalConstValueTag::Integer);

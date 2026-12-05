@@ -1605,7 +1605,8 @@ ZC_TEST("Built MIR builder and verifier publish a verified module for a scalar i
     ZC_EXPECT(local.sourceScope.isValid());
   }
   for (const auto& scope : function.sourceScopes) { ZC_EXPECT(scope.id.isValid()); }
-  ZC_EXPECT(builtMir.canonicalFunctionRecords().size() == builtMir.functions().size());
+  const auto& types = ZC_REQUIRE_NONNULL(fixture.sessionRef().getSemanticTypeStore());
+  ZC_EXPECT(builtMir.encodeFunctionRecord(function, types) != zc::none);
   // The revision digest is published and retrievable.
   const auto& digest = builtMir.revision().digest();
   ZC_EXPECT(digest.bytes().size() == 32);
@@ -1957,7 +1958,7 @@ MirFunction makeInitializationDiamond(identity::SemanticTypeId boolType,
 ZC_TEST("Built MIR structural verifier accepts a minimal valid function") {
   const auto type = tests::testSemanticType();
   auto function = makeMinimalValidFunction(type);
-  ZC_EXPECT(validateStructuralWellFormedness(function));
+  ZC_EXPECT(verifyMirStructure(function));
 }
 
 ZC_TEST("Built MIR structural verifier rejects non-dense block ordinals") {
@@ -1965,7 +1966,7 @@ ZC_TEST("Built MIR structural verifier rejects non-dense block ordinals") {
   auto function = makeMinimalValidFunction(type);
   // Mutate: give the sole block ordinal 3, leaving a gap at 2.
   function.blocks[0].id = blockId(3);
-  ZC_EXPECT(!validateStructuralWellFormedness(function));
+  ZC_EXPECT(!verifyMirStructure(function));
 }
 
 ZC_TEST("Built MIR structural verifier rejects an unreachable block") {
@@ -1975,7 +1976,7 @@ ZC_TEST("Built MIR structural verifier rejects an unreachable block") {
   zc::Vector<MirStatement> statements;
   function.blocks.add(MirBasicBlock{blockId(2), sourceScope(1), zc::mv(statements),
                                     MirTerminator::returnVoid(sourceSpan())});
-  ZC_EXPECT(!validateStructuralWellFormedness(function));
+  ZC_EXPECT(!verifyMirStructure(function));
 }
 
 ZC_TEST("Built MIR structural verifier rejects an invalid scope reference") {
@@ -1983,7 +1984,7 @@ ZC_TEST("Built MIR structural verifier rejects an invalid scope reference") {
   auto function = makeMinimalValidFunction(type);
   // Mutate: the block references scope 2, but only scope 1 exists.
   function.blocks[0].sourceScope = sourceScope(2);
-  ZC_EXPECT(!validateStructuralWellFormedness(function));
+  ZC_EXPECT(!verifyMirStructure(function));
 }
 
 ZC_TEST("Built MIR structural verifier rejects a return type mismatch") {
@@ -1995,7 +1996,7 @@ ZC_TEST("Built MIR structural verifier rejects a return type mismatch") {
   function.blocks[0].terminator = MirTerminator::returnValue(
       MirOperand::constant(wrongType, checker::checked::CanonicalConstValue::boolean(true)),
       sourceSpan());
-  ZC_EXPECT(!validateStructuralWellFormedness(function));
+  ZC_EXPECT(!verifyMirStructure(function));
 }
 
 ZC_TEST("Built MIR structural verifier rejects an assignment type mismatch") {
@@ -2015,7 +2016,7 @@ ZC_TEST("Built MIR structural verifier rejects an assignment type mismatch") {
                            MirRvalue::use(MirOperand::constant(
                                wrongType, checker::checked::CanonicalConstValue::boolean(true))),
                            MirInitializationKind::Initialize, sourceSpan()));
-  ZC_EXPECT(!validateStructuralWellFormedness(function));
+  ZC_EXPECT(!verifyMirStructure(function));
 }
 
 ZC_TEST("Built MIR structural verifier rejects a use without StorageLive") {
@@ -2030,7 +2031,7 @@ ZC_TEST("Built MIR structural verifier rejects a use without StorageLive") {
       MirPlace(local(1), type, zc::mv(projections), type),
       MirRvalue::use(MirOperand::constant(type, checker::checked::CanonicalConstValue::unit())),
       MirInitializationKind::Initialize, sourceSpan()));
-  ZC_EXPECT(!validateStructuralWellFormedness(function));
+  ZC_EXPECT(!verifyMirStructure(function));
 }
 
 ZC_TEST("Built MIR structural verifier rejects a parameter after a non-parameter") {
@@ -2041,7 +2042,7 @@ ZC_TEST("Built MIR structural verifier rejects a parameter after a non-parameter
       MirLocalDeclaration{local(1), MirLocalKind::UserLocal, type, sourceScope(1), sourceSpan()});
   function.locals.add(
       MirLocalDeclaration{local(2), MirLocalKind::Parameter, type, sourceScope(1), sourceSpan()});
-  ZC_EXPECT(!validateStructuralWellFormedness(function));
+  ZC_EXPECT(!verifyMirStructure(function));
 }
 
 ZC_TEST("Built MIR structural verifier accepts a definite-assignment diamond") {
@@ -2050,30 +2051,37 @@ ZC_TEST("Built MIR structural verifier accepts a definite-assignment diamond") {
   const auto intType = context.internPrimitive(type::semantic::PrimitiveKind::I32);
   auto function =
       makeInitializationDiamond(boolType, intType, MirInitializationKind::Initialize, true);
-  ZC_EXPECT(validateStructuralWellFormedness(function));
+  ZC_EXPECT(verifyMirStructure(function));
 }
 
-ZC_TEST("Built MIR structural verifier rejects an Overwrite on an uninitialized diamond arm") {
-  tests::TestSemanticTypeContext context;
-  const auto boolType = context.internPrimitive(type::semantic::PrimitiveKind::Bool);
-  const auto intType = context.internPrimitive(type::semantic::PrimitiveKind::I32);
-  // The else arm reaches its join predecessor uninitialized (the entry does
-  // not initialize the target), so an Overwrite there must fail the lattice.
-  auto function =
-      makeInitializationDiamond(boolType, intType, MirInitializationKind::Overwrite, true);
-  ZC_EXPECT(!validateStructuralWellFormedness(function));
+ZC_TEST("Built MIR structural verifier rejects a dangling task join successor") {
+  const auto type = tests::testSemanticType();
+  auto function = makeMinimalValidFunction(type);
+  function.locals.add(
+      MirLocalDeclaration{local(1), MirLocalKind::Parameter, type, sourceScope(1), sourceSpan()});
+  function.blocks[0].terminator =
+      MirTerminator::taskJoin(MirOperand::move(barePlace(local(1), type)),
+                              barePlace(local(1), type), blockId(2), sourceSpan());
+  ZC_EXPECT(!verifyMirStructure(function));
+}
+
+ZC_TEST("Built MIR structural verifier rejects an out-of-range local") {
+  const auto type = tests::testSemanticType();
+  auto function = makeMinimalValidFunction(type);
+  function.blocks[0].terminator =
+      MirTerminator::returnValue(MirOperand::move(barePlace(local(1), type)), sourceSpan());
+  ZC_EXPECT(!verifyMirStructure(function));
 }
 
 ZC_TEST("Built MIR structural verifier accepts an error-preserving missing diamond arm") {
   tests::TestSemanticTypeContext context;
   const auto boolType = context.internPrimitive(type::semantic::PrimitiveKind::Bool);
   const auto intType = context.internPrimitive(type::semantic::PrimitiveKind::I32);
-  // The empty else arm leaves the join uninitialized; the lattice disciplines
-  // only write kinds and does not reject the join read, so the ownership rail
-  // (not the structural verifier) owns the ZOM4093.
+  // The empty else arm leaves the join uninitialized. The ownership analysis
+  // owns the ZOM4093 diagnostic for the join read.
   auto function =
       makeInitializationDiamond(boolType, intType, MirInitializationKind::Initialize, false);
-  ZC_EXPECT(validateStructuralWellFormedness(function));
+  ZC_EXPECT(verifyMirStructure(function));
 }
 
 }  // namespace zomlang::compiler::mir

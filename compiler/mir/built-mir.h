@@ -27,32 +27,21 @@ class Finalizer;
 class DropElaborator;
 namespace facts {
 class FlowBuilder;
-class FlowVerifier;
 class InitializationBuilder;
 class InitializationSourceVerifier;
-class InitializationVerifier;
 class BorrowSourceVerifier;
 class LoanBuilder;
-class LoanVerifier;
 class MovePathBuilder;
-class MovePathVerifier;
 class InputVerifier;
 class ResourceBuilder;
-class ResourceVerifier;
+class LinearSourceVerifier;
 class ReborrowRegionBuilder;
-class ReborrowRegionVerifier;
 class ReborrowStateBuilder;
-class ReborrowStateVerifier;
 class ReferenceDefinitionBuilder;
-class ReferenceDefinitionVerifier;
 class RegionMembershipBuilder;
-class RegionMembershipVerifier;
 class EscapeBuilder;
-class EscapeVerifier;
 class CaptureBuilder;
-class CaptureVerifier;
 class RegionOutlivesBuilder;
-class RegionOutlivesVerifier;
 }  // namespace facts
 }  // namespace zomlang::compiler::ownership
 
@@ -817,25 +806,10 @@ constexpr bool isOwnershipAnalyzedFunction(const MirFunction& function) noexcept
 /// ordering, StorageLive-before-use for non-parameter locals, rvalue and
 /// terminator operand liveness, return type agreement, assignment type
 /// agreement, and comparison/arithmetic operand type symmetry. This is the
-/// RFC 0048 structural verifier that replaces the per-shape
-/// valid*ReturnFunction validators.
-ZC_NODISCARD bool validateStructuralWellFormedness(const MirFunction& function);
-
-/// \brief Canonical encoder for one MirFunction body.
-///
-/// Shares the exact Built MIR function wire encoding between Built MIR
-/// construction and the RFC 0056 monomorphization instance-set artifact, so an
-/// independently re-encoded instance body compares byte-for-byte. Record bytes
-/// are required only when the body carries Instance call edges; verified
-/// instance bodies of the current slice contain Source edges alone.
-class MirFunctionCanonicalCodec final {
-public:
-  ZC_NODISCARD static zc::Maybe<zc::Array<uint8_t>> encode(
-      const MirFunction& function, identity::ModuleId module,
-      const checker::CheckerIdentityAuthority& identities,
-      const type::SemanticTypeStore& semanticTypes,
-      zc::Maybe<checker::checked::CheckedFactsRecordView> records = zc::none);
-};
+/// RFC 0048 structural verifier.
+ZC_NODISCARD bool verifyMirStructure(
+    const MirFunction& function,
+    zc::Maybe<const type::SemanticTypeStore&> semanticTypes = zc::none);
 
 /// \brief Domain-separated immutable revision of one complete MIR module.
 class MirRevisionId final {
@@ -877,20 +851,28 @@ public:
       zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctions);
 };
 
-/// \brief Untrusted mutable Built MIR product admitted only by the independent verifier.
+/// \brief Builder-owned MIR and lineage awaiting structural verification.
 class BuiltMirCandidate final {
 public:
-  BuiltMirCandidate(const hir::VerifiedHirModule& sourceHir, zc::Vector<MirFunction>&& functions,
-                    zc::Vector<zc::Array<uint8_t>>&& canonicalFunctions,
-                    MirRevisionId revision) noexcept;
   BuiltMirCandidate(BuiltMirCandidate&&) noexcept = default;
   BuiltMirCandidate& operator=(BuiltMirCandidate&&) noexcept = delete;
   ZC_DISALLOW_COPY(BuiltMirCandidate);
 
+  ZC_NODISCARD zc::ArrayPtr<const MirFunction> functions() const noexcept {
+    return builtFunctions.asPtr();
+  }
+
+private:
+  BuiltMirCandidate(const hir::VerifiedHirModule& sourceHir, zc::Vector<MirFunction>&& functions,
+                    MirRevisionId revision) noexcept;
+
   const hir::VerifiedHirModule& sourceHir;
-  zc::Vector<MirFunction> functions;
-  zc::Vector<zc::Array<uint8_t>> canonicalFunctions;
+  zc::Vector<MirFunction> builtFunctions;
   MirRevisionId revision;
+
+  friend class BuiltMirBuilder;
+  friend class BuiltMirVerifier;
+  friend struct BuiltMirTestAccess;
 };
 
 /// \brief Immutable target-independent Built MIR capability with exact frontend lineage.
@@ -915,7 +897,10 @@ public:
       const noexcept;
   ZC_NODISCARD const MirRevisionId& revision() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const MirFunction> functions() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctionRecords() const noexcept;
+  /// \brief Encodes a body for an explicit MIR dump.
+  ZC_NODISCARD zc::Maybe<zc::Array<uint8_t>> encodeFunctionRecord(
+      const MirFunction& function, const type::SemanticTypeStore& semanticTypes,
+      zc::Maybe<checker::checked::CheckedFactsRecordView> records = zc::none) const;
 
 private:
   ZC_NODISCARD ownership::AdmittedBoundModule retainAdmittedBoundModule() const;
@@ -938,30 +923,19 @@ private:
   friend class ownership::facts::InitializationSourceVerifier;
   friend class ownership::facts::BorrowSourceVerifier;
   friend class ownership::facts::FlowBuilder;
-  friend class ownership::facts::FlowVerifier;
   friend class ownership::facts::InitializationBuilder;
-  friend class ownership::facts::InitializationVerifier;
   friend class ownership::facts::LoanBuilder;
-  friend class ownership::facts::LoanVerifier;
   friend class ownership::facts::MovePathBuilder;
-  friend class ownership::facts::MovePathVerifier;
   friend class ownership::facts::InputVerifier;
   friend class ownership::facts::ResourceBuilder;
-  friend class ownership::facts::ResourceVerifier;
+  friend class ownership::facts::LinearSourceVerifier;
   friend class ownership::facts::ReborrowRegionBuilder;
-  friend class ownership::facts::ReborrowRegionVerifier;
   friend class ownership::facts::ReborrowStateBuilder;
-  friend class ownership::facts::ReborrowStateVerifier;
   friend class ownership::facts::ReferenceDefinitionBuilder;
-  friend class ownership::facts::ReferenceDefinitionVerifier;
   friend class ownership::facts::RegionMembershipBuilder;
-  friend class ownership::facts::RegionMembershipVerifier;
   friend class ownership::facts::EscapeBuilder;
-  friend class ownership::facts::EscapeVerifier;
   friend class ownership::facts::CaptureBuilder;
-  friend class ownership::facts::CaptureVerifier;
   friend class ownership::facts::RegionOutlivesBuilder;
-  friend class ownership::facts::RegionOutlivesVerifier;
   friend class ownership::DropElaborator;
   friend class ownership::Finalizer;
 };

@@ -29,7 +29,7 @@ struct LinearSourceAccepted final {};
 /// This result is deliberately separate from RFC 0010 feature-boundary results:
 /// ownership source rejections are inputs to RFC 0013 ownership analysis and
 /// are legal only at ownership proof validation. The result can be constructed
-/// only by `ResourceVerifier`; every other producer must go through
+/// only by `LinearSourceVerifier`; every other producer must go through
 /// the verifier's independent reconstruction.
 class LinearSourceVerificationResult final {
 public:
@@ -99,7 +99,7 @@ private:
             ir::IrInvariantRejectedIrOperation>
       value;
 
-  friend class ResourceVerifier;
+  friend class LinearSourceVerifier;
 };
 
 }  // namespace zomlang::compiler::ownership::facts

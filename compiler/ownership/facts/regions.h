@@ -30,28 +30,6 @@ struct ReborrowRegion final {
   zc::Vector<Point> members;
 };
 
-/// \brief Untrusted loan-region inventory awaiting reconstruction.
-class ReborrowRegionCandidate final {
-public:
-  ReborrowRegionCandidate(identity::SemanticContextBrand semanticContext,
-                          identity::ContextFingerprint&& contextFingerprint,
-                          identity::ModuleId module, mir::MirRevisionId builtRevision,
-                          EventOverlayRevision overlayRevision,
-                          driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision,
-                          zc::Vector<ReborrowRegion>&& regions) noexcept;
-  ReborrowRegionCandidate(ReborrowRegionCandidate&&) noexcept = default;
-  ReborrowRegionCandidate& operator=(ReborrowRegionCandidate&&) noexcept = delete;
-  ZC_DISALLOW_COPY(ReborrowRegionCandidate);
-
-  identity::SemanticContextBrand semanticContext;
-  identity::ContextFingerprint contextFingerprint;
-  identity::ModuleId module;
-  mir::MirRevisionId builtRevision;
-  EventOverlayRevision overlayRevision;
-  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
-  zc::Vector<ReborrowRegion> regions;
-};
-
 /// \brief Immutable bounded loan-region inventory for admitted reference origins.
 class VerifiedReborrowRegions final {
 public:
@@ -74,23 +52,14 @@ private:
   explicit VerifiedReborrowRegions(zc::Own<Impl>&& impl) noexcept;
   zc::Own<Impl> impl;
 
-  friend class ReborrowRegionVerifier;
+  friend class ReborrowRegionBuilder;
 };
 
 /// \brief Derives bounded loan membership for the admitted reference-origin shape.
 class ReborrowRegionBuilder final {
 public:
-  ZC_NODISCARD static ir::IrOperationResult<ReborrowRegionCandidate> build(
+  ZC_NODISCARD static ir::IrOperationResult<VerifiedReborrowRegions> build(
       const VerifiedFlow& flow, const VerifiedLoanFacts& loans,
-      const VerifiedReferenceDefinitions& references, const mir::VerifiedBuiltMir& builtMir,
-      const VerifiedOwnershipEventOverlay& overlay);
-};
-
-/// \brief Independently reconstructs bounded loan-region membership.
-class ReborrowRegionVerifier final {
-public:
-  ZC_NODISCARD static ir::IrOperationResult<VerifiedReborrowRegions> verify(
-      ReborrowRegionCandidate&& candidate, const VerifiedFlow& flow, const VerifiedLoanFacts& loans,
       const VerifiedReferenceDefinitions& references, const mir::VerifiedBuiltMir& builtMir,
       const VerifiedOwnershipEventOverlay& overlay);
 };

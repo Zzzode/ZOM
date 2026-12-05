@@ -172,26 +172,6 @@ private:
   friend class InitializationSourceVerifier;
 };
 
-/// \brief Untrusted initialization inventory awaiting independent reconstruction.
-class InitializationCandidate final {
-public:
-  InitializationCandidate(identity::SemanticContextBrand semanticContext,
-                          identity::ContextFingerprint&& contextFingerprint,
-                          identity::ModuleId module, mir::MirRevisionId builtRevision,
-                          EventOverlayRevision overlayRevision,
-                          zc::Vector<InitializationFunction>&& functions) noexcept;
-  InitializationCandidate(InitializationCandidate&&) noexcept = default;
-  InitializationCandidate& operator=(InitializationCandidate&&) noexcept = delete;
-  ZC_DISALLOW_COPY(InitializationCandidate);
-
-  identity::SemanticContextBrand semanticContext;
-  identity::ContextFingerprint contextFingerprint;
-  identity::ModuleId module;
-  mir::MirRevisionId builtRevision;
-  EventOverlayRevision overlayRevision;
-  zc::Vector<InitializationFunction> functions;
-};
-
 /// \brief Immutable initialization facts bound to Built MIR, event overlay, and move paths.
 class VerifiedInitializationFacts final {
 public:
@@ -212,7 +192,7 @@ private:
   explicit VerifiedInitializationFacts(zc::Own<Impl>&& impl) noexcept;
   zc::Own<Impl> impl;
 
-  friend class InitializationVerifier;
+  friend class InitializationBuilder;
 };
 
 /// \brief Independently validates source uses against verified initialization facts.
@@ -231,7 +211,7 @@ private:
 /// \brief Derives current-subset initialization facts from verified MIR inputs.
 class InitializationBuilder final {
 public:
-  ZC_NODISCARD static ir::IrOperationResult<InitializationCandidate> build(
+  ZC_NODISCARD static ir::IrOperationResult<VerifiedInitializationFacts> build(
       const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
       const VerifiedFlow& flow, const VerifiedMovePaths& movePaths);
 
@@ -243,15 +223,6 @@ public:
   /// entry. It runs the identical `deriveFunction` core as `build`.
   ZC_NODISCARD static zc::Maybe<InitializationFunction> deriveFunctionForTesting(
       const mir::MirFunction& function, const FlowFunction& flow, const MovePathFunction& paths);
-};
-
-/// \brief Independently validates and publishes initialization facts.
-class InitializationVerifier final {
-public:
-  ZC_NODISCARD static ir::IrOperationResult<VerifiedInitializationFacts> verify(
-      InitializationCandidate&& candidate, const mir::VerifiedBuiltMir& builtMir,
-      const VerifiedOwnershipEventOverlay& overlay, const VerifiedFlow& flow,
-      const VerifiedMovePaths& movePaths);
 };
 
 }  // namespace zomlang::compiler::ownership::facts

@@ -75,9 +75,9 @@ private:
 };
 
 template <typename Result>
-ir::IrOperationResult<Result> reject(const mir::VerifiedBuiltMir& builtMir,
-                                     const checker::CheckerIdentityAuthority& identities,
-                                     ir::IrFailureKind kind, uint32_t ordinal) {
+ir::IrOperationResult<Result> rejectInvariant(const mir::VerifiedBuiltMir& builtMir,
+                                              const checker::CheckerIdentityAuthority& identities,
+                                              ir::IrFailureKind kind, uint32_t ordinal) {
   identity::DefId definition;
   if (builtMir.functions().size() != 0) definition = builtMir.functions()[0].owner;
   AuthorityIdentityResolver resolver(identities);
@@ -176,7 +176,7 @@ bool inputsMatch(const VerifiedMovePaths& movePaths, const mir::VerifiedBuiltMir
          movePaths.contextFingerprint().digest() == builtMir.contextFingerprint().digest() &&
          movePaths.module() == builtMir.module() &&
          movePaths.builtRevision().digest() == builtMir.revision().digest() &&
-         movePaths.overlayRevision().digest() == overlay.revision().digest() &&
+         movePaths.overlayRevision() == overlay.revision() &&
          builtMir.semanticContext() == overlay.semanticContext() &&
          builtMir.contextFingerprint().digest() == overlay.contextFingerprint().digest() &&
          builtMir.module() == overlay.module() &&
@@ -778,223 +778,6 @@ zc::Maybe<zc::Vector<ResourceFunction>> derive(const VerifiedMovePaths& movePath
   return functions;
 }
 
-bool sameSubjects(const DropResourceSubject& left, const DropResourceSubject& right) {
-  return left.introduction == right.introduction && left.origin.owner == right.origin.owner &&
-         samePlace(left.origin.place, right.origin.place) && left.originType == right.originType;
-}
-
-bool sameFacts(const ResourceFact& left, const ResourceFact& right) {
-  return sameSubjects(left.subject, right.subject) && left.requirement == right.requirement &&
-         sameActions(left.dropAction, right.dropAction) &&
-         left.declarationOrdinal == right.declarationOrdinal;
-}
-
-bool sameTransfers(const DropTransfer& left, const DropTransfer& right) {
-  return left.from.owner == right.from.owner && samePlace(left.from.place, right.from.place) &&
-         left.to.owner == right.to.owner && samePlace(left.to.place, right.to.place) &&
-         left.event == right.event;
-}
-
-bool sameCastRoutes(const CastResourceRoute& left, const CastResourceRoute& right) {
-  return sameSubjects(left.subject, right.subject) && left.from.owner == right.from.owner &&
-         samePlace(left.from.place, right.from.place) && left.to.owner == right.to.owner &&
-         samePlace(left.to.place, right.to.place) && left.event == right.event;
-}
-
-bool samePlanComponents(const DropPlanComponent& left, const DropPlanComponent& right) {
-  return left.factOrdinal == right.factOrdinal && sameActions(left.action, right.action);
-}
-
-bool sameDropPlans(const DropPlan& left, const DropPlan& right) {
-  if (!sameSubjects(left.subject, right.subject) || left.mode != right.mode ||
-      left.components.size() != right.components.size()) {
-    return false;
-  }
-  for (size_t index = 0; index < left.components.size(); ++index) {
-    if (!samePlanComponents(left.components[index], right.components[index])) return false;
-  }
-  return true;
-}
-
-bool sameLinearTransfers(const LinearTransfer& left, const LinearTransfer& right) {
-  return sameMovePath(left.from, right.from) && sameMovePath(left.to, right.to) &&
-         left.event == right.event;
-}
-
-bool sameLinearConsumptions(const LinearConsumption& left, const LinearConsumption& right) {
-  return sameMovePath(left.place, right.place) && left.event == right.event &&
-         left.kind == right.kind;
-}
-
-bool sameLinearObligations(const LinearObligationFact& left, const LinearObligationFact& right) {
-  if (!sameLinearObligationKeys(left.key, right.key) || left.subject != right.subject ||
-      left.transfers.size() != right.transfers.size() ||
-      left.consumptions.size() != right.consumptions.size()) {
-    return false;
-  }
-  for (size_t index = 0; index < left.transfers.size(); ++index) {
-    if (!sameLinearTransfers(left.transfers[index], right.transfers[index])) return false;
-  }
-  for (size_t index = 0; index < left.consumptions.size(); ++index) {
-    if (!sameLinearConsumptions(left.consumptions[index], right.consumptions[index])) return false;
-  }
-  return true;
-}
-
-bool sameLinearCarrierTransitions(const LinearCarrierTransition& left,
-                                  const LinearCarrierTransition& right) {
-  return sameLinearCarrierKeys(left.predecessor, right.predecessor) &&
-         sameLinearTransfers(left.transfer, right.transfer);
-}
-
-bool sameLinearCarriers(const LinearCarrierFact& left, const LinearCarrierFact& right) {
-  if (!sameLinearCarrierKeys(left.key, right.key) ||
-      left.incoming.size() != right.incoming.size()) {
-    return false;
-  }
-  for (size_t index = 0; index < left.incoming.size(); ++index) {
-    if (!sameLinearCarrierTransitions(left.incoming[index], right.incoming[index])) return false;
-  }
-  return true;
-}
-
-bool sameLinearSccs(const LinearCarrierScc& left, const LinearCarrierScc& right) {
-  if (left.carriers.size() != right.carriers.size()) return false;
-  for (size_t index = 0; index < left.carriers.size(); ++index) {
-    if (!sameLinearCarrierKeys(left.carriers[index], right.carriers[index])) return false;
-  }
-  return true;
-}
-
-// --- Raw-provenance origin, carrier, and fact comparison ---
-
-bool sameReferenceInputOrigins(const ReferenceInputOrigin& left,
-                               const ReferenceInputOrigin& right) {
-  return left.entry == right.entry && left.activation == right.activation &&
-         left.detail == right.detail && sameMovePath(left.referent, right.referent);
-}
-
-bool sameRawProvenanceOrigins(const RawProvenanceOrigin& left, const RawProvenanceOrigin& right) {
-  if (left.is<RawReferenceOrigin>() != right.is<RawReferenceOrigin>() ||
-      left.is<RawInputOrigin>() != right.is<RawInputOrigin>() ||
-      left.is<RawStaticAddressOrigin>() != right.is<RawStaticAddressOrigin>()) {
-    return false;
-  }
-  if (left.is<RawReferenceOrigin>()) {
-    return sameReferenceInputOrigins(left.get<RawReferenceOrigin>().origin,
-                                     right.get<RawReferenceOrigin>().origin);
-  }
-  if (left.is<RawInputOrigin>()) {
-    return left.get<RawInputOrigin>() == right.get<RawInputOrigin>();
-  }
-  if (left.is<RawStaticAddressOrigin>()) {
-    return left.get<RawStaticAddressOrigin>() == right.get<RawStaticAddressOrigin>();
-  }
-  return left.get<RawUnsafeAddressOrigin>() == right.get<RawUnsafeAddressOrigin>();
-}
-
-bool sameRawProvenanceCarrierKeys(const RawProvenanceCarrierKey& left,
-                                  const RawProvenanceCarrierKey& right) {
-  return left.introduction == right.introduction &&
-         sameMovePath(left.destination, right.destination);
-}
-
-bool sameRawProvenanceFacts(const RawProvenanceFact& left, const RawProvenanceFact& right) {
-  if (!sameRawProvenanceCarrierKeys(left.key, right.key) ||
-      left.predecessors.size() != right.predecessors.size() ||
-      left.origins.size() != right.origins.size()) {
-    return false;
-  }
-  for (size_t index = 0; index < left.predecessors.size(); ++index) {
-    if (!sameRawProvenanceCarrierKeys(left.predecessors[index], right.predecessors[index])) {
-      return false;
-    }
-  }
-  for (size_t index = 0; index < left.origins.size(); ++index) {
-    if (!sameRawProvenanceOrigins(left.origins[index], right.origins[index])) return false;
-  }
-  return true;
-}
-
-bool sameFunctions(zc::ArrayPtr<const ResourceFunction> left,
-                   zc::ArrayPtr<const ResourceFunction> right) {
-  if (left.size() != right.size()) return false;
-  for (size_t functionIndex = 0; functionIndex < left.size(); ++functionIndex) {
-    if (left[functionIndex].owner != right[functionIndex].owner ||
-        left[functionIndex].facts.size() != right[functionIndex].facts.size() ||
-        left[functionIndex].transfers.size() != right[functionIndex].transfers.size() ||
-        left[functionIndex].castRoutes.size() != right[functionIndex].castRoutes.size() ||
-        left[functionIndex].dropPlans.size() != right[functionIndex].dropPlans.size() ||
-        left[functionIndex].linearObligations.size() !=
-            right[functionIndex].linearObligations.size() ||
-        left[functionIndex].linearCarriers.size() != right[functionIndex].linearCarriers.size() ||
-        left[functionIndex].linearSccs.size() != right[functionIndex].linearSccs.size() ||
-        left[functionIndex].rawOriginUniverse.size() !=
-            right[functionIndex].rawOriginUniverse.size() ||
-        left[functionIndex].rawProvenance.size() != right[functionIndex].rawProvenance.size()) {
-      return false;
-    }
-    for (size_t factIndex = 0; factIndex < left[functionIndex].facts.size(); ++factIndex) {
-      if (!sameFacts(left[functionIndex].facts[factIndex], right[functionIndex].facts[factIndex])) {
-        return false;
-      }
-    }
-    for (size_t transferIndex = 0; transferIndex < left[functionIndex].transfers.size();
-         ++transferIndex) {
-      if (!sameTransfers(left[functionIndex].transfers[transferIndex],
-                         right[functionIndex].transfers[transferIndex])) {
-        return false;
-      }
-    }
-    for (size_t routeIndex = 0; routeIndex < left[functionIndex].castRoutes.size(); ++routeIndex) {
-      if (!sameCastRoutes(left[functionIndex].castRoutes[routeIndex],
-                          right[functionIndex].castRoutes[routeIndex])) {
-        return false;
-      }
-    }
-    for (size_t planIndex = 0; planIndex < left[functionIndex].dropPlans.size(); ++planIndex) {
-      if (!sameDropPlans(left[functionIndex].dropPlans[planIndex],
-                         right[functionIndex].dropPlans[planIndex])) {
-        return false;
-      }
-    }
-    for (size_t obligationIndex = 0; obligationIndex < left[functionIndex].linearObligations.size();
-         ++obligationIndex) {
-      if (!sameLinearObligations(left[functionIndex].linearObligations[obligationIndex],
-                                 right[functionIndex].linearObligations[obligationIndex])) {
-        return false;
-      }
-    }
-    for (size_t carrierIndex = 0; carrierIndex < left[functionIndex].linearCarriers.size();
-         ++carrierIndex) {
-      if (!sameLinearCarriers(left[functionIndex].linearCarriers[carrierIndex],
-                              right[functionIndex].linearCarriers[carrierIndex])) {
-        return false;
-      }
-    }
-    for (size_t sccIndex = 0; sccIndex < left[functionIndex].linearSccs.size(); ++sccIndex) {
-      if (!sameLinearSccs(left[functionIndex].linearSccs[sccIndex],
-                          right[functionIndex].linearSccs[sccIndex])) {
-        return false;
-      }
-    }
-    for (size_t originIndex = 0; originIndex < left[functionIndex].rawOriginUniverse.size();
-         ++originIndex) {
-      if (!sameRawProvenanceOrigins(left[functionIndex].rawOriginUniverse[originIndex],
-                                    right[functionIndex].rawOriginUniverse[originIndex])) {
-        return false;
-      }
-    }
-    for (size_t rawIndex = 0; rawIndex < left[functionIndex].rawProvenance.size(); ++rawIndex) {
-      if (!sameRawProvenanceFacts(left[functionIndex].rawProvenance[rawIndex],
-                                  right[functionIndex].rawProvenance[rawIndex])) {
-        return false;
-      }
-    }
-  }
-  return true;
-}
-
 zc::Maybe<const FunctionEventOverlay&> overlayFor(const VerifiedOwnershipEventOverlay& overlay,
                                                   identity::DefId owner) {
   for (const auto& function : overlay.functions()) {
@@ -1092,21 +875,13 @@ zc::Maybe<zc::Vector<SourceFailure>> linearSourceFailures(
 
 }  // namespace
 
-ResourceCandidate::ResourceCandidate(identity::SemanticContextBrand semanticContext,
-                                     identity::ContextFingerprint&& contextFingerprint,
-                                     identity::ModuleId module, mir::MirRevisionId builtRevision,
-                                     EventOverlayRevision overlayRevision,
-                                     zc::Vector<ResourceFunction>&& functions) noexcept
-    : semanticContext(semanticContext),
-      contextFingerprint(zc::mv(contextFingerprint)),
-      module(module),
-      builtRevision(builtRevision),
-      overlayRevision(overlayRevision),
-      functions(zc::mv(functions)) {}
-
 struct VerifiedOwnershipResourceFacts::Impl final {
-  explicit Impl(ResourceCandidate&& candidate) noexcept : candidate(zc::mv(candidate)) {}
-  ResourceCandidate candidate;
+  identity::SemanticContextBrand semanticContext;
+  identity::ContextFingerprint contextFingerprint;
+  identity::ModuleId module;
+  mir::MirRevisionId builtRevision;
+  EventOverlayRevision overlayRevision;
+  zc::Vector<ResourceFunction> functions;
 };
 
 VerifiedOwnershipResourceFacts::VerifiedOwnershipResourceFacts(zc::Own<Impl>&& impl) noexcept
@@ -1117,96 +892,69 @@ VerifiedOwnershipResourceFacts::VerifiedOwnershipResourceFacts(
 VerifiedOwnershipResourceFacts& VerifiedOwnershipResourceFacts::operator=(
     VerifiedOwnershipResourceFacts&&) noexcept = default;
 identity::SemanticContextBrand VerifiedOwnershipResourceFacts::semanticContext() const noexcept {
-  return impl->candidate.semanticContext;
+  return impl->semanticContext;
 }
 const identity::ContextFingerprint& VerifiedOwnershipResourceFacts::contextFingerprint()
     const noexcept {
-  return impl->candidate.contextFingerprint;
+  return impl->contextFingerprint;
 }
-identity::ModuleId VerifiedOwnershipResourceFacts::module() const noexcept {
-  return impl->candidate.module;
-}
+identity::ModuleId VerifiedOwnershipResourceFacts::module() const noexcept { return impl->module; }
 const mir::MirRevisionId& VerifiedOwnershipResourceFacts::builtRevision() const noexcept {
-  return impl->candidate.builtRevision;
+  return impl->builtRevision;
 }
 const EventOverlayRevision& VerifiedOwnershipResourceFacts::overlayRevision() const noexcept {
-  return impl->candidate.overlayRevision;
+  return impl->overlayRevision;
 }
 zc::ArrayPtr<const ResourceFunction> VerifiedOwnershipResourceFacts::functions() const noexcept {
-  return impl->candidate.functions.asPtr();
+  return impl->functions.asPtr();
 }
 
-ir::IrOperationResult<ResourceCandidate> ResourceBuilder::build(
+ir::IrOperationResult<VerifiedOwnershipResourceFacts> ResourceBuilder::build(
     const VerifiedMovePaths& movePaths, const mir::VerifiedBuiltMir& builtMir,
     const VerifiedOwnershipEventOverlay& overlay) {
   const auto identities = builtMir.retainIdentityAuthority();
   if (!inputsMatch(movePaths, builtMir, overlay)) {
-    return reject<ResourceCandidate>(builtMir, identities, ir::IrFailureKind::InputRevisionMismatch,
-                                     0);
+    return rejectInvariant<VerifiedOwnershipResourceFacts>(
+        builtMir, identities, ir::IrFailureKind::InputRevisionMismatch, 0);
   }
   if (!allFunctionsAdmitted(builtMir)) {
-    return reject<ResourceCandidate>(builtMir, identities, ir::IrFailureKind::InvalidControlFlow,
-                                     2);
+    return rejectInvariant<VerifiedOwnershipResourceFacts>(
+        builtMir, identities, ir::IrFailureKind::InvalidControlFlow, 2);
   }
   auto functions = derive(movePaths, builtMir, overlay);
   if (functions == zc::none) {
-    return reject<ResourceCandidate>(builtMir, identities, ir::IrFailureKind::InvalidOwnershipProof,
-                                     1);
+    return rejectInvariant<VerifiedOwnershipResourceFacts>(
+        builtMir, identities, ir::IrFailureKind::InvalidOwnershipProof, 1);
   }
   ZC_IF_SOME(value, functions) {
-    return ir::IrOperationResult<ResourceCandidate>::verified(ResourceCandidate(
-        builtMir.semanticContext(), builtMir.contextFingerprint().clone(), builtMir.module(),
-        builtMir.revision(), overlay.revision(), zc::mv(value)));
+    return ir::IrOperationResult<VerifiedOwnershipResourceFacts>::verified(
+        VerifiedOwnershipResourceFacts(
+            zc::heap<VerifiedOwnershipResourceFacts::Impl>(VerifiedOwnershipResourceFacts::Impl{
+                builtMir.semanticContext(), builtMir.contextFingerprint().clone(),
+                builtMir.module(), builtMir.revision(), overlay.revision(), zc::mv(value)})));
   }
   ZC_UNREACHABLE
 }
 
-ir::IrOperationResult<VerifiedOwnershipResourceFacts> ResourceVerifier::verify(
-    ResourceCandidate&& candidate, const VerifiedMovePaths& movePaths,
-    const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay) {
-  const auto identities = builtMir.retainIdentityAuthority();
-  if (candidate.semanticContext != builtMir.semanticContext() ||
-      candidate.contextFingerprint.digest() != builtMir.contextFingerprint().digest() ||
-      candidate.module != builtMir.module() ||
-      candidate.builtRevision.digest() != builtMir.revision().digest() ||
-      candidate.overlayRevision.digest() != overlay.revision().digest() ||
-      !inputsMatch(movePaths, builtMir, overlay)) {
-    return reject<VerifiedOwnershipResourceFacts>(builtMir, identities,
-                                                  ir::IrFailureKind::InputRevisionMismatch, 0);
-  }
-  if (!allFunctionsAdmitted(builtMir)) {
-    return reject<VerifiedOwnershipResourceFacts>(builtMir, identities,
-                                                  ir::IrFailureKind::InvalidControlFlow, 2);
-  }
-  auto expected = derive(movePaths, builtMir, overlay);
-  if (expected == zc::none || !sameFunctions(candidate.functions, ZC_ASSERT_NONNULL(expected))) {
-    return reject<VerifiedOwnershipResourceFacts>(builtMir, identities,
-                                                  ir::IrFailureKind::InvalidOwnershipProof, 1);
-  }
-  return ir::IrOperationResult<VerifiedOwnershipResourceFacts>::verified(
-      VerifiedOwnershipResourceFacts(
-          zc::heap<VerifiedOwnershipResourceFacts::Impl>(zc::mv(candidate))));
-}
-
-LinearSourceVerificationResult ResourceVerifier::verifyLinearSource(
+LinearSourceVerificationResult LinearSourceVerifier::verify(
     const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
     const VerifiedOwnershipResourceFacts& resources) {
   if (resources.semanticContext() != builtMir.semanticContext() ||
       resources.contextFingerprint().digest() != builtMir.contextFingerprint().digest() ||
       resources.module() != builtMir.module() ||
       resources.builtRevision().digest() != builtMir.revision().digest() ||
-      resources.overlayRevision().digest() != overlay.revision().digest() ||
+      resources.overlayRevision() != overlay.revision() ||
       overlay.semanticContext() != builtMir.semanticContext() ||
       overlay.contextFingerprint().digest() != builtMir.contextFingerprint().digest() ||
       overlay.module() != builtMir.module() ||
       overlay.builtRevision().digest() != builtMir.revision().digest()) {
     const auto identities = builtMir.retainIdentityAuthority();
-    return rejectLinearSource(builtMir, identities, ir::IrFailureKind::InputRevisionMismatch, 0);
+    return reject(builtMir, identities, ir::IrFailureKind::InputRevisionMismatch, 0);
   }
   auto failures = linearSourceFailures(builtMir, overlay, resources);
   if (failures == zc::none) {
     const auto identities = builtMir.retainIdentityAuthority();
-    return rejectLinearSource(builtMir, identities, ir::IrFailureKind::InvalidOwnershipProof, 0);
+    return reject(builtMir, identities, ir::IrFailureKind::InvalidOwnershipProof, 0);
   }
   ZC_IF_SOME(values, failures) {
     auto suppressed = SourceSuppression::suppress(zc::mv(values));
@@ -1220,10 +968,10 @@ LinearSourceVerificationResult ResourceVerifier::verifyLinearSource(
   return LinearSourceVerificationResult::verified(LinearSourceAccepted{});
 }
 
-LinearSourceVerificationResult ResourceVerifier::rejectLinearSource(
+LinearSourceVerificationResult LinearSourceVerifier::reject(
     const mir::VerifiedBuiltMir& builtMir, const checker::CheckerIdentityAuthority& identities,
     ir::IrFailureKind kind, uint32_t ordinal) {
-  auto rejected = reject<LinearSourceAccepted>(builtMir, identities, kind, ordinal);
+  auto rejected = rejectInvariant<LinearSourceAccepted>(builtMir, identities, kind, ordinal);
   if (rejected.isIdentityInvariantRejected()) {
     return LinearSourceVerificationResult::identityInvariantRejected(
         zc::mv(rejected).takeIdentityFailures());

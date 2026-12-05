@@ -125,65 +125,32 @@ bool inputsMatch(const VerifiedFlow& flow, const VerifiedLoanFacts& loans,
          flow.contextFingerprint().digest() == builtMir.contextFingerprint().digest() &&
          flow.module() == builtMir.module() &&
          flow.builtRevision().digest() == builtMir.revision().digest() &&
-         flow.overlayRevision().digest() == overlay.revision().digest() &&
+         flow.overlayRevision() == overlay.revision() &&
          loans.semanticContext() == builtMir.semanticContext() &&
          loans.contextFingerprint().digest() == builtMir.contextFingerprint().digest() &&
          loans.module() == builtMir.module() &&
          loans.builtRevision().digest() == builtMir.revision().digest() &&
-         loans.overlayRevision().digest() == overlay.revision().digest() &&
+         loans.overlayRevision() == overlay.revision() &&
          references.semanticContext() == builtMir.semanticContext() &&
          references.contextFingerprint().digest() == builtMir.contextFingerprint().digest() &&
          references.module() == builtMir.module() &&
          references.builtRevision().digest() == builtMir.revision().digest() &&
-         references.overlayRevision().digest() == overlay.revision().digest() &&
+         references.overlayRevision() == overlay.revision() &&
          resources.semanticContext() == builtMir.semanticContext() &&
          resources.contextFingerprint().digest() == builtMir.contextFingerprint().digest() &&
          resources.module() == builtMir.module() &&
          resources.builtRevision().digest() == builtMir.revision().digest() &&
-         resources.overlayRevision().digest() == overlay.revision().digest() &&
+         resources.overlayRevision() == overlay.revision() &&
          captures.semanticContext() == builtMir.semanticContext() &&
          captures.contextFingerprint().digest() == builtMir.contextFingerprint().digest() &&
          captures.module() == builtMir.module() &&
          captures.builtRevision().digest() == builtMir.revision().digest() &&
-         captures.overlayRevision().digest() == overlay.revision().digest() &&
+         captures.overlayRevision() == overlay.revision() &&
          memberships.semanticContext() == builtMir.semanticContext() &&
          memberships.contextFingerprint().digest() == builtMir.contextFingerprint().digest() &&
          memberships.module() == builtMir.module() &&
          memberships.builtRevision().digest() == builtMir.revision().digest() &&
-         memberships.overlayRevision().digest() == overlay.revision().digest();
-}
-
-bool sameProjection(const mir::MirProjection& left, const mir::MirProjection& right) {
-  if (left.kind() != right.kind() || left.inputType() != right.inputType() ||
-      left.resultType() != right.resultType()) {
-    return false;
-  }
-  switch (left.kind()) {
-    case mir::MirProjectionKind::Field:
-      return left.fieldValue().field == right.fieldValue().field;
-    case mir::MirProjectionKind::Index:
-      return left.indexValue().index == right.indexValue().index;
-    case mir::MirProjectionKind::Dereference:
-      return true;
-    case mir::MirProjectionKind::Downcast:
-      return left.downcastValue().variant == right.downcastValue().variant;
-    case mir::MirProjectionKind::Subslice:
-      return left.subsliceValue().first == right.subsliceValue().first &&
-             left.subsliceValue().pastLast == right.subsliceValue().pastLast;
-  }
-  return false;
-}
-
-bool samePlace(const mir::MirPlace& left, const mir::MirPlace& right) {
-  if (left.local() != right.local() || left.rootType() != right.rootType() ||
-      left.resultType() != right.resultType() ||
-      left.projections().size() != right.projections().size()) {
-    return false;
-  }
-  for (size_t index = 0; index < left.projections().size(); ++index) {
-    if (!sameProjection(left.projections()[index], right.projections()[index])) return false;
-  }
-  return true;
+         memberships.overlayRevision() == overlay.revision();
 }
 
 /// \brief Orders two move paths by owner then place for equality checks.
@@ -404,46 +371,6 @@ zc::Maybe<zc::Vector<EscapeFact>> derive(const VerifiedReferenceDefinitions& ref
   return escapes;
 }
 
-bool sameOrigins(zc::ArrayPtr<const EscapeOriginCause> left,
-                 zc::ArrayPtr<const EscapeOriginCause> right) {
-  if (left.size() != right.size()) return false;
-  for (size_t index = 0; index < left.size(); ++index) {
-    if (left[index].origin != right[index].origin || left[index].route != right[index].route) {
-      return false;
-    }
-  }
-  return true;
-}
-
-bool sameRawCarriers(zc::ArrayPtr<const RawProvenanceCarrierKey> left,
-                     zc::ArrayPtr<const RawProvenanceCarrierKey> right) {
-  if (left.size() != right.size()) return false;
-  for (size_t index = 0; index < left.size(); ++index) {
-    if (left[index].introduction != right[index].introduction ||
-        left[index].destination.owner != right[index].destination.owner ||
-        !samePlace(left[index].destination.place, right[index].destination.place)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-bool sameEscapes(zc::ArrayPtr<const EscapeFact> left, zc::ArrayPtr<const EscapeFact> right) {
-  if (left.size() != right.size()) return false;
-  for (size_t index = 0; index < left.size(); ++index) {
-    if (left[index].key != right[index].key ||
-        left[index].source.owner != right[index].source.owner ||
-        !samePlace(left[index].source.place, right[index].source.place) ||
-        left[index].kind != right[index].kind ||
-        !sameOrigins(left[index].origins.asPtr(), right[index].origins.asPtr()) ||
-        !sameRawCarriers(left[index].rawCarriers.asPtr(), right[index].rawCarriers.asPtr()) ||
-        left[index].proof != right[index].proof) {
-      return false;
-    }
-  }
-  return true;
-}
-
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -482,28 +409,18 @@ bool addressOnlyEscapeProofAdmissible(
 // EscapeCandidate
 // ---------------------------------------------------------------------------
 
-EscapeCandidate::EscapeCandidate(
-    identity::SemanticContextBrand semanticContext,
-    identity::ContextFingerprint&& contextFingerprint, identity::ModuleId module,
-    mir::MirRevisionId builtRevision, EventOverlayRevision overlayRevision,
-    driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision,
-    zc::Vector<EscapeFact>&& escapes) noexcept
-    : semanticContext(semanticContext),
-      contextFingerprint(zc::mv(contextFingerprint)),
-      module(module),
-      builtRevision(builtRevision),
-      overlayRevision(overlayRevision),
-      borrowEvidenceRevision(borrowEvidenceRevision),
-      escapes(zc::mv(escapes)) {}
-
 // ---------------------------------------------------------------------------
 // VerifiedEscapeFacts
 // ---------------------------------------------------------------------------
 
 struct VerifiedEscapeFacts::Impl final {
-  explicit Impl(EscapeCandidate&& candidate) noexcept : candidate(zc::mv(candidate)) {}
-
-  EscapeCandidate candidate;
+  identity::SemanticContextBrand semanticContext;
+  identity::ContextFingerprint contextFingerprint;
+  identity::ModuleId module;
+  mir::MirRevisionId builtRevision;
+  EventOverlayRevision overlayRevision;
+  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
+  zc::Vector<EscapeFact> escapes;
 };
 
 VerifiedEscapeFacts::VerifiedEscapeFacts(zc::Own<Impl>&& impl) noexcept : impl(zc::mv(impl)) {}
@@ -512,100 +429,53 @@ VerifiedEscapeFacts& VerifiedEscapeFacts::operator=(VerifiedEscapeFacts&&) noexc
 VerifiedEscapeFacts::~VerifiedEscapeFacts() noexcept(false) = default;
 
 identity::SemanticContextBrand VerifiedEscapeFacts::semanticContext() const noexcept {
-  return impl->candidate.semanticContext;
+  return impl->semanticContext;
 }
 const identity::ContextFingerprint& VerifiedEscapeFacts::contextFingerprint() const noexcept {
-  return impl->candidate.contextFingerprint;
+  return impl->contextFingerprint;
 }
-identity::ModuleId VerifiedEscapeFacts::module() const noexcept { return impl->candidate.module; }
+identity::ModuleId VerifiedEscapeFacts::module() const noexcept { return impl->module; }
 const mir::MirRevisionId& VerifiedEscapeFacts::builtRevision() const noexcept {
-  return impl->candidate.builtRevision;
+  return impl->builtRevision;
 }
 const EventOverlayRevision& VerifiedEscapeFacts::overlayRevision() const noexcept {
-  return impl->candidate.overlayRevision;
+  return impl->overlayRevision;
 }
 const driver::borrow_evidence::BorrowEvidenceRevision& VerifiedEscapeFacts::borrowEvidenceRevision()
     const noexcept {
-  return impl->candidate.borrowEvidenceRevision;
+  return impl->borrowEvidenceRevision;
 }
 zc::ArrayPtr<const EscapeFact> VerifiedEscapeFacts::escapes() const noexcept {
-  return impl->candidate.escapes.asPtr();
+  return impl->escapes.asPtr();
 }
 
 // ---------------------------------------------------------------------------
 // EscapeBuilder
 // ---------------------------------------------------------------------------
 
-ir::IrOperationResult<EscapeCandidate> EscapeBuilder::build(
+ir::IrOperationResult<VerifiedEscapeFacts> EscapeBuilder::build(
     const VerifiedFlow& flow, const VerifiedLoanFacts& loans,
     const VerifiedReferenceDefinitions& references, const VerifiedOwnershipResourceFacts& resources,
     const VerifiedCaptureFacts& captures, const VerifiedRegionMemberships& memberships,
     const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay) {
   const auto identities = builtMir.retainIdentityAuthority();
   if (!inputsMatch(flow, loans, references, resources, captures, memberships, builtMir, overlay)) {
-    return reject<EscapeCandidate>(builtMir, identities, ir::IrFailureKind::InputRevisionMismatch,
-                                   0);
-  }
-  auto escapes = derive(references, captures, memberships.memberships(), builtMir, overlay);
-  if (escapes == zc::none) {
-    return reject<EscapeCandidate>(builtMir, identities, ir::IrFailureKind::InvalidOwnershipProof,
-                                   1);
-  }
-  ZC_IF_SOME(value, escapes) {
-    return ir::IrOperationResult<EscapeCandidate>::verified(EscapeCandidate(
-        builtMir.semanticContext(), builtMir.contextFingerprint().clone(), builtMir.module(),
-        builtMir.revision(), overlay.revision(), builtMir.borrowEvidenceRevision(), zc::mv(value)));
-  }
-  ZC_UNREACHABLE
-}
-
-// ---------------------------------------------------------------------------
-// EscapeVerifier
-// ---------------------------------------------------------------------------
-
-ir::IrOperationResult<VerifiedEscapeFacts> EscapeVerifier::verify(
-    EscapeCandidate&& candidate, const VerifiedFlow& flow, const VerifiedLoanFacts& loans,
-    const VerifiedReferenceDefinitions& references, const VerifiedOwnershipResourceFacts& resources,
-    const VerifiedCaptureFacts& captures, const VerifiedRegionMemberships& memberships,
-    const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay) {
-  const auto identities = builtMir.retainIdentityAuthority();
-  if (candidate.semanticContext != builtMir.semanticContext() ||
-      candidate.contextFingerprint.digest() != builtMir.contextFingerprint().digest() ||
-      candidate.module != builtMir.module() ||
-      candidate.builtRevision.digest() != builtMir.revision().digest() ||
-      candidate.overlayRevision.digest() != overlay.revision().digest() ||
-      candidate.borrowEvidenceRevision.digest() != builtMir.borrowEvidenceRevision().digest() ||
-      !inputsMatch(flow, loans, references, resources, captures, memberships, builtMir, overlay)) {
     return reject<VerifiedEscapeFacts>(builtMir, identities,
                                        ir::IrFailureKind::InputRevisionMismatch, 0);
   }
-  // Validate the RFC 0013 proof requirements for every candidate row. The
-  // admitted subset produces only DirectInput and Contained proofs, so the
-  // Static and AddressOnly gates below are infrastructure that rejects any
-  // candidate carrying an inadmissible proof before structural comparison.
-  for (const auto& fact : candidate.escapes) {
-    if (fact.proof.isStatic() &&
-        !staticEscapeProofAdmissible(fact.origins.asPtr(), memberships.memberships(), fact.key)) {
-      return reject<VerifiedEscapeFacts>(builtMir, identities,
-                                         ir::IrFailureKind::InvalidOwnershipProof, 2);
-    }
-    if (fact.proof.isAddressOnly() &&
-        !addressOnlyEscapeProofAdmissible(fact.origins.asPtr(), fact.rawCarriers.asPtr())) {
-      return reject<VerifiedEscapeFacts>(builtMir, identities,
-                                         ir::IrFailureKind::InvalidOwnershipProof, 2);
-    }
-  }
-  // Independently reconstruct the expected inventory and reject any missing,
-  // additional, wrong-kind, wrong-ordinal, missing-origin-route,
-  // incomplete-point-set, foreign-carrier, or proof-incompatible row.
-  auto expected = derive(references, captures, memberships.memberships(), builtMir, overlay);
-  if (expected == zc::none ||
-      !sameEscapes(candidate.escapes.asPtr(), ZC_ASSERT_NONNULL(expected).asPtr())) {
+  auto escapes = derive(references, captures, memberships.memberships(), builtMir, overlay);
+  if (escapes == zc::none) {
     return reject<VerifiedEscapeFacts>(builtMir, identities,
                                        ir::IrFailureKind::InvalidOwnershipProof, 1);
   }
-  return ir::IrOperationResult<VerifiedEscapeFacts>::verified(
-      VerifiedEscapeFacts(zc::heap<VerifiedEscapeFacts::Impl>(zc::mv(candidate))));
+  ZC_IF_SOME(value, escapes) {
+    return ir::IrOperationResult<VerifiedEscapeFacts>::verified(
+        VerifiedEscapeFacts(zc::heap<VerifiedEscapeFacts::Impl>(VerifiedEscapeFacts::Impl{
+            builtMir.semanticContext(), builtMir.contextFingerprint().clone(), builtMir.module(),
+            builtMir.revision(), overlay.revision(), builtMir.borrowEvidenceRevision(),
+            zc::mv(value)})));
+  }
+  ZC_UNREACHABLE
 }
 
 }  // namespace zomlang::compiler::ownership::facts

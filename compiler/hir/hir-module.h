@@ -31,6 +31,10 @@ class AdmittedBoundModule;
 
 namespace zomlang::compiler::hir {
 
+namespace test {
+struct HirCandidateTestAccess;
+}
+
 /// \brief Maximum number of declared parameters admitted for a non-capturing
 /// scalar closure. This mirrors the LIR scalar call ladder width
 /// (`lir::kMaxCallArguments`); a closure wider than this cannot be represented
@@ -179,6 +183,8 @@ struct HirLocalBinding final {
   identity::SemanticTypeId type;
   zc::Maybe<HirNodeId> initializer;
   identity::SourceSpan sourceSpan;
+  /// The source initializer span survives compile-time folding even when no
+  /// runtime initializer expression is emitted.
   zc::Maybe<identity::SourceSpan> initializerSpan;
   /// \brief Populated when the initializer carries a single DynErase coercion
   /// and the erased local is read by a direct-call argument. The MIR builder
@@ -430,8 +436,7 @@ struct HirReceiverCallExpression final {
 /// argument word is represented by the caller rather than a missing node). The
 /// result carries the nominal `Task<i64>` handle type; the i64 TCB address is
 /// the runtime/symbol-layer ABI and never appears as this node's type. The HIR
-/// verifier cross-checks this record against the frozen TaskSpawnFact rather
-/// than re-deriving the spawn whitelist.
+/// verifier checks the target identities and the enclosed argument reference.
 struct HirTaskSpawnExpression final {
   HirNodeId node;
   identity::DefId callee;
@@ -447,9 +452,8 @@ struct HirTaskSpawnExpression final {
 /// `callee` is the body-less intrinsic definition and `handle` names the
 /// lowered expression node that yields the consumed `Task<i64>` handle; the
 /// join-once obligation and non-Copy marker are already enforced upstream, so
-/// this node is the single Linear consumption without re-checking them. The
-/// result type is the unwrapped scalar i64. The HIR verifier cross-checks this
-/// record against the frozen TaskJoinFact rather than re-running dominance.
+/// this node is the single Linear consumption. The result type is the unwrapped
+/// scalar i64.
 struct HirTaskJoinExpression final {
   HirNodeId node;
   identity::DefId callee;
@@ -493,22 +497,13 @@ struct HirPrimitiveBinaryExpression final {
   identity::SourceSpan sourceSpan;
   /// True when this binary operation desugars a unary operation (`-x` -> `0 - x`,
   /// `+x` -> `x + 0`, `~x` -> `x ^ -1`, `!x` -> `x == false`). The synthetic
-  /// operand has no AST node and therefore no checker-produced node-type or
-  /// literal fact, so the HIR verifier subtracts one per unary desugar from its
-  /// nodeTypes and literals equations.
+  /// operand has no AST node or checker-produced source fact.
   bool isUnaryDesugar = false;
   /// True when this binary write desugars a prefix or postfix
-  /// increment/decrement (`++x` / `x++` -> `x = x + 1`). The
-  /// UnaryExpression or PostfixExpression node replaces the assignment plus
-  /// binary nodes (two node-type facts instead of five) and the synthetic
-  /// literal 1 has no checked literal fact, so the HIR verifier subtracts
-  /// three per increment write from nodeTypes and one from literals.
+  /// increment/decrement (`++x` / `x++` -> `x = x + 1`).
   bool isIncrementDesugar = false;
   /// True when this binary write desugars a compound assignment
-  /// (`x += 1` -> `x = x + 1`). The AssignmentExpr node carries the target
-  /// and value node-type facts (three instead of five) and the binary
-  /// operation has no checked call fact, so the HIR verifier subtracts two
-  /// per compound write from nodeTypes and one from calls.
+  /// (`x += 1` -> `x = x + 1`).
   bool isCompoundAssignmentDesugar = false;
 };
 
@@ -677,6 +672,7 @@ private:
 
   friend class HirBuilder;
   friend class HirVerifier;
+  friend struct test::HirCandidateTestAccess;
 };
 
 /// \brief NodeId-free immutable semantic HIR module capability.
@@ -773,8 +769,7 @@ public:
 class HirVerifier final {
 public:
   ZC_NODISCARD static ir::IrOperationResult<VerifiedHirModule> verify(
-      HirModuleCandidate&& candidate,
-      const checker::signature::IntrinsicRoleRegistry* intrinsicRoleRegistry = nullptr);
+      HirModuleCandidate&& candidate);
 };
 
 }  // namespace zomlang::compiler::hir

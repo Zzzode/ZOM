@@ -2509,7 +2509,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         // A raises clause on this return shape is well-formed source the
         // current lowering does not emit; drain the owning definition with the
         // capability code rather than an invariant.
-        if (callable.raises != zc::none) {
+        if (callable.raises != zc::none || (isMethod && callable.receiver != zc::none &&
+                                            ZC_ASSERT_NONNULL(callable.receiver).mode !=
+                                                checker::signature::ReceiverMode::Shared)) {
           return rejectHirCapability<HirModuleCandidate>(
               definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
               definition.source.clone());
@@ -4820,7 +4822,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                         signatures.roots[rootSlot].canonicalDefinition == definition.definition);
         // See the conditional-return arm: a raises clause here is a capability
         // boundary, not a broken fact.
-        if (callable.raises != zc::none) {
+        if (callable.raises != zc::none || (isMethod && callable.receiver != zc::none &&
+                                            ZC_ASSERT_NONNULL(callable.receiver).mode !=
+                                                checker::signature::ReceiverMode::Shared)) {
           return rejectHirCapability<HirModuleCandidate>(
               definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
               definition.source.clone());
@@ -5126,7 +5130,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                         signatures.roots[rootSlot].canonicalDefinition == definition.definition);
         // See the conditional-return arm: a raises clause here is a capability
         // boundary, not a broken fact.
-        if (callable.raises != zc::none) {
+        if (callable.raises != zc::none || (isMethod && callable.receiver != zc::none &&
+                                            ZC_ASSERT_NONNULL(callable.receiver).mode !=
+                                                checker::signature::ReceiverMode::Shared)) {
           return rejectHirCapability<HirModuleCandidate>(
               definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
               definition.source.clone());
@@ -16886,8 +16892,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
     const auto patternId = hirId(next++);
     const auto initializerId = hirId(next++);
     // Value declarations allocate three node ids outside HirFnCtx; push the
-    // source AST nodes so the side-table stays aligned with the shared ordinal
-    // counter and the per-node correspondence validator can anchor each node.
+    // source AST nodes so the index stays aligned with the ordinal counter.
     sourceNodes.add(value.declarationNode);
     sourceNodes.add(value.patternNode);
     sourceNodes.add(value.initializerNode);

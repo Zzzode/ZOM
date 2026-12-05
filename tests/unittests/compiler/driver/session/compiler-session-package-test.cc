@@ -28,6 +28,16 @@
 #include "zc/core/time.h"
 #include "zc/ztest/test.h"
 
+namespace zomlang::compiler::mir {
+
+struct BuiltMirTestAccess {
+  static zc::Vector<MirFunction>& functions(BuiltMirCandidate& candidate) {
+    return candidate.builtFunctions;
+  }
+};
+
+}  // namespace zomlang::compiler::mir
+
 namespace zomlang::compiler::driver {
 namespace {
 
@@ -1983,7 +1993,6 @@ ZC_TEST("CompilerSession publishes the complete canonical Checker rail for an em
   ZC_EXPECT(isUserBoundModule(identities, builtMir.module()));
   ZC_EXPECT(builtMir.module() == hirModule.module());
   ZC_EXPECT(builtMir.functions().size() == 0);
-  ZC_EXPECT(builtMir.canonicalFunctionRecords().size() == 0);
   ZC_EXPECT(builtMir.borrowEvidenceRevision().digest() ==
             hirModule.borrowEvidenceRevision().digest());
   ZC_IF_SOME(repository, session.getBorrowEvidenceRepository()) {
@@ -2555,55 +2564,6 @@ ZC_TEST("CompilerSession publishes scalar initializer definition and pattern fac
   ZC_EXPECT(function.blocks[0].statements[0].kind() == mir::MirStatementKind::StorageLive);
   ZC_EXPECT(function.blocks[0].statements[1].kind() == mir::MirStatementKind::Assign);
   ZC_EXPECT(function.blocks[0].terminator.kind() == mir::MirTerminatorKind::Return);
-  auto overlayInput =
-      session.getOwnershipEventOverlayInput(session.getVerifiedHirModules()[0].module());
-  ZC_REQUIRE(overlayInput != zc::none);
-  ZC_IF_SOME(input, overlayInput) {
-    const mir::BuiltMirInput mirInput{session.getVerifiedHirModules()[0], input.body, {}};
-    auto codecCandidate = mir::BuiltMirBuilder::build(mirInput);
-    ZC_REQUIRE(codecCandidate.isVerified());
-    auto corruptedCodec = zc::mv(codecCandidate).takeVerified();
-    ZC_REQUIRE(corruptedCodec.canonicalFunctions.size() == 1);
-    ZC_REQUIRE(corruptedCodec.canonicalFunctions[0].size() != 0);
-    corruptedCodec.canonicalFunctions[0][0] ^= 0x01;
-    auto codecRejected = mir::BuiltMirVerifier::verify(zc::mv(corruptedCodec), mirInput);
-    ZC_REQUIRE(codecRejected.isIrInvariantRejected());
-    ZC_REQUIRE(codecRejected.invariantFailures().facts().size() == 1);
-    ZC_EXPECT(codecRejected.invariantFailures().facts()[0].kind() ==
-              ir::IrFailureKind::CanonicalCodecMismatch);
-
-    auto structureCandidate = mir::BuiltMirBuilder::build(mirInput);
-    ZC_REQUIRE(structureCandidate.isVerified());
-    auto corruptedStructure = zc::mv(structureCandidate).takeVerified();
-    ZC_REQUIRE(corruptedStructure.functions.size() == 1);
-    ZC_REQUIRE(corruptedStructure.functions[0].locals.size() == 1);
-    corruptedStructure.functions[0].locals[0].id = mir::MirLocalId();
-    auto structureRejected = mir::BuiltMirVerifier::verify(zc::mv(corruptedStructure), mirInput);
-    ZC_REQUIRE(structureRejected.isIrInvariantRejected());
-    ZC_REQUIRE(structureRejected.invariantFailures().facts().size() == 1);
-    ZC_EXPECT(structureRejected.invariantFailures().facts()[0].kind() ==
-              ir::IrFailureKind::InvalidFact);
-
-    auto markerCandidate = mir::BuiltMirBuilder::build(mirInput);
-    ZC_REQUIRE(markerCandidate.isVerified());
-    auto corruptedMarker = zc::mv(markerCandidate).takeVerified();
-    auto& returnTerminator = corruptedMarker.functions[0].blocks[0].terminator;
-    ZC_REQUIRE(returnTerminator.returnValue().value != zc::none);
-    ZC_IF_SOME(value, returnTerminator.returnValue().value) {
-      returnTerminator = mir::MirTerminator::returnValue(
-          mir::MirOperand::move(value.place().clone()), returnTerminator.sourceSpan().clone());
-    }
-    auto markerRejected = mir::BuiltMirVerifier::verify(zc::mv(corruptedMarker), mirInput);
-    ZC_REQUIRE(markerRejected.isIrInvariantRejected());
-    ZC_REQUIRE(markerRejected.invariantFailures().facts().size() == 1);
-    // The verifier re-encodes every function and compares it byte-for-byte
-    // against the published canonical bytes, so the altered return operand
-    // surfaces as a canonical codec mismatch before any finer fact check.
-    ZC_EXPECT(markerRejected.invariantFailures().facts()[0].kind() ==
-              ir::IrFailureKind::CanonicalCodecMismatch);
-    ZC_EXPECT(session.getIrCapabilityFailureGroups().size() == 0);
-    ZC_EXPECT(session.getIrIdentityInvariantFailures().size() == 0);
-  }
   auto repository = session.getCheckedFactsRepository();
   ZC_REQUIRE(repository != zc::none);
   ZC_IF_SOME(value, repository) {
@@ -2647,42 +2607,36 @@ ZC_TEST("CompilerSession rejects goto and switch-int terminators in scalar initi
   ZC_IF_SOME(input, overlayInput) {
     const mir::BuiltMirInput mirInput{session.getVerifiedHirModules()[0], input.body, {}};
 
-    // Goto terminator: the target resolves to the only block, but the encoded
-    // terminator no longer matches the published canonical bytes, so the
-    // byte-for-byte codec round-trip rejects it as a codec mismatch.
     auto gotoCandidate = mir::BuiltMirBuilder::build(mirInput);
     ZC_REQUIRE(gotoCandidate.isVerified());
     auto corruptedGoto = zc::mv(gotoCandidate).takeVerified();
-    auto gotoSpan = corruptedGoto.functions[0].blocks[0].terminator.sourceSpan().clone();
-    corruptedGoto.functions[0].blocks[0].terminator =
-        mir::MirTerminator::gotoTarget(corruptedGoto.functions[0].blocks[0].id, zc::mv(gotoSpan));
+    auto& gotoBlock = mir::BuiltMirTestAccess::functions(corruptedGoto)[0].blocks[0];
+    gotoBlock.terminator =
+        mir::MirTerminator::gotoTarget(ZC_REQUIRE_NONNULL(mir::MirBlockId::fromOrdinal(2)),
+                                       gotoBlock.terminator.sourceSpan().clone());
     auto gotoRejected = mir::BuiltMirVerifier::verify(zc::mv(corruptedGoto), mirInput);
     ZC_REQUIRE(gotoRejected.isIrInvariantRejected());
     ZC_REQUIRE(gotoRejected.invariantFailures().facts().size() == 1);
-    ZC_EXPECT(gotoRejected.invariantFailures().facts()[0].kind() ==
-              ir::IrFailureKind::CanonicalCodecMismatch);
+    ZC_EXPECT(gotoRejected.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidFact);
 
-    // SwitchInt terminator: arm and default target the only block, but the
-    // encoded terminator no longer matches the published canonical bytes, so
-    // the codec round-trip rejects it as a codec mismatch.
     auto switchCandidate = mir::BuiltMirBuilder::build(mirInput);
     ZC_REQUIRE(switchCandidate.isVerified());
     auto corruptedSwitch = zc::mv(switchCandidate).takeVerified();
-    auto switchSpan = corruptedSwitch.functions[0].blocks[0].terminator.sourceSpan().clone();
-    auto discriminant =
-        mir::MirOperand::constant(corruptedSwitch.functions[0].resultType,
-                                  checker::checked::CanonicalConstValue::boolean(true));
+    auto& switchFunction = mir::BuiltMirTestAccess::functions(corruptedSwitch)[0];
+    auto& switchBlock = switchFunction.blocks[0];
+    auto discriminant = mir::MirOperand::constant(
+        switchFunction.resultType, checker::checked::CanonicalConstValue::boolean(true));
     zc::Vector<mir::MirSwitchIntArm> arms;
     arms.add(mir::MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true),
-                                  corruptedSwitch.functions[0].blocks[0].id});
-    corruptedSwitch.functions[0].blocks[0].terminator = mir::MirTerminator::switchInt(
-        zc::mv(discriminant), zc::mv(arms), corruptedSwitch.functions[0].blocks[0].id,
-        zc::mv(switchSpan));
+                                  ZC_REQUIRE_NONNULL(mir::MirBlockId::fromOrdinal(2))});
+    switchBlock.terminator =
+        mir::MirTerminator::switchInt(zc::mv(discriminant), zc::mv(arms), switchBlock.id,
+                                      switchBlock.terminator.sourceSpan().clone());
     auto switchRejected = mir::BuiltMirVerifier::verify(zc::mv(corruptedSwitch), mirInput);
     ZC_REQUIRE(switchRejected.isIrInvariantRejected());
     ZC_REQUIRE(switchRejected.invariantFailures().facts().size() == 1);
     ZC_EXPECT(switchRejected.invariantFailures().facts()[0].kind() ==
-              ir::IrFailureKind::CanonicalCodecMismatch);
+              ir::IrFailureKind::InvalidFact);
   }
 }
 
@@ -2819,11 +2773,13 @@ ZC_TEST("CompilerSession lowers a sequential local copy through HIR and Built MI
     auto candidate = mir::BuiltMirBuilder::build(mirInput);
     ZC_REQUIRE(candidate.isVerified());
     auto corrupted = zc::mv(candidate).takeVerified();
-    ZC_REQUIRE(corrupted.functions.size() == 1);
-    ZC_REQUIRE(corrupted.functions[0].blocks.size() == 1);
-    auto& statements = corrupted.functions[0].blocks[0].statements;
+    auto& functions = mir::BuiltMirTestAccess::functions(corrupted);
+    ZC_REQUIRE(functions.size() == 1);
+    ZC_REQUIRE(functions[0].blocks.size() == 1);
+    auto& statements = functions[0].blocks[0].statements;
     ZC_REQUIRE(statements.size() == 4);
-    statements[3] = statements[1].clone();
+    statements[2] = mir::MirStatement::storageLive(
+        ZC_REQUIRE_NONNULL(mir::MirLocalId::fromOrdinal(3)), statements[2].sourceSpan().clone());
     auto rejected = mir::BuiltMirVerifier::verify(zc::mv(corrupted), mirInput);
     ZC_REQUIRE(rejected.isIrInvariantRejected());
     ZC_REQUIRE(rejected.invariantFailures().facts().size() == 1);
@@ -3618,12 +3574,8 @@ ZC_TEST("CompilerSession publishes escape facts and region memberships for a par
   ZC_EXPECT(escapes[0].origins[0].origin.root.region.isInput());
 
   // Region memberships are derived from session-published verified inputs.
-  auto membershipCandidate = ownership::facts::RegionMembershipBuilder::build(
+  auto membershipsVerified = ownership::facts::RegionMembershipBuilder::build(
       facts.flow(), facts.loans(), checkedMir.builtMir(), checkedMir.eventOverlay());
-  ZC_REQUIRE(membershipCandidate.isVerified());
-  auto membershipsVerified = ownership::facts::RegionMembershipVerifier::verify(
-      zc::mv(membershipCandidate).takeVerified(), facts.flow(), facts.loans(),
-      checkedMir.builtMir(), checkedMir.eventOverlay());
   ZC_REQUIRE(membershipsVerified.isVerified());
   const auto memberships = membershipsVerified.verifiedValue().memberships();
   ZC_EXPECT(memberships.size() != 0);

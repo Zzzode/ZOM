@@ -9,8 +9,6 @@
 #include "compiler/driver/package/manifest-parser.h"
 #include "compiler/driver/package/source-record.h"
 #include "compiler/driver/session/compiler-session.h"
-#include "compiler/identity/canonical/canonical-encoder.h"
-#include "compiler/identity/crypto/sha256.h"
 #include "compiler/ir/target/target-registry.h"
 #include "compiler/mir/built-mir.h"
 #include "compiler/ownership/diagnostics/ownership-source-diagnostic-projector.h"
@@ -25,7 +23,6 @@
 #include "compiler/type/semantic-type-store.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
 #include "tests/unittests/compiler/ownership/ownership-facts-differential-oracle.h"
-#include "zc/core/encoding.h"
 #include "zc/core/time.h"
 #include "zc/ztest/test.h"
 
@@ -34,8 +31,6 @@ namespace {
 
 namespace driver = zomlang::compiler::driver;
 namespace package = driver::package;
-
-identity::Sha256Digest repeatedDigest(uint8_t byte);
 
 template <typename Scalar>
 Scalar scalar(zc::StringPtr text) {
@@ -374,93 +369,49 @@ ir::IrOperationResult<facts::VerifiedOwnershipInputs> verifyOwnershipInputs(
   const auto& builtMir = fixture.builtMir();
   const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
 
-  auto movePathCandidate = facts::MovePathBuilder::build(builtMir, overlay);
-  ZC_REQUIRE(movePathCandidate.isVerified());
-  auto movePaths =
-      facts::MovePathVerifier::verify(zc::mv(movePathCandidate).takeVerified(), builtMir, overlay);
+  auto movePaths = facts::MovePathBuilder::build(builtMir, overlay);
   ZC_REQUIRE(movePaths.isVerified());
 
-  auto flowCandidate = facts::FlowBuilder::build(builtMir, overlay);
-  ZC_REQUIRE(flowCandidate.isVerified());
-  auto flow = facts::FlowVerifier::verify(zc::mv(flowCandidate).takeVerified(), builtMir, overlay);
+  auto flow = facts::FlowBuilder::build(builtMir, overlay);
   ZC_REQUIRE(flow.isVerified());
 
-  auto initializationCandidate = facts::InitializationBuilder::build(
-      builtMir, overlay, flow.verifiedValue(), movePaths.verifiedValue());
-  ZC_REQUIRE(initializationCandidate.isVerified());
-  auto initialization = facts::InitializationVerifier::verify(
-      zc::mv(initializationCandidate).takeVerified(), builtMir, overlay, flow.verifiedValue(),
-      movePaths.verifiedValue());
+  auto initialization = facts::InitializationBuilder::build(builtMir, overlay, flow.verifiedValue(),
+                                                            movePaths.verifiedValue());
   ZC_REQUIRE(initialization.isVerified());
 
-  auto loanCandidate = facts::LoanBuilder::build(movePaths.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(loanCandidate.isVerified());
-  auto loans = facts::LoanVerifier::verify(zc::mv(loanCandidate).takeVerified(),
-                                           movePaths.verifiedValue(), builtMir, overlay);
+  auto loans = facts::LoanBuilder::build(movePaths.verifiedValue(), builtMir, overlay);
   ZC_REQUIRE(loans.isVerified());
 
-  auto referenceCandidate = facts::ReferenceDefinitionBuilder::build(
+  auto references = facts::ReferenceDefinitionBuilder::build(
       movePaths.verifiedValue(), loans.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(referenceCandidate.isVerified());
-  auto references = facts::ReferenceDefinitionVerifier::verify(
-      zc::mv(referenceCandidate).takeVerified(), movePaths.verifiedValue(), loans.verifiedValue(),
-      builtMir, overlay);
   ZC_REQUIRE(references.isVerified());
 
-  auto regionCandidate = facts::ReborrowRegionBuilder::build(
-      flow.verifiedValue(), loans.verifiedValue(), references.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(regionCandidate.isVerified());
-  auto regions = facts::ReborrowRegionVerifier::verify(
-      zc::mv(regionCandidate).takeVerified(), flow.verifiedValue(), loans.verifiedValue(),
-      references.verifiedValue(), builtMir, overlay);
+  auto regions = facts::ReborrowRegionBuilder::build(flow.verifiedValue(), loans.verifiedValue(),
+                                                     references.verifiedValue(), builtMir, overlay);
   ZC_REQUIRE(regions.isVerified());
 
-  auto stateCandidate = facts::ReborrowStateBuilder::build(
-      references.verifiedValue(), regions.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(stateCandidate.isVerified());
-  auto states = facts::ReborrowStateVerifier::verify(zc::mv(stateCandidate).takeVerified(),
-                                                     references.verifiedValue(),
-                                                     regions.verifiedValue(), builtMir, overlay);
+  auto states = facts::ReborrowStateBuilder::build(references.verifiedValue(),
+                                                   regions.verifiedValue(), builtMir, overlay);
   ZC_REQUIRE(states.isVerified());
 
-  auto resourceCandidate =
-      facts::ResourceBuilder::build(movePaths.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(resourceCandidate.isVerified());
-  auto resources = facts::ResourceVerifier::verify(zc::mv(resourceCandidate).takeVerified(),
-                                                   movePaths.verifiedValue(), builtMir, overlay);
+  auto resources = facts::ResourceBuilder::build(movePaths.verifiedValue(), builtMir, overlay);
   ZC_REQUIRE(resources.isVerified());
 
-  auto captureCandidate =
-      facts::CaptureBuilder::build(movePaths.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(captureCandidate.isVerified());
-  auto captures = facts::CaptureVerifier::verify(zc::mv(captureCandidate).takeVerified(),
-                                                 movePaths.verifiedValue(), builtMir, overlay);
+  auto captures = facts::CaptureBuilder::build(movePaths.verifiedValue(), builtMir, overlay);
   ZC_REQUIRE(captures.isVerified());
 
-  auto membershipCandidate = facts::RegionMembershipBuilder::build(
+  auto memberships = facts::RegionMembershipBuilder::build(
       flow.verifiedValue(), loans.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(membershipCandidate.isVerified());
-  auto memberships = facts::RegionMembershipVerifier::verify(
-      zc::mv(membershipCandidate).takeVerified(), flow.verifiedValue(), loans.verifiedValue(),
-      builtMir, overlay);
   ZC_REQUIRE(memberships.isVerified());
 
-  auto escapeCandidate = facts::EscapeBuilder::build(
-      flow.verifiedValue(), loans.verifiedValue(), references.verifiedValue(),
-      resources.verifiedValue(), captures.verifiedValue(), memberships.verifiedValue(), builtMir,
-      overlay);
-  ZC_REQUIRE(escapeCandidate.isVerified());
-  auto escapes = facts::EscapeVerifier::verify(
-      zc::mv(escapeCandidate).takeVerified(), flow.verifiedValue(), loans.verifiedValue(),
-      references.verifiedValue(), resources.verifiedValue(), captures.verifiedValue(),
-      memberships.verifiedValue(), builtMir, overlay);
+  auto escapes = facts::EscapeBuilder::build(flow.verifiedValue(), loans.verifiedValue(),
+                                             references.verifiedValue(), resources.verifiedValue(),
+                                             captures.verifiedValue(), memberships.verifiedValue(),
+                                             builtMir, overlay);
   ZC_REQUIRE(escapes.isVerified());
 
-  auto outlivesCandidate =
+  auto outlives =
       facts::RegionOutlivesBuilder::build(memberships.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(outlivesCandidate.isVerified());
-  auto outlives = facts::RegionOutlivesVerifier::verify(
-      zc::mv(outlivesCandidate).takeVerified(), memberships.verifiedValue(), builtMir, overlay);
   ZC_REQUIRE(outlives.isVerified());
 
   auto overlayInput = fixture.overlayInput();
@@ -470,8 +421,8 @@ ir::IrOperationResult<facts::VerifiedOwnershipInputs> verifyOwnershipInputs(
       zc::mv(references).takeVerified(), zc::mv(regions).takeVerified(),
       zc::mv(states).takeVerified(), zc::mv(resources).takeVerified(),
       zc::mv(escapes).takeVerified(), zc::mv(captures).takeVerified(),
-      zc::mv(outlives).takeVerified(), builtMir, overlay, lease, capability,
-      overlayInput.body.semanticTypes);
+      zc::mv(outlives).takeVerified(), memberships.verifiedValue(), builtMir, overlay, lease,
+      capability, overlayInput.body.semanticTypes);
 }
 
 /// Fact families rebuilt from a rejected-borrow fixture's staged Built MIR and
@@ -494,60 +445,32 @@ RejectedBorrowInventory buildRejectedBorrowInventory(const RejectedBorrowPipelin
   const auto& builtMir = fixture.builtMir();
   const auto& overlay = fixture.overlay();
 
-  auto movePathCandidate = facts::MovePathBuilder::build(builtMir, overlay);
-  ZC_REQUIRE(movePathCandidate.isVerified());
-  auto movePaths =
-      facts::MovePathVerifier::verify(zc::mv(movePathCandidate).takeVerified(), builtMir, overlay);
+  auto movePaths = facts::MovePathBuilder::build(builtMir, overlay);
   ZC_REQUIRE(movePaths.isVerified());
 
-  auto flowCandidate = facts::FlowBuilder::build(builtMir, overlay);
-  ZC_REQUIRE(flowCandidate.isVerified());
-  auto flow = facts::FlowVerifier::verify(zc::mv(flowCandidate).takeVerified(), builtMir, overlay);
+  auto flow = facts::FlowBuilder::build(builtMir, overlay);
   ZC_REQUIRE(flow.isVerified());
 
-  auto initializationCandidate = facts::InitializationBuilder::build(
-      builtMir, overlay, flow.verifiedValue(), movePaths.verifiedValue());
-  ZC_REQUIRE(initializationCandidate.isVerified());
-  auto initialization = facts::InitializationVerifier::verify(
-      zc::mv(initializationCandidate).takeVerified(), builtMir, overlay, flow.verifiedValue(),
-      movePaths.verifiedValue());
+  auto initialization = facts::InitializationBuilder::build(builtMir, overlay, flow.verifiedValue(),
+                                                            movePaths.verifiedValue());
   ZC_REQUIRE(initialization.isVerified());
 
-  auto loanCandidate = facts::LoanBuilder::build(movePaths.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(loanCandidate.isVerified());
-  auto loans = facts::LoanVerifier::verify(zc::mv(loanCandidate).takeVerified(),
-                                           movePaths.verifiedValue(), builtMir, overlay);
+  auto loans = facts::LoanBuilder::build(movePaths.verifiedValue(), builtMir, overlay);
   ZC_REQUIRE(loans.isVerified());
 
-  auto referenceCandidate = facts::ReferenceDefinitionBuilder::build(
+  auto references = facts::ReferenceDefinitionBuilder::build(
       movePaths.verifiedValue(), loans.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(referenceCandidate.isVerified());
-  auto references = facts::ReferenceDefinitionVerifier::verify(
-      zc::mv(referenceCandidate).takeVerified(), movePaths.verifiedValue(), loans.verifiedValue(),
-      builtMir, overlay);
   ZC_REQUIRE(references.isVerified());
 
-  auto regionCandidate = facts::ReborrowRegionBuilder::build(
-      flow.verifiedValue(), loans.verifiedValue(), references.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(regionCandidate.isVerified());
-  auto regions = facts::ReborrowRegionVerifier::verify(
-      zc::mv(regionCandidate).takeVerified(), flow.verifiedValue(), loans.verifiedValue(),
-      references.verifiedValue(), builtMir, overlay);
+  auto regions = facts::ReborrowRegionBuilder::build(flow.verifiedValue(), loans.verifiedValue(),
+                                                     references.verifiedValue(), builtMir, overlay);
   ZC_REQUIRE(regions.isVerified());
 
-  auto stateCandidate = facts::ReborrowStateBuilder::build(
-      references.verifiedValue(), regions.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(stateCandidate.isVerified());
-  auto states = facts::ReborrowStateVerifier::verify(zc::mv(stateCandidate).takeVerified(),
-                                                     references.verifiedValue(),
-                                                     regions.verifiedValue(), builtMir, overlay);
+  auto states = facts::ReborrowStateBuilder::build(references.verifiedValue(),
+                                                   regions.verifiedValue(), builtMir, overlay);
   ZC_REQUIRE(states.isVerified());
 
-  auto resourceCandidate =
-      facts::ResourceBuilder::build(movePaths.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(resourceCandidate.isVerified());
-  auto resources = facts::ResourceVerifier::verify(zc::mv(resourceCandidate).takeVerified(),
-                                                   movePaths.verifiedValue(), builtMir, overlay);
+  auto resources = facts::ResourceBuilder::build(movePaths.verifiedValue(), builtMir, overlay);
   ZC_REQUIRE(resources.isVerified());
 
   return RejectedBorrowInventory{
@@ -774,8 +697,7 @@ ZC_TEST("Ownership event overlay verifier rejects a tampered function slot count
   auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
   ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
   ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::CanonicalCodecMismatch);
+  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidFact);
 }
 
 ZC_TEST("Ownership event overlay verifier rejects a missing marker use") {
@@ -790,8 +712,7 @@ ZC_TEST("Ownership event overlay verifier rejects a missing marker use") {
 
   auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
   ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::CanonicalCodecMismatch);
+  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidFact);
 }
 
 ZC_TEST("Ownership event overlay verifier rejects a missing logical drop plan") {
@@ -806,8 +727,7 @@ ZC_TEST("Ownership event overlay verifier rejects a missing logical drop plan") 
 
   auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
   ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::CanonicalCodecMismatch);
+  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidFact);
 }
 
 ZC_TEST("Ownership event overlay verifier rejects a spurious scalar drop component") {
@@ -828,11 +748,10 @@ ZC_TEST("Ownership event overlay verifier rejects a spurious scalar drop compone
 
   auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
   ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::CanonicalCodecMismatch);
+  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidFact);
 }
 
-ZC_TEST("Ownership event overlay revision is deterministic across two builds") {
+ZC_TEST("Ownership event overlay revisions distinguish two publications") {
   OwnershipPipelineFixture first("let value = 0;"_zc);
   auto firstResult = buildOverlay(first);
   ZC_REQUIRE(firstResult.isVerified());
@@ -841,15 +760,14 @@ ZC_TEST("Ownership event overlay revision is deterministic across two builds") {
   ZC_REQUIRE(firstVerified.isVerified());
   auto firstOverlay = zc::mv(firstVerified).takeVerified();
 
-  OwnershipPipelineFixture second("let value = 0;"_zc);
-  auto secondResult = buildOverlay(second);
+  auto secondResult = buildOverlay(first);
   ZC_REQUIRE(secondResult.isVerified());
   auto secondCandidate = zc::mv(secondResult).takeVerified();
-  auto secondVerified = verifyOverlay(zc::mv(secondCandidate), second);
+  auto secondVerified = verifyOverlay(zc::mv(secondCandidate), first);
   ZC_REQUIRE(secondVerified.isVerified());
   auto secondOverlay = zc::mv(secondVerified).takeVerified();
 
-  ZC_EXPECT(firstOverlay.revision().digest() == secondOverlay.revision().digest());
+  ZC_EXPECT(firstOverlay.revision() != secondOverlay.revision());
 }
 
 ZC_TEST("Ownership event overlay verifier rejects a tampered slot role") {
@@ -869,8 +787,7 @@ ZC_TEST("Ownership event overlay verifier rejects a tampered slot role") {
   auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
   ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
   ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::CanonicalCodecMismatch);
+  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidFact);
 }
 
 ZC_TEST("Ownership event overlay verifier rejects a foreign event owner") {
@@ -904,7 +821,7 @@ ZC_TEST("Ownership event overlay verifier rejects a statement event at the termi
   ZC_EXPECT(!verifiedResult.isVerified());
 }
 
-ZC_TEST("Ownership event overlay verifier encodes and rejects mismatched control-flow points") {
+ZC_TEST("Ownership event overlay verifier rejects mismatched control-flow points") {
   OwnershipPipelineFixture fixture("let value = 0;"_zc);
   const auto& builtMir = fixture.builtMir();
   const auto block = builtMir.functions()[0].blocks[0].id;
@@ -999,361 +916,15 @@ ZC_TEST("Ownership event overlay verifier rejects a gapped causal ordinal") {
   auto candidate = zc::mv(candidateResult).takeVerified();
   ZC_REQUIRE(candidate.functions.size() == 1);
   ZC_REQUIRE(candidate.functions[0].slots.size() != 0);
-  candidate.functions[0].slots[0].key.operandOrdinal = 1;
+  auto& function = candidate.functions[0];
+  const auto index = function.slots.size() - 1;
+  const auto& point = function.slots[index].key.location.point;
+  ZC_REQUIRE(point.kind() == MirPointKind::BeforeTerminator);
+  ++function.slots[index].key.operandOrdinal;
+  function.sourceMap[index].key = function.slots[index].key;
 
   auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
   ZC_EXPECT(!verifiedResult.isVerified());
-}
-
-ZC_TEST("Move-path verifier rejects a tampered root path type chain") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
-  const auto& builtMir = fixture.builtMir();
-  const auto checkedMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(checkedMir.size() == 1);
-
-  auto candidateResult = facts::MovePathBuilder::build(builtMir, checkedMir[0].eventOverlay());
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].facts.size() == 1);
-  const auto local = candidate.functions[0].facts[0].key.place.local();
-  const auto rootType = candidate.functions[0].facts[0].key.place.rootType();
-  zc::Vector<mir::MirProjection> projections;
-  candidate.functions[0].facts[0].key.place =
-      mir::MirPlace(local, rootType, zc::mv(projections), identity::SemanticTypeId());
-
-  auto verifiedResult =
-      facts::MovePathVerifier::verify(zc::mv(candidate), builtMir, checkedMir[0].eventOverlay());
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
-ZC_TEST("Move-path verifier rejects a root path with a parent") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
-  const auto& builtMir = fixture.builtMir();
-  const auto checkedMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(checkedMir.size() == 1);
-
-  auto candidateResult = facts::MovePathBuilder::build(builtMir, checkedMir[0].eventOverlay());
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].facts.size() == 1);
-  const auto& root = candidate.functions[0].facts[0].key;
-  candidate.functions[0].facts[0].parent = facts::MovePathKey{root.owner, root.place.clone()};
-
-  auto verifiedResult =
-      facts::MovePathVerifier::verify(zc::mv(candidate), builtMir, checkedMir[0].eventOverlay());
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
-ZC_TEST("Move-path verifier rejects a self conflict pair") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
-  const auto& builtMir = fixture.builtMir();
-  const auto checkedMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(checkedMir.size() == 1);
-
-  auto candidateResult = facts::MovePathBuilder::build(builtMir, checkedMir[0].eventOverlay());
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].facts.size() == 1);
-  const auto& root = candidate.functions[0].facts[0].key;
-  candidate.functions[0].conflicts.add(
-      facts::MovePathPair{{root.owner, root.place.clone()}, {root.owner, root.place.clone()}});
-
-  auto verifiedResult =
-      facts::MovePathVerifier::verify(zc::mv(candidate), builtMir, checkedMir[0].eventOverlay());
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
-ZC_TEST("Move-path verifier rejects a reversed aggregate path order") {
-  OwnershipPipelineFixture fixture(
-      "struct Cell { value: i32, }\n"
-      "fn entry() -> i32 { let cell = Cell { value: 0 }; return cell.value; }"_zc);
-  const auto& builtMir = fixture.builtMir();
-  const auto checkedMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(checkedMir.size() == 1);
-
-  auto candidateResult = facts::MovePathBuilder::build(builtMir, checkedMir[0].eventOverlay());
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].facts.size() == 2);
-  auto first = zc::mv(candidate.functions[0].facts[0]);
-  candidate.functions[0].facts[0] = zc::mv(candidate.functions[0].facts[1]);
-  candidate.functions[0].facts[1] = zc::mv(first);
-
-  auto verifiedResult =
-      facts::MovePathVerifier::verify(zc::mv(candidate), builtMir, checkedMir[0].eventOverlay());
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
-ZC_TEST("Move-path verifier rejects a reversed aggregate conflict pair") {
-  OwnershipPipelineFixture fixture(
-      "struct Cell { value: i32, }\n"
-      "fn entry() -> i32 { let cell = Cell { value: 0 }; return cell.value; }"_zc);
-  const auto& builtMir = fixture.builtMir();
-  const auto checkedMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(checkedMir.size() == 1);
-
-  auto candidateResult = facts::MovePathBuilder::build(builtMir, checkedMir[0].eventOverlay());
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].conflicts.size() == 1);
-  auto first = zc::mv(candidate.functions[0].conflicts[0].first);
-  candidate.functions[0].conflicts[0].first = zc::mv(candidate.functions[0].conflicts[0].second);
-  candidate.functions[0].conflicts[0].second = zc::mv(first);
-
-  auto verifiedResult =
-      facts::MovePathVerifier::verify(zc::mv(candidate), builtMir, checkedMir[0].eventOverlay());
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
-ZC_TEST("Move-path verifier rejects a missing aggregate field conflict") {
-  OwnershipPipelineFixture fixture(
-      "struct Cell { value: i32, }\n"
-      "fn entry() -> i32 { let cell = Cell { value: 0 }; return cell.value; }"_zc);
-  const auto& builtMir = fixture.builtMir();
-  const auto checkedMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(checkedMir.size() == 1);
-
-  auto candidateResult = facts::MovePathBuilder::build(builtMir, checkedMir[0].eventOverlay());
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].facts.size() == 2);
-  ZC_REQUIRE(candidate.functions[0].conflicts.size() == 1);
-  candidate.functions[0].conflicts.clear();
-
-  auto verifiedResult =
-      facts::MovePathVerifier::verify(zc::mv(candidate), builtMir, checkedMir[0].eventOverlay());
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
-ZC_TEST("Move-path verifier rejects a missing multi-field aggregate conflict") {
-  OwnershipPipelineFixture fixture(
-      "struct Pair { mut left: i32, mut right: bool, }\n"
-      "fn entry() -> bool { mut pair: Pair; pair.left = 0; pair.right = true; return pair.right; }"_zc);
-  const auto& builtMir = fixture.builtMir();
-  const auto checkedMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(checkedMir.size() == 1);
-
-  auto candidateResult = facts::MovePathBuilder::build(builtMir, checkedMir[0].eventOverlay());
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].facts.size() == 3);
-  ZC_REQUIRE(candidate.functions[0].conflicts.size() == 2);
-  candidate.functions[0].conflicts.removeLast();
-
-  auto verifiedResult =
-      facts::MovePathVerifier::verify(zc::mv(candidate), builtMir, checkedMir[0].eventOverlay());
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
-ZC_TEST("Move-path verifier rejects a tampered semantic context fingerprint") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  ZC_REQUIRE(session.getOwnershipCheckedMirModules().size() == 1);
-
-  auto candidateResult = facts::MovePathBuilder::build(
-      builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay());
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  candidate.contextFingerprint =
-      identity::ContextFingerprint::fromCanonicalDigest(repeatedDigest(0xFF));
-
-  auto verifiedResult = facts::MovePathVerifier::verify(
-      zc::mv(candidate), builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay());
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InputRevisionMismatch);
-}
-
-ZC_TEST("Move-path verifier rejects a tampered direct call result path") {
-  OwnershipPipelineFixture fixture(
-      "fn helper() -> i32 { return 0; }\n"
-      "fn entry() -> i32 { return helper(); }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  ZC_REQUIRE(session.getOwnershipCheckedMirModules().size() == 1);
-
-  auto candidateResult = facts::MovePathBuilder::build(
-      builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay());
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  bool tampered = false;
-  for (const auto& function : builtMir.functions()) {
-    if (function.blocks.size() != 2) continue;
-    for (auto& paths : candidate.functions) {
-      if (paths.owner != function.owner) continue;
-      ZC_REQUIRE(paths.facts.size() == function.locals.size());
-      for (auto& fact : paths.facts) {
-        auto& path = fact.key.place;
-        if (path.local() != function.blocks[0].terminator.callValue().destination.local()) continue;
-        const auto local = path.local();
-        const auto rootType = path.rootType();
-        zc::Vector<mir::MirProjection> projections;
-        path = mir::MirPlace(local, rootType, zc::mv(projections), identity::SemanticTypeId());
-        tampered = true;
-      }
-    }
-  }
-  ZC_REQUIRE(tampered);
-
-  auto verifiedResult = facts::MovePathVerifier::verify(
-      zc::mv(candidate), builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay());
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
-ZC_TEST("Initialization verifier rejects a tampered local state") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
-  OwnershipPipelineFixture foreignFixture("let value = 0;"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  ZC_REQUIRE(session.getOwnershipCheckedMirModules().size() == 1);
-  const auto& inputs = ownershipInputs(session);
-
-  auto candidateResult = facts::InitializationBuilder::build(
-      builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay(), inputs.flow(),
-      inputs.movePaths());
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].facts.size() == 7);
-  candidate.functions[0].facts[4].state = facts::InitializationState::uninitialized();
-
-  auto verifiedResult = facts::InitializationVerifier::verify(
-      zc::mv(candidate), builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay(),
-      inputs.flow(), inputs.movePaths());
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-
-  auto lossCandidateResult = facts::InitializationBuilder::build(
-      builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay(), inputs.flow(),
-      inputs.movePaths());
-  ZC_REQUIRE(lossCandidateResult.isVerified());
-  auto lossCandidate = zc::mv(lossCandidateResult).takeVerified();
-  ZC_REQUIRE(lossCandidate.functions[0].facts[0].lossCauses.size() == 1);
-  lossCandidate.functions[0].facts[0].lossCauses[0].kind = facts::InitializationLossKind::Moved;
-
-  auto lossResult = facts::InitializationVerifier::verify(
-      zc::mv(lossCandidate), builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay(),
-      inputs.flow(), inputs.movePaths());
-  ZC_REQUIRE(lossResult.isIrInvariantRejected());
-  ZC_EXPECT(lossResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-
-  auto staleCandidateResult = facts::InitializationBuilder::build(
-      builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay(), inputs.flow(),
-      inputs.movePaths());
-  ZC_REQUIRE(staleCandidateResult.isVerified());
-  auto staleCandidate = zc::mv(staleCandidateResult).takeVerified();
-  staleCandidate.overlayRevision = EventOverlayRevision();
-
-  auto staleResult = facts::InitializationVerifier::verify(
-      zc::mv(staleCandidate), builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay(),
-      inputs.flow(), inputs.movePaths());
-  ZC_REQUIRE(staleResult.isIrInvariantRejected());
-  ZC_EXPECT(staleResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(staleResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InputRevisionMismatch);
-
-  auto foreignFlow = facts::InitializationBuilder::build(
-      builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay(),
-      ownershipInputs(foreignFixture.compilerSession()).flow(), inputs.movePaths());
-  ZC_REQUIRE(foreignFlow.isIrInvariantRejected());
-  ZC_EXPECT(foreignFlow.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(foreignFlow.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InputRevisionMismatch);
-}
-
-ZC_TEST("Initialization verifier rejects a tampered field path state") {
-  OwnershipPipelineFixture fixture(
-      "struct Cell { value: i32, }\n"
-      "fn entry() -> i32 { let cell = Cell { value: 0 }; return cell.value; }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  ZC_REQUIRE(session.getOwnershipCheckedMirModules().size() == 1);
-  const auto& inputs = ownershipInputs(session);
-
-  auto candidateResult = facts::InitializationBuilder::build(
-      builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay(), inputs.flow(),
-      inputs.movePaths());
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  bool tampered = false;
-  for (auto& fact : candidate.functions[0].facts) {
-    if (fact.key.place.projections().size() != 1 ||
-        fact.point.kind() != MirPointKind::AfterStatement ||
-        fact.point.afterStatementValue().ordinal != 1) {
-      continue;
-    }
-    fact.state = facts::InitializationState::uninitialized();
-    tampered = true;
-  }
-  ZC_REQUIRE(tampered);
-
-  auto verifiedResult = facts::InitializationVerifier::verify(
-      zc::mv(candidate), builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay(),
-      inputs.flow(), inputs.movePaths());
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
-ZC_TEST("Initialization verifier rejects a tampered semantic context fingerprint") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  ZC_REQUIRE(session.getOwnershipCheckedMirModules().size() == 1);
-  const auto& inputs = ownershipInputs(session);
-
-  auto candidateResult = facts::InitializationBuilder::build(
-      builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay(), inputs.flow(),
-      inputs.movePaths());
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  candidate.contextFingerprint =
-      identity::ContextFingerprint::fromCanonicalDigest(repeatedDigest(0xFE));
-
-  auto verifiedResult = facts::InitializationVerifier::verify(
-      zc::mv(candidate), builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay(),
-      inputs.flow(), inputs.movePaths());
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InputRevisionMismatch);
 }
 
 ZC_TEST("Initialization lattice joins three-bit states at control-flow merges") {
@@ -1507,84 +1078,6 @@ ZC_TEST("Initialization lattice mergeLossCauses publishes canonical kind-event-p
   ZC_EXPECT(merged[3].path.place.local() == firstLocal);
 }
 
-ZC_TEST("Loan verifier rejects a tampered active point, issue, commit, and foreign lineage") {
-  OwnershipPipelineFixture fixture(
-      "fn reborrow(value: &mut i32) -> &mut i32 { return &mut *value; }"_zc);
-  OwnershipPipelineFixture foreignFixture(
-      "fn reborrow(value: &mut i32) -> &mut i32 { return &mut *value; }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  const auto& movePaths = ownershipInputs(session).movePaths();
-  ZC_REQUIRE(session.getOwnershipCheckedMirModules().size() == 1);
-
-  auto candidateResult = facts::LoanBuilder::build(
-      movePaths, builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay());
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.loans.size() == 1);
-  candidate.loans[0].activeFrom = facts::Point::beforeEvent(candidate.loans[0].issue);
-  auto activePointResult =
-      facts::LoanVerifier::verify(zc::mv(candidate), movePaths, builtMir,
-                                  session.getOwnershipCheckedMirModules()[0].eventOverlay());
-  ZC_REQUIRE(activePointResult.isIrInvariantRejected());
-  ZC_EXPECT(activePointResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(activePointResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-
-  auto sourceCandidateResult = facts::LoanBuilder::build(
-      movePaths, builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay());
-  ZC_REQUIRE(sourceCandidateResult.isVerified());
-  auto sourceCandidate = zc::mv(sourceCandidateResult).takeVerified();
-  sourceCandidate.loans[0].source.owner = identity::DefId();
-  auto sourceResult =
-      facts::LoanVerifier::verify(zc::mv(sourceCandidate), movePaths, builtMir,
-                                  session.getOwnershipCheckedMirModules()[0].eventOverlay());
-  ZC_REQUIRE(sourceResult.isIrInvariantRejected());
-  ZC_EXPECT(sourceResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(sourceResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-
-  auto issueCandidateResult = facts::LoanBuilder::build(
-      movePaths, builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay());
-  ZC_REQUIRE(issueCandidateResult.isVerified());
-  auto issueCandidate = zc::mv(issueCandidateResult).takeVerified();
-  issueCandidate.loans[0].issue.operandOrdinal = 0;
-  auto issueResult =
-      facts::LoanVerifier::verify(zc::mv(issueCandidate), movePaths, builtMir,
-                                  session.getOwnershipCheckedMirModules()[0].eventOverlay());
-  ZC_REQUIRE(issueResult.isIrInvariantRejected());
-  ZC_EXPECT(issueResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(issueResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-
-  auto commitCandidateResult = facts::LoanBuilder::build(
-      movePaths, builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay());
-  ZC_REQUIRE(commitCandidateResult.isVerified());
-  auto commitCandidate = zc::mv(commitCandidateResult).takeVerified();
-  commitCandidate.loans[0].commit.operandOrdinal = 1;
-  auto commitResult =
-      facts::LoanVerifier::verify(zc::mv(commitCandidate), movePaths, builtMir,
-                                  session.getOwnershipCheckedMirModules()[0].eventOverlay());
-  ZC_REQUIRE(commitResult.isIrInvariantRejected());
-  ZC_EXPECT(commitResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(commitResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-
-  auto foreignCandidateResult = facts::LoanBuilder::build(
-      movePaths, builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay());
-  ZC_REQUIRE(foreignCandidateResult.isVerified());
-  auto foreignCandidate = zc::mv(foreignCandidateResult).takeVerified();
-
-  auto foreignResult = facts::LoanVerifier::verify(
-      zc::mv(foreignCandidate), ownershipInputs(foreignFixture.compilerSession()).movePaths(),
-      foreignFixture.builtMir(),
-      foreignFixture.compilerSession().getOwnershipCheckedMirModules()[0].eventOverlay());
-  ZC_REQUIRE(foreignResult.isIrInvariantRejected());
-  ZC_EXPECT(foreignResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(foreignResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InputRevisionMismatch);
-}
-
 ZC_TEST("Ownership input verifier rejects facts from a foreign analysis snapshot") {
   OwnershipPipelineFixture fixture("let value = 0;"_zc);
   OwnershipPipelineFixture foreignFixture("let value = 0;"_zc);
@@ -1637,62 +1130,6 @@ ZC_TEST("Ownership input snapshots retain live borrow evidence") {
 
   const auto& inputs = ownershipInputs(fixture.compilerSession());
   ZC_EXPECT(inputs.hasLiveBorrowEvidence());
-}
-
-ZC_TEST("Resource verifier rejects a missing logical resource function") {
-  OwnershipPipelineFixture fixture(
-      "struct Cell { value: i32, }\n"
-      "fn entry() -> i32 { let cell = Cell { value: 0 }; return cell.value; }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
-  const auto& inputs = ownershipInputs(session);
-
-  auto candidateResult = facts::ResourceBuilder::build(inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].facts.size() == 0);
-  candidate.functions.removeLast();
-
-  auto verifiedResult =
-      facts::ResourceVerifier::verify(zc::mv(candidate), inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
-ZC_TEST("Resource verifier rejects a spurious logical resource") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
-  const auto& inputs = ownershipInputs(session);
-
-  auto candidateResult = facts::ResourceBuilder::build(inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].facts.size() == 0);
-  ZC_REQUIRE(overlay.functions().size() == 1);
-  ZC_REQUIRE(overlay.functions()[0].logicalDropPlans.size() == 1);
-  const auto& plan = overlay.functions()[0].logicalDropPlans[0];
-  candidate.functions[0].facts.add(facts::ResourceFact{
-      facts::DropResourceSubject{
-          plan.initialization, facts::MovePathKey{candidate.functions[0].owner, plan.root.clone()},
-          plan.root.resultType()},
-      facts::DropRequirement::Logical,
-      zc::none,
-      0,
-  });
-
-  auto verifiedResult =
-      facts::ResourceVerifier::verify(zc::mv(candidate), inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
 }
 
 ZC_TEST("Ownership resources retain a linear nominal aggregate") {
@@ -1751,85 +1188,6 @@ ZC_TEST("Ownership resources retain a noncopy linear nominal aggregate") {
   const auto& fact = function.facts[0];
   ZC_EXPECT(fact.requirement == facts::DropRequirement::LinearLogical);
   ZC_EXPECT(fact.dropAction == zc::none);
-}
-
-ZC_TEST("Resource verifier rejects a tampered linear resource") {
-  OwnershipPipelineFixture fixture(
-      "import core::marker::{Linear};\n"
-      "struct Cell { value: i32, }\n"
-      "unsafe impl Linear for Cell;\n"
-      "fn entry() -> Cell { let cell = Cell { value: 0 }; return cell; }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
-  const auto& inputs = ownershipInputs(session);
-
-  auto candidateResult = facts::ResourceBuilder::build(inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].facts.size() == 1);
-  candidate.functions[0].facts[0].requirement = facts::DropRequirement::Logical;
-
-  auto verifiedResult =
-      facts::ResourceVerifier::verify(zc::mv(candidate), inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
-ZC_TEST("Resource verifier rejects a tampered resource action") {
-  OwnershipPipelineFixture fixture(
-      "import core::marker::{Linear};\n"
-      "struct Cell { value: i32, }\n"
-      "unsafe impl Linear for Cell;\n"
-      "fn entry() -> Cell { let cell = Cell { value: 0 }; return cell; }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
-  const auto& inputs = ownershipInputs(session);
-
-  auto candidateResult = facts::ResourceBuilder::build(inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].facts.size() == 1);
-  candidate.functions[0].facts[0].dropAction = LogicalDropAction{
-      LogicalDropBuiltinAction{candidate.functions[0].facts[0].subject.originType}};
-
-  auto verifiedResult =
-      facts::ResourceVerifier::verify(zc::mv(candidate), inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
-ZC_TEST("Resource verifier rejects a tampered resource subject") {
-  OwnershipPipelineFixture fixture(
-      "import core::marker::{Linear};\n"
-      "struct Cell { value: i32, }\n"
-      "unsafe impl Linear for Cell;\n"
-      "fn entry() -> Cell { let cell = Cell { value: 0 }; return cell; }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
-  const auto& inputs = ownershipInputs(session);
-
-  auto candidateResult = facts::ResourceBuilder::build(inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].facts.size() == 1);
-  ++candidate.functions[0].facts[0].subject.introduction.operandOrdinal;
-
-  auto verifiedResult =
-      facts::ResourceVerifier::verify(zc::mv(candidate), inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
 }
 
 ZC_TEST("Ownership resources retain a linear direct-call result") {
@@ -1935,72 +1293,6 @@ ZC_TEST("Ownership resources retain no cast route for a same-type move") {
   ZC_EXPECT(function.castRoutes.size() == 0);
 }
 
-ZC_TEST("Resource verifier rejects a spurious cast route") {
-  OwnershipPipelineFixture fixture(
-      "import core::marker::{Copy};\n"
-      "struct Cell { value: i32, }\n"
-      "impl !Copy for Cell;\n"
-      "fn entry() -> Cell { let first = Cell { value: 0 }; let second = first; return second; }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
-  const auto& inputs = ownershipInputs(session);
-
-  auto candidateResult = facts::ResourceBuilder::build(inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].castRoutes.size() == 0);
-  ZC_REQUIRE(candidate.functions[0].transfers.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].facts.size() == 1);
-  const auto& transfer = candidate.functions[0].transfers[0];
-  const auto& fact = candidate.functions[0].facts[0];
-  candidate.functions[0].castRoutes.add(facts::CastResourceRoute{
-      fact.subject.clone(), facts::MovePathKey{transfer.from.owner, transfer.from.place.clone()},
-      facts::MovePathKey{transfer.to.owner, transfer.to.place.clone()}, transfer.event});
-
-  auto verifiedResult =
-      facts::ResourceVerifier::verify(zc::mv(candidate), inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
-ZC_TEST("Resource verifier rejects a tampered cast route subject") {
-  OwnershipPipelineFixture fixture(
-      "import core::marker::{Copy};\n"
-      "struct Cell { value: i32, }\n"
-      "impl !Copy for Cell;\n"
-      "fn entry() -> Cell { let first = Cell { value: 0 }; let second = first; return second; }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
-  const auto& inputs = ownershipInputs(session);
-
-  auto candidateResult = facts::ResourceBuilder::build(inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].castRoutes.size() == 0);
-  ZC_REQUIRE(candidate.functions[0].transfers.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].facts.size() == 1);
-  const auto& transfer = candidate.functions[0].transfers[0];
-  const auto& fact = candidate.functions[0].facts[0];
-  auto route = facts::CastResourceRoute{
-      fact.subject.clone(), facts::MovePathKey{transfer.from.owner, transfer.from.place.clone()},
-      facts::MovePathKey{transfer.to.owner, transfer.to.place.clone()}, transfer.event};
-  route.subject.introduction.operandOrdinal = 999;
-  candidate.functions[0].castRoutes.add(zc::mv(route));
-
-  auto verifiedResult =
-      facts::ResourceVerifier::verify(zc::mv(candidate), inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
 ZC_TEST("Linear resource produces one obligation with return consumption") {
   OwnershipPipelineFixture fixture(
       "import core::marker::{Copy, Linear};\n"
@@ -2048,33 +1340,6 @@ ZC_TEST("Linear resource tracks transfer and return consumption across carriers"
   ZC_EXPECT(function.linearSccs[1].carriers.size() == 1);
 }
 
-ZC_TEST("Resource verifier rejects a tampered linear carrier") {
-  OwnershipPipelineFixture fixture(
-      "import core::marker::{Copy, Linear};\n"
-      "struct Cell { value: i32, }\n"
-      "impl !Copy for Cell;\n"
-      "unsafe impl Linear for Cell;\n"
-      "fn entry() -> Cell { let cell = Cell { value: 0 }; return cell; }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
-  const auto& inputs = ownershipInputs(session);
-
-  auto candidateResult = facts::ResourceBuilder::build(inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].linearCarriers.size() == 1);
-  candidate.functions[0].linearCarriers[0].key.creation.operandOrdinal = 999;
-
-  auto verifiedResult =
-      facts::ResourceVerifier::verify(zc::mv(candidate), inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
 ZC_TEST("Same-type move emits no cast-carrier roles") {
   OwnershipPipelineFixture fixture(
       "import core::marker::{Copy};\n"
@@ -2093,125 +1358,6 @@ ZC_TEST("Same-type move emits no cast-carrier roles") {
     }
   }
   ZC_EXPECT(overlay.functions()[0].castResourcePlans.size() == 0);
-}
-
-ZC_TEST("Resource verifier rejects a tampered drop plan mode") {
-  OwnershipPipelineFixture fixture(
-      "import core::marker::{Linear};\n"
-      "struct Cell { value: i32, }\n"
-      "unsafe impl Linear for Cell;\n"
-      "fn entry() -> Cell { let cell = Cell { value: 0 }; return cell; }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
-  const auto& inputs = ownershipInputs(session);
-
-  auto candidateResult = facts::ResourceBuilder::build(inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].dropPlans.size() == 1);
-  candidate.functions[0].dropPlans[0].mode = facts::DropPlanMode::Open;
-
-  auto verifiedResult =
-      facts::ResourceVerifier::verify(zc::mv(candidate), inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
-ZC_TEST("Resource verifier rejects a spurious drop plan") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
-  const auto& inputs = ownershipInputs(session);
-
-  auto candidateResult = facts::ResourceBuilder::build(inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].facts.size() == 0);
-  ZC_REQUIRE(candidate.functions[0].dropPlans.size() == 0);
-  ZC_REQUIRE(overlay.functions().size() == 1);
-  ZC_REQUIRE(overlay.functions()[0].logicalDropPlans.size() == 1);
-  const auto& overlayPlan = overlay.functions()[0].logicalDropPlans[0];
-  zc::Vector<facts::DropPlanComponent> components;
-  components.add(facts::DropPlanComponent{0, zc::none});
-  candidate.functions[0].dropPlans.add(facts::DropPlan{
-      facts::DropResourceSubject{
-          overlayPlan.initialization,
-          facts::MovePathKey{candidate.functions[0].owner, overlayPlan.root.clone()},
-          overlayPlan.root.resultType()},
-      facts::DropPlanMode::Closed, zc::mv(components)});
-
-  auto verifiedResult =
-      facts::ResourceVerifier::verify(zc::mv(candidate), inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
-ZC_TEST("Resource verifier rejects a tampered drop plan component ordinal") {
-  OwnershipPipelineFixture fixture(
-      "import core::marker::{Linear};\n"
-      "struct Cell { value: i32, }\n"
-      "unsafe impl Linear for Cell;\n"
-      "fn entry() -> Cell { let cell = Cell { value: 0 }; return cell; }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
-  const auto& inputs = ownershipInputs(session);
-
-  auto candidateResult = facts::ResourceBuilder::build(inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].dropPlans.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].dropPlans[0].components.size() == 1);
-  candidate.functions[0].dropPlans[0].components[0].factOrdinal = 1;
-
-  auto verifiedResult =
-      facts::ResourceVerifier::verify(zc::mv(candidate), inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
-ZC_TEST("Flow verifier rejects a tampered direct-call continuation") {
-  OwnershipPipelineFixture fixture(
-      "fn helper() -> i32 { return 0; }\n"
-      "fn entry() -> i32 { return helper(); }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
-
-  auto candidateResult = facts::FlowBuilder::build(builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  bool tampered = false;
-  for (auto& function : candidate.functions) {
-    for (auto& edge : function.edges) {
-      if (edge.from.kind() != facts::PointKind::Cfg ||
-          edge.from.cfgValue().point.kind() != MirPointKind::Edge) {
-        continue;
-      }
-      edge.to = facts::Point::cfg(MirPoint::entry());
-      tampered = true;
-      break;
-    }
-    if (tampered) break;
-  }
-  ZC_REQUIRE(tampered);
-
-  auto result = facts::FlowVerifier::verify(zc::mv(candidate), builtMir, overlay);
-  ZC_REQUIRE(result.isIrInvariantRejected());
-  ZC_EXPECT(result.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(result.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
 }
 
 ZC_TEST("Flow inventory connects direct-call continuation cutpoints") {
@@ -2604,201 +1750,6 @@ ZC_TEST("Move-path dereference and deep field chains separate sibling fields at 
   ZC_EXPECT(facts::placesConflict(deepChain, leftRight));
 }
 
-ZC_TEST("Reference definition verifier rejects tampered definition inputs") {
-  OwnershipPipelineFixture fixture("fn reborrow(value: &i32) -> &i32 { return &*value; }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
-  const auto& movePaths = ownershipInputs(session).movePaths();
-  const auto& loans = ownershipInputs(session).loans();
-
-  auto candidateResult =
-      facts::ReferenceDefinitionBuilder::build(movePaths, loans, builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.definitions.size() == 1);
-  candidate.definitions[0].introduction.operandOrdinal = 1;
-
-  auto verifiedResult = facts::ReferenceDefinitionVerifier::verify(zc::mv(candidate), movePaths,
-                                                                   loans, builtMir, overlay);
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-
-  auto originCandidateResult =
-      facts::ReferenceDefinitionBuilder::build(movePaths, loans, builtMir, overlay);
-  ZC_REQUIRE(originCandidateResult.isVerified());
-  auto originCandidate = zc::mv(originCandidateResult).takeVerified();
-  originCandidate.definitions[0].origin.entry.operandOrdinal = 1;
-  auto originResult = facts::ReferenceDefinitionVerifier::verify(zc::mv(originCandidate), movePaths,
-                                                                 loans, builtMir, overlay);
-  ZC_REQUIRE(originResult.isIrInvariantRejected());
-  ZC_EXPECT(originResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(originResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-
-  auto activationCandidateResult =
-      facts::ReferenceDefinitionBuilder::build(movePaths, loans, builtMir, overlay);
-  ZC_REQUIRE(activationCandidateResult.isVerified());
-  auto activationCandidate = zc::mv(activationCandidateResult).takeVerified();
-  activationCandidate.definitions[0].origin.activation = facts::Point::beforeEvent(
-      activationCandidate.definitions[0].origin.activation.afterEventValue().event);
-  auto activationResult = facts::ReferenceDefinitionVerifier::verify(
-      zc::mv(activationCandidate), movePaths, loans, builtMir, overlay);
-  ZC_REQUIRE(activationResult.isIrInvariantRejected());
-  ZC_EXPECT(activationResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(activationResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-
-  auto rootCandidateResult =
-      facts::ReferenceDefinitionBuilder::build(movePaths, loans, builtMir, overlay);
-  ZC_REQUIRE(rootCandidateResult.isVerified());
-  auto rootCandidate = zc::mv(rootCandidateResult).takeVerified();
-  rootCandidate.definitions[0].origin.detail = facts::ParameterReferenceOrigin{1};
-  auto rootResult = facts::ReferenceDefinitionVerifier::verify(zc::mv(rootCandidate), movePaths,
-                                                               loans, builtMir, overlay);
-  ZC_REQUIRE(rootResult.isIrInvariantRejected());
-  ZC_EXPECT(rootResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(rootResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-
-  auto referentCandidateResult =
-      facts::ReferenceDefinitionBuilder::build(movePaths, loans, builtMir, overlay);
-  ZC_REQUIRE(referentCandidateResult.isVerified());
-  auto referentCandidate = zc::mv(referentCandidateResult).takeVerified();
-  referentCandidate.definitions[0].origin.referent.owner = identity::DefId();
-  auto referentResult = facts::ReferenceDefinitionVerifier::verify(
-      zc::mv(referentCandidate), movePaths, loans, builtMir, overlay);
-  ZC_REQUIRE(referentResult.isIrInvariantRejected());
-  ZC_EXPECT(referentResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(referentResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-
-  auto returnCandidateResult =
-      facts::ReferenceDefinitionBuilder::build(movePaths, loans, builtMir, overlay);
-  ZC_REQUIRE(returnCandidateResult.isVerified());
-  auto returnCandidate = zc::mv(returnCandidateResult).takeVerified();
-  returnCandidate.definitions[0].returned.operandOrdinal = 1;
-  auto returnResult = facts::ReferenceDefinitionVerifier::verify(zc::mv(returnCandidate), movePaths,
-                                                                 loans, builtMir, overlay);
-  ZC_REQUIRE(returnResult.isIrInvariantRejected());
-  ZC_EXPECT(returnResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(returnResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-
-  auto destinationCandidateResult =
-      facts::ReferenceDefinitionBuilder::build(movePaths, loans, builtMir, overlay);
-  ZC_REQUIRE(destinationCandidateResult.isVerified());
-  auto destinationCandidate = zc::mv(destinationCandidateResult).takeVerified();
-  destinationCandidate.definitions[0].destination.owner = identity::DefId();
-  auto destinationResult = facts::ReferenceDefinitionVerifier::verify(
-      zc::mv(destinationCandidate), movePaths, loans, builtMir, overlay);
-  ZC_REQUIRE(destinationResult.isIrInvariantRejected());
-  ZC_EXPECT(destinationResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(destinationResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-
-  auto livenessCandidateResult =
-      facts::ReferenceDefinitionBuilder::build(movePaths, loans, builtMir, overlay);
-  ZC_REQUIRE(livenessCandidateResult.isVerified());
-  auto livenessCandidate = zc::mv(livenessCandidateResult).takeVerified();
-  livenessCandidate.definitions[0].livePoints.beforeReturn =
-      facts::Point::afterEvent(livenessCandidate.definitions[0].returned);
-  auto livenessResult = facts::ReferenceDefinitionVerifier::verify(
-      zc::mv(livenessCandidate), movePaths, loans, builtMir, overlay);
-  ZC_REQUIRE(livenessResult.isIrInvariantRejected());
-  ZC_EXPECT(livenessResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(livenessResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
-ZC_TEST("Reference definition verifier rejects a forged local alias origin") {
-  OwnershipPipelineFixture fixture(
-      "fn reborrow(value: &i32) -> &i32 { let local = value; return &*local; }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
-  const auto& inputs = ownershipInputs(session);
-  ZC_REQUIRE(builtMir.functions().size() == 1);
-  const auto& function = builtMir.functions()[0];
-  ZC_REQUIRE(function.locals.size() == 3);
-
-  auto candidateResult = facts::ReferenceDefinitionBuilder::build(
-      inputs.movePaths(), inputs.loans(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.definitions.size() == 1);
-  auto& referent = candidate.definitions[0].origin.referent.place;
-  ZC_EXPECT(referent.local() == function.locals[1].id);
-  zc::Vector<mir::MirProjection> projections;
-  for (const auto& projection : referent.projections()) { projections.add(projection.clone()); }
-  referent = mir::MirPlace(function.locals[0].id, function.locals[0].type, zc::mv(projections),
-                           referent.resultType());
-
-  auto verifiedResult = facts::ReferenceDefinitionVerifier::verify(
-      zc::mv(candidate), inputs.movePaths(), inputs.loans(), builtMir, overlay);
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
-ZC_TEST("Parameter reborrow region verifier rejects tampered members") {
-  OwnershipPipelineFixture fixture("fn reborrow(value: &i32) -> &i32 { return &*value; }"_zc);
-  OwnershipPipelineFixture foreignFixture(
-      "fn reborrow(value: &i32) -> &i32 { return &*value; }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& inputs = ownershipInputs(session);
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
-
-  auto candidateResult = facts::ReborrowRegionBuilder::build(
-      inputs.flow(), inputs.loans(), inputs.references(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.regions.size() == 1);
-  ZC_REQUIRE(candidate.regions[0].members.size() == 6);
-  candidate.regions[0].members[0] = facts::Point::beforeEvent(candidate.regions[0].loan);
-
-  auto verifiedResult = facts::ReborrowRegionVerifier::verify(
-      zc::mv(candidate), inputs.flow(), inputs.loans(), inputs.references(), builtMir, overlay);
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-
-  auto foreignFlow =
-      facts::ReborrowRegionBuilder::build(ownershipInputs(foreignFixture.compilerSession()).flow(),
-                                          inputs.loans(), inputs.references(), builtMir, overlay);
-  ZC_REQUIRE(foreignFlow.isIrInvariantRejected());
-  ZC_EXPECT(foreignFlow.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(foreignFlow.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InputRevisionMismatch);
-}
-
-ZC_TEST("Parameter reborrow reference-state verifier rejects tampered point") {
-  OwnershipPipelineFixture fixture("fn reborrow(value: &i32) -> &i32 { return &*value; }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& inputs = ownershipInputs(session);
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
-
-  auto candidateResult =
-      facts::ReborrowStateBuilder::build(inputs.references(), inputs.regions(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.states.size() == 5);
-  candidate.states[0].point = facts::Point::beforeEvent(candidate.states[0].loan);
-
-  auto verifiedResult = facts::ReborrowStateVerifier::verify(zc::mv(candidate), inputs.references(),
-                                                             inputs.regions(), builtMir, overlay);
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
 ZC_TEST("Local borrow reference definitions derive a StorageLive origin") {
   RejectedBorrowPipelineFixture fixture(
       "fn borrow_local() -> &i32 { let value: i32 = 0; return &value; }"_zc);
@@ -2819,38 +1770,6 @@ ZC_TEST("Local borrow reference definitions derive a StorageLive origin") {
   for (const auto& state : inventory.states.states()) {
     ZC_EXPECT(state.origin.is<facts::LocalReferenceOrigin>());
   }
-}
-
-ZC_TEST("Local borrow reference verifier rejects a forged parameter origin") {
-  RejectedBorrowPipelineFixture fixture(
-      "fn borrow_local() -> &i32 { let value: i32 = 0; return &value; }"_zc);
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = fixture.overlay();
-
-  auto movePathCandidate = facts::MovePathBuilder::build(builtMir, overlay);
-  ZC_REQUIRE(movePathCandidate.isVerified());
-  auto movePaths =
-      facts::MovePathVerifier::verify(zc::mv(movePathCandidate).takeVerified(), builtMir, overlay);
-  ZC_REQUIRE(movePaths.isVerified());
-  auto loanCandidate = facts::LoanBuilder::build(movePaths.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(loanCandidate.isVerified());
-  auto loans = facts::LoanVerifier::verify(zc::mv(loanCandidate).takeVerified(),
-                                           movePaths.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(loans.isVerified());
-
-  auto candidateResult = facts::ReferenceDefinitionBuilder::build(
-      movePaths.verifiedValue(), loans.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.definitions.size() == 1);
-  candidate.definitions[0].origin.detail = facts::ParameterReferenceOrigin{0};
-
-  auto verifiedResult = facts::ReferenceDefinitionVerifier::verify(
-      zc::mv(candidate), movePaths.verifiedValue(), loans.verifiedValue(), builtMir, overlay);
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
 }
 
 ZC_TEST("Local borrow loan facts record a shared borrow kind") {
@@ -2923,99 +1842,6 @@ ZC_TEST("Initialization source verifier accepts matching inputs and rejects fore
   ZC_EXPECT(overlayFailures.facts()[0].kind() == ir::IrFailureKind::InputRevisionMismatch);
 }
 
-ZC_TEST("Initialization verifier rejects a tampered direct call result state") {
-  OwnershipPipelineFixture fixture(
-      "fn helper() -> i32 { return 0; }\n"
-      "fn entry() -> i32 { return helper(); }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  ZC_REQUIRE(session.getOwnershipCheckedMirModules().size() == 1);
-  const auto& inputs = ownershipInputs(session);
-
-  auto candidateResult = facts::InitializationBuilder::build(
-      builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay(), inputs.flow(),
-      inputs.movePaths());
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  bool tampered = false;
-  for (const auto& function : builtMir.functions()) {
-    if (function.blocks.size() != 2) continue;
-    const auto& call = function.blocks[0].terminator.callValue();
-    for (auto& functionFacts : candidate.functions) {
-      if (functionFacts.owner != function.owner) continue;
-      for (auto& fact : functionFacts.facts) {
-        if (fact.point.kind() != MirPointKind::Edge ||
-            fact.point.edgeValue().from != function.blocks[0].id ||
-            fact.point.edgeValue().edgeOrdinal != 0 ||
-            fact.point.edgeValue().to != call.normalTarget ||
-            fact.key.place.local() != call.destination.local()) {
-          continue;
-        }
-        ZC_REQUIRE(fact.state == facts::InitializationState::initialized());
-        fact.state = facts::InitializationState::uninitialized();
-        tampered = true;
-      }
-    }
-  }
-  ZC_REQUIRE(tampered);
-
-  auto verifiedResult = facts::InitializationVerifier::verify(
-      zc::mv(candidate), builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay(),
-      inputs.flow(), inputs.movePaths());
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
-ZC_TEST("Initialization verifier rejects a tampered direct call storage end cause") {
-  OwnershipPipelineFixture fixture(
-      "fn helper() -> i32 { return 0; }\n"
-      "fn entry() -> i32 { return helper(); }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  ZC_REQUIRE(session.getOwnershipCheckedMirModules().size() == 1);
-  const auto& inputs = ownershipInputs(session);
-
-  auto candidateResult = facts::InitializationBuilder::build(
-      builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay(), inputs.flow(),
-      inputs.movePaths());
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  bool tampered = false;
-  for (const auto& function : builtMir.functions()) {
-    if (function.blocks.size() != 2) continue;
-    const auto& continuation = function.blocks[1];
-    ZC_REQUIRE(continuation.statements.size() == 3);
-    ZC_REQUIRE(continuation.statements[2].kind() == mir::MirStatementKind::StorageDead);
-    const auto temporary = continuation.statements[2].storageLocal();
-    for (auto& functionFacts : candidate.functions) {
-      if (functionFacts.owner != function.owner) continue;
-      for (auto& fact : functionFacts.facts) {
-        if (fact.point.kind() != MirPointKind::AfterStatement ||
-            fact.point.afterStatementValue().block != continuation.id ||
-            fact.point.afterStatementValue().ordinal != 2 || fact.key.place.local() != temporary) {
-          continue;
-        }
-        ZC_REQUIRE(fact.state == facts::InitializationState::dead());
-        ZC_REQUIRE(fact.lossCauses.size() == 1);
-        ZC_REQUIRE(fact.lossCauses[0].kind == facts::InitializationLossKind::StorageEnded);
-        fact.lossCauses[0].kind = facts::InitializationLossKind::Moved;
-        tampered = true;
-      }
-    }
-  }
-  ZC_REQUIRE(tampered);
-
-  auto verifiedResult = facts::InitializationVerifier::verify(
-      zc::mv(candidate), builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay(),
-      inputs.flow(), inputs.movePaths());
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
 ZC_TEST("CompilerSession publishes verified ownership event overlays") {
   OwnershipPipelineFixture fixture("let value = 0;"_zc);
   const auto& session = fixture.compilerSession();
@@ -3032,7 +1858,7 @@ ZC_TEST("CompilerSession publishes verified ownership event overlays") {
   ZC_EXPECT(overlay.functions()[0].owner == builtMir.functions()[0].owner);
   ZC_EXPECT(movePaths.module() == builtMir.module());
   ZC_EXPECT(movePaths.builtRevision().digest() == builtMir.revision().digest());
-  ZC_EXPECT(movePaths.overlayRevision().digest() == overlay.revision().digest());
+  ZC_EXPECT(movePaths.overlayRevision() == overlay.revision());
   ZC_REQUIRE(movePaths.functions().size() == builtMir.functions().size());
   ZC_REQUIRE(movePaths.functions()[0].facts.size() == builtMir.functions()[0].locals.size());
   for (size_t index = 0; index < movePaths.functions()[0].facts.size(); ++index) {
@@ -3045,10 +1871,10 @@ ZC_TEST("CompilerSession publishes verified ownership event overlays") {
   }
   ZC_EXPECT(initialization.module() == builtMir.module());
   ZC_EXPECT(initialization.builtRevision().digest() == builtMir.revision().digest());
-  ZC_EXPECT(initialization.overlayRevision().digest() == overlay.revision().digest());
+  ZC_EXPECT(initialization.overlayRevision() == overlay.revision());
   ZC_EXPECT(loans.module() == builtMir.module());
   ZC_EXPECT(loans.builtRevision().digest() == builtMir.revision().digest());
-  ZC_EXPECT(loans.overlayRevision().digest() == overlay.revision().digest());
+  ZC_EXPECT(loans.overlayRevision() == overlay.revision());
   ZC_EXPECT(loans.borrowEvidenceRevision().digest() == builtMir.borrowEvidenceRevision().digest());
   ZC_EXPECT(loans.loans().size() == 0);
   ZC_REQUIRE(initialization.functions().size() == 1);
@@ -3299,32 +2125,6 @@ ZC_TEST("Ownership resources preserve a moved sequential aggregate local") {
   ZC_EXPECT(session.getIrIdentityInvariantFailures().size() == 0);
 }
 
-ZC_TEST("Resource verifier rejects a missing sequential aggregate transfer") {
-  OwnershipPipelineFixture fixture(
-      "import core::marker::{Copy};\n"
-      "struct Cell { value: i32, }\n"
-      "impl !Copy for Cell;\n"
-      "fn entry() -> Cell { let first = Cell { value: 0 }; let second = first; return second; }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
-  const auto& inputs = ownershipInputs(session);
-
-  auto candidateResult = facts::ResourceBuilder::build(inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].transfers.size() == 1);
-  candidate.functions[0].transfers.removeLast();
-
-  auto verifiedResult =
-      facts::ResourceVerifier::verify(zc::mv(candidate), inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
 ZC_TEST("Ownership resources retain a moved parameter subject") {
   OwnershipPipelineFixture fixture(
       "struct Cell { value: i32, }\n"
@@ -3369,8 +2169,6 @@ ZC_TEST("Ownership resources transfer and verify a moved direct-call result") {
       "fn helper() -> Cell { let cell = Cell { value: 0 }; return cell; }\n"
       "fn entry() -> Cell { return helper(); }"_zc);
   const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
   const auto& inputs = ownershipInputs(session);
   const auto& resources = inputs.resources();
 
@@ -3386,46 +2184,6 @@ ZC_TEST("Ownership resources transfer and verify a moved direct-call result") {
     foundTransfer = true;
   }
   ZC_EXPECT(foundTransfer);
-
-  auto missingCandidateResult =
-      facts::ResourceBuilder::build(inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(missingCandidateResult.isVerified());
-  auto missingCandidate = zc::mv(missingCandidateResult).takeVerified();
-  bool removed = false;
-  for (auto& function : missingCandidate.functions) {
-    if (function.transfers.size() == 0) continue;
-    function.transfers.removeLast();
-    removed = true;
-    break;
-  }
-  ZC_REQUIRE(removed);
-
-  auto missingVerifiedResult = facts::ResourceVerifier::verify(
-      zc::mv(missingCandidate), inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(missingVerifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(missingVerifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(missingVerifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-
-  auto tamperedCandidateResult =
-      facts::ResourceBuilder::build(inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(tamperedCandidateResult.isVerified());
-  auto tamperedCandidate = zc::mv(tamperedCandidateResult).takeVerified();
-  bool tampered = false;
-  for (auto& function : tamperedCandidate.functions) {
-    if (function.transfers.size() == 0) continue;
-    ++function.transfers[0].event.operandOrdinal;
-    tampered = true;
-    break;
-  }
-  ZC_REQUIRE(tampered);
-
-  auto tamperedVerifiedResult = facts::ResourceVerifier::verify(
-      zc::mv(tamperedCandidate), inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(tamperedVerifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(tamperedVerifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(tamperedVerifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
 }
 
 ZC_TEST("Ownership resources record exact drop transfer paths for a call result") {
@@ -3456,58 +2214,6 @@ ZC_TEST("Ownership resources record exact drop transfer paths for a call result"
   ZC_EXPECT(transfer.event.location.point.kind() == MirPointKind::BeforeStatement);
   ZC_EXPECT(transfer.event.operandOrdinal == 0);
   ZC_EXPECT(session.getIrCapabilityFailureGroups().size() == 0);
-}
-
-ZC_TEST("Resource verifier rejects a tampered parameter move transfer") {
-  OwnershipPipelineFixture fixture(
-      "struct Cell { value: i32, }\n"
-      "import core::marker::{Copy};\n"
-      "impl !Copy for Cell;\n"
-      "fn entry(value: Cell) -> Cell { let cell = value; return cell; }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
-  const auto& inputs = ownershipInputs(session);
-
-  auto candidateResult = facts::ResourceBuilder::build(inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].transfers.size() == 1);
-  ++candidate.functions[0].transfers[0].event.operandOrdinal;
-
-  auto verifiedResult =
-      facts::ResourceVerifier::verify(zc::mv(candidate), inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
-}
-
-ZC_TEST("Resource verifier rejects a missing parameter move transfer") {
-  OwnershipPipelineFixture fixture(
-      "struct Cell { value: i32, }\n"
-      "import core::marker::{Copy};\n"
-      "impl !Copy for Cell;\n"
-      "fn entry(value: Cell) -> Cell { let cell = value; return cell; }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
-  const auto& inputs = ownershipInputs(session);
-
-  auto candidateResult = facts::ResourceBuilder::build(inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.functions.size() == 1);
-  ZC_REQUIRE(candidate.functions[0].transfers.size() == 1);
-  candidate.functions[0].transfers.removeLast();
-
-  auto verifiedResult =
-      facts::ResourceVerifier::verify(zc::mv(candidate), inputs.movePaths(), builtMir, overlay);
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
 }
 
 ZC_TEST("Ownership facts preserve a sibling aggregate field after an overwrite") {
@@ -3673,7 +2379,6 @@ ZC_TEST("Ownership pipeline accepts an aggregate return for a type declaring a d
   ZC_EXPECT(session.getIrIdentityInvariantFailures().size() == 0);
   ZC_EXPECT(session.getVerifiedHirModules().size() == 1);
   ZC_EXPECT(session.getOwnershipCheckedMirModules().size() == 1);
-  ZC_EXPECT(session.getValidatedOwnershipProofs().size() == 1);
 }
 
 ZC_TEST("Ownership facts initialize distinct fields of an uninitialized aggregate") {
@@ -3793,84 +2498,6 @@ ZC_TEST("Ownership facts overwrite an initialized field of an uninitialized aggr
   ZC_EXPECT(foundSecondField);
 }
 
-ZC_TEST("Initialization verifier rejects a tampered partially initialized field state") {
-  OwnershipPipelineFixture fixture(
-      "struct Cell { mut value: i32, }\n"
-      "fn entry() -> i32 { mut cell: Cell; cell.value = 0; return cell.value; }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  ZC_REQUIRE(session.getOwnershipCheckedMirModules().size() == 1);
-  const auto& inputs = ownershipInputs(session);
-  const auto& block = builtMir.functions()[0].blocks[0];
-  ZC_REQUIRE(block.terminator.returnValue().value != zc::none);
-  ZC_IF_SOME(returnOperand, block.terminator.returnValue().value) {
-    auto candidateResult = facts::InitializationBuilder::build(
-        builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay(), inputs.flow(),
-        inputs.movePaths());
-    ZC_REQUIRE(candidateResult.isVerified());
-    auto candidate = zc::mv(candidateResult).takeVerified();
-    bool tampered = false;
-    for (auto& fact : candidate.functions[0].facts) {
-      if (fact.point.kind() != MirPointKind::BeforeTerminator ||
-          fact.key.place.projections().size() != 1 ||
-          fact.key.place.projections()[0].fieldValue().field !=
-              returnOperand.place().projections()[0].fieldValue().field) {
-        continue;
-      }
-      fact.state = facts::InitializationState::uninitialized();
-      tampered = true;
-    }
-    ZC_REQUIRE(tampered);
-
-    auto verifiedResult = facts::InitializationVerifier::verify(
-        zc::mv(candidate), builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay(),
-        inputs.flow(), inputs.movePaths());
-    ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-    ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-    ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-              ir::IrFailureKind::InvalidOwnershipProof);
-  }
-}
-
-ZC_TEST("Initialization verifier rejects a tampered sibling field state") {
-  OwnershipPipelineFixture fixture(
-      "struct Pair { mut left: i32, right: bool, }\n"
-      "fn entry() -> bool { mut pair = Pair { left: 0, right: true }; pair.left = 2; return pair.right; }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  ZC_REQUIRE(session.getOwnershipCheckedMirModules().size() == 1);
-  const auto& inputs = ownershipInputs(session);
-  const auto& block = builtMir.functions()[0].blocks[0];
-  ZC_REQUIRE(block.terminator.returnValue().value != zc::none);
-  ZC_IF_SOME(returnOperand, block.terminator.returnValue().value) {
-    auto candidateResult = facts::InitializationBuilder::build(
-        builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay(), inputs.flow(),
-        inputs.movePaths());
-    ZC_REQUIRE(candidateResult.isVerified());
-    auto candidate = zc::mv(candidateResult).takeVerified();
-    bool tampered = false;
-    for (auto& fact : candidate.functions[0].facts) {
-      if (fact.point.kind() != MirPointKind::BeforeTerminator ||
-          fact.key.place.projections().size() != 1 ||
-          fact.key.place.projections()[0].fieldValue().field !=
-              returnOperand.place().projections()[0].fieldValue().field) {
-        continue;
-      }
-      fact.state = facts::InitializationState::uninitialized();
-      tampered = true;
-    }
-    ZC_REQUIRE(tampered);
-
-    auto verifiedResult = facts::InitializationVerifier::verify(
-        zc::mv(candidate), builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay(),
-        inputs.flow(), inputs.movePaths());
-    ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-    ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-    ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-              ir::IrFailureKind::InvalidOwnershipProof);
-  }
-}
-
 ZC_TEST("Ownership facts record the causal path in a root move loss cause") {
   OwnershipPipelineFixture fixture(
       "struct Cell { value: i32, }\n"
@@ -3924,57 +2551,6 @@ ZC_TEST("Ownership facts record per-path causal paths for partial initialization
   }
   ZC_EXPECT(foundRoot);
   ZC_EXPECT(foundField);
-}
-
-ZC_TEST("Initialization verifier rejects a tampered loss cause causal path") {
-  OwnershipPipelineFixture fixture(
-      "struct Pair { mut left: i32, mut right: bool, }\n"
-      "fn entry() -> bool { mut pair: Pair; pair.left = 0; pair.right = true; return pair.right; }"_zc);
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  ZC_REQUIRE(session.getOwnershipCheckedMirModules().size() == 1);
-  const auto& inputs = ownershipInputs(session);
-
-  auto candidateResult = facts::InitializationBuilder::build(
-      builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay(), inputs.flow(),
-      inputs.movePaths());
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-
-  // Find the uninitialized field's causal path at the after-first-write point.
-  zc::Maybe<facts::MovePathKey> fieldPath;
-  for (const auto& fact : candidate.functions[0].facts) {
-    if (fact.point.kind() != MirPointKind::AfterStatement ||
-        fact.point.afterStatementValue().ordinal != 0 || fact.key.place.projections().size() != 1 ||
-        fact.lossCauses.size() != 1 ||
-        fact.lossCauses[0].kind != facts::InitializationLossKind::NeverInitialized) {
-      continue;
-    }
-    fieldPath = facts::MovePathKey{fact.key.owner, fact.key.place.clone()};
-  }
-  ZC_REQUIRE(fieldPath != zc::none);
-
-  bool tampered = false;
-  for (auto& fact : candidate.functions[0].facts) {
-    if (fact.point.kind() != MirPointKind::AfterStatement ||
-        fact.point.afterStatementValue().ordinal != 0 || fact.key.place.projections().size() != 0 ||
-        fact.lossCauses.size() != 1 ||
-        fact.lossCauses[0].kind != facts::InitializationLossKind::NeverInitialized) {
-      continue;
-    }
-    // Point the root's causal path at the uninitialized field instead of the root itself.
-    fact.lossCauses[0].path = zc::mv(ZC_ASSERT_NONNULL(fieldPath));
-    tampered = true;
-  }
-  ZC_REQUIRE(tampered);
-
-  auto verifiedResult = facts::InitializationVerifier::verify(
-      zc::mv(candidate), builtMir, session.getOwnershipCheckedMirModules()[0].eventOverlay(),
-      inputs.flow(), inputs.movePaths());
-  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
-  ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
 }
 
 ZC_TEST("CompilerSession publishes a mutable local overwrite through ownership facts") {
@@ -4266,21 +2842,6 @@ ZC_TEST("Ownership event overlay records mutable receiver activation on normal c
           MirLocation{function.owner, MirPoint::edge(function.blocks[0].id, 0, call.normalTarget)},
           1}));
   ZC_EXPECT(inputs.references().definitions().size() == 0);
-
-  auto candidateResult = facts::LoanBuilder::build(
-      inputs.movePaths(), session.getOwnershipCheckedMirModules()[0].builtMir(),
-      session.getOwnershipCheckedMirModules()[0].eventOverlay());
-  ZC_REQUIRE(candidateResult.isVerified());
-  auto candidate = zc::mv(candidateResult).takeVerified();
-  ZC_REQUIRE(candidate.loans.size() == 1);
-  candidate.loans[0].activeFrom = facts::Point::afterEvent(candidate.loans[0].issue);
-  auto verification = facts::LoanVerifier::verify(
-      zc::mv(candidate), inputs.movePaths(), session.getOwnershipCheckedMirModules()[0].builtMir(),
-      session.getOwnershipCheckedMirModules()[0].eventOverlay());
-  ZC_REQUIRE(verification.isIrInvariantRejected());
-  ZC_EXPECT(verification.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verification.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::InvalidOwnershipProof);
 }
 
 ZC_TEST("Ownership event overlay verifier rejects a tampered deferred activation") {
@@ -4301,8 +2862,7 @@ ZC_TEST("Ownership event overlay verifier rejects a tampered deferred activation
   auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
   ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
   ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::CanonicalCodecMismatch);
+  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidFact);
 }
 
 ZC_TEST("Ownership event overlay models direct call operation and result commit") {
@@ -4714,8 +3274,7 @@ ZC_TEST("Ownership event overlay verifier rejects a tampered direct call result 
   auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
   ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
   ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::CanonicalCodecMismatch);
+  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidFact);
 }
 
 ZC_TEST("Ownership event overlay verifier rejects a tampered direct call marker use") {
@@ -4752,8 +3311,7 @@ ZC_TEST("Ownership event overlay verifier rejects a tampered direct call marker 
   auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
   ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
   ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::CanonicalCodecMismatch);
+  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidFact);
 }
 
 ZC_TEST("Ownership event overlay verifier rejects a tampered direct call drop plan") {
@@ -4789,106 +3347,7 @@ ZC_TEST("Ownership event overlay verifier rejects a tampered direct call drop pl
   auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
   ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
   ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::CanonicalCodecMismatch);
-}
-
-identity::Sha256Digest repeatedDigest(uint8_t byte) {
-  uint8_t bytes[32];
-  for (auto& value : bytes) value = byte;
-  ZC_IF_SOME(digest, identity::Sha256Digest::fromBytes(zc::arrayPtr(bytes))) { return digest; }
-  ZC_FAIL_REQUIRE("invalid ownership digest fixture");
-}
-
-zc::Array<uint8_t> encodeOverlayOracle(const identity::Sha256Digest& contextFingerprint,
-                                       zc::ArrayPtr<const uint8_t> expandedModuleKey,
-                                       const identity::Sha256Digest& checkedFactsRevision,
-                                       const identity::Sha256Digest& builtRevision,
-                                       zc::ArrayPtr<const zc::Array<uint8_t>> functions) {
-  identity::CanonicalEncoder encoder;
-  constexpr char domain[] = "zom.ownership-event-overlay";
-  for (size_t index = 0; index + 1 < sizeof(domain); ++index) {
-    encoder.encodeUint8(static_cast<uint8_t>(domain[index]));
-  }
-  encoder.encodeUint8(0);
-  encoder.encodeDigest(contextFingerprint);
-  encoder.encodeByteString(expandedModuleKey);
-  encoder.encodeDigest(checkedFactsRevision);
-  encoder.encodeDigest(builtRevision);
-  encoder.encodeSequenceSize(functions.size());
-  for (const auto& function : functions) { encoder.encodeByteString(function.asPtr()); }
-  return encoder.finish();
-}
-
-zc::Array<uint8_t> encodeFixedOverlayOracle(zc::ArrayPtr<const zc::Array<uint8_t>> functions) {
-  const uint8_t module[] = {0xa1};
-  return encodeOverlayOracle(repeatedDigest(0x00), zc::arrayPtr(module), repeatedDigest(0x44),
-                             repeatedDigest(0x22), functions);
-}
-
-zc::Array<uint8_t> encodeStatementEventKeyOracle(zc::ArrayPtr<const uint8_t> owner, uint32_t block,
-                                                 uint32_t statement, uint32_t operandOrdinal) {
-  identity::CanonicalEncoder encoder;
-  encoder.encodeByteString(owner);
-  encoder.encodeUint8(0x02);
-  encoder.encodeUint32(block);
-  encoder.encodeUint32(statement);
-  encoder.encodeUint32(operandOrdinal);
-  return encoder.finish();
-}
-
-zc::Array<uint8_t> encodeTerminatorEventKeyOracle(zc::ArrayPtr<const uint8_t> owner, uint32_t block,
-                                                  uint32_t operandOrdinal) {
-  identity::CanonicalEncoder encoder;
-  encoder.encodeByteString(owner);
-  encoder.encodeUint8(0x04);
-  encoder.encodeUint32(block);
-  encoder.encodeUint32(operandOrdinal);
-  return encoder.finish();
-}
-
-zc::Array<uint8_t> encodeEventSlotOracle(zc::ArrayPtr<const uint8_t> key, uint8_t stage,
-                                         zc::ArrayPtr<const uint8_t> roles) {
-  identity::CanonicalEncoder encoder;
-  for (uint8_t value : key) { encoder.encodeUint8(value); }
-  encoder.encodeUint8(stage);
-  encoder.encodeSequenceSize(roles.size());
-  for (uint8_t role : roles) {
-    const uint8_t encodedRole[] = {role};
-    encoder.encodeByteString(zc::arrayPtr(encodedRole));
-  }
-  return encoder.finish();
-}
-
-zc::Array<uint8_t> twoPointFunctionOracle() {
-  const uint8_t owner[] = {0xb1};
-  const uint8_t statementRoles[] = {0x03, 0x04};
-  const uint8_t terminatorRoles[] = {0x03, 0x05};
-  auto statementKey = encodeStatementEventKeyOracle(zc::arrayPtr(owner), 1, 0, 0);
-  auto statementSlot =
-      encodeEventSlotOracle(statementKey.asPtr(), 0x01, zc::arrayPtr(statementRoles));
-  auto terminatorKey = encodeTerminatorEventKeyOracle(zc::arrayPtr(owner), 1, 0);
-  auto terminatorSlot =
-      encodeEventSlotOracle(terminatorKey.asPtr(), 0x01, zc::arrayPtr(terminatorRoles));
-
-  identity::CanonicalEncoder encoder;
-  encoder.encodeByteString(zc::arrayPtr(owner));
-  encoder.encodeSequenceSize(2);
-  encoder.encodeByteString(statementKey.asPtr());
-  encoder.encodeByteString(statementSlot.asPtr());
-  encoder.encodeByteString(terminatorKey.asPtr());
-  encoder.encodeByteString(terminatorSlot.asPtr());
-  for (int index = 0; index < 5; ++index) { encoder.encodeSequenceSize(0); }
-  return encoder.finish();
-}
-
-void expectOverlayOracle(zc::Vector<zc::Array<uint8_t>>&& functions, zc::StringPtr expectedPreimage,
-                         zc::StringPtr expectedDigest) {
-  auto bytes = encodeFixedOverlayOracle(functions.asPtr());
-  ZC_EXPECT(zc::encodeHex(bytes.asPtr()) == expectedPreimage);
-  auto digest = identity::sha256(bytes.asPtr());
-  ZC_REQUIRE(digest != zc::none);
-  ZC_IF_SOME(value, digest) { ZC_EXPECT(zc::encodeHex(value.bytes()) == expectedDigest); }
+  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidFact);
 }
 
 ZC_TEST("Ownership event overlay projects standard marker decisions on resource roots") {
@@ -5267,7 +3726,7 @@ ZC_TEST("Ownership event overlay verifier rejects a tampered deinitializer") {
   ZC_REQUIRE(component.dropAction != zc::none);
   ZC_IF_SOME(action, component.dropAction) { ZC_REQUIRE(action.is<LogicalDropDeclaredAction>()); }
   // Replace the deinitializer with the struct definition, a resolvable but
-  // foreign DefId that encodes to different canonical bytes.
+  // foreign DefId with the wrong definition kind.
   const auto managedType = plan.root.resultType();
   auto foreign = nominalStructDefinition(fixture.overlayInput(), managedType);
   ZC_REQUIRE(foreign != zc::none);
@@ -5276,169 +3735,41 @@ ZC_TEST("Ownership event overlay verifier rejects a tampered deinitializer") {
   }
 
   auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
-  ZC_EXPECT(verifiedResult.isIrInvariantRejected());
+  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
   ZC_EXPECT(verifiedResult.invariantFailures().facts().size() == 1);
-  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
-            ir::IrFailureKind::CanonicalCodecMismatch);
+  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidFact);
 }
 
-ZC_TEST("Ownership event overlay test encoder matches the RFC 0007 empty oracle") {
-  zc::Vector<zc::Array<uint8_t>> functions;
-  expectOverlayOracle(
-      zc::mv(functions),
-      "7a6f6d2e6f776e6572736869702d6576656e742d6f7665726c61790000000000000000000000000000000000000000000000000000000000000000000000000000000001a1444444444444444444444444444444444444444444444444444444444444444422222222222222222222222222222222222222222222222222222222222222220000000000000000"_zc,
-      "9e673e954367c3f2783cef1a9ca46e4d7e89040f2d4285ac6e42c2137bbed1d2"_zc);
-}
-
-ZC_TEST("Ownership event overlay test encoder matches the RFC 0007 empty-function oracle") {
-  const uint8_t owner[] = {0xb1};
-  identity::CanonicalEncoder functionEncoder;
-  functionEncoder.encodeByteString(zc::arrayPtr(owner));
-  for (int index = 0; index < 6; ++index) functionEncoder.encodeSequenceSize(0);
-  zc::Vector<zc::Array<uint8_t>> functions;
-  functions.add(functionEncoder.finish());
-  expectOverlayOracle(
-      zc::mv(functions),
-      "7a6f6d2e6f776e6572736869702d6576656e742d6f7665726c61790000000000000000000000000000000000000000000000000000000000000000000000000000000001a144444444444444444444444444444444444444444444444444444444444444442222222222222222222222222222222222222222222222222222222222222222000000000000000100000000000000390000000000000001b1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"_zc,
-      "5e36e3dd6068992f4e3b99ea9eb7df4e3836f9f8c40eb9821238a3c6090d724c"_zc);
-}
-
-zc::Array<uint8_t> unsafeCollisionFunctionOracle() {
-  const uint8_t owner[] = {0xb1};
-  const uint8_t sourceFile[] = {0xc1};
-  const uint8_t slotRoles[] = {0x01, 0x14};  // Operation, UnsafeOperation
-
-  auto eventKey = encodeStatementEventKeyOracle(zc::arrayPtr(owner), 1, 0, 0);
-  auto slotValue =
-      encodeEventSlotOracle(eventKey.asPtr(), 0x02 /* Effect */, zc::arrayPtr(slotRoles));
-
-  auto encodeOccurrenceKey = [&](uint32_t ordinal) {
-    identity::CanonicalEncoder encoder;
-    for (uint8_t byte : eventKey) { encoder.encodeUint8(byte); }
-    encoder.encodeUint32(ordinal);
-    return encoder.finish();
-  };
-  auto occurrenceKey0 = encodeOccurrenceKey(0);
-  auto occurrenceKey1 = encodeOccurrenceKey(1);
-
-  // Occurrence value: raw event key + ordinal + operation + requirement +
-  // acknowledgement tag + raw acknowledgement event key + source span. The
-  // source span is a raw source-file byte followed by two u64 bounds, matching
-  // the RFC 0007 oracle layout.
-  auto encodeOccurrenceValue = [&](uint32_t ordinal, uint8_t operation) {
-    identity::CanonicalEncoder encoder;
-    for (uint8_t byte : eventKey) { encoder.encodeUint8(byte); }
-    encoder.encodeUint32(ordinal);
-    encoder.encodeUint8(operation);
-    encoder.encodeUint8(0x02);  // UnsafeRequirement::RawPointerBoundary
-    encoder.encodeUint8(0x01);  // acknowledgement present
-    for (uint8_t byte : eventKey) { encoder.encodeUint8(byte); }
-    encoder.encodeUint8(sourceFile[0]);
-    encoder.encodeUint64(ordinal);
-    encoder.encodeUint64(ordinal + 1);
-    return encoder.finish();
-  };
-  auto occurrenceValue0 = encodeOccurrenceValue(0, 0x01 /* RawDereference */);
-  auto occurrenceValue1 = encodeOccurrenceValue(1, 0x02 /* RawCast */);
-
-  identity::CanonicalEncoder encoder;
-  encoder.encodeByteString(zc::arrayPtr(owner));
-  encoder.encodeSequenceSize(1);  // slots
-  encoder.encodeByteString(eventKey.asPtr());
-  encoder.encodeByteString(slotValue.asPtr());
-  encoder.encodeSequenceSize(0);  // deferredActivations
-  encoder.encodeSequenceSize(2);  // unsafeOccurrences
-  encoder.encodeByteString(occurrenceKey0.asPtr());
-  encoder.encodeByteString(occurrenceValue0.asPtr());
-  encoder.encodeByteString(occurrenceKey1.asPtr());
-  encoder.encodeByteString(occurrenceValue1.asPtr());
-  encoder.encodeSequenceSize(0);  // markerUses
-  encoder.encodeSequenceSize(0);  // logicalDropPlans
-  encoder.encodeSequenceSize(0);  // castResourcePlans
-  return encoder.finish();
-}
-
-ZC_TEST("Ownership event overlay test encoder matches the RFC 0007 unsafe-collision oracle") {
-  zc::Vector<zc::Array<uint8_t>> functions;
-  functions.add(unsafeCollisionFunctionOracle());
-  expectOverlayOracle(zc::mv(functions),
-                      "7a6f6d2e6f776e6572736869702d6576656e742d6f7665726c61790000000000000000000000"
-                      "0000000000000000000000"
-                      "00000000000000000000000000000000000001a1444444444444444444444444444444444444"
-                      "4444444444444444444444"
-                      "4444442222222222222222222222222222222222222222222222222222222222222222000000"
-                      "0000000001000000000000"
-                      "016c0000000000000001b1000000000000000100000000000000160000000000000001b10200"
-                      "0000010000000000000000"
-                      "00000000000000310000000000000001b1020000000100000000000000000200000000000000"
-                      "0200000000000000010100"
-                      "000000000000011400000000000000000000000000000002000000000000001a000000000000"
-                      "0001b10200000001000000"
-                      "00000000000000000000000000000000440000000000000001b1020000000100000000000000"
-                      "0000000000010201000000"
-                      "0000000001b102000000010000000000000000c1000000000000000000000000000000010000"
-                      "00000000001a0000000000"
-                      "000001b1020000000100000000000000000000000100000000000000440000000000000001b1"
-                      "0200000001000000000000"
-                      "0000000000010202010000000000000001b102000000010000000000000000c1000000000000"
-                      "0001000000000000000200"
-                      "0000000000000000000000000000000000000000000000"_zc,
-                      "bb0547e574d4e5929b0c23807103b8566895fe9df68de0e9cfff01d3a9679f85"_zc);
-}
-
-ZC_TEST("Ownership event overlay unsafe-collision oracle changes when any input byte is mutated") {
-  auto record = unsafeCollisionFunctionOracle();
-  ZC_REQUIRE(record.size() == 364);
-  zc::Vector<zc::Array<uint8_t>> baselineFunctions;
-  baselineFunctions.add(zc::heapArray(record.asPtr()));
-  auto baseline = encodeFixedOverlayOracle(baselineFunctions.asPtr());
-  auto baselineDigest = identity::sha256(baseline.asPtr());
-  ZC_REQUIRE(baselineDigest != zc::none);
-
-  struct Mutation final {
-    size_t offset;
-    uint8_t expected;
-    uint8_t mutated;
-  };
-  const Mutation mutations[] = {
-      {8, 0xb1, 0xb2},    // owner
-      {77, 0x02, 0x01},   // slot stage (Effect -> Before)
-      {188, 0x01, 0x03},  // occurrence 0 operation (RawDereference -> 0x03)
-      {298, 0x02, 0x04},  // occurrence 1 operation (RawCast -> 0x04)
-  };
-
-  for (const auto& mutation : mutations) {
-    ZC_REQUIRE(mutation.offset < record.size());
-    ZC_REQUIRE(record[mutation.offset] == mutation.expected);
-    auto mutated = zc::heapArray(record.asPtr());
-    mutated[mutation.offset] = mutation.mutated;
-    zc::Vector<zc::Array<uint8_t>> mutatedFunctions;
-    mutatedFunctions.add(zc::mv(mutated));
-    auto changed = encodeFixedOverlayOracle(mutatedFunctions.asPtr());
-    auto changedDigest = identity::sha256(changed.asPtr());
-    ZC_REQUIRE(changedDigest != zc::none);
-    ZC_IF_SOME(before, baselineDigest) {
-      ZC_IF_SOME(after, changedDigest) { ZC_EXPECT(before != after); }
+ZC_TEST("Ownership event overlay rejects duplicate unsafe occurrence ordinals") {
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { return unsafe { 0 }; }"_zc);
+  auto candidateResult = buildOverlay(fixture);
+  ZC_REQUIRE(candidateResult.isVerified());
+  auto candidate = zc::mv(candidateResult).takeVerified();
+  ZC_REQUIRE(candidate.functions.size() == 1);
+  auto& function = candidate.functions[0];
+  bool added = false;
+  for (size_t index = 0; index < function.slots.size(); ++index) {
+    const auto& slot = function.slots[index];
+    if (slot.key.location.point.kind() != MirPointKind::BeforeTerminator ||
+        slot.stage != EventStage::Effect) {
+      continue;
     }
+    const auto& span = function.sourceMap[index].span;
+    function.unsafeOccurrences.add(MirUnsafeOccurrence{
+        UnsafeBoundaryKey{slot.key, 0}, checker::checked::UnsafeOperation::RawDereference,
+        checker::checked::UnsafeRequirement::RawPointerBoundary, zc::none, span.clone()});
+    function.unsafeOccurrences.add(MirUnsafeOccurrence{
+        UnsafeBoundaryKey{slot.key, 0}, checker::checked::UnsafeOperation::RawCast,
+        checker::checked::UnsafeRequirement::RawPointerBoundary, zc::none, span.clone()});
+    added = true;
+    break;
   }
-}
+  ZC_REQUIRE(added);
 
-ZC_TEST("Ownership event overlay oracle binds copy and move reads to complete MIR points") {
-  zc::Vector<zc::Array<uint8_t>> functions;
-  functions.add(twoPointFunctionOracle());
-  expectOverlayOracle(
-      zc::mv(functions),
-      "7a6f6d2e6f776e6572736869702d6576656e742d6f7665726c617900000000000000000000000000"
-      "00000000000000000000000000000000000000000000000000000001a14444444444444444444444"
-      "44444444444444444444444444444444444444444422222222222222222222222222222222222222"
-      "22222222222222222222222222000000000000000100000000000000df0000000000000001b10000"
-      "00000000000200000000000000160000000000000001b10200000001000000000000000000000000"
-      "000000310000000000000001b1020000000100000000000000000100000000000000020000000000"
-      "0000010300000000000000010400000000000000120000000000000001b104000000010000000000"
-      "0000000000002d0000000000000001b1040000000100000000010000000000000002000000000000"
-      "00010300000000000000010500000000000000000000000000000000000000000000000000000000"
-      "000000000000000000000000"_zc,
-      "2a05a2df34387dc8b31426748a62d9eb4c84a9c3148f401a171ef1092779d3eb"_zc);
+  auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
+  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
+  ZC_REQUIRE(verifiedResult.invariantFailures().facts().size() == 1);
+  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidFact);
 }
 
 // ---------------------------------------------------------------------------

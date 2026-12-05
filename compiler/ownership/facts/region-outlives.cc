@@ -209,17 +209,6 @@ zc::Vector<RegionOutlivesFact> deriveOutlives(zc::ArrayPtr<const RegionMembershi
 // Lineage comparison
 // ---------------------------------------------------------------------------
 
-bool sameOutlives(zc::ArrayPtr<const RegionOutlivesFact> left,
-                  zc::ArrayPtr<const RegionOutlivesFact> right) {
-  if (left.size() != right.size()) return false;
-  for (size_t index = 0; index < left.size(); ++index) {
-    if (left[index].from != right[index].from || left[index].to != right[index].to) {
-      return false;
-    }
-  }
-  return true;
-}
-
 bool inputsMatch(const VerifiedRegionMemberships& memberships,
                  const mir::VerifiedBuiltMir& builtMir,
                  const VerifiedOwnershipEventOverlay& overlay) {
@@ -227,30 +216,21 @@ bool inputsMatch(const VerifiedRegionMemberships& memberships,
          memberships.contextFingerprint().digest() == builtMir.contextFingerprint().digest() &&
          memberships.module() == builtMir.module() &&
          memberships.builtRevision().digest() == builtMir.revision().digest() &&
-         memberships.overlayRevision().digest() == overlay.revision().digest() &&
+         memberships.overlayRevision() == overlay.revision() &&
          memberships.borrowEvidenceRevision().digest() ==
              builtMir.borrowEvidenceRevision().digest();
 }
 
 }  // namespace
 
-RegionOutlivesCandidate::RegionOutlivesCandidate(
-    identity::SemanticContextBrand semanticContext,
-    identity::ContextFingerprint&& contextFingerprint, identity::ModuleId module,
-    mir::MirRevisionId builtRevision, EventOverlayRevision overlayRevision,
-    driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision,
-    zc::Vector<RegionOutlivesFact>&& outlives) noexcept
-    : semanticContext(semanticContext),
-      contextFingerprint(zc::mv(contextFingerprint)),
-      module(module),
-      builtRevision(builtRevision),
-      overlayRevision(overlayRevision),
-      borrowEvidenceRevision(borrowEvidenceRevision),
-      outlives(zc::mv(outlives)) {}
-
 struct VerifiedRegionOutlives::Impl final {
-  explicit Impl(RegionOutlivesCandidate&& candidate) noexcept : candidate(zc::mv(candidate)) {}
-  RegionOutlivesCandidate candidate;
+  identity::SemanticContextBrand semanticContext;
+  identity::ContextFingerprint contextFingerprint;
+  identity::ModuleId module;
+  mir::MirRevisionId builtRevision;
+  EventOverlayRevision overlayRevision;
+  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
+  zc::Vector<RegionOutlivesFact> outlives;
 };
 
 VerifiedRegionOutlives::VerifiedRegionOutlives(zc::Own<Impl>&& impl) noexcept
@@ -260,26 +240,24 @@ VerifiedRegionOutlives::VerifiedRegionOutlives(VerifiedRegionOutlives&&) noexcep
 VerifiedRegionOutlives& VerifiedRegionOutlives::operator=(VerifiedRegionOutlives&&) noexcept =
     default;
 identity::SemanticContextBrand VerifiedRegionOutlives::semanticContext() const noexcept {
-  return impl->candidate.semanticContext;
+  return impl->semanticContext;
 }
 const identity::ContextFingerprint& VerifiedRegionOutlives::contextFingerprint() const noexcept {
-  return impl->candidate.contextFingerprint;
+  return impl->contextFingerprint;
 }
-identity::ModuleId VerifiedRegionOutlives::module() const noexcept {
-  return impl->candidate.module;
-}
+identity::ModuleId VerifiedRegionOutlives::module() const noexcept { return impl->module; }
 const mir::MirRevisionId& VerifiedRegionOutlives::builtRevision() const noexcept {
-  return impl->candidate.builtRevision;
+  return impl->builtRevision;
 }
 const EventOverlayRevision& VerifiedRegionOutlives::overlayRevision() const noexcept {
-  return impl->candidate.overlayRevision;
+  return impl->overlayRevision;
 }
 const driver::borrow_evidence::BorrowEvidenceRevision&
 VerifiedRegionOutlives::borrowEvidenceRevision() const noexcept {
-  return impl->candidate.borrowEvidenceRevision;
+  return impl->borrowEvidenceRevision;
 }
 zc::ArrayPtr<const RegionOutlivesFact> VerifiedRegionOutlives::outlives() const noexcept {
-  return impl->candidate.outlives.asPtr();
+  return impl->outlives.asPtr();
 }
 
 zc::Vector<RegionOutlivesFact> RegionOutlivesBuilder::derive(
@@ -287,42 +265,20 @@ zc::Vector<RegionOutlivesFact> RegionOutlivesBuilder::derive(
   return deriveOutlives(memberships);
 }
 
-ir::IrOperationResult<RegionOutlivesCandidate> RegionOutlivesBuilder::build(
+ir::IrOperationResult<VerifiedRegionOutlives> RegionOutlivesBuilder::build(
     const VerifiedRegionMemberships& memberships, const mir::VerifiedBuiltMir& builtMir,
     const VerifiedOwnershipEventOverlay& overlay) {
   const auto identities = builtMir.retainIdentityAuthority();
   if (!inputsMatch(memberships, builtMir, overlay)) {
-    return reject<RegionOutlivesCandidate>(builtMir, identities,
-                                           ir::IrFailureKind::InputRevisionMismatch, 0);
-  }
-  auto outlives = deriveOutlives(memberships.memberships());
-  return ir::IrOperationResult<RegionOutlivesCandidate>::verified(
-      RegionOutlivesCandidate(builtMir.semanticContext(), builtMir.contextFingerprint().clone(),
-                              builtMir.module(), builtMir.revision(), overlay.revision(),
-                              builtMir.borrowEvidenceRevision(), zc::mv(outlives)));
-}
-
-ir::IrOperationResult<VerifiedRegionOutlives> RegionOutlivesVerifier::verify(
-    RegionOutlivesCandidate&& candidate, const VerifiedRegionMemberships& memberships,
-    const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay) {
-  const auto identities = builtMir.retainIdentityAuthority();
-  if (candidate.semanticContext != builtMir.semanticContext() ||
-      candidate.contextFingerprint.digest() != builtMir.contextFingerprint().digest() ||
-      candidate.module != builtMir.module() ||
-      candidate.builtRevision.digest() != builtMir.revision().digest() ||
-      candidate.overlayRevision.digest() != overlay.revision().digest() ||
-      candidate.borrowEvidenceRevision.digest() != builtMir.borrowEvidenceRevision().digest() ||
-      !inputsMatch(memberships, builtMir, overlay)) {
     return reject<VerifiedRegionOutlives>(builtMir, identities,
                                           ir::IrFailureKind::InputRevisionMismatch, 0);
   }
-  auto expected = deriveOutlives(memberships.memberships());
-  if (!sameOutlives(candidate.outlives.asPtr(), expected.asPtr())) {
-    return reject<VerifiedRegionOutlives>(builtMir, identities,
-                                          ir::IrFailureKind::InvalidOwnershipProof, 1);
-  }
+  auto outlives = deriveOutlives(memberships.memberships());
   return ir::IrOperationResult<VerifiedRegionOutlives>::verified(
-      VerifiedRegionOutlives(zc::heap<VerifiedRegionOutlives::Impl>(zc::mv(candidate))));
+      VerifiedRegionOutlives(zc::heap<VerifiedRegionOutlives::Impl>(VerifiedRegionOutlives::Impl{
+          builtMir.semanticContext(), builtMir.contextFingerprint().clone(), builtMir.module(),
+          builtMir.revision(), overlay.revision(), builtMir.borrowEvidenceRevision(),
+          zc::mv(outlives)})));
 }
 
 }  // namespace zomlang::compiler::ownership::facts

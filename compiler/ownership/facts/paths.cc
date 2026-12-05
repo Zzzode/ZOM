@@ -659,44 +659,6 @@ zc::Maybe<zc::Vector<MovePathFunction>> derive(
   return functions;
 }
 
-bool sameFunctions(zc::ArrayPtr<const MovePathFunction> left,
-                   zc::ArrayPtr<const MovePathFunction> right) {
-  if (left.size() != right.size()) return false;
-  for (size_t index = 0; index < left.size(); ++index) {
-    if (left[index].owner != right[index].owner ||
-        left[index].facts.size() != right[index].facts.size() ||
-        left[index].conflicts.size() != right[index].conflicts.size()) {
-      return false;
-    }
-    for (size_t fact = 0; fact < left[index].facts.size(); ++fact) {
-      const auto& first = left[index].facts[fact];
-      const auto& second = right[index].facts[fact];
-      if (first.key.owner != second.key.owner || !samePlace(first.key.place, second.key.place) ||
-          (first.parent == zc::none) != (second.parent == zc::none)) {
-        return false;
-      }
-      ZC_IF_SOME(firstParent, first.parent) {
-        ZC_IF_SOME(secondParent, second.parent) {
-          if (firstParent.owner != secondParent.owner ||
-              !samePlace(firstParent.place, secondParent.place)) {
-            return false;
-          }
-        }
-      }
-    }
-    for (size_t pair = 0; pair < left[index].conflicts.size(); ++pair) {
-      const auto& first = left[index].conflicts[pair];
-      const auto& second = right[index].conflicts[pair];
-      if (first.first.owner != second.first.owner || first.second.owner != second.second.owner ||
-          !samePlace(first.first.place, second.first.place) ||
-          !samePlace(first.second.place, second.second.place)) {
-        return false;
-      }
-    }
-  }
-  return true;
-}
-
 bool inputsMatch(const mir::VerifiedBuiltMir& builtMir,
                  const VerifiedOwnershipEventOverlay& overlay) {
   return overlay.semanticContext() == builtMir.semanticContext() &&
@@ -721,27 +683,7 @@ bool placesConflict(const mir::MirPlace& first, const mir::MirPlace& second) noe
   return true;
 }
 
-MovePathCandidate::MovePathCandidate(identity::SemanticContextBrand semanticContext,
-                                     identity::ContextFingerprint&& contextFingerprint,
-                                     identity::ModuleId module, mir::MirRevisionId builtRevision,
-                                     EventOverlayRevision overlayRevision,
-                                     zc::Vector<MovePathFunction>&& functions) noexcept
-    : semanticContext(semanticContext),
-      contextFingerprint(zc::mv(contextFingerprint)),
-      module(module),
-      builtRevision(builtRevision),
-      overlayRevision(overlayRevision),
-      functions(zc::mv(functions)) {}
-
 struct VerifiedMovePaths::Impl final {
-  explicit Impl(MovePathCandidate&& candidate) noexcept
-      : semanticContext(candidate.semanticContext),
-        contextFingerprint(zc::mv(candidate.contextFingerprint)),
-        module(candidate.module),
-        builtRevision(candidate.builtRevision),
-        overlayRevision(candidate.overlayRevision),
-        functions(zc::mv(candidate.functions)) {}
-
   identity::SemanticContextBrand semanticContext;
   identity::ContextFingerprint contextFingerprint;
   identity::ModuleId module;
@@ -797,46 +739,25 @@ bool VerifiedMovePaths::conflicts(const MovePathKey& first,
   return false;
 }
 
-ir::IrOperationResult<MovePathCandidate> MovePathBuilder::build(
+ir::IrOperationResult<VerifiedMovePaths> MovePathBuilder::build(
     const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay) {
   const auto identities = builtMir.retainIdentityAuthority();
   if (!inputsMatch(builtMir, overlay)) {
-    return reject<MovePathCandidate>(builtMir, identities, ir::IrFailureKind::InputRevisionMismatch,
+    return reject<VerifiedMovePaths>(builtMir, identities, ir::IrFailureKind::InputRevisionMismatch,
                                      0);
   }
   auto functions = derive(builtMir, identities);
   if (functions == zc::none) {
-    return reject<MovePathCandidate>(builtMir, identities, ir::IrFailureKind::InvalidOwnershipProof,
-                                     1);
-  }
-  ZC_IF_SOME(value, functions) {
-    return ir::IrOperationResult<MovePathCandidate>::verified(MovePathCandidate(
-        builtMir.semanticContext(), builtMir.contextFingerprint().clone(), builtMir.module(),
-        builtMir.revision(), overlay.revision(), zc::mv(value)));
-  }
-  ZC_UNREACHABLE
-}
-
-ir::IrOperationResult<VerifiedMovePaths> MovePathVerifier::verify(
-    MovePathCandidate&& candidate, const mir::VerifiedBuiltMir& builtMir,
-    const VerifiedOwnershipEventOverlay& overlay) {
-  const auto identities = builtMir.retainIdentityAuthority();
-  if (candidate.semanticContext != builtMir.semanticContext() ||
-      candidate.module != builtMir.module() ||
-      candidate.contextFingerprint.digest() != builtMir.contextFingerprint().digest() ||
-      candidate.builtRevision.digest() != builtMir.revision().digest() ||
-      candidate.overlayRevision.digest() != overlay.revision().digest() ||
-      !inputsMatch(builtMir, overlay)) {
-    return reject<VerifiedMovePaths>(builtMir, identities, ir::IrFailureKind::InputRevisionMismatch,
-                                     0);
-  }
-  auto expected = derive(builtMir, identities);
-  if (expected == zc::none || !sameFunctions(candidate.functions, ZC_ASSERT_NONNULL(expected))) {
     return reject<VerifiedMovePaths>(builtMir, identities, ir::IrFailureKind::InvalidOwnershipProof,
                                      1);
   }
-  return ir::IrOperationResult<VerifiedMovePaths>::verified(
-      VerifiedMovePaths(zc::heap<VerifiedMovePaths::Impl>(zc::mv(candidate))));
+  ZC_IF_SOME(value, functions) {
+    return ir::IrOperationResult<VerifiedMovePaths>::verified(
+        VerifiedMovePaths(zc::heap<VerifiedMovePaths::Impl>(VerifiedMovePaths::Impl{
+            builtMir.semanticContext(), builtMir.contextFingerprint().clone(), builtMir.module(),
+            builtMir.revision(), overlay.revision(), zc::mv(value)})));
+  }
+  ZC_UNREACHABLE
 }
 
 }  // namespace zomlang::compiler::ownership::facts
