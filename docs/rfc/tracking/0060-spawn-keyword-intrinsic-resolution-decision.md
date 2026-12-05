@@ -215,7 +215,7 @@ Cost relative to Option A: a parallel checker/HIR reading path over
 promotion. Benefit relative to Option A: the binder name-visibility security
 boundary, the stable binding codec, the export-surface verifier, and the
 imported-signature authorization are all untouched, and the private intrinsic
-name never enters a user module's name space — which satisfies the "users never
+name never enters a user module's name space - which satisfies the "users never
 write `__zom_`" external contract more strongly than Option A, while removing
 the parser/lexer/spec work and any visibility-invariant exemption. The
 observable behavior (what the user writes and what the program does) is
@@ -228,4 +228,3 @@ revised approach, and because the session-scoped role registry (finding 4) was
 not known when either the original record or TL 623 was written. The two
 options are otherwise comparable in size; B is selected on the narrower security
 footprint and reuse of an existing purpose-built registry.
-

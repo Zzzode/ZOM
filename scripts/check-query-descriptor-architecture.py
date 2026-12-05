@@ -77,6 +77,7 @@ GENERATOR_LOADER = SourceFileLoader(
 )
 GENERATOR_SPEC = import_util.spec_from_loader("query_descriptor_generator", GENERATOR_LOADER)
 GENERATOR = import_util.module_from_spec(GENERATOR_SPEC)
+sys.modules[GENERATOR_SPEC.name] = GENERATOR
 GENERATOR_SPEC.loader.exec_module(GENERATOR)
 
 OLD_API_PATTERNS = {

@@ -105,7 +105,7 @@ ABI change.
 
 Identity model: unchanged from Part A. The closure is one content-addressed
 DefId on the closureDefinitions rail. The call stays a direct Source edge
-named by that DefId — there is no indirect call, no function-address rvalue,
+named by that DefId - there is no indirect call, no function-address rvalue,
 and no environment slot. The `let f` binding is a pure alias with no lowered
 slot (the returnsClosureAliasCall HIR shape already encodes this).
 
@@ -131,7 +131,7 @@ Rollback: each numbered step is its own local commit reverting cleanly. If a
 step cannot be reached with the minimal shape, stop and report rather than
 widen the admission surface.
 
-### Part B0-3 step 2 design — HIR closure function body (APPROVED D-036, LANDED)
+### Part B0-3 step 2 design - HIR closure function body (APPROVED D-036, LANDED)
 
 Measured wall after step 1 (48bdc2e6): IR phase HirVerification (0x03)
 MissingRequiredFact. HIR now builds `entry` and its closure-alias call names
@@ -189,7 +189,7 @@ producer change was required for the block-body slice; `zomc run` exits 42.
 Expression-body lambdas, IIFE, defined-but-uncalled closures, parameters,
 captures, and generics keep the ZOM4099 capability drain.
 
-### Part B0-3 step 3 design — expression-body lambda closure (APPROVED, LANDED)
+### Part B0-3 step 3 design - expression-body lambda closure (APPROVED, LANDED)
 
 Scope: admit the zero-capture paren-arrow lambda whose body is a single
 scalar-literal expression, `let f = () -> i32 => 42; return f();`, so it runs
@@ -247,7 +247,7 @@ mutually exclusive body words, `kLambdaExpressionBodyWord` for a block body and
 expression-body form has no block word set and its literal is the
 ExprBodyWord node, which is the anchor the builder and verifier use.
 
-### Part B2 design — bounded two-Copy-scalar capture (APPROVED, LANDED 1fa01bf2, 8e43639f, abb9808f)
+### Part B2 design - bounded two-Copy-scalar capture (APPROVED, LANDED 1fa01bf2, 8e43639f, abb9808f)
 
 Scope: behind the same default-off `--experimental-captures` flag, widen the
 B1 slice from one to a bounded set of two by-value Copy scalar captures, and
@@ -319,7 +319,7 @@ and one-capture regression (B1 still native 42); full sanitizer ctest once.
 Rollback: three local commits; deletion restores the B1 behavior (only one
 capture admitted) with no flag or B0 change.
 
-### Part B1 design — flagged one-Copy-scalar capture (APPROVED, LANDED 4af11649)
+### Part B1 design - flagged one-Copy-scalar capture (APPROVED, LANDED 4af11649)
 
 Scope: behind a new default-off CLI flag, admit exactly one non-escaping
 by-value Copy scalar capture:
@@ -349,7 +349,7 @@ invocation sets it by default.
 
 Representation decision (deviation from the RFC text, recommended): for one
 Copy scalar the implicit environment is the scalar value itself, passed by
-value as one implicit leading argument — not a pointer to an env struct. The
+value as one implicit leading argument - not a pointer to an env struct. The
 closure then lowers to the existing one-parameter parameter-reference-return
 shape and the caller to the existing one-scalar-argument direct-call ladder
 (both already native), so no env struct, frame pointer, or ABI change is
@@ -573,4 +573,3 @@ derives the callee through `closureValueShape`, so it reopens with the same
 one-point fix. The HIR `returnsClosureAliasCall` groundwork already carries
 the alias mapping; MIR/LIR then need the closure `MirFunction` (owner is now a
 real DefId) enumerated on the Source edge for one non-escaping direct call.
-

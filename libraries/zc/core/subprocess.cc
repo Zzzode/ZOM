@@ -34,6 +34,7 @@
 #if defined(__linux__)
 #include <sys/syscall.h>
 #elif defined(__APPLE__)
+#include <crt_externs.h>
 #include <stdlib.h>
 #include <sys/attr.h>
 #include <sys/clonefile.h>
@@ -253,9 +254,13 @@ bool entryHasName(const char* entry, StringPtr name) {
 // with each explicit `env()` entry overriding a matching name or appended if
 // new. The returned array owns the merged "NAME=VALUE" strings via `storage`.
 Array<char*> buildInheritEnvp(ArrayPtr<const EnvEntry> envEntries, Vector<String>& storage) {
-  // `environ` is the process environment declared by <unistd.h>.
+#if defined(__APPLE__)
+  const char* const* parentEnvironment = *::_NSGetEnviron();
+#else
+  const char* const* parentEnvironment = ::environ;
+#endif
   // Copy every inherited entry, substituting an override when its name matches.
-  for (char** cursor = environ; cursor != nullptr && *cursor != nullptr; ++cursor) {
+  for (auto cursor = parentEnvironment; cursor != nullptr && *cursor != nullptr; ++cursor) {
     bool overridden = false;
     for (const EnvEntry& entry : envEntries) {
       if (entryHasName(*cursor, entry.name)) {
@@ -269,7 +274,7 @@ Array<char*> buildInheritEnvp(ArrayPtr<const EnvEntry> envEntries, Vector<String
   // Append overrides whose name was not present in the parent environment.
   for (const EnvEntry& entry : envEntries) {
     bool present = false;
-    for (char** cursor = environ; cursor != nullptr && *cursor != nullptr; ++cursor) {
+    for (auto cursor = parentEnvironment; cursor != nullptr && *cursor != nullptr; ++cursor) {
       if (entryHasName(*cursor, entry.name)) {
         present = true;
         break;

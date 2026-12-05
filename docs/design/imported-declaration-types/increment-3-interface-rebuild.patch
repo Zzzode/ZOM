@@ -16,10 +16,10 @@ index e08f695cf..d6912273a 100644
 +  }
    return zc::none;
  }
- 
+
 @@ -508,10 +516,21 @@ VerifiedBorrowInterfaceSurface VerifiedBorrowInterfaceSurface::clone() const {
  }
- 
+
  BorrowInterfaceBuildResult BorrowInterfaceBuilder::build(const BorrowInterfaceBuildInput& input) {
 +  // A supplied imported view must be the exact requester capability whose
 +  // revision the caller sealed into the input; anything else would let the
@@ -45,9 +45,9 @@ index 7c9a3bfa4..bd07b1d7b 100644
 --- a/compiler/checker/borrow/borrow-interface.h
 +++ b/compiler/checker/borrow/borrow-interface.h
 @@ -5,18 +5,18 @@
- 
+
  #pragma once
- 
+
 -#include "zc/core/array.h"
 -#include "zc/core/common.h"
 -#include "zc/core/memory.h"
@@ -66,9 +66,9 @@ index 7c9a3bfa4..bd07b1d7b 100644
 +#include "zc/core/memory.h"
 +#include "zc/core/one-of.h"
 +#include "zc/core/vector.h"
- 
+
  namespace zomlang::compiler::checker::borrow {
- 
+
 @@ -153,6 +153,16 @@ struct BorrowInterfaceBuildInput final {
    zc::ArrayPtr<const signature::SemanticSignature> supportDefinitions;
    const CheckerIdentityAuthority& identities;
@@ -84,7 +84,7 @@ index 7c9a3bfa4..bd07b1d7b 100644
 +  /// `importedSignatureViewRevision`.
 +  const cross_module::ImportedSignatureView* importedSignatures = nullptr;
  };
- 
+
  using BorrowInterfaceBuildResult =
 diff --git a/compiler/checker/facts/signature-facts.cc b/compiler/checker/facts/signature-facts.cc
 index 19c095bb7..18d3c6abd 100644
@@ -109,7 +109,7 @@ index 19c095bb7..18d3c6abd 100644
 @@ -1514,6 +1507,25 @@ private:
      }
    }
- 
+
 +  /// \brief Emit ZOM4095 when a signature position names the task handle, and
 +  /// report whether it did.
 +  ///
@@ -183,7 +183,7 @@ index 19c095bb7..18d3c6abd 100644
 +    }
      return result;
    }
- 
+
 @@ -1760,6 +1817,10 @@ private:
                        TypeKeyPattern::interfaceSelf(interface));
        }
@@ -197,7 +197,7 @@ index 19c095bb7..18d3c6abd 100644
        ZC_IF_SOME(parameter, resolvedCurrentGenericParameter(path)) {
 @@ -3085,8 +3146,18 @@ zc::Maybe<SourceCallableParametersBuildResult> buildCallableParameters(
    }
- 
+
    zc::Vector<SignatureSourceFailureRef> listFailures;
 +  // The task handle is a capability gate in every signature position, not only
 +  // in returns and fields: the i64-only task slice admits the handle only where

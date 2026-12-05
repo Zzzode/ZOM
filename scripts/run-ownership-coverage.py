@@ -16,7 +16,7 @@ PROFILES = OUTPUT / "profiles"
 EXPORT = OUTPUT / "llvm-cov-export.json"
 REPORT = OUTPUT / "report.json"
 MARKDOWN = OUTPUT / "report.md"
-TEST = BUILD / "tests/unittests/compiler/ownership/overlay/ownership-event-overlay-test"
+TEST = BUILD / "tests/unittests/compiler/ownership/overlay-ownership-event-overlay-test"
 
 
 def run(command: list[str]) -> None:
@@ -38,6 +38,13 @@ def unit_test_binaries() -> list[Path]:
     binaries: set[Path] = {TEST}
     for test in tests:
         if not isinstance(test, dict):
+            continue
+        # CTest also runs external drivers and binaries without instrumentation.
+        if not any(
+            prop.get("name") == "ENVIRONMENT"
+            and any(value.startswith("LLVM_PROFILE_FILE=") for value in prop["value"])
+            for prop in test.get("properties", [])
+        ):
             continue
         command = test.get("command")
         if not isinstance(command, list) or not command or not isinstance(command[0], str):

@@ -21,7 +21,7 @@ index 19c095bb..18d3c6ab 100644
 @@ -1514,6 +1507,25 @@ private:
      }
    }
- 
+
 +  /// \brief Emit ZOM4095 when a signature position names the task handle, and
 +  /// report whether it did.
 +  ///
@@ -95,7 +95,7 @@ index 19c095bb..18d3c6ab 100644
 +    }
      return result;
    }
- 
+
 @@ -1760,6 +1817,10 @@ private:
                        TypeKeyPattern::interfaceSelf(interface));
        }
@@ -109,7 +109,7 @@ index 19c095bb..18d3c6ab 100644
        ZC_IF_SOME(parameter, resolvedCurrentGenericParameter(path)) {
 @@ -3085,8 +3146,18 @@ zc::Maybe<SourceCallableParametersBuildResult> buildCallableParameters(
    }
- 
+
    zc::Vector<SignatureSourceFailureRef> listFailures;
 +  // The task handle is a capability gate in every signature position, not only
 +  // in returns and fields: the i64-only task slice admits the handle only where

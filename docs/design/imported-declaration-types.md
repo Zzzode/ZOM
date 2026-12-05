@@ -172,7 +172,7 @@ the shape and drains as a capability gap rather than guessing.
 
 Closing the contract exposed five consumers that resolved definitions by scanning
 the requester's local declarations. Each is a separate, measured flip; none of them
-is a relaxation of a fail-closed check — a definition that cannot be resolved on
+is a relaxation of a fail-closed check - a definition that cannot be resolved on
 the imported surface still drains or rejects.
 
 | Consumer | Site | Symptom before | Resolution authority |
@@ -234,14 +234,14 @@ value only through a `match` arm. The closing evidence is therefore split:
   and a tampered `explicitValue` flag;
 - the **flow to native code** is pinned by three run cases that execute through
   `zomc run`:
-  - `enum-explicit-match-consumer` — `enum Color { Red = 10, Green = 20,
+  - `enum-explicit-match-consumer` - `enum Color { Red = 10, Green = 20,
     Blue = 30 }`, matching `Color::Green` returns 42; a pattern using the source
     index (1) instead of the written value (20) would fall through to the final
     arm and return 3.
-  - `imported-enum-value-consumer` — constructs `Ordering::Less` from
+  - `imported-enum-value-consumer` - constructs `Ordering::Less` from
     `core::ordering`, keeps the binding unread, and returns 42 through the
     trailing scalar local, mirroring the admitted `enum-value-consumer` shape.
-  - `imported-enum-match-consumer` — constructs `Ordering::Equal` in the
+  - `imported-enum-match-consumer` - constructs `Ordering::Equal` in the
     consuming module, passes it by value to a function whose parameter is the
     imported enum type, and matches it; the `Equal` arm returns 42, while a value
     that disagreed with the published patterns would fall through to the final
@@ -281,10 +281,10 @@ The S1-S3 and S5 change is the first three increments in
 
 | Increment | Files | sha256 |
 |---|---|---|
-| `increment-1-signature-import-rail.patch` | `signature-facts.cc` | `5d30d15e494660ae2543de4e515200eaedfdc1bd75e5e5ffffcf9cc95dc18d7c` |
-| `increment-2-borrow-view.patch` | + `borrow-interface.{h,cc}`, `compiler-session.cc` | `bafa58c123da5fdcd324a62d8512023d58625c89c425e35e734b26e54c2f566d` |
-| `increment-3-interface-rebuild.patch` | + `module-interface.cc` | `7df4b5eaa76e67963a0886b8a188414fc850ebb40741f2cbcec34f2e5a1147bf` |
-| `increment-4-imported-enum-values.patch` | + `signature-facts.{h,cc}`, `body-checker.cc`, `marker-proof.cc`, `compiler-session.cc`, enum fixtures, `tests/CMakeLists.txt` | `54c5c87a5cb0173db97bfa7b36544467d3656c534228f22811685c9e378d16fc` |
+| `increment-1-signature-import-rail.patch` | `signature-facts.cc` | `36487eebfa3746657a902e296e08fa4e941ea07108b59b2a9ae6ca081c56b543` |
+| `increment-2-borrow-view.patch` | + `borrow-interface.{h,cc}`, `compiler-session.cc` | `34b0119220d91964034f09663581df7cb200de337a12746516c0ca9173555f6c` |
+| `increment-3-interface-rebuild.patch` | + `module-interface.cc` | `fd4a7d3d239e30c7067ed24f7d90dbe3d0758bdeb9d3c631c663ba1f18636064` |
+| `increment-4-imported-enum-values.patch` | + `signature-facts.{h,cc}`, `body-checker.cc`, `marker-proof.cc`, `compiler-session.cc`, enum fixtures, `tests/CMakeLists.txt` | `2d3a584f9436232ee8d48afa178abb0da2802febb1c21e590c0a7316df881ab6` |
 
 The increments are cumulative: increment 2 contains increment 1, increment 3
 contains increment 2, and increment 4 contains increment 3. They are kept because

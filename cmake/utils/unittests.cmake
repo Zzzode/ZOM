@@ -145,9 +145,12 @@ function(add_ztest_unit_test TEST_NAME TEST_SOURCE)
     # Add coverage if enabled
     if(ZOM_ENABLE_COVERAGE)
       add_coverage_to_test(${ZTEST_CTEST_NAME})
-      add_test_to_coverage(${ZTEST_CTEST_NAME})
     endif()
   endforeach()
+
+  if(ZOM_ENABLE_COVERAGE)
+    add_test_to_coverage(${TEST_NAME})
+  endif()
 endfunction()
 
 # Function to add a regression test

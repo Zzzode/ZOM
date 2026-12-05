@@ -1,9 +1,10 @@
 # Copyright 2023 The pRimTS Authors. All rights reserved.
 
+import argparse
+import json
 import os
 import subprocess
 import sys
-import argparse
 from pathlib import PurePath
 
 # ANSI escape sequences for colored output
@@ -79,80 +80,54 @@ def check_and_format(file_path, auto_format=False):
         return False
 
 
-def get_changed_files():
-    """Get a list of changed files in the last commit and uncommitted tracked files."""
-    print(f"Retrieving list of changed files since last commit...")
-
-    # Check the number of commits in the repository.
-    commit_count_result = subprocess.run(
-        ["git", "rev-list", "--count", "HEAD"], capture_output=True, text=True
-    )
-    if (
-        commit_count_result.returncode == 0
-        and int(commit_count_result.stdout.strip()) > 1
-    ):
-        # There is more than one commit, so we can use HEAD~1
-        result = subprocess.run(
-            ["git", "diff", "--name-only", "--diff-filter=d", "HEAD~1", "HEAD"],
-            capture_output=True,
-            text=True,
-        )
-    else:
-        # This is the first commit, use git show
-        result = subprocess.run(["git", "fetch"], capture_output=True, text=True)
-        result = subprocess.run(
-            ["git", "diff", "--name-only", "--diff-filter=d", "origin/main", "--", "."],
-            capture_output=True,
-            text=True,
-        )
-
+def git_changed_paths(*arguments):
+    """Read NUL-delimited Git paths, preserving whitespace in filenames."""
+    result = subprocess.run(["git", *arguments], capture_output=True)
     if result.returncode != 0:
         print(
-            f"{RED}Failed to get changed files from git. Error message: {result.stderr}{RESET}"
+            f"{RED}git {' '.join(arguments)} failed: {os.fsdecode(result.stderr).strip()}{RESET}",
+            file=sys.stderr,
         )
         sys.exit(result.returncode)
+    return os.fsdecode(result.stdout).split("\0")[:-1]
 
-    # Get uncommitted but tracked files
-    uncommitted_result = subprocess.run(
-        ["git", "diff", "--name-only", "--diff-filter=d"],
-        capture_output=True,
-        text=True,
-    )
-    if uncommitted_result.returncode != 0:
-        print(
-            f"{RED}Failed to get uncommitted files from git. Error message: {uncommitted_result.stderr}{RESET}"
-        )
-        sys.exit(uncommitted_result.returncode)
 
-    # Get staged but not committed files
-    staged_result = subprocess.run(
-        ["git", "diff", "--cached", "--name-only"], capture_output=True, text=True
-    )
-    if staged_result.returncode != 0:
-        print(
-            f"{RED}Failed to get staged files from git. Error message: {staged_result.stderr}{RESET}"
-        )
-        sys.exit(staged_result.returncode)
+def get_committed_paths():
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    diff = ("diff", "--name-only", "--diff-filter=d", "-z")
+    if event == "pull_request":
+        # The default PR checkout is a merge commit with the base as its first parent.
+        return git_changed_paths(*diff, "HEAD^1", "HEAD", "--")
+    if event == "push":
+        with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as payload:
+            before = json.load(payload)["before"]
+        if before == "0" * 40:
+            return git_changed_paths("ls-tree", "-r", "--name-only", "-z", "HEAD", "--")
+        return git_changed_paths(*diff, before, "HEAD", "--")
 
-    # Combine the results
-    changed_files = (
-        result.stdout.split()
-        + uncommitted_result.stdout.split()
-        + staged_result.stdout.split()
+    return git_changed_paths(
+        "show", "--format=", "--diff-merges=first-parent",
+        "--name-only", "--diff-filter=d", "-z", "HEAD", "--",
     )
 
-    # Filter the list for allowed extensions.
+
+def get_changed_files():
+    """Get changed paths in the event or last local commit plus tracked edits."""
+    changed_files = get_committed_paths()
+    changed_files += git_changed_paths("diff", "--name-only", "--diff-filter=d", "-z", "--")
+    changed_files += git_changed_paths("diff", "--cached", "--name-only", "-z", "--")
+
     allowed_extensions = {".c", ".cpp", ".cc", ".h", ".hpp"}
     filtered_files = [
         f
-        for f in changed_files
+        for f in dict.fromkeys(changed_files)
         if os.path.splitext(f)[1] in allowed_extensions
         and os.path.exists(f)
         and is_format_owned(f)
     ]
 
     if filtered_files:
-        print(f"Files changed (relevant to format check):")
+        print("Files changed (relevant to format check):")
         for file_path in filtered_files:
             print(f"{GREEN} - {file_path}{RESET}")
     else:

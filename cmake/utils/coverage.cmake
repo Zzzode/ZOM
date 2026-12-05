@@ -26,9 +26,11 @@ function(create_coverage_target)
 
     add_custom_target(
       ${COVERAGE_NAME}_run_tests
-      COMMAND timeout 300 ${CMAKE_CTEST_COMMAND} -C $<CONFIG> -j ${CMAKE_JOB_POOLS} || true
+      COMMAND ${CMAKE_CTEST_COMMAND} -C $<CONFIG> --parallel 8 --timeout 1800
+              --output-on-failure --no-tests=error
       WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
-      COMMENT "Running tests for ${COVERAGE_NAME} (with 60s timeout)")
+      COMMENT "Running tests for ${COVERAGE_NAME}"
+      VERBATIM)
     add_dependencies(${COVERAGE_NAME}_run_tests ${COVERAGE_NAME}_create_dir)
 
     add_custom_target(
@@ -82,8 +84,6 @@ function(create_coverage_target)
     # Escape the pattern for shell
     set(COVERAGE_EXCLUDES "'${COVERAGE_EXCLUDES}'")
 
-    # llvm-cov export [options] -instr-profile PROFILE [BIN] [-object BIN]… [-sources] [SOURCE]…
-    set(SOURCES "-sources ${CMAKE_SOURCE_DIR}")
     add_custom_target(
       ${COVERAGE_NAME}_generate_html_report
       COMMAND

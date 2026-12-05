@@ -21,8 +21,12 @@
 
 #include "zc/core/subprocess.h"
 
+#include <errno.h>
 #include <signal.h>
+#include <stdlib.h>
+#include <unistd.h>
 
+#include "zc/core/io.h"
 #include "zc/core/string.h"
 #include "zc/ztest/gtest.h"
 #include "zc/ztest/test.h"
@@ -112,13 +116,17 @@ TEST(Subprocess, MissingProgramReportsProgramNotFound) {
 }
 
 TEST(Subprocess, NonExecutableFileReportsPermissionDenied) {
-  // A regular, non-executable file exists but cannot be exec'd: the child's
-  // execv fails with EACCES, which must classify as PermissionDenied. /etc/hostname
-  // is a readable, non-executable regular file on every Linux host.
-  SubprocessCommand command("/etc/hostname");
+  // mkstemp creates a regular file with no execute permission.
+  char fixturePath[] = "/tmp/zom-subprocess-permission-XXXXXX";
+  OwnFd fixture = ZC_SYSCALL_FD(::mkstemp(fixturePath));
+  ZC_DEFER(ZC_SYSCALL(::unlink(fixturePath)));
+  fixture = nullptr;
+
+  SubprocessCommand command(fixturePath);
   SubprocessResult result = command.run();
   ASSERT_FALSE(result.spawned());
   EXPECT_TRUE(result.spawnFailure() == SubprocessSpawnFailure::PermissionDenied);
+  EXPECT_EQ(result.spawnErrno(), EACCES);
 }
 
 TEST(Subprocess, SignalTerminationReportsSignaled) {

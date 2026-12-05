@@ -98,12 +98,16 @@ def verify_install(prefix: Path, lock: dict) -> tuple[bool, str]:
     )
 
 
-def provision(prefix: Path, work_dir: Path, jobs: int, lock: dict) -> int:
+def provision(prefix: Path, work_dir: Path, jobs: int, link_jobs: int | None, lock: dict) -> int:
     if shutil.which("git") is None:
         print("ERROR: git not found on PATH", file=sys.stderr)
         return 2
     if shutil.which("cmake") is None:
         print("ERROR: cmake not found on PATH", file=sys.stderr)
+        return 2
+    ninja = shutil.which("ninja") is not None
+    if link_jobs is not None and not ninja:
+        print("ERROR: --link-jobs requires Ninja", file=sys.stderr)
         return 2
 
     tag = lock["tag"]
@@ -130,6 +134,14 @@ def provision(prefix: Path, work_dir: Path, jobs: int, lock: dict) -> int:
         print(f"ERROR: shallow clone of {tag} failed", file=sys.stderr)
         return 1
 
+    head = subprocess.run(
+        ["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True
+    )
+    if head.returncode != 0 or head.stdout.strip() != lock["commit"]:
+        actual = head.stderr.strip() if head.returncode else head.stdout.strip()
+        print(f"ERROR: {tag} must resolve to {lock['commit']}; got {actual}", file=sys.stderr)
+        return 1
+
     build_dir = src / "build"
     configure = [
         "cmake",
@@ -138,7 +150,7 @@ def provision(prefix: Path, work_dir: Path, jobs: int, lock: dict) -> int:
         "-B",
         str(build_dir),
         "-G",
-        "Ninja" if shutil.which("ninja") else "Unix Makefiles",
+        "Ninja" if ninja else "Unix Makefiles",
         "-DCMAKE_BUILD_TYPE=Release",
         f"-DCMAKE_INSTALL_PREFIX={prefix}",
         f"-DLLVM_TARGETS_TO_BUILD={';'.join(lock['targets'])}",
@@ -146,6 +158,8 @@ def provision(prefix: Path, work_dir: Path, jobs: int, lock: dict) -> int:
         "-DLLVM_INCLUDE_EXAMPLES=OFF",
         "-DLLVM_INCLUDE_BENCHMARKS=OFF",
     ]
+    if link_jobs is not None:
+        configure.append(f"-DLLVM_PARALLEL_LINK_JOBS={link_jobs}")
     configure += [f"-D{flag}=OFF" for flag in OPTIONAL_DEPS_OFF]
 
     print(f"Configuring LLVM Release ({';'.join(lock['targets'])}) with optional deps OFF")
@@ -190,6 +204,11 @@ def main() -> int:
         help="Parallel build jobs (default: host CPU count).",
     )
     parser.add_argument(
+        "--link-jobs",
+        type=int,
+        help="Maximum concurrent link jobs in the Ninja build.",
+    )
+    parser.add_argument(
         "--check-only",
         action="store_true",
         help="Only verify the prefix against the lock; never clone or build.",
@@ -200,6 +219,8 @@ def main() -> int:
         help="Rebuild even if a valid install already exists at the prefix.",
     )
     args = parser.parse_args()
+    if args.jobs < 1 or (args.link_jobs is not None and args.link_jobs < 1):
+        parser.error("job limits must be positive")
 
     lock = load_lock()
     prefix = args.prefix.expanduser()
@@ -220,7 +241,7 @@ def main() -> int:
     if not ok:
         print(f"provisioning required: {prefix} ({message})")
 
-    return provision(prefix, args.work_dir.expanduser(), args.jobs, lock)
+    return provision(prefix, args.work_dir.expanduser(), args.jobs, args.link_jobs, lock)
 
 
 if __name__ == "__main__":

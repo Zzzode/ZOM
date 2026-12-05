@@ -298,7 +298,9 @@ def load_baseline_from_value(value: dict[str, object]) -> dict[str, object]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--self-test", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--self-test", action="store_true")
+    mode.add_argument("--check", action="store_true", help="Validate the generated report (default).")
     args = parser.parse_args()
     if args.self_test:
         return self_test()
