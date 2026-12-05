@@ -14,6 +14,10 @@
 #include "zc/core/common.h"
 #include "zc/core/vector.h"
 
+namespace zomlang::compiler::diagnostics {
+class PublishedSourceDiagnostics;
+}
+
 namespace zomlang::compiler::parser {
 
 /// \brief Canonical deterministic syntax failure published instead of a partial parser value.
@@ -101,6 +105,8 @@ class CapabilityFailureContract<parser::ParseSourceQuery,
 public:
   using Sequence = CanonicalNonEmptySequence<diagnostics::DiagnosticFact>;
 
+  ZC_NODISCARD static zc::Maybe<Sequence> fromPublished(
+      diagnostics::PublishedSourceDiagnostics&& diagnostics);
   ZC_NODISCARD static zc::Array<uint8_t> encode(const Sequence& diagnostics);
   ZC_NODISCARD static zc::Maybe<Sequence> decode(zc::ArrayPtr<const uint8_t> bytes);
   ZC_NODISCARD static CapabilityRejectionCheck verify(

@@ -219,7 +219,8 @@ void Parser::Impl::popRecoveryFrame() const {
 void Parser::Impl::markRecoveryConsumed(size_t position) const {
   if (recoveryFrames.size() == 0) { return; }
   RecoveryFrame& frame = recoveryFrames.back();
-  if (diagnosticFacts.errorCount() > frame.errorCountAtEntry && !frame.childRecorded) {
+  if (recordRecovery && diagnosticFacts.errorCount() > frame.errorCountAtEntry &&
+      !frame.childRecorded) {
     if (position > frame.anchor) {
       pendingRecoveryRecords.add(PendingRecoveryRecord{PendingRecoveryKind::SkippedTokens,
                                                        frame.context, source::SourceLoc(),

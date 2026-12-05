@@ -151,9 +151,9 @@ struct ModuleBodyFixture final {
                                                         definitionKey(definitionDiscriminator++)});
       definitionNodes.add(definition.node);
     }
-    parsed = test::requireVerifiedParsedSource(context, ZC_ASSERT_NONNULL(snapshot), *sources,
-                                               buffer, zc::mv(ZC_ASSERT_NONNULL(tokens)),
-                                               zc::mv(ZC_ASSERT_NONNULL(parsedTree)));
+    parsed = test::requireVerifiedParsedSource(
+        context, ZC_ASSERT_NONNULL(snapshot), zc::mv(sources), buffer,
+        zc::mv(ZC_ASSERT_NONNULL(tokens)), zc::mv(ZC_ASSERT_NONNULL(parsedTree)));
   }
 
   ModuleBodySyntaxProjection project() const {

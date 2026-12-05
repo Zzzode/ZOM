@@ -148,8 +148,9 @@ identity::SemanticContextBrand requireContext(identity::SemanticContextFactory& 
 
 struct ParsedSource final {
   explicit ParsedSource(zc::StringPtr text)
-      : sources(zc::heap<source::SourceManager>()),
-        buffer(sources->addMemBufferCopy(text.asBytes(), "main.zom")) {
+      : sourceBytes(zc::heapArray(text.asBytes())),
+        sources(zc::heap<source::SourceManager>()),
+        buffer(sources->addMemBufferCopy(sourceBytes.asPtr(), "main.zom")) {
     diagnostics::SourceDiagnosticDraftBuffer diagnosticFacts(*sources, buffer);
     parser::Parser parser(*sources, diagnosticFacts, options, strings, buffer);
     ZC_IF_SOME(parsed, parser.parse()) {
@@ -164,12 +165,13 @@ struct ParsedSource final {
   }
 
   identity::ImmutableSourceSnapshot snapshot() const {
-    auto value = identity::ImmutableSourceSnapshot::from(
-        sourceKey(), zc::heapArray(sources->getEntireTextForBuffer(buffer)));
+    auto value =
+        identity::ImmutableSourceSnapshot::from(sourceKey(), zc::heapArray(sourceBytes.asPtr()));
     ZC_IF_SOME(snapshotValue, value) { return zc::mv(snapshotValue); }
     ZC_FAIL_REQUIRE("request-derivation snapshot failed");
   }
 
+  zc::Array<uint8_t> sourceBytes;
   zc::Own<source::SourceManager> sources;
   basic::LangOptions options;
   basic::StringPool strings;
@@ -189,9 +191,9 @@ struct DerivationFixture final {
 
     ZC_REQUIRE(sourceFixture.tokens != zc::none);
     ZC_IF_SOME(tokensValue, sourceFixture.tokens) {
-      parsedModule = test::requireVerifiedParsedSource(context, snapshot, *sourceFixture.sources,
-                                                       sourceFixture.buffer, zc::mv(tokensValue),
-                                                       zc::mv(sourceFixture.tree));
+      parsedModule = test::requireVerifiedParsedSource(
+          context, snapshot, zc::mv(sourceFixture.sources), sourceFixture.buffer,
+          zc::mv(tokensValue), zc::mv(sourceFixture.tree));
     }
 
     zc::Vector<identity::CanonicalPathSegment> noRootSegments;

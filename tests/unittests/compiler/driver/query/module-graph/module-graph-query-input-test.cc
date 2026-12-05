@@ -144,8 +144,8 @@ struct ParsedSource final {
   binder::VerifiedParsedModule verify(identity::SemanticContextBrand context,
                                       const identity::SourceFileKey& source) {
     auto retained = zc::mv(ZC_REQUIRE_NONNULL(tokens));
-    return binder::test::requireVerifiedParsedSource(context, snapshot(source), *sources, buffer,
-                                                     zc::mv(retained), zc::mv(tree));
+    return binder::test::requireVerifiedParsedSource(context, snapshot(source), zc::mv(sources),
+                                                     buffer, zc::mv(retained), zc::mv(tree));
   }
 
   zc::Own<source::SourceManager> sources;

@@ -36,6 +36,7 @@
 #include "compiler/source/manager.h"
 #include "compiler/trace/trace.h"
 #include "zc/core/debug.h"
+#include "zc/core/one-of.h"
 #include "zc/core/vector.h"
 
 namespace zomlang {
@@ -123,26 +124,43 @@ using namespace parser_helpers;
 
 class ParserSyntaxFactory final : public ast::TypedNodeFactory<ParserSyntaxFactory> {
 public:
+  ParserSyntaxFactory() : builder(ast::TreeBuilder()) {}
   ParserSyntaxFactory(const source::SourceManager& sources, const source::BufferId& buffer)
-      : builder(sources, buffer) {}
+      : builder(cst::ParserEventBuilder(sources, buffer)) {}
 
-  ast::NodeList makeList(zc::ArrayPtr<const ast::NodeId> nodes) { return builder.makeList(nodes); }
-
-  ast::IdentList makeIdentList(zc::ArrayPtr<const ast::IdentId> ids) {
-    return builder.makeIdentList(ids);
+  ast::NodeList makeList(zc::ArrayPtr<const ast::NodeId> nodes) {
+    return withBuilder([&](auto& sink) { return sink.makeList(nodes); });
   }
 
-  ast::StringId internString(zc::StringPtr value) { return builder.internString(value); }
+  ast::IdentList makeIdentList(zc::ArrayPtr<const ast::IdentId> ids) {
+    return withBuilder([&](auto& sink) { return sink.makeIdentList(ids); });
+  }
 
-  ast::IdentId internIdent(zc::StringPtr value) { return builder.internIdent(value); }
+  ast::StringId internString(zc::StringPtr value) {
+    return withBuilder([&](auto& sink) { return sink.internString(value); });
+  }
 
-  ast::BigIntId internBigInt(zc::StringPtr value) { return builder.internBigInt(value); }
+  ast::IdentId internIdent(zc::StringPtr value) {
+    return withBuilder([&](auto& sink) { return sink.internIdent(value); });
+  }
 
-  ast::FloatId internFloat(zc::StringPtr value) { return builder.internFloat(value); }
+  ast::BigIntId internBigInt(zc::StringPtr value) {
+    return withBuilder([&](auto& sink) { return sink.internBigInt(value); });
+  }
 
-  void setRoot(ast::NodeId id) { builder.setRoot(id); }
+  ast::FloatId internFloat(zc::StringPtr value) {
+    return withBuilder([&](auto& sink) { return sink.internFloat(value); });
+  }
 
-  cst::ParserEventStreamRequest finish() { return builder.finish(); }
+  void setRoot(ast::NodeId id) {
+    withBuilder([&](auto& sink) { sink.setRoot(id); });
+  }
+
+  ast::Tree finishTree() { return builder.get<ast::TreeBuilder>().finish(); }
+
+  cst::ParserEventStreamRequest finishEvents() {
+    return builder.get<cst::ParserEventBuilder>().finish();
+  }
 
 private:
   template <typename>
@@ -150,10 +168,17 @@ private:
 
   ast::NodeId makeTypedNode(ast::SyntaxKind kind, source::SourceRange range,
                             ast::NodePayload payload = {}) {
-    return builder.makeNode(kind, zc::mv(range), payload);
+    return withBuilder([&](auto& sink) { return sink.makeNode(kind, zc::mv(range), payload); });
   }
 
-  cst::ParserEventBuilder builder;
+  template <typename Operation>
+  auto withBuilder(Operation&& operation)
+      -> decltype(operation(zc::instance<ast::TreeBuilder&>())) {
+    if (builder.is<ast::TreeBuilder>()) { return operation(builder.get<ast::TreeBuilder>()); }
+    return operation(builder.get<cst::ParserEventBuilder>());
+  }
+
+  zc::OneOf<ast::TreeBuilder, cst::ParserEventBuilder> builder;
 };
 
 // --- Parser::Impl declarations ---
@@ -181,8 +206,7 @@ struct Parser::Impl {
   bool parseAttempted = false;
   bool parseSucceeded = false;
   bool tokenSnapshotTaken = false;
-  bool recoverableSyntaxTaken = false;
-  zc::Maybe<cst::RecoverableSyntaxTree> recoverableSyntax;
+  bool recordRecovery = false;
 
   enum class SourceElementContext : uint8_t {
     ModuleItem,
@@ -855,7 +879,7 @@ struct Parser::Impl {
 
   bool canContinueLetInitializerBefore(size_t index) const;
 
-  cst::ParserEventStreamRequest buildEventStream();
+  void parseSourceFile(ParserSyntaxFactory& builder);
 };
 
 }  // namespace parser

@@ -41,6 +41,7 @@ TEST_CMAKE = TESTS / "CMakeLists.txt"
 TEST_SOURCE = TESTS / "binding-input-test.cc"
 BODY_BINDING_SOURCE = BINDER / "body-binding.cc"
 CLOSURE_FREE_VARIABLES_SOURCE = BINDER / "closure-free-variables.cc"
+PARSE_SOURCE_PROVIDER = Path("compiler/parser/query/parse-source-query.cc")
 DRIVER_SESSION_SOURCE = Path("compiler/driver/session/compiler-session.cc")
 DRIVER_SESSION_TEST = Path(
     "tests/unittests/compiler/driver/compiler-session-package-test.cc"
@@ -280,11 +281,19 @@ def current_check(files: dict[Path, str]) -> list[str]:
             continue
         if "SemanticIdentityRegistrySet" in text or "FrozenDefinitionInventory" in text:
             errors.append(f"{path}: removed Binder authority remains")
+    if "RecoverableSyntaxDiagnosticBinder" in files.get(PARSE_SOURCE_PROVIDER, ""):
+        errors.append(f"{PARSE_SOURCE_PROVIDER}: source query must not bind recovery syntax")
     return errors
 
 
 def current_self_test(files: dict[Path, str]) -> list[str]:
     cases = (
+        (
+            PARSE_SOURCE_PROVIDER,
+            "ParseSourceQuery::provide",
+            "RecoverableSyntaxDiagnosticBinder::bind",
+            "source query must not bind recovery syntax",
+        ),
         (
             BINDER_CMAKE,
             "${CMAKE_CURRENT_SOURCE_DIR}/graph/materialized-module-skeleton.cc",

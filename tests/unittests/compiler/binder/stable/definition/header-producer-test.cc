@@ -77,8 +77,8 @@ struct HeaderFixture final {
     auto snapshot = identity::ImmutableSourceSnapshot::from(
         zc::mv(source), zc::heapArray(sources->getEntireTextForBuffer(buffer)));
     ZC_REQUIRE(snapshot != zc::none);
-    auto parsedSource = test::canonicalParsedSource(ZC_ASSERT_NONNULL(snapshot), *sources, buffer,
-                                                    zc::mv(ZC_ASSERT_NONNULL(tokens)),
+    auto parsedSource = test::canonicalParsedSource(ZC_ASSERT_NONNULL(snapshot), zc::mv(sources),
+                                                    buffer, zc::mv(ZC_ASSERT_NONNULL(tokens)),
                                                     zc::mv(ZC_ASSERT_NONNULL(tree)));
     parsedValue =
         require(CanonicalParsedModule::fromQueryResult(zc::mv(ZC_ASSERT_NONNULL(parsedSource))));
