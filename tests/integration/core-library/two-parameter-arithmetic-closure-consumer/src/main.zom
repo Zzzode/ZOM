@@ -9,4 +9,3 @@ fn entry() -> i32 {
   let g = f;
   return g(40, 2);
 }
-

@@ -322,7 +322,7 @@ def expect_base_failure(
 def run_self_test() -> int:
     with tempfile.TemporaryDirectory(prefix="zom-english-only-") as directory:
         root = Path(directory)
-        git(root, "init", "-q")
+        git(root, "init", "-q", "--initial-branch=main")
         git(root, "config", "user.name", "ZOM Verification")
         git(root, "config", "user.email", "verification@example.invalid")
         write(root / "modified.txt", "stable modified source\n")
@@ -372,7 +372,7 @@ def run_self_test() -> int:
         git(root, "switch", "-q", "-c", "foreign", old_base)
         write(root / "foreign.txt", "foreign\n")
         foreign = commit(root, "foreign history")
-        git(root, "switch", "-q", "master")
+        git(root, "switch", "-q", "main")
         write(root / base_file, f"{foreign}\n")
         if not expect_base_failure(root, base_file, "non-ancestor-base"):
             print("self-test failed to reject a non-ancestor base", file=sys.stderr)

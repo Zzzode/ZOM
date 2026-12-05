@@ -2,37 +2,27 @@ name: ZOM CI
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "develop"]
   pull_request:
-    branches: ["main"]
-  # Manual trigger against any ref, for the occasional case where someone wants
-  # to run this workflow on a development branch on demand. The automatic
-  # triggers above are unchanged, so this adds no new automatic runs. Note a
-  # manual run starts every job in this file, not one job alone.
+    branches: ["main", "develop"]
   workflow_dispatch:
 
 env:
-  BUILD_TYPE: Release
+  PYTHON_VERSION: "3.12"
   CLANG_FORMAT_VERSION: 20.1.8
   ANTLR_VERSION: 4.13.2
   ANTLR_SHA256: eae2dfa119a64327444672aff63e9ec35a20180dc5b8090b7a6ab85125df4d76
   ANTLRJAR: /tmp/antlr-4.13.2-complete.jar
-  # Locked LLVM backend dependency (strategy B, self-managed source lock). The
-  # source of truth is thirdparty/llvm/llvm-lock.json; these pins mirror it and
-  # are cross-checked by scripts/check-llvm-lock.py against cmake/utils/llvm.cmake.
-  LLVM_VERSION: 22.1.8
-  LLVM_COMMIT: ca7933e47d3a3451d81e72ac174dcb5aa28b59d1
-
 jobs:
   check-internal-versioning:
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v4
-      - name: Set up Python 3.10
-        uses: actions/setup-python@v3
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
+          python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Check internal contracts are unversioned
         run: |
@@ -44,10 +34,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
-      - name: Set up Python 3.10
-        uses: actions/setup-python@v3
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
+          python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Check RFC metadata
         run: python3 scripts/check-rfc.py
@@ -59,10 +49,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Set up Python 3.10
-        uses: actions/setup-python@v3
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
+          python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Check English-only gate
         run: |
@@ -76,10 +66,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Set up Python 3.10
-        uses: actions/setup-python@v3
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
+          python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Check diff hygiene
         run: |
@@ -90,20 +80,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install clang-format
-        run: |
-          curl -Lo clang-format.tar.xz \
-            https://github.com/llvm/llvm-project/releases/download/llvmorg-${{ env.CLANG_FORMAT_VERSION }}/LLVM-${{ env.CLANG_FORMAT_VERSION }}-Linux-X64.tar.xz
-
-          mkdir -p /tmp/clang-format
-          tar -xf clang-format.tar.xz --wildcards --strip-components=1 -C /tmp/clang-format 'LLVM*/bin/clang-format'
-
-          echo "/tmp/clang-format/bin" >> $GITHUB_PATH
-
-      - name: Set up Python 3.10
-        uses: actions/setup-python@v3
         with:
-          python-version: "3.10"
+          fetch-depth: 0
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install clang-format
+        run: python3 -m pip install "clang-format==${CLANG_FORMAT_VERSION}"
 
       - name: Check Code Format
         run: |
@@ -120,10 +105,13 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
-      - name: Set up Python 3.10
-        uses: actions/setup-python@v3
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Python dependencies
+        run: python3 -m pip install PyYAML
 
       - name: Run repository lint
         run: bash scripts/run-repo-lint.sh
@@ -133,30 +121,38 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             test_jobs: 8
           - os: macos-latest
             test_jobs: 3
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 75
+    env:
+      CC: clang
+      CXX: clang++
 
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
       - name: Install dependencies (Ubuntu)
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-24.04'
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build clang
-          pip3 install lit psutil PyYAML
 
       - name: Install dependencies (macOS)
         if: matrix.os == 'macos-latest'
-        run: |
-          brew install bash cmake ninja lit
-          pip3 install --break-system-packages psutil PyYAML
+        run: brew install bash cmake ninja
+
+      - name: Install Python dependencies
+        run: python3 -m pip install lit psutil PyYAML
 
       - name: Install pinned ANTLR grammar oracle
         run: |
@@ -165,7 +161,7 @@ jobs:
           printf '%s  %s\n' "${ANTLR_SHA256}" "${ANTLRJAR}" | shasum -a 256 --check
 
       - name: Configure CMake
-        run: cmake --preset debug
+        run: cmake --preset debug -DPython3_EXECUTABLE="$(command -v python3)"
 
       - name: Build tests
         run: cmake --build --preset debug
@@ -174,21 +170,30 @@ jobs:
         run: ctest --preset debug --parallel ${{ matrix.test_jobs }}
 
   check-linux-sandbox-integration:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CC: clang
+      CXX: clang++
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build clang
-          pip3 install lit psutil PyYAML
+          python3 -m pip install lit psutil PyYAML
 
       - name: Configure sanitizer sandbox gate
         run: |
           cmake --preset sanitizer \
+            -DPython3_EXECUTABLE="$(command -v python3)" \
             -DZOM_ENABLE_PRIVILEGED_LINUX_SANDBOX_TESTS=ON
 
       - name: Build sanitizer sandbox gate
@@ -200,18 +205,36 @@ jobs:
         run: scripts/run-linux-sandbox-integration.sh build-sanitizer
 
   generate-coverage:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      CC: clang
+      CXX: clang++
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
       - name: Install dependencies (Ubuntu)
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build clang lcov llvm
-          pip3 install lit psutil PyYAML
+          sudo apt-get install -y cmake ninja-build clang llvm
+          python3 -m pip install lit psutil PyYAML
+
+      - name: Install pinned ANTLR grammar oracle
+        run: |
+          curl -L --fail --output "${ANTLRJAR}" \
+            "https://www.antlr.org/download/antlr-${ANTLR_VERSION}-complete.jar"
+          printf '%s  %s\n' "${ANTLR_SHA256}" "${ANTLRJAR}" | shasum -a 256 --check
 
       - name: Configure CMake
-        run: cmake --preset coverage
+        run: cmake --preset coverage -DPython3_EXECUTABLE="$(command -v python3)"
 
       - name: Build tests
         run: cmake --build --preset coverage --target all
@@ -244,12 +267,24 @@ jobs:
           echo "Coverage file validation passed"
 
       - name: Generate ownership coverage report
+        id: ownership-report
         run: python3 scripts/run-ownership-coverage.py
 
       - name: Check ownership coverage floor and baseline
         run: |
           python3 scripts/check-ownership-coverage.py --self-test
-          python3 scripts/check-ownership-coverage.py
+          python3 scripts/check-ownership-coverage.py --check
+
+      - name: Save ownership coverage evidence
+        if: ${{ !cancelled() && steps.ownership-report.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ownership-coverage
+          path: |
+            build-coverage/coverage/ownership/llvm-cov-export.json
+            build-coverage/coverage/ownership/report.json
+            build-coverage/coverage/ownership/report.md
+          if-no-files-found: error
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v5
@@ -270,46 +305,65 @@ jobs:
   # glibc 2.39, which clears the glibc floor of a commit-locked prebuilt LLVM
   # (the host-of-record dev build was glibc 2.36; a glibc-2.38 prebuilt would not
   # run there, which is why the lock owns the source). CI provisions the SAME
-  # commit-locked LLVM as dev: it restores a cached prebuilt keyed on LLVM_COMMIT
-  # and falls back to scripts/provision-llvm.py (from-source) on a cache miss.
+  # commit-locked LLVM as dev. It restores a cached install keyed on the source
+  # commit and runs scripts/provision-llvm.py on a cache miss.
   check-backend-llvm:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    env:
+      CC: clang
+      CXX: clang++
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python 3.10
-        uses: actions/setup-python@v3
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
+          python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build clang git
-          pip3 install lit psutil PyYAML
+          sudo apt-get install -y cmake ninja-build clang binutils git
+          python3 -m pip install lit psutil PyYAML
 
       - name: Verify LLVM lock matches the CMake gate
-        run: python3 scripts/check-llvm-lock.py
+        id: llvm-lock
+        run: |
+          python3 scripts/check-llvm-lock.py
+          llvm_commit=$(jq -er .commit thirdparty/llvm/llvm-lock.json)
+          printf 'commit=%s\n' "$llvm_commit" >> "$GITHUB_OUTPUT"
 
-      # Cache the provisioned LLVM prefix keyed on the locked commit + runner OS,
-      # so the commit-locked toolchain is reused rather than rebuilt every run.
-      - name: Cache locked LLVM prefix
+      - name: Restore locked LLVM prefix
         id: cache-llvm
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/toolchains/llvm22
-          key: llvm-${{ runner.os }}-${{ env.LLVM_COMMIT }}
+          key: llvm-${{ runner.os }}-${{ steps.llvm-lock.outputs.commit }}
 
-      # On a cache miss, build the locked tag from source. The helper is
-      # idempotent: on a cache hit it detects the valid install and skips.
-      - name: Provision locked LLVM (from source on cache miss)
-        run: python3 scripts/provision-llvm.py --prefix "$HOME/toolchains/llvm22"
+      - name: Free disk space for the LLVM source build
+        if: steps.cache-llvm.outputs.cache-hit != 'true'
+        run: |
+          df -h "$HOME"
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
+          df -h "$HOME"
+
+      - name: Build and install locked LLVM
+        if: steps.cache-llvm.outputs.cache-hit != 'true'
+        run: |
+          python3 scripts/provision-llvm.py --prefix "$HOME/toolchains/llvm22" \
+            --jobs 4 --link-jobs 1
+          rm -rf "$HOME/toolchains/src"
+          df -h "$HOME"
+
+      - name: Verify locked LLVM installation
+        run: python3 scripts/provision-llvm.py --prefix "$HOME/toolchains/llvm22" --check-only
 
       - name: Configure with LLVM backend enabled
         run: |
           cmake --preset llvm \
+            -DPython3_EXECUTABLE="$(command -v python3)" \
             -DLLVM_DIR="$HOME/toolchains/llvm22/lib/cmake/llvm"
 
       - name: Run RFC 0016 discovery-gate fixtures
@@ -319,24 +373,21 @@ jobs:
             --gate-module cmake/utils/llvm.cmake \
             --real-llvm-dir "$HOME/toolchains/llvm22/lib/cmake/llvm"
 
-      # Marker/architecture gates moved to the build-free repo-lint job; the
-      # fail-closed LIR behavior itself is verified below by the llvm-labeled
-      # object-emission and native-run CLI suite (including the forced-finding
-      # incident case).
+      - name: Save verified LLVM prefix
+        if: steps.cache-llvm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/toolchains/llvm22
+          key: ${{ steps.cache-llvm.outputs.cache-primary-key }}
 
-      # Build backend translation test and zomc
-        run: cmake --build build-llvm --target llvm-translation-test zomc
+      - name: Build LLVM translation and native CLI test targets
+        run: cmake --build --preset llvm --target llvm-translation-test native-backend-cli-test zomc --parallel 4
 
-      - name: Run backend translation test
-        run: ctest --test-dir build-llvm --output-on-failure -R llvm-translation-test
+      - name: Run the LLVM translation unit test
+        run: ctest --test-dir build-llvm --output-on-failure --no-tests=error -R '^llvm-translation-test$'
 
-      # The llvm-labeled lane also covers object-emission-cli and
-      # native-run-cli, including the RFC 0053 LIR verification fail-closed
-      # incident case (forced finding -> internal incident, non-zero exit, no
-      # output object). Without this lane the verifier stages are removable
-      # without CI noticing.
-      - name: Run native object emission and LIR verification CLI suite
-        run: ctest --test-dir build-llvm --output-on-failure -L llvm
+      - name: Run the LLVM test suite
+        run: ctest --test-dir build-llvm --output-on-failure --no-tests=error -L llvm
 
   # TODO(O2-KR2.5): add the macos-15 backend lane (RFC 0016 desirable target).
   # Deferred here because a from-source LLVM build on macOS CI is heavy and this

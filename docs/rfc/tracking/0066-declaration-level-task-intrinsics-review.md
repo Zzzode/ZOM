@@ -252,7 +252,7 @@ G3 cross-layer full gate (run once at the batch boundary, never per slice):
 - Full `ctest --preset default`: 324 of 324 pass in 905.62 s. The suite
   registers 325 tests; `linux-native-sandbox-integration` is excluded because
   its delegated-cgroup wrapper requires a cgroup v2 hierarchy and this host
-  mounts cgroup v1, the same documented limitation recorded for G0e. The
+  mounts the first-generation cgroup hierarchy, as recorded for G0e. The
   object-emission CLI suite, including every `--reject-case`, the ANTLR
   conformance-grammar oracle, and the privileged task-runtime integration,
   all pass.
