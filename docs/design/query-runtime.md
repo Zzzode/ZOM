@@ -186,7 +186,14 @@ semantic values and are not reusable rejection payloads.
 
 `CompilerSession` demands capabilities from both admission classes. The
 any-snapshot parse entry (`ParseSourceQuery`) is a production root for the
-compiler and the IDE facade. The final-sealed family is the production root
+compiler and the IDE facade. Its successful capability shares the immutable
+AST and its original source buffer. The descriptor constructs the canonical
+witness once and verifies source identity, content, options, AST schema, and
+diagnostic ownership before publication. The source snapshot supplies the
+content digest. Source rejections carry canonical syntax diagnostics, and
+materialization reconstructs their source provenance on demand.
+
+The final-sealed family is the production root
 for binding and checking: provenance queries
 (`RevisionLocalDefinitionSitesQuery`, `RevisionLocalImplementationSitesQuery`,
 `ModuleBodyProvenanceQuery`, `NamedItemProvenanceQuery`,

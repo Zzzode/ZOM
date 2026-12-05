@@ -128,11 +128,10 @@ adapter. Its parser produces a tree plus errors, its syntax trees tolerate
 missing fields, body lowering represents missing expressions explicitly, and
 its `AnalysisHost` publishes cancellable immutable `Analysis` snapshots.
 
-ZOM adopts one recoverable parser output, request-scoped immutable analysis,
+ZOM adopts on-demand recoverable syntax, request-scoped immutable analysis,
 body-local inference, explicit missing states, an IDE facade independent of
-LSP serialization, and cancellation instead of stale answers. ZOM keeps a
-separate verified compiler AST and checked-facts rail because its existing
-compiler contracts require independent verification.
+LSP serialization, and cancellation of stale analysis. The compiler AST and
+the recoverable CST share one lexer and grammar.
 
 References:
 
@@ -282,7 +281,8 @@ flowchart TD
     IT --> API["IDE semantic facade"]
     API --> LSP["LSP adapter"]
 
-    CST --> PV["Parse verification"]
+    QS --> P["Direct AST construction"]
+    P --> PV["AST schema verification"]
     PV --> AST["Verified compiler AST"]
     AST --> VB["Verified binding"]
     VB --> VC["Verified checked facts"]
@@ -314,9 +314,9 @@ updates all document overlays supplied by one protocol notification.
 **Recoverable syntax tree** is a lossless immutable concrete syntax tree that
 may contain explicit missing or skipped syntax.
 
-**Verified compiler syntax** is an `ast::Tree` constructed only after the
-recoverable syntax tree contains no recovery element and parse verification
-succeeds.
+**Verified compiler syntax** is the immutable `ast::Tree` produced by
+`Parser::parse()` after the token-to-AST construction passes the structural
+schema check.
 
 **Recovered fact** is a syntax, binding, type, or diagnostic value produced for
 IDE use without compiler verification.
@@ -479,9 +479,10 @@ source-selection input can be issued.
 
 ### Recoverable Parsing
 
-ZOM retains one lexer and one recursive-descent parser. The parser produces an
-event stream consumed by a recoverable concrete-syntax-tree builder. The lexer
-emits every source byte through one closed lexeme stream:
+ZOM retains one lexer and one recursive-descent parser. The tooling entry
+`Parser::parseRecoverableSyntax()` records events for the recoverable
+concrete-syntax-tree builder. This entry uses a lossless lexeme stream that
+covers every source byte:
 
 ```text
 CstLexeme =
@@ -550,21 +551,21 @@ Recovery order is anchor byte offset, variant tag, expected token or category
 tag, then skipped-token range. Parser traversal or allocation order is never a
 tie breaker.
 
-The compiler parse path is directly replaced with:
+The compiler entry builds and checks its AST directly:
 
 ```text
-RecoverableParseResult
-  -> ParseSyntaxVerifier
-  -> OneOf<VerifiedParsedSyntax, SortedNonEmptySequence<ParserFailureRef>>
+TokenStream -> Parser::parse -> ast::TreeBuilder -> ast::verifySchemaFailure
 ```
 
-`ParseSyntaxVerifier` constructs the existing immutable `ast::Tree` only when
-the recovery sequence is empty, no `Invalid` lexeme exists, no error-severity
-parser diagnostic exists, byte coverage and digest verification succeed, and
-the tree satisfies the complete RFC 0002 schema. Trivia is omitted from
-`ast::Tree` after verification. Recovery elements never enter `ast::Tree`.
-This is one lexeme stream and parser with two consumers, not a second grammar
-or parser.
+Compiler recovery produces diagnostic facts. An error-severity diagnostic
+prevents the query from publishing a successful parsed result. The parse query
+retains an immutable AST and the shared source that owns its spans. It checks
+the source digest, lexer options, schema, and diagnostic lineage. The query
+engine retains its canonical witness contract. Explicit decoding validates the
+source digest and constructs the AST once. The formatter requests the
+verified lexeme stream directly. The current IDE and LSP facade obtains clean
+syntax through the shared parse query; the recoverable CST is available through
+the explicit tooling API.
 
 ### Recoverable Body Identity
 
@@ -1316,9 +1317,9 @@ It also makes protocol behavior depend on unrelated package failures.
 
 ### Add A Second Editor Parser
 
-A separate parser could optimize directly for recovery but would create two
+An editor-specific parser could optimize directly for recovery but would create two
 grammars, precedence implementations, diagnostic paths, and source maps. This
-RFC uses one parser event stream and two verified consumers.
+RFC uses one grammar and distinct AST and recoverable CST entry points.
 
 ### Put Recovery Nodes In Compiler AST
 
@@ -1347,8 +1348,8 @@ provide concurrency without approving a historical query API.
 
 ## Compatibility And Rollout
 
-This is a direct architecture addition and parser-output replacement. There is
-no alternate LSP backend, parser mode, compatibility flag, or dual grammar.
+The LSP backend uses the same grammar as the compiler, with recoverable
+syntax available on demand.
 
 Rollout proceeds in these gated slices:
 
@@ -1356,8 +1357,8 @@ Rollout proceeds in these gated slices:
    RFC can be accepted;
 2. refactor the lexer and parser to produce one byte-covering lexeme/event
    stream and recoverable CST;
-3. make verified AST construction consume only recovery-free, byte-verified
-   CST;
+3. publish the schema-checked AST from the compiler parser entry point and
+   expose lossless syntax through the tooling entry point;
 4. add canonical workspace admission, source selection inputs, document
    versions, and UTF position mapping;
 5. add completed-root witnesses, transitive input-frontier collection, atomic
@@ -1377,12 +1378,11 @@ Rollout proceeds in these gated slices:
 13. add architecture docs, performance baselines, editor packaging, and release
     evidence before moving to `LANDED`.
 
-Each slice directly replaces the affected production boundary. The compiler
-does not retain a pre-CST parser publication path. The server advertises no
-feature before its implementation and tests exist.
+Each slice directly updates the affected production boundary. The server
+advertises a feature after its implementation and tests pass.
 
-Rollback before release removes the IDE query family, facade, adapter, and CST
-bridge together and restores no alternate language server. After release,
+Rollback before release removes the IDE query family, facade, adapter, and
+recoverable syntax entry point. After release,
 removing an advertised protocol feature requires a new tooling RFC and release
 note.
 
@@ -1432,8 +1432,8 @@ explicit baseline review; it cannot silently relax a threshold.
 - Every required owner approves the exact RFC hash in the tracker.
 - RFC 0022 is `ACCEPTED`, and this RFC's required projection names and
   invariants match its accepted text.
-- One parser event stream produces the recoverable CST used by both editor
-  analysis and verified AST construction.
+- One lexer and grammar serve direct, schema-checked compiler AST construction
+  and on-demand recoverable tooling syntax.
 - CST lexemes partition every source byte exactly once, reconstruct the exact
   source spelling, and bind that spelling to the source digest.
 - Recovery elements are deterministic and structurally absent from verified
@@ -1486,8 +1486,8 @@ explicit baseline review; it cannot silently relax a threshold.
 1. Add the `tooling-lsp` owner, owned paths, routing, and review gates.
 2. Add significant, trivia, and invalid lexemes, parser events, byte-covering
    recoverable CST storage, recovery facts, and deterministic source mapping.
-3. Replace compiler AST publication with recovery-free CST verification and AST
-   construction.
+3. Check compiler AST structure at publication and verify byte coverage at the
+   lossless tooling boundary.
 4. Add canonical single-root/single-file workspace admission, source selection
    inputs, filesystem observation, branded editor documents, document versions,
    and line indexes.

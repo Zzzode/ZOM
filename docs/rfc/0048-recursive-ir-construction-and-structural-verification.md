@@ -223,6 +223,16 @@ proven identical by a corpus parity tool.
 
 ## Reference-Level Design
 
+The production verification boundary works on the in-memory artifacts.
+`verifyHirStructure` checks the HIR pools and references, and
+`verifyMirStructure` checks function-local IDs, projections, types,
+control-flow edges, and task terminators. The ownership analysis computes
+initialization facts once. The LIR structural verifier runs before LLVM,
+which checks its own module. Explicit IR dumps serialize function bodies on
+demand. Persistent package data, module interfaces, and executable publication
+retain their canonical codecs and SHA-256 validation.
+
+
 ### Overview
 
 ```mermaid

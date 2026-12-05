@@ -92,7 +92,7 @@ Only invariants with both normative and production backing apply today:
 
 | Stage | Structs/classes | Enums |
 |---|---|---|
-| Lexer/parser/CST | Chapters 08 grammar accepted; event stream emitted | Unit and tuple variants accepted |
+| Lexer/parser | Chapter 08 grammar accepted | Unit and tuple variants accepted |
 | AST | Struct/class declaration nodes | `EnumDeclaration` node and variant lists |
 | Binder/checker | Named-field struct aggregates admitted for the literal shape; class aggregate capability rejection | No semantic admission |
 | HIR/MIR | Aggregate initializer, field projection, admitted field writes | None |

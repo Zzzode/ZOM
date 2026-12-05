@@ -92,8 +92,8 @@ borrowed, and linearly obligated places without repeating semantic analysis.
   or source syntax again.
 - Define a closed `SourceFailure` algebra with exact diagnostic
   mapping, deterministic suppression, ordering, and complete secondary facts.
-- Define immutable `VerifiedOwnershipFacts`, its independent verifier, exact
-  canonical codec, revision oracles, and proof-lineage mutation matrix.
+- Define immutable `VerifiedOwnershipFacts`, its structural verifier, exact
+  lineage, bounded differential oracles, and lineage tests.
 - Define non-bypassable `CheckedMir` construction and successor
   suppression on every rejected branch.
 - Define deterministic parallel execution and finite monotone work budgets.
@@ -321,7 +321,7 @@ The accepted `VerifiedBuiltMir` is valid input only when:
   `CheckedFactsRevision`, `DispatchFactsRevision`, and
   `BorrowEvidenceRevision`;
 - the overlay has the same context, module, checked-facts revision, and Built
-  revision, and its revision recomputes under the RFC 0007 overlay codec;
+  revision, and owns a live in-process overlay identity token;
 - the supplied lease is byte-for-byte the wrapper lease and resolves through
   the supplied capability in the same live session-owned repository;
 - every function, block, local, place, operation, source scope, and source span
@@ -331,14 +331,12 @@ The accepted `VerifiedBuiltMir` is valid input only when:
 
 ### Pre-Checker Ownership-Surface Admission
 
-Chapter 15 is frontend-only and publishes no checked task, suspension,
-cancellation, join, or coroutine-capture fact. The checker cannot construct a
-complete `VerifiedCheckedModule` for `SpawnExpression` because no task-handle
-type or checked task fact exists. RFC 0010 `FeatureBoundaryVerification`
-occurs after executable MIR and is not legal for this rejection. RFC 0007
-therefore defines one binder-checker/session-owned source operation after
-`RFC0005::VerifiedBoundModuleInput` construction and before signature or body
-checking requires complete expression types:
+The pre-checker ownership surface admits the production task spawn and join
+subset of RFC 0060, the scope forms of RFC 0062, and the intrinsic contracts of
+RFC 0066. Unsupported concurrency forms still reject during source
+admission after bound-module verification and before checking requires a
+complete expression type. RFC 0010 target-feature rejection occurs after
+executable MIR and is a separate diagnostic origin.
 
 ```text
 ConcurrencySyntaxKind = Spawn | Suspend
@@ -375,10 +373,9 @@ buildHir(
 
 `ConcurrencySyntaxKind` tags are `Spawn = 0x01` and `Suspend = 0x02`;
 `SurfaceAdmissionResult` tags are `Verified = 0x01` and
-`SourceRejected = 0x02`. Failure fields encode in declaration order. The phase walks the immutable AST
-in schema traversal order and publishes one failure for every
-`SpawnExpression` or `SuspendStatement`; order is validated primary span,
-traversal ordinal, then kind tag. `AdmittedBoundModule` has a private
+`SourceRejected = 0x02`. Failure fields encode in declaration order. The phase walks the immutable AST in schema traversal order and records
+one failure for every unadmitted spawn or suspend operation. Failure order
+is the validated primary span, traversal ordinal, and kind tag. `AdmittedBoundModule` has a private
 constructor, owns the moved bound-module capability, and exists only when the
 failure sequence is empty. Signature checking, body checking, and
 `CheckedModuleBuilder` accept only a borrowed
@@ -399,19 +396,11 @@ event overlay, ownership fact, or successor. No API accepts the unadmitted
 bound module for checking, and no API constructs an admitted checked wrapper
 from caller-provided receipts or digests.
 
-Both failure kinds map to the fresh `ZOM4095
-ConcurrencySemanticsUnavailable`, Error, `Concurrency syntax has no admitted
-semantic contract`, arity 0. The implementation transaction deletes the stale
-unemitted `ZOM4067 ScopedTaskBorrowEscapes` and `ZOM4068
-ScopedTaskReferentHere` registry rows and every associated emitter or
-reservation; neither numeric code is reassigned. No ownership source failure,
-task fact, task region, or task diagnostic survives past admission. A Built MIR
-candidate containing spawn, suspend, resume, task-enter, task-join, task-exit,
-cancellation, or coroutine-capture operations is therefore forged and selects
-RFC 0010 `InvalidFact` during Built MIR input validation. Admitting any such
-operation requires a separate accepted concurrency RFC that replaces this
-admission result, restores the applicable RFC 0010 concurrency-to-MIR
-contract, and updates Chapter 15 first.
+An unadmitted concurrency form selects `ZOM4095`
+`ConcurrencySemanticsUnavailable`. Built MIR verification checks the typed
+operands, local destination and normal edge of admitted task terminators.
+The event overlay projects task operands and the destination commit using
+their verified Built MIR locations.
 
 ### RFC 0007 Ownership Event Overlay
 
@@ -420,7 +409,7 @@ field. RFC 0007 therefore does not claim that either inventory is encoded in
 `zom.mir-revision`. It owns one separate immutable overlay:
 
 ```text
-EventOverlayRevision = SHA256Digest
+EventOverlayRevision = InProcessOverlayIdentity
 
 FunctionEventOverlay {
   owner: DefId,
@@ -463,33 +452,15 @@ verifyOwnershipEventOverlay(
 ) -> RFC0010::IrOperationResult<VerifiedOwnershipEventOverlay>
 ```
 
-The checker/session invokes `buildOwnershipEventOverlay` after Built MIR
-verification and before ownership analysis, while the admitted checked module
-and its exact RFC 0005 `BodyCheckingInput` are still alive. Immediately before
-the call, the private checker/session constructs one
-`EventOverlayInput` from those exact live capabilities. The producer
-and verifier each call RFC 0015's sole
-`MarkerProofInput::from(const BodyCheckingInput&)` constructor independently.
-Each proof input is a non-owning pass-duration borrow and is destroyed before
-the admitted checked wrapper or body input may be destroyed. No caller may
-reconstruct it from revision digests or individual store, signature, role,
-policy, coherence, or interner references.
+The session invokes `buildOwnershipEventOverlay` after Built MIR
+verification and before ownership analysis while the exact checked module
+and `BodyCheckingInput` are live. The builder borrows its RFC 0015
+`MarkerProofInput` from that body input. The proof input, active-key stack,
+memo, and phase-one tree are scoped to construction. Verification uses the
+existing overlay and the exact context, lineage and checked input
+capabilities.
 
-The producer and verifier create distinct RFC 0015 proof inputs and query
-contexts from the same body input. Each starts with an empty private active-key stack and an
-empty private optional memo, performs its own complete ordered marker queries,
-and destroys both after its pass. The verifier never reads a producer memo,
-query result cache, traversal plan, or candidate decision to choose its query
-set. The two passes may share only the immutable lineage-bearing input and RFC
-0015's linearizable semantic-type interning authority; they compare canonical
-query keys and completed results after independent computation. A hidden
-singleton, global registry, session lookup, wrapper field, overlay field,
-repository entry, serialized capability, or memo that outlives this call is
-forbidden.
-
-Before either pass reads a function body or performs a marker query, the
-operation validates the pass-local RFC 0015 `MarkerProofInput` constructed from
-`input.body`. Its semantic context, context fingerprint, semantic-type store
+Before running marker queries, the builder validates the proof input. Its semantic context, context fingerprint, semantic-type store
 identity, policy revision, standard-marker authority, local-signature parent,
 imported-signature view revision, and frozen-coherence revision must equal
 `input.checked` and its checked-facts lineage exactly. An invalid canonical identity
@@ -505,24 +476,21 @@ cast-resource plan, candidate overlay, or verified overlay.
 The producer joins each checked `NodeId` occurrence to its verified HIR
 operation in schema traversal order and then to exactly one derived
 `MirEventKey`; neither `NodeId` nor HIR identity enters the result. Ordinary
-slots are reconstructed from the closed Built MIR operation fields. Unsafe
-multiplicity and source association come from the one-to-one checked-fact/HIR/
-MIR join and are encoded only in this overlay. The same transaction derives
+slots are reconstructed from the closed Built MIR operation fields. The overlay carries the unsafe
+multiplicity and source association from the checked-fact/HIR/MIR join. The same transaction derives
 one complete deferred-activation projection for every eligible mutable receiver
 borrow, one logical drop plan for every initialization event, and one cast
 resource route plan for every `MirCheckedCast` while the frozen
 checked module, semantic type store, canonical definition inventory, explicit
 RFC 0015 marker-proof authority, and selected impl and witness facts are still
-available. The producer and verifier each derive a distinct call-duration
-`MarkerProofInput` from `input.body`, validate its lineage independently, use
-it only for that pass, and destroy it before the pass returns.
+available.
 Every RFC 0015 query required by the ownership handoff is recorded in the
 same function overlay as one revision-bound `MarkerUse`. This is
 an RFC 0007-owned checker projection; RFC 0005 does not publish or encode a
 logical drop plan.
-The overlay verifier independently reconstructs all six inventories and
-publishes no value for a missing, additional, reordered, duplicated, gapped,
-source-incompatible, or resource-plan-incompatible association.
+The verifier checks that the records refer to the authoritative MIR events,
+checked facts and type handles. Malformed event ownership, ordering,
+source association or references reject publication.
 
 The deferred-activation map, logical drop plans, and cast resource routes are
 the authoritative semantic handoff for receiver activation, logical drop, and
@@ -810,8 +778,7 @@ projection tree. At each visited place, in canonical declaration order, it:
 No component is inserted during phase one. An `InvariantRejected` query aborts
 the complete transaction under the failure mapping above, and no partial
 `markerUses` map survives. An explicit negative or `Unsatisfied` decision is a
-completed query, not an early traversal stop. Thus producer and verifier derive
-the same query tree without reading a candidate plan, and every queried place
+completed query, not an early traversal stop. Every queried place
 has both marker-use rows even when postorder folding later omits or subsumes
 that place.
 
@@ -853,8 +820,8 @@ structural-cleanup selection, dynamic value without exact dispatch evidence,
 component that is both an ancestor and descendant of another component, or any
 different postorder result is `InvalidFact` before ownership analysis.
 
-`VerifiedCastResourcePlanFact` is computed and independently verified while
-the admitted checked module is alive, then encoded in the event overlay. Its
+The overlay owns each `VerifiedCastResourcePlanFact` derived while the
+admitted checked module is alive. Its
 key is the cast check event; its types, mode, kind, impl, witnesses, dyn path,
 marker decisions, deinitializer identities, and result alternative must be the
 one-to-one projection of the frozen checker/HIR/Built association. The carrier
@@ -867,7 +834,7 @@ analysis phase may derive or amend either semantic plan after publication.
 
 Route proof is exact. `Identity` requires byte-identical actions and complete
 decision alternatives and payloads after excluding their event-bearing use
-keys; both component records are still independently verified. `UnionInject`
+keys. `UnionInject`
 requires the checked union alternative and preserves the payload action.
 `DynErase` requires the exact selected impl and witness proof
 that the result's dynamic drop dispatch invokes the source component's action.
@@ -941,14 +908,11 @@ have ordinary operation keys. A missing, additional, crossed, foreign-scope,
 non-dominating, or path-incomplete boundary is `InvalidControlFlow` before
 ownership analysis.
 
-The Built MIR verifier independently decodes the outer tag and payload before
-event projection. It rejects an unknown kind, zero or foreign scope, an enter
-outside its own source scope, a duplicate enter, an exit with no matching open
-scope, a crossed nesting stack, an enter that fails to dominate an enclosed
-operation, or an exit set that fails the exact path-cut rule. Re-encoding the
-verified statement must reproduce the same six bytes. A candidate that uses
-outer tags `0x08` or `0x09` as separate enter/exit forms, or that omits the
-inner kind byte, is `CanonicalCodecMismatch`.
+The Built MIR structural verifier rejects an out-of-range or foreign scope,
+an enter outside its own scope, an exit without a matching open scope, crossed
+nesting, and incompatible scope stacks on control-flow edges. The full
+ownership contract requires a dominating enter and an exact path cut by the
+matching exits.
 
 The MIR unsafe-scope oracle uses RFC 0013's zero fingerprint, module `a1`,
 checked-facts bytes `22`, dispatch bytes `33`, borrow-evidence bytes `44`, and
@@ -1009,7 +973,7 @@ operation ordinal, or by a fact-specific ordinal.
 Every stage and every role other than the set-valued `UnsafeOperation` role is
 a pure projection of Built MIR bytes. `UnsafeOperation` is present exactly
 when that event's overlay-owned unsafe-occurrence subsequence is non-empty; the
-role and subsequence are committed only to `EventOverlayRevision`.
+role and subsequence belong to the verified event overlay.
 They do not enter or alter `MirRevisionId`.
 
 `MirCheckedCast` branch projection is total. The source event creates one
@@ -1139,7 +1103,7 @@ as `Some`. Every cast encodes exactly one success transfer. At every successor
 of the cast before its `StorageDead`, the carrier is `Transferred` or
 `Dropped`, never `Initialized`; `StorageDead` then accepts its uninitialized
 storage under the closed rule below.
-The independent ownership verifier recomputes the carrier fact, every phase at
+The independent test oracle recomputes the carrier fact, every phase at
 every cutpoint, branch-specific drop/transfer, partial-initialization
 precondition, exact plan membership, route bijection, resource-subject
 preservation, obligation-key preservation, and one-to-one linear transition.
@@ -1181,7 +1145,7 @@ Event-key and slot fields encode in declaration order; keys order by location
 then operand ordinal, stages by tag, and roles by tag. The RFC 0007 overlay
 verifier regenerates the complete slot sequence, stage, and role set, rejects a
 missing, additional, reordered, or kind-incompatible slot, and commits the
-derived view to `EventOverlayRevision`. Slot identity, stage, and all
+derived view to the verified event overlay. Slot identity, stage, and all
 roles except `UnsafeOperation` must be a pure projection of fields already
 encoded by `zom.mir-revision`; unsafe occurrence multiplicity and the
 set-valued role are the separately encoded checked-fact association defined by
@@ -1291,7 +1255,7 @@ when no entry slot exists, that point contains the empty-root initial state.
 Locations without a state-changing role still publish both event cutpoints.
 
 The producer publishes `OwnershipPointState` at every reachable `Cfg`,
-`BeforeEvent`, and `AfterEvent` point, and the independent verifier recomputes
+`BeforeEvent`, and `AfterEvent` point, and the independent test oracle recomputes
 all three. Inclusion and kill boundaries are exact:
 
 - a source value and every authorizing loan or region must be live at
@@ -1372,7 +1336,7 @@ be canonically lower than `second`.
 `MovePathPair` stores only a conflict between two distinct paths, once, with
 the lower canonical key first. Consumers answer an identical-key query as
 `true` before consulting the encoded distinct unordered-pair set. The
-independent verifier recomputes exactly every distinct pair, rejects a self-
+independent test oracle recomputes exactly every distinct pair, rejects a self-
 pair or reversed pair, and compares the complete set. For `M` move paths the
 encoded pair inventory is therefore bounded by `M * (M - 1) / 2`; the `M`
 reflexive facts consume no record slots.
@@ -1532,7 +1496,7 @@ Transfer through an unaffected operation preserves the complete set; a join
 unions it; successful initialization clears it. A cause is retained exactly
 when a reachable predecessor contributes a dead or uninitialized bit from that
 cause. An `Initialized` fact has an empty cause set. Every other encoded state
-has a non-empty set. The verifier recomputes the complete relation; a missing,
+has a non-empty set. The independent test oracle recomputes the complete relation; a missing,
 additional, unreachable, duplicate, or out-of-order cause is
 `InvalidOwnershipProof`.
 
@@ -1608,9 +1572,8 @@ terminates. `AfterEvent(drop)` and the encoded `DropDischarge` exist only after
 every component returns normally; no partial discharge fact is published for an
 aborting execution.
 
-The producer and verifier replay this component micro-sequence independently
-from the authoritative overlay plan and complete relational alternative. They
-require reverse declaration order, pre-consumption before every action call,
+Cleanup uses the authoritative overlay plan and complete relational
+alternative. It follows reverse declaration order with pre-consumption before every action call,
 one normal continuation to the next component, and no commit before the whole
 sequence completes. A logical drop, overwrite drop, or cast-failure drop with an
 unwind successor, a cleanup-resuming panic successor, post-call consumption, a
@@ -1724,7 +1687,7 @@ source.
 `Reserved` is legal only for a deferred mutable loan before its activation;
 `Active` is the only phase of an immediate shared loan; a shared loan is never
 suspended. A loan has no point-state row outside its region. The verifier
-recomputes every phase and child set from the CFG and region solution.
+checks every phase and child set in bounded test fixtures from the CFG and region solution.
 
 The `LoanKey.issue` event is exactly the `Effect` slot carrying `BorrowIssue`,
 not the source read or destination commit. Every shared loan activates
@@ -1736,12 +1699,8 @@ effect. Deferred activation is legal only through one complete
 During `buildOwnershipEventOverlay`, the producer derives each candidate row
 from one RFC 0009 dispatch receiver whose checked `receiverMode` is `Mutable`
 and whose exact RFC 0005 `ReceiverAdjustment.steps` contains exactly one
-`BorrowMutable` or `ReborrowMutable` step. The independent overlay verifier
-starts from the same immutable admitted checked module, HIR, and Built MIR but
-does not read the candidate map or any producer association table. It rebuilds
-the checked `NodeId`-to-HIR-to-MIR join, eligibility predicate, and complete row
-while the checked wrapper and its `BodyCheckingInput` remain live, then compares
-canonical rows. The borrow step must be the final reference-producing step; any
+`BorrowMutable` or `ReborrowMutable` step. The verifier checks that each row resolves to the issue, receiver-read and
+activation slots in the same MIR function. The borrow step must be the final reference-producing step; any
 following steps may only dereference the same receiver place and may not move,
 copy, or create another borrow. An explicit source `&mut` borrow has no inserted
 receiver-adjustment borrow step and is therefore immediate.
@@ -1915,7 +1874,7 @@ complete overwrite or move kills all descendants. Dynamic-index conflicts use
 the place-conflict relation and cannot select one convenient element.
 
 The forward reference-value equations are solved with initialization and loan
-state. The independent verifier recomputes every definition, kill, origin
+state. The independent test oracle recomputes every definition, kill, origin
 union, call result, and reborrow relation. Missing, additional, merged-across-
 generation, or origin-losing rows are `InvalidOwnershipProof`.
 
@@ -2087,18 +2046,15 @@ It proves only that an escaping value remains an address. It cannot justify a
 safe-reference result, and no raw-carrier origin route can enter a reference
 definition or `DirectInput`, `Static`, or `Contained` reference proof.
 
-The verifier derives one row for every admissible escape operand and rejects a
-missing, additional, wrong-kind, wrong-ordinal, missing-origin-route,
-incomplete-point-set, foreign-carrier, or proof-incompatible row as
-`InvalidOwnershipProof`.
+The full analysis derives one row for every admissible escape operand.
+The producer supplies all required origin routes and points. Structural
+verification checks the references and rejects foreign or dangling rows.
 
 ### Copy And Linear Marker Decisions
 
 Ownership analysis does not query a marker by text and does not rerun RFC
-0015's marker proof engine. Instead, each event-overlay pass constructs a fresh
-proof input from `EventOverlayInput.body`, performs the complete query
-set, and publishes or independently verifies the authoritative `markerUses`
-map. The query set contains exactly
+0015's marker proof engine. The event-overlay builder constructs the proof input from
+`EventOverlayInput.body` and publishes the authoritative `markerUses` map. The query set contains exactly
 one canonical key for every `Copy` operand and both the `Copy` and `Linear`
 keys for every phase-one resource-projection node. This includes every
 descendant below an action-free `Positive` `Linear` aggregate and every
@@ -2124,7 +2080,7 @@ checked module and its checked-facts lineage. The proof input itself, its
 interning capability, active stacks, and memo are not fields of
 `MarkerUse`, the overlay, ownership facts, or any repository.
 
-The RFC 0015 result maps into the closed persisted algebra without loss:
+Each RFC 0015 result maps to one of these outcomes.
 
 | RFC 0015 `MarkerProofResult` | RFC 0007 `MarkerDecision` |
 |---|---|
@@ -2139,31 +2095,14 @@ select RFC 0010 `IdentityInvariantRejected`; checker failures select
 typed checker failures remain in the compiler bug bundle. Neither branch may
 be converted to `Unsatisfied` or persisted in a partial overlay.
 
-The independent overlay verifier reconstructs the complete phase-one query
-tree and phase-two postorder fold without reading the candidate's query set or
-plans. It constructs its own RFC 0015 proof input from the shared live body
-input and reruns each query using a fresh verifier query context, active stack,
-and memo that share no state with the producer. For `Positive`,
-an explicit proof must be the exact same-key positive fact in the frozen
-coherence view; a structural, builtin, or policy-subject proof is reconstructed
-independently.
+The structural verifier checks event and type handles, unique marker use
+keys, policy/coherence lineage, and drop-component references to marker
+decisions. Bounded test fixtures compare the marker query inventory and
+postorder plan against the complete expected results.
 
-For `ExplicitNegative`, `explicitFact.key` must equal `(key.marker,
-key.subject)`, its polarity must be `Negative`, its evidence must be
-`Explicit`, and every byte must equal the same-key verified coherence fact.
-Structural, builtin, and policy-subject negative facts are impossible. For `Unsatisfied`, the
-record contains only tag `0x03`; the verifier repeats RFC 0015's ordered
-resolution and proves that the result is exactly `Unsatisfied`. A foreign,
-stale, swapped, malformed, missing, additional, or differently ordered use is
-`InvalidFact` and publishes no verified overlay.
-
-`Positive` is the only positive decision. `ExplicitNegative` and `Unsatisfied`
-are both not positive, but they are neither equal nor interchangeable:
-`ExplicitNegative` carries one real explicit RFC 0005 negative `MarkerFact`,
-whereas `Unsatisfied` carries no `MarkerFact` at all. Not-positive is a verifier
-predicate, not a fourth codec tag and not authority to synthesize a negative
-fact. The canonical encoder, equality, dump, producer, and verifier preserve
-the two alternatives exactly.
+`Positive` supplies a positive proof. `ExplicitNegative` carries one explicit
+RFC 0005 negative `MarkerFact`. `Unsatisfied` carries no fact payload.
+Both of those latter decisions satisfy a not-positive predicate.
 
 A `copy` operand requires the exact `Positive` `Copy` use for its event and
 subject. A consuming operation without that decision is a move. A Built MIR
@@ -2373,7 +2312,7 @@ A consume/reinitialize diamond remains valid because each branch's carrier,
 obligation state, and first consumption remain in one complete alternative
 through the join. Static obligation and carrier keys therefore prove every
 iteration without allocating a dynamic generation identifier. The verifier
-independently recomputes all alternatives, carrier transitions, loop fixed
+checks all alternatives, carrier transitions and loop fixed
 points, resets, and per-exit failures.
 
 ### Unsafe Boundaries And Raw Provenance
@@ -2437,21 +2376,12 @@ even when two projections or a projection plus its enclosing checked cast
 require unsafe acknowledgement; distinct unsafe ordinals prevent key collision
 without inventing another value transfer.
 
-No HIR or Built MIR field named `unsafeOccurrences` is accepted. The builder
-walks the admitted checked facts, immutable HIR, and Built MIR and emits one
-candidate `MirUnsafeOccurrence` for each RFC 0005 `UnsafeScopeFact`. The
-separate verifier walks the same immutable inputs independently, reconstructs
-the exact operation kind, requirement, acknowledgement scope, source span, HIR
-operation, Built operation, and derived event for every expected occurrence,
-and compares the complete candidate inventory without reading a producer
-association table. The
-overlay codec, not `zom.mir-revision`, fixes and hashes these fields. A
-missing, additional, reordered, duplicated, gapped, wrong-span,
-wrong-acknowledgement, or source-incompatible occurrence selects RFC 0010
-`InvalidFact` at `ProofValidation` before ownership analysis. An event
-slot carries the set-valued `UnsafeOperation` role when its occurrence
-subsequence is non-empty; multiplicity exists only in `UnsafeBoundaryKey`,
-never by duplicating a role.
+The builder projects admitted unsafe operations into the event overlay.
+An unsafe occurrence names its event, operation, requirement and
+acknowledgement. Its ordinal is local to the event. The verifier checks that
+the event and any acknowledgement resolve in the owning function, and that
+ordinals are contiguous and unique. The standalone unsafe-role inventory
+preserves multiplicity through `UnsafeBoundaryKey`.
 
 RFC 0005
 `UnsafeOperation` tags remain `RawDereference = 0x01`, `RawCast = 0x02`,
@@ -2481,127 +2411,26 @@ keys order by introduction then destination. Provenance-origin tags are
 by complete canonical bytes. Predecessors and origins are sorted, unique, and
 complete.
 
-#### Ownership Event Overlay Codec
+#### Ownership Event Overlay Structure
 
-The shared canonical primitives are the ones defined under Ownership Facts
-Canonical Codec And Revision. `MirLocation` encodes
-`Frame(expanded owner DefId key)` then `MirPoint`; `MirEventKey` appends
-`uint32be(operandOrdinal)`. `UnsafeBoundaryKey` appends
-`uint32be(unsafeOrdinal)`. `SourceSpan` uses the RFC 0011 expanded
-`SourceFileKey`, `uint64be(byteStart)`, and `uint64be(byteEnd)` encoding. Each
-function overlay record encodes:
+The in-process overlay owns a fresh identity token. Consumers compare
+that token together with the context, module, checked facts and Built MIR
+lineage. A token identifies one immutable publication and is never serialized.
 
-```text
-Frame(expanded owner DefId key)
-EncodeSortedMap(slots)
-EncodeSortedMap(deferredActivations)
-EncodeSortedMap(unsafeOccurrences)
-EncodeSortedMap(markerUses)
-EncodeSortedMap(logicalDropPlans)
-EncodeSortedMap(castResourcePlans)
-```
+Every slot references a point within its MIR body. The source map matches the
+slot inventory and the source spans of the named operations. Causal ordinals
+are unique and contiguous within a point. Deferred activations reference a
+borrow issue, receiver read, and an activation effect. Logical-drop plans
+refer to marker decisions, and cast plans name live type handles and their
+carrier, success and check events. The verifier walks these records with
+function-local indexes. It does not rerun the projection or execute marker
+queries.
 
-The enclosing function-map key must equal `owner`; each slot-map key must equal
-`MirEventSlot.key`; each deferred-activation key must equal
-`DeferredActivationFact.loan`; and each unsafe-map key must equal
-`MirUnsafeOccurrence.key`. Each marker-use map key must equal
-`MarkerUse.key`; each logical-drop-plan key must equal its
-initialization event; and each cast-resource-plan key must equal
-`VerifiedCastResourcePlanFact.key`. Every event owner must equal the function
-owner. The decoder rejects any disagreement, duplicate, gap, additional row,
-missing row, or out-of-order key without normalization.
-
-`EventOverlayRevision` is SHA-256 over:
-
-```text
-ASCII("zom.ownership-event-overlay")
-0x00
-ContextFingerprint
-Frame(Encode(expanded owning ModuleKey))
-CheckedFactsRevision
-Encode(MirRevisionId digest)
-EncodeFramedSequence(FunctionEventOverlay in expanded DefId order)
-```
-
-The canonical domain is `zom.ownership-event-overlay`. This RFC is
-`IMPLEMENTING`; the complete event-overlay artifact remains gated. The schema
-has one domain and decoder. A schema change directly replaces this contract,
-its producers, consumers, verifier, and vectors. The empty oracle
-uses zero fingerprint bytes, module bytes `a1`, checked-facts bytes `44`, MIR
-digest bytes `22`, and no functions. Its 141-byte preimage is:
-
-```text
-7a6f6d2e6f776e6572736869702d6576656e742d6f7665726c61790000000000000000000000000000000000000000000000000000000000000000000000000000000001a1444444444444444444444444444444444444444444444444444444444444444422222222222222222222222222222222222222222222222222222222222222220000000000000000
-```
-
-Its SHA-256 is
-`9e673e954367c3f2783cef1a9ca46e4d7e89040f2d4285ac6e42c2137bbed1d2`.
-The empty-function oracle adds owner bytes `b1` and six empty maps. Its
-206-byte preimage is:
-
-```text
-7a6f6d2e6f776e6572736869702d6576656e742d6f7665726c61790000000000000000000000000000000000000000000000000000000000000000000000000000000001a144444444444444444444444444444444444444444444444444444444444444442222222222222222222222222222222222222222222222222222222222222222000000000000000100000000000000390000000000000001b1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-```
-
-Its SHA-256 is
-`5e36e3dd6068992f4e3b99ea9eb7df4e3836f9f8c40eb9821238a3c6090d724c`.
-
-The unsafe-collision oracle uses owner `b1`, one effect slot at
-`BeforeStatement(block=1, ordinal=0)` with roles `Operation` and
-`UnsafeOperation`, then `RawDereference` and `RawCast` occurrences at ordinals
-zero and one. Both require `RawPointerBoundary` and acknowledgement at the same
-event; component-test expanded source-key bytes `c1` carry spans `[0, 1)` and
-`[1, 2)`. Its deferred-activation map is empty and its 513-byte preimage is:
-
-```text
-7a6f6d2e6f776e6572736869702d6576656e742d6f7665726c61790000000000000000000000000000000000000000000000000000000000000000000000000000000001a1444444444444444444444444444444444444444444444444444444444444444422222222222222222222222222222222222222222222222222222222222222220000000000000001000000000000016c0000000000000001b1000000000000000100000000000000160000000000000001b10200000001000000000000000000000000000000310000000000000001b10200000001000000000000000002000000000000000200000000000000010100000000000000011400000000000000000000000000000002000000000000001a0000000000000001b1020000000100000000000000000000000000000000000000440000000000000001b102000000010000000000000000000000000102010000000000000001b102000000010000000000000000c100000000000000000000000000000001000000000000001a0000000000000001b1020000000100000000000000000000000100000000000000440000000000000001b102000000010000000000000000000000010202010000000000000001b102000000010000000000000000c100000000000000010000000000000002000000000000000000000000000000000000000000000000
-```
-
-Its SHA-256 is
-`bb0547e574d4e5929b0c23807103b8566895fe9df68de0e9cfff01d3a9679f85`.
-The component source key is intentionally minimal; semantic fixtures use a
-registry-valid expanded RFC 0011 key. Independent production and test encoders
-must reproduce all three byte strings and hashes. Resource-plan component
-oracles additionally encode every action, all three marker-decision tags,
-positive explicit, structural, builtin, and policy-subject proofs, including
-`SharedReference`, `ConstRawPointer`, and `MutableRawPointer`, explicit negative
-facts, payload-free unsatisfied decisions, policy and coherence lineage, plan
-key, route, key/value disagreement, and all four positive/not-positive
-Copy/Linear combinations. Separate fixtures substitute `ExplicitNegative` and
-`Unsatisfied` in every not-positive position and require distinct bytes while
-preserving the same plan-presence predicate. No fixture manufactures a negative
-`MarkerFact` for `Unsatisfied`. Mutation oracles change each
-unsafe ordinal, occurrence order, operation, requirement, acknowledgement,
-span endpoint, stage, and role independently and require revision inequality
-or verifier rejection.
-
-The two body-derived `MarkerProofInput` values, their producer and verifier
-query contexts, their active stacks and completed-result memos, and the private
-phase-one projection tree are pass-duration authority and are never encoded.
-The authoritative deferred-
-activation projection adds one event-overlay map and removes its duplicate
-ownership-facts map. The vectors below fix the canonical schemas. Non-empty
-resource-plan
-oracles additionally require both marker-use rows for every phase-one node,
-including descendants suppressed by a folded parent. They exercise a direct-
-action boundary; an action-free positive `Linear` and positive `Copy` parent
-whose immediate fields are all positive `Copy`; both `ExplicitNegative` and
-`Unsatisfied` immediate-field failures; an action-free positive `Linear` and
-not-positive `Copy` parent with empty and non-empty child folds; and an action-
-free not-positive `Linear` parent with empty and non-empty child folds. The
-mutation matrix independently removes, adds, swaps, or changes a descendant
-query; changes either marker decision; changes canonical field order; applies
-preorder instead of postorder; selects the wrong parent action; retains a
-subsumed child; or emits a parent omitted by the fold. Each mutation must be
-rejected or change the overlay revision and, when embedded, the enclosing
-ownership facts revision.
-
-Deferred-activation codec fixtures encode every receiver mode, source and
-destination type, adjustment-step tag and payload, issue, receiver-source, and
-activation event. Mutations independently remove or add a row, swap its call,
-change a field or map key, reorder adjustment steps, classify an explicit
-borrow, or substitute an immediate loan. Each mutation is rejected or changes
-the overlay revision and therefore changes any enclosing ownership facts revision.
+The full overlay retains its descendant marker decisions and records the
+postorder logical-drop fold. The phase-one projection tree, proof input and
+memo belong to construction. Independent test fixtures compare the selected
+descendant queries, deferred activations, marker decisions, source spans,
+and cleanup components against bounded cases.
 
 The function's `RawOriginUniverse` is closed and finite. It is exactly the
 sorted union of these root classes and no others:
@@ -2651,7 +2480,7 @@ Point carrier sets, predecessor sets, and origin sets are solved
 simultaneously from the root seeds. Every encoded carrier must be reachable
 from at least one root; therefore every encoded `origins` sequence is non-empty.
 For an SCC, origins entering through any predecessor propagate to every member
-until no membership changes. The verifier independently recomputes the complete
+until no membership changes. The test oracle independently models the complete
 predecessor relation, root reachability, SCC decomposition, point carrier sets,
 and least origin closure. It rejects a greatest, manually seeded, truncated, or
 otherwise non-least solution even if every local union equation appears closed.
@@ -2849,7 +2678,7 @@ transition rules are exact:
    point.
 
 Cause completeness is evaluated before diagnostic suppression. The optimized
-producer and independent verifier must compute byte-identical loss-cause,
+solver and differential test oracle must agree on the loss-cause,
 conflicting-loan, first-consumption, and escape-origin sets.
 Presentation never selects one canonical winner from a multi-cause relation.
 Mutating only a secondary cause therefore changes the failure bytes and must be
@@ -2875,7 +2704,6 @@ VerifiedOwnershipFacts {
   eventOverlayRevision: EventOverlayRevision,
   borrowEvidenceRevision: BorrowEvidenceRevision,
   functions: SortedMap<DefId, OwnershipFunctionFacts>,
-  revision: FactsRevision,
 }
 
 OwnershipFunctionFacts {
@@ -2914,8 +2742,7 @@ OwnershipPointState {
 }
 ```
 
-`OwnershipPointState` fields encode in declaration order. Its map key must equal
-`point`, and the map contains every reachable CFG and event cutpoint defined by
+The `OwnershipPointState` map key must equal `point`, and the map contains every reachable CFG and event cutpoint defined by
 the closed slot projection. `initialization` contains every move path, including dead paths. Its
 map key must equal `InitializationPointFact.path`. `references` contains every
 reference-typed place whose initialization fact has the initialized bit and at
@@ -2930,7 +2757,7 @@ an absent, pending, or discharged state and every linear obligation with an
 absent, pending, or consumed state, plus every cast-carrier phase, inside the
 same complete relational alternative. `rawCarriers` contains exactly each live raw-
 pointer place and every reaching carrier for that place. Empty raw-carrier
-values do not encode.
+values have no row.
 
 `OwnershipFunctionFacts` deliberately contains no second marker-use or deferred-
 activation map. Ownership analysis consumes both authoritative inventories from
@@ -2943,8 +2770,7 @@ reconstruct, or normalize either inventory into duplicate facts fields.
 Point-state maps order by their structural keys. Every nested value sequence
 orders by the canonical rules of its element type. Duplicate map keys,
 key/value disagreement, a missing complete-inventory row, an additional row,
-or an out-of-order record is `InvalidOwnershipProof`; the decoder never
-normalizes it.
+or an out-of-order record selects `InvalidOwnershipProof`.
 
 The same key/value equality is mandatory for every function map:
 `movePaths.key`, `loans.key`, `regions.key`,
@@ -2962,175 +2788,27 @@ Every map key is a MIR function, block, statement, local, place, or event
 identity, or a structural key rooted in one of those identities. No fact is
 keyed by AST `NodeId`, HIR ID, source spelling, object address, store slot,
 worker number, or traversal pointer. Semantic types and definitions occur only
-as validated values and encode by their expanded canonical keys.
+as validated types and definitions admitted by the exact authority.
 
 Facts contain the complete state needed by cleanup elaboration. They do not
 contain target layout, ABI, runtime symbol, or LLVM data.
 
-### Ownership Facts Canonical Codec And Revision
+### Ownership Structure And Differential Oracle
 
-All unsigned integers encode big-endian. `bool` and closed-union tags are one
-byte. Byte strings use RFC 0011 `Frame(bytes) = uint64be(length) || bytes`.
-Records concatenate field encodings in declaration order. A sequence encodes
-`uint64be(count)` followed by `Frame(Encode(element))` for each item. A map
-encodes `uint64be(count)` followed by
-`Frame(Encode(key)) || Frame(Encode(value))` for each entry. Closed unions
-encode the declared one-byte tag followed by variant fields in declaration
-order. `Maybe<T>` encodes `0x00` or `0x01 || Encode(T)`. Sorted containers
-compare complete unframed canonical element or key bytes, require strict byte
-increase, and reject duplicates or out-of-order input. Semantic identities and
-types expand through the exact live registries and type store; local numeric
-handle slots do not encode.
+The production handoff checks the Built MIR, overlay token, borrow-evidence
+lease, and module identities before publishing verified inputs. Immutable
+facts are checked against the existing MIR and overlay. A function-local
+index resolves places, events, points, loans and regions. Flow edges and
+resource ordinals must stay within their owning tables. Each production pass
+derives its output once.
 
-Each `OwnershipFunctionFacts` record encodes these fields in order:
-
-```text
-Frame(expanded owner DefId key)
-EncodeSortedMap(movePaths)
-EncodeSortedSequence(conflicts)
-EncodeSortedMap(pointStates)
-EncodeSortedMap(loans)
-EncodeSortedMap(regions)
-EncodeSortedMap(dropObligations)
-EncodeSortedMap(linearObligations)
-EncodeSortedMap(linearCarriers)
-EncodeSortedMap(castCarriers)
-EncodeSortedSequence(rawOrigins)
-EncodeSortedMap(rawProvenance)
-EncodeSortedMap(escapes)
-EncodeSortedMap(unsafeBoundaries)
-```
-
-`FactsRevision` is SHA-256 over:
-
-```text
-ASCII("zom.ownership-facts")
-0x00
-ContextFingerprint
-Frame(Encode(expanded owning ModuleKey))
-Encode(Built MirRevisionId)
-EventOverlayRevision
-BorrowEvidenceRevision
-EncodeFramedSequence(OwnershipFunctionFacts in expanded DefId order)
-```
-
-The canonical domain is `zom.ownership-facts`. This RFC is `IMPLEMENTING`; the
-complete ownership-facts artifact remains gated. The schema contains no
-duplicate activation map. Every type named in the facts schema has
-its tags, field order, and sort order fixed in the section that defines it. A
-schema change directly replaces this contract and its independent vectors.
-
-The empty-function oracle uses a zero context fingerprint, module bytes `a1`,
-32 MIR revision digest bytes `22`, event-overlay bytes `55`,
-borrow-evidence bytes `33`, and zero functions. Its complete 165-byte preimage
-is shown below. The `55` bytes represent an
-`EventOverlayRevision` computed under the required
-`zom.ownership-event-overlay` domain; the ownership facts field width and bytes are
-otherwise unchanged because this codec binds the overlay revision as an opaque
-digest rather than duplicating overlay inventories.
-
-```text
-7a6f6d2e6f776e6572736869702d66616374730000000000000000000000000000000000000000000000000000000000000000000000000000000001a12222222222222222222222222222222222222222222222222222222222222222555555555555555555555555555555555555555555555555555555555555555533333333333333333333333333333333333333333333333333333333333333330000000000000000
-```
-
-Its SHA-256 is
-`3fc9636b5e668ec6b10fac4ce2c76b0a20d87f9b25dd51b7729141ed33296b93`.
-
-The function-framing oracle uses the same parents and one 113-byte function
-record with owner bytes `b1` and thirteen empty record groups in the exact
-order above. Its complete 286-byte preimage is:
-
-```text
-7a6f6d2e6f776e6572736869702d66616374730000000000000000000000000000000000000000000000000000000000000000000000000000000001a1222222222222222222222222222222222222222222222222222222222222222255555555555555555555555555555555555555555555555555555555555555553333333333333333333333333333333333333333333333333333333333333333000000000000000100000000000000710000000000000001b10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-```
-
-Its SHA-256 is
-`b2d0e68fd7a597ddabb36e3d2c78cf96a596561921fb965e856fdd26363bfba2`.
-
-The exact non-empty point-state oracle uses the same parents and owner. It
-encodes one `pointStates` map entry whose key and value point are
-`Point::Cfg(MirPoint::Entry)` (`01 01`), empty initialization,
-reference, loan, and raw-carrier maps, and one `OwnershipResourceStateAlternative` with
-empty drop-obligation, linear-obligation, and cast-carrier state maps. All other function
-groups are empty. This is a codec-valid component oracle; the semantic proof
-verifier independently requires the complete point inventory for its Built MIR
-fixture. Its complete 378-byte preimage is:
-
-```text
-7a6f6d2e6f776e6572736869702d66616374730000000000000000000000000000000000000000000000000000000000000000000000000000000001a1222222222222222222222222222222222222222222222222222222222222222255555555555555555555555555555555555555555555555555555555555555553333333333333333333333333333333333333333333333333333333333333333000000000000000100000000000000cd0000000000000001b100000000000000000000000000000000000000000000000100000000000000020101000000000000004a01010000000000000000000000000000000000000000000000000000000000000001000000000000001800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-```
-
-Its SHA-256 is
-`f5acb38c2474aea982f75216e69997d0aa8d2634eebdabc7fc6d59e01a2d6577`.
-
-Additional non-empty semantic fixtures encode every ownership-point tag, event stage and
-role, unsafe-scope enter/exit operation and scope payload, causal cutpoint state,
-complete loss-cause, conflict, loan, region-closure, reference-definition/origin/NLL,
-multi-predecessor linear-carrier transition, raw-origin-universe, raw-carrier
-SCC closure, escape-origin, and unsafe record.
-A test-owned encoder reproduces all three exact vectors above without calling
-the production codec. A lineage composition oracle separately computes the
-actual event overlay revision for each marker-decision fixture, places that digest
-in `eventOverlayRevision`, and proves that changing a decision tag, proof,
-explicit negative fact, unsatisfied state, marker key, or policy/coherence
-lineage changes both the overlay revision and the enclosing facts revision.
-The fixed `55` vectors isolate ownership facts framing and therefore remain exact.
-
-### Independent Proof Oracle
-
-The producer and verifier are separate implementations:
-
-- the event-overlay producer and verifier receive the same
-  `EventOverlayInput` while its exact RFC 0005 `BodyCheckingInput` and
-  admitted checked module remain live. Each constructs a distinct RFC 0015
-  `MarkerProofInput` and query context with an empty private active stack and
-  completed-result memo, independently derives the complete phase-one resource
-  projection tree, marker-use query inventory, and checked receiver activation
-  projection, then independently performs the phase-two postorder fold. Neither
-  reads the other's memo, in-flight
-  state, traversal, query set, candidate plan, or fold decisions. They may
-  share only the immutable authoritative `BodyCheckingInput`, RFC 0015's
-  linearizable semantic interner, immutable checked facts, generated algebra
-  definitions, canonical primitive encoders, and SHA-256;
-- the producer computes candidates using the optimized bitset worklist;
-- the verifier reconstructs the closed causal event-slot inventory, every
-  source/effect/commit stage and CFG/before-event/after-event cutpoint, move
-  paths, conflicts, three-bit initialization, all loss causes, reaching reference
-  definitions, multi-root/active origins, NLL kills and last-use regions,
-  checked-cast carrier initialization, branch transfer, failure-edge logical
-  drop, loan phases, deferred-activation overlay bijection,
-  suspending children, region closure, complete linear
-  alternatives, multi-predecessor carrier transitions and loop fixed points,
-  partial-initialization drop obligations, the complete descendant `Copy` and
-  `Linear` query tree, action boundaries, immediate-field `Copy + Linear`
-  validity, postorder maximal-component folding, structural-cleanup selection,
-  open/closed plan application,
-  `DropResourceSubject` preservation, cast-route application, mutation,
-  overwrite, and `StorageDead` transitions,
-  the raw origin universe and least SCC carrier provenance, complete escape
-  origins, collision-free overlay-only unsafe occurrences, Built MIR unsafe-
-  scope entry dominance and complete exit cut sets, unsafe boundaries, and
-  source-free proof records from Built MIR, the verified ownership event
-  overlay, and capability-resolved evidence;
-- the ownership producer and verifier consume the same immutable verified
-  overlay plan but use separate transfer functions; neither may reopen checker
-  signatures or derive a receiver adjustment, deferred-activation row,
-  deinitializer, marker, dyn payload route, or cast resource plan;
-- the verifier uses its own transfer functions, worklist storage, canonical
-  record writer, and revision computation;
-- the two implementations may share only immutable input types, RFC 0011
-  primitive identity encoding, SHA-256, and generated enum definitions; and
-- the verifier compares complete canonical records before constructing the
-  private verified wrapper.
-
-For source rejection, the verifier also recomputes every complete multi-cause
-failure payload from the verified input. Producer/verifier equality includes
-secondary initialization, move, loan, consumption, and escape causes before
-suppression and sorting; matching only primary codes or spans is insufficient.
-
-The deterministic test oracle uses exhaustive state exploration for bounded
-CFGs and compares its reachable-state union with both implementations. A text
-dump or producer-computed hash is never an oracle.
+The complete ownership analysis model specified above remains the target for
+general region and reference liveness, alias and partial initialization
+state, cleanup, raw provenance, and escapes. Bounded exhaustive exploration
+in tests is the independent oracle for transfer functions, joins, complete
+origin sets, causal diagnostics, and least fixed points. The oracle compares
+semantic records and source failures, including secondary causes before
+suppression and ordering.
 
 ### Ownership Analysis Result And Failure Precedence
 
@@ -3160,23 +2838,18 @@ The validation order is exact:
 1. validate semantic identities, source ranges, and context brands;
 2. validate repository capability liveness and brand, the canonical Built MIR
    artifact and revision,
-   event-overlay domain/revision, complete marker-use inventory and
+   exact event-overlay token, marker-use references and
    Built/checked association,
    evidence lease and revision, wrapper lineage, and required parent revisions;
 3. return identity failures before any invalid handle is dereferenced;
 4. select RFC 0010 `InputRevisionMismatch`;
-5. select `CanonicalCodecMismatch`;
-6. select the remaining legal input `MissingRequiredFact`, `AdditionalFact`,
+5. select the legal input `MissingRequiredFact`, `AdditionalFact`,
    `InvalidFact`, or `InvalidPlace` failure;
-7. run source analysis over completely verified input;
-8. if any source failure exists, return `SourceRejected` and construct no
+6. run source analysis over completely verified input;
+7. if any source failure exists, return `SourceRejected` and construct no
    ownership candidate;
-9. otherwise construct the complete candidate and run the independent proof
-   verifier; and
-10. select `MissingRequiredFact`, `AdditionalFact`, `InvalidFact`,
-    `InvalidPlace`, `InvalidOwnershipProof`, or
-    `CanonicalCodecMismatch` for candidate failure, or publish exactly one
-    verified value.
+8. otherwise construct immutable facts and check their structural references.
+   Publish one verified value or return the appropriate invariant failure.
 
 Every IR failure is legal only at RFC 0010 `ProofValidation`, has a
 `Definition` owner and `None` or `Mir` site, and has `IrFailureDetail::None`.
@@ -3185,8 +2858,8 @@ RFC 0011 identity incident kinds.
 
 ### CheckedMir Construction
 
-`VerifiedOwnershipFacts` has a private constructor available only to the
-independent verifier. `CheckedMir` and every successor wrapper also
+`VerifiedOwnershipFacts` has a private constructor behind its verified
+publication boundary. `CheckedMir` and every successor wrapper also
 have private constructors. After the pre-checker admission and event-overlay
 operations defined above, the public ownership-analysis and successor surface
 is exactly:
@@ -3241,11 +2914,9 @@ Construction rechecks, without dereferencing unvalidated handles:
 - semantic context brand and fingerprint;
 - module identity;
 - canonical Built MIR artifact and exact `MirRevisionId`;
-- exact `EventOverlayRevision`, checked-facts revision, and complete
-  overlay revision recomputation;
+- exact overlay identity token and its association with the checked facts;
 - wrapper, facts, and resolved lease `BorrowEvidenceRevision` equality;
-- facts revision recomputation;
-- byte equality between the analyzed lease and
+- exact identity of the analyzed lease and
   `VerifiedBuiltMir.borrowEvidenceLease`; and
 - successful resolution of that lease through the explicit capability against
   the live session-owned RFC 0013 `BorrowEvidenceRepository`, including
@@ -3477,7 +3148,7 @@ proof can let cleanup or backend emission consume facts for a different module
 or MIR body.
 
 The design limits these risks with verified Built MIR, branded evidence
-leases, immutable facts, independent reconstruction, exact revision lineage,
+leases, immutable facts, structural verification, exact lineage,
 closed source failures, and successor suppression. Unsafe acknowledgement is
 operation-specific. It does not grant unchecked access to safe ownership state.
 
@@ -3584,7 +3255,7 @@ After that transaction, the implementation is one direct ownership rail:
    backed call/return conformance;
 5. implement marker, linear, closure, checked-cast, raw-provenance, and unsafe
    rules;
-6. implement ownership facts, independent verification, revisions, and
+6. implement ownership facts, structural verification, differential tests and
    `CheckedMir` construction;
 7. wire the session transaction and RFC 0006 cleanup consumer; and
 8. enable ownership-gated successor construction only after every required
@@ -3592,7 +3263,7 @@ After that transaction, the implementation is one direct ownership rail:
 
 No source syntax migration is required. There is no bypass flag, alternate AST
 analysis, partial publication, recovered proof, duplicate fact schema, or
-decoder for another ownership-facts domain. Rollback before `LANDED` reverts
+alternate ownership representation. Rollback before `LANDED` reverts
 the complete ownership slice and leaves successor MIR unavailable.
 
 ## Documentation And Teaching Plan
@@ -3616,7 +3287,7 @@ the complete ownership slice and leaves successor MIR unavailable.
 
 ## Operational Readiness
 
-CI runs the source-failure matrix, proof verifier, codec oracles, architecture
+CI runs the source-failure matrix, structural verification, differential oracles, architecture
 gate, determinism matrix, bounded exhaustive differential oracle, translated
 corpus, sanitizer build, and full CTest suite. Release builds retain lineage
 and final ownership verification before cleanup or code generation.
@@ -3772,27 +3443,16 @@ RFC 0010 or RFC 0011 invariant facts.
     Built/event-overlay/evidence revisions, and contains no AST,
     binder, HIR, target, object-address, local-store-slot identity, or duplicate
     deferred-activation or marker-use inventory.
-14. The `zom.ownership-event-overlay` codec reproduces the exact 141-byte,
-    206-byte, and unsafe-collision 513-byte oracles. The `zom.ownership-facts`
-    production codec and independent test encoder reproduce the exact 165-byte
-    empty, 286-byte function-framing, and 378-byte non-empty point-state
-    oracles plus every non-empty component vector. The unchanged
-    `zom.mir-revision` codec reproduces the exact 283-byte unsafe-scope
-    framing oracle with revision
-    `c49976b9fc841ecf6cd2e2d62af3442d36a22571b52291a0601e60ea92f71aa0`;
-    only the canonical domain and unsafe-scope outer tag are accepted.
-15. The independent overlay verifier recomputes the causal event projection,
-    every deferred-activation row, authoritative marker-use query, logical-drop
-    plan, and cast-resource plan through its own proof input constructed from
-    the shared `EventOverlayInput.body` while the admitted checked
-    module and exact `BodyCheckingInput` are live. Producer and verifier use
-    distinct proof inputs, empty active stacks, and memos; the verifier derives
-    its own complete phase-one query tree and phase-two postorder fold without
-    reading producer query selection, traversal, candidate decisions, transfer
-    functions, worklists, caches, or canonical record writer. It also
-    recomputes every before/after state and every semantic fact and record.
+14. The overlay and analysis boundary checks identity, containment of
+    references, operation and source association, causal slot order, and
+    referential integrity without serializing the inventories. The Built MIR
+    unsafe-scope encoding retains its independent 283-byte component oracle.
+15. The bounded test oracle independently compares causal event projection,
+    activation, marker and drop decisions, carrier relations, and semantic
+    facts for the reference flow fixtures. Production structural verification
+    checks the builder outputs in memory.
 16. The complete single- and multi-mutation matrix selects the required
-    identity, input-revision, codec, source, or proof branch and publishes no
+    identity, input-revision, source, or proof branch and publishes no
     forbidden value.
 17. Only matching verified Built MIR, RFC 0007 event overlay, ownership facts,
     embedded RFC 0013 lease, and explicit live repository capability satisfy the exact
@@ -3802,7 +3462,8 @@ RFC 0010 or RFC 0011 invariant facts.
     borrowed capability, and every rejected branch returns no predecessor or
     cleanup, coroutine, executable MIR, LIR, or backend successor.
 18. Worker counts `1`, `2`, `4`, and `8`, input permutations, and repeated
-    processes produce byte-identical failures, facts, revisions, and dumps.
+    processes produce identical semantic facts and byte-identical diagnostics
+    and dumps.
 19. The optimized solver agrees with bounded exhaustive path exploration for
     generated CFGs, NLL multi-origin reference values, maximal cyclic raw-origin
     merges, exact linear loop alternatives, and the translated ownership
@@ -3858,13 +3519,12 @@ RFC 0010 or RFC 0011 invariant facts.
 7. Thread the complete `EventOverlayInput` through the checker-time
    handoff. Build the authoritative Copy and Linear inventory by completing the
    full descendant query tree before a postorder logical-drop-plan fold; make
-   producer and verifier construct separate body-derived proof inputs, query
-   contexts, active stacks, and memos; and implement linear obligations without
+   use call-duration proof inputs, query contexts, active stacks and memos,
+   and implement linear obligations without
    storing marker authority in HIR, Built MIR, overlays, wrappers, or
    repositories.
-8. Add the complete immutable ownership-facts schema, canonical codec,
-   revision, producer, independent verifier, resource-plan component vectors,
-   and mutation injection.
+8. Add the complete immutable ownership-facts schema, producer, structural
+   checks, resource-plan fixtures and differential tests.
 9. Add capability-bearing private `CheckedMir` and successor
    construction plus atomic CompilerSession publication; connect RFC 0006
    cleanup only to that wrapper.
@@ -3987,27 +3647,12 @@ RFC 0010 or RFC 0011 invariant facts.
   fixture carriers, self-copy and cyclic assignment, copy/move/reinterpret
   propagation, universe/root equality, exact least-closure mutations, and
   `Araw * Araw` plus `Araw * U` termination counters.
-- Codec tests: exact `zom.ownership-event-overlay` 141-byte empty, 206-byte
-  empty-function, and 513-byte unsafe-collision vectors; exact
-  `zom.ownership-facts` 165-byte empty, 286-byte function-framing, and
-  378-byte non-empty point-state vectors; non-empty component vectors including
-  `Point`, deferred activation, drop obligations, cast carriers,
-  cast result resource plans, `DropResourceSubject`, all marker-decision tags,
-  positive evidence forms, explicit negative fact, payload-free unsatisfied
-  decision, all optional drop-action and route-proof forms, unsafe ordinal,
-  event stage, and all role tags; exact
-  `zom.mir-revision` 283-byte unsafe-scope vector plus the `0x07` outer tag,
-  inner kind, scope payload, sequence count, and frame-length mutations; every
-  tag/count/length/order/duplicate mutation; independently
-  recomputed digest, and no production codec call from the test oracle. The
-  pass-local marker proof inputs remain call-duration only and must not add a
-  query context, query tree, memo, tag, domain, or decoder. The
-  deferred-activation authority must exist only in the overlay map, never as a
-  duplicate facts field;
-  non-empty plan oracles include descendant marker-use rows before one folded
-  parent component, and every descendant-query, decision, order, fold, and
-  cleanup-selection mutation is rejected or changes both the overlay revision
-  and its enclosing facts revision.
+- Structural tests cover `Point`, deferred activation, paths, drop obligations,
+  cast carriers, marker decisions, unsafe ordinals, event stages, live
+  repository lineage, and deterministic output. Native overlays are mutated
+  to exercise rejection of dangling events, foreign owners, inconsistent
+  source spans, missing marker references and malformed plans. The Built MIR
+  unsafe-scope canonical component vector is covered separately.
 - Proof-lineage tests: stale, foreign, swapped, wrong-module,
   wrong-evidence, missing/foreign/stale marker-proof input, missing/foreign/
   stale repository capability, post-teardown marker and repository capability,
@@ -4015,23 +3660,20 @@ RFC 0010 or RFC 0011 invariant facts.
   plus-invariant precedence fixtures; reject an ownership-fact repository,
   ownership lease, lease-only lookup, stored marker-proof authority, hidden
   global or singleton lookup, or successor construction without an explicit
-  live capability. Assert that producer and verifier each construct a distinct
-  marker input only from the exact live RFC 0005 `BodyCheckingInput`, validate
-  its lineage independently, borrow it only for that pass, destroy it when that
-  pass returns, and never store it in any output. Assert distinct
-  producer/verifier query contexts and memo state, the exact borrowed analysis
-  inputs, moved finalize/successor inputs, result branches, consumed-input
-  destruction, and no-predecessor-on-rejection ownership contract.
+  live capability. Assert that the builder uses a pass-duration marker input
+  from the exact live RFC 0005 `BodyCheckingInput`. Exercise the exact
+  borrowed analysis inputs, moved successor inputs, result branches,
+  consumed-input destruction, and fail-closed publication.
 - Differential tests: generate bounded typed MIR CFGs, enumerate reachable
   reference, linear, raw, and ownership states independently, and compare with
-  producer and verifier. Separately exercise symbolic `K` values above every
+  the production solver. Separately exercise symbolic `K` values above every
   fixed-width integer without Cartesian allocation or invariant rejection.
 - Translated corpus: maintain an attribution and semantic-mapping manifest for
   applicable Rust MIR borrow-check and Move reference/resource cases; every
   translation records whether ZOM should accept or emit one registered code.
 - Determinism: workers `1`, `2`, `4`, and `8`; reverse function/block/record
   input; fixed map-seed permutations; repeated clean processes; compare source
-  failures, canonical facts, revisions, dumps, and successor availability.
+  failures, structural facts, dumps, and successor availability.
 - Lit and conformance: assert registered diagnostic codes and MIR/ownership
   dumps for every source-reachable family; no test proves semantics from an AST
   dump alone.

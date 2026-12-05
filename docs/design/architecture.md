@@ -13,9 +13,9 @@ The compiler currently provides:
 
 - verified package, target-selection, source-snapshot, crate-graph, and
   build-script-plan admission, plus a session API for build-script execution;
-- lazy lexing, a byte-covering verified lexeme stream, recursive-descent parser
-  construction events, an immutable recoverable syntax result, independently
-  replayed schema-verified ASTs, and retained parser token snapshots;
+- lazy lexing, direct recursive-descent AST construction, schema verification,
+  and retained parser token snapshots, with an explicit entry point for
+  byte-covering lexemes, construction events, and recovery records;
 - fixed-point structural module discovery;
 - one session-owned semantic context, frozen identity registries, and one
   canonical semantic type store;
@@ -42,11 +42,11 @@ The production path remains partial in these areas:
 - the LIR/LLVM/link/run path is a Linux x86-64 scalar host slice rather than a
   general ABI/backend implementation; and
 - the recoverable parser records live MissingToken/MissingSubtree/SkippedTokens
-  and exposes a single-use parser result, while exact Invalid-diagnostic binding
-  and IDE query/snapshot publication remain open.
+  for explicit consumers. The semantic snapshot facade publishes clean ASTs and
+  source diagnostics. Recovery-tree publication through the facade remains open.
 
 `CompilerSession::checkSources()` stages every checker, evidence, CheckedModule,
-HIR, Built MIR, ownership overlay and validated proofs, ownership-checked MIR,
+HIR, Built MIR, ownership overlay and facts, ownership-checked MIR,
 and verified executable MIR publication before mutating session state. A
 missing required fact or any source, identity, codec, or IR invariant rejects
 the entire stage.
@@ -57,8 +57,8 @@ the entire stage.
 |---|---|---|
 | `compiler/source` | Own source buffers and source locations | `BufferId`, `SourceLoc`, source text views |
 | `compiler/lexer` | Produce tokens on demand | parser-consumed tokens |
-| `compiler/parser` | Parse one retained source snapshot into construction events | parser event stream and `ParsedTokenSnapshot` |
-| `compiler/cst` | Retain the byte-covering lexeme/recovery streams and independently reconstruct compiler syntax | `RecoverableSyntaxTree`, `ParseSyntaxVerifier`, verified `ast::Tree` |
+| `compiler/parser` | Parse a retained source snapshot directly into schema-verified syntax | `ast::Tree`, `ParsedTokenSnapshot`, and opt-in `RecoverableSyntaxTree` |
+| `compiler/cst` | Validate the byte-covering lexeme and recovery streams and replay explicit tooling events | `VerifiedLexemeStream`, `RecoverableSyntaxTree`, and `ParseSyntaxVerifier` |
 | `compiler/query` | Own tracked inputs, immutable snapshots, dependency validation, red-green memo reuse, revision-local capabilities, final-seal admission, and deterministic demand telemetry | `QueryDatabase`, `QuerySnapshot`, `QueryCapabilityLease`, dependency groups, and memo metadata; see [Incremental Query Runtime](query-runtime.md) |
 | `compiler/ast` | Own immutable schema-backed syntax | `Tree`, `NodeId`, schema verification, deterministic dumps |
 | `compiler/identity` | Define and freeze canonical semantic identities | context-branded package, crate, source, module, definition, impl, and type handles |
@@ -69,7 +69,7 @@ the entire stage.
 | `compiler/checker` | Produce and verify signatures, coherence, inference, body facts, dispatch, borrow surfaces, and checked facts | revision-bound verified fact families and repository leases |
 | `compiler/hir` | Assemble checked modules and lower admitted source through recursive and legacy HIR construction | `VerifiedCheckedModule`, `VerifiedHirModule` |
 | `compiler/mir` | Lower and independently verify evidence-bound Built MIR | `VerifiedBuiltMir` |
-| `compiler/ownership` | Admit source shapes, derive move/loan/region/init facts, validate proofs, and elaborate drops/coroutines | `CheckedMir`, `ValidatedOwnershipProofs`, `VerifiedExecutableMir` |
+| `compiler/ownership` | Admit source shapes, derive and structurally verify move/loan/region/init facts, elaborate drops/coroutines | `CheckedMir`, `VerifiedExecutableMir` |
 | `compiler/lir` | Lower admitted MIR shapes into the target-aware LIR slice | unverified `lir::Module` consumed by the backend path |
 | `compiler/backend/llvm` | Translate LIR to verified LLVM IR and emit native objects | `LlvmTranslationResult` (verified textual IR and object bytes) |
 | `compiler/ir` | Own target selections, canonical IR identity, the shared failure algebra, link plans, executable inspection, and recoverable publication | `VerifiedTargetSelection`, `VerifiedLinkPlan`, `PublishedExecutableArtifact`, typed IR failures |
@@ -140,18 +140,16 @@ one frozen definition inventory per module, resolves structural module paths,
 and publishes the complete `VerifiedModuleGraph`.
 
 `Lexer::lex(Token&)` feeds a Lazy TokenStream on demand. `TokenCursor` provides
-bounded lookahead and rewind while retaining parser-visible tokens. After the
-single parser traversal, `buildLexemeStreamFromTokens` reconstructs and verifies
-the exact Token/Trivia byte partition. `ParserSyntaxFactory` emits construction
-events through `ParserEventBuilder`; it does not construct `ast::Tree` directly.
-The event stream, verified lexemes, and verified recovery sequence form one
-`RecoverableSyntaxTree`. `ParseSyntaxVerifier` accepts only a clean eligible
-result, independently replays every event into `ast::TreeBuilder`, and runs the
-RFC 0002 schema verifier. `Parser::parse()` returns `zc::none` after an
-error-level lexical or syntax diagnostic, so no failed parser result can be
-promoted on the compiler rail. `Parser::takeRecoverableSyntax()` separately
-exposes the immutable event/lexeme/recovery result once after either a clean or
-failed traversal.
+bounded lookahead and rewind while retaining parser-visible tokens.
+`Parser::parse()` writes typed nodes through `ParserSyntaxFactory` into
+`ast::TreeBuilder`. It publishes the tree through `ast::verifySchema` and
+returns `zc::none` on an error-level lexical or syntax diagnostic.
+
+`Parser::parseRecoverableSyntax()` uses the same grammar with
+`ParserEventBuilder`. It pairs construction events with a verified Token/Trivia
+byte partition and a verified recovery sequence to produce a
+`RecoverableSyntaxTree`. Explicit consumers can use `ParseSyntaxVerifier` to
+validate eligible events and replay them into a schema-verified tree.
 
 ### Binding
 
@@ -213,7 +211,8 @@ preparation. Packages with directly available roots do not require that API.
 |---|---|---|
 | Package resolution memory, request, graph, snapshots, build plan, and results | `CompilerSession` | installed atomically before parsing; snapshots explicitly finalized |
 | Source bytes | `SourceManager` | immutable source snapshots bind bytes, length, and digest before parser promotion |
-| Parser lexemes, construction events, recovery, and AST | `RecoverableSyntaxTree`, `ParseSyntaxVerifier`, and `VerifiedParsedModule` | byte-partition verified, event-replayed, schema-verified, receipt-verified, and immutable after source-registry freeze |
+| Compiler AST and retained tokens | `CanonicalParsedSource` and `VerifiedParsedModule` | structurally schema-verified, bound to immutable source bytes, and retained by the parse capability |
+| Tooling lexemes, construction events, and recovery | `RecoverableSyntaxTree` | explicitly requested, byte-partition verified, and available for clean AST replay through `ParseSyntaxVerifier` |
 | Query inputs and memos | `CompilerSession` and `QueryDatabase` | generated descriptor identity; complete input transactions; immutable snapshots; semantic red-green memos; retained revision-local capability leases; base mutations remove definition-authority readiness before complete replacement |
 | Semantic context and identity registries | `CompilerSession` | one brand and one registry family; handles are context and slot checked |
 | Semantic types | `SemanticTypeStore` | one append-only store; only store-bound `canonicalizeClosed()` may create an internable payload |
@@ -277,7 +276,7 @@ projection but not yet to the session `ContextFingerprint`.
 
 Semantic HIR and Built MIR are production, session-published internal
 representations with independent verifiers and exact codec oracles. The
-ownership rail produces facts, validated proofs, and `VerifiedExecutableMir`
+ownership rail produces facts and `VerifiedExecutableMir`
 for admitted shapes; Built MIR in that profile feeds the partial backend. The
 target LIR slice, LLVM translation, object emission, hermetic linking,
 publication, and Linux x86-64 execution are built and run on admitted shapes;

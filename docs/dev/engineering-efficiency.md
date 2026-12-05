@@ -434,3 +434,18 @@ definition list was built twice inside `checkSources` with identical dedup loops
 and the checked-facts verifier authorized only the lookup surface. Both sites now
 call one helper over the lookup and support surfaces, so a later change to either
 surface cannot leave the producer and the verifier disagreeing.
+
+### 2026-12 - Replacing internal IR verification with structure checks
+
+The initial focused Wave 2A sweep covered task, scope, array, and generic
+sources. The first full process comparison then exposed two mutating-receiver
+capability drains and a shared-receiver self-call whose behavior had been
+enforced in the HIR verifier. The lowering builder now owns the two source
+capability decisions, and the structure check resolves a self-call through the
+enclosing function's receiver.
+
+For replacement of a verifier with source-capability exits, enumerate its
+capability rejection sites before deletion and add the corresponding accepting
+and rejecting fixtures to the focused sweep. Exercise each matched production
+entry point before the full corpus comparison. Use the complete corpus once the
+focused cases match the baseline.

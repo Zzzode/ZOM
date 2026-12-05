@@ -1,6 +1,6 @@
 # Monomorphized Instance Set
 
-Updated: 2026-11-03
+Updated: 2026-12-05
 
 ## Authority And Status
 
@@ -17,8 +17,7 @@ The monomorphized instance set is the post-executable-MIR artifact that turns
 parametric generic templates into concrete functions. One independently
 verified `VerifiedMonoInstanceSet` is published per ordinary module in the same
 `checkSources` transaction as the executable MIR wrappers. A module with zero
-Instance edges publishes a valid empty set; its revision is still computed and
-reproduced across builds.
+Instance edges publishes a valid empty set.
 
 ## Template And Instance Distinction
 
@@ -34,7 +33,6 @@ Each `MonoInstance` pairs:
 - a cloned post-elaboration `MirFunction` body with every `SemanticTypeId`
   carrier rewritten through `type::semantic::substituteType`;
 - the length-framed instance identity bytes (the sort key);
-- the independently re-encoded canonical body bytes;
 - the span of the root call edge that first demanded it.
 
 Instances are cloned from the post-drop/coroutine-elaboration verified
@@ -60,8 +58,10 @@ without forging a sealed session artifact.
 
 ## Independent Verifier Predicates
 
-`MonoInstanceSetVerifier` re-runs the fixpoint and accepts the candidate only
-when every RFC 0056 predicate holds:
+`MonoInstanceSetBuilder` runs a single bounded fixpoint. The verifier checks
+the originating MIR, unique in-context instance identities, and closure of
+root and instance call targets using a transient membership table. Checks
+over the reachable bodies enforce these properties:
 
 1. no residual carrier references any of the callee's generic parameter keys;
 2. every carrier type is an admitted scalar (`i32`, `i64`, `bool`),
@@ -69,12 +69,12 @@ when every RFC 0056 predicate holds:
 3. ownership triviality: no Reference or RawPointer carrier, zero
    BorrowCreation / UnsafeScopeBoundary / Deinitialize statements, and every
    call edge carries `MirCallEffect::noActivation()`;
-4. template lineage: the body is re-derived from the same context's verified
-   post-elaboration template at the folded built/overlay/facts revisions;
+4. template lineage: each body owner names its source template in the
+   originating checked MIR;
 5. edge keys and arity: each Instance edge's substitution parameter keys and
    count equal the callee's ordered generic parameters and resolve to a member
    instance (edge closure);
-6. identity frame ordering and the fixed instance/node budgets;
+6. identity frame ordering and the fixed instance-count bound;
 7. parametric arithmetic legality: an arithmetic rvalue admitted by a generic
    template body is re-validated on the substituted body. Its operator must be
    one of the integer arithmetic, shift, or bitwise operations the LIR
@@ -102,16 +102,12 @@ A non-scalar, non-trivial, or edge-malformed instance is a capability rejection
 identity or codec fault is an invariant rejection, never a silent partial
 publication.
 
-## Revision And Determinism
+## Determinism
 
-`MonoInstanceSetRevisionCodec` is separate from `MirRevisionCodec`. Its frame
-folds a distinct domain separator, the context fingerprint, expanded module
-key, the post-elaboration built/overlay/facts lineage triple, and each
-instance as one length-framed identity followed by its canonical body in
-byte-sorted order. A package ztest builds the admitted identity program twice
-in independent `checkSources` runs and asserts equality of the Built
-`MirRevisionId`, overlay and facts revisions, and the instance-set revision;
-zero-edge modules keep their empty-set revision.
+The fixpoint applies the substitution-node budget during construction.
+Published instance frames stay in canonical sort order and determine
+stable native symbols. The session test verifies frame equality across
+independent builds.
 
 ## Consumers And Dump Surface
 
@@ -165,33 +161,16 @@ digest is SHA-256 over the length-framed substitution record followed, from
 the first non-empty witness record onward, by the length-framed witness
 record. The domain cannot intersect `zom.module_init`, `zom.caller`,
 `zom.callee`, `zom.leaf`, or `zom.standalone_<N>`. Same-owner co-instances
-have distinct digests, so the translation validator's bijection keys an
-Instance entry by both the derived symbol and the template owner. Objects
-emitted in independent processes are byte-identical (the
-`generic-identity-consumer` and `generic-multi-instance-consumer`
-deterministic object cases).
-
-### Translation validation
-
-`lir::TranslationValidator::validate` accepts a presented-identities array
-parallel to the presented MIR functions. Identity resolution is centralized
-in one file-local `PresentedSet` whose owner-derived bijection maps both
-presented-to-LIR and LIR-to-presented indices. Every callee-edge and owner
-comparison in the validator resolves through one of its predicates:
-`calleeMatches` (MIR edge vs LIR function index), `lirPresentsMir`,
-`lirIndexOfMir`, or `edgeNamesMir` (MIR edge vs presented MIR role inside
-shape matchers). A Source edge names the presented definition owner; an
-Instance edge equals the presented instance identity. There is no per-site
-allowlist, so two instances of one template cannot be misresolved at an
-unlisted comparison. The Source-only `validate` overloads present no identity
-array and keep Source-owner matching.
+have distinct digests. The native lowerer resolves each call to the proper
+instance using its explicit identity. The LIR verifier checks the referenced
+function index and its carriers. Independent object-emission runs exercise
+symbol determinism.
 
 ### MIR dump
 
 `zomc compile --dump-mir` renders, after the per-module source function
-records, one deterministic instances section per module: the instance-set
-revision and, for each instance in byte-sorted identity order, the derived
-symbol, the length-framed identity, and the canonical substituted body.
+records, one deterministic instances section per module: for each instance in byte-sorted identity order, the derived symbol, the
+length-framed identity, and the substituted body encoded on demand.
 Generic parametric templates stay in the source function section; instance
 symbols never participate in `zom.module_init` entry selection.
 
@@ -249,9 +228,7 @@ The MIR builder emits the substituted body as the same one-block
 arithmetic-callee slice already lowers, so the multi-unit lowering emits each
 such instance with the arithmetic-callee builder (the identity-return builder
 is tried first and declines), and the N-argument mono caller passes the call's
-constant or leading-parameter operands through. The translation validator
-needs no shape-specific matcher: its generic lockstep already understands
-arithmetic rvalues and resolves the callee through the identity bijection.
+constant or leading-parameter operands through. Native execution tests assert the resulting calls and arithmetic behavior.
 
 `tests/integration/core-library/generic-binary-consumer/` is the native fixture
 (`add(40, 2)` exits 42), registered as a run case and an object-emission case.

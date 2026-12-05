@@ -1,6 +1,6 @@
 # Ownership Facts And Executable MIR
 
-Updated: 2026-09-14
+Updated: 2026-12-05
 
 ## Authority And Status
 
@@ -8,153 +8,97 @@ Updated: 2026-09-14
 |---|---|
 | Authority | Non-normative compiler implementation guide |
 | Coverage | Partial production ownership rail over the admitted Built MIR subset |
-| Governing decisions | [RFC 0007](../../rfc/0007-borrow-lifetime-ownership-checker.md), [RFC 0013](../../rfc/0013-ownership-analysis-integration-boundary.md), [RFC 0010](../../rfc/0010-intermediate-representation-pipeline.md) |
-| Production implementation | [`compiler/ownership/`](../../../compiler/ownership/) |
-| Session integration | [`compiler-session.cc`](../../../compiler/driver/session/compiler-session.cc) |
-| Native verification | [`tests/unittests/compiler/ownership/`](../../../tests/unittests/compiler/ownership/) |
+| Governing decisions | [RFC 0007](../../rfc/0007-borrow-lifetime-ownership-checker.md), [RFC 0013](../../rfc/0013-ownership-analysis-integration-boundary.md), [RFC 0010](../../rfc/0010-intermediate-representation-pipeline.md), [RFC 0050](../../rfc/0050-cross-stage-ir-revision-identity-scope.md) |
+| Production implementation | [Ownership analysis](../../../compiler/ownership/) |
+| Session integration | [CompilerSession](../../../compiler/driver/session/compiler-session.cc) |
+| Native verification | [Ownership tests](../../../tests/unittests/compiler/ownership/) |
 
-RFCs 0007 and 0013 are IMPLEMENTING. The ownership rail runs on the
-production `checkSources()` path over every admitted module, but its analysis
-is bounded to the admitted shapes: reducible CFGs, scalar and admitted
-aggregate bodies, and a narrow borrow/reborrow surface. General region
-liveness, escape/capture-boundary completeness, loans/references/regions
-completeness, marker/linear/unsafe boundaries, and general drop/coroutine
-elaboration are open gaps. No incomplete slice publishes a successor artifact
-beyond what this note lists.
+RFCs 0007 and 0013 are IMPLEMENTING. The ownership rail runs in
+`checkSources()` over admitted Built MIR bodies. It supports reducible
+control flow, scalar and admitted aggregate bodies, and a bounded
+borrow and reborrow surface.
 
 ## Role In The Pipeline
 
 ```mermaid
 flowchart TD
-    M["VerifiedBuiltMir"] --> OV["Event overlay builder"]
-    OV --> CO["CheckedMir candidate"]
-    CO --> F["Fact builders: paths, flow, init, loans, regions, refs, escape, capture, resources"]
-    F --> PV["Ownership proof validation"]
-    PV --> VP["ValidatedOwnershipProofs"]
-    M --> FIN["Ownership finalizer"]
+    M["VerifiedBuiltMir"] --> OB["EventOverlayBuilder"]
+    OB --> OV["EventOverlayVerifier"]
+    OV --> F["Ownership fact builders"]
+    F --> S["InputVerifier and verifyOwnershipStructure"]
+    S --> FIN["Ownership finalizer"]
+    M --> FIN
     OV --> FIN
-    FIN --> CM2["ownership::CheckedMir"]
-    CM2 --> DE["Drop elaborator"]
-    DE --> DEm["Drop-elaborated MIR"]
-    DEm --> CE["Coroutine elaborator"]
-    CE --> EV["Executable MIR verifier"]
+    FIN --> C["ownership::CheckedMir"]
+    C --> D["DropElaborator"]
+    D --> CO["CoroutineElaborator"]
+    CO --> EV["ExecutableMirVerifier"]
     EV --> X["VerifiedExecutableMir"]
 ```
 
-The rail operates only over Built MIR, never over AST or HIR; a second CFG
-and AST-node identities are architecturally excluded. The session stages the
-overlay, facts, validation, finalization, drop elaboration, coroutine
-elaboration, and executable-MIR verification inside the same stage-then-commit
-transaction as checker, HIR, and Built MIR publication; failure anywhere
-commits nothing.
+The rail operates over the Built MIR control-flow graph. The session stages
+the overlay, facts, finalization, drop elaboration, coroutine elaboration, and
+executable MIR verification in the checker and IR publication transaction.
+Any rejected stage prevents the staged transaction from publishing.
 
-Production session accessors expose `getOwnershipCheckedMirModules()`,
-`getValidatedOwnershipProofs()`, and `getVerifiedExecutableMirModules()` in
-dependency order. The current native backend slice additionally reads the
-owned Built MIR through `CheckedMir`; that shortcut and the still-open
-executable-MIR consumer contract are recorded in
-[llvm-backend-and-object-emission.md](llvm-backend-and-object-emission.md).
+`getOwnershipCheckedMirModules()` and `getVerifiedExecutableMirModules()`
+expose the committed products in dependency order. The native backend reads
+the owned Built MIR through `CheckedMir`.
+[LLVM backend and object emission](llvm-backend-and-object-emission.md)
 
-## Representation
+## Fact Construction And Validation
 
-Fact construction follows the candidate/builder/independent-verifier split
-with separate producer and verifier translation units:
+The overlay builder projects operations, sources, receiver activations,
+marker decisions, drop plans, unsafe occurrences, and cast routes.
+`EventOverlayVerifier` checks ownership of function bodies and slots,
+source bindings, event and type references, and the local structure of
+activation, drop, unsafe, and cast records. Its verified overlay owns a
+process-local identity token. Fact builders retain the same token for
+lineage checks. The token has no byte encoding or digest.
 
-- move paths and the prefix-closure conflict relation (`facts/paths.*`);
-- flow derivation and the reducible-CFG subset admission (`facts/flow.*`,
-  `facts/flow-subset.*`);
-- three-state initialization facts (`facts/init.*`);
-- loans with shared/mutable and active/reserved phases, including two-phase
-  activation derived from dispatch receiver adjustments (`facts/loans.*`);
-- regions, region outlives closure, and region membership (`facts/regions.*`,
-  `facts/region-outlives.*`, `facts/region-membership.*`);
-- reference definitions and reborrow state (`facts/refs.*`, `facts/states.*`);
-- escape and capture boundaries (`facts/escape.*`, `facts/capture.*`);
-- resource and linear-source facts (`facts/resources.*`,
-  `facts/linear-source.h`, `facts/ownership-budget.*`);
-- raw provenance and analysis inputs (`facts/raw-provenance.h`,
-  `facts/inputs.*`);
-- the ownership facts codec and its revision
-  (`facts/ownership-facts-codec.*`, `facts/ownership-facts-revision.*`).
+The independent analysis builders each run once and publish immutable
+move paths, flow, initialization, loans, reference definitions, reborrow
+regions and states, resources, capture, region membership, escape, and
+outlives facts. `InputVerifier` checks the common Built MIR, overlay, and
+borrow-evidence lineage. Its `verifyOwnershipStructure` check indexes
+MIR functions, places, events, and points, then checks references against
+those indexes. The work is linear in the total size of the supplied
+inventories, including projections, edges, references, and causes.
+The pass makes no second derivation and the immutable facts have no
+serialized frame or SHA-256 revision.
 
-Overlay artifacts live in `compiler/ownership/overlay/`: the event overlay
-records Built MIR events keyed to source facts; `CheckedMir` owns Built MIR,
-the overlay, and verified facts; drop-elaborated and
-coroutine-elaborated wrappers retain their predecessor; `VerifiedExecutableMir`
-is the terminal move-only capability with a private verifier constructor.
+Source checks for use-after-move and for conflicting loans, moving out of a
+borrow, and returning a reference to a local binding still run on the
+production path. They derive source diagnostic facts and project them
+through the existing diagnostic pipeline. `Finalizer` checks the exact
+overlay lineage and the live borrow-evidence capability before constructing
+`CheckedMir` over the three owned products.
 
-Surface admission (`compiler/ownership/admission/surface-admission.*`)
-performs the fail-closed source-construct scan that keeps unsupported
-concurrency and borrow shapes out of the rail.
+## Persistence And Verification
 
-## Production Profile
+Cross-module borrow evidence uses the root-only borrow signature summary in
+the persisted `ModuleInterface` and the live session repository capability.
+External interface and package data retain canonical codecs and SHA-256
+verification. The executable publication and recovery layer also keeps its
+persistent integrity checks.
 
-For the admitted surface the production path derives move paths, scalar
-diamond and reducible-loop flow, initialization state, and bounded
-loan/reference/reborrow inventories; it rejects conflicting loans,
-move-out-of-borrow, returned-local-borrow escape, and use-after-move on the
-source diagnostic rail, and validates ownership proofs once per module. Drop
-elaboration emits drops only for resources that are live on every exit of the
-admitted bodies; a resource moved out before every exit correctly emits none.
-Coroutine elaboration is wired but admits no coroutine bodies yet.
-
-The construct-level inventory of which source shapes reach Built MIR is
-[lowerable-constructs.md](lowerable-constructs.md); ownership analysis runs
-over that inventory, not beyond it.
-
-## Verified Guarantees
-
-- Every fact builder has a separate verifier that independently recomputes
-  the fact set; candidate and verifier share only immutable inputs.
-- `OwnershipProofValidation::validate` publishes one
-  `ValidatedOwnershipProofs` per module, retaining the triple lineage (Built
-  MIR revision, event-overlay revision, borrow-evidence revision).
-- The executable-MIR verifier is the sole creator of
-  `VerifiedExecutableMir`; the session adopts it only on total success.
-- Ownership facts are deterministic across worker counts and process
-  repeats, enforced by the ownership determinism gate.
-
-This is not a complete NLL/Polonius-equivalent solver: the flow subset admits
-only reducible CFGs, there are no unwind edges, and the cross-checks for
-store/closure escape, required-point-set containment, and proof-to-borrow
-input matching remain deferred until their inputs are produced.
-
-## Identity, Lineage, And Determinism
-
-Each overlay and fact set retains the exact `zom.mir-revision` of its input
-and rejects a stale or foreign revision as an identity invariant. Borrow
-evidence crosses modules through the RFC 0013 root-only borrow signature
-summary and the unforgeable repository capability/lease. Revisions are used
-only for in-process lineage and lease mismatch rejection; they are not a
-persistence format. The open re-review of that boundary is DRAFT
-[RFC 0050](../../rfc/0050-cross-stage-ir-revision-identity-scope.md), an open
-proposal, not an accepted change.
-
-## Inspection And Native Verification
-
-- fact suites under `tests/unittests/compiler/ownership/facts/` cover borrow
-  sources, budgets, capture, escape, the oracle codec, flow subset, linear
-  sources, loop flow, raw provenance, and region membership/outlives;
-- overlay suites cover drop elaboration, the event overlay, lineage mutation
-  rejection, private-constructors, and proof validation;
-- `scripts/check-ownership-determinism.py` and the ctest ownership suite
-  gate byte determinism; coverage runs in the coverage CI job; layering and
-  its mutation fixtures run in the build-free `repo-lint` job
-  (`scripts/run-repo-lint.sh`);
-- source diagnostics for the live rejections are pinned by lit/FileCheck
-  conformance files.
+Ownership differential tests compare production analysis facts against an
+independent test oracle. Native overlay tests exercise malformed input and
+fail-closed publication. The default sanitizer suite also covers resource
+transfers, reducible flow, reference origins, region membership and outlives,
+and the executable MIR successor chain. Lit and FileCheck pin the source
+diagnostic behavior. The ownership determinism gate compares compiler output
+across workers and processes.
 
 ## Known Gaps
 
-- General region liveness, full loan/reference/region completeness, general
-  escape/capture boundaries, marker/linear/unsafe typestate, and bounded
-  exhaustive state exploration are not production-complete.
-- Cross-checks deferred in proof validation pending admitted store/closure
-  escapes and the validation signature extension.
-- Drop and coroutine elaboration are bounded; no general cleanup, unwind, or
-  panic-abort transition lowering exists yet.
-- The native backend consumes Built MIR through `CheckedMir` rather than the
-  terminal `VerifiedExecutableMir`; closing that gap is backend work tracked
-  against RFC 0021, not a change to this rail's contracts.
-- Analysis is restricted to reducible CFGs produced by the admitted
-  constructor set; irreducible control flow is rejected.
+- General region liveness, reference and loan completeness, escape and
+  capture boundaries, and full marker, linear, and unsafe typestate remain
+  under implementation.
+- Store and closure escape checks need an admitted destination region and
+  complete membership and outlives data. Full proof-to-borrow-input
+  agreement also remains an RFC 0013 requirement.
+- Drop elaboration covers admitted resource and return/consuming-call
+  shapes. Coroutine elaboration admits no suspendable bodies.
+- The terminal executable MIR wrapper is verified before publication.
+  Its general native backend consumer remains open under RFC 0021.

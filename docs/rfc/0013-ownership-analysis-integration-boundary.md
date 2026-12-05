@@ -650,12 +650,14 @@ for each imported surface in expanded source ModuleId order:
   BorrowInterfaceRevision
 ```
 
-The actual summary and imported-surface bytes are verified against the encoded
-revisions before the evidence candidate is published. A duplicate module or
-summary candidate is `AdditionalFact`; a missing expected row is
-`MissingRequiredFact`; an embedded key or surface mismatch is `InvalidFact`;
-a stale revision is `InputRevisionMismatch`; and invalid framing or digest is
-`CanonicalCodecMismatch`, subject to the ownership input precedence below.
+The evidence builder computes the lineage digest once. Its verifier checks
+unique and complete callable and module inventories, matches local summaries
+by their typed fields, and checks the imported surface keys, context, and
+revisions against already-verified module interfaces. It consumes the
+builder's immutable revision and the imported surfaces' existing digests.
+ModuleInterface retains canonical codec and SHA-256 validation at the
+persistent boundary. Duplicate, missing, invalid, and stale evidence is
+reported by the corresponding structural or lineage finding.
 
 The empty fixture uses a zero fingerprint, module `a1`, signature bytes `22`,
 no local summaries, own interface bytes `33`, own borrow bytes `44`, and no
@@ -667,9 +669,8 @@ imports. Its complete 173-byte preimage is:
 
 Its SHA-256 is
 `82563cc1e964ee20cc8b2db144bce5b5a21a1728471cbc592ab0fca8f337aea6`.
-Non-empty fixtures encode one local summary and one imported surface, then
-mutate every count, length, key, revision, order, duplicate, and embedded
-surface field independently and in precedence pairs.
+The codec fixtures exercise deterministic framing. The evidence verifier
+tests mutate inventory membership, embedded keys, and upstream revisions.
 
 One session-owned `BorrowEvidenceRepository` has a private RFC 0011
 `RegistryBrand` and an immutable `SortedMap<BorrowEvidenceKey,

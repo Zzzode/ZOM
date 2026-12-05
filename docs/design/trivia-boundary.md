@@ -22,15 +22,14 @@ and a byte-covering tooling layer:
 - **Compiler AST**: schema-backed, typed, fail-closed. Contains grammar
   syntax, source ranges, and explicitly retained directive/attribute
   metadata. Comments and whitespace never appear as AST nodes.
-- **CST lexeme/recovery layer (landed)**: a byte-covering partition of the
+- **CST lexeme/recovery layer**: a byte-covering partition of the
   source into significant lexemes plus whitespace and comment trivia, with a
-  recoverable syntax result. This is the layer the formatter and IDE services
-  consume.
+  recoverable syntax result. The formatter consumes verified lexemes.
 
-The parser does not build the AST directly: it emits a construction event
-stream and lexeme/recovery streams, and `ParseSyntaxVerifier` independently
-replays the events into a fresh `ast::TreeBuilder` and schema-verifies the
-result before promotion.
+`Parser::parse()` constructs the compiler AST directly with `ast::TreeBuilder`
+and verifies its schema. `Parser::parseRecoverableSyntax()` emits construction
+events and verified lexeme and recovery streams on demand.
+`ParseSyntaxVerifier` validates and replays eligible tooling events into an AST.
 
 ## What the Compiler AST Retains
 
@@ -56,7 +55,7 @@ same comment path; no special doc-comment token or syntax kind exists, and no
 documentation-generation consumer reads comments. Documentation comments are an
 open language/tooling gap, not a retained feature.
 
-## The CST Trivia Layer (landed)
+## The CST Trivia Layer
 
 `compiler/cst` owns the lossless byte-covering view:
 
@@ -64,19 +63,21 @@ open language/tooling gap, not a retained feature.
   `LineComment`, and `BlockComment`, attached around significant lexemes;
 - the lexeme stream and recovery stream (`RecoverableSyntaxTree`,
   `MissingToken`, `MissingSubtree`, `SkippedTokens`, retained `Invalid` bytes)
-  are built at parse time and verified as a byte partition;
+  are built through the explicit recoverable syntax entry point. Its lexemes
+  are verified as a byte partition;
 - `compiler/format` formats source over the lexeme stream and its Doc IR,
   shipped as `zomc fmt` and `zomc fmt --check` (RFC 0044);
-- IDE services project tokens and outlines over published semantic snapshots
-  and adapt editor documents over the same parse/cst path (RFC 0023).
+- IDE services project tokens and outlines over the published parse capability.
+  Publication of recovery trees through semantic snapshots remains open
+  (RFC 0023).
 
 ## Token Shape
 
 Every parser token stores its `SyntaxKind`, a half-open `SourceRange`, its
 canonical value where applicable, and `TokenFlags` (including
 `PrecedingLineBreak` on the following token). Significant tokens form the
-parser `TokenStream`; comments and whitespace are consumed into the CST trivia
-partition instead.
+parser `TokenStream`. The opt-in lexeme producer recovers comments and
+whitespace for the CST trivia partition from the source byte gaps.
 
 ## Source Range as the Bridge
 

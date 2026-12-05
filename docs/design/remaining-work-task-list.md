@@ -219,9 +219,8 @@ in-repo corpus that must become source diagnostics.
 - B6. Empty-family and module-statement bodies (ZOM4095 body stage; the
   BodyFactRequirementInventory 3rd OneOf alternative + 2 session call sites).
 - B7. Closures: capture analysis, closure environment lowering.
-- B8. Phase 3-5 of RFC 0048: delete the legacy shape rails, generalize
-  control/unsafe/borrow/composites, then remove the temporary MIR rail the
-  new LIR translation validator currently inherits polarity from.
+- B8. Phase 3-5 of RFC 0048: generalize structural lowering for control,
+  unsafe, borrow, and composite constructs.
 
 ## Phase C — Ownership / borrow / lifetime (RFC 0007, the big one)
 
@@ -323,10 +322,8 @@ in-repo corpus that must become source diagnostics.
 
 ## Phase L — Process / governance / verification
 
-- L1. Finish RFC 0053 review fixes: verification B3 mutation coverage
-  (translation-validator to >=70% line coverage + per-branch matrix),
-  ir-backend N1-N7, RFC doc corrections (rfc B2-B6), then re-review owners
-  and move DRAFT -> REVIEW -> ACCEPTED.
+- L1. Review the structural verification contract and native behavior tests
+  under RFC 0053 before moving the RFC from DRAFT to REVIEW.
 - L2. Incremental query closure (RFC 0017/0018/0019/0020/0027/0028): the
   IDE unsealed path works but production query final-seal lifecycle is a
   known gap; complete one-shot/batch terminal sealing.

@@ -179,13 +179,13 @@ syntax be published as an IDE query value.
 | Recovery sequence model and verifier | Landed (`69292ead`) | `compiler/cst/recovery-codec.{h,cc}`; MissingToken/MissingSubtree/SkippedTokens algebra; canonical order; stream binding; frozen 128-byte oracle and 10/10 fail-closed matrix |
 | Live lexer-to-lexeme bridge | Landed (`c6df8569`, `b0200614`) | `buildLexemeStreamFromTokens` consumes the production lexer's tokens, reconstructs the exact source, retains inter-token/trailing trivia, and classifies Whitespace/LineComment/BlockComment; integration coverage 6/6 |
 | Parse eligibility gate | Landed (`7c438f0d`) | `parseEligibility` composes verified lexemes and recovery, rejects recovery, Invalid lexemes, error diagnostics, and cross-stream recovery; 5/5 tests |
-| Clean parser event stream and `RecoverableSyntaxTree` | Landed (`2cc71f36`, `40e82a02`) | `ParserSyntaxFactory` emits the closed construction-event algebra through `ParserEventBuilder`; the live lexeme stream and verified empty recovery sequence are retained in one immutable `RecoverableSyntaxTree`; parser sources contain no `ast::TreeBuilder`; mutation coverage rejects every event-result family |
-| Verified AST bridge | Landed (`5cefa2de`) | `ParseSyntaxVerifier` applies eligibility, independently replays node/list/intern/root events, verifies event identities and RFC 0002 schema, and is the production compiler path used by `Parser::parse()`; 918-test AST conformance parity passes |
-| Explicit recovery production and parser publication | Landed (`7e33bd7c`) | Parser recovery frames produce SkippedTokens or MissingSubtree, parser diagnostic summaries produce MissingToken/MissingSubtree, Unknown and uncovered invalid bytes remain Invalid lexemes, records are canonically sorted/deduplicated and independently verified, and `Parser::takeRecoverableSyntax()` publishes the single-use immutable result after successful or failed traversal |
+| Parser event stream and `RecoverableSyntaxTree` | Landed | `Parser::parseRecoverableSyntax()` records construction events on demand and verifies the lossless lexeme stream and recovery sequence. |
+| Compiler AST publication | Landed | `Parser::parse()` constructs the immutable AST directly and checks the RFC 0002 schema. The parse query validates input and diagnostic lineage. |
+| Explicit recovery production and parser publication | Landed | Parser recovery frames and diagnostics produce canonical SkippedTokens, MissingSubtree, and MissingToken records. Invalid bytes remain Invalid lexemes. |
 | Diagnostic-bound invalid lexemes | Landed (`compiler/cst/parser-event-stream.cc:328-393`) | Each Invalid lexeme is rebound to the exact retained `ParserDiagnosticFact` via `computeDiagnosticFactId`, and both streams are re-verified |
 | Semantic-snapshot facade and document version | Landed, no production consumer (`0c3b2f4e`..`e2f6440f`) | `compiler/ide/`: signed 32-bit `DocumentVersion`, `SemanticSnapshotKey` canonical codec, 3-arm `SemanticSnapshot`, `resolveSemanticSnapshot` over the live `ParseSourceQuery`, and a single-hop freshness check; 7/7 ide tests. Facade has no non-test caller, `DocumentVersion::succeeds` has no production lifecycle owner, and the `Cancelled` arm is not yet production-reachable |
-| IDE query publication of recoverable syntax | Pending | Publish recoverable syntax through the IDE query/input lease boundary and prove stale/cancellation behavior; blocked on a `RecoverableSyntaxTree` canonical codec (it has digest identity only) and the editor-input key family below (the tree is currently verified-then-discarded in `parse-source-query.cc`) |
-| Workspace, editor inputs, and leases | Pending verified AST bridge | Single-root/single-file admission, URI/symlink rules, source observation, atomic versions, overlay precedence, UTF mapping, snapshot isolation, canonical input-frontier sealing, cancellation |
+| IDE query publication of recoverable syntax | Pending | Connect the explicit recoverable parsing entry point to the IDE query/input lease boundary and exercise stale and cancelled requests. |
+| Workspace, editor inputs, and leases | Pending | Single-root/single-file admission, URI/symlink rules, source observation, atomic versions, overlay precedence, UTF mapping, snapshot isolation, canonical input-frontier sealing, cancellation |
 | IDE query family | Pending workspace/snapshot inputs | Ten descriptors, stable/recovery split, verified body-type projection, closed values, no persistence, cycles, bounded eviction |
 | Partial semantics | Pending IDE query family | Verified/recovered authority, recovery-local keys, RFC 0019 binding equality, binding/type states, conservative flow, local degradation, no fabricated stable identity |
 | RFC 0022 integration | Pending verified tooling projection | Valid-source differential equality and complete-body preference |
@@ -202,9 +202,9 @@ represented in the implementation table. This update changes no RFC contract or
 status. It records the exact landed evidence and makes the remaining parser/CST
 direct replacement explicit.
 
-### 2026-08-30 Parser Event And Verified AST Candidate
+### 2026-08-30 Parser Event And Verified AST Milestone
 
-The current worktree directly replaces parser-owned `ast::TreeBuilder`
+This milestone replaced parser-owned `ast::TreeBuilder`
 construction on the clean compiler path. `ParserSyntaxFactory` now records the
 schema-generated construction calls as one closed event stream. The same parser
 traversal's buffered lexer tokens produce the verified byte-covering lexeme
@@ -213,14 +213,18 @@ form `RecoverableSyntaxTree`, and `ParseSyntaxVerifier` is the only production
 component that constructs `ast::Tree` by independently replaying the event
 stream and running the RFC 0002 schema verifier.
 
-The candidate now also covers malformed-source parser publication. Recovery
+This milestone also covered malformed-source parser publication. Recovery
 frames and retained parser diagnostics produce canonical MissingToken,
 MissingSubtree, and SkippedTokens records; invalid source bytes remain Invalid
 lexemes; and `Parser::takeRecoverableSyntax()` exposes the single-use immutable
-result while compiler AST publication remains fail-closed. The Invalid lexeme's
-diagnostic field is still a deterministic opaque digest rather than the exact
-retained ParserDiagnosticFact, and no IDE query/snapshot lease consumes the
-result yet. No second parser, grammar, or AST-derived CST rail was introduced.
+result while compiler AST publication remained fail-closed.
+
+### 2026-12-05 Direct Compiler AST And On-Demand Recovery
+
+The compiler constructs the schema-checked AST from the token stream and
+retains it through the parse query as an immutable value. The tooling entry
+builds the byte-covering lexeme stream and recoverable tree on demand. Both
+entries follow the same lexer and parser grammar.
 
 ## Verification Evidence
 
@@ -229,11 +233,11 @@ result yet. No second parser, grammar, or AST-derived CST rail was introduced.
 - `c6df8569` plus `b0200614`: production lexer bridge, exact source
   reconstruction, and precise trivia classification, 6/6.
 - `7c438f0d`: parse-eligibility composition and rejection matrix, 5/5.
-- Current worktree candidate: `parser-event-stream-test` covers successful event
+- The August parser milestone used `parser-event-stream-test` for successful event
   replay, mutated event rejection, schema rejection, recovery rejection, and
   parser-error rejection; parser unit tests and the 918-case AST conformance
   suite pass through the new production path.
-- Current malformed-source candidate: parser tests prove missing-semicolon
+- The August malformed-source tests covered missing-semicolon
   MissingToken production, Invalid byte retention, SkippedTokens production,
   single-use recoverable publication after rejection, clean-source publication,
   and continued compiler-AST rejection.
