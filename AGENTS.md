@@ -114,7 +114,7 @@ ZOM is a modern systems programming language.
 
 | Layer | Choice |
 |---|---|
-| Language | C++23 (constexpr, concepts, Pimpl everywhere) |
+| Language | C++23 (constexpr, concepts, inline value types) |
 | Build | CMake + `CMakePresets.json` — **always use presets, never bare `cmake`** |
 | Core library | `zc` — no `std::` unless `zc` has no substitute |
 | Unit tests | `ztest` (harness in-tree) — run with `ctest --preset default -L unittest` |
@@ -301,7 +301,10 @@ the trigger matrix in `.codex/subagents/README.md`.
 - `zc::String` is move-only; **only `zc::mv` moves strings**; copying is a compile error.
 - `zc::Maybe<T>` + `ZC_IF_SOME` macro replaces null pointer + `orDefault()` pitfalls.
 - `std::` is banned by default. Use only if `zc` genuinely lacks the construct.
-- All classes use Pimpl: `struct Impl; zc::Own<Impl> impl;` in header, implementation in `.cc`.
+- Use Pimpl (`zc::Own<Impl>`) for heavyweight service handles that cross subsystem
+  boundaries or hide a substantial third-party dependency, such as `LlvmTranslator`
+  and `SemanticTypeStore`. Use compact inline storage for frequently constructed
+  values, including `lexer::Token`, `MirPlace`, `CanonicalConstValue`, and `CompactSpan`.
 
 ## Git Commits
 
