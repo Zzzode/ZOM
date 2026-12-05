@@ -483,9 +483,10 @@ ZC_TEST("LIR verifier rejects a foreign aggregate carrier that collides by ordin
   ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault == LirVerificationFaultKind::ReturnCarrierMismatch);
 }
 
-ZC_TEST("LIR standalone composition re-interns nested layouts and remaps aggregate constants") {
-  const auto standalone = [](zc::String symbol) {
-    AggregateTypeTable types;
+ZC_TEST("LIR functions and nested constants share one module layout table") {
+  AggregateTypeTable types;
+  const auto preceding = mixedAggregate(types);
+  const auto buildFunction = [&](zc::String symbol) {
     const auto inner = pairAggregate(types);
 
     zc::Vector<AggregateField> outerFields;
@@ -507,17 +508,14 @@ ZC_TEST("LIR standalone composition re-interns nested layouts and remaps aggrega
         Statement::assign(1, Operand::constant(ZC_REQUIRE_NONNULL(zc::mv(outerConstant)))));
     zc::Vector<BasicBlock> blocks;
     blocks.add(BasicBlock(blockId(1), zc::mv(statements), Terminator::returnLocal(1)));
-    zc::Vector<Function> functions;
-    functions.add(Function(tests::testDefinition(0), zc::mv(symbol), outer, {}, zc::mv(locals),
-                           zc::mv(blocks)));
-    return Module(zc::mv(types), zc::mv(functions));
+    return Function(tests::testDefinition(0), zc::mv(symbol), outer, {}, zc::mv(locals),
+                    zc::mv(blocks));
   };
 
-  AggregateTypeTable initialTypes;
-  const auto preceding = mixedAggregate(initialTypes);
-  Module combined(zc::mv(initialTypes), {});
-  combined.appendStandaloneFunction(standalone(zc::heapString("zom.first")), zc::none);
-  combined.appendStandaloneFunction(standalone(zc::heapString("zom.second")), zc::none);
+  zc::Vector<Function> functions;
+  functions.add(buildFunction(zc::str("zom.first")));
+  functions.add(buildFunction(zc::str("zom.second")));
+  const Module combined(zc::mv(types), zc::mv(functions));
 
   ZC_REQUIRE(combined.functions().size() == 2);
   ZC_EXPECT(LirStructuralVerifier::verify(combined) == zc::none);

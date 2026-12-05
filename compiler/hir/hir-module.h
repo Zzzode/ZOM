@@ -36,17 +36,12 @@ namespace test {
 struct HirCandidateTestAccess;
 }
 
-/// \brief Maximum number of declared parameters admitted for a non-capturing
-/// scalar closure. This mirrors the LIR scalar call ladder width
-/// (`lir::kMaxCallArguments`); a closure wider than this cannot be represented
-/// by the call terminator and keeps its capability drain. RFC 0059 raised both
-/// bounds together from two to three. A cross-layer test asserts this never
-/// exceeds the LIR bound.
+/// \brief Maximum number of parameters currently collected in HIR for a
+/// non-capturing scalar closure. LIR supports a wider call representation.
 inline constexpr size_t kMaxScalarClosureParameters = 3;
 
 /// \brief Maximum number of scalar-literal arguments admitted on a closure
-/// value call. Kept equal to `kMaxScalarClosureParameters` and the LIR call
-/// ladder width so every admitted closure is callable end to end.
+/// value call. This matches the limit for scalar closure declarations.
 inline constexpr size_t kMaxClosureValueCallArguments = 3;
 
 struct ModuleHirVisibility final {
@@ -94,7 +89,7 @@ struct HirBindingPattern final {
   ir::CompactSpan sourceSpan;
 };
 
-/// \brief One exact scalar literal expression copied from verified checked facts.
+/// \brief A canonical literal, including a fixed array of checked literal elements.
 struct HirScalarLiteralExpression final {
   HirNodeId node;
   identity::SemanticTypeId type;
@@ -184,6 +179,16 @@ struct HirLocalReferenceExpression final {
   ir::CompactSpan sourceSpan;
 };
 
+/// \brief A fixed-array element projected from a local binding.
+struct HirLocalIndexExpression final {
+  HirNodeId node;
+  HirLocalId local;
+  HirNodeId index;
+  identity::SemanticTypeId arrayType;
+  identity::SemanticTypeId type;
+  ir::CompactSpan sourceSpan;
+};
+
 /// \brief One checked field projection rooted at a function-local binding.
 struct HirLocalFieldProjectionExpression final {
   HirNodeId node;
@@ -261,6 +266,8 @@ struct HirLocalWriteStatement final {
   HirLocalWriteKind kind;
   ir::CompactSpan sourceSpan;
   ir::CompactSpan valueSpan;
+  /// A checked element index when the destination is an array projection.
+  HirNodeId index{};
 };
 
 /// \brief One immutable function parameter retained from its checked signature.
@@ -338,6 +345,8 @@ struct HirDirectCallArgument final {
   // `field`, and `value` are all set.
   zc::Maybe<checker::PrimitiveOperation> comparisonOperation;
   ir::CompactSpan sourceSpan;
+  /// Shared field and literal type for the bool-producing comparison.
+  identity::SemanticTypeId comparisonOperandType{};
 };
 
 /// \brief One verified direct call expression in semantic HIR.
@@ -457,6 +466,22 @@ struct HirUnsafeBlockExpression final {
   ir::CompactSpan sourceSpan;
 };
 
+/// \brief A lexical scope whose last expression supplies its result.
+struct HirScopeExpression final {
+  HirNodeId node;
+  zc::Vector<HirNodeId> statements;
+  HirNodeId value;
+  identity::SemanticTypeId type;
+  ir::CompactSpan sourceSpan;
+};
+
+/// \brief A lexical scope whose enclosed statements execute for effects.
+struct HirScopeStatement final {
+  HirNodeId node;
+  zc::Vector<HirNodeId> statements;
+  ir::CompactSpan sourceSpan;
+};
+
 /// \brief One checked primitive binary operation over two scalar operands
 /// retained as a conditional condition or a returned value.
 ///
@@ -551,16 +576,14 @@ struct HirLoopStatement final {
   /// a while loop (condition-before-body CFG). The MIR builder uses this to
   /// select the block layout when the condition is a comparison binary.
   bool isDoWhile = false;
+  /// The for-loop update executed after the body and on continue.
+  HirNodeId update{};
 };
 
-/// \brief A statement-level if/else whose two arms each write the same
-/// initializer-less scalar local once (`if (c) { v = a; } else { v = b; }`).
-/// Block-listed like HirLoopStatement; it is not a value-yielding
-/// HirConditionalExpression because the arms are statements, not returns.
-/// `thenWrite`/`elseWrite` name the per-arm HirLocalWriteStatement nodes, both
-/// of which classify Initialize for the same HirLocalId. `condition` is the
-/// bare bool parameter or foldable scalar comparison operand form admitted by
-/// this slice.
+/// \brief A statement-level if/else with a local write on each arm.
+///
+/// Each write carries its own initialization or overwrite kind and optional
+/// place projection. The condition evaluates to bool before selecting the arm.
 struct HirConditionalLocalWriteStatement final {
   HirNodeId node;
   HirNodeId condition;

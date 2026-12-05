@@ -3,9 +3,15 @@ set(HIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-internal.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-shape.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-call-arithmetic.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-body.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-closure-bodies.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-loop-facts.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-specialized-callables.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/hir-builder.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/hir-fn-builder.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/loop-context.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-closed-value.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-fixed-array.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-expr-binary.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-expr-field-arithmetic.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-expr-aggregate.cc

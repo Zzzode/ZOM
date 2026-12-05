@@ -20,21 +20,17 @@ is no global task registry, no TLS, and no dependency on `zc` or libc.
 
 ## Lowering chain to the runtime
 
-- **Builder.** The MIR recursive builder records a task initializer as a queued
-  `PendingTask` and splits the entry block at the trailing return, emitting a
-  `TaskSpawn` (`0x08`) or `TaskJoin` (`0x09`) terminator that writes its
-  destination on the normal edge. A spawn/join caller becomes a
-  spawn-join-return basic-block chain.
-- **Verifiers.** The Built MIR verifier structurally validates the terminator
-  shape, operand liveness, and successors. LIR checks the external symbol,
-  argument and result carriers, slots, and normal edge. Native execution
-  verifies the spawn and join behavior.
-- **LIR.** `MirToLirLowering::lowerCombinedTaskSpawnJoinModule` lowers the
-  caller to `__zom_task_spawn` then `__zom_task_join` extern calls, materializes
-  the entry thunk address in a synthesized pointer slot, and returns the answer
-  slot. A parameter-free caller folds to `zom.module_init`. The LIR
-  `ExternCall` (`0x0c`) terminator carries the runtime symbol, explicit
-  parameter and return carriers, and the continuation target.
+- **Builder.** The recursive MIR builder evaluates the HIR task operand
+  when it reaches the spawn or join expression. It emits a `TaskSpawn`
+  (`0x08`) or `TaskJoin` (`0x09`) terminator and resumes lowering from its
+  normal block after the terminator writes the destination.
+- **Verifiers.** The Built MIR verifier checks operand liveness, types,
+  and successors. LIR validates the runtime symbol, carriers, destination,
+  and continuation. The native tests run the linked spawn/join program.
+- **LIR.** `MirToLirLowering::lowerModule` consumes each task terminator,
+  resolves task entry identities through the callable table, and materializes
+  an entry pointer. It emits `ExternCall` (`0x0c`) with the runtime symbol,
+  explicit parameter and return carriers, and the continuation target.
 - **LLVM and link.** The LLVM translator emits a lazy extern declaration for
   each `__zom_` symbol. The link plan registers the freestanding runtime object
   so the final executable resolves both symbols; a missing object fails the

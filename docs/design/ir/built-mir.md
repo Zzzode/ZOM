@@ -9,19 +9,13 @@ Updated: 2026-12-05
 | Authority | Non-normative compiler implementation guide |
 | Coverage | Partial production Built MIR |
 | Governing decisions | [RFC 0010](../../rfc/0010-intermediate-representation-pipeline.md), [RFC 0013](../../rfc/0013-ownership-analysis-integration-boundary.md) |
-| Production implementation | [`built-mir.h`](../../../compiler/mir/built-mir.h), [`built-mir.cc`](../../../compiler/mir/built-mir.cc) |
-| Native verification | [`built-mir-test.cc`](../../../tests/unittests/compiler/mir/built-mir-test.cc), [`compiler-session-package-test.cc`](../../../tests/unittests/compiler/driver/compiler-session-package-test.cc) |
+| Production implementation | [`recursive-mir-builder.cc`](../../../compiler/mir/build/recursive-mir-builder.cc), [`built-mir.cc`](../../../compiler/mir/built-mir.cc) |
+| Native verification | [`built-mir-test.cc`](../../../tests/unittests/compiler/mir/built-mir-test.cc), [`compiler-session-package-test.cc`](../../../tests/unittests/compiler/driver/session/compiler-session-package-test.cc) |
 
-Built MIR is a live, revision-bound, independently verified artifact. Its
-producer covers the admitted constructor inventory: scalar module
-initialization, scalar and parameter/local returns, nominal aggregates and
-field projections, primitive binary and comparison rvalues, mutable local
-writes, same-module direct and one admitted receiver call, four-block
-conditional diamonds, reducible while loops, and bounded borrow/reborrow and
-unsafe-block shapes. The construct-level inventory is
-[lowerable-constructs.md](lowerable-constructs.md). General CFG construction
-and general ownership completeness remain open; see
-[ownership-and-executable-mir.md](ownership-and-executable-mir.md).
+Built MIR is a live, revision-bound, independently verified artifact.
+The recursive builder follows typed HIR edges and emits assignments,
+places, calls, lexical scopes, and control-flow blocks. The construct
+inventory is [lowerable-constructs.md](lowerable-constructs.md).
 
 ## Role In The Pipeline
 
@@ -45,7 +39,7 @@ The data model can represent:
 | Body-local identity | One-based `MirLocalId`, `MirSourceScopeId`, and `MirBlockId` |
 | Place | Local plus field, index, dereference, downcast, or subslice projections |
 | Operand | `Copy`, `Move`, or `Constant` |
-| Rvalue | `Use`, `NominalAggregate`, `Comparison`, or `Arithmetic` |
+| Rvalue | `Use`, `NominalAggregate`, `Comparison`, `Arithmetic`, `Erase`, `ErrorUnion`, `ExtractField`, `Discriminant`, or `FunctionAddress` |
 | Initialization | `Initialize` or `Overwrite` |
 | Statement | `Assign`, `StorageLive`, `StorageDead`, `BorrowCreation`, `SetDiscriminant`, `Deinitialize`, or `UnsafeScopeBoundary` |
 | Terminator | `Return`, `Unreachable`, `Call`, `Goto`, `SwitchInt`, `IndirectCall`, `CodePointerCall`, `TaskSpawn`, or `TaskJoin` |
@@ -64,26 +58,25 @@ key and 64-bit offsets at the existing serialization boundary.
 
 ## Production Profile
 
-The builder emits the admitted shapes inventoried in
-[lowerable-constructs.md](lowerable-constructs.md): single-block scalar
-initializers and returns, sequential scalar locals, nested arithmetic through
-synthesized temporaries, nominal aggregate initialization with field
-projection, mutable local writes, two-block same-module calls with
-continuation blocks, four-block conditional diamonds driven by `SwitchInt` on
-a comparison rvalue, reducible loops with `Goto`, and bounded borrow scopes
-with `StorageLive`/`StorageDead`.
+`buildRecursiveFunction` walks each verified HIR body in source order.
+Operands follow explicit child IDs. Value-producing expressions write into
+places, allocating temporaries for intermediate results as needed. Lowering
+evaluates conditions before branching, short-circuits logical operations,
+and reserves stable targets for branch, loop, and call continuations. It
+publishes reachable blocks in emission order with dense IDs.
+
+Lexical scope edges enter a child source scope and resume the enclosing scope
+after normal completion. A discriminant read observes an error union's tag.
+The success edge extracts its payload once. Task operations initialize their
+destinations on their normal edges. Receiver adjustment uses the checked
+borrow, dereference, copy, and move steps. Direct and monomorphic identities,
+code pointers, and dynamically dispatched receiver edges retain distinct MIR
+carriers. Missing lowering support reports a source capability failure.
+Malformed input reports an invariant failure.
 
 Functions are sorted by canonical owner key. The builder retains typed
-operations and constructs the module lineage revision once. The structural
-verifier examines those operations directly.
-
-## Representable But Not Emitted
-
-The production builder still does not emit general projections beyond the
-admitted aggregate field set, unwind edges, drop/panic terminators, suspend or
-resume, general multi-function call coverage, or irreducible control flow.
-Schema alternatives without a producer remain unreachable and are not
-production behavior.
+operations and computes the module lineage revision once. The independent
+structural verifier examines the emitted graph.
 
 ## Revision And Canonical Records
 
@@ -103,8 +96,10 @@ of times. The module verifier checks owner uniqueness against HIR and
 resolves its borrow-evidence lease and callable identities.
 
 The ownership initialization analysis owns the definite-assignment lattice.
-The Built MIR verifier checks structural invariants before ownership
-analysis consumes the functions.
+Its overlay records both source operands of arithmetic and comparison
+assignments in evaluation order and verifies availability before the
+destination write. The Built MIR verifier checks structural invariants before
+ownership analysis consumes the functions.
 
 ## Ownership Boundary
 
@@ -135,7 +130,7 @@ domain, target independence, and selected forbidden alternate rails.
 
 ## Known Gaps
 
-- General CFG construction remains open under RFC 0048.
+- HIR source admission and ownership analysis bound the control-flow set to admitted reducible graphs.
 - General drop, unwind, panic, and coroutine terminators and complete
   ownership typestate are open (see the ownership note).
 - Place/projection typing is not general.

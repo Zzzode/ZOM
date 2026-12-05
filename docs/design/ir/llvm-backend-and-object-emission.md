@@ -1,6 +1,6 @@
 # LLVM Backend And Object Emission
 
-Updated: 2026-09-14
+Updated: 2026-12-05
 
 ## Authority And Status
 
@@ -13,18 +13,17 @@ Updated: 2026-09-14
 | Driver | [`utils/zomc/zomc.cc`](../../../utils/zomc/zomc.cc) |
 | Native verification | `native-execution-cli` and `native-run-cli` in [`tests/CMakeLists.txt`](../../../tests/CMakeLists.txt), object-emission corpus |
 
-The LLVM 22.1.8 backend, object path, hermetic linking, publication, and native
-execution exist and are tested on Linux x86-64. They are an admitted slice of
-IMPLEMENTING RFCs, not the RFCs' complete target pipeline. This note states
-the live path and the four known deviations from the normative contracts as
-implementation debt; the RFC text is not weakened to match the code.
+The LLVM 22.1.8 backend provides verified object emission, hermetic
+linking, recoverable publication, and Linux x86-64 execution for admitted
+programs. Compiler stages and native tests cover the current production path.
 
 ## Role In The Pipeline
 
 ```mermaid
 flowchart LR
-    M["Ownership-checked Built MIR"] --> L["MIR to LIR (shape selected in CLI)"]
-    L --> T["LlvmTranslator::translate"]
+    M["Ownership-checked Built MIR"] --> L["MirToLirLowering::lowerModule"]
+    L --> S["LirStructuralVerifier"]
+    S --> T["LlvmTranslator::translate"]
     T --> V["llvm::verifyModule mandatory before object emission"]
     V --> O["Relocatable ELF object"]
     O --> LP["VerifiedLinkPlan / ToolchainClosure"]
@@ -41,10 +40,9 @@ flowchart LR
   the emitted object bytes; failure carries diagnostic text and publishes
   nothing.
 - Translation uses opaque pointers and emits every parameter/local as an
-  entry-block alloca with loads and stores; no block parameters or PHI nodes
-  are emitted (LLVM promotion is relied upon), signed comparison predicates
-  are used for the admitted integer operations, and all produced functions
-  currently get external linkage.
+  entry-block alloca with loads and stores. Integer predicates account for
+  signedness. Floating-point inequality uses unordered comparison, which
+  treats a NaN operand as unequal. Functions carry their LIR linkage.
 - The runtime entry [`runtime/entry-linux-x86_64.S`](../../../runtime/entry-linux-x86_64.S)
   provides `_start`, calls `zom.module_init`, and exits with the returned
   integer through the direct syscall path; the produced programs are
@@ -53,12 +51,9 @@ flowchart LR
 
 ## Production Profile
 
-- translation succeeds only for one-to-three integer-or-float-returning
-  functions in the admitted single-block, call, conditional-diamond, or
-  reducible-loop shapes; unsupported shapes fail closed. A float constant
-  return lowers to an LLVM `float`/`double` return in object emission, but it
-  is **object-only**: the runtime `_start` exits with the integer `%eax`, so
-  `zomc run` remains restricted to an integer-returning `zom.module_init`;
+- Translation consumes a structurally verified LIR module. It emits functions,
+  blocks, slot operations, intra-module calls, indirect calls, and admitted
+  runtime externs. The native entry returns an integer process value.
 - object emission uses the LLVM legacy pass manager file-emission path after
   mandatory verification;
 - `zomc compile --emit=binary` reaches the object path; `zomc run` links
@@ -87,28 +82,15 @@ host glibc).
   expected process result; object-emission integration tests pin accepted and
   rejected shapes.
 
-LLVM verification does not substitute for the absent LIR verifier (see
-[lir.md](lir.md)); it checks translated LLVM IR, not the input LIR or the
-MIR-to-LIR decision.
+The [LIR structural verifier](lir.md) checks the input module.
+LLVM independently verifies the translated LLVM IR before emission.
 
 ## Identity, Lineage, And Determinism
 
-The slice does not yet consume `VerifiedExecutableMir`, LIR/executable-MIR set
-revisions, or verified target identity:
-
-1. the CLI chooses the MIR-to-LIR lowerer by function and block counts;
-2. it reads `getOwnershipCheckedMirModules()` and lowers the owned Built MIR
-   directly even though `getVerifiedExecutableMirModules()` already exists;
-3. the translator uses the LLVM host default target triple and data layout
-   instead of the RFC 0016 verified target selection;
-4. there is no `VerifiedLirModule` and no `--emit=lir`, `--emit=llvm-ir`, or
-   `--emit=obj` selection (objects are emitted internally on the binary/run
-   paths).
-
-These are the four named deviations from RFCs 0010/0021 for this slice. They
-are tracked implementation gaps to close as the LIR verifier, uniform
-recursive lowering (RFC 0048), and target-bound codegen land; they are not
-reasons to amend the RFC contracts.
+The CLI passes ownership-checked Built MIR, the selected target specification,
+and verified generic instances to module lowering. The current object emitter
+uses the LLVM host target machine. Link preparation consumes the selected
+toolchain closure and publication verifies the native artifact before execution.
 
 ## Inspection And Native Verification
 
@@ -123,14 +105,10 @@ reasons to amend the RFC contracts.
 
 ## Known Gaps
 
-- Close the four deviations above: verified LIR capability, executable-MIR
-  consumption, verified target triple/data layout, and emit selections.
-- General ABI lowering, aggregate/argument coverage beyond the admitted
-  shapes, pointer codegen, float arithmetic bodies, attributes and `inbounds`
-  discipline, and non-external linkage policy.
-- AArch64 entry/execution, Mach-O execution (entry-symbol handling open),
-  cross-target execution rejection through the CLI, and general entry-point
-  semantics.
+- Session-owned LIR publication, executable-MIR consumption, target-bound
+  object emission, and dedicated LIR, LLVM IR, and object emit selections.
+- General platform ABI classification, aggregate legalization, and general
+  entry-point semantics.
+- AArch64 entry/execution and Mach-O execution.
+
 - DWARF debug info is absent (RFC 0045 is accepted but unimplemented).
-- Conditional and loop objects are relocatable in fixtures; only the admitted
-  scalar initializer is the production module shape selected for run.

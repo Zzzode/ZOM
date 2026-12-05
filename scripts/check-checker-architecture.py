@@ -14,6 +14,9 @@ CHECKER_ROOT = Path("compiler/checker")
 TYPE_ROOT = Path("compiler/type")
 SIGNATURE_FACTS_HEADER = CHECKER_ROOT / "facts/signature-facts.h"
 SIGNATURE_FACTS_SOURCE = CHECKER_ROOT / "facts/signature-facts.cc"
+SIGNATURE_BUILDER_SOURCE = CHECKER_ROOT / "facts/signature-facts-builder.cc"
+SIGNATURE_VERIFIER_SOURCE = CHECKER_ROOT / "facts/signature-facts-verifier.cc"
+SIGNATURE_INTERNAL_HEADER = CHECKER_ROOT / "facts/signature-facts-internal.h"
 MARKER_PROOF_HEADER = CHECKER_ROOT / "body/marker-proof.h"
 MARKER_PROOF_SOURCE = CHECKER_ROOT / "body/marker-proof.cc"
 CROSS_MODULE_FACTS_HEADER = CHECKER_ROOT / "facts/cross-module-facts.h"
@@ -65,6 +68,9 @@ CHECKED_FACTS_HEADER = CHECKER_ROOT / "inference/checked-facts.h"
 CHECKED_FACTS_SOURCE = CHECKER_ROOT / "inference/checked-facts.cc"
 BODY_CHECKER_SOURCE = CHECKER_ROOT / "body/body-checker.cc"
 BODY_CHECKER_HEADER = CHECKER_ROOT / "body/body-checker.h"
+BODY_CONTEXT_HEADER = CHECKER_ROOT / "body/body-checker-context.h"
+BODY_EXPRESSION_SOURCE = CHECKER_ROOT / "body/body-expressions.cc"
+BODY_STATEMENT_SOURCE = CHECKER_ROOT / "body/body-statements.cc"
 SCALAR_LITERAL_FACTS_SOURCE = CHECKER_ROOT / "facts/scalar-literal-facts.cc"
 MARKER_PROOF_TEST = Path(
     "tests/unittests/compiler/checker/body/marker-proof-test.cc"
@@ -109,8 +115,16 @@ RAW_SIGNATURE_VERIFIER_TYPES = (
 VERIFIED_SIGNATURE_FACTS_ALLOWED = {
     SIGNATURE_FACTS_HEADER,
     SIGNATURE_FACTS_SOURCE,
+    SIGNATURE_BUILDER_SOURCE,
+    SIGNATURE_VERIFIER_SOURCE,
+    SIGNATURE_INTERNAL_HEADER,
     CHECKER_ROOT / "body/body-checker.h",
     CHECKER_ROOT / "body/body-checker.cc",
+    CHECKER_ROOT / "body/body-bindings.cc",
+    CHECKER_ROOT / "body/body-checker-context.h",
+    Path("compiler/hir/build/hir-build-context.h"),
+    Path("compiler/hir/build/hir-builder.cc"),
+    Path("compiler/lir/mir-to-lir.h"),
     CHECKER_ROOT / "body/marker-proof.h",
     CHECKER_ROOT / "body/marker-proof.cc",
     Path("compiler/driver/interface/module-interface.h"),
@@ -529,7 +543,10 @@ def check_store_owned_type_admission(files: dict[Path, str], errors: list[str]) 
 
 
 def check_signature_prototype_boundary(files: dict[Path, str], errors: list[str]) -> None:
-    allowed = {SIGNATURE_FACTS_HEADER, SIGNATURE_FACTS_SOURCE}
+    allowed = {
+        SIGNATURE_FACTS_HEADER, SIGNATURE_FACTS_SOURCE, SIGNATURE_BUILDER_SOURCE,
+        SIGNATURE_VERIFIER_SOURCE, SIGNATURE_INTERNAL_HEADER,
+    }
     for path, text in sorted(files.items()):
         if path in allowed or path.suffix not in {".h", ".cc"}:
             continue
@@ -546,13 +563,12 @@ def check_signature_prototype_boundary(files: dict[Path, str], errors: list[str]
         ):
             errors.append(
                 f"{path}: verified signature capability is forbidden outside its "
-                "module-interface, body-checker, and session consumers"
+                "explicitly admitted compiler consumers"
             )
 
 
 def check_signature_requirement_closure(files: dict[Path, str], errors: list[str]) -> None:
     header = files.get(SIGNATURE_FACTS_HEADER, "")
-    source = files.get(SIGNATURE_FACTS_SOURCE, "")
     if (
         "struct MarkerShapeModuleInput final {\n"
         "  const ownership::AdmittedBoundModule& boundModule;"
@@ -580,23 +596,27 @@ def check_signature_requirement_closure(files: dict[Path, str], errors: list[str
             errors.append(
                 f"{SIGNATURE_FACTS_HEADER}: missing independent source census marker {marker}"
             )
-    required_source = (
-        "input.requiredSignatures[index].canonicalRecord.asPtr()",
-        "input.requiredImplHeads[index].canonicalRecord.asPtr()",
-        "input.requiredMarkerFacts[index].canonicalRecord.asPtr()",
-        "value.requirement.canonicalRecord = zc::mv(bytes)",
-        "ImplHeadRequirement{value.head.impl, zc::heapArray(value.record.asPtr())}",
-        "MarkerFactRequirement{value.fact.key, zc::heapArray(value.record.asPtr())}",
-        "input.boundModule.definitions().implAuthorities()",
-        "sourceSignatureCensus.asPtr(), sourceImplCensus.asPtr()",
-        "candidate.signatures.size() < input.sourceSignatureCensus.size()",
-        "candidate.implHeads.size() + candidate.markerFacts.size() <",
-    )
-    for marker in required_source:
-        if marker not in source:
-            errors.append(
-                f"{SIGNATURE_FACTS_SOURCE}: missing complete requirement marker {marker}"
-            )
+    required_source = {
+        SIGNATURE_BUILDER_SOURCE: (
+            "value.requirement.canonicalRecord = zc::mv(bytes)",
+            "ImplHeadRequirement{value.head.impl, zc::heapArray(value.record.asPtr())}",
+            "MarkerFactRequirement{value.fact.key, zc::heapArray(value.record.asPtr())}",
+            "input.boundModule.definitions().implAuthorities()",
+            "sourceSignatureCensus.asPtr(), sourceImplCensus.asPtr()",
+        ),
+        SIGNATURE_VERIFIER_SOURCE: (
+            "input.requiredSignatures[index].canonicalRecord.asPtr()",
+            "input.requiredImplHeads[index].canonicalRecord.asPtr()",
+            "input.requiredMarkerFacts[index].canonicalRecord.asPtr()",
+            "candidate.signatures.size() < input.sourceSignatureCensus.size()",
+            "candidate.implHeads.size() + candidate.markerFacts.size() <",
+        ),
+    }
+    for path, markers in required_source.items():
+        source = files.get(path, "")
+        for marker in markers:
+            if marker not in source:
+                errors.append(f"{path}: missing complete requirement marker {marker}")
 
 
 def check_marker_proof_authority(files: dict[Path, str], errors: list[str]) -> None:
@@ -682,7 +702,7 @@ def check_marker_proof_authority(files: dict[Path, str], errors: list[str]) -> N
             errors.append(
                 f"{path}: duplicate MarkerProofEngine owner is forbidden; {MARKER_PROOF_HEADER} is canonical"
             )
-    signature_source = files.get(SIGNATURE_FACTS_SOURCE, "")
+    signature_source = files.get(SIGNATURE_BUILDER_SOURCE, "")
     for marker in (
         "buildSourceGenericParameters(input, genericIndex, definition.definition)",
         "if (isNominalDefinition(definitionKind))",
@@ -691,7 +711,7 @@ def check_marker_proof_authority(files: dict[Path, str], errors: list[str]) -> N
     ):
         if marker not in signature_source:
             errors.append(
-                f"{SIGNATURE_FACTS_SOURCE}: missing nominal marker-proof producer {marker}"
+                f"{SIGNATURE_BUILDER_SOURCE}: missing nominal marker-proof producer {marker}"
             )
     marker_test = files.get(MARKER_PROOF_TEST, "")
     if "signature::SignatureFactsBuilder::build(" not in marker_test:
@@ -878,7 +898,6 @@ def check_type_key_pattern_closure(files: dict[Path, str], errors: list[str]) ->
         "PatternByteDecoder patternDecoder(decoder, identities)",
         "if (pattern == zc::none || !decoder.finished()) return zc::none;",
         "if (interface == zc::none || self == zc::none || !decoder.finished()) return zc::none;",
-        "SignatureFactsCanonicalCodec::makeImplPatternKey(completePattern, input.identities)",
         "SignatureFactsCanonicalCodec::implPatternKeyIsCanonical(head.pattern, identities)",
         "encoder.encodeByteString(head.pattern.bytes())",
         "field.name.encode(key)",
@@ -889,6 +908,9 @@ def check_type_key_pattern_closure(files: dict[Path, str], errors: list[str]) ->
             errors.append(
                 f"{SIGNATURE_FACTS_SOURCE}: missing pattern codec marker {marker}"
             )
+    construction = "SignatureFactsCanonicalCodec::makeImplPatternKey(completePattern, input.identities)"
+    if construction not in files.get(SIGNATURE_BUILDER_SOURCE, ""):
+        errors.append(f"{SIGNATURE_BUILDER_SOURCE}: missing pattern codec marker {construction}")
     if "implPatternParametersAreBound" in header or "implPatternParametersAreBound" in source:
         errors.append("removed implPatternParametersAreBound compatibility API remains")
     domain_counts = {
@@ -940,8 +962,9 @@ def check_type_key_pattern_closure(files: dict[Path, str], errors: list[str]) ->
             )
 
     duplicate_codec = re.compile(
-        r"\bSignatureFactsCanonicalCodec::(?:makeTypeKeyPatternKey|decodeTypeKeyPatternKey|"
-        r"decodeImplPatternKey|encodePattern)\s*\("
+        r"(?m)^[ \t]*[A-Za-z][ \t:\w<>,*&]+[ \t]+"
+        r"SignatureFactsCanonicalCodec::(?:makeTypeKeyPatternKey|decodeTypeKeyPatternKey|"
+        r"decodeImplPatternKey|encodePattern)\s*\([^;{}]*\)\s*(?:noexcept\s*)?\{"
     )
     for path, text in files.items():
         if not is_checker_source(path) or path == SIGNATURE_FACTS_SOURCE:
@@ -1093,10 +1116,36 @@ def check_checked_facts_codec(files: dict[Path, str], errors: list[str]) -> None
         errors.append(f"{BODY_CHECKER_SOURCE}: body producer owns a duplicate canonical record encoder")
 
 
+def check_recursive_body(files: dict[Path, str], errors: list[str]) -> None:
+    required = {
+        BODY_CHECKER_SOURCE: ("checkStmt(syntaxTree.root())", "constant_evaluation::evaluateScalar("),
+        BODY_CONTEXT_HEADER: ("OneOf<Matched, UserSourceError, UnsupportedFeature,",),
+        BODY_EXPRESSION_SOURCE: ("BodyCheckingContext::checkExpr(", "TypeHint expectedType"),
+        BODY_STATEMENT_SOURCE: ("BodyCheckingContext::checkStmt(", "return checkExpr("),
+    }
+    for path, markers in required.items():
+        code = strip_cpp_comments_and_literals(files.get(path, ""))
+        for marker in markers:
+            if marker not in code:
+                errors.append(f"{path}: recursive body checking is missing {marker}")
+    removed_folds = re.compile(
+        r"\b(?:StringLength|StringConcat|FloatToIntCast|ArrayIndex|ArrayLength|"
+        r"LiteralArithmetic|LiteralUnary)Fold\b"
+    )
+    for path, source in files.items():
+        if (path.parent == CHECKER_ROOT / "body" and path.suffix in {".cc", ".h"}
+                and removed_folds.search(source)
+                and removed_folds.search(strip_cpp_comments_and_literals(source))):
+            errors.append(f"{path}: body checking performs expression folding")
+
+
 def check_wiring(files: dict[Path, str], errors: list[str]) -> None:
     required = (
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-facts.cc"),
+        (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-facts-builder.cc"),
+        (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-facts-verifier.cc"),
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/body/body-checker.cc"),
+        (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/facts/constant-evaluation.cc"),
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/inference/checked-facts.cc"),
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/facts/checked-facts-repository.cc"),
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/facts/coherence-facts.cc"),
@@ -1211,6 +1260,7 @@ def analyze(files: dict[Path, str]) -> list[str]:
     check_production_session(files, errors)
     check_rfc0015_interface_cutover(files, errors)
     check_checked_module_admission(files, errors)
+    check_recursive_body(files, errors)
     check_wiring(files, errors)
     return sorted(set(errors))
 
@@ -1450,7 +1500,7 @@ def run_self_test() -> int:
         "impl-pattern production construction removed",
         lambda files: remove_once(
             files,
-            SIGNATURE_FACTS_SOURCE,
+            SIGNATURE_BUILDER_SOURCE,
             "SignatureFactsCanonicalCodec::makeImplPatternKey(completePattern, input.identities)",
         ),
         "missing pattern codec marker SignatureFactsCanonicalCodec::makeImplPatternKey",
@@ -1551,7 +1601,7 @@ def run_self_test() -> int:
         "complete signature requirement comparison disconnected",
         lambda files: remove_once(
             files,
-            SIGNATURE_FACTS_SOURCE,
+            SIGNATURE_VERIFIER_SOURCE,
             "input.requiredSignatures[index].canonicalRecord.asPtr()",
         ),
         "missing complete requirement marker input.requiredSignatures[index].canonicalRecord.asPtr()",
@@ -1625,7 +1675,7 @@ def run_self_test() -> int:
         "nominal signature producer disconnected",
         lambda files: remove_once(
             files,
-            SIGNATURE_FACTS_SOURCE,
+            SIGNATURE_BUILDER_SOURCE,
             "if (isNominalDefinition(definitionKind))",
         ),
         "missing nominal marker-proof producer",
@@ -1652,7 +1702,7 @@ def run_self_test() -> int:
         baseline,
         "impl authority census disconnected",
         lambda files: remove_once(
-            files, SIGNATURE_FACTS_SOURCE, "input.boundModule.definitions().implAuthorities()"
+            files, SIGNATURE_BUILDER_SOURCE, "input.boundModule.definitions().implAuthorities()"
         ),
         "missing complete requirement marker input.boundModule.definitions().implAuthorities()",
     )
@@ -1763,6 +1813,24 @@ def run_self_test() -> int:
         "ad hoc production checker",
         lambda files: files.__setitem__(injected, "ProductionChecker checker;\n"),
         "ad hoc Checker capability ProductionChecker is forbidden",
+    )
+    failures += expect_rejection(
+        baseline,
+        "recursive body entry removed",
+        lambda files: remove_once(files, BODY_CHECKER_SOURCE, "checkStmt(syntaxTree.root())"),
+        "recursive body checking is missing",
+    )
+    failures += expect_rejection(
+        baseline,
+        "explicit source result removed",
+        lambda files: remove_once(files, BODY_CONTEXT_HEADER, "OneOf<Matched, UserSourceError, UnsupportedFeature,"),
+        "recursive body checking is missing",
+    )
+    failures += expect_rejection(
+        baseline,
+        "body expression folding restored",
+        lambda files: append_source(files, BODY_EXPRESSION_SOURCE, "\nvoid ArrayIndexFold();\n"),
+        "body checking performs expression folding",
     )
     failures += expect_rejection(
         baseline,

@@ -1472,13 +1472,8 @@ ZC_TEST("TaskIntrinsicFacts.ReturnPositionJoinDrainsAsCapabilityRejection") {
   }
 }
 
-// RFC 0066 G4: a join handle read from a local rather than a function
-// parameter is admitted source outside the parameter-reference lowering
-// contract; it drains as a capability rejection.
-// RFC 0066 G4: a join handle read from a local is not an admitted direct-call
-// argument carrier (only parameters and i32/bool owner locals lower). The
-// checker drains it as ZOM4125 before any task join fact is published, so the
-// HIR parameter-reference contract is never exercised by a local handle.
+// RFC 0066 G4: this direct join intrinsic requires a parameter handle. A local
+// handle is diagnosed at the call before task join facts are published.
 ZC_TEST("TaskIntrinsicFacts.LocalHandleJoinIsRejectedAtBodyAdmission") {
   const zc::StringPtr kLocalHandleSource =
       "module task;\n"
@@ -1498,7 +1493,8 @@ ZC_TEST("TaskIntrinsicFacts.LocalHandleJoinIsRejectedAtBodyAdmission") {
   auto rejection = fixture.runVerifiedSourceRejection();
   ZC_REQUIRE(rejection.failures.size() == 1);
   ZC_EXPECT(rejection.failures[0].diagnostic ==
-            checked::CheckerErrorId::MethodCallSemanticsUnavailable());
+            checked::CheckerErrorId::FunctionBodySemanticsUnavailable());
+  ZC_EXPECT(rejection.failures[0].producer == checked::CheckerDiagnosticProducer::Inference);
 }
 
 // RFC 0066 G4: one function owns two spawn facts. The builder lowers at most

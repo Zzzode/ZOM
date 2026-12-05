@@ -47,6 +47,10 @@ class RegionOutlivesBuilder;
 
 namespace zomlang::compiler::mir {
 
+namespace detail {
+class MirFnCtx;
+}
+
 /// \brief Call-duration authority required to lower and validate value-transfer operands.
 struct BuiltMirInput final {
   const hir::VerifiedHirModule& hir;
@@ -231,7 +235,8 @@ enum class MirRvalueKind : uint8_t {
   Erase = 0x05,
   ErrorUnion = 0x06,
   ExtractField = 0x07,
-  FunctionAddress = 0x08
+  FunctionAddress = 0x08,
+  Discriminant = 0x09,
 };
 
 /// \brief Closed comparison operator produced by primitive comparison lowering.
@@ -337,14 +342,19 @@ struct MirErrorUnionRvalue final {
 /// \brief Field extraction rvalue for aggregate-typed operands.
 ///
 /// Extracts one field from an aggregate-typed source operand by zero-based
-/// field index. This is used for error-union tag/payload extraction (where
-/// the fields are implicit, not named) and for enum downcast payload
+/// field index. This is used for error-union and enum downcast payload
 /// extraction. The source must carry an aggregate type; the result type is
 /// the semantic type of the extracted field. These bytes flow through
 /// `encodeRvalue`; changing a field is a codec change.
 struct MirExtractFieldRvalue final {
   MirOperand source;
   uint32_t fieldIndex;
+  identity::SemanticTypeId resultType;
+};
+
+/// \brief Reads the tag of a union place without consuming its payload.
+struct MirDiscriminantRvalue final {
+  MirPlace source;
   identity::SemanticTypeId resultType;
 };
 
@@ -386,6 +396,8 @@ public:
                                            MirOperand&& payload) noexcept;
   ZC_NODISCARD static MirRvalue extractField(MirOperand&& source, uint32_t fieldIndex,
                                              identity::SemanticTypeId resultType) noexcept;
+  ZC_NODISCARD static MirRvalue discriminant(MirPlace&& source,
+                                             identity::SemanticTypeId resultType) noexcept;
   ZC_NODISCARD static MirRvalue functionAddress(identity::DefId function,
                                                 identity::SemanticTypeId resultType) noexcept;
   ZC_NODISCARD MirRvalue clone() const;
@@ -397,6 +409,7 @@ public:
   ZC_NODISCARD const MirEraseRvalue& eraseValue() const;
   ZC_NODISCARD const MirErrorUnionRvalue& errorUnionValue() const;
   ZC_NODISCARD const MirExtractFieldRvalue& extractFieldValue() const;
+  ZC_NODISCARD const MirDiscriminantRvalue& discriminantValue() const;
   ZC_NODISCARD const MirFunctionAddressRvalue& functionAddressValue() const;
 
 private:
@@ -407,9 +420,11 @@ private:
   explicit MirRvalue(MirEraseRvalue&& value) noexcept;
   explicit MirRvalue(MirErrorUnionRvalue&& value) noexcept;
   explicit MirRvalue(MirExtractFieldRvalue&& value) noexcept;
+  explicit MirRvalue(MirDiscriminantRvalue&& value) noexcept;
   explicit MirRvalue(MirFunctionAddressRvalue&& value) noexcept;
   zc::OneOf<MirUseRvalue, MirNominalAggregateRvalue, MirComparisonRvalue, MirArithmeticRvalue,
-            MirEraseRvalue, MirErrorUnionRvalue, MirExtractFieldRvalue, MirFunctionAddressRvalue>
+            MirEraseRvalue, MirErrorUnionRvalue, MirExtractFieldRvalue, MirFunctionAddressRvalue,
+            MirDiscriminantRvalue>
       value;
 };
 
@@ -736,6 +751,8 @@ public:
   ZC_NODISCARD const MirTaskJoinTerminator& taskJoinValue() const;
 
 private:
+  friend class detail::MirFnCtx;
+
   MirTerminator(MirReturnTerminator&& value, ir::CompactSpan sourceSpan) noexcept;
   MirTerminator(MirUnreachableTerminator value, ir::CompactSpan sourceSpan) noexcept;
   MirTerminator(MirCallTerminator&& value, ir::CompactSpan sourceSpan) noexcept;

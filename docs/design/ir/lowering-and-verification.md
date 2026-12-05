@@ -194,9 +194,9 @@ named by `AGENTS.md`.
 - Ownership structure verification and executable-MIR publication run only for the
   admitted shape set; general region, capture, typestate, drop, and coroutine
   completeness is open.
-- LIR exists as a shape-specific integer slice without an independent
-  verifier or session capability, and the backend path is wired in the CLI
-  rather than the session and consumes Built MIR rather than executable MIR.
+- LIR lowering has an independent structural verifier at native emission.
+  The CLI consumes ownership-checked Built MIR. Session-owned LIR
+  publication and executable-MIR consumption remain open.
 - LLVM translation, object emission, linking, and native execution exist only
   for the Linux x86-64 admitted slice with host-target selection.
 - The architecture gate proves selected structural boundaries, not full IR

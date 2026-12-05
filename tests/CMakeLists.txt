@@ -497,21 +497,21 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/three-parameter-block-fn-sequential-local-closure-consumer/Zom.toml::three_parameter_block_fn_sequential_local_closure_consumer::three_parameter_block_fn_sequential_local_closure_consumer"
       --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/three-param-fn-three-stmt-seq-consumer/Zom.toml::three_param_fn_three_stmt_seq_consumer::three_param_fn_three_stmt_seq_consumer"
-      --reject-case
+      --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/reject-twocaller-consumer/Zom.toml::reject_twocaller_consumer::reject_twocaller_consumer"
-      --reject-case
+      --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/reject-nonleaf-consumer/Zom.toml::reject_nonleaf_consumer::reject_nonleaf_consumer"
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/reject-arithmetic-pow-consumer/Zom.toml::reject_arithmetic_pow_consumer::reject_arithmetic_pow_consumer"
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/dyn-erase-read-consumer/Zom.toml::dyn_erase_read_consumer::dyn_erase_read_consumer"
-      --reject-case
+      --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/enum-match-tuple-destructure-3arm-consumer/Zom.toml::enum_match_tuple_destructure_3arm_consumer::enum_match_tuple_destructure_3arm_consumer"
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/enum-match-nonexhaustive-consumer/Zom.toml::enum_match_nonexhaustive_consumer::enum_match_nonexhaustive_consumer"
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/bool-match-nonexhaustive-consumer/Zom.toml::bool_match_nonexhaustive_consumer::bool_match_nonexhaustive_consumer"
-      --reject-case
+      --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/reject-literal-conditional-consumer/Zom.toml::reject_literal_conditional_consumer::reject_literal_conditional_consumer"
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/reject-match-pattern-consumer/Zom.toml::reject_match_pattern_consumer::reject_match_pattern_consumer"
@@ -886,6 +886,8 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/imported-enum-match-consumer/Zom.toml::imported_enum_match_consumer::imported_enum_match_consumer::42"
       --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/enum-match-tuple-destructure-3arm-consumer/Zom.toml::enum_match_tuple_destructure_3arm_consumer::enum_match_tuple_destructure_3arm_consumer::41"
+      --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/enum-tuple-variants-consumer/Zom.toml::enum_tuple_variants_consumer::enum_tuple_variants_consumer::41"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/enum-match-2variant-consumer/Zom.toml::enum_match_2variant_consumer::enum_match_2variant_consumer::41"
@@ -959,6 +961,34 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/array-literal-index/Zom.toml::array_literal_index::array_literal_index::1"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/array-element-write-consumer/Zom.toml::array_element_write_consumer::array_element_write_consumer::41"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/composed-unsigned-divide-consumer/Zom.toml::composed_unsigned_divide_consumer::composed_unsigned_divide_consumer::2"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/composed-unsigned-divide-consumer/Zom.toml::composed_unsigned_divide_consumer::composed_unsigned_remainder::3"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/composed-unsigned-divide-consumer/Zom.toml::composed_unsigned_divide_consumer::composed_unsigned_comparison::41"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/composed-array-loop-consumer/Zom.toml::composed_array_loop_consumer::composed_array_loop_consumer::3"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/composed-array-loop-consumer/Zom.toml::composed_array_loop_consumer::composed_array_loop_entered::41"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/composed-array-loop-consumer/Zom.toml::composed_array_loop_consumer::composed_array_do_while::41"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/composed-loop-condition-consumer/Zom.toml::composed_loop_condition_consumer::composed_loop_condition_consumer::3"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/composed-loop-condition-consumer/Zom.toml::composed_loop_condition_consumer::composed_loop_right_operand::4"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/composed-nan-comparison-consumer/Zom.toml::composed_nan_comparison_consumer::composed_nan_comparison_consumer::41"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/composed-value-conditional-consumer/Zom.toml::composed_value_conditional_consumer::composed_value_conditional_consumer::42"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/reject-literal-conditional-consumer/Zom.toml::reject_literal_conditional_consumer::reject_literal_conditional_consumer::41"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/reject-nonleaf-consumer/Zom.toml::reject_nonleaf_consumer::reject_nonleaf_consumer::42"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/reject-twocaller-consumer/Zom.toml::reject_twocaller_consumer::reject_twocaller_consumer::42"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/composed-array-branch-consumer/Zom.toml::composed_array_branch_consumer::composed_array_branch_consumer::41"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/tuple-destructure-consumer/Zom.toml::tuple_destructure_consumer::tuple_destructure_consumer::41"
       --run-case

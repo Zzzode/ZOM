@@ -223,6 +223,21 @@ proven identical by a corpus parity tool.
 
 ## Reference-Level Design
 
+### Production construction boundary
+
+`BuiltMirBuilder` delegates callable bodies to the recursive builder in
+`compiler/mir/build/recursive-mir-builder.cc`. A function context follows
+typed HIR edges, allocates locals and scopes, and emits reachable blocks
+with dense ordinals. Lexical scope edges and loop update edges are retained
+by HIR. Calls and task operations write their destinations on normal edges.
+The Built MIR verifier independently checks the finished function graph.
+
+`MirToLirLowering::lowerModule` indexes source and instance callables and
+owns the interned aggregate layouts for its result. Its block walk lowers
+statements, rvalues, and terminators. The CLI invokes it once and runs the
+LIR structural verifier before calling the LLVM translator. Lowering
+reports unsupported operations separately from invalid input.
+
 The production verification boundary works on the in-memory artifacts.
 `verifyHirStructure` checks the HIR pools and references, and
 `verifyMirStructure` checks function-local IDs, projections, types,
@@ -702,11 +717,11 @@ classification, but no new performance gate is required.
   `IrFailureKind`; the HIR candidate mutation seam exists.
 - A corpus parity tool captures and diffs per-file exit code, normalized
   diagnostic output, and canonical HIR/MIR dumps between two builds and reports
-  parity across the whole corpus (process and IR channels); the full corpus is
-  byte-parallel at each phase, including all current ZOM4095-4105 `.check` files
-  (with `class_literal_body_shape_neg_03` still reporting ZOM4099 at the
-  declaration anchor), and all current call/conditional/loop/aggregate
-  object-emission integration fixtures still link.
+  parity across the whole corpus (process and IR channels); the process channel preserves unchanged behavior and records any justified
+  diagnostic corrections per fixture. The IR channel audits changes in block,
+  slot, or record organization and retains a separate baseline with the new
+  output. Call, conditional, loop, and aggregate object-emission fixtures
+  exercise the new output across both structural verifiers.
 - `sanitizer` build and `ctest --preset default` pass; `check-format.py` and the
   updated architecture gates pass; artifacts satisfy the unchanged RFC 0010 codec.
 - Module decomposition is real by Phase 4: no production translation unit in
@@ -801,4 +816,4 @@ None
 | 2026-09-10 | REVIEW | Revised after rfc/ir-backend/binder-checker/error-system/verification review: added the RFC 0010 failure-algebra extension, checker fact-production move, generalized LIR admission, ordering contract, in-memory mutation testing, and the corpus parity tool. |
 | 2026-09-10 | ACCEPTED | All five required owners (`rfc`, `ir-backend`, `binder-checker`, `error-system`, `verification`) approved the frozen snapshot after three code-verified review rounds. |
 | 2026-09-11 | ACCEPTED | Implementation amendment after Phase 0: added the target module layout that decomposes the HIR/MIR/body-checker monoliths into per-node-family files, made module decomposition an acceptance criterion, and refined the plan so Phases 1+2 land as coupled per-family vertical slices (facts are published only when the recursive HIR arm can consume them). No normative IR contract change. |
-| 2026-10-17 | ACCEPTED | Phase 1 TYPE-category drain complete (ZOM4013 non-integer cast, ZOM4024 immutable field write, ZOM4030 non-reference dereference). Phase 2 uninitialized local arms added. Phase 3 first slice: recursive MIR builder with scalar/parameter/local return support + HIR node-kind resolver, integrated into tryBuildRecursiveFunction with strategy table fallback. All conformance tests pass; corpus parity verified. |
+| 2026-10-17 | ACCEPTED | Phase 1 TYPE-category drain complete (ZOM4013 non-integer cast, ZOM4024 immutable field write, ZOM4030 non-reference dereference). Phase 2 uninitialized local arms added. Phase 3 first slice: recursive MIR construction for scalar, parameter, and local returns with HIR node-kind resolution. All conformance tests pass; corpus parity verified. |

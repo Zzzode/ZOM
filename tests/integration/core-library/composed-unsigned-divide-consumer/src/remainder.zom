@@ -1,0 +1,3 @@
+fn remainder(value: u64, divisor: u64) -> u64 { return value % divisor; }
+
+fn entry() -> u64 { return remainder(18446744073709551615, 9223372036854775806); }

@@ -1,0 +1,7 @@
+fn select(flag: bool) -> i32 {
+  let value = flag ? 40 : 1;
+  let sum: i32 = value + 2;
+  return sum;
+}
+
+fn entry() -> i32 { return select(true); }

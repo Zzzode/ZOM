@@ -14,6 +14,7 @@
 
 #include "compiler/backend/llvm/llvm-translator.h"
 
+#include "compiler/lir/verify/lir-verifier.h"
 #include "zc/core/map.h"
 
 // This is the ONLY translation unit permitted to include `llvm/...` headers.
@@ -157,8 +158,19 @@ bool aggregateCarriersBelongToModule(const lir::Module& module) {
 /// the lowered field constants, recursing for a nested aggregate. The carrier
 /// is guaranteed aggregate by AggregateConstant::from, so the llvmType result
 /// is a StructType.
-::llvm::Constant* lowerConstant(::llvm::LLVMContext& context, const lir::AggregateTypeTable& types,
-                                const lir::Operand& operand) noexcept {
+::llvm::Constant* lowerString(::llvm::Module& module, const lir::StringConstant& literal) {
+  const auto bytes = literal.bytes();
+  const char* data = bytes.size() == 0 ? "" : reinterpret_cast<const char*>(bytes.begin());
+  auto* value = ::llvm::ConstantDataArray::getString(
+      module.getContext(), ::llvm::StringRef(data, bytes.size()), /*AddNull=*/true);
+  return new ::llvm::GlobalVariable(module, value->getType(), true,
+                                    ::llvm::GlobalValue::PrivateLinkage, value, ".str");
+}
+
+::llvm::Constant* lowerConstant(::llvm::Module& module, const lir::AggregateTypeTable& types,
+                                const lir::Operand& operand) {
+  auto& context = module.getContext();
+  if (operand.isStringConstant()) { return lowerString(module, operand.stringConstantValue()); }
   if (operand.isFloatConstant()) {
     const auto& floatConstant = operand.floatConstantValue();
     const bool isBinary32 = floatConstant.carrier().floatFormat() == lir::FloatFormat::Binary32;
@@ -170,7 +182,7 @@ bool aggregateCarriersBelongToModule(const lir::Module& module) {
     const auto& aggregateConstant = operand.aggregateConstantValue();
     zc::Vector<::llvm::Constant*> fieldValues;
     for (const auto& field : aggregateConstant.fields()) {
-      fieldValues.add(lowerConstant(context, types, field));
+      fieldValues.add(lowerConstant(module, types, field));
     }
     ::llvm::ArrayRef<::llvm::Constant*> fieldRef(fieldValues.begin(), fieldValues.size());
     return ::llvm::ConstantStruct::get(
@@ -214,64 +226,14 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
     return LlvmTranslationResult::failure(
         zc::heapString("LIR module must contain at least one function"));
   }
-  for (const auto& candidate : functions) {
-    if (candidate.returnCarrier().kind() != lir::ValueTypeKind::Integer &&
-        candidate.returnCarrier().kind() != lir::ValueTypeKind::Unit &&
-        candidate.returnCarrier().kind() != lir::ValueTypeKind::Pointer &&
-        candidate.returnCarrier().kind() != lir::ValueTypeKind::Float &&
-        candidate.returnCarrier().kind() != lir::ValueTypeKind::Aggregate) {
-      return LlvmTranslationResult::failure(zc::heapString(
-          "LIR function return carrier must be an integer, float, unit, pointer, or aggregate"));
-    }
-  }
-  // Each function is one of: the single-block integer-constant return
-  // (scalar-initializer / callee shape) or a generic multi-block control-flow
-  // function (conditional diamond, reducible while-loop, comparison-driven
-  // conditional, or the two-block Call+Return caller) whose entry begins with a
-  // Goto, a conditional branch, or a call.
-  auto isSupportedShape = [](const lir::Function& candidate) -> bool {
-    const auto candidateBlocks = candidate.blocks();
-    // A multi-slot aggregate return is lowered only as a single entry block that
-    // returns the bundle directly (mirroring the single-block scalar return). A
-    // ReturnAggregate in any other position is not lowered in this slice, so
-    // reject it before translation begins and the body emitter never reaches it.
-    // The same single-block-only constraint applies to ReturnString: the body
-    // emitter handles it only in the entry block of a one-block function.
-    for (size_t index = 0; index < candidateBlocks.size(); ++index) {
-      const auto terminatorKind = candidateBlocks[index].terminator().kind();
-      if (terminatorKind == lir::TerminatorKind::ReturnAggregate ||
-          terminatorKind == lir::TerminatorKind::ReturnString) {
-        if (index != 0 || candidateBlocks.size() != 1) { return false; }
-      }
-    }
-    if (candidateBlocks.size() == 1) {
-      // A single-block function either returns an integer or float constant
-      // (scalar initializer / constant-return callee), returns a local slot (a
-      // one-parameter callee that returns its parameter), returns a multi-slot
-      // aggregate bundle, or returns a string constant pointer.
-      const auto kind = candidateBlocks[0].terminator().kind();
-      return kind == lir::TerminatorKind::ReturnInteger ||
-             kind == lir::TerminatorKind::ReturnFloat || kind == lir::TerminatorKind::ReturnLocal ||
-             kind == lir::TerminatorKind::ReturnAggregate ||
-             kind == lir::TerminatorKind::ReturnString || kind == lir::TerminatorKind::ReturnVoid;
-    }
-    if (candidateBlocks.size() < 2) { return false; }
-    const auto entryKind = candidateBlocks[0].terminator().kind();
-    return entryKind == lir::TerminatorKind::CondBranch || entryKind == lir::TerminatorKind::Goto ||
-           entryKind == lir::TerminatorKind::Call ||
-           entryKind == lir::TerminatorKind::IndirectCall ||
-           entryKind == lir::TerminatorKind::ExternCall;
-  };
-  for (const auto& candidate : functions) {
-    if (!isSupportedShape(candidate)) {
-      return LlvmTranslationResult::failure(
-          zc::heapString("LIR function is outside the supported translation shapes"));
-    }
-  }
-
   if (!aggregateCarriersBelongToModule(module)) {
     return LlvmTranslationResult::failure(
         zc::heapString("LIR aggregate carrier does not name a layout in this module"));
+  }
+
+  ZC_IF_SOME(finding, lir::LirStructuralVerifier::verify(module)) {
+    return LlvmTranslationResult::failure(
+        zc::str("invalid LIR structure (fault ", static_cast<unsigned>(finding.fault), ")"));
   }
 
   // RFC 0021 deterministic translation order.
@@ -309,45 +271,9 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
   //    Carrier-to-LLVM-type mapping and constant lowering live in the anonymous
   //    namespace helpers above (llvmType / lowerConstant), which recurse through
   //    nested aggregate fields and so cannot be local lambdas.
-  // The LLVM return type of one LIR function. A single-block ReturnAggregate
-  // returns a literal struct whose element types are the slot carriers in slot
-  // order (RFC 0021 carrier bundle); every other shape returns its scalar integer
-  // carrier. The struct is an LLVM literal aggregate, not an LIR SSA value type.
-  auto aggregateReturnSlots =
-      [](const lir::Function& candidate) -> zc::Maybe<zc::ArrayPtr<const lir::IntegerConstant>> {
-    const auto candidateBlocks = candidate.blocks();
-    if (candidateBlocks.size() == 1 &&
-        candidateBlocks[0].terminator().kind() == lir::TerminatorKind::ReturnAggregate) {
-      return candidateBlocks[0].terminator().returnAggregateSlots();
-    }
-    return zc::none;
-  };
-  auto functionReturnType = [&](const lir::Function& candidate) -> ::llvm::Type* {
-    ZC_IF_SOME(slots, aggregateReturnSlots(candidate)) {
-      zc::Vector<::llvm::Type*> elementTypes(slots.size());
-      for (const auto& slot : slots) {
-        elementTypes.add(integerType(*context, slot.carrier().integerWidth()));
-      }
-      ::llvm::ArrayRef<::llvm::Type*> elementRef(elementTypes.begin(), elementTypes.size());
-      return ::llvm::StructType::get(*context, elementRef);
-    }
-    if (candidate.returnCarrier().kind() == lir::ValueTypeKind::Unit) {
-      return ::llvm::Type::getVoidTy(*context);
-    }
-    if (candidate.returnCarrier().kind() == lir::ValueTypeKind::Pointer) {
-      return ::llvm::PointerType::get(*context, candidate.returnCarrier().pointerAddressSpace());
-    }
-    if (candidate.returnCarrier().kind() == lir::ValueTypeKind::Aggregate) {
-      return llvmType(*context, aggregateTypes, candidate.returnCarrier());
-    }
-    if (candidate.returnCarrier().kind() == lir::ValueTypeKind::Float) {
-      return llvmType(*context, aggregateTypes, candidate.returnCarrier());
-    }
-    return integerType(*context, candidate.returnCarrier().integerWidth());
-  };
   zc::Vector<::llvm::Function*> llvmFunctions;
   for (const auto& candidate : functions) {
-    ::llvm::Type* candidateReturn = functionReturnType(candidate);
+    ::llvm::Type* candidateReturn = llvmType(*context, aggregateTypes, candidate.returnCarrier());
     zc::Vector<::llvm::Type*> paramTypes;
     for (const auto& parameter : candidate.parameters()) {
       paramTypes.add(llvmType(*context, aggregateTypes, parameter.carrier()));
@@ -398,7 +324,7 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
     const auto& aggregateConstant = global.value();
     zc::Vector<::llvm::Constant*> fieldValues;
     for (const auto& field : aggregateConstant.fields()) {
-      fieldValues.add(lowerConstant(*context, aggregateTypes, field));
+      fieldValues.add(lowerConstant(*llvmModule, aggregateTypes, field));
     }
     ::llvm::ArrayRef<::llvm::Constant*> fieldRef(fieldValues.begin(), fieldValues.size());
     auto* aggregateValue =
@@ -443,87 +369,15 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
             ? integerType(*context, function.returnCarrier().integerWidth())
             : nullptr;
 
-    if (blocks.size() == 1 && blocks[0].terminator().kind() == lir::TerminatorKind::ReturnInteger) {
-      // Single entry block returning the integer constant.
-      ::llvm::BasicBlock* entryBlock = ::llvm::BasicBlock::Create(*context, "entry", llvmFunction);
-      const auto& returnConstant = blocks[0].terminator().returnIntegerValue();
-      ::llvm::Constant* value =
-          ::llvm::ConstantInt::get(returnType, returnConstant.bits(), /*IsSigned=*/false);
-      ::llvm::ReturnInst::Create(*context, value, entryBlock);
-      continue;
-    }
-
-    if (blocks.size() == 1 && blocks[0].terminator().kind() == lir::TerminatorKind::ReturnFloat) {
-      // Single entry block returning the floating-point constant. lowerConstant
-      // materializes the IEEE-754 bit pattern in the carrier format, which is
-      // exactly the function's declared return type.
-      ::llvm::BasicBlock* entryBlock = ::llvm::BasicBlock::Create(*context, "entry", llvmFunction);
-      const auto& returnConstant = blocks[0].terminator().returnFloatValue();
-      ::llvm::Constant* value =
-          lowerConstant(*context, aggregateTypes, lir::Operand::constant(returnConstant));
-      ::llvm::ReturnInst::Create(*context, value, entryBlock);
-      continue;
-    }
-
-    if (blocks.size() == 1 &&
-        blocks[0].terminator().kind() == lir::TerminatorKind::ReturnAggregate) {
-      // Single entry block returning a multi-slot bundle as a literal struct:
-      // build the struct value from zeroinitializer and insertvalue each slot at
-      // its monotone index, then return it. The function's declared return type
-      // is the matching literal StructType.
-      ::llvm::BasicBlock* entryBlock = ::llvm::BasicBlock::Create(*context, "entry", llvmFunction);
-      auto* structType = ::llvm::dyn_cast<::llvm::StructType>(llvmFunction->getReturnType());
-      const auto returnSlots = blocks[0].terminator().returnAggregateSlots();
-      if (structType == nullptr || structType->getNumElements() != returnSlots.size()) {
-        return LlvmTranslationResult::failure(
-            zc::heapString("aggregate return type does not match its slot count"));
-      }
-      ::llvm::Value* aggregate = ::llvm::ConstantAggregateZero::get(structType);
-      for (unsigned slotIndex = 0; slotIndex < returnSlots.size(); ++slotIndex) {
-        auto* slotType = integerType(*context, returnSlots[slotIndex].carrier().integerWidth());
-        ::llvm::Constant* slotValue =
-            ::llvm::ConstantInt::get(slotType, returnSlots[slotIndex].bits(), /*IsSigned=*/false);
-        aggregate =
-            ::llvm::InsertValueInst::Create(aggregate, slotValue, {slotIndex}, "agg", entryBlock);
-      }
-      ::llvm::ReturnInst::Create(*context, aggregate, entryBlock);
-      continue;
-    }
-
-    if (blocks.size() == 1 && blocks[0].terminator().kind() == lir::TerminatorKind::ReturnString) {
-      // Single entry block returning a pointer to a null-terminated global
-      // string constant. The UTF-8 bytes are emitted as a private
-      // ConstantDataArray (with a trailing null) and the function returns its
-      // address; the function's declared return type is an opaque pointer.
-      ::llvm::BasicBlock* entryBlock = ::llvm::BasicBlock::Create(*context, "entry", llvmFunction);
-      const auto bytes = blocks[0].terminator().returnStringValue().bytes();
-      const char* data = bytes.size() == 0 ? "" : reinterpret_cast<const char*>(bytes.begin());
-      ::llvm::StringRef stringRef(data, bytes.size());
-      ::llvm::Constant* stringArray =
-          ::llvm::ConstantDataArray::getString(*context, stringRef, /*AddNull=*/true);
-      auto* global = new ::llvm::GlobalVariable(
-          *llvmModule, stringArray->getType(),
-          /*isConstant=*/true, ::llvm::GlobalValue::PrivateLinkage, stringArray, ".str");
-      ::llvm::ReturnInst::Create(*context, global, entryBlock);
-      continue;
-    }
-
-    // Generic multi-block control-flow function. Every parameter and body local
-    // is materialized as an alloca in the entry block (the classic
-    // locals-to-memory lowering, needing no SSA/phi reasoning); parameters store
-    // their incoming argument, Assign/Compare statements store into a local, a
-    // CondBranch loads its boolean condition local, a Call stores its callee's
-    // integer result, and a ReturnLocal loads the result. This lowers any
-    // reducible CFG built from Goto / CondBranch / Call / ReturnLocal over
-    // Assign / Compare statements, keeping the RFC 0021 faithful block-by-block
-    // translation.
+    // Declare slots and blocks once, then translate the constructs in each block.
     const auto parameters = function.parameters();
     const auto locals = function.locals();
 
     // Pass 1: create one LLVM block per LIR block (one-based dense ordinals).
     zc::Vector<::llvm::BasicBlock*> llvmBlocks;
     for (size_t index = 0; index < blocks.size(); ++index) {
-      llvmBlocks.add(::llvm::BasicBlock::Create(*context, "bb", llvmFunction));
+      llvmBlocks.add(
+          ::llvm::BasicBlock::Create(*context, index == 0 ? "entry" : "bb", llvmFunction));
     }
     auto blockFor = [&](lir::LirBlockId id) -> ::llvm::BasicBlock* {
       return llvmBlocks[id.ordinal() - 1];
@@ -565,7 +419,7 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
 
     auto loadOperand = [&](const lir::Operand& operand,
                            ::llvm::BasicBlock* target) -> ::llvm::Value* {
-      if (operand.isConstant()) { return lowerConstant(*context, aggregateTypes, operand); }
+      if (operand.isConstant()) { return lowerConstant(*llvmModule, aggregateTypes, operand); }
       auto* slot = slotFor(operand.localOrdinal());
       return new ::llvm::LoadInst(slot->getAllocatedType(), slot, "use", target);
     };
@@ -599,7 +453,35 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
         }
         auto* destination = slotFor(statement.destinationOrdinal());
         ::llvm::Value* stored = nullptr;
-        if (statement.kind() == lir::StatementKind::Compare) {
+        if (statement.kind() == lir::StatementKind::ZeroInitialize) {
+          stored = ::llvm::Constant::getNullValue(destination->getAllocatedType());
+        } else if (statement.kind() == lir::StatementKind::OffsetAddress) {
+          auto* base = loadOperand(statement.source(), target);
+          auto* index = loadOperand(statement.right(), target);
+          auto* offsetType = llvmModule->getDataLayout().getIntPtrType(*context);
+          if (index->getType() != offsetType) {
+            index = ::llvm::CastInst::CreateIntegerCast(index, offsetType, false, "index", target);
+          }
+          const auto bound = statement.addressIndexUpperBound();
+          if (bound != 0) {
+            auto* within =
+                new ::llvm::ICmpInst(target, ::llvm::CmpInst::ICMP_ULT, index,
+                                     ::llvm::ConstantInt::get(offsetType, bound), "in_bounds");
+            auto* next = ::llvm::BasicBlock::Create(*context, "index.ok", llvmFunction);
+            auto* failed = ::llvm::BasicBlock::Create(*context, "index.fail", llvmFunction);
+            ::llvm::BranchInst::Create(next, failed, within, target);
+            auto* trap = ::llvm::Intrinsic::getOrInsertDeclaration(llvmModule.get(),
+                                                                   ::llvm::Intrinsic::trap);
+            ::llvm::CallInst::Create(trap, {}, "", failed);
+            new ::llvm::UnreachableInst(*context, failed);
+            target = next;
+          }
+          auto* offset = ::llvm::BinaryOperator::CreateMul(
+              index, ::llvm::ConstantInt::get(offsetType, statement.fieldOffsetBytes()), "offset",
+              target);
+          stored = ::llvm::GetElementPtrInst::Create(::llvm::Type::getInt8Ty(*context), base,
+                                                     {offset}, "address", target);
+        } else if (statement.kind() == lir::StatementKind::Compare) {
           ::llvm::Value* left = loadOperand(statement.left(), target);
           ::llvm::Value* right = loadOperand(statement.right(), target);
           // IEEE-754 inequality is true for unordered operands, including
@@ -859,6 +741,18 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
                                      blockFor(terminator.condFalseTarget()), condition, target);
           break;
         }
+        case lir::TerminatorKind::SwitchInt: {
+          auto* slot = slotFor(terminator.switchDiscriminantOrdinal());
+          auto* value = new ::llvm::LoadInst(slot->getAllocatedType(), slot, "tag", target);
+          const auto arms = terminator.switchArms();
+          auto* branch = ::llvm::SwitchInst::Create(
+              value, blockFor(terminator.switchDefaultTarget()), arms.size(), target);
+          auto* type = ::llvm::cast<::llvm::IntegerType>(value->getType());
+          for (const auto& arm : arms) {
+            branch->addCase(::llvm::ConstantInt::get(type, arm.bits), blockFor(arm.target));
+          }
+          break;
+        }
         case lir::TerminatorKind::Call: {
           // Call a module-local defined function, passing zero, one, or a bounded
           // vector of integer arguments (each a constant or a load of a declared
@@ -928,22 +822,28 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module) {
           ::llvm::ReturnInst::Create(*context, value, target);
           break;
         }
-        case lir::TerminatorKind::ReturnAggregate:
-          // A multi-slot aggregate return is not lowered in this slice; the
-          // shape gate above (isSupportedShape) rejects a function carrying it
-          // before translation reaches here, so this arm is unreachable. The
-          // literal-struct lowering is the next RFC 0021 step.
-          ZC_UNREACHABLE;
-        case lir::TerminatorKind::ReturnFloat:
-          // A float constant return is lowered only as a single entry block;
-          // the shape gate above (isSupportedShape) admits it only there, so a
-          // multi-block function never reaches this arm.
-          ZC_UNREACHABLE;
+        case lir::TerminatorKind::ReturnAggregate: {
+          auto* type = ::llvm::cast<::llvm::StructType>(llvmFunction->getReturnType());
+          const auto slots = terminator.returnAggregateSlots();
+          ::llvm::Value* aggregate = ::llvm::ConstantAggregateZero::get(type);
+          for (unsigned index = 0; index < slots.size(); ++index) {
+            auto* fieldType = integerType(*context, slots[index].carrier().integerWidth());
+            auto* value = ::llvm::ConstantInt::get(fieldType, slots[index].bits());
+            aggregate = ::llvm::InsertValueInst::Create(aggregate, value, {index}, "agg", target);
+          }
+          ::llvm::ReturnInst::Create(*context, aggregate, target);
+          break;
+        }
+        case lir::TerminatorKind::ReturnFloat: {
+          auto* value = lowerConstant(*llvmModule, aggregateTypes,
+                                      lir::Operand::constant(terminator.returnFloatValue()));
+          ::llvm::ReturnInst::Create(*context, value, target);
+          break;
+        }
         case lir::TerminatorKind::ReturnString:
-          // A string constant return is lowered only as a single entry block;
-          // the shape gate above (isSupportedShape) rejects a multi-block
-          // function carrying it before translation reaches here.
-          ZC_UNREACHABLE;
+          ::llvm::ReturnInst::Create(
+              *context, lowerString(*llvmModule, terminator.returnStringValue()), target);
+          break;
         case lir::TerminatorKind::ReturnVoid:
           ::llvm::ReturnInst::Create(*context, target);
           break;

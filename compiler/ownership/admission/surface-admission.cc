@@ -89,6 +89,15 @@ bool isScalarLiteral(ast::SyntaxKind kind) noexcept {
 
 zc::Maybe<ast::NodeId> statementItem(const ast::Tree& tree, ast::NodeId statement);
 
+bool isLiteralIndexTarget(const ast::Tree& tree, ast::NodeId target) {
+  const auto& index = tree.node(target);
+  if (index.kind != ast::SyntaxKind::IndexExpression) return false;
+  const ast::NodeId base(index.payload.words[ast::kIndexExpressionObjectWord]);
+  const ast::NodeId subscript(index.payload.words[ast::kIndexExpressionIndexWord]);
+  return tree.contains(base) && tree.node(base).kind == ast::SyntaxKind::IdentExpr &&
+         tree.contains(subscript) && tree.node(subscript).kind == ast::SyntaxKind::IntLiteral;
+}
+
 // RFC 0060 R2: the only spawn surface admitted into lowering is a
 // zero-modifier, no-priority call form (`spawn f(a)`). Block, detached,
 // blocking, and priority-qualified spawns stay on the existing concurrency
@@ -246,15 +255,8 @@ bool isAdmittedExpressionStatement(const ast::Tree& tree, const ast::Node& state
       return false;
   }
   if (tree.node(target).kind == ast::SyntaxKind::IdentExpr) return true;
-  // A constant-index array element write (`a[0] = <literal>`) is admitted
-  // structurally; the base mutability, index bounds, and element type match
-  // are checker decisions, kept out of surface admission.
-  if (tree.node(target).kind == ast::SyntaxKind::IndexExpression) {
-    const ast::NodeId elemBase(tree.node(target).payload.words[ast::kIndexExpressionObjectWord]);
-    const ast::NodeId elemIndex(tree.node(target).payload.words[ast::kIndexExpressionIndexWord]);
-    return tree.contains(elemBase) && tree.node(elemBase).kind == ast::SyntaxKind::IdentExpr &&
-           tree.contains(elemIndex) && tree.node(elemIndex).kind == ast::SyntaxKind::IntLiteral;
-  }
+  // The checker validates base mutability, index bounds, and element type.
+  if (isLiteralIndexTarget(tree, target)) return true;
   if (tree.node(target).kind != ast::SyntaxKind::MemberExpression) return false;
   const ast::NodeId object(tree.node(target).payload.words[ast::kMemberExpressionObjectWord]);
   // A receiver field write (`this.field = <literal>`) is admitted structurally;
@@ -443,7 +445,8 @@ bool isAdmittedFieldComparisonBinary(const ast::Tree& tree, ast::NodeId value,
   return isScalarLiteral(tree.node(literalOperand).kind);
 }
 
-bool isAdmittedLoopBodyWrite(const ast::Tree& tree, ast::NodeId statement) {
+bool isAdmittedLoopBodyWrite(const ast::Tree& tree, ast::NodeId statement,
+                             bool allowIndexedWrite = false) {
   auto item = statementItem(tree, statement);
   if (item == zc::none) return false;
   ast::NodeId writeStmt;
@@ -459,14 +462,14 @@ bool isAdmittedLoopBodyWrite(const ast::Tree& tree, ast::NodeId statement) {
   }
   const ast::NodeId target(tree.node(assignment).payload.words[ast::kAssignmentExprLhsWord]);
   const ast::NodeId value(tree.node(assignment).payload.words[ast::kAssignmentExprRhsWord]);
-  if (!tree.contains(target) || !tree.contains(value) ||
-      tree.node(target).kind != ast::SyntaxKind::IdentExpr) {
-    return false;
+  if (!tree.contains(target) || !tree.contains(value)) return false;
+  const auto valueKind = tree.node(value).kind;
+  const bool scalarValue = isScalarLiteral(valueKind) || valueKind == ast::SyntaxKind::IdentExpr;
+  if (tree.node(target).kind != ast::SyntaxKind::IdentExpr) {
+    return allowIndexedWrite && scalarValue && isLiteralIndexTarget(tree, target);
   }
-  return isScalarLiteral(tree.node(value).kind) ||
-         tree.node(value).kind == ast::SyntaxKind::IdentExpr ||
-         (tree.node(value).kind == ast::SyntaxKind::BinaryExpr &&
-          isAdmittedPrimitiveBinary(tree, value));
+  return scalarValue ||
+         (valueKind == ast::SyntaxKind::BinaryExpr && isAdmittedPrimitiveBinary(tree, value));
 }
 
 /// \brief Structurally admits one `while`-body trailing control-flow statement.
@@ -523,17 +526,38 @@ bool isAdmittedLoopBodyGuardedBreak(const ast::Tree& tree, ast::NodeId statement
   return isAdmittedLoopBodyControlFlow(tree, tree.list(thenStmts)[0]);
 }
 
+bool isAdmittedWhileCondition(const ast::Tree& tree, ast::NodeId condition) {
+  if (!tree.contains(condition)) return false;
+  const auto& node = tree.node(condition);
+  if (node.kind == ast::SyntaxKind::IdentExpr) return true;
+  if (!isAdmittedPrimitiveBinary(tree, condition)) return false;
+  const ast::NodeId left(node.payload.words[ast::kBinaryExprLhsWord]);
+  const ast::NodeId right(node.payload.words[ast::kBinaryExprRhsWord]);
+  if (tree.node(left).kind != ast::SyntaxKind::BinaryExpr &&
+      tree.node(right).kind != ast::SyntaxKind::BinaryExpr) {
+    return true;
+  }
+  switch (static_cast<ast::BinaryOperatorKind>(node.payload.words[ast::kBinaryExprOpWord])) {
+    case ast::BinaryOperatorKind::Eq:
+    case ast::BinaryOperatorKind::Ne:
+    case ast::BinaryOperatorKind::Lt:
+    case ast::BinaryOperatorKind::Le:
+    case ast::BinaryOperatorKind::Gt:
+    case ast::BinaryOperatorKind::Ge:
+      return true;
+    default:
+      return false;
+  }
+}
+
 /// \brief Shape-matches a `while` loop that has an admitted semantic contract.
 ///
-/// The admitted loop condition is a bare identifier (resolved to a bool
-/// parameter downstream). The body is either empty or a block whose statements
-/// are admitted scalar-local write statements (`<ident> = <lit | ident |
-/// binary>;`) optionally followed by one trailing unlabeled `break;` or
-/// `continue;`. Both forms are genuine reducible loops that Built MIR lowers to
-/// a four-block CFG with a reducible back-edge; a non-empty body carries its
-/// writes in the loop's body block before the back-edge Goto, and a trailing
-/// break exits to the loop exit instead. Structure only; the checker/HIR decide
-/// which local each write targets and which operators are supported.
+/// The condition is an identifier or an admitted primitive binary expression.
+/// A nested operand requires a comparison at the root of the condition.
+/// The body contains scalar-local or constant-index array writes and can end
+/// with `break;` or `continue;`.
+/// The checker and HIR validate the referenced local, operand types, and
+/// operator support.
 bool isAdmittedLoopStatement(const ast::Tree& tree, ast::NodeId whileStmt) {
   if (!tree.contains(whileStmt) || tree.node(whileStmt).kind != ast::SyntaxKind::WhileStmt) {
     return false;
@@ -541,20 +565,7 @@ bool isAdmittedLoopStatement(const ast::Tree& tree, ast::NodeId whileStmt) {
   const auto& loop = tree.node(whileStmt);
   const ast::NodeId condition(loop.payload.words[ast::kWhileStmtCondWord]);
   const ast::NodeId body(loop.payload.words[ast::kWhileStmtBodyWord]);
-  // Condition: a binary comparison with identifier/literal operands (at least
-  // one identifier), or a bare identifier.
-  if (tree.contains(condition) && tree.node(condition).kind == ast::SyntaxKind::BinaryExpr) {
-    const ast::NodeId condLeft(tree.node(condition).payload.words[ast::kBinaryExprLhsWord]);
-    const ast::NodeId condRight(tree.node(condition).payload.words[ast::kBinaryExprRhsWord]);
-    if (!tree.contains(condLeft) || !tree.contains(condRight)) return false;
-    const bool condLeftIdent = tree.node(condLeft).kind == ast::SyntaxKind::IdentExpr;
-    const bool condRightIdent = tree.node(condRight).kind == ast::SyntaxKind::IdentExpr;
-    const bool condLeftOk = condLeftIdent || isScalarLiteral(tree.node(condLeft).kind);
-    const bool condRightOk = condRightIdent || isScalarLiteral(tree.node(condRight).kind);
-    if (!condLeftOk || !condRightOk || (!condLeftIdent && !condRightIdent)) return false;
-  } else if (!tree.contains(condition) || tree.node(condition).kind != ast::SyntaxKind::IdentExpr) {
-    return false;
-  }
+  if (!isAdmittedWhileCondition(tree, condition)) return false;
   if (!tree.contains(body) || tree.node(body).kind != ast::SyntaxKind::BlockStmt) return false;
   const auto& block = tree.node(body);
   const ast::NodeList statements{block.payload.words[ast::kBlockStmtStmtsFirstWord],
@@ -563,7 +574,7 @@ bool isAdmittedLoopStatement(const ast::Tree& tree, ast::NodeId whileStmt) {
   const auto statementNodes = tree.list(statements);
   bool hasWrite = false;
   for (size_t index = 0; index < statementNodes.size(); ++index) {
-    if (isAdmittedLoopBodyWrite(tree, statementNodes[index])) {
+    if (isAdmittedLoopBodyWrite(tree, statementNodes[index], /*allowIndexedWrite=*/true)) {
       hasWrite = true;
       continue;
     }
@@ -580,16 +591,8 @@ bool isAdmittedLoopStatement(const ast::Tree& tree, ast::NodeId whileStmt) {
 /// \brief Shape-matches a `do { <body> } while (<cond>);` loop that has an
 /// admitted semantic contract.
 ///
-/// The admitted do-while body contract is identical to the while-loop body:
-/// a block whose statements are admitted scalar-local write statements
-/// (`<ident> = <lit | ident | binary>;`) optionally followed by one trailing
-/// unlabeled `break;` or `continue;`. The condition admits a binary comparison
-/// whose operands are each an identifier or a scalar literal (with at least
-/// one identifier operand), or a bare identifier. Which comparison operators
-/// are supported is a checker decision. The do-while desugars to a
-/// body-before-condition reducible four-block CFG downstream. Structure only;
-/// the checker/HIR decide which local each write targets and which operators
-/// are supported.
+/// The body and condition use the while-loop surface contract. The do-while
+/// loop evaluates its body before the condition.
 bool isAdmittedDoWhileStatement(const ast::Tree& tree, ast::NodeId doWhileStmt) {
   if (!tree.contains(doWhileStmt) ||
       tree.node(doWhileStmt).kind != ast::SyntaxKind::DoWhileStatement) {
@@ -599,20 +602,7 @@ bool isAdmittedDoWhileStatement(const ast::Tree& tree, ast::NodeId doWhileStmt) 
   const ast::NodeId body(loop.payload.words[ast::kDoWhileStatementBodyWord]);
   const ast::NodeId condition(loop.payload.words[ast::kDoWhileStatementCondWord]);
   if (!tree.contains(body) || tree.node(body).kind != ast::SyntaxKind::BlockStmt) return false;
-  // Condition: a binary comparison with identifier/literal operands (at least
-  // one identifier), or a bare identifier.
-  if (tree.contains(condition) && tree.node(condition).kind == ast::SyntaxKind::BinaryExpr) {
-    const ast::NodeId condLeft(tree.node(condition).payload.words[ast::kBinaryExprLhsWord]);
-    const ast::NodeId condRight(tree.node(condition).payload.words[ast::kBinaryExprRhsWord]);
-    if (!tree.contains(condLeft) || !tree.contains(condRight)) return false;
-    const bool condLeftIdent = tree.node(condLeft).kind == ast::SyntaxKind::IdentExpr;
-    const bool condRightIdent = tree.node(condRight).kind == ast::SyntaxKind::IdentExpr;
-    const bool condLeftOk = condLeftIdent || isScalarLiteral(tree.node(condLeft).kind);
-    const bool condRightOk = condRightIdent || isScalarLiteral(tree.node(condRight).kind);
-    if (!condLeftOk || !condRightOk || (!condLeftIdent && !condRightIdent)) return false;
-  } else if (!tree.contains(condition) || tree.node(condition).kind != ast::SyntaxKind::IdentExpr) {
-    return false;
-  }
+  if (!isAdmittedWhileCondition(tree, condition)) return false;
   const auto& block = tree.node(body);
   const ast::NodeList statements{block.payload.words[ast::kBlockStmtStmtsFirstWord],
                                  block.payload.words[ast::kBlockStmtStmtsSizeWord]};
@@ -620,7 +610,7 @@ bool isAdmittedDoWhileStatement(const ast::Tree& tree, ast::NodeId doWhileStmt) 
   const auto statementNodes = tree.list(statements);
   bool hasWrite = false;
   for (size_t index = 0; index < statementNodes.size(); ++index) {
-    if (isAdmittedLoopBodyWrite(tree, statementNodes[index])) {
+    if (isAdmittedLoopBodyWrite(tree, statementNodes[index], /*allowIndexedWrite=*/true)) {
       hasWrite = true;
       continue;
     }
@@ -1191,7 +1181,7 @@ SurfaceAdmissionResult SurfaceAdmissionBuilder::admit(
     }
     // An admitted while-loop body is validated by isAdmittedLoopStatement; skip
     // the body block so its trailing break/continue is not rejected as
-    // LoopControl. The condition (a bare identifier) is still traversed.
+    // LoopControl. The condition is still traversed.
     if (syntax.kind == ast::SyntaxKind::WhileStmt &&
         isAdmittedLoopStatement(boundModule.tree(), nodeId)) {
       const ast::NodeId condition(syntax.payload.words[ast::kWhileStmtCondWord]);
@@ -1200,8 +1190,8 @@ SurfaceAdmissionResult SurfaceAdmissionBuilder::admit(
     }
     // An admitted do-while loop body is validated by
     // isAdmittedDoWhileStatement; skip the body block so its trailing
-    // break/continue is not rejected as LoopControl. The condition (a
-    // comparison or bare identifier) is still traversed.
+    // break/continue is not rejected as LoopControl. The condition is still
+    // traversed.
     if (syntax.kind == ast::SyntaxKind::DoWhileStatement &&
         isAdmittedDoWhileStatement(boundModule.tree(), nodeId)) {
       const ast::NodeId condition(syntax.payload.words[ast::kDoWhileStatementCondWord]);

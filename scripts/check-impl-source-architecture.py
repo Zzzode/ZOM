@@ -18,7 +18,7 @@ DECLARATIONS_SPEC = Path("docs/spec/chapters/06-declarations.md")
 INTERFACES_SPEC = Path("docs/spec/chapters/09-interfaces.md")
 ATTRIBUTES_SPEC = Path("docs/spec/chapters/16-attributes-and-annotations.md")
 GRAMMAR_REFERENCE = Path("docs/spec/chapters/17-grammar-reference.md")
-SIGNATURE_FACTS = Path("compiler/checker/facts/signature-facts.cc")
+SIGNATURE_BUILDER = Path("compiler/checker/facts/signature-facts-builder.cc")
 PARSE_DIAGNOSTICS = Path("compiler/diagnostics/defs/diagnostics-parse.def")
 PARSER_TEST = Path("tests/unittests/compiler/parser/parser-test.cc")
 DRIVER_TEST = Path(
@@ -57,7 +57,7 @@ def production_sources() -> dict[Path, str]:
         INTERFACES_SPEC: read(INTERFACES_SPEC),
         ATTRIBUTES_SPEC: read(ATTRIBUTES_SPEC),
         GRAMMAR_REFERENCE: read(GRAMMAR_REFERENCE),
-        SIGNATURE_FACTS: read(SIGNATURE_FACTS),
+        SIGNATURE_BUILDER: read(SIGNATURE_BUILDER),
         PARSE_DIAGNOSTICS: read(PARSE_DIAGNOSTICS),
         PARSER_TEST: read(PARSER_TEST),
         DRIVER_TEST: read(DRIVER_TEST),
@@ -177,12 +177,12 @@ def check_parser_and_diagnostics(files: dict[Path, str], errors: list[str]) -> N
     if "markerImplRest" not in grammar or "# markerImplPlain" not in grammar:
         errors.append(f"{ANTLR_PARSER}: plain marker candidate route is missing")
 
-    signature = files[SIGNATURE_FACTS]
+    signature = files[SIGNATURE_BUILDER]
     behavior = signature.find("SignatureSourceDiagnostic::BehaviorInterfaceRequiresImplBody")
     unsafe = signature.find("SignatureSourceDiagnostic::PositiveMarkerImplRequiresUnsafe")
     if behavior < 0 or unsafe < 0 or behavior >= unsafe:
         errors.append(
-            f"{SIGNATURE_FACTS}: behavior-body rejection must precede positive marker safety"
+            f"{SIGNATURE_BUILDER}: behavior-body rejection must precede positive marker safety"
         )
 
 

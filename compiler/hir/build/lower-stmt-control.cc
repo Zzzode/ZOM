@@ -390,9 +390,7 @@ void lowerLeadingLocalConditionalReturnFunction(PendingFunctionDeclaration&& fun
     size_t arithIndex = 0;
     switch (binding.kind) {
       case SequentialInitializerKind::Literal:
-      case SequentialInitializerKind::EnumVariant:
-      case SequentialInitializerKind::FoldedStringLength:
-      case SequentialInitializerKind::FoldedLiteralUnary:
+      case SequentialInitializerKind::LiteralBooleanNot:
         ZC_IF_SOME(literal, binding.literal) {
           ctx.add(HirScalarLiteralExpression{initializerIds[index], binding.type, literal.clone(),
                                              HirValueCategory::Value, binding.initializerSpan});
@@ -460,9 +458,10 @@ void lowerLeadingLocalConditionalReturnFunction(PendingFunctionDeclaration&& fun
       case SequentialInitializerKind::PostfixIncrement:
       case SequentialInitializerKind::Cast:
       case SequentialInitializerKind::Ternary:
+      case SequentialInitializerKind::EnumVariant:
       case SequentialInitializerKind::EnumVariantConstruction:
-      case SequentialInitializerKind::FoldedStringConcat:
-      case SequentialInitializerKind::FoldedLiteralArithmetic:
+      case SequentialInitializerKind::StaticStringLength:
+      case SequentialInitializerKind::LiteralStringConcat:
       case SequentialInitializerKind::DirectCall:
         break;
     }
@@ -623,11 +622,8 @@ void lowerComparisonLoopBodyReturnFunction(PendingFunctionDeclaration&& function
   const ir::CompactSpan placeSpan = shape.localReference.sourceSpan;
   const size_t writeCount = shape.localWrites.size();
 
-  // Fixed-id layout: function, body, local, initializer, per-write
-  // (write node, write value node), comparison left, comparison right,
-  // comparison condition, loop, return, return value, then per-binary
-  // left+right. The body block lists [local, loop, return]; the loop
-  // statement carries the write node ids as its body.
+  // The outer block owns the local, loop, and return. The condition owns its
+  // expression tree and the loop body owns the writes.
   const HirNodeId functionId = ctx.allocNode(function.sourceNode);
   const HirNodeId bodyId = ctx.allocNode(function.bodyNode);
   const HirNodeId localId = ctx.allocNode(ast::NodeId());
@@ -640,9 +636,7 @@ void lowerComparisonLoopBodyReturnFunction(PendingFunctionDeclaration&& function
     writeIds.add(ctx.allocNode(writeSource));
     writeValueIds.add(ctx.allocNode(writeSource));
   }
-  const HirNodeId comparisonLeftId = ctx.allocNode(ast::NodeId());
-  const HirNodeId comparisonRightId = ctx.allocNode(ast::NodeId());
-  const HirNodeId conditionId = ctx.allocNode(ast::NodeId());
+  const HirNodeId conditionId = ctx.lowerArmValue(doWhile.condition);
   const HirNodeId loopId = ctx.allocNode(doWhile.loopNode);
   const HirNodeId returnId = ctx.allocNode(doWhile.returnNode);
   const HirNodeId returnValueId = ctx.allocNode(function.returnValueNode);
@@ -669,19 +663,6 @@ void lowerComparisonLoopBodyReturnFunction(PendingFunctionDeclaration&& function
   statements.add(loopId);
   statements.add(returnId);
   ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
-
-  // Comparison condition: `<local> <cmp> <literal>`. The bool result drives
-  // the condition block's SwitchInt terminator in the MIR builder.
-  ctx.add(HirLocalReferenceExpression{comparisonLeftId, doWhile.conditionLeft.local,
-                                      doWhile.conditionLeft.type, doWhile.conditionLeft.category,
-                                      doWhile.conditionLeft.sourceSpan});
-  ctx.add(HirScalarLiteralExpression{
-      comparisonRightId, doWhile.conditionRight.type, zc::mv(doWhile.conditionRight.value),
-      doWhile.conditionRight.category, doWhile.conditionRight.sourceSpan});
-  ctx.add(HirPrimitiveBinaryExpression{conditionId, comparisonLeftId, comparisonRightId,
-                                       doWhile.condition.operandType, doWhile.condition.type,
-                                       doWhile.condition.category, doWhile.condition.operation,
-                                       doWhile.condition.sourceSpan});
 
   zc::Vector<HirNodeId> loopStatements;
   for (const auto writeId : writeIds) { loopStatements.add(writeId); }
@@ -747,8 +728,7 @@ void lowerForLoopReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx&
   // Fixed-id layout: function, body, local, initializer, comparison left,
   // comparison right, comparison condition, arithmetic left, arithmetic right,
   // arithmetic write value, write, loop, return, return value. The body block
-  // lists [local, loop, return]; the loop statement carries the write node id
-  // as its body.
+  // lists [local, loop, return]; the loop statement carries a separate update.
   const HirNodeId functionId = ctx.allocNode(function.sourceNode);
   const HirNodeId bodyId = ctx.allocNode(function.bodyNode);
   const HirNodeId localId = ctx.allocNode(ast::NodeId());
@@ -796,7 +776,7 @@ void lowerForLoopReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx&
                                        forLoop.condition.sourceSpan});
 
   // Update write: `i = i + 1`, an arithmetic binary over the init local and a
-  // scalar literal, materialized as the loop body's sole statement.
+  // scalar literal.
   ctx.add(HirLocalReferenceExpression{writeValueLeftId, forLoop.writeValueLeft.local,
                                       forLoop.writeValueLeft.type, forLoop.writeValueLeft.category,
                                       forLoop.writeValueLeft.sourceSpan});
@@ -811,11 +791,16 @@ void lowerForLoopReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx&
                                  forLoop.write.type, writeValueId, forLoop.write.kind,
                                  forLoop.write.sourceSpan, forLoop.write.valueSpan});
 
-  zc::Vector<HirNodeId> loopStatements;
-  loopStatements.add(writeId);
-  ctx.add(HirLoopStatement{loopId, conditionId, zc::mv(loopStatements), forLoop.condition.type,
-                           HirValueCategory::Place, zc::mv(forLoop.loopSpan),
-                           zc::mv(forLoop.breakSpan), zc::mv(forLoop.continueSpan)});
+  HirLoopStatement loop{loopId,
+                        conditionId,
+                        {},
+                        forLoop.condition.type,
+                        HirValueCategory::Place,
+                        forLoop.loopSpan,
+                        forLoop.breakSpan,
+                        forLoop.continueSpan};
+  loop.update = writeId;
+  ctx.add(zc::mv(loop));
   ctx.add(HirScalarLiteralExpression{returnValueId, function.resultType, shape.literal.clone(),
                                      HirValueCategory::Value, function.valueSpan});
 }
@@ -831,7 +816,7 @@ void lowerForLoopAccumulatorReturnFunction(PendingFunctionDeclaration&& function
   // write), then update (left, right, value, write), loop, return, return
   // value reference. Total: 14 + 6N nodes. The body block lists [accumulator
   // locals..., loop-init local, loop, return]; the loop statement carries the
-  // body-write and update-write node ids as its body.
+  // body-write node ids and a separate update edge.
   const HirNodeId functionId = ctx.allocNode(function.sourceNode);
   const HirNodeId bodyId = ctx.allocNode(function.bodyNode);
 
@@ -931,7 +916,6 @@ void lowerForLoopAccumulatorReturnFunction(PendingFunctionDeclaration&& function
   ctx.add(HirLocalWriteStatement{writeId, forLoop.write.local, forLoop.write.field,
                                  forLoop.write.type, writeValueId, forLoop.write.kind,
                                  forLoop.write.sourceSpan, forLoop.write.valueSpan});
-  loopStatements.add(writeId);
 
   // If-guarded break condition: `if (i == <lit>) { break; }`. Materialize the
   // comparison (left local-ref, right literal, binary) and wire the binary node
@@ -962,10 +946,17 @@ void lowerForLoopAccumulatorReturnFunction(PendingFunctionDeclaration&& function
   bodyStatements.add(returnId);
   ctx.add(HirBlockStatement{bodyId, zc::mv(bodyStatements), function.bodySpan});
   ctx.add(HirReturnStatement{returnId, function.resultType, returnValueId, function.returnSpan});
-  ctx.add(HirLoopStatement{loopId, conditionId, zc::mv(loopStatements), forLoop.condition.type,
-                           HirValueCategory::Place, zc::mv(forLoop.loopSpan),
-                           zc::mv(forLoop.breakSpan), zc::mv(forLoop.continueSpan),
-                           breakConditionId});
+  HirLoopStatement loop{loopId,
+                        conditionId,
+                        zc::mv(loopStatements),
+                        forLoop.condition.type,
+                        HirValueCategory::Place,
+                        forLoop.loopSpan,
+                        forLoop.breakSpan,
+                        forLoop.continueSpan,
+                        breakConditionId};
+  loop.update = writeId;
+  ctx.add(zc::mv(loop));
   // The return value is a place reference to the first accumulator local.
   ctx.add(HirLocalReferenceExpression{
       returnValueId, forLoop.returnReference.local, forLoop.returnReference.type,
@@ -1161,8 +1152,7 @@ void lowerNestedForLoopAccumulatorReturnFunction(PendingFunctionDeclaration&& fu
   }
 
   // Inner loop update write: `j = j + 1`, an arithmetic binary over the inner
-  // init local and a scalar literal. This is the inner loop body's last
-  // statement.
+  // init local and a scalar literal.
   const HirNodeId innerWriteLeftId = ctx.allocNode(ast::NodeId());
   const HirNodeId innerWriteRightId = ctx.allocNode(ast::NodeId());
   const HirNodeId innerWriteValueId = ctx.allocNode(ast::NodeId());
@@ -1181,22 +1171,28 @@ void lowerNestedForLoopAccumulatorReturnFunction(PendingFunctionDeclaration&& fu
   ctx.add(HirLocalWriteStatement{innerWriteId, nested.innerWrite.local, nested.innerWrite.field,
                                  nested.innerWrite.type, innerWriteValueId, nested.innerWrite.kind,
                                  nested.innerWrite.sourceSpan, nested.innerWrite.valueSpan});
-  innerLoopStatements.add(innerWriteId);
 
   // Inner loop statement. A labeled break/continue in the inner body targets
   // the outer loop; the flags tell the MIR builder which terminator to emit.
   const HirNodeId innerLoopId = ctx.allocNode(nested.innerLoopNode);
-  ctx.add(HirLoopStatement{
-      innerLoopId, innerConditionId, zc::mv(innerLoopStatements), nested.innerCondition.type,
-      HirValueCategory::Place, zc::mv(nested.innerLoopSpan), zc::mv(nested.innerBreakSpan),
-      zc::mv(nested.innerContinueSpan), HirNodeId{}, nested.innerBreakTargetsEnclosing,
-      nested.innerContinueTargetsEnclosing});
+  HirLoopStatement innerLoop{innerLoopId,
+                             innerConditionId,
+                             zc::mv(innerLoopStatements),
+                             nested.innerCondition.type,
+                             HirValueCategory::Place,
+                             nested.innerLoopSpan,
+                             nested.innerBreakSpan,
+                             nested.innerContinueSpan,
+                             HirNodeId{},
+                             nested.innerBreakTargetsEnclosing,
+                             nested.innerContinueTargetsEnclosing};
+  innerLoop.update = innerWriteId;
+  ctx.add(zc::mv(innerLoop));
   outerLoopStatements.add(innerLocalId);
   outerLoopStatements.add(innerLoopId);
 
   // Outer loop update write: `i = i + 1`, an arithmetic binary over the outer
-  // init local and a scalar literal. This is the outer loop body's last
-  // statement, after the inner loop.
+  // init local and a scalar literal.
   const HirNodeId outerWriteLeftId = ctx.allocNode(ast::NodeId());
   const HirNodeId outerWriteRightId = ctx.allocNode(ast::NodeId());
   const HirNodeId outerWriteValueId = ctx.allocNode(ast::NodeId());
@@ -1215,7 +1211,6 @@ void lowerNestedForLoopAccumulatorReturnFunction(PendingFunctionDeclaration&& fu
   ctx.add(HirLocalWriteStatement{outerWriteId, nested.outerWrite.local, nested.outerWrite.field,
                                  nested.outerWrite.type, outerWriteValueId, nested.outerWrite.kind,
                                  nested.outerWrite.sourceSpan, nested.outerWrite.valueSpan});
-  outerLoopStatements.add(outerWriteId);
 
   // Outer loop statement.
   const HirNodeId outerLoopId = ctx.allocNode(nested.outerLoopNode);
@@ -1225,9 +1220,16 @@ void lowerNestedForLoopAccumulatorReturnFunction(PendingFunctionDeclaration&& fu
   bodyStatements.add(returnId);
   ctx.add(HirBlockStatement{bodyId, zc::mv(bodyStatements), function.bodySpan});
   ctx.add(HirReturnStatement{returnId, function.resultType, returnValueId, function.returnSpan});
-  ctx.add(HirLoopStatement{outerLoopId, outerConditionId, zc::mv(outerLoopStatements),
-                           nested.outerCondition.type, HirValueCategory::Place,
-                           zc::mv(nested.outerLoopSpan), zc::none, zc::none});
+  HirLoopStatement outerLoop{outerLoopId,
+                             outerConditionId,
+                             zc::mv(outerLoopStatements),
+                             nested.outerCondition.type,
+                             HirValueCategory::Place,
+                             nested.outerLoopSpan,
+                             zc::none,
+                             zc::none};
+  outerLoop.update = outerWriteId;
+  ctx.add(zc::mv(outerLoop));
   // The return value is a place reference to the first accumulator local.
   ctx.add(HirLocalReferenceExpression{returnValueId, nested.returnReference.local,
                                       nested.returnReference.type, nested.returnReference.category,

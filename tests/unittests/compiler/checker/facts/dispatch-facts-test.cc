@@ -457,17 +457,13 @@ private:
                                                  emptyMap<checked::CoercionFactMap>(),
                                                  emptyMap<checked::CastFactMap>(),
                                                  checked::CallFactMap::fromEntries(zc::mv(calls)),
-                                                 emptyMap<checked::CompoundAssignmentFactMap>(),
                                                  emptyMap<checked::MemberFactMap>(),
                                                  emptyMap<checked::IndexFactMap>(),
                                                  emptyMap<checked::PatternFactMap>(),
-                                                 emptyMap<checked::ObservedOperationFactMap>(),
                                                  emptyMap<checked::CaptureFactMap>(),
                                                  emptyMap<checked::MarkerObligationFactMap>(),
                                                  emptyMap<checked::ExhaustivenessFactMap>(),
                                                  emptyMap<checked::UnsafeOperationFactMap>(),
-                                                 emptyMap<checked::ProjectionFactMap>(),
-                                                 emptyMap<checked::ObligationFactMap>(),
                                                  emptyMap<checked::ErrorUnionShapeFactMap>(),
                                                  emptyMap<checked::ErrorOperatorFactMap>(),
                                                  emptyMap<checked::TaskSpawnFactMap>(),
@@ -862,19 +858,12 @@ ZC_TEST("DispatchSiteInventoryBuilder.ProjectsCallAndOperatorRequirements") {
       session.boundModule(), requirements.get<body::VerifiedBodyFactRequirementInventory>());
   ZC_REQUIRE(inventory.is<VerifiedDispatchSiteInventory>());
   const auto& verified = inventory.get<VerifiedDispatchSiteInventory>();
-  // A struct literal is not a dispatch site, and a compound assignment desugars
-  // to a binary write in the HIR builder, so the six requirements are the free
-  // call, the member call, and the four operator forms (binary, unary, index,
-  // null-coalescing). The binary operand is identifier-anchored (`seed + 2`):
-  // a literal-vs-literal arithmetic folds to a constant and no longer emits a
-  // dispatch requirement, so it cannot serve as the binary site here.
-  ZC_REQUIRE(verified.requirements().size() == 6);
+  ZC_REQUIRE(verified.requirements().size() == 5);
   ZC_REQUIRE(verified.nodeProjections().size() >= 7);
   bool call = false;
   bool memberCall = false;
   bool binary = false;
   bool index = false;
-  bool nullCoalesce = false;
   bool unary = false;
   for (const auto& requirement : verified.requirements()) {
     if (requirement.siteKind == DispatchSiteKind::Call) {
@@ -888,9 +877,6 @@ ZC_TEST("DispatchSiteInventoryBuilder.ProjectsCallAndOperatorRequirements") {
               requirement.receiverRole == DispatchReceiverRole::OperatorOperand;
     } else if (requirement.siteKind == DispatchSiteKind::Index) {
       index = requirement.receiverRole == DispatchReceiverRole::IndexBase;
-    } else if (requirement.siteKind == DispatchSiteKind::NullCoalescing) {
-      nullCoalesce = requirement.operation == PrimitiveOperation::NullCoalesce &&
-                     requirement.receiverRole == DispatchReceiverRole::OperatorLeftHandSide;
     }
   }
   ZC_EXPECT(call);
@@ -898,7 +884,16 @@ ZC_TEST("DispatchSiteInventoryBuilder.ProjectsCallAndOperatorRequirements") {
   ZC_EXPECT(binary);
   ZC_EXPECT(unary);
   ZC_EXPECT(index);
-  ZC_EXPECT(nullCoalesce);
+  bool nullCoalesceType = false;
+  for (const auto& requirement :
+       requirements.get<body::VerifiedBodyFactRequirementInventory>().nodeRequirements()) {
+    if (requirement.key.syntaxKind != static_cast<uint32_t>(ast::SyntaxKind::NullCoalesceExpr)) {
+      continue;
+    }
+    ZC_EXPECT(requirement.group != checked::CheckedFactGroup::Call);
+    nullCoalesceType = nullCoalesceType || requirement.group == checked::CheckedFactGroup::NodeType;
+  }
+  ZC_EXPECT(nullCoalesceType);
 }
 
 }  // namespace zomlang::compiler::checker::dispatch

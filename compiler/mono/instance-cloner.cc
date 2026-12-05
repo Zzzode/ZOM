@@ -165,6 +165,13 @@ zc::Maybe<MirRvalue> substituteRvalue(const MirRvalue& rvalue, SubstitutionWalk&
       if (source == zc::none || !walk.mapType(result)) { return zc::none; }
       return MirRvalue::extractField(zc::mv(ZC_ASSERT_NONNULL(source)), extract.fieldIndex, result);
     }
+    case mir::MirRvalueKind::Discriminant: {
+      const auto& tag = rvalue.discriminantValue();
+      auto source = substitutePlace(tag.source, walk);
+      auto result = tag.resultType;
+      if (source == zc::none || !walk.mapType(result)) { return zc::none; }
+      return MirRvalue::discriminant(zc::mv(ZC_ASSERT_NONNULL(source)), result);
+    }
     case mir::MirRvalueKind::FunctionAddress: {
       const auto& address = rvalue.functionAddressValue();
       auto result = address.resultType;
@@ -393,6 +400,12 @@ void forEachRvalueTypeSlot(const MirRvalue& rvalue,
       const auto& extract = rvalue.extractFieldValue();
       forEachOperandTypeSlot(extract.source, callback);
       callback(extract.resultType);
+      return;
+    }
+    case mir::MirRvalueKind::Discriminant: {
+      const auto& tag = rvalue.discriminantValue();
+      forEachPlaceTypeSlot(tag.source, callback);
+      callback(tag.resultType);
       return;
     }
     case mir::MirRvalueKind::FunctionAddress:

@@ -298,8 +298,11 @@ bool hasCompleteInitializationPlans(const mir::MirFunction& function,
         continue;
       }
       ++expectedPlans;
+      const bool hasTwoOperands = rvalueKind == mir::MirRvalueKind::Comparison ||
+                                  rvalueKind == mir::MirRvalueKind::Arithmetic;
       const MirEventKey initialization{
-          MirLocation{function.owner, MirPoint::beforeStatement(block.id, ordinal)}, 2};
+          MirLocation{function.owner, MirPoint::beforeStatement(block.id, ordinal)},
+          hasTwoOperands ? 3u : 2u};
       if (!hasInitializationPlan(overlay, initialization,
                                  statement.assignmentValue().destination)) {
         return false;
@@ -394,17 +397,22 @@ bool applyRvalue(const mir::MirFunction& function, const MovePathFunction& paths
   if (rvalue.kind() == mir::MirRvalueKind::Comparison) {
     const auto& comparison = rvalue.comparisonValue();
     MirEventKey leftEvent = event;
+    ++event.operandOrdinal;
     return applyOperand(function, paths, comparison.left, zc::mv(leftEvent), states) &&
            applyOperand(function, paths, comparison.right, zc::mv(event), states);
   }
   if (rvalue.kind() == mir::MirRvalueKind::Arithmetic) {
     const auto& arithmetic = rvalue.arithmeticValue();
     MirEventKey leftEvent = event;
+    ++event.operandOrdinal;
     return applyOperand(function, paths, arithmetic.left, zc::mv(leftEvent), states) &&
            applyOperand(function, paths, arithmetic.right, zc::mv(event), states);
   }
   if (rvalue.kind() == mir::MirRvalueKind::ExtractField) {
     return applyOperand(function, paths, rvalue.extractFieldValue().source, zc::mv(event), states);
+  }
+  if (rvalue.kind() == mir::MirRvalueKind::Discriminant) {
+    return validLocalPlace(function, rvalue.discriminantValue().source);
   }
   if (rvalue.kind() == mir::MirRvalueKind::Erase) {
     return applyOperand(function, paths, rvalue.eraseValue().source, zc::mv(event), states);
@@ -1233,15 +1241,13 @@ bool isLinearPositive(const mir::MirPlace& place, const zc::Vector<mir::MirPlace
 bool appendSourceFailure(const ir::SourceFileTable& sourceFiles, const mir::MirFunction& function,
                          const FunctionEventOverlay& overlay,
                          const InitializationFunction& initialization, const MirPoint& point,
-                         const mir::MirOperand& operand, ir::CompactSpan useSpan,
+                         const mir::MirPlace& source, ir::CompactSpan useSpan,
                          uint32_t operandOrdinal, uint32_t& traversalOrdinal,
                          zc::Vector<SourceFailure>& failures,
-                         const zc::Vector<mir::MirPlace>& linearPlaces) {
-  if (operand.kind() == mir::MirOperandKind::Constant) return true;
+                         const zc::Vector<mir::MirPlace>& linearPlaces, bool moving = false) {
   const auto primary = eventAt(function.owner, MirPoint(point), operandOrdinal);
   if (!hasOperandRead(overlay, primary)) return false;
-  zc::Maybe<const InitializationFact&> fact;
-  fact = initializationAt(initialization, point, operand.place());
+  const auto fact = initializationAt(initialization, point, source);
   if (fact == zc::none) return false;
   ZC_IF_SOME(state, fact) {
     if (state.state.mustBeInitialized) return true;
@@ -1261,13 +1267,12 @@ bool appendSourceFailure(const ir::SourceFileTable& sourceFiles, const mir::MirF
       causes.add(InitializationFailureCause{cause.kind, cause.event,
                                             sourceFiles.expand(ZC_ASSERT_NONNULL(span))});
     }
-    auto place = MovePathKey{function.owner, operand.place().clone()};
+    auto place = MovePathKey{function.owner, source.clone()};
     if (allMoves) {
       // Rule 3: a second consumption of a Positive Linear obligation emits
       // LinearConsumedTwice with every sorted reaching first-consumption cause.
       // The suppression pass removes the UseAfterMove cascade at this event.
-      if (operand.kind() == mir::MirOperandKind::Move &&
-          isLinearPositive(operand.place(), linearPlaces)) {
+      if (moving && isLinearPositive(source, linearPlaces)) {
         zc::Vector<LinearConsumptionCause> consumptionCauses;
         consumptionCauses.reserve(causes.size());
         for (const auto& cause : causes) {
@@ -1295,13 +1300,14 @@ bool appendSourceFailure(const ir::SourceFileTable& sourceFiles, const mir::MirF
 bool appendSourceFailure(const ir::SourceFileTable& sourceFiles, const mir::MirFunction& function,
                          const FunctionEventOverlay& overlay,
                          const InitializationFunction& initialization, const MirPoint& point,
-                         const mir::MirPlace& place, ir::CompactSpan useSpan,
+                         const mir::MirOperand& operand, ir::CompactSpan useSpan,
                          uint32_t operandOrdinal, uint32_t& traversalOrdinal,
                          zc::Vector<SourceFailure>& failures,
                          const zc::Vector<mir::MirPlace>& linearPlaces) {
-  auto operand = mir::MirOperand::copy(place.clone());
-  return appendSourceFailure(sourceFiles, function, overlay, initialization, point, operand,
-                             useSpan, operandOrdinal, traversalOrdinal, failures, linearPlaces);
+  if (operand.kind() == mir::MirOperandKind::Constant) return true;
+  return appendSourceFailure(sourceFiles, function, overlay, initialization, point, operand.place(),
+                             useSpan, operandOrdinal, traversalOrdinal, failures, linearPlaces,
+                             operand.kind() == mir::MirOperandKind::Move);
 }
 
 /// \brief Rule 7: each missing unsafe acknowledgement emits the failure for its
@@ -1349,16 +1355,36 @@ zc::Maybe<zc::Vector<SourceFailure>> sourceFailures(
         const auto& statement = block.statements[ordinal];
         const auto point = MirPoint::beforeStatement(block.id, ordinal);
         switch (statement.kind()) {
-          case mir::MirStatementKind::Assign:
-            if (statement.assignmentValue().value.kind() != mir::MirRvalueKind::Use) break;
-            if (!appendSourceFailure(builtMir.sourceFiles(), function,
-                                     ZC_ASSERT_NONNULL(functionOverlay), ZC_ASSERT_NONNULL(facts),
-                                     point, statement.assignmentValue().value.useValue().operand,
-                                     statement.sourceSpan(), 0, traversalOrdinal, failures,
-                                     linearPlaces)) {
-              return zc::none;
+          case mir::MirStatementKind::Assign: {
+            const auto appendOperand = [&](const mir::MirOperand& operand, uint32_t index) {
+              return appendSourceFailure(
+                  builtMir.sourceFiles(), function, ZC_ASSERT_NONNULL(functionOverlay),
+                  ZC_ASSERT_NONNULL(facts), point, operand, statement.sourceSpan(), index,
+                  traversalOrdinal, failures, linearPlaces);
+            };
+            const auto& rvalue = statement.assignmentValue().value;
+            if (rvalue.kind() == mir::MirRvalueKind::Use) {
+              if (!appendOperand(rvalue.useValue().operand, 0)) return zc::none;
+            } else if (rvalue.kind() == mir::MirRvalueKind::Arithmetic) {
+              const auto& binary = rvalue.arithmeticValue();
+              if (!appendOperand(binary.left, 0) || !appendOperand(binary.right, 1))
+                return zc::none;
+            } else if (rvalue.kind() == mir::MirRvalueKind::Comparison) {
+              const auto& binary = rvalue.comparisonValue();
+              if (!appendOperand(binary.left, 0) || !appendOperand(binary.right, 1))
+                return zc::none;
+            } else if (rvalue.kind() == mir::MirRvalueKind::ExtractField) {
+              if (!appendOperand(rvalue.extractFieldValue().source, 0)) return zc::none;
+            } else if (rvalue.kind() == mir::MirRvalueKind::Discriminant) {
+              if (!appendSourceFailure(
+                      builtMir.sourceFiles(), function, ZC_ASSERT_NONNULL(functionOverlay),
+                      ZC_ASSERT_NONNULL(facts), point, rvalue.discriminantValue().source,
+                      statement.sourceSpan(), 0, traversalOrdinal, failures, linearPlaces)) {
+                return zc::none;
+              }
             }
             break;
+          }
           case mir::MirStatementKind::BorrowCreation:
             if (!appendSourceFailure(
                     builtMir.sourceFiles(), function, ZC_ASSERT_NONNULL(functionOverlay),

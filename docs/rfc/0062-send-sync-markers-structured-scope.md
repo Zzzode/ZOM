@@ -533,11 +533,12 @@ the implementation tracker rather than asserted informally.
 - Format/hygiene: format, repo lint, English-only, independent read-only parity
   check.
 
-The scope HIR node follows the existing 1:1 landing pattern: a closed record in
-the schema, an accessor array on `VerifiedHirModule` (the current 27-node shape
-in `compiler/hir/hir-module.h`), a builder entry, a structural verifier, and a
-`dump()` branch, with the generated `node-kind.inc` entry produced through
-`gen_ast.py` inside the `FirstNode..LastNode` boundary.
+The verified HIR graph carries a `HirScopeExpression` with ordered
+statements and a tail-value edge or a `HirScopeStatement` with ordered
+statement edges. Both carry artifact-owned source spans.
+`HirVerifier` validates the child kinds and value types. Recursive MIR
+lowering enters a child source scope and emits the body and its result.
+The task checker continues to enforce scope join obligations.
 
 ## Open Questions
 

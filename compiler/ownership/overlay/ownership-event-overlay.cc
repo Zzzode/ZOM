@@ -1329,6 +1329,8 @@ bool rvalueHasRawPointerDereference(const mir::MirRvalue& rvalue,
       return operandHasRawPointerDereference(rvalue.errorUnionValue().payload, semanticTypes);
     case mir::MirRvalueKind::ExtractField:
       return operandHasRawPointerDereference(rvalue.extractFieldValue().source, semanticTypes);
+    case mir::MirRvalueKind::Discriminant:
+      return placeHasRawPointerDereference(rvalue.discriminantValue().source, semanticTypes);
     case mir::MirRvalueKind::FunctionAddress:
       return false;
   }
@@ -1554,16 +1556,25 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
         };
         switch (statement.kind()) {
           case mir::MirStatementKind::Assign: {
-            zc::Vector<EventRole> operandRoles;
             const auto& rvalue = statement.assignmentValue().value;
             const bool typeChangingCast = isTypeChangingMove(statement.assignmentValue());
-            if (rvalue.kind() == mir::MirRvalueKind::Use) {
-              const auto& operand = rvalue.useValue().operand;
+            uint32_t nextOrdinal = 0;
+            const auto emitOperand = [&](const mir::MirOperand& operand) {
+              zc::Vector<EventRole> operandRoles;
               switch (operand.kind()) {
-                case mir::MirOperandKind::Copy:
+                case mir::MirOperandKind::Copy: {
                   operandRoles.add(EventRole::OperandRead);
                   operandRoles.add(EventRole::OperandCopy);
+                  const MirEventKey event{
+                      MirLocation{function.owner,
+                                  MirPoint::beforeStatement(block.id, statementOrdinal)},
+                      nextOrdinal};
+                  if (!appendMarkerUse(markerUses, proofs, input, event, copy,
+                                       operand.place().resultType())) {
+                    return false;
+                  }
                   break;
+                }
                 case mir::MirOperandKind::Move:
                   operandRoles.add(EventRole::OperandRead);
                   operandRoles.add(EventRole::OperandMove);
@@ -1573,29 +1584,36 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
                   operandRoles.add(EventRole::ConstantOperand);
                   break;
               }
+              emit(nextOrdinal++, EventStage::Source, zc::mv(operandRoles));
+              return true;
+            };
+            if (rvalue.kind() == mir::MirRvalueKind::Use) {
+              if (!emitOperand(rvalue.useValue().operand)) return zc::none;
+            } else if (rvalue.kind() == mir::MirRvalueKind::Arithmetic) {
+              const auto& binary = rvalue.arithmeticValue();
+              if (!emitOperand(binary.left) || !emitOperand(binary.right)) return zc::none;
+            } else if (rvalue.kind() == mir::MirRvalueKind::Comparison) {
+              const auto& binary = rvalue.comparisonValue();
+              if (!emitOperand(binary.left) || !emitOperand(binary.right)) return zc::none;
+            } else if (rvalue.kind() == mir::MirRvalueKind::ExtractField) {
+              if (!emitOperand(rvalue.extractFieldValue().source)) return zc::none;
+            } else if (rvalue.kind() == mir::MirRvalueKind::Discriminant) {
+              zc::Vector<EventRole> operandRoles;
+              operandRoles.add(EventRole::OperandRead);
+              emit(nextOrdinal++, EventStage::Source, zc::mv(operandRoles));
             } else {
+              zc::Vector<EventRole> operandRoles;
               operandRoles.add(EventRole::ConstantOperand);
-            }
-            emit(0, EventStage::Source, zc::mv(operandRoles));
-            if (rvalue.kind() == mir::MirRvalueKind::Use &&
-                rvalue.useValue().operand.kind() == mir::MirOperandKind::Copy) {
-              const auto& operand = rvalue.useValue().operand;
-              const MirEventKey event{MirLocation{function.owner, MirPoint::beforeStatement(
-                                                                      block.id, statementOrdinal)},
-                                      0};
-              if (!appendMarkerUse(markerUses, proofs, input, event, copy,
-                                   operand.place().resultType())) {
-                return zc::none;
-              }
+              emit(nextOrdinal++, EventStage::Source, zc::mv(operandRoles));
             }
             zc::Vector<EventRole> effectRoles;
             effectRoles.add(EventRole::Operation);
-            emit(1, EventStage::Effect, zc::mv(effectRoles));
+            emit(nextOrdinal++, EventStage::Effect, zc::mv(effectRoles));
             zc::Vector<EventRole> commitRoles;
             commitRoles.add(EventRole::DestinationWrite);
             if (typeChangingCast) { commitRoles.add(EventRole::CastCarrierTransfer); }
             if (isClosureConstruction(statement)) { commitRoles.add(EventRole::Capture); }
-            emit(2, EventStage::Commit, zc::mv(commitRoles));
+            emit(nextOrdinal, EventStage::Commit, zc::mv(commitRoles));
             if (typeChangingCast) {
               auto plan = buildCastResourcePlan(function, block, statementOrdinal,
                                                 statement.assignmentValue());
@@ -1605,7 +1623,7 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
             }
             const MirEventKey initialization{
                 MirLocation{function.owner, MirPoint::beforeStatement(block.id, statementOrdinal)},
-                2};
+                nextOrdinal};
             if (rvalue.kind() == mir::MirRvalueKind::Use ||
                 rvalue.kind() == mir::MirRvalueKind::NominalAggregate ||
                 rvalue.kind() == mir::MirRvalueKind::Comparison ||

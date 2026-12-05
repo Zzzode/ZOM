@@ -23,11 +23,6 @@ namespace detail {
 /// terminator set exactly once per block. MIR stays place-based (no block
 /// parameters, no PHIs); values flow through slot locals.
 ///
-/// This first slice wires only the pools the scalar/parameter return arms need:
-/// one root source scope, parameter locals, one entry block, and a Return
-/// terminator. The generic local/block allocators are already in place so later
-/// families (function result, temporaries, multi-block control flow) add arms
-/// without changing the allocation model.
 class MirFnCtx final {
 public:
   MirFnCtx() = default;
@@ -43,17 +38,17 @@ public:
   MirLocalId declareLocal(MirLocalKind kind, identity::SemanticTypeId type, MirSourceScopeId scope,
                           ir::CompactSpan sourceSpan);
 
-  /// \brief Opens the next dense append-only basic block on the given scope.
-  MirBlockId beginBlock(MirSourceScopeId scope);
+  /// \brief Reserves a stable target before its body is emitted.
+  MirBlockId reserveBlock(MirSourceScopeId scope);
 
-  /// \brief Returns the block id that beginBlock() will return after
-  /// `offset` more beginBlock() calls, without allocating anything.
-  /// Used to set terminator targets that point forward to blocks not yet
-  /// opened, replacing hardcoded blockId(N) literals.
-  MirBlockId peekBlockIdAt(uint32_t offset) const;
+  /// \brief Selects a reserved block for statement and terminator emission.
+  void selectBlock(MirBlockId block);
 
   /// \brief Appends one statement to the current open, unterminated block.
   void appendStatement(MirStatement statement);
+
+  /// \brief Reserves activation storage used across repeated evaluations.
+  void reserveActivationStorage(MirLocalId local, ir::CompactSpan span);
 
   /// \brief Sets the current block terminator exactly once and closes the block.
   void terminateBlock(MirTerminator terminator);
@@ -64,8 +59,8 @@ public:
   /// \brief Pops the innermost loop context.
   void popLoopContext() noexcept;
 
-  /// \brief Resolves the target loop for a break/continue statement.
-  zc::Maybe<const LoopContext&> resolveLoopTarget(zc::Maybe<ast::IdentId> label) const noexcept;
+  /// \brief Returns the innermost or immediately enclosing loop.
+  const LoopContext& loopTarget(bool enclosing) const;
 
   /// \brief Assembles the finalized MirFunction, consuming every allocation.
   MirFunction finish(identity::DefId owner, MirFunctionKind kind,
@@ -73,19 +68,23 @@ public:
                      identity::SemanticTypeId resultType, ir::CompactSpan sourceSpan);
 
 private:
+  template <typename Visitor>
+  static void visitTargets(MirTerminator& terminator, Visitor&& visit);
+
   struct PendingBlock final {
-    MirBlockId id;
     MirSourceScopeId sourceScope;
     zc::Vector<MirStatement> statements;
     zc::Maybe<MirTerminator> terminator;
   };
 
   uint32_t nextLocal = 1;
-  uint32_t nextBlock = 1;
   uint32_t nextScope = 1;
   zc::Vector<MirSourceScope> scopes;
   zc::Vector<MirLocalDeclaration> locals;
   zc::Vector<PendingBlock> blocks;
+  zc::Vector<MirBlockId> emissionOrder;
+  zc::Vector<MirStatement> activationStorage;
+  MirBlockId currentBlock;
   LoopContextStack loopContexts;
 };
 

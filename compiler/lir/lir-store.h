@@ -147,12 +147,6 @@ public:
   ZC_NODISCARD bool contains(ValueType type) const noexcept;
 
 private:
-  friend class Module;
-
-  // Import in ordinal order, so children are remapped before parents.
-  zc::Vector<ValueType> import(AggregateTypeTable&& other);
-  ValueType remap(ValueType type, zc::ArrayPtr<const ValueType> mapping) const noexcept;
-
   // The slices borrowed by the hash map point into independently owned arrays.
   // Relocating the vector therefore preserves their addresses.
   zc::Own<ValueType::TableIdentity> identity;

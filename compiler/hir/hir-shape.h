@@ -29,18 +29,9 @@ enum class SequentialInitializerKind : uint8_t {
   Ternary,
   EnumVariant,
   EnumVariantConstruction,
-  FoldedStringLength,
-  FoldedStringConcat,
-  /// A `let x = <op> <int-literal>;` for an integer unary operator. The body
-  /// checker folds the operation to an integer literal fact, so the binding
-  /// lowers to a scalar literal. The reference-operand spelling keeps
-  /// `PrimitiveUnary`.
-  FoldedLiteralUnary,
-  /// An unannotated `let x = <int-literal> <op> <int-literal>;`. The body
-  /// checker folds the operation to an integer literal fact, so the binding
-  /// lowers to a scalar literal. The annotated spelling keeps
-  /// `PrimitiveBinary` because its annotation anchors the operand type.
-  FoldedLiteralArithmetic,
+  StaticStringLength,
+  LiteralStringConcat,
+  LiteralBooleanNot,
   DirectCall
 };
 
@@ -119,6 +110,8 @@ struct SequentialLocalBinding final {
   // dropped during normalization, but the checker still produces node-type and
   // literal facts for it, which the count equations must credit.
   bool matchHasDefaultArm = false;
+  ast::NodeId lengthSourcePattern{};
+  ast::NodeId lengthSourceInitializer{};
 };
 
 // One plain scalar assignment that follows the leading bindings of a
@@ -149,13 +142,10 @@ struct SequentialLocalShape final {
   // The zero-based index of the returned local, or none when the return names a
   // parameter.
   zc::Maybe<size_t> returnsLocal;
-  // True when the statement list was expanded from one or more
-  // statement-position scopes (`scope { ... };`). Such a body is consumable
-  // only by the sequential rail: every other classifier reads the raw statement
-  // list, where the scope statement stands in for the statements it
-  // contributes. The expansion also lifts the single-write bound, because each
-  // scope contributes its own effects.
-  bool statementScopeExpanded = false;
+  // Statement-position scope anchors in source preorder. Binding facts use
+  // one sequence for owner-local lookup, and the HIR materializer uses these
+  // anchors to retain the nested statement lists.
+  zc::Vector<ast::NodeId> statementScopes;
   // True when the return value is a scalar literal independent of every
   // leading binding (`let b = 7; return 2;`). The leading bindings stay in
   // the lowered body even when the return itself reads none of them.
@@ -461,44 +451,14 @@ struct FunctionReturnShape final {
   ast::NodeId rawDereferenceWriteAssignment;
   ast::NodeId rawDereferenceWriteValue;
   ast::NodeId rawDereferenceWriteUnsafeBlock;
-  // When the body is a single `return "a" + "b"` of two string literals, the
-  // body checker folds the concatenation to a string constant at compile time.
-  // `shape.value` is the BinaryExpr node; the builder looks up its checked
-  // literal fact and lowers the return to a scalar literal, reusing the
-  // string-literal-return path.
-  bool returnsFoldedStringConcat = false;
-  // A `return <int-literal> <op> <int-literal>` whose value the body checker
-  // folded to an integer literal fact for the binary node.
-  bool returnsFoldedLiteralArithmetic = false;
-  // A single `return <op> <int-literal>;` for an integer unary operator
-  // (`-1`, `+42`, `~5`). The body checker folds the operation to an integer
-  // literal fact for the unary node, so the builder lowers the return to that
-  // scalar constant. The reference-operand spelling keeps `returnsUnary`.
-  bool returnsFoldedLiteralUnary = false;
-  // When the body is a single `return <float-literal> as <integer-primitive>;`,
-  // the body checker folds the cast to an integer constant at compile time.
-  // `shape.value` is the CastExpression node; the builder looks up its checked
-  // literal fact and lowers the return to a scalar literal, reusing the
-  // literal-return path.
-  bool returnsFoldedFloatCast = false;
-  // Two-statement array-index fold shape: a leading array-literal-initialized
-  // local (`let a: [T; N] = [e0, ..];`) followed by `return a[k];` where `k`
-  // is a constant integer index. The body checker folds the index read to the
-  // selected element at compile time, so the builder looks up the checked
-  // literal fact on the IndexExpression node and lowers the return to a scalar
-  // literal, reusing the literal-return path. `shape.value` is the
-  // IndexExpression node; `localReference` is the base IdentExpr.
-  bool returnsArrayIndexFold = false;
-  // Two-statement length fold shape: a leading array-literal- or
-  // string-literal-initialized local (`let a: [T; N] = [e0, ..];` /
-  // `let s = "text";`) followed by `return a.length;` / `return s.length;`.
-  // The body checker folds the length read to the array's fixed element count
-  // or the string's UTF-8 byte length at compile time, so the builder looks up
-  // the checked literal fact on the MemberExpression node and lowers the
-  // return to a scalar literal, reusing the literal-return path.
-  // `shape.value` is the MemberExpression node; `localReference` is the base
-  // IdentExpr.
-  bool returnsLengthFold = false;
+  // Concatenates two verified string literals into one canonical literal.
+  bool returnsLiteralStringConcat = false;
+  // Converts a verified float literal to its checked fixed-width integer type.
+  bool returnsLiteralFloatCast = false;
+  // A checked read from a literal-initialized fixed array local.
+  bool returnsArrayElement = false;
+  // Reads a fixed-array length or the length of an immutable string literal.
+  bool returnsStaticLength = false;
   // Single-statement shared-receiver method shape:
   // `return this.<field> OP <scalar literal>;` (or the mirrored operand order)
   // reading the field through the implicit receiver with one field projection.

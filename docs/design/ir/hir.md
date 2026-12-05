@@ -7,20 +7,17 @@ Updated: 2026-12-05
 | Field | Value |
 |---|---|
 | Authority | Non-normative compiler implementation guide |
-| Coverage | Partial production HIR; the admitted constructor families lower through a recursive destination-driven builder, other shapes through the legacy materializer |
-| Governing decisions | [RFC 0010](../../rfc/0010-intermediate-representation-pipeline.md), [RFC 0048](../../rfc/0048-recursive-ir-construction-and-structural-verification.md) (ACCEPTED, Phase 2 in progress), [RFC 0013](../../rfc/0013-ownership-analysis-integration-boundary.md) |
+| Coverage | Partial production HIR with explicit expression and statement edges |
+| Governing decisions | [RFC 0010](../../rfc/0010-intermediate-representation-pipeline.md), [RFC 0048](../../rfc/0048-recursive-ir-construction-and-structural-verification.md) (ACCEPTED), [RFC 0013](../../rfc/0013-ownership-analysis-integration-boundary.md) |
 | Production implementation | [`compiler/hir`](../../../compiler/hir/) |
 | Session integration | [`compiler-session.cc`](../../../compiler/driver/session/compiler-session.cc) |
-| Native verification | [`hir-module-test.cc`](../../../tests/unittests/compiler/hir/hir-module-test.cc), [`compiler-session-package-test.cc`](../../../tests/unittests/compiler/driver/compiler-session-package-test.cc) |
+| Native verification | [`hir-module-test.cc`](../../../tests/unittests/compiler/hir/hir-module-test.cc), [`compiler-session-package-test.cc`](../../../tests/unittests/compiler/driver/session/compiler-session-package-test.cc) |
 
-Semantic HIR is a live, immutable, session-published capability. Its
-construction is mid-migration under RFC 0048: the admitted constructor
-families (literal/reference, binary, aggregate field projection, and mutable
-local writes) are produced by the recursive `HirFnCtx` destination-driven
-builder, and the remaining shapes still use the legacy pending-record
-materializer. Both paths create the same records and emit byte-identical HIR
-and downstream MIR. This note describes the live profile; the construct-level
-list is [lowerable-constructs.md](lowerable-constructs.md).
+Semantic HIR is a live, immutable, session-published capability. The
+builder turns checked facts into typed records. It uses
+`HirFnCtx` for per-function construction and explicit node edges for
+downstream walks. The construct inventory is
+[lowerable-constructs.md](lowerable-constructs.md).
 
 ## Role In The Pipeline
 
@@ -57,8 +54,8 @@ to any HIR construct.
 | Leaves and references | `HirScalarLiteralExpression`, `HirParameterReferenceExpression`, `HirLocalReferenceExpression` |
 | Aggregates and places | `HirNominalAggregateElement`, `HirNominalAggregateExpression`, `HirLocalFieldProjectionExpression`, `HirLocalBorrowExpression`, `HirParameterReborrowExpression` |
 | Operations | `HirPrimitiveBinaryExpression`, `HirDirectCallExpression`, `HirIndirectCallExpression`, `HirReceiverCallExpression`, `HirTaskSpawnExpression`, `HirTaskJoinExpression` |
-| Statements | `HirLocalWriteStatement`, `HirReturnStatement`, `HirBlockStatement`, `HirLoopStatement` |
-| Control | `HirConditionalExpression`, `HirUnsafeBlockExpression` |
+| Statements | `HirLocalWriteStatement`, `HirReturnStatement`, `HirBlockStatement`, `HirLoopStatement`, `HirScopeStatement` |
+| Control | `HirConditionalExpression`, `HirUnsafeBlockExpression`, `HirScopeExpression` |
 
 Expression records carry `HirValueCategory` (`Value` or `Place`); both are
 emitted on live paths (place-returning references and projections emit
@@ -70,24 +67,26 @@ validation and are released when the candidate is published.
 
 ## Production Profile
 
-The recursive builder arms landed under RFC 0048 produce, byte-identically to
-the legacy path:
+HIR covers admitted scalar operations, local bindings and writes, aggregate
+construction and projection, callable values, calls, reducible loops, and
+borrow and unsafe operations. Declaration-level collection, callable body
+collection, closure collection, loop facts, and specialized callable
+collection occupy separate translation units in the HIR target.
 
-1. **Family 1, literal/reference:** bare `return <literal>` /
-   `return <parameter>` and a single initialized local returned by name;
-2. **Family 2, binary:** return-position primitive comparison/arithmetic with
-   literal or parameter operands, sequential N-local initializers, and
-   one-level nested binary initializers (`a + b * c`) through synthesized
-   temporary locals;
-3. **Family 3, aggregate:** `let cell = T { field: <literal>, .. }; return
-   cell.field` field projection returns;
-4. **Family 4, local write:** `mut x` initializers followed by repeated writes
-   whose RHS is a scalar literal, parameter reference, or primitive binary.
+The Checker records expression types and reports source errors separately
+from unsupported constructs and invalid compiler facts. The constant
+evaluator publishes verified explicit scalar constants. HIR materializes
+closed string literal concatenation and literal numeric conversion from
+their checked operands. A fixed array length comes from its semantic type.
+An indexed element read remains a place operation through MIR construction.
 
-Specialized lowering covers the admitted direct and receiver calls,
-conditionals, reducible loops, borrows, reborrows, and unsafe blocks. The
-freestanding task slice uses dedicated spawn and join records. Value and
-statement `scope` lower into the existing expression and statement records.
+A `HirScopeExpression` owns an ordered statement list and a value edge.
+`HirScopeStatement` owns its effects and source range. The node graph
+preserves nested lexical scopes and the verifier checks every child edge.
+A for loop has a separate update edge after its body. MIR uses that edge
+as the continue target. Explicit `HirTaskSpawnExpression` and
+`HirTaskJoinExpression` carry the admitted task entry, argument, and handle
+dependencies.
 
 ## Verified Guarantees
 
@@ -142,10 +141,9 @@ dumps for the accepted sources.
 
 ## Known Gaps
 
-- RFC 0048 Phase 2 is incomplete: direct/receiver calls, control flow,
-  unsafe/borrow, field-write/loop-body composites, and the empty family
-  (casts, compound assignment, captures) still use the legacy path.
-- Generic function bodies, effects, closures with captures, constructors,
-  destructors, and extern bodies are not lowered.
+- Source admission remains bounded for general control flow, closure captures,
+  casts, effects, and extern bodies. Some producers collect specialized
+  checked facts for admitted cases.
+
 - HIR has no complete canonical codec or reversible text format.
 - Imported-interface lineage lacks a dedicated positive multi-module HIR test.

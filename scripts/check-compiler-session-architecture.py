@@ -677,6 +677,12 @@ def check_cli_root(
         if marker not in source:
             errors.append(f"{CLI_SOURCE}: missing process-root session marker: {marker}")
 
+    native_entries = re.findall(r"\bMirToLirLowering::(lower\w+)\s*\(", source)
+    if native_entries != ["lowerModule"]:
+        errors.append(f"{CLI_SOURCE}: native emission must invoke lowerModule exactly once")
+    if re.search(r"\blir::(?:BasicBlock|Function|Module)\s*(?:[({]|\w+\s*[({])", source):
+        errors.append(f"{CLI_SOURCE}: native emission must not construct LIR records")
+
     factory_position = source.find("identity::SemanticContextFactory contextFactory;")
     session_position = source.find("zc::Own<driver::CompilerSession> session;")
     if factory_position < 0 or session_position < 0 or factory_position > session_position:
@@ -875,6 +881,23 @@ def run_self_test() -> int:
         return 1
 
     failures: list[str] = []
+    failures += expect_rejection(
+        baseline, baseline_stripped_sources,
+        "native lowering fallback",
+        lambda files: files.__setitem__(
+            CLI_SOURCE,
+            files[CLI_SOURCE] + "\nvoid escape() { lir::MirToLirLowering::lowerOther(); }\n",
+        ),
+        "native emission must invoke lowerModule exactly once",
+    )
+    failures += expect_rejection(
+        baseline, baseline_stripped_sources,
+        "CLI-owned LIR records",
+        lambda files: files.__setitem__(
+            CLI_SOURCE, files[CLI_SOURCE] + "\nvoid escape() { lir::BasicBlock block{}; }\n"
+        ),
+        "native emission must not construct LIR records",
+    )
     failures += expect_rejection(
         baseline, baseline_stripped_sources,
         "old driver",

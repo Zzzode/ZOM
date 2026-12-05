@@ -119,13 +119,11 @@ void lowerScalarReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& 
 }
 
 void lowerLocalReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
-  const bool isIndexFold = function.shape.is<ArrayIndexFoldReturn>();
-  const bool isLengthFold = function.shape.is<LengthFoldReturn>();
+  const bool isLengthFold = function.shape.is<StaticLengthReturn>();
   const HirNodeId functionId = ctx.allocNode(function.sourceNode);
   const HirNodeId bodyId = ctx.allocNode(function.bodyNode);
   const HirNodeId localId = ctx.allocNode(ast::NodeId());
-  const HirNodeId initializerId =
-      isIndexFold || isLengthFold ? HirNodeId() : ctx.allocNode(ast::NodeId());
+  const HirNodeId initializerId = isLengthFold ? HirNodeId() : ctx.allocNode(ast::NodeId());
   const HirNodeId returnId = ctx.allocNode(function.returnNode);
   const HirNodeId valueId = ctx.allocNode(function.returnValueNode);
 
@@ -135,23 +133,13 @@ void lowerLocalReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& c
   statements.add(returnId);
   ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
 
-  if (isIndexFold || isLengthFold) {
-    // The folded array has no runtime initializer. Retain the local so MIR can
-    // declare its storage, and emit the scalar result as the return value.
-    const HirLocalBinding& foldLocal = isIndexFold
-                                           ? function.shape.get<ArrayIndexFoldReturn>().local
-                                           : function.shape.get<LengthFoldReturn>().local;
+  if (isLengthFold) {
+    const auto& foldLocal = function.shape.get<StaticLengthReturn>().local;
     ctx.add(HirLocalBinding{localId, hirLocalId(1), foldLocal.type, zc::none, foldLocal.sourceSpan,
                             ZC_ASSERT_NONNULL(foldLocal.initializerSpan)});
-    if (isIndexFold) {
-      ctx.add(HirScalarLiteralExpression{valueId, function.resultType,
-                                         zc::mv(function.shape.get<ArrayIndexFoldReturn>().literal),
-                                         HirValueCategory::Value, function.valueSpan});
-    } else {
-      ctx.add(HirScalarLiteralExpression{valueId, function.resultType,
-                                         zc::mv(function.shape.get<LengthFoldReturn>().literal),
-                                         HirValueCategory::Value, function.valueSpan});
-    }
+    ctx.add(HirScalarLiteralExpression{valueId, function.resultType,
+                                       zc::mv(function.shape.get<StaticLengthReturn>().literal),
+                                       HirValueCategory::Value, function.valueSpan});
   } else {
     const auto& shape = function.shape.get<LocalReturn>();
     const identity::SemanticTypeId localType = shape.local.type;
@@ -316,7 +304,7 @@ void lowerSequentialLocalReturnFunction(PendingFunctionDeclaration&& function, H
       returnRightOperandId = ctx.allocNode(right.sourceNode);
     }
     // A nested operand's two inner leaf nodes come after both operand ids, in
-    // one shared window — the same order the binding rail allocates.
+    // one shared window in the same order as the binding operands.
     ZC_IF_SOME(left, binary.leftOperand) {
       if (left.kind == SequentialBinaryOperandKind::NestedBinary) {
         returnNestedLeafLeftId = ctx.allocNode(ZC_ASSERT_NONNULL(left.nestedLeft).sourceNode);
@@ -342,8 +330,7 @@ void lowerSequentialLocalReturnFunction(PendingFunctionDeclaration&& function, H
                                  zc::mv(function.parameters), zc::none, function.visibility.clone(),
                                  function.linkage, function.declarationSpan, bodyId,
                                  zc::mv(unsafeBlockId)});
-  zc::Vector<HirNodeId> statements;
-  for (size_t index = 0; index < bindingCount; ++index) {
+  const auto appendBindingStatements = [&](size_t index, zc::Vector<HirNodeId>& statements) {
     // Prefix writes precede the binding (write first, then read the new value);
     // postfix writes follow it (read the old value first, then write).
     if (sequential.bindings[index].kind == SequentialInitializerKind::Increment) {
@@ -352,6 +339,48 @@ void lowerSequentialLocalReturnFunction(PendingFunctionDeclaration&& function, H
     statements.add(localNodeIds[index]);
     if (sequential.bindings[index].kind == SequentialInitializerKind::PostfixIncrement) {
       ZC_IF_SOME(writeId, incrementWriteIds[index]) { statements.add(writeId); }
+    }
+  };
+  zc::Vector<HirNodeId> statements;
+  auto& scopedBody = sequential.scopedBody;
+  zc::Vector<HirNodeId> scopeNodes;
+  zc::Vector<zc::Maybe<size_t>> initializerScopes;
+  if (scopedBody.scopes.empty()) {
+    for (size_t index = 0; index < bindingCount; ++index) {
+      appendBindingStatements(index, statements);
+    }
+    for (const auto id : trailingWriteIds) statements.add(id);
+  } else {
+    initializerScopes.resize(bindingCount);
+    for (const auto& scope : scopedBody.scopes) scopeNodes.add(ctx.allocNode(scope.node));
+    const auto appendStatements = [&](zc::ArrayPtr<const PendingScopedStatement> entries,
+                                      zc::Vector<HirNodeId>& destination) {
+      for (const auto entry : entries) {
+        switch (entry.kind) {
+          case SequentialStatementKind::Binding:
+            appendBindingStatements(entry.index, destination);
+            break;
+          case SequentialStatementKind::Write:
+            destination.add(trailingWriteIds[entry.index]);
+            break;
+          case SequentialStatementKind::Scope:
+            destination.add(scopeNodes[entry.index]);
+            break;
+        }
+      }
+    };
+    appendStatements(scopedBody.statements.asPtr(), statements);
+    for (size_t index = 0; index < scopedBody.scopes.size(); ++index) {
+      const auto& scope = scopedBody.scopes[index];
+      zc::Vector<HirNodeId> nested;
+      appendStatements(scope.statements.asPtr(), nested);
+      ZC_IF_SOME(binding, scope.resultBinding) {
+        initializerScopes[binding] = index;
+        ctx.add(HirScopeExpression{scopeNodes[index], zc::mv(nested), initializerNodeIds[binding],
+                                   sequential.bindings[binding].type, scope.sourceSpan});
+      } else {
+        ctx.add(HirScopeStatement{scopeNodes[index], zc::mv(nested), scope.sourceSpan});
+      }
     }
   }
   for (size_t index = 0; index < sequential.localWrites.size(); ++index) {
@@ -389,7 +418,6 @@ void lowerSequentialLocalReturnFunction(PendingFunctionDeclaration&& function, H
     ctx.add(HirLocalWriteStatement{trailingWriteIds[index], target, zc::none, writeType,
                                    trailingWriteValueIds[index], HirLocalWriteKind::Overwrite,
                                    targetBinding.patternSpan, targetBinding.initializerSpan});
-    statements.add(trailingWriteIds[index]);
   }
   statements.add(returnId);
   ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
@@ -464,10 +492,9 @@ void lowerSequentialLocalReturnFunction(PendingFunctionDeclaration&& function, H
     switch (binding.kind) {
       case SequentialInitializerKind::Literal:
       case SequentialInitializerKind::EnumVariant:
-      case SequentialInitializerKind::FoldedStringLength:
-      case SequentialInitializerKind::FoldedStringConcat:
-      case SequentialInitializerKind::FoldedLiteralArithmetic:
-      case SequentialInitializerKind::FoldedLiteralUnary:
+      case SequentialInitializerKind::StaticStringLength:
+      case SequentialInitializerKind::LiteralStringConcat:
+      case SequentialInitializerKind::LiteralBooleanNot:
         ZC_IF_SOME(literal, binding.literal) {
           ctx.add(HirScalarLiteralExpression{initializerNodeId, binding.type, literal.clone(),
                                              HirValueCategory::Value, binding.initializerSpan});
@@ -658,8 +685,13 @@ void lowerSequentialLocalReturnFunction(PendingFunctionDeclaration&& function, H
         }
         break;
     }
+    const auto scope = initializerScopes.empty() ? zc::none : initializerScopes[index];
+    const auto scopeInitializer =
+        scope != zc::none ? scopeNodes[ZC_ASSERT_NONNULL(scope)] : initializerNodeId;
+    const auto span = scope != zc::none ? scopedBody.scopes[ZC_ASSERT_NONNULL(scope)].sourceSpan
+                                        : binding.initializerSpan;
     ctx.add(HirLocalBinding{localNodeId, hirLocalId(static_cast<uint32_t>(index + 1)), binding.type,
-                            initializerNodeId, binding.patternSpan, binding.initializerSpan});
+                            scopeInitializer, binding.patternSpan, span});
   }
 
   if (sequential.returnBinary != zc::none) {

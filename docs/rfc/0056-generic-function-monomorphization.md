@@ -143,7 +143,7 @@ bounds; this RFC adds that normative text.
 - Trait-object (`dyn`) calls, associated types inside instances, and closures
   or function values capturing generic parameters.
 - Any ABI classification work: instance parameters and results are restricted
-  to the carriers the existing scalar LIR ladder admits (i32 and bool first).
+  to the admitted scalar carriers (i32 and bool first).
 - GC-shape sharing, polymorphization, and cross-revision instance reuse.
 
 ## Prior Art
@@ -203,6 +203,16 @@ ZOM4104 diagnostic.
 
 ## Reference-Level Design
 
+### Native module consumption
+
+The session publishes verified concrete bodies and canonical instance frames.
+The native driver provides these to `MirToLirLowering::lowerModule` along
+with the source bodies. The module symbol table resolves each
+`MirCallableIdentity::Instance` by its full identity and emits each
+concrete instance once. A concrete body uses the same block and operation
+lowering as any source body. Source admission retains its own constraints on
+generic calls, substitutions, and carriers.
+
 ### Stage ordering
 
 ```mermaid
@@ -253,7 +263,7 @@ artifacts stay byte-identical.
   translation-unit-local signature-stage `SourceTypeBuilder` (that component
   writes signature-stage channels and is not called directly from the body
   stage);
-- the **admitted carrier set** is the set the scalar LIR ladder lowers,
+- the **admitted carrier set** is the set supported by instance admission,
   initially exactly `{i32, bool}`.
 
 A type argument that resolves through the name set but is outside the
@@ -298,9 +308,8 @@ type must be a member of the admitted carrier set (`{i32, bool}` initially),
 for BOTH the inferred and explicit forms. A resolved closed ground type
 outside that set — `i64`, `u8`, floats, raw pointers — keeps the ZOM4099
 drain even though it is closed and region-free: the checker must not publish
-an instance the LIR ladder cannot lower. The instance verifier independently
-re-checks the same membership (§4), so mono cannot publish a non-ladder
-instance if a later checker change widens inference.
+an instance outside the admitted carrier set. The instance verifier
+independently re-checks membership before publication (section 4).
 
 `InferenceContext` is used per call site: create, issue one variable per
 generic parameter, add ground equalities, solve, materialize, finish; the
@@ -647,7 +656,7 @@ LIR verifiers as source functions.
   is held behind immutable lease-checked verified wrappers. Instance edges
   are emitted at Built MIR construction from checked evidence; mono only
   appends instances.
-- **Emit instances from the CLI ladder.** Rejected: it would place semantic
+- **Select and emit instances in the CLI.** Rejected: it would place semantic
   decisions in the driver, duplicate substitution logic, and bypass session
   verification. The CLI consumes the verified instance set.
 - **Enable real `expand(InstanceId)` in the ownership resolvers.** Rejected:

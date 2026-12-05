@@ -126,69 +126,31 @@ ZC_TEST("MonoSession.publishesOneInstanceForAdmittedGenericIdentityCall") {
 
 namespace {
 
-struct ResolvedUnit {
-  const mir::MirFunction* caller;
-  const mir::MirFunction* body;
-  ir::InstanceId instance;
-  zc::ArrayPtr<const uint8_t> frame;
-};
-
-// Finds every source caller whose entry Call edge names an Instance identity
-// and resolves each edge to its verified instance body and identity frame.
-zc::Maybe<zc::Vector<ResolvedUnit>> resolveInstanceCallUnits(
-    const mir::MirPipelineFixture& fixture) {
+lir::Module lowerConcreteModule(const mir::MirPipelineFixture& fixture) {
   const auto& session = fixture.sessionRef();
-  zc::Vector<ResolvedUnit> resolved;
-  for (const auto& function : fixture.builtMir().functions()) {
-    if (function.blocks.size() == 0 ||
-        function.blocks[0].terminator.kind() != mir::MirTerminatorKind::Call) {
-      continue;
+  const auto types = session.getSemanticTypeStore();
+  ZC_REQUIRE(types != zc::none);
+  zc::Vector<lir::InstanceBody> instances;
+  for (const auto& set : session.getVerifiedMonoInstanceSets()) {
+    for (const auto& instance : set.instances()) {
+      instances.add(
+          lir::InstanceBody{instance.identity, instance.body, instance.identityFrame.asPtr()});
     }
-    const auto& edge = function.blocks[0].terminator.callValue();
-    if (edge.callee.kind() != mir::MirCallableIdentityKind::Instance) { continue; }
-    const auto instanceId = edge.callee.instanceValue();
-    const mir::MirFunction* body = nullptr;
-    zc::ArrayPtr<const uint8_t> frame;
-    for (const auto& monoSet : session.getVerifiedMonoInstanceSets()) {
-      for (const auto& instance : monoSet.instances()) {
-        if (instance.identity == instanceId) {
-          body = &instance.body;
-          frame = instance.identityFrame.asPtr();
-          break;
-        }
-      }
-      if (body != nullptr) { break; }
-    }
-    if (body == nullptr) { return zc::none; }
-    resolved.add(ResolvedUnit{&function, body, instanceId, frame});
   }
-  if (resolved.size() == 0) { return zc::none; }
-  return zc::mv(resolved);
+  auto result = lir::MirToLirLowering::lowerModule(
+      fixture.builtMir().functions(), ZC_ASSERT_NONNULL(types), zc::none, instances.asPtr(),
+      lir::LoweringMetadata{session.getVerifiedSignatureFacts(), zc::none, zc::none});
+  ZC_REQUIRE(result.is<lir::Module>());
+  auto module = zc::mv(result.get<lir::Module>());
+  ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
+  return module;
 }
 
 void expectInstanceCallLowersAndValidates(zc::StringPtr program) {
   mir::MirPipelineFixture fixture(program);
-  const auto& session = fixture.sessionRef();
-  const auto types = session.getSemanticTypeStore();
-  ZC_REQUIRE(types != zc::none);
-
-  auto resolved = resolveInstanceCallUnits(fixture);
-  ZC_REQUIRE(resolved != zc::none);
-  const auto& units = ZC_ASSERT_NONNULL(resolved);
-  ZC_EXPECT(units.size() == 1);
-  const auto& resolvedUnit = units[0];
-
-  zc::Vector<lir::MonoCallUnit> lirUnits;
-  lirUnits.add(lir::MonoCallUnit{resolvedUnit.caller, resolvedUnit.body,
-                                 mir::MirCallableIdentity::instance(resolvedUnit.instance),
-                                 resolvedUnit.frame});
-  auto module =
-      lir::MirToLirLowering::lowerMonomorphicCallModule(lirUnits.asPtr(), ZC_ASSERT_NONNULL(types));
-  ZC_REQUIRE(module != zc::none);
-  const auto lirModule = zc::mv(ZC_ASSERT_NONNULL(module));
-  ZC_EXPECT(lirModule.functions().size() == 2);
-  ZC_EXPECT(lirModule.functions()[1].symbolName().startsWith("zom.mono."));
-  ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
+  auto module = lowerConcreteModule(fixture);
+  ZC_REQUIRE(module.functions().size() == 2);
+  ZC_EXPECT(module.functions()[1].symbolName().startsWith("zom.mono."));
 }
 
 }  // namespace
@@ -211,38 +173,16 @@ ZC_TEST("MonoSession.genericArithmeticInstanceLowersAndValidatesUnderInstanceIde
 
 namespace {
 
-// Lowers a multi-caller program through the joined N-unit slice and validates
-// its presented [callers..., distinct instances...] module. Returns the lowered
-// module for per-test structural assertions.
+// Verify that every concrete caller and each distinct reachable instance is emitted.
 lir::Module expectJoinedPlanLowersAndValidates(zc::StringPtr program, size_t expectedCallerCount,
                                                size_t expectedMonoSetSize) {
   mir::MirPipelineFixture fixture(program);
-  const auto& session = fixture.sessionRef();
-  const auto types = session.getSemanticTypeStore();
-  ZC_REQUIRE(types != zc::none);
-
-  const auto monoSets = session.getVerifiedMonoInstanceSets();
+  const auto monoSets = fixture.sessionRef().getVerifiedMonoInstanceSets();
   ZC_REQUIRE(monoSets.size() == 1);
   ZC_EXPECT(monoSets[0].instances().size() == expectedMonoSetSize);
-
-  auto resolved = resolveInstanceCallUnits(fixture);
-  ZC_REQUIRE(resolved != zc::none);
-  const auto& units = ZC_ASSERT_NONNULL(resolved);
-  ZC_EXPECT(units.size() == expectedCallerCount);
-
-  zc::Vector<lir::MonoCallUnit> lirUnits;
-  for (size_t index = 0; index < units.size(); ++index) {
-    lirUnits.add(lir::MonoCallUnit{units[index].caller, units[index].body,
-                                   mir::MirCallableIdentity::instance(units[index].instance),
-                                   units[index].frame});
-  }
-  auto module =
-      lir::MirToLirLowering::lowerMonomorphicCallModule(lirUnits.asPtr(), ZC_ASSERT_NONNULL(types));
-  ZC_REQUIRE(module != zc::none);
-  auto lirModule = zc::mv(ZC_ASSERT_NONNULL(module));
-
-  ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
-  return zc::mv(lirModule);
+  auto module = lowerConcreteModule(fixture);
+  ZC_EXPECT(module.functions().size() == expectedCallerCount + expectedMonoSetSize);
+  return module;
 }
 
 }  // namespace
@@ -254,7 +194,7 @@ ZC_TEST("MonoSession.twoDistinctInstancesJoinOneModuleWithPositionalEdges") {
   // [entry caller, other caller, i32 instance, i64 instance].
   ZC_EXPECT(module.functions().size() == 4);
   ZC_EXPECT(module.functions()[0].symbolName() == "zom.module_init");
-  ZC_EXPECT(module.functions()[1].symbolName() == "zom.standalone_1");
+  ZC_EXPECT(module.functions()[1].symbolName() == "zom.function.1");
   ZC_EXPECT(module.functions()[2].symbolName().startsWith("zom.mono."));
   ZC_EXPECT(module.functions()[3].symbolName().startsWith("zom.mono."));
   ZC_EXPECT(module.functions()[2].symbolName() != module.functions()[3].symbolName());
@@ -274,7 +214,7 @@ ZC_TEST("MonoSession.twoRootsShareOneEmittedInstanceBody") {
   // [entry caller, other caller, shared instance].
   ZC_EXPECT(module.functions().size() == 3);
   ZC_EXPECT(module.functions()[0].symbolName() == "zom.module_init");
-  ZC_EXPECT(module.functions()[1].symbolName() == "zom.standalone_1");
+  ZC_EXPECT(module.functions()[1].symbolName() == "zom.function.1");
   ZC_EXPECT(module.functions()[2].symbolName().startsWith("zom.mono."));
   const auto& firstBlocks = module.functions()[0].blocks();
   const auto& secondBlocks = module.functions()[1].blocks();

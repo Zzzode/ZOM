@@ -288,8 +288,8 @@ public:
     ZC_UNREACHABLE
   }
 
-  CheckedFactsCandidate projectionCandidate(identity::DefId interface,
-                                            identity::ImplId implementation) {
+  CheckedFactsCandidate witnessBackedCandidate(identity::DefId interface,
+                                               identity::ImplId implementation) {
     auto substitutionBrand = storeBrands.issue();
     auto witnessBrand = storeBrands.issue();
     ZC_REQUIRE(substitutionBrand != zc::none);
@@ -329,26 +329,6 @@ public:
         ZC_REQUIRE(witness != zc::none);
         ZC_IF_SOME(substitutionId, substitution) {
           ZC_IF_SOME(witnessId, witness) {
-            zc::Vector<identity::SemanticTypeId> interfaceArguments;
-            zc::Vector<ProjectionFactMap::Entry> projections;
-            projections.add(ProjectionFactMap::Entry{
-                ast::NodeId(33),
-                ProjectionFact{
-                    ast::NodeId(33),
-                    ProjectionKey{ownerType,
-                                  InterfaceInstantiation{interface, zc::mv(interfaceArguments)},
-                                  interface},
-                    ownerType, implementation, witnessId},
-                zc::heapArray<uint8_t>(1, uint8_t{0xa2})});
-            zc::Vector<identity::SemanticTypeId> obligationArguments;
-            zc::Vector<ObligationFactMap::Entry> obligations;
-            obligations.add(ObligationFactMap::Entry{
-                ast::NodeId(34),
-                ObligationFact{ast::NodeId(34), ownerType,
-                               InterfaceInstantiation{interface, zc::mv(obligationArguments)},
-                               ImplResolution(UniqueImplResolution{implementation, substitutionId,
-                                                                   witnessId})},
-                zc::heapArray<uint8_t>(1, uint8_t{0xa3})});
             zc::Vector<identity::SemanticTypeId> eraseArguments;
             zc::Vector<identity::DefId> upcastPath;
             upcastPath.add(interface);
@@ -413,8 +393,6 @@ public:
                 zc::heapArray<uint8_t>(1, uint8_t{0xa7})});
             auto result =
                 candidate(zc::mv(substitutionStore), zc::mv(witnessStore), emptyMap<NodeTypeMap>());
-            result.projections = ProjectionFactMap::fromEntries(zc::mv(projections));
-            result.obligations = ObligationFactMap::fromEntries(zc::mv(obligations));
             result.coercions = CoercionFactMap::fromEntries(zc::mv(coercions));
             result.casts = CastFactMap::fromEntries(zc::mv(casts));
             result.calls = CallFactMap::fromEntries(zc::mv(calls));
@@ -535,17 +513,6 @@ public:
             span.clone()},
         zc::heapArray<uint8_t>(1, uint8_t{0xb2})});
 
-    zc::Vector<CompoundAssignmentFactMap::Entry> compoundAssignments;
-    compoundAssignments.add(CompoundAssignmentFactMap::Entry{
-        ast::NodeId(17),
-        CompoundAssignmentFact{
-            ast::NodeId(17), ast::NodeId(3), CompoundAssignmentOperation::AddAssign,
-            CheckedCallEnvelope{SelectedCallable(DirectCallable{definitionId}), i32, zc::none,
-                                zc::none, zc::none, zc::Vector<CheckedArgumentFact>(), i32, i32,
-                                zc::none, zc::none, zc::none},
-            zc::none, span.clone()},
-        zc::heapArray<uint8_t>(1, uint8_t{0xd5})});
-
     zc::Vector<IndexFactMap::Entry> indexes;
     indexes.add(IndexFactMap::Entry{
         ast::NodeId(11),
@@ -606,29 +573,6 @@ public:
           zc::heapArray<uint8_t>(1, uint8_t{0xdd})});
     }
 
-    zc::Vector<ObservedOperationFactMap::Entry> observedOperations;
-    observedOperations.add(ObservedOperationFactMap::Entry{
-        ast::NodeId(7),
-        ObservedOperationFact{ast::NodeId(7), ObservedOperation::Raise, zc::none, span.clone()},
-        zc::heapArray<uint8_t>(1, uint8_t{0xa7})});
-    if (includeExtendedFacts) {
-      observedOperations.add(ObservedOperationFactMap::Entry{
-          ast::NodeId(26),
-          ObservedOperationFact{ast::NodeId(26), ObservedOperation::MutateReceiver, zc::none,
-                                span.clone()},
-          zc::heapArray<uint8_t>(1, uint8_t{0xde})});
-      observedOperations.add(ObservedOperationFactMap::Entry{
-          ast::NodeId(27),
-          ObservedOperationFact{ast::NodeId(27), ObservedOperation::UnsafeBoundary, zc::none,
-                                span.clone()},
-          zc::heapArray<uint8_t>(1, uint8_t{0xdf})});
-      observedOperations.add(ObservedOperationFactMap::Entry{
-          ast::NodeId(28),
-          ObservedOperationFact{ast::NodeId(28), ObservedOperation::Suspend, zc::none,
-                                span.clone()},
-          zc::heapArray<uint8_t>(1, uint8_t{0xe0})});
-    }
-
     zc::Vector<UnsafeOperationFactMap::Entry> unsafeOperations;
     unsafeOperations.add(UnsafeOperationFactMap::Entry{
         ast::NodeId(8), UnsafeScopeFact{ast::NodeId(8), UnsafeOperation::RawCast, zc::none, true},
@@ -660,16 +604,6 @@ public:
             ast::NodeId(18), i32, definitionId, Polarity::Positive,
             MarkerEvidence(signature::BuiltinMarkerEvidence{signature::PrimitiveKind::I32})},
         zc::heapArray<uint8_t>(1, uint8_t{0xd6})});
-
-    zc::Vector<ObligationFactMap::Entry> obligations;
-    zc::Vector<identity::SemanticTypeId> interfaceArguments;
-    interfaceArguments.add(i32);
-    obligations.add(ObligationFactMap::Entry{
-        ast::NodeId(19),
-        ObligationFact{ast::NodeId(19), i32,
-                       InterfaceInstantiation{definitionId, zc::mv(interfaceArguments)},
-                       ImplResolution(NoImplResolution{})},
-        zc::heapArray<uint8_t>(1, uint8_t{0xd7})});
 
     zc::Vector<ExhaustivenessFactMap::Entry> exhaustiveness;
     exhaustiveness.add(ExhaustivenessFactMap::Entry{
@@ -714,20 +648,14 @@ public:
         CoercionFactMap::fromEntries(zc::mv(coercions)),
         CastFactMap::fromEntries(zc::mv(casts)),
         CallFactMap::fromEntries(zc::mv(calls)),
-        includeExtendedFacts ? CompoundAssignmentFactMap::fromEntries(zc::mv(compoundAssignments))
-                             : emptyMap<CompoundAssignmentFactMap>(),
         MemberFactMap::fromEntries(zc::mv(members)),
         IndexFactMap::fromEntries(zc::mv(indexes)),
         PatternFactMap::fromEntries(zc::mv(patterns)),
-        ObservedOperationFactMap::fromEntries(zc::mv(observedOperations)),
         emptyMap<CaptureFactMap>(),
         includeExtendedFacts ? MarkerObligationFactMap::fromEntries(zc::mv(markerObligations))
                              : emptyMap<MarkerObligationFactMap>(),
         ExhaustivenessFactMap::fromEntries(zc::mv(exhaustiveness)),
         UnsafeOperationFactMap::fromEntries(zc::mv(unsafeOperations)),
-        emptyMap<ProjectionFactMap>(),
-        includeExtendedFacts ? ObligationFactMap::fromEntries(zc::mv(obligations))
-                             : emptyMap<ObligationFactMap>(),
         ErrorUnionShapeFactMap::fromEntries(zc::mv(errorUnionShapes)),
         ErrorOperatorFactMap::fromEntries(zc::mv(errorOperators)),
         emptyMap<TaskSpawnFactMap>(),
@@ -791,17 +719,13 @@ public:
                                  emptyMap<CoercionFactMap>(),
                                  emptyMap<CastFactMap>(),
                                  emptyMap<CallFactMap>(),
-                                 emptyMap<CompoundAssignmentFactMap>(),
                                  emptyMap<MemberFactMap>(),
                                  emptyMap<IndexFactMap>(),
                                  emptyMap<PatternFactMap>(),
-                                 emptyMap<ObservedOperationFactMap>(),
                                  emptyMap<CaptureFactMap>(),
                                  emptyMap<MarkerObligationFactMap>(),
                                  emptyMap<ExhaustivenessFactMap>(),
                                  emptyMap<UnsafeOperationFactMap>(),
-                                 emptyMap<ProjectionFactMap>(),
-                                 emptyMap<ObligationFactMap>(),
                                  emptyMap<ErrorUnionShapeFactMap>(),
                                  emptyMap<ErrorOperatorFactMap>(),
                                  TaskSpawnFactMap::fromEntries(zc::mv(spawns)),
@@ -871,17 +795,13 @@ private:
                                  emptyMap<CoercionFactMap>(),
                                  emptyMap<CastFactMap>(),
                                  emptyMap<CallFactMap>(),
-                                 emptyMap<CompoundAssignmentFactMap>(),
                                  emptyMap<MemberFactMap>(),
                                  emptyMap<IndexFactMap>(),
                                  emptyMap<PatternFactMap>(),
-                                 emptyMap<ObservedOperationFactMap>(),
                                  zc::mv(captures),
                                  emptyMap<MarkerObligationFactMap>(),
                                  emptyMap<ExhaustivenessFactMap>(),
                                  emptyMap<UnsafeOperationFactMap>(),
-                                 emptyMap<ProjectionFactMap>(),
-                                 emptyMap<ObligationFactMap>(),
                                  emptyMap<ErrorUnionShapeFactMap>(),
                                  emptyMap<ErrorOperatorFactMap>(),
                                  emptyMap<TaskSpawnFactMap>(),
@@ -1030,39 +950,31 @@ ZC_TEST("CheckedFactsRevision.ReproducesIndependentOracle") {
   SingleRecordGroup b8(0xb8);
   SingleRecordGroup b9(0xb9);
   SingleRecordGroup ba(0xba);
-  SingleRecordGroup bb(0xbb);
   SingleRecordGroup bc(0xbc);
   SingleRecordGroup bd(0xbd);
   SingleRecordGroup be(0xbe);
-  SingleRecordGroup bf(0xbf);
   SingleRecordGroup c0(0xc0);
   SingleRecordGroup c1(0xc1);
   SingleRecordGroup c2(0xc2);
   SingleRecordGroup c3(0xc3);
-  SingleRecordGroup c4(0xc4);
-  SingleRecordGroup c5(0xc5);
   SingleRecordGroup c6(0xc6);
   SingleRecordGroup c7(0xc7);
   SingleRecordGroup c8(0xc8);
   SingleRecordGroup c9(0xc9);
   const CheckedFactsCanonicalGroups groups{
       b0.records(), b1.records(), b2.records(), b3.records(), b4.records(), b5.records(),
-      b6.records(), b7.records(), b8.records(), b9.records(), ba.records(), bb.records(),
-      bc.records(), bd.records(), be.records(), bf.records(), c0.records(), c1.records(),
-      c2.records(), c3.records(), c4.records(), c5.records(), c6.records(), c7.records(),
-      c8.records(), c9.records()};
+      b6.records(), b7.records(), b8.records(), b9.records(), ba.records(), bc.records(),
+      bd.records(), be.records(), c0.records(), c1.records(), c2.records(), c3.records(),
+      c6.records(), c7.records(), c8.records(), c9.records()};
   const auto options = identity::SemanticCompilerOptionsKey::from(2026, true, false, true);
   auto revision = CheckedFactsRevision::computeFramed(
       repeatedDigest(0x00), module, repeatedDigest(0x22), repeatedDigest(0x33),
       repeatedDigest(0x44), repeatedDigest(0x55), repeatedDigest(0x66), options, groups);
   ZC_REQUIRE(revision != zc::none);
   ZC_IF_SOME(value, revision) {
-    // Golden refreshed for RFC 0066 G3: the frame appends the Spawn (0x17) and
-    // Join (0x18) record groups after ErrorOperator; the other 24 groups keep
-    // their original synthetic bytes, so the only frame delta is the two
-    // appended group encodings (c8, c9).
+    // The frame contains 26 sequences, with empty sequences at indices 11, 15, 20, and 21.
     ZC_EXPECT(zc::encodeHex(value.digest().bytes()) ==
-              "fac530aa638dbd4bc3bef1dd6a74927cee6bb30303df588b09d62a4b23c0a3d3"_zc);
+              "88a3fb3ce24c3b7e5835a87453f8164ccc44813b92704bcb3044219d2fbe4a33"_zc);
   }
 }
 
@@ -1072,10 +984,6 @@ ZC_TEST("CheckedFactsRevision.RejectsDuplicateCanonicalRecords") {
   const zc::ArrayPtr<const uint8_t> duplicateRecords[] = {record, record};
   const zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> empty;
   const CheckedFactsCanonicalGroups groups{duplicateRecords,
-                                           empty,
-                                           empty,
-                                           empty,
-                                           empty,
                                            empty,
                                            empty,
                                            empty,
@@ -1596,8 +1504,6 @@ ZC_TEST("CheckedFactsCanonicalCodec.VerifiesSurfaceFactFamilies") {
       NodeFactRequirement{CheckedFactGroup::Cast, ast::NodeId(5), fixture.checkedNode(5)});
   requirements.add(
       NodeFactRequirement{CheckedFactGroup::Pattern, ast::NodeId(6), fixture.checkedNode(6)});
-  requirements.add(NodeFactRequirement{CheckedFactGroup::ObservedOperation, ast::NodeId(7),
-                                       fixture.checkedNode(7)});
   requirements.add(NodeFactRequirement{CheckedFactGroup::UnsafeOperation, ast::NodeId(8),
                                        fixture.checkedNode(8)});
   requirements.add(NodeFactRequirement{CheckedFactGroup::ErrorUnionShape, ast::NodeId(9),
@@ -1623,17 +1529,10 @@ ZC_TEST("CheckedFactsCanonicalCodec.VerifiesSurfaceFactFamilies") {
   auto verified = CheckedFactsVerifier::verify(zc::mv(candidate), input);
   ZC_EXPECT(verified.is<VerifiedCheckedFacts>());
 
-  requirements.add(NodeFactRequirement{CheckedFactGroup::CompoundAssignment, ast::NodeId(17),
-                                       fixture.checkedNode(17)});
   requirements.add(NodeFactRequirement{CheckedFactGroup::MarkerObligation, ast::NodeId(18),
                                        fixture.checkedNode(18)});
-  requirements.add(
-      NodeFactRequirement{CheckedFactGroup::Obligation, ast::NodeId(19), fixture.checkedNode(19)});
   for (uint32_t node = 20; node <= 25; ++node)
     requirements.add(NodeFactRequirement{CheckedFactGroup::Pattern, ast::NodeId(node),
-                                         fixture.checkedNode(node)});
-  for (uint32_t node = 26; node <= 28; ++node)
-    requirements.add(NodeFactRequirement{CheckedFactGroup::ObservedOperation, ast::NodeId(node),
                                          fixture.checkedNode(node)});
   for (uint32_t node = 29; node <= 32; ++node)
     requirements.add(NodeFactRequirement{CheckedFactGroup::UnsafeOperation, ast::NodeId(node),
@@ -1642,21 +1541,17 @@ ZC_TEST("CheckedFactsCanonicalCodec.VerifiesSurfaceFactFamilies") {
   auto extendedCandidate = fixture.surfaceFactsCandidate(true);
   ZC_REQUIRE(CheckedFactsCanonicalCodec::writeCanonicalRecords(extendedCandidate, extendedInput));
   ZC_EXPECT(CheckedFactsCanonicalCodec::recordsMatch(extendedCandidate, extendedInput));
-  auto rejected = CheckedFactsVerifier::verify(zc::mv(extendedCandidate), extendedInput);
-  ZC_EXPECT(rejected.is<CheckedFactsInvariantRejected>());
+  auto extended = CheckedFactsVerifier::verify(zc::mv(extendedCandidate), extendedInput);
+  ZC_EXPECT(extended.is<VerifiedCheckedFacts>());
 }
 
-ZC_TEST("CheckedFactsVerifier.AcceptsCoherentProjectionWithWitnessLease") {
+ZC_TEST("CheckedFactsVerifier.AcceptsCoherentCallAndErasureWithWitnessLease") {
   CheckedFactsCodecFixture fixture;
   const auto behavior = fixture.definitionNamed("Behavior"_zc);
   const auto implementation = fixture.implementation();
   zc::Vector<identity::ImplId> coherentImplementations;
   coherentImplementations.add(implementation);
   zc::Vector<NodeFactRequirement> requirements;
-  requirements.add(
-      NodeFactRequirement{CheckedFactGroup::Projection, ast::NodeId(33), fixture.checkedNode(33)});
-  requirements.add(
-      NodeFactRequirement{CheckedFactGroup::Obligation, ast::NodeId(34), fixture.checkedNode(34)});
   requirements.add(
       NodeFactRequirement{CheckedFactGroup::Coercion, ast::NodeId(35), fixture.checkedNode(35)});
   requirements.add(
@@ -1667,7 +1562,7 @@ ZC_TEST("CheckedFactsVerifier.AcceptsCoherentProjectionWithWitnessLease") {
                                        fixture.checkedNode(37)});
   const auto input =
       fixture.input(requirements.asPtr(), {}, {}, {}, {}, {}, coherentImplementations.asPtr());
-  auto candidate = fixture.projectionCandidate(behavior, implementation);
+  auto candidate = fixture.witnessBackedCandidate(behavior, implementation);
 
   ZC_REQUIRE(CheckedFactsCanonicalCodec::writeCanonicalRecords(candidate, input));
   ZC_EXPECT(CheckedFactsCanonicalCodec::recordsMatch(candidate, input));

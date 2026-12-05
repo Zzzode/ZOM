@@ -57,12 +57,6 @@ zc::Maybe<PrimitiveOperation> cloneOperation(const zc::Maybe<PrimitiveOperation>
   return zc::none;
 }
 
-zc::Maybe<CompoundAssignmentOperation> cloneCompoundOperation(
-    const zc::Maybe<CompoundAssignmentOperation>& operation) {
-  ZC_IF_SOME(value, operation) { return value; }
-  return zc::none;
-}
-
 checked::CoercionStep cloneCoercionStep(const checked::CoercionStep& step) {
   const auto& value = step.variant();
   if (value.is<checked::NeverToStep>()) return checked::CoercionStep(checked::NeverToStep{});
@@ -688,42 +682,6 @@ DispatchTarget targetFor(const checked::SelectedCallable& selected) {
   return DispatchTarget(PrimitiveTarget{value.get<checked::PrimitiveCallable>().operation});
 }
 
-zc::Maybe<PrimitiveOperation> compoundStem(CompoundAssignmentOperation operation) {
-  switch (operation) {
-    case CompoundAssignmentOperation::AddAssign:
-      return PrimitiveOperation::Add;
-    case CompoundAssignmentOperation::SubAssign:
-      return PrimitiveOperation::Sub;
-    case CompoundAssignmentOperation::MulAssign:
-      return PrimitiveOperation::Mul;
-    case CompoundAssignmentOperation::DivAssign:
-      return PrimitiveOperation::Div;
-    case CompoundAssignmentOperation::RemAssign:
-      return PrimitiveOperation::Rem;
-    case CompoundAssignmentOperation::PowAssign:
-      return PrimitiveOperation::Pow;
-    case CompoundAssignmentOperation::ShlAssign:
-      return PrimitiveOperation::Shl;
-    case CompoundAssignmentOperation::ShrAssign:
-      return PrimitiveOperation::Shr;
-    case CompoundAssignmentOperation::UShrAssign:
-      return PrimitiveOperation::UShr;
-    case CompoundAssignmentOperation::BitAndAssign:
-      return PrimitiveOperation::BitAnd;
-    case CompoundAssignmentOperation::BitOrAssign:
-      return PrimitiveOperation::BitOr;
-    case CompoundAssignmentOperation::BitXorAssign:
-      return PrimitiveOperation::BitXor;
-    case CompoundAssignmentOperation::LogicalAndAssign:
-      return PrimitiveOperation::LogicalAnd;
-    case CompoundAssignmentOperation::LogicalOrAssign:
-      return PrimitiveOperation::LogicalOr;
-    case CompoundAssignmentOperation::NullCoalesceAssign:
-      return PrimitiveOperation::NullCoalesce;
-  }
-  return zc::none;
-}
-
 DispatchResultTransform resultTransformFor(const DispatchSiteRequirement& requirement,
                                            const checked::SelectedCallable& selected) {
   if (selected.variant().is<checked::PrimitiveCallable>()) {
@@ -948,17 +906,9 @@ bool matchesEnvelope(const DispatchFact& fact, const checked::CheckedCallEnvelop
 zc::Maybe<const checked::CheckedCallEnvelope&> checkedEnvelope(
     ast::NodeId sourceNode, const checked::VerifiedCheckedFacts& facts,
     zc::Maybe<const identity::SourceSpan&>& span) {
-  for (const auto& entry : facts.calls().entries()) {
-    if (entry.key == sourceNode) {
-      span = entry.value.sourceSpan;
-      return entry.value.invocation;
-    }
-  }
-  for (const auto& entry : facts.compoundAssignments().entries()) {
-    if (entry.key == sourceNode) {
-      span = entry.value.sourceSpan;
-      return entry.value.invocation;
-    }
+  ZC_IF_SOME(entry, facts.calls().entryFor(sourceNode)) {
+    span = entry.value.sourceSpan;
+    return entry.value.invocation;
   }
   return zc::none;
 }
@@ -1030,18 +980,6 @@ zc::Maybe<PrimitiveOperation> primitiveOperationFor(const ast::Node& syntax) {
   return zc::none;
 }
 
-zc::Maybe<CompoundAssignmentOperation> compoundOperationFor(const ast::Node& syntax) {
-  if (syntax.kind != ast::SyntaxKind::AssignmentExpr) return zc::none;
-  auto operation = OperatorKind::fromAssignment(
-      static_cast<ast::AssignmentOperatorKind>(syntax.payload.words[ast::kAssignmentExprOpWord]));
-  ZC_IF_SOME(value, operation) {
-    if (value.variant().is<CompoundAssignmentOperation>()) {
-      return value.variant().get<CompoundAssignmentOperation>();
-    }
-  }
-  return zc::none;
-}
-
 zc::Maybe<DispatchSiteRequirement> siteRequirementFor(
     const driver::module_graph_query::CheckerBoundModuleView& boundModule,
     const checked::NodeFactRequirement& bodyRequirement) {
@@ -1054,52 +992,35 @@ zc::Maybe<DispatchSiteRequirement> siteRequirementFor(
   DispatchSiteKind siteKind = DispatchSiteKind::Call;
   zc::Maybe<DispatchReceiverRole> receiverRole;
   zc::Maybe<PrimitiveOperation> operation;
-  zc::Maybe<CompoundAssignmentOperation> compoundOperation;
-  if (bodyRequirement.group == checked::CheckedFactGroup::CompoundAssignment) {
-    compoundOperation = compoundOperationFor(syntax);
-    if (compoundOperation == zc::none) return zc::none;
-    ZC_IF_SOME(value, compoundOperation) { operation = compoundStem(value); }
-    if (operation == zc::none) return zc::none;
-    siteKind = DispatchSiteKind::CompoundAssignment;
-    receiverRole = DispatchReceiverRole::OperatorLeftHandSide;
-  } else if (bodyRequirement.group == checked::CheckedFactGroup::Call) {
-    switch (syntax.kind) {
-      case ast::SyntaxKind::CallExpression: {
-        const ast::NodeId callee(syntax.payload.words[ast::kCallExpressionCalleeWord]);
-        const bool memberCall =
-            tree.contains(callee) && tree.node(callee).kind == ast::SyntaxKind::MemberExpression;
-        receiverRole = memberCall ? DispatchReceiverRole::ImplicitSelf
-                                  : DispatchReceiverRole::ExplicitFirstArgument;
-        break;
-      }
-      case ast::SyntaxKind::ImportCallExpression:
-        receiverRole = DispatchReceiverRole::ExplicitFirstArgument;
-        break;
-      case ast::SyntaxKind::UnaryExpression:
-      case ast::SyntaxKind::PostfixExpression:
-        siteKind = DispatchSiteKind::UnaryOperator;
-        receiverRole = DispatchReceiverRole::OperatorOperand;
-        operation = primitiveOperationFor(syntax);
-        break;
-      case ast::SyntaxKind::BinaryExpr:
-        siteKind = DispatchSiteKind::BinaryOperator;
-        receiverRole = DispatchReceiverRole::OperatorLeftHandSide;
-        operation = primitiveOperationFor(syntax);
-        break;
-      case ast::SyntaxKind::IndexExpression:
-        siteKind = DispatchSiteKind::Index;
-        receiverRole = DispatchReceiverRole::IndexBase;
-        break;
-      case ast::SyntaxKind::NullCoalesceExpr:
-        siteKind = DispatchSiteKind::NullCoalescing;
-        receiverRole = DispatchReceiverRole::OperatorLeftHandSide;
-        operation = PrimitiveOperation::NullCoalesce;
-        break;
-      default:
-        return zc::none;
+  switch (syntax.kind) {
+    case ast::SyntaxKind::CallExpression: {
+      const ast::NodeId callee(syntax.payload.words[ast::kCallExpressionCalleeWord]);
+      const bool memberCall =
+          tree.contains(callee) && tree.node(callee).kind == ast::SyntaxKind::MemberExpression;
+      receiverRole = memberCall ? DispatchReceiverRole::ImplicitSelf
+                                : DispatchReceiverRole::ExplicitFirstArgument;
+      break;
     }
-  } else {
-    return zc::none;
+    case ast::SyntaxKind::ImportCallExpression:
+      receiverRole = DispatchReceiverRole::ExplicitFirstArgument;
+      break;
+    case ast::SyntaxKind::UnaryExpression:
+    case ast::SyntaxKind::PostfixExpression:
+      siteKind = DispatchSiteKind::UnaryOperator;
+      receiverRole = DispatchReceiverRole::OperatorOperand;
+      operation = primitiveOperationFor(syntax);
+      break;
+    case ast::SyntaxKind::BinaryExpr:
+      siteKind = DispatchSiteKind::BinaryOperator;
+      receiverRole = DispatchReceiverRole::OperatorLeftHandSide;
+      operation = primitiveOperationFor(syntax);
+      break;
+    case ast::SyntaxKind::IndexExpression:
+      siteKind = DispatchSiteKind::Index;
+      receiverRole = DispatchReceiverRole::IndexBase;
+      break;
+    default:
+      return zc::none;
   }
   DispatchSiteRequirement requirement{bodyRequirement.node,
                                       cloneNode(bodyRequirement.key),
@@ -1107,7 +1028,7 @@ zc::Maybe<DispatchSiteRequirement> siteRequirementFor(
                                       siteKind,
                                       cloneReceiverRole(receiverRole),
                                       cloneOperation(operation),
-                                      cloneCompoundOperation(compoundOperation)};
+                                      zc::none};
   if (!validRequirementShape(requirement)) return zc::none;
   return zc::mv(requirement);
 }
@@ -1201,10 +1122,7 @@ DispatchSiteInventoryBuildResult DispatchSiteInventoryBuilder::build(
 
   zc::Vector<DispatchSiteRequirement> requirements;
   for (const auto& bodyRequirement : bodyRequirements.nodeRequirements()) {
-    if (bodyRequirement.group != checked::CheckedFactGroup::Call &&
-        bodyRequirement.group != checked::CheckedFactGroup::CompoundAssignment) {
-      continue;
-    }
+    if (bodyRequirement.group != checked::CheckedFactGroup::Call) { continue; }
     for (const auto& existing : requirements) {
       if (existing.sourceNode == bodyRequirement.node) {
         return rejected(DispatchInvariantKind::AdditionalFact, DispatchInvariantStage::Input,

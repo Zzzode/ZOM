@@ -117,14 +117,12 @@ enum class TerminatorKind : uint8_t {
   IndirectCall = 0x0a,
   ReturnFloat = 0x0b,
   ExternCall = 0x0c,
+  SwitchInt = 0x0d,
 };
 
 /// \brief The linkage of one LIR function.
 ///
-/// Every function is external by construction in the current slice. The field
-/// exists so the LLVM emission can read whether a function is a defined
-/// external symbol or an internal-only symbol; no producer sets Internal until
-/// the G4-4 entry-thunk slice.
+/// Internal linkage keeps runtime adapters within the object that owns them.
 enum class FunctionLinkage : uint8_t {
   External = 0x01,
   Internal = 0x02,
@@ -137,14 +135,8 @@ enum class FunctionLinkage : uint8_t {
 /// terminator cannot describe an unbounded struct; a wider bound is a later step.
 inline constexpr uint32_t kMaxAggregateReturnSlots = 64;
 
-/// \brief Upper bound on the argument vector a call terminator may carry. It
-/// covers the admitted multi-argument call and closure scalar ladder (RFC
-/// 0059 raised the scalar width from two to three) and the admitted by-value
-/// aggregate, whose nominal argument flattens to one integer call argument
-/// per field. The terminator cannot describe an unbounded argument list; a
-/// wider bound remains an explicit later constant change, and stack-argument
-/// lowering is intentionally not enabled.
-inline constexpr uint32_t kMaxCallArguments = 3;
+/// \brief Upper bound on physical arguments in one LIR call.
+inline constexpr uint32_t kMaxCallArguments = 64;
 
 /// \brief Closed relational comparison operator for a LIR compare statement.
 ///
@@ -224,7 +216,6 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const Operand> fields() const noexcept { return fieldsValue.asPtr(); }
 
 private:
-  friend class Module;
   friend class Operand;
 
   AggregateConstant(ValueType carrier, zc::Vector<Operand>&& fields) noexcept;
@@ -251,6 +242,8 @@ public:
   ZC_NODISCARD static Operand constant(FloatConstant value) noexcept;
   /// \brief An aggregate-constant operand.
   ZC_NODISCARD static Operand constant(AggregateConstant value) noexcept;
+  /// \brief An immutable string reference operand.
+  ZC_NODISCARD static Operand constant(StringConstant value) noexcept;
   /// \brief A use of the local slot with the given one-based ordinal.
   ZC_NODISCARD static Operand localUse(uint32_t localOrdinal) noexcept;
 
@@ -278,6 +271,9 @@ public:
   ZC_NODISCARD bool isAggregateConstant() const noexcept {
     return isConstantValue && constantSlot.is<AggregateConstant>();
   }
+  ZC_NODISCARD bool isStringConstant() const noexcept {
+    return isConstantValue && constantSlot.is<StringConstant>();
+  }
   ZC_NODISCARD const IntegerConstant& constantValue() const noexcept {
     return constantSlot.get<IntegerConstant>();
   }
@@ -287,6 +283,12 @@ public:
   ZC_NODISCARD const AggregateConstant& aggregateConstantValue() const noexcept {
     return constantSlot.get<AggregateConstant>();
   }
+  ZC_NODISCARD const StringConstant& stringConstantValue() const noexcept {
+    return constantSlot.get<StringConstant>();
+  }
+  ZC_NODISCARD StringConstant releaseStringConstant() && noexcept {
+    return zc::mv(constantSlot.get<StringConstant>());
+  }
   /// \brief The carrier of a constant operand, regardless of whether it is an
   /// integer, float, or aggregate constant. Only valid when `isConstant()` is
   /// true.
@@ -295,16 +297,18 @@ public:
     if (constantSlot.is<AggregateConstant>()) {
       return constantSlot.get<AggregateConstant>().carrier();
     }
+    if (constantSlot.is<StringConstant>()) { return constantSlot.get<StringConstant>().carrier(); }
     return constantSlot.get<IntegerConstant>().carrier();
   }
   ZC_NODISCARD uint32_t localOrdinal() const noexcept { return localSlot; }
 
 private:
-  friend class Module;
   explicit Operand(IntegerConstant value) noexcept : isConstantValue(true), constantSlot(value) {}
   explicit Operand(FloatConstant value) noexcept
       : isConstantValue(true), constantSlot(zc::mv(value)) {}
   explicit Operand(AggregateConstant value) noexcept
+      : isConstantValue(true), constantSlot(zc::mv(value)) {}
+  explicit Operand(StringConstant value) noexcept
       : isConstantValue(true), constantSlot(zc::mv(value)) {}
   explicit Operand(uint32_t localOrdinal) noexcept
       : isConstantValue(false), constantSlot(fallbackConstant()), localSlot(localOrdinal) {}
@@ -312,7 +316,7 @@ private:
   ZC_NODISCARD static IntegerConstant fallbackConstant() noexcept;
 
   bool isConstantValue;
-  zc::OneOf<IntegerConstant, FloatConstant, AggregateConstant> constantSlot;
+  zc::OneOf<IntegerConstant, FloatConstant, AggregateConstant, StringConstant> constantSlot;
   uint32_t localSlot = 0;
 };
 
@@ -330,6 +334,8 @@ enum class StatementKind : uint8_t {
   VtableSlotLoad = 0x0a,
   GlobalAddr = 0x0b,
   FunctionSymbolAddr = 0x0c,
+  ZeroInitialize = 0x0d,
+  OffsetAddress = 0x0e,
 };
 
 /// \brief One LIR statement: store an operand or a comparison into a local slot,
@@ -369,19 +375,10 @@ public:
   /// declared whole slot (never a constant or a projection).
   ZC_NODISCARD static Statement takeAddress(uint32_t destinationOrdinal,
                                             uint32_t sourceOrdinal) noexcept;
-  /// \brief Loads one field of the folded aggregate referenced by a pointer
-  /// slot into an integer destination slot (a receiver-parameter field read).
-  /// The base slot carries an opaque pointer to a folded one-field owner; the
-  /// field is read at `fieldOffsetBytes` from that address. Only the
-  /// offset-zero read is admitted until an aggregate layout store exists.
+  /// \brief Loads a value through a pointer slot at an ABI byte displacement.
   ZC_NODISCARD static Statement loadField(uint32_t destinationOrdinal, uint32_t basePointerOrdinal,
                                           uint32_t fieldOffsetBytes) noexcept;
-  /// \brief Stores an integer operand into one field of the folded aggregate
-  /// referenced by a pointer slot (a mutating-receiver field write). The base
-  /// slot carries an opaque pointer to a folded one-field owner; the value is
-  /// written at `fieldOffsetBytes` from that address. Only the offset-zero
-  /// write is admitted until an aggregate layout store exists. This statement
-  /// names no destination slot.
+  /// \brief Stores a value through a pointer slot at an ABI byte displacement.
   ZC_NODISCARD static Statement storeField(uint32_t basePointerOrdinal, Operand value,
                                            uint32_t fieldOffsetBytes) noexcept;
   /// \brief Extracts one field of an aggregate-typed local into a destination
@@ -422,6 +419,11 @@ public:
   /// terminator carrying the callee's return and parameter carriers.
   ZC_NODISCARD static Statement functionSymbolAddr(uint32_t destinationOrdinal,
                                                    uint32_t functionOrdinal) noexcept;
+  ZC_NODISCARD static Statement zeroInitialize(uint32_t destinationOrdinal) noexcept;
+  ZC_NODISCARD static Statement offsetAddress(uint32_t destinationOrdinal,
+                                              uint32_t basePointerOrdinal, Operand index,
+                                              uint32_t strideBytes,
+                                              uint32_t upperBound = 0) noexcept;
 
   ZC_NODISCARD StatementKind kind() const noexcept { return kindValue; }
   ZC_NODISCARD uint32_t destinationOrdinal() const noexcept { return destinationValue; }
@@ -431,6 +433,7 @@ public:
   ZC_NODISCARD uint32_t basePointerOrdinal() const noexcept { return leftValue.localOrdinal(); }
   ZC_NODISCARD const Operand& storedValue() const noexcept { return rightValue; }
   ZC_NODISCARD uint32_t fieldOffsetBytes() const noexcept { return fieldOffsetValue; }
+  ZC_NODISCARD uint32_t addressIndexUpperBound() const noexcept { return upperBoundValue; }
   /// \brief The zero-based field index for an ExtractField or InsertField
   /// statement. This reuses the field-offset storage; the two accessors name
   /// the same slot with the semantics each statement kind requires.
@@ -457,7 +460,6 @@ public:
   ZC_NODISCARD uint32_t functionSymbolOrdinal() const noexcept { return fieldOffsetValue; }
 
 private:
-  friend class Module;
   Statement(StatementKind kind, uint32_t destinationOrdinal, ComparisonOp op, Operand left,
             Operand right, uint32_t fieldOffsetBytes = 0) noexcept
       : kindValue(kind),
@@ -484,6 +486,7 @@ private:
   Operand leftValue;
   Operand rightValue;
   uint32_t fieldOffsetValue = 0;
+  uint32_t upperBoundValue = 0;
 };
 
 /// \brief Closed terminator algebra for the supported LIR subset.
@@ -496,6 +499,11 @@ private:
 /// a boolean parameter with two `Goto` arms into a `Return` of the result
 /// local). Calls and integer switches over wider carriers are later RFC 0021
 /// steps.
+struct SwitchArm final {
+  uint64_t bits;
+  LirBlockId target;
+};
+
 class Terminator final {
 public:
   /// \brief Builds a terminator that returns an integer constant.
@@ -507,6 +515,8 @@ public:
   /// \brief Builds a conditional branch selecting a block by a boolean local.
   ZC_NODISCARD static Terminator condBranch(uint32_t conditionOrdinal, LirBlockId trueTarget,
                                             LirBlockId falseTarget) noexcept;
+  ZC_NODISCARD static Terminator switchInt(uint32_t discriminantOrdinal, LirBlockId defaultTarget,
+                                           zc::Vector<SwitchArm>&& arms) noexcept;
   /// \brief Builds a terminator that returns the value held by a local slot.
   ZC_NODISCARD static Terminator returnLocal(uint32_t localOrdinal) noexcept;
   /// \brief Builds a call terminator: call a module-local function (by zero-based
@@ -600,6 +610,15 @@ public:
   ZC_NODISCARD LirBlockId condFalseTarget() const noexcept {
     return payload.get<CondBranch>().falseTarget;
   }
+  ZC_NODISCARD uint32_t switchDiscriminantOrdinal() const noexcept {
+    return payload.get<SwitchInt>().discriminantOrdinal;
+  }
+  ZC_NODISCARD LirBlockId switchDefaultTarget() const noexcept {
+    return payload.get<SwitchInt>().defaultTarget;
+  }
+  ZC_NODISCARD zc::ArrayPtr<const SwitchArm> switchArms() const noexcept {
+    return payload.get<SwitchInt>().arms.asPtr();
+  }
   ZC_NODISCARD uint32_t returnLocalOrdinal() const noexcept {
     return payload.get<ReturnLocal>().ordinal;
   }
@@ -609,7 +628,11 @@ public:
   }
   /// \brief Whether the call stores its result into a destination slot.
   ZC_NODISCARD bool hasCallDestination() const noexcept {
-    return !payload.is<Call>() || payload.get<Call>().hasDestination;
+    if (payload.is<Call>()) { return payload.get<Call>().hasDestination; }
+    if (payload.is<IndirectCall>()) {
+      return payload.get<IndirectCall>().site.destinationOrdinal != 0;
+    }
+    return true;
   }
   ZC_NODISCARD LirBlockId callNormalTarget() const noexcept { return callSite().normalTarget; }
   ZC_NODISCARD zc::ArrayPtr<const Operand> callArguments() const noexcept {
@@ -640,7 +663,6 @@ public:
   }
 
 private:
-  friend class Module;
   struct Goto final {
     LirBlockId target;
   };
@@ -651,6 +673,11 @@ private:
   };
   struct ReturnLocal final {
     uint32_t ordinal;
+  };
+  struct SwitchInt final {
+    uint32_t discriminantOrdinal;
+    LirBlockId defaultTarget;
+    zc::Array<SwitchArm> arms;
   };
   struct ReturnAggregate final {
     zc::Array<IntegerConstant> slots;
@@ -689,7 +716,7 @@ private:
   ZC_NODISCARD const CallSite& callSite() const noexcept;
 
   zc::OneOf<IntegerConstant, Goto, CondBranch, ReturnLocal, Call, ReturnAggregate, ReturnVoid,
-            StringConstant, Unreachable, IndirectCall, FloatConstant, ExternCall>
+            StringConstant, Unreachable, IndirectCall, FloatConstant, ExternCall, SwitchInt>
       payload;
 };
 
@@ -714,7 +741,6 @@ public:
   ZC_NODISCARD const Terminator& terminator() const noexcept { return terminatorValue; }
 
 private:
-  friend class Module;
   LirBlockId idValue;
   zc::Vector<Statement> statementsValue;
   Terminator terminatorValue;
@@ -730,7 +756,6 @@ public:
   ZC_NODISCARD const ValueType& carrier() const noexcept { return carrierValue; }
 
 private:
-  friend class Module;
   uint32_t ordinalValue;
   ValueType carrierValue;
 };
@@ -778,26 +803,14 @@ public:
     return blocksValue.asPtr();
   }
 
-  /// \brief Consumes this function and returns one with the symbol replaced.
-  /// All other fields move unchanged. Used when combining independently
-  /// lowered functions whose lowered symbols collide (the structural
-  /// verifier rejects duplicate symbols within a module).
-  ZC_NODISCARD Function withSymbol(zc::String&& newSymbol) && noexcept {
-    return Function(ownerValue, zc::mv(newSymbol), zc::mv(returnCarrierValue),
-                    zc::mv(parametersValue), zc::mv(localsValue), zc::mv(blocksValue),
-                    linkageValue);
-  }
-
   /// \brief Consumes this function and returns one with the linkage replaced.
-  /// All other fields move unchanged. The G4-4 entry-thunk slice uses this to
-  /// mark a synthetic thunk internal.
+  /// All other fields move unchanged.
   ZC_NODISCARD Function withLinkage(FunctionLinkage linkage) && noexcept {
     return Function(ownerValue, zc::mv(symbolNameValue), zc::mv(returnCarrierValue),
                     zc::mv(parametersValue), zc::mv(localsValue), zc::mv(blocksValue), linkage);
   }
 
 private:
-  friend class Module;
   Function(identity::DefId owner, zc::String&& symbolName, ValueType returnCarrier,
            zc::Vector<Local>&& parameters, zc::Vector<Local>&& locals,
            zc::Vector<BasicBlock>&& blocks, FunctionLinkage linkage) noexcept
@@ -900,21 +913,7 @@ public:
     return aggregateTypesValue;
   }
 
-  /// \brief Appends a function built using this module's carriers.
-  void appendFunction(Function&& function);
-
-  /// \brief Imports the single function and aggregate carriers from a standalone module.
-  /// \param source A module with exactly one function.
-  /// \param symbol A replacement for the lowered symbol, if one is needed.
-  void appendStandaloneFunction(Module&& source, zc::Maybe<zc::String> symbol);
-
-  /// \brief Moves out the function vector from a scalar-only module.
-  ZC_NODISCARD zc::Vector<Function> takeFunctions() noexcept;
-
 private:
-  static void remapFunctionTypes(Function& function, const AggregateTypeTable& sourceTypes,
-                                 zc::ArrayPtr<const ValueType> mapping);
-
   zc::Vector<Function> functionsValue;
   zc::Vector<Vtable> vtablesValue;
   zc::Vector<GlobalData> globalsValue;
