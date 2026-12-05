@@ -1,6 +1,6 @@
 # Built MIR
 
-Updated: 2026-09-14
+Updated: 2026-12-05
 
 ## Authority And Status
 
@@ -31,7 +31,7 @@ borrow-evidence lineage. It creates a mutable `BuiltMirCandidate`.
 of `VerifiedBuiltMir`.
 
 The session retains verified Built MIR and feeds it into the production
-ownership rail (event overlay, validated proofs, ownership-checked MIR, and
+ownership rail (event overlay, ownership facts, ownership-checked MIR, and
 `VerifiedExecutableMir`). The admitted backend slice reaches Built MIR through
 the ownership wrapper; that shortcut is recorded in
 [llvm-backend-and-object-emission.md](llvm-backend-and-object-emission.md).
@@ -48,7 +48,7 @@ The data model can represent:
 | Rvalue | `Use`, `NominalAggregate`, `Comparison`, or `Arithmetic` |
 | Initialization | `Initialize` or `Overwrite` |
 | Statement | `Assign`, `StorageLive`, `StorageDead`, `BorrowCreation`, `SetDiscriminant`, `Deinitialize`, or `UnsafeScopeBoundary` |
-| Terminator | `Return`, `Unreachable`, `Call`, `Goto`, or `SwitchInt` |
+| Terminator | `Return`, `Unreachable`, `Call`, `Goto`, `SwitchInt`, `IndirectCall`, `CodePointerCall`, `TaskSpawn`, or `TaskJoin` |
 | Local kind | `ModuleInitializerResult`, `Temporary`, `FunctionResult`, `UserLocal`, or `Parameter` |
 | Function kind | `ModuleInitializer` or `Function` |
 
@@ -68,12 +68,9 @@ continuation blocks, four-block conditional diamonds driven by `SwitchInt` on
 a comparison rvalue, reducible loops with `Goto`, and bounded borrow scopes
 with `StorageLive`/`StorageDead`.
 
-Functions are sorted by complete canonical owner key before their records and
-module revision are computed. The recursive destination-driven HIR builder
-(RFC 0048) changes which source shapes reach this profile but not the emitted
-MIR bytes; the corresponding recursive MIR builder and structural MIR
-verifier remain future RFC 0048 phases, so the current verifier still dispatches
-per emitted shape.
+Functions are sorted by canonical owner key. The builder retains typed
+operations and constructs the module lineage revision once. The structural
+verifier examines those operations directly.
 
 ## Representable But Not Emitted
 
@@ -85,40 +82,24 @@ production behavior.
 
 ## Revision And Canonical Records
 
-Built MIR canonically encodes definitions, semantic types, constants,
-places, operands, rvalues, statements, terminators, and functions. Each
-verified module retains the exact canonical function records used to compute
-its revision.
-
-The `zom.mir-revision` input binds:
-
-- semantic context and module identity;
-- checked, dispatch, and borrow-evidence revisions;
-- canonically ordered function records.
-
-The resulting SHA-256 revision is recomputed by the verifier. Canonical records
-are revision evidence, not a public binary format or a human-readable dump.
+The `zom.mir-revision` domain binds the semantic context, module, checked,
+dispatch, and borrow-evidence revisions, and ordered function records. The
+builder computes this lineage digest once. Its encoded buffers are temporary.
+The CLI encodes bodies on demand for `--dump-mir`.
 
 ## Verified Guarantees
 
-The current verifier proves the exact live profile:
+`verifyMirStructure` checks dense scope, local and block IDs, local place
+projection chains, semantic type references, operand types, and the
+structural contract for call, task, and branch successors. It checks that
+every block is reachable and every control-flow edge stays within the
+function. It examines each represented operation and edge a bounded number
+of times. The module verifier checks owner uniqueness against HIR and
+resolves its borrow-evidence lease and callable identities.
 
-- borrow-evidence lease and revision match;
-- function and canonical-record cardinalities match HIR;
-- every MIR function uniquely maps to one HIR declaration or function;
-- emitted blocks, statements, rvalues, and terminators match the admitted
-  shape inventory including conditional diamonds, reducible loops, and
-  same-module call continuations;
-- owners are in strict canonical order;
-- every canonical function record equals an independent re-encoding;
-- the module revision equals an independent recomputation; and
-- evidence remains resolvable when the immutable capability is published.
-
-This is not yet a general structural CFG, projection-type, dominance, or
-ownership verifier. RFC 0048 replaces the per-shape validators and global
-count equations with structural graph verification; until that phase lands the
-per-shape verifier dispatch remains the production mechanism, and its admitted
-shapes are exactly the lowering inventory.
+The ownership initialization analysis owns the definite-assignment lattice.
+The Built MIR verifier checks structural invariants before ownership
+analysis consumes the functions.
 
 ## Ownership Boundary
 
@@ -128,7 +109,7 @@ ownership-event dataflow or a proof that MIR obeys move, loan, region,
 reborrow, drop, linear, unsafe, or concurrency rules.
 
 That proof is now produced by the successor rail: the event overlay,
-independent fact builders, `OwnershipProofValidation`, ownership-checked MIR,
+fact builders, the ownership structure check, ownership-checked MIR,
 drop/coroutine elaboration, and `VerifiedExecutableMir`, all described in
 [ownership-and-executable-mir.md](ownership-and-executable-mir.md). The
 boundary remains partial: a `BorrowCreation` statement or a fact builder
@@ -136,8 +117,8 @@ existing on disk is not evidence that the general ownership model is complete.
 
 ## Inspection And Native Verification
 
-`VerifiedBuiltMir` exposes its functions and canonical function records. The
-CLI provides `--emit=mir`, rendering each canonical function record as framed
+`VerifiedBuiltMir` exposes its functions. The CLI provides `--dump-mir`,
+encoding each requested function record as framed
 hex plus the revision digest deterministically for the RFC 0048 parity
 channel; there is still no human-readable `dump()` API or pass-dump framework.
 
@@ -149,12 +130,11 @@ domain, target independence, and selected forbidden alternate rails.
 
 ## Known Gaps
 
-- General structural CFG construction and verification are pending the RFC
-  0048 recursive MIR builder and structural verifier phases.
+- General CFG construction remains open under RFC 0048.
 - General drop, unwind, panic, and coroutine terminators and complete
   ownership typestate are open (see the ownership note).
 - Place/projection typing is not general.
-- There is no pass pipeline or human-readable MIR dump; `--emit=mir` is the
+- There is no pass pipeline or human-readable MIR dump; `--dump-mir` is the
   canonical hex surface.
 - Target lowering through a verified LIR capability is absent; the current
   backend slice is documented separately.

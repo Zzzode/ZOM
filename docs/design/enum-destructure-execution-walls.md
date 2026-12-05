@@ -1,8 +1,8 @@
 # Enum Destructure Execution Walls
 
-Status: measured wall map, 2026-11-26, branch `rfc0060-task-runtime`. This is not
-an RFC and defines no contract. It records what the compiler does today, which
-layer rejects each shape, and the evidence for every claim.
+Status: measured wall map, 2026-11-26, branch `rfc0060-task-runtime`. This historical
+engineering report records the compiler measurements at that revision. For the
+current emission checks see [LIR](ir/lir.md).
 
 Scope: taking a `match` over an enum parameter with three or more qualified
 tuple-variant pattern arms from verified HIR to a native exit code.

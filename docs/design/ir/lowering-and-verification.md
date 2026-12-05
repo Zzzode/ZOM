@@ -59,7 +59,7 @@ flowchart TD
     MV --> M["VerifiedBuiltMir"]
     M --> OVB["Event overlay builder"]
     OVB --> OVC["Ownership fact builders and verifiers"]
-    OVC --> OVP["Ownership proof validation"]
+    OVC --> OVP["Ownership structure verification"]
     OVP --> FZ["Ownership finalizer"]
     FZ --> DRE["Drop and coroutine elaborators"]
     DRE --> XV["Executable MIR verifier"]
@@ -132,10 +132,9 @@ The failure algebra also contains coordinates for successor phases and LIR.
 Those coordinates define the closed vocabulary used by the partial successor
 stages now on disk; they are not, by themselves, evidence that any phase is
 complete. In particular LIR has no session-published capability, but the
-binary-emission path does run two independent stages that project findings at
-the `LirVerification` phase (`0x0d`) as compiler incidents: the structural
-`LirStructuralVerifier` and the MIR-to-LIR `TranslationValidator` (see
-[lir.md](lir.md) and RFC 0053).
+binary-emission path runs `LirStructuralVerifier` and projects its findings
+at the `LirVerification` phase (`0x0d`) as compiler incidents. LLVM then
+checks its own module. See [lir.md](lir.md) and RFC 0053.
 
 ## Atomic Session Adoption
 
@@ -145,8 +144,8 @@ the `LirVerification` phase (`0x0d`) as compiler incidents: the structural
 2. build the checked-module handoff for each module;
 3. build and verify HIR;
 4. build and verify Built MIR;
-5. build the ownership event overlay and independently verified fact sets,
-   validate ownership proofs, finalize ownership-checked MIR, and run the drop
+5. build the ownership event overlay and fact sets, check their structure,
+   finalize ownership-checked MIR, and run the drop
    and coroutine elaborators and the executable-MIR verifier;
 6. stop immediately on any source, capability, identity, or IR failure; and
 7. only after all modules succeed, move every staged repository and module
@@ -192,7 +191,7 @@ named by `AGENTS.md`.
 
 ## Known Gaps
 
-- Ownership proof validation and executable-MIR publication run only for the
+- Ownership structure verification and executable-MIR publication run only for the
   admitted shape set; general region, capture, typestate, drop, and coroutine
   completeness is open.
 - LIR exists as a shape-specific integer slice without an independent

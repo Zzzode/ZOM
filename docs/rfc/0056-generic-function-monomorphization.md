@@ -395,8 +395,7 @@ MirCallableIdentity = Source(identity::DefId) | Instance(ir::InstanceId)
 
 - Changed: `MirCallTerminator.callee` (and its factory, canonical
   encoder/decoder/verifier) from `DefId` to `MirCallableIdentity`; the MIR
-  record-byte provider; the mono artifact; the LIR owner bridge; the
-  translation validator.
+  record-byte provider, the mono artifact, and the LIR owner bridge.
 - **Not changed: `MirFunction.owner` stays `identity::DefId`.** Every Source
   function is Source-owned by construction, so the 86
   `MirLocation{function.owner, ...}` construction sites across 8 ownership
@@ -414,35 +413,21 @@ MirCallableIdentity = Source(identity::DefId) | Instance(ir::InstanceId)
 - Mono instances are not `MirFunction` values inside the source Built MIR
   module: they are entries of the separate instance-set artifact (§4), each
   a cloned `MirFunction` body paired with its `InstanceId`. The LIR bridge
-  gains an instance-aware owner value, and the translation validator's
-  presented input becomes a joined Source+instance presentation type (§6).
+  joins the reachable instance bodies with their concrete source callers (§6).
 
 **Callee-slot wire rule.** Inside the `Call` terminator encoding, the callee
 slot is one length-framed byte string. A `Source` edge is today's exact
 payload: the u64 little-endian length prefix `0x20` (`encodeByteString` over
 the fixed 32-byte `DefinitionKey`). An `Instance` edge uses a new
 domain-separated, length-framed form whose leading tag byte is chosen so the
-full prefix can never equal the Source `0x20` length prefix; the MIR
-verifier independently re-decodes every callee slot and rejects any slot
-that matches neither framing.
+full prefix can never equal the Source `0x20` length prefix; The MIR verifier validates that an Instance edge names a retained definition
+and substitution and witness records in the checked stores. Debug dumps
+encode the slot on demand with the corresponding frame.
 
-**Byte preservation for Source modules.** With no Instance edges the callee
-slot is exactly today's bytes, so source function records, the MIR revision,
-and all ownership revisions stay identical. Modules with an Instance edge
-have deliberately different root call-edge bytes; because the overlay and
-the 13 ownership fact revisions fold upstream MIR bytes
-(`ownership-event-overlay.cc:2821-2826`, `ownership-facts-codec.cc:963-965`),
-their revision digests change. That is expected and deterministic; stability
-is proved by a Stage 3 project-native cross-build ztest (not by
-`check-ownership-determinism.py`, whose frozen three-input corpus and
-process-text channel cannot observe revision digests or packages): the test
-runs two independent `checkSources` builds of the admitted body program and
-asserts equality across builds of the Built `MirRevisionId`,
-`CheckedMir::eventOverlayRevision()`, and `CheckedMir::factsRevision()`, and
-separately asserts zero-edge modules keep their pinned digest oracles. No
-fact payload or key gains an instance dimension — that structural fact is
-enforced by keeping owners DefId-based and by
-`check-ownership-architecture.py`, not by the determinism test.
+**Byte preservation for Source modules.** The Source callee slot encodes its
+definition key. Instance edges retain their canonical identity frames in
+MIR inspection output and the native symbol contract. Ownership fact
+keys use only Source definition identities.
 
 **Where instance edges come from.** Built MIR construction emits
 `Instance(InstanceId)` on a call terminator whenever the call's checked
@@ -462,18 +447,12 @@ descriptors are produced only by the mono stage and post-0x0a consumers.
 
 ### 4. Monomorphization stage: verified instance-set artifact
 
-**New artifact.** A new component `compiler/mono/` (own library, explicit
-CMake source list, registered in `compiler/CMakeLists.txt`) produces one new
-published artifact: a verified monomorphized instance set per module. An
-instance entry pairs a cloned `MirFunction` body with its
-`ir::InstanceId`; the artifact has a builder, an independent fail-closed
-verifier, a canonical revision over length-framed instance identity bytes
-(separate from `MirRevisionCodec`), and staged session storage and getter,
-committed in the same `checkSources` transaction. Generic parametric
-templates remain Source functions in the source MIR module and are members
-of neither the LIR/object presented set nor the translation-validator input
-(§6); they remain visible in the source `--dump-mir`, and the instance set
-gets its own `--dump-mir` "instances" section when non-empty.
+**Artifact.** `compiler/mono/` publishes one immutable instance set per
+module. Each entry pairs a specialized `MirFunction` with its `ir::InstanceId`
+and a canonical frame used for symbol generation. The builder and
+structural verifier run in the same `checkSources` publication transaction
+as executable MIR. Generic templates remain Source functions in the
+source MIR dump. Concrete instances have their own dump section.
 
 **Template source.** Each instance is cloned from the callee's
 **post-elaboration verified executable MIR** template (the output of
@@ -500,7 +479,8 @@ erase, error-union, extract-field, aggregate). `DefId`-bearing rvalue fields
 (nominal aggregate definitions/fields, downcast, set-discriminant) are
 asserted unreachable in the scalar slice, not substituted.
 
-**Instance verifier.** Independently re-encodes every instance and enforces:
+**Instance verifier.** Checks the built bodies and walks their call graph once.
+It verifies these properties:
 1. no residual type in the instance body references any of the callee's
    generic parameter keys;
 2. carrier membership: every substituted parameter, result, local, constant,
@@ -517,15 +497,13 @@ asserted unreachable in the scalar slice, not substituted.
    published instance additionally carries `MirCallEffect::noActivation()`;
    admitted scalar carriers are no-region, no-drop-glue, trivially-copyable
    by construction;
-4. template lineage: the cloned template is the verified post-elaboration
-   executable MIR for that definition at the same semantic context, with its
-   embedded overlay/facts/proof lineage revisions (the wrapper lineage
-   triple), so "the template passed standalone ownership analysis" is read
-   from concrete evidence, never assumed;
+4. template lineage: the instance body owner matches a generic template
+   in the originating checked MIR;
 5. edge keys and arity: every `Instance` edge's substitution parameter keys
    and count equal the callee's ordered generic parameters, and every such
    edge resolves to a member instance (edge closure);
-6. identity ordering and the fixed instance-count/substituted-node budgets.
+6. identity ordering, uniqueness, and reachability of every published member.
+The builder enforces the instance-count and substituted-node budgets.
 Failure is a capability rejection (ZOM4099 for an inadmissible carrier or
 body; ZOM6011 for an exceeded budget), instance-owned from this stage on,
 never an internal incident.
@@ -567,48 +545,18 @@ whose Module/DefId overrides also reject. Threading frozen-store leases into
 the ownership reject sites is explicitly out of scope: their descriptors are
 Definition-owned at phases 0x06/0x07/0x09 by construction.
 
-### 6. Symbols, LIR, translation validation, and the CLI
+### 6. Symbols, LIR, and the CLI
 
-- Instance symbols are derived, never positional:
-  `zom.mono.<definition-key hex>.<digest>` where the digest covers the framed
-  substitution record and, from the first non-empty witness onward, the
-  framed witness record as well. The `zom.mono.` domain cannot intersect
-  `zom.module_init`, `zom.caller`, `zom.callee`, `zom.leaf`, or
-  `zom.standalone_N`.
-- LIR call edges remain positional indices. Owner/callee identity matching
-  is routed through ONE shared helper that compares the full
-  `MirCallableIdentity` (Source DefId or Instance triple) and is used at
-  every one of the 31 identity-comparison sites in
-  `translation-validator.cc` — including the per-shape entry/mid/leaf
-  terminator checks, the standalone entry/leaf resolution loops, the
-  single-function existential/dyn owner bijections, the single-function
-  `validate` bijection, and the module-level "every MIR owner matches exactly
-  one LIR owner" loop. A hand-maintained per-site allowlist is forbidden, so
-  the two-instances-of-one-definition ambiguity cannot reappear at an
-  unlisted site (notably the module bijection loop); shapes the slice never
-  routes still compile against the helper and keep failing closed there.
-- The presented MIR set for LIR, the validator, and object emission is
-  exactly: concrete non-generic Source functions plus the member instances
-  reachable from them. Generic parametric templates are excluded (their
-  carriers contain unbound type parameters; including them breaks the
-  exact-owner bijection and misroutes the two-function heuristic), yet stay
-  in source MIR and its dump; instance symbols never participate in
-  `zom.module_init` entry selection. The presentation becomes a joined
-  Source+instance type assembled in the CLI, which is what the validator
-  receives.
-- The zomc lowering selection gains an explicit instance-aware branch taken
-  **before** the 1/2/3/4+-function legacy ladders: it identifies Source roots
-  with `Instance` edges, lowers each instance through the existing scalar
-  shape rules (an identity instance uses the direct-call/caller-callee
-  rails), and joins them with the roots; modules without instance edges take
-  the untouched source-only arrays and legacy ladders. Because the presented
-  argument becomes the joined type, the pinned
-  `lir::TranslationValidator::validate(presentedMir.asPtr(), lirModule,
-  types)` marker in `utils/zomc/zomc.cc` moves to the joined accessor;
-  `scripts/check-lir-verification-gate.py` and its `--self-test` mutation are
-  updated in the same change (see Gate Updates).
-- LLVM translation is structurally unchanged: functions emit by symbol and
-  calls by resolved index. The link plan gains no per-function table.
+- Symbols use the canonical identity framing,
+  `zom.mono.<definition-key hex>.<digest>`. The digest covers the framed
+  substitution and nonempty witness argument records.
+- The native lowering plan joins concrete Source functions and the
+  referenced instances using full callable identity. It resolves LIR call
+  references to the selected instance indices.
+- The CLI runs LIR structural verification, then LLVM module verification.
+  Native tests exercise call target behavior and stable emitted symbols.
+- The MIR dump encodes each instance body on demand after its symbol and
+  identity frame. The in-process instance set stores the typed body.
 
 ## Repository Impact
 
@@ -623,7 +571,7 @@ Definition-owned at phases 0x06/0x07/0x09 by construction.
 | Monomorphization component and artifact | `compiler/mono/**` (new), `compiler/CMakeLists.txt` | ir-backend |
 | Session stage wiring, staged storage/getter, transaction invariants | `compiler/driver/session/**` | ir-backend |
 | Instance identity expansion (0x0a+ paths only) | `compiler/ir/**`, `compiler/lir/**`, `compiler/backend/llvm/**` | ir-backend |
-| LIR identity resolution, symbols, translation validation, CLI branch, MIR dump | `compiler/lir/**`, `compiler/backend/llvm/**`, `utils/zomc/**` | ir-backend |
+| LIR identity resolution, symbols, structural verification, CLI branch, MIR dump | `compiler/lir/**`, `compiler/backend/llvm/**`, `utils/zomc/**` | ir-backend |
 | Borrow and ownership analysis Source-only key readers; unused instance-expansion pattern | `compiler/ownership/**` | runtime-memory |
 | Unit/lit/conformance/native tests, gate markers, CMake, parity snapshots | `tests/**`, `scripts/**` | verification |
 
@@ -740,7 +688,7 @@ tests, and no stage is tests-only.
    files plus the fingerprint golden regeneration.
 3. **Stage 3, instance artifact:** `MirCallableIdentity` on the call edge,
    instance edges at MIR build, `compiler/mono/`
-   builder/verifier/revision/session stage with the §4 predicates, identity
+   builder, structural verifier, and session stage with the §4 predicates, identity
    expansion for 0x0a+ components, and ztest coverage (fixpoint, sharing,
    ordering, full node walk, residual-key, carrier-set and triviality
    rejection, edge arity, ZOM6011 budget, component-level ZOM6010 chain).
@@ -749,13 +697,11 @@ tests, and no stage is tests-only.
    `generic_infer_identity_body_pos_17.zom` (inferred i32) plus an explicit
    sibling `generic_explicit_body_pos_18.zom` — flips `compile --check` from
    ZOM4099 to pass, and these are the ONLY process-parity flips; their IR
-   channel records the instance edge bytes. Chained overlay/facts revision
-   flips are covered by the Stage 3 cross-build ztest, not corpus parity,
-   which renders neither. The integration consumer still rejects at this
+   channel records the instance edge bytes. The Stage 3 cross-build ztest checks the deterministic instance identity frame. The integration consumer still rejects at this
    stage; its evidence is Stage 4. Object emission still rejects via the
    existing CLI path.
 4. **Stage 4, native path:** instance-aware CLI/LIR branch, derived symbols,
-   full-identity translation validation, `--dump-mir` instances section; the
+   structural verification, `--dump-mir` instances section; the
    reject fixture is replaced (delete the `--reject-case` tuple
    `tests/CMakeLists.txt:471` and the package directory, add an
    object-emission `--case` in the `object-emission-cli` block, add a
@@ -924,13 +870,10 @@ diagnostics carrying expansion chains.
     rejections seed a cloned instance body containing respectively a
     `MirStatement::borrowCreation(...)`, an `UnsafeScopeBoundary` statement,
     and a `Deinitialize` statement, and each must be refused;
-  - cross-build determinism (Stage 3, session/mono suite): two independent
-    `checkSources` builds of the admitted body program assert equal Built
-    `MirRevisionId`, `CheckedMir::eventOverlayRevision()`, and
-    `CheckedMir::factsRevision()`, plus zero-edge modules keep their pinned
-    digest oracles;
+  - cross-build determinism: independent sessions publish the same canonical
+    instance identity frame;
   - failures: `tests/unittests/compiler/ir/diagnostics/ir-failure-test.cc`;
-  - LIR/backend: `lir-module-test.cc`, `lir-translation-validator-test.cc`,
+  - LIR/backend: `lir-module-test.cc`,
     `lir-verifier-test.cc`, `llvm-translation-test.cc`;
   - session wiring: `compiler-session-test.cc`.
 - Lit tests (all sources in function bodies unless noted), new

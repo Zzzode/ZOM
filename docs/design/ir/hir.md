@@ -1,6 +1,6 @@
 # Semantic HIR
 
-Updated: 2026-09-14
+Updated: 2026-12-05
 
 ## Authority And Status
 
@@ -32,12 +32,10 @@ list is [lowerable-constructs.md](lowerable-constructs.md).
 - the module's own interface revision and imported interface revisions; and
 - the canonical semantic type store used by the session.
 
-The builder dispatches each pending body to a recursive family arm in
-`compiler/hir/build/` or to the legacy materialization path, producing an
-untrusted `HirModuleCandidate` that retains the exact verified handoff.
-`HirVerifier` independently checks the candidate through those retained
-semantic authorities and is the sole creator of `VerifiedHirModule`. The live
-downstream consumer is `BuiltMirBuilder`.
+The builder dispatches each pending body to its lowering function in
+`compiler/hir/build/` and produces a `HirModuleCandidate` that retains the
+verified handoff. `HirVerifier` checks the candidate's in-memory structure
+before issuing `VerifiedHirModule`; `BuiltMirBuilder` consumes the result.
 
 ## Representation
 
@@ -47,9 +45,9 @@ one-based deterministic `HirNodeId`:
 | Group | Records |
 |---|---|
 | Declarations and bindings | `HirValueDeclaration`, `HirFunctionDeclaration`, `HirBindingPattern`, `HirLocalBinding`, `HirParameter` |
-| Leaves and references | `HirScalarLiteralExpression`, `HirParameterReferenceExpression`, `HirLocalReferenceExpression`, `HirParameterIndexExpression` |
+| Leaves and references | `HirScalarLiteralExpression`, `HirParameterReferenceExpression`, `HirLocalReferenceExpression` |
 | Aggregates and places | `HirNominalAggregateElement`, `HirNominalAggregateExpression`, `HirLocalFieldProjectionExpression`, `HirLocalBorrowExpression`, `HirParameterReborrowExpression` |
-| Operations | `HirPrimitiveBinaryExpression` (comparison, arithmetic, and nested one-level operands), `HirDirectCallExpression` plus `HirDirectCallArgument`, `HirReceiverCallExpression` |
+| Operations | `HirPrimitiveBinaryExpression`, `HirDirectCallExpression`, `HirIndirectCallExpression`, `HirReceiverCallExpression`, `HirTaskSpawnExpression`, `HirTaskJoinExpression` |
 | Statements | `HirLocalWriteStatement`, `HirReturnStatement`, `HirBlockStatement`, `HirLoopStatement` |
 | Control | `HirConditionalExpression`, `HirUnsafeBlockExpression` |
 
@@ -74,41 +72,30 @@ the legacy path:
 4. **Family 4, local write:** `mut x` initializers followed by repeated writes
    whose RHS is a scalar literal, parameter reference, or primitive binary.
 
-The admitted set also includes direct calls, one receiver-call shape,
-conditionals, reducible loops, borrows/reborrows, and unsafe blocks emitted
-through the remaining legacy materialization path; those families migrate in
-the scheduled RFC 0048 order (direct/receiver call, control, unsafe/borrow,
-composites, and the empty family). Generic function bodies, closures,
-constructors, destructors, casts, compound assignment, and error operations
-remain fail-closed.
+Specialized lowering covers the admitted direct and receiver calls,
+conditionals, reducible loops, borrows, reborrows, and unsafe blocks. The
+freestanding task slice uses dedicated spawn and join records. Value and
+statement `scope` lower into the existing expression and statement records.
 
 ## Verified Guarantees
 
-`HirVerifier` does not trust builder output. It rechecks:
+`HirVerifier` confirms that the retained semantic context and evidence
+leases still resolve. The structural checker indexes each node once and
+walks edges from declaration roots. It checks unique in-range IDs, target
+pool and type validity, graph acyclicity, and closure of child, parameter,
+local, definition, and branch references. Task records use the same graph
+checks with explicit argument and handle requirements. The check takes
+linear time in the records, edges, and indexed definition inventory.
 
-- repository leases and exact checked and borrow-evidence revisions;
-- module, source, context, interface, and import lineage;
-- complete record cardinalities and definition coverage;
-- deterministic node identities and record relationships;
-- definition kinds, semantic types, value categories, and source ranges;
-- AST shape only through the verified checked-module handoff;
-- signature, binding-pattern, literal, constant, place, call, and control
-  facts for the admitted families; and
-- absence of all fact families outside the admitted profile.
-
-Success produces a move-only, immutable, NodeId-free `VerifiedHirModule`.
-Failure produces no partial HIR publication. The current verifier still uses
-fixed record-stride expectations for live shapes; RFC 0048 replaces those
-with structural graph verification and a fact-completeness post-pass in later
-phases.
+The builder applies source admission and lowers verified checked facts.
+`verifyHirStructure` validates the resulting graph directly. Phase failures
+prevent publication of the move-only, immutable `VerifiedHirModule`.
 
 ## Identity, Lineage, And Determinism
 
 Declarations and functions are sorted by source byte offset and then by
-canonical definition key. The recursive builder allocates node ids in source
-preorder per arm with the exact id stride of the materializer it replaces, so
-equivalent semantic contexts produce the same HIR ordering and the corpus
-IR-parity channel stays byte-identical across the migration.
+canonical definition key. The lowering functions assign node IDs
+deterministically. The verifier accepts valid references in any pool order.
 
 `VerifiedHirModule` retains:
 
@@ -132,15 +119,12 @@ evidence is still resolvable.
 
 The dump intentionally omits some in-memory fields and is neither a complete
 serialization nor a reconstruction format. The CLI exposes it through
-`--emit=hir`.
+`--dump-hir`.
 
-Native tests cover lineage, all migrated families (record content, node
-strides, initialization kinds, and downstream MIR assertions), deterministic
-ordering and dumps, session paths, and rejection before partial HIR/MIR
-publication. Both corpus parity channels (923 process cases and 64 clean HIR/MIR
-dumps) gate every family migration. Fail-closed instrumentation probes
-confirmed each new arm intercepts its shapes before the legacy block for that
-shape was deleted.
+Native tests cover lineage, record contents, initialization kinds, downstream
+MIR, deterministic dumps, session paths, and rejection before partial
+publication. The corpus parity gate checks 1227 process outcomes and HIR/MIR
+dumps for the accepted sources.
 
 ## Known Gaps
 
@@ -149,8 +133,5 @@ shape was deleted.
   (casts, compound assignment, captures) still use the legacy path.
 - Generic function bodies, effects, closures with captures, constructors,
   destructors, and extern bodies are not lowered.
-- The verifier still relies on fixed strides and cardinality equations rather
-  than structural graph verification; general candidate mutation testing is
-  part of later RFC 0048 phases.
 - HIR has no complete canonical codec or reversible text format.
 - Imported-interface lineage lacks a dedicated positive multi-module HIR test.

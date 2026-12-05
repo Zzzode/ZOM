@@ -173,17 +173,15 @@ Parser code uses `peek()`, `token()`, `advance()`, `mark()`, and `rewind()` on
 
 A token contains `SyntaxKind`, a half-open source range, canonical identifier or
 literal value when required, and `TokenFlags`. Newline trivia is represented by
-`PrecedingLineBreak`. Whitespace and comments are not grammar tokens, but the
-live lexer bridge retains them as verified CST trivia lexemes.
+`PrecedingLineBreak`. The explicit recoverable syntax entry point retains
+whitespace and comments as verified CST trivia lexemes.
 
 ### L2P-05 Error progress
 
 Lexical errors emit source-ranged diagnostics and still make local progress.
-The parser still produces its event/lexeme candidate, but the compiler-facing
-`Parser::parse()` returns `zc::none` after any error-level lexical or syntax
-diagnostic because `ParseSyntaxVerifier` admits only the clean rail.
-`Parser::takeRecoverableSyntax()` exposes that immutable candidate once for the
-non-authoritative recovery rail.
+`Parser::parse()` returns `zc::none` after an error-level lexical or syntax
+diagnostic. Tooling can call `Parser::parseRecoverableSyntax()` on its own parser
+instance to request events, lexemes, and recovery records for the same grammar.
 
 ### L2P-06 Template state
 
@@ -209,25 +207,22 @@ Every AST node kind and payload field is declared in
 `compiler/ast/schema.yml`. Generated accessors and schema
 verification define the payload layout.
 
-### P2A-02 Recoverable construction boundary
+### P2A-02 Syntax construction boundary
 
 `ParserSyntaxFactory` issues only schema-generated typed construction calls.
-`ParserEventBuilder` records node, list, interning, and root events while the
-live token stream is traversed; parser code contains no `ast::TreeBuilder`.
-The same traversal's buffered tokens are converted to one byte-covering verified
-Token/Trivia lexeme stream and paired with a verified recovery sequence in
+The compiler entry point writes nodes, lists, interned values, and the root
+directly to `ast::TreeBuilder`. `ast::verifySchema` checks the resulting tree's
+node kinds, typed payloads, and references before publication.
+
+### P2A-03 Opt-in recoverable syntax
+
+`ParserEventBuilder` records typed construction events for
+`parseRecoverableSyntax()`. The buffered tokens form a verified byte-covering
+Token/Trivia lexeme stream paired with a verified recovery sequence in
 `RecoverableSyntaxTree`. Recovery frames and retained parser diagnostics produce
-canonically ordered MissingToken, MissingSubtree, and SkippedTokens records;
-invalid source bytes remain Invalid lexemes.
-
-### P2A-03 Verified AST replay
-
-`ParseSyntaxVerifier` first applies the RFC 0023 eligibility gate, then replays
-the closed event algebra into `ast::TreeBuilder`. Event-result identities, node
-and identifier list membership, interned-table identities, root uniqueness, and
-the RFC 0002 AST schema are verified before `ast::Tree` publication. A malformed
-event stream, recovery element, Invalid lexeme, parser error, or schema failure
-publishes no AST.
+canonically ordered MissingToken, MissingSubtree, and SkippedTokens records.
+Invalid source bytes remain Invalid lexemes. `ParseSyntaxVerifier` checks
+eligibility and event references when a consumer requests AST replay.
 
 ### P2A-04 Tree locality
 
@@ -237,10 +232,10 @@ reference carries the source identity and node identity together.
 
 ### P2A-05 Immutable parser result
 
-The parser produces one immutable recoverable syntax value. The clean compiler
-consumer obtains one independently reconstructed tree and one retained token
-snapshot. Neither syntax value adds binder, symbol, type, dispatch, or lowering
-state to AST nodes.
+The compiler obtains one immutable AST and one retained token snapshot from a
+successful parse. Tooling obtains an immutable recoverable syntax value from the
+explicit entry point. Binder, symbol, type, dispatch, and lowering state live
+outside both syntax values.
 
 ### P2B-01 Snapshot admission
 

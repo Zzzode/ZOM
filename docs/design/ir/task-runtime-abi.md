@@ -26,10 +26,9 @@ is no global task registry, no TLS, and no dependency on `zc` or libc.
   destination on the normal edge. A spawn/join caller becomes a
   spawn-join-return basic-block chain.
 - **Verifiers.** The Built MIR verifier structurally validates the terminator
-  shape and operand liveness; the LIR structural verifier proves block targets
-  and reachability; the MIR-to-LIR translation validator independently
-  reconstructs each spawn and join `ExternCall` contract (symbol, argument and
-  result slots, carriers, and normal edge).
+  shape, operand liveness, and successors. LIR checks the external symbol,
+  argument and result carriers, slots, and normal edge. Native execution
+  verifies the spawn and join behavior.
 - **LIR.** `MirToLirLowering::lowerCombinedTaskSpawnJoinModule` lowers the
   caller to `__zom_task_spawn` then `__zom_task_join` extern calls, materializes
   the entry thunk address in a synthesized pointer slot, and returns the answer

@@ -42,7 +42,7 @@ flowchart LR
     R --> O["Ownership facts and event overlay"]
     O --> X["VerifiedExecutableMir"]
     X -. "admitted shapes only" .-> L["Target LIR"]
-    L --> LV["Structural verifier + translation validator"]
+    L --> LV["LIR structural verifier"]
     LV -. "admitted shapes only" .-> N["LLVM and native artifacts"]
 ```
 
@@ -61,9 +61,9 @@ the admitted Linux x86-64 backend slice described in their own notes.
 | Checked-module handoff | Implemented | Exact checker, dispatch, interface, and borrow-evidence lineage |
 | Semantic HIR | Implemented, partial | Recursive destination-driven builder for the admitted constructor families (literal/reference, binary, aggregate projection, local write); other shapes stay on the legacy materialization path |
 | Built MIR | Implemented, partial | Single- and multi-block bodies: scalar initializers and returns, calls, four-block conditional diamonds, reducible loops, projections, borrow scopes |
-| Ownership and executable MIR | Implemented, partial | Bounded fact derivation, proof validation, drop/coroutine elaboration, and `VerifiedExecutableMir` over admitted reducible CFGs; see [Ownership And Executable MIR](ownership-and-executable-mir.md) |
+| Ownership and executable MIR | Implemented, partial | Bounded fact derivation, structural validation, drop/coroutine elaboration, and `VerifiedExecutableMir` over admitted reducible CFGs; see [Ownership And Executable MIR](ownership-and-executable-mir.md) |
 | Monomorphized instance set | Implemented, partial | RFC 0056 phase 0x0a fixpoint over post-elaboration templates: one independently verified instance per canonical substitution for free, unbounded generic functions over admitted scalar carriers; see [Monomorphized Instance Set](monomorphized-instance-set.md) |
-| Target LIR | Implemented, partial, verified on emission, no session capability | Integer slot-machine slice with shape-specific lowering; an independent structural verifier and a MIR-to-LIR translation validator fail closed on the binary-emission path, but no session-published LIR capability exists; see [LIR](lir.md) |
+| Target LIR | Implemented, partial, verified on emission, no session capability | Integer slot-machine slice with shape-specific lowering; the structural verifier fails closed on the binary-emission path; see [LIR](lir.md) |
 | LLVM and native backend | Implemented, partial | Mandatory `verifyModule`, object emission, linking, publication, and Linux x86-64 execution for admitted shapes; see [LLVM Backend And Object Emission](llvm-backend-and-object-emission.md) |
 
 ## Cross-Layer Invariants
@@ -102,7 +102,7 @@ The live IR pipeline enforces these rules:
 |---|---|
 | [Semantic HIR](hir.md) | Current HIR model, admitted subset, lineage, builder, verifier, and dump |
 | [Built MIR](built-mir.md) | Representation capacity, live producer profile, revision, and verified guarantees |
-| [Ownership And Executable MIR](ownership-and-executable-mir.md) | Ownership fact builders, event overlay, proof validation, drop/coroutine elaboration, and the executable-MIR capability |
+| [Ownership And Executable MIR](ownership-and-executable-mir.md) | Ownership fact builders, event overlay, structural validation, drop/coroutine elaboration, and the executable-MIR capability |
 | [Monomorphized Instance Set](monomorphized-instance-set.md) | RFC 0056 phase 0x0a fixpoint, post-elaboration template cloning, independent instance verification, revision, and component-only guards |
 | [LIR](lir.md) | The admitted MIR to LIR lowering slice and the missing independent verification boundary |
 | [LLVM Backend And Object Emission](llvm-backend-and-object-emission.md) | LLVM translation, object emission, link/publication, and Linux x86-64 execution |

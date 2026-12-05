@@ -226,13 +226,11 @@ and must be handled with principle #4 (delete or implement, no drift):
    facts/typestate. No incomplete slice may publish `VerifiedOwnershipFacts`,
    `OwnershipCheckedMir`, or a successor artifact until its complete proof and
    validation contracts are implemented.
-2. **RFC 0013 is implementing, not complete.** BorrowEvidence, CheckedModule,
-   HIR lineage, and Built MIR are implemented; `OwnershipProofValidation::validate`
-   now runs on the production path and publishes one `ValidatedOwnershipProofs`
-   per module. Only the three named cross-checks (Store/ClosureCapture
-   escape-to-region outlives, Contained required-point-set containment, and
-   DirectInput proof-to-borrow-input match) remain deferred pending admitted
-   store/closure escapes and a `validate` signature extension, and production
+2. **RFC 0013 is implementing, not complete.** Borrow evidence, checked
+   modules, HIR lineage, and Built MIR are implemented. Ownership validation
+   checks the fact and event structure and their shared lineage. The
+   Store/ClosureCapture outlives, Contained point-set containment, and
+   DirectInput borrow correspondence checks remain deferred. Production
    ownership-result publication remains gated on RFC 0007.
 3. **RFC 0010 / 0021 backend is a minimal verified slice, not general.**
    Semantic HIR, evidence-bound Built MIR, target-aware LIR (`compiler/lir/`),

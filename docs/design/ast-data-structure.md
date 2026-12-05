@@ -15,21 +15,20 @@ uses the namespace `zomlang::compiler::ast`.
 
 ## Pipeline Contract
 
-The parser emits a construction-event stream plus byte-covering lexeme and
-recovery streams; it never appends to an `ast::TreeBuilder` directly. An
-independent `ParseSyntaxVerifier` replays the events into a fresh
-`TreeBuilder`, schema-verifies the result, and promotes it to an immutable
-`ast::Tree`, which the parser-result verifier binds to an immutable source
-snapshot before the binder consumes it. Syntax storage is separated from
-semantic identity and checked facts.
+`Parser::parse()` builds nodes directly in an `ast::TreeBuilder` and checks the
+AST schema before handing the immutable tree to `ParseSourceQuery`. The parse
+capability retains the original source buffer with the tree. The binder binds
+that capability to its own immutable source snapshot before admitting the
+parsed module. Tooling can request construction events and byte-covering
+lexemes through `Parser::parseRecoverableSyntax()`.
 
 ```mermaid
 flowchart LR
   Source["Source buffer"] --> Lexer["Lexer"]
   Lexer --> Parser["Parser"]
-  Parser --> Events["Event and lexeme/recovery streams"]
-  Events --> Replay["ParseSyntaxVerifier replay"]
-  Replay --> Tree["ast::Tree"]
+  Parser --> Builder["ast::TreeBuilder"]
+  Builder --> Tree["Schema-verified ast::Tree"]
+  Parser -. opt-in .-> Events["RecoverableSyntaxTree"]
   Tree --> Parsed["VerifiedParsedModule"]
   Parsed --> Binder["Verified Binder"]
   Binder --> Meta["VerifiedBindingMetadata<br/>NodeId to ScopeId / DefId / ModuleId"]
@@ -217,14 +216,13 @@ diagnostic changes that affect conformance snapshots.
 
 ## Parser Contract
 
-`Parser::parse()` produces a single-use recoverable result carrying a
-construction event stream and a byte-covering lexeme/recovery record. It does
-not mutate an `ast::Tree`. `ParseSyntaxVerifier` independently replays the
-event stream into a new `TreeBuilder`, appends nodes and lists with source
-ranges, and sets `Tree::root()` to a `SourceFile` node; schema verification
-runs before the finished tree is promoted.
+`Parser::parse()` constructs typed nodes and lists with source ranges and
+sets `Tree::root()` to a `SourceFile` node. Schema verification checks node
+payloads and references before returning the tree. Explicit recoverable syntax
+can also be replayed into a tree through `ParseSyntaxVerifier` after validation
+of the byte partition, recovery state, and event references.
 
-The replayed tree contains `ModuleDeclaration`, `ImportDeclaration`, and
+The tree contains `ModuleDeclaration`, `ImportDeclaration`, and
 `ExportDeclaration` nodes through the schema. Top-level source statements are
 represented by the `SourceFile.statements` `NodeList`.
 
