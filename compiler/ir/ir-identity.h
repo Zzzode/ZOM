@@ -7,9 +7,9 @@
 
 #include <cstdint>
 
-#include "zc/core/common.h"
 #include "compiler/checker/inference/checked-facts.h"
 #include "compiler/identity/brand.h"
+#include "zc/core/common.h"
 
 namespace zomlang::compiler::mir {
 
@@ -102,6 +102,10 @@ public:
   }
   ZC_NODISCARD constexpr checker::checked::WitnessArgumentsId witnesses() const noexcept {
     return witnessValue;
+  }
+
+  ZC_NODISCARD uint32_t hashCode() const noexcept {
+    return zc::hashCode(definitionValue, substitutionValue, witnessValue);
   }
 
   constexpr bool operator==(InstanceId other) const noexcept {

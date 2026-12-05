@@ -168,6 +168,7 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const Record> records() const noexcept;
   ZC_NODISCARD zc::Maybe<CanonicalSubstitutionId> idAt(uint32_t index) const noexcept;
   ZC_NODISCARD bool contains(CanonicalSubstitutionId id) const noexcept;
+  ZC_NODISCARD zc::Maybe<const Record&> lookup(CanonicalSubstitutionId id) const noexcept;
 
 private:
   struct Impl;
@@ -193,6 +194,7 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const Record> records() const noexcept;
   ZC_NODISCARD zc::Maybe<WitnessArgumentsId> idAt(uint32_t index) const noexcept;
   ZC_NODISCARD bool contains(WitnessArgumentsId id) const noexcept;
+  ZC_NODISCARD zc::Maybe<const Record&> lookup(WitnessArgumentsId id) const noexcept;
 
 private:
   struct Impl;

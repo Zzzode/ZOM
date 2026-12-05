@@ -2506,6 +2506,9 @@ def analyze(
     check_scalar_literal_authority_architecture(active_overrides, errors)
     check_checker_diagnostic_authority_architecture(active_overrides, errors)
     check_borrow_interface_authority_architecture(active_overrides, errors)
+    handle = read_text(HANDLE, active_overrides)
+    if re.search(r"sha256|CanonicalEncoder", handle):
+        errors.append(f"{HANDLE}: context handles must use process-local table hashing")
     return errors
 
 
@@ -2528,6 +2531,15 @@ def run_self_test() -> int:
         return 1
 
     cases: list[tuple[str, dict[str, object], dict[Path, str], str]] = []
+
+    cases.append(
+        (
+            "persistent crypto in a process-local handle",
+            baseline,
+            {HANDLE: read_text(HANDLE, {}).replace("zc::hashCode(slot)", "sha256(slot)", 1)},
+            "context handles must use process-local table hashing",
+        )
+    )
 
     missing_rule = copy.deepcopy(baseline)
     missing_rule["producers"].pop("FunctionDecl")  # type: ignore[index,union-attr]

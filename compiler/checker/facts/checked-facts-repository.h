@@ -99,6 +99,9 @@ public:
   CheckedFactsRecordView& operator=(const CheckedFactsRecordView&) = delete;
 
   ZC_NODISCARD const CheckedEvidenceLease& lease() const noexcept { return leaseValue; }
+  ZC_NODISCARD zc::Maybe<const VerifiedCheckedFacts&> facts() const noexcept {
+    return repository.lookup(leaseValue);
+  }
   ZC_NODISCARD zc::Maybe<const SubstitutionData&> substitution(
       CanonicalSubstitutionId id) const noexcept {
     return repository.substitution(leaseValue, id);
