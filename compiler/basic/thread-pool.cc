@@ -14,89 +14,92 @@
 
 #include "compiler/basic/thread-pool.h"
 
-#include "zc/core/arena.h"
-#include "zc/core/common.h"
+// std::thread is required to obtain a hardware concurrency hint.
+#include <thread>
+
+#include "zc/core/array.h"
 #include "zc/core/debug.h"
 #include "zc/core/exception.h"
-#include "zc/core/list.h"
 #include "zc/core/mutex.h"
 #include "zc/core/thread.h"
-#include "zc/core/vector.h"
 
 namespace zomlang {
 namespace compiler {
 namespace basic {
 
 struct ThreadPool::Impl {
-  zc::Arena arena;
-
   struct Task {
     zc::Function<void()> func;
-    zc::ListLink<Task> link;
+    zc::Own<Task> next;
 
     explicit Task(zc::Function<void()> f) : func(zc::mv(f)) {}
   };
 
-  zc::Vector<zc::Own<zc::Thread>> workers;
-  zc::MutexGuarded<zc::List<Task, &Task::link>> tasks;
-  bool stop = false;
+  struct Queue {
+    zc::Own<Task> head;
+    zc::Maybe<Task&> tail;
+    bool stopping = false;
 
-  Impl(size_t numThreads) {
-    ZC_ASSERT(numThreads > 0);
-    for (size_t i = 0; i < numThreads; ++i) {
-      workers.add(zc::heap<zc::Thread>([this] { workerLoop(); }));
+    void push(zc::Own<Task> task) {
+      auto& appended = *task;
+      ZC_IF_SOME(previous, tail) {
+        previous.next = zc::mv(task);
+      } else {
+        head = zc::mv(task);
+      }
+      tail = appended;
     }
-  }
 
-  ~Impl() noexcept(false) {
-    {  // Lock scope to set stop flag and wait for completion
-      auto lockedTasks = tasks.lockExclusive();
-      stop = true;
-      // Wait until all tasks are completed before stopping
-      lockedTasks.wait([](const auto& taskList) { return taskList.empty(); }, zc::none);
+    zc::Own<Task> pop() {
+      auto task = zc::mv(head);
+      head = zc::mv(task->next);
+      if (head.get() == nullptr) { tail = zc::none; }
+      return task;
     }
-    workers.clear();  // Join all threads
-  }
+  };
+
+  const size_t workerLimit;
+  zc::MutexGuarded<Queue> queue;
+  // Destroy the workers before the queue so they can finish draining it.
+  zc::Maybe<zc::ArrayBuilder<zc::Thread>> workers;
+
+  explicit Impl(size_t numThreads) : workerLimit(numThreads) { ZC_ASSERT(numThreads > 0); }
+
+  ~Impl() noexcept(false) { queue.lockExclusive()->stopping = true; }
 
   void enqueue(zc::Function<void()> task) {
-    auto lockedTasks = tasks.lockExclusive();
-    if (stop) {
-      ZC_FAIL_ASSERT("enqueue on stopped ThreadPool");
-      return;
+    auto locked = queue.lockExclusive();
+    ZC_REQUIRE(!locked->stopping, "enqueue on stopped ThreadPool");
+    if (workers == zc::none) { workers = zc::heapArrayBuilder<zc::Thread>(workerLimit); }
+    auto& started = ZC_ASSERT_NONNULL(workers);
+    while (started.size() < workerLimit) {
+      started.add([this] { workerLoop(); });
     }
-    lockedTasks->add(arena.allocate<Task>(zc::mv(task)));
+    locked->push(zc::heap<Task>(zc::mv(task)));
   }
 
   void workerLoop() {
     while (true) {
-      zc::Maybe<Task&> taskToRun;
-      auto lockedTasks = tasks.lockExclusive();
+      auto locked = queue.lockExclusive();
+      locked.wait([](const Queue& tasks) { return tasks.stopping || tasks.head.get() != nullptr; },
+                  zc::none);
+      if (locked->head.get() == nullptr) { return; }
+      auto task = locked->pop();
+      locked.release();
 
-      lockedTasks.wait([this](const auto& taskList) { return stop || !taskList.empty(); },
-                       zc::none);
-
-      if (stop && lockedTasks->empty()) { return; }
-
-      if (!lockedTasks->empty()) {
-        Task& taskRef = lockedTasks->front();
-        lockedTasks->remove(taskRef);
-        taskToRun = taskRef;
-      }
-      lockedTasks.release();
-
-      ZC_IF_SOME(taskRef, taskToRun) {
-        zc::Maybe<zc::Exception> exception = zc::runCatchingExceptions([&]() { taskRef.func(); });
-        ZC_IF_SOME(e, exception) {
-          ZC_LOG(ERROR, "Task executed with exception: ", e.getDescription());
-        }
+      auto exception = zc::runCatchingExceptions(task->func);
+      ZC_IF_SOME(e, exception) {
+        ZC_LOG(ERROR, "Task executed with exception: ", e.getDescription());
       }
     }
   }
 };
 
+ThreadPool::ThreadPool() : ThreadPool(zc::max(1u, std::thread::hardware_concurrency())) {}
+
 ThreadPool::ThreadPool(size_t numThreads) : impl(zc::heap<Impl>(numThreads)) {}
 
-ThreadPool::~ThreadPool() noexcept(false) {}
+ThreadPool::~ThreadPool() noexcept(false) = default;
 
 void ThreadPool::enqueue(zc::Function<void()> task) { impl->enqueue(zc::mv(task)); }
 
