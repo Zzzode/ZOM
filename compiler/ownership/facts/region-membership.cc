@@ -14,6 +14,7 @@
 
 #include "compiler/ownership/facts/region-membership.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/ir/diagnostics/ir-failure.h"
 
 namespace zomlang::compiler::ownership::facts {
@@ -136,17 +137,11 @@ bool lessMembership(const RegionMembership& left, const RegionMembership& right)
   return lessPoint(left.point, right.point);
 }
 
-/// \brief Sorts memberships into canonical (region, point) order via insertion sort.
+/// \brief Sorts memberships into canonical (region, point) order.
 void sortMemberships(zc::Vector<RegionMembership>& memberships) {
-  for (size_t index = 1; index < memberships.size(); ++index) {
-    auto current = zc::mv(memberships[index]);
-    size_t insertion = index;
-    while (insertion > 0 && lessMembership(current, memberships[insertion - 1])) {
-      memberships[insertion] = zc::mv(memberships[insertion - 1]);
-      --insertion;
-    }
-    memberships[insertion] = zc::mv(current);
-  }
+  basic::stableSort(memberships.asPtr(), [&](const auto& left, const auto& right) {
+    return lessMembership(left, right);
+  });
 }
 
 // ---------------------------------------------------------------------------

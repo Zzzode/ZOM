@@ -786,55 +786,6 @@ zc::Maybe<const FunctionEventOverlay&> overlayFor(const VerifiedOwnershipEventOv
   return zc::none;
 }
 
-zc::Maybe<identity::SourceSpan> sourceSpanFor(const mir::MirFunction& function,
-                                              const FunctionEventOverlay& overlay,
-                                              const MirEventKey& event) {
-  for (const auto& source : overlay.sourceMap) {
-    if (source.key == event) return source.span.clone();
-  }
-  if (event.location.owner != function.owner) return zc::none;
-  const auto& point = event.location.point;
-  if (point.kind() == MirPointKind::Entry) {
-    if (event.operandOrdinal >= function.locals.size()) return zc::none;
-    return function.locals[event.operandOrdinal].sourceSpan.clone();
-  }
-  mir::MirBlockId block;
-  switch (point.kind()) {
-    case MirPointKind::BeforeStatement:
-      block = point.beforeStatementValue().block;
-      break;
-    case MirPointKind::AfterStatement:
-      block = point.afterStatementValue().block;
-      break;
-    case MirPointKind::BeforeTerminator:
-      block = point.beforeTerminatorValue().block;
-      break;
-    case MirPointKind::Edge:
-      block = point.edgeValue().from;
-      break;
-    case MirPointKind::Exit:
-      block = point.exitValue().block;
-      break;
-    case MirPointKind::Entry:
-      ZC_UNREACHABLE
-  }
-  for (const auto& candidate : function.blocks) {
-    if (candidate.id != block) continue;
-    if (point.kind() == MirPointKind::BeforeStatement) {
-      const auto ordinal = point.beforeStatementValue().ordinal;
-      if (ordinal >= candidate.statements.size()) return zc::none;
-      return candidate.statements[ordinal].sourceSpan().clone();
-    }
-    if (point.kind() == MirPointKind::AfterStatement) {
-      const auto ordinal = point.afterStatementValue().ordinal;
-      if (ordinal >= candidate.statements.size()) return zc::none;
-      return candidate.statements[ordinal].sourceSpan().clone();
-    }
-    return candidate.terminator.sourceSpan().clone();
-  }
-  return zc::none;
-}
-
 zc::Maybe<zc::Vector<SourceFailure>> linearSourceFailures(
     const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
     const VerifiedOwnershipResourceFacts& resources) {
@@ -852,20 +803,18 @@ zc::Maybe<zc::Vector<SourceFailure>> linearSourceFailures(
     auto functionOverlay = overlayFor(overlay, resourceFunction.owner);
     if (functionOverlay == zc::none) return zc::none;
     ZC_IF_SOME(function, mirFunction) {
-      ZC_IF_SOME(functionOverlayValue, functionOverlay) {
-        for (const auto& obligation : resourceFunction.linearObligations) {
-          if (obligation.consumptions.size() != 0) continue;
-          auto span = sourceSpanFor(function, functionOverlayValue, obligation.key.introduction);
-          if (span == zc::none) { return zc::none; }
-          ZC_IF_SOME(spanValue, span) {
-            failures.add(LinearNotConsumedFailure{
-                resourceFunction.owner,
-                obligation.key.introduction,
-                zc::mv(spanValue),
-                MovePathKey{obligation.key.place.owner, obligation.key.place.place.clone()},
-                traversalOrdinal++,
-                {}});
-          }
+      for (const auto& obligation : resourceFunction.linearObligations) {
+        if (obligation.consumptions.size() != 0) continue;
+        auto span = sourceForEvent(function, obligation.key.introduction);
+        if (span == zc::none) { return zc::none; }
+        ZC_IF_SOME(spanValue, span) {
+          failures.add(LinearNotConsumedFailure{
+              resourceFunction.owner,
+              obligation.key.introduction,
+              builtMir.sourceFiles().expand(spanValue),
+              MovePathKey{obligation.key.place.owner, obligation.key.place.place.clone()},
+              traversalOrdinal++,
+              {}});
         }
       }
     }

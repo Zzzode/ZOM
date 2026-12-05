@@ -15,11 +15,15 @@ MonoInstanceSetCandidate::MonoInstanceSetCandidate(const ownership::CheckedMir& 
 
 struct VerifiedMonoInstanceSet::Impl final {
   Impl(identity::SemanticContextBrand semanticContext, identity::ModuleId module,
-       zc::Vector<MonoInstance>&& instances) noexcept
-      : semanticContext(semanticContext), module(module), instances(zc::mv(instances)) {}
+       const ir::SourceFileTable& sourceFiles, zc::Vector<MonoInstance>&& instances)
+      : semanticContext(semanticContext),
+        module(module),
+        sourceFiles(sourceFiles),
+        instances(zc::mv(instances)) {}
 
   identity::SemanticContextBrand semanticContext;
   identity::ModuleId module;
+  ir::SourceFileTable sourceFiles;
   zc::Vector<MonoInstance> instances;
 };
 
@@ -38,10 +42,16 @@ zc::ArrayPtr<const MonoInstance> VerifiedMonoInstanceSet::instances() const noex
   return impl->instances.asPtr();
 }
 
+const ir::SourceFileTable& VerifiedMonoInstanceSet::sourceFiles() const noexcept {
+  return impl->sourceFiles;
+}
+
 VerifiedMonoInstanceSet publishMonoInstanceSet(identity::SemanticContextBrand semanticContext,
                                                identity::ModuleId module,
-                                               zc::Vector<MonoInstance>&& instances) noexcept {
-  auto impl = zc::heap<VerifiedMonoInstanceSet::Impl>(semanticContext, module, zc::mv(instances));
+                                               const ir::SourceFileTable& sourceFiles,
+                                               zc::Vector<MonoInstance>&& instances) {
+  auto impl = zc::heap<VerifiedMonoInstanceSet::Impl>(semanticContext, module, sourceFiles,
+                                                      zc::mv(instances));
   return VerifiedMonoInstanceSet(zc::mv(impl));
 }
 

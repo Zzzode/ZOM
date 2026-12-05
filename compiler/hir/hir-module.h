@@ -8,6 +8,7 @@
 #include "compiler/checker/operator-kind.h"
 #include "compiler/hir/checked-module.h"
 #include "compiler/hir/hir-node-id.h"
+#include "compiler/ir/source-file-table.h"
 #include "compiler/type/semantic-type-data.h"
 #include "compiler/type/semantic-type-store.h"
 #include "zc/core/common.h"
@@ -90,7 +91,7 @@ struct HirBindingPattern final {
   identity::SemanticTypeId type;
   identity::SemanticTypeId scrutineeType;
   bool reachable;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
 };
 
 /// \brief One exact scalar literal expression copied from verified checked facts.
@@ -99,7 +100,7 @@ struct HirScalarLiteralExpression final {
   identity::SemanticTypeId type;
   checker::checked::CanonicalConstValue value;
   HirValueCategory category;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
 };
 
 /// \brief Records a concrete-to-existential erasure on a local binding or
@@ -138,7 +139,7 @@ struct HirNominalAggregateElement final {
   identity::DefId field;
   identity::SemanticTypeId type;
   checker::checked::CanonicalConstValue value;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
   /// \brief Populated when the field value is erased from a concrete type to
   /// an existential field type. The MIR builder emits an Erase rvalue to
   /// construct the existential carrier for this field.
@@ -155,25 +156,7 @@ struct HirNominalAggregateExpression final {
   identity::SemanticTypeId type;
   zc::Vector<HirNominalAggregateElement> elements;
   HirValueCategory category;
-  identity::SourceSpan sourceSpan;
-};
-
-/// \brief One verified error-union value expression.
-///
-/// Represents a single error-union value as the aggregate `{ tag, payload }`
-/// defined by RFC 0006. `tag` is 0 for the success arm and 1 for the residual
-/// arm; `payload` references the pooled expression that produces the active
-/// arm value (the success value when `tag` is 0, the residual error otherwise).
-/// `successType` and `residualType` name the two arm types of the union.
-struct HirErrorUnionExpression final {
-  HirNodeId node;
-  identity::SemanticTypeId type;
-  identity::SemanticTypeId successType;
-  identity::SemanticTypeId residualType;
-  uint8_t tag;
-  HirNodeId payload;
-  HirValueCategory category;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
 };
 
 /// \brief One function-owned local binding with a layer-local identity.
@@ -182,10 +165,10 @@ struct HirLocalBinding final {
   HirLocalId local;
   identity::SemanticTypeId type;
   zc::Maybe<HirNodeId> initializer;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
   /// The source initializer span survives compile-time folding even when no
   /// runtime initializer expression is emitted.
-  zc::Maybe<identity::SourceSpan> initializerSpan;
+  zc::Maybe<ir::CompactSpan> initializerSpan;
   /// \brief Populated when the initializer carries a single DynErase coercion
   /// and the erased local is read by a direct-call argument. The MIR builder
   /// emits an Erase rvalue to construct the existential carrier.
@@ -198,7 +181,7 @@ struct HirLocalReferenceExpression final {
   HirLocalId local;
   identity::SemanticTypeId type;
   HirValueCategory category;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
 };
 
 /// \brief One checked field projection rooted at a function-local binding.
@@ -209,7 +192,7 @@ struct HirLocalFieldProjectionExpression final {
   identity::SemanticTypeId receiverType;
   identity::SemanticTypeId type;
   HirValueCategory category;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
 };
 
 /// \brief One checked field projection rooted at a function parameter.
@@ -231,7 +214,7 @@ struct HirParameterFieldProjectionExpression final {
   identity::DefId field;
   identity::SemanticTypeId type;
   HirValueCategory category;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
   uint32_t fieldIndex = 0;
 };
 
@@ -249,8 +232,8 @@ struct HirParameterFieldWriteStatement final {
   identity::DefId field;
   identity::SemanticTypeId type;
   HirNodeId value;
-  identity::SourceSpan sourceSpan;
-  identity::SourceSpan valueSpan;
+  ir::CompactSpan sourceSpan;
+  ir::CompactSpan valueSpan;
 };
 
 /// \brief One verified scalar write through a mutable raw-pointer parameter.
@@ -264,8 +247,8 @@ struct HirRawPointerWriteStatement final {
   identity::SemanticTypeId pointerType;
   identity::SemanticTypeId type;
   HirNodeId value;
-  identity::SourceSpan sourceSpan;
-  identity::SourceSpan valueSpan;
+  ir::CompactSpan sourceSpan;
+  ir::CompactSpan valueSpan;
 };
 
 /// \brief One verified scalar write to a mutable function-local place.
@@ -276,15 +259,15 @@ struct HirLocalWriteStatement final {
   identity::SemanticTypeId type;
   HirNodeId value;
   HirLocalWriteKind kind;
-  identity::SourceSpan sourceSpan;
-  identity::SourceSpan valueSpan;
+  ir::CompactSpan sourceSpan;
+  ir::CompactSpan valueSpan;
 };
 
 /// \brief One immutable function parameter retained from its checked signature.
 struct HirParameter final {
   identity::CallableParameterKey key;
   identity::SemanticTypeId type;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
 };
 
 /// \brief One checked use of a function parameter as a place expression.
@@ -293,7 +276,7 @@ struct HirParameterReferenceExpression final {
   identity::CallableParameterKey parameter;
   identity::SemanticTypeId type;
   HirValueCategory category;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
 };
 
 /// \brief One checked reborrow rooted in a reference parameter.
@@ -304,7 +287,7 @@ struct HirParameterReborrowExpression final {
   identity::SemanticTypeId sourceType;
   identity::SemanticTypeId type;
   type::semantic::Mutability mutability;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
 };
 
 /// \brief One checked borrow of a function-local binding without a dereference projection.
@@ -317,7 +300,7 @@ struct HirLocalBorrowExpression final {
   identity::SemanticTypeId sourceType;
   identity::SemanticTypeId type;
   type::semantic::Mutability mutability;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
 };
 
 /// \brief One verified argument retained by a direct or receiver call expression.
@@ -354,7 +337,7 @@ struct HirDirectCallArgument final {
   // to the `field` value and the `value` literal. Only populated when `local`,
   // `field`, and `value` are all set.
   zc::Maybe<checker::PrimitiveOperation> comparisonOperation;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
 };
 
 /// \brief One verified direct call expression in semantic HIR.
@@ -370,7 +353,7 @@ struct HirDirectCallExpression final {
   zc::Vector<HirDirectCallArgument> arguments;
   zc::Maybe<checker::checked::CanonicalSubstitutionId> substitution;
   zc::Maybe<checker::checked::WitnessArgumentsId> witnesses;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
 };
 
 /// \brief One verified materialization of a non-capturing closure's address.
@@ -384,7 +367,7 @@ struct HirClosureAddressExpression final {
   HirNodeId node;
   identity::DefId closure;
   identity::SemanticTypeId functionType;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
 };
 
 /// \brief One verified call through a stored closure-value pointer.
@@ -401,7 +384,7 @@ struct HirIndirectCallExpression final {
   identity::DefId callee;
   identity::SemanticTypeId resultType;
   zc::Vector<HirDirectCallArgument> arguments;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
 };
 
 /// \brief One checked receiver-call expression retained before ownership lowering.
@@ -420,7 +403,7 @@ struct HirReceiverCallExpression final {
   zc::Vector<checker::checked::ReceiverAdjustmentStep> receiverAdjustments;
   identity::SemanticTypeId resultType;
   zc::Vector<HirDirectCallArgument> arguments;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
   /// \brief The interface DefId when this call dispatches a dyn-trait method
   /// whose concrete type is not statically known, or none for a direct or
   /// devirtualized call.
@@ -443,7 +426,7 @@ struct HirTaskSpawnExpression final {
   identity::DefId entryCallee;
   HirNodeId argument;
   identity::SemanticTypeId resultType;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
 };
 
 /// \brief One verified task_join intrinsic call in semantic HIR (RFC 0066 G4).
@@ -459,7 +442,7 @@ struct HirTaskJoinExpression final {
   identity::DefId callee;
   HirNodeId handle;
   identity::SemanticTypeId resultType;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
 };
 
 /// \brief One checked unsafe block expression retained for ownership boundary lowering.
@@ -471,7 +454,7 @@ struct HirUnsafeBlockExpression final {
   HirNodeId node;
   HirNodeId body;
   identity::SemanticTypeId type;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
 };
 
 /// \brief One checked primitive binary operation over two scalar operands
@@ -494,7 +477,7 @@ struct HirPrimitiveBinaryExpression final {
   identity::SemanticTypeId type;
   HirValueCategory category;
   checker::PrimitiveOperation operation;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
   /// True when this binary operation desugars a unary operation (`-x` -> `0 - x`,
   /// `+x` -> `x + 0`, `~x` -> `x ^ -1`, `!x` -> `x == false`). The synthetic
   /// operand has no AST node or checker-produced source fact.
@@ -521,7 +504,7 @@ struct HirConditionalExpression final {
   HirNodeId elseReturnValue;
   identity::SemanticTypeId type;
   HirValueCategory category;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
 };
 
 /// \brief One admitted `while` loop retained for reducible multi-block MIR lowering.
@@ -553,9 +536,9 @@ struct HirLoopStatement final {
   zc::Vector<HirNodeId> body;
   identity::SemanticTypeId type;
   HirValueCategory category;
-  identity::SourceSpan sourceSpan;
-  zc::Maybe<identity::SourceSpan> breakSpan;
-  zc::Maybe<identity::SourceSpan> continueSpan;
+  ir::CompactSpan sourceSpan;
+  zc::Maybe<ir::CompactSpan> breakSpan;
+  zc::Maybe<ir::CompactSpan> continueSpan;
   HirNodeId breakCondition{};
   /// True when the trailing break targets an enclosing loop (labeled break).
   /// The MIR builder routes the body terminator to the enclosing loop's exit.
@@ -585,7 +568,7 @@ struct HirConditionalLocalWriteStatement final {
   HirNodeId elseWrite;
   identity::SemanticTypeId type;
   HirValueCategory category;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
 };
 
 /// \brief One scalar return statement in immutable semantic HIR.
@@ -593,14 +576,14 @@ struct HirReturnStatement final {
   HirNodeId node;
   identity::SemanticTypeId resultType;
   HirNodeId value;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
 };
 
 /// \brief One closed lexical block in immutable semantic HIR.
 struct HirBlockStatement final {
   HirNodeId node;
   zc::Vector<HirNodeId> statements;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
 };
 
 /// \brief One module-scope function, or one inherent nominal method with a
@@ -615,7 +598,7 @@ struct HirFunctionDeclaration final {
   zc::Maybe<HirParameter> receiver;
   HirVisibility visibility;
   HirLinkage linkage;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
   HirNodeId body;
   zc::Maybe<HirNodeId> unsafeBlock;
   /// True when the return value is a forced-unwrap call (`return f()!!;`).
@@ -651,7 +634,7 @@ struct HirValueDeclaration final {
   type::semantic::Mutability mutability;
   HirVisibility visibility;
   HirLinkage linkage;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
   HirNodeId pattern;
   HirNodeId initializer;
   zc::Maybe<checker::checked::CanonicalConstValue> constantValue;
@@ -675,13 +658,24 @@ private:
   friend struct test::HirCandidateTestAccess;
 };
 
-/// \brief NodeId-free immutable semantic HIR module capability.
+/// \brief The payload kind stored in the dense, module-local node index.
+enum class HirNodeKind : uint8_t {
+  Invalid,
+#define ZOM_HIR_NODE(kind, record, accessor) kind,
+#include "compiler/hir/hir-node-records.inc"
+#undef ZOM_HIR_NODE
+};
+
+/// \brief Immutable semantic HIR with module-local node identities.
 class VerifiedHirModule final {
 public:
   ~VerifiedHirModule() noexcept(false);
   VerifiedHirModule(VerifiedHirModule&&) noexcept;
   VerifiedHirModule& operator=(VerifiedHirModule&&) noexcept;
   ZC_DISALLOW_COPY(VerifiedHirModule);
+
+  /// \brief Return the immutable source provenance for this module's compact spans.
+  ZC_NODISCARD const ir::SourceFileTable& sourceFiles() const noexcept;
 
   ZC_NODISCARD identity::SemanticContextBrand semanticContext() const noexcept;
   ZC_NODISCARD const identity::ContextFingerprint& contextFingerprint() const noexcept;
@@ -703,42 +697,12 @@ public:
       const noexcept;
   /// \brief Returns the admitted checked-module capability retained by this HIR module.
   ZC_NODISCARD const VerifiedCheckedModule& admittedCheckedModule() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirValueDeclaration> declarations() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirFunctionDeclaration> functions() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirBlockStatement> blocks() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirReturnStatement> returns() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirBindingPattern> patterns() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirScalarLiteralExpression> expressions() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirNominalAggregateExpression> aggregates() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirErrorUnionExpression> errorUnions() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirLocalBinding> locals() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirLocalWriteStatement> localWrites() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirLocalReferenceExpression> localReferences() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirLocalFieldProjectionExpression> localFieldProjections()
-      const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirParameterFieldProjectionExpression> parameterFieldProjections()
-      const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirParameterFieldWriteStatement> parameterFieldWrites()
-      const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirRawPointerWriteStatement> rawPointerWrites() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirParameterReferenceExpression> parameterReferences()
-      const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirParameterReborrowExpression> parameterReborrows()
-      const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirLocalBorrowExpression> localBorrows() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirDirectCallExpression> calls() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirClosureAddressExpression> closureAddresses() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirIndirectCallExpression> indirectCalls() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirReceiverCallExpression> receiverCalls() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirTaskSpawnExpression> taskSpawns() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirTaskJoinExpression> taskJoins() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirUnsafeBlockExpression> unsafeBlocks() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirPrimitiveBinaryExpression> primitiveBinaryOperations()
-      const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirConditionalExpression> conditionals() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirLoopStatement> loops() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const HirConditionalLocalWriteStatement> conditionalLocalWrites()
-      const noexcept;
+  ZC_NODISCARD zc::Maybe<HirNodeKind> lookupHirNodeKind(HirNodeId node) const noexcept;
+#define ZOM_HIR_NODE(kind, record, accessor)                         \
+  ZC_NODISCARD zc::ArrayPtr<const record> accessor() const noexcept; \
+  ZC_NODISCARD zc::Maybe<const record&> accessor(HirNodeId node) const noexcept;
+#include "compiler/hir/hir-node-records.inc"
+#undef ZOM_HIR_NODE
   ZC_NODISCARD zc::Maybe<zc::String> dump() const;
 
 private:

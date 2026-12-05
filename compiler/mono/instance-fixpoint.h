@@ -55,7 +55,7 @@ struct MonoRawInstance final {
   ir::InstanceId identity;
   mir::MirFunction body;
   zc::Array<uint8_t> identityFrame;
-  identity::SourceSpan callSiteSpan;
+  ir::CompactSpan callSiteSpan;
   uint64_t substitutedNodeCount;
 };
 
@@ -63,7 +63,7 @@ struct MonoRawInstance final {
 struct MonoCycleError final {
   ir::InstanceId root;
   zc::Vector<ir::InstanceId> chain;
-  identity::SourceSpan span;
+  ir::CompactSpan span;
 };
 
 /// \brief Fixed instance or substitution-node budget exceeded.
@@ -74,13 +74,13 @@ struct MonoBudgetError final {
   uint64_t requestedSubstitutionNodeCount;
   uint64_t instanceLimit;
   uint64_t substitutionNodeLimit;
-  identity::SourceSpan span;
+  ir::CompactSpan span;
 };
 
 /// \brief An instance edge named no resolvable template or record.
 struct MonoUnresolvedEdgeError final {
   ir::InstanceId instance;
-  identity::SourceSpan span;
+  ir::CompactSpan span;
 };
 
 using MonoFixpointResult = zc::OneOf<zc::Vector<MonoRawInstance>, MonoCycleError, MonoBudgetError,

@@ -5,26 +5,11 @@
 
 #include "compiler/hir/hir-call-arithmetic.h"
 
+#include "compiler/hir/hir-node-table.h"
+
 namespace zomlang::compiler::hir {
 namespace detail {
 namespace {
-
-/// \brief Unique pool lookup returning none on zero or duplicate matches.
-///
-/// Mirrors the MIR builder's own record resolution, which returns none for a
-/// duplicated record rather than resolving the first one. A duplicated record
-/// must never be accepted by the predicate and then rejected (or silently
-/// mis-resolved) by the lowering.
-template <typename Record>
-zc::Maybe<const Record&> uniqueRecordFor(zc::ArrayPtr<const Record> records, HirNodeId node) {
-  zc::Maybe<const Record&> result;
-  for (const auto& record : records) {
-    if (record.node != node) continue;
-    if (result != zc::none) return zc::none;
-    result = record;
-  }
-  return result;
-}
 
 /// \brief True when the type is one of the integer primitives the LIR integer
 /// carrier can express.
@@ -98,22 +83,19 @@ constexpr uint32_t kHighestAdmittedOperandOrdinal = 2;
 /// local. Anything else -- a nested binary, a field projection, a parameter --
 /// returns none. The declaration has no parameters, so no parameter leaf can
 /// occur.
-bool isAdmittedArithmeticOperand(const CallArithmeticPools& pools,
-                                 identity::SemanticTypeId operandType, HirNodeId operand,
-                                 uint32_t highestAdmittedOrdinal) {
-  auto literal = uniqueRecordFor(pools.expressions, operand);
+bool isAdmittedArithmeticOperand(const auto& module, identity::SemanticTypeId operandType,
+                                 HirNodeId operand, uint32_t highestAdmittedOrdinal) {
+  auto literal = module.expressions(operand);
   if (literal != zc::none) {
     const auto& value = ZC_ASSERT_NONNULL(literal);
     return value.type == operandType && value.category == HirValueCategory::Value;
   }
-  auto reference = uniqueRecordFor(pools.localReferences, operand);
+  auto reference = module.localReferences(operand);
   if (reference == zc::none) return false;
   const auto& value = ZC_ASSERT_NONNULL(reference);
   return value.type == operandType && value.category == HirValueCategory::Place &&
          value.local.ordinal() >= 1 && value.local.ordinal() <= highestAdmittedOrdinal;
 }
-
-}  // namespace
 
 /// \brief True when the module is the caller/callee pair this body lowers in.
 ///
@@ -129,12 +111,11 @@ bool isAdmittedArithmeticOperand(const CallArithmeticPools& pools,
 /// The checks mirror `lowerCallThenLocalArithmeticModule`'s callee gate: an
 /// ordinary parameter-free module function returning the same type, whose body
 /// is one block holding a single return of an integer literal.
-bool moduleMatchesCallArithmetic(const CallArithmeticPools& pools,
-                                 const HirFunctionDeclaration& caller,
+bool moduleMatchesCallArithmetic(const auto& module, const HirFunctionDeclaration& caller,
                                  const HirDirectCallExpression& call) noexcept {
-  if (pools.functions.size() != 2) return false;
+  if (module.functions().size() != 2) return false;
   const HirFunctionDeclaration* callee = nullptr;
-  for (const auto& candidate : pools.functions) {
+  for (const auto& candidate : module.functions()) {
     if (candidate.definition == caller.definition) continue;
     if (callee != nullptr) return false;
     callee = &candidate;
@@ -150,35 +131,23 @@ bool moduleMatchesCallArithmetic(const CallArithmeticPools& pools,
   // The callee body is exactly one block with exactly one statement: the
   // return of the integer constant. Any local, write, or further statement
   // puts the callee outside the constant-return shape.
-  const HirBlockStatement* calleeBlock = nullptr;
-  for (const auto& candidate : pools.blocks) {
-    if (candidate.node != callee->body) continue;
-    if (calleeBlock != nullptr) return false;
-    calleeBlock = &candidate;
-  }
-  if (calleeBlock == nullptr || calleeBlock->statements.size() != 1) return false;
-  auto calleeReturn = uniqueRecordFor(pools.returns, calleeBlock->statements[0]);
+  const auto calleeBlock = module.blocks(callee->body);
+  if (calleeBlock == zc::none || ZC_ASSERT_NONNULL(calleeBlock).statements.size() != 1)
+    return false;
+  auto calleeReturn = module.returns(ZC_ASSERT_NONNULL(calleeBlock).statements[0]);
   if (calleeReturn == zc::none) return false;
   const auto& returned = ZC_ASSERT_NONNULL(calleeReturn);
   if (returned.resultType != callee->resultType) return false;
-  auto literal = uniqueRecordFor(pools.expressions, returned.value);
+  auto literal = module.expressions(returned.value);
   if (literal == zc::none) return false;
   const auto& value = ZC_ASSERT_NONNULL(literal);
   return value.type == callee->resultType && value.category == HirValueCategory::Value;
 }
 
-CallArithmeticPools CallArithmeticPools::of(const VerifiedHirModule& module) noexcept {
-  return CallArithmeticPools{
-      module.functions(), module.blocks(),
-      module.returns(),   module.expressions(),
-      module.locals(),    module.localReferences(),
-      module.calls(),     module.primitiveBinaryOperations(),
-  };
-}
-
-zc::Maybe<CallArithmeticParts> matchCallThenLocalArithmetic(
-    const CallArithmeticPools& pools, const type::SemanticTypeStore& semanticTypes,
-    const HirFunctionDeclaration& declaration, const HirBlockStatement& block) {
+zc::Maybe<CallArithmeticParts> matchCallArithmetic(const auto& module,
+                                                   const type::SemanticTypeStore& semanticTypes,
+                                                   const HirFunctionDeclaration& declaration,
+                                                   const HirBlockStatement& block) {
   // The declaration half: an ordinary, safe, parameter-free function whose body
   // is one of the two admitted statement lists: three bindings then a return, or
   // two bindings then a return.
@@ -191,12 +160,11 @@ zc::Maybe<CallArithmeticParts> matchCallThenLocalArithmetic(
   // the two-binding form puts the result in slot 1 directly. The return is last.
   const bool hasConstantBinding = block.statements.size() == 4;
   const size_t resultSlot = hasConstantBinding ? 2 : 1;
-  auto callLocal = uniqueRecordFor(pools.locals, block.statements[0]);
+  auto callLocal = module.locals(block.statements[0]);
   zc::Maybe<const HirLocalBinding&> constantLocal =
-      hasConstantBinding ? uniqueRecordFor(pools.locals, block.statements[1])
-                         : zc::Maybe<const HirLocalBinding&>();
-  auto resultLocal = uniqueRecordFor(pools.locals, block.statements[resultSlot]);
-  auto returnStatement = uniqueRecordFor(pools.returns, block.statements[resultSlot + 1]);
+      hasConstantBinding ? module.locals(block.statements[1]) : zc::Maybe<const HirLocalBinding&>();
+  auto resultLocal = module.locals(block.statements[resultSlot]);
+  auto returnStatement = module.returns(block.statements[resultSlot + 1]);
   if (callLocal == zc::none || resultLocal == zc::none || returnStatement == zc::none) {
     return zc::none;
   }
@@ -231,9 +199,9 @@ zc::Maybe<CallArithmeticParts> matchCallThenLocalArithmetic(
   ZC_IF_SOME(value, resultBinding.initializer) { resultInitializer = value; }
   // The call binding's initializer node is the zero-argument direct call
   // itself; a zero-argument call allocates no argument nodes.
-  auto call = uniqueRecordFor(pools.calls, callInitializer);
-  auto binary = uniqueRecordFor(pools.primitiveBinaryOperations, resultInitializer);
-  auto returnReference = uniqueRecordFor(pools.localReferences, returnValue.value);
+  auto call = module.calls(callInitializer);
+  auto binary = module.primitiveBinaryOperations(resultInitializer);
+  auto returnReference = module.localReferences(returnValue.value);
   if (call == zc::none || binary == zc::none || returnReference == zc::none) { return zc::none; }
   const auto& callValue = ZC_ASSERT_NONNULL(call);
   const auto& binaryValue = ZC_ASSERT_NONNULL(binary);
@@ -256,7 +224,7 @@ zc::Maybe<CallArithmeticParts> matchCallThenLocalArithmetic(
     const auto& constantBinding = ZC_ASSERT_NONNULL(constantLocal);
     HirNodeId constantInitializer{};
     ZC_IF_SOME(value, constantBinding.initializer) { constantInitializer = value; }
-    auto constant = uniqueRecordFor(pools.expressions, constantInitializer);
+    auto constant = module.expressions(constantInitializer);
     if (constant == zc::none) { return zc::none; }
     const auto& value = ZC_ASSERT_NONNULL(constant);
     if (value.node != constantInitializer || value.type != constantBinding.type ||
@@ -274,9 +242,9 @@ zc::Maybe<CallArithmeticParts> matchCallThenLocalArithmetic(
       hasConstantBinding ? kHighestAdmittedOperandOrdinal : 1u;
   if (!isLirArithmeticOperation(binaryValue.operation) ||
       !isLirIntegerType(semanticTypes, resultBinding.type) ||
-      !isAdmittedArithmeticOperand(pools, binaryValue.operandType, binaryValue.left,
+      !isAdmittedArithmeticOperand(module, binaryValue.operandType, binaryValue.left,
                                    highestAdmittedOperandOrdinal) ||
-      !isAdmittedArithmeticOperand(pools, binaryValue.operandType, binaryValue.right,
+      !isAdmittedArithmeticOperand(module, binaryValue.operandType, binaryValue.right,
                                    highestAdmittedOperandOrdinal)) {
     return zc::none;
   }
@@ -284,9 +252,23 @@ zc::Maybe<CallArithmeticParts> matchCallThenLocalArithmetic(
   // module must be the shape that lowering receives. Without this half a
   // module the pair lowering never sees would pass HIR and reach a rejection
   // message instead of a capability drain.
-  if (!moduleMatchesCallArithmetic(pools, declaration, callValue)) { return zc::none; }
+  if (!moduleMatchesCallArithmetic(module, declaration, callValue)) { return zc::none; }
   return CallArithmeticParts{callBinding,   constantLocal, resultBinding, callValue,
                              constantValue, binaryValue,   returnValue,   binaryValue.operation};
+}
+
+}  // namespace
+
+zc::Maybe<CallArithmeticParts> matchCallThenLocalArithmetic(
+    const VerifiedHirModule& module, const type::SemanticTypeStore& semanticTypes,
+    const HirFunctionDeclaration& declaration, const HirBlockStatement& block) {
+  return matchCallArithmetic(module, semanticTypes, declaration, block);
+}
+
+zc::Maybe<CallArithmeticParts> matchCallThenLocalArithmetic(
+    const HirNodeTable& module, const type::SemanticTypeStore& semanticTypes,
+    const HirFunctionDeclaration& declaration, const HirBlockStatement& block) {
+  return matchCallArithmetic(module, semanticTypes, declaration, block);
 }
 
 }  // namespace detail

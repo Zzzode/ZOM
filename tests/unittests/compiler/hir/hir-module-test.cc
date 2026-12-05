@@ -10,6 +10,7 @@
 #include "compiler/driver/package/source-record.h"
 #include "compiler/driver/session/compiler-session.h"
 #include "compiler/hir/checked-module.h"
+#include "compiler/hir/hir-node-table.h"
 #include "compiler/identity/crypto/sha256.h"
 #include "compiler/ownership/admission/surface-admission.h"
 #include "compiler/type/semantic-type-data.h"
@@ -404,7 +405,7 @@ ZC_TEST("HIR pipeline publishes an exact empty module") {
   ZC_EXPECT(module.declarations().size() == 0);
   ZC_EXPECT(module.patterns().size() == 0);
   ZC_EXPECT(module.expressions().size() == 0);
-  ZC_EXPECT(module.errorUnions().size() == 0);
+  ZC_EXPECT(module.lookupHirNodeKind(HirNodeId{}) == zc::none);
   auto dump = module.dump();
   auto repeated = module.dump();
   ZC_REQUIRE(dump != zc::none);
@@ -419,14 +420,55 @@ ZC_TEST("HIR pipeline publishes an exact empty module") {
   }
 }
 
-ZC_TEST("HIR pipeline wires the error-union value pool through a function body") {
+ZC_TEST("HIR pipeline resolves a verified block, return, and literal by node ID") {
   HirPipelineFixture fixture("fn answer() -> i32 { return 41; }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  // The error-union value shape is wired through candidate, verifier, and
-  // module, but no admitted source construct produces one yet, so the pool
-  // stays empty for every module the pipeline publishes.
-  ZC_EXPECT(module.errorUnions().size() == 0);
+  const auto function = module.functions()[0].node;
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.lookupHirNodeKind(function)) == HirNodeKind::Function);
+  ZC_EXPECT(module.blocks(function) == zc::none);
+  const auto& block = ZC_REQUIRE_NONNULL(module.blocks(module.functions()[0].body));
+  const auto& statement = ZC_REQUIRE_NONNULL(module.returns(block.statements[0]));
+  const auto& literal = ZC_REQUIRE_NONNULL(module.expressions(statement.value));
+  ZC_EXPECT(&literal == &module.expressions()[0]);
+}
+
+ZC_TEST("HIR node table resolves a large mixed sequence in arbitrary order") {
+  HirPipelineFixture fixture("fn answer() -> i32 { return 41; }"_zc);
+  const auto& sourceSpan = fixture.hirModule().functions()[0].sourceSpan;
+  constexpr uint32_t count = 65536;
+  detail::HirNodeTable table;
+  for (uint32_t i = 0; i < count; ++i) { table.allocateNode(); }
+  // Write payloads in reverse order so ordinals and slice positions differ.
+  for (uint32_t ordinal = count; ordinal > 0; --ordinal) {
+    const auto node = ZC_REQUIRE_NONNULL(HirNodeId::fromOrdinal(ordinal));
+    if (ordinal % 2 == 0) {
+      table.add(HirBlockStatement{node, {}, sourceSpan});
+    } else {
+      table.add(HirReturnStatement{node, {}, {}, sourceSpan});
+    }
+  }
+  const auto& clock = zc::systemPreciseMonotonicClock();
+  const auto start = clock.now();
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint32_t ordinal = (i * 2654435761u) % count + 1;
+    const auto node = ZC_REQUIRE_NONNULL(HirNodeId::fromOrdinal(ordinal));
+    const auto& entry = ZC_REQUIRE_NONNULL(table.entry(node));
+    if (ordinal % 2 == 0) {
+      ZC_REQUIRE(entry.kind == HirNodeKind::Block);
+      ZC_REQUIRE(ZC_REQUIRE_NONNULL(table.blocks(node)).node == node);
+      ZC_REQUIRE(table.returns(node) == zc::none);
+    } else {
+      ZC_REQUIRE(entry.kind == HirNodeKind::Return);
+      ZC_REQUIRE(ZC_REQUIRE_NONNULL(table.returns(node)).node == node);
+      ZC_REQUIRE(table.blocks(node) == zc::none);
+    }
+  }
+  const auto elapsed = clock.now() - start;
+  ZC_LOG(INFO, "HIR lookup duration", elapsed);
+  ZC_EXPECT(elapsed < 500 * zc::MILLISECONDS, elapsed);
+  ZC_EXPECT(table.entry(HirNodeId{}) == zc::none);
+  ZC_EXPECT(table.entry(ZC_REQUIRE_NONNULL(HirNodeId::fromOrdinal(count + 1))) == zc::none);
 }
 
 ZC_TEST("HIR pipeline lowers one module-scope scalar let without AST identity") {

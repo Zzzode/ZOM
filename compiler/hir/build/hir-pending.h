@@ -20,9 +20,9 @@ struct PendingValueDeclaration final {
   type::semantic::Mutability mutability;
   HirVisibility visibility;
   HirLinkage linkage;
-  identity::SourceSpan declarationSpan;
-  identity::SourceSpan patternSpan;
-  identity::SourceSpan initializerSpan;
+  ir::CompactSpan declarationSpan;
+  ir::CompactSpan patternSpan;
+  ir::CompactSpan initializerSpan;
   checker::checked::CanonicalConstValue literal;
   zc::Maybe<checker::checked::CanonicalConstValue> constant;
   zc::Array<uint8_t> orderingKey;
@@ -36,7 +36,7 @@ struct PendingValueDeclaration final {
 struct PendingSequentialBinaryLeafOperand final {
   SequentialBinaryOperandKind kind;
   identity::SemanticTypeId type;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
   zc::Maybe<checker::checked::CanonicalConstValue> literal;
   zc::Maybe<identity::CallableParameterKey> parameter;
   size_t referencedLocal;
@@ -48,7 +48,7 @@ struct PendingSequentialBinaryLeafOperand final {
 struct PendingSequentialBinaryOperand final {
   SequentialBinaryOperandKind kind;
   identity::SemanticTypeId type;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
   zc::Maybe<checker::checked::CanonicalConstValue> literal;
   zc::Maybe<identity::CallableParameterKey> parameter;
   size_t referencedLocal;
@@ -70,8 +70,8 @@ struct PendingSequentialBinaryOperand final {
 // `rightOperand`. All bindings share the function result type.
 struct PendingSequentialBinding final {
   identity::SemanticTypeId type;
-  identity::SourceSpan patternSpan;
-  identity::SourceSpan initializerSpan;
+  ir::CompactSpan patternSpan;
+  ir::CompactSpan initializerSpan;
   SequentialInitializerKind kind;
   zc::Maybe<checker::checked::CanonicalConstValue> literal;
   zc::Maybe<HirNominalAggregateExpression> aggregate;
@@ -103,9 +103,9 @@ struct PendingSequentialBinding final {
   zc::Maybe<checker::checked::CanonicalConstValue> ternaryConditionLiteral;
   zc::Maybe<checker::checked::CanonicalConstValue> ternaryThenLiteral;
   zc::Maybe<checker::checked::CanonicalConstValue> ternaryElseLiteral;
-  zc::Maybe<identity::SourceSpan> ternaryConditionSpan;
-  zc::Maybe<identity::SourceSpan> ternaryThenSpan;
-  zc::Maybe<identity::SourceSpan> ternaryElseSpan;
+  zc::Maybe<ir::CompactSpan> ternaryConditionSpan;
+  zc::Maybe<ir::CompactSpan> ternaryThenSpan;
+  zc::Maybe<ir::CompactSpan> ternaryElseSpan;
   // True when this Ternary binding is normalized from a match expression. The
   // match carries two extra pattern literals (true/false) with node-type and
   // literal facts that the count equations must account for.
@@ -154,7 +154,7 @@ struct PendingSequentialLocalReturn final {
   // declared locals (`returnLocal` holds its zero-based index).
   zc::Maybe<identity::CallableParameterKey> returnParameter;
   size_t returnLocal;
-  identity::SourceSpan returnValueSpan;
+  ir::CompactSpan returnValueSpan;
   // When set, the function returns this scalar literal directly; every leading
   // binding and write is lowered but none of them feeds the return. Mutually
   // exclusive with `returnBinary` and `returnParameter`; in that case
@@ -219,7 +219,7 @@ struct PendingConditionalArm final {
   zc::Maybe<HirParameterReferenceExpression> parameter;
   zc::Maybe<HirLocalReferenceExpression> local;
   identity::SemanticTypeId type;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
   zc::Maybe<PendingConditionalArmBinary> binary = zc::none;
   /// The AST node this arm was lowered from (literal, identifier, or binary
   /// expression), threaded to the HIR side-table.
@@ -246,7 +246,7 @@ struct PendingLocalWriteBinary final {
   identity::SemanticTypeId operandType;
   identity::SemanticTypeId type;
   checker::PrimitiveOperation operation;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
   // True when this binary write is the desugared form of a prefix or postfix
   // increment/decrement (`++x` / `x++` -> `x = x + 1`). The UnaryExpression or
   // PostfixExpression node replaces the assignment plus binary nodes (two
@@ -282,7 +282,7 @@ struct PendingEqualityCondition final {
   identity::SemanticTypeId operandType;
   identity::SemanticTypeId type;
   checker::PrimitiveOperation operation;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
   // True when this condition desugars a unary operation (`-x` -> `0 - x`,
   // `+x` -> `x + 0`, `~x` -> `x ^ -1`, `!x` -> `x == false`). The synthetic
   // operand has no AST node and therefore no checker-produced node-type fact,
@@ -301,7 +301,7 @@ struct PendingEqualityCondition final {
 struct PendingConjunctiveCondition final {
   HirParameterReferenceExpression parameter;
   PendingEqualityCondition guard;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
   /// The AST BinaryExpr node of the guard comparison. The conjunction
   /// (BitAnd) is synthetic and carries no AST node.
   ast::NodeId sourceNode{};
@@ -313,7 +313,7 @@ struct PendingConjunctiveCondition final {
 // before the SwitchInt terminator.
 struct PendingCallCondition final {
   HirDirectCallExpression call;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
   /// The AST CallExpression node this condition was lowered from.
   ast::NodeId sourceNode{};
 };
@@ -334,7 +334,7 @@ struct PendingConditionalReturn final {
   PendingConditionalCondition condition;
   PendingConditionalArm thenArm;
   PendingConditionalArm elseArm;
-  identity::SourceSpan conditionalSpan;
+  ir::CompactSpan conditionalSpan;
   // True when the conditional return was classified from a two-arm boolean
   // match statement. The match statement and its scrutinee expression produce
   // two extra node-type facts the count equations must credit.
@@ -373,7 +373,7 @@ struct PendingChainedConditionalReturn final {
   };
   zc::Vector<Entry> entries;
   PendingConditionalArm elseArm;
-  identity::SourceSpan matchSpan;
+  ir::CompactSpan matchSpan;
   /// The AST MatchStmt node this chain was lowered from.
   ast::NodeId matchNode{};
 };
@@ -384,7 +384,7 @@ struct PendingChainedConditionalReturn final {
 // `isLocal` is set).
 struct PendingLeadingConditionOperand final {
   identity::SemanticTypeId type;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
   zc::Maybe<checker::checked::CanonicalConstValue> literal;
   zc::Maybe<identity::CallableParameterKey> parameter;
   size_t referencedLocal = 0;
@@ -401,8 +401,8 @@ struct PendingLeadingConditionOperand final {
 // scalar literal or a parameter reference.
 struct PendingLeadingLocalBinding final {
   identity::SemanticTypeId type;
-  identity::SourceSpan patternSpan;
-  identity::SourceSpan initializerSpan;
+  ir::CompactSpan patternSpan;
+  ir::CompactSpan initializerSpan;
   SequentialInitializerKind kind;
   zc::Maybe<checker::checked::CanonicalConstValue> literal;
   zc::Maybe<identity::CallableParameterKey> parameter;
@@ -429,13 +429,13 @@ struct PendingLeadingLocalConditionalReturn final {
   identity::SemanticTypeId operandType;
   identity::SemanticTypeId conditionType;
   checker::PrimitiveOperation operation;
-  identity::SourceSpan conditionSpan;
+  ir::CompactSpan conditionSpan;
   PendingConditionalArm thenArm;
   PendingConditionalArm elseArm;
   identity::SemanticTypeId resultType;
-  identity::SourceSpan thenSpan;
-  identity::SourceSpan elseSpan;
-  identity::SourceSpan returnSpan;
+  ir::CompactSpan thenSpan;
+  ir::CompactSpan elseSpan;
+  ir::CompactSpan returnSpan;
   bool isUnaryDesugar;
   /// True when the condition was a bare bool identifier desugared to `c == true`.
   /// Unlike the unary case, the checker produces no call fact for the condition,
@@ -458,9 +458,9 @@ struct PendingLeadingLocalConditionalReturn final {
 // for break, header back-edge for continue/fallthrough). At most one is set.
 struct PendingLoopBodyReturn final {
   HirParameterReferenceExpression condition;
-  identity::SourceSpan loopSpan;
-  zc::Maybe<identity::SourceSpan> breakSpan;
-  zc::Maybe<identity::SourceSpan> continueSpan;
+  ir::CompactSpan loopSpan;
+  zc::Maybe<ir::CompactSpan> breakSpan;
+  zc::Maybe<ir::CompactSpan> continueSpan;
   /// The AST WhileStmt node this loop was lowered from.
   ast::NodeId loopNode{};
 };
@@ -486,12 +486,12 @@ struct PendingComparisonLoopBodyReturn final {
   // The comparison's right operand: a scalar literal.
   HirScalarLiteralExpression conditionRight;
   // The loop's source span.
-  identity::SourceSpan loopSpan;
+  ir::CompactSpan loopSpan;
   // A trailing unlabeled `break;` or `continue;` source span, carried so the
   // materialized `HirLoopStatement` can select the body block terminator. At
   // most one is set; both are none for a write-only body.
-  zc::Maybe<identity::SourceSpan> breakSpan;
-  zc::Maybe<identity::SourceSpan> continueSpan;
+  zc::Maybe<ir::CompactSpan> breakSpan;
+  zc::Maybe<ir::CompactSpan> continueSpan;
   /// True when the loop is a do-while (body-before-condition CFG); false for
   /// a while loop (condition-before-body CFG).
   bool isDoWhile = false;
@@ -521,7 +521,7 @@ struct PendingForLoopReturn final {
   // The comparison's right operand: a scalar literal.
   HirScalarLiteralExpression conditionRight;
   // The loop's source span.
-  identity::SourceSpan loopSpan;
+  ir::CompactSpan loopSpan;
   // The init local binding (let declaration with scalar literal initializer).
   HirLocalBinding local;
   // The init local's scalar literal initializer.
@@ -538,8 +538,8 @@ struct PendingForLoopReturn final {
   // materialized `HirLoopStatement` can select the body block terminator (exit
   // for break, header back-edge for continue/fallthrough). At most one is set;
   // both are none for an empty body.
-  zc::Maybe<identity::SourceSpan> breakSpan;
-  zc::Maybe<identity::SourceSpan> continueSpan;
+  zc::Maybe<ir::CompactSpan> breakSpan;
+  zc::Maybe<ir::CompactSpan> continueSpan;
   /// The AST ForStmt node this loop was lowered from.
   ast::NodeId loopNode{};
   /// The AST ReturnStmt node of the trailing scalar return.
@@ -597,7 +597,7 @@ struct PendingForLoopAccumulatorReturn final {
   // The comparison's right operand: a scalar literal.
   HirScalarLiteralExpression conditionRight;
   // The loop's source span.
-  identity::SourceSpan loopSpan;
+  ir::CompactSpan loopSpan;
   // The init local binding (let declaration with scalar literal initializer).
   HirLocalBinding local;
   // The init local's scalar literal initializer.
@@ -618,8 +618,8 @@ struct PendingForLoopAccumulatorReturn final {
   // materialized `HirLoopStatement` can select the body block terminator (exit
   // for break, header back-edge for continue/fallthrough). At most one is set;
   // both are none when the body ends with a write.
-  zc::Maybe<identity::SourceSpan> breakSpan;
-  zc::Maybe<identity::SourceSpan> continueSpan;
+  zc::Maybe<ir::CompactSpan> breakSpan;
+  zc::Maybe<ir::CompactSpan> continueSpan;
   // The if-guarded break condition comparison, populated when the loop body
   // starts with `if (<cond>) { break; }`. The left operand is a place
   // reference to the init local; the right operand is a scalar literal. The
@@ -648,7 +648,7 @@ struct PendingNestedForLoopAccumulatorReturn final {
   HirPrimitiveBinaryExpression outerCondition;
   HirLocalReferenceExpression outerConditionLeft;
   HirScalarLiteralExpression outerConditionRight;
-  identity::SourceSpan outerLoopSpan;
+  ir::CompactSpan outerLoopSpan;
   // Outer loop init local binding and scalar literal initializer.
   HirLocalBinding outerLocal;
   HirScalarLiteralExpression outerInitLiteral;
@@ -661,7 +661,7 @@ struct PendingNestedForLoopAccumulatorReturn final {
   HirPrimitiveBinaryExpression innerCondition;
   HirLocalReferenceExpression innerConditionLeft;
   HirScalarLiteralExpression innerConditionRight;
-  identity::SourceSpan innerLoopSpan;
+  ir::CompactSpan innerLoopSpan;
   // Inner loop init local binding and scalar literal initializer.
   HirLocalBinding innerLocal;
   HirScalarLiteralExpression innerInitLiteral;
@@ -681,9 +681,9 @@ struct PendingNestedForLoopAccumulatorReturn final {
   /// The AST ReturnStmt node of the trailing scalar return.
   ast::NodeId returnNode{};
   /// The inner loop's trailing break source span, when present.
-  zc::Maybe<identity::SourceSpan> innerBreakSpan;
+  zc::Maybe<ir::CompactSpan> innerBreakSpan;
   /// The inner loop's trailing continue source span, when present.
-  zc::Maybe<identity::SourceSpan> innerContinueSpan;
+  zc::Maybe<ir::CompactSpan> innerContinueSpan;
   /// True when the inner trailing break targets the outer loop (labeled break).
   bool innerBreakTargetsEnclosing = false;
   /// True when the inner trailing continue targets the outer loop (labeled continue).
@@ -715,9 +715,9 @@ struct PendingForInLoopAccumulatorReturn final {
   checker::PrimitiveOperation operation;
   identity::SemanticTypeId operandType;
   identity::SemanticTypeId resultType;
-  identity::SourceSpan writeSpan;
-  identity::SourceSpan valueSpan;
-  identity::SourceSpan leftSpan;
+  ir::CompactSpan writeSpan;
+  ir::CompactSpan valueSpan;
+  ir::CompactSpan leftSpan;
   // The M array element literals, one per unrolled iteration.
   zc::Vector<HirScalarLiteralExpression> elements;
   // The return value: a place reference to the first accumulator local.
@@ -741,9 +741,9 @@ struct PendingReceiverFieldArithmetic final {
   checker::checked::CanonicalConstValue literal;
   identity::SemanticTypeId operandType;
   checker::PrimitiveOperation operation;
-  identity::SourceSpan literalSpan;
-  identity::SourceSpan fieldSpan;
-  identity::SourceSpan binarySpan;
+  ir::CompactSpan literalSpan;
+  ir::CompactSpan fieldSpan;
+  ir::CompactSpan binarySpan;
   // Source operand order: true when the field projection is the binary's left
   // operand and the literal is the right operand.
   bool fieldIsLeft;
@@ -898,7 +898,7 @@ struct ConditionalLocalWriteReturn {
   ast::NodeId elseValueNode{};
   /// The AST IfStmt node of the diamond.
   ast::NodeId conditionalNode{};
-  identity::SourceSpan conditionalSpan;
+  ir::CompactSpan conditionalSpan;
 };
 
 struct LocalBorrowReturn {
@@ -928,7 +928,7 @@ struct RawDereferenceReturn {
 
 struct RawPointerWriteReturn {
   HirRawPointerWriteStatement rawDereferenceWrite;
-  identity::SourceSpan writeUnsafeBlockSpan;
+  ir::CompactSpan writeUnsafeBlockSpan;
   checker::checked::CanonicalConstValue rawDereferenceWriteLiteral;
   HirParameterReferenceExpression rawDereferenceSource;
 };
@@ -966,7 +966,7 @@ struct LocalFieldBinaryReturn {
   identity::SemanticTypeId operandType;
   identity::SemanticTypeId resultType;
   checker::PrimitiveOperation operation;
-  identity::SourceSpan binarySpan;
+  ir::CompactSpan binarySpan;
   /// The AST MemberExpression node of the left operand.
   ast::NodeId leftNode{};
   /// The AST MemberExpression node of the right operand.
@@ -1121,7 +1121,7 @@ struct ReceiverCallReturn {
 struct ParameterReceiverCallReturn {
   HirReceiverCallExpression receiverCall;
   identity::CallableParameterKey receiverCallParameterKey;
-  identity::SourceSpan receiverCallParameterSpan;
+  ir::CompactSpan receiverCallParameterSpan;
 };
 
 struct ReceiverSelfCallReturn {
@@ -1289,10 +1289,10 @@ struct PendingFunctionDeclaration final {
   zc::Maybe<HirParameter> receiver;
   HirVisibility visibility;
   HirLinkage linkage;
-  identity::SourceSpan declarationSpan;
-  identity::SourceSpan bodySpan;
-  identity::SourceSpan returnSpan;
-  identity::SourceSpan valueSpan;
+  ir::CompactSpan declarationSpan;
+  ir::CompactSpan bodySpan;
+  ir::CompactSpan returnSpan;
+  ir::CompactSpan valueSpan;
   zc::Array<uint8_t> orderingKey;
   /// The AST BlockStmt node of the function body, threaded to the HIR
   /// side-table so the per-node correspondence validator can anchor it.
@@ -1303,7 +1303,7 @@ struct PendingFunctionDeclaration final {
   ast::NodeId returnValueNode{};
   /// Set when the return expression is wrapped in an admitted unsafe block.
   /// A source-context property shared by every shape, not shape-specific.
-  zc::Maybe<identity::SourceSpan> unsafeBlockSpan;
+  zc::Maybe<ir::CompactSpan> unsafeBlockSpan;
 
   /// The body shape variant — discriminates which lowering helper to call
   /// and carries only the fields that shape needs.

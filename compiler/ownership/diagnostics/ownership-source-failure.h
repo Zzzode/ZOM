@@ -16,6 +16,7 @@
 
 #include <cstdint>
 
+#include "compiler/basic/sort.h"
 #include "compiler/diagnostics/core/diagnostic-ids.h"
 #include "compiler/identity/handle.h"
 #include "compiler/identity/key/source-key.h"
@@ -564,15 +565,8 @@ struct SourceFailureOrdering final {
   /// \brief Sorts failures by the canonical ordering and removes adjacent
   /// byte-identical failures, returning the deduplicated sequence.
   ZC_NODISCARD static zc::Vector<SourceFailure> deduplicate(zc::Vector<SourceFailure>&& failures) {
-    for (size_t index = 1; index < failures.size(); ++index) {
-      auto current = zc::mv(failures[index]);
-      size_t insertion = index;
-      while (insertion != 0 && less(current, failures[insertion - 1])) {
-        failures[insertion] = zc::mv(failures[insertion - 1]);
-        --insertion;
-      }
-      failures[insertion] = zc::mv(current);
-    }
+    basic::stableSort(failures.asPtr(),
+                      [&](const auto& left, const auto& right) { return less(left, right); });
     size_t write = 0;
     for (size_t read = 0; read < failures.size(); ++read) {
       if (write != 0 && detail::equalFailure(failures[read], failures[write - 1])) continue;

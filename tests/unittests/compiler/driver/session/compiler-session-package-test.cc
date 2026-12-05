@@ -2602,9 +2602,8 @@ ZC_TEST("CompilerSession rejects goto and switch-int terminators in scalar initi
     ZC_REQUIRE(gotoCandidate.isVerified());
     auto corruptedGoto = zc::mv(gotoCandidate).takeVerified();
     auto& gotoBlock = mir::BuiltMirTestAccess::functions(corruptedGoto)[0].blocks[0];
-    gotoBlock.terminator =
-        mir::MirTerminator::gotoTarget(ZC_REQUIRE_NONNULL(mir::MirBlockId::fromOrdinal(2)),
-                                       gotoBlock.terminator.sourceSpan().clone());
+    gotoBlock.terminator = mir::MirTerminator::gotoTarget(
+        ZC_REQUIRE_NONNULL(mir::MirBlockId::fromOrdinal(2)), gotoBlock.terminator.sourceSpan());
     auto gotoRejected = mir::BuiltMirVerifier::verify(zc::mv(corruptedGoto), mirInput);
     ZC_REQUIRE(gotoRejected.isIrInvariantRejected());
     ZC_REQUIRE(gotoRejected.invariantFailures().facts().size() == 1);
@@ -2620,9 +2619,8 @@ ZC_TEST("CompilerSession rejects goto and switch-int terminators in scalar initi
     zc::Vector<mir::MirSwitchIntArm> arms;
     arms.add(mir::MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true),
                                   ZC_REQUIRE_NONNULL(mir::MirBlockId::fromOrdinal(2))});
-    switchBlock.terminator =
-        mir::MirTerminator::switchInt(zc::mv(discriminant), zc::mv(arms), switchBlock.id,
-                                      switchBlock.terminator.sourceSpan().clone());
+    switchBlock.terminator = mir::MirTerminator::switchInt(
+        zc::mv(discriminant), zc::mv(arms), switchBlock.id, switchBlock.terminator.sourceSpan());
     auto switchRejected = mir::BuiltMirVerifier::verify(zc::mv(corruptedSwitch), mirInput);
     ZC_REQUIRE(switchRejected.isIrInvariantRejected());
     ZC_REQUIRE(switchRejected.invariantFailures().facts().size() == 1);
@@ -2770,7 +2768,7 @@ ZC_TEST("CompilerSession lowers a sequential local copy through HIR and Built MI
     auto& statements = functions[0].blocks[0].statements;
     ZC_REQUIRE(statements.size() == 4);
     statements[2] = mir::MirStatement::storageLive(
-        ZC_REQUIRE_NONNULL(mir::MirLocalId::fromOrdinal(3)), statements[2].sourceSpan().clone());
+        ZC_REQUIRE_NONNULL(mir::MirLocalId::fromOrdinal(3)), statements[2].sourceSpan());
     auto rejected = mir::BuiltMirVerifier::verify(zc::mv(corrupted), mirInput);
     ZC_REQUIRE(rejected.isIrInvariantRejected());
     ZC_REQUIRE(rejected.invariantFailures().facts().size() == 1);

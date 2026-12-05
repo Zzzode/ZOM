@@ -14,6 +14,7 @@
 
 #include "compiler/ownership/overlay/ownership-event-overlay.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/checker/body/marker-proof.h"
 #include "compiler/checker/facts/nominal-substitution.h"
 #include "compiler/driver/core/marker-authority.h"
@@ -445,60 +446,23 @@ bool lessEventKey(const MirEventKey& left, const MirEventKey& right) noexcept {
   return left.operandOrdinal < right.operandOrdinal;
 }
 
-bool sameSpan(const identity::SourceSpan& left, const identity::SourceSpan& right) {
-  return left.belongsTo(right.source()) && left.byteStart() == right.byteStart() &&
-         left.byteEnd() == right.byteEnd();
-}
-
 void sortRoles(zc::Vector<EventRole>& roles) {
-  for (size_t index = 1; index < roles.size(); ++index) {
-    auto current = roles[index];
-    size_t insertion = index;
-    while (insertion > 0 &&
-           static_cast<uint8_t>(current) < static_cast<uint8_t>(roles[insertion - 1])) {
-      roles[insertion] = roles[insertion - 1];
-      --insertion;
-    }
-    roles[insertion] = current;
-  }
+  basic::stableSort(roles.asPtr(), [&](const auto& left, const auto& right) {
+    return static_cast<uint8_t>(left) < static_cast<uint8_t>(right);
+  });
 }
 
 void sortSlots(zc::Vector<MirEventSlot>& slots) {
   for (auto& slot : slots) { sortRoles(slot.roles); }
-  for (size_t index = 1; index < slots.size(); ++index) {
-    auto current = zc::mv(slots[index]);
-    size_t insertion = index;
-    while (insertion > 0 && lessEventKey(current.key, slots[insertion - 1].key)) {
-      slots[insertion] = zc::mv(slots[insertion - 1]);
-      --insertion;
-    }
-    slots[insertion] = zc::mv(current);
-  }
+  basic::stableSort(slots.asPtr(), [&](const auto& left, const auto& right) {
+    return lessEventKey(left.key, right.key);
+  });
 }
 
 void sortDeferredActivations(zc::Vector<DeferredActivationFact>& activations) {
-  for (size_t index = 1; index < activations.size(); ++index) {
-    auto current = zc::mv(activations[index]);
-    size_t insertion = index;
-    while (insertion > 0 &&
-           lessEventKey(current.loan.issue, activations[insertion - 1].loan.issue)) {
-      activations[insertion] = zc::mv(activations[insertion - 1]);
-      --insertion;
-    }
-    activations[insertion] = zc::mv(current);
-  }
-}
-
-void sortSources(zc::Vector<MirEventSource>& sources) {
-  for (size_t index = 1; index < sources.size(); ++index) {
-    auto current = zc::mv(sources[index]);
-    size_t insertion = index;
-    while (insertion > 0 && lessEventKey(current.key, sources[insertion - 1].key)) {
-      sources[insertion] = zc::mv(sources[insertion - 1]);
-      --insertion;
-    }
-    sources[insertion] = zc::mv(current);
-  }
+  basic::stableSort(activations.asPtr(), [&](const auto& left, const auto& right) {
+    return lessEventKey(left.loan.issue, right.loan.issue);
+  });
 }
 
 zc::Maybe<MarkerDecision> markerDecision(checker::marker::MarkerProofEngine& proofs,
@@ -531,6 +495,24 @@ bool appendMarkerUse(zc::Vector<MarkerUse>& uses, checker::marker::MarkerProofEn
   return true;
 }
 
+template <typename Record>
+void sortByEncodedKey(zc::Vector<Record>& records, zc::Vector<zc::Array<uint8_t>>& keys) {
+  zc::Vector<size_t> order(keys.size());
+  for (size_t index = 0; index < keys.size(); ++index) { order.add(index); }
+  basic::stableSort(order.asPtr(), [&](size_t left, size_t right) {
+    return lessBytes(keys[left].asPtr(), keys[right].asPtr());
+  });
+
+  zc::Vector<Record> sortedRecords(records.size());
+  zc::Vector<zc::Array<uint8_t>> sortedKeys(keys.size());
+  for (const auto index : order) {
+    sortedRecords.add(zc::mv(records[index]));
+    sortedKeys.add(zc::mv(keys[index]));
+  }
+  records = zc::mv(sortedRecords);
+  keys = zc::mv(sortedKeys);
+}
+
 // Sorts marker uses into strict canonical key order. Two sibling fields of the
 // same marker-relevant type (for example two `i32` struct fields queried at one
 // initialization event) legitimately produce identical marker-use keys because
@@ -546,18 +528,7 @@ bool sortMarkerUses(zc::Vector<MarkerUse>& uses,
     if (key == zc::none) return false;
     ZC_IF_SOME(value, key) { keys.add(zc::mv(value)); }
   }
-  for (size_t index = 1; index < uses.size(); ++index) {
-    auto currentUse = zc::mv(uses[index]);
-    auto currentKey = zc::mv(keys[index]);
-    size_t insertion = index;
-    while (insertion > 0 && lessBytes(currentKey.asPtr(), keys[insertion - 1].asPtr())) {
-      uses[insertion] = zc::mv(uses[insertion - 1]);
-      keys[insertion] = zc::mv(keys[insertion - 1]);
-      --insertion;
-    }
-    uses[insertion] = zc::mv(currentUse);
-    keys[insertion] = zc::mv(currentKey);
-  }
+  sortByEncodedKey(uses, keys);
   zc::Vector<MarkerUse> uniqueUses;
   for (size_t index = 0; index < uses.size(); ++index) {
     if (index + 1 < uses.size() && !lessBytes(keys[index].asPtr(), keys[index + 1].asPtr())) {
@@ -1061,41 +1032,40 @@ bool sortLogicalDropPlans(zc::Vector<LogicalDropPlan>& plans,
     if (key == zc::none) return false;
     ZC_IF_SOME(value, key) { keys.add(zc::mv(value)); }
   }
-  for (size_t index = 1; index < plans.size(); ++index) {
-    auto currentPlan = zc::mv(plans[index]);
-    auto currentKey = zc::mv(keys[index]);
-    size_t insertion = index;
-    while (insertion > 0 && lessBytes(currentKey.asPtr(), keys[insertion - 1].asPtr())) {
-      plans[insertion] = zc::mv(plans[insertion - 1]);
-      keys[insertion] = zc::mv(keys[insertion - 1]);
-      --insertion;
-    }
-    plans[insertion] = zc::mv(currentPlan);
-    keys[insertion] = zc::mv(currentKey);
-  }
+  sortByEncodedKey(plans, keys);
   for (size_t index = 1; index < keys.size(); ++index) {
     if (!lessBytes(keys[index - 1].asPtr(), keys[index].asPtr())) return false;
   }
   return true;
 }
 
-zc::Maybe<DeferredActivationFact> projectDeferredActivation(const EventOverlayInput& input,
+struct ReceiverCallKey final {
+  identity::DefId callee;
+  ir::CompactSpan span;
+
+  bool operator==(const ReceiverCallKey&) const noexcept = default;
+
+  uint32_t hashCode() const noexcept {
+    return zc::hashCode(callee, static_cast<uint32_t>(span.file), span.byteStart, span.byteEnd);
+  }
+};
+
+using ReceiverCallIndex =
+    zc::HashMap<ReceiverCallKey, zc::Maybe<const hir::HirReceiverCallExpression&>>;
+
+zc::Maybe<DeferredActivationFact> projectDeferredActivation(const ReceiverCallIndex& sourceCalls,
                                                             const mir::MirFunction& function,
                                                             const mir::MirBasicBlock& block,
                                                             const mir::MirCallTerminator& call) {
-  if (call.effect.kind() != mir::MirCallEffectKind::ActivateMutableReceiver) { return zc::none; }
+  if (call.effect.kind() != mir::MirCallEffectKind::ActivateMutableReceiver ||
+      call.callee.kind() != mir::MirCallableIdentityKind::Source) {
+    return zc::none;
+  }
   const auto activated = call.effect.activatedMutableReceiver();
   if (activated == zc::none) return zc::none;
-  zc::Maybe<const hir::HirReceiverCallExpression&> receiverCall;
-  for (const auto& candidate : input.hir.receiverCalls()) {
-    if (!call.callee.isSourceFor(candidate.callee) ||
-        !sameSpan(candidate.sourceSpan, block.terminator.sourceSpan())) {
-      continue;
-    }
-    if (receiverCall != zc::none) return zc::none;
-    receiverCall = candidate;
-  }
-  if (receiverCall == zc::none) return zc::none;
+  const auto receiverCall =
+      sourceCalls.find(ReceiverCallKey{call.callee.sourceValue(), block.terminator.sourceSpan()});
+  if (receiverCall == zc::none || ZC_ASSERT_NONNULL(receiverCall) == zc::none) return zc::none;
 
   zc::Maybe<uint32_t> issueOrdinal;
   for (uint32_t ordinal = 0; ordinal < block.statements.size(); ++ordinal) {
@@ -1111,7 +1081,7 @@ zc::Maybe<DeferredActivationFact> projectDeferredActivation(const EventOverlayIn
   }
   if (issueOrdinal == zc::none) return zc::none;
 
-  ZC_IF_SOME(hirCall, receiverCall) {
+  ZC_IF_SOME(hirCall, ZC_ASSERT_NONNULL(receiverCall)) {
     zc::Vector<checker::checked::ReceiverAdjustmentStep> steps;
     for (const auto step : hirCall.receiverAdjustments) { steps.add(step); }
     const MirEventKey issue{
@@ -1171,49 +1141,14 @@ bool validEdge(const mir::MirFunction& function, const MirEdgePoint& edge) {
   ZC_UNREACHABLE
 }
 
-zc::Maybe<const identity::SourceSpan&> sourceForEvent(const mir::MirFunction& function,
-                                                      const MirEventKey& event) {
-  if (event.location.owner != function.owner ||
-      !isOwnershipPointInFunction(event.location.point, function)) {
-    return zc::none;
-  }
-  const auto& point = event.location.point;
-  switch (point.kind()) {
-    case MirPointKind::Entry:
-      if (event.operandOrdinal >= function.locals.size()) return zc::none;
-      return function.locals[event.operandOrdinal].sourceSpan;
-    case MirPointKind::BeforeStatement: {
-      const auto& statement = point.beforeStatementValue();
-      return function.blocks[statement.block.ordinal() - 1]
-          .statements[statement.ordinal]
-          .sourceSpan();
-    }
-    case MirPointKind::AfterStatement: {
-      const auto& statement = point.afterStatementValue();
-      return function.blocks[statement.block.ordinal() - 1]
-          .statements[statement.ordinal]
-          .sourceSpan();
-    }
-    case MirPointKind::BeforeTerminator:
-      return function.blocks[point.beforeTerminatorValue().block.ordinal() - 1]
-          .terminator.sourceSpan();
-    case MirPointKind::Edge:
-      return function.blocks[point.edgeValue().from.ordinal() - 1].terminator.sourceSpan();
-    case MirPointKind::Exit:
-      return function.blocks[point.exitValue().block.ordinal() - 1].terminator.sourceSpan();
-  }
-  ZC_UNREACHABLE
-}
-
 zc::Maybe<zc::Vector<MirEventSource>> projectSourceMap(const mir::MirFunction& function,
                                                        const zc::Vector<MirEventSlot>& slots) {
   zc::Vector<MirEventSource> sources;
   for (const auto& slot : slots) {
     auto span = sourceForEvent(function, slot.key);
     if (span == zc::none) return zc::none;
-    ZC_IF_SOME(value, span) { sources.add(MirEventSource{slot.key, value.clone()}); }
+    ZC_IF_SOME(value, span) { sources.add(MirEventSource{slot.key, value}); }
   }
-  sortSources(sources);
   for (size_t index = 1; index < sources.size(); ++index) {
     if (sources[index - 1].key == sources[index].key) return zc::none;
   }
@@ -1228,18 +1163,7 @@ bool sortFunctions(zc::Vector<FunctionEventOverlay>& functions,
     if (key == zc::none) return false;
     ZC_IF_SOME(value, key) { keys.add(value.key().encode()); }
   }
-  for (size_t index = 1; index < functions.size(); ++index) {
-    auto currentFunction = zc::mv(functions[index]);
-    auto currentKey = zc::mv(keys[index]);
-    size_t insertion = index;
-    while (insertion > 0 && lessBytes(currentKey.asPtr(), keys[insertion - 1].asPtr())) {
-      functions[insertion] = zc::mv(functions[insertion - 1]);
-      keys[insertion] = zc::mv(keys[insertion - 1]);
-      --insertion;
-    }
-    functions[insertion] = zc::mv(currentFunction);
-    keys[insertion] = zc::mv(currentKey);
-  }
+  sortByEncodedKey(functions, keys);
   return true;
 }
 
@@ -1348,18 +1272,7 @@ bool sortCastResourcePlans(zc::Vector<VerifiedCastResourcePlanFact>& plans,
     if (key == zc::none) return false;
     ZC_IF_SOME(value, key) { keys.add(zc::mv(value)); }
   }
-  for (size_t index = 1; index < plans.size(); ++index) {
-    auto currentPlan = zc::mv(plans[index]);
-    auto currentKey = zc::mv(keys[index]);
-    size_t insertion = index;
-    while (insertion > 0 && lessBytes(currentKey.asPtr(), keys[insertion - 1].asPtr())) {
-      plans[insertion] = zc::mv(plans[insertion - 1]);
-      keys[insertion] = zc::mv(keys[insertion - 1]);
-      --insertion;
-    }
-    plans[insertion] = zc::mv(currentPlan);
-    keys[insertion] = zc::mv(currentKey);
-  }
+  sortByEncodedKey(plans, keys);
   for (size_t index = 1; index < keys.size(); ++index) {
     if (!lessBytes(keys[index - 1].asPtr(), keys[index].asPtr())) return false;
   }
@@ -1582,13 +1495,13 @@ bool appendTaskTerminatorOverlay(const mir::MirFunction& function, const mir::Mi
 /// (or none when the dereference is outside every unsafe scope).
 void appendUnsafeOccurrence(zc::Vector<MirUnsafeOccurrence>& occurrences, const MirEventKey& event,
                             const zc::Vector<MirEventKey>& unsafeEnterStack,
-                            const identity::SourceSpan& sourceSpan) {
+                            ir::CompactSpan sourceSpan) {
   zc::Maybe<MirEventKey> acknowledgement = zc::none;
   if (!unsafeEnterStack.empty()) { acknowledgement = unsafeEnterStack.back(); }
   occurrences.add(MirUnsafeOccurrence{UnsafeBoundaryKey{event, 0},
                                       checker::checked::UnsafeOperation::RawDereference,
                                       checker::checked::UnsafeRequirement::RawPointerBoundary,
-                                      zc::mv(acknowledgement), sourceSpan.clone()});
+                                      zc::mv(acknowledgement), sourceSpan});
 }
 
 zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
@@ -1600,6 +1513,14 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
   const auto copy = input.body.standardMarkers.definition(source::core::CoreSemanticRole::Copy);
   const auto linear = input.body.standardMarkers.definition(source::core::CoreSemanticRole::Linear);
   if (!copy.isValid() || !linear.isValid() || copy == linear) return zc::none;
+  const auto receiverCalls = input.hir.receiverCalls();
+  ReceiverCallIndex sourceCalls;
+  sourceCalls.reserve(receiverCalls.size());
+  for (const auto& call : receiverCalls) {
+    sourceCalls.upsert(ReceiverCallKey{call.callee, call.sourceSpan}, call,
+                       [](auto& existing, auto&&) { existing = zc::none; });
+  }
+
   zc::Vector<FunctionEventOverlay> functions;
   for (const auto& function : builtMir.functions()) {
     // Destructor bodies are not analyzed as standalone overlay functions:
@@ -2004,7 +1925,7 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
               MirEventKey{
                   MirLocation{function.owner, MirPoint::edge(block.id, 0, call.normalTarget)}, 1},
               EventStage::Commit, zc::mv(activationRoles)});
-          auto deferred = projectDeferredActivation(input, function, block, call);
+          auto deferred = projectDeferredActivation(sourceCalls, function, block, call);
           if (deferred == zc::none) return zc::none;
           ZC_IF_SOME(value, deferred) { deferredActivations.add(zc::mv(value)); }
         }
@@ -2140,6 +2061,40 @@ bool isOwnershipPointInFunction(const MirPoint& point, const mir::MirFunction& f
   ZC_UNREACHABLE
 }
 
+zc::Maybe<ir::CompactSpan> sourceForEvent(const mir::MirFunction& function,
+                                          const MirEventKey& event) {
+  if (event.location.owner != function.owner ||
+      !isOwnershipPointInFunction(event.location.point, function)) {
+    return zc::none;
+  }
+  const auto& point = event.location.point;
+  switch (point.kind()) {
+    case MirPointKind::Entry:
+      if (event.operandOrdinal >= function.locals.size()) return zc::none;
+      return function.locals[event.operandOrdinal].sourceSpan;
+    case MirPointKind::BeforeStatement: {
+      const auto& statement = point.beforeStatementValue();
+      return function.blocks[statement.block.ordinal() - 1]
+          .statements[statement.ordinal]
+          .sourceSpan();
+    }
+    case MirPointKind::AfterStatement: {
+      const auto& statement = point.afterStatementValue();
+      return function.blocks[statement.block.ordinal() - 1]
+          .statements[statement.ordinal]
+          .sourceSpan();
+    }
+    case MirPointKind::BeforeTerminator:
+      return function.blocks[point.beforeTerminatorValue().block.ordinal() - 1]
+          .terminator.sourceSpan();
+    case MirPointKind::Edge:
+      return function.blocks[point.edgeValue().from.ordinal() - 1].terminator.sourceSpan();
+    case MirPointKind::Exit:
+      return function.blocks[point.exitValue().block.ordinal() - 1].terminator.sourceSpan();
+  }
+  ZC_UNREACHABLE
+}
+
 bool isOwnershipPlaceInFunction(const mir::MirPlace& place, const mir::MirFunction& function,
                                 const type::SemanticTypeStore& types) {
   const auto ordinal = place.local().ordinal();
@@ -2245,7 +2200,7 @@ bool verifyOverlayStructure(const FunctionEventOverlay& overlay, const mir::MirF
     const auto& point = slot.key.location.point;
     const auto expectedSpan = sourceForEvent(body, slot.key);
     if (expectedSpan == zc::none || source.key != slot.key ||
-        !sameSpan(source.span, ZC_ASSERT_NONNULL(expectedSpan)) || slot.roles.size() == 0 ||
+        source.span != ZC_ASSERT_NONNULL(expectedSpan) || slot.roles.size() == 0 ||
         events.find(slot.key) != zc::none) {
       return false;
     }
@@ -2382,7 +2337,11 @@ bool verifyOverlayStructure(const FunctionEventOverlay& overlay, const mir::MirF
   }
   zc::HashMap<MirEventKey, uint32_t> unsafeOrdinals;
   for (const auto& occurrence : overlay.unsafeOccurrences) {
-    if (!hasEvent(occurrence.key.event)) return false;
+    const auto sourceSpan = sourceForEvent(body, occurrence.key.event);
+    if (!hasEvent(occurrence.key.event) || sourceSpan == zc::none ||
+        occurrence.sourceSpan != ZC_ASSERT_NONNULL(sourceSpan)) {
+      return false;
+    }
     auto& ordinal = unsafeOrdinals.findOrCreate(occurrence.key.event, [&] {
       return decltype(unsafeOrdinals)::Entry{occurrence.key.event, 0};
     });
@@ -2448,7 +2407,7 @@ ir::IrOperationResult<VerifiedOwnershipEventOverlay> EventOverlayVerifier::verif
   auto impl = zc::heap<VerifiedOwnershipEventOverlay::Impl>(
       candidate.semanticContext, zc::mv(candidate.contextFingerprint), candidate.module,
       candidate.checkedFactsRevision, candidate.builtRevision, zc::mv(candidate.functions),
-      zc::mv(revision), builtMir.retainAdmittedBoundModule());
+      zc::mv(revision), builtMir.retainAdmittedBoundModule(), builtMir.sourceFiles());
   return ir::IrOperationResult<VerifiedOwnershipEventOverlay>::verified(
       VerifiedOwnershipEventOverlay(zc::mv(impl)));
 }
@@ -2458,7 +2417,8 @@ struct VerifiedOwnershipEventOverlay::Impl final {
        identity::ContextFingerprint&& contextFingerprint, identity::ModuleId module,
        checker::checked::CheckedFactsRevision checkedFactsRevision,
        mir::MirRevisionId builtRevision, zc::Vector<FunctionEventOverlay>&& functions,
-       EventOverlayRevision revision, AdmittedBoundModule&& boundModule) noexcept
+       EventOverlayRevision revision, AdmittedBoundModule&& boundModule,
+       const ir::SourceFileTable& sourceFiles)
       : boundModule(zc::mv(boundModule)),
         semanticContext(semanticContext),
         contextFingerprint(zc::mv(contextFingerprint)),
@@ -2466,7 +2426,8 @@ struct VerifiedOwnershipEventOverlay::Impl final {
         checkedFactsRevision(checkedFactsRevision),
         builtRevision(builtRevision),
         functions(zc::mv(functions)),
-        revision(revision) {}
+        revision(revision),
+        sourceFiles(sourceFiles) {}
 
   AdmittedBoundModule boundModule;
   identity::SemanticContextBrand semanticContext;
@@ -2476,6 +2437,7 @@ struct VerifiedOwnershipEventOverlay::Impl final {
   mir::MirRevisionId builtRevision;
   zc::Vector<FunctionEventOverlay> functions;
   EventOverlayRevision revision;
+  ir::SourceFileTable sourceFiles;
 };
 
 VerifiedOwnershipEventOverlay::VerifiedOwnershipEventOverlay(zc::Own<Impl>&& impl) noexcept
@@ -2503,6 +2465,9 @@ const mir::MirRevisionId& VerifiedOwnershipEventOverlay::builtRevision() const n
 }
 zc::ArrayPtr<const FunctionEventOverlay> VerifiedOwnershipEventOverlay::functions() const noexcept {
   return impl->functions.asPtr();
+}
+const ir::SourceFileTable& VerifiedOwnershipEventOverlay::sourceFiles() const noexcept {
+  return impl->sourceFiles;
 }
 const EventOverlayRevision& VerifiedOwnershipEventOverlay::revision() const noexcept {
   return impl->revision;

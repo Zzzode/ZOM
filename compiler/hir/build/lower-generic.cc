@@ -25,37 +25,34 @@ void lowerGenericFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) 
     const HirNodeId comparisonId = ctx.allocNode(ast::NodeId());
     const HirNodeId returnId = ctx.allocNode(ast::NodeId());
 
-    ctx.addFunction(HirFunctionDeclaration{functionId, function.definition, function.resultType,
-                                           zc::mv(function.parameters), zc::none,
-                                           function.visibility.clone(), function.linkage,
-                                           function.declarationSpan.clone(), bodyId, zc::none});
+    ctx.add(HirFunctionDeclaration{
+        functionId, function.definition, function.resultType, zc::mv(function.parameters), zc::none,
+        function.visibility.clone(), function.linkage, function.declarationSpan, bodyId, zc::none});
     zc::Vector<HirNodeId> statements;
     statements.add(returnId);
-    ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});
-    ctx.addReturn(HirReturnStatement{returnId, function.resultType, comparisonId,
-                                     function.returnSpan.clone()});
+    ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
+    ctx.add(HirReturnStatement{returnId, function.resultType, comparisonId, function.returnSpan});
 
     auto materializeOperand = [&](HirNodeId operandId, const PendingConditionalArm& operand) {
       ZC_IF_SOME(reference, operand.parameter) {
-        ctx.addParameterReference(
-            HirParameterReferenceExpression{operandId, reference.parameter.clone(), operand.type,
-                                            HirValueCategory::Place, operand.sourceSpan.clone()});
+        ctx.add(HirParameterReferenceExpression{operandId, reference.parameter.clone(),
+                                                operand.type, HirValueCategory::Place,
+                                                operand.sourceSpan});
       }
       ZC_IF_SOME(literal, operand.literal) {
-        ctx.addExpression(HirScalarLiteralExpression{operandId, operand.type, literal.clone(),
-                                                     HirValueCategory::Value,
-                                                     operand.sourceSpan.clone()});
+        ctx.add(HirScalarLiteralExpression{operandId, operand.type, literal.clone(),
+                                           HirValueCategory::Value, operand.sourceSpan});
       }
       ZC_IF_SOME(local, operand.local) {
-        ctx.addLocalReference(HirLocalReferenceExpression{
-            operandId, local.local, local.type, local.category, local.sourceSpan.clone()});
+        ctx.add(HirLocalReferenceExpression{operandId, local.local, local.type, local.category,
+                                            local.sourceSpan});
       }
     };
     materializeOperand(leftId, comparison.left);
     materializeOperand(rightId, comparison.right);
-    ctx.addPrimitiveBinary(HirPrimitiveBinaryExpression{
-        comparisonId, leftId, rightId, comparison.operandType, comparison.type,
-        HirValueCategory::Value, comparison.operation, comparison.sourceSpan.clone()});
+    ctx.add(HirPrimitiveBinaryExpression{comparisonId, leftId, rightId, comparison.operandType,
+                                         comparison.type, HirValueCategory::Value,
+                                         comparison.operation, comparison.sourceSpan});
     return;
   }
 
@@ -78,9 +75,9 @@ void lowerGenericFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) 
     ZC_IREQUIRE(initializerId != zc::none,
                 "GenericShape aggregate requires a local initializer node");
     ZC_IF_SOME(identifier, initializerId) {
-      ctx.addAggregate(HirNominalAggregateExpression{
-          identifier, aggregate.definition, aggregate.type, zc::mv(aggregate.elements),
-          aggregate.category, aggregate.sourceSpan.clone()});
+      ctx.add(HirNominalAggregateExpression{identifier, aggregate.definition, aggregate.type,
+                                            zc::mv(aggregate.elements), aggregate.category,
+                                            aggregate.sourceSpan});
     }
   }
 
@@ -97,9 +94,8 @@ void lowerGenericFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) 
   zc::Maybe<HirNodeId> unsafeBlockId;
   if (function.unsafeBlockSpan != zc::none) {
     unsafeBlockId = ctx.allocNode(ast::NodeId());
-    ctx.addUnsafeBlock(
-        HirUnsafeBlockExpression{ZC_ASSERT_NONNULL(unsafeBlockId), valueId, function.resultType,
-                                 ZC_ASSERT_NONNULL(function.unsafeBlockSpan).clone()});
+    ctx.add(HirUnsafeBlockExpression{ZC_ASSERT_NONNULL(unsafeBlockId), valueId, function.resultType,
+                                     ZC_ASSERT_NONNULL(function.unsafeBlockSpan)});
   }
 
   // Binary write values reserve two trailing operand node ids each, in write
@@ -117,35 +113,33 @@ void lowerGenericFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) 
     writeBinaryRightIds.add(zc::mv(rightId));
   }
 
-  ctx.addFunction(HirFunctionDeclaration{functionId, function.definition, function.resultType,
-                                         zc::mv(function.parameters), zc::mv(function.receiver),
-                                         function.visibility.clone(), function.linkage,
-                                         function.declarationSpan.clone(), bodyId,
-                                         zc::mv(unsafeBlockId), generic.returnsErrorUnwrapCall});
+  ctx.add(HirFunctionDeclaration{
+      functionId, function.definition, function.resultType, zc::mv(function.parameters),
+      zc::mv(function.receiver), function.visibility.clone(), function.linkage,
+      function.declarationSpan, bodyId, zc::mv(unsafeBlockId), generic.returnsErrorUnwrapCall});
 
   zc::Vector<HirNodeId> statements;
   if (generic.local != zc::none) { statements.add(localId); }
   for (const auto writeId : writeIds) { statements.add(writeId); }
   statements.add(returnId);
-  ctx.addBlock(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan.clone()});
-  ctx.addReturn(
-      HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan.clone()});
+  ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
+  ctx.add(HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan});
 
   // A literal return value: when a local is present the literal initializes
   // the local (at the initializer node); otherwise it is the return value.
   ZC_IF_SOME(literal, generic.literal) {
     HirNodeId expressionId = valueId;
     identity::SemanticTypeId expressionType = function.resultType;
-    identity::SourceSpan expressionSpan = function.valueSpan.clone();
+    ir::CompactSpan expressionSpan = function.valueSpan;
     ZC_IF_SOME(local, generic.local) {
       ZC_IREQUIRE(initializerId != zc::none && local.initializerSpan != zc::none,
                   "GenericShape literal with local requires an initializer");
       ZC_IF_SOME(value, initializerId) { expressionId = value; }
       expressionType = local.type;
-      ZC_IF_SOME(span, local.initializerSpan) { expressionSpan = span.clone(); }
+      ZC_IF_SOME(span, local.initializerSpan) { expressionSpan = span; }
     }
-    ctx.addExpression(HirScalarLiteralExpression{expressionId, expressionType, literal.clone(),
-                                                 HirValueCategory::Value, zc::mv(expressionSpan)});
+    ctx.add(HirScalarLiteralExpression{expressionId, expressionType, literal.clone(),
+                                       HirValueCategory::Value, zc::mv(expressionSpan)});
   }
 
   ZC_IREQUIRE(generic.localWrites.size() == generic.localWriteValues.size() &&
@@ -157,14 +151,13 @@ void lowerGenericFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) 
     const auto& write = generic.localWrites[index];
     const auto& writeValue = generic.localWriteValues[index];
     ZC_IF_SOME(literal, writeValue.literal) {
-      ctx.addExpression(HirScalarLiteralExpression{writeValueIds[index], write.type,
-                                                   literal.clone(), HirValueCategory::Value,
-                                                   write.valueSpan.clone()});
+      ctx.add(HirScalarLiteralExpression{writeValueIds[index], write.type, literal.clone(),
+                                         HirValueCategory::Value, write.valueSpan});
     }
     ZC_IF_SOME(parameter, writeValue.parameter) {
-      ctx.addParameterReference(HirParameterReferenceExpression{
-          writeValueIds[index], parameter.parameter.clone(), write.type, parameter.category,
-          parameter.sourceSpan.clone()});
+      ctx.add(HirParameterReferenceExpression{writeValueIds[index], parameter.parameter.clone(),
+                                              write.type, parameter.category,
+                                              parameter.sourceSpan});
     }
     ZC_IF_SOME(binary, writeValue.binary) {
       HirNodeId leftOperandId;
@@ -173,71 +166,68 @@ void lowerGenericFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) 
       ZC_IF_SOME(id, writeBinaryRightIds[index]) { rightOperandId = id; }
       auto materializeWriteArm = [&](HirNodeId armId, const PendingConditionalArm& arm) {
         ZC_IF_SOME(literal, arm.literal) {
-          ctx.addExpression(HirScalarLiteralExpression{
-              armId, arm.type, literal.clone(), HirValueCategory::Value, arm.sourceSpan.clone()});
+          ctx.add(HirScalarLiteralExpression{armId, arm.type, literal.clone(),
+                                             HirValueCategory::Value, arm.sourceSpan});
         }
         ZC_IF_SOME(parameter, arm.parameter) {
-          ctx.addParameterReference(
-              HirParameterReferenceExpression{armId, parameter.parameter.clone(), arm.type,
-                                              parameter.category, parameter.sourceSpan.clone()});
+          ctx.add(HirParameterReferenceExpression{armId, parameter.parameter.clone(), arm.type,
+                                                  parameter.category, parameter.sourceSpan});
         }
         ZC_IF_SOME(local, arm.local) {
-          ctx.addLocalReference(HirLocalReferenceExpression{
-              armId, local.local, local.type, local.category, local.sourceSpan.clone()});
+          ctx.add(HirLocalReferenceExpression{armId, local.local, local.type, local.category,
+                                              local.sourceSpan});
         }
       };
       materializeWriteArm(leftOperandId, binary.left);
       materializeWriteArm(rightOperandId, binary.right);
-      ctx.addPrimitiveBinary(HirPrimitiveBinaryExpression{
-          writeValueIds[index], leftOperandId, rightOperandId, binary.operandType, binary.type,
-          HirValueCategory::Value, binary.operation, binary.sourceSpan.clone()});
+      ctx.add(HirPrimitiveBinaryExpression{writeValueIds[index], leftOperandId, rightOperandId,
+                                           binary.operandType, binary.type, HirValueCategory::Value,
+                                           binary.operation, binary.sourceSpan});
     }
   }
 
   ZC_IF_SOME(local, generic.local) {
     zc::Maybe<HirNodeId> initializer;
-    zc::Maybe<identity::SourceSpan> initializerSpan;
+    zc::Maybe<ir::CompactSpan> initializerSpan;
     ZC_IF_SOME(value, initializerId) { initializer = value; }
-    ZC_IF_SOME(span, local.initializerSpan) { initializerSpan = span.clone(); }
-    ctx.addLocal(HirLocalBinding{localId, hirLocalId(1), local.type, zc::mv(initializer),
-                                 local.sourceSpan.clone(), zc::mv(initializerSpan),
-                                 zc::mv(local.erasure)});
+    ZC_IF_SOME(span, local.initializerSpan) { initializerSpan = span; }
+    ctx.add(HirLocalBinding{localId, hirLocalId(1), local.type, zc::mv(initializer),
+                            local.sourceSpan, zc::mv(initializerSpan), zc::mv(local.erasure)});
   }
 
   for (size_t index = 0; index < generic.localWrites.size(); ++index) {
     const auto& write = generic.localWrites[index];
-    ctx.addLocalWrite(HirLocalWriteStatement{writeIds[index], hirLocalId(1), write.field,
-                                             write.type, writeValueIds[index], write.kind,
-                                             write.sourceSpan.clone(), write.valueSpan.clone()});
+    ctx.add(HirLocalWriteStatement{writeIds[index], hirLocalId(1), write.field, write.type,
+                                   writeValueIds[index], write.kind, write.sourceSpan,
+                                   write.valueSpan});
   }
 
   ZC_IF_SOME(reference, generic.localReference) {
-    ctx.addLocalReference(HirLocalReferenceExpression{
-        valueId, hirLocalId(1), reference.type, reference.category, reference.sourceSpan.clone()});
+    ctx.add(HirLocalReferenceExpression{valueId, hirLocalId(1), reference.type, reference.category,
+                                        reference.sourceSpan});
   }
   ZC_IF_SOME(projection, generic.localFieldProjection) {
-    ctx.addLocalFieldProjection(HirLocalFieldProjectionExpression{
-        valueId, hirLocalId(1), projection.field, projection.receiverType, projection.type,
-        projection.category, projection.sourceSpan.clone()});
+    ctx.add(HirLocalFieldProjectionExpression{valueId, hirLocalId(1), projection.field,
+                                              projection.receiverType, projection.type,
+                                              projection.category, projection.sourceSpan});
   }
   ZC_IF_SOME(reference, generic.parameterReference) {
     HirNodeId referenceId = valueId;
     ZC_IF_SOME(initializer, initializerId) { referenceId = initializer; }
-    ctx.addParameterReference(
-        HirParameterReferenceExpression{referenceId, reference.parameter.clone(), reference.type,
-                                        reference.category, reference.sourceSpan.clone()});
+    ctx.add(HirParameterReferenceExpression{referenceId, reference.parameter.clone(),
+                                            reference.type, reference.category,
+                                            reference.sourceSpan});
   }
   ZC_IF_SOME(reborrow, generic.parameterReborrow) {
     zc::Maybe<HirLocalId> sourceAlias;
     if (reborrow.sourceAlias != zc::none) { sourceAlias = hirLocalId(1); }
-    ctx.addParameterReborrow(HirParameterReborrowExpression{
-        valueId, reborrow.parameter.clone(), zc::mv(sourceAlias), reborrow.sourceType,
-        reborrow.type, reborrow.mutability, reborrow.sourceSpan.clone()});
+    ctx.add(HirParameterReborrowExpression{valueId, reborrow.parameter.clone(), zc::mv(sourceAlias),
+                                           reborrow.sourceType, reborrow.type, reborrow.mutability,
+                                           reborrow.sourceSpan});
   }
   ZC_IF_SOME(borrow, generic.localBorrow) {
-    ctx.addLocalBorrow(HirLocalBorrowExpression{valueId, hirLocalId(1), borrow.sourceType,
-                                                borrow.type, borrow.mutability,
-                                                borrow.sourceSpan.clone()});
+    ctx.add(HirLocalBorrowExpression{valueId, hirLocalId(1), borrow.sourceType, borrow.type,
+                                     borrow.mutability, borrow.sourceSpan});
   }
 }
 

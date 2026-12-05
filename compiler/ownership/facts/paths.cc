@@ -14,6 +14,7 @@
 
 #include "compiler/ownership/facts/paths.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/ir/diagnostics/ir-failure.h"
 
 namespace zomlang::compiler::ownership::facts {
@@ -246,92 +247,96 @@ bool lessBytes(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> rig
   return left.size() < right.size();
 }
 
-zc::Maybe<bool> lessKey(const MovePathKey& left, const MovePathKey& right,
-                        const checker::CheckerIdentityAuthority& identities) {
-  if (left.owner != right.owner) return zc::none;
-  if (left.place.local() != right.place.local()) {
-    return left.place.local().ordinal() < right.place.local().ordinal();
+struct ProjectionOrderKey final {
+  mir::MirProjectionKind kind;
+  uint32_t first = 0;
+  uint32_t second = 0;
+  zc::Array<uint8_t> definitionKey;
+};
+
+zc::Maybe<ProjectionOrderKey> projectionOrderKey(
+    const mir::MirProjection& projection, const checker::CheckerIdentityAuthority& identities) {
+  const auto kind = projection.kind();
+  switch (kind) {
+    case mir::MirProjectionKind::Field:
+    case mir::MirProjectionKind::Downcast: {
+      const auto id = kind == mir::MirProjectionKind::Field ? projection.fieldValue().field
+                                                            : projection.downcastValue().variant;
+      ZC_IF_SOME(definition, identities.definition(id)) {
+        return ProjectionOrderKey{kind, 0, 0, definition.key().encode()};
+      }
+      return zc::none;
+    }
+    case mir::MirProjectionKind::Index:
+      return ProjectionOrderKey{kind, projection.indexValue().index.ordinal(), 0, {}};
+    case mir::MirProjectionKind::Dereference:
+      return ProjectionOrderKey{kind, 0, 0, {}};
+    case mir::MirProjectionKind::Subslice:
+      return ProjectionOrderKey{
+          kind, projection.subsliceValue().first, projection.subsliceValue().pastLast, {}};
   }
-  const auto lessProjection = [&](const mir::MirProjection& first,
-                                  const mir::MirProjection& second) -> zc::Maybe<bool> {
-    if (first.kind() != second.kind()) {
-      return static_cast<uint8_t>(first.kind()) < static_cast<uint8_t>(second.kind());
-    }
-    if (sameProjection(first, second)) return false;
-    switch (first.kind()) {
-      case mir::MirProjectionKind::Field: {
-        auto firstIdentity = identities.definition(first.fieldValue().field);
-        auto secondIdentity = identities.definition(second.fieldValue().field);
-        if (firstIdentity == zc::none || secondIdentity == zc::none) return zc::none;
-        ZC_IF_SOME(firstValue, firstIdentity) {
-          ZC_IF_SOME(secondValue, secondIdentity) {
-            auto firstBytes = firstValue.key().encode();
-            auto secondBytes = secondValue.key().encode();
-            if (firstBytes.asPtr() == secondBytes.asPtr()) return zc::none;
-            return lessBytes(firstBytes.asPtr(), secondBytes.asPtr());
-          }
-        }
-        ZC_UNREACHABLE
-      }
-      case mir::MirProjectionKind::Index:
-        return first.indexValue().index.ordinal() < second.indexValue().index.ordinal();
-      case mir::MirProjectionKind::Dereference:
-        return zc::none;
-      case mir::MirProjectionKind::Downcast: {
-        auto firstIdentity = identities.definition(first.downcastValue().variant);
-        auto secondIdentity = identities.definition(second.downcastValue().variant);
-        if (firstIdentity == zc::none || secondIdentity == zc::none) return zc::none;
-        ZC_IF_SOME(firstValue, firstIdentity) {
-          ZC_IF_SOME(secondValue, secondIdentity) {
-            auto firstBytes = firstValue.key().encode();
-            auto secondBytes = secondValue.key().encode();
-            if (firstBytes.asPtr() == secondBytes.asPtr()) return zc::none;
-            return lessBytes(firstBytes.asPtr(), secondBytes.asPtr());
-          }
-        }
-        ZC_UNREACHABLE
-      }
-      case mir::MirProjectionKind::Subslice:
-        if (first.subsliceValue().first != second.subsliceValue().first) {
-          return first.subsliceValue().first < second.subsliceValue().first;
-        }
-        if (first.subsliceValue().pastLast != second.subsliceValue().pastLast) {
-          return first.subsliceValue().pastLast < second.subsliceValue().pastLast;
-        }
-        return zc::none;
-    }
-    ZC_UNREACHABLE
-  };
-  const auto shared = zc::min(left.place.projections().size(), right.place.projections().size());
-  for (size_t index = 0; index < shared; ++index) {
-    auto less = lessProjection(left.place.projections()[index], right.place.projections()[index]);
-    if (less == zc::none) return zc::none;
-    ZC_IF_SOME(value, less) {
-      if (value) return true;
-      if (!sameProjection(left.place.projections()[index], right.place.projections()[index])) {
-        return false;
-      }
-    }
-  }
-  return left.place.projections().size() < right.place.projections().size();
+  ZC_UNREACHABLE
+}
+
+int compareProjectionKey(const ProjectionOrderKey& left, const ProjectionOrderKey& right) {
+  if (left.kind != right.kind) return left.kind < right.kind ? -1 : 1;
+  if (left.first != right.first) return left.first < right.first ? -1 : 1;
+  if (left.second != right.second) return left.second < right.second ? -1 : 1;
+  if (left.definitionKey.asPtr() == right.definitionKey.asPtr()) return 0;
+  return lessBytes(left.definitionKey.asPtr(), right.definitionKey.asPtr()) ? -1 : 1;
 }
 
 bool sortFacts(zc::Vector<MovePathFact>& facts,
                const checker::CheckerIdentityAuthority& identities) {
-  for (size_t index = 1; index < facts.size(); ++index) {
-    auto current = zc::mv(facts[index]);
-    size_t insertion = index;
-    while (insertion != 0) {
-      auto less = lessKey(current.key, facts[insertion - 1].key, identities);
-      if (less == zc::none) return false;
-      ZC_IF_SOME(value, less) {
-        if (!value) break;
-      }
-      facts[insertion] = zc::mv(facts[insertion - 1]);
-      --insertion;
+  if (facts.size() < 2) return true;
+  struct Entry final {
+    size_t index;
+    uint32_t localOrdinal;
+    zc::Vector<ProjectionOrderKey> projections;
+  };
+
+  zc::Vector<Entry> order(facts.size());
+  for (size_t index = 0; index < facts.size(); ++index) {
+    const auto& key = facts[index].key;
+    if (key.owner != facts[0].key.owner) return false;
+    Entry entry{index, key.place.local().ordinal(), {}};
+    for (const auto& projection : key.place.projections()) {
+      auto sortKey = projectionOrderKey(projection, identities);
+      if (sortKey == zc::none) return false;
+      entry.projections.add(zc::mv(ZC_ASSERT_NONNULL(sortKey)));
     }
-    facts[insertion] = zc::mv(current);
+    order.add(zc::mv(entry));
   }
+  basic::stableSort(order.asPtr(), [](const Entry& left, const Entry& right) {
+    if (left.localOrdinal != right.localOrdinal) return left.localOrdinal < right.localOrdinal;
+    const auto shared = zc::min(left.projections.size(), right.projections.size());
+    for (size_t index = 0; index < shared; ++index) {
+      const auto comparison =
+          compareProjectionKey(left.projections[index], right.projections[index]);
+      if (comparison != 0) return comparison < 0;
+    }
+    return left.projections.size() < right.projections.size();
+  });
+
+  // Every common canonical prefix occupies one contiguous range after sorting.
+  // Two paths sharing that prefix must describe it with the same identity and types.
+  for (size_t index = 1; index < order.size(); ++index) {
+    const auto& left = order[index - 1];
+    const auto& right = order[index];
+    if (left.localOrdinal != right.localOrdinal) continue;
+    const auto shared = zc::min(left.projections.size(), right.projections.size());
+    for (size_t ordinal = 0; ordinal < shared; ++ordinal) {
+      if (compareProjectionKey(left.projections[ordinal], right.projections[ordinal]) != 0) break;
+      if (!sameProjection(facts[left.index].key.place.projections()[ordinal],
+                          facts[right.index].key.place.projections()[ordinal])) {
+        return false;
+      }
+    }
+  }
+
+  zc::Vector<MovePathFact> sorted(facts.size());
+  for (const auto& entry : order) { sorted.add(zc::mv(facts[entry.index])); }
+  facts = zc::mv(sorted);
   return true;
 }
 

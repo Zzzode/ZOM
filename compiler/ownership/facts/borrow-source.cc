@@ -128,55 +128,6 @@ bool allFunctionsAdmitted(const mir::VerifiedBuiltMir& builtMir) {
   return true;
 }
 
-zc::Maybe<identity::SourceSpan> sourceSpanFor(const mir::MirFunction& function,
-                                              const FunctionEventOverlay& overlay,
-                                              const MirEventKey& event) {
-  for (const auto& source : overlay.sourceMap) {
-    if (source.key == event) return source.span.clone();
-  }
-  if (event.location.owner != function.owner) return zc::none;
-  const auto& point = event.location.point;
-  if (point.kind() == MirPointKind::Entry) {
-    if (event.operandOrdinal >= function.locals.size()) return zc::none;
-    return function.locals[event.operandOrdinal].sourceSpan.clone();
-  }
-  mir::MirBlockId block;
-  switch (point.kind()) {
-    case MirPointKind::BeforeStatement:
-      block = point.beforeStatementValue().block;
-      break;
-    case MirPointKind::AfterStatement:
-      block = point.afterStatementValue().block;
-      break;
-    case MirPointKind::BeforeTerminator:
-      block = point.beforeTerminatorValue().block;
-      break;
-    case MirPointKind::Edge:
-      block = point.edgeValue().from;
-      break;
-    case MirPointKind::Exit:
-      block = point.exitValue().block;
-      break;
-    case MirPointKind::Entry:
-      ZC_UNREACHABLE
-  }
-  for (const auto& candidate : function.blocks) {
-    if (candidate.id != block) continue;
-    if (point.kind() == MirPointKind::BeforeStatement) {
-      const auto ordinal = point.beforeStatementValue().ordinal;
-      if (ordinal >= candidate.statements.size()) return zc::none;
-      return candidate.statements[ordinal].sourceSpan().clone();
-    }
-    if (point.kind() == MirPointKind::AfterStatement) {
-      const auto ordinal = point.afterStatementValue().ordinal;
-      if (ordinal >= candidate.statements.size()) return zc::none;
-      return candidate.statements[ordinal].sourceSpan().clone();
-    }
-    return candidate.terminator.sourceSpan().clone();
-  }
-  return zc::none;
-}
-
 bool sameProjection(const mir::MirProjection& left, const mir::MirProjection& right) {
   if (left.kind() != right.kind() || left.inputType() != right.inputType() ||
       left.resultType() != right.resultType()) {
@@ -483,20 +434,19 @@ void escapeFailures(const mir::VerifiedBuiltMir& builtMir,
     auto functionOverlay = overlayFor(overlay, definition.owner);
     if (functionOverlay == zc::none) continue;
     ZC_IF_SOME(function, mirFunction) {
-      ZC_IF_SOME(functionOverlayValue, functionOverlay) {
-        auto returnSpan = sourceSpanFor(function, functionOverlayValue, definition.returned);
-        auto borrowSpan = sourceSpanFor(function, functionOverlayValue, definition.loan);
-        if (returnSpan == zc::none || borrowSpan == zc::none) continue;
-        ZC_IF_SOME(returnSpanValue, returnSpan) {
-          ZC_IF_SOME(borrowSpanValue, borrowSpan) {
-            zc::Vector<EscapeFailureCause> causes;
-            causes.add(EscapeFailureCause{definition.loan, zc::mv(borrowSpanValue)});
-            failures.add(BorrowDoesNotLiveLongEnoughFailure{
-                definition.owner, definition.returned, zc::mv(returnSpanValue),
-                MovePathKey{definition.origin.referent.owner,
-                            definition.origin.referent.place.clone()},
-                traversalOrdinal++, zc::mv(causes)});
-          }
+      auto returnSpan = sourceForEvent(function, definition.returned);
+      auto borrowSpan = sourceForEvent(function, definition.loan);
+      if (returnSpan == zc::none || borrowSpan == zc::none) continue;
+      ZC_IF_SOME(returnSpanValue, returnSpan) {
+        ZC_IF_SOME(borrowSpanValue, borrowSpan) {
+          zc::Vector<EscapeFailureCause> causes;
+          causes.add(
+              EscapeFailureCause{definition.loan, builtMir.sourceFiles().expand(borrowSpanValue)});
+          failures.add(BorrowDoesNotLiveLongEnoughFailure{
+              definition.owner, definition.returned, builtMir.sourceFiles().expand(returnSpanValue),
+              MovePathKey{definition.origin.referent.owner,
+                          definition.origin.referent.place.clone()},
+              traversalOrdinal++, zc::mv(causes)});
         }
       }
     }
@@ -517,50 +467,48 @@ void borrowConflictFailures(const mir::VerifiedBuiltMir& builtMir,
     if (!mir::isOwnershipAnalyzedFunction(function)) continue;
     auto functionOverlay = overlayFor(overlay, function.owner);
     if (functionOverlay == zc::none) continue;
-    ZC_IF_SOME(functionOverlayValue, functionOverlay) {
-      for (const auto& block : function.blocks) {
-        for (uint32_t ordinal = 0; ordinal < block.statements.size(); ++ordinal) {
-          const auto& statement = block.statements[ordinal];
-          if (statement.kind() != mir::MirStatementKind::BorrowCreation) continue;
-          const auto& borrow = statement.borrowCreationValue();
-          const MirEventKey borrowEvent{
-              MirLocation{function.owner, MirPoint::beforeStatement(block.id, ordinal)}, 1};
-          zc::Vector<LoanFailureCause> causes;
-          for (const auto& loan : loans.loans()) {
-            if (loan.owner != function.owner) continue;
-            if (isReborrowOf(borrow.source, loan.destination.place)) continue;
-            if (!loanActiveAt(function, loan, borrowEvent)) continue;
-            if (!placesConflict(borrow.source, loan.source.place)) continue;
-            if (borrow.kind == mir::MirBorrowKind::Shared &&
-                loan.kind != mir::MirBorrowKind::Mutable) {
-              continue;
-            }
-            auto loanSpan = sourceSpanFor(function, functionOverlayValue, loan.issue);
-            if (loanSpan == zc::none) continue;
-            ZC_IF_SOME(spanValue, loanSpan) {
-              causes.add(LoanFailureCause{LoanKey{loan.issue},
-                                          MovePathKey{loan.source.owner, loan.source.place.clone()},
-                                          loan.issue, zc::mv(spanValue)});
-            }
+    for (const auto& block : function.blocks) {
+      for (uint32_t ordinal = 0; ordinal < block.statements.size(); ++ordinal) {
+        const auto& statement = block.statements[ordinal];
+        if (statement.kind() != mir::MirStatementKind::BorrowCreation) continue;
+        const auto& borrow = statement.borrowCreationValue();
+        const MirEventKey borrowEvent{
+            MirLocation{function.owner, MirPoint::beforeStatement(block.id, ordinal)}, 1};
+        zc::Vector<LoanFailureCause> causes;
+        for (const auto& loan : loans.loans()) {
+          if (loan.owner != function.owner) continue;
+          if (isReborrowOf(borrow.source, loan.destination.place)) continue;
+          if (!loanActiveAt(function, loan, borrowEvent)) continue;
+          if (!placesConflict(borrow.source, loan.source.place)) continue;
+          if (borrow.kind == mir::MirBorrowKind::Shared &&
+              loan.kind != mir::MirBorrowKind::Mutable) {
+            continue;
           }
-          if (causes.size() == 0) continue;
-          auto sourcePath = findMovePath(movePaths, function.owner, borrow.source);
-          if (sourcePath == zc::none) continue;
-          auto borrowSpan = sourceSpanFor(function, functionOverlayValue, borrowEvent);
-          if (borrowSpan == zc::none) continue;
-          ZC_IF_SOME(pathValue, sourcePath) {
-            ZC_IF_SOME(spanValue, borrowSpan) {
-              if (borrow.kind == mir::MirBorrowKind::Mutable) {
-                failures.add(MutableBorrowConflictFailure{
-                    function.owner, borrowEvent, zc::mv(spanValue),
-                    MovePathKey{pathValue.owner, pathValue.place.clone()}, traversalOrdinal++,
-                    zc::mv(causes)});
-              } else {
-                failures.add(SharedBorrowConflictFailure{
-                    function.owner, borrowEvent, zc::mv(spanValue),
-                    MovePathKey{pathValue.owner, pathValue.place.clone()}, traversalOrdinal++,
-                    zc::mv(causes)});
-              }
+          auto loanSpan = sourceForEvent(function, loan.issue);
+          if (loanSpan == zc::none) continue;
+          ZC_IF_SOME(spanValue, loanSpan) {
+            causes.add(LoanFailureCause{LoanKey{loan.issue},
+                                        MovePathKey{loan.source.owner, loan.source.place.clone()},
+                                        loan.issue, builtMir.sourceFiles().expand(spanValue)});
+          }
+        }
+        if (causes.size() == 0) continue;
+        auto sourcePath = findMovePath(movePaths, function.owner, borrow.source);
+        if (sourcePath == zc::none) continue;
+        auto borrowSpan = sourceForEvent(function, borrowEvent);
+        if (borrowSpan == zc::none) continue;
+        ZC_IF_SOME(pathValue, sourcePath) {
+          ZC_IF_SOME(spanValue, borrowSpan) {
+            if (borrow.kind == mir::MirBorrowKind::Mutable) {
+              failures.add(MutableBorrowConflictFailure{
+                  function.owner, borrowEvent, builtMir.sourceFiles().expand(spanValue),
+                  MovePathKey{pathValue.owner, pathValue.place.clone()}, traversalOrdinal++,
+                  zc::mv(causes)});
+            } else {
+              failures.add(SharedBorrowConflictFailure{
+                  function.owner, borrowEvent, builtMir.sourceFiles().expand(spanValue),
+                  MovePathKey{pathValue.owner, pathValue.place.clone()}, traversalOrdinal++,
+                  zc::mv(causes)});
             }
           }
         }
@@ -578,148 +526,146 @@ void moveOutOfBorrowFailures(const mir::VerifiedBuiltMir& builtMir,
     if (!mir::isOwnershipAnalyzedFunction(function)) continue;
     auto functionOverlay = overlayFor(overlay, function.owner);
     if (functionOverlay == zc::none) continue;
-    ZC_IF_SOME(functionOverlayValue, functionOverlay) {
-      for (const auto& block : function.blocks) {
-        for (uint32_t ordinal = 0; ordinal < block.statements.size(); ++ordinal) {
-          const auto& statement = block.statements[ordinal];
-          if (statement.kind() != mir::MirStatementKind::Assign) continue;
-          const auto& assignment = statement.assignmentValue();
-          if (assignment.value.kind() != mir::MirRvalueKind::Use) continue;
-          const auto& operand = assignment.value.useValue().operand;
-          if (operand.kind() != mir::MirOperandKind::Move) continue;
+    for (const auto& block : function.blocks) {
+      for (uint32_t ordinal = 0; ordinal < block.statements.size(); ++ordinal) {
+        const auto& statement = block.statements[ordinal];
+        if (statement.kind() != mir::MirStatementKind::Assign) continue;
+        const auto& assignment = statement.assignmentValue();
+        if (assignment.value.kind() != mir::MirRvalueKind::Use) continue;
+        const auto& operand = assignment.value.useValue().operand;
+        if (operand.kind() != mir::MirOperandKind::Move) continue;
+        const MirEventKey moveEvent{
+            MirLocation{function.owner, MirPoint::beforeStatement(block.id, ordinal)}, 0};
+        zc::Vector<LoanFailureCause> causes;
+        for (const auto& loan : loans.loans()) {
+          if (loan.owner != function.owner) continue;
+          if (!loanActiveAt(function, loan, moveEvent)) continue;
+          if (!placesConflict(operand.place(), loan.source.place)) continue;
+          auto loanSpan = sourceForEvent(function, loan.issue);
+          if (loanSpan == zc::none) continue;
+          ZC_IF_SOME(spanValue, loanSpan) {
+            causes.add(LoanFailureCause{LoanKey{loan.issue},
+                                        MovePathKey{loan.source.owner, loan.source.place.clone()},
+                                        loan.issue, builtMir.sourceFiles().expand(spanValue)});
+          }
+        }
+        if (causes.size() == 0) continue;
+        auto movePath = findMovePath(movePaths, function.owner, operand.place());
+        if (movePath == zc::none) continue;
+        auto moveSpan = sourceForEvent(function, moveEvent);
+        if (moveSpan == zc::none) continue;
+        ZC_IF_SOME(pathValue, movePath) {
+          ZC_IF_SOME(spanValue, moveSpan) {
+            failures.add(MoveOutOfBorrowFailure{
+                function.owner, moveEvent, builtMir.sourceFiles().expand(spanValue),
+                MovePathKey{pathValue.owner, pathValue.place.clone()}, traversalOrdinal++,
+                zc::mv(causes)});
+          }
+        }
+      }
+      if (block.terminator.kind() == mir::MirTerminatorKind::Return) {
+        const auto& ret = block.terminator.returnValue();
+        if (ret.value == zc::none) continue;
+        ZC_IF_SOME(value, ret.value) {
+          if (value.kind() != mir::MirOperandKind::Move) continue;
           const MirEventKey moveEvent{
-              MirLocation{function.owner, MirPoint::beforeStatement(block.id, ordinal)}, 0};
+              MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, 0};
           zc::Vector<LoanFailureCause> causes;
           for (const auto& loan : loans.loans()) {
             if (loan.owner != function.owner) continue;
             if (!loanActiveAt(function, loan, moveEvent)) continue;
-            if (!placesConflict(operand.place(), loan.source.place)) continue;
-            auto loanSpan = sourceSpanFor(function, functionOverlayValue, loan.issue);
+            if (!placesConflict(value.place(), loan.source.place)) continue;
+            auto loanSpan = sourceForEvent(function, loan.issue);
             if (loanSpan == zc::none) continue;
             ZC_IF_SOME(spanValue, loanSpan) {
               causes.add(LoanFailureCause{LoanKey{loan.issue},
                                           MovePathKey{loan.source.owner, loan.source.place.clone()},
-                                          loan.issue, zc::mv(spanValue)});
+                                          loan.issue, builtMir.sourceFiles().expand(spanValue)});
             }
           }
           if (causes.size() == 0) continue;
-          auto movePath = findMovePath(movePaths, function.owner, operand.place());
+          auto movePath = findMovePath(movePaths, function.owner, value.place());
           if (movePath == zc::none) continue;
-          auto moveSpan = sourceSpanFor(function, functionOverlayValue, moveEvent);
+          auto moveSpan = sourceForEvent(function, moveEvent);
           if (moveSpan == zc::none) continue;
           ZC_IF_SOME(pathValue, movePath) {
             ZC_IF_SOME(spanValue, moveSpan) {
-              failures.add(
-                  MoveOutOfBorrowFailure{function.owner, moveEvent, zc::mv(spanValue),
-                                         MovePathKey{pathValue.owner, pathValue.place.clone()},
-                                         traversalOrdinal++, zc::mv(causes)});
+              failures.add(MoveOutOfBorrowFailure{
+                  function.owner, moveEvent, builtMir.sourceFiles().expand(spanValue),
+                  MovePathKey{pathValue.owner, pathValue.place.clone()}, traversalOrdinal++,
+                  zc::mv(causes)});
             }
           }
         }
-        if (block.terminator.kind() == mir::MirTerminatorKind::Return) {
-          const auto& ret = block.terminator.returnValue();
-          if (ret.value == zc::none) continue;
-          ZC_IF_SOME(value, ret.value) {
-            if (value.kind() != mir::MirOperandKind::Move) continue;
-            const MirEventKey moveEvent{
-                MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, 0};
-            zc::Vector<LoanFailureCause> causes;
-            for (const auto& loan : loans.loans()) {
-              if (loan.owner != function.owner) continue;
-              if (!loanActiveAt(function, loan, moveEvent)) continue;
-              if (!placesConflict(value.place(), loan.source.place)) continue;
-              auto loanSpan = sourceSpanFor(function, functionOverlayValue, loan.issue);
-              if (loanSpan == zc::none) continue;
-              ZC_IF_SOME(spanValue, loanSpan) {
-                causes.add(LoanFailureCause{
-                    LoanKey{loan.issue}, MovePathKey{loan.source.owner, loan.source.place.clone()},
-                    loan.issue, zc::mv(spanValue)});
-              }
-            }
-            if (causes.size() == 0) continue;
-            auto movePath = findMovePath(movePaths, function.owner, value.place());
-            if (movePath == zc::none) continue;
-            auto moveSpan = sourceSpanFor(function, functionOverlayValue, moveEvent);
-            if (moveSpan == zc::none) continue;
-            ZC_IF_SOME(pathValue, movePath) {
-              ZC_IF_SOME(spanValue, moveSpan) {
-                failures.add(
-                    MoveOutOfBorrowFailure{function.owner, moveEvent, zc::mv(spanValue),
-                                           MovePathKey{pathValue.owner, pathValue.place.clone()},
-                                           traversalOrdinal++, zc::mv(causes)});
-              }
+      }
+      if (block.terminator.kind() == mir::MirTerminatorKind::SwitchInt) {
+        const auto& discriminant = block.terminator.switchIntValue().discriminant;
+        if (discriminant.kind() == mir::MirOperandKind::Move) {
+          const MirEventKey moveEvent{
+              MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, 0};
+          zc::Vector<LoanFailureCause> causes;
+          for (const auto& loan : loans.loans()) {
+            if (loan.owner != function.owner) continue;
+            if (!loanActiveAt(function, loan, moveEvent)) continue;
+            if (!placesConflict(discriminant.place(), loan.source.place)) continue;
+            auto loanSpan = sourceForEvent(function, loan.issue);
+            if (loanSpan == zc::none) continue;
+            ZC_IF_SOME(spanValue, loanSpan) {
+              causes.add(LoanFailureCause{LoanKey{loan.issue},
+                                          MovePathKey{loan.source.owner, loan.source.place.clone()},
+                                          loan.issue, builtMir.sourceFiles().expand(spanValue)});
             }
           }
-        }
-        if (block.terminator.kind() == mir::MirTerminatorKind::SwitchInt) {
-          const auto& discriminant = block.terminator.switchIntValue().discriminant;
-          if (discriminant.kind() == mir::MirOperandKind::Move) {
-            const MirEventKey moveEvent{
-                MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, 0};
-            zc::Vector<LoanFailureCause> causes;
-            for (const auto& loan : loans.loans()) {
-              if (loan.owner != function.owner) continue;
-              if (!loanActiveAt(function, loan, moveEvent)) continue;
-              if (!placesConflict(discriminant.place(), loan.source.place)) continue;
-              auto loanSpan = sourceSpanFor(function, functionOverlayValue, loan.issue);
-              if (loanSpan == zc::none) continue;
-              ZC_IF_SOME(spanValue, loanSpan) {
-                causes.add(LoanFailureCause{
-                    LoanKey{loan.issue}, MovePathKey{loan.source.owner, loan.source.place.clone()},
-                    loan.issue, zc::mv(spanValue)});
-              }
-            }
-            if (causes.size() != 0) {
-              auto movePath = findMovePath(movePaths, function.owner, discriminant.place());
-              if (movePath != zc::none) {
-                auto moveSpan = sourceSpanFor(function, functionOverlayValue, moveEvent);
-                if (moveSpan != zc::none) {
-                  ZC_IF_SOME(pathValue, movePath) {
-                    ZC_IF_SOME(spanValue, moveSpan) {
-                      failures.add(MoveOutOfBorrowFailure{
-                          function.owner, moveEvent, zc::mv(spanValue),
-                          MovePathKey{pathValue.owner, pathValue.place.clone()}, traversalOrdinal++,
-                          zc::mv(causes)});
-                    }
+          if (causes.size() != 0) {
+            auto movePath = findMovePath(movePaths, function.owner, discriminant.place());
+            if (movePath != zc::none) {
+              auto moveSpan = sourceForEvent(function, moveEvent);
+              if (moveSpan != zc::none) {
+                ZC_IF_SOME(pathValue, movePath) {
+                  ZC_IF_SOME(spanValue, moveSpan) {
+                    failures.add(MoveOutOfBorrowFailure{
+                        function.owner, moveEvent, builtMir.sourceFiles().expand(spanValue),
+                        MovePathKey{pathValue.owner, pathValue.place.clone()}, traversalOrdinal++,
+                        zc::mv(causes)});
                   }
                 }
               }
             }
           }
         }
-        if (block.terminator.kind() == mir::MirTerminatorKind::TaskJoin) {
-          // The join handle Move is the single Linear consumption; an active
-          // loan on its place is a move-out-of-borrow failure, same as a Move
-          // on a Return or SwitchInt terminator.
-          const auto& handle = block.terminator.taskJoinValue().handle;
-          if (handle.kind() == mir::MirOperandKind::Move) {
-            const MirEventKey moveEvent{
-                MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, 0};
-            zc::Vector<LoanFailureCause> causes;
-            for (const auto& loan : loans.loans()) {
-              if (loan.owner != function.owner) continue;
-              if (!loanActiveAt(function, loan, moveEvent)) continue;
-              if (!placesConflict(handle.place(), loan.source.place)) continue;
-              auto loanSpan = sourceSpanFor(function, functionOverlayValue, loan.issue);
-              if (loanSpan == zc::none) continue;
-              ZC_IF_SOME(spanValue, loanSpan) {
-                causes.add(LoanFailureCause{
-                    LoanKey{loan.issue}, MovePathKey{loan.source.owner, loan.source.place.clone()},
-                    loan.issue, zc::mv(spanValue)});
-              }
+      }
+      if (block.terminator.kind() == mir::MirTerminatorKind::TaskJoin) {
+        // The join handle Move is the single Linear consumption; an active
+        // loan on its place is a move-out-of-borrow failure, same as a Move
+        // on a Return or SwitchInt terminator.
+        const auto& handle = block.terminator.taskJoinValue().handle;
+        if (handle.kind() == mir::MirOperandKind::Move) {
+          const MirEventKey moveEvent{
+              MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, 0};
+          zc::Vector<LoanFailureCause> causes;
+          for (const auto& loan : loans.loans()) {
+            if (loan.owner != function.owner) continue;
+            if (!loanActiveAt(function, loan, moveEvent)) continue;
+            if (!placesConflict(handle.place(), loan.source.place)) continue;
+            auto loanSpan = sourceForEvent(function, loan.issue);
+            if (loanSpan == zc::none) continue;
+            ZC_IF_SOME(spanValue, loanSpan) {
+              causes.add(LoanFailureCause{LoanKey{loan.issue},
+                                          MovePathKey{loan.source.owner, loan.source.place.clone()},
+                                          loan.issue, builtMir.sourceFiles().expand(spanValue)});
             }
-            if (causes.size() != 0) {
-              auto movePath = findMovePath(movePaths, function.owner, handle.place());
-              if (movePath != zc::none) {
-                auto moveSpan = sourceSpanFor(function, functionOverlayValue, moveEvent);
-                if (moveSpan != zc::none) {
-                  ZC_IF_SOME(pathValue, movePath) {
-                    ZC_IF_SOME(spanValue, moveSpan) {
-                      failures.add(MoveOutOfBorrowFailure{
-                          function.owner, moveEvent, zc::mv(spanValue),
-                          MovePathKey{pathValue.owner, pathValue.place.clone()}, traversalOrdinal++,
-                          zc::mv(causes)});
-                    }
+          }
+          if (causes.size() != 0) {
+            auto movePath = findMovePath(movePaths, function.owner, handle.place());
+            if (movePath != zc::none) {
+              auto moveSpan = sourceForEvent(function, moveEvent);
+              if (moveSpan != zc::none) {
+                ZC_IF_SOME(pathValue, movePath) {
+                  ZC_IF_SOME(spanValue, moveSpan) {
+                    failures.add(MoveOutOfBorrowFailure{
+                        function.owner, moveEvent, builtMir.sourceFiles().expand(spanValue),
+                        MovePathKey{pathValue.owner, pathValue.place.clone()}, traversalOrdinal++,
+                        zc::mv(causes)});
                   }
                 }
               }

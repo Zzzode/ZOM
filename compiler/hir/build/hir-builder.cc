@@ -7,6 +7,7 @@
 
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/ast/generated/node-traverse.h"
+#include "compiler/basic/sort.h"
 #include "compiler/binder/metadata/definition-inventory.h"
 #include "compiler/binder/metadata/definition-site.h"
 #include "compiler/binder/metadata/immutable-binding-metadata.h"
@@ -31,6 +32,7 @@
 #include "compiler/ownership/admission/surface-admission.h"
 #include "compiler/type/semantic-type-data.h"
 #include "compiler/type/semantic-type-store.h"
+#include "zc/core/map.h"
 
 namespace zomlang::compiler::hir {
 namespace detail {
@@ -42,6 +44,45 @@ bool lessBytes(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> rig
     if (left[index] != right[index]) return left[index] < right[index];
   }
   return left.size() < right.size();
+}
+
+struct DispatchNodeKey final {
+  uint32_t kind;
+  uint32_t preorder;
+  ir::CompactSpan span;
+
+  bool operator==(const DispatchNodeKey&) const noexcept = default;
+  auto hashCode() const noexcept {
+    return zc::hashCode(kind, preorder, span.file, span.byteStart, span.byteEnd);
+  }
+};
+
+struct DefinitionPosition final {
+  size_t first;
+  bool unique = true;
+};
+
+template <typename Records, typename Key>
+auto indexDefinitions(const Records& records, Key key) {
+  zc::HashMap<identity::DefId, DefinitionPosition> positions;
+  positions.reserve(records.size());
+  for (size_t index = 0; index < records.size(); ++index) {
+    const auto definition = key(records[index]);
+    ZC_IF_SOME(position, positions.find(definition)) {
+      position.unique = false;
+    } else {
+      positions.insert(definition, DefinitionPosition{index});
+    }
+  }
+  return positions;
+}
+
+zc::Maybe<size_t> uniquePosition(const zc::HashMap<identity::DefId, DefinitionPosition>& positions,
+                                 identity::DefId def) {
+  ZC_IF_SOME(position, positions.find(def)) {
+    if (position.unique) return position.first;
+  }
+  return zc::none;
 }
 
 /// Compiler-generated conjunction: every Maybe argument is zc::none.
@@ -229,40 +270,13 @@ ClosureSequentialReturnClassification classifyClosureSequentialReturn(
   return result;
 }
 
-void sortPendingDeclarations(zc::Vector<PendingValueDeclaration>& values) {
-  for (size_t index = 1; index < values.size(); ++index) {
-    auto current = zc::mv(values[index]);
-    size_t insertion = index;
-    while (insertion != 0) {
-      const auto& previous = values[insertion - 1];
-      const bool less =
-          current.declarationSpan.byteStart() < previous.declarationSpan.byteStart() ||
-          (current.declarationSpan.byteStart() == previous.declarationSpan.byteStart() &&
-           lessBytes(current.orderingKey.asPtr(), previous.orderingKey.asPtr()));
-      if (!less) break;
-      values[insertion] = zc::mv(values[insertion - 1]);
-      --insertion;
-    }
-    values[insertion] = zc::mv(current);
-  }
-}
-
-void sortPendingFunctions(zc::Vector<PendingFunctionDeclaration>& values) {
-  for (size_t index = 1; index < values.size(); ++index) {
-    auto current = zc::mv(values[index]);
-    size_t insertion = index;
-    while (insertion != 0) {
-      const auto& previous = values[insertion - 1];
-      const bool less =
-          current.declarationSpan.byteStart() < previous.declarationSpan.byteStart() ||
-          (current.declarationSpan.byteStart() == previous.declarationSpan.byteStart() &&
-           lessBytes(current.orderingKey.asPtr(), previous.orderingKey.asPtr()));
-      if (!less) break;
-      values[insertion] = zc::mv(values[insertion - 1]);
-      --insertion;
-    }
-    values[insertion] = zc::mv(current);
-  }
+template <typename Declaration>
+void sortPending(zc::Vector<Declaration>& values) {
+  basic::stableSort(values.asPtr(), [](const auto& left, const auto& right) {
+    return left.declarationSpan.byteStart < right.declarationSpan.byteStart ||
+           (left.declarationSpan.byteStart == right.declarationSpan.byteStart &&
+            lessBytes(left.orderingKey.asPtr(), right.orderingKey.asPtr()));
+  });
 }
 
 // Returns true when the interned semantic type is the canonical Unit primitive,
@@ -429,7 +443,7 @@ zc::Maybe<identity::SemanticTypeId> parametricSelfType(
 zc::Maybe<HirParameter> buildMethodReceiverParameter(
     const binder::MaterializedDefinitionInventoryEntry& definition,
     identity::SemanticTypeId selfType, const checker::signature::ReceiverSignature& receiver,
-    const ownership::AdmittedBoundModule& bound,
+    const ownership::AdmittedBoundModule& bound, const ir::SourceFileTable& sources,
     const checker::CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes) {
   const auto& tree = bound.tree();
   const binder::MaterializedCallableParameterInventoryEntry* receiverEntry = nullptr;
@@ -442,6 +456,8 @@ zc::Maybe<HirParameter> buildMethodReceiverParameter(
     receiverEntry = &entry;
   }
   if (receiverEntry == nullptr) return zc::none;
+  const auto span = sources.compact(receiverEntry->source);
+  if (span == zc::none) return zc::none;
   auto authority = identities.callableParameter(receiverEntry->parameter);
   if (authority == zc::none) return zc::none;
   if (ZC_ASSERT_NONNULL(authority).key() != receiver.parameter) return zc::none;
@@ -457,7 +473,7 @@ zc::Maybe<HirParameter> buildMethodReceiverParameter(
   if (receiver.mode == checker::signature::ReceiverMode::Move) {
     // A Move receiver is consumed by value, so its parameter carries the self
     // nominal directly rather than a reference wrapping it.
-    return HirParameter{receiver.parameter.clone(), selfType, receiverEntry->source.clone()};
+    return HirParameter{receiver.parameter.clone(), selfType, ZC_ASSERT_NONNULL(span)};
   }
   const auto mutability = receiver.mode == checker::signature::ReceiverMode::Mutable
                               ? type::semantic::Mutability::Mutable
@@ -470,7 +486,7 @@ zc::Maybe<HirParameter> buildMethodReceiverParameter(
   if (!internedReference.is<type::SemanticTypeInterned>()) return zc::none;
   return HirParameter{receiver.parameter.clone(),
                       internedReference.get<type::SemanticTypeInterned>().id,
-                      receiverEntry->source.clone()};
+                      ZC_ASSERT_NONNULL(span)};
 }
 
 }  // namespace
@@ -490,6 +506,43 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
   const auto registries = checkedModule.retainIdentityAuthority();
   const auto& facts = checkedModule.checkedFacts();
   const auto bound = checkedModule.retainAdmittedBoundModule();
+  const auto& parsed = bound.parsedModule();
+  ir::SourceFileTable sourceFiles(parsed.source(), parsed.byteLength());
+  const auto compactRange = [&](source::SourceRange range) -> zc::Maybe<ir::CompactSpan> {
+    ZC_IF_SOME(start, parsed.byteOffsetFor(range.getStart())) {
+      ZC_IF_SOME(end, parsed.byteOffsetFor(range.getEnd())) { return sourceFiles.span(start, end); }
+    }
+    return zc::none;
+  };
+  const auto compactSpan = [&](const identity::SourceSpan& span) -> ir::CompactSpan {
+    return ZC_ASSERT_NONNULL(sourceFiles.compact(span));
+  };
+  const auto spanMatches = [&](const identity::SourceSpan& full, ir::CompactSpan compact) {
+    ZC_IF_SOME(value, sourceFiles.compact(full)) { return value == compact; }
+    return false;
+  };
+  const auto compactNode =
+      [&](const checker::checked::CheckedNodeKey& key) -> zc::Maybe<DispatchNodeKey> {
+    ZC_IF_SOME(span, sourceFiles.compact(key.sourceSpan)) {
+      return DispatchNodeKey{key.syntaxKind, key.schemaPreorder, span};
+    }
+    return zc::none;
+  };
+  const auto checkedNodeKey = [&](const ast::Tree& tree,
+                                  ast::NodeId id) -> zc::Maybe<DispatchNodeKey> {
+    ZC_IF_SOME(preorder, tree.schemaPreorder(id)) {
+      const auto& syntax = tree.node(id);
+      ZC_IF_SOME(span, compactRange(syntax.range)) {
+        return DispatchNodeKey{static_cast<uint32_t>(syntax.kind), preorder, span};
+      }
+    }
+    return zc::none;
+  };
+  const auto sameNodeKey = [&](const checker::checked::CheckedNodeKey& full,
+                               const DispatchNodeKey& compact) {
+    ZC_IF_SOME(key, compactNode(full)) { return key == compact; }
+    return false;
+  };
   const auto borrowCapability = checkedModule.borrowEvidenceCapability();
   const auto borrowEvidence = borrowCapability.lookup(checkedModule.borrowEvidenceLease());
   if (registries.semanticContext() != checkedModule.semanticContext() ||
@@ -506,6 +559,26 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
     return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                          ir::IrFailureKind::AdditionalFact, module, registries, 0);
   }
+  const auto dispatchRows = checkedModule.dispatchFacts().facts();
+  zc::HashMap<DispatchNodeKey, size_t> dispatchPositions;
+  dispatchPositions.reserve(dispatchRows.size());
+  for (size_t index = 0; index < dispatchRows.size(); ++index) {
+    ZC_IF_SOME(key, compactNode(dispatchRows[index].checkedNode)) {
+      ZC_IF_SOME(position, dispatchPositions.find(key)) {
+        // A key with several records cannot resolve a unique dispatch fact.
+        position = dispatchRows.size();
+      } else {
+        dispatchPositions.insert(key, index);
+      }
+    }
+  }
+  const auto findDispatchFact = [&](const DispatchNodeKey& key) -> zc::Maybe<size_t> {
+    ZC_IF_SOME(position, dispatchPositions.find(key)) {
+      if (position != dispatchRows.size()) return position;
+    }
+    return zc::none;
+  };
+
   // Concrete-to-dyn erasure is accepted and verified by the checker but the
   // HIR/MIR erasure carrier (existential locals, vtable construction) is not
   // built yet. Fail closed as a per-definition capability rejection projected
@@ -639,18 +712,22 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
   const auto& ownInterface = checkedModule.ownModuleInterface();
   const auto& signatures = ownInterface.signatures();
   const auto& localSignatures = checkedModule.localSignatureFacts().signatures();
-  // Impl method signatures are published in VerifiedSignatureFacts but are not
-  // part of the module interface's AuthorizedSignatureBundle.definitions. Look
-  // up both sources so impl method bodies can be lowered.
+  const auto definitionKey = [](const auto& signature) { return signature.definition; };
+  const auto interfaceSignatures = indexDefinitions(signatures.definitions, definitionKey);
+  const auto localSignaturePositions = indexDefinitions(localSignatures, definitionKey);
+  const auto signatureRoots =
+      indexDefinitions(signatures.roots, [](const auto& root) { return root.canonicalDefinition; });
+  // Prefer the first interface signature. Local facts supply implementation
+  // methods that do not belong to the interface signature bundle.
   const auto lookupSignature =
-      [&](identity::DefId defId) -> const checker::signature::SemanticSignature* {
-    for (const auto& sig : signatures.definitions) {
-      if (sig.definition == defId) return &sig;
+      [&](identity::DefId defId) -> zc::Maybe<const checker::signature::SemanticSignature&> {
+    ZC_IF_SOME(position, interfaceSignatures.find(defId)) {
+      return signatures.definitions[position.first];
     }
-    for (const auto& sig : localSignatures) {
-      if (sig.definition == defId) return &sig;
+    ZC_IF_SOME(position, localSignaturePositions.find(defId)) {
+      return localSignatures[position.first];
     }
-    return nullptr;
+    return zc::none;
   };
   const auto definitionInventory = binder::DefinitionInventory::collect(bound.tree());
   // A bodied inherent method is admitted through semantic HIR only when it is a
@@ -661,11 +738,12 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
   // calls from a caller keep their more specific drains, so only bodies the
   // checker accepts reach this rail.
   const auto methodReceiverIsBorrowed = [&](identity::DefId method) -> bool {
-    const auto* signature = lookupSignature(method);
-    if (signature == nullptr) return false;
-    if (!signature->payload.variant().is<checker::signature::CallableSignature>()) return false;
+    const auto signature = lookupSignature(method);
+    if (signature == zc::none) return false;
+    if (!ZC_ASSERT_NONNULL(signature).payload.variant().is<checker::signature::CallableSignature>())
+      return false;
     const auto& callable =
-        signature->payload.variant().get<checker::signature::CallableSignature>();
+        ZC_ASSERT_NONNULL(signature).payload.variant().get<checker::signature::CallableSignature>();
     if (callable.receiver == zc::none || callable.raises != zc::none || callable.abi != zc::none) {
       return false;
     }
@@ -678,11 +756,12 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
   // recognized return shapes. Sharing the raises/ABI gates keeps the admission
   // surface identical apart from the receiver passing mode.
   const auto methodReceiverIsMove = [&](identity::DefId method) -> bool {
-    const auto* signature = lookupSignature(method);
-    if (signature == nullptr) return false;
-    if (!signature->payload.variant().is<checker::signature::CallableSignature>()) return false;
+    const auto signature = lookupSignature(method);
+    if (signature == zc::none) return false;
+    if (!ZC_ASSERT_NONNULL(signature).payload.variant().is<checker::signature::CallableSignature>())
+      return false;
     const auto& callable =
-        signature->payload.variant().get<checker::signature::CallableSignature>();
+        ZC_ASSERT_NONNULL(signature).payload.variant().get<checker::signature::CallableSignature>();
     if (callable.receiver == zc::none || callable.raises != zc::none || callable.abi != zc::none) {
       return false;
     }
@@ -754,10 +833,13 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
     // generic shape classifier, which would otherwise drain its empty body as
     // an unsupported construct. Role id, not the name, is the marker.
     {
-      const auto* intrinsicSignature = lookupSignature(definition.definition);
-      if (intrinsicSignature != nullptr &&
-          intrinsicSignature->payload.variant().is<checker::signature::CallableSignature>() &&
-          intrinsicSignature->payload.variant()
+      const auto intrinsicSignature = lookupSignature(definition.definition);
+      if (intrinsicSignature != zc::none &&
+          ZC_ASSERT_NONNULL(intrinsicSignature)
+              .payload.variant()
+              .is<checker::signature::CallableSignature>() &&
+          ZC_ASSERT_NONNULL(intrinsicSignature)
+                  .payload.variant()
                   .get<checker::signature::CallableSignature>()
                   .intrinsic != zc::none) {
         continue;
@@ -795,23 +877,31 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
             definition.source.clone());
       }
-      const auto* signaturePtr = lookupSignature(definition.definition);
-      if (signaturePtr == nullptr) {
+      const auto signaturePtr = lookupSignature(definition.definition);
+      if (signaturePtr == zc::none) {
         return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                              ir::IrFailureKind::MissingRequiredFact, module,
                                              registries, ordinal + 2);
       }
-      if (!signaturePtr->payload.variant().is<checker::signature::CallableSignature>() ||
-          (!signaturePtr->scope.variant().is<checker::signature::EnclosedSignatureScope>() &&
-           !signaturePtr->scope.variant().is<checker::signature::MemberSignatureScope>() &&
-           !signaturePtr->scope.variant()
+      if (!ZC_ASSERT_NONNULL(signaturePtr)
+               .payload.variant()
+               .is<checker::signature::CallableSignature>() ||
+          (!ZC_ASSERT_NONNULL(signaturePtr)
+                .scope.variant()
+                .is<checker::signature::EnclosedSignatureScope>() &&
+           !ZC_ASSERT_NONNULL(signaturePtr)
+                .scope.variant()
+                .is<checker::signature::MemberSignatureScope>() &&
+           !ZC_ASSERT_NONNULL(signaturePtr)
+                .scope.variant()
                 .is<checker::signature::ModuleDefinitionSignatureScope>())) {
         return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                              ir::IrFailureKind::InvalidFact, module, registries,
                                              ordinal + 2);
       }
-      const auto& callable =
-          signaturePtr->payload.variant().get<checker::signature::CallableSignature>();
+      const auto& callable = ZC_ASSERT_NONNULL(signaturePtr)
+                                 .payload.variant()
+                                 .get<checker::signature::CallableSignature>();
       // A raises clause on a destructor is well-formed source the current
       // lowering does not emit; drain the owning definition with the
       // capability code rather than an invariant.
@@ -820,9 +910,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
             definition.source.clone());
       }
-      if (signaturePtr->definitionKind != identity::DefinitionKind::Destructor ||
+      if (ZC_ASSERT_NONNULL(signaturePtr).definitionKind != identity::DefinitionKind::Destructor ||
           callable.receiver != zc::none || callable.parameters.size() != 0 ||
-          !sameSpan(signaturePtr->declarationSpan, definition.source)) {
+          !(ZC_ASSERT_NONNULL(signaturePtr).declarationSpan == definition.source)) {
         return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                              ir::IrFailureKind::InvalidFact, module, registries,
                                              ordinal + 2);
@@ -844,16 +934,16 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
       }
       const ast::NodeId bodyNode(
           tree.node(definition.node).payload.words[ast::kDestructorDeclBodyWord]);
-      auto bodySpan = bound.parsedModule().spanFor(tree.node(bodyNode).range);
+      auto bodySpan = compactRange(tree.node(bodyNode).range);
       if (bodySpan == zc::none) {
         return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                              ir::IrFailureKind::MissingRequiredFact, module,
                                              registries, ordinal + 2);
       }
       HirLinkage linkageValue = HirLinkage::Internal;
-      identity::SourceSpan bodySpanValue = definition.source.clone();
+      ir::CompactSpan bodySpanValue = compactSpan(definition.source);
       ZC_IF_SOME(value, functionLinkage) { linkageValue = value; }
-      ZC_IF_SOME(value, bodySpan) { bodySpanValue = value.clone(); }
+      ZC_IF_SOME(value, bodySpan) { bodySpanValue = value; }
       zc::Array<uint8_t> orderingKey = definition.key.encode();
       FunctionReturnShape shape = zc::mv(bodyShape).orDefault(FunctionReturnShape{});
       // For the void-let-body shape, resolve each binding's pattern type,
@@ -862,9 +952,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
       zc::Vector<PendingVoidLetBinding> voidLetBindings;
       if (shape.isVoidLetBody) {
         for (const auto& binding : shape.voidLetBindings) {
-          auto patternSpan = bound.parsedModule().spanFor(tree.node(binding.pattern).range);
-          auto initializerSpan = bound.parsedModule().spanFor(tree.node(binding.initializer).range);
-          auto literalIndex = factIndex(facts.literals(), binding.initializer);
+          auto patternSpan = compactRange(tree.node(binding.pattern).range);
+          auto initializerSpan = compactRange(tree.node(binding.initializer).range);
+          auto literalIndex = facts.literals().indexOf(binding.initializer);
           if (patternSpan == zc::none || initializerSpan == zc::none || literalIndex == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -873,7 +963,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           size_t literalSlot = 0;
           ZC_IF_SOME(value, literalIndex) { literalSlot = value; }
           const auto& literalFact = facts.literals().entries()[literalSlot].value;
-          if (!sameSpan(literalFact.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan))) {
+          if (!spanMatches(literalFact.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan))) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::InvalidFact, module, registries,
                                                  ordinal + 2);
@@ -884,8 +974,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           const identity::SemanticTypeId patternType = literalFact.type;
           voidLetBindings.add(PendingVoidLetBinding{
               HirLocalBinding{HirNodeId(), HirLocalId(), patternType, HirNodeId(),
-                              ZC_ASSERT_NONNULL(patternSpan).clone(),
-                              ZC_ASSERT_NONNULL(initializerSpan).clone()},
+                              ZC_ASSERT_NONNULL(patternSpan), ZC_ASSERT_NONNULL(initializerSpan)},
               literalFact.literal.clone()});
         }
       }
@@ -906,10 +995,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                       zc::none,
                                                       zc::mv(visibilityValue),
                                                       linkageValue,
-                                                      definition.source.clone(),
-                                                      bodySpanValue.clone(),
-                                                      definition.source.clone(),
-                                                      definition.source.clone(),
+                                                      compactSpan(definition.source),
+                                                      bodySpanValue,
+                                                      compactSpan(definition.source),
+                                                      compactSpan(definition.source),
                                                       zc::mv(orderingKey),
                                                       shape.body,
                                                       ast::NodeId(),
@@ -931,7 +1020,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                              ordinal + 2);
       }
       auto bodyShape = functionReturnShape(tree, tree.node(definition.node));
-      auto rootPosition = signatureRootIndex(signatures.roots.asPtr(), definition.definition);
+      auto rootPosition = uniquePosition(signatureRoots, definition.definition);
       // An inherent member has no module-scope signature root (its root
       // authorization belongs to the enclosing nominal), so only an ordinary
       // function requires one.
@@ -944,8 +1033,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
             definition.source.clone());
       }
-      const auto* signaturePtr = lookupSignature(definition.definition);
-      if (signaturePtr == nullptr || (!isMethod && rootPosition == zc::none)) {
+      const auto signaturePtr = lookupSignature(definition.definition);
+      if (signaturePtr == zc::none || (!isMethod && rootPosition == zc::none)) {
         return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                              ir::IrFailureKind::MissingRequiredFact, module,
                                              registries, ordinal + 2);
@@ -963,8 +1052,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             ownedCombinedTaskCallNodes(tree, bound.definitions(), facts, definition.definition);
         if (combinedMaybe != zc::none) {
           const auto combinedNodes = ZC_ASSERT_NONNULL(combinedMaybe);
-          const auto combinedSpawnSlot = factIndex(facts.taskSpawns(), combinedNodes.spawn);
-          const auto combinedJoinSlot = factIndex(facts.taskJoins(), combinedNodes.join);
+          const auto combinedSpawnSlot = facts.taskSpawns().indexOf(combinedNodes.spawn);
+          const auto combinedJoinSlot = facts.taskJoins().indexOf(combinedNodes.join);
           const auto combinedSpawnPattern =
               letPatternForInitializer(tree, shape.body, combinedNodes.spawn);
           const auto combinedJoinPattern =
@@ -978,29 +1067,38 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                   definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
                   definition.source.clone());
             };
-            if (!signaturePtr->payload.variant().is<checker::signature::CallableSignature>()) {
+            if (!ZC_ASSERT_NONNULL(signaturePtr)
+                     .payload.variant()
+                     .is<checker::signature::CallableSignature>()) {
               return rejectCombined();
             }
-            const auto& combinedCallable =
-                signaturePtr->payload.variant().get<checker::signature::CallableSignature>();
+            const auto& combinedCallable = ZC_ASSERT_NONNULL(signaturePtr)
+                                               .payload.variant()
+                                               .get<checker::signature::CallableSignature>();
             // A free function takes its visibility from the module-scope
             // signature root; a method takes it from the enclosing nominal's
             // member scope. Both are receiverless in this shape.
             zc::Maybe<HirVisibility> combinedVisibility;
             if (isMethod) {
-              if (!signaturePtr->scope.variant().is<checker::signature::MemberSignatureScope>() ||
-                  signaturePtr->definitionKind != identity::DefinitionKind::Method ||
+              if (!ZC_ASSERT_NONNULL(signaturePtr)
+                       .scope.variant()
+                       .is<checker::signature::MemberSignatureScope>() ||
+                  ZC_ASSERT_NONNULL(signaturePtr).definitionKind !=
+                      identity::DefinitionKind::Method ||
                   combinedCallable.receiver != zc::none ||
                   !definitionBelongsToModule(definition, bound.definitions())) {
                 return rejectCombined();
               }
-              const auto& memberScope =
-                  signaturePtr->scope.variant().get<checker::signature::MemberSignatureScope>();
+              const auto& memberScope = ZC_ASSERT_NONNULL(signaturePtr)
+                                            .scope.variant()
+                                            .get<checker::signature::MemberSignatureScope>();
               combinedVisibility = memberVisibility(memberScope.visibility, module);
             } else {
-              if (!signaturePtr->scope.variant()
+              if (!ZC_ASSERT_NONNULL(signaturePtr)
+                       .scope.variant()
                        .is<checker::signature::ModuleDefinitionSignatureScope>() ||
-                  signaturePtr->definitionKind != identity::DefinitionKind::Function ||
+                  ZC_ASSERT_NONNULL(signaturePtr).definitionKind !=
+                      identity::DefinitionKind::Function ||
                   combinedCallable.receiver != zc::none) {
                 return rejectCombined();
               }
@@ -1016,7 +1114,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             auto combinedLinkage = linkage(combinedCallable);
             if (combinedCallable.raises != zc::none || combinedCallable.abi != zc::none ||
                 combinedVisibility == zc::none || combinedLinkage == zc::none ||
-                !sameSpan(signaturePtr->declarationSpan, definition.source)) {
+                !(ZC_ASSERT_NONNULL(signaturePtr).declarationSpan == definition.source)) {
               return rejectCombined();
             }
             const auto& spawnFact =
@@ -1033,7 +1131,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 argumentParamId == zc::none
                     ? resolvedOwnerLocal(bound.bindings(), spawnFact.argumentNode)
                     : zc::Maybe<binder::OwnerLocalBindingId>{zc::none};
-            const auto argumentLiteralSlot = factIndex(facts.literals(), spawnFact.argumentNode);
+            const auto argumentLiteralSlot = facts.literals().indexOf(spawnFact.argumentNode);
             const bool isParameterForm = argumentParamId != zc::none;
             const bool isOwnerLocalForm = !isParameterForm && argumentOwnerBinding != zc::none;
             const bool isLiteralForm =
@@ -1064,20 +1162,20 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             }
             zc::Maybe<HirScalarLiteralExpression> seedLiteralExpr;
             zc::Maybe<HirLocalBinding> seedLocal;
-            zc::Maybe<identity::SourceSpan> seedPatternSpan;
-            zc::Maybe<identity::SourceSpan> seedInitSpan;
+            zc::Maybe<ir::CompactSpan> seedPatternSpan;
+            zc::Maybe<ir::CompactSpan> seedInitSpan;
             if (isOwnerLocalForm) {
               const ast::NodeId seedPatternNode(
                   tree.node(ZC_ASSERT_NONNULL(seedDeclarator))
                       .payload.words[ast::kVariableDeclaratorPatternWord]);
               const ast::NodeId seedInitNode(tree.node(ZC_ASSERT_NONNULL(seedDeclarator))
                                                  .payload.words[ast::kVariableDeclaratorInitWord]);
-              const auto seedLiteralSlot = factIndex(facts.literals(), seedInitNode);
+              const auto seedLiteralSlot = facts.literals().indexOf(seedInitNode);
               if (seedLiteralSlot == zc::none) { return rejectCombined(); }
               const auto& seedLiteral =
                   facts.literals().entries()[ZC_ASSERT_NONNULL(seedLiteralSlot)].value;
-              seedPatternSpan = bound.parsedModule().spanFor(tree.node(seedPatternNode).range);
-              seedInitSpan = bound.parsedModule().spanFor(tree.node(seedInitNode).range);
+              seedPatternSpan = compactRange(tree.node(seedPatternNode).range);
+              seedInitSpan = compactRange(tree.node(seedInitNode).range);
               if (seedPatternSpan == zc::none || seedInitSpan == zc::none) {
                 return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                      ir::IrFailureKind::MissingRequiredFact, module,
@@ -1087,11 +1185,11 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                           hirLocalId(1),
                                           seedLiteral.type,
                                           HirNodeId(),
-                                          ZC_ASSERT_NONNULL(seedPatternSpan).clone(),
-                                          ZC_ASSERT_NONNULL(seedInitSpan).clone()};
+                                          ZC_ASSERT_NONNULL(seedPatternSpan),
+                                          ZC_ASSERT_NONNULL(seedInitSpan)};
               seedLiteralExpr = HirScalarLiteralExpression{
                   HirNodeId(), seedLiteral.type, seedLiteral.literal.clone(),
-                  HirValueCategory::Value, seedLiteral.sourceSpan.clone()};
+                  HirValueCategory::Value, compactSpan(seedLiteral.sourceSpan)};
             }
             // The keyword spawn and the method-form join intrinsic are both
             // resolved from the session role registry; neither has a call fact.
@@ -1109,18 +1207,16 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
             }
-            auto combinedBodySpan = bound.parsedModule().spanFor(tree.node(shape.body).range);
-            auto combinedReturnSpan =
-                bound.parsedModule().spanFor(tree.node(shape.returnStatement).range);
-            auto combinedValueSpan = bound.parsedModule().spanFor(tree.node(shape.value).range);
-            auto spawnPatternSpan = bound.parsedModule().spanFor(
-                tree.node(ZC_ASSERT_NONNULL(combinedSpawnPattern)).range);
-            auto spawnInitSpan = bound.parsedModule().spanFor(tree.node(combinedNodes.spawn).range);
-            auto joinPatternSpan = bound.parsedModule().spanFor(
-                tree.node(ZC_ASSERT_NONNULL(combinedJoinPattern)).range);
-            auto joinInitSpan = bound.parsedModule().spanFor(tree.node(combinedNodes.join).range);
-            auto argumentSpan =
-                bound.parsedModule().spanFor(tree.node(spawnFact.argumentNode).range);
+            auto combinedBodySpan = compactRange(tree.node(shape.body).range);
+            auto combinedReturnSpan = compactRange(tree.node(shape.returnStatement).range);
+            auto combinedValueSpan = compactRange(tree.node(shape.value).range);
+            auto spawnPatternSpan =
+                compactRange(tree.node(ZC_ASSERT_NONNULL(combinedSpawnPattern)).range);
+            auto spawnInitSpan = compactRange(tree.node(combinedNodes.spawn).range);
+            auto joinPatternSpan =
+                compactRange(tree.node(ZC_ASSERT_NONNULL(combinedJoinPattern)).range);
+            auto joinInitSpan = compactRange(tree.node(combinedNodes.join).range);
+            auto argumentSpan = compactRange(tree.node(spawnFact.argumentNode).range);
             if (combinedBodySpan == zc::none || combinedReturnSpan == zc::none ||
                 combinedValueSpan == zc::none || spawnPatternSpan == zc::none ||
                 spawnInitSpan == zc::none || joinPatternSpan == zc::none ||
@@ -1157,46 +1253,43 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               parameterArgument = HirParameterReferenceExpression{
                   HirNodeId(), ZC_ASSERT_NONNULL(argumentEntry).key().clone(),
                   combinedCallable.parameters[ZC_ASSERT_NONNULL(argumentOrdinal)].type,
-                  HirValueCategory::Place, ZC_ASSERT_NONNULL(argumentSpan).clone()};
+                  HirValueCategory::Place, ZC_ASSERT_NONNULL(argumentSpan)};
             } else if (isOwnerLocalForm) {
               ownerLocalArgument = HirLocalReferenceExpression{
                   HirNodeId(), hirLocalId(1), ZC_ASSERT_NONNULL(seedLocal).type,
-                  HirValueCategory::Place, ZC_ASSERT_NONNULL(argumentSpan).clone()};
+                  HirValueCategory::Place, ZC_ASSERT_NONNULL(argumentSpan)};
             } else {
               const auto& argumentLiteral =
                   facts.literals().entries()[ZC_ASSERT_NONNULL(argumentLiteralSlot)].value;
               literalArgument = HirScalarLiteralExpression{
                   HirNodeId(), argumentLiteral.type, argumentLiteral.literal.clone(),
-                  HirValueCategory::Value, argumentLiteral.sourceSpan.clone()};
+                  HirValueCategory::Value, compactSpan(argumentLiteral.sourceSpan)};
             }
             HirLocalBinding handleLocal{HirNodeId(),
                                         handleOrdinal,
                                         spawnFact.handleType,
                                         HirNodeId(),
-                                        ZC_ASSERT_NONNULL(spawnPatternSpan).clone(),
-                                        ZC_ASSERT_NONNULL(spawnInitSpan).clone()};
-            HirTaskSpawnExpression spawnExpr{HirNodeId(),           ZC_ASSERT_NONNULL(spawnCallee),
-                                             spawnFact.entryCallee, HirNodeId(),
-                                             spawnFact.handleType,  spawnFact.sourceSpan.clone()};
+                                        ZC_ASSERT_NONNULL(spawnPatternSpan),
+                                        ZC_ASSERT_NONNULL(spawnInitSpan)};
             HirLocalBinding answerLocal{HirNodeId(),
                                         answerOrdinal,
                                         joinFact.resultType,
                                         HirNodeId(),
-                                        ZC_ASSERT_NONNULL(joinPatternSpan).clone(),
-                                        ZC_ASSERT_NONNULL(joinInitSpan).clone()};
+                                        ZC_ASSERT_NONNULL(joinPatternSpan),
+                                        ZC_ASSERT_NONNULL(joinInitSpan)};
             HirLocalReferenceExpression joinHandle{HirNodeId(), handleOrdinal, spawnFact.handleType,
                                                    HirValueCategory::Place,
-                                                   ZC_ASSERT_NONNULL(joinInitSpan).clone()};
+                                                   ZC_ASSERT_NONNULL(joinInitSpan)};
             HirTaskJoinExpression joinExpr{HirNodeId(), ZC_ASSERT_NONNULL(joinCallee), HirNodeId(),
-                                           joinFact.resultType, joinFact.sourceSpan.clone()};
+                                           joinFact.resultType, compactSpan(joinFact.sourceSpan)};
             HirLocalReferenceExpression answerReference{
                 HirNodeId(), answerOrdinal, joinFact.resultType, HirValueCategory::Place,
-                ZC_ASSERT_NONNULL(combinedValueSpan).clone()};
+                ZC_ASSERT_NONNULL(combinedValueSpan)};
             CombinedTaskJoinPart joinPart{zc::mv(joinExpr), zc::mv(answerLocal), zc::mv(joinHandle),
                                           zc::mv(answerReference)};
             HirTaskSpawnExpression pendingSpawn{
                 HirNodeId(), ZC_ASSERT_NONNULL(spawnCallee), spawnFact.entryCallee,
-                HirNodeId(), spawnFact.handleType,           spawnFact.sourceSpan.clone()};
+                HirNodeId(), spawnFact.handleType,           compactSpan(spawnFact.sourceSpan)};
             // The callable's own parameter list is carried into the HIR
             // declaration so a parameter-argument spawn resolves its slot.
             zc::Vector<HirParameter> combinedParameters(combinedCallable.parameters.size());
@@ -1227,21 +1320,20 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                     !typeExists(parameter.type, checkedModule.semanticTypes())) {
                   return rejectCombined();
                 }
-                auto parameterSpan = bound.parsedModule().spanFor(tree.node(parameterNode).range);
+                auto parameterSpan = compactRange(tree.node(parameterNode).range);
                 if (parameterSpan == zc::none) { return rejectCombined(); }
                 combinedParameters.add(HirParameter{parameter.parameter.clone(), parameter.type,
-                                                    ZC_ASSERT_NONNULL(parameterSpan).clone()});
+                                                    ZC_ASSERT_NONNULL(parameterSpan)});
               }
             }
             zc::Array<uint8_t> combinedOrderingKey = definition.key.encode();
             pendingFunctions.add(PendingFunctionDeclaration{
                 definition.definition, definition.node, combinedCallable.success,
                 zc::mv(combinedParameters), zc::none, zc::mv(ZC_ASSERT_NONNULL(combinedVisibility)),
-                zc::mv(ZC_ASSERT_NONNULL(combinedLinkage)), definition.source.clone(),
-                ZC_ASSERT_NONNULL(combinedBodySpan).clone(),
-                ZC_ASSERT_NONNULL(combinedReturnSpan).clone(),
-                ZC_ASSERT_NONNULL(combinedValueSpan).clone(), zc::mv(combinedOrderingKey),
-                shape.body, shape.returnStatement, shape.value, zc::none,
+                zc::mv(ZC_ASSERT_NONNULL(combinedLinkage)), compactSpan(definition.source),
+                ZC_ASSERT_NONNULL(combinedBodySpan), ZC_ASSERT_NONNULL(combinedReturnSpan),
+                ZC_ASSERT_NONNULL(combinedValueSpan), zc::mv(combinedOrderingKey), shape.body,
+                shape.returnStatement, shape.value, zc::none,
                 TaskSpawnInitializerReturn{zc::mv(pendingSpawn), zc::mv(handleLocal),
                                            zc::mv(literalArgument), zc::mv(parameterArgument),
                                            zc::mv(ownerLocalArgument), zc::mv(seedLocal),
@@ -1262,8 +1354,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
       const ast::NodeId taskCallNode =
           ownedTaskCallNode(tree, bound.definitions(), facts, definition.definition);
       if (tree.contains(taskCallNode)) {
-        const auto joinSlot = factIndex(facts.taskJoins(), taskCallNode);
-        const auto spawnSlot = factIndex(facts.taskSpawns(), taskCallNode);
+        const auto joinSlot = facts.taskJoins().indexOf(taskCallNode);
+        const auto spawnSlot = facts.taskSpawns().indexOf(taskCallNode);
         const auto taskPatternMaybe = letPatternForInitializer(tree, shape.body, taskCallNode);
         // A task call outside the single-local initializer position is left for
         // the residual capability guard, which drains its owner as ZOM4099.
@@ -1279,7 +1371,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
                 definition.source.clone());
           };
-          const auto& signature = *signaturePtr;
+          const auto& signature = ZC_ASSERT_NONNULL(signaturePtr);
           // A call fact on a definition whose signature is not callable is a
           // broken cross-layer fact, independent of the task lowering contract.
           if (!signature.payload.variant().is<checker::signature::CallableSignature>()) {
@@ -1303,7 +1395,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           auto taskLinkageMaybe = linkage(taskCallable);
           if (taskVisibilityMaybe == zc::none || taskLinkageMaybe == zc::none ||
               root.canonicalDefinition != definition.definition || root.sourceModule != module ||
-              !sameSpan(signature.declarationSpan, definition.source)) {
+              !(signature.declarationSpan == definition.source)) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::InvalidFact, module, registries,
                                                  ordinal + 2);
@@ -1340,21 +1432,20 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
             }
-            auto parameterSpan = bound.parsedModule().spanFor(tree.node(parameterNode).range);
+            auto parameterSpan = compactRange(tree.node(parameterNode).range);
             if (parameterSpan == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
                                                    registries, ordinal + 2);
             }
             taskParameters.add(HirParameter{parameter.parameter.clone(), parameter.type,
-                                            ZC_ASSERT_NONNULL(parameterSpan).clone()});
+                                            ZC_ASSERT_NONNULL(parameterSpan)});
           }
-          auto bodySpanMaybe = bound.parsedModule().spanFor(tree.node(shape.body).range);
-          auto returnSpanMaybe =
-              bound.parsedModule().spanFor(tree.node(shape.returnStatement).range);
-          auto valueSpanMaybe = bound.parsedModule().spanFor(tree.node(shape.value).range);
-          auto patternSpanMaybe = bound.parsedModule().spanFor(tree.node(taskPatternNode).range);
-          auto initializerSpanMaybe = bound.parsedModule().spanFor(tree.node(taskCallNode).range);
+          auto bodySpanMaybe = compactRange(tree.node(shape.body).range);
+          auto returnSpanMaybe = compactRange(tree.node(shape.returnStatement).range);
+          auto valueSpanMaybe = compactRange(tree.node(shape.value).range);
+          auto patternSpanMaybe = compactRange(tree.node(taskPatternNode).range);
+          auto initializerSpanMaybe = compactRange(tree.node(taskCallNode).range);
           if (bodySpanMaybe == zc::none || returnSpanMaybe == zc::none ||
               valueSpanMaybe == zc::none || patternSpanMaybe == zc::none ||
               initializerSpanMaybe == zc::none) {
@@ -1377,7 +1468,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    : ast::CoreIntrinsicRole::TaskSpawn;
             resolvedTaskCallee = intrinsicRoleRegistry->ownerOf(role);
           } else {
-            const auto callSlot = factIndex(facts.calls(), taskCallNode);
+            const auto callSlot = facts.calls().indexOf(taskCallNode);
             if (callSlot == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::InvalidFact, module,
@@ -1434,43 +1525,42 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             HirParameterReferenceExpression handleReference{
                 HirNodeId(), ZC_ASSERT_NONNULL(handleEntry).key().clone(), handleType,
                 HirValueCategory::Place,
-                bound.parsedModule()
-                    .spanFor(tree.node(joinFact.handleNode).range)
-                    .orDefault(ZC_ASSERT_NONNULL(initializerSpanMaybe).clone())};
+                compactRange(tree.node(joinFact.handleNode).range)
+                    .orDefault(ZC_ASSERT_NONNULL(initializerSpanMaybe))};
             HirTaskJoinExpression joinExpression{HirNodeId(), taskCallee, HirNodeId(),
-                                                 joinFact.resultType, joinFact.sourceSpan.clone()};
+                                                 joinFact.resultType,
+                                                 compactSpan(joinFact.sourceSpan)};
             HirLocalBinding joinLocal{HirNodeId(),
                                       hirLocalId(1),
                                       joinFact.resultType,
                                       HirNodeId(),
-                                      ZC_ASSERT_NONNULL(patternSpanMaybe).clone(),
-                                      ZC_ASSERT_NONNULL(initializerSpanMaybe).clone()};
+                                      ZC_ASSERT_NONNULL(patternSpanMaybe),
+                                      ZC_ASSERT_NONNULL(initializerSpanMaybe)};
             HirLocalReferenceExpression joinLocalReference{
                 HirNodeId(), hirLocalId(1), joinFact.resultType, HirValueCategory::Place,
-                ZC_ASSERT_NONNULL(valueSpanMaybe).clone()};
+                ZC_ASSERT_NONNULL(valueSpanMaybe)};
             pendingFunctions.add(PendingFunctionDeclaration{
                 definition.definition, definition.node, taskCallable.success,
                 zc::mv(taskParameters), zc::none, zc::mv(taskVisibility), taskLinkage,
-                definition.source.clone(), ZC_ASSERT_NONNULL(bodySpanMaybe).clone(),
-                ZC_ASSERT_NONNULL(returnSpanMaybe).clone(),
-                ZC_ASSERT_NONNULL(valueSpanMaybe).clone(), zc::mv(taskOrderingKey), shape.body,
-                shape.returnStatement, shape.value, zc::none,
+                compactSpan(definition.source), ZC_ASSERT_NONNULL(bodySpanMaybe),
+                ZC_ASSERT_NONNULL(returnSpanMaybe), ZC_ASSERT_NONNULL(valueSpanMaybe),
+                zc::mv(taskOrderingKey), shape.body, shape.returnStatement, shape.value, zc::none,
                 TaskJoinInitializerReturn{zc::mv(joinExpression), zc::mv(joinLocal),
                                           zc::mv(joinLocalReference), zc::mv(handleReference)}});
             continue;
           }
           const auto& spawnFact = facts.taskSpawns().entries()[ZC_ASSERT_NONNULL(spawnSlot)].value;
-          const auto returnedLiteralSlot = factIndex(facts.literals(), shape.value);
+          const auto returnedLiteralSlot = facts.literals().indexOf(shape.value);
           // The trailing return stays a literal in both spawn argument shapes.
           if (returnedLiteralSlot == zc::none) { return rejectTaskCapability(); }
           const auto& returnedLiteral =
               facts.literals().entries()[ZC_ASSERT_NONNULL(returnedLiteralSlot)].value;
           HirScalarLiteralExpression spawnReturned{
               HirNodeId(), returnedLiteral.type, returnedLiteral.literal.clone(),
-              HirValueCategory::Value, returnedLiteral.sourceSpan.clone()};
+              HirValueCategory::Value, compactSpan(returnedLiteral.sourceSpan)};
           HirTaskSpawnExpression spawnExpression{
               HirNodeId(), taskCallee,           spawnFact.entryCallee,
-              HirNodeId(), spawnFact.handleType, spawnFact.sourceSpan.clone()};
+              HirNodeId(), spawnFact.handleType, compactSpan(spawnFact.sourceSpan)};
           // Classify the i64 spawn argument before assigning local ordinals: a
           // callable parameter, an owner local (which adds a leading seed
           // local), or a scalar literal. The role contract pins the carrier to
@@ -1481,7 +1571,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               argumentParamId == zc::none
                   ? resolvedOwnerLocal(bound.bindings(), spawnFact.argumentNode)
                   : zc::Maybe<binder::OwnerLocalBindingId>{zc::none};
-          const auto argumentLiteralSlot = factIndex(facts.literals(), spawnFact.argumentNode);
+          const auto argumentLiteralSlot = facts.literals().indexOf(spawnFact.argumentNode);
           const bool isOwnerLocalForm = argumentParamId == zc::none &&
                                         argumentOwnerBinding != zc::none &&
                                         argumentLiteralSlot == zc::none;
@@ -1492,8 +1582,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                      handleLocalId,
                                      spawnFact.handleType,
                                      HirNodeId(),
-                                     ZC_ASSERT_NONNULL(patternSpanMaybe).clone(),
-                                     ZC_ASSERT_NONNULL(initializerSpanMaybe).clone()};
+                                     ZC_ASSERT_NONNULL(patternSpanMaybe),
+                                     ZC_ASSERT_NONNULL(initializerSpanMaybe)};
           zc::Maybe<HirScalarLiteralExpression> literalArgument;
           zc::Maybe<HirParameterReferenceExpression> parameterArgument;
           zc::Maybe<HirLocalReferenceExpression> ownerLocalArgument;
@@ -1502,8 +1592,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           if (argumentParamId != zc::none) {
             const auto argumentEntry =
                 registries.callableParameter(ZC_ASSERT_NONNULL(argumentParamId));
-            auto argumentSpanMaybe =
-                bound.parsedModule().spanFor(tree.node(spawnFact.argumentNode).range);
+            auto argumentSpanMaybe = compactRange(tree.node(spawnFact.argumentNode).range);
             if (argumentEntry == zc::none || argumentSpanMaybe == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::InvalidFact, module,
@@ -1522,7 +1611,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 taskCallable.parameters[ZC_ASSERT_NONNULL(argumentOrdinal)].type;
             parameterArgument = HirParameterReferenceExpression{
                 HirNodeId(), ZC_ASSERT_NONNULL(argumentEntry).key().clone(), argumentType,
-                HirValueCategory::Place, ZC_ASSERT_NONNULL(argumentSpanMaybe).clone()};
+                HirValueCategory::Place, ZC_ASSERT_NONNULL(argumentSpanMaybe)};
           } else if (isOwnerLocalForm) {
             // Recover the seed let binding in the body whose owner-local
             // binding matches the argument, then require a literal initializer.
@@ -1551,43 +1640,42 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                               .payload.words[ast::kVariableDeclaratorPatternWord]);
             const ast::NodeId seedInit(tree.node(ZC_ASSERT_NONNULL(seedDeclarator))
                                            .payload.words[ast::kVariableDeclaratorInitWord]);
-            const auto seedLiteralSlot = factIndex(facts.literals(), seedInit);
-            auto seedPatternSpan = bound.parsedModule().spanFor(tree.node(seedPattern).range);
-            auto seedInitSpan = bound.parsedModule().spanFor(tree.node(seedInit).range);
+            const auto seedLiteralSlot = facts.literals().indexOf(seedInit);
+            auto seedPatternSpan = compactRange(tree.node(seedPattern).range);
+            auto seedInitSpan = compactRange(tree.node(seedInit).range);
             if (seedLiteralSlot == zc::none || seedPatternSpan == zc::none ||
                 seedInitSpan == zc::none) {
               return rejectTaskCapability();
             }
             const auto& seedLiteral =
                 facts.literals().entries()[ZC_ASSERT_NONNULL(seedLiteralSlot)].value;
-            auto argumentSpanMaybe =
-                bound.parsedModule().spanFor(tree.node(spawnFact.argumentNode).range);
+            auto argumentSpanMaybe = compactRange(tree.node(spawnFact.argumentNode).range);
             if (argumentSpanMaybe == zc::none) { return rejectTaskCapability(); }
             ownerLocalSeed = HirLocalBinding{HirNodeId(),
                                              hirLocalId(1),
                                              seedLiteral.type,
                                              HirNodeId(),
-                                             ZC_ASSERT_NONNULL(seedPatternSpan).clone(),
-                                             ZC_ASSERT_NONNULL(seedInitSpan).clone()};
+                                             ZC_ASSERT_NONNULL(seedPatternSpan),
+                                             ZC_ASSERT_NONNULL(seedInitSpan)};
             ownerLocalSeedLiteral = HirScalarLiteralExpression{
                 HirNodeId(), seedLiteral.type, seedLiteral.literal.clone(), HirValueCategory::Value,
-                seedLiteral.sourceSpan.clone()};
+                compactSpan(seedLiteral.sourceSpan)};
             ownerLocalArgument = HirLocalReferenceExpression{
                 HirNodeId(), hirLocalId(1), seedLiteral.type, HirValueCategory::Place,
-                ZC_ASSERT_NONNULL(argumentSpanMaybe).clone()};
+                ZC_ASSERT_NONNULL(argumentSpanMaybe)};
           } else {
             if (argumentLiteralSlot == zc::none) { return rejectTaskCapability(); }
             const auto& argumentLiteral =
                 facts.literals().entries()[ZC_ASSERT_NONNULL(argumentLiteralSlot)].value;
             literalArgument = HirScalarLiteralExpression{
                 HirNodeId(), argumentLiteral.type, argumentLiteral.literal.clone(),
-                HirValueCategory::Value, argumentLiteral.sourceSpan.clone()};
+                HirValueCategory::Value, compactSpan(argumentLiteral.sourceSpan)};
           }
           pendingFunctions.add(PendingFunctionDeclaration{
               definition.definition, definition.node, taskCallable.success, zc::mv(taskParameters),
-              zc::none, zc::mv(taskVisibility), taskLinkage, definition.source.clone(),
-              ZC_ASSERT_NONNULL(bodySpanMaybe).clone(), ZC_ASSERT_NONNULL(returnSpanMaybe).clone(),
-              ZC_ASSERT_NONNULL(valueSpanMaybe).clone(), zc::mv(taskOrderingKey), shape.body,
+              zc::none, zc::mv(taskVisibility), taskLinkage, compactSpan(definition.source),
+              ZC_ASSERT_NONNULL(bodySpanMaybe), ZC_ASSERT_NONNULL(returnSpanMaybe),
+              ZC_ASSERT_NONNULL(valueSpanMaybe), zc::mv(taskOrderingKey), shape.body,
               shape.returnStatement, shape.value, zc::none,
               TaskSpawnInitializerReturn{
                   zc::mv(spawnExpression), zc::mv(spawnLocal), zc::mv(literalArgument),
@@ -1610,7 +1698,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
               definition.source.clone());
         };
-        const auto& signature = *signaturePtr;
+        const auto& signature = ZC_ASSERT_NONNULL(signaturePtr);
         if (!signature.payload.variant().is<checker::signature::CallableSignature>() ||
             !signature.scope.variant().is<checker::signature::ModuleDefinitionSignatureScope>()) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
@@ -1629,7 +1717,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         if (functionVisibility == zc::none || functionLinkage == zc::none ||
             signature.definitionKind != identity::DefinitionKind::Function ||
             root.canonicalDefinition != definition.definition || root.sourceModule != module ||
-            !sameSpan(signature.declarationSpan, definition.source)) {
+            !(signature.declarationSpan == definition.source)) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::InvalidFact, module, registries,
                                                ordinal + 2);
@@ -1707,14 +1795,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           ast::NodeId initializer;
           identity::SemanticTypeId type;
           checker::checked::CanonicalConstValue literal;
-          identity::SourceSpan patternSpan;
-          identity::SourceSpan initializerSpan;
+          ir::CompactSpan patternSpan;
+          ir::CompactSpan initializerSpan;
         };
         zc::Vector<ResolvedCapturedLocal> resolvedLocals;
         for (const auto* captureFact : orderedFacts) {
           const size_t slot = factLocalSlots[resolvedLocals.size()];
           const auto& capturedLocal = shape.capturedLocals[slot];
-          auto literalIndex = factIndex(facts.literals(), capturedLocal.initializer);
+          auto literalIndex = facts.literals().indexOf(capturedLocal.initializer);
           if (literalIndex == zc::none) { return rejectCapturing(); }
           size_t literalSlot = 0;
           ZC_IF_SOME(value, literalIndex) { literalSlot = value; }
@@ -1723,9 +1811,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               literalFact.type != captureFact->capturedType) {
             return rejectCapturing();
           }
-          auto patternSpan = bound.parsedModule().spanFor(tree.node(capturedLocal.pattern).range);
-          auto initializerSpan =
-              bound.parsedModule().spanFor(tree.node(capturedLocal.initializer).range);
+          auto patternSpan = compactRange(tree.node(capturedLocal.pattern).range);
+          auto initializerSpan = compactRange(tree.node(capturedLocal.initializer).range);
           if (patternSpan == zc::none || initializerSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -1733,12 +1820,12 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           }
           resolvedLocals.add(ResolvedCapturedLocal{
               capturedLocal.pattern, capturedLocal.initializer, captureFact->capturedType,
-              literalFact.literal.clone(), ZC_ASSERT_NONNULL(patternSpan).clone(),
-              ZC_ASSERT_NONNULL(initializerSpan).clone()});
+              literalFact.literal.clone(), ZC_ASSERT_NONNULL(patternSpan),
+              ZC_ASSERT_NONNULL(initializerSpan)});
         }
         // The checker call fact targets the closure directly and carries no
         // source arguments.
-        auto checkedCallIndex = factIndex(facts.calls(), shape.value);
+        auto checkedCallIndex = facts.calls().indexOf(shape.value);
         if (checkedCallIndex == zc::none) { return rejectCapturing(); }
         size_t checkedCallSlot = 0;
         ZC_IF_SOME(value, checkedCallIndex) { checkedCallSlot = value; }
@@ -1752,9 +1839,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             invocation.resultType != callable.success) {
           return rejectCapturing();
         }
-        auto bodySpan = bound.parsedModule().spanFor(tree.node(shape.body).range);
-        auto returnSpan = bound.parsedModule().spanFor(tree.node(shape.returnStatement).range);
-        auto callSpan = bound.parsedModule().spanFor(tree.node(shape.value).range);
+        auto bodySpan = compactRange(tree.node(shape.body).range);
+        auto returnSpan = compactRange(tree.node(shape.returnStatement).range);
+        auto callSpan = compactRange(tree.node(shape.value).range);
         if (bodySpan == zc::none || returnSpan == zc::none || callSpan == zc::none) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::MissingRequiredFact, module,
@@ -1773,10 +1860,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           zc::Maybe<checker::PrimitiveOperation> noComparison;
           callArguments.add(HirDirectCallArgument{
               resolved.type, zc::mv(noValue), zc::mv(noParameter), zc::mv(argumentLocal),
-              zc::mv(noField), zc::mv(noComparison), resolved.patternSpan.clone()});
+              zc::mv(noField), zc::mv(noComparison), resolved.patternSpan});
           pendingLocals.add(CapturingClosureAliasCallReturn::CapturedLocal{
               HirLocalBinding{HirNodeId(), hirLocalId(index + 1), resolved.type, HirNodeId(),
-                              resolved.patternSpan.clone(), resolved.initializerSpan.clone()},
+                              resolved.patternSpan, resolved.initializerSpan},
               resolved.literal.clone()});
         }
         HirDirectCallExpression call{HirNodeId(),
@@ -1786,7 +1873,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                      zc::mv(callArguments),
                                      zc::none,
                                      zc::none,
-                                     ZC_ASSERT_NONNULL(callSpan).clone()};
+                                     ZC_ASSERT_NONNULL(callSpan)};
         zc::Array<uint8_t> orderingKey = definition.key.encode();
         pendingFunctions.add(PendingFunctionDeclaration{
             definition.definition,
@@ -1796,10 +1883,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             zc::none,
             zc::mv(ZC_ASSERT_NONNULL(functionVisibility)),
             ZC_ASSERT_NONNULL(functionLinkage),
-            definition.source.clone(),
-            ZC_ASSERT_NONNULL(bodySpan).clone(),
-            ZC_ASSERT_NONNULL(returnSpan).clone(),
-            ZC_ASSERT_NONNULL(callSpan).clone(),
+            compactSpan(definition.source),
+            ZC_ASSERT_NONNULL(bodySpan),
+            ZC_ASSERT_NONNULL(returnSpan),
+            ZC_ASSERT_NONNULL(callSpan),
             zc::mv(orderingKey),
             shape.body,
             shape.returnStatement,
@@ -1822,7 +1909,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
               definition.source.clone());
         };
-        const auto& signature = *signaturePtr;
+        const auto& signature = ZC_ASSERT_NONNULL(signaturePtr);
         if (!signature.payload.variant().is<checker::signature::CallableSignature>() ||
             !signature.scope.variant().is<checker::signature::ModuleDefinitionSignatureScope>()) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
@@ -1841,7 +1928,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         if (functionVisibility == zc::none || functionLinkage == zc::none ||
             signature.definitionKind != identity::DefinitionKind::Function ||
             root.canonicalDefinition != definition.definition || root.sourceModule != module ||
-            !sameSpan(signature.declarationSpan, definition.source)) {
+            !(signature.declarationSpan == definition.source)) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::InvalidFact, module, registries,
                                                ordinal + 2);
@@ -1916,15 +2003,15 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           }
           argumentNodes.add(argumentNode);
         }
-        auto calleeTypeIndex = factIndex(facts.nodeTypes(), calleeNode);
-        auto checkedCallIndex = factIndex(facts.calls(), callNode);
-        auto callKey = checkedNodeKey(tree, bound.parsedModule(), callNode);
+        auto calleeTypeIndex = facts.nodeTypes().indexOf(calleeNode);
+        auto checkedCallIndex = facts.calls().indexOf(callNode);
+        auto callKey = checkedNodeKey(tree, callNode);
         zc::Vector<size_t> literalSlots;
         zc::Vector<identity::SemanticTypeId> argumentTypes;
         for (const auto argumentNode : argumentNodes) {
-          auto argumentTypeIndex = factIndex(facts.nodeTypes(), argumentNode);
-          auto literalFactIndex = factIndex(facts.literals(), argumentNode);
-          auto argumentKey = checkedNodeKey(tree, bound.parsedModule(), argumentNode);
+          auto argumentTypeIndex = facts.nodeTypes().indexOf(argumentNode);
+          auto literalFactIndex = facts.literals().indexOf(argumentNode);
+          auto argumentKey = checkedNodeKey(tree, argumentNode);
           if (argumentTypeIndex == zc::none || literalFactIndex == zc::none ||
               argumentKey == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
@@ -1949,8 +2036,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         ZC_IF_SOME(value, checkedCallIndex) { checkedCallSlot = value; }
         const auto& invocation = facts.calls().entries()[checkedCallSlot].value.invocation;
         const auto& selected = invocation.selected.variant();
-        auto dispatchIndex =
-            dispatchFactIndex(checkedModule.dispatchFacts().facts(), ZC_ASSERT_NONNULL(callKey));
+        auto dispatchIndex = findDispatchFact(ZC_ASSERT_NONNULL(callKey));
         if (dispatchIndex == zc::none) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::MissingRequiredFact, module,
@@ -1958,7 +2044,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         }
         size_t dispatchSlot = 0;
         ZC_IF_SOME(value, dispatchIndex) { dispatchSlot = value; }
-        const auto& dispatch = checkedModule.dispatchFacts().facts()[dispatchSlot];
+        const auto& dispatch = dispatchRows[dispatchSlot];
         const auto& target = dispatch.fact.target.variant();
         const auto& transform = dispatch.fact.resultTransform.variant();
         if (!selected.is<checker::checked::DirectCallable>() ||
@@ -1986,7 +2072,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           const auto argumentType = argumentTypes[argumentIndex];
           const auto& checkedArgument = invocation.arguments[argumentIndex];
           const auto& dispatchArgument = dispatch.fact.arguments[argumentIndex];
-          auto argumentKey = checkedNodeKey(tree, bound.parsedModule(), argumentNode);
+          auto argumentKey = checkedNodeKey(tree, argumentNode);
           const auto& literalFact = facts.literals().entries()[literalSlots[argumentIndex]].value;
           if (checkedArgument.sourceNode != argumentNode ||
               checkedArgument.sourceType != argumentType ||
@@ -2001,14 +2087,12 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             return rejectValueCall();
           }
         }
-        auto bodySpan = bound.parsedModule().spanFor(tree.node(shape.body).range);
-        auto returnSpan = bound.parsedModule().spanFor(tree.node(shape.returnStatement).range);
-        auto callSpan = bound.parsedModule().spanFor(tree.node(callNode).range);
-        auto calleeSpan = bound.parsedModule().spanFor(tree.node(calleeNode).range);
-        auto closureSpan =
-            bound.parsedModule().spanFor(tree.node(shape.closureAliasInitializer).range);
-        auto originPatternSpan =
-            bound.parsedModule().spanFor(tree.node(shape.closureAliasPattern).range);
+        auto bodySpan = compactRange(tree.node(shape.body).range);
+        auto returnSpan = compactRange(tree.node(shape.returnStatement).range);
+        auto callSpan = compactRange(tree.node(callNode).range);
+        auto calleeSpan = compactRange(tree.node(calleeNode).range);
+        auto closureSpan = compactRange(tree.node(shape.closureAliasInitializer).range);
+        auto originPatternSpan = compactRange(tree.node(shape.closureAliasPattern).range);
         if (bodySpan == zc::none || returnSpan == zc::none || callSpan == zc::none ||
             calleeSpan == zc::none || closureSpan == zc::none || originPatternSpan == zc::none) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
@@ -2019,8 +2103,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         zc::Vector<ClosureValueCallReturn::AliasLocal> pendingAliases;
         for (size_t index = 0; index < shape.closureValueCopies.size(); ++index) {
           const auto& copy = shape.closureValueCopies[index];
-          auto patternSpan = bound.parsedModule().spanFor(tree.node(copy.pattern).range);
-          auto initializerSpan = bound.parsedModule().spanFor(tree.node(copy.initializer).range);
+          auto patternSpan = compactRange(tree.node(copy.pattern).range);
+          auto initializerSpan = compactRange(tree.node(copy.initializer).range);
           if (patternSpan == zc::none || initializerSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -2028,16 +2112,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           }
           pendingAliases.add(ClosureValueCallReturn::AliasLocal{
               HirLocalBinding{HirNodeId(), hirLocalId(index + 2), functionType, HirNodeId(),
-                              ZC_ASSERT_NONNULL(patternSpan).clone(),
-                              ZC_ASSERT_NONNULL(initializerSpan).clone()},
+                              ZC_ASSERT_NONNULL(patternSpan), ZC_ASSERT_NONNULL(initializerSpan)},
               HirLocalReferenceExpression{HirNodeId(), hirLocalId(index + 1), functionType,
                                           HirValueCategory::Place,
-                                          ZC_ASSERT_NONNULL(initializerSpan).clone()}});
+                                          ZC_ASSERT_NONNULL(initializerSpan)}});
         }
         zc::Vector<HirDirectCallArgument> pendingArguments;
         for (size_t argumentIndex = 0; argumentIndex < argumentNodes.size(); ++argumentIndex) {
-          auto argumentSpan =
-              bound.parsedModule().spanFor(tree.node(argumentNodes[argumentIndex]).range);
+          auto argumentSpan = compactRange(tree.node(argumentNodes[argumentIndex]).range);
           if (argumentSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -2046,26 +2128,26 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           const auto& literalFact = facts.literals().entries()[literalSlots[argumentIndex]].value;
           pendingArguments.add(HirDirectCallArgument{
               argumentTypes[argumentIndex], literalFact.literal.clone(), zc::none, zc::none,
-              zc::none, zc::none, ZC_ASSERT_NONNULL(argumentSpan).clone()});
+              zc::none, zc::none, ZC_ASSERT_NONNULL(argumentSpan)});
         }
         auto pendingOriginBinding = HirLocalBinding{HirNodeId(),
                                                     hirLocalId(1),
                                                     functionType,
                                                     HirNodeId(),
-                                                    ZC_ASSERT_NONNULL(originPatternSpan).clone(),
-                                                    ZC_ASSERT_NONNULL(closureSpan).clone()};
+                                                    ZC_ASSERT_NONNULL(originPatternSpan),
+                                                    ZC_ASSERT_NONNULL(closureSpan)};
         auto pendingClosureAddress = HirClosureAddressExpression{
-            HirNodeId(), closureDefId, functionType, ZC_ASSERT_NONNULL(closureSpan).clone()};
+            HirNodeId(), closureDefId, functionType, ZC_ASSERT_NONNULL(closureSpan)};
         const HirLocalId finalSlot = hirLocalId(chainBindings.size());
-        auto pendingFunctionReference = HirLocalReferenceExpression{
-            HirNodeId(), finalSlot, functionType, HirValueCategory::Place,
-            ZC_ASSERT_NONNULL(calleeSpan).clone()};
+        auto pendingFunctionReference =
+            HirLocalReferenceExpression{HirNodeId(), finalSlot, functionType,
+                                        HirValueCategory::Place, ZC_ASSERT_NONNULL(calleeSpan)};
         auto pendingCall = HirIndirectCallExpression{HirNodeId(),
                                                      HirNodeId(),
                                                      closureDefId,
                                                      callable.success,
                                                      zc::mv(pendingArguments),
-                                                     ZC_ASSERT_NONNULL(callSpan).clone()};
+                                                     ZC_ASSERT_NONNULL(callSpan)};
         zc::Array<uint8_t> orderingKey = definition.key.encode();
         pendingFunctions.add(
             PendingFunctionDeclaration{definition.definition,
@@ -2075,10 +2157,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                        zc::none,
                                        zc::mv(ZC_ASSERT_NONNULL(functionVisibility)),
                                        ZC_ASSERT_NONNULL(functionLinkage),
-                                       definition.source.clone(),
-                                       ZC_ASSERT_NONNULL(bodySpan).clone(),
-                                       ZC_ASSERT_NONNULL(returnSpan).clone(),
-                                       ZC_ASSERT_NONNULL(callSpan).clone(),
+                                       compactSpan(definition.source),
+                                       ZC_ASSERT_NONNULL(bodySpan),
+                                       ZC_ASSERT_NONNULL(returnSpan),
+                                       ZC_ASSERT_NONNULL(callSpan),
                                        zc::mv(orderingKey),
                                        shape.body,
                                        shape.returnStatement,
@@ -2105,7 +2187,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
               definition.source.clone());
         };
-        const auto& signature = *signaturePtr;
+        const auto& signature = ZC_ASSERT_NONNULL(signaturePtr);
         if (!signature.payload.variant().is<checker::signature::CallableSignature>() ||
             !signature.scope.variant().is<checker::signature::ModuleDefinitionSignatureScope>()) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
@@ -2127,7 +2209,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         if (functionVisibility == zc::none || functionLinkage == zc::none ||
             signature.definitionKind != identity::DefinitionKind::Function ||
             root.canonicalDefinition != definition.definition || root.sourceModule != module ||
-            !sameSpan(signature.declarationSpan, definition.source)) {
+            !(signature.declarationSpan == definition.source)) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::InvalidFact, module, registries,
                                                ordinal + 2);
@@ -2145,14 +2227,15 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         // exactly one declared by-value i32 parameter plus the captured
         // environment. The checker call fact carries only the declared source
         // arguments, so declaredArgumentCount follows the closure signature.
-        const checker::signature::SemanticSignature* closureSignatureRow =
-            lookupSignature(closureDefId);
-        if (closureSignatureRow == nullptr ||
-            !closureSignatureRow->payload.variant().is<checker::signature::CallableSignature>()) {
+        const auto closureSignatureRow = lookupSignature(closureDefId);
+        if (closureSignatureRow == zc::none || !ZC_ASSERT_NONNULL(closureSignatureRow)
+                                                    .payload.variant()
+                                                    .is<checker::signature::CallableSignature>()) {
           return rejectCapturedValue();
         }
-        const auto& closureCallable =
-            closureSignatureRow->payload.variant().get<checker::signature::CallableSignature>();
+        const auto& closureCallable = ZC_ASSERT_NONNULL(closureSignatureRow)
+                                          .payload.variant()
+                                          .get<checker::signature::CallableSignature>();
         if (closureCallable.parameters.size() > 1 || closureCallable.receiver != zc::none ||
             closureCallable.raises != zc::none || closureCallable.abi != zc::none ||
             closureCallable.success != callable.success) {
@@ -2254,9 +2337,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             return rejectCapturedValue();
           }
         }
-        auto calleeTypeIndex = factIndex(facts.nodeTypes(), calleeNode);
-        auto checkedCallIndex = factIndex(facts.calls(), callNode);
-        auto callKey = checkedNodeKey(tree, bound.parsedModule(), callNode);
+        auto calleeTypeIndex = facts.nodeTypes().indexOf(calleeNode);
+        auto checkedCallIndex = facts.calls().indexOf(callNode);
+        auto callKey = checkedNodeKey(tree, callNode);
         if (calleeTypeIndex == zc::none || checkedCallIndex == zc::none || callKey == zc::none) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::MissingRequiredFact, module,
@@ -2285,7 +2368,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         // the published parameter key at ordinary position zero.
         zc::Maybe<checker::checked::CanonicalConstValue> declaredLiteral;
         zc::Maybe<identity::CallableParameterKey> declaredParameterKey;
-        identity::SourceSpan declaredArgumentSpan = definition.source.clone();
+        ir::CompactSpan declaredArgumentSpan = compactSpan(definition.source);
         if (mixedParameterCapture) {
           const ast::NodeId argumentNode = tree.list(callArguments)[0];
           if (argumentNode != shape.closureValueCallArguments[0] ||
@@ -2295,7 +2378,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               invocation.arguments[0].adjustment != zc::none) {
             return rejectCapturedValue();
           }
-          auto declaredLiteralIndex = factIndex(facts.literals(), argumentNode);
+          auto declaredLiteralIndex = facts.literals().indexOf(argumentNode);
           if (declaredLiteralIndex == zc::none) { return rejectCapturedValue(); }
           const auto& declaredLiteralFact =
               facts.literals().entries()[ZC_ASSERT_NONNULL(declaredLiteralIndex)].value;
@@ -2303,7 +2386,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               declaredLiteralFact.type != callable.success) {
             return rejectCapturedValue();
           }
-          auto argumentSpan = bound.parsedModule().spanFor(tree.node(argumentNode).range);
+          auto argumentSpan = compactRange(tree.node(argumentNode).range);
           if (argumentSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -2311,7 +2394,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           }
           declaredLiteral = declaredLiteralFact.literal.clone();
           declaredParameterKey = closureCallable.parameters[0].parameter.clone();
-          declaredArgumentSpan = ZC_ASSERT_NONNULL(argumentSpan).clone();
+          declaredArgumentSpan = ZC_ASSERT_NONNULL(argumentSpan);
         }
         // Resolve each captured local's literal fact and spans, in canonical
         // capture order.
@@ -2319,14 +2402,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           ast::NodeId pattern;
           identity::SemanticTypeId type;
           checker::checked::CanonicalConstValue literal;
-          identity::SourceSpan patternSpan;
-          identity::SourceSpan initializerSpan;
+          ir::CompactSpan patternSpan;
+          ir::CompactSpan initializerSpan;
         };
         zc::Vector<ResolvedCapturedLocal> resolvedCaptured;
         for (size_t index = 0; index < capturedCount; ++index) {
           const auto* captureFact = orderedFacts[index];
           const auto& capturedLocal = shape.capturedLocals[factLocalSlots[index]];
-          auto literalIndex = factIndex(facts.literals(), capturedLocal.initializer);
+          auto literalIndex = facts.literals().indexOf(capturedLocal.initializer);
           if (literalIndex == zc::none) { return rejectCapturedValue(); }
           size_t literalSlot = 0;
           ZC_IF_SOME(value, literalIndex) { literalSlot = value; }
@@ -2335,9 +2418,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               literalFact.type != captureFact->capturedType) {
             return rejectCapturedValue();
           }
-          auto patternSpan = bound.parsedModule().spanFor(tree.node(capturedLocal.pattern).range);
-          auto initializerSpan =
-              bound.parsedModule().spanFor(tree.node(capturedLocal.initializer).range);
+          auto patternSpan = compactRange(tree.node(capturedLocal.pattern).range);
+          auto initializerSpan = compactRange(tree.node(capturedLocal.initializer).range);
           if (patternSpan == zc::none || initializerSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -2345,16 +2427,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           }
           resolvedCaptured.add(ResolvedCapturedLocal{
               capturedLocal.pattern, captureFact->capturedType, literalFact.literal.clone(),
-              ZC_ASSERT_NONNULL(patternSpan).clone(), ZC_ASSERT_NONNULL(initializerSpan).clone()});
+              ZC_ASSERT_NONNULL(patternSpan), ZC_ASSERT_NONNULL(initializerSpan)});
         }
-        auto bodySpan = bound.parsedModule().spanFor(tree.node(shape.body).range);
-        auto returnSpan = bound.parsedModule().spanFor(tree.node(shape.returnStatement).range);
-        auto callSpan = bound.parsedModule().spanFor(tree.node(callNode).range);
-        auto calleeSpan = bound.parsedModule().spanFor(tree.node(calleeNode).range);
-        auto closureSpan =
-            bound.parsedModule().spanFor(tree.node(shape.closureAliasInitializer).range);
-        auto originPatternSpan =
-            bound.parsedModule().spanFor(tree.node(shape.closureAliasPattern).range);
+        auto bodySpan = compactRange(tree.node(shape.body).range);
+        auto returnSpan = compactRange(tree.node(shape.returnStatement).range);
+        auto callSpan = compactRange(tree.node(callNode).range);
+        auto calleeSpan = compactRange(tree.node(calleeNode).range);
+        auto closureSpan = compactRange(tree.node(shape.closureAliasInitializer).range);
+        auto originPatternSpan = compactRange(tree.node(shape.closureAliasPattern).range);
         if (bodySpan == zc::none || returnSpan == zc::none || callSpan == zc::none ||
             calleeSpan == zc::none || closureSpan == zc::none || originPatternSpan == zc::none) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
@@ -2367,14 +2447,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           const auto& resolved = resolvedCaptured[index];
           pendingCaptured.add(ClosureValueCallReturn::CapturedLocal{
               HirLocalBinding{HirNodeId(), hirLocalId(index + 1), resolved.type, HirNodeId(),
-                              resolved.patternSpan.clone(), resolved.initializerSpan.clone()},
+                              resolved.patternSpan, resolved.initializerSpan},
               resolved.literal.clone()});
         }
         zc::Vector<ClosureValueCallReturn::AliasLocal> pendingAliases;
         for (size_t index = 0; index < shape.closureValueCopies.size(); ++index) {
           const auto& copy = shape.closureValueCopies[index];
-          auto patternSpan = bound.parsedModule().spanFor(tree.node(copy.pattern).range);
-          auto initializerSpan = bound.parsedModule().spanFor(tree.node(copy.initializer).range);
+          auto patternSpan = compactRange(tree.node(copy.pattern).range);
+          auto initializerSpan = compactRange(tree.node(copy.initializer).range);
           if (patternSpan == zc::none || initializerSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -2382,24 +2462,21 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           }
           pendingAliases.add(ClosureValueCallReturn::AliasLocal{
               HirLocalBinding{HirNodeId(), hirLocalId(capturedCount + index + 2), functionType,
-                              HirNodeId(), ZC_ASSERT_NONNULL(patternSpan).clone(),
-                              ZC_ASSERT_NONNULL(initializerSpan).clone()},
+                              HirNodeId(), ZC_ASSERT_NONNULL(patternSpan),
+                              ZC_ASSERT_NONNULL(initializerSpan)},
               HirLocalReferenceExpression{HirNodeId(), hirLocalId(capturedCount + index + 1),
                                           functionType, HirValueCategory::Place,
-                                          ZC_ASSERT_NONNULL(initializerSpan).clone()}});
+                                          ZC_ASSERT_NONNULL(initializerSpan)}});
         }
-        auto pendingOriginBinding = HirLocalBinding{HirNodeId(),
-                                                    hirLocalId(capturedCount + 1),
-                                                    functionType,
-                                                    HirNodeId(),
-                                                    ZC_ASSERT_NONNULL(originPatternSpan).clone(),
-                                                    ZC_ASSERT_NONNULL(closureSpan).clone()};
+        auto pendingOriginBinding = HirLocalBinding{
+            HirNodeId(), hirLocalId(capturedCount + 1),        functionType,
+            HirNodeId(), ZC_ASSERT_NONNULL(originPatternSpan), ZC_ASSERT_NONNULL(closureSpan)};
         auto pendingClosureAddress = HirClosureAddressExpression{
-            HirNodeId(), closureDefId, functionType, ZC_ASSERT_NONNULL(closureSpan).clone()};
+            HirNodeId(), closureDefId, functionType, ZC_ASSERT_NONNULL(closureSpan)};
         const HirLocalId finalSlot = hirLocalId(capturedCount + chainBindings.size());
-        auto pendingFunctionReference = HirLocalReferenceExpression{
-            HirNodeId(), finalSlot, functionType, HirValueCategory::Place,
-            ZC_ASSERT_NONNULL(calleeSpan).clone()};
+        auto pendingFunctionReference =
+            HirLocalReferenceExpression{HirNodeId(), finalSlot, functionType,
+                                        HirValueCategory::Place, ZC_ASSERT_NONNULL(calleeSpan)};
         zc::Vector<HirDirectCallArgument> pendingArguments;
         if (mixedParameterCapture) {
           // Declared-first ABI: the source literal keeps ordinary parameter
@@ -2421,14 +2498,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           zc::Maybe<checker::PrimitiveOperation> noComparison;
           pendingArguments.add(HirDirectCallArgument{
               resolved.type, zc::mv(noValue), zc::mv(noParameter), zc::mv(argumentLocal),
-              zc::mv(noField), zc::mv(noComparison), resolved.patternSpan.clone()});
+              zc::mv(noField), zc::mv(noComparison), resolved.patternSpan});
         }
         auto pendingCall = HirIndirectCallExpression{HirNodeId(),
                                                      HirNodeId(),
                                                      closureDefId,
                                                      callable.success,
                                                      zc::mv(pendingArguments),
-                                                     ZC_ASSERT_NONNULL(callSpan).clone()};
+                                                     ZC_ASSERT_NONNULL(callSpan)};
         zc::Array<uint8_t> orderingKey = definition.key.encode();
         pendingFunctions.add(PendingFunctionDeclaration{
             definition.definition,
@@ -2438,10 +2515,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             zc::none,
             zc::mv(ZC_ASSERT_NONNULL(functionVisibility)),
             ZC_ASSERT_NONNULL(functionLinkage),
-            definition.source.clone(),
-            ZC_ASSERT_NONNULL(bodySpan).clone(),
-            ZC_ASSERT_NONNULL(returnSpan).clone(),
-            ZC_ASSERT_NONNULL(callSpan).clone(),
+            compactSpan(definition.source),
+            ZC_ASSERT_NONNULL(bodySpan),
+            ZC_ASSERT_NONNULL(returnSpan),
+            ZC_ASSERT_NONNULL(callSpan),
             zc::mv(orderingKey),
             shape.body,
             shape.returnStatement,
@@ -2455,15 +2532,15 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
       if (shape.isConditional) {
         // Conditional shape: if/else where both branches return either a scalar
         // literal or a bare parameter reference. Arms may differ in kind.
-        auto conditionTypeIndex = factIndex(facts.nodeTypes(), shape.condition);
-        auto thenTypeIndex = factIndex(facts.nodeTypes(), shape.thenReturnValue);
-        auto elseTypeIndex = factIndex(facts.nodeTypes(), shape.elseReturnValue);
-        auto bodySpan = bound.parsedModule().spanFor(tree.node(shape.body).range);
-        auto returnSpan = bound.parsedModule().spanFor(tree.node(shape.returnStatement).range);
-        auto valueSpan = bound.parsedModule().spanFor(tree.node(shape.value).range);
-        auto conditionSpan = bound.parsedModule().spanFor(tree.node(shape.condition).range);
-        auto thenSpan = bound.parsedModule().spanFor(tree.node(shape.thenReturnValue).range);
-        auto elseSpan = bound.parsedModule().spanFor(tree.node(shape.elseReturnValue).range);
+        auto conditionTypeIndex = facts.nodeTypes().indexOf(shape.condition);
+        auto thenTypeIndex = facts.nodeTypes().indexOf(shape.thenReturnValue);
+        auto elseTypeIndex = facts.nodeTypes().indexOf(shape.elseReturnValue);
+        auto bodySpan = compactRange(tree.node(shape.body).range);
+        auto returnSpan = compactRange(tree.node(shape.returnStatement).range);
+        auto valueSpan = compactRange(tree.node(shape.value).range);
+        auto conditionSpan = compactRange(tree.node(shape.condition).range);
+        auto thenSpan = compactRange(tree.node(shape.thenReturnValue).range);
+        auto elseSpan = compactRange(tree.node(shape.elseReturnValue).range);
         if (conditionTypeIndex == zc::none || thenTypeIndex == zc::none ||
             elseTypeIndex == zc::none || bodySpan == zc::none || returnSpan == zc::none ||
             valueSpan == zc::none || conditionSpan == zc::none || thenSpan == zc::none ||
@@ -2472,7 +2549,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                ir::IrFailureKind::MissingRequiredFact, module,
                                                registries, ordinal + 2);
         }
-        const auto& signature = *signaturePtr;
+        const auto& signature = ZC_ASSERT_NONNULL(signaturePtr);
         checker::signature::MemberSignatureScope conditionalMemberScopeValue;
         zc::Maybe<checker::signature::MemberSignatureScope> conditionalMemberScope;
         if (isMethod) {
@@ -2521,7 +2598,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                   : identity::DefinitionKind::Function) ||
             !conditionalModuleMembershipValid || (!isMethod && callable.receiver != zc::none) ||
             (isMethod && callable.receiver == zc::none) ||
-            !sameSpan(signature.declarationSpan, definition.source)) {
+            !(signature.declarationSpan == definition.source)) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::InvalidFact, module, registries,
                                                ordinal + 2);
@@ -2565,14 +2642,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                  ir::IrFailureKind::InvalidFact, module, registries,
                                                  ordinal + 2);
           }
-          auto parameterSpan = bound.parsedModule().spanFor(tree.node(parameterNode).range);
+          auto parameterSpan = compactRange(tree.node(parameterNode).range);
           if (parameterSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
                                                  registries, ordinal + 2);
           }
           ZC_IF_SOME(span, parameterSpan) {
-            parameters.add(HirParameter{parameter.parameter.clone(), parameter.type, span.clone()});
+            parameters.add(HirParameter{parameter.parameter.clone(), parameter.type, span});
           }
         }
         zc::Maybe<HirParameter> conditionalReceiver;
@@ -2595,8 +2672,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
             }
-            auto built = buildMethodReceiverParameter(definition, ZC_ASSERT_NONNULL(selfType),
-                                                      receiver, bound, registries, semanticTypes);
+            auto built =
+                buildMethodReceiverParameter(definition, ZC_ASSERT_NONNULL(selfType), receiver,
+                                             bound, sourceFiles, registries, semanticTypes);
             if (built == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::InvalidFact, module,
@@ -2641,12 +2719,12 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         HirLinkage linkageValue = HirLinkage::Internal;
         ZC_IF_SOME(value, functionVisibility) { visibilityValue = zc::mv(value); }
         ZC_IF_SOME(value, functionLinkage) { linkageValue = value; }
-        identity::SourceSpan bodySpanValue = definition.source.clone();
-        identity::SourceSpan returnSpanValue = definition.source.clone();
-        identity::SourceSpan valueSpanValue = definition.source.clone();
-        ZC_IF_SOME(value, bodySpan) { bodySpanValue = value.clone(); }
-        ZC_IF_SOME(value, returnSpan) { returnSpanValue = value.clone(); }
-        ZC_IF_SOME(value, valueSpan) { valueSpanValue = value.clone(); }
+        ir::CompactSpan bodySpanValue = compactSpan(definition.source);
+        ir::CompactSpan returnSpanValue = compactSpan(definition.source);
+        ir::CompactSpan valueSpanValue = compactSpan(definition.source);
+        ZC_IF_SOME(value, bodySpan) { bodySpanValue = value; }
+        ZC_IF_SOME(value, returnSpan) { returnSpanValue = value; }
+        ZC_IF_SOME(value, valueSpan) { valueSpanValue = value; }
         zc::Array<uint8_t> orderingKey = definition.key.encode();
         size_t conditionTypeSlot = 0;
         ZC_IF_SOME(index, conditionTypeIndex) { conditionTypeSlot = index; }
@@ -2683,9 +2761,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             // computed into the temp, then the comparison reads it.
             const ast::NodeId arithNode =
                 shape.conditionLeftIsNestedArithmetic ? shape.conditionLeft : shape.conditionRight;
-            auto arithTypeIndex = factIndex(facts.nodeTypes(), arithNode);
-            auto arithCallIndex = factIndex(facts.calls(), arithNode);
-            auto arithSpan = bound.parsedModule().spanFor(tree.node(arithNode).range);
+            auto arithTypeIndex = facts.nodeTypes().indexOf(arithNode);
+            auto arithCallIndex = facts.calls().indexOf(arithNode);
+            auto arithSpan = compactRange(tree.node(arithNode).range);
             if (arithTypeIndex == zc::none || arithCallIndex == zc::none || arithSpan == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
@@ -2720,18 +2798,18 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             const auto arithOperation =
                 arithSelected.get<checker::checked::PrimitiveCallable>().operation;
             // Resolve one arithmetic leaf operand to a parameter or a literal.
-            auto resolveArithmeticLeaf = [&](ast::NodeId leafNode, bool isLiteral,
-                                             const identity::SourceSpan& leafSpan)
-                -> zc::Maybe<PendingLeadingConditionOperand> {
+            auto resolveArithmeticLeaf =
+                [&](ast::NodeId leafNode, bool isLiteral,
+                    const ir::CompactSpan& leafSpan) -> zc::Maybe<PendingLeadingConditionOperand> {
               if (isLiteral) {
-                auto leafLiteralIndex = factIndex(facts.literals(), leafNode);
+                auto leafLiteralIndex = facts.literals().indexOf(leafNode);
                 if (leafLiteralIndex == zc::none) return zc::none;
                 size_t leafLiteralSlot = 0;
                 ZC_IF_SOME(index, leafLiteralIndex) { leafLiteralSlot = index; }
                 const auto& leafLiteralFact = facts.literals().entries()[leafLiteralSlot].value;
                 if (leafLiteralFact.type != arithType) return zc::none;
                 return PendingLeadingConditionOperand{
-                    arithType, leafSpan.clone(), leafLiteralFact.literal.clone(), zc::none, 0,
+                    arithType, leafSpan, leafLiteralFact.literal.clone(), zc::none, 0,
                     false,     leafNode};
               }
               auto parameterHandle = resolvedCallableParameter(bound.bindings(), leafNode);
@@ -2749,12 +2827,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               }
               if (resolvedKey == zc::none) return zc::none;
               return PendingLeadingConditionOperand{
-                  arithType, leafSpan.clone(), zc::none, zc::mv(resolvedKey), 0, false, leafNode};
+                  arithType, leafSpan, zc::none, zc::mv(resolvedKey), 0, false, leafNode};
             };
-            auto arithLeftSpan =
-                bound.parsedModule().spanFor(tree.node(shape.nestedArithmeticLeft).range);
-            auto arithRightSpan =
-                bound.parsedModule().spanFor(tree.node(shape.nestedArithmeticRight).range);
+            auto arithLeftSpan = compactRange(tree.node(shape.nestedArithmeticLeft).range);
+            auto arithRightSpan = compactRange(tree.node(shape.nestedArithmeticRight).range);
             if (arithLeftSpan == zc::none || arithRightSpan == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
@@ -2772,10 +2848,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    registries, ordinal + 2);
             }
             pendingBindings.add(PendingLeadingLocalBinding{
-                arithType, ZC_ASSERT_NONNULL(arithSpan).clone(),
-                ZC_ASSERT_NONNULL(arithSpan).clone(), SequentialInitializerKind::PrimitiveBinary,
-                zc::none, zc::none, 0, arithOperation, zc::mv(arithLeft), zc::mv(arithRight),
-                ast::NodeId{}, arithNode});
+                arithType, ZC_ASSERT_NONNULL(arithSpan), ZC_ASSERT_NONNULL(arithSpan),
+                SequentialInitializerKind::PrimitiveBinary, zc::none, zc::none, 0, arithOperation,
+                zc::mv(arithLeft), zc::mv(arithRight), ast::NodeId{}, arithNode});
           }
           if (leadingShapeMaybe != zc::none) {
             for (size_t bindingIndex = 0; bindingIndex < leadingShape.bindings.size();
@@ -2783,10 +2858,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               const auto& binding = leadingShape.bindings[bindingIndex];
               auto ownerBinding =
                   ownerLocalBindingForPattern(bound.definitions(), binding.pattern, tree);
-              auto patternSpan = bound.parsedModule().spanFor(tree.node(binding.pattern).range);
-              auto initializerSpan =
-                  bound.parsedModule().spanFor(tree.node(binding.initializer).range);
-              auto initializerTypeIndex = factIndex(facts.nodeTypes(), binding.initializer);
+              auto patternSpan = compactRange(tree.node(binding.pattern).range);
+              auto initializerSpan = compactRange(tree.node(binding.initializer).range);
+              auto initializerTypeIndex = facts.nodeTypes().indexOf(binding.initializer);
               if (ownerBinding == zc::none || patternSpan == zc::none ||
                   initializerSpan == zc::none || initializerTypeIndex == zc::none ||
                   !ownerLocalMatches(bound.definitions(), ZC_ASSERT_NONNULL(ownerBinding),
@@ -2810,13 +2884,13 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               zc::Maybe<PendingLeadingConditionOperand> bindingArithmeticLeft;
               zc::Maybe<PendingLeadingConditionOperand> bindingArithmeticRight;
               if (binding.initializerKind == SequentialInitializerKind::Literal) {
-                auto literalIndex = factIndex(facts.literals(), binding.initializer);
+                auto literalIndex = facts.literals().indexOf(binding.initializer);
                 if (literalIndex == zc::none) { break; }
                 size_t literalSlot = 0;
                 ZC_IF_SOME(index, literalIndex) { literalSlot = index; }
                 const auto& literalFact = facts.literals().entries()[literalSlot].value;
                 if (literalFact.type != bindingType ||
-                    !sameSpan(literalFact.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan))) {
+                    !spanMatches(literalFact.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan))) {
                   break;
                 }
                 bindingLiteral = literalFact.literal.clone();
@@ -2831,13 +2905,13 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 // string's byte length, and a string-concat fold lowers to the
                 // concatenated string constant. The body-checker emits a literal
                 // fact with the folded value.
-                auto literalIndex = factIndex(facts.literals(), binding.initializer);
+                auto literalIndex = facts.literals().indexOf(binding.initializer);
                 if (literalIndex == zc::none) { break; }
                 size_t literalSlot = 0;
                 ZC_IF_SOME(index, literalIndex) { literalSlot = index; }
                 const auto& literalFact = facts.literals().entries()[literalSlot].value;
                 if (literalFact.type != bindingType ||
-                    !sameSpan(literalFact.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan))) {
+                    !spanMatches(literalFact.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan))) {
                   break;
                 }
                 bindingLiteral = literalFact.literal.clone();
@@ -2854,7 +2928,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 // A primitive binary initializer: validate its checked call fact
                 // and resolve each leaf operand to a literal, a parameter, or an
                 // earlier local.
-                auto callIndex = factIndex(facts.calls(), binding.initializer);
+                auto callIndex = facts.calls().indexOf(binding.initializer);
                 if (callIndex == zc::none || binding.leftOperand == zc::none ||
                     binding.rightOperand == zc::none) {
                   break;
@@ -2896,17 +2970,17 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 // condition operand.
                 auto resolveLeaf = [&](const SequentialBinaryOperand& leaf)
                     -> zc::Maybe<PendingLeadingConditionOperand> {
-                  auto leafSpan = bound.parsedModule().spanFor(tree.node(leaf.node).range);
+                  auto leafSpan = compactRange(tree.node(leaf.node).range);
                   if (leafSpan == zc::none) return zc::none;
                   if (leaf.kind == SequentialBinaryOperandKind::Literal) {
-                    auto leafLiteral = factIndex(facts.literals(), leaf.node);
+                    auto leafLiteral = facts.literals().indexOf(leaf.node);
                     if (leafLiteral == zc::none) return zc::none;
                     size_t leafLiteralSlot = 0;
                     ZC_IF_SOME(index, leafLiteral) { leafLiteralSlot = index; }
                     const auto& literalFact = facts.literals().entries()[leafLiteralSlot].value;
                     if (literalFact.type != binaryOperandType) return zc::none;
                     return PendingLeadingConditionOperand{binaryOperandType,
-                                                          ZC_ASSERT_NONNULL(leafSpan).clone(),
+                                                          ZC_ASSERT_NONNULL(leafSpan),
                                                           literalFact.literal.clone(),
                                                           zc::none,
                                                           0,
@@ -2920,13 +2994,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                             localBindingIds[leaf.referencedLocal]) {
                       return zc::none;
                     }
-                    return PendingLeadingConditionOperand{binaryOperandType,
-                                                          ZC_ASSERT_NONNULL(leafSpan).clone(),
-                                                          zc::none,
-                                                          zc::none,
-                                                          leaf.referencedLocal,
-                                                          true,
-                                                          leaf.node};
+                    return PendingLeadingConditionOperand{
+                        binaryOperandType, ZC_ASSERT_NONNULL(leafSpan), zc::none,
+                        zc::none,          leaf.referencedLocal,        true,
+                        leaf.node};
                   }
                   auto parameterHandle = resolvedCallableParameter(bound.bindings(), leaf.node);
                   if (parameterHandle == zc::none) return zc::none;
@@ -2943,7 +3014,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                   }
                   if (resolvedKey == zc::none) return zc::none;
                   return PendingLeadingConditionOperand{binaryOperandType,
-                                                        ZC_ASSERT_NONNULL(leafSpan).clone(),
+                                                        ZC_ASSERT_NONNULL(leafSpan),
                                                         zc::none,
                                                         zc::mv(resolvedKey),
                                                         0,
@@ -2975,11 +3046,11 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 bindingParameter = zc::mv(resolvedKey);
               }
               pendingBindings.add(PendingLeadingLocalBinding{
-                  bindingType, ZC_ASSERT_NONNULL(patternSpan).clone(),
-                  ZC_ASSERT_NONNULL(initializerSpan).clone(), binding.initializerKind,
-                  zc::mv(bindingLiteral), zc::mv(bindingParameter), referencedLocal,
-                  zc::mv(bindingArithmeticOperation), zc::mv(bindingArithmeticLeft),
-                  zc::mv(bindingArithmeticRight), binding.declarator, binding.initializer});
+                  bindingType, ZC_ASSERT_NONNULL(patternSpan), ZC_ASSERT_NONNULL(initializerSpan),
+                  binding.initializerKind, zc::mv(bindingLiteral), zc::mv(bindingParameter),
+                  referencedLocal, zc::mv(bindingArithmeticOperation),
+                  zc::mv(bindingArithmeticLeft), zc::mv(bindingArithmeticRight), binding.declarator,
+                  binding.initializer});
             }
           }
           if (synthesizedArithmetic && leadingShapeMaybe != zc::none) {
@@ -2990,9 +3061,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             // or scalar literals.
             const ast::NodeId arithNode =
                 shape.conditionLeftIsNestedArithmetic ? shape.conditionLeft : shape.conditionRight;
-            auto arithTypeIndex = factIndex(facts.nodeTypes(), arithNode);
-            auto arithCallIndex = factIndex(facts.calls(), arithNode);
-            auto arithSpan = bound.parsedModule().spanFor(tree.node(arithNode).range);
+            auto arithTypeIndex = facts.nodeTypes().indexOf(arithNode);
+            auto arithCallIndex = facts.calls().indexOf(arithNode);
+            auto arithSpan = compactRange(tree.node(arithNode).range);
             if (arithTypeIndex == zc::none || arithCallIndex == zc::none || arithSpan == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
@@ -3026,18 +3097,18 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             }
             const auto arithOperation =
                 arithSelected.get<checker::checked::PrimitiveCallable>().operation;
-            auto resolveArithmeticLeaf = [&](ast::NodeId leafNode, bool isLiteral,
-                                             const identity::SourceSpan& leafSpan)
-                -> zc::Maybe<PendingLeadingConditionOperand> {
+            auto resolveArithmeticLeaf =
+                [&](ast::NodeId leafNode, bool isLiteral,
+                    const ir::CompactSpan& leafSpan) -> zc::Maybe<PendingLeadingConditionOperand> {
               if (isLiteral) {
-                auto leafLiteralIndex = factIndex(facts.literals(), leafNode);
+                auto leafLiteralIndex = facts.literals().indexOf(leafNode);
                 if (leafLiteralIndex == zc::none) return zc::none;
                 size_t leafLiteralSlot = 0;
                 ZC_IF_SOME(index, leafLiteralIndex) { leafLiteralSlot = index; }
                 const auto& leafLiteralFact = facts.literals().entries()[leafLiteralSlot].value;
                 if (leafLiteralFact.type != arithType) return zc::none;
                 return PendingLeadingConditionOperand{
-                    arithType, leafSpan.clone(), leafLiteralFact.literal.clone(), zc::none, 0,
+                    arithType, leafSpan, leafLiteralFact.literal.clone(), zc::none, 0,
                     false,     leafNode};
               }
               auto ownerBinding = resolvedOwnerLocal(bound.bindings(), leafNode);
@@ -3045,9 +3116,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 for (size_t bindingIndex = 0; bindingIndex < localBindingIds.size();
                      ++bindingIndex) {
                   if (ZC_ASSERT_NONNULL(ownerBinding) == localBindingIds[bindingIndex]) {
-                    return PendingLeadingConditionOperand{arithType, leafSpan.clone(), zc::none,
-                                                          zc::none,  bindingIndex,     true,
-                                                          leafNode};
+                    return PendingLeadingConditionOperand{
+                        arithType, leafSpan, zc::none, zc::none, bindingIndex, true, leafNode};
                   }
                 }
               }
@@ -3066,12 +3136,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               }
               if (resolvedKey == zc::none) return zc::none;
               return PendingLeadingConditionOperand{
-                  arithType, leafSpan.clone(), zc::none, zc::mv(resolvedKey), 0, false, leafNode};
+                  arithType, leafSpan, zc::none, zc::mv(resolvedKey), 0, false, leafNode};
             };
-            auto arithLeftSpan =
-                bound.parsedModule().spanFor(tree.node(shape.nestedArithmeticLeft).range);
-            auto arithRightSpan =
-                bound.parsedModule().spanFor(tree.node(shape.nestedArithmeticRight).range);
+            auto arithLeftSpan = compactRange(tree.node(shape.nestedArithmeticLeft).range);
+            auto arithRightSpan = compactRange(tree.node(shape.nestedArithmeticRight).range);
             if (arithLeftSpan == zc::none || arithRightSpan == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
@@ -3089,18 +3157,17 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    registries, ordinal + 2);
             }
             pendingBindings.add(PendingLeadingLocalBinding{
-                arithType, ZC_ASSERT_NONNULL(arithSpan).clone(),
-                ZC_ASSERT_NONNULL(arithSpan).clone(), SequentialInitializerKind::PrimitiveBinary,
-                zc::none, zc::none, 0, arithOperation, zc::mv(arithLeft), zc::mv(arithRight),
-                ast::NodeId{}, arithNode});
+                arithType, ZC_ASSERT_NONNULL(arithSpan), ZC_ASSERT_NONNULL(arithSpan),
+                SequentialInitializerKind::PrimitiveBinary, zc::none, zc::none, 0, arithOperation,
+                zc::mv(arithLeft), zc::mv(arithRight), ast::NodeId{}, arithNode});
           }
           // Resolve one comparison operand to a leading local, a parameter, or
           // a scalar literal.
-          auto resolveConditionOperand = [&](ast::NodeId operandNode, bool isLiteral,
-                                             const identity::SourceSpan& operandSpan)
-              -> zc::Maybe<PendingLeadingConditionOperand> {
+          auto resolveConditionOperand =
+              [&](ast::NodeId operandNode, bool isLiteral,
+                  const ir::CompactSpan& operandSpan) -> zc::Maybe<PendingLeadingConditionOperand> {
             if (!isLiteral) {
-              auto operandTypeIndex = factIndex(facts.nodeTypes(), operandNode);
+              auto operandTypeIndex = facts.nodeTypes().indexOf(operandNode);
               if (operandTypeIndex == zc::none) return zc::none;
               size_t operandTypeSlot = 0;
               ZC_IF_SOME(index, operandTypeIndex) { operandTypeSlot = index; }
@@ -3110,9 +3177,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 for (size_t bindingIndex = 0; bindingIndex < localBindingIds.size();
                      ++bindingIndex) {
                   if (ZC_ASSERT_NONNULL(ownerBinding) == localBindingIds[bindingIndex]) {
-                    return PendingLeadingConditionOperand{
-                        resolvedType, operandSpan.clone(), zc::none, zc::none, bindingIndex,
-                        true,         operandNode};
+                    return PendingLeadingConditionOperand{resolvedType, operandSpan,  zc::none,
+                                                          zc::none,     bindingIndex, true,
+                                                          operandNode};
                   }
                 }
               }
@@ -3125,7 +3192,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                   for (const auto& parameter : parameters) {
                     if (parameter.key == entry.key()) {
                       return PendingLeadingConditionOperand{
-                          parameter.type, operandSpan.clone(), zc::none, entry.key().clone(), 0,
+                          parameter.type, operandSpan, zc::none, entry.key().clone(), 0,
                           false,          operandNode};
                     }
                   }
@@ -3134,18 +3201,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               (void)resolvedType;
               return zc::none;
             }
-            auto literalIndex = factIndex(facts.literals(), operandNode);
+            auto literalIndex = facts.literals().indexOf(operandNode);
             if (literalIndex == zc::none) return zc::none;
             size_t literalSlot = 0;
             ZC_IF_SOME(index, literalIndex) { literalSlot = index; }
             const auto& literalFact = facts.literals().entries()[literalSlot].value;
-            return PendingLeadingConditionOperand{literalFact.type,
-                                                  operandSpan.clone(),
-                                                  literalFact.literal.clone(),
-                                                  zc::none,
-                                                  0,
-                                                  false,
-                                                  operandNode};
+            return PendingLeadingConditionOperand{
+                literalFact.type, operandSpan, literalFact.literal.clone(), zc::none, 0, false,
+                operandNode};
           };
           // The operand types and comparison call fact are validated below once
           // both operands resolve; placeholder kept out-of-line by computing the
@@ -3158,10 +3221,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             // The unary `!x` condition desugars to `x == false`. The operand is
             // a parameter reference or a scalar literal; the synthetic false
             // operand has no AST node and carries no checker-produced fact.
-            auto operandTypeIndex = factIndex(facts.nodeTypes(), shape.conditionUnaryOperand);
-            auto unaryCallIndex = factIndex(facts.calls(), shape.condition);
-            auto operandSpan =
-                bound.parsedModule().spanFor(tree.node(shape.conditionUnaryOperand).range);
+            auto operandTypeIndex = facts.nodeTypes().indexOf(shape.conditionUnaryOperand);
+            auto unaryCallIndex = facts.calls().indexOf(shape.condition);
+            auto operandSpan = compactRange(tree.node(shape.conditionUnaryOperand).range);
             if (leadingRejected || operandTypeIndex == zc::none || unaryCallIndex == zc::none ||
                 operandSpan == zc::none) {
               // A unary condition whose operand type or call fact is missing
@@ -3208,19 +3270,16 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             }
             // The synthetic false operand: `!x` desugars to `x == false`.
             auto syntheticValue = checker::checked::CanonicalConstValue::boolean(false);
-            rightOperand = PendingLeadingConditionOperand{operandType,
-                                                          ZC_ASSERT_NONNULL(conditionSpan).clone(),
-                                                          zc::mv(syntheticValue),
-                                                          zc::none,
-                                                          0,
-                                                          false};
+            rightOperand = PendingLeadingConditionOperand{
+                operandType, ZC_ASSERT_NONNULL(conditionSpan), zc::mv(syntheticValue), zc::none, 0,
+                false};
             operation = checker::PrimitiveOperation::Eq;
           } else if (shape.conditionIsBoolLiteral) {
             // A bare bool literal condition desugars to `<literal> == true`.
             // The literal carries a checker literal fact, so both operands are
             // constants and the comparison folds to the selected arm.
-            auto literalIndex = factIndex(facts.literals(), shape.condition);
-            auto literalSpan = bound.parsedModule().spanFor(tree.node(shape.condition).range);
+            auto literalIndex = facts.literals().indexOf(shape.condition);
+            auto literalSpan = compactRange(tree.node(shape.condition).range);
             if (leadingRejected || literalIndex == zc::none || literalSpan == zc::none) {
               return rejectHirCapability<HirModuleCandidate>(
                   definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
@@ -3231,25 +3290,22 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             const auto& literalFact = facts.literals().entries()[literalSlot].value;
             operandType = literalFact.type;
             leftOperand = PendingLeadingConditionOperand{operandType,
-                                                         ZC_ASSERT_NONNULL(literalSpan).clone(),
+                                                         ZC_ASSERT_NONNULL(literalSpan),
                                                          literalFact.literal.clone(),
                                                          zc::none,
                                                          0,
                                                          false,
                                                          shape.condition};
             auto syntheticValue = checker::checked::CanonicalConstValue::boolean(true);
-            rightOperand = PendingLeadingConditionOperand{operandType,
-                                                          ZC_ASSERT_NONNULL(conditionSpan).clone(),
-                                                          zc::mv(syntheticValue),
-                                                          zc::none,
-                                                          0,
-                                                          false};
+            rightOperand = PendingLeadingConditionOperand{
+                operandType, ZC_ASSERT_NONNULL(conditionSpan), zc::mv(syntheticValue), zc::none, 0,
+                false};
             operation = checker::PrimitiveOperation::Eq;
           } else if (shape.conditionIsBoolReference) {
             // A bare bool identifier condition desugars to `c == true`. The
             // operand is a leading local or parameter reference; the synthetic
             // true operand has no AST node and carries no checker-produced fact.
-            auto operandTypeIndex = factIndex(facts.nodeTypes(), shape.condition);
+            auto operandTypeIndex = facts.nodeTypes().indexOf(shape.condition);
             if (leadingRejected || operandTypeIndex == zc::none) {
               // A bool-reference condition whose type fact is missing (the body
               // checker drained the construct, or a leading binding could not
@@ -3273,19 +3329,16 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             }
             // The synthetic true operand: `c` desugars to `c == true`.
             auto syntheticValue = checker::checked::CanonicalConstValue::boolean(true);
-            rightOperand = PendingLeadingConditionOperand{operandType,
-                                                          ZC_ASSERT_NONNULL(conditionSpan).clone(),
-                                                          zc::mv(syntheticValue),
-                                                          zc::none,
-                                                          0,
-                                                          false};
+            rightOperand = PendingLeadingConditionOperand{
+                operandType, ZC_ASSERT_NONNULL(conditionSpan), zc::mv(syntheticValue), zc::none, 0,
+                false};
             operation = checker::PrimitiveOperation::Eq;
           } else {
-            auto leftTypeIndex = factIndex(facts.nodeTypes(), shape.conditionLeft);
-            auto rightTypeIndex = factIndex(facts.nodeTypes(), shape.conditionRight);
-            auto callIndex = factIndex(facts.calls(), shape.condition);
-            auto leftSpan = bound.parsedModule().spanFor(tree.node(shape.conditionLeft).range);
-            auto rightSpan = bound.parsedModule().spanFor(tree.node(shape.conditionRight).range);
+            auto leftTypeIndex = facts.nodeTypes().indexOf(shape.conditionLeft);
+            auto rightTypeIndex = facts.nodeTypes().indexOf(shape.conditionRight);
+            auto callIndex = facts.calls().indexOf(shape.condition);
+            auto leftSpan = compactRange(tree.node(shape.conditionLeft).range);
+            auto rightSpan = compactRange(tree.node(shape.conditionRight).range);
             if (leadingRejected || leftTypeIndex == zc::none || rightTypeIndex == zc::none ||
                 callIndex == zc::none || leftSpan == zc::none || rightSpan == zc::none) {
               // A comparison condition whose operand type or call fact is
@@ -3334,8 +3387,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             // normally.
             if (synthesizedArithmetic && shape.conditionLeftIsNestedArithmetic) {
               leftOperand = PendingLeadingConditionOperand{
-                  operandType,        ZC_ASSERT_NONNULL(leftSpan).clone(), zc::none,
-                  zc::none,           pendingBindings.size() - 1,          true,
+                  operandType,        ZC_ASSERT_NONNULL(leftSpan), zc::none,
+                  zc::none,           pendingBindings.size() - 1,  true,
                   shape.conditionLeft};
             } else {
               leftOperand = resolveConditionOperand(
@@ -3343,7 +3396,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             }
             if (synthesizedArithmetic && shape.conditionRightIsNestedArithmetic) {
               rightOperand = PendingLeadingConditionOperand{operandType,
-                                                            ZC_ASSERT_NONNULL(rightSpan).clone(),
+                                                            ZC_ASSERT_NONNULL(rightSpan),
                                                             zc::none,
                                                             zc::none,
                                                             pendingBindings.size() - 1,
@@ -3377,7 +3430,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           bool armRejected = false;
           auto buildLeadingArm =
               [&](ast::NodeId armNode, identity::SemanticTypeId armType,
-                  const identity::SourceSpan& armSpan) -> zc::Maybe<PendingConditionalArm> {
+                  const ir::CompactSpan& armSpan) -> zc::Maybe<PendingConditionalArm> {
             if (tree.node(armNode).kind == ast::SyntaxKind::IdentExpr) {
               auto ownerBinding = resolvedOwnerLocal(bound.bindings(), armNode);
               if (ownerBinding != zc::none) {
@@ -3386,10 +3439,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                   if (ZC_ASSERT_NONNULL(ownerBinding) == localBindingIds[bindingIndex]) {
                     auto reference = HirLocalReferenceExpression{
                         HirNodeId(), hirLocalId(static_cast<uint32_t>(bindingIndex + 1)), armType,
-                        HirValueCategory::Place, armSpan.clone()};
-                    return PendingConditionalArm{zc::none, zc::none,        zc::mv(reference),
-                                                 armType,  armSpan.clone(), zc::none,
-                                                 armNode};
+                        HirValueCategory::Place, armSpan};
+                    return PendingConditionalArm{
+                        zc::none, zc::none, zc::mv(reference), armType, armSpan, zc::none, armNode};
                   }
                 }
               }
@@ -3416,18 +3468,16 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 if (!matches) {
                   armRejected = true;
                 } else {
-                  auto reference =
-                      HirParameterReferenceExpression{HirNodeId(), entry.key().clone(), armType,
-                                                      HirValueCategory::Place, armSpan.clone()};
-                  built =
-                      PendingConditionalArm{zc::none,        zc::mv(reference), zc::none, armType,
-                                            armSpan.clone(), zc::none,          armNode};
+                  auto reference = HirParameterReferenceExpression{
+                      HirNodeId(), entry.key().clone(), armType, HirValueCategory::Place, armSpan};
+                  built = PendingConditionalArm{zc::none, zc::mv(reference), zc::none, armType,
+                                                armSpan,  zc::none,          armNode};
                 }
               }
               return built;
             }
             if (tree.node(armNode).kind == ast::SyntaxKind::BinaryExpr) {
-              auto armCallIndex = factIndex(facts.calls(), armNode);
+              auto armCallIndex = facts.calls().indexOf(armNode);
               if (armCallIndex == zc::none) {
                 armRejected = true;
                 return zc::none;
@@ -3467,20 +3517,19 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                     for (size_t bindingIndex = 0; bindingIndex < localBindingIds.size();
                          ++bindingIndex) {
                       if (ZC_ASSERT_NONNULL(leafOwnerBinding) == localBindingIds[bindingIndex]) {
-                        auto leafSpan = bound.parsedModule().spanFor(tree.node(operandNode).range);
+                        auto leafSpan = compactRange(tree.node(operandNode).range);
                         if (leafSpan == zc::none) {
                           armRejected = true;
                           return zc::none;
                         }
                         auto reference = HirLocalReferenceExpression{
                             HirNodeId(), hirLocalId(static_cast<uint32_t>(bindingIndex + 1)),
-                            armOperandType, HirValueCategory::Place,
-                            ZC_ASSERT_NONNULL(leafSpan).clone()};
+                            armOperandType, HirValueCategory::Place, ZC_ASSERT_NONNULL(leafSpan)};
                         return PendingConditionalArm{zc::none,
                                                      zc::none,
                                                      zc::mv(reference),
                                                      armOperandType,
-                                                     ZC_ASSERT_NONNULL(leafSpan).clone(),
+                                                     ZC_ASSERT_NONNULL(leafSpan),
                                                      zc::none,
                                                      operandNode};
                       }
@@ -3507,20 +3556,17 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                         leafMatches = true;
                       }
                     }
-                    auto leafSpan = bound.parsedModule().spanFor(tree.node(operandNode).range);
+                    auto leafSpan = compactRange(tree.node(operandNode).range);
                     if (!leafMatches || leafSpan == zc::none) {
                       armRejected = true;
                     } else {
                       auto reference = HirParameterReferenceExpression{
                           HirNodeId(), entry.key().clone(), armOperandType, HirValueCategory::Place,
-                          ZC_ASSERT_NONNULL(leafSpan).clone()};
-                      leafBuilt = PendingConditionalArm{zc::none,
-                                                        zc::mv(reference),
-                                                        zc::none,
-                                                        armOperandType,
-                                                        ZC_ASSERT_NONNULL(leafSpan).clone(),
-                                                        zc::none,
-                                                        operandNode};
+                          ZC_ASSERT_NONNULL(leafSpan)};
+                      leafBuilt = PendingConditionalArm{
+                          zc::none,       zc::mv(reference),           zc::none,
+                          armOperandType, ZC_ASSERT_NONNULL(leafSpan), zc::none,
+                          operandNode};
                     }
                   }
                   return leafBuilt;
@@ -3529,7 +3575,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                   armRejected = true;
                   return zc::none;
                 }
-                auto leafLiteralIndex = factIndex(facts.literals(), operandNode);
+                auto leafLiteralIndex = facts.literals().indexOf(operandNode);
                 if (leafLiteralIndex == zc::none) {
                   armRejected = true;
                   return zc::none;
@@ -3537,14 +3583,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 size_t leafLiteralSlot = 0;
                 ZC_IF_SOME(index, leafLiteralIndex) { leafLiteralSlot = index; }
                 const auto& leafLiteralFact = facts.literals().entries()[leafLiteralSlot].value;
-                auto leafSpan = bound.parsedModule().spanFor(tree.node(operandNode).range);
+                auto leafSpan = compactRange(tree.node(operandNode).range);
                 if (leafSpan == zc::none) {
                   armRejected = true;
                   return zc::none;
                 }
                 return PendingConditionalArm{
-                    leafLiteralFact.literal.clone(),     zc::none, zc::none,   armOperandType,
-                    ZC_ASSERT_NONNULL(leafSpan).clone(), zc::none, operandNode};
+                    leafLiteralFact.literal.clone(), zc::none, zc::none,   armOperandType,
+                    ZC_ASSERT_NONNULL(leafSpan),     zc::none, operandNode};
               };
               auto armLeft = buildLeaf(armCall.arguments[0].sourceNode);
               auto armRight = buildLeaf(armCall.arguments[1].sourceNode);
@@ -3553,10 +3599,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                   zc::heap<PendingConditionalArm>(zc::mv(ZC_ASSERT_NONNULL(armLeft))),
                   zc::heap<PendingConditionalArm>(zc::mv(ZC_ASSERT_NONNULL(armRight))),
                   armOperandType, armOperation};
-              return PendingConditionalArm{zc::none,        zc::none,          zc::none, armType,
-                                           armSpan.clone(), zc::mv(armBinary), armNode};
+              return PendingConditionalArm{zc::none, zc::none,          zc::none, armType,
+                                           armSpan,  zc::mv(armBinary), armNode};
             }
-            auto literalIndex = factIndex(facts.literals(), armNode);
+            auto literalIndex = facts.literals().indexOf(armNode);
             if (literalIndex == zc::none) {
               armRejected = true;
               return zc::none;
@@ -3572,7 +3618,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                          zc::none,
                                          zc::none,
                                          armType,
-                                         armSpan.clone(),
+                                         armSpan,
                                          zc::none,
                                          armNode};
           };
@@ -3592,22 +3638,22 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               operandType,
               conditionType,
               operation,
-              ZC_ASSERT_NONNULL(conditionSpan).clone(),
+              ZC_ASSERT_NONNULL(conditionSpan),
               zc::mv(ZC_ASSERT_NONNULL(thenArm)),
               zc::mv(ZC_ASSERT_NONNULL(elseArm)),
               callable.success,
-              ZC_ASSERT_NONNULL(thenSpan).clone(),
-              ZC_ASSERT_NONNULL(elseSpan).clone(),
-              returnSpanValue.clone(),
+              ZC_ASSERT_NONNULL(thenSpan),
+              ZC_ASSERT_NONNULL(elseSpan),
+              returnSpanValue,
               shape.conditionIsUnary || shape.conditionIsBoolReference ||
                   shape.conditionIsBoolLiteral,
               shape.conditionIsBoolReference,
               leadingShape.tailStatement};
           pendingFunctions.add(PendingFunctionDeclaration{
               definition.definition, definition.node, callable.success, zc::mv(parameters),
-              zc::none, zc::mv(visibilityValue), linkageValue, definition.source.clone(),
-              bodySpanValue.clone(), returnSpanValue.clone(), valueSpanValue.clone(),
-              zc::mv(orderingKey), shape.body, shape.returnStatement, shape.value, zc::none,
+              zc::none, zc::mv(visibilityValue), linkageValue, compactSpan(definition.source),
+              bodySpanValue, returnSpanValue, valueSpanValue, zc::mv(orderingKey), shape.body,
+              shape.returnStatement, shape.value, zc::none,
               LeadingLocalConditionalReturn{zc::mv(leadingPending)}});
           continue;
         }
@@ -3616,7 +3662,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           // synthetic equality conditions (scrutinee == literal_i) and N+1
           // arms, then create a PendingChainedConditionalReturn for the
           // lowering pass to materialize as a nested conditional chain.
-          auto scrutineeTypeIndex = factIndex(facts.nodeTypes(), shape.condition);
+          auto scrutineeTypeIndex = facts.nodeTypes().indexOf(shape.condition);
           if (scrutineeTypeIndex == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -3697,7 +3743,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           }
           auto chainedArm =
               [&](ast::NodeId valueNode, size_t bindingIndex, identity::SemanticTypeId resultType,
-                  const identity::SourceSpan& armSpan) -> zc::Maybe<PendingConditionalArm> {
+                  const ir::CompactSpan& armSpan) -> zc::Maybe<PendingConditionalArm> {
             if (destructureEnum != zc::none) {
               if (bindingIndex >= shape.matchDestructureBindings.size()) { return zc::none; }
               // The arm returns its own pattern binding; anything else is a
@@ -3713,11 +3759,11 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               auto projection = PendingConditionalArmParameterFieldProjection{
                   ZC_ASSERT_NONNULL(parameterKey).clone(), operandType,
                   ZC_ASSERT_NONNULL(destructureEnum), resultType, 1};
-              return PendingConditionalArm{zc::none,   zc::none,        zc::none,
-                                           resultType, armSpan.clone(), zc::none,
-                                           valueNode,  zc::none,        zc::mv(projection)};
+              return PendingConditionalArm{zc::none,   zc::none, zc::none,
+                                           resultType, armSpan,  zc::none,
+                                           valueNode,  zc::none, zc::mv(projection)};
             }
-            auto literalIndex = factIndex(facts.literals(), valueNode);
+            auto literalIndex = facts.literals().indexOf(valueNode);
             if (literalIndex == zc::none) { return zc::none; }
             size_t literalSlot = 0;
             ZC_IF_SOME(index, literalIndex) { literalSlot = index; }
@@ -3726,7 +3772,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                          zc::none,
                                          zc::none,
                                          resultType,
-                                         armSpan.clone(),
+                                         armSpan,
                                          zc::none,
                                          valueNode};
           };
@@ -3734,8 +3780,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           for (size_t armIndex = 0; armIndex < shape.matchChainedLiterals.size(); ++armIndex) {
             const auto literalNode = shape.matchChainedLiterals[armIndex];
             const auto thenValueNode = shape.matchChainedThenValues[armIndex];
-            auto literalIndex = factIndex(facts.literals(), literalNode);
-            auto literalSpan = bound.parsedModule().spanFor(tree.node(literalNode).range);
+            auto literalIndex = facts.literals().indexOf(literalNode);
+            auto literalSpan = compactRange(tree.node(literalNode).range);
             if (literalIndex == zc::none || literalSpan == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
@@ -3746,30 +3792,25 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             const auto& literalFact = facts.literals().entries()[literalSlot].value;
             auto leftReference = HirParameterReferenceExpression{
                 HirNodeId(), ZC_ASSERT_NONNULL(parameterKey).clone(), operandType,
-                HirValueCategory::Place, ZC_ASSERT_NONNULL(conditionSpan).clone()};
+                HirValueCategory::Place, ZC_ASSERT_NONNULL(conditionSpan)};
             auto leftOperand = PendingConditionalArm{zc::none,
                                                      zc::mv(leftReference),
                                                      zc::none,
                                                      operandType,
-                                                     ZC_ASSERT_NONNULL(conditionSpan).clone(),
+                                                     ZC_ASSERT_NONNULL(conditionSpan),
                                                      zc::none,
                                                      shape.condition};
-            auto rightOperand = PendingConditionalArm{literalFact.literal.clone(),
-                                                      zc::none,
-                                                      zc::none,
-                                                      operandType,
-                                                      ZC_ASSERT_NONNULL(literalSpan).clone(),
-                                                      zc::none,
-                                                      literalNode};
-            auto equalityCondition =
-                PendingEqualityCondition{zc::mv(leftOperand),
-                                         zc::mv(rightOperand),
-                                         operandType,
-                                         boolType,
-                                         checker::PrimitiveOperation::Eq,
-                                         ZC_ASSERT_NONNULL(conditionSpan).clone(),
-                                         false};
-            auto thenSpan = bound.parsedModule().spanFor(tree.node(thenValueNode).range);
+            auto rightOperand = PendingConditionalArm{
+                literalFact.literal.clone(),    zc::none, zc::none,   operandType,
+                ZC_ASSERT_NONNULL(literalSpan), zc::none, literalNode};
+            auto equalityCondition = PendingEqualityCondition{zc::mv(leftOperand),
+                                                              zc::mv(rightOperand),
+                                                              operandType,
+                                                              boolType,
+                                                              checker::PrimitiveOperation::Eq,
+                                                              ZC_ASSERT_NONNULL(conditionSpan),
+                                                              false};
+            auto thenSpan = compactRange(tree.node(thenValueNode).range);
             if (thenSpan == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
@@ -3785,8 +3826,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             entries.add(PendingChainedConditionalReturn::Entry{zc::mv(equalityCondition),
                                                                zc::mv(ZC_ASSERT_NONNULL(thenArm))});
           }
-          auto elseSpan =
-              bound.parsedModule().spanFor(tree.node(shape.matchChainedElseValue).range);
+          auto elseSpan = compactRange(tree.node(shape.matchChainedElseValue).range);
           if (elseSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -3801,13 +3841,13 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           }
           auto chainedReturn =
               PendingChainedConditionalReturn{zc::mv(entries), zc::mv(ZC_ASSERT_NONNULL(elseArm)),
-                                              valueSpanValue.clone(), shape.matchStatement};
+                                              valueSpanValue, shape.matchStatement};
           pendingFunctions.add(PendingFunctionDeclaration{
               definition.definition, definition.node, callable.success, zc::mv(parameters),
               zc::mv(conditionalReceiver), zc::mv(visibilityValue), linkageValue,
-              definition.source.clone(), bodySpanValue.clone(), returnSpanValue.clone(),
-              valueSpanValue.clone(), zc::mv(orderingKey), shape.body, shape.returnStatement,
-              shape.value, zc::none, ChainedConditionalReturn{zc::mv(chainedReturn)}});
+              compactSpan(definition.source), bodySpanValue, returnSpanValue, valueSpanValue,
+              zc::mv(orderingKey), shape.body, shape.returnStatement, shape.value, zc::none,
+              ChainedConditionalReturn{zc::mv(chainedReturn)}});
           continue;
         }
         PendingConditionalCondition pendingCondition;
@@ -3818,10 +3858,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           // operand and its checked literal fact. The comparison has no call
           // fact or comparison-result node-type fact, so the count equations
           // subtract the phantom terms.
-          auto scrutineeTypeIndex = factIndex(facts.nodeTypes(), shape.condition);
-          auto literalIndex = factIndex(facts.literals(), shape.matchEqualityLiteral);
-          auto literalSpan =
-              bound.parsedModule().spanFor(tree.node(shape.matchEqualityLiteral).range);
+          auto scrutineeTypeIndex = facts.nodeTypes().indexOf(shape.condition);
+          auto literalIndex = facts.literals().indexOf(shape.matchEqualityLiteral);
+          auto literalSpan = compactRange(tree.node(shape.matchEqualityLiteral).range);
           if (scrutineeTypeIndex == zc::none || literalIndex == zc::none ||
               literalSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
@@ -3876,14 +3915,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
             }
-            auto reference = HirParameterReferenceExpression{
-                HirNodeId(), entry.key().clone(), operandType, HirValueCategory::Place,
-                ZC_ASSERT_NONNULL(conditionSpan).clone()};
+            auto reference = HirParameterReferenceExpression{HirNodeId(), entry.key().clone(),
+                                                             operandType, HirValueCategory::Place,
+                                                             ZC_ASSERT_NONNULL(conditionSpan)};
             leftOperand = PendingConditionalArm{zc::none,
                                                 zc::mv(reference),
                                                 zc::none,
                                                 operandType,
-                                                ZC_ASSERT_NONNULL(conditionSpan).clone(),
+                                                ZC_ASSERT_NONNULL(conditionSpan),
                                                 zc::none,
                                                 shape.condition};
           }
@@ -3891,7 +3930,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                     zc::none,
                                                     zc::none,
                                                     operandType,
-                                                    ZC_ASSERT_NONNULL(literalSpan).clone(),
+                                                    ZC_ASSERT_NONNULL(literalSpan),
                                                     zc::none,
                                                     shape.matchEqualityLiteral};
           pendingCondition.equality =
@@ -3900,18 +3939,18 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                        operandType,
                                        boolType,
                                        checker::PrimitiveOperation::Eq,
-                                       ZC_ASSERT_NONNULL(conditionSpan).clone(),
+                                       ZC_ASSERT_NONNULL(conditionSpan),
                                        false};
         } else if (shape.conditionIsEquality) {
           // The comparison condition consumes the checked relational call fact
           // whose two arguments are the left and right operands. Each operand is
           // either a parameter reference or a scalar literal; at least one is a
           // parameter, from which the shared operand type is derived.
-          auto leftTypeIndex = factIndex(facts.nodeTypes(), shape.conditionLeft);
-          auto rightTypeIndex = factIndex(facts.nodeTypes(), shape.conditionRight);
-          auto callIndex = factIndex(facts.calls(), shape.condition);
-          auto leftSpan = bound.parsedModule().spanFor(tree.node(shape.conditionLeft).range);
-          auto rightSpan = bound.parsedModule().spanFor(tree.node(shape.conditionRight).range);
+          auto leftTypeIndex = facts.nodeTypes().indexOf(shape.conditionLeft);
+          auto rightTypeIndex = facts.nodeTypes().indexOf(shape.conditionRight);
+          auto callIndex = facts.calls().indexOf(shape.condition);
+          auto leftSpan = compactRange(tree.node(shape.conditionLeft).range);
+          auto rightSpan = compactRange(tree.node(shape.conditionRight).range);
           if (leftTypeIndex == zc::none || rightTypeIndex == zc::none || callIndex == zc::none ||
               leftSpan == zc::none || rightSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
@@ -3958,7 +3997,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           bool operandRejected = false;
           auto buildOperand =
               [&](ast::NodeId operandNode, bool isLiteral,
-                  const identity::SourceSpan& operandSpan) -> zc::Maybe<PendingConditionalArm> {
+                  const ir::CompactSpan& operandSpan) -> zc::Maybe<PendingConditionalArm> {
             if (!isLiteral) {
               auto parameter = resolvedCallableParameter(bound.bindings(), operandNode);
               if (parameter == zc::none) {
@@ -3986,15 +4025,15 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 } else {
                   auto reference =
                       HirParameterReferenceExpression{HirNodeId(), entry.key().clone(), operandType,
-                                                      HirValueCategory::Place, operandSpan.clone()};
-                  built = PendingConditionalArm{zc::none,    zc::mv(reference),   zc::none,
-                                                operandType, operandSpan.clone(), zc::none,
-                                                operandNode};
+                                                      HirValueCategory::Place, operandSpan};
+                  built =
+                      PendingConditionalArm{zc::none,    zc::mv(reference), zc::none,   operandType,
+                                            operandSpan, zc::none,          operandNode};
                 }
               }
               return built;
             }
-            auto literalIndex = factIndex(facts.literals(), operandNode);
+            auto literalIndex = facts.literals().indexOf(operandNode);
             if (literalIndex == zc::none) {
               operandRejected = true;
               return zc::none;
@@ -4002,9 +4041,13 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             size_t literalSlot = 0;
             ZC_IF_SOME(index, literalIndex) { literalSlot = index; }
             const auto& literalFact = facts.literals().entries()[literalSlot].value;
-            return PendingConditionalArm{
-                literalFact.literal.clone(), zc::none, zc::none,   operandType,
-                operandSpan.clone(),         zc::none, operandNode};
+            return PendingConditionalArm{literalFact.literal.clone(),
+                                         zc::none,
+                                         zc::none,
+                                         operandType,
+                                         operandSpan,
+                                         zc::none,
+                                         operandNode};
           };
           auto leftOperand = buildOperand(shape.conditionLeft, shape.conditionLeftIsLiteral,
                                           ZC_ASSERT_NONNULL(leftSpan));
@@ -4021,7 +4064,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               operandType,
               conditionType,
               selected.get<checker::checked::PrimitiveCallable>().operation,
-              ZC_ASSERT_NONNULL(conditionSpan).clone(),
+              ZC_ASSERT_NONNULL(conditionSpan),
               false,
               shape.condition};
         } else if (shape.conditionIsUnary) {
@@ -4029,10 +4072,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           // a parameter reference or a scalar literal; the synthetic false
           // operand has no AST node and carries no checker-produced fact. The
           // desugared comparison reuses the equality condition path.
-          auto operandTypeIndex = factIndex(facts.nodeTypes(), shape.conditionUnaryOperand);
-          auto callIndex = factIndex(facts.calls(), shape.condition);
-          auto operandSpan =
-              bound.parsedModule().spanFor(tree.node(shape.conditionUnaryOperand).range);
+          auto operandTypeIndex = facts.nodeTypes().indexOf(shape.conditionUnaryOperand);
+          auto callIndex = facts.calls().indexOf(shape.condition);
+          auto operandSpan = compactRange(tree.node(shape.conditionUnaryOperand).range);
           if (operandTypeIndex == zc::none || callIndex == zc::none || operandSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -4091,12 +4133,12 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                   } else {
                     auto reference = HirParameterReferenceExpression{
                         HirNodeId(), entry.key().clone(), operandType, HirValueCategory::Place,
-                        ZC_ASSERT_NONNULL(operandSpan).clone()};
+                        ZC_ASSERT_NONNULL(operandSpan)};
                     realOperand = PendingConditionalArm{zc::none,
                                                         zc::mv(reference),
                                                         zc::none,
                                                         operandType,
-                                                        ZC_ASSERT_NONNULL(operandSpan).clone(),
+                                                        ZC_ASSERT_NONNULL(operandSpan),
                                                         zc::none,
                                                         shape.conditionUnaryOperand};
                   }
@@ -4104,7 +4146,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               }
             }
           } else {
-            auto literalIndex = factIndex(facts.literals(), shape.conditionUnaryOperand);
+            auto literalIndex = facts.literals().indexOf(shape.conditionUnaryOperand);
             if (literalIndex == zc::none) {
               operandRejected = true;
             } else {
@@ -4115,7 +4157,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                   zc::none,
                                                   zc::none,
                                                   operandType,
-                                                  ZC_ASSERT_NONNULL(operandSpan).clone(),
+                                                  ZC_ASSERT_NONNULL(operandSpan),
                                                   zc::none,
                                                   shape.conditionUnaryOperand};
             }
@@ -4129,14 +4171,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           auto syntheticValue = checker::checked::CanonicalConstValue::boolean(false);
           auto syntheticOperand =
               PendingConditionalArm{zc::mv(syntheticValue), zc::none, zc::none, operandType,
-                                    ZC_ASSERT_NONNULL(conditionSpan).clone()};
+                                    ZC_ASSERT_NONNULL(conditionSpan)};
           pendingCondition.equality =
               PendingEqualityCondition{zc::mv(ZC_ASSERT_NONNULL(realOperand)),
                                        zc::mv(syntheticOperand),
                                        operandType,
                                        conditionType,
                                        checker::PrimitiveOperation::Eq,
-                                       ZC_ASSERT_NONNULL(conditionSpan).clone(),
+                                       ZC_ASSERT_NONNULL(conditionSpan),
                                        true};
         } else if (shape.hasMatchGuard) {
           // Match-guard: the condition is a conjunction of the scrutinee bool
@@ -4162,9 +4204,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           }
           zc::Maybe<HirParameterReferenceExpression> scrutineeRef;
           ZC_IF_SOME(entry, conditionAuthority) {
-            scrutineeRef = HirParameterReferenceExpression{
-                HirNodeId(), entry.key().clone(), conditionType, HirValueCategory::Place,
-                ZC_ASSERT_NONNULL(conditionSpan).clone()};
+            scrutineeRef = HirParameterReferenceExpression{HirNodeId(), entry.key().clone(),
+                                                           conditionType, HirValueCategory::Place,
+                                                           ZC_ASSERT_NONNULL(conditionSpan)};
           }
           if (scrutineeRef == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
@@ -4188,11 +4230,11 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           }
           const ast::NodeId guardParamNode = guardLeftIsIdent ? guardLeft : guardRight;
           const ast::NodeId guardLiteralNode = guardLeftIsIdent ? guardRight : guardLeft;
-          auto guardLeftTypeIndex = factIndex(facts.nodeTypes(), guardLeft);
-          auto guardRightTypeIndex = factIndex(facts.nodeTypes(), guardRight);
-          auto guardCallIndex = factIndex(facts.calls(), shape.matchGuard);
-          auto guardLeftSpan = bound.parsedModule().spanFor(tree.node(guardLeft).range);
-          auto guardRightSpan = bound.parsedModule().spanFor(tree.node(guardRight).range);
+          auto guardLeftTypeIndex = facts.nodeTypes().indexOf(guardLeft);
+          auto guardRightTypeIndex = facts.nodeTypes().indexOf(guardRight);
+          auto guardCallIndex = facts.calls().indexOf(shape.matchGuard);
+          auto guardLeftSpan = compactRange(tree.node(guardLeft).range);
+          auto guardRightSpan = compactRange(tree.node(guardRight).range);
           if (guardLeftTypeIndex == zc::none || guardRightTypeIndex == zc::none ||
               guardCallIndex == zc::none || guardLeftSpan == zc::none ||
               guardRightSpan == zc::none) {
@@ -4260,16 +4302,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             auto reference = HirParameterReferenceExpression{
                 HirNodeId(), entry.key().clone(), guardOperandType, HirValueCategory::Place,
                 (guardLeftIsIdent ? ZC_ASSERT_NONNULL(guardLeftSpan)
-                                  : ZC_ASSERT_NONNULL(guardRightSpan))
-                    .clone()};
+                                  : ZC_ASSERT_NONNULL(guardRightSpan))};
             guardParamArm =
                 PendingConditionalArm{zc::none,
                                       zc::mv(reference),
                                       zc::none,
                                       guardOperandType,
                                       (guardLeftIsIdent ? ZC_ASSERT_NONNULL(guardLeftSpan)
-                                                        : ZC_ASSERT_NONNULL(guardRightSpan))
-                                          .clone(),
+                                                        : ZC_ASSERT_NONNULL(guardRightSpan)),
                                       zc::none,
                                       guardParamNode};
           }
@@ -4279,7 +4319,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                  ordinal + 2);
           }
           // Build the guard literal operand.
-          auto guardLiteralIndex = factIndex(facts.literals(), guardLiteralNode);
+          auto guardLiteralIndex = facts.literals().indexOf(guardLiteralNode);
           if (guardLiteralIndex == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -4294,8 +4334,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                     zc::none,
                                     guardOperandType,
                                     (guardLeftIsIdent ? ZC_ASSERT_NONNULL(guardRightSpan)
-                                                      : ZC_ASSERT_NONNULL(guardLeftSpan))
-                                        .clone(),
+                                                      : ZC_ASSERT_NONNULL(guardLeftSpan)),
                                     zc::none,
                                     guardLiteralNode};
           // The guard comparison condition. The left operand is the parameter
@@ -4307,12 +4346,12 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               guardOperandType,
               conditionType,
               guardOp,
-              ZC_ASSERT_NONNULL(conditionSpan).clone(),
+              ZC_ASSERT_NONNULL(conditionSpan),
               false,
               shape.matchGuard};
           pendingCondition.conjunctive = PendingConjunctiveCondition{
               zc::mv(ZC_ASSERT_NONNULL(scrutineeRef)), zc::mv(guardEquality),
-              ZC_ASSERT_NONNULL(conditionSpan).clone(), shape.matchGuard};
+              ZC_ASSERT_NONNULL(conditionSpan), shape.matchGuard};
         } else if (shape.conditionIsCall) {
           // A direct call condition: `if (f(args))`. The checked call fact on
           // the condition node resolves to a DirectCallable whose callee is a
@@ -4323,13 +4362,11 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           const ast::NodeId calleeNode(sourceCall.payload.words[ast::kCallExpressionCalleeWord]);
           const ast::NodeList arguments{sourceCall.payload.words[ast::kCallExpressionArgsFirstWord],
                                         sourceCall.payload.words[ast::kCallExpressionArgsSizeWord]};
-          auto calleeTypeIndex = factIndex(facts.nodeTypes(), calleeNode);
-          auto checkedCallIndex = factIndex(facts.calls(), shape.condition);
-          auto callKey = checkedNodeKey(tree, bound.parsedModule(), shape.condition);
-          auto dispatchIndex = callKey == zc::none
-                                   ? zc::none
-                                   : dispatchFactIndex(checkedModule.dispatchFacts().facts(),
-                                                       ZC_ASSERT_NONNULL(callKey));
+          auto calleeTypeIndex = facts.nodeTypes().indexOf(calleeNode);
+          auto checkedCallIndex = facts.calls().indexOf(shape.condition);
+          auto callKey = checkedNodeKey(tree, shape.condition);
+          auto dispatchIndex =
+              callKey == zc::none ? zc::none : findDispatchFact(ZC_ASSERT_NONNULL(callKey));
           auto callee = resolvedDefinition(bound.bindings(), calleeNode);
           if (!tree.contains(calleeNode) ||
               tree.node(calleeNode).kind != ast::SyntaxKind::IdentExpr ||
@@ -4349,7 +4386,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           const auto& checkedCall = facts.calls().entries()[checkedCallSlot].value;
           const auto& invocation = checkedCall.invocation;
           const auto& selected = invocation.selected.variant();
-          const auto& dispatch = checkedModule.dispatchFacts().facts()[dispatchSlot];
+          const auto& dispatch = dispatchRows[dispatchSlot];
           const auto& target = dispatch.fact.target.variant();
           const auto& transform = dispatch.fact.resultTransform.variant();
           bool dispatchOwnerMatches = false;
@@ -4385,8 +4422,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           const auto argumentNodes = tree.list(arguments);
           for (size_t index = 0; index < argumentNodes.size(); ++index) {
             const auto argument = argumentNodes[index];
-            auto argumentTypeIndex = factIndex(facts.nodeTypes(), argument);
-            auto argumentSpan = bound.parsedModule().spanFor(tree.node(argument).range);
+            auto argumentTypeIndex = facts.nodeTypes().indexOf(argument);
+            auto argumentSpan = compactRange(tree.node(argument).range);
             const bool isLiteralArgument =
                 tree.contains(argument) && isScalarLiteral(tree.node(argument).kind);
             const bool isParameterArgument =
@@ -4414,7 +4451,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    registries, ordinal + 2);
             }
             if (isLiteralArgument) {
-              auto literalIndex = factIndex(facts.literals(), argument);
+              auto literalIndex = facts.literals().indexOf(argument);
               if (literalIndex == zc::none) {
                 return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                      ir::IrFailureKind::MissingRequiredFact, module,
@@ -4429,9 +4466,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                      registries, ordinal + 2);
               }
               zc::Maybe<identity::CallableParameterKey> noParameter;
-              callArguments.add(HirDirectCallArgument{
-                  argumentType, literal.literal.clone(), zc::mv(noParameter), zc::none, zc::none,
-                  zc::none, ZC_ASSERT_NONNULL(argumentSpan).clone()});
+              callArguments.add(HirDirectCallArgument{argumentType, literal.literal.clone(),
+                                                      zc::mv(noParameter), zc::none, zc::none,
+                                                      zc::none, ZC_ASSERT_NONNULL(argumentSpan)});
             } else {
               auto parameter = resolvedCallableParameter(bound.bindings(), argument);
               if (parameter == zc::none) {
@@ -4464,16 +4501,16 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 parameterKey = entry.key().clone();
               }
               zc::Maybe<checker::checked::CanonicalConstValue> noValue;
-              callArguments.add(HirDirectCallArgument{
-                  argumentType, zc::mv(noValue), zc::mv(parameterKey), zc::none, zc::none, zc::none,
-                  ZC_ASSERT_NONNULL(argumentSpan).clone()});
+              callArguments.add(HirDirectCallArgument{argumentType, zc::mv(noValue),
+                                                      zc::mv(parameterKey), zc::none, zc::none,
+                                                      zc::none, ZC_ASSERT_NONNULL(argumentSpan)});
             }
           }
           pendingCondition.call = PendingCallCondition{
               HirDirectCallExpression{HirNodeId(), ZC_ASSERT_NONNULL(callee), invocation.calleeType,
                                       conditionType, zc::mv(callArguments), zc::none, zc::none,
-                                      ZC_ASSERT_NONNULL(conditionSpan).clone()},
-              ZC_ASSERT_NONNULL(conditionSpan).clone(), shape.condition};
+                                      ZC_ASSERT_NONNULL(conditionSpan)},
+              ZC_ASSERT_NONNULL(conditionSpan), shape.condition};
         } else {
           auto conditionParameter = resolvedCallableParameter(bound.bindings(), shape.condition);
           if (conditionParameter == zc::none) {
@@ -4492,7 +4529,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           ZC_IF_SOME(entry, conditionAuthority) {
             pendingCondition.parameter = HirParameterReferenceExpression{
                 HirNodeId(), entry.key().clone(), conditionType, HirValueCategory::Place,
-                ZC_ASSERT_NONNULL(conditionSpan).clone()};
+                ZC_ASSERT_NONNULL(conditionSpan)};
           }
         }
         // Build one conditional arm from its return-value node. A scalar-literal
@@ -4505,7 +4542,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         bool armRejected = false;
         auto buildArm =
             [&](ast::NodeId armNode, identity::SemanticTypeId armType,
-                const identity::SourceSpan& armSpan,
+                const ir::CompactSpan& armSpan,
                 zc::Maybe<ast::NodeId> patternBinding) -> zc::Maybe<PendingConditionalArm> {
           if (tree.node(armNode).kind == ast::SyntaxKind::IdentExpr) {
             // Enum destructure: the arm is a pattern binding, not a callable
@@ -4554,9 +4591,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                         const auto& nominal = typeData.get<type::semantic::NominalTypeData>();
                         auto projection = PendingConditionalArmParameterFieldProjection{
                             entry.key().clone(), conditionType, nominal.definition, armType, 1};
-                        built = PendingConditionalArm{
-                            zc::none, zc::none, zc::none, armType,           armSpan.clone(),
-                            zc::none, armNode,  zc::none, zc::mv(projection)};
+                        built = PendingConditionalArm{zc::none, zc::none, zc::none,
+                                                      armType,  armSpan,  zc::none,
+                                                      armNode,  zc::none, zc::mv(projection)};
                       }
                     }
                   }
@@ -4587,11 +4624,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               if (!matches) {
                 armRejected = true;
               } else {
-                auto reference =
-                    HirParameterReferenceExpression{HirNodeId(), entry.key().clone(), armType,
-                                                    HirValueCategory::Place, armSpan.clone()};
-                built = PendingConditionalArm{zc::none,        zc::mv(reference), zc::none, armType,
-                                              armSpan.clone(), zc::none,          armNode};
+                auto reference = HirParameterReferenceExpression{
+                    HirNodeId(), entry.key().clone(), armType, HirValueCategory::Place, armSpan};
+                built = PendingConditionalArm{zc::none, zc::mv(reference), zc::none, armType,
+                                              armSpan,  zc::none,          armNode};
               }
             }
             return built;
@@ -4601,7 +4637,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             // checked call fact and lower the two leaf operands into a binary
             // arm. The operands are bare parameter references or scalar
             // literals; nested binaries keep their own future shape.
-            auto armCallIndex = factIndex(facts.calls(), armNode);
+            auto armCallIndex = facts.calls().indexOf(armNode);
             if (armCallIndex == zc::none) {
               armRejected = true;
               return zc::none;
@@ -4657,20 +4693,17 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                       leafMatches = true;
                     }
                   }
-                  auto leafSpan = bound.parsedModule().spanFor(tree.node(operandNode).range);
+                  auto leafSpan = compactRange(tree.node(operandNode).range);
                   if (!leafMatches || leafSpan == zc::none) {
                     armRejected = true;
                   } else {
                     auto reference = HirParameterReferenceExpression{
                         HirNodeId(), entry.key().clone(), armOperandType, HirValueCategory::Place,
-                        ZC_ASSERT_NONNULL(leafSpan).clone()};
-                    leafBuilt = PendingConditionalArm{zc::none,
-                                                      zc::mv(reference),
-                                                      zc::none,
-                                                      armOperandType,
-                                                      ZC_ASSERT_NONNULL(leafSpan).clone(),
-                                                      zc::none,
-                                                      operandNode};
+                        ZC_ASSERT_NONNULL(leafSpan)};
+                    leafBuilt =
+                        PendingConditionalArm{zc::none,       zc::mv(reference),           zc::none,
+                                              armOperandType, ZC_ASSERT_NONNULL(leafSpan), zc::none,
+                                              operandNode};
                   }
                 }
                 return leafBuilt;
@@ -4679,7 +4712,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 armRejected = true;
                 return zc::none;
               }
-              auto leafLiteralIndex = factIndex(facts.literals(), operandNode);
+              auto leafLiteralIndex = facts.literals().indexOf(operandNode);
               if (leafLiteralIndex == zc::none) {
                 armRejected = true;
                 return zc::none;
@@ -4687,14 +4720,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               size_t leafLiteralSlot = 0;
               ZC_IF_SOME(index, leafLiteralIndex) { leafLiteralSlot = index; }
               const auto& leafLiteralFact = facts.literals().entries()[leafLiteralSlot].value;
-              auto leafSpan = bound.parsedModule().spanFor(tree.node(operandNode).range);
+              auto leafSpan = compactRange(tree.node(operandNode).range);
               if (leafSpan == zc::none) {
                 armRejected = true;
                 return zc::none;
               }
               return PendingConditionalArm{
-                  leafLiteralFact.literal.clone(),     zc::none, zc::none,   armOperandType,
-                  ZC_ASSERT_NONNULL(leafSpan).clone(), zc::none, operandNode};
+                  leafLiteralFact.literal.clone(), zc::none, zc::none,   armOperandType,
+                  ZC_ASSERT_NONNULL(leafSpan),     zc::none, operandNode};
             };
             auto armLeft = buildLeaf(armCall.arguments[0].sourceNode);
             auto armRight = buildLeaf(armCall.arguments[1].sourceNode);
@@ -4703,10 +4736,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 zc::heap<PendingConditionalArm>(zc::mv(ZC_ASSERT_NONNULL(armLeft))),
                 zc::heap<PendingConditionalArm>(zc::mv(ZC_ASSERT_NONNULL(armRight))),
                 armOperandType, armOperation};
-            return PendingConditionalArm{zc::none,        zc::none,          zc::none, armType,
-                                         armSpan.clone(), zc::mv(armBinary), armNode};
+            return PendingConditionalArm{zc::none, zc::none,          zc::none, armType,
+                                         armSpan,  zc::mv(armBinary), armNode};
           }
-          auto literalIndex = factIndex(facts.literals(), armNode);
+          auto literalIndex = facts.literals().indexOf(armNode);
           if (literalIndex == zc::none) {
             armRejected = true;
             return zc::none;
@@ -4714,13 +4747,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           size_t literalSlot = 0;
           ZC_IF_SOME(index, literalIndex) { literalSlot = index; }
           const auto& literalFact = facts.literals().entries()[literalSlot].value;
-          return PendingConditionalArm{literalFact.literal.clone(),
-                                       zc::none,
-                                       zc::none,
-                                       armType,
-                                       armSpan.clone(),
-                                       zc::none,
-                                       armNode};
+          return PendingConditionalArm{
+              literalFact.literal.clone(), zc::none, zc::none, armType, armSpan, zc::none, armNode};
         };
         zc::Maybe<ast::NodeId> thenPatternBinding;
         zc::Maybe<ast::NodeId> elsePatternBinding;
@@ -4747,7 +4775,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               zc::mv(pendingCondition),
               zc::mv(ZC_ASSERT_NONNULL(thenArm)),
               zc::mv(ZC_ASSERT_NONNULL(elseArm)),
-              valueSpanValue.clone(),
+              valueSpanValue,
               shape.isMatchReturn,
               shape.matchHasDefaultArm,
               shape.isMatchEquality,
@@ -4756,9 +4784,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           pendingFunctions.add(PendingFunctionDeclaration{
               definition.definition, definition.node, callable.success, zc::mv(parameters),
               zc::mv(conditionalReceiver), zc::mv(visibilityValue), linkageValue,
-              definition.source.clone(), bodySpanValue.clone(), returnSpanValue.clone(),
-              valueSpanValue.clone(), zc::mv(orderingKey), shape.body, shape.returnStatement,
-              shape.value, zc::none, ConditionalReturn{zc::mv(conditionalReturn)}});
+              compactSpan(definition.source), bodySpanValue, returnSpanValue, valueSpanValue,
+              zc::mv(orderingKey), shape.body, shape.returnStatement, shape.value, zc::none,
+              ConditionalReturn{zc::mv(conditionalReturn)}});
         }
         continue;
       }
@@ -4767,15 +4795,15 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         // the function's bool return value. This consumes the same checked
         // relational call fact as the equality-conditional condition, but the
         // result flows into the Return terminator rather than a SwitchInt.
-        auto nodeTypeIndex = factIndex(facts.nodeTypes(), shape.value);
-        auto leftTypeIndex = factIndex(facts.nodeTypes(), shape.comparisonLeft);
-        auto rightTypeIndex = factIndex(facts.nodeTypes(), shape.comparisonRight);
-        auto callIndex = factIndex(facts.calls(), shape.value);
-        auto bodySpan = bound.parsedModule().spanFor(tree.node(shape.body).range);
-        auto returnSpan = bound.parsedModule().spanFor(tree.node(shape.returnStatement).range);
-        auto valueSpan = bound.parsedModule().spanFor(tree.node(shape.value).range);
-        auto leftSpan = bound.parsedModule().spanFor(tree.node(shape.comparisonLeft).range);
-        auto rightSpan = bound.parsedModule().spanFor(tree.node(shape.comparisonRight).range);
+        auto nodeTypeIndex = facts.nodeTypes().indexOf(shape.value);
+        auto leftTypeIndex = facts.nodeTypes().indexOf(shape.comparisonLeft);
+        auto rightTypeIndex = facts.nodeTypes().indexOf(shape.comparisonRight);
+        auto callIndex = facts.calls().indexOf(shape.value);
+        auto bodySpan = compactRange(tree.node(shape.body).range);
+        auto returnSpan = compactRange(tree.node(shape.returnStatement).range);
+        auto valueSpan = compactRange(tree.node(shape.value).range);
+        auto leftSpan = compactRange(tree.node(shape.comparisonLeft).range);
+        auto rightSpan = compactRange(tree.node(shape.comparisonRight).range);
         if (nodeTypeIndex == zc::none || leftTypeIndex == zc::none || rightTypeIndex == zc::none ||
             callIndex == zc::none || bodySpan == zc::none || returnSpan == zc::none ||
             valueSpan == zc::none || leftSpan == zc::none || rightSpan == zc::none) {
@@ -4783,7 +4811,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                ir::IrFailureKind::MissingRequiredFact, module,
                                                registries, ordinal + 2);
         }
-        const auto& signature = *signaturePtr;
+        const auto& signature = ZC_ASSERT_NONNULL(signaturePtr);
         checker::signature::MemberSignatureScope comparisonMemberScopeValue;
         zc::Maybe<checker::signature::MemberSignatureScope> comparisonMemberScope;
         if (isMethod) {
@@ -4834,7 +4862,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                   : identity::DefinitionKind::Function) ||
             !comparisonModuleMembershipValid || (!isMethod && callable.receiver != zc::none) ||
             (isMethod && callable.receiver == zc::none) || callable.success != resultType ||
-            !sameSpan(signature.declarationSpan, definition.source)) {
+            !(signature.declarationSpan == definition.source)) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::InvalidFact, module, registries,
                                                ordinal + 2);
@@ -4878,14 +4906,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                  ir::IrFailureKind::InvalidFact, module, registries,
                                                  ordinal + 2);
           }
-          auto parameterSpan = bound.parsedModule().spanFor(tree.node(parameterNode).range);
+          auto parameterSpan = compactRange(tree.node(parameterNode).range);
           if (parameterSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
                                                  registries, ordinal + 2);
           }
           ZC_IF_SOME(span, parameterSpan) {
-            parameters.add(HirParameter{parameter.parameter.clone(), parameter.type, span.clone()});
+            parameters.add(HirParameter{parameter.parameter.clone(), parameter.type, span});
           }
         }
         zc::Maybe<HirParameter> comparisonReceiver;
@@ -4908,8 +4936,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
             }
-            auto built = buildMethodReceiverParameter(definition, ZC_ASSERT_NONNULL(selfType),
-                                                      receiver, bound, registries, semanticTypes);
+            auto built =
+                buildMethodReceiverParameter(definition, ZC_ASSERT_NONNULL(selfType), receiver,
+                                             bound, sourceFiles, registries, semanticTypes);
             if (built == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::InvalidFact, module,
@@ -4978,12 +5007,12 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         HirLinkage linkageValue = HirLinkage::Internal;
         ZC_IF_SOME(value, functionVisibility) { visibilityValue = zc::mv(value); }
         ZC_IF_SOME(value, functionLinkage) { linkageValue = value; }
-        identity::SourceSpan bodySpanValue = definition.source.clone();
-        identity::SourceSpan returnSpanValue = definition.source.clone();
-        identity::SourceSpan valueSpanValue = definition.source.clone();
-        ZC_IF_SOME(value, bodySpan) { bodySpanValue = value.clone(); }
-        ZC_IF_SOME(value, returnSpan) { returnSpanValue = value.clone(); }
-        ZC_IF_SOME(value, valueSpan) { valueSpanValue = value.clone(); }
+        ir::CompactSpan bodySpanValue = compactSpan(definition.source);
+        ir::CompactSpan returnSpanValue = compactSpan(definition.source);
+        ir::CompactSpan valueSpanValue = compactSpan(definition.source);
+        ZC_IF_SOME(value, bodySpan) { bodySpanValue = value; }
+        ZC_IF_SOME(value, returnSpan) { returnSpanValue = value; }
+        ZC_IF_SOME(value, valueSpan) { valueSpanValue = value; }
         zc::Array<uint8_t> orderingKey = definition.key.encode();
         // Build one comparison operand: a parameter operand resolves to a
         // parameter reference; a literal operand consumes its checked literal
@@ -4991,7 +5020,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         bool operandRejected = false;
         auto buildOperand =
             [&](ast::NodeId operandNode, bool isLiteral,
-                const identity::SourceSpan& operandSpan) -> zc::Maybe<PendingConditionalArm> {
+                const ir::CompactSpan& operandSpan) -> zc::Maybe<PendingConditionalArm> {
           if (!isLiteral) {
             auto parameter = resolvedCallableParameter(bound.bindings(), operandNode);
             if (parameter == zc::none) {
@@ -5019,15 +5048,15 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               } else {
                 auto reference =
                     HirParameterReferenceExpression{HirNodeId(), entry.key().clone(), operandType,
-                                                    HirValueCategory::Place, operandSpan.clone()};
-                built = PendingConditionalArm{zc::none,    zc::mv(reference),   zc::none,
-                                              operandType, operandSpan.clone(), zc::none,
-                                              operandNode};
+                                                    HirValueCategory::Place, operandSpan};
+                built =
+                    PendingConditionalArm{zc::none,    zc::mv(reference), zc::none,   operandType,
+                                          operandSpan, zc::none,          operandNode};
               }
             }
             return built;
           }
-          auto literalIndex = factIndex(facts.literals(), operandNode);
+          auto literalIndex = facts.literals().indexOf(operandNode);
           if (literalIndex == zc::none) {
             operandRejected = true;
             return zc::none;
@@ -5035,9 +5064,13 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           size_t literalSlot = 0;
           ZC_IF_SOME(index, literalIndex) { literalSlot = index; }
           const auto& literalFact = facts.literals().entries()[literalSlot].value;
-          return PendingConditionalArm{
-              literalFact.literal.clone(), zc::none, zc::none,   operandType,
-              operandSpan.clone(),         zc::none, operandNode};
+          return PendingConditionalArm{literalFact.literal.clone(),
+                                       zc::none,
+                                       zc::none,
+                                       operandType,
+                                       operandSpan,
+                                       zc::none,
+                                       operandNode};
         };
         auto leftOperand = buildOperand(shape.comparisonLeft, shape.comparisonLeftIsLiteral,
                                         ZC_ASSERT_NONNULL(leftSpan));
@@ -5054,15 +5087,15 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                      operandType,
                                      resultType,
                                      selected.get<checker::checked::PrimitiveCallable>().operation,
-                                     ZC_ASSERT_NONNULL(valueSpan).clone(),
+                                     ZC_ASSERT_NONNULL(valueSpan),
                                      false,
                                      shape.condition};
         pendingFunctions.add(PendingFunctionDeclaration{
             definition.definition, definition.node, callable.success, zc::mv(parameters),
             zc::mv(comparisonReceiver), zc::mv(visibilityValue), linkageValue,
-            definition.source.clone(), bodySpanValue.clone(), returnSpanValue.clone(),
-            valueSpanValue.clone(), zc::mv(orderingKey), shape.body, shape.returnStatement,
-            shape.value, zc::none, ComparisonReturn{zc::mv(comparisonReturn)}});
+            compactSpan(definition.source), bodySpanValue, returnSpanValue, valueSpanValue,
+            zc::mv(orderingKey), shape.body, shape.returnStatement, shape.value, zc::none,
+            ComparisonReturn{zc::mv(comparisonReturn)}});
         continue;
       }
       if (shape.returnsUnary) {
@@ -5077,13 +5110,13 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         // from the operand type and the desugared operation. The real operand
         // must be a parameter reference so the MIR builder derives the shared
         // operand type from it.
-        auto nodeTypeIndex = factIndex(facts.nodeTypes(), shape.value);
-        auto operandTypeIndex = factIndex(facts.nodeTypes(), shape.unaryOperand);
-        auto callIndex = factIndex(facts.calls(), shape.value);
-        auto bodySpan = bound.parsedModule().spanFor(tree.node(shape.body).range);
-        auto returnSpan = bound.parsedModule().spanFor(tree.node(shape.returnStatement).range);
-        auto valueSpan = bound.parsedModule().spanFor(tree.node(shape.value).range);
-        auto operandSpan = bound.parsedModule().spanFor(tree.node(shape.unaryOperand).range);
+        auto nodeTypeIndex = facts.nodeTypes().indexOf(shape.value);
+        auto operandTypeIndex = facts.nodeTypes().indexOf(shape.unaryOperand);
+        auto callIndex = facts.calls().indexOf(shape.value);
+        auto bodySpan = compactRange(tree.node(shape.body).range);
+        auto returnSpan = compactRange(tree.node(shape.returnStatement).range);
+        auto valueSpan = compactRange(tree.node(shape.value).range);
+        auto operandSpan = compactRange(tree.node(shape.unaryOperand).range);
         if (nodeTypeIndex == zc::none || operandTypeIndex == zc::none || callIndex == zc::none ||
             bodySpan == zc::none || returnSpan == zc::none || valueSpan == zc::none ||
             operandSpan == zc::none) {
@@ -5091,7 +5124,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                ir::IrFailureKind::MissingRequiredFact, module,
                                                registries, ordinal + 2);
         }
-        const auto& signature = *signaturePtr;
+        const auto& signature = ZC_ASSERT_NONNULL(signaturePtr);
         checker::signature::MemberSignatureScope unaryMemberScopeValue;
         zc::Maybe<checker::signature::MemberSignatureScope> unaryMemberScope;
         if (isMethod) {
@@ -5142,7 +5175,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                   : identity::DefinitionKind::Function) ||
             !unaryModuleMembershipValid || (!isMethod && callable.receiver != zc::none) ||
             (isMethod && callable.receiver == zc::none) || callable.success != resultType ||
-            !sameSpan(signature.declarationSpan, definition.source)) {
+            !(signature.declarationSpan == definition.source)) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::InvalidFact, module, registries,
                                                ordinal + 2);
@@ -5183,14 +5216,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                  ir::IrFailureKind::InvalidFact, module, registries,
                                                  ordinal + 2);
           }
-          auto parameterSpan = bound.parsedModule().spanFor(tree.node(parameterNode).range);
+          auto parameterSpan = compactRange(tree.node(parameterNode).range);
           if (parameterSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
                                                  registries, ordinal + 2);
           }
           ZC_IF_SOME(span, parameterSpan) {
-            parameters.add(HirParameter{parameter.parameter.clone(), parameter.type, span.clone()});
+            parameters.add(HirParameter{parameter.parameter.clone(), parameter.type, span});
           }
         }
         zc::Maybe<HirParameter> unaryReceiver;
@@ -5213,8 +5246,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
             }
-            auto built = buildMethodReceiverParameter(definition, ZC_ASSERT_NONNULL(selfType),
-                                                      receiver, bound, registries, semanticTypes);
+            auto built =
+                buildMethodReceiverParameter(definition, ZC_ASSERT_NONNULL(selfType), receiver,
+                                             bound, sourceFiles, registries, semanticTypes);
             if (built == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::InvalidFact, module,
@@ -5347,12 +5381,12 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         HirLinkage linkageValue = HirLinkage::Internal;
         ZC_IF_SOME(value, functionVisibility) { visibilityValue = zc::mv(value); }
         ZC_IF_SOME(value, functionLinkage) { linkageValue = value; }
-        identity::SourceSpan bodySpanValue = definition.source.clone();
-        identity::SourceSpan returnSpanValue = definition.source.clone();
-        identity::SourceSpan valueSpanValue = definition.source.clone();
-        ZC_IF_SOME(value, bodySpan) { bodySpanValue = value.clone(); }
-        ZC_IF_SOME(value, returnSpan) { returnSpanValue = value.clone(); }
-        ZC_IF_SOME(value, valueSpan) { valueSpanValue = value.clone(); }
+        ir::CompactSpan bodySpanValue = compactSpan(definition.source);
+        ir::CompactSpan returnSpanValue = compactSpan(definition.source);
+        ir::CompactSpan valueSpanValue = compactSpan(definition.source);
+        ZC_IF_SOME(value, bodySpan) { bodySpanValue = value; }
+        ZC_IF_SOME(value, returnSpan) { returnSpanValue = value; }
+        ZC_IF_SOME(value, valueSpan) { valueSpanValue = value; }
         zc::Array<uint8_t> orderingKey = definition.key.encode();
         // Build the real operand: a parameter reference. A literal operand is
         // rejected because the MIR builder derives the shared operand type
@@ -5391,14 +5425,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           }
           auto reference = HirParameterReferenceExpression{HirNodeId(), entry.key().clone(),
                                                            operandType, HirValueCategory::Place,
-                                                           ZC_ASSERT_NONNULL(operandSpan).clone()};
-          realOperand = PendingConditionalArm{zc::none,
-                                              zc::mv(reference),
-                                              zc::none,
-                                              operandType,
-                                              ZC_ASSERT_NONNULL(operandSpan).clone(),
-                                              zc::none,
-                                              shape.unaryOperand};
+                                                           ZC_ASSERT_NONNULL(operandSpan)};
+          realOperand = PendingConditionalArm{
+              zc::none, zc::mv(reference), zc::none, operandType, ZC_ASSERT_NONNULL(operandSpan),
+              zc::none, shape.unaryOperand};
         }
         if (realOperand == zc::none) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
@@ -5407,38 +5437,36 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         }
         auto syntheticOperand =
             PendingConditionalArm{zc::mv(ZC_ASSERT_NONNULL(syntheticValue)), zc::none, zc::none,
-                                  operandType, ZC_ASSERT_NONNULL(valueSpan).clone()};
+                                  operandType, ZC_ASSERT_NONNULL(valueSpan)};
         auto comparisonReturn =
             syntheticOnLeft ? PendingEqualityCondition{zc::mv(syntheticOperand),
                                                        zc::mv(ZC_ASSERT_NONNULL(realOperand)),
                                                        operandType,
                                                        resultType,
                                                        binaryOperation,
-                                                       ZC_ASSERT_NONNULL(valueSpan).clone(),
+                                                       ZC_ASSERT_NONNULL(valueSpan),
                                                        true}
                             : PendingEqualityCondition{zc::mv(ZC_ASSERT_NONNULL(realOperand)),
                                                        zc::mv(syntheticOperand),
                                                        operandType,
                                                        resultType,
                                                        binaryOperation,
-                                                       ZC_ASSERT_NONNULL(valueSpan).clone(),
+                                                       ZC_ASSERT_NONNULL(valueSpan),
                                                        true};
         pendingFunctions.add(PendingFunctionDeclaration{
             definition.definition, definition.node, callable.success, zc::mv(parameters),
-            zc::mv(unaryReceiver), zc::mv(visibilityValue), linkageValue, definition.source.clone(),
-            bodySpanValue.clone(), returnSpanValue.clone(), valueSpanValue.clone(),
+            zc::mv(unaryReceiver), zc::mv(visibilityValue), linkageValue,
+            compactSpan(definition.source), bodySpanValue, returnSpanValue, valueSpanValue,
             zc::mv(orderingKey), shape.body, shape.returnStatement, shape.value, zc::none,
             ComparisonReturn{zc::mv(comparisonReturn)}});
         continue;
       }
-      auto nodeTypeIndex = factIndex(facts.nodeTypes(), shape.value);
-      auto bodySpan = bound.parsedModule().spanFor(tree.node(shape.body).range);
-      auto returnSpan = shape.isVoidBody
-                            ? zc::Maybe<identity::SourceSpan>(zc::none)
-                            : bound.parsedModule().spanFor(tree.node(shape.returnStatement).range);
-      auto valueSpan = shape.isVoidBody
-                           ? zc::Maybe<identity::SourceSpan>(zc::none)
-                           : bound.parsedModule().spanFor(tree.node(shape.value).range);
+      auto nodeTypeIndex = facts.nodeTypes().indexOf(shape.value);
+      auto bodySpan = compactRange(tree.node(shape.body).range);
+      auto returnSpan = shape.isVoidBody ? zc::Maybe<ir::CompactSpan>(zc::none)
+                                         : compactRange(tree.node(shape.returnStatement).range);
+      auto valueSpan = shape.isVoidBody ? zc::Maybe<ir::CompactSpan>(zc::none)
+                                        : compactRange(tree.node(shape.value).range);
       if ((!shape.isVoidBody &&
            (nodeTypeIndex == zc::none || returnSpan == zc::none || valueSpan == zc::none)) ||
           bodySpan == zc::none) {
@@ -5446,19 +5474,19 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                              ir::IrFailureKind::MissingRequiredFact, module,
                                              registries, ordinal + 2);
       }
-      zc::Maybe<identity::SourceSpan> unsafeBlockSpan;
+      zc::Maybe<ir::CompactSpan> unsafeBlockSpan;
       ZC_IF_SOME(unsafeNode, shape.unsafeBlock) {
-        auto unsafeSpan = bound.parsedModule().spanFor(tree.node(unsafeNode).range);
+        auto unsafeSpan = compactRange(tree.node(unsafeNode).range);
         if (unsafeSpan == zc::none) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::MissingRequiredFact, module,
                                                registries, ordinal + 2);
         }
-        ZC_IF_SOME(span, unsafeSpan) { unsafeBlockSpan = span.clone(); }
+        ZC_IF_SOME(span, unsafeSpan) { unsafeBlockSpan = span; }
       }
       size_t nodeTypeSlot = 0;
       ZC_IF_SOME(index, nodeTypeIndex) { nodeTypeSlot = index; }
-      const auto& signature = *signaturePtr;
+      const auto& signature = ZC_ASSERT_NONNULL(signaturePtr);
       // A void body consumes no return-value node-type fact and continues on
       // its own branch before any read of this entry; non-void paths index the
       // verified return-value fact below.
@@ -5567,7 +5595,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           signature.definitionKind !=
               (isMethod ? identity::DefinitionKind::Method : identity::DefinitionKind::Function) ||
           !moduleMembershipValid || !successTypeValid ||
-          !sameSpan(signature.declarationSpan, definition.source)) {
+          !(signature.declarationSpan == definition.source)) {
         return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                              ir::IrFailureKind::InvalidFact, module, registries,
                                              ordinal + 2);
@@ -5609,14 +5637,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                ir::IrFailureKind::InvalidFact, module, registries,
                                                ordinal + 2);
         }
-        auto parameterSpan = bound.parsedModule().spanFor(tree.node(parameterNode).range);
+        auto parameterSpan = compactRange(tree.node(parameterNode).range);
         if (parameterSpan == zc::none) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::MissingRequiredFact, module,
                                                registries, ordinal + 2);
         }
         ZC_IF_SOME(span, parameterSpan) {
-          parameters.add(HirParameter{parameter.parameter.clone(), parameter.type, span.clone()});
+          parameters.add(HirParameter{parameter.parameter.clone(), parameter.type, span});
         }
       }
       zc::Maybe<HirParameter> methodReceiver;
@@ -5636,8 +5664,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    registries, ordinal + 2);
             }
           }
-          auto built = buildMethodReceiverParameter(definition, ZC_ASSERT_NONNULL(methodSelfType),
-                                                    receiver, bound, registries, semanticTypes);
+          auto built =
+              buildMethodReceiverParameter(definition, ZC_ASSERT_NONNULL(methodSelfType), receiver,
+                                           bound, sourceFiles, registries, semanticTypes);
           if (built == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::InvalidFact, module, registries,
@@ -5666,15 +5695,15 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
       }
       HirVisibility visibilityValue = HirVisibility::external();
       HirLinkage linkageValue = HirLinkage::Internal;
-      identity::SourceSpan bodySpanValue = definition.source.clone();
-      identity::SourceSpan returnSpanValue = definition.source.clone();
-      identity::SourceSpan valueSpanValue = definition.source.clone();
+      ir::CompactSpan bodySpanValue = compactSpan(definition.source);
+      ir::CompactSpan returnSpanValue = compactSpan(definition.source);
+      ir::CompactSpan valueSpanValue = compactSpan(definition.source);
       zc::Array<uint8_t> orderingKey;
       ZC_IF_SOME(value, functionVisibility) { visibilityValue = zc::mv(value); }
       ZC_IF_SOME(value, functionLinkage) { linkageValue = value; }
-      ZC_IF_SOME(value, bodySpan) { bodySpanValue = value.clone(); }
-      ZC_IF_SOME(value, returnSpan) { returnSpanValue = value.clone(); }
-      ZC_IF_SOME(value, valueSpan) { valueSpanValue = value.clone(); }
+      ZC_IF_SOME(value, bodySpan) { bodySpanValue = value; }
+      ZC_IF_SOME(value, returnSpan) { returnSpanValue = value; }
+      ZC_IF_SOME(value, valueSpan) { valueSpanValue = value; }
       orderingKey = definition.key.encode();
       if (shape.isVoidBody) {
         // Void mutating-method shape: the sole statement is
@@ -5695,12 +5724,12 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         const ast::NodeId writeRhs = shape.receiverWriteValue;
         const ast::NodeId writeObject(
             tree.node(writeTarget).payload.words[ast::kMemberExpressionObjectWord]);
-        auto thisTypeIndex = factIndex(facts.nodeTypes(), writeObject);
-        auto memberIndex = factIndex(facts.members(), writeTarget);
-        auto placeIndex = factIndex(facts.places(), writeTarget);
-        auto writeValueTypeIndex = factIndex(facts.nodeTypes(), writeRhs);
-        auto writeStatementSpan = bound.parsedModule().spanFor(tree.node(writeStatement).range);
-        auto writeValueSpan = bound.parsedModule().spanFor(tree.node(writeRhs).range);
+        auto thisTypeIndex = facts.nodeTypes().indexOf(writeObject);
+        auto memberIndex = facts.members().indexOf(writeTarget);
+        auto placeIndex = facts.places().indexOf(writeTarget);
+        auto writeValueTypeIndex = facts.nodeTypes().indexOf(writeRhs);
+        auto writeStatementSpan = compactRange(tree.node(writeStatement).range);
+        auto writeValueSpan = compactRange(tree.node(writeRhs).range);
         if (thisTypeIndex == zc::none || memberIndex == zc::none || placeIndex == zc::none ||
             writeValueTypeIndex == zc::none || writeStatementSpan == zc::none ||
             writeValueSpan == zc::none) {
@@ -5787,7 +5816,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           }
           parameterFieldWriteParameter = HirParameterReferenceExpression{
               HirNodeId(), entry.key().clone(), voidMember.memberType, HirValueCategory::Place,
-              ZC_ASSERT_NONNULL(writeValueSpan).clone()};
+              ZC_ASSERT_NONNULL(writeValueSpan)};
         }
         zc::Maybe<HirParameterFieldWriteStatement> parameterFieldWrite =
             HirParameterFieldWriteStatement{HirNodeId(),
@@ -5796,14 +5825,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                             voidMember.member,
                                             voidMember.memberType,
                                             HirNodeId(),
-                                            ZC_ASSERT_NONNULL(writeStatementSpan).clone(),
-                                            ZC_ASSERT_NONNULL(writeValueSpan).clone()};
+                                            ZC_ASSERT_NONNULL(writeStatementSpan),
+                                            ZC_ASSERT_NONNULL(writeValueSpan)};
         pendingFunctions.add(PendingFunctionDeclaration{
             definition.definition, definition.node, callable.success, zc::mv(parameters),
             zc::mv(methodReceiver), zc::mv(visibilityValue), linkageValue,
-            definition.source.clone(), bodySpanValue.clone(), returnSpanValue.clone(),
-            valueSpanValue.clone(), zc::mv(orderingKey), shape.body, shape.returnStatement,
-            shape.value, zc::mv(unsafeBlockSpan),
+            compactSpan(definition.source), bodySpanValue, returnSpanValue, valueSpanValue,
+            zc::mv(orderingKey), shape.body, shape.returnStatement, shape.value,
+            zc::mv(unsafeBlockSpan),
             VoidMutatingMethod{zc::mv(ZC_ASSERT_NONNULL(parameterFieldWrite)),
                                zc::mv(ZC_ASSERT_NONNULL(parameterFieldWriteParameter))}});
         continue;
@@ -5812,7 +5841,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
       zc::Maybe<HirDirectCallExpression> call;
       zc::Maybe<HirReceiverCallExpression> receiverCall;
       zc::Maybe<identity::CallableParameterKey> receiverCallParameterKey;
-      zc::Maybe<identity::SourceSpan> receiverCallParameterSpan;
+      zc::Maybe<ir::CompactSpan> receiverCallParameterSpan;
       zc::Maybe<HirLocalBinding> local;
       zc::Maybe<HirNominalAggregateExpression> aggregate;
       zc::Maybe<HirDirectCallExpression> initializerCall;
@@ -5838,7 +5867,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
       zc::Maybe<HirParameterReborrowExpression> parameterReborrow;
       zc::Maybe<HirParameterReferenceExpression> rawDereferenceSource;
       zc::Maybe<HirRawPointerWriteStatement> rawDereferenceWrite;
-      zc::Maybe<identity::SourceSpan> writeUnsafeBlockSpan;
+      zc::Maybe<ir::CompactSpan> writeUnsafeBlockSpan;
       zc::Maybe<checker::checked::CanonicalConstValue> rawDereferenceWriteLiteral;
       zc::Maybe<HirLocalBorrowExpression> localBorrow;
       zc::Maybe<PendingDynFieldAccessReturn> dynFieldAccessReturn;
@@ -5901,7 +5930,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             sequentialShape = zc::mv(filtered);
           }
         }
-        const auto returnTypeIndex = factIndex(facts.nodeTypes(), sequentialShape.returnValue);
+        const auto returnTypeIndex = facts.nodeTypes().indexOf(sequentialShape.returnValue);
         if (returnTypeIndex == zc::none) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::MissingRequiredFact, module,
@@ -5935,9 +5964,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           const auto& binding = sequentialShape.bindings[bindingIndex];
           auto ownerBinding =
               ownerLocalBindingForPattern(bound.definitions(), binding.pattern, tree);
-          auto patternSpan = bound.parsedModule().spanFor(tree.node(binding.pattern).range);
-          auto initializerSpan = bound.parsedModule().spanFor(tree.node(binding.initializer).range);
-          auto initializerTypeIndex = factIndex(facts.nodeTypes(), binding.initializer);
+          auto patternSpan = compactRange(tree.node(binding.pattern).range);
+          auto initializerSpan = compactRange(tree.node(binding.initializer).range);
+          auto initializerTypeIndex = facts.nodeTypes().indexOf(binding.initializer);
           if (ownerBinding == zc::none || patternSpan == zc::none || initializerSpan == zc::none ||
               initializerTypeIndex == zc::none ||
               !ownerLocalMatches(bound.definitions(), ZC_ASSERT_NONNULL(ownerBinding),
@@ -5980,15 +6009,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           // ordinary source the pipeline does not lower yet.
           zc::Maybe<HirDirectCallExpression> bindingCall;
           if (binding.initializerKind == SequentialInitializerKind::DirectCall) {
-            auto callIndex = factIndex(facts.calls(), binding.initializer);
-            auto callKey = checkedNodeKey(tree, bound.parsedModule(), binding.initializer);
+            auto callIndex = facts.calls().indexOf(binding.initializer);
+            auto callKey = checkedNodeKey(tree, binding.initializer);
             if (callIndex == zc::none || callKey == zc::none) {
               return rejectHirCapability<HirModuleCandidate>(
                   definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
                   definition.source.clone());
             }
-            auto dispatchIndex = dispatchFactIndex(checkedModule.dispatchFacts().facts(),
-                                                   ZC_ASSERT_NONNULL(callKey));
+            auto dispatchIndex = findDispatchFact(ZC_ASSERT_NONNULL(callKey));
             const ast::NodeId callCalleeNode(
                 tree.node(binding.initializer).payload.words[ast::kCallExpressionCalleeWord]);
             auto callCallee = tree.contains(callCalleeNode)
@@ -6006,7 +6034,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             const auto& checkedCall = facts.calls().entries()[callSlot].value;
             const auto& invocation = checkedCall.invocation;
             const auto& selected = invocation.selected.variant();
-            const auto& dispatch = checkedModule.dispatchFacts().facts()[dispatchSlot];
+            const auto& dispatch = dispatchRows[dispatchSlot];
             const auto& dispatchTarget = dispatch.fact.target.variant();
             const auto& dispatchTransform = dispatch.fact.resultTransform.variant();
             bool dispatchOwnerMatches = false;
@@ -6021,7 +6049,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 invocation.receiverAdjustment != zc::none || invocation.arguments.size() != 0 ||
                 invocation.substitutions != zc::none || invocation.witnesses != zc::none ||
                 invocation.raises != zc::none ||
-                !sameSpan(checkedCall.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan)) ||
+                !spanMatches(checkedCall.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan)) ||
                 !dispatchOwnerMatches || !dispatchTarget.is<checker::dispatch::DirectTarget>() ||
                 dispatchTarget.get<checker::dispatch::DirectTarget>().callee !=
                     ZC_ASSERT_NONNULL(callCallee) ||
@@ -6031,7 +6059,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 dispatch.fact.resultType != bindingType ||
                 dispatch.fact.substitutions != zc::none || dispatch.fact.witnesses != zc::none ||
                 dispatch.fact.raises != zc::none ||
-                !sameSpan(dispatch.fact.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan))) {
+                !spanMatches(dispatch.fact.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan))) {
               return rejectHirCapability<HirModuleCandidate>(
                   definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
                   definition.source.clone());
@@ -6044,7 +6072,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                   zc::mv(noArguments),
                                                   zc::none,
                                                   zc::none,
-                                                  ZC_ASSERT_NONNULL(initializerSpan).clone()};
+                                                  ZC_ASSERT_NONNULL(initializerSpan)};
             // The body-level admission for this definition is decided after every
             // pool is materialized; record the definition so the gate runs the
             // shared whole-body predicate on it.
@@ -6072,11 +6100,11 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           zc::Maybe<checker::checked::CanonicalConstValue> bindingTernaryConditionLiteral;
           zc::Maybe<checker::checked::CanonicalConstValue> bindingTernaryThenLiteral;
           zc::Maybe<checker::checked::CanonicalConstValue> bindingTernaryElseLiteral;
-          zc::Maybe<identity::SourceSpan> bindingTernaryConditionSpan;
-          zc::Maybe<identity::SourceSpan> bindingTernaryThenSpan;
-          zc::Maybe<identity::SourceSpan> bindingTernaryElseSpan;
+          zc::Maybe<ir::CompactSpan> bindingTernaryConditionSpan;
+          zc::Maybe<ir::CompactSpan> bindingTernaryThenSpan;
+          zc::Maybe<ir::CompactSpan> bindingTernaryElseSpan;
           if (binding.initializerKind == SequentialInitializerKind::Literal) {
-            auto literalIndex = factIndex(facts.literals(), binding.initializer);
+            auto literalIndex = facts.literals().indexOf(binding.initializer);
             if (literalIndex == zc::none) {
               rejected = true;
               break;
@@ -6085,7 +6113,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             ZC_IF_SOME(index, literalIndex) { literalSlot = index; }
             const auto& literalFact = facts.literals().entries()[literalSlot].value;
             if (literalFact.type != bindingType ||
-                !sameSpan(literalFact.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan))) {
+                !spanMatches(literalFact.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan))) {
               rejected = true;
               break;
             }
@@ -6102,7 +6130,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             // string-concat fold `"a" + "b"` lowers to the concatenated
             // string constant. The body-checker emits a literal fact with
             // the folded value.
-            auto literalIndex = factIndex(facts.literals(), binding.initializer);
+            auto literalIndex = facts.literals().indexOf(binding.initializer);
             if (literalIndex == zc::none) {
               rejected = true;
               break;
@@ -6111,7 +6139,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             ZC_IF_SOME(index, literalIndex) { literalSlot = index; }
             const auto& literalFact = facts.literals().entries()[literalSlot].value;
             if (literalFact.type != bindingType ||
-                !sameSpan(literalFact.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan))) {
+                !spanMatches(literalFact.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan))) {
               rejected = true;
               break;
             }
@@ -6122,7 +6150,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             // of a parameter or earlier binding; it is admitted only for an
             // identity conversion (source and target the same integer type),
             // since the LIR slice has no widening/narrowing operation.
-            auto castIndex = factIndex(facts.casts(), binding.initializer);
+            auto castIndex = facts.casts().indexOf(binding.initializer);
             if (castIndex == zc::none) {
               rejected = true;
               break;
@@ -6175,7 +6203,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 bindingParameter = zc::mv(resolvedKey);
               }
             } else {
-              auto literalIndex = factIndex(facts.literals(), binding.castInnerNode);
+              auto literalIndex = facts.literals().indexOf(binding.castInnerNode);
               if (literalIndex == zc::none) {
                 rejected = true;
                 break;
@@ -6190,7 +6218,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               bindingLiteral = literalFact.literal.clone();
             }
           } else if (binding.initializerKind == SequentialInitializerKind::Aggregate) {
-            auto aggregateIndex = factIndex(facts.aggregates(), binding.initializer);
+            auto aggregateIndex = facts.aggregates().indexOf(binding.initializer);
             if (aggregateIndex == zc::none) {
               rejected = true;
               break;
@@ -6200,7 +6228,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             const auto& sourceAggregate = facts.aggregates().entries()[aggregateSlot].value;
             if (sourceAggregate.node != binding.initializer ||
                 sourceAggregate.resultType != bindingType ||
-                !sameSpan(sourceAggregate.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan))) {
+                !spanMatches(sourceAggregate.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan))) {
               rejected = true;
               break;
             }
@@ -6224,9 +6252,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 rejected = true;
                 break;
               }
-              auto elementLiteral = factIndex(facts.literals(), sourceElement.sourceNode);
-              auto elementSpan =
-                  bound.parsedModule().spanFor(tree.node(sourceElement.sourceNode).range);
+              auto elementLiteral = facts.literals().indexOf(sourceElement.sourceNode);
+              auto elementSpan = compactRange(tree.node(sourceElement.sourceNode).range);
               if (elementLiteral == zc::none || elementSpan == zc::none) {
                 rejected = true;
                 break;
@@ -6235,14 +6262,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               ZC_IF_SOME(index, elementLiteral) { elementSlot = index; }
               const auto& literalFact = facts.literals().entries()[elementSlot].value;
               if (literalFact.type != sourceElement.destinationType ||
-                  !sameSpan(literalFact.sourceSpan, ZC_ASSERT_NONNULL(elementSpan))) {
+                  !spanMatches(literalFact.sourceSpan, ZC_ASSERT_NONNULL(elementSpan))) {
                 rejected = true;
                 break;
               }
               ZC_IF_SOME(field, sourceElement.field) {
                 elements.add(HirNominalAggregateElement{field, sourceElement.destinationType,
                                                         literalFact.literal.clone(),
-                                                        ZC_ASSERT_NONNULL(elementSpan).clone()});
+                                                        ZC_ASSERT_NONNULL(elementSpan)});
               }
             }
             if (rejected) break;
@@ -6252,7 +6279,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 bindingType,
                 zc::mv(elements),
                 HirValueCategory::Value,
-                ZC_ASSERT_NONNULL(initializerSpan).clone()};
+                ZC_ASSERT_NONNULL(initializerSpan)};
           } else if (binding.initializerKind == SequentialInitializerKind::LocalReference) {
             // A reference to an earlier local must resolve to that owner binding.
             auto referenceBinding = resolvedOwnerLocal(bound.bindings(), binding.initializer);
@@ -6269,7 +6296,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               rejected = true;
               break;
             }
-            auto callIndex = factIndex(facts.calls(), binding.initializer);
+            auto callIndex = facts.calls().indexOf(binding.initializer);
             if (callIndex == zc::none) {
               rejected = true;
               break;
@@ -6315,7 +6342,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             // an earlier local. The operand's source span is the identifier's
             // span, not the enclosing unary expression's span.
             const auto& classified = ZC_ASSERT_NONNULL(binding.unaryOperand);
-            auto operandSpan = bound.parsedModule().spanFor(tree.node(classified.node).range);
+            auto operandSpan = compactRange(tree.node(classified.node).range);
             if (operandSpan == zc::none) {
               rejected = true;
               break;
@@ -6340,7 +6367,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               resolvedReal =
                   PendingSequentialBinaryOperand{SequentialBinaryOperandKind::LocalReference,
                                                  unaryOperandType,
-                                                 ZC_ASSERT_NONNULL(operandSpan).clone(),
+                                                 ZC_ASSERT_NONNULL(operandSpan),
                                                  zc::mv(noLiteral),
                                                  zc::mv(noParameter),
                                                  classified.referencedLocal,
@@ -6372,7 +6399,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               resolvedReal =
                   PendingSequentialBinaryOperand{SequentialBinaryOperandKind::ParameterReference,
                                                  unaryOperandType,
-                                                 ZC_ASSERT_NONNULL(operandSpan).clone(),
+                                                 ZC_ASSERT_NONNULL(operandSpan),
                                                  zc::mv(noLiteral),
                                                  zc::mv(resolvedKey),
                                                  0,
@@ -6394,7 +6421,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             auto syntheticOperand =
                 PendingSequentialBinaryOperand{SequentialBinaryOperandKind::Literal,
                                                unaryOperandType,
-                                               ZC_ASSERT_NONNULL(initializerSpan).clone(),
+                                               ZC_ASSERT_NONNULL(initializerSpan),
                                                zc::mv(syntheticValue),
                                                zc::mv(noParameter2),
                                                0,
@@ -6420,7 +6447,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               rejected = true;
               break;
             }
-            auto callIndex = factIndex(facts.calls(), binding.initializer);
+            auto callIndex = facts.calls().indexOf(binding.initializer);
             if (callIndex == zc::none) {
               rejected = true;
               break;
@@ -6471,7 +6498,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               rejected = true;
               break;
             }
-            auto operandSpan = bound.parsedModule().spanFor(tree.node(classified.node).range);
+            auto operandSpan = compactRange(tree.node(classified.node).range);
             if (operandSpan == zc::none) {
               rejected = true;
               break;
@@ -6484,7 +6511,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             auto resolvedReal =
                 PendingSequentialBinaryOperand{SequentialBinaryOperandKind::LocalReference,
                                                unaryOperandType,
-                                               ZC_ASSERT_NONNULL(operandSpan).clone(),
+                                               ZC_ASSERT_NONNULL(operandSpan),
                                                zc::mv(noLiteral),
                                                zc::mv(noParameter),
                                                classified.referencedLocal,
@@ -6506,7 +6533,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             auto syntheticOperand =
                 PendingSequentialBinaryOperand{SequentialBinaryOperandKind::Literal,
                                                unaryOperandType,
-                                               ZC_ASSERT_NONNULL(initializerSpan).clone(),
+                                               ZC_ASSERT_NONNULL(initializerSpan),
                                                zc::mv(syntheticLiteral),
                                                zc::mv(noParameter2),
                                                0,
@@ -6530,7 +6557,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               rejected = true;
               break;
             }
-            auto callIndex = factIndex(facts.calls(), binding.initializer);
+            auto callIndex = facts.calls().indexOf(binding.initializer);
             if (callIndex == zc::none) {
               rejected = true;
               break;
@@ -6581,7 +6608,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               rejected = true;
               break;
             }
-            auto operandSpan = bound.parsedModule().spanFor(tree.node(classified.node).range);
+            auto operandSpan = compactRange(tree.node(classified.node).range);
             if (operandSpan == zc::none) {
               rejected = true;
               break;
@@ -6594,7 +6621,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             auto resolvedReal =
                 PendingSequentialBinaryOperand{SequentialBinaryOperandKind::LocalReference,
                                                unaryOperandType,
-                                               ZC_ASSERT_NONNULL(operandSpan).clone(),
+                                               ZC_ASSERT_NONNULL(operandSpan),
                                                zc::mv(noLiteral),
                                                zc::mv(noParameter),
                                                classified.referencedLocal,
@@ -6616,7 +6643,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             auto syntheticOperand =
                 PendingSequentialBinaryOperand{SequentialBinaryOperandKind::Literal,
                                                unaryOperandType,
-                                               ZC_ASSERT_NONNULL(initializerSpan).clone(),
+                                               ZC_ASSERT_NONNULL(initializerSpan),
                                                zc::mv(syntheticLiteral),
                                                zc::mv(noParameter2),
                                                0,
@@ -6632,7 +6659,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           } else if (binding.initializerKind == SequentialInitializerKind::PrimitiveBinary) {
             // A primitive binary initializer: validate its checked call fact and
             // resolve each operand to a literal, a parameter, or an earlier local.
-            auto callIndex = factIndex(facts.calls(), binding.initializer);
+            auto callIndex = facts.calls().indexOf(binding.initializer);
             if (callIndex == zc::none || binding.leftOperand == zc::none ||
                 binding.rightOperand == zc::none) {
               rejected = true;
@@ -6681,10 +6708,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             auto resolveLeaf = [&](const SequentialBinaryLeafOperand& leaf,
                                    identity::SemanticTypeId leafType)
                 -> zc::Maybe<PendingSequentialBinaryLeafOperand> {
-              auto leafSpan = bound.parsedModule().spanFor(tree.node(leaf.node).range);
+              auto leafSpan = compactRange(tree.node(leaf.node).range);
               if (leafSpan == zc::none) return zc::none;
               if (leaf.kind == SequentialBinaryOperandKind::Literal) {
-                auto leafLiteral = factIndex(facts.literals(), leaf.node);
+                auto leafLiteral = facts.literals().indexOf(leaf.node);
                 if (leafLiteral == zc::none) return zc::none;
                 size_t leafLiteralSlot = 0;
                 ZC_IF_SOME(index, leafLiteral) { leafLiteralSlot = index; }
@@ -6695,7 +6722,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 zc::Maybe<identity::CallableParameterKey> noParameter;
                 return PendingSequentialBinaryLeafOperand{SequentialBinaryOperandKind::Literal,
                                                           leafType,
-                                                          ZC_ASSERT_NONNULL(leafSpan).clone(),
+                                                          ZC_ASSERT_NONNULL(leafSpan),
                                                           zc::mv(literalValue),
                                                           zc::mv(noParameter),
                                                           0,
@@ -6713,7 +6740,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 return PendingSequentialBinaryLeafOperand{
                     SequentialBinaryOperandKind::LocalReference,
                     leafType,
-                    ZC_ASSERT_NONNULL(leafSpan).clone(),
+                    ZC_ASSERT_NONNULL(leafSpan),
                     zc::mv(noLiteral),
                     zc::mv(noParameter),
                     leaf.referencedLocal,
@@ -6737,7 +6764,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               return PendingSequentialBinaryLeafOperand{
                   SequentialBinaryOperandKind::ParameterReference,
                   leafType,
-                  ZC_ASSERT_NONNULL(leafSpan).clone(),
+                  ZC_ASSERT_NONNULL(leafSpan),
                   zc::mv(noLiteral),
                   zc::mv(resolvedKey),
                   0,
@@ -6745,7 +6772,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             };
             auto resolveOperand = [&](const SequentialBinaryOperand& operand)
                 -> zc::Maybe<PendingSequentialBinaryOperand> {
-              auto operandSpan = bound.parsedModule().spanFor(tree.node(operand.node).range);
+              auto operandSpan = compactRange(tree.node(operand.node).range);
               if (operandSpan == zc::none) return zc::none;
               zc::Maybe<checker::PrimitiveOperation> noNestedOperation;
               zc::Maybe<PendingSequentialBinaryLeafOperand> noNestedLeft;
@@ -6754,7 +6781,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 // A nested one-level binary carries its own checked call fact keyed
                 // on the operand node; validate it as a same-typed arithmetic (or
                 // comparison agreeing on type) binary of two same-typed leaves.
-                auto nestedCallIndex = factIndex(facts.calls(), operand.node);
+                auto nestedCallIndex = facts.calls().indexOf(operand.node);
                 if (nestedCallIndex == zc::none || operand.nestedLeft == zc::none ||
                     operand.nestedRight == zc::none || operand.nestedOperation == zc::none) {
                   return zc::none;
@@ -6811,7 +6838,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 zc::Maybe<checker::PrimitiveOperation> nestedOperation = nestedOp;
                 return PendingSequentialBinaryOperand{SequentialBinaryOperandKind::NestedBinary,
                                                       binaryOperandType,
-                                                      ZC_ASSERT_NONNULL(operandSpan).clone(),
+                                                      ZC_ASSERT_NONNULL(operandSpan),
                                                       zc::mv(noLiteral),
                                                       zc::mv(noParameter),
                                                       0,
@@ -6821,7 +6848,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                       operand.node};
               }
               if (operand.kind == SequentialBinaryOperandKind::Literal) {
-                auto operandLiteral = factIndex(facts.literals(), operand.node);
+                auto operandLiteral = facts.literals().indexOf(operand.node);
                 if (operandLiteral == zc::none) return zc::none;
                 size_t operandLiteralSlot = 0;
                 ZC_IF_SOME(index, operandLiteral) { operandLiteralSlot = index; }
@@ -6832,7 +6859,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 zc::Maybe<identity::CallableParameterKey> noParameter;
                 return PendingSequentialBinaryOperand{SequentialBinaryOperandKind::Literal,
                                                       binaryOperandType,
-                                                      ZC_ASSERT_NONNULL(operandSpan).clone(),
+                                                      ZC_ASSERT_NONNULL(operandSpan),
                                                       zc::mv(literalValue),
                                                       zc::mv(noParameter),
                                                       0,
@@ -6852,7 +6879,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 zc::Maybe<identity::CallableParameterKey> noParameter;
                 return PendingSequentialBinaryOperand{SequentialBinaryOperandKind::LocalReference,
                                                       binaryOperandType,
-                                                      ZC_ASSERT_NONNULL(operandSpan).clone(),
+                                                      ZC_ASSERT_NONNULL(operandSpan),
                                                       zc::mv(noLiteral),
                                                       zc::mv(noParameter),
                                                       operand.referencedLocal,
@@ -6878,7 +6905,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               zc::Maybe<checker::checked::CanonicalConstValue> noLiteral;
               return PendingSequentialBinaryOperand{SequentialBinaryOperandKind::ParameterReference,
                                                     binaryOperandType,
-                                                    ZC_ASSERT_NONNULL(operandSpan).clone(),
+                                                    ZC_ASSERT_NONNULL(operandSpan),
                                                     zc::mv(noLiteral),
                                                     zc::mv(resolvedKey),
                                                     0,
@@ -6906,9 +6933,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             // A ternary conditional expression `cond ? then : else`. The
             // condition is a bool IdentExpr naming a parameter or an earlier
             // local; both branches are scalar literals of the same type.
-            auto condSpan = bound.parsedModule().spanFor(tree.node(binding.ternaryCondNode).range);
-            auto thenSpan = bound.parsedModule().spanFor(tree.node(binding.ternaryThenNode).range);
-            auto elseSpan = bound.parsedModule().spanFor(tree.node(binding.ternaryElseNode).range);
+            auto condSpan = compactRange(tree.node(binding.ternaryCondNode).range);
+            auto thenSpan = compactRange(tree.node(binding.ternaryThenNode).range);
+            auto elseSpan = compactRange(tree.node(binding.ternaryElseNode).range);
             if (condSpan == zc::none || thenSpan == zc::none || elseSpan == zc::none) {
               rejected = true;
               break;
@@ -6917,7 +6944,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             // earlier local.
             if (binding.ternaryConditionIsLiteral) {
               bindingTernaryConditionIsLiteral = true;
-              auto condLiteralIndex = factIndex(facts.literals(), binding.ternaryCondNode);
+              auto condLiteralIndex = facts.literals().indexOf(binding.ternaryCondNode);
               if (condLiteralIndex == zc::none) {
                 rejected = true;
                 break;
@@ -6958,7 +6985,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               bindingTernaryConditionParameter = zc::mv(resolvedKey);
             }
             // The condition type is bool.
-            auto condTypeIndex = factIndex(facts.nodeTypes(), binding.ternaryCondNode);
+            auto condTypeIndex = facts.nodeTypes().indexOf(binding.ternaryCondNode);
             if (condTypeIndex == zc::none) {
               rejected = true;
               break;
@@ -6968,7 +6995,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             bindingTernaryConditionType = facts.nodeTypes().entries()[condTypeSlot].value;
             // Both branches are scalar literals; fetch their literal facts.
             for (const auto* branchNode : {&binding.ternaryThenNode, &binding.ternaryElseNode}) {
-              auto literalIndex = factIndex(facts.literals(), *branchNode);
+              auto literalIndex = facts.literals().indexOf(*branchNode);
               if (literalIndex == zc::none) {
                 rejected = true;
                 break;
@@ -6987,9 +7014,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               }
             }
             if (rejected) break;
-            bindingTernaryConditionSpan = ZC_ASSERT_NONNULL(condSpan).clone();
-            bindingTernaryThenSpan = ZC_ASSERT_NONNULL(thenSpan).clone();
-            bindingTernaryElseSpan = ZC_ASSERT_NONNULL(elseSpan).clone();
+            bindingTernaryConditionSpan = ZC_ASSERT_NONNULL(condSpan);
+            bindingTernaryThenSpan = ZC_ASSERT_NONNULL(thenSpan);
+            bindingTernaryElseSpan = ZC_ASSERT_NONNULL(elseSpan);
           } else if (binding.initializerKind == SequentialInitializerKind::DirectCall) {
             // The payload was resolved with the call fact above; the initializer
             // is a HirDirectCallExpression and carries no further operand.
@@ -7023,8 +7050,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           }
           pendingBindings.add(PendingSequentialBinding{
               bindingType,
-              ZC_ASSERT_NONNULL(patternSpan).clone(),
-              ZC_ASSERT_NONNULL(initializerSpan).clone(),
+              ZC_ASSERT_NONNULL(patternSpan),
+              ZC_ASSERT_NONNULL(initializerSpan),
               binding.initializerKind,
               zc::mv(bindingLiteral),
               zc::mv(bindingAggregate),
@@ -7086,8 +7113,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           // one checked scalar call over two leaf operands, each a literal or
           // one of the leading bindings.
           const ast::NodeId binaryNode = sequentialShape.returnValue;
-          auto binaryCallIndex = factIndex(facts.calls(), binaryNode);
-          auto binaryTypeIndex = factIndex(facts.nodeTypes(), binaryNode);
+          auto binaryCallIndex = facts.calls().indexOf(binaryNode);
+          auto binaryTypeIndex = facts.nodeTypes().indexOf(binaryNode);
           if (binaryCallIndex == zc::none || binaryTypeIndex == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -7129,7 +7156,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           // two positions share one leaf contract.
           auto resolveTrailingLeaf =
               [&](ast::NodeId operandNode) -> zc::Maybe<PendingSequentialBinaryOperand> {
-            auto operandSpan = bound.parsedModule().spanFor(tree.node(operandNode).range);
+            auto operandSpan = compactRange(tree.node(operandNode).range);
             if (operandSpan == zc::none) { return zc::none; }
             zc::Maybe<zc::Maybe<identity::CallableParameterKey>> noParameter;
             if (tree.node(operandNode).kind == ast::SyntaxKind::BinaryExpr) {
@@ -7137,7 +7164,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               // on the operand node; it must be a same-typed arithmetic (or a
               // comparison agreeing with the parent operand slot) over two
               // literal/binding leaves.
-              auto nestedCallIndex = factIndex(facts.calls(), operandNode);
+              auto nestedCallIndex = facts.calls().indexOf(operandNode);
               if (nestedCallIndex == zc::none) { return zc::none; }
               size_t nestedCallSlot = 0;
               ZC_IF_SOME(index, nestedCallIndex) { nestedCallSlot = index; }
@@ -7175,10 +7202,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               // further binary nesting stays unclaimed.
               auto resolveNestedLeaf =
                   [&](ast::NodeId leafNode) -> zc::Maybe<PendingSequentialBinaryLeafOperand> {
-                auto leafSpan = bound.parsedModule().spanFor(tree.node(leafNode).range);
+                auto leafSpan = compactRange(tree.node(leafNode).range);
                 if (leafSpan == zc::none) { return zc::none; }
                 if (isScalarLiteral(tree.node(leafNode).kind)) {
-                  auto leafLiteral = factIndex(facts.literals(), leafNode);
+                  auto leafLiteral = facts.literals().indexOf(leafNode);
                   if (leafLiteral == zc::none) { return zc::none; }
                   size_t leafLiteralSlot = 0;
                   ZC_IF_SOME(index, leafLiteral) { leafLiteralSlot = index; }
@@ -7189,7 +7216,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                       literalFact.literal.clone();
                   return PendingSequentialBinaryLeafOperand{SequentialBinaryOperandKind::Literal,
                                                             nestedOperandType,
-                                                            ZC_ASSERT_NONNULL(leafSpan).clone(),
+                                                            ZC_ASSERT_NONNULL(leafSpan),
                                                             zc::mv(leafLiteralValue),
                                                             zc::mv(noLeafParameter),
                                                             0,
@@ -7206,7 +7233,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                   return PendingSequentialBinaryLeafOperand{
                       SequentialBinaryOperandKind::LocalReference,
                       nestedOperandType,
-                      ZC_ASSERT_NONNULL(leafSpan).clone(),
+                      ZC_ASSERT_NONNULL(leafSpan),
                       zc::mv(noLeafLiteral),
                       zc::mv(noLeafParameter),
                       index,
@@ -7222,7 +7249,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               zc::Maybe<identity::CallableParameterKey> noNestedParameter;
               return PendingSequentialBinaryOperand{SequentialBinaryOperandKind::NestedBinary,
                                                     binaryOperandType,
-                                                    ZC_ASSERT_NONNULL(operandSpan).clone(),
+                                                    ZC_ASSERT_NONNULL(operandSpan),
                                                     zc::mv(noNestedLiteral),
                                                     zc::mv(noNestedParameter),
                                                     0,
@@ -7232,7 +7259,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                     operandNode};
             }
             if (isScalarLiteral(tree.node(operandNode).kind)) {
-              auto literalIndex = factIndex(facts.literals(), operandNode);
+              auto literalIndex = facts.literals().indexOf(operandNode);
               if (literalIndex == zc::none) { return zc::none; }
               size_t literalSlot = 0;
               ZC_IF_SOME(index, literalIndex) { literalSlot = index; }
@@ -7243,7 +7270,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               zc::Maybe<PendingSequentialBinaryLeafOperand> noNestedRight;
               return PendingSequentialBinaryOperand{SequentialBinaryOperandKind::Literal,
                                                     binaryOperandType,
-                                                    ZC_ASSERT_NONNULL(operandSpan).clone(),
+                                                    ZC_ASSERT_NONNULL(operandSpan),
                                                     literalFact.literal.clone(),
                                                     zc::Maybe<identity::CallableParameterKey>(),
                                                     0,
@@ -7270,7 +7297,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               return PendingSequentialBinaryOperand{
                   SequentialBinaryOperandKind::LocalReference,
                   binaryOperandType,
-                  ZC_ASSERT_NONNULL(operandSpan).clone(),
+                  ZC_ASSERT_NONNULL(operandSpan),
                   zc::Maybe<checker::checked::CanonicalConstValue>(),
                   zc::Maybe<identity::CallableParameterKey>(),
                   referencedLocal,
@@ -7305,7 +7332,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               return PendingSequentialBinaryOperand{
                   SequentialBinaryOperandKind::ParameterReference,
                   binaryOperandType,
-                  ZC_ASSERT_NONNULL(operandSpan).clone(),
+                  ZC_ASSERT_NONNULL(operandSpan),
                   zc::Maybe<checker::checked::CanonicalConstValue>(),
                   zc::mv(trailingParameter),
                   0,
@@ -7326,7 +7353,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
                 definition.source.clone());
           }
-          auto trailingSpan = bound.parsedModule().spanFor(tree.node(binaryNode).range);
+          auto trailingSpan = compactRange(tree.node(binaryNode).range);
           if (trailingSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -7334,8 +7361,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           }
           returnBinary =
               PendingSequentialBinding{sequentialType,
-                                       ZC_ASSERT_NONNULL(trailingSpan).clone(),
-                                       ZC_ASSERT_NONNULL(trailingSpan).clone(),
+                                       ZC_ASSERT_NONNULL(trailingSpan),
+                                       ZC_ASSERT_NONNULL(trailingSpan),
                                        SequentialInitializerKind::PrimitiveBinary,
                                        zc::Maybe<checker::checked::CanonicalConstValue>(),
                                        zc::Maybe<HirNominalAggregateExpression>(),
@@ -7355,9 +7382,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                        zc::Maybe<checker::checked::CanonicalConstValue>(),
                                        zc::Maybe<checker::checked::CanonicalConstValue>(),
                                        zc::Maybe<checker::checked::CanonicalConstValue>(),
-                                       zc::Maybe<identity::SourceSpan>(),
-                                       zc::Maybe<identity::SourceSpan>(),
-                                       zc::Maybe<identity::SourceSpan>(),
+                                       zc::Maybe<ir::CompactSpan>(),
+                                       zc::Maybe<ir::CompactSpan>(),
+                                       zc::Maybe<ir::CompactSpan>(),
                                        /*isMatchExpr=*/false,
                                        /*matchHasDefaultArm=*/false,
                                        /*declaratorNode=*/ast::NodeId(),
@@ -7366,7 +7393,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           // A scalar-literal return independent of the leading bindings
           // (`let b = 7; return 2;`). The literal fact carries the returned
           // constant; the bindings lower but never feed the return.
-          auto literalIndex = factIndex(facts.literals(), sequentialShape.returnValue);
+          auto literalIndex = facts.literals().indexOf(sequentialShape.returnValue);
           if (literalIndex == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -7406,8 +7433,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                  ordinal + 2);
           }
         }
-        auto returnValueSpan =
-            bound.parsedModule().spanFor(tree.node(sequentialShape.returnValue).range);
+        auto returnValueSpan = compactRange(tree.node(sequentialShape.returnValue).range);
         if (returnValueSpan == zc::none) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::MissingRequiredFact, module,
@@ -7420,7 +7446,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           pendingWrite.targetBinding = write.targetBinding;
           pendingWrite.valueKind = write.valueKind;
           if (write.valueKind == SequentialInitializerKind::Literal) {
-            auto literalIndex = factIndex(facts.literals(), write.value);
+            auto literalIndex = facts.literals().indexOf(write.value);
             if (literalIndex == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
@@ -7470,15 +7496,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                 sequentialType,
                                                 zc::mv(returnParameter),
                                                 returnLocal,
-                                                ZC_ASSERT_NONNULL(returnValueSpan).clone(),
+                                                ZC_ASSERT_NONNULL(returnValueSpan),
                                                 zc::mv(returnLiteral),
                                                 zc::mv(deadBindings)};
         pendingFunctions.add(PendingFunctionDeclaration{
             definition.definition, definition.node, callable.success, zc::mv(parameters), zc::none,
-            zc::mv(visibilityValue), linkageValue, definition.source.clone(), bodySpanValue.clone(),
-            returnSpanValue.clone(), valueSpanValue.clone(), zc::mv(orderingKey), shape.body,
-            shape.returnStatement, shape.value, zc::mv(unsafeBlockSpan),
-            SequentialLocalReturn{zc::mv(sequential)}});
+            zc::mv(visibilityValue), linkageValue, compactSpan(definition.source), bodySpanValue,
+            returnSpanValue, valueSpanValue, zc::mv(orderingKey), shape.body, shape.returnStatement,
+            shape.value, zc::mv(unsafeBlockSpan), SequentialLocalReturn{zc::mv(sequential)}});
         continue;
       }
       if (shape.dynFieldAccessReturn) {
@@ -7527,18 +7552,18 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                ir::IrFailureKind::MissingRequiredFact, module,
                                                registries, ordinal + 2);
         }
-        auto aggregateLetSpan = bound.parsedModule().spanFor(tree.node(aggregateLetStmt).range);
-        auto aggregateInitSpan = bound.parsedModule().spanFor(tree.node(aggregateInit).range);
-        auto fieldReadLetSpan = bound.parsedModule().spanFor(tree.node(fieldReadLetStmt).range);
-        auto fieldReadInitSpan = bound.parsedModule().spanFor(tree.node(fieldReadInit).range);
+        auto aggregateLetSpan = compactRange(tree.node(aggregateLetStmt).range);
+        auto aggregateInitSpan = compactRange(tree.node(aggregateInit).range);
+        auto fieldReadLetSpan = compactRange(tree.node(fieldReadLetStmt).range);
+        auto fieldReadInitSpan = compactRange(tree.node(fieldReadInit).range);
         if (aggregateLetSpan == zc::none || aggregateInitSpan == zc::none ||
             fieldReadLetSpan == zc::none || fieldReadInitSpan == zc::none) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::MissingRequiredFact, module,
                                                registries, ordinal + 2);
         }
-        auto aggregateTypeIndex = factIndex(facts.nodeTypes(), aggregateInit);
-        auto fieldReadTypeIndex = factIndex(facts.nodeTypes(), fieldReadInit);
+        auto aggregateTypeIndex = facts.nodeTypes().indexOf(aggregateInit);
+        auto fieldReadTypeIndex = facts.nodeTypes().indexOf(fieldReadInit);
         if (aggregateTypeIndex == zc::none || fieldReadTypeIndex == zc::none) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::MissingRequiredFact, module,
@@ -7557,7 +7582,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                ordinal + 2);
         }
         // Build the aggregate with per-field erasure.
-        auto aggregateIndex = factIndex(facts.aggregates(), aggregateInit);
+        auto aggregateIndex = facts.aggregates().indexOf(aggregateInit);
         if (aggregateIndex == zc::none) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::MissingRequiredFact, module,
@@ -7569,7 +7594,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         if (sourceAggregate.node != aggregateInit ||
             !sourceAggregate.kind.variant().is<checker::checked::NominalAggregate>() ||
             sourceAggregate.resultType != aggregateType ||
-            !sameSpan(sourceAggregate.sourceSpan, ZC_ASSERT_NONNULL(aggregateInitSpan))) {
+            !spanMatches(sourceAggregate.sourceSpan, ZC_ASSERT_NONNULL(aggregateInitSpan))) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::InvalidFact, module, registries,
                                                ordinal + 2);
@@ -7581,8 +7606,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                  ir::IrFailureKind::InvalidFact, module, registries,
                                                  ordinal + 2);
           }
-          auto elementSpan =
-              bound.parsedModule().spanFor(tree.node(sourceElement.sourceNode).range);
+          auto elementSpan = compactRange(tree.node(sourceElement.sourceNode).range);
           if (elementSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -7607,7 +7631,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    registries, ordinal + 2);
             }
             const auto& eraseStep = adj.steps[0].variant().get<checker::checked::DynEraseStep>();
-            auto innerIdx = factIndex(facts.aggregates(), sourceElement.sourceNode);
+            auto innerIdx = facts.aggregates().indexOf(sourceElement.sourceNode);
             if (innerIdx == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
@@ -7627,7 +7651,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 HirErasureRecord{adj.source, adj.destination, eraseStep.impl,
                                  eraseStep.interface.interface, innerNominal.definition};
             for (const auto& ie : inner.elements) {
-              auto litIdx = factIndex(facts.literals(), ie.sourceNode);
+              auto litIdx = facts.literals().indexOf(ie.sourceNode);
               if (litIdx == zc::none) {
                 return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                      ir::IrFailureKind::MissingRequiredFact, module,
@@ -7647,7 +7671,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
             }
-            auto elementLiteral = factIndex(facts.literals(), sourceElement.sourceNode);
+            auto elementLiteral = facts.literals().indexOf(sourceElement.sourceNode);
             if (elementLiteral == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
@@ -7657,7 +7681,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             ZC_IF_SOME(index, elementLiteral) { literalSlot = index; }
             const auto& literalFact = facts.literals().entries()[literalSlot].value;
             if (literalFact.type != sourceElement.destinationType ||
-                !sameSpan(literalFact.sourceSpan, ZC_ASSERT_NONNULL(elementSpan))) {
+                !spanMatches(literalFact.sourceSpan, ZC_ASSERT_NONNULL(elementSpan))) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
@@ -7667,8 +7691,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           ZC_IF_SOME(field, sourceElement.field) {
             elements.add(HirNominalAggregateElement{
                 field, sourceElement.destinationType, zc::mv(ZC_ASSERT_NONNULL(elementValue)),
-                ZC_ASSERT_NONNULL(elementSpan).clone(), zc::mv(elementErasure),
-                zc::mv(concreteElements)});
+                ZC_ASSERT_NONNULL(elementSpan), zc::mv(elementErasure), zc::mv(concreteElements)});
           }
         }
         HirNominalAggregateExpression aggregateExpr{
@@ -7677,10 +7700,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             aggregateType,
             zc::mv(elements),
             HirValueCategory::Value,
-            ZC_ASSERT_NONNULL(aggregateInitSpan).clone()};
+            ZC_ASSERT_NONNULL(aggregateInitSpan)};
         // Build the field projection (zoo.animal).
-        auto memberIndex = factIndex(facts.members(), fieldReadInit);
-        auto placeIndex = factIndex(facts.places(), fieldReadInit);
+        auto memberIndex = facts.members().indexOf(fieldReadInit);
+        auto placeIndex = facts.places().indexOf(fieldReadInit);
         if (memberIndex == zc::none || placeIndex == zc::none) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::MissingRequiredFact, module,
@@ -7707,18 +7730,17 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                ir::IrFailureKind::InvalidFact, module, registries,
                                                ordinal + 2);
         }
-        HirLocalFieldProjectionExpression fieldProjection{
-            HirNodeId(),
-            HirLocalId(),
-            projMember.member,
-            projMember.receiverType,
-            projMember.memberType,
-            HirValueCategory::Place,
-            ZC_ASSERT_NONNULL(fieldReadInitSpan).clone()};
+        HirLocalFieldProjectionExpression fieldProjection{HirNodeId(),
+                                                          HirLocalId(),
+                                                          projMember.member,
+                                                          projMember.receiverType,
+                                                          projMember.memberType,
+                                                          HirValueCategory::Place,
+                                                          ZC_ASSERT_NONNULL(fieldReadInitSpan)};
         // Build the receiver call (a.speak()).
         const ast::NodeId callNode = shape.value;
         const auto& sourceCall = tree.node(callNode);
-        auto callSpan = bound.parsedModule().spanFor(sourceCall.range);
+        auto callSpan = compactRange(sourceCall.range);
         const ast::NodeId calleeNode(sourceCall.payload.words[ast::kCallExpressionCalleeWord]);
         const ast::NodeList typeArguments{
             sourceCall.payload.words[ast::kCallExpressionTypeArgsFirstWord],
@@ -7738,15 +7760,13 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         }
         const ast::NodeId receiverNode(
             tree.node(calleeNode).payload.words[ast::kMemberExpressionObjectWord]);
-        auto receiverTypeIndex = factIndex(facts.nodeTypes(), receiverNode);
-        auto calleeMemberIndex = factIndex(facts.members(), calleeNode);
-        auto calleeTypeIndex = factIndex(facts.nodeTypes(), calleeNode);
-        auto checkedCallIndex = factIndex(facts.calls(), callNode);
-        auto callKey = checkedNodeKey(tree, bound.parsedModule(), callNode);
-        auto dispatchIndex = callKey == zc::none
-                                 ? zc::none
-                                 : dispatchFactIndex(checkedModule.dispatchFacts().facts(),
-                                                     ZC_ASSERT_NONNULL(callKey));
+        auto receiverTypeIndex = facts.nodeTypes().indexOf(receiverNode);
+        auto calleeMemberIndex = facts.members().indexOf(calleeNode);
+        auto calleeTypeIndex = facts.nodeTypes().indexOf(calleeNode);
+        auto checkedCallIndex = facts.calls().indexOf(callNode);
+        auto callKey = checkedNodeKey(tree, callNode);
+        auto dispatchIndex =
+            callKey == zc::none ? zc::none : findDispatchFact(ZC_ASSERT_NONNULL(callKey));
         if (!tree.contains(receiverNode) ||
             tree.node(receiverNode).kind != ast::SyntaxKind::IdentExpr ||
             receiverTypeIndex == zc::none || calleeMemberIndex == zc::none ||
@@ -7769,7 +7789,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         const auto& calleeMember = facts.members().entries()[calleeMemberSlot].value;
         const auto& invocation = facts.calls().entries()[checkedCallSlot].value.invocation;
         const auto& selected = invocation.selected.variant();
-        const auto& dispatch = checkedModule.dispatchFacts().facts()[dispatchSlot];
+        const auto& dispatch = dispatchRows[dispatchSlot];
         const auto& target = dispatch.fact.target.variant();
         const auto& transform = dispatch.fact.resultTransform.variant();
         if (!selected.is<checker::checked::DynMethodCallable>() ||
@@ -7789,9 +7809,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             dispatch.fact.arguments.size() != 0 || dispatch.fact.successType != nodeType.value ||
             dispatch.fact.resultType != nodeType.value || dispatch.fact.substitutions != zc::none ||
             dispatch.fact.witnesses != zc::none || dispatch.fact.raises != zc::none ||
-            !sameSpan(facts.calls().entries()[checkedCallSlot].value.sourceSpan,
-                      ZC_ASSERT_NONNULL(callSpan)) ||
-            !sameSpan(dispatch.fact.sourceSpan, ZC_ASSERT_NONNULL(callSpan))) {
+            !spanMatches(facts.calls().entries()[checkedCallSlot].value.sourceSpan,
+                         ZC_ASSERT_NONNULL(callSpan)) ||
+            !spanMatches(dispatch.fact.sourceSpan, ZC_ASSERT_NONNULL(callSpan))) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::InvalidFact, module, registries,
                                                ordinal + 2);
@@ -7812,7 +7832,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 return rejectHirCapability<HirModuleCandidate>(
                     definition.definition, registries,
                     ir::IrFailureKind::UnsupportedSourceConstruct,
-                    ZC_ASSERT_NONNULL(callSpan).clone());
+                    sourceFiles.expand(ZC_ASSERT_NONNULL(callSpan)));
               }
               auto receiverParameter = checkedModule.semanticTypes().get(receiver.parameterType);
               if (!receiverParameter.is<type::SemanticTypeLookup>() ||
@@ -7841,7 +7861,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                      ir::IrFailureKind::InvalidFact, module,
                                                      registries, ordinal + 2);
               }
-              auto receiverSpan = bound.parsedModule().spanFor(tree.node(receiverNode).range);
+              auto receiverSpan = compactRange(tree.node(receiverNode).range);
               if (receiverSpan == zc::none) {
                 return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                      ir::IrFailureKind::MissingRequiredFact, module,
@@ -7849,9 +7869,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               }
               zc::Vector<checker::checked::ReceiverAdjustmentStep> steps;
               steps.add(expectedStep);
-              HirLocalReferenceExpression receiverReference{
-                  HirNodeId(), HirLocalId(), fieldReadType, HirValueCategory::Place,
-                  ZC_ASSERT_NONNULL(receiverSpan).clone()};
+              HirLocalReferenceExpression receiverReference{HirNodeId(), HirLocalId(),
+                                                            fieldReadType, HirValueCategory::Place,
+                                                            ZC_ASSERT_NONNULL(receiverSpan)};
               HirReceiverCallExpression receiverCall{
                   HirNodeId(),
                   HirNodeId(),
@@ -7863,17 +7883,17 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                   zc::mv(steps),
                   invocation.resultType,
                   zc::Vector<HirDirectCallArgument>{},
-                  ZC_ASSERT_NONNULL(callSpan).clone(),
+                  ZC_ASSERT_NONNULL(callSpan),
                   zc::Maybe<identity::DefId>(
                       selected.get<checker::checked::DynMethodCallable>().interface)};
               dynFieldAccessReturn = PendingDynFieldAccessReturn{
                   HirLocalBinding{HirNodeId(), HirLocalId(), aggregateType, HirNodeId(),
-                                  ZC_ASSERT_NONNULL(aggregateLetSpan).clone(),
-                                  ZC_ASSERT_NONNULL(aggregateInitSpan).clone()},
+                                  ZC_ASSERT_NONNULL(aggregateLetSpan),
+                                  ZC_ASSERT_NONNULL(aggregateInitSpan)},
                   zc::mv(aggregateExpr),
                   HirLocalBinding{HirNodeId(), HirLocalId(), fieldReadType, HirNodeId(),
-                                  ZC_ASSERT_NONNULL(fieldReadLetSpan).clone(),
-                                  ZC_ASSERT_NONNULL(fieldReadInitSpan).clone()},
+                                  ZC_ASSERT_NONNULL(fieldReadLetSpan),
+                                  ZC_ASSERT_NONNULL(fieldReadInitSpan)},
                   zc::mv(fieldProjection),
                   zc::mv(receiverReference),
                   zc::mv(receiverCall)};
@@ -7888,9 +7908,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         pendingFunctions.add(PendingFunctionDeclaration{
             definition.definition, definition.node, callable.success, zc::mv(parameters),
             zc::mv(methodReceiver), zc::mv(visibilityValue), linkageValue,
-            definition.source.clone(), bodySpanValue.clone(), returnSpanValue.clone(),
-            valueSpanValue.clone(), zc::mv(orderingKey), shape.body, shape.returnStatement,
-            shape.value, zc::mv(unsafeBlockSpan),
+            compactSpan(definition.source), bodySpanValue, returnSpanValue, valueSpanValue,
+            zc::mv(orderingKey), shape.body, shape.returnStatement, shape.value,
+            zc::mv(unsafeBlockSpan),
             DynFieldAccessReturn{zc::mv(ZC_ASSERT_NONNULL(dynFieldAccessReturn))}});
         continue;
       }
@@ -7924,13 +7944,13 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         if (shape.returnsLocalFieldBinary) {
           auto localBinding =
               ownerLocalBindingForPattern(bound.definitions(), shape.localPattern, tree);
-          auto patternSpan = bound.parsedModule().spanFor(tree.node(shape.localPattern).range);
+          auto patternSpan = compactRange(tree.node(shape.localPattern).range);
           ast::NodeId initializer;
           ZC_IF_SOME(value, shape.localInitializer) { initializer = value; }
-          auto initializerTypeIndex = factIndex(facts.nodeTypes(), initializer);
-          auto aggregateIndex = factIndex(facts.aggregates(), initializer);
-          auto binaryCallIndex = factIndex(facts.calls(), shape.value);
-          auto initializerSpan = bound.parsedModule().spanFor(tree.node(initializer).range);
+          auto initializerTypeIndex = facts.nodeTypes().indexOf(initializer);
+          auto aggregateIndex = facts.aggregates().indexOf(initializer);
+          auto binaryCallIndex = facts.calls().indexOf(shape.value);
+          auto initializerSpan = compactRange(tree.node(initializer).range);
           if (localBinding == zc::none || patternSpan == zc::none ||
               initializerTypeIndex == zc::none || aggregateIndex == zc::none ||
               binaryCallIndex == zc::none || initializerSpan == zc::none ||
@@ -7959,7 +7979,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           if (sourceAggregate.node != initializer ||
               !sourceAggregate.kind.variant().is<checker::checked::NominalAggregate>() ||
               sourceAggregate.resultType != aggregateType ||
-              !sameSpan(sourceAggregate.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan)) ||
+              !spanMatches(sourceAggregate.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan)) ||
               !typeExists(aggregateType, checkedModule.semanticTypes()) ||
               selectedOperation == zc::none ||
               (!isScalarArithmeticOperation(ZC_ASSERT_NONNULL(selectedOperation)) &&
@@ -7988,9 +8008,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           // The struct-literal elements are constants of their field types.
           zc::Vector<HirNominalAggregateElement> elements;
           for (const auto& sourceElement : sourceAggregate.elements) {
-            auto elementLiteral = factIndex(facts.literals(), sourceElement.sourceNode);
-            auto elementSpan =
-                bound.parsedModule().spanFor(tree.node(sourceElement.sourceNode).range);
+            auto elementLiteral = facts.literals().indexOf(sourceElement.sourceNode);
+            auto elementSpan = compactRange(tree.node(sourceElement.sourceNode).range);
             if (sourceElement.field == zc::none ||
                 sourceElement.sourceType != sourceElement.destinationType ||
                 sourceElement.adjustment != zc::none || elementLiteral == zc::none ||
@@ -8003,7 +8022,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             ZC_IF_SOME(index, elementLiteral) { literalSlot = index; }
             const auto& literalFact = facts.literals().entries()[literalSlot].value;
             if (literalFact.type != sourceElement.destinationType ||
-                !sameSpan(literalFact.sourceSpan, ZC_ASSERT_NONNULL(elementSpan))) {
+                !spanMatches(literalFact.sourceSpan, ZC_ASSERT_NONNULL(elementSpan))) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
@@ -8011,7 +8030,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             ZC_IF_SOME(field, sourceElement.field) {
               elements.add(HirNominalAggregateElement{field, sourceElement.destinationType,
                                                       literalFact.literal.clone(),
-                                                      ZC_ASSERT_NONNULL(elementSpan).clone()});
+                                                      ZC_ASSERT_NONNULL(elementSpan)});
             }
           }
           // Resolve one field operand: its member fact and its place fact must
@@ -8019,9 +8038,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           auto resolveField =
               [&](ast::NodeId fieldNode,
                   zc::Maybe<HirLocalFieldProjectionExpression>& projection) -> bool {
-            auto memberIndex = factIndex(facts.members(), fieldNode);
-            auto placeIndex = factIndex(facts.places(), fieldNode);
-            auto fieldSpan = bound.parsedModule().spanFor(tree.node(fieldNode).range);
+            auto memberIndex = facts.members().indexOf(fieldNode);
+            auto placeIndex = facts.places().indexOf(fieldNode);
+            auto fieldSpan = compactRange(tree.node(fieldNode).range);
             if (memberIndex == zc::none || placeIndex == zc::none || fieldSpan == zc::none) {
               return false;
             }
@@ -8050,7 +8069,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                            aggregateType,
                                                            operandType,
                                                            HirValueCategory::Place,
-                                                           ZC_ASSERT_NONNULL(fieldSpan).clone()};
+                                                           ZC_ASSERT_NONNULL(fieldSpan)};
             return true;
           };
           zc::Maybe<HirLocalFieldProjectionExpression> leftProjection;
@@ -8061,7 +8080,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                  ir::IrFailureKind::InvalidFact, module, registries,
                                                  ordinal + 2);
           }
-          auto binarySpan = bound.parsedModule().spanFor(tree.node(shape.value).range);
+          auto binarySpan = compactRange(tree.node(shape.value).range);
           if (binarySpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -8070,28 +8089,28 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           pendingFunctions.add(PendingFunctionDeclaration{
               definition.definition, definition.node, callable.success, zc::mv(parameters),
               zc::mv(methodReceiver), zc::mv(visibilityValue), linkageValue,
-              definition.source.clone(), bodySpanValue.clone(), returnSpanValue.clone(),
-              valueSpanValue.clone(), zc::mv(orderingKey), shape.body, shape.returnStatement,
-              shape.value, zc::mv(unsafeBlockSpan),
-              LocalFieldBinaryReturn{
-                  HirNominalAggregateExpression{HirNodeId(),
-                                                sourceAggregate.kind.variant()
-                                                    .get<checker::checked::NominalAggregate>()
-                                                    .definition,
-                                                aggregateType, zc::mv(elements),
-                                                HirValueCategory::Value,
-                                                ZC_ASSERT_NONNULL(initializerSpan).clone()},
-                  HirLocalBinding{HirNodeId(), HirLocalId(), aggregateType, HirNodeId(),
-                                  ZC_ASSERT_NONNULL(patternSpan).clone(),
-                                  ZC_ASSERT_NONNULL(initializerSpan).clone()},
-                  zc::mv(ZC_ASSERT_NONNULL(leftProjection)),
-                  zc::mv(ZC_ASSERT_NONNULL(rightProjection)), operandType, nodeType.value,
-                  ZC_ASSERT_NONNULL(selectedOperation), ZC_ASSERT_NONNULL(binarySpan).clone(),
-                  shape.localFieldBinaryLeft, shape.localFieldBinaryRight, shape.value}});
+              compactSpan(definition.source), bodySpanValue, returnSpanValue, valueSpanValue,
+              zc::mv(orderingKey), shape.body, shape.returnStatement, shape.value,
+              zc::mv(unsafeBlockSpan),
+              LocalFieldBinaryReturn{HirNominalAggregateExpression{
+                                         HirNodeId(),
+                                         sourceAggregate.kind.variant()
+                                             .get<checker::checked::NominalAggregate>()
+                                             .definition,
+                                         aggregateType, zc::mv(elements), HirValueCategory::Value,
+                                         ZC_ASSERT_NONNULL(initializerSpan)},
+                                     HirLocalBinding{HirNodeId(), HirLocalId(), aggregateType,
+                                                     HirNodeId(), ZC_ASSERT_NONNULL(patternSpan),
+                                                     ZC_ASSERT_NONNULL(initializerSpan)},
+                                     zc::mv(ZC_ASSERT_NONNULL(leftProjection)),
+                                     zc::mv(ZC_ASSERT_NONNULL(rightProjection)), operandType,
+                                     nodeType.value, ZC_ASSERT_NONNULL(selectedOperation),
+                                     ZC_ASSERT_NONNULL(binarySpan), shape.localFieldBinaryLeft,
+                                     shape.localFieldBinaryRight, shape.value}});
           continue;
         }
         auto localBinding = resolvedOwnerLocal(bound.bindings(), shape.localReference);
-        auto patternSpan = bound.parsedModule().spanFor(tree.node(shape.localPattern).range);
+        auto patternSpan = compactRange(tree.node(shape.localPattern).range);
         if (localBinding == zc::none || patternSpan == zc::none ||
             !ownerLocalMatches(bound.definitions(), ZC_ASSERT_NONNULL(localBinding),
                                shape.localPattern, tree)) {
@@ -8125,16 +8144,16 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           if (shape.localInitializer != zc::none &&
               tree.node(ZC_ASSERT_NONNULL(shape.localInitializer)).kind ==
                   ast::SyntaxKind::CallExpression) {
-            auto initializerSpan = bound.parsedModule().spanFor(
-                tree.node(ZC_ASSERT_NONNULL(shape.localInitializer)).range);
-            identity::SourceSpan failureSpan = initializerSpan != zc::none
-                                                   ? ZC_ASSERT_NONNULL(initializerSpan).clone()
-                                                   : definition.source.clone();
+            auto initializerSpan =
+                compactRange(tree.node(ZC_ASSERT_NONNULL(shape.localInitializer)).range);
+            ir::CompactSpan failureSpan = initializerSpan != zc::none
+                                              ? ZC_ASSERT_NONNULL(initializerSpan)
+                                              : compactSpan(definition.source);
             return rejectHirCapability<HirModuleCandidate>(
                 definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
-                zc::mv(failureSpan));
+                sourceFiles.expand(zc::mv(failureSpan)));
           }
-          auto memberIndex = factIndex(facts.members(), shape.value);
+          auto memberIndex = facts.members().indexOf(shape.value);
           if (memberIndex == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -8153,25 +8172,24 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           localType = member.receiverType;
         }
         zc::Maybe<HirNodeId> noInitializer;
-        zc::Maybe<identity::SourceSpan> noInitializerSpan;
+        zc::Maybe<ir::CompactSpan> noInitializerSpan;
         local = HirLocalBinding{HirNodeId(),
                                 HirLocalId(),
                                 localType,
                                 zc::mv(noInitializer),
-                                ZC_ASSERT_NONNULL(patternSpan).clone(),
+                                ZC_ASSERT_NONNULL(patternSpan),
                                 zc::mv(noInitializerSpan)};
         if (!shape.returnsLocalField && !shape.returnsLocalReborrow && !shape.returnsLocalBorrow &&
             !shape.returnsDirectAggregateCall && !shape.returnsDirectScalarLocalCall &&
             !shape.returnsDirectExistentialCall && !shape.returnsArrayIndexFold &&
             !shape.returnsLengthFold && !shape.returnsPrimitiveUnary &&
             !shape.returnsPrimitiveBinary) {
-          localReference =
-              HirLocalReferenceExpression{HirNodeId(), HirLocalId(), nodeType.value,
-                                          HirValueCategory::Place, valueSpanValue.clone()};
+          localReference = HirLocalReferenceExpression{HirNodeId(), HirLocalId(), nodeType.value,
+                                                       HirValueCategory::Place, valueSpanValue};
         }
         ZC_IF_SOME(initializer, shape.localInitializer) {
-          auto initializerTypeIndex = factIndex(facts.nodeTypes(), initializer);
-          auto initializerSpan = bound.parsedModule().spanFor(tree.node(initializer).range);
+          auto initializerTypeIndex = facts.nodeTypes().indexOf(initializer);
+          auto initializerSpan = compactRange(tree.node(initializer).range);
           if (initializerTypeIndex == zc::none || initializerSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -8199,8 +8217,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           }
           zc::Maybe<HirNodeId> initializerNode;
           initializerNode = HirNodeId();
-          zc::Maybe<identity::SourceSpan> initializerSource;
-          ZC_IF_SOME(value, initializerSpan) { initializerSource = value.clone(); }
+          zc::Maybe<ir::CompactSpan> initializerSource;
+          ZC_IF_SOME(value, initializerSpan) { initializerSource = value; }
           // A call-argument-erase initializer carries a single DynErase
           // coercion: the binding stores the existential (destination) type
           // while the aggregate expression keeps the concrete (source) type.
@@ -8208,7 +8226,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           zc::Maybe<HirErasureRecord> erasure;
           for (const auto& erased : callArgumentEraseInitializers) {
             if (erased != initializer) continue;
-            auto coercionIndex = factIndex(facts.coercions(), initializer);
+            auto coercionIndex = facts.coercions().indexOf(initializer);
             if (coercionIndex == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
@@ -8232,7 +8250,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                   HirLocalId(),
                                   bindingType,
                                   zc::mv(initializerNode),
-                                  ZC_ASSERT_NONNULL(patternSpan).clone(),
+                                  ZC_ASSERT_NONNULL(patternSpan),
                                   zc::mv(initializerSource),
                                   zc::mv(erasure)};
           if (!shape.returnsLocalField && !shape.returnsLocalReborrow &&
@@ -8240,27 +8258,27 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               !shape.returnsDirectScalarLocalCall && !shape.returnsDirectExistentialCall &&
               !shape.returnsArrayIndexFold && !shape.returnsLengthFold &&
               !shape.returnsPrimitiveUnary && !shape.returnsPrimitiveBinary) {
-            identity::SourceSpan referenceSpan = valueSpanValue.clone();
+            ir::CompactSpan referenceSpan = valueSpanValue;
             if (shape.returnsReceiverCall) {
               const auto& sourceCall = tree.node(shape.value);
               const ast::NodeId calleeNode(
                   sourceCall.payload.words[ast::kCallExpressionCalleeWord]);
               const ast::NodeId receiverNode(
                   tree.node(calleeNode).payload.words[ast::kMemberExpressionObjectWord]);
-              auto receiverSpan = bound.parsedModule().spanFor(tree.node(receiverNode).range);
+              auto receiverSpan = compactRange(tree.node(receiverNode).range);
               if (receiverSpan == zc::none) {
                 return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                      ir::IrFailureKind::MissingRequiredFact, module,
                                                      registries, ordinal + 2);
               }
-              referenceSpan = ZC_ASSERT_NONNULL(receiverSpan).clone();
+              referenceSpan = ZC_ASSERT_NONNULL(receiverSpan);
             }
             localReference =
                 HirLocalReferenceExpression{HirNodeId(), HirLocalId(), initializerType,
                                             HirValueCategory::Place, zc::mv(referenceSpan)};
           }
           if (isScalarLiteral(tree.node(initializer).kind)) {
-            auto literalIndex = factIndex(facts.literals(), initializer);
+            auto literalIndex = facts.literals().indexOf(initializer);
             if (literalIndex == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
@@ -8270,7 +8288,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             ZC_IF_SOME(index, literalIndex) { literalSlot = index; }
             const auto& sourceLiteral = facts.literals().entries()[literalSlot].value;
             if (sourceLiteral.type != initializerType ||
-                !sameSpan(sourceLiteral.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan))) {
+                !spanMatches(sourceLiteral.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan))) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
@@ -8283,7 +8301,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             // A qualified enum variant access (`Color::Red`) produces a scalar
             // literal fact (the discriminant) in the body checker, so the
             // receiver-call path lowers it exactly like a scalar literal.
-            auto literalIndex = factIndex(facts.literals(), initializer);
+            auto literalIndex = facts.literals().indexOf(initializer);
             if (literalIndex == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
@@ -8293,7 +8311,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             ZC_IF_SOME(index, literalIndex) { literalSlot = index; }
             const auto& sourceLiteral = facts.literals().entries()[literalSlot].value;
             if (sourceLiteral.type != initializerType ||
-                !sameSpan(sourceLiteral.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan))) {
+                !spanMatches(sourceLiteral.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan))) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
@@ -8304,7 +8322,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             // ArrayAggregate fact. Validate the fact and the element literals;
             // the aggregate itself is not lowered to a HIR expression because
             // the return value is a folded constant index read.
-            auto aggregateIndex = factIndex(facts.aggregates(), initializer);
+            auto aggregateIndex = facts.aggregates().indexOf(initializer);
             if (aggregateIndex == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
@@ -8316,7 +8334,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             if (sourceAggregate.node != initializer ||
                 !sourceAggregate.kind.variant().is<checker::checked::ArrayAggregate>() ||
                 sourceAggregate.resultType != initializerType ||
-                !sameSpan(sourceAggregate.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan))) {
+                !spanMatches(sourceAggregate.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan))) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
@@ -8329,7 +8347,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                      ir::IrFailureKind::InvalidFact, module,
                                                      registries, ordinal + 2);
               }
-              auto elementLiteral = factIndex(facts.literals(), sourceElement.sourceNode);
+              auto elementLiteral = facts.literals().indexOf(sourceElement.sourceNode);
               if (elementLiteral == zc::none) {
                 return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                      ir::IrFailureKind::MissingRequiredFact, module,
@@ -8346,7 +8364,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             }
           } else if (tree.node(initializer).kind == ast::SyntaxKind::StructLiteralExpr ||
                      isEnumConstructionCall(tree, initializer)) {
-            auto aggregateIndex = factIndex(facts.aggregates(), initializer);
+            auto aggregateIndex = facts.aggregates().indexOf(initializer);
             if (aggregateIndex == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
@@ -8358,7 +8376,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             if (sourceAggregate.node != initializer ||
                 !sourceAggregate.kind.variant().is<checker::checked::NominalAggregate>() ||
                 sourceAggregate.resultType != initializerType ||
-                !sameSpan(sourceAggregate.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan))) {
+                !spanMatches(sourceAggregate.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan))) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
@@ -8379,7 +8397,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                   return rejectHirCapability<HirModuleCandidate>(
                       definition.definition, registries,
                       ir::IrFailureKind::UnsupportedSourceConstruct,
-                      ZC_ASSERT_NONNULL(initializerSpan).clone());
+                      sourceFiles.expand(ZC_ASSERT_NONNULL(initializerSpan)));
                 }
               }
             }
@@ -8392,9 +8410,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                      ir::IrFailureKind::InvalidFact, module,
                                                      registries, ordinal + 2);
               }
-              auto elementLiteral = factIndex(facts.literals(), sourceElement.sourceNode);
-              auto elementSpan =
-                  bound.parsedModule().spanFor(tree.node(sourceElement.sourceNode).range);
+              auto elementLiteral = facts.literals().indexOf(sourceElement.sourceNode);
+              auto elementSpan = compactRange(tree.node(sourceElement.sourceNode).range);
               if (elementLiteral == zc::none || elementSpan == zc::none) {
                 return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                      ir::IrFailureKind::MissingRequiredFact, module,
@@ -8404,7 +8421,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               ZC_IF_SOME(index, elementLiteral) { literalSlot = index; }
               const auto& literalFact = facts.literals().entries()[literalSlot].value;
               if (literalFact.type != sourceElement.destinationType ||
-                  !sameSpan(literalFact.sourceSpan, ZC_ASSERT_NONNULL(elementSpan))) {
+                  !spanMatches(literalFact.sourceSpan, ZC_ASSERT_NONNULL(elementSpan))) {
                 return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                      ir::IrFailureKind::InvalidFact, module,
                                                      registries, ordinal + 2);
@@ -8412,7 +8429,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               ZC_IF_SOME(field, sourceElement.field) {
                 elements.add(HirNominalAggregateElement{field, sourceElement.destinationType,
                                                         literalFact.literal.clone(),
-                                                        ZC_ASSERT_NONNULL(elementSpan).clone()});
+                                                        ZC_ASSERT_NONNULL(elementSpan)});
               }
             }
             aggregate = HirNominalAggregateExpression{
@@ -8421,7 +8438,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 initializerType,
                 zc::mv(elements),
                 HirValueCategory::Value,
-                ZC_ASSERT_NONNULL(initializerSpan).clone()};
+                ZC_ASSERT_NONNULL(initializerSpan)};
             aggregateIsEnumConstruction = isEnumConstructionCall(tree, initializer);
           } else if (shape.returnsDirectExistentialCall &&
                      tree.node(initializer).kind == ast::SyntaxKind::CallExpression) {
@@ -8445,17 +8462,16 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
             }
-            auto initCallIndex = factIndex(facts.calls(), initializer);
-            auto initCalleeTypeIndex = factIndex(facts.nodeTypes(), initCalleeNode);
-            auto initCallKey = checkedNodeKey(tree, bound.parsedModule(), initializer);
+            auto initCallIndex = facts.calls().indexOf(initializer);
+            auto initCalleeTypeIndex = facts.nodeTypes().indexOf(initCalleeNode);
+            auto initCallKey = checkedNodeKey(tree, initializer);
             if (initCallIndex == zc::none || initCalleeTypeIndex == zc::none ||
                 initCallKey == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
                                                    registries, ordinal + 2);
             }
-            auto initDispatchIndex = dispatchFactIndex(checkedModule.dispatchFacts().facts(),
-                                                       ZC_ASSERT_NONNULL(initCallKey));
+            auto initDispatchIndex = findDispatchFact(ZC_ASSERT_NONNULL(initCallKey));
             auto initCallee = resolvedDefinition(bound.bindings(), initCalleeNode);
             if (initDispatchIndex == zc::none || initCallee == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
@@ -8471,7 +8487,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             const auto& initCheckedCall = facts.calls().entries()[initCallSlot].value;
             const auto& initInvocation = initCheckedCall.invocation;
             const auto& initSelected = initInvocation.selected.variant();
-            const auto& initDispatch = checkedModule.dispatchFacts().facts()[initDispatchSlot];
+            const auto& initDispatch = dispatchRows[initDispatchSlot];
             const auto& initTarget = initDispatch.fact.target.variant();
             const auto& initTransform = initDispatch.fact.resultTransform.variant();
             if (!initSelected.is<checker::checked::DirectCallable>() ||
@@ -8484,7 +8500,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 initInvocation.receiverAdjustment != zc::none ||
                 initInvocation.arguments.size() != 0 || initInvocation.substitutions != zc::none ||
                 initInvocation.witnesses != zc::none || initInvocation.raises != zc::none ||
-                !sameSpan(initCheckedCall.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan)) ||
+                !spanMatches(initCheckedCall.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan)) ||
                 !initTarget.is<checker::dispatch::DirectTarget>() ||
                 initTarget.get<checker::dispatch::DirectTarget>().callee !=
                     ZC_ASSERT_NONNULL(initCallee) ||
@@ -8492,7 +8508,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 initDispatch.fact.receiver != zc::none || initDispatch.fact.arguments.size() != 0 ||
                 initDispatch.fact.substitutions != zc::none ||
                 initDispatch.fact.witnesses != zc::none || initDispatch.fact.raises != zc::none ||
-                !sameSpan(initDispatch.fact.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan)) ||
+                !spanMatches(initDispatch.fact.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan)) ||
                 !isExistentialSemanticType(checkedModule.semanticTypes(), initializerType)) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::InvalidFact, module,
@@ -8506,7 +8522,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                       zc::mv(noArgs),
                                                       zc::none,
                                                       zc::none,
-                                                      ZC_ASSERT_NONNULL(initializerSpan).clone()};
+                                                      ZC_ASSERT_NONNULL(initializerSpan)};
           } else if (tree.node(initializer).kind == ast::SyntaxKind::IdentExpr) {
             auto parameter = resolvedCallableParameter(bound.bindings(), initializer);
             if (parameter == zc::none) {
@@ -8535,14 +8551,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 }
                 parameterReference = HirParameterReferenceExpression{
                     HirNodeId(), entry.key().clone(), initializerType, HirValueCategory::Place,
-                    ZC_ASSERT_NONNULL(initializerSpan).clone()};
+                    ZC_ASSERT_NONNULL(initializerSpan)};
               }
             }
           }
         }
         if (shape.returnsLocalField) {
-          auto memberIndex = factIndex(facts.members(), shape.value);
-          auto placeIndex = factIndex(facts.places(), shape.value);
+          auto memberIndex = facts.members().indexOf(shape.value);
+          auto placeIndex = facts.places().indexOf(shape.value);
           if (memberIndex == zc::none || placeIndex == zc::none || local == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -8570,9 +8586,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                  ordinal + 2);
           }
           localFieldProjection = HirLocalFieldProjectionExpression{
-              HirNodeId(),           HirLocalId(),      member.member,
-              member.receiverType,   member.memberType, HirValueCategory::Place,
-              valueSpanValue.clone()};
+              HirNodeId(),         HirLocalId(),      member.member,
+              member.receiverType, member.memberType, HirValueCategory::Place,
+              valueSpanValue};
         }
         for (size_t writeIndex = 0; writeIndex < shape.localWrites.size; ++writeIndex) {
           auto writeStatement = statementItem(tree, tree.list(shape.localWrites)[writeIndex]);
@@ -8613,10 +8629,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             }
             const ast::NodeId postfixTarget(
                 tree.node(write).payload.words[ast::kPostfixExpressionOperandWord]);
-            auto postfixTypeIndex = factIndex(facts.nodeTypes(), write);
-            auto postfixTargetTypeIndex = factIndex(facts.nodeTypes(), postfixTarget);
-            auto postfixCallIndex = factIndex(facts.calls(), write);
-            auto postfixSpan = bound.parsedModule().spanFor(tree.node(write).range);
+            auto postfixTypeIndex = facts.nodeTypes().indexOf(write);
+            auto postfixTargetTypeIndex = facts.nodeTypes().indexOf(postfixTarget);
+            auto postfixCallIndex = facts.calls().indexOf(write);
+            auto postfixSpan = compactRange(tree.node(write).range);
             auto postfixTargetBinding = resolvedOwnerLocal(bound.bindings(), postfixTarget);
             auto postfixReturnBinding = resolvedOwnerLocal(bound.bindings(), shape.localReference);
             if (postfixTypeIndex == zc::none || postfixTargetTypeIndex == zc::none ||
@@ -8676,7 +8692,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             auto syntheticOne =
                 checker::checked::CanonicalConstValue::integer(checker::signature::CanonicalInteger{
                     checker::signature::IntegerSign::NonNegative, zc::mv(unitMagnitude)});
-            auto postfixTargetSpan = bound.parsedModule().spanFor(tree.node(postfixTarget).range);
+            auto postfixTargetSpan = compactRange(tree.node(postfixTarget).range);
             if (postfixTargetSpan == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
@@ -8684,33 +8700,32 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             }
             auto leftReference = HirLocalReferenceExpression{
                 HirNodeId(), hirLocalId(1), postfixTargetType, HirValueCategory::Place,
-                ZC_ASSERT_NONNULL(postfixTargetSpan).clone()};
+                ZC_ASSERT_NONNULL(postfixTargetSpan)};
             auto leftArm = PendingConditionalArm{zc::none,
                                                  zc::none,
                                                  zc::mv(leftReference),
                                                  postfixTargetType,
-                                                 ZC_ASSERT_NONNULL(postfixTargetSpan).clone(),
+                                                 ZC_ASSERT_NONNULL(postfixTargetSpan),
                                                  zc::none,
                                                  postfixTarget};
             auto rightArm =
                 PendingConditionalArm{zc::mv(syntheticOne), zc::none, zc::none, postfixTargetType,
-                                      ZC_ASSERT_NONNULL(postfixSpan).clone()};
+                                      ZC_ASSERT_NONNULL(postfixSpan)};
             PendingLocalWriteValue postfixWriteValue;
-            postfixWriteValue.binary =
-                PendingLocalWriteBinary{zc::mv(leftArm),
-                                        zc::mv(rightArm),
-                                        postfixTargetType,
-                                        postfixTargetType,
-                                        binaryOperation,
-                                        ZC_ASSERT_NONNULL(postfixSpan).clone(),
-                                        false,
-                                        false,
-                                        write};
+            postfixWriteValue.binary = PendingLocalWriteBinary{zc::mv(leftArm),
+                                                               zc::mv(rightArm),
+                                                               postfixTargetType,
+                                                               postfixTargetType,
+                                                               binaryOperation,
+                                                               ZC_ASSERT_NONNULL(postfixSpan),
+                                                               false,
+                                                               false,
+                                                               write};
             ZC_ASSERT_NONNULL(postfixWriteValue.binary).isIncrementDesugar = true;
             localWrites.add(HirLocalWriteStatement{
                 HirNodeId(), HirLocalId(), zc::none, postfixTargetType, HirNodeId(),
-                HirLocalWriteKind::Overwrite, ZC_ASSERT_NONNULL(postfixSpan).clone(),
-                ZC_ASSERT_NONNULL(postfixSpan).clone()});
+                HirLocalWriteKind::Overwrite, ZC_ASSERT_NONNULL(postfixSpan),
+                ZC_ASSERT_NONNULL(postfixSpan)});
             localWriteValues.add(zc::mv(postfixWriteValue));
             continue;
           }
@@ -8731,10 +8746,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             }
             const ast::NodeId unaryTarget(
                 tree.node(write).payload.words[ast::kUnaryExpressionOperandWord]);
-            auto unaryTypeIndex = factIndex(facts.nodeTypes(), write);
-            auto unaryTargetTypeIndex = factIndex(facts.nodeTypes(), unaryTarget);
-            auto unaryCallIndex = factIndex(facts.calls(), write);
-            auto unarySpan = bound.parsedModule().spanFor(tree.node(write).range);
+            auto unaryTypeIndex = facts.nodeTypes().indexOf(write);
+            auto unaryTargetTypeIndex = facts.nodeTypes().indexOf(unaryTarget);
+            auto unaryCallIndex = facts.calls().indexOf(write);
+            auto unarySpan = compactRange(tree.node(write).range);
             auto unaryTargetBinding = resolvedOwnerLocal(bound.bindings(), unaryTarget);
             auto unaryReturnBinding = resolvedOwnerLocal(bound.bindings(), shape.localReference);
             if (unaryTypeIndex == zc::none || unaryTargetTypeIndex == zc::none ||
@@ -8792,7 +8807,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             auto syntheticOne =
                 checker::checked::CanonicalConstValue::integer(checker::signature::CanonicalInteger{
                     checker::signature::IntegerSign::NonNegative, zc::mv(unitMagnitude)});
-            auto unaryTargetSpan = bound.parsedModule().spanFor(tree.node(unaryTarget).range);
+            auto unaryTargetSpan = compactRange(tree.node(unaryTarget).range);
             if (unaryTargetSpan == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
@@ -8800,32 +8815,31 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             }
             auto leftReference = HirLocalReferenceExpression{
                 HirNodeId(), hirLocalId(1), unaryTargetType, HirValueCategory::Place,
-                ZC_ASSERT_NONNULL(unaryTargetSpan).clone()};
+                ZC_ASSERT_NONNULL(unaryTargetSpan)};
             auto leftArm = PendingConditionalArm{zc::none,
                                                  zc::none,
                                                  zc::mv(leftReference),
                                                  unaryTargetType,
-                                                 ZC_ASSERT_NONNULL(unaryTargetSpan).clone(),
+                                                 ZC_ASSERT_NONNULL(unaryTargetSpan),
                                                  zc::none,
                                                  unaryTarget};
-            auto rightArm =
-                PendingConditionalArm{zc::mv(syntheticOne), zc::none, zc::none, unaryTargetType,
-                                      ZC_ASSERT_NONNULL(unarySpan).clone()};
+            auto rightArm = PendingConditionalArm{zc::mv(syntheticOne), zc::none, zc::none,
+                                                  unaryTargetType, ZC_ASSERT_NONNULL(unarySpan)};
             PendingLocalWriteValue unaryWriteValue;
             unaryWriteValue.binary = PendingLocalWriteBinary{zc::mv(leftArm),
                                                              zc::mv(rightArm),
                                                              unaryTargetType,
                                                              unaryTargetType,
                                                              binaryOperation,
-                                                             ZC_ASSERT_NONNULL(unarySpan).clone(),
+                                                             ZC_ASSERT_NONNULL(unarySpan),
                                                              false,
                                                              false,
                                                              write};
             ZC_ASSERT_NONNULL(unaryWriteValue.binary).isIncrementDesugar = true;
-            localWrites.add(HirLocalWriteStatement{
-                HirNodeId(), HirLocalId(), zc::none, unaryTargetType, HirNodeId(),
-                HirLocalWriteKind::Overwrite, ZC_ASSERT_NONNULL(unarySpan).clone(),
-                ZC_ASSERT_NONNULL(unarySpan).clone()});
+            localWrites.add(
+                HirLocalWriteStatement{HirNodeId(), HirLocalId(), zc::none, unaryTargetType,
+                                       HirNodeId(), HirLocalWriteKind::Overwrite,
+                                       ZC_ASSERT_NONNULL(unarySpan), ZC_ASSERT_NONNULL(unarySpan)});
             localWriteValues.add(zc::mv(unaryWriteValue));
             continue;
           }
@@ -8833,11 +8847,11 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           ast::NodeId writeValue;
           target = ast::NodeId(tree.node(write).payload.words[ast::kAssignmentExprLhsWord]);
           writeValue = ast::NodeId(tree.node(write).payload.words[ast::kAssignmentExprRhsWord]);
-          auto assignmentTypeIndex = factIndex(facts.nodeTypes(), write);
-          auto targetTypeIndex = factIndex(facts.nodeTypes(), target);
-          auto valueTypeIndex = factIndex(facts.nodeTypes(), writeValue);
-          auto assignmentSpan = bound.parsedModule().spanFor(tree.node(write).range);
-          auto valueSpan = bound.parsedModule().spanFor(tree.node(writeValue).range);
+          auto assignmentTypeIndex = facts.nodeTypes().indexOf(write);
+          auto targetTypeIndex = facts.nodeTypes().indexOf(target);
+          auto valueTypeIndex = facts.nodeTypes().indexOf(writeValue);
+          auto assignmentSpan = compactRange(tree.node(write).range);
+          auto valueSpan = compactRange(tree.node(writeValue).range);
           // A write value is a scalar literal, an identifier reference (a
           // parameter, resolved below), or a primitive binary operation. Only a
           // literal write consumes a checked literal fact; a reference or binary
@@ -8846,7 +8860,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           const bool binaryWriteValue = tree.node(writeValue).kind == ast::SyntaxKind::BinaryExpr;
           auto literalIndex = (referenceValue || binaryWriteValue)
                                   ? zc::none
-                                  : factIndex(facts.literals(), writeValue);
+                                  : facts.literals().indexOf(writeValue);
           ast::NodeId targetReference = target;
           if (tree.node(target).kind == ast::SyntaxKind::MemberExpression) {
             targetReference =
@@ -8875,8 +8889,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           identity::SemanticTypeId writeType = targetType;
           zc::Maybe<identity::DefId> field;
           if (tree.node(target).kind == ast::SyntaxKind::MemberExpression) {
-            auto memberIndex = factIndex(facts.members(), target);
-            auto placeIndex = factIndex(facts.places(), target);
+            auto memberIndex = facts.members().indexOf(target);
+            auto placeIndex = facts.places().indexOf(target);
             if (memberIndex == zc::none || placeIndex == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
@@ -8925,22 +8939,18 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
             }
-            auto targetSpan = bound.parsedModule().spanFor(tree.node(target).range);
+            auto targetSpan = compactRange(tree.node(target).range);
             if (targetSpan == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
                                                    registries, ordinal + 2);
             }
-            auto leftReference = HirLocalReferenceExpression{HirNodeId(), hirLocalId(1), writeType,
-                                                             HirValueCategory::Place,
-                                                             ZC_ASSERT_NONNULL(targetSpan).clone()};
-            auto leftArm = PendingConditionalArm{zc::none,
-                                                 zc::none,
-                                                 zc::mv(leftReference),
-                                                 writeType,
-                                                 ZC_ASSERT_NONNULL(targetSpan).clone(),
-                                                 zc::none,
-                                                 target};
+            auto leftReference =
+                HirLocalReferenceExpression{HirNodeId(), hirLocalId(1), writeType,
+                                            HirValueCategory::Place, ZC_ASSERT_NONNULL(targetSpan)};
+            auto leftArm = PendingConditionalArm{
+                zc::none, zc::none, zc::mv(leftReference), writeType, ZC_ASSERT_NONNULL(targetSpan),
+                zc::none, target};
             zc::Maybe<PendingConditionalArm> rightArm;
             if (referenceValue) {
               auto parameter = resolvedCallableParameter(bound.bindings(), writeValue);
@@ -8970,12 +8980,12 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                   }
                   auto reference = HirParameterReferenceExpression{
                       HirNodeId(), entry.key().clone(), writeType, HirValueCategory::Place,
-                      ZC_ASSERT_NONNULL(valueSpan).clone()};
+                      ZC_ASSERT_NONNULL(valueSpan)};
                   rightArm = PendingConditionalArm{zc::none,
                                                    zc::mv(reference),
                                                    zc::none,
                                                    writeType,
-                                                   ZC_ASSERT_NONNULL(valueSpan).clone(),
+                                                   ZC_ASSERT_NONNULL(valueSpan),
                                                    zc::none,
                                                    writeValue};
                 }
@@ -8995,24 +9005,23 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                      registries, ordinal + 2);
               }
               rightArm = PendingConditionalArm{
-                  rhsLiteral.literal.clone(),           zc::none, zc::none,  writeType,
-                  ZC_ASSERT_NONNULL(valueSpan).clone(), zc::none, writeValue};
+                  rhsLiteral.literal.clone(),   zc::none, zc::none,  writeType,
+                  ZC_ASSERT_NONNULL(valueSpan), zc::none, writeValue};
             }
             if (rightArm == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
                                                    registries, ordinal + 2);
             }
-            writeValueRecord.binary =
-                PendingLocalWriteBinary{zc::mv(leftArm),
-                                        zc::mv(ZC_ASSERT_NONNULL(rightArm)),
-                                        writeType,
-                                        writeType,
-                                        ZC_ASSERT_NONNULL(compoundOperation),
-                                        ZC_ASSERT_NONNULL(assignmentSpan).clone(),
-                                        false,
-                                        false,
-                                        write};
+            writeValueRecord.binary = PendingLocalWriteBinary{zc::mv(leftArm),
+                                                              zc::mv(ZC_ASSERT_NONNULL(rightArm)),
+                                                              writeType,
+                                                              writeType,
+                                                              ZC_ASSERT_NONNULL(compoundOperation),
+                                                              ZC_ASSERT_NONNULL(assignmentSpan),
+                                                              false,
+                                                              false,
+                                                              write};
             ZC_ASSERT_NONNULL(writeValueRecord.binary).isCompoundAssignmentDesugar = true;
           } else if (binaryWriteValue) {
             if (field != zc::none) {
@@ -9024,9 +9033,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 tree.node(writeValue).payload.words[ast::kBinaryExprLhsWord]);
             const ast::NodeId binaryRight(
                 tree.node(writeValue).payload.words[ast::kBinaryExprRhsWord]);
-            auto callIndex = factIndex(facts.calls(), writeValue);
-            auto leftSpan = bound.parsedModule().spanFor(tree.node(binaryLeft).range);
-            auto rightSpan = bound.parsedModule().spanFor(tree.node(binaryRight).range);
+            auto callIndex = facts.calls().indexOf(writeValue);
+            auto leftSpan = compactRange(tree.node(binaryLeft).range);
+            auto rightSpan = compactRange(tree.node(binaryRight).range);
             if (callIndex == zc::none || leftSpan == zc::none || rightSpan == zc::none ||
                 !tree.contains(binaryLeft) || !tree.contains(binaryRight)) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
@@ -9078,13 +9087,13 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             bool operandRejected = false;
             auto buildWriteOperandImpl =
                 [&](auto&& self, ast::NodeId operandNode,
-                    const identity::SourceSpan& operandSpan) -> zc::Maybe<PendingConditionalArm> {
+                    const ir::CompactSpan& operandSpan) -> zc::Maybe<PendingConditionalArm> {
               const bool operandIsLiteral = isScalarLiteral(tree.node(operandNode).kind);
               if (!operandIsLiteral) {
                 // A nested binary operand: validate its call fact and recurse
                 // into its operands.
                 if (tree.node(operandNode).kind == ast::SyntaxKind::BinaryExpr) {
-                  auto nestedCallIndex = factIndex(facts.calls(), operandNode);
+                  auto nestedCallIndex = facts.calls().indexOf(operandNode);
                   if (nestedCallIndex == zc::none) {
                     operandRejected = true;
                     return zc::none;
@@ -9130,8 +9139,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                       tree.node(operandNode).payload.words[ast::kBinaryExprLhsWord]);
                   const ast::NodeId nestedRight(
                       tree.node(operandNode).payload.words[ast::kBinaryExprRhsWord]);
-                  auto nestedLeftSpan = bound.parsedModule().spanFor(tree.node(nestedLeft).range);
-                  auto nestedRightSpan = bound.parsedModule().spanFor(tree.node(nestedRight).range);
+                  auto nestedLeftSpan = compactRange(tree.node(nestedLeft).range);
+                  auto nestedRightSpan = compactRange(tree.node(nestedRight).range);
                   if (nestedLeftSpan == zc::none || nestedRightSpan == zc::none ||
                       !tree.contains(nestedLeft) || !tree.contains(nestedRight)) {
                     operandRejected = true;
@@ -9147,12 +9156,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                       zc::heap<PendingConditionalArm>(zc::mv(ZC_ASSERT_NONNULL(nestedLeftArm))),
                       zc::heap<PendingConditionalArm>(zc::mv(ZC_ASSERT_NONNULL(nestedRightArm))),
                       nestedOperandType, nestedOperation};
-                  return PendingConditionalArm{zc::none,
-                                               zc::none,
-                                               zc::none,
-                                               binaryOperandType,
-                                               operandSpan.clone(),
-                                               zc::mv(nestedBinary),
+                  return PendingConditionalArm{zc::none,          zc::none,    zc::none,
+                                               binaryOperandType, operandSpan, zc::mv(nestedBinary),
                                                operandNode};
                 }
                 auto parameter = resolvedCallableParameter(bound.bindings(), operandNode);
@@ -9178,11 +9183,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                     } else {
                       auto reference = HirParameterReferenceExpression{
                           HirNodeId(), entry.key().clone(), binaryOperandType,
-                          HirValueCategory::Place, operandSpan.clone()};
-                      built =
-                          PendingConditionalArm{zc::none,          zc::mv(reference),   zc::none,
-                                                binaryOperandType, operandSpan.clone(), zc::none,
-                                                operandNode};
+                          HirValueCategory::Place, operandSpan};
+                      built = PendingConditionalArm{zc::none,          zc::mv(reference), zc::none,
+                                                    binaryOperandType, operandSpan,       zc::none,
+                                                    operandNode};
                     }
                   }
                   return built;
@@ -9195,19 +9199,15 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                     ZC_ASSERT_NONNULL(ownerBinding) == ZC_ASSERT_NONNULL(targetBinding)) {
                   auto reference =
                       HirLocalReferenceExpression{HirNodeId(), hirLocalId(1), binaryOperandType,
-                                                  HirValueCategory::Place, operandSpan.clone()};
-                  return PendingConditionalArm{zc::none,
-                                               zc::none,
-                                               zc::mv(reference),
-                                               binaryOperandType,
-                                               operandSpan.clone(),
-                                               zc::none,
+                                                  HirValueCategory::Place, operandSpan};
+                  return PendingConditionalArm{zc::none,          zc::none,    zc::mv(reference),
+                                               binaryOperandType, operandSpan, zc::none,
                                                operandNode};
                 }
                 operandRejected = true;
                 return zc::none;
               }
-              auto operandLiteralIndex = factIndex(facts.literals(), operandNode);
+              auto operandLiteralIndex = facts.literals().indexOf(operandNode);
               if (operandLiteralIndex == zc::none) {
                 operandRejected = true;
                 return zc::none;
@@ -9219,11 +9219,15 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 operandRejected = true;
                 return zc::none;
               }
-              return PendingConditionalArm{
-                  literalFact.literal.clone(), zc::none, zc::none,   binaryOperandType,
-                  operandSpan.clone(),         zc::none, operandNode};
+              return PendingConditionalArm{literalFact.literal.clone(),
+                                           zc::none,
+                                           zc::none,
+                                           binaryOperandType,
+                                           operandSpan,
+                                           zc::none,
+                                           operandNode};
             };
-            auto buildWriteOperand = [&](ast::NodeId node, const identity::SourceSpan& span) {
+            auto buildWriteOperand = [&](ast::NodeId node, const ir::CompactSpan& span) {
               return buildWriteOperandImpl(buildWriteOperandImpl, node, span);
             };
             auto leftOperand = buildWriteOperand(binaryLeft, ZC_ASSERT_NONNULL(leftSpan));
@@ -9239,7 +9243,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                         binaryOperandType,
                                         writeType,
                                         operation,
-                                        ZC_ASSERT_NONNULL(valueSpan).clone(),
+                                        ZC_ASSERT_NONNULL(valueSpan),
                                         false,
                                         false,
                                         writeValue};
@@ -9271,7 +9275,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 }
                 writeValueRecord.parameter = HirParameterReferenceExpression{
                     HirNodeId(), entry.key().clone(), writeType, HirValueCategory::Place,
-                    ZC_ASSERT_NONNULL(valueSpan).clone()};
+                    ZC_ASSERT_NONNULL(valueSpan)};
               }
             }
           } else {
@@ -9279,7 +9283,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             ZC_IF_SOME(index, literalIndex) { literalSlot = index; }
             const auto& sourceLiteral = facts.literals().entries()[literalSlot].value;
             if (sourceLiteral.type != writeType ||
-                !sameSpan(sourceLiteral.sourceSpan, ZC_ASSERT_NONNULL(valueSpan))) {
+                !spanMatches(sourceLiteral.sourceSpan, ZC_ASSERT_NONNULL(valueSpan))) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
@@ -9307,7 +9311,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                   : HirLocalWriteKind::Overwrite;
           localWrites.add(HirLocalWriteStatement{
               HirNodeId(), HirLocalId(), zc::mv(field), writeType, HirNodeId(), kind,
-              ZC_ASSERT_NONNULL(assignmentSpan).clone(), ZC_ASSERT_NONNULL(valueSpan).clone()});
+              ZC_ASSERT_NONNULL(assignmentSpan), ZC_ASSERT_NONNULL(valueSpan)});
           localWriteValues.add(zc::mv(writeValueRecord));
         }
         // A prefix increment/decrement in return position (`return ++x;`)
@@ -9327,10 +9331,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           }
           const ast::NodeId unaryTarget(
               tree.node(shape.value).payload.words[ast::kUnaryExpressionOperandWord]);
-          auto unaryTypeIndex = factIndex(facts.nodeTypes(), shape.value);
-          auto unaryTargetTypeIndex = factIndex(facts.nodeTypes(), unaryTarget);
-          auto unaryCallIndex = factIndex(facts.calls(), shape.value);
-          auto unarySpan = bound.parsedModule().spanFor(tree.node(shape.value).range);
+          auto unaryTypeIndex = facts.nodeTypes().indexOf(shape.value);
+          auto unaryTargetTypeIndex = facts.nodeTypes().indexOf(unaryTarget);
+          auto unaryCallIndex = facts.calls().indexOf(shape.value);
+          auto unarySpan = compactRange(tree.node(shape.value).range);
           auto unaryTargetBinding = resolvedOwnerLocal(bound.bindings(), unaryTarget);
           auto unaryReturnBinding = resolvedOwnerLocal(bound.bindings(), shape.localReference);
           if (unaryTypeIndex == zc::none || unaryTargetTypeIndex == zc::none ||
@@ -9386,37 +9390,36 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           auto syntheticOne =
               checker::checked::CanonicalConstValue::integer(checker::signature::CanonicalInteger{
                   checker::signature::IntegerSign::NonNegative, zc::mv(unitMagnitude)});
-          auto unaryTargetSpan = bound.parsedModule().spanFor(tree.node(unaryTarget).range);
+          auto unaryTargetSpan = compactRange(tree.node(unaryTarget).range);
           if (unaryTargetSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
                                                  registries, ordinal + 2);
           }
-          auto leftReference = HirLocalReferenceExpression{
-              HirNodeId(), hirLocalId(1), unaryTargetType, HirValueCategory::Place,
-              ZC_ASSERT_NONNULL(unaryTargetSpan).clone()};
+          auto leftReference = HirLocalReferenceExpression{HirNodeId(), hirLocalId(1),
+                                                           unaryTargetType, HirValueCategory::Place,
+                                                           ZC_ASSERT_NONNULL(unaryTargetSpan)};
           auto leftArm = PendingConditionalArm{zc::none,
                                                zc::none,
                                                zc::mv(leftReference),
                                                unaryTargetType,
-                                               ZC_ASSERT_NONNULL(unaryTargetSpan).clone(),
+                                               ZC_ASSERT_NONNULL(unaryTargetSpan),
                                                zc::none,
                                                unaryTarget};
-          auto rightArm =
-              PendingConditionalArm{zc::mv(syntheticOne), zc::none, zc::none, unaryTargetType,
-                                    ZC_ASSERT_NONNULL(unarySpan).clone()};
+          auto rightArm = PendingConditionalArm{zc::mv(syntheticOne), zc::none, zc::none,
+                                                unaryTargetType, ZC_ASSERT_NONNULL(unarySpan)};
           PendingLocalWriteValue unaryWriteValue;
           unaryWriteValue.binary =
               PendingLocalWriteBinary{zc::mv(leftArm), zc::mv(rightArm),
                                       unaryTargetType, unaryTargetType,
-                                      binaryOperation, ZC_ASSERT_NONNULL(unarySpan).clone(),
+                                      binaryOperation, ZC_ASSERT_NONNULL(unarySpan),
                                       false,           false,
                                       shape.value};
           ZC_ASSERT_NONNULL(unaryWriteValue.binary).isIncrementDesugar = true;
-          localWrites.add(HirLocalWriteStatement{
-              HirNodeId(), HirLocalId(), zc::none, unaryTargetType, HirNodeId(),
-              HirLocalWriteKind::Overwrite, ZC_ASSERT_NONNULL(unarySpan).clone(),
-              ZC_ASSERT_NONNULL(unarySpan).clone()});
+          localWrites.add(
+              HirLocalWriteStatement{HirNodeId(), HirLocalId(), zc::none, unaryTargetType,
+                                     HirNodeId(), HirLocalWriteKind::Overwrite,
+                                     ZC_ASSERT_NONNULL(unarySpan), ZC_ASSERT_NONNULL(unarySpan)});
           localWriteValues.add(zc::mv(unaryWriteValue));
         }
         // A postfix increment/decrement in return position (`return x++;`)
@@ -9435,10 +9438,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           }
           const ast::NodeId postfixTarget(
               tree.node(shape.value).payload.words[ast::kPostfixExpressionOperandWord]);
-          auto postfixTypeIndex = factIndex(facts.nodeTypes(), shape.value);
-          auto postfixTargetTypeIndex = factIndex(facts.nodeTypes(), postfixTarget);
-          auto postfixCallIndex = factIndex(facts.calls(), shape.value);
-          auto postfixSpan = bound.parsedModule().spanFor(tree.node(shape.value).range);
+          auto postfixTypeIndex = facts.nodeTypes().indexOf(shape.value);
+          auto postfixTargetTypeIndex = facts.nodeTypes().indexOf(postfixTarget);
+          auto postfixCallIndex = facts.calls().indexOf(shape.value);
+          auto postfixSpan = compactRange(tree.node(shape.value).range);
           auto postfixTargetBinding = resolvedOwnerLocal(bound.bindings(), postfixTarget);
           auto postfixReturnBinding = resolvedOwnerLocal(bound.bindings(), shape.localReference);
           if (postfixTypeIndex == zc::none || postfixTargetTypeIndex == zc::none ||
@@ -9494,9 +9497,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         // call fact; the binary and its synthetic operand have no AST nodes.
         // The return value is the desugared binary, not a local reference.
         if (shape.returnsPrimitiveUnary) {
-          auto unaryTypeIndex = factIndex(facts.nodeTypes(), shape.value);
-          auto unaryCallIndex = factIndex(facts.calls(), shape.value);
-          auto unarySpan = bound.parsedModule().spanFor(tree.node(shape.value).range);
+          auto unaryTypeIndex = facts.nodeTypes().indexOf(shape.value);
+          auto unaryCallIndex = facts.calls().indexOf(shape.value);
+          auto unarySpan = compactRange(tree.node(shape.value).range);
           if (unaryTypeIndex == zc::none || unaryCallIndex == zc::none || unarySpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -9541,7 +9544,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                  ir::IrFailureKind::InvalidFact, module, registries,
                                                  ordinal + 2);
           }
-          auto operandSpan = bound.parsedModule().spanFor(tree.node(shape.localReference).range);
+          auto operandSpan = compactRange(tree.node(shape.localReference).range);
           if (operandSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -9551,22 +9554,21 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               zc::none,
               zc::none,
               HirLocalReferenceExpression{HirNodeId(), hirLocalId(1), unaryType,
-                                          HirValueCategory::Place,
-                                          ZC_ASSERT_NONNULL(operandSpan).clone()},
+                                          HirValueCategory::Place, ZC_ASSERT_NONNULL(operandSpan)},
               unaryType,
-              ZC_ASSERT_NONNULL(operandSpan).clone(),
+              ZC_ASSERT_NONNULL(operandSpan),
               zc::none,
               shape.localReference};
           auto syntheticArm =
               PendingConditionalArm{ZC_ASSERT_NONNULL(desugar).syntheticValue.clone(), zc::none,
-                                    zc::none, unaryType, ZC_ASSERT_NONNULL(unarySpan).clone()};
+                                    zc::none, unaryType, ZC_ASSERT_NONNULL(unarySpan)};
           if (ZC_ASSERT_NONNULL(desugar).syntheticOnLeft) {
             comparisonReturn = PendingEqualityCondition{zc::mv(syntheticArm),
                                                         zc::mv(localArm),
                                                         unaryType,
                                                         unaryType,
                                                         ZC_ASSERT_NONNULL(desugar).binaryOperation,
-                                                        ZC_ASSERT_NONNULL(unarySpan).clone(),
+                                                        ZC_ASSERT_NONNULL(unarySpan),
                                                         true,
                                                         ast::NodeId()};
           } else {
@@ -9575,7 +9577,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                         unaryType,
                                                         unaryType,
                                                         ZC_ASSERT_NONNULL(desugar).binaryOperation,
-                                                        ZC_ASSERT_NONNULL(unarySpan).clone(),
+                                                        ZC_ASSERT_NONNULL(unarySpan),
                                                         true,
                                                         ast::NodeId()};
           }
@@ -9586,9 +9588,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           // both carry checker-produced node-type facts. The operation comes
           // from the binary's own checked call fact, the same source the unary
           // desugar uses, but no synthetic operand is fabricated here.
-          auto binaryTypeIndex = factIndex(facts.nodeTypes(), shape.value);
-          auto binaryCallIndex = factIndex(facts.calls(), shape.value);
-          auto binarySpan = bound.parsedModule().spanFor(tree.node(shape.value).range);
+          auto binaryTypeIndex = facts.nodeTypes().indexOf(shape.value);
+          auto binaryCallIndex = facts.calls().indexOf(shape.value);
+          auto binarySpan = compactRange(tree.node(shape.value).range);
           if (binaryTypeIndex == zc::none || binaryCallIndex == zc::none ||
               binarySpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
@@ -9628,29 +9630,25 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           // operand names the local.
           const auto classifyOperand =
               [&](ast::NodeId operandNode) -> zc::Maybe<PendingConditionalArm> {
-            auto operandSpan = bound.parsedModule().spanFor(tree.node(operandNode).range);
-            auto operandTypeIndex = factIndex(facts.nodeTypes(), operandNode);
+            auto operandSpan = compactRange(tree.node(operandNode).range);
+            auto operandTypeIndex = facts.nodeTypes().indexOf(operandNode);
             if (operandSpan == zc::none || operandTypeIndex == zc::none) { return zc::none; }
             size_t operandTypeSlot = 0;
             ZC_IF_SOME(index, operandTypeIndex) { operandTypeSlot = index; }
             const auto& operandType = facts.nodeTypes().entries()[operandTypeSlot].value;
             if (isScalarLiteral(tree.node(operandNode).kind)) {
-              auto literalIndex = factIndex(facts.literals(), operandNode);
+              auto literalIndex = facts.literals().indexOf(operandNode);
               if (literalIndex == zc::none) { return zc::none; }
               size_t literalSlot = 0;
               ZC_IF_SOME(index, literalIndex) { literalSlot = index; }
               const auto& literalFact = facts.literals().entries()[literalSlot].value;
               if (literalFact.type != operandType ||
-                  !sameSpan(ZC_ASSERT_NONNULL(operandSpan), literalFact.sourceSpan)) {
+                  !spanMatches(literalFact.sourceSpan, ZC_ASSERT_NONNULL(operandSpan))) {
                 return zc::none;
               }
-              return PendingConditionalArm{literalFact.literal.clone(),
-                                           zc::none,
-                                           zc::none,
-                                           operandType,
-                                           ZC_ASSERT_NONNULL(operandSpan).clone(),
-                                           zc::none,
-                                           operandNode};
+              return PendingConditionalArm{
+                  literalFact.literal.clone(),    zc::none, zc::none,   operandType,
+                  ZC_ASSERT_NONNULL(operandSpan), zc::none, operandNode};
             }
             if (tree.node(operandNode).kind != ast::SyntaxKind::IdentExpr) { return zc::none; }
             if (shape.localPattern == ast::NodeId() ||
@@ -9662,9 +9660,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 zc::none,
                 HirLocalReferenceExpression{HirNodeId(), hirLocalId(1), operandType,
                                             HirValueCategory::Place,
-                                            ZC_ASSERT_NONNULL(operandSpan).clone()},
+                                            ZC_ASSERT_NONNULL(operandSpan)},
                 operandType,
-                ZC_ASSERT_NONNULL(operandSpan).clone(),
+                ZC_ASSERT_NONNULL(operandSpan),
                 zc::none,
                 operandNode};
           };
@@ -9682,7 +9680,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             ZC_IF_SOME(right, rightArm) {
               comparisonReturn = PendingEqualityCondition{
                   zc::mv(left), zc::mv(right),   binaryOperandType,
-                  binaryType,   binaryOperation, ZC_ASSERT_NONNULL(binarySpan).clone(),
+                  binaryType,   binaryOperation, ZC_ASSERT_NONNULL(binarySpan),
                   false,        shape.value};
               ZC_IREQUIRE(binaryOperandType == binaryType,
                           "an admitted primitive arithmetic operator returns its operand type");
@@ -9696,7 +9694,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           // constant read to a scalar literal fact, so the return value lowers
           // to that literal. The aggregate itself is validated above but not
           // lowered to a HIR expression.
-          auto literalIndex = factIndex(facts.literals(), shape.value);
+          auto literalIndex = facts.literals().indexOf(shape.value);
           if (literalIndex == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -9706,7 +9704,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           ZC_IF_SOME(index, literalIndex) { literalSlot = index; }
           const auto& sourceLiteral = facts.literals().entries()[literalSlot].value;
           if (sourceLiteral.type != nodeType.value ||
-              !sameSpan(valueSpanValue, sourceLiteral.sourceSpan)) {
+              !spanMatches(sourceLiteral.sourceSpan, valueSpanValue)) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::InvalidFact, module, registries,
                                                  ordinal + 2);
@@ -9720,7 +9718,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         // The body checker produces an aggregate fact for the construction;
         // build the HirNominalAggregateExpression wired directly to the return
         // value (no intermediate local).
-        auto aggregateIndex = factIndex(facts.aggregates(), shape.value);
+        auto aggregateIndex = facts.aggregates().indexOf(shape.value);
         if (aggregateIndex == zc::none) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::MissingRequiredFact, module,
@@ -9732,7 +9730,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         if (sourceAggregate.node != shape.value ||
             !sourceAggregate.kind.variant().is<checker::checked::NominalAggregate>() ||
             sourceAggregate.resultType != nodeType.value ||
-            !sameSpan(sourceAggregate.sourceSpan, valueSpanValue)) {
+            !spanMatches(sourceAggregate.sourceSpan, valueSpanValue)) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::InvalidFact, module, registries,
                                                ordinal + 2);
@@ -9746,9 +9744,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                  ir::IrFailureKind::InvalidFact, module, registries,
                                                  ordinal + 2);
           }
-          auto elementLiteral = factIndex(facts.literals(), sourceElement.sourceNode);
-          auto elementSpan =
-              bound.parsedModule().spanFor(tree.node(sourceElement.sourceNode).range);
+          auto elementLiteral = facts.literals().indexOf(sourceElement.sourceNode);
+          auto elementSpan = compactRange(tree.node(sourceElement.sourceNode).range);
           if (elementLiteral == zc::none || elementSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -9758,7 +9755,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           ZC_IF_SOME(index, elementLiteral) { literalSlot = index; }
           const auto& literalFact = facts.literals().entries()[literalSlot].value;
           if (literalFact.type != sourceElement.destinationType ||
-              !sameSpan(literalFact.sourceSpan, ZC_ASSERT_NONNULL(elementSpan))) {
+              !spanMatches(literalFact.sourceSpan, ZC_ASSERT_NONNULL(elementSpan))) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::InvalidFact, module, registries,
                                                  ordinal + 2);
@@ -9766,7 +9763,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           ZC_IF_SOME(field, sourceElement.field) {
             elements.add(HirNominalAggregateElement{field, sourceElement.destinationType,
                                                     literalFact.literal.clone(),
-                                                    ZC_ASSERT_NONNULL(elementSpan).clone()});
+                                                    ZC_ASSERT_NONNULL(elementSpan)});
           }
         }
         aggregate = HirNominalAggregateExpression{
@@ -9775,7 +9772,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             nodeType.value,
             zc::mv(elements),
             HirValueCategory::Value,
-            valueSpanValue.clone()};
+            valueSpanValue};
         aggregateIsEnumConstruction = true;
       } else if (shape.returnsAggregateConstruction) {
         // Single-statement aggregate construction return:
@@ -9784,7 +9781,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         // coercion from the concrete type to the existential return type.
         // Build the HirNominalAggregateExpression and attach a
         // HirErasureRecord to the function declaration.
-        auto aggregateIndex = factIndex(facts.aggregates(), shape.value);
+        auto aggregateIndex = facts.aggregates().indexOf(shape.value);
         if (aggregateIndex == zc::none) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::MissingRequiredFact, module,
@@ -9796,7 +9793,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         if (sourceAggregate.node != shape.value ||
             !sourceAggregate.kind.variant().is<checker::checked::NominalAggregate>() ||
             sourceAggregate.resultType != nodeType.value ||
-            !sameSpan(sourceAggregate.sourceSpan, valueSpanValue)) {
+            !spanMatches(sourceAggregate.sourceSpan, valueSpanValue)) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::InvalidFact, module, registries,
                                                ordinal + 2);
@@ -9808,8 +9805,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                  ir::IrFailureKind::InvalidFact, module, registries,
                                                  ordinal + 2);
           }
-          auto elementSpan =
-              bound.parsedModule().spanFor(tree.node(sourceElement.sourceNode).range);
+          auto elementSpan = compactRange(tree.node(sourceElement.sourceNode).range);
           if (elementSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -9839,7 +9835,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             // Look up the inner aggregate fact (the concrete value's own
             // aggregate) so the MIR builder can construct the concrete
             // temporary without the semantic type store.
-            auto innerIdx = factIndex(facts.aggregates(), sourceElement.sourceNode);
+            auto innerIdx = facts.aggregates().indexOf(sourceElement.sourceNode);
             if (innerIdx == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
@@ -9859,7 +9855,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 HirErasureRecord{adj.source, adj.destination, eraseStep.impl,
                                  eraseStep.interface.interface, innerNominal.definition};
             for (const auto& ie : inner.elements) {
-              auto litIdx = factIndex(facts.literals(), ie.sourceNode);
+              auto litIdx = facts.literals().indexOf(ie.sourceNode);
               if (litIdx == zc::none) {
                 return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                      ir::IrFailureKind::MissingRequiredFact, module,
@@ -9879,7 +9875,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
             }
-            auto elementLiteral = factIndex(facts.literals(), sourceElement.sourceNode);
+            auto elementLiteral = facts.literals().indexOf(sourceElement.sourceNode);
             if (elementLiteral == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
@@ -9889,7 +9885,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             ZC_IF_SOME(index, elementLiteral) { literalSlot = index; }
             const auto& literalFact = facts.literals().entries()[literalSlot].value;
             if (literalFact.type != sourceElement.destinationType ||
-                !sameSpan(literalFact.sourceSpan, ZC_ASSERT_NONNULL(elementSpan))) {
+                !spanMatches(literalFact.sourceSpan, ZC_ASSERT_NONNULL(elementSpan))) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
@@ -9899,8 +9895,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           ZC_IF_SOME(field, sourceElement.field) {
             elements.add(HirNominalAggregateElement{
                 field, sourceElement.destinationType, zc::mv(ZC_ASSERT_NONNULL(elementValue)),
-                ZC_ASSERT_NONNULL(elementSpan).clone(), zc::mv(elementErasure),
-                zc::mv(concreteElements)});
+                ZC_ASSERT_NONNULL(elementSpan), zc::mv(elementErasure), zc::mv(concreteElements)});
           }
         }
         aggregate = HirNominalAggregateExpression{
@@ -9909,12 +9904,12 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             nodeType.value,
             zc::mv(elements),
             HirValueCategory::Value,
-            valueSpanValue.clone()};
+            valueSpanValue};
         // Only existential returns require a return-site DynErase coercion.
         // Concrete aggregate returns (e.g. Zoo containing an erased field)
         // carry per-field erasures on the elements themselves.
         if (isExistentialSemanticType(checkedModule.semanticTypes(), callable.success)) {
-          auto coercionIndex = factIndex(facts.coercions(), shape.value);
+          auto coercionIndex = facts.coercions().indexOf(shape.value);
           if (coercionIndex == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -9938,7 +9933,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                  shape.returnsFoldedFloatCast || shape.returnsFoldedLiteralArithmetic ||
                  shape.returnsFoldedLiteralUnary || shape.returnsArrayIndexFold ||
                  shape.returnsLengthFold) {
-        auto literalIndex = factIndex(facts.literals(), shape.value);
+        auto literalIndex = facts.literals().indexOf(shape.value);
         if (literalIndex == zc::none) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::MissingRequiredFact, module,
@@ -9948,7 +9943,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         ZC_IF_SOME(index, literalIndex) { literalSlot = index; }
         const auto& sourceLiteral = facts.literals().entries()[literalSlot].value;
         if (sourceLiteral.type != nodeType.value ||
-            !sameSpan(valueSpanValue, sourceLiteral.sourceSpan)) {
+            !spanMatches(sourceLiteral.sourceSpan, valueSpanValue)) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::InvalidFact, module, registries,
                                                ordinal + 2);
@@ -10005,8 +10000,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
             }
-            auto operandSpan =
-                bound.parsedModule().spanFor(tree.node(shape.rawDereferenceOperand).range);
+            auto operandSpan = compactRange(tree.node(shape.rawDereferenceOperand).range);
             if (operandSpan == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
@@ -10014,7 +10008,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             }
             rawDereferenceSource = HirParameterReferenceExpression{
                 HirNodeId(), entry.key().clone(), parameterType, HirValueCategory::Place,
-                ZC_ASSERT_NONNULL(operandSpan).clone()};
+                ZC_ASSERT_NONNULL(operandSpan)};
           }
         }
         // Raw-pointer write-read shape: additionally populate the write side
@@ -10074,7 +10068,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               }
               const ast::NodeId writeValueNode(tree.node(shape.rawDereferenceWriteAssignment)
                                                    .payload.words[ast::kAssignmentExprRhsWord]);
-              auto writeLiteralIndex = factIndex(facts.literals(), writeValueNode);
+              auto writeLiteralIndex = facts.literals().indexOf(writeValueNode);
               if (writeLiteralIndex == zc::none) {
                 return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                      ir::IrFailureKind::MissingRequiredFact, module,
@@ -10090,34 +10084,33 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               }
               rawDereferenceWriteLiteral = writeLiteralFact.literal.clone();
               auto writeStmtSpan =
-                  bound.parsedModule().spanFor(tree.node(shape.rawDereferenceWriteStatement).range);
+                  compactRange(tree.node(shape.rawDereferenceWriteStatement).range);
               if (writeStmtSpan == zc::none) {
                 return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                      ir::IrFailureKind::MissingRequiredFact, module,
                                                      registries, ordinal + 2);
               }
-              auto writeValueSpan = bound.parsedModule().spanFor(tree.node(writeValueNode).range);
+              auto writeValueSpan = compactRange(tree.node(writeValueNode).range);
               if (writeValueSpan == zc::none) {
                 return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                      ir::IrFailureKind::MissingRequiredFact, module,
                                                      registries, ordinal + 2);
               }
-              auto writeUnsafeSpan = bound.parsedModule().spanFor(
-                  tree.node(shape.rawDereferenceWriteUnsafeBlock).range);
+              auto writeUnsafeSpan =
+                  compactRange(tree.node(shape.rawDereferenceWriteUnsafeBlock).range);
               if (writeUnsafeSpan == zc::none) {
                 return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                      ir::IrFailureKind::MissingRequiredFact, module,
                                                      registries, ordinal + 2);
               }
-              writeUnsafeBlockSpan = ZC_ASSERT_NONNULL(writeUnsafeSpan).clone();
-              rawDereferenceWrite =
-                  HirRawPointerWriteStatement{HirNodeId(),
-                                              writeEntry.key().clone(),
-                                              writeParamType,
-                                              nodeType.value,
-                                              HirNodeId(),
-                                              ZC_ASSERT_NONNULL(writeStmtSpan).clone(),
-                                              ZC_ASSERT_NONNULL(writeValueSpan).clone()};
+              writeUnsafeBlockSpan = ZC_ASSERT_NONNULL(writeUnsafeSpan);
+              rawDereferenceWrite = HirRawPointerWriteStatement{HirNodeId(),
+                                                                writeEntry.key().clone(),
+                                                                writeParamType,
+                                                                nodeType.value,
+                                                                HirNodeId(),
+                                                                ZC_ASSERT_NONNULL(writeStmtSpan),
+                                                                ZC_ASSERT_NONNULL(writeValueSpan)};
             }
           }
         }
@@ -10151,15 +10144,15 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             }
             parameterReference =
                 HirParameterReferenceExpression{HirNodeId(), entry.key().clone(), nodeType.value,
-                                                HirValueCategory::Place, valueSpanValue.clone()};
+                                                HirValueCategory::Place, valueSpanValue};
           }
         }
       } else if (shape.returnsParameterField) {
         const ast::NodeId object(
             tree.node(shape.value).payload.words[ast::kMemberExpressionObjectWord]);
-        auto objectTypeIndex = factIndex(facts.nodeTypes(), object);
-        auto memberIndex = factIndex(facts.members(), shape.value);
-        auto placeIndex = factIndex(facts.places(), shape.value);
+        auto objectTypeIndex = facts.nodeTypes().indexOf(object);
+        auto memberIndex = facts.members().indexOf(shape.value);
+        auto placeIndex = facts.places().indexOf(shape.value);
         if (objectTypeIndex == zc::none || memberIndex == zc::none || placeIndex == zc::none) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::MissingRequiredFact, module,
@@ -10215,19 +10208,19 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                    .is<type::semantic::NominalTypeData>()) {
             return rejectHirCapability<HirModuleCandidate>(
                 definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
-                valueSpanValue.clone());
+                sourceFiles.expand(valueSpanValue));
           }
           parameterFieldProjection = HirParameterFieldProjectionExpression{
-              HirNodeId(),    entry.key().clone(),     member.receiverType,   member.member,
-              nodeType.value, HirValueCategory::Place, valueSpanValue.clone()};
+              HirNodeId(),    entry.key().clone(),     member.receiverType, member.member,
+              nodeType.value, HirValueCategory::Place, valueSpanValue};
           byValueParameterField = true;
         }
       } else if (shape.returnsReceiverField) {
         const ast::NodeId object(
             tree.node(shape.value).payload.words[ast::kMemberExpressionObjectWord]);
-        auto thisTypeIndex = factIndex(facts.nodeTypes(), object);
-        auto memberIndex = factIndex(facts.members(), shape.value);
-        auto placeIndex = factIndex(facts.places(), shape.value);
+        auto thisTypeIndex = facts.nodeTypes().indexOf(object);
+        auto memberIndex = facts.members().indexOf(shape.value);
+        auto placeIndex = facts.places().indexOf(shape.value);
         if (thisTypeIndex == zc::none || memberIndex == zc::none || placeIndex == zc::none ||
             methodReceiver == zc::none) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
@@ -10289,8 +10282,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                ordinal + 2);
         }
         parameterFieldProjection = HirParameterFieldProjectionExpression{
-            HirNodeId(),    receiver.key.clone(),    member.receiverType,   member.member,
-            nodeType.value, HirValueCategory::Place, valueSpanValue.clone()};
+            HirNodeId(),    receiver.key.clone(),    member.receiverType, member.member,
+            nodeType.value, HirValueCategory::Place, valueSpanValue};
         if (shape.writesReceiverField) {
           if (!moveReceiverParam &&
               (receiverData.get<type::semantic::ReferenceTypeData>().mutability ==
@@ -10299,12 +10292,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                  ir::IrFailureKind::InvalidFact, module, registries,
                                                  ordinal + 2);
           }
-          auto writeLiteralIndex = factIndex(facts.literals(), shape.receiverWriteValue);
-          auto writeNodeTypeIndex = factIndex(facts.nodeTypes(), shape.receiverWriteValue);
-          auto writeStatementSpan =
-              bound.parsedModule().spanFor(tree.node(shape.receiverWriteStatement).range);
-          auto writeValueSpan =
-              bound.parsedModule().spanFor(tree.node(shape.receiverWriteValue).range);
+          auto writeLiteralIndex = facts.literals().indexOf(shape.receiverWriteValue);
+          auto writeNodeTypeIndex = facts.nodeTypes().indexOf(shape.receiverWriteValue);
+          auto writeStatementSpan = compactRange(tree.node(shape.receiverWriteStatement).range);
+          auto writeValueSpan = compactRange(tree.node(shape.receiverWriteValue).range);
           if (writeLiteralIndex == zc::none || writeNodeTypeIndex == zc::none ||
               writeStatementSpan == zc::none || writeValueSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
@@ -10318,7 +10309,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           const auto& writeLiteral = facts.literals().entries()[writeLiteralSlot].value;
           if (writeLiteral.type != nodeType.value ||
               facts.nodeTypes().entries()[writeTypeSlot].value != nodeType.value ||
-              !sameSpan(writeLiteral.sourceSpan, ZC_ASSERT_NONNULL(writeValueSpan))) {
+              !spanMatches(writeLiteral.sourceSpan, ZC_ASSERT_NONNULL(writeValueSpan))) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::InvalidFact, module, registries,
                                                  ordinal + 2);
@@ -10330,8 +10321,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                               member.member,
                                               nodeType.value,
                                               HirNodeId(),
-                                              ZC_ASSERT_NONNULL(writeStatementSpan).clone(),
-                                              ZC_ASSERT_NONNULL(writeValueSpan).clone()};
+                                              ZC_ASSERT_NONNULL(writeStatementSpan),
+                                              ZC_ASSERT_NONNULL(writeValueSpan)};
           parameterFieldWriteLiteral = writeLiteral.literal.clone();
         }
         // A field READ copies the projected value out through the receiver
@@ -10365,15 +10356,13 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         }
         const ast::NodeId selfNode(
             tree.node(calleeNode).payload.words[ast::kMemberExpressionObjectWord]);
-        auto thisTypeIndex = factIndex(facts.nodeTypes(), selfNode);
-        auto memberIndex = factIndex(facts.members(), calleeNode);
-        auto checkedCallIndex = factIndex(facts.calls(), callNode);
-        auto callKey = checkedNodeKey(tree, bound.parsedModule(), callNode);
-        auto callSpan = bound.parsedModule().spanFor(tree.node(callNode).range);
-        auto dispatchIndex = callKey == zc::none
-                                 ? zc::none
-                                 : dispatchFactIndex(checkedModule.dispatchFacts().facts(),
-                                                     ZC_ASSERT_NONNULL(callKey));
+        auto thisTypeIndex = facts.nodeTypes().indexOf(selfNode);
+        auto memberIndex = facts.members().indexOf(calleeNode);
+        auto checkedCallIndex = facts.calls().indexOf(callNode);
+        auto callKey = checkedNodeKey(tree, callNode);
+        auto callSpan = compactRange(tree.node(callNode).range);
+        auto dispatchIndex =
+            callKey == zc::none ? zc::none : findDispatchFact(ZC_ASSERT_NONNULL(callKey));
         if (!tree.contains(selfNode) || tree.node(selfNode).kind != ast::SyntaxKind::ThisExpr ||
             thisTypeIndex == zc::none || memberIndex == zc::none || checkedCallIndex == zc::none ||
             callKey == zc::none || dispatchIndex == zc::none || callSpan == zc::none ||
@@ -10394,7 +10383,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         const auto& member = facts.members().entries()[memberSlot].value;
         const auto& invocation = facts.calls().entries()[checkedCallSlot].value.invocation;
         const auto& selected = invocation.selected.variant();
-        const auto& dispatch = checkedModule.dispatchFacts().facts()[dispatchSlot];
+        const auto& dispatch = dispatchRows[dispatchSlot];
         const auto& target = dispatch.fact.target.variant();
         const auto& transform = dispatch.fact.resultTransform.variant();
         bool dispatchOwnerMatches = false;
@@ -10430,9 +10419,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             dispatch.fact.arguments.size() != 0 || dispatch.fact.successType != nodeType.value ||
             dispatch.fact.resultType != nodeType.value || dispatch.fact.substitutions != zc::none ||
             dispatch.fact.witnesses != zc::none || dispatch.fact.raises != zc::none ||
-            !sameSpan(facts.calls().entries()[checkedCallSlot].value.sourceSpan,
-                      ZC_ASSERT_NONNULL(callSpan)) ||
-            !sameSpan(dispatch.fact.sourceSpan, ZC_ASSERT_NONNULL(callSpan))) {
+            !spanMatches(facts.calls().entries()[checkedCallSlot].value.sourceSpan,
+                         ZC_ASSERT_NONNULL(callSpan)) ||
+            !spanMatches(dispatch.fact.sourceSpan, ZC_ASSERT_NONNULL(callSpan))) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::InvalidFact, module, registries,
                                                ordinal + 2);
@@ -10450,7 +10439,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 return rejectHirCapability<HirModuleCandidate>(
                     definition.definition, registries,
                     ir::IrFailureKind::UnsupportedSourceConstruct,
-                    ZC_ASSERT_NONNULL(callSpan).clone());
+                    sourceFiles.expand(ZC_ASSERT_NONNULL(callSpan)));
               }
               zc::Vector<checker::checked::ReceiverAdjustmentStep> steps;
               steps.add(checker::checked::ReceiverAdjustmentStep::ReborrowShared);
@@ -10465,7 +10454,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                            zc::mv(steps),
                                                            invocation.resultType,
                                                            zc::mv(callArguments),
-                                                           ZC_ASSERT_NONNULL(callSpan).clone(),
+                                                           ZC_ASSERT_NONNULL(callSpan),
                                                            zc::Maybe<identity::DefId>()};
             }
           }
@@ -10488,14 +10477,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         const ast::NodeId literalNode = fieldIsLeft ? shape.comparisonRight : shape.comparisonLeft;
         const ast::NodeId fieldObject(
             tree.node(fieldNode).payload.words[ast::kMemberExpressionObjectWord]);
-        auto thisTypeIndex = factIndex(facts.nodeTypes(), fieldObject);
-        auto memberIndex = factIndex(facts.members(), fieldNode);
-        auto placeIndex = factIndex(facts.places(), fieldNode);
-        auto binaryCallIndex = factIndex(facts.calls(), shape.value);
-        auto literalIndex = factIndex(facts.literals(), literalNode);
-        auto literalTypeIndex = factIndex(facts.nodeTypes(), literalNode);
-        auto fieldSpan = bound.parsedModule().spanFor(tree.node(fieldNode).range);
-        auto literalSpan = bound.parsedModule().spanFor(tree.node(literalNode).range);
+        auto thisTypeIndex = facts.nodeTypes().indexOf(fieldObject);
+        auto memberIndex = facts.members().indexOf(fieldNode);
+        auto placeIndex = facts.places().indexOf(fieldNode);
+        auto binaryCallIndex = facts.calls().indexOf(shape.value);
+        auto literalIndex = facts.literals().indexOf(literalNode);
+        auto literalTypeIndex = facts.nodeTypes().indexOf(literalNode);
+        auto fieldSpan = compactRange(tree.node(fieldNode).range);
+        auto literalSpan = compactRange(tree.node(literalNode).range);
         if (thisTypeIndex == zc::none || memberIndex == zc::none || placeIndex == zc::none ||
             binaryCallIndex == zc::none || literalIndex == zc::none ||
             literalTypeIndex == zc::none || fieldSpan == zc::none || literalSpan == zc::none ||
@@ -10578,26 +10567,20 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                ir::IrFailureKind::InvalidFact, module, registries,
                                                ordinal + 2);
         }
-        auto fieldProjection =
-            HirParameterFieldProjectionExpression{HirNodeId(),
-                                                  receiver.key.clone(),
-                                                  member.receiverType,
-                                                  member.member,
-                                                  nodeType.value,
-                                                  HirValueCategory::Place,
-                                                  ZC_ASSERT_NONNULL(fieldSpan).clone()};
-        receiverFieldArithmetic =
-            PendingReceiverFieldArithmetic{zc::mv(fieldProjection),
-                                           literalFact.literal.clone(),
-                                           nodeType.value,
-                                           ZC_ASSERT_NONNULL(operation),
-                                           ZC_ASSERT_NONNULL(literalSpan).clone(),
-                                           ZC_ASSERT_NONNULL(fieldSpan).clone(),
-                                           valueSpanValue.clone(),
-                                           fieldIsLeft,
-                                           fieldNode,
-                                           literalNode,
-                                           shape.value};
+        auto fieldProjection = HirParameterFieldProjectionExpression{
+            HirNodeId(),    receiver.key.clone(),    member.receiverType,         member.member,
+            nodeType.value, HirValueCategory::Place, ZC_ASSERT_NONNULL(fieldSpan)};
+        receiverFieldArithmetic = PendingReceiverFieldArithmetic{zc::mv(fieldProjection),
+                                                                 literalFact.literal.clone(),
+                                                                 nodeType.value,
+                                                                 ZC_ASSERT_NONNULL(operation),
+                                                                 ZC_ASSERT_NONNULL(literalSpan),
+                                                                 ZC_ASSERT_NONNULL(fieldSpan),
+                                                                 valueSpanValue,
+                                                                 fieldIsLeft,
+                                                                 fieldNode,
+                                                                 literalNode,
+                                                                 shape.value};
       }
       if (!shape.returnsLocalBorrow &&
           tree.node(shape.value).kind == ast::SyntaxKind::UnaryExpression &&
@@ -10620,8 +10603,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         }
         const ast::NodeId parameter(
             tree.node(dereference).payload.words[ast::kUnaryExpressionOperandWord]);
-        auto parameterTypeIndex = factIndex(facts.nodeTypes(), parameter);
-        auto dereferenceTypeIndex = factIndex(facts.nodeTypes(), dereference);
+        auto parameterTypeIndex = facts.nodeTypes().indexOf(parameter);
+        auto dereferenceTypeIndex = facts.nodeTypes().indexOf(dereference);
         auto parameterHandle = resolvedCallableParameter(bound.bindings(), parameter);
         zc::Maybe<HirLocalId> sourceAlias;
         if (parameterHandle == zc::none && shape.returnsLocalReborrow) {
@@ -10700,8 +10683,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             if (sourceAlias != zc::none) {
               ast::NodeId initializer;
               ZC_IF_SOME(value, shape.localInitializer) { initializer = value; }
-              auto initializerTypeIndex = factIndex(facts.nodeTypes(), initializer);
-              auto initializerSpan = bound.parsedModule().spanFor(tree.node(initializer).range);
+              auto initializerTypeIndex = facts.nodeTypes().indexOf(initializer);
+              auto initializerSpan = compactRange(tree.node(initializer).range);
               if (initializerTypeIndex == zc::none || initializerSpan == zc::none) {
                 return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                      ir::IrFailureKind::MissingRequiredFact, module,
@@ -10716,16 +10699,16 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               }
               parameterReference = HirParameterReferenceExpression{
                   HirNodeId(), entry.key().clone(), sourceType, HirValueCategory::Place,
-                  ZC_ASSERT_NONNULL(initializerSpan).clone()};
+                  ZC_ASSERT_NONNULL(initializerSpan)};
             }
             parameterReborrow = HirParameterReborrowExpression{
-                HirNodeId(),    entry.key().clone(), zc::mv(sourceAlias),   sourceType,
-                nodeType.value, expectedMutability,  valueSpanValue.clone()};
+                HirNodeId(),    entry.key().clone(), zc::mv(sourceAlias), sourceType,
+                nodeType.value, expectedMutability,  valueSpanValue};
           }
         }
       }
       if (shape.returnsLocalBorrow) {
-        auto sourceTypeIndex = factIndex(facts.nodeTypes(), shape.localReference);
+        auto sourceTypeIndex = facts.nodeTypes().indexOf(shape.localReference);
         if (sourceTypeIndex == zc::none || local == zc::none) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::MissingRequiredFact, module,
@@ -10757,9 +10740,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                ir::IrFailureKind::InvalidFact, module, registries,
                                                ordinal + 2);
         }
-        localBorrow =
-            HirLocalBorrowExpression{HirNodeId(),    HirLocalId(),       sourceType,
-                                     nodeType.value, expectedMutability, valueSpanValue.clone()};
+        localBorrow = HirLocalBorrowExpression{HirNodeId(),    HirLocalId(),       sourceType,
+                                               nodeType.value, expectedMutability, valueSpanValue};
       }
       ast::NodeId callNode = shape.value;
       if (!shape.returnsReceiverCall && !shape.returnsDirectAggregateCall &&
@@ -10779,16 +10761,16 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
       if (!shape.returnsReceiverSelfCall && !isEnumConstructionCall(tree, callNode) &&
           tree.node(callNode).kind == ast::SyntaxKind::CallExpression) {
         const auto& sourceCall = tree.node(callNode);
-        auto callSpan = bound.parsedModule().spanFor(sourceCall.range);
+        auto callSpan = compactRange(sourceCall.range);
         const ast::NodeId calleeNode(sourceCall.payload.words[ast::kCallExpressionCalleeWord]);
         const ast::NodeList typeArguments{
             sourceCall.payload.words[ast::kCallExpressionTypeArgsFirstWord],
             sourceCall.payload.words[ast::kCallExpressionTypeArgsSizeWord]};
         const ast::NodeList arguments{sourceCall.payload.words[ast::kCallExpressionArgsFirstWord],
                                       sourceCall.payload.words[ast::kCallExpressionArgsSizeWord]};
-        auto calleeTypeIndex = factIndex(facts.nodeTypes(), calleeNode);
-        auto checkedCallIndex = factIndex(facts.calls(), callNode);
-        auto callKey = checkedNodeKey(tree, bound.parsedModule(), callNode);
+        auto calleeTypeIndex = facts.nodeTypes().indexOf(calleeNode);
+        auto checkedCallIndex = facts.calls().indexOf(callNode);
+        auto callKey = checkedNodeKey(tree, callNode);
         // RFC 0066 step-6 B2: the checker admits a Move-receiver self call,
         // but the HIR builder lowers only a narrow by-value carrier: a Move
         // call whose receiver is an initialized owner local consumed as the
@@ -10806,18 +10788,17 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               !(shape.returnsReceiverCall && shape.localInitializer != zc::none)) {
             return rejectHirCapability<HirModuleCandidate>(
                 definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
-                ZC_ASSERT_NONNULL(callSpan).clone());
+                sourceFiles.expand(ZC_ASSERT_NONNULL(callSpan)));
           }
         }
         if (shape.returnsReceiverCall || shape.returnsParameterReceiverCall) {
           if (!shape.returnsParameterReceiverCall) {
             const ast::NodeId receiverNode(
                 tree.node(calleeNode).payload.words[ast::kMemberExpressionObjectWord]);
-            auto receiverTypeIndex = factIndex(facts.nodeTypes(), receiverNode);
-            auto memberIndex = factIndex(facts.members(), calleeNode);
+            auto receiverTypeIndex = facts.nodeTypes().indexOf(receiverNode);
+            auto memberIndex = facts.members().indexOf(calleeNode);
             auto receiverBinding = resolvedOwnerLocal(bound.bindings(), receiverNode);
-            auto dispatchIndex = dispatchFactIndex(checkedModule.dispatchFacts().facts(),
-                                                   ZC_ASSERT_NONNULL(callKey));
+            auto dispatchIndex = findDispatchFact(ZC_ASSERT_NONNULL(callKey));
             // A devirtualized-erase local carries the concrete type as its
             // initializer type, while the receiver IdentExpr reads the erased
             // `dyn Interface` type. The type-match guard below verifies
@@ -10863,7 +10844,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             const auto& member = facts.members().entries()[memberSlot].value;
             const auto& invocation = facts.calls().entries()[checkedCallSlot].value.invocation;
             const auto& selected = invocation.selected.variant();
-            const auto& dispatch = checkedModule.dispatchFacts().facts()[dispatchSlot];
+            const auto& dispatch = dispatchRows[dispatchSlot];
             const auto& target = dispatch.fact.target.variant();
             const auto& transform = dispatch.fact.resultTransform.variant();
             // A receiver call selects either an inherent method
@@ -10922,9 +10903,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 dispatch.fact.resultType != nodeType.value ||
                 dispatch.fact.substitutions != zc::none || dispatch.fact.witnesses != zc::none ||
                 dispatch.fact.raises != zc::none ||
-                !sameSpan(facts.calls().entries()[checkedCallSlot].value.sourceSpan,
-                          ZC_ASSERT_NONNULL(callSpan)) ||
-                !sameSpan(dispatch.fact.sourceSpan, ZC_ASSERT_NONNULL(callSpan))) {
+                !spanMatches(facts.calls().entries()[checkedCallSlot].value.sourceSpan,
+                             ZC_ASSERT_NONNULL(callSpan)) ||
+                !spanMatches(dispatch.fact.sourceSpan, ZC_ASSERT_NONNULL(callSpan))) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
@@ -10946,7 +10927,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                       return rejectHirCapability<HirModuleCandidate>(
                           definition.definition, registries,
                           ir::IrFailureKind::UnsupportedSourceConstruct,
-                          ZC_ASSERT_NONNULL(callSpan).clone());
+                          sourceFiles.expand(ZC_ASSERT_NONNULL(callSpan)));
                     }
                     if (receiver.sourceNode != receiverNode ||
                         (!erasedReceiver &&
@@ -10985,7 +10966,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                              zc::mv(moveSteps),
                                                              invocation.resultType,
                                                              zc::mv(moveArguments),
-                                                             ZC_ASSERT_NONNULL(callSpan).clone(),
+                                                             ZC_ASSERT_NONNULL(callSpan),
                                                              zc::Maybe<identity::DefId>()};
                   } else {
                     // Both receiver modes lower through the same carrier: a
@@ -11006,7 +10987,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                       return rejectHirCapability<HirModuleCandidate>(
                           definition.definition, registries,
                           ir::IrFailureKind::UnsupportedSourceConstruct,
-                          ZC_ASSERT_NONNULL(callSpan).clone());
+                          sourceFiles.expand(ZC_ASSERT_NONNULL(callSpan)));
                     }
                     auto receiverParameter =
                         checkedModule.semanticTypes().get(receiver.parameterType);
@@ -11044,9 +11025,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                     const auto argumentNodes = tree.list(arguments);
                     for (size_t index = 0; index < argumentNodes.size(); ++index) {
                       const auto argument = argumentNodes[index];
-                      auto argumentTypeIndex = factIndex(facts.nodeTypes(), argument);
-                      auto literalIndex = factIndex(facts.literals(), argument);
-                      auto argumentSpan = bound.parsedModule().spanFor(tree.node(argument).range);
+                      auto argumentTypeIndex = facts.nodeTypes().indexOf(argument);
+                      auto literalIndex = facts.literals().indexOf(argument);
+                      auto argumentSpan = compactRange(tree.node(argument).range);
                       // A field-projection argument on the receiver local
                       // (`cell.echo(cell.value)`) lowers through a local+field
                       // carrier rather than a literal constant. The two `cell`
@@ -11059,7 +11040,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                           tree.node(argument).kind == ast::SyntaxKind::MemberExpression &&
                           resolvedOwnerLocal(bound.bindings(), argumentObject) == receiverBinding;
                       if (isReceiverFieldArgument) {
-                        auto argumentMemberIndex = factIndex(facts.members(), argument);
+                        auto argumentMemberIndex = facts.members().indexOf(argument);
                         if (argumentTypeIndex == zc::none || argumentMemberIndex == zc::none ||
                             argumentSpan == zc::none) {
                           return rejectHir<HirModuleCandidate>(
@@ -11094,7 +11075,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                         callArguments.add(HirDirectCallArgument{
                             argumentType, zc::mv(noValue), zc::mv(noParameter),
                             zc::mv(receiverLocal), argumentMember.member, zc::none,
-                            ZC_ASSERT_NONNULL(argumentSpan).clone()});
+                            ZC_ASSERT_NONNULL(argumentSpan)});
                         continue;
                       }
                       // A field-comparison argument on the receiver local
@@ -11140,9 +11121,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                   const ast::NodeId literalOperand = leftField ? right : left;
                                   if (isScalarLiteral(tree.node(literalOperand).kind)) {
                                     auto argumentMemberIndex =
-                                        factIndex(facts.members(), fieldOperand);
+                                        facts.members().indexOf(fieldOperand);
                                     auto comparisonLiteralIndex =
-                                        factIndex(facts.literals(), literalOperand);
+                                        facts.literals().indexOf(literalOperand);
                                     if (argumentTypeIndex != zc::none &&
                                         argumentMemberIndex != zc::none &&
                                         comparisonLiteralIndex != zc::none &&
@@ -11180,7 +11161,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                             comparisonType, comparisonLiteral.literal.clone(),
                                             zc::mv(noParameter), zc::mv(receiverLocal),
                                             comparisonMember.member, operation,
-                                            ZC_ASSERT_NONNULL(argumentSpan).clone()});
+                                            ZC_ASSERT_NONNULL(argumentSpan)});
                                         continue;
                                       }
                                     }
@@ -11210,7 +11191,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                           checkedArgument.parameterType != argumentType ||
                           checkedArgument.adjustment != zc::none || literal.node != argument ||
                           literal.type != argumentType ||
-                          !sameSpan(literal.sourceSpan, ZC_ASSERT_NONNULL(argumentSpan))) {
+                          !spanMatches(literal.sourceSpan, ZC_ASSERT_NONNULL(argumentSpan))) {
                         return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                              ir::IrFailureKind::InvalidFact, module,
                                                              registries, ordinal + 2);
@@ -11218,7 +11199,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                       callArguments.add(HirDirectCallArgument{
                           argumentType, literal.literal.clone(),
                           zc::Maybe<identity::CallableParameterKey>(), zc::none, zc::none, zc::none,
-                          ZC_ASSERT_NONNULL(argumentSpan).clone()});
+                          ZC_ASSERT_NONNULL(argumentSpan)});
                     }
                     receiverCall = HirReceiverCallExpression{
                         HirNodeId(),
@@ -11231,7 +11212,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                         zc::mv(steps),
                         invocation.resultType,
                         zc::mv(callArguments),
-                        ZC_ASSERT_NONNULL(callSpan).clone(),
+                        ZC_ASSERT_NONNULL(callSpan),
                         liveErase
                             ? zc::Maybe<identity::DefId>(
                                   selected.get<checker::checked::DynMethodCallable>().interface)
@@ -11249,10 +11230,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             // through a vtable at runtime.
             const ast::NodeId receiverNode(
                 tree.node(calleeNode).payload.words[ast::kMemberExpressionObjectWord]);
-            auto receiverTypeIndex = factIndex(facts.nodeTypes(), receiverNode);
-            auto memberIndex = factIndex(facts.members(), calleeNode);
-            auto dispatchIndex = dispatchFactIndex(checkedModule.dispatchFacts().facts(),
-                                                   ZC_ASSERT_NONNULL(callKey));
+            auto receiverTypeIndex = facts.nodeTypes().indexOf(receiverNode);
+            auto memberIndex = facts.members().indexOf(calleeNode);
+            auto dispatchIndex = findDispatchFact(ZC_ASSERT_NONNULL(callKey));
             if (!tree.contains(calleeNode) ||
                 tree.node(calleeNode).kind != ast::SyntaxKind::MemberExpression ||
                 static_cast<ast::MemberAccessKind>(
@@ -11280,7 +11260,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             const auto& member = facts.members().entries()[memberSlot].value;
             const auto& invocation = facts.calls().entries()[checkedCallSlot].value.invocation;
             const auto& selected = invocation.selected.variant();
-            const auto& dispatch = checkedModule.dispatchFacts().facts()[dispatchSlot];
+            const auto& dispatch = dispatchRows[dispatchSlot];
             const auto& target = dispatch.fact.target.variant();
             const auto& transform = dispatch.fact.resultTransform.variant();
             if (!selected.is<checker::checked::DynMethodCallable>() ||
@@ -11302,9 +11282,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 dispatch.fact.resultType != nodeType.value ||
                 dispatch.fact.substitutions != zc::none || dispatch.fact.witnesses != zc::none ||
                 dispatch.fact.raises != zc::none ||
-                !sameSpan(facts.calls().entries()[checkedCallSlot].value.sourceSpan,
-                          ZC_ASSERT_NONNULL(callSpan)) ||
-                !sameSpan(dispatch.fact.sourceSpan, ZC_ASSERT_NONNULL(callSpan))) {
+                !spanMatches(facts.calls().entries()[checkedCallSlot].value.sourceSpan,
+                             ZC_ASSERT_NONNULL(callSpan)) ||
+                !spanMatches(dispatch.fact.sourceSpan, ZC_ASSERT_NONNULL(callSpan))) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
@@ -11325,7 +11305,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                     return rejectHirCapability<HirModuleCandidate>(
                         definition.definition, registries,
                         ir::IrFailureKind::UnsupportedSourceConstruct,
-                        ZC_ASSERT_NONNULL(callSpan).clone());
+                        sourceFiles.expand(ZC_ASSERT_NONNULL(callSpan)));
                   }
                   auto receiverParameter =
                       checkedModule.semanticTypes().get(receiver.parameterType);
@@ -11357,9 +11337,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                   const auto argumentNodes = tree.list(arguments);
                   for (size_t index = 0; index < argumentNodes.size(); ++index) {
                     const auto argument = argumentNodes[index];
-                    auto argumentTypeIndex = factIndex(facts.nodeTypes(), argument);
-                    auto literalIndex = factIndex(facts.literals(), argument);
-                    auto argumentSpan = bound.parsedModule().spanFor(tree.node(argument).range);
+                    auto argumentTypeIndex = facts.nodeTypes().indexOf(argument);
+                    auto literalIndex = facts.literals().indexOf(argument);
+                    auto argumentSpan = compactRange(tree.node(argument).range);
                     if (argumentTypeIndex == zc::none || literalIndex == zc::none ||
                         argumentSpan == zc::none) {
                       return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
@@ -11378,15 +11358,15 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                         checkedArgument.parameterType != argumentType ||
                         checkedArgument.adjustment != zc::none || literal.node != argument ||
                         literal.type != argumentType ||
-                        !sameSpan(literal.sourceSpan, ZC_ASSERT_NONNULL(argumentSpan))) {
+                        !spanMatches(literal.sourceSpan, ZC_ASSERT_NONNULL(argumentSpan))) {
                       return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                            ir::IrFailureKind::InvalidFact, module,
                                                            registries, ordinal + 2);
                     }
-                    callArguments.add(HirDirectCallArgument{
-                        argumentType, literal.literal.clone(),
-                        zc::Maybe<identity::CallableParameterKey>(), zc::none, zc::none, zc::none,
-                        ZC_ASSERT_NONNULL(argumentSpan).clone()});
+                    callArguments.add(
+                        HirDirectCallArgument{argumentType, literal.literal.clone(),
+                                              zc::Maybe<identity::CallableParameterKey>(), zc::none,
+                                              zc::none, zc::none, ZC_ASSERT_NONNULL(argumentSpan)});
                   }
                   receiverCall = HirReceiverCallExpression{
                       HirNodeId(),
@@ -11399,7 +11379,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                       zc::mv(steps),
                       invocation.resultType,
                       zc::mv(callArguments),
-                      ZC_ASSERT_NONNULL(callSpan).clone(),
+                      ZC_ASSERT_NONNULL(callSpan),
                       zc::Maybe<identity::DefId>(
                           selected.get<checker::checked::DynMethodCallable>().interface)};
                   // Resolve the receiver parameter key so the lowering function
@@ -11426,13 +11406,13 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                          ir::IrFailureKind::InvalidFact, module,
                                                          registries, ordinal + 2);
                   }
-                  auto receiverSpan = bound.parsedModule().spanFor(tree.node(receiverNode).range);
+                  auto receiverSpan = compactRange(tree.node(receiverNode).range);
                   if (receiverSpan == zc::none) {
                     return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                          ir::IrFailureKind::MissingRequiredFact,
                                                          module, registries, ordinal + 2);
                   }
-                  receiverCallParameterSpan = ZC_ASSERT_NONNULL(receiverSpan).clone();
+                  receiverCallParameterSpan = ZC_ASSERT_NONNULL(receiverSpan);
                 }
               }
             }
@@ -11471,7 +11451,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    registries, ordinal + 2);
             }
             const auto& statementSourceCall = tree.node(statementCall);
-            auto statementCallSpan = bound.parsedModule().spanFor(statementSourceCall.range);
+            auto statementCallSpan = compactRange(statementSourceCall.range);
             const ast::NodeId statementCallee(
                 statementSourceCall.payload.words[ast::kCallExpressionCalleeWord]);
             const ast::NodeList statementTypeArguments{
@@ -11498,11 +11478,11 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 tree.node(callNode).payload.words[ast::kCallExpressionCalleeWord]);
             const ast::NodeId trailingReceiverNode(
                 tree.node(trailingCallee).payload.words[ast::kMemberExpressionObjectWord]);
-            auto statementReceiverTypeIndex = factIndex(facts.nodeTypes(), statementReceiverNode);
-            auto statementCalleeTypeIndex = factIndex(facts.nodeTypes(), statementCallee);
-            auto statementMemberIndex = factIndex(facts.members(), statementCallee);
-            auto statementCallIndex = factIndex(facts.calls(), statementCall);
-            auto statementCallKey = checkedNodeKey(tree, bound.parsedModule(), statementCall);
+            auto statementReceiverTypeIndex = facts.nodeTypes().indexOf(statementReceiverNode);
+            auto statementCalleeTypeIndex = facts.nodeTypes().indexOf(statementCallee);
+            auto statementMemberIndex = facts.members().indexOf(statementCallee);
+            auto statementCallIndex = facts.calls().indexOf(statementCall);
+            auto statementCallKey = checkedNodeKey(tree, statementCall);
             auto statementReceiverBinding =
                 resolvedOwnerLocal(bound.bindings(), statementReceiverNode);
             auto trailingReceiverBinding =
@@ -11510,8 +11490,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             auto statementDispatchIndex =
                 statementCallKey == zc::none
                     ? zc::none
-                    : dispatchFactIndex(checkedModule.dispatchFacts().facts(),
-                                        ZC_ASSERT_NONNULL(statementCallKey));
+                    : findDispatchFact(ZC_ASSERT_NONNULL(statementCallKey));
             // A devirtualized-erase local carries the concrete type as its
             // initializer type, while the statement receiver IdentExpr reads
             // the erased `dyn Interface` type. The type-match guard below
@@ -11560,8 +11539,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             const auto& statementInvocation =
                 facts.calls().entries()[statementCallSlot].value.invocation;
             const auto& statementSelected = statementInvocation.selected.variant();
-            const auto& statementDispatch =
-                checkedModule.dispatchFacts().facts()[statementDispatchSlot];
+            const auto& statementDispatch = dispatchRows[statementDispatchSlot];
             const auto& statementTarget = statementDispatch.fact.target.variant();
             const auto& statementTransform = statementDispatch.fact.resultTransform.variant();
             // Slice capability gate: a discarded statement-position receiver
@@ -11603,7 +11581,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 !statementSharedDevirt) {
               return rejectHirCapability<HirModuleCandidate>(
                   definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
-                  ZC_ASSERT_NONNULL(statementCallSpan).clone());
+                  sourceFiles.expand(ZC_ASSERT_NONNULL(statementCallSpan)));
             }
             bool statementDispatchOwnerMatches = false;
             ZC_IF_SOME(owner, statementDispatch.owner) {
@@ -11671,10 +11649,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 statementDispatch.fact.substitutions != zc::none ||
                 statementDispatch.fact.witnesses != zc::none ||
                 statementDispatch.fact.raises != zc::none ||
-                !sameSpan(facts.calls().entries()[statementCallSlot].value.sourceSpan,
-                          ZC_ASSERT_NONNULL(statementCallSpan)) ||
-                !sameSpan(statementDispatch.fact.sourceSpan,
-                          ZC_ASSERT_NONNULL(statementCallSpan))) {
+                !spanMatches(facts.calls().entries()[statementCallSlot].value.sourceSpan,
+                             ZC_ASSERT_NONNULL(statementCallSpan)) ||
+                !spanMatches(statementDispatch.fact.sourceSpan,
+                             ZC_ASSERT_NONNULL(statementCallSpan))) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
@@ -11727,8 +11705,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    ir::IrFailureKind::InvalidFact, module,
                                                    registries, ordinal + 2);
             }
-            auto statementReceiverSpan =
-                bound.parsedModule().spanFor(tree.node(statementReceiverNode).range);
+            auto statementReceiverSpan = compactRange(tree.node(statementReceiverNode).range);
             if (statementReceiverSpan == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
@@ -11736,16 +11713,16 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             }
             statementReceiverReference = HirLocalReferenceExpression{
                 HirNodeId(), HirLocalId(), ZC_ASSERT_NONNULL(local).type, HirValueCategory::Place,
-                ZC_ASSERT_NONNULL(statementReceiverSpan).clone()};
+                ZC_ASSERT_NONNULL(statementReceiverSpan)};
             zc::Vector<checker::checked::ReceiverAdjustmentStep> statementSteps;
             statementSteps.add(stmtExpectedStep);
             zc::Vector<HirDirectCallArgument> statementCallArguments;
             for (size_t argumentIndex = 0; argumentIndex < statementArguments.size;
                  ++argumentIndex) {
               const auto argument = tree.list(statementArguments)[argumentIndex];
-              auto argumentTypeIndex = factIndex(facts.nodeTypes(), argument);
-              auto literalIndex = factIndex(facts.literals(), argument);
-              auto argumentSpan = bound.parsedModule().spanFor(tree.node(argument).range);
+              auto argumentTypeIndex = facts.nodeTypes().indexOf(argument);
+              auto literalIndex = facts.literals().indexOf(argument);
+              auto argumentSpan = compactRange(tree.node(argument).range);
               if (!tree.contains(argument) || !isScalarLiteral(tree.node(argument).kind) ||
                   argumentTypeIndex == zc::none || literalIndex == zc::none ||
                   argumentSpan == zc::none) {
@@ -11765,15 +11742,15 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                   checkedArgument.parameterType != argumentType ||
                   checkedArgument.adjustment != zc::none || literal.node != argument ||
                   literal.type != argumentType ||
-                  !sameSpan(literal.sourceSpan, ZC_ASSERT_NONNULL(argumentSpan))) {
+                  !spanMatches(literal.sourceSpan, ZC_ASSERT_NONNULL(argumentSpan))) {
                 return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                      ir::IrFailureKind::InvalidFact, module,
                                                      registries, ordinal + 2);
               }
-              statementCallArguments.add(HirDirectCallArgument{
-                  argumentType, literal.literal.clone(),
-                  zc::Maybe<identity::CallableParameterKey>(), zc::none, zc::none, zc::none,
-                  ZC_ASSERT_NONNULL(argumentSpan).clone()});
+              statementCallArguments.add(
+                  HirDirectCallArgument{argumentType, literal.literal.clone(),
+                                        zc::Maybe<identity::CallableParameterKey>(), zc::none,
+                                        zc::none, zc::none, ZC_ASSERT_NONNULL(argumentSpan)});
             }
             statementReceiverCall = HirReceiverCallExpression{
                 HirNodeId(),
@@ -11786,7 +11763,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 zc::mv(statementSteps),
                 statementInvocation.resultType,
                 zc::mv(statementCallArguments),
-                ZC_ASSERT_NONNULL(statementCallSpan).clone(),
+                ZC_ASSERT_NONNULL(statementCallSpan),
                 stmtLiveErase
                     ? zc::Maybe<identity::DefId>(
                           statementSelected.get<checker::checked::DynMethodCallable>().interface)
@@ -11803,7 +11780,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           // classification clear; generic calls in statement, condition,
           // error-operator, receiver, and projected positions keep the stage-2
           // capability drain (ZOM4099/ZOM4098).
-          auto genericCallIndex = factIndex(facts.calls(), callNode);
+          auto genericCallIndex = facts.calls().indexOf(callNode);
           bool isGenericCall = false;
           if (genericCallIndex != zc::none) {
             const auto& genericInvocation =
@@ -11824,7 +11801,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           const bool genericReturnAdmitted =
               genericDirectReturnAdmitted || genericInitializerReturnAdmitted;
           if (isGenericCall && !genericReturnAdmitted) {
-            auto genericSpan = bound.parsedModule().spanFor(tree.node(callNode).range);
+            auto genericSpan = compactRange(tree.node(callNode).range);
             if (genericSpan == zc::none) {
               return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                    ir::IrFailureKind::MissingRequiredFact, module,
@@ -11832,7 +11809,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             }
             return rejectHirCapability<HirModuleCandidate>(
                 definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
-                ZC_ASSERT_NONNULL(genericSpan).clone());
+                sourceFiles.expand(ZC_ASSERT_NONNULL(genericSpan)));
           }
           if (!tree.contains(calleeNode) ||
               tree.node(calleeNode).kind != ast::SyntaxKind::IdentExpr ||
@@ -11840,7 +11817,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               (!isGenericCall && !typeArguments.empty()) || calleeTypeIndex == zc::none ||
               checkedCallIndex == zc::none || callKey == zc::none) {
             if (isGenericCall) {
-              auto genericSpan = bound.parsedModule().spanFor(tree.node(callNode).range);
+              auto genericSpan = compactRange(tree.node(callNode).range);
               if (genericSpan == zc::none) {
                 return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                      ir::IrFailureKind::MissingRequiredFact, module,
@@ -11848,14 +11825,13 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               }
               return rejectHirCapability<HirModuleCandidate>(
                   definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
-                  ZC_ASSERT_NONNULL(genericSpan).clone());
+                  sourceFiles.expand(ZC_ASSERT_NONNULL(genericSpan)));
             }
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
                                                  registries, ordinal + 2);
           }
-          auto dispatchIndex =
-              dispatchFactIndex(checkedModule.dispatchFacts().facts(), ZC_ASSERT_NONNULL(callKey));
+          auto dispatchIndex = findDispatchFact(ZC_ASSERT_NONNULL(callKey));
           auto callee = resolvedDefinition(bound.bindings(), calleeNode);
           // RFC 0057 slice 1: a callee naming an owner local initialized by a
           // zero-capture closure literal resolves directly to that anonymous
@@ -11878,7 +11854,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           const auto& checkedCall = facts.calls().entries()[checkedCallSlot].value;
           const auto& invocation = checkedCall.invocation;
           const auto& selected = invocation.selected.variant();
-          const auto& dispatch = checkedModule.dispatchFacts().facts()[dispatchSlot];
+          const auto& dispatch = dispatchRows[dispatchSlot];
           const auto& target = dispatch.fact.target.variant();
           const auto& transform = dispatch.fact.resultTransform.variant();
           bool dispatchOwnerMatches = false;
@@ -11915,7 +11891,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               (invocation.raises != zc::none && !shape.returnsErrorPropagateCall &&
                !shape.returnsErrorUnwrapCall) ||
               callSpan == zc::none ||
-              !sameSpan(checkedCall.sourceSpan, ZC_ASSERT_NONNULL(callSpan)) ||
+              !spanMatches(checkedCall.sourceSpan, ZC_ASSERT_NONNULL(callSpan)) ||
               !dispatchOwnerMatches || !target.is<checker::dispatch::DirectTarget>() ||
               target.get<checker::dispatch::DirectTarget>().callee != ZC_ASSERT_NONNULL(callee) ||
               !transform.is<checker::dispatch::IdentityResultTransform>() ||
@@ -11928,13 +11904,13 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                (dispatch.fact.substitutions != zc::none || dispatch.fact.witnesses != zc::none)) ||
               (dispatch.fact.raises != zc::none && !shape.returnsErrorPropagateCall &&
                !shape.returnsErrorUnwrapCall) ||
-              !sameSpan(dispatch.fact.sourceSpan, ZC_ASSERT_NONNULL(callSpan)) ||
+              !spanMatches(dispatch.fact.sourceSpan, ZC_ASSERT_NONNULL(callSpan)) ||
               !typeExists(invocation.calleeType, checkedModule.semanticTypes()) ||
               !genericEvidenceConsistent) {
             if (isGenericCall) {
               return rejectHirCapability<HirModuleCandidate>(
                   definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
-                  ZC_ASSERT_NONNULL(callSpan).clone());
+                  sourceFiles.expand(ZC_ASSERT_NONNULL(callSpan)));
             }
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::InvalidFact, module, registries,
@@ -11944,9 +11920,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           const auto argumentNodes = tree.list(arguments);
           for (size_t index = 0; index < argumentNodes.size(); ++index) {
             const auto argument = argumentNodes[index];
-            auto argumentTypeIndex = factIndex(facts.nodeTypes(), argument);
-            auto argumentKey = checkedNodeKey(tree, bound.parsedModule(), argument);
-            auto argumentSpan = bound.parsedModule().spanFor(tree.node(argument).range);
+            auto argumentTypeIndex = facts.nodeTypes().indexOf(argument);
+            auto argumentKey = checkedNodeKey(tree, argument);
+            auto argumentSpan = compactRange(tree.node(argument).range);
             const bool isLiteralArgument =
                 tree.contains(argument) && isScalarLiteral(tree.node(argument).kind);
             const bool isParameterArgument =
@@ -11957,7 +11933,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             const bool isEnumVariantArgument =
                 tree.contains(argument) &&
                 tree.node(argument).kind == ast::SyntaxKind::MemberExpression &&
-                factIndex(facts.literals(), argument) != zc::none;
+                facts.literals().indexOf(argument) != zc::none;
             // A receiver-field argument (`this.<field>`) on the
             // returnsReceiverFieldCall shape: a dot projection off the implicit
             // receiver parameter, resolved through the checker member and place
@@ -11988,8 +11964,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               // callable parameter and the member fact names the projected
               // field; the argument carrier pairs the receiver parameter key
               // with that field.
-              auto memberIndex = factIndex(facts.members(), argument);
-              auto placeIndex = factIndex(facts.places(), argument);
+              auto memberIndex = facts.members().indexOf(argument);
+              auto placeIndex = facts.places().indexOf(argument);
               if (memberIndex == zc::none || placeIndex == zc::none) {
                 return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                      ir::IrFailureKind::MissingRequiredFact, module,
@@ -12044,11 +12020,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               zc::Maybe<checker::checked::CanonicalConstValue> noValue;
               zc::Maybe<HirLocalId> noLocal;
               zc::Maybe<checker::PrimitiveOperation> noComparison;
-              callArguments.add(
-                  HirDirectCallArgument{receiverFieldType, zc::mv(noValue),
-                                        ZC_ASSERT_NONNULL(rootAuthority).key().clone(),
-                                        zc::mv(noLocal), memberFact.member, zc::mv(noComparison),
-                                        ZC_ASSERT_NONNULL(argumentSpan).clone()});
+              callArguments.add(HirDirectCallArgument{
+                  receiverFieldType, zc::mv(noValue),
+                  ZC_ASSERT_NONNULL(rootAuthority).key().clone(), zc::mv(noLocal),
+                  memberFact.member, zc::mv(noComparison), ZC_ASSERT_NONNULL(argumentSpan)});
               continue;
             }
             size_t argumentTypeSlot = 0;
@@ -12080,7 +12055,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    registries, ordinal + 2);
             }
             if (isLiteralArgument || isEnumVariantArgument) {
-              auto literalIndex = factIndex(facts.literals(), argument);
+              auto literalIndex = facts.literals().indexOf(argument);
               if (literalIndex == zc::none) {
                 return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                      ir::IrFailureKind::MissingRequiredFact, module,
@@ -12090,15 +12065,15 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               ZC_IF_SOME(value, literalIndex) { literalSlot = value; }
               const auto& literal = facts.literals().entries()[literalSlot].value;
               if (literal.node != argument || literal.type != argumentType ||
-                  !sameSpan(literal.sourceSpan, ZC_ASSERT_NONNULL(argumentSpan))) {
+                  !spanMatches(literal.sourceSpan, ZC_ASSERT_NONNULL(argumentSpan))) {
                 return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                      ir::IrFailureKind::InvalidFact, module,
                                                      registries, ordinal + 2);
               }
               zc::Maybe<identity::CallableParameterKey> noParameter;
-              callArguments.add(HirDirectCallArgument{
-                  argumentType, literal.literal.clone(), zc::mv(noParameter), zc::none, zc::none,
-                  zc::none, ZC_ASSERT_NONNULL(argumentSpan).clone()});
+              callArguments.add(HirDirectCallArgument{argumentType, literal.literal.clone(),
+                                                      zc::mv(noParameter), zc::none, zc::none,
+                                                      zc::none, ZC_ASSERT_NONNULL(argumentSpan)});
               continue;
             }
             // A by-value aggregate call passes the single aggregate-initialized
@@ -12117,7 +12092,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 zc::Maybe<HirLocalId> argumentLocal = hirLocalId(1);
                 callArguments.add(HirDirectCallArgument{
                     argumentType, zc::mv(noValue), zc::mv(noParameter), zc::mv(argumentLocal),
-                    zc::none, zc::none, ZC_ASSERT_NONNULL(argumentSpan).clone()});
+                    zc::none, zc::none, ZC_ASSERT_NONNULL(argumentSpan)});
                 continue;
               }
             }
@@ -12136,7 +12111,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 zc::Maybe<HirLocalId> argumentLocal = hirLocalId(1);
                 callArguments.add(HirDirectCallArgument{
                     argumentType, zc::mv(noValue), zc::mv(noParameter), zc::mv(argumentLocal),
-                    zc::none, zc::none, ZC_ASSERT_NONNULL(argumentSpan).clone()});
+                    zc::none, zc::none, ZC_ASSERT_NONNULL(argumentSpan)});
                 continue;
               }
             }
@@ -12156,7 +12131,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 zc::Maybe<HirLocalId> argumentLocal = hirLocalId(1);
                 callArguments.add(HirDirectCallArgument{
                     argumentType, zc::mv(noValue), zc::mv(noParameter), zc::mv(argumentLocal),
-                    zc::none, zc::none, ZC_ASSERT_NONNULL(argumentSpan).clone()});
+                    zc::none, zc::none, ZC_ASSERT_NONNULL(argumentSpan)});
                 continue;
               }
             }
@@ -12168,7 +12143,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             if (resolvedOwnerLocal(bound.bindings(), argument) != zc::none) {
               return rejectHirCapability<HirModuleCandidate>(
                   definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
-                  ZC_ASSERT_NONNULL(argumentSpan).clone());
+                  sourceFiles.expand(ZC_ASSERT_NONNULL(argumentSpan)));
             }
             auto parameter = resolvedCallableParameter(bound.bindings(), argument);
             zc::Maybe<identity::CallableParameterKey> parameterKey;
@@ -12188,9 +12163,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    registries, ordinal + 2);
             }
             zc::Maybe<checker::checked::CanonicalConstValue> noValue;
-            callArguments.add(
-                HirDirectCallArgument{argumentType, zc::mv(noValue), zc::mv(parameterKey), zc::none,
-                                      zc::none, zc::none, ZC_ASSERT_NONNULL(argumentSpan).clone()});
+            callArguments.add(HirDirectCallArgument{argumentType, zc::mv(noValue),
+                                                    zc::mv(parameterKey), zc::none, zc::none,
+                                                    zc::none, ZC_ASSERT_NONNULL(argumentSpan)});
           }
           // For an error-propagate return (`return f()?!;`), the `?!` operator
           // unwraps the call's error union to the success type.  The HIR call
@@ -12210,7 +12185,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               isGenericCall ? zc::Maybe<checker::checked::WitnessArgumentsId>(
                                   ZC_ASSERT_NONNULL(invocation.witnesses))
                             : zc::Maybe<checker::checked::WitnessArgumentsId>(),
-              ZC_ASSERT_NONNULL(callSpan).clone()};
+              ZC_ASSERT_NONNULL(callSpan)};
         }
       } else if (!shape.isForLoopAccumulator && !shape.isNestedForLoopAccumulator &&
                  literal == zc::none && aggregate == zc::none && parameterReference == zc::none &&
@@ -12244,22 +12219,22 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                ir::IrFailureKind::InvalidFact, module, registries,
                                                ordinal + 2);
         }
-        auto condResultTypeIndex = factIndex(facts.nodeTypes(), shape.loopCondition);
-        auto condCallIndex = factIndex(facts.calls(), shape.loopCondition);
-        auto condLhsTypeIndex = factIndex(facts.nodeTypes(), condLhs);
-        auto condRhsTypeIndex = factIndex(facts.nodeTypes(), condRhs);
+        auto condResultTypeIndex = facts.nodeTypes().indexOf(shape.loopCondition);
+        auto condCallIndex = facts.calls().indexOf(shape.loopCondition);
+        auto condLhsTypeIndex = facts.nodeTypes().indexOf(condLhs);
+        auto condRhsTypeIndex = facts.nodeTypes().indexOf(condRhs);
         auto condLhsBinding = resolvedOwnerLocal(bound.bindings(), condLhs);
-        auto condRhsLiteralIndex = factIndex(facts.literals(), condRhs);
-        auto condSpan = bound.parsedModule().spanFor(condNode.range);
-        auto condLhsSpan = bound.parsedModule().spanFor(tree.node(condLhs).range);
-        auto condRhsSpan = bound.parsedModule().spanFor(tree.node(condRhs).range);
-        auto loopSpan = bound.parsedModule().spanFor(tree.node(shape.loopStatement).range);
+        auto condRhsLiteralIndex = facts.literals().indexOf(condRhs);
+        auto condSpan = compactRange(condNode.range);
+        auto condLhsSpan = compactRange(tree.node(condLhs).range);
+        auto condRhsSpan = compactRange(tree.node(condRhs).range);
+        auto loopSpan = compactRange(tree.node(shape.loopStatement).range);
         auto accumulatorBinding =
             ownerLocalBindingForPattern(bound.definitions(), shape.localPattern, tree);
-        zc::Maybe<identity::SourceSpan> breakSpan;
-        zc::Maybe<identity::SourceSpan> continueSpan;
+        zc::Maybe<ir::CompactSpan> breakSpan;
+        zc::Maybe<ir::CompactSpan> continueSpan;
         if (shape.loopBodyBreak) {
-          breakSpan = bound.parsedModule().spanFor(tree.node(shape.loopBodyBreak).range);
+          breakSpan = compactRange(tree.node(shape.loopBodyBreak).range);
           if (breakSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -12267,7 +12242,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           }
         }
         if (shape.loopBodyContinue) {
-          continueSpan = bound.parsedModule().spanFor(tree.node(shape.loopBodyContinue).range);
+          continueSpan = compactRange(tree.node(shape.loopBodyContinue).range);
           if (continueSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -12317,14 +12292,12 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         comparisonLoopBodyReturn = PendingComparisonLoopBodyReturn{
             HirPrimitiveBinaryExpression{HirNodeId(), HirNodeId(), HirNodeId(), condLhsType,
                                          condResultType, HirValueCategory::Value, condOperation,
-                                         ZC_ASSERT_NONNULL(condSpan).clone()},
+                                         ZC_ASSERT_NONNULL(condSpan)},
             HirLocalReferenceExpression{HirNodeId(), hirLocalId(1), condLhsType,
-                                        HirValueCategory::Place,
-                                        ZC_ASSERT_NONNULL(condLhsSpan).clone()},
+                                        HirValueCategory::Place, ZC_ASSERT_NONNULL(condLhsSpan)},
             HirScalarLiteralExpression{HirNodeId(), condRhsType, condRhsLiteralFact.literal.clone(),
-                                       HirValueCategory::Value,
-                                       ZC_ASSERT_NONNULL(condRhsSpan).clone()},
-            ZC_ASSERT_NONNULL(loopSpan).clone(),
+                                       HirValueCategory::Value, ZC_ASSERT_NONNULL(condRhsSpan)},
+            ZC_ASSERT_NONNULL(loopSpan),
             zc::mv(breakSpan),
             zc::mv(continueSpan),
             shape.isDoWhileLoopBody,
@@ -12332,9 +12305,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             shape.returnStatement};
       } else if (shape.isLoopBody && !shape.isDoWhileLoopBody) {
         auto conditionParameter = resolvedCallableParameter(bound.bindings(), shape.loopCondition);
-        auto conditionTypeIndex = factIndex(facts.nodeTypes(), shape.loopCondition);
-        auto conditionSpan = bound.parsedModule().spanFor(tree.node(shape.loopCondition).range);
-        auto loopSpan = bound.parsedModule().spanFor(tree.node(shape.loopStatement).range);
+        auto conditionTypeIndex = facts.nodeTypes().indexOf(shape.loopCondition);
+        auto conditionSpan = compactRange(tree.node(shape.loopCondition).range);
+        auto loopSpan = compactRange(tree.node(shape.loopStatement).range);
         if (conditionParameter == zc::none || conditionTypeIndex == zc::none ||
             conditionSpan == zc::none || loopSpan == zc::none) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
@@ -12352,10 +12325,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         size_t conditionTypeSlot = 0;
         ZC_IF_SOME(index, conditionTypeIndex) { conditionTypeSlot = index; }
         const auto conditionType = facts.nodeTypes().entries()[conditionTypeSlot].value;
-        zc::Maybe<identity::SourceSpan> breakSpan;
-        zc::Maybe<identity::SourceSpan> continueSpan;
+        zc::Maybe<ir::CompactSpan> breakSpan;
+        zc::Maybe<ir::CompactSpan> continueSpan;
         if (shape.loopBodyBreak) {
-          breakSpan = bound.parsedModule().spanFor(tree.node(shape.loopBodyBreak).range);
+          breakSpan = compactRange(tree.node(shape.loopBodyBreak).range);
           if (breakSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -12363,7 +12336,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           }
         }
         if (shape.loopBodyContinue) {
-          continueSpan = bound.parsedModule().spanFor(tree.node(shape.loopBodyContinue).range);
+          continueSpan = compactRange(tree.node(shape.loopBodyContinue).range);
           if (continueSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -12373,9 +12346,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         ZC_IF_SOME(entry, conditionAuthority) {
           auto conditionRef = HirParameterReferenceExpression{
               HirNodeId(), entry.key().clone(), conditionType, HirValueCategory::Place,
-              ZC_ASSERT_NONNULL(conditionSpan).clone()};
+              ZC_ASSERT_NONNULL(conditionSpan)};
           loopBodyReturn =
-              PendingLoopBodyReturn{zc::mv(conditionRef), ZC_ASSERT_NONNULL(loopSpan).clone(),
+              PendingLoopBodyReturn{zc::mv(conditionRef), ZC_ASSERT_NONNULL(loopSpan),
                                     zc::mv(breakSpan), zc::mv(continueSpan), shape.loopStatement};
         }
         if (loopBodyReturn == zc::none) {
@@ -12419,10 +12392,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                ordinal + 2);
         }
         auto initBinding = ownerLocalBindingForPattern(bound.definitions(), pattern, tree);
-        auto initTypeIndex = factIndex(facts.nodeTypes(), initializer);
-        auto initLiteralIndex = factIndex(facts.literals(), initializer);
-        auto patternSpan = bound.parsedModule().spanFor(tree.node(pattern).range);
-        auto initializerSpan = bound.parsedModule().spanFor(tree.node(initializer).range);
+        auto initTypeIndex = facts.nodeTypes().indexOf(initializer);
+        auto initLiteralIndex = facts.literals().indexOf(initializer);
+        auto patternSpan = compactRange(tree.node(pattern).range);
+        auto initializerSpan = compactRange(tree.node(initializer).range);
         // Cond: binary comparison with an identifier left operand (the loop
         // local) and a scalar literal right operand.
         const auto& condNode = tree.node(shape.forLoopCond);
@@ -12434,15 +12407,15 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                ir::IrFailureKind::InvalidFact, module, registries,
                                                ordinal + 2);
         }
-        auto condResultTypeIndex = factIndex(facts.nodeTypes(), shape.forLoopCond);
-        auto condCallIndex = factIndex(facts.calls(), shape.forLoopCond);
-        auto condLhsTypeIndex = factIndex(facts.nodeTypes(), condLhs);
-        auto condRhsTypeIndex = factIndex(facts.nodeTypes(), condRhs);
+        auto condResultTypeIndex = facts.nodeTypes().indexOf(shape.forLoopCond);
+        auto condCallIndex = facts.calls().indexOf(shape.forLoopCond);
+        auto condLhsTypeIndex = facts.nodeTypes().indexOf(condLhs);
+        auto condRhsTypeIndex = facts.nodeTypes().indexOf(condRhs);
         auto condLhsBinding = resolvedOwnerLocal(bound.bindings(), condLhs);
-        auto condRhsLiteralIndex = factIndex(facts.literals(), condRhs);
-        auto condSpan = bound.parsedModule().spanFor(condNode.range);
-        auto condLhsSpan = bound.parsedModule().spanFor(tree.node(condLhs).range);
-        auto condRhsSpan = bound.parsedModule().spanFor(tree.node(condRhs).range);
+        auto condRhsLiteralIndex = facts.literals().indexOf(condRhs);
+        auto condSpan = compactRange(condNode.range);
+        auto condLhsSpan = compactRange(tree.node(condLhs).range);
+        auto condRhsSpan = compactRange(tree.node(condRhs).range);
         // Update: assignment of an arithmetic binary to the loop local. The
         // binary's left operand is the loop local and its right operand is a
         // scalar literal.
@@ -12467,21 +12440,21 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                ordinal + 2);
         }
         auto updateTargetBinding = resolvedOwnerLocal(bound.bindings(), updateTarget);
-        auto updateValueTypeIndex = factIndex(facts.nodeTypes(), updateValueNode);
-        auto updateCallIndex = factIndex(facts.calls(), updateValueNode);
-        auto updateLhsTypeIndex = factIndex(facts.nodeTypes(), updateLhs);
-        auto updateRhsTypeIndex = factIndex(facts.nodeTypes(), updateRhs);
+        auto updateValueTypeIndex = facts.nodeTypes().indexOf(updateValueNode);
+        auto updateCallIndex = facts.calls().indexOf(updateValueNode);
+        auto updateLhsTypeIndex = facts.nodeTypes().indexOf(updateLhs);
+        auto updateRhsTypeIndex = facts.nodeTypes().indexOf(updateRhs);
         auto updateLhsBinding = resolvedOwnerLocal(bound.bindings(), updateLhs);
-        auto updateRhsLiteralIndex = factIndex(facts.literals(), updateRhs);
-        auto updateSpan = bound.parsedModule().spanFor(updateNode.range);
-        auto updateValueSpan = bound.parsedModule().spanFor(updateValueBin.range);
-        auto updateLhsSpan = bound.parsedModule().spanFor(tree.node(updateLhs).range);
-        auto updateRhsSpan = bound.parsedModule().spanFor(tree.node(updateRhs).range);
-        auto loopSpan = bound.parsedModule().spanFor(tree.node(shape.forLoopStatement).range);
-        zc::Maybe<identity::SourceSpan> breakSpan;
-        zc::Maybe<identity::SourceSpan> continueSpan;
+        auto updateRhsLiteralIndex = facts.literals().indexOf(updateRhs);
+        auto updateSpan = compactRange(updateNode.range);
+        auto updateValueSpan = compactRange(updateValueBin.range);
+        auto updateLhsSpan = compactRange(tree.node(updateLhs).range);
+        auto updateRhsSpan = compactRange(tree.node(updateRhs).range);
+        auto loopSpan = compactRange(tree.node(shape.forLoopStatement).range);
+        zc::Maybe<ir::CompactSpan> breakSpan;
+        zc::Maybe<ir::CompactSpan> continueSpan;
         if (shape.forLoopBodyBreak) {
-          breakSpan = bound.parsedModule().spanFor(tree.node(shape.forLoopBodyBreak).range);
+          breakSpan = compactRange(tree.node(shape.forLoopBodyBreak).range);
           if (breakSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -12489,7 +12462,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           }
         }
         if (shape.forLoopBodyContinue) {
-          continueSpan = bound.parsedModule().spanFor(tree.node(shape.forLoopBodyContinue).range);
+          continueSpan = compactRange(tree.node(shape.forLoopBodyContinue).range);
           if (continueSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -12585,33 +12558,28 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         forLoopReturn = PendingForLoopReturn{
             HirPrimitiveBinaryExpression{HirNodeId(), HirNodeId(), HirNodeId(), condLhsType,
                                          condResultType, HirValueCategory::Value, condOperation,
-                                         ZC_ASSERT_NONNULL(condSpan).clone()},
+                                         ZC_ASSERT_NONNULL(condSpan)},
             HirLocalReferenceExpression{HirNodeId(), hirLocalId(1), condLhsType,
-                                        HirValueCategory::Place,
-                                        ZC_ASSERT_NONNULL(condLhsSpan).clone()},
+                                        HirValueCategory::Place, ZC_ASSERT_NONNULL(condLhsSpan)},
             HirScalarLiteralExpression{HirNodeId(), condRhsType, condRhsLiteralFact.literal.clone(),
-                                       HirValueCategory::Value,
-                                       ZC_ASSERT_NONNULL(condRhsSpan).clone()},
-            ZC_ASSERT_NONNULL(loopSpan).clone(),
+                                       HirValueCategory::Value, ZC_ASSERT_NONNULL(condRhsSpan)},
+            ZC_ASSERT_NONNULL(loopSpan),
             HirLocalBinding{HirNodeId(), hirLocalId(1), initType, zc::none,
-                            ZC_ASSERT_NONNULL(patternSpan).clone(),
-                            ZC_ASSERT_NONNULL(initializerSpan).clone()},
+                            ZC_ASSERT_NONNULL(patternSpan), ZC_ASSERT_NONNULL(initializerSpan)},
             HirScalarLiteralExpression{HirNodeId(), initType, initLiteralFact.literal.clone(),
-                                       HirValueCategory::Value,
-                                       ZC_ASSERT_NONNULL(initializerSpan).clone()},
+                                       HirValueCategory::Value, ZC_ASSERT_NONNULL(initializerSpan)},
             HirLocalWriteStatement{HirNodeId(), hirLocalId(1), zc::none, updateValueType,
                                    HirNodeId(), HirLocalWriteKind::Overwrite,
-                                   ZC_ASSERT_NONNULL(updateSpan).clone(),
-                                   ZC_ASSERT_NONNULL(updateValueSpan).clone()},
+                                   ZC_ASSERT_NONNULL(updateSpan),
+                                   ZC_ASSERT_NONNULL(updateValueSpan)},
             HirPrimitiveBinaryExpression{HirNodeId(), HirNodeId(), HirNodeId(), updateLhsType,
                                          updateValueType, HirValueCategory::Value, updateOperation,
-                                         ZC_ASSERT_NONNULL(updateValueSpan).clone()},
+                                         ZC_ASSERT_NONNULL(updateValueSpan)},
             HirLocalReferenceExpression{HirNodeId(), hirLocalId(1), updateLhsType,
-                                        HirValueCategory::Place,
-                                        ZC_ASSERT_NONNULL(updateLhsSpan).clone()},
-            HirScalarLiteralExpression{
-                HirNodeId(), updateRhsType, updateRhsLiteralFact.literal.clone(),
-                HirValueCategory::Value, ZC_ASSERT_NONNULL(updateRhsSpan).clone()},
+                                        HirValueCategory::Place, ZC_ASSERT_NONNULL(updateLhsSpan)},
+            HirScalarLiteralExpression{HirNodeId(), updateRhsType,
+                                       updateRhsLiteralFact.literal.clone(),
+                                       HirValueCategory::Value, ZC_ASSERT_NONNULL(updateRhsSpan)},
             zc::mv(breakSpan),
             zc::mv(continueSpan),
             shape.forLoopStatement,
@@ -12656,10 +12624,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                ordinal + 2);
         }
         auto initBinding = ownerLocalBindingForPattern(bound.definitions(), pattern, tree);
-        auto initTypeIndex = factIndex(facts.nodeTypes(), initializer);
-        auto initLiteralIndex = factIndex(facts.literals(), initializer);
-        auto patternSpan = bound.parsedModule().spanFor(tree.node(pattern).range);
-        auto initializerSpan = bound.parsedModule().spanFor(tree.node(initializer).range);
+        auto initTypeIndex = facts.nodeTypes().indexOf(initializer);
+        auto initLiteralIndex = facts.literals().indexOf(initializer);
+        auto patternSpan = compactRange(tree.node(pattern).range);
+        auto initializerSpan = compactRange(tree.node(initializer).range);
         // Cond: binary comparison with an identifier left operand (the loop
         // local) and a scalar literal right operand.
         const auto& condNode = tree.node(shape.forLoopCond);
@@ -12671,15 +12639,15 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                ir::IrFailureKind::InvalidFact, module, registries,
                                                ordinal + 2);
         }
-        auto condResultTypeIndex = factIndex(facts.nodeTypes(), shape.forLoopCond);
-        auto condCallIndex = factIndex(facts.calls(), shape.forLoopCond);
-        auto condLhsTypeIndex = factIndex(facts.nodeTypes(), condLhs);
-        auto condRhsTypeIndex = factIndex(facts.nodeTypes(), condRhs);
+        auto condResultTypeIndex = facts.nodeTypes().indexOf(shape.forLoopCond);
+        auto condCallIndex = facts.calls().indexOf(shape.forLoopCond);
+        auto condLhsTypeIndex = facts.nodeTypes().indexOf(condLhs);
+        auto condRhsTypeIndex = facts.nodeTypes().indexOf(condRhs);
         auto condLhsBinding = resolvedOwnerLocal(bound.bindings(), condLhs);
-        auto condRhsLiteralIndex = factIndex(facts.literals(), condRhs);
-        auto condSpan = bound.parsedModule().spanFor(condNode.range);
-        auto condLhsSpan = bound.parsedModule().spanFor(tree.node(condLhs).range);
-        auto condRhsSpan = bound.parsedModule().spanFor(tree.node(condRhs).range);
+        auto condRhsLiteralIndex = facts.literals().indexOf(condRhs);
+        auto condSpan = compactRange(condNode.range);
+        auto condLhsSpan = compactRange(tree.node(condLhs).range);
+        auto condRhsSpan = compactRange(tree.node(condRhs).range);
         // Update: assignment of an arithmetic binary to the loop local. The
         // binary's left operand is the loop local and its right operand is a
         // scalar literal.
@@ -12704,21 +12672,21 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                ordinal + 2);
         }
         auto updateTargetBinding = resolvedOwnerLocal(bound.bindings(), updateTarget);
-        auto updateValueTypeIndex = factIndex(facts.nodeTypes(), updateValueNode);
-        auto updateCallIndex = factIndex(facts.calls(), updateValueNode);
-        auto updateLhsTypeIndex = factIndex(facts.nodeTypes(), updateLhs);
-        auto updateRhsTypeIndex = factIndex(facts.nodeTypes(), updateRhs);
+        auto updateValueTypeIndex = facts.nodeTypes().indexOf(updateValueNode);
+        auto updateCallIndex = facts.calls().indexOf(updateValueNode);
+        auto updateLhsTypeIndex = facts.nodeTypes().indexOf(updateLhs);
+        auto updateRhsTypeIndex = facts.nodeTypes().indexOf(updateRhs);
         auto updateLhsBinding = resolvedOwnerLocal(bound.bindings(), updateLhs);
-        auto updateRhsLiteralIndex = factIndex(facts.literals(), updateRhs);
-        auto updateSpan = bound.parsedModule().spanFor(updateNode.range);
-        auto updateValueSpan = bound.parsedModule().spanFor(updateValueBin.range);
-        auto updateLhsSpan = bound.parsedModule().spanFor(tree.node(updateLhs).range);
-        auto updateRhsSpan = bound.parsedModule().spanFor(tree.node(updateRhs).range);
-        auto loopSpan = bound.parsedModule().spanFor(tree.node(shape.forLoopStatement).range);
-        zc::Maybe<identity::SourceSpan> breakSpan;
-        zc::Maybe<identity::SourceSpan> continueSpan;
+        auto updateRhsLiteralIndex = facts.literals().indexOf(updateRhs);
+        auto updateSpan = compactRange(updateNode.range);
+        auto updateValueSpan = compactRange(updateValueBin.range);
+        auto updateLhsSpan = compactRange(tree.node(updateLhs).range);
+        auto updateRhsSpan = compactRange(tree.node(updateRhs).range);
+        auto loopSpan = compactRange(tree.node(shape.forLoopStatement).range);
+        zc::Maybe<ir::CompactSpan> breakSpan;
+        zc::Maybe<ir::CompactSpan> continueSpan;
         if (shape.forLoopBodyBreak) {
-          breakSpan = bound.parsedModule().spanFor(tree.node(shape.forLoopBodyBreak).range);
+          breakSpan = compactRange(tree.node(shape.forLoopBodyBreak).range);
           if (breakSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -12726,7 +12694,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           }
         }
         if (shape.forLoopBodyContinue) {
-          continueSpan = bound.parsedModule().spanFor(tree.node(shape.forLoopBodyContinue).range);
+          continueSpan = compactRange(tree.node(shape.forLoopBodyContinue).range);
           if (continueSpan == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -12744,9 +12712,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         zc::Maybe<size_t> breakCondRhsTypeIndex;
         zc::Maybe<binder::OwnerLocalBindingId> breakCondLhsBinding;
         zc::Maybe<size_t> breakCondRhsLiteralIndex;
-        zc::Maybe<identity::SourceSpan> breakCondSpan;
-        zc::Maybe<identity::SourceSpan> breakCondLhsSpan;
-        zc::Maybe<identity::SourceSpan> breakCondRhsSpan;
+        zc::Maybe<ir::CompactSpan> breakCondSpan;
+        zc::Maybe<ir::CompactSpan> breakCondLhsSpan;
+        zc::Maybe<ir::CompactSpan> breakCondRhsSpan;
         if (shape.forLoopBodyBreakCondition) {
           const auto& breakCondNode = tree.node(shape.forLoopBodyBreakCondition);
           if (breakCondNode.kind != ast::SyntaxKind::BinaryExpr) {
@@ -12763,15 +12731,15 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                  ir::IrFailureKind::InvalidFact, module, registries,
                                                  ordinal + 2);
           }
-          breakCondResultTypeIndex = factIndex(facts.nodeTypes(), shape.forLoopBodyBreakCondition);
-          breakCondCallIndex = factIndex(facts.calls(), shape.forLoopBodyBreakCondition);
-          breakCondLhsTypeIndex = factIndex(facts.nodeTypes(), breakCondLhs);
-          breakCondRhsTypeIndex = factIndex(facts.nodeTypes(), breakCondRhs);
+          breakCondResultTypeIndex = facts.nodeTypes().indexOf(shape.forLoopBodyBreakCondition);
+          breakCondCallIndex = facts.calls().indexOf(shape.forLoopBodyBreakCondition);
+          breakCondLhsTypeIndex = facts.nodeTypes().indexOf(breakCondLhs);
+          breakCondRhsTypeIndex = facts.nodeTypes().indexOf(breakCondRhs);
           breakCondLhsBinding = resolvedOwnerLocal(bound.bindings(), breakCondLhs);
-          breakCondRhsLiteralIndex = factIndex(facts.literals(), breakCondRhs);
-          breakCondSpan = bound.parsedModule().spanFor(breakCondNode.range);
-          breakCondLhsSpan = bound.parsedModule().spanFor(tree.node(breakCondLhs).range);
-          breakCondRhsSpan = bound.parsedModule().spanFor(tree.node(breakCondRhs).range);
+          breakCondRhsLiteralIndex = facts.literals().indexOf(breakCondRhs);
+          breakCondSpan = compactRange(breakCondNode.range);
+          breakCondLhsSpan = compactRange(tree.node(breakCondLhs).range);
+          breakCondRhsSpan = compactRange(tree.node(breakCondRhs).range);
         }
         // Resolve each accumulator: its pattern/initializer, body write, and
         // facts. The body write right operand is either the loop init local
@@ -12782,10 +12750,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           const ast::NodeId accPattern = shape.forLoopAccumulatorPatterns[accIndex];
           const ast::NodeId accInitializer = shape.forLoopAccumulatorInitializers[accIndex];
           auto accBinding = ownerLocalBindingForPattern(bound.definitions(), accPattern, tree);
-          auto accTypeIndex = factIndex(facts.nodeTypes(), accInitializer);
-          auto accLiteralIndex = factIndex(facts.literals(), accInitializer);
-          auto accPatternSpan = bound.parsedModule().spanFor(tree.node(accPattern).range);
-          auto accInitializerSpan = bound.parsedModule().spanFor(tree.node(accInitializer).range);
+          auto accTypeIndex = facts.nodeTypes().indexOf(accInitializer);
+          auto accLiteralIndex = facts.literals().indexOf(accInitializer);
+          auto accPatternSpan = compactRange(tree.node(accPattern).range);
+          auto accInitializerSpan = compactRange(tree.node(accInitializer).range);
           // Body write: `<accumulator> = <accumulator> <bin> <ident|lit>;`.
           const ast::NodeId bodyWriteStmt = shape.forLoopBodyWrites[accIndex];
           auto bodyWriteItem = statementItem(tree, bodyWriteStmt);
@@ -12822,22 +12790,22 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             break;
           }
           auto bodyWriteTargetBinding = resolvedOwnerLocal(bound.bindings(), bodyWriteTarget);
-          auto bodyWriteResultTypeIndex = factIndex(facts.nodeTypes(), bodyWriteValueNode);
-          auto bodyWriteCallIndex = factIndex(facts.calls(), bodyWriteValueNode);
-          auto bodyWriteLhsTypeIndex = factIndex(facts.nodeTypes(), bodyWriteLhs);
-          auto bodyWriteRhsTypeIndex = factIndex(facts.nodeTypes(), bodyWriteRhs);
+          auto bodyWriteResultTypeIndex = facts.nodeTypes().indexOf(bodyWriteValueNode);
+          auto bodyWriteCallIndex = facts.calls().indexOf(bodyWriteValueNode);
+          auto bodyWriteLhsTypeIndex = facts.nodeTypes().indexOf(bodyWriteLhs);
+          auto bodyWriteRhsTypeIndex = facts.nodeTypes().indexOf(bodyWriteRhs);
           auto bodyWriteLhsBinding = resolvedOwnerLocal(bound.bindings(), bodyWriteLhs);
           zc::Maybe<binder::OwnerLocalBindingId> bodyWriteRhsBinding;
           zc::Maybe<size_t> bodyWriteRhsLiteralIndex;
           if (!rhsIsLiteral) {
             bodyWriteRhsBinding = resolvedOwnerLocal(bound.bindings(), bodyWriteRhs);
           } else {
-            bodyWriteRhsLiteralIndex = factIndex(facts.literals(), bodyWriteRhs);
+            bodyWriteRhsLiteralIndex = facts.literals().indexOf(bodyWriteRhs);
           }
-          auto bodyWriteSpan = bound.parsedModule().spanFor(tree.node(bodyWriteExpr).range);
-          auto bodyWriteValueSpan = bound.parsedModule().spanFor(bodyWriteBin.range);
-          auto bodyWriteLhsSpan = bound.parsedModule().spanFor(tree.node(bodyWriteLhs).range);
-          auto bodyWriteRhsSpan = bound.parsedModule().spanFor(tree.node(bodyWriteRhs).range);
+          auto bodyWriteSpan = compactRange(tree.node(bodyWriteExpr).range);
+          auto bodyWriteValueSpan = compactRange(bodyWriteBin.range);
+          auto bodyWriteLhsSpan = compactRange(tree.node(bodyWriteLhs).range);
+          auto bodyWriteRhsSpan = compactRange(tree.node(bodyWriteRhs).range);
           if (accBinding == zc::none || accTypeIndex == zc::none || accLiteralIndex == zc::none ||
               accPatternSpan == zc::none || accInitializerSpan == zc::none ||
               bodyWriteTargetBinding == zc::none || bodyWriteResultTypeIndex == zc::none ||
@@ -12905,53 +12873,51 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             }
             accumulators.add(PendingForLoopAccumulator{
                 HirLocalBinding{HirNodeId(), hirLocalId(static_cast<uint32_t>(accIndex + 1)),
-                                accType, zc::none, ZC_ASSERT_NONNULL(accPatternSpan).clone(),
-                                ZC_ASSERT_NONNULL(accInitializerSpan).clone()},
+                                accType, zc::none, ZC_ASSERT_NONNULL(accPatternSpan),
+                                ZC_ASSERT_NONNULL(accInitializerSpan)},
                 HirScalarLiteralExpression{HirNodeId(), accType, accLiteralFact.literal.clone(),
                                            HirValueCategory::Value,
-                                           ZC_ASSERT_NONNULL(accInitializerSpan).clone()},
-                HirLocalWriteStatement{HirNodeId(), hirLocalId(static_cast<uint32_t>(accIndex + 1)),
-                                       zc::none, bodyWriteResultType, HirNodeId(),
-                                       HirLocalWriteKind::Overwrite,
-                                       ZC_ASSERT_NONNULL(bodyWriteSpan).clone(),
-                                       ZC_ASSERT_NONNULL(bodyWriteValueSpan).clone()},
+                                           ZC_ASSERT_NONNULL(accInitializerSpan)},
+                HirLocalWriteStatement{
+                    HirNodeId(), hirLocalId(static_cast<uint32_t>(accIndex + 1)), zc::none,
+                    bodyWriteResultType, HirNodeId(), HirLocalWriteKind::Overwrite,
+                    ZC_ASSERT_NONNULL(bodyWriteSpan), ZC_ASSERT_NONNULL(bodyWriteValueSpan)},
                 HirPrimitiveBinaryExpression{HirNodeId(), HirNodeId(), HirNodeId(),
                                              bodyWriteLhsType, bodyWriteResultType,
                                              HirValueCategory::Value, bodyWriteOperation,
-                                             ZC_ASSERT_NONNULL(bodyWriteValueSpan).clone()},
+                                             ZC_ASSERT_NONNULL(bodyWriteValueSpan)},
                 HirLocalReferenceExpression{
                     HirNodeId(), hirLocalId(static_cast<uint32_t>(accIndex + 1)), bodyWriteLhsType,
-                    HirValueCategory::Place, ZC_ASSERT_NONNULL(bodyWriteLhsSpan).clone()},
+                    HirValueCategory::Place, ZC_ASSERT_NONNULL(bodyWriteLhsSpan)},
                 true, zc::none,
                 zc::some(HirScalarLiteralExpression{
                     HirNodeId(), bodyWriteRhsType, bodyWriteRhsLiteralFact.literal.clone(),
-                    HirValueCategory::Value, ZC_ASSERT_NONNULL(bodyWriteRhsSpan).clone()}),
+                    HirValueCategory::Value, ZC_ASSERT_NONNULL(bodyWriteRhsSpan)}),
                 accPattern, bodyWriteExpr});
           } else {
             accumulators.add(PendingForLoopAccumulator{
                 HirLocalBinding{HirNodeId(), hirLocalId(static_cast<uint32_t>(accIndex + 1)),
-                                accType, zc::none, ZC_ASSERT_NONNULL(accPatternSpan).clone(),
-                                ZC_ASSERT_NONNULL(accInitializerSpan).clone()},
+                                accType, zc::none, ZC_ASSERT_NONNULL(accPatternSpan),
+                                ZC_ASSERT_NONNULL(accInitializerSpan)},
                 HirScalarLiteralExpression{HirNodeId(), accType, accLiteralFact.literal.clone(),
                                            HirValueCategory::Value,
-                                           ZC_ASSERT_NONNULL(accInitializerSpan).clone()},
-                HirLocalWriteStatement{HirNodeId(), hirLocalId(static_cast<uint32_t>(accIndex + 1)),
-                                       zc::none, bodyWriteResultType, HirNodeId(),
-                                       HirLocalWriteKind::Overwrite,
-                                       ZC_ASSERT_NONNULL(bodyWriteSpan).clone(),
-                                       ZC_ASSERT_NONNULL(bodyWriteValueSpan).clone()},
+                                           ZC_ASSERT_NONNULL(accInitializerSpan)},
+                HirLocalWriteStatement{
+                    HirNodeId(), hirLocalId(static_cast<uint32_t>(accIndex + 1)), zc::none,
+                    bodyWriteResultType, HirNodeId(), HirLocalWriteKind::Overwrite,
+                    ZC_ASSERT_NONNULL(bodyWriteSpan), ZC_ASSERT_NONNULL(bodyWriteValueSpan)},
                 HirPrimitiveBinaryExpression{HirNodeId(), HirNodeId(), HirNodeId(),
                                              bodyWriteLhsType, bodyWriteResultType,
                                              HirValueCategory::Value, bodyWriteOperation,
-                                             ZC_ASSERT_NONNULL(bodyWriteValueSpan).clone()},
+                                             ZC_ASSERT_NONNULL(bodyWriteValueSpan)},
                 HirLocalReferenceExpression{
                     HirNodeId(), hirLocalId(static_cast<uint32_t>(accIndex + 1)), bodyWriteLhsType,
-                    HirValueCategory::Place, ZC_ASSERT_NONNULL(bodyWriteLhsSpan).clone()},
+                    HirValueCategory::Place, ZC_ASSERT_NONNULL(bodyWriteLhsSpan)},
                 false,
                 zc::some(HirLocalReferenceExpression{
                     HirNodeId(), hirLocalId(static_cast<uint32_t>(accumulatorCount + 1)),
                     bodyWriteRhsType, HirValueCategory::Place,
-                    ZC_ASSERT_NONNULL(bodyWriteRhsSpan).clone()}),
+                    ZC_ASSERT_NONNULL(bodyWriteRhsSpan)}),
                 zc::none, accPattern, bodyWriteExpr});
           }
         }
@@ -12963,8 +12929,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         // Return reference: the trailing `return <accumulator-local>;` names
         // the first accumulator local.
         auto returnBinding = resolvedOwnerLocal(bound.bindings(), shape.value);
-        auto returnTypeIndex = factIndex(facts.nodeTypes(), shape.value);
-        auto returnSpan = bound.parsedModule().spanFor(tree.node(shape.value).range);
+        auto returnTypeIndex = facts.nodeTypes().indexOf(shape.value);
+        auto returnSpan = compactRange(tree.node(shape.value).range);
         if (returnBinding == zc::none || returnTypeIndex == zc::none || returnSpan == zc::none ||
             ZC_ASSERT_NONNULL(returnBinding) !=
                 ZC_ASSERT_NONNULL(ownerLocalBindingForPattern(
@@ -13131,50 +13097,45 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         if (breakCondResolved) {
           breakCondition = zc::some(HirPrimitiveBinaryExpression{
               HirNodeId(), HirNodeId(), HirNodeId(), breakCondLhsType, breakCondResultType,
-              HirValueCategory::Value, breakCondOperation,
-              ZC_ASSERT_NONNULL(breakCondSpan).clone()});
+              HirValueCategory::Value, breakCondOperation, ZC_ASSERT_NONNULL(breakCondSpan)});
           breakConditionLeft = zc::some(HirLocalReferenceExpression{
               HirNodeId(), hirLocalId(static_cast<uint32_t>(accumulatorCount + 1)),
-              breakCondLhsType, HirValueCategory::Place,
-              ZC_ASSERT_NONNULL(breakCondLhsSpan).clone()});
+              breakCondLhsType, HirValueCategory::Place, ZC_ASSERT_NONNULL(breakCondLhsSpan)});
           breakConditionRight = zc::some(HirScalarLiteralExpression{
               HirNodeId(), breakCondRhsType, zc::mv(ZC_ASSERT_NONNULL(breakCondRhsLiteral)),
-              HirValueCategory::Value, ZC_ASSERT_NONNULL(breakCondRhsSpan).clone()});
+              HirValueCategory::Value, ZC_ASSERT_NONNULL(breakCondRhsSpan)});
         }
         forLoopAccumulatorReturn = PendingForLoopAccumulatorReturn{
             HirPrimitiveBinaryExpression{HirNodeId(), HirNodeId(), HirNodeId(), condLhsType,
                                          condResultType, HirValueCategory::Value, condOperation,
-                                         ZC_ASSERT_NONNULL(condSpan).clone()},
+                                         ZC_ASSERT_NONNULL(condSpan)},
             HirLocalReferenceExpression{
                 HirNodeId(), hirLocalId(static_cast<uint32_t>(accumulatorCount + 1)), condLhsType,
-                HirValueCategory::Place, ZC_ASSERT_NONNULL(condLhsSpan).clone()},
+                HirValueCategory::Place, ZC_ASSERT_NONNULL(condLhsSpan)},
             HirScalarLiteralExpression{HirNodeId(), condRhsType, condRhsLiteralFact.literal.clone(),
-                                       HirValueCategory::Value,
-                                       ZC_ASSERT_NONNULL(condRhsSpan).clone()},
-            ZC_ASSERT_NONNULL(loopSpan).clone(),
+                                       HirValueCategory::Value, ZC_ASSERT_NONNULL(condRhsSpan)},
+            ZC_ASSERT_NONNULL(loopSpan),
             HirLocalBinding{HirNodeId(), hirLocalId(static_cast<uint32_t>(accumulatorCount + 1)),
-                            initType, zc::none, ZC_ASSERT_NONNULL(patternSpan).clone(),
-                            ZC_ASSERT_NONNULL(initializerSpan).clone()},
+                            initType, zc::none, ZC_ASSERT_NONNULL(patternSpan),
+                            ZC_ASSERT_NONNULL(initializerSpan)},
             HirScalarLiteralExpression{HirNodeId(), initType, initLiteralFact.literal.clone(),
-                                       HirValueCategory::Value,
-                                       ZC_ASSERT_NONNULL(initializerSpan).clone()},
+                                       HirValueCategory::Value, ZC_ASSERT_NONNULL(initializerSpan)},
             HirLocalWriteStatement{
                 HirNodeId(), hirLocalId(static_cast<uint32_t>(accumulatorCount + 1)), zc::none,
                 updateValueType, HirNodeId(), HirLocalWriteKind::Overwrite,
-                ZC_ASSERT_NONNULL(updateSpan).clone(), ZC_ASSERT_NONNULL(updateValueSpan).clone()},
+                ZC_ASSERT_NONNULL(updateSpan), ZC_ASSERT_NONNULL(updateValueSpan)},
             HirPrimitiveBinaryExpression{HirNodeId(), HirNodeId(), HirNodeId(), updateLhsType,
                                          updateValueType, HirValueCategory::Value, updateOperation,
-                                         ZC_ASSERT_NONNULL(updateValueSpan).clone()},
+                                         ZC_ASSERT_NONNULL(updateValueSpan)},
             HirLocalReferenceExpression{
                 HirNodeId(), hirLocalId(static_cast<uint32_t>(accumulatorCount + 1)), updateLhsType,
-                HirValueCategory::Place, ZC_ASSERT_NONNULL(updateLhsSpan).clone()},
-            HirScalarLiteralExpression{
-                HirNodeId(), updateRhsType, updateRhsLiteralFact.literal.clone(),
-                HirValueCategory::Value, ZC_ASSERT_NONNULL(updateRhsSpan).clone()},
+                HirValueCategory::Place, ZC_ASSERT_NONNULL(updateLhsSpan)},
+            HirScalarLiteralExpression{HirNodeId(), updateRhsType,
+                                       updateRhsLiteralFact.literal.clone(),
+                                       HirValueCategory::Value, ZC_ASSERT_NONNULL(updateRhsSpan)},
             zc::mv(accumulators),
             HirLocalReferenceExpression{HirNodeId(), hirLocalId(1), returnType,
-                                        HirValueCategory::Place,
-                                        ZC_ASSERT_NONNULL(returnSpan).clone()},
+                                        HirValueCategory::Place, ZC_ASSERT_NONNULL(returnSpan)},
             zc::mv(breakSpan),
             zc::mv(continueSpan),
             zc::mv(breakCondition),
@@ -13201,10 +13162,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           const ast::NodeId accPattern = shape.forInAccumulatorPatterns[accIndex];
           const ast::NodeId accInitializer = shape.forInAccumulatorInitializers[accIndex];
           auto accBinding = ownerLocalBindingForPattern(bound.definitions(), accPattern, tree);
-          auto accTypeIndex = factIndex(facts.nodeTypes(), accInitializer);
-          auto accLiteralIndex = factIndex(facts.literals(), accInitializer);
-          auto accPatternSpan = bound.parsedModule().spanFor(tree.node(accPattern).range);
-          auto accInitializerSpan = bound.parsedModule().spanFor(tree.node(accInitializer).range);
+          auto accTypeIndex = facts.nodeTypes().indexOf(accInitializer);
+          auto accLiteralIndex = facts.literals().indexOf(accInitializer);
+          auto accPatternSpan = compactRange(tree.node(accPattern).range);
+          auto accInitializerSpan = compactRange(tree.node(accInitializer).range);
           if (accBinding == zc::none || accTypeIndex == zc::none || accLiteralIndex == zc::none ||
               accPatternSpan == zc::none || accInitializerSpan == zc::none) {
             accumulatorOk = false;
@@ -13219,11 +13180,11 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           const auto accLocalId = hirLocalId(static_cast<uint32_t>(accIndex + 1));
           accumulators.add(PendingForInLoopAccumulatorReturn::Accumulator{
               HirLocalBinding{HirNodeId(), accLocalId, accType, zc::none,
-                              ZC_ASSERT_NONNULL(accPatternSpan).clone(),
-                              ZC_ASSERT_NONNULL(accInitializerSpan).clone()},
+                              ZC_ASSERT_NONNULL(accPatternSpan),
+                              ZC_ASSERT_NONNULL(accInitializerSpan)},
               HirScalarLiteralExpression{HirNodeId(), accType, accLiteralFact.literal.clone(),
                                          HirValueCategory::Value,
-                                         ZC_ASSERT_NONNULL(accInitializerSpan).clone()},
+                                         ZC_ASSERT_NONNULL(accInitializerSpan)},
               accPattern});
         }
         // Resolve the body write template from the first accumulator's body
@@ -13232,9 +13193,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         checker::PrimitiveOperation operation{};
         identity::SemanticTypeId operandType{};
         identity::SemanticTypeId resultType{};
-        zc::Maybe<identity::SourceSpan> writeSpan;
-        zc::Maybe<identity::SourceSpan> valueSpan;
-        zc::Maybe<identity::SourceSpan> leftSpan;
+        zc::Maybe<ir::CompactSpan> writeSpan;
+        zc::Maybe<ir::CompactSpan> valueSpan;
+        zc::Maybe<ir::CompactSpan> leftSpan;
         zc::Vector<ast::NodeId> bodyWriteNodes;
         if (accumulatorOk) {
           for (size_t accIndex = 0; accIndex < accumulatorCount; ++accIndex) {
@@ -13274,13 +13235,13 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             }
             auto bodyWriteTargetBinding = resolvedOwnerLocal(bound.bindings(), bodyWriteTarget);
             auto bodyWriteLhsBinding = resolvedOwnerLocal(bound.bindings(), bodyWriteLhs);
-            auto bodyWriteResultTypeIndex = factIndex(facts.nodeTypes(), bodyWriteValueNode);
-            auto bodyWriteCallIndex = factIndex(facts.calls(), bodyWriteValueNode);
-            auto bodyWriteLhsTypeIndex = factIndex(facts.nodeTypes(), bodyWriteLhs);
-            auto bodyWriteRhsTypeIndex = factIndex(facts.nodeTypes(), bodyWriteRhs);
-            auto bodyWriteSpan = bound.parsedModule().spanFor(tree.node(bodyWriteExpr).range);
-            auto bodyWriteValueSpan = bound.parsedModule().spanFor(bodyWriteBin.range);
-            auto bodyWriteLhsSpan = bound.parsedModule().spanFor(tree.node(bodyWriteLhs).range);
+            auto bodyWriteResultTypeIndex = facts.nodeTypes().indexOf(bodyWriteValueNode);
+            auto bodyWriteCallIndex = facts.calls().indexOf(bodyWriteValueNode);
+            auto bodyWriteLhsTypeIndex = facts.nodeTypes().indexOf(bodyWriteLhs);
+            auto bodyWriteRhsTypeIndex = facts.nodeTypes().indexOf(bodyWriteRhs);
+            auto bodyWriteSpan = compactRange(tree.node(bodyWriteExpr).range);
+            auto bodyWriteValueSpan = compactRange(bodyWriteBin.range);
+            auto bodyWriteLhsSpan = compactRange(tree.node(bodyWriteLhs).range);
             if (bodyWriteTargetBinding == zc::none || bodyWriteLhsBinding == zc::none ||
                 bodyWriteResultTypeIndex == zc::none || bodyWriteCallIndex == zc::none ||
                 bodyWriteLhsTypeIndex == zc::none || bodyWriteRhsTypeIndex == zc::none ||
@@ -13323,9 +13284,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               operation = bodyWriteOperation;
               operandType = bodyWriteLhsType;
               resultType = bodyWriteResultType;
-              writeSpan = zc::some(ZC_ASSERT_NONNULL(bodyWriteSpan).clone());
-              valueSpan = zc::some(ZC_ASSERT_NONNULL(bodyWriteValueSpan).clone());
-              leftSpan = zc::some(ZC_ASSERT_NONNULL(bodyWriteLhsSpan).clone());
+              writeSpan = ZC_ASSERT_NONNULL(bodyWriteSpan);
+              valueSpan = ZC_ASSERT_NONNULL(bodyWriteValueSpan);
+              leftSpan = ZC_ASSERT_NONNULL(bodyWriteLhsSpan);
             } else if (bodyWriteOperation != operation || bodyWriteLhsType != operandType ||
                        bodyWriteRhsType != operandType || bodyWriteResultType != resultType) {
               accumulatorOk = false;
@@ -13344,9 +13305,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             accumulatorOk = false;
           } else {
             for (const auto& elem : tree.list(elems)) {
-              auto elemTypeIndex = factIndex(facts.nodeTypes(), elem);
-              auto elemLiteralIndex = factIndex(facts.literals(), elem);
-              auto elemSpan = bound.parsedModule().spanFor(tree.node(elem).range);
+              auto elemTypeIndex = facts.nodeTypes().indexOf(elem);
+              auto elemLiteralIndex = facts.literals().indexOf(elem);
+              auto elemSpan = compactRange(tree.node(elem).range);
               if (elemTypeIndex == zc::none || elemLiteralIndex == zc::none ||
                   elemSpan == zc::none) {
                 accumulatorOk = false;
@@ -13362,9 +13323,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 accumulatorOk = false;
                 break;
               }
-              elements.add(HirScalarLiteralExpression{
-                  HirNodeId(), elemType, elemLiteralFact.literal.clone(), HirValueCategory::Value,
-                  ZC_ASSERT_NONNULL(elemSpan).clone()});
+              elements.add(
+                  HirScalarLiteralExpression{HirNodeId(), elemType, elemLiteralFact.literal.clone(),
+                                             HirValueCategory::Value, ZC_ASSERT_NONNULL(elemSpan)});
             }
           }
         }
@@ -13373,8 +13334,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         zc::Maybe<HirLocalReferenceExpression> returnReference;
         if (accumulatorOk) {
           auto returnBinding = resolvedOwnerLocal(bound.bindings(), shape.value);
-          auto returnTypeIndex = factIndex(facts.nodeTypes(), shape.value);
-          auto returnSpan = bound.parsedModule().spanFor(tree.node(shape.value).range);
+          auto returnTypeIndex = facts.nodeTypes().indexOf(shape.value);
+          auto returnSpan = compactRange(tree.node(shape.value).range);
           if (returnBinding == zc::none || returnTypeIndex == zc::none || returnSpan == zc::none ||
               ZC_ASSERT_NONNULL(returnBinding) !=
                   ownerLocalBindingForPattern(bound.definitions(),
@@ -13386,7 +13347,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             const auto returnType = facts.nodeTypes().entries()[returnTypeSlot].value;
             returnReference = zc::some(HirLocalReferenceExpression{
                 HirNodeId(), hirLocalId(1), returnType, HirValueCategory::Place,
-                ZC_ASSERT_NONNULL(returnSpan).clone()});
+                ZC_ASSERT_NONNULL(returnSpan)});
           }
         }
         if (accumulatorOk && writeSpan != zc::none && valueSpan != zc::none &&
@@ -13425,7 +13386,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 zc::Maybe<HirPrimitiveBinaryExpression>& outCondition,
                 zc::Maybe<HirLocalReferenceExpression>& outConditionLeft,
                 zc::Maybe<HirScalarLiteralExpression>& outConditionRight,
-                zc::Maybe<identity::SourceSpan>& outLoopSpan,
+                zc::Maybe<ir::CompactSpan>& outLoopSpan,
                 zc::Maybe<HirLocalWriteStatement>& outWrite,
                 zc::Maybe<HirPrimitiveBinaryExpression>& outWriteValue,
                 zc::Maybe<HirLocalReferenceExpression>& outWriteValueLeft,
@@ -13451,10 +13412,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             return false;
           }
           auto initBinding = ownerLocalBindingForPattern(bound.definitions(), pattern, tree);
-          auto initTypeIndex = factIndex(facts.nodeTypes(), initializer);
-          auto initLiteralIndex = factIndex(facts.literals(), initializer);
-          auto patternSpan = bound.parsedModule().spanFor(tree.node(pattern).range);
-          auto initializerSpan = bound.parsedModule().spanFor(tree.node(initializer).range);
+          auto initTypeIndex = facts.nodeTypes().indexOf(initializer);
+          auto initLiteralIndex = facts.literals().indexOf(initializer);
+          auto patternSpan = compactRange(tree.node(pattern).range);
+          auto initializerSpan = compactRange(tree.node(initializer).range);
           if (initBinding == zc::none || initTypeIndex == zc::none ||
               initLiteralIndex == zc::none || patternSpan == zc::none ||
               initializerSpan == zc::none) {
@@ -13474,15 +13435,15 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               !tree.contains(condRhs) || !isScalarLiteral(tree.node(condRhs).kind)) {
             return false;
           }
-          auto condResultTypeIndex = factIndex(facts.nodeTypes(), condNode);
-          auto condCallIndex = factIndex(facts.calls(), condNode);
-          auto condLhsTypeIndex = factIndex(facts.nodeTypes(), condLhs);
-          auto condRhsTypeIndex = factIndex(facts.nodeTypes(), condRhs);
+          auto condResultTypeIndex = facts.nodeTypes().indexOf(condNode);
+          auto condCallIndex = facts.calls().indexOf(condNode);
+          auto condLhsTypeIndex = facts.nodeTypes().indexOf(condLhs);
+          auto condRhsTypeIndex = facts.nodeTypes().indexOf(condRhs);
           auto condLhsBinding = resolvedOwnerLocal(bound.bindings(), condLhs);
-          auto condRhsLiteralIndex = factIndex(facts.literals(), condRhs);
-          auto condSpan = bound.parsedModule().spanFor(condAstNode.range);
-          auto condLhsSpan = bound.parsedModule().spanFor(tree.node(condLhs).range);
-          auto condRhsSpan = bound.parsedModule().spanFor(tree.node(condRhs).range);
+          auto condRhsLiteralIndex = facts.literals().indexOf(condRhs);
+          auto condSpan = compactRange(condAstNode.range);
+          auto condLhsSpan = compactRange(tree.node(condLhs).range);
+          auto condRhsSpan = compactRange(tree.node(condRhs).range);
           if (condResultTypeIndex == zc::none || condCallIndex == zc::none ||
               condLhsTypeIndex == zc::none || condRhsTypeIndex == zc::none ||
               condLhsBinding == zc::none || condRhsLiteralIndex == zc::none ||
@@ -13533,16 +13494,16 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             return false;
           }
           auto updateTargetBinding = resolvedOwnerLocal(bound.bindings(), updateTarget);
-          auto updateValueTypeIndex = factIndex(facts.nodeTypes(), updateValueNode);
-          auto updateCallIndex = factIndex(facts.calls(), updateValueNode);
-          auto updateLhsTypeIndex = factIndex(facts.nodeTypes(), updateLhs);
-          auto updateRhsTypeIndex = factIndex(facts.nodeTypes(), updateRhs);
+          auto updateValueTypeIndex = facts.nodeTypes().indexOf(updateValueNode);
+          auto updateCallIndex = facts.calls().indexOf(updateValueNode);
+          auto updateLhsTypeIndex = facts.nodeTypes().indexOf(updateLhs);
+          auto updateRhsTypeIndex = facts.nodeTypes().indexOf(updateRhs);
           auto updateLhsBinding = resolvedOwnerLocal(bound.bindings(), updateLhs);
-          auto updateRhsLiteralIndex = factIndex(facts.literals(), updateRhs);
-          auto updateSpan = bound.parsedModule().spanFor(updateAstNode.range);
-          auto updateValueSpan = bound.parsedModule().spanFor(updateValueBin.range);
-          auto updateLhsSpan = bound.parsedModule().spanFor(tree.node(updateLhs).range);
-          auto updateRhsSpan = bound.parsedModule().spanFor(tree.node(updateRhs).range);
+          auto updateRhsLiteralIndex = facts.literals().indexOf(updateRhs);
+          auto updateSpan = compactRange(updateAstNode.range);
+          auto updateValueSpan = compactRange(updateValueBin.range);
+          auto updateLhsSpan = compactRange(tree.node(updateLhs).range);
+          auto updateRhsSpan = compactRange(tree.node(updateRhs).range);
           if (updateTargetBinding == zc::none || updateValueTypeIndex == zc::none ||
               updateCallIndex == zc::none || updateLhsTypeIndex == zc::none ||
               updateRhsTypeIndex == zc::none || updateLhsBinding == zc::none ||
@@ -13575,38 +13536,37 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           }
           const auto& updateRhsLiteralFact = facts.literals().entries()[updateRhsLiteralSlot].value;
           if (updateRhsLiteralFact.type != updateRhsType) { return false; }
-          auto loopSpan = bound.parsedModule().spanFor(tree.node(loopStmtNode).range);
+          auto loopSpan = compactRange(tree.node(loopStmtNode).range);
           if (loopSpan == zc::none) { return false; }
           outLocal = zc::some(HirLocalBinding{HirNodeId(), hirLocalId(initLocalOrdinal), initType,
-                                              zc::none, ZC_ASSERT_NONNULL(patternSpan).clone(),
-                                              ZC_ASSERT_NONNULL(initializerSpan).clone()});
+                                              zc::none, ZC_ASSERT_NONNULL(patternSpan),
+                                              ZC_ASSERT_NONNULL(initializerSpan)});
           outInitLiteral = zc::some(HirScalarLiteralExpression{
               HirNodeId(), initType, initLiteralFact.literal.clone(), HirValueCategory::Value,
-              ZC_ASSERT_NONNULL(initializerSpan).clone()});
+              ZC_ASSERT_NONNULL(initializerSpan)});
           outCondition = zc::some(HirPrimitiveBinaryExpression{
               HirNodeId(), HirNodeId(), HirNodeId(), condLhsType, condResultType,
-              HirValueCategory::Value, condOperation, ZC_ASSERT_NONNULL(condSpan).clone()});
-          outConditionLeft = zc::some(HirLocalReferenceExpression{
-              HirNodeId(), hirLocalId(initLocalOrdinal), condLhsType, HirValueCategory::Place,
-              ZC_ASSERT_NONNULL(condLhsSpan).clone()});
+              HirValueCategory::Value, condOperation, ZC_ASSERT_NONNULL(condSpan)});
+          outConditionLeft = zc::some(
+              HirLocalReferenceExpression{HirNodeId(), hirLocalId(initLocalOrdinal), condLhsType,
+                                          HirValueCategory::Place, ZC_ASSERT_NONNULL(condLhsSpan)});
           outConditionRight = zc::some(HirScalarLiteralExpression{
               HirNodeId(), condRhsType, condRhsLiteralFact.literal.clone(), HirValueCategory::Value,
-              ZC_ASSERT_NONNULL(condRhsSpan).clone()});
-          outLoopSpan = zc::some(ZC_ASSERT_NONNULL(loopSpan).clone());
+              ZC_ASSERT_NONNULL(condRhsSpan)});
+          outLoopSpan = ZC_ASSERT_NONNULL(loopSpan);
           outWrite = zc::some(HirLocalWriteStatement{
               HirNodeId(), hirLocalId(initLocalOrdinal), zc::none, updateValueType, HirNodeId(),
-              HirLocalWriteKind::Overwrite, ZC_ASSERT_NONNULL(updateSpan).clone(),
-              ZC_ASSERT_NONNULL(updateValueSpan).clone()});
+              HirLocalWriteKind::Overwrite, ZC_ASSERT_NONNULL(updateSpan),
+              ZC_ASSERT_NONNULL(updateValueSpan)});
           outWriteValue = zc::some(HirPrimitiveBinaryExpression{
               HirNodeId(), HirNodeId(), HirNodeId(), updateLhsType, updateValueType,
-              HirValueCategory::Value, updateOperation,
-              ZC_ASSERT_NONNULL(updateValueSpan).clone()});
+              HirValueCategory::Value, updateOperation, ZC_ASSERT_NONNULL(updateValueSpan)});
           outWriteValueLeft = zc::some(HirLocalReferenceExpression{
               HirNodeId(), hirLocalId(initLocalOrdinal), updateLhsType, HirValueCategory::Place,
-              ZC_ASSERT_NONNULL(updateLhsSpan).clone()});
+              ZC_ASSERT_NONNULL(updateLhsSpan)});
           outWriteValueRight = zc::some(HirScalarLiteralExpression{
               HirNodeId(), updateRhsType, updateRhsLiteralFact.literal.clone(),
-              HirValueCategory::Value, ZC_ASSERT_NONNULL(updateRhsSpan).clone()});
+              HirValueCategory::Value, ZC_ASSERT_NONNULL(updateRhsSpan)});
           return true;
         };
         // Resolve the outer loop (init local ordinal N+1) and inner loop
@@ -13616,7 +13576,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         zc::Maybe<HirPrimitiveBinaryExpression> outerCondition;
         zc::Maybe<HirLocalReferenceExpression> outerConditionLeft;
         zc::Maybe<HirScalarLiteralExpression> outerConditionRight;
-        zc::Maybe<identity::SourceSpan> outerLoopSpan;
+        zc::Maybe<ir::CompactSpan> outerLoopSpan;
         zc::Maybe<HirLocalWriteStatement> outerWrite;
         zc::Maybe<HirPrimitiveBinaryExpression> outerWriteValue;
         zc::Maybe<HirLocalReferenceExpression> outerWriteValueLeft;
@@ -13626,7 +13586,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         zc::Maybe<HirPrimitiveBinaryExpression> innerCondition;
         zc::Maybe<HirLocalReferenceExpression> innerConditionLeft;
         zc::Maybe<HirScalarLiteralExpression> innerConditionRight;
-        zc::Maybe<identity::SourceSpan> innerLoopSpan;
+        zc::Maybe<ir::CompactSpan> innerLoopSpan;
         zc::Maybe<HirLocalWriteStatement> innerWrite;
         zc::Maybe<HirPrimitiveBinaryExpression> innerWriteValue;
         zc::Maybe<HirLocalReferenceExpression> innerWriteValueLeft;
@@ -13656,10 +13616,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             const ast::NodeId accPattern = shape.forLoopAccumulatorPatterns[accIndex];
             const ast::NodeId accInitializer = shape.forLoopAccumulatorInitializers[accIndex];
             auto accBinding = ownerLocalBindingForPattern(bound.definitions(), accPattern, tree);
-            auto accTypeIndex = factIndex(facts.nodeTypes(), accInitializer);
-            auto accLiteralIndex = factIndex(facts.literals(), accInitializer);
-            auto accPatternSpan = bound.parsedModule().spanFor(tree.node(accPattern).range);
-            auto accInitializerSpan = bound.parsedModule().spanFor(tree.node(accInitializer).range);
+            auto accTypeIndex = facts.nodeTypes().indexOf(accInitializer);
+            auto accLiteralIndex = facts.literals().indexOf(accInitializer);
+            auto accPatternSpan = compactRange(tree.node(accPattern).range);
+            auto accInitializerSpan = compactRange(tree.node(accInitializer).range);
             const ast::NodeId bodyWriteStmt = shape.forLoopBodyWrites[accIndex];
             auto bodyWriteItem = statementItem(tree, bodyWriteStmt);
             if (bodyWriteItem == zc::none) {
@@ -13696,22 +13656,22 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               break;
             }
             auto bodyWriteTargetBinding = resolvedOwnerLocal(bound.bindings(), bodyWriteTarget);
-            auto bodyWriteResultTypeIndex = factIndex(facts.nodeTypes(), bodyWriteValueNode);
-            auto bodyWriteCallIndex = factIndex(facts.calls(), bodyWriteValueNode);
-            auto bodyWriteLhsTypeIndex = factIndex(facts.nodeTypes(), bodyWriteLhs);
-            auto bodyWriteRhsTypeIndex = factIndex(facts.nodeTypes(), bodyWriteRhs);
+            auto bodyWriteResultTypeIndex = facts.nodeTypes().indexOf(bodyWriteValueNode);
+            auto bodyWriteCallIndex = facts.calls().indexOf(bodyWriteValueNode);
+            auto bodyWriteLhsTypeIndex = facts.nodeTypes().indexOf(bodyWriteLhs);
+            auto bodyWriteRhsTypeIndex = facts.nodeTypes().indexOf(bodyWriteRhs);
             auto bodyWriteLhsBinding = resolvedOwnerLocal(bound.bindings(), bodyWriteLhs);
             zc::Maybe<binder::OwnerLocalBindingId> bodyWriteRhsBinding;
             zc::Maybe<size_t> bodyWriteRhsLiteralIndex;
             if (!rhsIsLiteral) {
               bodyWriteRhsBinding = resolvedOwnerLocal(bound.bindings(), bodyWriteRhs);
             } else {
-              bodyWriteRhsLiteralIndex = factIndex(facts.literals(), bodyWriteRhs);
+              bodyWriteRhsLiteralIndex = facts.literals().indexOf(bodyWriteRhs);
             }
-            auto bodyWriteSpan = bound.parsedModule().spanFor(tree.node(bodyWriteExpr).range);
-            auto bodyWriteValueSpan = bound.parsedModule().spanFor(bodyWriteBin.range);
-            auto bodyWriteLhsSpan = bound.parsedModule().spanFor(tree.node(bodyWriteLhs).range);
-            auto bodyWriteRhsSpan = bound.parsedModule().spanFor(tree.node(bodyWriteRhs).range);
+            auto bodyWriteSpan = compactRange(tree.node(bodyWriteExpr).range);
+            auto bodyWriteValueSpan = compactRange(bodyWriteBin.range);
+            auto bodyWriteLhsSpan = compactRange(tree.node(bodyWriteLhs).range);
+            auto bodyWriteRhsSpan = compactRange(tree.node(bodyWriteRhs).range);
             if (accBinding == zc::none || accTypeIndex == zc::none || accLiteralIndex == zc::none ||
                 accPatternSpan == zc::none || accInitializerSpan == zc::none ||
                 bodyWriteTargetBinding == zc::none || bodyWriteResultTypeIndex == zc::none ||
@@ -13791,7 +13751,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             }
             HirLocalReferenceExpression bodyWriteLeft{
                 HirNodeId(), hirLocalId(static_cast<uint32_t>(accIndex + 1)), bodyWriteLhsType,
-                HirValueCategory::Place, ZC_ASSERT_NONNULL(bodyWriteLhsSpan).clone()};
+                HirValueCategory::Place, ZC_ASSERT_NONNULL(bodyWriteLhsSpan)};
             zc::Maybe<HirLocalReferenceExpression> bodyWriteRight;
             zc::Maybe<HirScalarLiteralExpression> bodyWriteRightLiteral;
             if (rhsIsLiteral) {
@@ -13801,35 +13761,34 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                   facts.literals().entries()[bodyWriteRhsLiteralSlot].value;
               bodyWriteRightLiteral = zc::some(HirScalarLiteralExpression{
                   HirNodeId(), bodyWriteRhsType, bodyWriteRhsLiteralFact.literal.clone(),
-                  HirValueCategory::Value, ZC_ASSERT_NONNULL(bodyWriteRhsSpan).clone()});
+                  HirValueCategory::Value, ZC_ASSERT_NONNULL(bodyWriteRhsSpan)});
             } else {
               bodyWriteRight = zc::some(HirLocalReferenceExpression{
                   HirNodeId(), hirLocalId(innerInitOrdinal), bodyWriteRhsType,
-                  HirValueCategory::Place, ZC_ASSERT_NONNULL(bodyWriteRhsSpan).clone()});
+                  HirValueCategory::Place, ZC_ASSERT_NONNULL(bodyWriteRhsSpan)});
             }
             nestedAccumulators.add(PendingForLoopAccumulator{
                 HirLocalBinding{HirNodeId(), hirLocalId(static_cast<uint32_t>(accIndex + 1)),
-                                accType, zc::none, ZC_ASSERT_NONNULL(accPatternSpan).clone(),
-                                ZC_ASSERT_NONNULL(accInitializerSpan).clone()},
+                                accType, zc::none, ZC_ASSERT_NONNULL(accPatternSpan),
+                                ZC_ASSERT_NONNULL(accInitializerSpan)},
                 HirScalarLiteralExpression{HirNodeId(), accType, accLiteralFact.literal.clone(),
                                            HirValueCategory::Value,
-                                           ZC_ASSERT_NONNULL(accInitializerSpan).clone()},
-                HirLocalWriteStatement{HirNodeId(), hirLocalId(static_cast<uint32_t>(accIndex + 1)),
-                                       zc::none, bodyWriteResultType, HirNodeId(),
-                                       HirLocalWriteKind::Overwrite,
-                                       ZC_ASSERT_NONNULL(bodyWriteSpan).clone(),
-                                       ZC_ASSERT_NONNULL(bodyWriteValueSpan).clone()},
+                                           ZC_ASSERT_NONNULL(accInitializerSpan)},
+                HirLocalWriteStatement{
+                    HirNodeId(), hirLocalId(static_cast<uint32_t>(accIndex + 1)), zc::none,
+                    bodyWriteResultType, HirNodeId(), HirLocalWriteKind::Overwrite,
+                    ZC_ASSERT_NONNULL(bodyWriteSpan), ZC_ASSERT_NONNULL(bodyWriteValueSpan)},
                 HirPrimitiveBinaryExpression{HirNodeId(), HirNodeId(), HirNodeId(),
                                              bodyWriteLhsType, bodyWriteResultType,
                                              HirValueCategory::Value, bodyWriteOperation,
-                                             ZC_ASSERT_NONNULL(bodyWriteValueSpan).clone()},
+                                             ZC_ASSERT_NONNULL(bodyWriteValueSpan)},
                 zc::mv(bodyWriteLeft), rhsIsLiteral, zc::mv(bodyWriteRight),
                 zc::mv(bodyWriteRightLiteral), accPattern, bodyWriteExpr});
           }
         }
         if (accumulatorsOk) {
-          auto returnSpan = bound.parsedModule().spanFor(tree.node(shape.returnStatement).range);
-          auto returnTypeIndex = factIndex(facts.nodeTypes(), shape.value);
+          auto returnSpan = compactRange(tree.node(shape.returnStatement).range);
+          auto returnTypeIndex = facts.nodeTypes().indexOf(shape.value);
           if (returnSpan == zc::none || returnTypeIndex == zc::none) {
             return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                  ir::IrFailureKind::MissingRequiredFact, module,
@@ -13843,20 +13802,18 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           // loop. The binder has already validated the label; in the
           // two-level nested accumulator slice, a labeled break/continue
           // in the inner body can only target the outer loop.
-          zc::Maybe<identity::SourceSpan> innerBreakSpan;
-          zc::Maybe<identity::SourceSpan> innerContinueSpan;
+          zc::Maybe<ir::CompactSpan> innerBreakSpan;
+          zc::Maybe<ir::CompactSpan> innerContinueSpan;
           bool innerBreakTargetsEnclosing = false;
           bool innerContinueTargetsEnclosing = false;
           if (shape.nestedForLoopInnerBreak) {
-            innerBreakSpan =
-                bound.parsedModule().spanFor(tree.node(shape.nestedForLoopInnerBreak).range);
+            innerBreakSpan = compactRange(tree.node(shape.nestedForLoopInnerBreak).range);
             const auto labelWord =
                 tree.node(shape.nestedForLoopInnerBreak).payload.words[ast::kBreakStmtLabelWord];
             if (labelWord != 0) { innerBreakTargetsEnclosing = true; }
           }
           if (shape.nestedForLoopInnerContinue) {
-            innerContinueSpan =
-                bound.parsedModule().spanFor(tree.node(shape.nestedForLoopInnerContinue).range);
+            innerContinueSpan = compactRange(tree.node(shape.nestedForLoopInnerContinue).range);
             const auto labelWord = tree.node(shape.nestedForLoopInnerContinue)
                                        .payload.words[ast::kContinueStatementLabelWord];
             if (labelWord != 0) { innerContinueTargetsEnclosing = true; }
@@ -13884,8 +13841,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               zc::mv(ZC_ASSERT_NONNULL(innerWriteValueRight)),
               zc::mv(nestedAccumulators),
               HirLocalReferenceExpression{HirNodeId(), hirLocalId(1), returnType,
-                                          HirValueCategory::Place,
-                                          ZC_ASSERT_NONNULL(returnSpan).clone()},
+                                          HirValueCategory::Place, ZC_ASSERT_NONNULL(returnSpan)},
               shape.forLoopStatement,
               shape.nestedForLoopInnerStatement,
               shape.returnStatement,
@@ -13918,7 +13874,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
       // to the generic materializer would emit a different node set and become
       // an internal error. Drain it as the function-body capability code.
       bool diamondLoweringUnsupported = false;
-      zc::Maybe<identity::SourceSpan> diamondLoweringSpan;
+      zc::Maybe<ir::CompactSpan> diamondLoweringSpan;
       auto selectShape = [&]() -> PendingFunctionShape {
         // Shared carrier-clear predicates, mirroring the guard chain.
         const bool callFieldsClear =
@@ -14141,15 +14097,15 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           auto resolveDiamondArm = [&](ast::NodeId assignmentNode) -> zc::Maybe<DiamondArm> {
             const auto& assignment = tree.node(assignmentNode);
             const ast::NodeId rhsNode(assignment.payload.words[ast::kAssignmentExprRhsWord]);
-            auto assignmentSpan = bound.parsedModule().spanFor(assignment.range);
-            auto valueSpan = bound.parsedModule().spanFor(tree.node(rhsNode).range);
+            auto assignmentSpan = compactRange(assignment.range);
+            auto valueSpan = compactRange(tree.node(rhsNode).range);
             if (assignmentSpan == zc::none || valueSpan == zc::none) {
               diamondReject = true;
               return zc::none;
             }
             PendingLocalWriteValue writeValue;
             if (isScalarLiteral(tree.node(rhsNode).kind)) {
-              auto literalIndex = factIndex(facts.literals(), rhsNode);
+              auto literalIndex = facts.literals().indexOf(rhsNode);
               if (literalIndex == zc::none) {
                 diamondReject = true;
                 return zc::none;
@@ -14158,7 +14114,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               ZC_IF_SOME(index, literalIndex) { literalSlot = index; }
               const auto& sourceLiteral = facts.literals().entries()[literalSlot].value;
               if (sourceLiteral.type != targetType ||
-                  !sameSpan(sourceLiteral.sourceSpan, ZC_ASSERT_NONNULL(valueSpan))) {
+                  !spanMatches(sourceLiteral.sourceSpan, ZC_ASSERT_NONNULL(valueSpan))) {
                 diamondReject = true;
                 return zc::none;
               }
@@ -14188,7 +14144,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 if (parameterMatches) {
                   writeValue.parameter = HirParameterReferenceExpression{
                       HirNodeId(), entry.key().clone(), targetType, HirValueCategory::Place,
-                      ZC_ASSERT_NONNULL(valueSpan).clone()};
+                      ZC_ASSERT_NONNULL(valueSpan)};
                 }
               }
               if (!parameterMatches) {
@@ -14204,11 +14160,11 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             const auto writeKind = shape.conditionalLocalWriteOverwrites
                                        ? HirLocalWriteKind::Overwrite
                                        : HirLocalWriteKind::Initialize;
-            DiamondArm arm{HirLocalWriteStatement{HirNodeId(), hirLocalId(1), zc::none, targetType,
-                                                  HirNodeId(), writeKind,
-                                                  ZC_ASSERT_NONNULL(assignmentSpan).clone(),
-                                                  ZC_ASSERT_NONNULL(valueSpan).clone()},
-                           zc::mv(writeValue)};
+            DiamondArm arm{
+                HirLocalWriteStatement{HirNodeId(), hirLocalId(1), zc::none, targetType,
+                                       HirNodeId(), writeKind, ZC_ASSERT_NONNULL(assignmentSpan),
+                                       ZC_ASSERT_NONNULL(valueSpan)},
+                zc::mv(writeValue)};
             return arm;
           };
           auto resolveIfPresent = [&](bool present,
@@ -14222,19 +14178,18 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           const bool elsePresent = !shape.elseArmMissing;
           zc::Maybe<HirParameterReferenceExpression> conditionParameter;
           zc::Maybe<PendingEqualityCondition> conditionComparison;
-          zc::Maybe<identity::SourceSpan> conditionalSpan;
+          zc::Maybe<ir::CompactSpan> conditionalSpan;
           if (!diamondSkip && !diamondReject) {
             const ast::NodeId condNode = shape.conditionalCondition;
-            auto condSpan =
-                bound.parsedModule().spanFor(tree.node(shape.conditionalStatement).range);
+            auto condSpan = compactRange(tree.node(shape.conditionalStatement).range);
             if (condSpan == zc::none) {
               diamondReject = true;
             } else {
-              conditionalSpan = ZC_ASSERT_NONNULL(condSpan).clone();
+              conditionalSpan = ZC_ASSERT_NONNULL(condSpan);
             }
             if (!diamondReject && tree.node(condNode).kind == ast::SyntaxKind::IdentExpr) {
               auto parameter = resolvedCallableParameter(bound.bindings(), condNode);
-              auto condTypeIndex = factIndex(facts.nodeTypes(), condNode);
+              auto condTypeIndex = facts.nodeTypes().indexOf(condNode);
               if (parameter == zc::none || condTypeIndex == zc::none) {
                 diamondSkip = true;
               } else {
@@ -14253,14 +14208,13 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                   }
                   if (parameterMatches &&
                       isBoolSemanticType(checkedModule.semanticTypes(), condType)) {
-                    auto conditionReferenceSpan =
-                        bound.parsedModule().spanFor(tree.node(condNode).range);
+                    auto conditionReferenceSpan = compactRange(tree.node(condNode).range);
                     if (conditionReferenceSpan == zc::none) {
                       diamondReject = true;
                     } else {
                       conditionParameter = HirParameterReferenceExpression{
                           HirNodeId(), entry.key().clone(), condType, HirValueCategory::Place,
-                          ZC_ASSERT_NONNULL(conditionReferenceSpan).clone()};
+                          ZC_ASSERT_NONNULL(conditionReferenceSpan)};
                     }
                   }
                 }
@@ -14270,10 +14224,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               const auto& condBinary = tree.node(condNode);
               const ast::NodeId condLhs(condBinary.payload.words[ast::kBinaryExprLhsWord]);
               const ast::NodeId condRhs(condBinary.payload.words[ast::kBinaryExprRhsWord]);
-              auto condResultTypeIndex = factIndex(facts.nodeTypes(), condNode);
-              auto condCallIndex = factIndex(facts.calls(), condNode);
-              auto condLhsTypeIndex = factIndex(facts.nodeTypes(), condLhs);
-              auto condRhsTypeIndex = factIndex(facts.nodeTypes(), condRhs);
+              auto condResultTypeIndex = facts.nodeTypes().indexOf(condNode);
+              auto condCallIndex = facts.calls().indexOf(condNode);
+              auto condLhsTypeIndex = facts.nodeTypes().indexOf(condLhs);
+              auto condRhsTypeIndex = facts.nodeTypes().indexOf(condRhs);
               if (condResultTypeIndex == zc::none || condCallIndex == zc::none ||
                   condLhsTypeIndex == zc::none || condRhsTypeIndex == zc::none ||
                   !tree.contains(condLhs) || !tree.contains(condRhs)) {
@@ -14301,13 +14255,13 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                   auto resolveCondLeaf =
                       [&](ast::NodeId leafNode,
                           identity::SemanticTypeId leafType) -> zc::Maybe<PendingConditionalArm> {
-                    auto leafSpan = bound.parsedModule().spanFor(tree.node(leafNode).range);
+                    auto leafSpan = compactRange(tree.node(leafNode).range);
                     if (leafSpan == zc::none) {
                       diamondReject = true;
                       return zc::none;
                     }
                     if (isScalarLiteral(tree.node(leafNode).kind)) {
-                      auto leafLiteralIndex = factIndex(facts.literals(), leafNode);
+                      auto leafLiteralIndex = facts.literals().indexOf(leafNode);
                       if (leafLiteralIndex == zc::none) {
                         diamondReject = true;
                         return zc::none;
@@ -14320,8 +14274,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                         return zc::none;
                       }
                       return PendingConditionalArm{
-                          leafLiteral.literal.clone(),         zc::none, zc::none, leafType,
-                          ZC_ASSERT_NONNULL(leafSpan).clone(), zc::none, leafNode};
+                          leafLiteral.literal.clone(), zc::none, zc::none, leafType,
+                          ZC_ASSERT_NONNULL(leafSpan), zc::none, leafNode};
                     }
                     if (tree.node(leafNode).kind == ast::SyntaxKind::IdentExpr) {
                       auto parameter = resolvedCallableParameter(bound.bindings(), leafNode);
@@ -14354,9 +14308,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                             zc::none,
                             HirLocalReferenceExpression{HirNodeId(), hirLocalId(1), leafType,
                                                         HirValueCategory::Place,
-                                                        ZC_ASSERT_NONNULL(leafSpan).clone()},
+                                                        ZC_ASSERT_NONNULL(leafSpan)},
                             leafType,
-                            ZC_ASSERT_NONNULL(leafSpan).clone(),
+                            ZC_ASSERT_NONNULL(leafSpan),
                             zc::none,
                             leafNode};
                       }
@@ -14374,14 +14328,11 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                         if (leafMatches) {
                           auto reference = HirParameterReferenceExpression{
                               HirNodeId(), entry.key().clone(), leafType, HirValueCategory::Place,
-                              ZC_ASSERT_NONNULL(leafSpan).clone()};
-                          leafArm = PendingConditionalArm{zc::none,
-                                                          zc::mv(reference),
-                                                          zc::none,
-                                                          leafType,
-                                                          ZC_ASSERT_NONNULL(leafSpan).clone(),
-                                                          zc::none,
-                                                          leafNode};
+                              ZC_ASSERT_NONNULL(leafSpan)};
+                          leafArm =
+                              PendingConditionalArm{zc::none, zc::mv(reference),           zc::none,
+                                                    leafType, ZC_ASSERT_NONNULL(leafSpan), zc::none,
+                                                    leafNode};
                         }
                       }
                       if (leafArm == zc::none) diamondReject = true;
@@ -14396,7 +14347,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                       rightLeaf != zc::none && isScalarComparisonOperation(operation) &&
                       isBoolSemanticType(checkedModule.semanticTypes(), resultType) &&
                       lhsType == rhsType) {
-                    auto comparisonSpan = bound.parsedModule().spanFor(tree.node(condNode).range);
+                    auto comparisonSpan = compactRange(tree.node(condNode).range);
                     if (comparisonSpan == zc::none) {
                       diamondReject = true;
                     } else {
@@ -14406,7 +14357,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    lhsType,
                                                    resultType,
                                                    operation,
-                                                   ZC_ASSERT_NONNULL(comparisonSpan).clone(),
+                                                   ZC_ASSERT_NONNULL(comparisonSpan),
                                                    false,
                                                    condNode};
                     }
@@ -14460,9 +14411,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           // produce a carrier. The verifier re-derives the diamond from syntax,
           // so a generic fallthrough is an internal error, not a drain.
           diamondLoweringUnsupported = true;
-          ZC_IF_SOME(candidateSpan,
-                     bound.parsedModule().spanFor(tree.node(shape.conditionalStatement).range)) {
-            diamondLoweringSpan = candidateSpan.clone();
+          ZC_IF_SOME(candidateSpan, compactRange(tree.node(shape.conditionalStatement).range)) {
+            diamondLoweringSpan = candidateSpan;
           }
         }
         // Local write return.
@@ -14801,13 +14751,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
       if (diamondLoweringUnsupported) {
         return rejectHirCapability<HirModuleCandidate>(
             definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
-            diamondLoweringSpan != zc::none ? ZC_ASSERT_NONNULL(diamondLoweringSpan).clone()
-                                            : definition.source.clone());
+            diamondLoweringSpan != zc::none
+                ? sourceFiles.expand(ZC_ASSERT_NONNULL(diamondLoweringSpan))
+                : definition.source.clone());
       }
       pendingFunctions.add(PendingFunctionDeclaration{
           definition.definition, definition.node, functionResultType, zc::mv(parameters),
-          zc::mv(methodReceiver), zc::mv(visibilityValue), linkageValue, definition.source.clone(),
-          bodySpanValue.clone(), returnSpanValue.clone(), valueSpanValue.clone(),
+          zc::mv(methodReceiver), zc::mv(visibilityValue), linkageValue,
+          compactSpan(definition.source), bodySpanValue, returnSpanValue, valueSpanValue,
           zc::mv(orderingKey), shape.body, shape.returnStatement, shape.value,
           zc::mv(unsafeBlockSpan), zc::mv(selectedShape)});
       continue;
@@ -14843,14 +14794,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                            registries, ordinal + 2);
     }
 
-    auto definitionTypeIndex = factIndex(facts.definitionTypes(), definition.definition);
-    auto patternIndex = factIndex(facts.patterns(), patternNode);
-    auto nodeTypeIndex = factIndex(facts.nodeTypes(), initializer);
-    auto literalIndex = factIndex(facts.literals(), initializer);
-    auto signaturePosition = signatureIndex(signatures.definitions.asPtr(), definition.definition);
-    auto rootPosition = signatureRootIndex(signatures.roots.asPtr(), definition.definition);
-    auto declarationSpan = bound.parsedModule().spanFor(declarator.range);
-    auto initializerSpan = bound.parsedModule().spanFor(tree.node(initializer).range);
+    auto definitionTypeIndex = facts.definitionTypes().indexOf(definition.definition);
+    auto patternIndex = facts.patterns().indexOf(patternNode);
+    auto nodeTypeIndex = facts.nodeTypes().indexOf(initializer);
+    auto literalIndex = facts.literals().indexOf(initializer);
+    auto signaturePosition = uniquePosition(interfaceSignatures, definition.definition);
+    auto rootPosition = uniquePosition(signatureRoots, definition.definition);
+    auto declarationSpan = compactRange(declarator.range);
+    auto initializerSpan = compactRange(tree.node(initializer).range);
     if (definitionTypeIndex == zc::none || patternIndex == zc::none || nodeTypeIndex == zc::none ||
         literalIndex == zc::none || signaturePosition == zc::none || rootPosition == zc::none ||
         declarationSpan == zc::none || initializerSpan == zc::none) {
@@ -14896,13 +14847,13 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         pattern.bindings[0].type != definitionType.value || pattern.refinements.size() != 0 ||
         !pattern.constructor.variant().is<checker::checked::WildcardPattern>() ||
         !pattern.reachable || pattern.guardMayRaise != zc::none ||
-        !sameSpan(signature.declarationSpan, definition.source)) {
+        !(signature.declarationSpan == definition.source)) {
       return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                            ir::IrFailureKind::InvalidFact, module, registries,
                                            ordinal + 2);
     }
 
-    auto constantIndex = factIndex(facts.constants(), definition.definition);
+    auto constantIndex = facts.constants().indexOf(definition.definition);
     zc::Maybe<checker::checked::CanonicalConstValue> constant;
     if (definition.record.kind() == identity::DefinitionKind::Constant) {
       if (constantIndex == zc::none || valueSignature.constantValue == zc::none) {
@@ -14943,23 +14894,22 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
     orderingKey = definition.key.encode();
     HirVisibility visibilityValue = HirVisibility::external();
     HirLinkage linkageValue = HirLinkage::Internal;
-    identity::SourceSpan declarationSpanValue = definition.source.clone();
-    identity::SourceSpan initializerSpanValue = literal.sourceSpan.clone();
+    ir::CompactSpan declarationSpanValue = compactSpan(definition.source);
+    ir::CompactSpan initializerSpanValue = compactSpan(literal.sourceSpan);
     ZC_IF_SOME(value, declarationVisibility) { visibilityValue = zc::mv(value); }
     ZC_IF_SOME(value, declarationLinkage) { linkageValue = value; }
-    ZC_IF_SOME(value, declarationSpan) { declarationSpanValue = value.clone(); }
-    ZC_IF_SOME(value, initializerSpan) { initializerSpanValue = value.clone(); }
-    if (!sameSpan(literal.sourceSpan, initializerSpanValue)) {
+    ZC_IF_SOME(value, declarationSpan) { declarationSpanValue = value; }
+    ZC_IF_SOME(value, initializerSpan) { initializerSpanValue = value; }
+    if (!spanMatches(literal.sourceSpan, initializerSpanValue)) {
       return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                            ir::IrFailureKind::InvalidFact, module, registries,
                                            ordinal + 2);
     }
     pending.add(PendingValueDeclaration{
         definition.definition, definition.record.kind(), valueSignature.type, definitionType.value,
-        valueSignature.mutability, zc::mv(visibilityValue), linkageValue,
-        declarationSpanValue.clone(), definition.source.clone(), literal.sourceSpan.clone(),
-        literal.literal.clone(), zc::mv(constant), zc::mv(orderingKey), bindingSite.introducer,
-        patternNode, initializer});
+        valueSignature.mutability, zc::mv(visibilityValue), linkageValue, declarationSpanValue,
+        compactSpan(definition.source), compactSpan(literal.sourceSpan), literal.literal.clone(),
+        zc::mv(constant), zc::mv(orderingKey), bindingSite.introducer, patternNode, initializer});
   }
 
   // RFC 0058 B0-3: closure function-body pass. Closures are not skeleton
@@ -14994,20 +14944,23 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
       if (!closureIsFunctionExpression && !closureIsExpressionLambda) {
         return rejectClosureCapability();
       }
-      const auto* closureSignature = lookupSignature(closure.definition);
-      if (closureSignature == nullptr) {
+      const auto closureSignature = lookupSignature(closure.definition);
+      if (closureSignature == zc::none) {
         // No signature means the checker never admitted the closure; the body
         // stage owns the drain. No HIR function is produced.
         continue;
       }
-      if (closureSignature->definitionKind != identity::DefinitionKind::Closure ||
-          !closureSignature->payload.variant().is<checker::signature::CallableSignature>()) {
+      if (ZC_ASSERT_NONNULL(closureSignature).definitionKind != identity::DefinitionKind::Closure ||
+          !ZC_ASSERT_NONNULL(closureSignature)
+               .payload.variant()
+               .is<checker::signature::CallableSignature>()) {
         return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                              ir::IrFailureKind::InvalidFact, module, registries,
                                              closure.node.value + 2);
       }
-      const auto& closureCallable =
-          closureSignature->payload.variant().get<checker::signature::CallableSignature>();
+      const auto& closureCallable = ZC_ASSERT_NONNULL(closureSignature)
+                                        .payload.variant()
+                                        .get<checker::signature::CallableSignature>();
       // RFC 0057 slice 1b / RFC 0059: a non-capturing closure with up to
       // kMaxScalarClosureParameters ordinary integer value parameters lowers
       // to a parameterized function whose sole statement returns one of those
@@ -15154,9 +15107,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
       ast::NodeId hirReturnAnchor;
       ast::NodeId closureValue;
       size_t returnedClosureParameter = 0;
-      identity::SourceSpan closureBodySpan = closure.source.clone();
-      identity::SourceSpan closureReturnSpan = closure.source.clone();
-      identity::SourceSpan closureValueSpan = closure.source.clone();
+      ir::CompactSpan closureBodySpan = compactSpan(closure.source);
+      ir::CompactSpan closureReturnSpan = compactSpan(closure.source);
+      ir::CompactSpan closureValueSpan = compactSpan(closure.source);
       if (isCapturingClosure && !closureIsFunctionExpression) {
         // Capturing expression-body paren-arrow lambda with no source block or
         // return. It admits: one capture yielded directly (one capture,
@@ -15179,7 +15132,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         if (closureTree.contains(lambdaBlock) || !closureTree.contains(lambdaBody)) {
           return rejectClosureCapability();
         }
-        auto lambdaValueSpan = bound.parsedModule().spanFor(closureTree.node(lambdaBody).range);
+        auto lambdaValueSpan = compactRange(closureTree.node(lambdaBody).range);
         if (lambdaValueSpan == zc::none) { return rejectClosureCapability(); }
         // Recognize the one declared parameter of a mixed lambda structurally
         // through its own lambda FunctionParameterDecl on the owner-local rail.
@@ -15300,7 +15253,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           }
         }
         closureValue = lambdaBody;
-        closureValueSpan = ZC_ASSERT_NONNULL(lambdaValueSpan).clone();
+        closureValueSpan = ZC_ASSERT_NONNULL(lambdaValueSpan);
       } else if (isCapturingClosure) {
         // Capturing form: a block-body `fn` whose sole statement returns either
         // the captured owner-local identifier (one capture) or one integer
@@ -15427,19 +15380,18 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             capturingLeaves.size() != leafNodes.size()) {
           return rejectClosureCapability();
         }
-        auto bodySpan = bound.parsedModule().spanFor(closureTree.node(closureShape.body).range);
-        auto returnSpan =
-            bound.parsedModule().spanFor(closureTree.node(closureShape.returnStatement).range);
-        auto valueSpan = bound.parsedModule().spanFor(closureTree.node(closureShape.value).range);
+        auto bodySpan = compactRange(closureTree.node(closureShape.body).range);
+        auto returnSpan = compactRange(closureTree.node(closureShape.returnStatement).range);
+        auto valueSpan = compactRange(closureTree.node(closureShape.value).range);
         if (bodySpan == zc::none || returnSpan == zc::none || valueSpan == zc::none) {
           return rejectClosureCapability();
         }
         hirBodyAnchor = closureShape.body;
         hirReturnAnchor = closureShape.returnStatement;
         closureValue = closureShape.value;
-        closureBodySpan = ZC_ASSERT_NONNULL(bodySpan).clone();
-        closureReturnSpan = ZC_ASSERT_NONNULL(returnSpan).clone();
-        closureValueSpan = ZC_ASSERT_NONNULL(valueSpan).clone();
+        closureBodySpan = ZC_ASSERT_NONNULL(bodySpan);
+        closureReturnSpan = ZC_ASSERT_NONNULL(returnSpan);
+        closureValueSpan = ZC_ASSERT_NONNULL(valueSpan);
       } else if (parameterClosure) {
         // The sole body value is an identifier that must resolve on the
         // owner-local CallableParameter rail to one of this closure's declared
@@ -15823,21 +15775,18 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             parameterArithmeticRightIndex = resolvedParameterIndices[1];
           }
         }
-        auto valueSpan =
-            bound.parsedModule().spanFor(closureTree.node(parameterClosureValue).range);
+        auto valueSpan = compactRange(closureTree.node(parameterClosureValue).range);
         if (valueSpan == zc::none) { return rejectClosureCapability(); }
         closureValue = parameterClosureValue;
-        closureValueSpan = ZC_ASSERT_NONNULL(valueSpan).clone();
+        closureValueSpan = ZC_ASSERT_NONNULL(valueSpan);
         if (closureHasBlockAnchors) {
-          auto bodySpan =
-              bound.parsedModule().spanFor(closureTree.node(parameterClosureBody).range);
-          auto returnSpan =
-              bound.parsedModule().spanFor(closureTree.node(parameterClosureReturn).range);
+          auto bodySpan = compactRange(closureTree.node(parameterClosureBody).range);
+          auto returnSpan = compactRange(closureTree.node(parameterClosureReturn).range);
           if (bodySpan == zc::none || returnSpan == zc::none) { return rejectClosureCapability(); }
           hirBodyAnchor = parameterClosureBody;
           hirReturnAnchor = parameterClosureReturn;
-          closureBodySpan = ZC_ASSERT_NONNULL(bodySpan).clone();
-          closureReturnSpan = ZC_ASSERT_NONNULL(returnSpan).clone();
+          closureBodySpan = ZC_ASSERT_NONNULL(bodySpan);
+          closureReturnSpan = ZC_ASSERT_NONNULL(returnSpan);
         }
       } else if (closureIsFunctionExpression) {
         // Non-capturing zero-parameter block-body function expression: the
@@ -15863,19 +15812,18 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         if (soleItem == zc::none || ZC_ASSERT_NONNULL(soleItem) != closureShape.returnStatement) {
           return rejectClosureCapability();
         }
-        auto bodySpan = bound.parsedModule().spanFor(closureTree.node(closureShape.body).range);
-        auto returnSpan =
-            bound.parsedModule().spanFor(closureTree.node(closureShape.returnStatement).range);
-        auto valueSpan = bound.parsedModule().spanFor(closureTree.node(closureShape.value).range);
+        auto bodySpan = compactRange(closureTree.node(closureShape.body).range);
+        auto returnSpan = compactRange(closureTree.node(closureShape.returnStatement).range);
+        auto valueSpan = compactRange(closureTree.node(closureShape.value).range);
         if (bodySpan == zc::none || returnSpan == zc::none || valueSpan == zc::none) {
           return rejectClosureCapability();
         }
         hirBodyAnchor = closureShape.body;
         hirReturnAnchor = closureShape.returnStatement;
         closureValue = closureShape.value;
-        closureBodySpan = ZC_ASSERT_NONNULL(bodySpan).clone();
-        closureReturnSpan = ZC_ASSERT_NONNULL(returnSpan).clone();
-        closureValueSpan = ZC_ASSERT_NONNULL(valueSpan).clone();
+        closureBodySpan = ZC_ASSERT_NONNULL(bodySpan);
+        closureReturnSpan = ZC_ASSERT_NONNULL(returnSpan);
+        closureValueSpan = ZC_ASSERT_NONNULL(valueSpan);
       } else {
         // A LambdaExpression carries two mutually exclusive body words:
         // BodyWord for a block body and ExprBodyWord for an expression body.
@@ -15889,12 +15837,12 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             !isScalarLiteral(closureTree.node(lambdaBody).kind)) {
           return rejectClosureCapability();
         }
-        auto valueSpan = bound.parsedModule().spanFor(closureTree.node(lambdaBody).range);
+        auto valueSpan = compactRange(closureTree.node(lambdaBody).range);
         if (valueSpan == zc::none) { return rejectClosureCapability(); }
         hirBodyAnchor = ast::NodeId();
         hirReturnAnchor = ast::NodeId();
         closureValue = lambdaBody;
-        closureValueSpan = ZC_ASSERT_NONNULL(valueSpan).clone();
+        closureValueSpan = ZC_ASSERT_NONNULL(valueSpan);
       }
       // Build the parameter list and body shape. A capturing closure carries
       // one synthetic by-value environment parameter per capture, keyed from
@@ -15912,15 +15860,15 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           const auto& declaredParameter = closureCallable.parameters[0];
           if (declaredParameter.type != closureCallable.success) { return zc::none; }
           closureParameters.add(HirParameter{declaredParameter.parameter.clone(),
-                                             declaredParameter.type, closure.source.clone()});
+                                             declaredParameter.type, compactSpan(closure.source)});
           auto environmentRecord = identity::CallableParameterIdentityRecord::from(
               closure.key.clone(), identity::CallableParameterPosition::ordinary(1));
           identity::CallableParameterKey environmentKey =
               identity::CallableParameterKey::compute(environmentRecord);
           closureParameters.add(HirParameter{environmentKey.clone(),
                                              orderedCaptureFacts[0]->capturedType,
-                                             closure.source.clone()});
-          auto binaryCallIndex = factIndex(facts.calls(), closureValue);
+                                             compactSpan(closure.source)});
+          auto binaryCallIndex = facts.calls().indexOf(closureValue);
           if (binaryCallIndex == zc::none) { return zc::none; }
           size_t binaryCallSlot = 0;
           ZC_IF_SOME(value, binaryCallIndex) { binaryCallSlot = value; }
@@ -15940,19 +15888,18 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                            .operation;
           if (!isScalarArithmeticOperation(binaryOperation)) { return zc::none; }
           auto buildMixedArm = [&](const CapturingLeaf& leaf) -> zc::Maybe<PendingConditionalArm> {
-            auto leafSpan = bound.parsedModule().spanFor(closureTree.node(leaf.node).range);
+            auto leafSpan = compactRange(closureTree.node(leaf.node).range);
             if (leafSpan == zc::none) { return zc::none; }
             auto reference = HirParameterReferenceExpression{
                 HirNodeId(),
                 leaf.declaredParameter ? declaredParameter.parameter.clone()
                                        : environmentKey.clone(),
-                closureCallable.success, HirValueCategory::Place,
-                ZC_ASSERT_NONNULL(leafSpan).clone()};
+                closureCallable.success, HirValueCategory::Place, ZC_ASSERT_NONNULL(leafSpan)};
             return PendingConditionalArm{zc::none,
                                          zc::mv(reference),
                                          zc::none,
                                          closureCallable.success,
-                                         ZC_ASSERT_NONNULL(leafSpan).clone(),
+                                         ZC_ASSERT_NONNULL(leafSpan),
                                          zc::none,
                                          leaf.node};
           };
@@ -15961,13 +15908,14 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           if (leftArm == zc::none || rightArm == zc::none) { return zc::none; }
           return PendingFunctionShape{ComparisonReturn{PendingEqualityCondition{
               zc::mv(ZC_ASSERT_NONNULL(leftArm)), zc::mv(ZC_ASSERT_NONNULL(rightArm)),
-              closureCallable.success, closureCallable.success, binaryOperation,
-              closureValueSpan.clone(), false, closureValue}}};
+              closureCallable.success, closureCallable.success, binaryOperation, closureValueSpan,
+              false, closureValue}}};
         }
         if (parameterClosure) {
           for (const auto& publishedParameter : closureCallable.parameters) {
             closureParameters.add(HirParameter{publishedParameter.parameter.clone(),
-                                               publishedParameter.type, closure.source.clone()});
+                                               publishedParameter.type,
+                                               compactSpan(closure.source)});
           }
           if (parameterSequentialClosure) {
             // Generalized sequential-local lowering. Each leading binding is a
@@ -16018,7 +15966,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             auto resolveBindingOperand =
                 [&](ast::NodeId operandNode,
                     size_t bindingIndex) -> zc::Maybe<PendingSequentialBinaryOperand> {
-              auto operandSpan = bound.parsedModule().spanFor(closureTree.node(operandNode).range);
+              auto operandSpan = compactRange(closureTree.node(operandNode).range);
               if (operandSpan == zc::none) { return zc::none; }
               for (size_t earlier = 0; earlier < bindingIndex; ++earlier) {
                 if (matchesLocalReference(closureTree,
@@ -16027,7 +15975,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                   return PendingSequentialBinaryOperand{
                       SequentialBinaryOperandKind::LocalReference,
                       operandType,
-                      ZC_ASSERT_NONNULL(operandSpan).clone(),
+                      ZC_ASSERT_NONNULL(operandSpan),
                       zc::Maybe<checker::checked::CanonicalConstValue>(),
                       zc::Maybe<identity::CallableParameterKey>(),
                       /*referencedLocal=*/earlier,
@@ -16044,7 +15992,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               return PendingSequentialBinaryOperand{
                   SequentialBinaryOperandKind::ParameterReference,
                   operandType,
-                  ZC_ASSERT_NONNULL(operandSpan).clone(),
+                  ZC_ASSERT_NONNULL(operandSpan),
                   zc::Maybe<checker::checked::CanonicalConstValue>(),
                   closureCallable.parameters[parameterSlot].parameter.clone(),
                   0,
@@ -16056,7 +16004,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             zc::Vector<PendingSequentialBinding> pendingBindings;
             for (size_t bindingIndex = 0; bindingIndex < sequentialBindingCount; ++bindingIndex) {
               const auto& anchor = closureSequentialProbe.bindings[bindingIndex];
-              auto callIndex = factIndex(facts.calls(), anchor.initializer);
+              auto callIndex = facts.calls().indexOf(anchor.initializer);
               if (callIndex == zc::none) { return zc::none; }
               size_t callSlot = 0;
               ZC_IF_SOME(value, callIndex) { callSlot = value; }
@@ -16073,18 +16021,16 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               }
               const auto operation = selected.get<checker::checked::PrimitiveCallable>().operation;
               if (!isScalarArithmeticOperation(operation)) { return zc::none; }
-              auto patternSpan =
-                  bound.parsedModule().spanFor(closureTree.node(anchor.pattern).range);
-              auto initSpan =
-                  bound.parsedModule().spanFor(closureTree.node(anchor.initializer).range);
+              auto patternSpan = compactRange(closureTree.node(anchor.pattern).range);
+              auto initSpan = compactRange(closureTree.node(anchor.initializer).range);
               if (patternSpan == zc::none || initSpan == zc::none) { return zc::none; }
               auto leftOperand = resolveBindingOperand(anchor.bindLeft, bindingIndex);
               auto rightOperand = resolveBindingOperand(anchor.bindRight, bindingIndex);
               if (leftOperand == zc::none || rightOperand == zc::none) { return zc::none; }
               pendingBindings.add(
                   PendingSequentialBinding{closureCallable.success,
-                                           ZC_ASSERT_NONNULL(patternSpan).clone(),
-                                           ZC_ASSERT_NONNULL(initSpan).clone(),
+                                           ZC_ASSERT_NONNULL(patternSpan),
+                                           ZC_ASSERT_NONNULL(initSpan),
                                            SequentialInitializerKind::PrimitiveBinary,
                                            zc::Maybe<checker::checked::CanonicalConstValue>(),
                                            zc::Maybe<HirNominalAggregateExpression>(),
@@ -16104,16 +16050,16 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                            zc::Maybe<checker::checked::CanonicalConstValue>(),
                                            zc::Maybe<checker::checked::CanonicalConstValue>(),
                                            zc::Maybe<checker::checked::CanonicalConstValue>(),
-                                           zc::Maybe<identity::SourceSpan>(),
-                                           zc::Maybe<identity::SourceSpan>(),
-                                           zc::Maybe<identity::SourceSpan>(),
+                                           zc::Maybe<ir::CompactSpan>(),
+                                           zc::Maybe<ir::CompactSpan>(),
+                                           zc::Maybe<ir::CompactSpan>(),
                                            /*isMatchExpr=*/false,
                                            /*matchHasDefaultArm=*/false,
                                            anchor.declarator,
                                            anchor.initializer});
             }
             // Reconcile the trailing return binary fact.
-            auto returnCallIndex = factIndex(facts.calls(), closureSequentialProbe.returnValue);
+            auto returnCallIndex = facts.calls().indexOf(closureSequentialProbe.returnValue);
             if (returnCallIndex == zc::none) { return zc::none; }
             size_t returnCallSlot = 0;
             ZC_IF_SOME(value, returnCallIndex) { returnCallSlot = value; }
@@ -16136,12 +16082,10 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             const auto returnOperation =
                 returnSelected.get<checker::checked::PrimitiveCallable>().operation;
             if (!isScalarArithmeticOperation(returnOperation)) { return zc::none; }
-            auto localSpan =
-                bound.parsedModule().spanFor(closureTree.node(sequentialReturnLocalNode).range);
-            auto otherSpan =
-                bound.parsedModule().spanFor(closureTree.node(sequentialReturnOtherNode).range);
-            auto returnValueSpanSequential = bound.parsedModule().spanFor(
-                closureTree.node(closureSequentialProbe.returnValue).range);
+            auto localSpan = compactRange(closureTree.node(sequentialReturnLocalNode).range);
+            auto otherSpan = compactRange(closureTree.node(sequentialReturnOtherNode).range);
+            auto returnValueSpanSequential =
+                compactRange(closureTree.node(closureSequentialProbe.returnValue).range);
             if (localSpan == zc::none || otherSpan == zc::none ||
                 returnValueSpanSequential == zc::none) {
               return zc::none;
@@ -16149,7 +16093,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             auto returnLocalOperand = PendingSequentialBinaryOperand{
                 SequentialBinaryOperandKind::LocalReference,
                 operandType,
-                ZC_ASSERT_NONNULL(localSpan).clone(),
+                ZC_ASSERT_NONNULL(localSpan),
                 zc::Maybe<checker::checked::CanonicalConstValue>(),
                 zc::Maybe<identity::CallableParameterKey>(),
                 /*referencedLocal=*/sequentialReturnLocalBindingIndex,
@@ -16167,7 +16111,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 return PendingSequentialBinaryOperand{
                     SequentialBinaryOperandKind::ParameterReference,
                     operandType,
-                    ZC_ASSERT_NONNULL(otherSpan).clone(),
+                    ZC_ASSERT_NONNULL(otherSpan),
                     zc::Maybe<checker::checked::CanonicalConstValue>(),
                     closureCallable.parameters[otherSlot].parameter.clone(),
                     0,
@@ -16176,13 +16120,13 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                     zc::Maybe<PendingSequentialBinaryLeafOperand>(),
                     sequentialReturnOtherNode};
               }
-              auto literalIndex = factIndex(facts.literals(), sequentialReturnOtherNode);
+              auto literalIndex = facts.literals().indexOf(sequentialReturnOtherNode);
               size_t literalSlot = 0;
               ZC_IF_SOME(value, literalIndex) { literalSlot = value; }
               const auto& literalFact = facts.literals().entries()[literalSlot].value;
               return PendingSequentialBinaryOperand{SequentialBinaryOperandKind::Literal,
                                                     operandType,
-                                                    ZC_ASSERT_NONNULL(otherSpan).clone(),
+                                                    ZC_ASSERT_NONNULL(otherSpan),
                                                     literalFact.literal.clone(),
                                                     zc::Maybe<identity::CallableParameterKey>(),
                                                     0,
@@ -16197,8 +16141,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                              : zc::mv(returnOtherOperand);
             auto returnBinary =
                 PendingSequentialBinding{closureCallable.success,
-                                         ZC_ASSERT_NONNULL(returnValueSpanSequential).clone(),
-                                         ZC_ASSERT_NONNULL(returnValueSpanSequential).clone(),
+                                         ZC_ASSERT_NONNULL(returnValueSpanSequential),
+                                         ZC_ASSERT_NONNULL(returnValueSpanSequential),
                                          SequentialInitializerKind::PrimitiveBinary,
                                          zc::Maybe<checker::checked::CanonicalConstValue>(),
                                          zc::Maybe<HirNominalAggregateExpression>(),
@@ -16218,9 +16162,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                          zc::Maybe<checker::checked::CanonicalConstValue>(),
                                          zc::Maybe<checker::checked::CanonicalConstValue>(),
                                          zc::Maybe<checker::checked::CanonicalConstValue>(),
-                                         zc::Maybe<identity::SourceSpan>(),
-                                         zc::Maybe<identity::SourceSpan>(),
-                                         zc::Maybe<identity::SourceSpan>(),
+                                         zc::Maybe<ir::CompactSpan>(),
+                                         zc::Maybe<ir::CompactSpan>(),
+                                         zc::Maybe<ir::CompactSpan>(),
                                          /*isMatchExpr=*/false,
                                          /*matchHasDefaultArm=*/false,
                                          /*declaratorNode=*/ast::NodeId(),
@@ -16232,7 +16176,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 closureCallable.success,
                 zc::Maybe<identity::CallableParameterKey>(),
                 /*returnLocal=*/0,
-                ZC_ASSERT_NONNULL(returnValueSpanSequential).clone(),
+                ZC_ASSERT_NONNULL(returnValueSpanSequential),
                 zc::Maybe<checker::checked::CanonicalConstValue>(),
                 zc::Vector<SequentialLocalBinding>()};
             return PendingFunctionShape{SequentialLocalReturn{zc::mv(sequential)}};
@@ -16244,7 +16188,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             // desugar supplies the equivalent integer binary operation and the
             // synthetic constant (zero for Neg/UnaryPlus, -1 for BitNot), which
             // has no source node or literal fact.
-            auto unaryCallIndex = factIndex(facts.calls(), parameterUnaryNode);
+            auto unaryCallIndex = facts.calls().indexOf(parameterUnaryNode);
             if (unaryCallIndex == zc::none) { return zc::none; }
             size_t unaryCallSlot = 0;
             ZC_IF_SOME(value, unaryCallIndex) { unaryCallSlot = value; }
@@ -16276,32 +16220,31 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             if (unaryDesugar == zc::none) { return zc::none; }
             const auto& publishedParameter = closureCallable.parameters[returnedClosureParameter];
             if (publishedParameter.type != closureCallable.success) { return zc::none; }
-            auto operandSpan =
-                bound.parsedModule().spanFor(closureTree.node(parameterUnaryOperandNode).range);
+            auto operandSpan = compactRange(closureTree.node(parameterUnaryOperandNode).range);
             if (operandSpan == zc::none) { return zc::none; }
             auto parameterArm = PendingConditionalArm{
                 zc::none,
                 HirParameterReferenceExpression{HirNodeId(), publishedParameter.parameter.clone(),
                                                 closureCallable.success, HirValueCategory::Place,
-                                                ZC_ASSERT_NONNULL(operandSpan).clone()},
+                                                ZC_ASSERT_NONNULL(operandSpan)},
                 zc::none,
                 closureCallable.success,
-                ZC_ASSERT_NONNULL(operandSpan).clone(),
+                ZC_ASSERT_NONNULL(operandSpan),
                 zc::none,
                 parameterUnaryOperandNode};
             auto syntheticArm = PendingConditionalArm{
                 ZC_ASSERT_NONNULL(unaryDesugar).syntheticValue.clone(), zc::none, zc::none,
-                closureCallable.success, closureValueSpan.clone()};
+                closureCallable.success, closureValueSpan};
             if (ZC_ASSERT_NONNULL(unaryDesugar).syntheticOnLeft) {
               return PendingFunctionShape{ComparisonReturn{PendingEqualityCondition{
                   zc::mv(syntheticArm), zc::mv(parameterArm), closureCallable.success,
                   closureCallable.success, ZC_ASSERT_NONNULL(unaryDesugar).binaryOperation,
-                  closureValueSpan.clone(), true, parameterUnaryNode}}};
+                  closureValueSpan, true, parameterUnaryNode}}};
             }
             return PendingFunctionShape{ComparisonReturn{PendingEqualityCondition{
                 zc::mv(parameterArm), zc::mv(syntheticArm), closureCallable.success,
                 closureCallable.success, ZC_ASSERT_NONNULL(unaryDesugar).binaryOperation,
-                closureValueSpan.clone(), true, parameterUnaryNode}}};
+                closureValueSpan, true, parameterUnaryNode}}};
           }
           if (parameterNestedClosure) {
             // One-level nested arithmetic: the inner binary combines the two
@@ -16316,9 +16259,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 closureTree.node(parameterNestedOuterNode)
                     .payload.words[parameterNestedInnerOnLeft ? ast::kBinaryExprRhsWord
                                                               : ast::kBinaryExprLhsWord]);
-            auto innerCallIndex = factIndex(facts.calls(), parameterNestedInnerNode);
-            auto outerCallIndex = factIndex(facts.calls(), parameterNestedOuterNode);
-            auto outerLiteralIndex = factIndex(facts.literals(), outerOtherNode);
+            auto innerCallIndex = facts.calls().indexOf(parameterNestedInnerNode);
+            auto outerCallIndex = facts.calls().indexOf(parameterNestedOuterNode);
+            auto outerLiteralIndex = facts.literals().indexOf(outerOtherNode);
             if (innerCallIndex == zc::none || outerCallIndex == zc::none ||
                 outerLiteralIndex == zc::none) {
               return zc::none;
@@ -16364,55 +16307,53 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 [&](ast::NodeId leaf, size_t parameterIndex) -> zc::Maybe<PendingConditionalArm> {
               const auto& published = closureCallable.parameters[parameterIndex];
               if (published.type != closureCallable.success) { return zc::none; }
-              auto leafSpan = bound.parsedModule().spanFor(closureTree.node(leaf).range);
+              auto leafSpan = compactRange(closureTree.node(leaf).range);
               if (leafSpan == zc::none) { return zc::none; }
               auto reference = HirParameterReferenceExpression{
                   HirNodeId(), published.parameter.clone(), closureCallable.success,
-                  HirValueCategory::Place, ZC_ASSERT_NONNULL(leafSpan).clone()};
+                  HirValueCategory::Place, ZC_ASSERT_NONNULL(leafSpan)};
               return PendingConditionalArm{zc::none,
                                            zc::mv(reference),
                                            zc::none,
                                            closureCallable.success,
-                                           ZC_ASSERT_NONNULL(leafSpan).clone(),
+                                           ZC_ASSERT_NONNULL(leafSpan),
                                            zc::none,
                                            leaf};
             };
             auto innerLeftArm = buildInnerParameterArm(innerLeft, parameterNestedLeftIndex);
             auto innerRightArm = buildInnerParameterArm(innerRight, parameterNestedRightIndex);
             if (innerLeftArm == zc::none || innerRightArm == zc::none) { return zc::none; }
-            auto innerSpan =
-                bound.parsedModule().spanFor(closureTree.node(parameterNestedInnerNode).range);
+            auto innerSpan = compactRange(closureTree.node(parameterNestedInnerNode).range);
             if (innerSpan == zc::none) { return zc::none; }
             auto innerBinary = PendingConditionalArmBinary{
                 zc::heap<PendingConditionalArm>(zc::mv(ZC_ASSERT_NONNULL(innerLeftArm))),
                 zc::heap<PendingConditionalArm>(zc::mv(ZC_ASSERT_NONNULL(innerRightArm))),
                 closureCallable.success, innerOperation, parameterNestedInnerNode};
-            auto outerLiteralSpan =
-                bound.parsedModule().spanFor(closureTree.node(outerOtherNode).range);
+            auto outerLiteralSpan = compactRange(closureTree.node(outerOtherNode).range);
             if (outerLiteralSpan == zc::none) { return zc::none; }
             auto nestedArm = PendingConditionalArm{zc::none,
                                                    zc::none,
                                                    zc::none,
                                                    closureCallable.success,
-                                                   ZC_ASSERT_NONNULL(innerSpan).clone(),
+                                                   ZC_ASSERT_NONNULL(innerSpan),
                                                    zc::mv(innerBinary),
                                                    parameterNestedInnerNode};
             auto literalArm = PendingConditionalArm{outerLiteralFact.literal.clone(),
                                                     zc::none,
                                                     zc::none,
                                                     closureCallable.success,
-                                                    ZC_ASSERT_NONNULL(outerLiteralSpan).clone(),
+                                                    ZC_ASSERT_NONNULL(outerLiteralSpan),
                                                     zc::none,
                                                     outerOtherNode};
             if (parameterNestedInnerOnLeft) {
               return PendingFunctionShape{ComparisonReturn{PendingEqualityCondition{
                   zc::mv(nestedArm), zc::mv(literalArm), closureCallable.success,
-                  closureCallable.success, outerOperation, closureValueSpan.clone(), false,
+                  closureCallable.success, outerOperation, closureValueSpan, false,
                   parameterNestedOuterNode}}};
             }
             return PendingFunctionShape{ComparisonReturn{PendingEqualityCondition{
                 zc::mv(literalArm), zc::mv(nestedArm), closureCallable.success,
-                closureCallable.success, outerOperation, closureValueSpan.clone(), false,
+                closureCallable.success, outerOperation, closureValueSpan, false,
                 parameterNestedOuterNode}}};
           }
           if (parameterNestedParameterOuter) {
@@ -16430,8 +16371,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 closureTree.node(parameterNestedOuterNode)
                     .payload.words[parameterNestedInnerOnLeft ? ast::kBinaryExprRhsWord
                                                               : ast::kBinaryExprLhsWord]);
-            auto innerCallIndex = factIndex(facts.calls(), parameterNestedInnerNode);
-            auto outerCallIndex = factIndex(facts.calls(), parameterNestedOuterNode);
+            auto innerCallIndex = facts.calls().indexOf(parameterNestedInnerNode);
+            auto outerCallIndex = facts.calls().indexOf(parameterNestedOuterNode);
             if (innerCallIndex == zc::none || outerCallIndex == zc::none) { return zc::none; }
             size_t innerCallSlot = 0;
             size_t outerCallSlot = 0;
@@ -16481,16 +16422,16 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 [&](ast::NodeId leaf, size_t parameterIndex) -> zc::Maybe<PendingConditionalArm> {
               const auto& published = closureCallable.parameters[parameterIndex];
               if (published.type != closureCallable.success) { return zc::none; }
-              auto leafSpan = bound.parsedModule().spanFor(closureTree.node(leaf).range);
+              auto leafSpan = compactRange(closureTree.node(leaf).range);
               if (leafSpan == zc::none) { return zc::none; }
               auto reference = HirParameterReferenceExpression{
                   HirNodeId(), published.parameter.clone(), closureCallable.success,
-                  HirValueCategory::Place, ZC_ASSERT_NONNULL(leafSpan).clone()};
+                  HirValueCategory::Place, ZC_ASSERT_NONNULL(leafSpan)};
               return PendingConditionalArm{zc::none,
                                            zc::mv(reference),
                                            zc::none,
                                            closureCallable.success,
-                                           ZC_ASSERT_NONNULL(leafSpan).clone(),
+                                           ZC_ASSERT_NONNULL(leafSpan),
                                            zc::none,
                                            leaf};
             };
@@ -16500,8 +16441,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             if (innerLeftArm == zc::none || innerRightArm == zc::none || outerArm == zc::none) {
               return zc::none;
             }
-            auto innerSpan =
-                bound.parsedModule().spanFor(closureTree.node(parameterNestedInnerNode).range);
+            auto innerSpan = compactRange(closureTree.node(parameterNestedInnerNode).range);
             if (innerSpan == zc::none) { return zc::none; }
             auto innerBinary = PendingConditionalArmBinary{
                 zc::heap<PendingConditionalArm>(zc::mv(ZC_ASSERT_NONNULL(innerLeftArm))),
@@ -16511,18 +16451,18 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    zc::none,
                                                    zc::none,
                                                    closureCallable.success,
-                                                   ZC_ASSERT_NONNULL(innerSpan).clone(),
+                                                   ZC_ASSERT_NONNULL(innerSpan),
                                                    zc::mv(innerBinary),
                                                    parameterNestedInnerNode};
             if (parameterNestedInnerOnLeft) {
               return PendingFunctionShape{ComparisonReturn{PendingEqualityCondition{
                   zc::mv(nestedArm), zc::mv(ZC_ASSERT_NONNULL(outerArm)), closureCallable.success,
-                  closureCallable.success, outerOperation, closureValueSpan.clone(), false,
+                  closureCallable.success, outerOperation, closureValueSpan, false,
                   parameterNestedOuterNode}}};
             }
             return PendingFunctionShape{ComparisonReturn{PendingEqualityCondition{
                 zc::mv(ZC_ASSERT_NONNULL(outerArm)), zc::mv(nestedArm), closureCallable.success,
-                closureCallable.success, outerOperation, closureValueSpan.clone(), false,
+                closureCallable.success, outerOperation, closureValueSpan, false,
                 parameterNestedOuterNode}}};
           }
           if (parameterArithmetic) {
@@ -16537,7 +16477,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 closureTree.node(closureValue).payload.words[ast::kBinaryExprLhsWord]);
             const ast::NodeId binaryRight(
                 closureTree.node(closureValue).payload.words[ast::kBinaryExprRhsWord]);
-            auto parameterBinaryCallIndex = factIndex(facts.calls(), closureValue);
+            auto parameterBinaryCallIndex = facts.calls().indexOf(closureValue);
             if (parameterBinaryCallIndex == zc::none) { return zc::none; }
             size_t parameterBinaryCallSlot = 0;
             ZC_IF_SOME(value, parameterBinaryCallIndex) { parameterBinaryCallSlot = value; }
@@ -16572,17 +16512,13 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                          ast::NodeId leaf) -> zc::Maybe<PendingConditionalArm> {
               const auto& publishedParameter = closureCallable.parameters[parameterIndex];
               if (publishedParameter.type != operandType) { return zc::none; }
-              auto leafSpan = bound.parsedModule().spanFor(closureTree.node(leaf).range);
+              auto leafSpan = compactRange(closureTree.node(leaf).range);
               if (leafSpan == zc::none) { return zc::none; }
               auto reference = HirParameterReferenceExpression{
                   HirNodeId(), publishedParameter.parameter.clone(), operandType,
-                  HirValueCategory::Place, ZC_ASSERT_NONNULL(leafSpan).clone()};
-              return PendingConditionalArm{zc::none,
-                                           zc::mv(reference),
-                                           zc::none,
-                                           operandType,
-                                           ZC_ASSERT_NONNULL(leafSpan).clone(),
-                                           zc::none,
+                  HirValueCategory::Place, ZC_ASSERT_NONNULL(leafSpan)};
+              return PendingConditionalArm{zc::none,    zc::mv(reference),           zc::none,
+                                           operandType, ZC_ASSERT_NONNULL(leafSpan), zc::none,
                                            leaf};
             };
             auto leftArm = buildParameterArm(parameterArithmeticLeftIndex, binaryLeft);
@@ -16590,8 +16526,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             if (leftArm == zc::none || rightArm == zc::none) { return zc::none; }
             return PendingFunctionShape{ComparisonReturn{PendingEqualityCondition{
                 zc::mv(ZC_ASSERT_NONNULL(leftArm)), zc::mv(ZC_ASSERT_NONNULL(rightArm)),
-                operandType, closureCallable.success, parameterBinaryOperation,
-                closureValueSpan.clone(), false, closureValue}}};
+                operandType, closureCallable.success, parameterBinaryOperation, closureValueSpan,
+                false, closureValue}}};
           }
           if (parameterLiteralArithmetic) {
             // One declared parameter combined with one integer literal in one
@@ -16604,7 +16540,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                 closureTree.node(closureValue).payload.words[ast::kBinaryExprLhsWord]);
             const ast::NodeId binaryRight(
                 closureTree.node(closureValue).payload.words[ast::kBinaryExprRhsWord]);
-            auto parameterLiteralCallIndex = factIndex(facts.calls(), closureValue);
+            auto parameterLiteralCallIndex = facts.calls().indexOf(closureValue);
             if (parameterLiteralCallIndex == zc::none) { return zc::none; }
             size_t parameterLiteralCallSlot = 0;
             ZC_IF_SOME(value, parameterLiteralCallIndex) { parameterLiteralCallSlot = value; }
@@ -16627,16 +16563,15 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                        .get<checker::checked::PrimitiveCallable>()
                                                        .operation;
             if (!isScalarArithmeticOperation(parameterLiteralOperation)) { return zc::none; }
-            auto parameterLiteralFactIndex = factIndex(facts.literals(), parameterLiteralNode);
+            auto parameterLiteralFactIndex = facts.literals().indexOf(parameterLiteralNode);
             if (parameterLiteralFactIndex == zc::none) { return zc::none; }
             size_t parameterLiteralFactSlot = 0;
             ZC_IF_SOME(value, parameterLiteralFactIndex) { parameterLiteralFactSlot = value; }
             const auto& constantFact = facts.literals().entries()[parameterLiteralFactSlot].value;
-            auto constantSpan =
-                bound.parsedModule().spanFor(closureTree.node(parameterLiteralNode).range);
+            auto constantSpan = compactRange(closureTree.node(parameterLiteralNode).range);
             if (constantFact.node != parameterLiteralNode ||
                 constantFact.type != closureCallable.success || constantSpan == zc::none ||
-                !sameSpan(constantFact.sourceSpan, ZC_ASSERT_NONNULL(constantSpan))) {
+                !spanMatches(constantFact.sourceSpan, ZC_ASSERT_NONNULL(constantSpan))) {
               return zc::none;
             }
             const auto& publishedParameter =
@@ -16644,17 +16579,17 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             if (publishedParameter.type != closureCallable.success) { return zc::none; }
             auto buildParameterLiteralArm =
                 [&](ast::NodeId operand) -> zc::Maybe<PendingConditionalArm> {
-              auto operandSpan = bound.parsedModule().spanFor(closureTree.node(operand).range);
+              auto operandSpan = compactRange(closureTree.node(operand).range);
               if (operandSpan == zc::none) { return zc::none; }
               if (operand == parameterLiteralLeafNode) {
                 auto reference = HirParameterReferenceExpression{
                     HirNodeId(), publishedParameter.parameter.clone(), closureCallable.success,
-                    HirValueCategory::Place, ZC_ASSERT_NONNULL(operandSpan).clone()};
+                    HirValueCategory::Place, ZC_ASSERT_NONNULL(operandSpan)};
                 return PendingConditionalArm{zc::none,
                                              zc::mv(reference),
                                              zc::none,
                                              closureCallable.success,
-                                             ZC_ASSERT_NONNULL(operandSpan).clone(),
+                                             ZC_ASSERT_NONNULL(operandSpan),
                                              zc::none,
                                              operand};
               }
@@ -16662,7 +16597,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                            zc::none,
                                            zc::none,
                                            closureCallable.success,
-                                           ZC_ASSERT_NONNULL(constantSpan).clone(),
+                                           ZC_ASSERT_NONNULL(constantSpan),
                                            zc::none,
                                            parameterLiteralNode};
             };
@@ -16674,7 +16609,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
             return PendingFunctionShape{ComparisonReturn{PendingEqualityCondition{
                 zc::mv(ZC_ASSERT_NONNULL(parameterLiteralLeftArm)),
                 zc::mv(ZC_ASSERT_NONNULL(parameterLiteralRightArm)), closureCallable.success,
-                closureCallable.success, parameterLiteralOperation, closureValueSpan.clone(), false,
+                closureCallable.success, parameterLiteralOperation, closureValueSpan, false,
                 closureValue}}};
           }
           const auto& returnedParameter = closureCallable.parameters[returnedClosureParameter];
@@ -16684,17 +16619,17 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           if (returnedParameter.type != closureCallable.success) { return zc::none; }
           return PendingFunctionShape{ParameterReferenceReturn{HirParameterReferenceExpression{
               HirNodeId(), returnedParameter.parameter.clone(), closureCallable.success,
-              HirValueCategory::Place, closureValueSpan.clone()}}};
+              HirValueCategory::Place, closureValueSpan}}};
         }
         if (!isCapturingClosure) {
-          auto closureLiteralIndex = factIndex(facts.literals(), closureValue);
+          auto closureLiteralIndex = facts.literals().indexOf(closureValue);
           if (closureLiteralIndex == zc::none) { return zc::none; }
           size_t closureLiteralSlot = 0;
           ZC_IF_SOME(index, closureLiteralIndex) { closureLiteralSlot = index; }
           const auto& closureLiteralFact = facts.literals().entries()[closureLiteralSlot].value;
           if (closureLiteralFact.node != closureValue ||
               closureLiteralFact.type != closureCallable.success ||
-              !sameSpan(closureLiteralFact.sourceSpan, closureValueSpan)) {
+              !spanMatches(closureLiteralFact.sourceSpan, closureValueSpan)) {
             return zc::none;
           }
           return PendingFunctionShape{ScalarLiteralReturn{closureLiteralFact.literal.clone()}};
@@ -16710,7 +16645,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               identity::CallableParameterKey::compute(environmentRecord);
           closureParameters.add(HirParameter{environmentKey.clone(),
                                              orderedCaptureFacts[position]->capturedType,
-                                             closure.source.clone()});
+                                             compactSpan(closure.source)});
           environmentKeys.add(zc::mv(environmentKey));
         }
         if (captureLiteralArithmetic) {
@@ -16721,7 +16656,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
               closureTree.node(closureValue).payload.words[ast::kBinaryExprLhsWord]);
           const ast::NodeId binaryRight(
               closureTree.node(closureValue).payload.words[ast::kBinaryExprRhsWord]);
-          auto captureBinaryCallIndex = factIndex(facts.calls(), closureValue);
+          auto captureBinaryCallIndex = facts.calls().indexOf(closureValue);
           if (captureBinaryCallIndex == zc::none) { return zc::none; }
           size_t captureBinaryCallSlot = 0;
           ZC_IF_SOME(value, captureBinaryCallIndex) { captureBinaryCallSlot = value; }
@@ -16744,32 +16679,30 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                   .get<checker::checked::PrimitiveCallable>()
                                                   .operation;
           if (!isScalarArithmeticOperation(captureBinaryOperation)) { return zc::none; }
-          auto literalIndex = factIndex(facts.literals(), captureLiteralNode);
+          auto literalIndex = facts.literals().indexOf(captureLiteralNode);
           if (literalIndex == zc::none) { return zc::none; }
           size_t literalSlot = 0;
           ZC_IF_SOME(value, literalIndex) { literalSlot = value; }
           const auto& captureLiteralFact = facts.literals().entries()[literalSlot].value;
-          auto literalSpan =
-              bound.parsedModule().spanFor(closureTree.node(captureLiteralNode).range);
+          auto literalSpan = compactRange(closureTree.node(captureLiteralNode).range);
           if (captureLiteralFact.node != captureLiteralNode ||
               captureLiteralFact.type != closureCallable.success || literalSpan == zc::none ||
-              !sameSpan(captureLiteralFact.sourceSpan, ZC_ASSERT_NONNULL(literalSpan))) {
+              !spanMatches(captureLiteralFact.sourceSpan, ZC_ASSERT_NONNULL(literalSpan))) {
             return zc::none;
           }
           const ast::NodeId captureLeafNode = capturingLeaves[0].node;
           auto buildCaptureArm = [&](ast::NodeId operand) -> zc::Maybe<PendingConditionalArm> {
-            auto operandSpan = bound.parsedModule().spanFor(closureTree.node(operand).range);
+            auto operandSpan = compactRange(closureTree.node(operand).range);
             if (operandSpan == zc::none) { return zc::none; }
             if (operand == captureLeafNode) {
               auto reference = HirParameterReferenceExpression{
                   HirNodeId(), environmentKeys[capturingLeaves[0].factSlot].clone(),
-                  closureCallable.success, HirValueCategory::Place,
-                  ZC_ASSERT_NONNULL(operandSpan).clone()};
+                  closureCallable.success, HirValueCategory::Place, ZC_ASSERT_NONNULL(operandSpan)};
               return PendingConditionalArm{zc::none,
                                            zc::mv(reference),
                                            zc::none,
                                            closureCallable.success,
-                                           ZC_ASSERT_NONNULL(operandSpan).clone(),
+                                           ZC_ASSERT_NONNULL(operandSpan),
                                            zc::none,
                                            operand};
             }
@@ -16777,7 +16710,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                          zc::none,
                                          zc::none,
                                          closureCallable.success,
-                                         ZC_ASSERT_NONNULL(literalSpan).clone(),
+                                         ZC_ASSERT_NONNULL(literalSpan),
                                          zc::none,
                                          captureLiteralNode};
           };
@@ -16787,19 +16720,19 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           return PendingFunctionShape{ComparisonReturn{PendingEqualityCondition{
               zc::mv(ZC_ASSERT_NONNULL(captureLeftArm)), zc::mv(ZC_ASSERT_NONNULL(captureRightArm)),
               closureCallable.success, closureCallable.success, captureBinaryOperation,
-              closureValueSpan.clone(), false, closureValue}}};
+              closureValueSpan, false, closureValue}}};
         }
         if (orderedCaptureFacts.size() == 1) {
           const ast::NodeId leafNode = capturingLeaves[0].node;
-          auto leafSpan = bound.parsedModule().spanFor(closureTree.node(leafNode).range);
+          auto leafSpan = compactRange(closureTree.node(leafNode).range);
           if (leafSpan == zc::none) { return zc::none; }
           return PendingFunctionShape{ParameterReferenceReturn{HirParameterReferenceExpression{
               HirNodeId(), environmentKeys[0].clone(), closureCallable.success,
-              HirValueCategory::Place, ZC_ASSERT_NONNULL(leafSpan).clone()}}};
+              HirValueCategory::Place, ZC_ASSERT_NONNULL(leafSpan)}}};
         }
         // Two captures: one integer arithmetic binary over the two synthetic
         // environment parameters, riding the parameter-binary comparison shape.
-        auto binaryCallIndex = factIndex(facts.calls(), closureValue);
+        auto binaryCallIndex = facts.calls().indexOf(closureValue);
         if (binaryCallIndex == zc::none) { return zc::none; }
         size_t binaryCallSlot = 0;
         ZC_IF_SOME(value, binaryCallIndex) { binaryCallSlot = value; }
@@ -16819,16 +16752,16 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                          .operation;
         if (!isScalarArithmeticOperation(binaryOperation)) { return zc::none; }
         auto buildArm = [&](const CapturingLeaf& leaf) -> zc::Maybe<PendingConditionalArm> {
-          auto leafSpan = bound.parsedModule().spanFor(closureTree.node(leaf.node).range);
+          auto leafSpan = compactRange(closureTree.node(leaf.node).range);
           if (leafSpan == zc::none) { return zc::none; }
           auto reference = HirParameterReferenceExpression{
               HirNodeId(), environmentKeys[leaf.factSlot].clone(), closureCallable.success,
-              HirValueCategory::Place, ZC_ASSERT_NONNULL(leafSpan).clone()};
+              HirValueCategory::Place, ZC_ASSERT_NONNULL(leafSpan)};
           return PendingConditionalArm{zc::none,
                                        zc::mv(reference),
                                        zc::none,
                                        closureCallable.success,
-                                       ZC_ASSERT_NONNULL(leafSpan).clone(),
+                                       ZC_ASSERT_NONNULL(leafSpan),
                                        zc::none,
                                        leaf.node};
         };
@@ -16837,227 +16770,154 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
         if (leftArm == zc::none || rightArm == zc::none) { return zc::none; }
         return PendingFunctionShape{ComparisonReturn{PendingEqualityCondition{
             zc::mv(ZC_ASSERT_NONNULL(leftArm)), zc::mv(ZC_ASSERT_NONNULL(rightArm)),
-            closureCallable.success, closureCallable.success, binaryOperation,
-            closureValueSpan.clone(), false, closureValue}}};
+            closureCallable.success, closureCallable.success, binaryOperation, closureValueSpan,
+            false, closureValue}}};
       }();
       if (closureBodyShapeVariant == zc::none) { return rejectClosureCapability(); }
       zc::Array<uint8_t> closureOrderingKey = closure.key.encode();
       pendingFunctions.add(PendingFunctionDeclaration{
           closure.definition, closure.node, closureCallable.success, zc::mv(closureParameters),
-          zc::none, HirVisibility::module(module), HirLinkage::Internal, closure.source.clone(),
-          closureBodySpan.clone(), closureReturnSpan.clone(), closureValueSpan.clone(),
+          zc::none, HirVisibility::module(module), HirLinkage::Internal,
+          compactSpan(closure.source), closureBodySpan, closureReturnSpan, closureValueSpan,
           zc::mv(closureOrderingKey), hirBodyAnchor, hirReturnAnchor, closureValue, zc::none,
           zc::mv(ZC_ASSERT_NONNULL(closureBodyShapeVariant))});
     }
   }
 
-  sortPendingDeclarations(pending);
-  sortPendingFunctions(pendingFunctions);
-  zc::Vector<HirValueDeclaration> declarations;
-  zc::Vector<HirFunctionDeclaration> functions;
-  zc::Vector<HirBlockStatement> blocks;
-  zc::Vector<HirReturnStatement> returns;
-  zc::Vector<HirBindingPattern> patterns;
-  zc::Vector<HirScalarLiteralExpression> expressions;
-  zc::Vector<HirNominalAggregateExpression> aggregates;
-  zc::Vector<HirErrorUnionExpression> errorUnions;
-  zc::Vector<HirLocalBinding> locals;
-  zc::Vector<HirLocalWriteStatement> localWrites;
-  zc::Vector<HirLocalReferenceExpression> localReferences;
-  zc::Vector<HirLocalFieldProjectionExpression> localFieldProjections;
-  zc::Vector<HirParameterFieldProjectionExpression> parameterFieldProjections;
-  zc::Vector<HirParameterFieldWriteStatement> parameterFieldWrites;
-  zc::Vector<HirRawPointerWriteStatement> rawPointerWrites;
-  zc::Vector<HirParameterReferenceExpression> parameterReferences;
-  zc::Vector<HirParameterReborrowExpression> parameterReborrows;
-  zc::Vector<HirLocalBorrowExpression> localBorrows;
-  zc::Vector<HirDirectCallExpression> calls;
-  zc::Vector<HirClosureAddressExpression> closureAddresses;
-  zc::Vector<HirIndirectCallExpression> indirectCalls;
-  zc::Vector<HirReceiverCallExpression> receiverCalls;
-  zc::Vector<HirTaskSpawnExpression> taskSpawns;
-  zc::Vector<HirTaskJoinExpression> taskJoins;
-  zc::Vector<HirUnsafeBlockExpression> unsafeBlocks;
-  zc::Vector<HirPrimitiveBinaryExpression> primitiveBinaryOperations;
-  zc::Vector<HirConditionalExpression> conditionals;
-  zc::Vector<HirLoopStatement> loops;
-  zc::Vector<HirConditionalLocalWriteStatement> conditionalLocalWrites;
-  uint32_t next = 1;
-  // Side-table mapping HirNodeId ordinal to the source AST node. Index 0 is a
-  // dummy so the one-based HirNodeId ordinal is the direct vector index.
-  zc::Vector<ast::NodeId> sourceNodes;
-  sourceNodes.add(ast::NodeId());
+  sortPending(pending);
+  sortPending(pendingFunctions);
+  HirNodeBuilder nodes;
   for (auto& value : pending) {
-    const auto declarationId = hirId(next++);
-    const auto patternId = hirId(next++);
-    const auto initializerId = hirId(next++);
-    // Value declarations allocate three node ids outside HirFnCtx; push the
-    // source AST nodes so the index stays aligned with the ordinal counter.
-    sourceNodes.add(value.declarationNode);
-    sourceNodes.add(value.patternNode);
-    sourceNodes.add(value.initializerNode);
+    const auto declarationId = nodes.allocateNode(value.declarationNode);
+    const auto patternId = nodes.allocateNode(value.patternNode);
+    const auto initializerId = nodes.allocateNode(value.initializerNode);
     zc::Maybe<checker::checked::CanonicalConstValue> constant;
     ZC_IF_SOME(constantValue, value.constant) { constant = constantValue.clone(); }
-    declarations.add(HirValueDeclaration{
+    nodes.table.add(HirValueDeclaration{
         declarationId, value.definition, value.definitionKind, value.declaredType,
         value.inferredType, value.mutability, value.visibility.clone(), value.linkage,
-        value.declarationSpan.clone(), patternId, initializerId, zc::mv(constant)});
-    patterns.add(HirBindingPattern{patternId, value.definition, value.inferredType,
-                                   value.inferredType, true, value.patternSpan.clone()});
-    expressions.add(HirScalarLiteralExpression{initializerId, value.inferredType,
+        value.declarationSpan, patternId, initializerId, zc::mv(constant)});
+    nodes.table.add(HirBindingPattern{patternId, value.definition, value.inferredType,
+                                      value.inferredType, true, value.patternSpan});
+    nodes.table.add(HirScalarLiteralExpression{initializerId, value.inferredType,
                                                value.literal.clone(), HirValueCategory::Value,
-                                               value.initializerSpan.clone()});
+                                               value.initializerSpan});
   }
   for (auto& value : pendingFunctions) {
     // Specialized shape dispatch — each variant maps to exactly one lowering
     // helper. The variant type is the discriminant; no field-presence checks.
-    auto makeFnCtx = [&]() {
-      return HirFnCtx(next, functions, blocks, returns, expressions, parameterReferences, locals,
-                      localWrites, localReferences, primitiveBinaryOperations, aggregates,
-                      localFieldProjections, parameterFieldProjections, parameterFieldWrites,
-                      rawPointerWrites, unsafeBlocks, parameterReborrows, localBorrows, calls,
-                      closureAddresses, indirectCalls, receiverCalls, taskSpawns, taskJoins,
-                      conditionals, loops, conditionalLocalWrites, sourceNodes);
-    };
+    HirFnCtx fnCtx(nodes);
     if (value.shape.is<ByValueParameterFieldReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerReceiverFieldReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<ReceiverFieldWriteReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerReceiverFieldWriteReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<ReceiverFieldReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerReceiverFieldReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<VoidLetBody>()) {
-      auto fnCtx = makeFnCtx();
       lowerVoidLetBodyFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<EmptyVoidBody>() || value.shape.is<DestructorFieldWriteBody>() ||
         value.shape.is<DestructorMethodCallBody>()) {
-      auto fnCtx = makeFnCtx();
       lowerEmptyBodyVoidFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<VoidMutatingMethod>()) {
-      auto fnCtx = makeFnCtx();
       lowerVoidReceiverFieldWriteFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<ScalarLiteralReturn>() || value.shape.is<ParameterReferenceReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerScalarReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<LocalReturn>() || value.shape.is<ArrayIndexFoldReturn>() ||
         value.shape.is<LengthFoldReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerLocalReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<UninitializedLocalReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerUninitializedLocalReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<SequentialLocalReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerSequentialLocalReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<DynFieldAccessReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerDynFieldAccessReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<ComparisonReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerComparisonReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<PrimitiveBinaryReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerPrimitiveBinaryReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<PrimitiveUnaryReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerPrimitiveUnaryReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<ReceiverFieldArithmeticReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerReceiverFieldArithmeticFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<EnumConstructionReturn>() || value.shape.is<AggregateReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerEnumConstructionReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<ExistentialReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerExistentialReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<AggregateFieldProjectionReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerAggregateFieldProjectionFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<LocalFieldBinaryReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerLocalFieldBinaryFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<UninitializedFieldProjectionReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerUninitializedFieldProjectionReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<LocalWriteReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerLocalWriteFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<LocalFieldProjectionReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerLocalFieldWriteFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<DirectScalarLocalCallReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerDirectScalarLocalCallFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<CapturingClosureAliasCallReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerCapturingClosureAliasCallFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<ClosureValueCallReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerClosureValueCallReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<DirectAggregateCallReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerDirectAggregateCallFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<DirectExistentialCallReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerDirectExistentialCallFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<DirectCallReturn>() || value.shape.is<ErrorPropagateCallReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerDirectCallReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
@@ -17079,22 +16939,18 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
       }
       unwrap.errorUnwrapTagType = zc::mv(tagType);
       unwrap.errorUnwrapBoolType = zc::mv(boolType);
-      auto fnCtx = makeFnCtx();
       lowerDirectCallReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<DirectCallInitializerReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerDirectCallInitializerFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<TaskJoinInitializerReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerTaskJoinInitializerFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<TaskSpawnInitializerReturn>()) {
-      auto fnCtx = makeFnCtx();
       if (value.shape.get<TaskSpawnInitializerReturn>().joinPart != zc::none) {
         lowerCombinedTaskSpawnJoinFunction(zc::mv(value), fnCtx);
       } else {
@@ -17103,102 +16959,82 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
       continue;
     }
     if (value.shape.is<DiscardedReceiverCall>()) {
-      auto fnCtx = makeFnCtx();
       lowerDiscardedReceiverCallFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<ReceiverCallReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerReceiverCallFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<ReceiverSelfCallReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerReceiverSelfCallFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<ParameterReceiverCallReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerParameterReceiverCallFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<ConditionalReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerConditionalReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<ChainedConditionalReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerChainedConditionalReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<LeadingLocalConditionalReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerLeadingLocalConditionalReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<LoopBodyReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerLoopBodyReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<ComparisonLoopBodyReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerComparisonLoopBodyReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<ConditionalLocalWriteReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerConditionalLocalWriteReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<ForLoopReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerForLoopReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<ForLoopAccumulatorReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerForLoopAccumulatorReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<NestedForLoopAccumulatorReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerNestedForLoopAccumulatorReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<ForInLoopAccumulatorReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerForInLoopAccumulatorReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<ParameterReborrowReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerParameterReborrowReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<UnsafeScalarReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerUnsafeScalarReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<RawPointerWriteReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerRawPointerWriteReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<RawDereferenceReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerRawDereferenceReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<LocalAliasReborrowReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerLocalAliasReborrowReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<LocalBorrowReturn>()) {
-      auto fnCtx = makeFnCtx();
       lowerLocalBorrowReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
@@ -17216,7 +17052,7 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           generic.localReference != zc::none) {
         return rejectHirCapability<HirModuleCandidate>(
             value.definition, registries, ir::IrFailureKind::UnsupportedExpressionStatement,
-            generic.localWrites[0].sourceSpan.clone());
+            sourceFiles.expand(generic.localWrites[0].sourceSpan));
       }
       // The generic materializer emits an initializer node only for a scalar
       // literal, a nominal aggregate, or a parameter reference. Every other
@@ -17229,14 +17065,12 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
           generic.parameterReference == zc::none) {
         return rejectHirCapability<HirModuleCandidate>(
             value.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
-            ZC_ASSERT_NONNULL(ZC_ASSERT_NONNULL(generic.local).initializerSpan).clone());
+            sourceFiles.expand(
+                ZC_ASSERT_NONNULL(ZC_ASSERT_NONNULL(generic.local).initializerSpan)));
       }
     }
     // Generic catch-all: shapes no specialized guard claims land here.
-    {
-      auto fnCtx = makeFnCtx();
-      lowerGenericFunction(zc::mv(value), fnCtx);
-    }
+    { lowerGenericFunction(zc::mv(value), fnCtx); }
   }
   // Whole-body admission for call-initialized sequential bodies.
   //
@@ -17247,39 +17081,30 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
   // lowering will read, by the same function the MIR strategy and the HIR
   // verifier call. A body outside the predicate drains as a capability
   // rejection (ZOM4099) instead of reaching a lowering that cannot emit it.
-  for (const auto definition : sequentialCallDefinitions) {
-    const HirFunctionDeclaration* function = nullptr;
-    bool functionAmbiguous = false;
-    for (const auto& candidate : functions) {
-      if (candidate.definition != definition) continue;
-      if (function != nullptr) {
-        functionAmbiguous = true;
-        break;
+  zc::HashMap<identity::DefId, HirNodeId> callFunctions;
+  if (!sequentialCallDefinitions.empty()) {
+    for (const auto& function : nodes.table.functions()) {
+      // An invalid ID marks an ambiguous definition, rejected by validation.
+      if (callFunctions.find(function.definition) == zc::none) {
+        callFunctions.insert(function.definition, function.node);
+      } else {
+        callFunctions.upsert(function.definition, HirNodeId{});
       }
-      function = &candidate;
     }
-    // A definition with no admitted function record, or an ambiguous one, was
-    // already rejected on another rail; there is nothing to gate here.
-    if (function == nullptr || functionAmbiguous) continue;
-    const HirBlockStatement* block = nullptr;
-    bool blockAmbiguous = false;
-    for (const auto& candidate : blocks) {
-      if (candidate.node != function->body) continue;
-      if (block != nullptr) {
-        blockAmbiguous = true;
-        break;
+    for (const auto definition : sequentialCallDefinitions) {
+      const auto functionNode = callFunctions.find(definition);
+      if (functionNode == zc::none) continue;
+      const auto function = nodes.table.functions(ZC_ASSERT_NONNULL(functionNode));
+      if (function == zc::none) continue;
+      const auto block = nodes.table.blocks(ZC_ASSERT_NONNULL(function).body);
+      if (block == zc::none) continue;
+      if (detail::matchCallThenLocalArithmetic(nodes.table, semanticTypes,
+                                               ZC_ASSERT_NONNULL(function),
+                                               ZC_ASSERT_NONNULL(block)) == zc::none) {
+        return rejectHirCapability<HirModuleCandidate>(
+            definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
+            sourceFiles.expand(ZC_ASSERT_NONNULL(function).sourceSpan));
       }
-      block = &candidate;
-    }
-    if (block == nullptr || blockAmbiguous) continue;
-    const detail::CallArithmeticPools pools{functions.asPtr(), blocks.asPtr(),
-                                            returns.asPtr(),   expressions.asPtr(),
-                                            locals.asPtr(),    localReferences.asPtr(),
-                                            calls.asPtr(),     primitiveBinaryOperations.asPtr()};
-    if (detail::matchCallThenLocalArithmetic(pools, semanticTypes, *function, *block) == zc::none) {
-      return rejectHirCapability<HirModuleCandidate>(definition, registries,
-                                                     ir::IrFailureKind::UnsupportedSourceConstruct,
-                                                     function->sourceSpan.clone());
     }
   }
   // RFC 0066 R7 residual guard: every checker task fact must have been lowered
@@ -17317,16 +17142,8 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
                                                    ir::IrFailureKind::UnsupportedSourceConstruct,
                                                    entry.value.sourceSpan.clone());
   }
-  auto impl = zc::heap<HirModuleCandidate::Impl>(
-      zc::mv(checkedModule), zc::mv(declarations), zc::mv(functions), zc::mv(blocks),
-      zc::mv(returns), zc::mv(patterns), zc::mv(expressions), zc::mv(aggregates),
-      zc::mv(errorUnions), zc::mv(locals), zc::mv(localWrites), zc::mv(localReferences),
-      zc::mv(localFieldProjections), zc::mv(parameterFieldProjections),
-      zc::mv(parameterFieldWrites), zc::mv(rawPointerWrites), zc::mv(parameterReferences),
-      zc::mv(parameterReborrows), zc::mv(localBorrows), zc::mv(calls), zc::mv(closureAddresses),
-      zc::mv(indirectCalls), zc::mv(receiverCalls), zc::mv(taskSpawns), zc::mv(taskJoins),
-      zc::mv(unsafeBlocks), zc::mv(primitiveBinaryOperations), zc::mv(conditionals), zc::mv(loops),
-      zc::mv(conditionalLocalWrites), zc::mv(sourceNodes));
+  auto impl =
+      zc::heap<HirModuleCandidate::Impl>(zc::mv(checkedModule), zc::mv(nodes), zc::mv(sourceFiles));
   return ir::IrOperationResult<HirModuleCandidate>::verified(HirModuleCandidate(zc::mv(impl)));
 }
 

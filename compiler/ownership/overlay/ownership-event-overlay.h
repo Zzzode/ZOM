@@ -208,7 +208,7 @@ struct MirEventSlot final {
 /// \brief Presentation-only validated source association for one MIR event.
 struct MirEventSource final {
   MirEventKey key;
-  identity::SourceSpan span;
+  ir::CompactSpan span;
 };
 
 /// \brief Canonical identity of one MIR borrow issue.
@@ -315,7 +315,7 @@ struct MirUnsafeOccurrence final {
   checker::checked::UnsafeOperation operation;
   checker::checked::UnsafeRequirement requirement;
   zc::Maybe<MirEventKey> acknowledgement;
-  identity::SourceSpan sourceSpan;
+  ir::CompactSpan sourceSpan;
 };
 
 /// \brief Canonical identity of one checked-cast carrier.
@@ -374,6 +374,10 @@ struct VerifiedCastResourcePlanFact final {
 /// \brief Checks a point against the dense block and successor ranges of verified Built MIR.
 ZC_NODISCARD bool isOwnershipPointInFunction(const MirPoint& point,
                                              const mir::MirFunction& function);
+
+/// \brief Resolves an event to its compact span in the owning MIR function.
+ZC_NODISCARD zc::Maybe<ir::CompactSpan> sourceForEvent(const mir::MirFunction& function,
+                                                       const MirEventKey& event);
 
 /// \brief Checks a place's local root and projection chain in its owning MIR function.
 ZC_NODISCARD bool isOwnershipPlaceInFunction(const mir::MirPlace& place,
@@ -443,6 +447,7 @@ public:
   ZC_NODISCARD const mir::MirRevisionId& builtRevision() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const FunctionEventOverlay> functions() const noexcept;
   ZC_NODISCARD const EventOverlayRevision& revision() const noexcept;
+  ZC_NODISCARD const ir::SourceFileTable& sourceFiles() const noexcept;
 
 private:
   struct Impl;

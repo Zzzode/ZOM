@@ -512,24 +512,15 @@ ZC_TEST("Ownership event overlay builder and verifier accept one scalar initiali
   ZC_EXPECT(candidateSlots[6].stage == EventStage::Effect);
   ZC_REQUIRE(candidateSlots[6].roles.size() == 1);
   ZC_EXPECT(candidateSlots[6].roles[0] == EventRole::Operation);
-  ZC_EXPECT(sourceMap[0].span.byteStart() ==
-            builtMir.functions()[0].locals[0].sourceSpan.byteStart());
-  ZC_EXPECT(sourceMap[0].span.byteEnd() == builtMir.functions()[0].locals[0].sourceSpan.byteEnd());
-  ZC_EXPECT(sourceMap[1].span.byteStart() ==
-            builtMir.functions()[0].blocks[0].statements[0].sourceSpan().byteStart());
-  ZC_EXPECT(sourceMap[1].span.byteEnd() ==
-            builtMir.functions()[0].blocks[0].statements[0].sourceSpan().byteEnd());
+  const auto& body = builtMir.functions()[0];
+  const auto& entry = body.blocks[0];
+  ZC_EXPECT(sourceMap[0].span == body.locals[0].sourceSpan);
+  ZC_EXPECT(sourceMap[1].span == entry.statements[0].sourceSpan());
   for (size_t index = 2; index <= 4; ++index) {
-    ZC_EXPECT(sourceMap[index].span.byteStart() ==
-              builtMir.functions()[0].blocks[0].statements[1].sourceSpan().byteStart());
-    ZC_EXPECT(sourceMap[index].span.byteEnd() ==
-              builtMir.functions()[0].blocks[0].statements[1].sourceSpan().byteEnd());
+    ZC_EXPECT(sourceMap[index].span == entry.statements[1].sourceSpan());
   }
   for (size_t index = 5; index <= 6; ++index) {
-    ZC_EXPECT(sourceMap[index].span.byteStart() ==
-              builtMir.functions()[0].blocks[0].terminator.sourceSpan().byteStart());
-    ZC_EXPECT(sourceMap[index].span.byteEnd() ==
-              builtMir.functions()[0].blocks[0].terminator.sourceSpan().byteEnd());
+    ZC_EXPECT(sourceMap[index].span == entry.terminator.sourceSpan());
   }
 
   auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
@@ -560,12 +551,12 @@ ZC_TEST("Ownership event overlay verifier rejects a tampered event source span")
     callerOwner = function.owner;
   }
   ZC_REQUIRE(callerOwner != zc::none);
-  zc::Maybe<identity::SourceSpan> replacement;
+  zc::Maybe<ir::CompactSpan> replacement;
   ZC_IF_SOME(owner, callerOwner) {
     for (const auto& function : candidate.functions) {
       if (function.owner == owner) continue;
       ZC_REQUIRE(function.sourceMap.size() != 0);
-      replacement = function.sourceMap[0].span.clone();
+      replacement = function.sourceMap[0].span;
     }
     ZC_REQUIRE(replacement != zc::none);
     for (auto& function : candidate.functions) {
@@ -573,8 +564,8 @@ ZC_TEST("Ownership event overlay verifier rejects a tampered event source span")
       ZC_REQUIRE(function.sourceMap.size() != 0);
       auto& source = function.sourceMap[0].span;
       ZC_IF_SOME(value, replacement) {
-        ZC_REQUIRE(source.byteStart() != value.byteStart() || source.byteEnd() != value.byteEnd());
-        source = value.clone();
+        ZC_REQUIRE(source != value);
+        source = value;
       }
     }
   }
@@ -3690,14 +3681,42 @@ ZC_TEST("Ownership event overlay rejects duplicate unsafe occurrence ordinals") 
     const auto& span = function.sourceMap[index].span;
     function.unsafeOccurrences.add(MirUnsafeOccurrence{
         UnsafeBoundaryKey{slot.key, 0}, checker::checked::UnsafeOperation::RawDereference,
-        checker::checked::UnsafeRequirement::RawPointerBoundary, zc::none, span.clone()});
+        checker::checked::UnsafeRequirement::RawPointerBoundary, zc::none, span});
     function.unsafeOccurrences.add(MirUnsafeOccurrence{
         UnsafeBoundaryKey{slot.key, 0}, checker::checked::UnsafeOperation::RawCast,
-        checker::checked::UnsafeRequirement::RawPointerBoundary, zc::none, span.clone()});
+        checker::checked::UnsafeRequirement::RawPointerBoundary, zc::none, span});
     added = true;
     break;
   }
   ZC_REQUIRE(added);
+
+  auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
+  ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
+  ZC_REQUIRE(verifiedResult.invariantFailures().facts().size() == 1);
+  ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidFact);
+}
+
+ZC_TEST("Ownership event overlay rejects an unsafe occurrence with an invalid source file ID") {
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { return unsafe { 0 }; }"_zc);
+  auto candidateResult = buildOverlay(fixture);
+  ZC_REQUIRE(candidateResult.isVerified());
+  auto candidate = zc::mv(candidateResult).takeVerified();
+  ZC_REQUIRE(candidate.functions.size() == 1);
+  auto& function = candidate.functions[0];
+  for (size_t index = 0; index < function.slots.size(); ++index) {
+    const auto& slot = function.slots[index];
+    if (slot.key.location.point.kind() != MirPointKind::BeforeTerminator ||
+        slot.stage != EventStage::Effect) {
+      continue;
+    }
+    auto span = function.sourceMap[index].span;
+    span.file = static_cast<ir::SourceFileId>(0);
+    function.unsafeOccurrences.add(MirUnsafeOccurrence{
+        UnsafeBoundaryKey{slot.key, 0}, checker::checked::UnsafeOperation::RawDereference,
+        checker::checked::UnsafeRequirement::RawPointerBoundary, zc::none, span});
+    break;
+  }
+  ZC_REQUIRE(function.unsafeOccurrences.size() == 1);
 
   auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
   ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
@@ -3966,7 +3985,7 @@ SyntheticIdentity syntheticIdentity(const OwnershipPipelineFixture& fixture) {
   ZC_REQUIRE(function.locals.size() >= 1);
   const auto& local = function.locals[0];
   return {function.owner, MirEventKey{MirLocation{function.owner, MirPoint::entry()}, 0},
-          local.sourceSpan.clone(), local.id, local.type};
+          fixture.builtMir().sourceFiles().expand(local.sourceSpan), local.id, local.type};
 }
 
 facts::MovePathKey syntheticPlace(const SyntheticIdentity& identity) {
@@ -4074,7 +4093,7 @@ ZC_TEST("Ownership source diagnostic projector emits notes in cause order") {
     ZC_REQUIRE(modules.size() >= 1);
     auto identity = syntheticIdentity(fixture);
     const auto& function = fixture.builtMir().functions()[0];
-    const auto functionSpan = function.sourceSpan.clone();
+    const auto functionSpan = fixture.builtMir().sourceFiles().expand(function.sourceSpan);
 
     zc::Vector<InitializationFailureCause> causes;
     causes.add(InitializationFailureCause{facts::InitializationLossKind::Moved, identity.event,
@@ -4105,7 +4124,7 @@ ZC_TEST("Ownership source failure ordering distinguishes a secondary cause span"
   OwnershipPipelineFixture fixture("let a = 0; let b = 1;"_zc);
   auto identity = syntheticIdentity(fixture);
   const auto& function = fixture.builtMir().functions()[0];
-  const auto functionSpan = function.sourceSpan.clone();
+  const auto functionSpan = fixture.builtMir().sourceFiles().expand(function.sourceSpan);
 
   zc::Vector<InitializationFailureCause> leftCauses;
   leftCauses.add(InitializationFailureCause{facts::InitializationLossKind::Moved, identity.event,

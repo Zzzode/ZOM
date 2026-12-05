@@ -40,7 +40,7 @@ struct MonoInstance final {
   /// \brief Length-framed canonical instance identity, also the final sort key.
   zc::Array<uint8_t> identityFrame;
   /// \brief Source span of the root call edge that first demanded this instance.
-  identity::SourceSpan callSiteSpan;
+  ir::CompactSpan callSiteSpan;
 };
 
 /// \brief Private fixpoint output awaiting structure validation.
@@ -76,6 +76,7 @@ public:
   ZC_NODISCARD identity::SemanticContextBrand semanticContext() const noexcept;
   ZC_NODISCARD identity::ModuleId module() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const MonoInstance> instances() const noexcept;
+  ZC_NODISCARD const ir::SourceFileTable& sourceFiles() const noexcept;
 
 private:
   struct Impl;
@@ -84,12 +85,12 @@ private:
 
   friend VerifiedMonoInstanceSet publishMonoInstanceSet(
       identity::SemanticContextBrand semanticContext, identity::ModuleId module,
-      zc::Vector<MonoInstance>&& instances) noexcept;
+      const ir::SourceFileTable& sourceFiles, zc::Vector<MonoInstance>&& instances);
 };
 
 /// \brief Internal publication entry point defined beside the artifact Impl.
-ZC_NODISCARD VerifiedMonoInstanceSet
-publishMonoInstanceSet(identity::SemanticContextBrand semanticContext, identity::ModuleId module,
-                       zc::Vector<MonoInstance>&& instances) noexcept;
+ZC_NODISCARD VerifiedMonoInstanceSet publishMonoInstanceSet(
+    identity::SemanticContextBrand semanticContext, identity::ModuleId module,
+    const ir::SourceFileTable& sourceFiles, zc::Vector<MonoInstance>&& instances);
 
 }  // namespace zomlang::compiler::mono

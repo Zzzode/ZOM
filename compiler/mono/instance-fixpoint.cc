@@ -5,11 +5,13 @@
 
 #include "compiler/mono/instance-fixpoint.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/ir/instance-identity.h"
 #include "compiler/mono/instance-cloner.h"
 #include "compiler/type/semantic-type-data.h"
 #include "compiler/type/type-substitution.h"
 #include "zc/core/debug.h"
+#include "zc/core/map.h"
 
 namespace zomlang::compiler::mono {
 namespace {
@@ -18,7 +20,7 @@ using checker::checked::CanonicalSubstitutionId;
 using checker::checked::SubstitutionData;
 using checker::checked::WitnessArgumentsId;
 using identity::DefId;
-using identity::SourceSpan;
+using ir::CompactSpan;
 using ir::InstanceId;
 using mir::MirFunction;
 using type::SemanticTypeLookup;
@@ -47,7 +49,7 @@ bool hasKey(zc::ArrayPtr<const identity::GenericParameterKey> keys,
 /// \brief Demand record queued for fixpoint expansion with its expansion chain.
 struct PendingDemand final {
   InstanceId instance;
-  SourceSpan span;
+  CompactSpan span;
   zc::Vector<InstanceId> chain;
 };
 
@@ -58,6 +60,7 @@ struct FixpointState final {
   uint64_t substitutionNodeBudget;
   uint64_t substitutedNodeCount = 0;
   zc::Vector<MonoRawInstance> collected;
+  zc::HashSet<InstanceId> seen;
 
   explicit FixpointState(const MonoEvidenceProvider& provider, SemanticTypeStore& semanticTypes,
                          uint64_t instanceBudget, uint64_t substitutionNodeBudget)
@@ -65,15 +68,6 @@ struct FixpointState final {
         semanticTypes(semanticTypes),
         instanceBudget(instanceBudget),
         substitutionNodeBudget(substitutionNodeBudget) {}
-
-  bool seen(const InstanceId& instance) const noexcept { return indexOf(instance) != zc::none; }
-
-  zc::Maybe<size_t> indexOf(const InstanceId& instance) const noexcept {
-    for (size_t index = 0; index < collected.size(); ++index) {
-      if (collected[index].identity == instance) { return index; }
-    }
-    return zc::none;
-  }
 
   /// \brief Finds the current expansion-chain member with the same definition.
   zc::Maybe<size_t> chainIndexOf(DefId definition,
@@ -116,7 +110,7 @@ void collectEdges(const MirFunction& function, zc::Vector<PendingDemand>& demand
     if (call.callee.kind() != mir::MirCallableIdentityKind::Instance) { continue; }
     zc::Vector<InstanceId> nextChain;
     for (const auto& item : chain) { nextChain.add(item); }
-    demands.add(PendingDemand{call.callee.instanceValue(), block.terminator.sourceSpan().clone(),
+    demands.add(PendingDemand{call.callee.instanceValue(), block.terminator.sourceSpan(),
                               zc::mv(nextChain)});
   }
 }
@@ -136,7 +130,7 @@ struct DemandOutcome final {
 DemandOutcome demand(PendingDemand&& demand, FixpointState& state,
                      zc::Vector<PendingDemand>& queue) {
   DemandOutcome outcome;
-  if (state.seen(demand.instance)) {
+  if (state.seen.contains(demand.instance)) {
     outcome.sharedExisting = true;
     return outcome;
   }
@@ -147,8 +141,7 @@ DemandOutcome demand(PendingDemand&& demand, FixpointState& state,
       errorChain.add(demand.chain[index]);
     }
     errorChain.add(demand.instance);
-    outcome.cycle =
-        MonoCycleError{demand.chain[chainPosition], zc::mv(errorChain), zc::mv(demand.span)};
+    outcome.cycle = MonoCycleError{demand.chain[chainPosition], zc::mv(errorChain), demand.span};
     return outcome;
   }
   if (state.collected.size() + 1 > state.instanceBudget) {
@@ -161,7 +154,7 @@ DemandOutcome demand(PendingDemand&& demand, FixpointState& state,
                                      state.substitutedNodeCount,
                                      state.instanceBudget,
                                      state.substitutionNodeBudget,
-                                     zc::mv(demand.span)};
+                                     demand.span};
     return outcome;
   }
   auto templateFunction = state.provider.templateFor(demand.instance.definition());
@@ -169,7 +162,7 @@ DemandOutcome demand(PendingDemand&& demand, FixpointState& state,
   auto data = state.provider.substitution(demand.instance.substitution());
   auto frame = state.frameFor(demand.instance);
   if (templateFunction == zc::none || keys == zc::none || data == zc::none || frame == zc::none) {
-    outcome.unresolved = MonoUnresolvedEdgeError{demand.instance, zc::mv(demand.span)};
+    outcome.unresolved = MonoUnresolvedEdgeError{demand.instance, demand.span};
     return outcome;
   }
   auto body = cloneTemplateFunction(ZC_ASSERT_NONNULL(templateFunction));
@@ -178,7 +171,7 @@ DemandOutcome demand(PendingDemand&& demand, FixpointState& state,
   auto substitutionFailure =
       substituteFunctionTypes(body, mapping.asPtr(), state.semanticTypes, bodyNodes);
   if (substitutionFailure != zc::none) {
-    outcome.unresolved = MonoUnresolvedEdgeError{demand.instance, zc::mv(demand.span)};
+    outcome.unresolved = MonoUnresolvedEdgeError{demand.instance, demand.span};
     return outcome;
   }
   state.substitutedNodeCount += bodyNodes;
@@ -192,12 +185,12 @@ DemandOutcome demand(PendingDemand&& demand, FixpointState& state,
                                      state.substitutedNodeCount,
                                      state.instanceBudget,
                                      state.substitutionNodeBudget,
-                                     zc::mv(demand.span)};
+                                     demand.span};
     return outcome;
   }
+  state.seen.insert(demand.instance);
   state.collected.add(MonoRawInstance{demand.instance, zc::mv(body),
-                                      zc::mv(ZC_ASSERT_NONNULL(frame)), zc::mv(demand.span),
-                                      bodyNodes});
+                                      zc::mv(ZC_ASSERT_NONNULL(frame)), demand.span, bodyNodes});
   zc::Vector<InstanceId> nextChain;
   for (const auto& item : demand.chain) { nextChain.add(item); }
   nextChain.add(demand.instance);
@@ -228,18 +221,9 @@ MonoFixpointResult collectInstances(zc::ArrayPtr<const MirFunction* const> roots
 }
 
 void sortInstancesByIdentity(zc::Vector<MonoRawInstance>& instances) noexcept {
-  // Insertion sort: fixpoint collection already runs in deterministic order and
-  // instance counts are bounded by the fixed budget.
-  for (size_t index = 1; index < instances.size(); ++index) {
-    auto current = zc::mv(instances[index]);
-    size_t insertion = index;
-    while (insertion != 0 && lessBytes(current.identityFrame.asPtr(),
-                                       instances[insertion - 1].identityFrame.asPtr())) {
-      instances[insertion] = zc::mv(instances[insertion - 1]);
-      --insertion;
-    }
-    instances[insertion] = zc::mv(current);
-  }
+  basic::stableSort(instances.asPtr(), [&](const auto& left, const auto& right) {
+    return lessBytes(left.identityFrame.asPtr(), right.identityFrame.asPtr());
+  });
 }
 
 bool instancesAreFrameSorted(zc::ArrayPtr<const MonoRawInstance> instances) noexcept {

@@ -7,24 +7,16 @@
 
 #include "compiler/checker/body/marker-proof.h"
 #include "compiler/hir/hir-internal.h"
-#include "compiler/mir/build/hir-node-resolver.h"
 #include "compiler/mir/build/mir-builder.h"
+#include "zc/core/map.h"
 
 namespace zomlang::compiler::mir {
 
 using hir::HirNodeId;
+using hir::HirNodeKind;
 using hir::VerifiedHirModule;
 
 namespace {
-
-/// Finds the HIR record for a node by kind, returning a const pointer.
-template <typename Record>
-const Record* findRecord(zc::ArrayPtr<const Record> records, HirNodeId node) {
-  for (const auto& record : records) {
-    if (record.node == node) return &record;
-  }
-  return nullptr;
-}
 
 /// Resolves a place use to a copy or move operand from the Copy marker proof.
 /// Duplicated from mir-builder.cc (anonymous namespace) for the recursive builder.
@@ -173,9 +165,10 @@ zc::Maybe<MirFunction> buildRecursiveFunction(const VerifiedHirModule& hirModule
   // More families are added incrementally, each gated on corpus parity.
   //
   // Find the body block.
-  const hir::HirBlockStatement* block = findRecord(hirModule.blocks(), declaration.body);
-  if (block == nullptr) return zc::none;
-  if (block->statements.size() == 0) return zc::none;
+  const auto blockRecord = hirModule.blocks(declaration.body);
+  if (blockRecord == zc::none) return zc::none;
+  const auto& block = ZC_ASSERT_NONNULL(blockRecord);
+  if (block.statements.size() == 0) return zc::none;
   // This builder walks statements structurally and does not model unsafe
   // operations such as a raw-pointer dereference: `return unsafe { *ptr };`
   // belongs to a shape strategy that emits the dereference projection. A
@@ -186,29 +179,23 @@ zc::Maybe<MirFunction> buildRecursiveFunction(const VerifiedHirModule& hirModule
   // failing closed because the structural walk rejects the unmodeled
   // expression before this point.
   detail::MirFnCtx ctx;
-  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan.clone());
+  const MirSourceScopeId scope = ctx.pushRootScope(declaration.sourceSpan);
 
   // Declare receiver first (if method), then parameter locals. This matches
   // the shape strategy table's allocation order for byte-parity.
   const bool isMethod = declaration.receiver != zc::none;
   ZC_IF_SOME(receiver, declaration.receiver) {
-    ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope, receiver.sourceSpan.clone());
+    ctx.declareLocal(MirLocalKind::Parameter, receiver.type, scope, receiver.sourceSpan);
   }
   for (const auto& param : declaration.parameters) {
-    ctx.declareLocal(MirLocalKind::Parameter, param.type, scope, param.sourceSpan.clone());
+    ctx.declareLocal(MirLocalKind::Parameter, param.type, scope, param.sourceSpan);
   }
 
   const MirBlockId entry = ctx.beginBlock(scope);
   (void)entry;
 
-  // Track declared user locals by HIR local id (for local reference resolution).
-  // The map is built as we walk LocalBinding statements. Linear scan is
-  // acceptable: functions have few locals.
-  struct UserLocalEntry {
-    hir::HirLocalId hirId;
-    MirLocalId mirId;
-  };
-  zc::Vector<UserLocalEntry> userLocals;
+  // Index user locals as their declarations are lowered.
+  zc::HashMap<uint32_t, MirLocalId> userLocals;
   // Set when a LocalBinding's initializer is a task node. The terminator
   // initializes the handle/answer local on its normal edge, so no assign is
   // emitted for the binding; the pending task is consumed by the trailing
@@ -229,41 +216,40 @@ zc::Maybe<MirFunction> buildRecursiveFunction(const VerifiedHirModule& hirModule
   // byte-tested path.
   bool sawLeadingWrite = false;
   const auto findUserLocal = [&](hir::HirLocalId id) -> zc::Maybe<MirLocalId> {
-    for (const auto& entry : userLocals) {
-      if (entry.hirId == id) return entry.mirId;
-    }
+    ZC_IF_SOME(local, userLocals.find(id.ordinal())) { return local; }
     return zc::none;
   };
 
   // Walk statements in source order. The last statement must be a Return.
-  for (size_t i = 0; i < block->statements.size(); ++i) {
-    const HirNodeId stmtNode = block->statements[i];
-    zc::Maybe<HirNodeKind> stmtKind = lookupHirNodeKind(hirModule, stmtNode);
+  for (size_t i = 0; i < block.statements.size(); ++i) {
+    const HirNodeId stmtNode = block.statements[i];
+    zc::Maybe<HirNodeKind> stmtKind = hirModule.lookupHirNodeKind(stmtNode);
     if (stmtKind == zc::none) { return zc::none; }
 
     if (ZC_ASSERT_NONNULL(stmtKind) == HirNodeKind::LocalBinding) {
       // Local binding: declare a UserLocal and emit StorageLive. When the
       // binding has an initializer, lower it into the local; an
       // initializer-less binding waits for its later Initialize write.
-      const auto* binding = findRecord(hirModule.locals(), stmtNode);
-      if (binding == nullptr) return zc::none;
+      const auto bindingRecord = hirModule.locals(stmtNode);
+      if (bindingRecord == zc::none) return zc::none;
+      const auto& binding = ZC_ASSERT_NONNULL(bindingRecord);
 
-      const MirLocalId userLocal = ctx.declareLocal(MirLocalKind::UserLocal, binding->type, scope,
-                                                    binding->sourceSpan.clone());
-      userLocals.add(UserLocalEntry{binding->local, userLocal});
+      const MirLocalId userLocal =
+          ctx.declareLocal(MirLocalKind::UserLocal, binding.type, scope, binding.sourceSpan);
+      userLocals.insert(binding.local.ordinal(), userLocal);
 
-      ctx.appendStatement(MirStatement::storageLive(userLocal, binding->sourceSpan.clone()));
+      ctx.appendStatement(MirStatement::storageLive(userLocal, binding.sourceSpan));
 
-      if (binding->initializer == zc::none) {
+      if (binding.initializer == zc::none) {
         // The array-fold strategy handles bindings whose source initializer
         // was entirely folded away before HIR.
-        if (binding->initializerSpan != zc::none) return zc::none;
+        if (binding.initializerSpan != zc::none) return zc::none;
         continue;
       }
 
       // Lower the initializer expression.
-      const HirNodeId initNode = ZC_ASSERT_NONNULL(binding->initializer);
-      zc::Maybe<HirNodeKind> initKind = lookupHirNodeKind(hirModule, initNode);
+      const HirNodeId initNode = ZC_ASSERT_NONNULL(binding.initializer);
+      zc::Maybe<HirNodeKind> initKind = hirModule.lookupHirNodeKind(initNode);
       if (initKind == zc::none) return zc::none;
 
       // Task initializers are not assignments: the task terminator writes the
@@ -271,51 +257,51 @@ zc::Maybe<MirFunction> buildRecursiveFunction(const VerifiedHirModule& hirModule
       // trailing Return, which splits the block and emits the terminators in
       // source order, and emit only StorageLive here.
       if (ZC_ASSERT_NONNULL(initKind) == HirNodeKind::TaskSpawn) {
-        if (findRecord(hirModule.taskSpawns(), initNode) == nullptr) return zc::none;
-        pendingTasks.add(PendingTask{PendingTask::Kind::Spawn, initNode, userLocal, binding->type});
+        if (hirModule.taskSpawns(initNode) == zc::none) return zc::none;
+        pendingTasks.add(PendingTask{PendingTask::Kind::Spawn, initNode, userLocal, binding.type});
         continue;
       }
       if (ZC_ASSERT_NONNULL(initKind) == HirNodeKind::TaskJoin) {
-        if (findRecord(hirModule.taskJoins(), initNode) == nullptr) return zc::none;
-        pendingTasks.add(PendingTask{PendingTask::Kind::Join, initNode, userLocal, binding->type});
+        if (hirModule.taskJoins(initNode) == zc::none) return zc::none;
+        pendingTasks.add(PendingTask{PendingTask::Kind::Join, initNode, userLocal, binding.type});
         continue;
       }
 
       zc::Maybe<MirOperand> initOperand;
-      identity::SourceSpan initSpan = binding->sourceSpan.clone();
+      ir::CompactSpan initSpan = binding.sourceSpan;
       if (ZC_ASSERT_NONNULL(initKind) == HirNodeKind::ScalarLiteral) {
-        const auto* literal = findRecord(hirModule.expressions(), initNode);
-        if (literal == nullptr) return zc::none;
-        initOperand = lowerScalarLiteral(*literal, binding->type);
+        const auto literal = hirModule.expressions(initNode);
+        if (literal == zc::none) return zc::none;
+        initOperand = lowerScalarLiteral(ZC_ASSERT_NONNULL(literal), binding.type);
         if (initOperand == zc::none) return zc::none;
-        initSpan = literal->sourceSpan.clone();
+        initSpan = ZC_ASSERT_NONNULL(literal).sourceSpan;
       } else if (ZC_ASSERT_NONNULL(initKind) == HirNodeKind::ParameterReference) {
         // A binding that copies a parameter (`let t = i;`).
         if (copyMarker == zc::none) return zc::none;
-        const auto* paramRef = findRecord(hirModule.parameterReferences(), initNode);
-        if (paramRef == nullptr) return zc::none;
-        initOperand = lowerParameterReference(*paramRef, declaration, isMethod, binding->type,
-                                              proofs, ZC_ASSERT_NONNULL(copyMarker));
+        const auto paramRef = hirModule.parameterReferences(initNode);
+        if (paramRef == zc::none) return zc::none;
+        initOperand = lowerParameterReference(ZC_ASSERT_NONNULL(paramRef), declaration, isMethod,
+                                              binding.type, proofs, ZC_ASSERT_NONNULL(copyMarker));
         if (initOperand == zc::none) return zc::none;
-        initSpan = paramRef->sourceSpan.clone();
+        initSpan = ZC_ASSERT_NONNULL(paramRef).sourceSpan;
       } else if (ZC_ASSERT_NONNULL(initKind) == HirNodeKind::LocalReference) {
         // A binding that copies an earlier user local (`let t = u;`).
         if (copyMarker == zc::none) return zc::none;
-        const auto* localRef = findRecord(hirModule.localReferences(), initNode);
-        if (localRef == nullptr) return zc::none;
-        auto source = findUserLocal(localRef->local);
+        const auto localRef = hirModule.localReferences(initNode);
+        if (localRef == zc::none) return zc::none;
+        auto source = findUserLocal(ZC_ASSERT_NONNULL(localRef).local);
         if (source == zc::none) return zc::none;
-        initOperand = lowerLocalReference(*localRef, ZC_ASSERT_NONNULL(source), binding->type,
-                                          proofs, ZC_ASSERT_NONNULL(copyMarker));
+        initOperand = lowerLocalReference(ZC_ASSERT_NONNULL(localRef), ZC_ASSERT_NONNULL(source),
+                                          binding.type, proofs, ZC_ASSERT_NONNULL(copyMarker));
         if (initOperand == zc::none) return zc::none;
-        initSpan = localRef->sourceSpan.clone();
+        initSpan = ZC_ASSERT_NONNULL(localRef).sourceSpan;
       } else {
         return zc::none;
       }
 
       zc::Vector<MirProjection> destProjections;
       ctx.appendStatement(MirStatement::assign(
-          MirPlace(userLocal, binding->type, zc::mv(destProjections), binding->type),
+          MirPlace(userLocal, binding.type, zc::mv(destProjections), binding.type),
           MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(initOperand))), MirInitializationKind::Initialize,
           zc::mv(initSpan)));
     } else if (ZC_ASSERT_NONNULL(stmtKind) == HirNodeKind::LocalWrite) {
@@ -323,48 +309,49 @@ zc::Maybe<MirFunction> buildRecursiveFunction(const VerifiedHirModule& hirModule
       // HIR verifier already bounded the shape (no field projection, scalar
       // value, target is a declared local); the Initialize/Overwrite kind is
       // transferred verbatim.
-      const auto* write = findRecord(hirModule.localWrites(), stmtNode);
-      if (write == nullptr) return zc::none;
-      if (write->field != zc::none) return zc::none;
+      const auto writeRecord = hirModule.localWrites(stmtNode);
+      if (writeRecord == zc::none) return zc::none;
+      const auto& write = ZC_ASSERT_NONNULL(writeRecord);
+      if (write.field != zc::none) return zc::none;
       sawLeadingWrite = true;
-      auto target = findUserLocal(write->local);
+      auto target = findUserLocal(write.local);
       if (target == zc::none) return zc::none;
 
-      zc::Maybe<HirNodeKind> valueKind = lookupHirNodeKind(hirModule, write->value);
+      zc::Maybe<HirNodeKind> valueKind = hirModule.lookupHirNodeKind(write.value);
       if (valueKind == zc::none) return zc::none;
 
       zc::Maybe<MirOperand> writeOperand;
       if (ZC_ASSERT_NONNULL(valueKind) == HirNodeKind::ScalarLiteral) {
-        const auto* literal = findRecord(hirModule.expressions(), write->value);
-        if (literal == nullptr) return zc::none;
-        writeOperand = lowerScalarLiteral(*literal, write->type);
+        const auto literal = hirModule.expressions(write.value);
+        if (literal == zc::none) return zc::none;
+        writeOperand = lowerScalarLiteral(ZC_ASSERT_NONNULL(literal), write.type);
       } else if (ZC_ASSERT_NONNULL(valueKind) == HirNodeKind::ParameterReference) {
         if (copyMarker == zc::none) return zc::none;
-        const auto* paramRef = findRecord(hirModule.parameterReferences(), write->value);
-        if (paramRef == nullptr) return zc::none;
-        writeOperand = lowerParameterReference(*paramRef, declaration, isMethod, write->type,
-                                               proofs, ZC_ASSERT_NONNULL(copyMarker));
+        const auto paramRef = hirModule.parameterReferences(write.value);
+        if (paramRef == zc::none) return zc::none;
+        writeOperand = lowerParameterReference(ZC_ASSERT_NONNULL(paramRef), declaration, isMethod,
+                                               write.type, proofs, ZC_ASSERT_NONNULL(copyMarker));
       } else if (ZC_ASSERT_NONNULL(valueKind) == HirNodeKind::LocalReference) {
         if (copyMarker == zc::none) return zc::none;
-        const auto* localRef = findRecord(hirModule.localReferences(), write->value);
-        if (localRef == nullptr) return zc::none;
-        auto source = findUserLocal(localRef->local);
+        const auto localRef = hirModule.localReferences(write.value);
+        if (localRef == zc::none) return zc::none;
+        auto source = findUserLocal(ZC_ASSERT_NONNULL(localRef).local);
         if (source == zc::none) return zc::none;
-        writeOperand = lowerLocalReference(*localRef, ZC_ASSERT_NONNULL(source), write->type,
-                                           proofs, ZC_ASSERT_NONNULL(copyMarker));
+        writeOperand = lowerLocalReference(ZC_ASSERT_NONNULL(localRef), ZC_ASSERT_NONNULL(source),
+                                           write.type, proofs, ZC_ASSERT_NONNULL(copyMarker));
       } else {
         return zc::none;
       }
       if (writeOperand == zc::none) return zc::none;
 
-      const MirInitializationKind initialization = write->kind == hir::HirLocalWriteKind::Initialize
+      const MirInitializationKind initialization = write.kind == hir::HirLocalWriteKind::Initialize
                                                        ? MirInitializationKind::Initialize
                                                        : MirInitializationKind::Overwrite;
       zc::Vector<MirProjection> writeProjections;
       ctx.appendStatement(MirStatement::assign(
-          MirPlace(ZC_ASSERT_NONNULL(target), write->type, zc::mv(writeProjections), write->type),
+          MirPlace(ZC_ASSERT_NONNULL(target), write.type, zc::mv(writeProjections), write.type),
           MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(writeOperand))), initialization,
-          write->sourceSpan.clone()));
+          write.sourceSpan));
     } else if (ZC_ASSERT_NONNULL(stmtKind) == HirNodeKind::ConditionalLocalWrite) {
       // Definite-assignment diamond: `if (c) { v = a; } else { v = b; }`. The
       // StorageLive for the target was already emitted by the preceding
@@ -372,60 +359,65 @@ zc::Maybe<MirFunction> buildRecursiveFunction(const VerifiedHirModule& hirModule
       // a discriminant, terminate the entry with a SwitchInt, lower each arm to
       // a per-path Initialize of the same user local followed by a Goto, then
       // open the join block so the trailing Return statement terminates it.
-      const auto* diamond = findRecord(hirModule.conditionalLocalWrites(), stmtNode);
-      if (diamond == nullptr) return zc::none;
-      const bool thenPresent = diamond->thenWrite != HirNodeId{};
-      const bool elsePresent = diamond->elseWrite != HirNodeId{};
+      const auto diamondRecord = hirModule.conditionalLocalWrites(stmtNode);
+      if (diamondRecord == zc::none) return zc::none;
+      const auto& diamond = ZC_ASSERT_NONNULL(diamondRecord);
+      const bool thenPresent = diamond.thenWrite != HirNodeId{};
+      const bool elsePresent = diamond.elseWrite != HirNodeId{};
       if (!thenPresent && !elsePresent) return zc::none;
-      const auto* thenWriteRecord =
-          thenPresent ? findRecord(hirModule.localWrites(), diamond->thenWrite) : nullptr;
-      const auto* elseWriteRecord =
-          elsePresent ? findRecord(hirModule.localWrites(), diamond->elseWrite) : nullptr;
-      if ((thenPresent && thenWriteRecord == nullptr) ||
-          (elsePresent && elseWriteRecord == nullptr)) {
+      const auto thenWriteRecord =
+          thenPresent ? hirModule.localWrites(diamond.thenWrite) : zc::none;
+      const auto elseWriteRecord =
+          elsePresent ? hirModule.localWrites(diamond.elseWrite) : zc::none;
+      if ((thenPresent && thenWriteRecord == zc::none) ||
+          (elsePresent && elseWriteRecord == zc::none)) {
         return zc::none;
       }
       // Both arms write the same local with the same kind: per-path Initialize
       // when the binding is late-initialized, per-path Overwrite when it already
       // holds a value.
-      if ((thenPresent && thenWriteRecord->field != zc::none) ||
-          (elsePresent && elseWriteRecord->field != zc::none)) {
+      if ((thenPresent && ZC_ASSERT_NONNULL(thenWriteRecord).field != zc::none) ||
+          (elsePresent && ZC_ASSERT_NONNULL(elseWriteRecord).field != zc::none)) {
         return zc::none;
       }
       zc::Maybe<hir::HirLocalWriteKind> writeKind;
-      if (thenPresent) writeKind = thenWriteRecord->kind;
+      if (thenPresent) writeKind = ZC_ASSERT_NONNULL(thenWriteRecord).kind;
       if (elsePresent) {
-        if (writeKind != zc::none && ZC_ASSERT_NONNULL(writeKind) != elseWriteRecord->kind) {
+        if (writeKind != zc::none &&
+            ZC_ASSERT_NONNULL(writeKind) != ZC_ASSERT_NONNULL(elseWriteRecord).kind) {
           return zc::none;
         }
-        writeKind = elseWriteRecord->kind;
+        writeKind = ZC_ASSERT_NONNULL(elseWriteRecord).kind;
       }
       if (writeKind == zc::none) return zc::none;
       // Both present arms target the same user local.
-      if (thenPresent && elsePresent && thenWriteRecord->local != elseWriteRecord->local) {
+      if (thenPresent && elsePresent &&
+          ZC_ASSERT_NONNULL(thenWriteRecord).local != ZC_ASSERT_NONNULL(elseWriteRecord).local) {
         return zc::none;
       }
-      const auto targetHirLocal = thenPresent ? thenWriteRecord->local : elseWriteRecord->local;
-      const auto armType = thenPresent ? thenWriteRecord->type : elseWriteRecord->type;
+      const auto targetHirLocal = thenPresent ? ZC_ASSERT_NONNULL(thenWriteRecord).local
+                                              : ZC_ASSERT_NONNULL(elseWriteRecord).local;
+      const auto armType = thenPresent ? ZC_ASSERT_NONNULL(thenWriteRecord).type
+                                       : ZC_ASSERT_NONNULL(elseWriteRecord).type;
       auto target = findUserLocal(targetHirLocal);
       if (target == zc::none) return zc::none;
 
       // Lower one scalar arm value (literal or parameter copy) to a use rvalue.
       auto armRvalue = [&](HirNodeId valueNode,
                            identity::SemanticTypeId valueType) -> zc::Maybe<MirRvalue> {
-        auto valueKind = lookupHirNodeKind(hirModule, valueNode);
+        auto valueKind = hirModule.lookupHirNodeKind(valueNode);
         if (valueKind == zc::none) return zc::none;
         zc::Maybe<MirOperand> operand;
         if (ZC_ASSERT_NONNULL(valueKind) == HirNodeKind::ScalarLiteral) {
-          const auto* literal = findRecord(hirModule.expressions(), valueNode);
-          if (literal == nullptr) return zc::none;
-          operand = lowerScalarLiteral(*literal, valueType);
+          const auto literal = hirModule.expressions(valueNode);
+          if (literal == zc::none) return zc::none;
+          operand = lowerScalarLiteral(ZC_ASSERT_NONNULL(literal), valueType);
         } else if (ZC_ASSERT_NONNULL(valueKind) == HirNodeKind::ParameterReference) {
           if (copyMarker == zc::none) return zc::none;
-          const auto* paramRef = findRecord(hirModule.parameterReferences(), valueNode);
-          if (paramRef == nullptr) return zc::none;
-          operand = lowerParameterReference(*paramRef, declaration, isMethod, valueType, proofs,
-                                            ZC_ASSERT_NONNULL(copyMarker));
+          const auto paramRef = hirModule.parameterReferences(valueNode);
+          if (paramRef == zc::none) return zc::none;
+          operand = lowerParameterReference(ZC_ASSERT_NONNULL(paramRef), declaration, isMethod,
+                                            valueType, proofs, ZC_ASSERT_NONNULL(copyMarker));
         } else {
           return zc::none;
         }
@@ -434,82 +426,85 @@ zc::Maybe<MirFunction> buildRecursiveFunction(const VerifiedHirModule& hirModule
       };
       zc::Maybe<MirRvalue> thenRvalue;
       zc::Maybe<MirRvalue> elseRvalue;
-      if (thenPresent) thenRvalue = armRvalue(thenWriteRecord->value, thenWriteRecord->type);
-      if (elsePresent) elseRvalue = armRvalue(elseWriteRecord->value, elseWriteRecord->type);
+      if (thenPresent)
+        thenRvalue = armRvalue(ZC_ASSERT_NONNULL(thenWriteRecord).value,
+                               ZC_ASSERT_NONNULL(thenWriteRecord).type);
+      if (elsePresent)
+        elseRvalue = armRvalue(ZC_ASSERT_NONNULL(elseWriteRecord).value,
+                               ZC_ASSERT_NONNULL(elseWriteRecord).type);
       if ((thenPresent && thenRvalue == zc::none) || (elsePresent && elseRvalue == zc::none)) {
         return zc::none;
       }
 
       // Build the bool discriminant operand in the open entry block.
-      zc::Maybe<HirNodeKind> conditionKind = lookupHirNodeKind(hirModule, diamond->condition);
+      zc::Maybe<HirNodeKind> conditionKind = hirModule.lookupHirNodeKind(diamond.condition);
       if (conditionKind == zc::none) return zc::none;
       zc::Maybe<MirOperand> discriminant;
       if (ZC_ASSERT_NONNULL(conditionKind) == HirNodeKind::ParameterReference) {
         if (copyMarker == zc::none) return zc::none;
-        const auto* paramRef = findRecord(hirModule.parameterReferences(), diamond->condition);
-        if (paramRef == nullptr) return zc::none;
+        const auto paramRef = hirModule.parameterReferences(diamond.condition);
+        if (paramRef == zc::none) return zc::none;
         // The condition reads a pooled bare bool parameter directly as the
         // SwitchInt discriminant; the trailing unsafe block wraps the return,
         // never this condition, so the pooled reference carries the read type
         // itself and the use site accepts the reference's own type.
-        discriminant = lowerParameterReference(*paramRef, declaration, isMethod, paramRef->type,
-                                               proofs, ZC_ASSERT_NONNULL(copyMarker));
+        discriminant = lowerParameterReference(ZC_ASSERT_NONNULL(paramRef), declaration, isMethod,
+                                               ZC_ASSERT_NONNULL(paramRef).type, proofs,
+                                               ZC_ASSERT_NONNULL(copyMarker));
       } else if (ZC_ASSERT_NONNULL(conditionKind) == HirNodeKind::PrimitiveBinary) {
-        const auto* comparison =
-            findRecord(hirModule.primitiveBinaryOperations(), diamond->condition);
-        if (comparison == nullptr) return zc::none;
-        auto operation = comparisonOperatorFor(comparison->operation);
+        const auto comparisonRecord = hirModule.primitiveBinaryOperations(diamond.condition);
+        if (comparisonRecord == zc::none) return zc::none;
+        const auto& comparison = ZC_ASSERT_NONNULL(comparisonRecord);
+        auto operation = comparisonOperatorFor(comparison.operation);
         if (operation == zc::none) return zc::none;
         auto leftOperand = [&] {
-          const auto* leftLiteral = findRecord(hirModule.expressions(), comparison->left);
-          if (leftLiteral != nullptr)
-            return lowerScalarLiteral(*leftLiteral, comparison->operandType);
-          const auto* leftParam = findRecord(hirModule.parameterReferences(), comparison->left);
-          if (leftParam != nullptr && copyMarker != zc::none)
-            return lowerParameterReference(*leftParam, declaration, isMethod,
-                                           comparison->operandType, proofs,
+          const auto leftLiteral = hirModule.expressions(comparison.left);
+          if (leftLiteral != zc::none)
+            return lowerScalarLiteral(ZC_ASSERT_NONNULL(leftLiteral), comparison.operandType);
+          const auto leftParam = hirModule.parameterReferences(comparison.left);
+          if (leftParam != zc::none && copyMarker != zc::none)
+            return lowerParameterReference(ZC_ASSERT_NONNULL(leftParam), declaration, isMethod,
+                                           comparison.operandType, proofs,
                                            ZC_ASSERT_NONNULL(copyMarker));
           // A condition leaf may read the diamond's own target local
           // (`if (s < 20)`), which the arm writes.
-          const auto* leftLocal = findRecord(hirModule.localReferences(), comparison->left);
-          if (leftLocal == nullptr || copyMarker == zc::none)
+          const auto leftLocal = hirModule.localReferences(comparison.left);
+          if (leftLocal == zc::none || copyMarker == zc::none)
             return zc::Maybe<MirOperand>{zc::none};
-          return lowerLocalReference(*leftLocal, ZC_ASSERT_NONNULL(target), comparison->operandType,
-                                     proofs, ZC_ASSERT_NONNULL(copyMarker));
+          return lowerLocalReference(ZC_ASSERT_NONNULL(leftLocal), ZC_ASSERT_NONNULL(target),
+                                     comparison.operandType, proofs, ZC_ASSERT_NONNULL(copyMarker));
         }();
         auto rightOperand = [&] {
-          const auto* rightLiteral = findRecord(hirModule.expressions(), comparison->right);
-          if (rightLiteral != nullptr)
-            return lowerScalarLiteral(*rightLiteral, comparison->operandType);
-          const auto* rightParam = findRecord(hirModule.parameterReferences(), comparison->right);
-          if (rightParam != nullptr && copyMarker != zc::none)
-            return lowerParameterReference(*rightParam, declaration, isMethod,
-                                           comparison->operandType, proofs,
+          const auto rightLiteral = hirModule.expressions(comparison.right);
+          if (rightLiteral != zc::none)
+            return lowerScalarLiteral(ZC_ASSERT_NONNULL(rightLiteral), comparison.operandType);
+          const auto rightParam = hirModule.parameterReferences(comparison.right);
+          if (rightParam != zc::none && copyMarker != zc::none)
+            return lowerParameterReference(ZC_ASSERT_NONNULL(rightParam), declaration, isMethod,
+                                           comparison.operandType, proofs,
                                            ZC_ASSERT_NONNULL(copyMarker));
-          const auto* rightLocal = findRecord(hirModule.localReferences(), comparison->right);
-          if (rightLocal == nullptr || copyMarker == zc::none)
+          const auto rightLocal = hirModule.localReferences(comparison.right);
+          if (rightLocal == zc::none || copyMarker == zc::none)
             return zc::Maybe<MirOperand>{zc::none};
-          return lowerLocalReference(*rightLocal, ZC_ASSERT_NONNULL(target),
-                                     comparison->operandType, proofs,
-                                     ZC_ASSERT_NONNULL(copyMarker));
+          return lowerLocalReference(ZC_ASSERT_NONNULL(rightLocal), ZC_ASSERT_NONNULL(target),
+                                     comparison.operandType, proofs, ZC_ASSERT_NONNULL(copyMarker));
         }();
         if (leftOperand == zc::none || rightOperand == zc::none) return zc::none;
-        const MirLocalId conditionTemp = ctx.declareLocal(MirLocalKind::Temporary, comparison->type,
-                                                          scope, comparison->sourceSpan.clone());
-        ctx.appendStatement(
-            MirStatement::storageLive(conditionTemp, comparison->sourceSpan.clone()));
+        const MirLocalId conditionTemp = ctx.declareLocal(MirLocalKind::Temporary, comparison.type,
+                                                          scope, comparison.sourceSpan);
+        ctx.appendStatement(MirStatement::storageLive(conditionTemp, comparison.sourceSpan));
         zc::Vector<MirProjection> tempProjections;
         ctx.appendStatement(MirStatement::assign(
-            MirPlace(conditionTemp, comparison->type, zc::mv(tempProjections), comparison->type),
+            MirPlace(conditionTemp, comparison.type, zc::mv(tempProjections), comparison.type),
             MirRvalue::comparison(ZC_ASSERT_NONNULL(operation),
                                   zc::mv(ZC_ASSERT_NONNULL(leftOperand)),
-                                  zc::mv(ZC_ASSERT_NONNULL(rightOperand)), comparison->type),
-            MirInitializationKind::Initialize, comparison->sourceSpan.clone()));
+                                  zc::mv(ZC_ASSERT_NONNULL(rightOperand)), comparison.type),
+            MirInitializationKind::Initialize, comparison.sourceSpan));
         if (copyMarker == zc::none) return zc::none;
         zc::Vector<MirProjection> discriminantProjections;
         discriminant = placeUse(proofs, ZC_ASSERT_NONNULL(copyMarker),
-                                MirPlace(conditionTemp, comparison->type,
-                                         zc::mv(discriminantProjections), comparison->type));
+                                MirPlace(conditionTemp, comparison.type,
+                                         zc::mv(discriminantProjections), comparison.type));
       } else {
         return zc::none;
       }
@@ -525,38 +520,40 @@ zc::Maybe<MirFunction> buildRecursiveFunction(const VerifiedHirModule& hirModule
           MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(false), elseBlock});
       ctx.terminateBlock(MirTerminator::switchInt(zc::mv(ZC_ASSERT_NONNULL(discriminant)),
                                                   zc::mv(switchArms), elseBlock,
-                                                  diamond->sourceSpan.clone()));
+                                                  diamond.sourceSpan));
 
-      const auto emitArmBlock = [&](bool present, const hir::HirLocalWriteStatement* writeRecord,
-                                    zc::Maybe<MirRvalue> rvalue) {
-        (void)ctx.beginBlock(scope);
-        if (present) {
-          zc::Vector<MirProjection> projections;
-          ctx.appendStatement(MirStatement::assign(
-              MirPlace(ZC_ASSERT_NONNULL(target), armType, zc::mv(projections), armType),
-              zc::mv(ZC_ASSERT_NONNULL(rvalue)),
-              ZC_ASSERT_NONNULL(writeKind) == hir::HirLocalWriteKind::Overwrite
-                  ? MirInitializationKind::Overwrite
-                  : MirInitializationKind::Initialize,
-              writeRecord->sourceSpan.clone()));
-          ctx.terminateBlock(MirTerminator::gotoTarget(joinBlock, writeRecord->sourceSpan.clone()));
-        } else {
-          // Missing arm: the target stays uninitialized on this path. The
-          // block only joins; the ownership rail reports ZOM4093 at the read.
-          ctx.terminateBlock(MirTerminator::gotoTarget(joinBlock, diamond->sourceSpan.clone()));
-        }
-      };
-      emitArmBlock(thenPresent, thenWriteRecord, zc::mv(thenRvalue));
-      emitArmBlock(elsePresent, elseWriteRecord, zc::mv(elseRvalue));
+      const auto emitArmBlock =
+          [&](const zc::Maybe<const hir::HirLocalWriteStatement&>& writeRecord,
+              zc::Maybe<MirRvalue> rvalue) {
+            (void)ctx.beginBlock(scope);
+            ZC_IF_SOME(write, writeRecord) {
+              zc::Vector<MirProjection> projections;
+              ctx.appendStatement(MirStatement::assign(
+                  MirPlace(ZC_ASSERT_NONNULL(target), armType, zc::mv(projections), armType),
+                  zc::mv(ZC_ASSERT_NONNULL(rvalue)),
+                  ZC_ASSERT_NONNULL(writeKind) == hir::HirLocalWriteKind::Overwrite
+                      ? MirInitializationKind::Overwrite
+                      : MirInitializationKind::Initialize,
+                  write.sourceSpan));
+              ctx.terminateBlock(MirTerminator::gotoTarget(joinBlock, write.sourceSpan));
+            } else {
+              // Missing arm: the target stays uninitialized on this path. The
+              // block only joins; the ownership rail reports ZOM4093 at the read.
+              ctx.terminateBlock(MirTerminator::gotoTarget(joinBlock, diamond.sourceSpan));
+            }
+          };
+      emitArmBlock(thenWriteRecord, zc::mv(thenRvalue));
+      emitArmBlock(elseWriteRecord, zc::mv(elseRvalue));
 
       // Open the join block; the trailing Return statement terminates it.
       (void)ctx.beginBlock(scope);
     } else if (ZC_ASSERT_NONNULL(stmtKind) == HirNodeKind::Return) {
       // Return statement: lower the return value expression and emit a Return
       // terminator. This must be the last statement.
-      if (i != block->statements.size() - 1) return zc::none;
-      const auto* returnStmt = findRecord(hirModule.returns(), stmtNode);
-      if (returnStmt == nullptr) return zc::none;
+      if (i != block.statements.size() - 1) return zc::none;
+      const auto returnStmtRecord = hirModule.returns(stmtNode);
+      if (returnStmtRecord == zc::none) return zc::none;
+      const auto& returnStmt = ZC_ASSERT_NONNULL(returnStmtRecord);
 
       // Each queued task initializer splits the CFG: the current block ends in
       // the task terminator, which writes the destination on its normal edge,
@@ -570,73 +567,76 @@ zc::Maybe<MirFunction> buildRecursiveFunction(const VerifiedHirModule& hirModule
         MirPlace destination(task.destination, task.destinationType, zc::mv(destinationProjections),
                              task.destinationType);
         if (task.kind == PendingTask::Kind::Spawn) {
-          const auto* spawn = findRecord(hirModule.taskSpawns(), task.taskNode);
-          if (spawn == nullptr) return zc::none;
+          const auto spawnRecord = hirModule.taskSpawns(task.taskNode);
+          if (spawnRecord == zc::none) return zc::none;
+          const auto& spawn = ZC_ASSERT_NONNULL(spawnRecord);
           // The i64 spawn argument is a parameter reference, an owner-local
           // reference (a Copy/Move place-use), or a scalar literal constant.
           // The LIR task-spawn slice admits every place form; a projected or
           // otherwise unsupported place fails closed through the lowerer
           // returning none.
           zc::Maybe<MirOperand> argumentOperand;
-          const auto* paramArgument = findRecord(hirModule.parameterReferences(), spawn->argument);
-          const auto* localArgument = findRecord(hirModule.localReferences(), spawn->argument);
-          if (paramArgument != nullptr) {
+          const auto paramArgument = hirModule.parameterReferences(spawn.argument);
+          const auto localArgument = hirModule.localReferences(spawn.argument);
+          if (paramArgument != zc::none) {
             if (copyMarker == zc::none) { return zc::none; }
-            argumentOperand =
-                lowerParameterReference(*paramArgument, declaration, isMethod, paramArgument->type,
-                                        proofs, ZC_ASSERT_NONNULL(copyMarker));
-          } else if (localArgument != nullptr) {
+            argumentOperand = lowerParameterReference(
+                ZC_ASSERT_NONNULL(paramArgument), declaration, isMethod,
+                ZC_ASSERT_NONNULL(paramArgument).type, proofs, ZC_ASSERT_NONNULL(copyMarker));
+          } else if (localArgument != zc::none) {
             if (copyMarker == zc::none) { return zc::none; }
-            auto sourceLocal = findUserLocal(localArgument->local);
+            auto sourceLocal = findUserLocal(ZC_ASSERT_NONNULL(localArgument).local);
             if (sourceLocal == zc::none) { return zc::none; }
-            argumentOperand =
-                lowerLocalReference(*localArgument, ZC_ASSERT_NONNULL(sourceLocal),
-                                    localArgument->type, proofs, ZC_ASSERT_NONNULL(copyMarker));
+            argumentOperand = lowerLocalReference(
+                ZC_ASSERT_NONNULL(localArgument), ZC_ASSERT_NONNULL(sourceLocal),
+                ZC_ASSERT_NONNULL(localArgument).type, proofs, ZC_ASSERT_NONNULL(copyMarker));
           } else {
-            const auto* argument = findRecord(hirModule.expressions(), spawn->argument);
-            if (argument == nullptr) { return zc::none; }
-            argumentOperand = lowerScalarLiteral(*argument, argument->type);
+            const auto argument = hirModule.expressions(spawn.argument);
+            if (argument == zc::none) { return zc::none; }
+            argumentOperand =
+                lowerScalarLiteral(ZC_ASSERT_NONNULL(argument), ZC_ASSERT_NONNULL(argument).type);
           }
           if (argumentOperand == zc::none) { return zc::none; }
-          ctx.terminateBlock(MirTerminator::taskSpawn(
-              MirCallableIdentity::source(spawn->entryCallee),
-              zc::mv(ZC_ASSERT_NONNULL(argumentOperand)), zc::mv(destination), continuation,
-              spawn->sourceSpan.clone()));
+          ctx.terminateBlock(
+              MirTerminator::taskSpawn(MirCallableIdentity::source(spawn.entryCallee),
+                                       zc::mv(ZC_ASSERT_NONNULL(argumentOperand)),
+                                       zc::mv(destination), continuation, spawn.sourceSpan));
         } else {
-          const auto* join = findRecord(hirModule.taskJoins(), task.taskNode);
-          if (join == nullptr) return zc::none;
+          const auto joinRecord = hirModule.taskJoins(task.taskNode);
+          if (joinRecord == zc::none) return zc::none;
+          const auto& join = ZC_ASSERT_NONNULL(joinRecord);
           // The handle is either a function parameter (the standalone
           // __zom_task_join shape) or an owner local (the combined spawn-join
           // shape). The Move operand is the single Linear consumption of the
           // handle, so an owner local is consumed by value rather than copied.
-          const auto* paramRef = findRecord(hirModule.parameterReferences(), join->handle);
-          const auto* handleLocalRef = findRecord(hirModule.localReferences(), join->handle);
+          const auto paramRef = hirModule.parameterReferences(join.handle);
+          const auto handleLocalRef = hirModule.localReferences(join.handle);
           zc::Maybe<MirLocalId> handleLocal;
-          identity::SemanticTypeId handleType = join->resultType;
-          if (paramRef != nullptr) {
-            auto paramIndex = parameterIndexFor(declaration, paramRef->parameter);
+          identity::SemanticTypeId handleType = join.resultType;
+          if (paramRef != zc::none) {
+            auto paramIndex = parameterIndexFor(declaration, ZC_ASSERT_NONNULL(paramRef).parameter);
             if (paramIndex == zc::none) { return zc::none; }
             const uint32_t handleOrdinal =
                 static_cast<uint32_t>(ZC_ASSERT_NONNULL(paramIndex) + 1 + (isMethod ? 1 : 0));
             handleLocal = MirLocalId::fromOrdinal(handleOrdinal);
-            handleType = paramRef->type;
-          } else if (handleLocalRef != nullptr) {
-            handleLocal = findUserLocal(handleLocalRef->local);
-            handleType = handleLocalRef->type;
+            handleType = ZC_ASSERT_NONNULL(paramRef).type;
+          } else if (handleLocalRef != zc::none) {
+            handleLocal = findUserLocal(ZC_ASSERT_NONNULL(handleLocalRef).local);
+            handleType = ZC_ASSERT_NONNULL(handleLocalRef).type;
           }
           if (handleLocal == zc::none) { return zc::none; }
           zc::Vector<MirProjection> handleProjections;
           MirOperand handle = MirOperand::move(MirPlace(ZC_ASSERT_NONNULL(handleLocal), handleType,
                                                         zc::mv(handleProjections), handleType));
           ctx.terminateBlock(MirTerminator::taskJoin(zc::mv(handle), zc::mv(destination),
-                                                     continuation, join->sourceSpan.clone()));
+                                                     continuation, join.sourceSpan));
         }
         (void)ctx.beginBlock(scope);
       }
       pendingTasks.clear();
 
-      const HirNodeId valueNode = returnStmt->value;
-      zc::Maybe<HirNodeKind> valueKind = lookupHirNodeKind(hirModule, valueNode);
+      const HirNodeId valueNode = returnStmt.value;
+      zc::Maybe<HirNodeKind> valueKind = hirModule.lookupHirNodeKind(valueNode);
       if (valueKind == zc::none) return zc::none;
 
       MirOperand returnOperand = MirOperand::constant(
@@ -645,9 +645,9 @@ zc::Maybe<MirFunction> buildRecursiveFunction(const VerifiedHirModule& hirModule
 
       switch (ZC_ASSERT_NONNULL(valueKind)) {
         case HirNodeKind::ScalarLiteral: {
-          const auto* literal = findRecord(hirModule.expressions(), valueNode);
-          if (literal == nullptr) return zc::none;
-          auto operand = lowerScalarLiteral(*literal, declaration.resultType);
+          const auto literal = hirModule.expressions(valueNode);
+          if (literal == zc::none) return zc::none;
+          auto operand = lowerScalarLiteral(ZC_ASSERT_NONNULL(literal), declaration.resultType);
           if (operand == zc::none) return zc::none;
           returnOperand = zc::mv(ZC_ASSERT_NONNULL(operand));
           handled = true;
@@ -655,15 +655,15 @@ zc::Maybe<MirFunction> buildRecursiveFunction(const VerifiedHirModule& hirModule
         }
         case HirNodeKind::ParameterReference: {
           if (copyMarker == zc::none) return zc::none;
-          const auto* paramRef = findRecord(hirModule.parameterReferences(), valueNode);
-          if (paramRef == nullptr) return zc::none;
+          const auto paramRef = hirModule.parameterReferences(valueNode);
+          if (paramRef == zc::none) return zc::none;
           // A projected read (the raw-pointer dereference `return unsafe
           // { *ptr }`) pools a parameter reference whose type is the pointer,
           // not the result type. lowerParameterReference declines it so the
           // dedicated dereference strategy emits the projection.
-          auto operand =
-              lowerParameterReference(*paramRef, declaration, isMethod, declaration.resultType,
-                                      proofs, ZC_ASSERT_NONNULL(copyMarker));
+          auto operand = lowerParameterReference(ZC_ASSERT_NONNULL(paramRef), declaration, isMethod,
+                                                 declaration.resultType, proofs,
+                                                 ZC_ASSERT_NONNULL(copyMarker));
           if (operand == zc::none) return zc::none;
           returnOperand = zc::mv(ZC_ASSERT_NONNULL(operand));
           handled = true;
@@ -671,17 +671,17 @@ zc::Maybe<MirFunction> buildRecursiveFunction(const VerifiedHirModule& hirModule
         }
         case HirNodeKind::LocalReference: {
           if (copyMarker == zc::none) return zc::none;
-          const auto* localRef = findRecord(hirModule.localReferences(), valueNode);
-          if (localRef == nullptr) return zc::none;
+          const auto localRef = hirModule.localReferences(valueNode);
+          if (localRef == zc::none) return zc::none;
           // A projected read (`unsafe { *ptr_local }`) carries a type other
           // than the result type and needs a projection this walker omits;
           // lowerLocalReference declines it and a dedicated strategy lowers
           // the projection.
-          auto mirLocal = findUserLocal(localRef->local);
+          auto mirLocal = findUserLocal(ZC_ASSERT_NONNULL(localRef).local);
           if (mirLocal == zc::none) return zc::none;
           auto operand =
-              lowerLocalReference(*localRef, ZC_ASSERT_NONNULL(mirLocal), declaration.resultType,
-                                  proofs, ZC_ASSERT_NONNULL(copyMarker));
+              lowerLocalReference(ZC_ASSERT_NONNULL(localRef), ZC_ASSERT_NONNULL(mirLocal),
+                                  declaration.resultType, proofs, ZC_ASSERT_NONNULL(copyMarker));
           if (operand == zc::none) return zc::none;
           returnOperand = zc::mv(ZC_ASSERT_NONNULL(operand));
           handled = true;
@@ -695,71 +695,75 @@ zc::Maybe<MirFunction> buildRecursiveFunction(const VerifiedHirModule& hirModule
           // and parameter binary returns that own dedicated strategies, and a
           // nested binary operand stays on the fail-closed capability drain.
           if (!sawLeadingWrite || copyMarker == zc::none) return zc::none;
-          const auto* binary = findRecord(hirModule.primitiveBinaryOperations(), valueNode);
-          if (binary == nullptr) return zc::none;
-          auto leftKind = lookupHirNodeKind(hirModule, binary->left);
-          auto rightKind = lookupHirNodeKind(hirModule, binary->right);
+          const auto binaryRecord = hirModule.primitiveBinaryOperations(valueNode);
+          if (binaryRecord == zc::none) return zc::none;
+          const auto& binary = ZC_ASSERT_NONNULL(binaryRecord);
+          auto leftKind = hirModule.lookupHirNodeKind(binary.left);
+          auto rightKind = hirModule.lookupHirNodeKind(binary.right);
           if (leftKind == zc::none || rightKind == zc::none) return zc::none;
           if (ZC_ASSERT_NONNULL(leftKind) == HirNodeKind::PrimitiveBinary ||
               ZC_ASSERT_NONNULL(rightKind) == HirNodeKind::PrimitiveBinary) {
             return zc::none;
           }
-          const auto arithmetic = arithmeticOperatorFor(binary->operation);
-          const auto comparison = comparisonOperatorFor(binary->operation);
+          const auto arithmetic = arithmeticOperatorFor(binary.operation);
+          const auto comparison = comparisonOperatorFor(binary.operation);
           if (arithmetic == zc::none && comparison == zc::none) return zc::none;
-          if (binary->category != hir::HirValueCategory::Value ||
-              binary->type != declaration.resultType) {
+          if (binary.category != hir::HirValueCategory::Value ||
+              binary.type != declaration.resultType) {
             return zc::none;
           }
-          if (arithmetic != zc::none && binary->type != binary->operandType) { return zc::none; }
+          if (arithmetic != zc::none && binary.type != binary.operandType) { return zc::none; }
           auto lowerLeaf = [&](HirNodeId leafNode, HirNodeKind kind) -> zc::Maybe<MirOperand> {
             if (kind == HirNodeKind::ScalarLiteral) {
-              const auto* literal = findRecord(hirModule.expressions(), leafNode);
-              if (literal == nullptr || literal->type != binary->operandType) return zc::none;
-              return lowerScalarLiteral(*literal, binary->operandType);
+              const auto literal = hirModule.expressions(leafNode);
+              if (literal == zc::none || ZC_ASSERT_NONNULL(literal).type != binary.operandType)
+                return zc::none;
+              return lowerScalarLiteral(ZC_ASSERT_NONNULL(literal), binary.operandType);
             }
             if (kind == HirNodeKind::ParameterReference) {
-              const auto* paramRef = findRecord(hirModule.parameterReferences(), leafNode);
-              if (paramRef == nullptr || paramRef->type != binary->operandType) return zc::none;
-              return lowerParameterReference(*paramRef, declaration, isMethod, binary->operandType,
-                                             proofs, ZC_ASSERT_NONNULL(copyMarker));
+              const auto paramRef = hirModule.parameterReferences(leafNode);
+              if (paramRef == zc::none || ZC_ASSERT_NONNULL(paramRef).type != binary.operandType)
+                return zc::none;
+              return lowerParameterReference(ZC_ASSERT_NONNULL(paramRef), declaration, isMethod,
+                                             binary.operandType, proofs,
+                                             ZC_ASSERT_NONNULL(copyMarker));
             }
             if (kind == HirNodeKind::LocalReference) {
-              const auto* localRef = findRecord(hirModule.localReferences(), leafNode);
-              if (localRef == nullptr || localRef->type != binary->operandType) return zc::none;
-              auto mirLocal = findUserLocal(localRef->local);
+              const auto localRef = hirModule.localReferences(leafNode);
+              if (localRef == zc::none || ZC_ASSERT_NONNULL(localRef).type != binary.operandType)
+                return zc::none;
+              auto mirLocal = findUserLocal(ZC_ASSERT_NONNULL(localRef).local);
               if (mirLocal == zc::none) return zc::none;
-              return lowerLocalReference(*localRef, ZC_ASSERT_NONNULL(mirLocal),
-                                         binary->operandType, proofs,
-                                         ZC_ASSERT_NONNULL(copyMarker));
+              return lowerLocalReference(ZC_ASSERT_NONNULL(localRef), ZC_ASSERT_NONNULL(mirLocal),
+                                         binary.operandType, proofs, ZC_ASSERT_NONNULL(copyMarker));
             }
             return zc::none;
           };
-          auto left = lowerLeaf(binary->left, ZC_ASSERT_NONNULL(leftKind));
-          auto right = lowerLeaf(binary->right, ZC_ASSERT_NONNULL(rightKind));
+          auto left = lowerLeaf(binary.left, ZC_ASSERT_NONNULL(leftKind));
+          auto right = lowerLeaf(binary.right, ZC_ASSERT_NONNULL(rightKind));
           if (left == zc::none || right == zc::none) return zc::none;
-          const MirLocalId binaryTemp = ctx.declareLocal(MirLocalKind::Temporary, binary->type,
-                                                         scope, binary->sourceSpan.clone());
-          ctx.appendStatement(MirStatement::storageLive(binaryTemp, binary->sourceSpan.clone()));
+          const MirLocalId binaryTemp =
+              ctx.declareLocal(MirLocalKind::Temporary, binary.type, scope, binary.sourceSpan);
+          ctx.appendStatement(MirStatement::storageLive(binaryTemp, binary.sourceSpan));
           zc::Maybe<MirRvalue> rvalue;
           if (arithmetic != zc::none) {
             rvalue = MirRvalue::arithmetic(ZC_ASSERT_NONNULL(arithmetic),
                                            zc::mv(ZC_ASSERT_NONNULL(left)),
-                                           zc::mv(ZC_ASSERT_NONNULL(right)), binary->type);
+                                           zc::mv(ZC_ASSERT_NONNULL(right)), binary.type);
           } else {
             rvalue = MirRvalue::comparison(ZC_ASSERT_NONNULL(comparison),
                                            zc::mv(ZC_ASSERT_NONNULL(left)),
-                                           zc::mv(ZC_ASSERT_NONNULL(right)), binary->type);
+                                           zc::mv(ZC_ASSERT_NONNULL(right)), binary.type);
           }
           zc::Vector<MirProjection> tempProjections;
           ctx.appendStatement(MirStatement::assign(
-              MirPlace(binaryTemp, binary->type, zc::mv(tempProjections), binary->type),
+              MirPlace(binaryTemp, binary.type, zc::mv(tempProjections), binary.type),
               zc::mv(ZC_ASSERT_NONNULL(rvalue)), MirInitializationKind::Initialize,
-              binary->sourceSpan.clone()));
+              binary.sourceSpan));
           zc::Vector<MirProjection> resultProjections;
           auto result =
               placeUse(proofs, ZC_ASSERT_NONNULL(copyMarker),
-                       MirPlace(binaryTemp, binary->type, zc::mv(resultProjections), binary->type));
+                       MirPlace(binaryTemp, binary.type, zc::mv(resultProjections), binary.type));
           if (result == zc::none) return zc::none;
           returnOperand = zc::mv(ZC_ASSERT_NONNULL(result));
           handled = true;
@@ -776,23 +780,17 @@ zc::Maybe<MirFunction> buildRecursiveFunction(const VerifiedHirModule& hirModule
       // pending function pools exactly one HirUnsafeBlockExpression record
       // keyed by the declaration's unsafe-block node.
       if (declaration.unsafeBlock != zc::none) {
-        zc::Maybe<const hir::HirUnsafeBlockExpression&> unsafe;
-        for (const auto& candidate : hirModule.unsafeBlocks()) {
-          if (candidate.node != ZC_ASSERT_NONNULL(declaration.unsafeBlock)) continue;
-          if (unsafe != zc::none) return zc::none;
-          unsafe = candidate;
-        }
+        const auto unsafe = hirModule.unsafeBlocks(ZC_ASSERT_NONNULL(declaration.unsafeBlock));
         if (unsafe == zc::none) return zc::none;
         const auto& unsafeBlock = ZC_ASSERT_NONNULL(unsafe);
-        const MirSourceScopeId unsafeScope = ctx.pushScope(scope, unsafeBlock.sourceSpan.clone());
-        ctx.appendStatement(MirStatement::unsafeScopeBoundary(
-            MirUnsafeScopeBoundaryKind::Enter, unsafeScope, unsafeBlock.sourceSpan.clone()));
-        ctx.appendStatement(MirStatement::unsafeScopeBoundary(
-            MirUnsafeScopeBoundaryKind::Exit, unsafeScope, unsafeBlock.sourceSpan.clone()));
+        const MirSourceScopeId unsafeScope = ctx.pushScope(scope, unsafeBlock.sourceSpan);
+        ctx.appendStatement(MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Enter,
+                                                              unsafeScope, unsafeBlock.sourceSpan));
+        ctx.appendStatement(MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Exit,
+                                                              unsafeScope, unsafeBlock.sourceSpan));
       }
 
-      ctx.terminateBlock(
-          MirTerminator::returnValue(zc::mv(returnOperand), returnStmt->sourceSpan.clone()));
+      ctx.terminateBlock(MirTerminator::returnValue(zc::mv(returnOperand), returnStmt.sourceSpan));
       sawReturn = true;
     } else {
       // Unsupported statement kind.
@@ -817,7 +815,7 @@ zc::Maybe<MirFunction> buildRecursiveFunction(const VerifiedHirModule& hirModule
   return ctx.finish(
       declaration.definition, MirFunctionKind::Function,
       isMethod ? identity::DefinitionKind::Method : identity::DefinitionKind::Function,
-      declaration.resultType, declaration.sourceSpan.clone());
+      declaration.resultType, declaration.sourceSpan);
 }
 
 }  // namespace zomlang::compiler::mir

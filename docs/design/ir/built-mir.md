@@ -52,10 +52,15 @@ The data model can represent:
 | Local kind | `ModuleInitializerResult`, `Temporary`, `FunctionResult`, `UserLocal`, or `Parameter` |
 | Function kind | `ModuleInitializer` or `Function` |
 
-A `MirPlace` carries its local and projection sequence. It does not carry an
-explicit result `SemanticTypeId` for every projection. Schema capacity must not
-be read as proof that a producer, type checker, dataflow engine, or verifier
-supports every listed alternative.
+A `MirPlace` owns its local, root and result types, and projection sequence
+directly. A place without projections requires no allocation. Each projection
+records the input and result type for its link in the chain.
+
+MIR functions, scopes, locals, statements, and terminators use twelve-byte
+`CompactSpan` values. `VerifiedBuiltMir` retains the originating HIR source
+table and validates its spans before publication. Diagnostic sites recover
+the canonical source key from that table. The MIR dump encodes the canonical
+key and 64-bit offsets at the existing serialization boundary.
 
 ## Production Profile
 
