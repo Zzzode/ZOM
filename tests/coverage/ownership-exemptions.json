@@ -1,4 +1,29 @@
 {
-  "entries": [],
+  "entries": [
+    {
+      "path": "compiler/ast/operator.cc",
+      "reason": "Header compilation anchor with an empty namespace body and zero executable lines."
+    },
+    {
+      "path": "compiler/backend/llvm/llvm-translator.cc",
+      "reason": "Compiled only when ZOM_ENABLE_LLVM_BACKEND is enabled; verified in the check-backend-llvm job rather than the LLVM-free coverage preset."
+    },
+    {
+      "path": "compiler/basic/io-utils.cc",
+      "reason": "Linked only by zomc CLI output paths; its legacy unit test file has disabled stubs so no unittest executable pulls this archive member."
+    },
+    {
+      "path": "compiler/driver/package/linux-native-sandbox-platform.cc",
+      "reason": "Privileged Linux namespace, seccomp, and cgroup execution backend exercised by the privileged check-linux-sandbox-integration job rather than unprivileged unittest targets."
+    },
+    {
+      "path": "compiler/identity/text/unicode-normalization-data.cc",
+      "reason": "Generated constexpr Unicode 15.1.0 lookup tables and static assertions with zero executable lines."
+    },
+    {
+      "path": "compiler/ir/ir-identity.cc",
+      "reason": "Header compilation anchor with an empty namespace body and zero executable lines."
+    }
+  ],
   "schema": "zom.rfc0027.ownership-coverage-exemptions"
 }
