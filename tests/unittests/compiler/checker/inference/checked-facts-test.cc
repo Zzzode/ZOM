@@ -1470,9 +1470,19 @@ ZC_TEST("CheckedFactsCanonicalCodec.ExpandsStoreValuesIndependentlyOfIssuerSlots
       const auto& verified = accepted.get<VerifiedCheckedFacts>();
       ZC_EXPECT(verified.coherenceViewRevision().digest() == input.coherenceViewRevision.digest());
       ZC_EXPECT(verified.advisories().size() == 0);
-      ZC_IF_SOME(witnessId, verified.witnessStore().idAt(0)) {
-        ZC_EXPECT(verified.witnessStore().contains(witnessId));
-      }
+      const auto& substitutions = verified.substitutionStore();
+      const auto& witnesses = verified.witnessStore();
+      auto substitutionId = substitutions.idAt(0);
+      auto witnessId = witnesses.idAt(0);
+      auto storedSubstitution = substitutions.lookup(ZC_REQUIRE_NONNULL(substitutionId));
+      auto storedWitness = witnesses.lookup(ZC_REQUIRE_NONNULL(witnessId));
+      ZC_EXPECT(ZC_REQUIRE_NONNULL(storedSubstitution).canonicalRecord.asPtr() ==
+                substitutionRecord.asPtr());
+      ZC_EXPECT(ZC_REQUIRE_NONNULL(storedWitness).canonicalRecord.asPtr() == witnessRecord.asPtr());
+      auto foreignSubstitution = first.substitutionStore.idAt(0);
+      auto foreignWitness = first.witnessStore.idAt(0);
+      ZC_EXPECT(substitutions.lookup(ZC_REQUIRE_NONNULL(foreignSubstitution)) == zc::none);
+      ZC_EXPECT(witnesses.lookup(ZC_REQUIRE_NONNULL(foreignWitness)) == zc::none);
 
       auto second = fixture.storeCandidate(zc::heapArray<uint8_t>(1, uint8_t{0xb1}),
                                            zc::heapArray<uint8_t>(1, uint8_t{0xb2}));

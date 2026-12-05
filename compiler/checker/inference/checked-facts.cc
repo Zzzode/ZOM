@@ -2138,6 +2138,11 @@ zc::Maybe<CanonicalSubstitutionId> FrozenSubstitutionStore::idAt(uint32_t index)
 bool FrozenSubstitutionStore::contains(CanonicalSubstitutionId id) const noexcept {
   return id.belongsTo(impl->issuer) && CanonicalSubstitutionTag::slot(id) < impl->records.size();
 }
+zc::Maybe<const FrozenSubstitutionStore::Record&> FrozenSubstitutionStore::lookup(
+    CanonicalSubstitutionId id) const noexcept {
+  if (!contains(id)) { return zc::none; }
+  return impl->records[CanonicalSubstitutionTag::slot(id)];
+}
 
 struct FrozenWitnessStore::Impl final {
   Impl(identity::SemanticContextBrand context, identity::RegistryBrand issuer,
@@ -2175,6 +2180,11 @@ zc::Maybe<WitnessArgumentsId> FrozenWitnessStore::idAt(uint32_t index) const noe
 }
 bool FrozenWitnessStore::contains(WitnessArgumentsId id) const noexcept {
   return id.belongsTo(impl->issuer) && WitnessArgumentsTag::slot(id) < impl->records.size();
+}
+zc::Maybe<const FrozenWitnessStore::Record&> FrozenWitnessStore::lookup(
+    WitnessArgumentsId id) const noexcept {
+  if (!contains(id)) { return zc::none; }
+  return impl->records[WitnessArgumentsTag::slot(id)];
 }
 
 bool CheckedFactsCanonicalCodec::writeCanonicalRecords(CheckedFactsCandidate& candidate,

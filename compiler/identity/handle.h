@@ -17,6 +17,7 @@
 #include <cstdint>
 
 #include "compiler/identity/brand.h"
+#include "zc/core/hash.h"
 
 namespace zomlang::compiler::identity {
 
@@ -45,6 +46,9 @@ public:
   ZC_NODISCARD constexpr bool belongsTo(SemanticContextBrand expected) const noexcept {
     return isValid() && context == expected;
   }
+
+  // Table equality still compares all provenance fields.
+  ZC_NODISCARD uint32_t hashCode() const noexcept { return zc::hashCode(slot); }
 
   constexpr bool operator==(ContextHandle other) const noexcept {
     return context == other.context && slot == other.slot;
@@ -87,6 +91,9 @@ public:
   ZC_NODISCARD constexpr bool belongsTo(RegistryBrand expected) const noexcept {
     return isValid() && issuer == expected;
   }
+
+  // Table equality still compares all provenance fields.
+  ZC_NODISCARD uint32_t hashCode() const noexcept { return zc::hashCode(slot); }
 
   constexpr bool operator==(StoreHandle other) const noexcept {
     return context == other.context && issuer == other.issuer && slot == other.slot;
