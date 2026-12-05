@@ -14,6 +14,7 @@
 
 #include "compiler/lir/verify/lir-verifier.h"
 
+#include "zc/core/map.h"
 #include "zc/core/string.h"
 #include "zc/core/vector.h"
 
@@ -39,13 +40,12 @@ LirVerificationFinding fault(LirVerificationFaultKind kind, uint32_t functionInd
 
 /// \brief Carrier of a declared slot, or none when the ordinal is undeclared.
 const ValueType* declaredSlotCarrier(const Function& function, uint32_t ordinal) noexcept {
-  for (const auto& parameter : function.parameters()) {
-    if (parameter.ordinal() == ordinal) return &parameter.carrier();
-  }
-  for (const auto& local : function.locals()) {
-    if (local.ordinal() == ordinal) return &local.carrier();
-  }
-  return nullptr;
+  if (ordinal == 0) return nullptr;
+  const auto parameters = function.parameters();
+  if (ordinal <= parameters.size()) return &parameters[ordinal - 1].carrier();
+  const auto locals = function.locals();
+  const size_t localIndex = ordinal - parameters.size() - 1;
+  return localIndex < locals.size() ? &locals[localIndex].carrier() : nullptr;
 }
 
 /// \brief Carriers of one local-use operand slot, or none when undeclared.
@@ -62,15 +62,13 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
   const auto globals = module.globals();
 
   // Function symbols are non-empty and unique within the module.
+  zc::HashSet<zc::StringPtr> symbols;
   for (uint32_t i = 0; i < functions.size(); ++i) {
-    if (functions[i].symbolName() == ""_zc) {
+    const auto name = functions[i].symbolName();
+    if (name == ""_zc || symbols.contains(name)) {
       return fault(LirVerificationFaultKind::EmptyOrDuplicateSymbol, i);
     }
-    for (uint32_t j = 0; j < i; ++j) {
-      if (functions[i].symbolName() == functions[j].symbolName()) {
-        return fault(LirVerificationFaultKind::EmptyOrDuplicateSymbol, i);
-      }
-    }
+    symbols.insert(name);
   }
 
   for (uint32_t functionIndex = 0; functionIndex < functions.size(); ++functionIndex) {
@@ -94,12 +92,8 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
     // Declared terminator targets must name a block of this function.
     for (const auto& block : blocks) {
       const Terminator& terminator = block.terminator();
-      auto targetDeclared = [&](LirBlockId target) noexcept -> bool {
-        if (!target.isValid()) return false;
-        for (const auto& candidate : blocks) {
-          if (candidate.id() == target) return true;
-        }
-        return false;
+      const auto targetDeclared = [&](LirBlockId target) {
+        return target.isValid() && target.ordinal() <= blocks.size();
       };
       switch (terminator.kind()) {
         case TerminatorKind::Goto:
@@ -145,50 +139,43 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
     }
 
     // Every block is reachable from the entry block through terminator edges.
-    zc::Vector<bool> reached;
-    reached.reserve(blocks.size());
-    for (uint32_t i = 0; i < blocks.size(); ++i) reached.add(false);
+    auto reached = zc::heapArray<bool>(blocks.size());
+    for (auto& visited : reached) { visited = false; }
+    zc::Vector<uint32_t> pending;
+    pending.add(0);
     reached[0] = true;
-    bool changed = true;
-    while (changed) {
-      changed = false;
-      for (uint32_t i = 0; i < blocks.size(); ++i) {
-        if (!reached[i]) continue;
-        auto mark = [&](LirBlockId target) noexcept {
-          for (uint32_t j = 0; j < blocks.size(); ++j) {
-            if (blocks[j].id() == target && !reached[j]) {
-              reached[j] = true;
-              changed = true;
-            }
-          }
-        };
-        const Terminator& terminator = blocks[i].terminator();
-        switch (terminator.kind()) {
-          case TerminatorKind::Goto:
-            mark(terminator.gotoTarget());
-            break;
-          case TerminatorKind::CondBranch:
-            mark(terminator.condTrueTarget());
-            mark(terminator.condFalseTarget());
-            break;
-          case TerminatorKind::Call:
-            mark(terminator.callNormalTarget());
-            break;
-          case TerminatorKind::IndirectCall:
-            mark(terminator.callNormalTarget());
-            break;
-          case TerminatorKind::ExternCall:
-            mark(terminator.callNormalTarget());
-            break;
-          case TerminatorKind::ReturnInteger:
-          case TerminatorKind::ReturnFloat:
-          case TerminatorKind::ReturnLocal:
-          case TerminatorKind::ReturnAggregate:
-          case TerminatorKind::ReturnString:
-          case TerminatorKind::ReturnVoid:
-          case TerminatorKind::Unreachable:
-            break;
-        }
+    const auto mark = [&](LirBlockId target) {
+      const uint32_t index = target.ordinal() - 1;
+      if (!reached[index]) {
+        reached[index] = true;
+        pending.add(index);
+      }
+    };
+    while (!pending.empty()) {
+      const uint32_t index = pending.back();
+      pending.removeLast();
+      const Terminator& terminator = blocks[index].terminator();
+      switch (terminator.kind()) {
+        case TerminatorKind::Goto:
+          mark(terminator.gotoTarget());
+          break;
+        case TerminatorKind::CondBranch:
+          mark(terminator.condTrueTarget());
+          mark(terminator.condFalseTarget());
+          break;
+        case TerminatorKind::Call:
+        case TerminatorKind::IndirectCall:
+        case TerminatorKind::ExternCall:
+          mark(terminator.callNormalTarget());
+          break;
+        case TerminatorKind::ReturnInteger:
+        case TerminatorKind::ReturnFloat:
+        case TerminatorKind::ReturnLocal:
+        case TerminatorKind::ReturnAggregate:
+        case TerminatorKind::ReturnString:
+        case TerminatorKind::ReturnVoid:
+        case TerminatorKind::Unreachable:
+          break;
       }
     }
     for (uint32_t i = 0; i < blocks.size(); ++i) {

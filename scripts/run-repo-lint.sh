@@ -2,7 +2,7 @@
 # Repository lint entry point.
 #
 # These checks are build-free source/artifact policies and cross-artifact
-# inventories: naming and stay-dead rules, spec <-> grammar <-> implementation
+# inventories: compiler boundary contracts, naming and removal rules, spec <-> grammar <-> implementation
 # set equality, generated-file freshness, and self-tests of the check scripts
 # themselves. They are NOT compiler regression tests and therefore do not run
 # under ctest; behavioral coverage lives in ztest, lit, negative-compile, and
@@ -59,8 +59,8 @@ run "package architecture"         $PY scripts/check-package-architecture.py --c
 run "package architecture self-test" $PY scripts/check-package-architecture.py --self-test
 run "ir architecture"              $PY scripts/check-ir-architecture.py --check
 run "ir architecture self-test"    $PY scripts/check-ir-architecture.py --self-test
-run "lir verification gate"        $PY scripts/check-lir-verification-gate.py --check
-run "lir verification gate self-test" $PY scripts/check-lir-verification-gate.py --self-test
+run "LIR structural verification gate"        $PY scripts/check-lir-verification-gate.py --check
+run "LIR structural verification gate self-test" $PY scripts/check-lir-verification-gate.py --self-test
 run "diagnostic coverage"          $PY scripts/check-diagnostic-coverage.py --check
 run "diagnostic coverage self-test" $PY scripts/check-diagnostic-coverage.py --self-test
 run "lit exec root"                $PY scripts/check-lit-exec-root.py --check

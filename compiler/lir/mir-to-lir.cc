@@ -560,7 +560,7 @@ zc::Maybe<Module> MirToLirLowering::lowerScalarReturn(
 
   // A boolean constant has no integer value in the canonical representation,
   // so it needs its own branch; its carrier is the one-bit integer the LLVM
-  // translator and the translation validator both spell Bit1.
+  // translator uses for Bit1.
   auto booleanValue = constant->value.booleanValue();
   if (booleanValue != zc::none) {
     auto carrier = boolCarrierFor(function.resultType, semanticTypes);
@@ -13561,9 +13561,8 @@ zc::Maybe<Module> MirToLirLowering::lowerGeneralScalarFunction(
     const mir::MirFunction& function, const type::SemanticTypeStore& semanticTypes) {
   // Construct-level translation instead of a shape template. Every shape
   // template above re-derives one whole-function syntax pattern; this pass maps
-  // each MIR construct to its LIR effect under the same dense block bijection
-  // and 1:1 slot correspondence the translation validator re-checks, so any
-  // body built from these constructs lowers without a new template.
+  // each supported MIR construct directly to an LIR operation and preserves
+  // dense block and slot ordinals.
   //
   // Admission is decided from the MIR alone: one source scope, dense one-based
   // block and local ordinals (the bijection is ordinal-based), a scalar
@@ -13589,8 +13588,7 @@ zc::Maybe<Module> MirToLirLowering::lowerGeneralScalarFunction(
     }
   }
 
-  // One scalar carrier per slot, derived the way the translation validator
-  // derives it: integers and booleans resolve through the semantic type store,
+  // Resolve each scalar slot through the semantic type store,
   // so a one-bit comparison temporary sits beside an integer result slot. Any
   // width that resolves to neither declines.
   auto carrierOf = [&](identity::SemanticTypeId type) -> zc::Maybe<ValueType> {

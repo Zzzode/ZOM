@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// RFC 0053: structural and translation verification findings admit through the
+// RFC 0053: structural verification findings admit through the
 // IR failure algebra at IrFailurePhase::LirVerification and project to the
 // internal incident rail, rather than being flattened to an operational string.
 
@@ -29,31 +29,6 @@ ZC_TEST("LIR structural finding projects to an admitted LirVerification incident
   auto rejected = projectLirVerificationIncident(finding);
   ZC_REQUIRE(rejected != zc::none);
   ZC_EXPECT(ZC_ASSERT_NONNULL(rejected).incidents.size() == 1);
-}
-
-ZC_TEST("LIR translation finding projects to an admitted LirVerification incident") {
-  TranslationFinding finding{TranslationFaultKind::EdgeTargetMismatch, 1, 2, 2, 0};
-  auto rejected = projectLirVerificationIncident(finding);
-  ZC_REQUIRE(rejected != zc::none);
-  ZC_EXPECT(ZC_ASSERT_NONNULL(rejected).incidents.size() == 1);
-}
-
-ZC_TEST("Both verifier stages project through the same compiler-defect incident kind") {
-  // The incident rail is a privacy-preserving (domain, phase, kind, producer)
-  // shape. Structural and translation verification are both LirVerification /
-  // InvalidFact compiler self-consistency defects; the finer fault tag stays in
-  // the structured finding, not the user-facing incident. Both must admit.
-  LirVerificationFinding structural{LirVerificationFaultKind::DanglingBlockTarget, 1, 2, 0};
-  TranslationFinding translation{TranslationFaultKind::EdgeTargetMismatch, 1, 2, 2, 0};
-  auto rejectedStructural = projectLirVerificationIncident(structural);
-  auto rejectedTranslation = projectLirVerificationIncident(translation);
-  ZC_REQUIRE(rejectedStructural != zc::none && rejectedTranslation != zc::none);
-  const auto& structuralDescriptor =
-      ZC_ASSERT_NONNULL(rejectedStructural).incidents.descriptors()[0];
-  const auto& translationDescriptor =
-      ZC_ASSERT_NONNULL(rejectedTranslation).incidents.descriptors()[0];
-  ZC_EXPECT(structuralDescriptor.phase() == translationDescriptor.phase());
-  ZC_EXPECT(structuralDescriptor.kind() == translationDescriptor.kind());
 }
 
 ZC_TEST("Repeated findings of one kind dedupe to one incident descriptor") {

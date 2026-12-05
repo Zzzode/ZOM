@@ -1145,11 +1145,9 @@ public:
   /// overwrites a local already holding a value, and any nesting of those.
   ///
   /// Admission is decided from the MIR alone: a `Function` whose one source
-  /// scope and dense block/local ordinals match the translation validator's
-  /// bijection, and whose result type, every local, and every operand resolve
-  /// to an integer or one-bit boolean carrier. Blocks map
-  /// one-to-one under the dense block bijection the translation validator
-  /// requires. `StorageLive`/`StorageDead`/unsafe boundaries emit nothing
+  /// scope contains dense block and local ordinals, and whose result type,
+  /// locals, and operands resolve to integer or one-bit boolean carriers.
+  /// Blocks retain their ordinals. `StorageLive`/`StorageDead`/unsafe boundaries emit nothing
   /// (slots are always-live), `Assign` of a `Use`, `Arithmetic`, or
   /// `Comparison` rvalue emits the corresponding statement, and `Return`,
   /// `Goto`, and two-arm boolean `SwitchInt` emit the corresponding terminator.

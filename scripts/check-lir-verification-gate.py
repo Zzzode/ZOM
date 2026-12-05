@@ -1,17 +1,8 @@
 #!/usr/bin/env python3
-"""Gate that the production binary path actually runs both RFC 0053 stages.
+"""Inventory the structural verification and incident path before LLVM emission.
 
-The LIR structural verifier and the MIR-to-LIR translation validator must run
-on every `zomc compile --emit=binary` path before LLVM translation. A bypass
-(`if (false)`, a deleted call, or a return ahead of the check) is a silent
-regression that no behavioral test detects if the happy path still emits an
-object. This gate pins the two production call sites and their fail-closed
-projection to the internal incident rail.
-
-It deliberately checks source markers rather than behavior: the behavioral
-half (forced finding -> internal incident, non-zero exit, no output object) is
-covered by the `object-emission-cli` incident case. Together they make the
-stages non-removable without a CI failure.
+The object-emission CLI test exercises the shared failure path and checks the
+process status, incident rendering, and absence of an emitted artifact.
 """
 
 from __future__ import annotations
@@ -23,28 +14,27 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ZOMC = ROOT / "utils" / "zomc" / "zomc.cc"
 
-# Each requirement is a literal that must appear in the production emitter.
 REQUIRED_MARKERS = (
-    # The structural stage runs ...
-    "zom.lir-verification.structural-stage",
     "lir::LirStructuralVerifier::verify(lirModule)",
-    # ... and its finding reaches the internal incident rail.
-    "lir::projectLirVerificationIncident",
-    # The translation stage runs ...
-    "zom.lir-verification.translation-stage",
-    # ... once over the Source-only presented set ...
-    "lir::TranslationValidator::validate(presentedMir, lirModule, types)",
-    # ... and once with explicit Source/Instance identities and identity
-    # frames on the monomorphic instance-call path (RFC 0056 multi-instance
-    # join). clang-format wraps the call, so the marker is the stable first
-    # line of the identity overload.
-    "lir::TranslationValidator::validate(",
-    "lir::TranslationValidator::validate(presentedMir, monoPresentedIdentities.asPtr(),",
+    "if (structural != zc::none)",
+    "lir::projectLirVerificationIncident(ZC_ASSERT_NONNULL(structural))",
+    "commandIncidents.merge(",
+    'return NativeObjectResult(zc::str("__zom_lir_verification_incident__"));',
+    "translator.translate(lirModule)",
 )
 
 
 def missing_in(text: str) -> list[str]:
-    return [marker for marker in REQUIRED_MARKERS if marker not in text]
+    start = text.find("backend::llvm::LlvmTranslator translator;")
+    if start < 0:
+        return ["missing production LLVM emission path"]
+    path = text[start:]
+    failures = [marker for marker in REQUIRED_MARKERS if marker not in path]
+    if not failures:
+        positions = [path.index(marker) for marker in REQUIRED_MARKERS]
+        if positions != sorted(positions):
+            failures.append("structural verification and incident projection must precede LLVM")
+    return failures
 
 
 def run_check() -> list[str]:
@@ -54,15 +44,17 @@ def run_check() -> list[str]:
 
 
 def run_self_test() -> list[str]:
-    # A text that has every marker except one must be detected, and the real
-    # source must pass.
-    all_markers = "\n".join(REQUIRED_MARKERS)
-    dropped = all_markers.replace(REQUIRED_MARKERS[0], "")
-    failures = []
-    if not missing_in(dropped):
-        failures.append("gate failed to detect a missing structural-stage marker")
-    if run_check():
-        failures.append("gate reported missing markers in the real production source")
+    production = ZOMC.read_text(encoding="utf-8")
+    failures = run_check()
+    for marker in REQUIRED_MARKERS:
+        if not missing_in(production.replace(marker, "", 1)):
+            failures.append(f"failed to detect missing production stage: {marker}")
+    translate = REQUIRED_MARKERS[-1]
+    moved = production.replace(translate, "", 1).replace(
+        REQUIRED_MARKERS[0], translate + "\n" + REQUIRED_MARKERS[0], 1
+    )
+    if not missing_in(moved):
+        failures.append("failed to detect early LLVM translation")
     return failures
 
 

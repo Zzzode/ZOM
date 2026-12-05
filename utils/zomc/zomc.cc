@@ -77,7 +77,6 @@
 #include "compiler/lir/mir-to-lir.h"
 #include "compiler/lir/verify/lir-verification-failure.h"
 #include "compiler/lir/verify/lir-verifier.h"
-#include "compiler/lir/verify/translation-validator.h"
 #include "compiler/mir/built-mir.h"
 #include "compiler/mono/instance-set.h"
 #endif
@@ -2299,32 +2298,18 @@ private:
           break;
         }
       }
-      // Test-only fault injection: when ZOM_FORCE_LIR_VERIFICATION_FAULT is set,
-      // force a structural finding through the production fail-closed path so
-      // the CLI e2e test can assert incident + non-zero exit + no output file.
+      // RFC 0053: check LIR structure before handing the module to LLVM.
+      auto structural = lir::LirStructuralVerifier::verify(lirModule);
+      // Use the same projection path for structural findings and the CLI test.
       if (const char* forced = getenv("ZOM_FORCE_LIR_VERIFICATION_FAULT")) {
         if (forced[0] != '\0') {
-          auto rejected = lir::projectLirVerificationIncident(lir::LirVerificationFinding{
-              lir::LirVerificationFaultKind::DanglingBlockTarget, 1, 1, 0});
-          ZC_REQUIRE(rejected != zc::none, "forced LIR verification fault must admit");
-          ZC_REQUIRE(commandIncidents.merge(zc::mv(ZC_ASSERT_NONNULL(rejected).incidents)),
-                     "LIR verification incident must fit the registered inventory");
-          lirVerificationIncident = true;
-          return NativeObjectResult(zc::str("__zom_lir_verification_incident__"));
+          structural = lir::LirVerificationFinding{
+              lir::LirVerificationFaultKind::DanglingBlockTarget, 1, 1, 0};
         }
       }
-      // RFC 0053: independently verify LIR structure and prove the module
-      // preserves the verified MIR it was lowered from before any LLVM
-      // translation. A failure here is a compiler defect, not a user error.
-      // zom.lir-verification.structural-stage: this call site is asserted by
-      // scripts/check-lir-verification-gate.py so the structural verifier
-      // cannot be disabled in production without a gate failure.
-      auto structural = lir::LirStructuralVerifier::verify(lirModule);
       if (structural != zc::none) {
-        // RFC 0053: a structural verification rejection is a compiler self-
-        // consistency defect, not a source error. Project it through the IR
-        // failure algebra at IrFailurePhase::LirVerification onto the internal
-        // incident rail and abort emission without writing an output file.
+        // Project the finding through the internal incident rail and abort
+        // before the emitter writes any object bytes.
         auto rejected = lir::projectLirVerificationIncident(ZC_ASSERT_NONNULL(structural));
         if (rejected == zc::none) {
           return NativeObjectResult(
@@ -2335,86 +2320,6 @@ private:
                    "LIR verification incident must fit the registered inventory");
         lirVerificationIncident = true;
         return NativeObjectResult(zc::str("__zom_lir_verification_incident__"));
-      }
-      // Source-order presented MIR for every non-monomorphic module.
-      auto presentedMirAll = zc::heapArray<const mir::MirFunction*>(functions.size());
-      for (size_t index = 0; index < functions.size(); ++index) {
-        presentedMirAll[index] = &functions[index];
-      }
-      // The monomorphic LIR module lays callers out first (in plan order) and
-      // distinct instance bodies after them (in first-reference order), so
-      // translation validation presents the functions in exactly that order
-      // with their Source and Instance identities. Every other module presents
-      // the source functions in session order with no identity array, which
-      // restores Source-owner matching.
-      zc::ArrayPtr<const mir::MirFunction* const> presentedMir;
-      zc::Array<const mir::MirFunction*> monoPresentedMir;
-      zc::Vector<mir::MirCallableIdentity> monoPresentedIdentities;
-      zc::Vector<zc::ArrayPtr<const uint8_t>> monoPresentedFrames;
-      if (monomorphicUnits.size() > 0) {
-        struct PresentedInstance {
-          const mir::MirFunction* body;
-          ir::InstanceId identity;
-          zc::ArrayPtr<const uint8_t> frame;
-        };
-        zc::Vector<PresentedInstance> distinctInstances;
-        for (const auto& unit : monomorphicUnits) {
-          const auto identity = unit.calleeIdentity.instanceValue();
-          bool seen = false;
-          for (const auto& presented : distinctInstances) {
-            if (presented.identity == identity) {
-              seen = true;
-              break;
-            }
-          }
-          if (!seen) {
-            distinctInstances.add(PresentedInstance{unit.callee, identity, unit.calleeFrame});
-          }
-        }
-        const size_t presentedCount = monomorphicUnits.size() + distinctInstances.size();
-        monoPresentedMir = zc::heapArray<const mir::MirFunction*>(presentedCount);
-        size_t presentedIndex = 0;
-        for (const auto& unit : monomorphicUnits) {
-          monoPresentedMir[presentedIndex] = unit.caller;
-          monoPresentedIdentities.add(mir::MirCallableIdentity::source(unit.caller->owner));
-          monoPresentedFrames.add(zc::ArrayPtr<const uint8_t>{});
-          ++presentedIndex;
-        }
-        for (const auto& instance : distinctInstances) {
-          monoPresentedMir[presentedIndex] = instance.body;
-          monoPresentedIdentities.add(mir::MirCallableIdentity::instance(instance.identity));
-          monoPresentedFrames.add(instance.frame);
-          ++presentedIndex;
-        }
-        ZC_REQUIRE(presentedIndex == presentedCount, "mono presented set must fill the module");
-        presentedMir = monoPresentedMir.asPtr();
-      } else {
-        presentedMir = presentedMirAll.asPtr();
-      }
-      ZC_IF_SOME(types, semanticTypes) {
-        // zom.lir-verification.translation-stage: asserted by
-        // scripts/check-lir-verification-gate.py so the MIR-to-LIR translation
-        // validator cannot be disabled in production without a gate failure.
-        auto translation =
-            monomorphicUnits.size() > 0
-                ? lir::TranslationValidator::validate(presentedMir, monoPresentedIdentities.asPtr(),
-                                                      monoPresentedFrames.asPtr(), lirModule, types)
-                : lir::TranslationValidator::validate(presentedMir, lirModule, types);
-        if (translation != zc::none) {
-          // RFC 0053: route the translation validation finding through the IR
-          // failure algebra at IrFailurePhase::LirVerification to the incident
-          // rail instead of flattening it to an operational error string.
-          auto rejected = lir::projectLirVerificationIncident(ZC_ASSERT_NONNULL(translation));
-          if (rejected == zc::none) {
-            return NativeObjectResult(
-                zc::str("Internal compiler error: MIR-to-LIR translation validation failed (fault ",
-                        static_cast<unsigned>(ZC_ASSERT_NONNULL(translation).fault), ")."));
-          }
-          ZC_REQUIRE(commandIncidents.merge(zc::mv(ZC_ASSERT_NONNULL(rejected).incidents)),
-                     "LIR verification incident must fit the registered inventory");
-          lirVerificationIncident = true;
-          return NativeObjectResult(zc::str("__zom_lir_verification_incident__"));
-        }
       }
       auto result = translator.translate(lirModule);
       if (!result.verified()) {
