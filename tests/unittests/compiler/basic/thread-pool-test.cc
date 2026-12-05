@@ -29,6 +29,57 @@
 namespace zomlang {
 namespace compiler {
 namespace basic {
+namespace {
+
+class ThreadStartCounter final : public zc::ExceptionCallback {
+public:
+  size_t started = 0;
+
+  zc::Function<void(zc::Function<void()>)> getThreadInitializer() override {
+    ++started;
+    return zc::ExceptionCallback::getThreadInitializer();
+  }
+};
+
+struct TaskLifetime {
+  explicit TaskLifetime(size_t& destroyed) : destroyed(destroyed) {}
+  ~TaskLifetime() { ++destroyed; }
+
+  size_t& destroyed;
+};
+
+}  // namespace
+
+ZC_TEST("ThreadPool starts workers on the first submission") {
+  ThreadStartCounter threads;
+  {
+    ThreadPool unused(4);
+    ZC_EXPECT(threads.started == 0);
+  }
+  ZC_EXPECT(threads.started == 0);
+  {
+    ThreadPool pool(4);
+    pool.enqueue([] {});
+    ZC_EXPECT(threads.started == 4);
+    pool.enqueue([] {});
+    ZC_EXPECT(threads.started == 4);
+  }
+}
+
+ZC_TEST("ThreadPool releases completed tasks while the pool is still alive") {
+  constexpr size_t taskCount = 16384;
+  size_t destroyed = 0;
+  zc::MutexGuarded<size_t> observed(0);
+  ThreadPool pool(1);
+  for (size_t i = 0; i < taskCount; ++i) {
+    pool.enqueue([capture = zc::heap<TaskLifetime>(destroyed)] { (void)capture; });
+  }
+  // The single worker reaches this task only after destroying every previous task.
+  pool.enqueue([&] { *observed.lockExclusive() = destroyed + 1; });
+  const auto releases = observed.when([](size_t value) { return value != 0; },
+                                      [](size_t value) { return value - 1; });
+  ZC_EXPECT(releases == taskCount, releases, taskCount);
+}
 
 ZC_TEST("ThreadPool: Basic Task Execution") {
   std::atomic<int> counter = 0;  // Use atomic for thread safety if pool had > 1 thread initially

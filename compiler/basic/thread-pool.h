@@ -14,8 +14,6 @@
 
 #pragma once
 
-#include <thread>  // For std::thread::hardware_concurrency()
-
 #include "zc/core/function.h"
 
 ZC_BEGIN_HEADER
@@ -26,13 +24,14 @@ namespace basic {
 
 class ThreadPool {
 public:
-  explicit ThreadPool(size_t numThreads = std::thread::hardware_concurrency());
+  ThreadPool();
+  explicit ThreadPool(size_t numThreads);
   ~ThreadPool() noexcept(false);
 
   /// Disallow copy and move operations
   ZC_DISALLOW_COPY_AND_MOVE(ThreadPool);
 
-  /// Enqueue a task to the thread pool
+  /// \brief Enqueue a task and start the workers on the first submission.
   void enqueue(zc::Function<void()> task);
 
 private:
