@@ -248,7 +248,7 @@ productions:
   SignedInteger: {status: lexical}
   SingleLineComment: {status: lexical}
   CharacterLiteralCharacter: {status: lexical}
-  SourceFile: {status: direct, parser: buildEventStream, ast: [SourceFile]}
+  SourceFile: {status: direct, parser: parseSourceFile, ast: [SourceFile]}
   SliceType: {status: inlined, parser: parseBracketedType, parent: AtomType, ast: [SliceArrayTypeExpr]}
   ScopeBlock: {status: inlined, parser: parseBlock, parent: ScopeExpression}
   ScopeExpression: {status: direct, parser: parseScopeExpression, ast: [ScopeExpression]}

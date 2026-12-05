@@ -5,7 +5,6 @@
 
 #pragma once
 
-#include "zc/ztest/test.h"
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/basic/string-pool.h"
 #include "compiler/basic/zomlang-opts.h"
@@ -19,6 +18,7 @@
 #include "compiler/parser/parser.h"
 #include "tests/unittests/compiler/binder/graph/parsed-module-query-test-fixture.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
+#include "zc/ztest/test.h"
 
 namespace zomlang::compiler::binder::test {
 
@@ -59,7 +59,7 @@ impl<T> Trait for Box<T> {}
         zc::mv(source), zc::heapArray(sources->getEntireTextForBuffer(buffer)));
     ZC_REQUIRE(snapshot != zc::none);
     auto parsedSource =
-        canonicalParsedSource(ZC_ASSERT_NONNULL(snapshot), *sources, buffer,
+        canonicalParsedSource(ZC_ASSERT_NONNULL(snapshot), zc::mv(sources), buffer,
                               zc::mv(ZC_ASSERT_NONNULL(tokens)), zc::mv(ZC_ASSERT_NONNULL(tree)));
     parsedValue = requireStableHeaderValue(
         CanonicalParsedModule::fromQueryResult(zc::mv(ZC_ASSERT_NONNULL(parsedSource))));

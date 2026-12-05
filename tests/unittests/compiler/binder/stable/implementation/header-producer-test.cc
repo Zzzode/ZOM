@@ -5,7 +5,6 @@
 
 #include "compiler/binder/stable/implementation/header-producer.h"
 
-#include "zc/ztest/test.h"
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/basic/string-pool.h"
 #include "compiler/basic/zomlang-opts.h"
@@ -16,6 +15,7 @@
 #include "compiler/parser/parser.h"
 #include "tests/unittests/compiler/binder/graph/parsed-module-query-test-fixture.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
+#include "zc/ztest/test.h"
 
 namespace zomlang::compiler::binder {
 namespace {
@@ -67,8 +67,8 @@ struct HeaderFixture final {
     auto snapshot = identity::ImmutableSourceSnapshot::from(
         zc::mv(source), zc::heapArray(sources->getEntireTextForBuffer(buffer)));
     ZC_REQUIRE(snapshot != zc::none);
-    auto parsedSource = test::canonicalParsedSource(ZC_ASSERT_NONNULL(snapshot), *sources, buffer,
-                                                    zc::mv(ZC_ASSERT_NONNULL(tokens)),
+    auto parsedSource = test::canonicalParsedSource(ZC_ASSERT_NONNULL(snapshot), zc::mv(sources),
+                                                    buffer, zc::mv(ZC_ASSERT_NONNULL(tokens)),
                                                     zc::mv(ZC_ASSERT_NONNULL(tree)));
     parsedValue =
         require(CanonicalParsedModule::fromQueryResult(zc::mv(ZC_ASSERT_NONNULL(parsedSource))));

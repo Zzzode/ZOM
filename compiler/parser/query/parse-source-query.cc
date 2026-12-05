@@ -7,7 +7,6 @@
 
 #include "compiler/basic/string-pool.h"
 #include "compiler/basic/zomlang-opts.h"
-#include "compiler/cst/parser-event-stream.h"
 #include "compiler/diagnostics/core/diagnostic-info.h"
 #include "compiler/diagnostics/fact/source-diagnostic-draft-buffer.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
@@ -83,20 +82,6 @@ basic::LangOptions languageOptions(
   return result;
 }
 
-zc::Maybe<zc::String> logicalSourceName(const identity::source_query::StableSourceQueryKey& key) {
-  identity::CanonicalDecoder decoder(key.canonicalSourceBytes());
-  auto source = identity::SourceFileKey::decodeCanonical(decoder);
-  if (source == zc::none || !decoder.finished()) { return zc::none; }
-  return ZC_ASSERT_NONNULL(source).logicalFileName();
-}
-
-zc::Maybe<identity::CrateKey> sourceCrate(const identity::source_query::StableSourceQueryKey& key) {
-  identity::CanonicalDecoder decoder(key.canonicalSourceBytes());
-  auto source = identity::SourceFileKey::decodeCanonical(decoder);
-  if (source == zc::none || !decoder.finished()) { return zc::none; }
-  return ZC_ASSERT_NONNULL(source).crate().clone();
-}
-
 zc::Maybe<identity::SourceFileKey> sourceFile(
     const identity::source_query::StableSourceQueryKey& key) {
   identity::CanonicalDecoder decoder(key.canonicalSourceBytes());
@@ -143,6 +128,7 @@ zc::Maybe<ParseRejected> ParseRejected::fromFacts(
   }
   if (facts.size() == 0 || !containsError(facts.asPtr()) ||
       !containsOnlySourceSyntaxDiagnostics(facts.asPtr()) ||
+      provenance.sourceByteLength() != sourceByteLength ||
       !diagnostics::validateDiagnosticProvenance(facts.asPtr(), provenance)) {
     return zc::none;
   }
@@ -150,14 +136,7 @@ zc::Maybe<ParseRejected> ParseRejected::fromFacts(
   auto factBytes = diagnostics::encodeDiagnosticFacts(zc::none, facts.asPtr(), limits);
   auto provenanceBytes = diagnostics::encodeSourceDiagnosticProvenance(
       zc::none, provenance, sourceProvenanceLimits(sourceByteLength));
-  if (factBytes == zc::none || provenanceBytes == zc::none ||
-      diagnostics::decodeDiagnosticFacts(zc::none, ZC_ASSERT_NONNULL(factBytes).asPtr(), limits) ==
-          zc::none ||
-      diagnostics::decodeSourceDiagnosticProvenance(
-          zc::none, ZC_ASSERT_NONNULL(provenanceBytes).asPtr(), sourceByteLength,
-          sourceProvenanceLimits(sourceByteLength)) == zc::none) {
-    return zc::none;
-  }
+  if (factBytes == zc::none || provenanceBytes == zc::none) { return zc::none; }
 
   identity::CanonicalEncoder encoder;
   encoder.encodeByteString(kParseRejectedDomain.asBytes());
@@ -169,8 +148,9 @@ zc::Maybe<ParseRejected> ParseRejected::fromFacts(
   encoder.encodeBool(options.supportRegexLiterals);
   encoder.encodeByteString(ZC_ASSERT_NONNULL(factBytes).asPtr());
   encoder.encodeByteString(ZC_ASSERT_NONNULL(provenanceBytes).asPtr());
-  auto encoded = encoder.finish();
-  return decodeCanonical(encoded.asPtr());
+  return ParseRejected(zc::heap<Impl>(encoder.finish(), zc::heapArray<uint8_t>(canonicalSourceKey),
+                                      contentDigest, sourceByteLength, options, zc::mv(facts),
+                                      zc::mv(provenance)));
 }
 
 zc::Maybe<ParseRejected> ParseRejected::decodeCanonical(zc::ArrayPtr<const uint8_t> bytes) {
@@ -238,8 +218,9 @@ zc::Maybe<ParseRejected> reconstructParseRejection(
     const identity::source_query::CanonicalSourceSnapshot& source,
     zc::ArrayPtr<const diagnostics::DiagnosticFact> expectedFacts) {
   auto sourceFileKey = sourceFile(key);
-  auto maybeLogicalName = logicalSourceName(key);
-  if (sourceFileKey == zc::none || maybeLogicalName == zc::none) { return zc::none; }
+  if (sourceFileKey == zc::none) { return zc::none; }
+  auto maybeLogicalName = ZC_ASSERT_NONNULL(sourceFileKey).logicalFileName();
+  if (maybeLogicalName == zc::none) { return zc::none; }
 
   source::SourceManager sourceManager;
   const auto buffer =
@@ -249,10 +230,7 @@ zc::Maybe<ParseRejected> reconstructParseRejection(
   const auto langOptions = languageOptions(options);
   Parser sourceParser(sourceManager, diagnosticFacts, langOptions, stringPool, buffer);
   auto tree = sourceParser.parse();
-  auto recoverable = sourceParser.takeRecoverableSyntax();
-  const bool hasSyntaxErrors = diagnosticFacts.hasErrors();
-  if (diagnosticFacts.hasInvariantViolation() || recoverable == zc::none ||
-      (tree != zc::none && !hasSyntaxErrors)) {
+  if (diagnosticFacts.hasInvariantViolation() || tree != zc::none || !diagnosticFacts.hasErrors()) {
     return zc::none;
   }
   auto published = diagnosticFacts.publish(ZC_ASSERT_NONNULL(sourceFileKey), source.bytes().size());
@@ -264,11 +242,7 @@ zc::Maybe<ParseRejected> reconstructParseRejection(
   if (rejected == zc::none || ZC_ASSERT_NONNULL(rejected).facts() != expectedFacts) {
     return zc::none;
   }
-  auto bound = cst::RecoverableSyntaxDiagnosticBinder::bind(
-      zc::mv(ZC_ASSERT_NONNULL(recoverable)), ZC_ASSERT_NONNULL(rejected).facts(),
-      ZC_ASSERT_NONNULL(rejected).provenance());
-  if (!bound.is<cst::RecoverableSyntaxTree>()) return zc::none;
-  return zc::mv(rejected);
+  return rejected;
 }
 
 zc::Array<uint8_t> ParseSourceQuery::encodeKey(const Key& key) {
@@ -290,14 +264,13 @@ query::CapabilityProviderResult<ParseSourceQuery> ParseSourceQuery::provide(
     return query::CapabilityProviderResult<ParseSourceQuery>::runtimeRejected(
         query::QueryRuntimeFailure::ProviderRejected);
   }
-  auto crate = sourceCrate(key);
   auto sourceFileKey = sourceFile(key);
-  if (crate == zc::none || sourceFileKey == zc::none) {
+  if (sourceFileKey == zc::none) {
     return query::CapabilityProviderResult<ParseSourceQuery>::runtimeRejected(
         query::QueryRuntimeFailure::InvariantViolation);
   }
-  auto optionsResult =
-      context.get<identity::source_query::CompilationOptionsInput>(ZC_ASSERT_NONNULL(crate));
+  auto optionsResult = context.get<identity::source_query::CompilationOptionsInput>(
+      ZC_ASSERT_NONNULL(sourceFileKey).crate());
   if (optionsResult.isRuntimeFailure()) {
     return query::CapabilityProviderResult<ParseSourceQuery>::runtimeRejected(
         optionsResult.runtimeFailure());
@@ -309,56 +282,33 @@ query::CapabilityProviderResult<ParseSourceQuery> ParseSourceQuery::provide(
 
   const auto& source = sourceResult.value();
   const auto& options = optionsResult.value();
-  auto maybeLogicalName = logicalSourceName(key);
+  auto maybeLogicalName = ZC_ASSERT_NONNULL(sourceFileKey).logicalFileName();
   if (maybeLogicalName == zc::none) {
     return query::CapabilityProviderResult<ParseSourceQuery>::runtimeRejected(
         query::QueryRuntimeFailure::InvariantViolation);
   }
   auto logicalName = zc::mv(ZC_ASSERT_NONNULL(maybeLogicalName));
-  source::SourceManager sourceManager;
-  const auto buffer = sourceManager.addMemBufferCopy(source.bytes(), logicalName);
-  diagnostics::SourceDiagnosticDraftBuffer diagnosticFacts(sourceManager, buffer);
+  auto sourceManager = zc::heap<source::SourceManager>();
+  const auto buffer = sourceManager->addMemBufferCopy(source.bytes(), logicalName);
+  diagnostics::SourceDiagnosticDraftBuffer diagnosticFacts(*sourceManager, buffer);
   basic::StringPool stringPool;
   const auto langOptions = languageOptions(options);
-  Parser sourceParser(sourceManager, diagnosticFacts, langOptions, stringPool, buffer);
+  Parser sourceParser(*sourceManager, diagnosticFacts, langOptions, stringPool, buffer);
   auto tree = sourceParser.parse();
-  auto recoverable = sourceParser.takeRecoverableSyntax();
   if (diagnosticFacts.hasInvariantViolation()) {
     return query::CapabilityProviderResult<ParseSourceQuery>::runtimeRejected(
         query::QueryRuntimeFailure::InvariantViolation);
   }
-  const bool hasSyntaxErrors = diagnosticFacts.hasErrors();
   auto published = diagnosticFacts.publish(ZC_ASSERT_NONNULL(sourceFileKey), source.bytes().size());
-  if (published == zc::none || recoverable == zc::none) {
+  if (published == zc::none) {
     return query::CapabilityProviderResult<ParseSourceQuery>::runtimeRejected(
         query::QueryRuntimeFailure::InvariantViolation);
   }
-  auto facts = ZC_ASSERT_NONNULL(published).takeFacts();
-  auto provenance = ZC_ASSERT_NONNULL(published).takeProvenance();
-  auto boundRecoverable = cst::RecoverableSyntaxDiagnosticBinder::bind(
-      zc::mv(ZC_ASSERT_NONNULL(recoverable)), facts.asPtr(), provenance);
-  if (!boundRecoverable.is<cst::RecoverableSyntaxTree>()) {
-    return query::CapabilityProviderResult<ParseSourceQuery>::runtimeRejected(
-        query::QueryRuntimeFailure::InvariantViolation);
-  }
-  if (tree == zc::none || hasSyntaxErrors) {
-    auto failure = ParseRejected::fromFacts(key.canonicalSourceBytes(), source.contentDigest(),
-                                            source.bytes().size(), parserOptions(options),
-                                            zc::mv(facts), zc::mv(provenance));
-    if (failure == zc::none) {
-      return query::CapabilityProviderResult<ParseSourceQuery>::runtimeRejected(
-          query::QueryRuntimeFailure::InvariantViolation);
-    }
-    auto factBytes = diagnostics::encodeDiagnosticFacts(
-        zc::none, ZC_ASSERT_NONNULL(failure).facts(), sourceFactLimits());
-    if (factBytes == zc::none) {
-      return query::CapabilityProviderResult<ParseSourceQuery>::runtimeRejected(
-          query::QueryRuntimeFailure::InvariantViolation);
-    }
+  if (tree == zc::none) {
     auto rejected =
         query::CapabilityFailureContract<ParseSourceQuery,
                                          query::SourceRejection<diagnostics::DiagnosticFact>>::
-            decode(ZC_ASSERT_NONNULL(factBytes).asPtr());
+            fromPublished(zc::mv(ZC_ASSERT_NONNULL(published)));
     if (rejected == zc::none) {
       return query::CapabilityProviderResult<ParseSourceQuery>::runtimeRejected(
           query::QueryRuntimeFailure::InvariantViolation);
@@ -372,9 +322,9 @@ query::CapabilityProviderResult<ParseSourceQuery> ParseSourceQuery::provide(
         query::QueryRuntimeFailure::InvariantViolation);
   }
   auto parsed = CanonicalParsedSource::fromParsed(
-      key.canonicalSourceBytes(), source.contentDigest(), source.bytes(), logicalName,
-      parserOptions(options), sourceManager, buffer, zc::mv(ZC_ASSERT_NONNULL(tree)),
-      zc::mv(ZC_ASSERT_NONNULL(tokens)), zc::mv(facts), zc::mv(provenance));
+      key.canonicalSourceBytes(), source, parserOptions(options), zc::mv(sourceManager), buffer,
+      zc::mv(ZC_ASSERT_NONNULL(tree)), zc::mv(ZC_ASSERT_NONNULL(tokens)),
+      ZC_ASSERT_NONNULL(published).takeFacts(), ZC_ASSERT_NONNULL(published).takeProvenance());
   if (parsed == zc::none) {
     return query::CapabilityProviderResult<ParseSourceQuery>::runtimeRejected(
         query::QueryRuntimeFailure::InvariantViolation);
@@ -392,35 +342,6 @@ bool registerParseSourceQuery(query::QueryDatabase& database) {
 }  // namespace zomlang::compiler::parser
 
 namespace zomlang::compiler::query {
-namespace {
-
-diagnostics::DiagnosticFactCodecLimits parseFailureFactLimits() {
-  return diagnostics::DiagnosticFactCodecLimits{
-      .maximumFacts = 4096,
-      .maximumEncodedBytes = 64 * 1024 * 1024,
-      .maximumProvenanceComponentsPerKey = 3,
-      .maximumArgumentBytesPerRecord = 64 * 1024 * 1024,
-      .maximumSecondaryPerFact = 128,
-  };
-}
-
-bool parseFailureContainsError(zc::ArrayPtr<const diagnostics::DiagnosticFact> facts) {
-  for (const auto& fact : facts) {
-    if (diagnostics::getDiagnosticInfo(fact.code()).severity >= diagnostics::DiagSeverity::kError) {
-      return true;
-    }
-  }
-  return false;
-}
-
-bool containsOnlyParseDiagnostics(zc::ArrayPtr<const diagnostics::DiagnosticFact> facts) {
-  for (const auto& fact : facts) {
-    if (!diagnostics::isSourceSyntaxDiagnostic(fact.code())) { return false; }
-  }
-  return true;
-}
-
-}  // namespace
 
 StableWitnessBytes CapabilityCandidateContract<parser::ParseSourceQuery>::encode(
     const parser::ParseSourceQuery::Capability& candidate) {
@@ -436,11 +357,22 @@ CapabilityCandidateContract<parser::ParseSourceQuery>::decode(zc::ArrayPtr<const
   return zc::heap<parser::ParseSourceQuery::Capability>(zc::mv(ZC_ASSERT_NONNULL(candidate)));
 }
 
+zc::Maybe<CapabilityFailureContract<parser::ParseSourceQuery,
+                                    SourceRejection<diagnostics::DiagnosticFact>>::Sequence>
+CapabilityFailureContract<parser::ParseSourceQuery, SourceRejection<diagnostics::DiagnosticFact>>::
+    fromPublished(diagnostics::PublishedSourceDiagnostics&& diagnostics) {
+  if (!parser::containsError(diagnostics.facts()) ||
+      !parser::containsOnlySourceSyntaxDiagnostics(diagnostics.facts())) {
+    return zc::none;
+  }
+  return Sequence(diagnostics.takeFacts());
+}
+
 zc::Array<uint8_t> CapabilityFailureContract<
     parser::ParseSourceQuery,
     SourceRejection<diagnostics::DiagnosticFact>>::encode(const Sequence& diagnostics) {
-  auto encoded =
-      diagnostics::encodeDiagnosticFacts(zc::none, diagnostics.values(), parseFailureFactLimits());
+  auto encoded = diagnostics::encodeDiagnosticFacts(zc::none, diagnostics.values(),
+                                                    parser::sourceFactLimits());
   ZC_IREQUIRE(encoded != zc::none, "parse rejection contains non-canonical diagnostic facts");
   return zc::mv(ZC_REQUIRE_NONNULL(encoded));
 }
@@ -449,15 +381,11 @@ zc::Maybe<CapabilityFailureContract<parser::ParseSourceQuery,
                                     SourceRejection<diagnostics::DiagnosticFact>>::Sequence>
 CapabilityFailureContract<parser::ParseSourceQuery, SourceRejection<diagnostics::DiagnosticFact>>::
     decode(zc::ArrayPtr<const uint8_t> bytes) {
-  auto facts = diagnostics::decodeDiagnosticFacts(zc::none, bytes, parseFailureFactLimits());
-  if (facts == zc::none || ZC_ASSERT_NONNULL(facts).size() == 0 ||
-      !parseFailureContainsError(ZC_ASSERT_NONNULL(facts).asPtr()) ||
-      !containsOnlyParseDiagnostics(ZC_ASSERT_NONNULL(facts).asPtr())) {
+  auto facts = diagnostics::decodeDiagnosticFacts(zc::none, bytes, parser::sourceFactLimits());
+  if (facts == zc::none || !parser::containsError(ZC_ASSERT_NONNULL(facts).asPtr()) ||
+      !parser::containsOnlySourceSyntaxDiagnostics(ZC_ASSERT_NONNULL(facts).asPtr())) {
     return zc::none;
   }
-  auto canonical = diagnostics::encodeDiagnosticFacts(zc::none, ZC_ASSERT_NONNULL(facts).asPtr(),
-                                                      parseFailureFactLimits());
-  if (canonical == zc::none || ZC_ASSERT_NONNULL(canonical).asPtr() != bytes) { return zc::none; }
   return Sequence(zc::mv(ZC_ASSERT_NONNULL(facts)));
 }
 

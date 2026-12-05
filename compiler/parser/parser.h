@@ -39,8 +39,7 @@ class SourceManager;
 
 namespace parser {
 
-/// \brief Recursive-descent parser facade that emits a recoverable event stream
-/// and publishes a schema-backed AST only through `ParseSyntaxVerifier`.
+/// \brief Single-use recursive-descent parser for a source buffer.
 class Parser {
 public:
   Parser(const source::SourceManager& sm, diagnostics::SourceDiagnosticDraftBuffer& diagnosticFacts,
@@ -50,15 +49,14 @@ public:
 
   ZC_DISALLOW_COPY_AND_MOVE(Parser);
 
-  /// \brief Parse the source file and return the independently reconstructed AST.
+  /// \brief Parse the source file directly into a schema-verified AST.
   zc::Maybe<ast::Tree> parse();
 
   /// \brief Return complete token provenance only after a successful parse.
   ZC_NODISCARD zc::Maybe<ParsedTokenSnapshot> takeTokenSnapshot();
 
-  /// \brief Take the immutable recoverable syntax result after any completed
-  /// parser traversal. The result is single-use and may contain recovery.
-  ZC_NODISCARD zc::Maybe<cst::RecoverableSyntaxTree> takeRecoverableSyntax();
+  /// \brief Parse on demand into lossless syntax with trivia and recovery records.
+  ZC_NODISCARD zc::Maybe<cst::RecoverableSyntaxTree> parseRecoverableSyntax();
 
 private:
   struct Impl;

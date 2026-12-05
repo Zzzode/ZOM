@@ -41,6 +41,9 @@ DESIGN_DOC_MARKERS = {
         "Lexer::lex(Token&)",
         "Lazy TokenStream",
         "TokenCursor",
+        "ast::TreeBuilder",
+        "ast::verifySchema",
+        "parseRecoverableSyntax()",
         "ParserEventBuilder",
         "RecoverableSyntaxTree",
         "ParseSyntaxVerifier",
@@ -50,6 +53,9 @@ DESIGN_DOC_MARKERS = {
         "Lexer::lex(Token&)",
         "lazy retained `TokenStream`",
         "TokenCursor",
+        "ast::TreeBuilder",
+        "ast::verifySchema",
+        "parseRecoverableSyntax()",
         "ParserEventBuilder",
         "RecoverableSyntaxTree",
         "ParseSyntaxVerifier",
@@ -285,14 +291,26 @@ def validate_parser_architecture() -> None:
             f"{rel(PARSER_IMPL)} does not define the parser ParserSyntaxFactory boundary"
         )
     for required in [
-        "cst::ParserEventBuilder builder;",
-        "cst::ParserEventStreamRequest finish()",
+        "zc::OneOf<ast::TreeBuilder, cst::ParserEventBuilder>",
+        "ast::Tree finishTree()",
+        "cst::ParserEventStreamRequest finishEvents()",
         "buildRecoveryElements(",
     ]:
         if required not in impl_text:
-            fail(f"{rel(PARSER_IMPL)} is missing recoverable parser event boundary: {required}")
-    if "takeRecoverableSyntax()" not in parser_header:
-        fail(f"{rel(PARSER_HEADER)} does not expose the single-use recoverable parser result")
+            fail(f"{rel(PARSER_IMPL)} is missing parser syntax construction boundary: {required}")
+    if "parseRecoverableSyntax()" not in parser_header:
+        fail(f"{rel(PARSER_HEADER)} does not expose opt-in recoverable syntax")
+
+    parse_path = PARSER_DIR / "parser.cc"
+    parse_text = parse_path.read_text(encoding="utf-8")
+    _, _, paths = parse_text.partition("Parser::parse()")
+    default_path, _, tooling_path = paths.partition("Parser::parseRecoverableSyntax()")
+    for required in ["builder.finishTree()", "ast::verifySchema"]:
+        if required not in default_path:
+            fail(f"{rel(parse_path)} is missing direct AST publication: {required}")
+    for tooling_only in ["finishEvents(", "buildLexemeStreamFromSource(", "buildRecoveryElements("]:
+        if tooling_only not in tooling_path or tooling_only in default_path:
+            fail(f"{rel(parse_path)} must use {tooling_only} only for explicit recoverable syntax")
     parser_text = parser_source_text()
     if "RecoverySequenceVerifier::verify(lexemes, zc::Array<cst::RecoveryElement>())" in parser_text:
         fail(f"{rel(PARSER_DIR / 'parser.cc')} still binds an always-empty recovery sequence")
@@ -314,7 +332,7 @@ def validate_parser_architecture() -> None:
     ]:
         if required not in impl_text:
             fail(f"{rel(PARSER_IMPL)} is missing parser recovery frame contract: {required}")
-    if impl_text.count("builder.makeNode(") != 1:
+    if impl_text.count("sink.makeNode(") != 1:
         fail(f"{rel(PARSER_IMPL)} must route AST node creation only through makeTypedNode()")
     if not NODE_FACTORY.exists():
         fail(f"{rel(NODE_FACTORY)} does not exist")
@@ -424,8 +442,6 @@ def parser_functions() -> set[str]:
     functions = set(re.findall(r"\bParser::Impl::(parse[A-Za-z0-9_]*)\s*\(", text))
     if "Parser::parse(" in text:
         functions.add("parse")
-    if "Parser::Impl::buildEventStream(" in text:
-        functions.add("buildEventStream")
     return functions
 
 

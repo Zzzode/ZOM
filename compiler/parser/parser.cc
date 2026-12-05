@@ -105,8 +105,7 @@ source::SourceLoc Parser::Impl::diagnosticLoc(size_t index) const {
   return context.diagnosticLoc(index);
 }
 
-cst::ParserEventStreamRequest Parser::Impl::buildEventStream() {
-  ParserSyntaxFactory builder(sourceMgr, bufferId);
+void Parser::Impl::parseSourceFile(ParserSyntaxFactory& builder) {
   ast::NodeId moduleNode;
   zc::Vector<ast::NodeId> statements;
   bool firstSourceElement = true;
@@ -144,7 +143,6 @@ cst::ParserEventStreamRequest Parser::Impl::buildEventStream() {
                                                   builder.internString(context.fileIdentifier()),
                                                   moduleNode, statementList);
   builder.setRoot(root);
-  return builder.finish();
 }
 
 Parser::Parser(const source::SourceManager& sourceMgr,
@@ -158,13 +156,35 @@ Parser::~Parser() noexcept(false) = default;
 zc::Maybe<ast::Tree> Parser::parse() {
   ZC_IREQUIRE(!impl->parseAttempted, "parser instances are single-use");
   impl->parseAttempted = true;
-  impl->parseSucceeded = false;
-  impl->tokenSnapshotTaken = false;
-  impl->recoverableSyntaxTaken = false;
-  impl->recoverableSyntax = zc::none;
   trace::FunctionTracer functionTracer(trace::TraceCategory::kParser, __FUNCTION__);
   const size_t initialErrorCount = impl->context.errorCount();
-  cst::ParserEventStreamRequest parserEvents = impl->buildEventStream();
+  ParserSyntaxFactory builder;
+  impl->parseSourceFile(builder);
+  impl->diagnoseTokenPatterns();
+
+  if (impl->diagnosticFacts.hasInvariantViolation() ||
+      impl->context.errorCount() != initialErrorCount) {
+    trace::traceEvent(trace::TraceCategory::kParser, "Parse failed");
+    return zc::none;
+  }
+  auto tree = builder.finishTree();
+  ZC_IF_SOME(failure, ast::verifySchemaFailure(tree)) {
+    impl->diagnosticFacts.reportInvariant(zc::str("parse syntax verification failed: ", failure));
+    trace::traceEvent(trace::TraceCategory::kParser, "Parse failed");
+    return zc::none;
+  }
+  trace::traceEvent(trace::TraceCategory::kParser, "Parse completed successfully");
+  impl->parseSucceeded = true;
+  return zc::mv(tree);
+}
+
+zc::Maybe<cst::RecoverableSyntaxTree> Parser::parseRecoverableSyntax() {
+  ZC_IREQUIRE(!impl->parseAttempted, "parser instances are single-use");
+  impl->parseAttempted = true;
+  impl->recordRecovery = true;
+  const size_t initialErrorCount = impl->context.errorCount();
+  ParserSyntaxFactory builder(impl->sourceMgr, impl->bufferId);
+  impl->parseSourceFile(builder);
   impl->diagnoseTokenPatterns();
 
   auto tokens = impl->context.copyBufferedTokens();
@@ -192,7 +212,7 @@ zc::Maybe<ast::Tree> Parser::parse() {
 
   const uint64_t errorCount = impl->context.errorCount() - initialErrorCount;
   auto recoverable = cst::RecoverableSyntaxTree::from(
-      zc::mv(parserEvents), zc::mv(lexemes),
+      builder.finishEvents(), zc::mv(lexemes),
       zc::mv(recoveryResult.get<cst::VerifiedRecoverySequence>()), errorCount);
   if (recoverable == zc::none) {
     impl->diagnosticFacts.reportInvariant(zc::str("recoverable syntax tree construction failed"));
@@ -200,38 +220,7 @@ zc::Maybe<ast::Tree> Parser::parse() {
     return zc::none;
   }
 
-  impl->recoverableSyntax = zc::mv(recoverable);
-  auto verified = cst::ParseSyntaxVerifier::verify(ZC_ASSERT_NONNULL(impl->recoverableSyntax),
-                                                   impl->sourceMgr, impl->bufferId);
-  if (!verified.is<ast::Tree>()) {
-    const auto failure = verified.get<cst::ParseSyntaxFailure>();
-    if (failure != cst::ParseSyntaxFailure::RecoveryPresent &&
-        failure != cst::ParseSyntaxFailure::InvalidLexemePresent &&
-        failure != cst::ParseSyntaxFailure::ParserErrorPresent) {
-      impl->diagnosticFacts.reportInvariant(
-          zc::str("parse syntax verification failed: ", static_cast<uint64_t>(failure)));
-    }
-    trace::traceEvent(trace::TraceCategory::kParser, "Parse failed");
-    return zc::none;
-  }
-
-  if (impl->diagnosticFacts.hasInvariantViolation() ||
-      impl->context.errorCount() != initialErrorCount) {
-    trace::traceEvent(trace::TraceCategory::kParser, "Parse failed");
-    return zc::none;
-  }
-  trace::traceEvent(trace::TraceCategory::kParser, "Parse completed successfully");
-  impl->parseSucceeded = true;
-  return zc::mv(verified.get<ast::Tree>());
-}
-
-zc::Maybe<cst::RecoverableSyntaxTree> Parser::takeRecoverableSyntax() {
-  if (!impl->parseAttempted || impl->recoverableSyntaxTaken ||
-      impl->recoverableSyntax == zc::none) {
-    return zc::none;
-  }
-  impl->recoverableSyntaxTaken = true;
-  return zc::mv(impl->recoverableSyntax);
+  return recoverable;
 }
 
 zc::Maybe<ParsedTokenSnapshot> Parser::takeTokenSnapshot() {

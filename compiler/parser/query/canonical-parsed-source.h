@@ -7,16 +7,21 @@
 
 #include <cstdint>
 
-#include "zc/core/array.h"
-#include "zc/core/common.h"
-#include "zc/core/memory.h"
-#include "zc/core/string.h"
-#include "zc/core/vector.h"
 #include "compiler/ast/tree.h"
 #include "compiler/diagnostics/fact/diagnostic-fact.h"
 #include "compiler/identity/crypto/sha256.h"
+#include "zc/core/array.h"
+#include "zc/core/common.h"
+#include "zc/core/memory.h"
+#include "zc/core/refcount.h"
+#include "zc/core/string.h"
+#include "zc/core/vector.h"
 
 namespace zomlang::compiler {
+namespace identity::source_query {
+class CanonicalSourceSnapshot;
+}  // namespace identity::source_query
+
 namespace source {
 class BufferId;
 class SourceManager;
@@ -40,11 +45,10 @@ struct CanonicalParsedToken final {
   uint64_t byteEnd = 0;
   zc::String canonicalText;
 
-  ZC_NODISCARD CanonicalParsedToken clone() const;
   bool operator==(const CanonicalParsedToken& other) const noexcept;
 };
 
-/// \brief Self-owned query-safe parsed source reconstructed without lexing or parsing.
+/// \brief Immutable parsed source with shared ownership of AST and source locations.
 class CanonicalParsedSource final {
 public:
   ~CanonicalParsedSource() noexcept(false);
@@ -52,12 +56,13 @@ public:
   CanonicalParsedSource& operator=(CanonicalParsedSource&&) noexcept;
   ZC_DISALLOW_COPY(CanonicalParsedSource);
 
-  /// \brief Detaches one successful parser result into canonical bytes and rehydrates ownership.
+  /// \brief Retains the live AST and its single-buffer source manager with a canonical query
+  /// witness.
   ZC_NODISCARD static zc::Maybe<CanonicalParsedSource> fromParsed(
-      zc::ArrayPtr<const uint8_t> canonicalSourceKey, const identity::Sha256Digest& contentDigest,
-      zc::ArrayPtr<const uint8_t> sourceBytes, zc::StringPtr logicalName,
-      CanonicalParserOptions options, const source::SourceManager& parsedSources,
-      const source::BufferId& parsedBuffer, ast::Tree&& tree, ParsedTokenSnapshot&& tokens,
+      zc::ArrayPtr<const uint8_t> canonicalSourceKey,
+      const identity::source_query::CanonicalSourceSnapshot& source, CanonicalParserOptions options,
+      zc::Own<source::SourceManager>&& parsedSources, const source::BufferId& parsedBuffer,
+      ast::Tree&& tree, ParsedTokenSnapshot&& tokens,
       zc::Vector<diagnostics::DiagnosticFact>&& facts,
       diagnostics::SourceDiagnosticProvenanceMap&& provenance);
 
@@ -81,8 +86,8 @@ public:
 
 private:
   struct Impl;
-  explicit CanonicalParsedSource(zc::Own<Impl>&& impl) noexcept;
-  zc::Own<Impl> impl;
+  explicit CanonicalParsedSource(zc::Arc<Impl>&& impl) noexcept;
+  zc::Arc<Impl> impl;
 };
 
 }  // namespace parser

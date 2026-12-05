@@ -16,6 +16,7 @@
 
 #include <cstring>
 
+#include "compiler/ast/canonical-tree-codec.h"
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/ast/generated/node-traverse.h"
 #include "compiler/ast/tree.h"
@@ -26,6 +27,7 @@
 #include "compiler/diagnostics/core/diagnostic-info.h"
 #include "compiler/diagnostics/fact/diagnostic-materializer.h"
 #include "compiler/diagnostics/fact/source-diagnostic-draft-buffer.h"
+#include "compiler/identity/source/source-query-input.h"
 #include "compiler/parser/query/canonical-parsed-source.h"
 #include "compiler/source/manager.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
@@ -94,10 +96,6 @@ public:
 
   ZC_NODISCARD zc::Maybe<ParsedTokenSnapshot> takeTokenSnapshot() {
     return parser.takeTokenSnapshot();
-  }
-
-  ZC_NODISCARD zc::Maybe<cst::RecoverableSyntaxTree> takeRecoverableSyntax() {
-    return parser.takeRecoverableSyntax();
   }
 
 private:
@@ -922,37 +920,36 @@ ZC_TEST("ParserTest.CanonicalizesFunctionLocalStructLiteralMember") {
   auto tree = parser.parse();
   auto tokens = parser.takeTokenSnapshot();
   auto published = facts.publish(tests::test_identity_detail::source(), sourceText.size());
-  auto digest = identity::sha256(sourceText.asBytes());
+  auto snapshot = identity::ImmutableSourceSnapshot::from(tests::test_identity_detail::source(),
+                                                          zc::heapArray(sourceText.asBytes()));
   ZC_REQUIRE(tree != zc::none);
   ZC_REQUIRE(tokens != zc::none);
   ZC_REQUIRE(published != zc::none);
-  ZC_REQUIRE(digest != zc::none);
-  ZC_IF_SOME(value, published) {
-    ZC_IF_SOME(contentDigest, digest) {
-      auto canonical = CanonicalParsedSource::fromParsed(
-          tests::test_identity_detail::source().encode().asPtr(), contentDigest,
-          sourceText.asBytes(), "test.zom"_zc, CanonicalParserOptions{}, *sourceManager, buffer,
-          zc::mv(ZC_REQUIRE_NONNULL(tree)), zc::mv(ZC_REQUIRE_NONNULL(tokens)), value.takeFacts(),
-          value.takeProvenance());
-      ZC_EXPECT(canonical != zc::none);
-      auto snapshot = identity::ImmutableSourceSnapshot::from(tests::test_identity_detail::source(),
-                                                              zc::heapArray(sourceText.asBytes()));
-      identity::SemanticContextFactory factory;
-      auto context = factory.issue();
-      ZC_REQUIRE(snapshot != zc::none);
-      ZC_REQUIRE(context != zc::none);
-      ZC_IF_SOME(sourceSnapshot, snapshot) {
-        ZC_IF_SOME(semanticContext, context) {
-          ZC_IF_SOME(parsed, canonical) {
-            auto verified = binder::ParsedModuleVerifier::verifyQueryResult(
-                semanticContext, sourceSnapshot, sourceSnapshot.source(), *sourceManager, buffer,
-                zc::mv(parsed));
-            ZC_EXPECT(verified.is<binder::VerifiedParsedModule>());
-          }
-        }
-      }
-    }
-  }
+  auto& sourceSnapshot = ZC_REQUIRE_NONNULL(snapshot);
+  auto querySource = identity::source_query::CanonicalSourceSnapshot::fromVerified(sourceSnapshot);
+  auto& diagnostics = ZC_REQUIRE_NONNULL(published);
+  auto canonical = CanonicalParsedSource::fromParsed(
+      sourceSnapshot.source().encode().asPtr(), ZC_REQUIRE_NONNULL(querySource),
+      CanonicalParserOptions{}, zc::mv(sourceManager), buffer, zc::mv(ZC_REQUIRE_NONNULL(tree)),
+      zc::mv(ZC_REQUIRE_NONNULL(tokens)), diagnostics.takeFacts(), diagnostics.takeProvenance());
+  auto& parsed = ZC_REQUIRE_NONNULL(canonical);
+  auto shared = parsed.clone();
+  ZC_EXPECT(&shared.tree() == &parsed.tree());
+  ZC_EXPECT(&shared.sourceManager() == &parsed.sourceManager());
+  const auto encoded = parsed.encodeCanonical();
+  auto decoded = CanonicalParsedSource::decodeCanonical(encoded.asPtr());
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(decoded).encodeCanonical().asPtr() == encoded.asPtr());
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(decoded).tokens() == parsed.tokens());
+
+  identity::SemanticContextFactory factory;
+  auto context = factory.issue();
+  source::SourceManager materializedSources;
+  const auto materializedBuffer =
+      materializedSources.addMemBufferCopy(sourceText.asBytes(), "test.zom");
+  auto verified = binder::ParsedModuleVerifier::verifyQueryResult(
+      ZC_REQUIRE_NONNULL(context), sourceSnapshot, sourceSnapshot.source(), materializedSources,
+      materializedBuffer, zc::mv(parsed));
+  ZC_EXPECT(verified.is<binder::VerifiedParsedModule>());
 }
 
 ZC_TEST("ParserTest.ParseSimpleEnum") {
@@ -4882,10 +4879,28 @@ ZC_TEST("ParserTest.TokenSnapshotIsSingleUseAfterSuccessfulParse") {
   ZC_REQUIRE(parser.parse() != zc::none);
   ZC_EXPECT(parser.takeTokenSnapshot() != zc::none);
   ZC_EXPECT(parser.takeTokenSnapshot() == zc::none);
-  auto recoverable = parser.takeRecoverableSyntax();
-  ZC_REQUIRE(recoverable != zc::none);
-  ZC_EXPECT(ZC_ASSERT_NONNULL(recoverable).recovery().elements().size() == 0);
-  ZC_EXPECT(parser.takeRecoverableSyntax() == zc::none);
+}
+
+ZC_TEST("ParserTest.DirectAstMatchesExplicitLosslessReplay") {
+  source::SourceManager sources;
+  basic::LangOptions options;
+  basic::StringPool strings;
+  const auto buffer = sources.addMemBufferCopy(
+      "// comment\n  module root;\n fn entry() -> i32 { return 42; }\n "_zcb, "test.zom");
+  diagnostics::SourceDiagnosticDraftBuffer astFacts(sources, buffer);
+  ::zomlang::compiler::parser::Parser astParser(sources, astFacts, options, strings, buffer);
+  auto direct = astParser.parse();
+  auto directBytes = ast::encodeCanonicalTree(ZC_REQUIRE_NONNULL(direct), sources, buffer);
+
+  diagnostics::SourceDiagnosticDraftBuffer cstFacts(sources, buffer);
+  ::zomlang::compiler::parser::Parser cstParser(sources, cstFacts, options, strings, buffer);
+  auto recoverable = cstParser.parseRecoverableSyntax();
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(recoverable).recovery().elements().size() == 0);
+  auto replayed =
+      cst::ParseSyntaxVerifier::verify(ZC_REQUIRE_NONNULL(recoverable), sources, buffer);
+  ZC_REQUIRE(replayed.is<ast::Tree>());
+  auto replayedBytes = ast::encodeCanonicalTree(replayed.get<ast::Tree>(), sources, buffer);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(directBytes).asPtr() == ZC_REQUIRE_NONNULL(replayedBytes).asPtr());
 }
 
 ZC_TEST("ParserTest.FailedParseCannotPublishTokenSnapshot") {
@@ -4898,7 +4913,7 @@ ZC_TEST("ParserTest.FailedParseCannotPublishTokenSnapshot") {
   ZC_EXPECT(parser.takeTokenSnapshot() == zc::none);
 }
 
-ZC_TEST("ParserTest.MalformedSourcePublishesSingleUseRecoverableSyntax") {
+ZC_TEST("ParserTest.MalformedSourcePublishesExplicitRecoverableSyntax") {
   source::SourceManager sources;
   basic::LangOptions options;
   basic::StringPool strings;
@@ -4906,11 +4921,10 @@ ZC_TEST("ParserTest.MalformedSourcePublishesSingleUseRecoverableSyntax") {
   diagnostics::SourceDiagnosticDraftBuffer facts(sources, buffer);
   ::zomlang::compiler::parser::Parser parser(sources, facts, options, strings, buffer);
 
-  ZC_EXPECT(parser.parse() == zc::none);
+  auto syntax = parser.parseRecoverableSyntax();
   ZC_IREQUIRE(!facts.hasInvariantViolation(), facts.invariantMessage().cStr());
-  auto syntax = parser.takeRecoverableSyntax();
   ZC_REQUIRE(syntax != zc::none);
-  ZC_EXPECT(parser.takeRecoverableSyntax() == zc::none);
+  ZC_EXPECT(parser.takeTokenSnapshot() == zc::none);
   ZC_EXPECT(ZC_ASSERT_NONNULL(syntax).parserErrorCount() != 0);
 
   bool foundSemicolon = false;
@@ -4936,8 +4950,7 @@ ZC_TEST("ParserTest.InvalidSourceBytesRemainInRecoverableLexemeAndSkipRecords") 
   diagnostics::SourceDiagnosticDraftBuffer facts(sources, buffer);
   ::zomlang::compiler::parser::Parser parser(sources, facts, options, strings, buffer);
 
-  ZC_EXPECT(parser.parse() == zc::none);
-  auto syntax = parser.takeRecoverableSyntax();
+  auto syntax = parser.parseRecoverableSyntax();
   ZC_REQUIRE(syntax != zc::none);
   bool foundInvalid = false;
   for (const auto& lexeme : ZC_ASSERT_NONNULL(syntax).lexemes().lexemes()) {
