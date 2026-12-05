@@ -6,6 +6,6 @@
 // visiting-alias stack and refuses with ZOM4052 instead of recursing
 // infinitely.
 // CHECK-LITERAL: Error [ZOM4052]: Recursive type alias cycle
-// CHECK-LITERAL:   --> conformance/03-types/type_alias_unsupported_target_neg_01.zom:1:1
-// CHECK-LITERAL: Error [ZOM4052]: Recursive type alias cycle
 // CHECK-LITERAL:   --> conformance/03-types/type_alias_unsupported_target_neg_01.zom:2:1
+// CHECK-LITERAL: Error [ZOM4052]: Recursive type alias cycle
+// CHECK-LITERAL:   --> conformance/03-types/type_alias_unsupported_target_neg_01.zom:1:1

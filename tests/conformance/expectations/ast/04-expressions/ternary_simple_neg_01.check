@@ -1,13 +1,13 @@
 // RUN: ! %zomc compile --dump-ast %corpus/04-expressions/ternary_simple_neg_01.zom 2>&1 | %FileCheck %s
 
 
-// CHECK-LITERAL: Error [ZOM2025]: Expected ':'
-// CHECK-LITERAL:   --> conformance/ternary_simple_neg_01.zom:1:14
-// CHECK-LITERAL:   |
-// CHECK-LITERAL: 1 | let x = a ? b;
-// CHECK-LITERAL:   |              ^
 // CHECK-LITERAL: Error [ZOM2056]: Expression expected
 // CHECK-LITERAL:   --> conformance/ternary_simple_neg_01.zom:1:9
 // CHECK-LITERAL:   |
 // CHECK-LITERAL: 1 | let x = a ? b;
 // CHECK-LITERAL:   |         ^
+// CHECK-LITERAL: Error [ZOM2025]: Expected ':'
+// CHECK-LITERAL:   --> conformance/ternary_simple_neg_01.zom:1:14
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 1 | let x = a ? b;
+// CHECK-LITERAL:   |              ^

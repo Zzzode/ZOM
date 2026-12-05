@@ -1,18 +1,19 @@
 // RUN: ! %zomc compile --dump-ast %corpus/15-concurrency/spawn_unknown_mod_reject_neg_03.zom 2>&1 | %FileCheck %s
 
 
-// CHECK-LITERAL: Error [ZOM2076]: Unexpected token expected
-// CHECK-LITERAL:   --> conformance/spawn_unknown_mod_reject_neg_03.zom:2:27
-// CHECK-LITERAL:   |
-// CHECK-LITERAL: 2 |     let t = spawn magical do_work();
-// CHECK-LITERAL:   |                           ^
-// CHECK-LITERAL: Error [ZOM2056]: Expression expected
-// CHECK-LITERAL:   --> conformance/spawn_unknown_mod_reject_neg_03.zom:2:19
-// CHECK-LITERAL:   |
-// CHECK-LITERAL: 2 |     let t = spawn magical do_work();
-// CHECK-LITERAL:   |                   ^
 // CHECK-LITERAL: Error [ZOM2056]: Expression expected
 // CHECK-LITERAL:   --> conformance/spawn_unknown_mod_reject_neg_03.zom:2:13
 // CHECK-LITERAL:   |
 // CHECK-LITERAL: 2 |     let t = spawn magical do_work();
 // CHECK-LITERAL:   |             ^
+// CHECK-LITERAL: Error [ZOM2056]: Expression expected
+// CHECK-LITERAL:   --> conformance/spawn_unknown_mod_reject_neg_03.zom:2:19
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 2 |     let t = spawn magical do_work();
+// CHECK-LITERAL:   |                   ^
+// CHECK-LITERAL: Error [ZOM2076]: Unexpected token expected
+// CHECK-LITERAL:   --> conformance/spawn_unknown_mod_reject_neg_03.zom:2:27
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 2 |     let t = spawn magical do_work();
+// CHECK-LITERAL:   |                           ^
+// CHECK-LITERAL: 3 errors generated.

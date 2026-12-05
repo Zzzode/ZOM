@@ -1,13 +1,14 @@
 // RUN: ! %zomc compile --dump-ast %corpus/12-generics/lambda_generic_reject_neg_04.zom 2>&1 | %FileCheck %s
 
 
-// CHECK-LITERAL: Error [ZOM2076]: Unexpected token expected
-// CHECK-LITERAL:   --> conformance/lambda_generic_reject_neg_04.zom:1:5
-// CHECK-LITERAL:   |
-// CHECK-LITERAL: 1 | val f = <T>(x: T) => x;
-// CHECK-LITERAL:   |     ^
 // CHECK-LITERAL: Error [ZOM2056]: Expression expected
 // CHECK-LITERAL:   --> conformance/lambda_generic_reject_neg_04.zom:1:1
 // CHECK-LITERAL:   |
 // CHECK-LITERAL: 1 | val f = <T>(x: T) => x;
 // CHECK-LITERAL:   | ^
+// CHECK-LITERAL: Error [ZOM2076]: Unexpected token expected
+// CHECK-LITERAL:   --> conformance/lambda_generic_reject_neg_04.zom:1:5
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 1 | val f = <T>(x: T) => x;
+// CHECK-LITERAL:   |     ^
+// CHECK-LITERAL: 2 errors generated.

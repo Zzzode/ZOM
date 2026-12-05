@@ -1,13 +1,14 @@
 // RUN: ! %zomc compile --dump-ast %corpus/13-modules/namespace_reject_neg_18.zom 2>&1 | %FileCheck %s
 
 
-// CHECK-LITERAL: Error [ZOM2025]: Expected ';'
-// CHECK-LITERAL:   --> conformance/namespace_reject_neg_18.zom:2:1
-// CHECK-LITERAL:   |
-// CHECK-LITERAL: 2 |
-// CHECK-LITERAL:   | ^
 // CHECK-LITERAL: Error [ZOM2076]: Unexpected token expected
 // CHECK-LITERAL:   --> conformance/namespace_reject_neg_18.zom:1:1
 // CHECK-LITERAL:   |
 // CHECK-LITERAL: 1 | namespace foo {}
 // CHECK-LITERAL:   | ^
+// CHECK-LITERAL: Error [ZOM2025]: Expected ';'
+// CHECK-LITERAL:   --> conformance/namespace_reject_neg_18.zom:2:1
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 2 |
+// CHECK-LITERAL:   | ^
+// CHECK-LITERAL: 2 errors generated.

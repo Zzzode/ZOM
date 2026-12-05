@@ -1,13 +1,14 @@
 // RUN: ! %zomc compile --dump-ast %corpus/15-concurrency/generator_reject_neg_08.zom 2>&1 | %FileCheck %s
 
 
-// CHECK-LITERAL: Error [ZOM2025]: Expected ';'
-// CHECK-LITERAL:   --> conformance/generator_reject_neg_08.zom:4:1
-// CHECK-LITERAL:   |
-// CHECK-LITERAL: 4 |
-// CHECK-LITERAL:   | ^
 // CHECK-LITERAL: Error [ZOM2076]: Unexpected token expected
 // CHECK-LITERAL:   --> conformance/generator_reject_neg_08.zom:1:1
 // CHECK-LITERAL:   |
 // CHECK-LITERAL: 1 | generator gen() {
 // CHECK-LITERAL:   | ^
+// CHECK-LITERAL: Error [ZOM2025]: Expected ';'
+// CHECK-LITERAL:   --> conformance/generator_reject_neg_08.zom:4:1
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 4 |
+// CHECK-LITERAL:   | ^
+// CHECK-LITERAL: 2 errors generated.

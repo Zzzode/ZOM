@@ -1,13 +1,14 @@
 // RUN: ! %zomc compile --dump-ast %corpus/06-declarations/marker_decl_reject_neg_01.zom 2>&1 | %FileCheck %s
 
 
-// CHECK-LITERAL: Error [ZOM2076]: Unexpected token expected
-// CHECK-LITERAL:   --> conformance/marker_decl_reject_neg_01.zom:1:8
-// CHECK-LITERAL:   |
-// CHECK-LITERAL: 1 | marker Send;
-// CHECK-LITERAL:   |        ^
 // CHECK-LITERAL: Error [ZOM2056]: Expression expected
 // CHECK-LITERAL:   --> conformance/marker_decl_reject_neg_01.zom:1:1
 // CHECK-LITERAL:   |
 // CHECK-LITERAL: 1 | marker Send;
 // CHECK-LITERAL:   | ^
+// CHECK-LITERAL: Error [ZOM2076]: Unexpected token expected
+// CHECK-LITERAL:   --> conformance/marker_decl_reject_neg_01.zom:1:8
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 1 | marker Send;
+// CHECK-LITERAL:   |        ^
+// CHECK-LITERAL: 2 errors generated.

@@ -2,7 +2,8 @@
 
 
 // CHECK-LITERAL: Error [ZOM2056]: Expression expected
-// CHECK-LITERAL:   --> conformance/yield_reject_neg_09.zom:1:13
+// CHECK-LITERAL:   --> conformance/yield_reject_neg_09.zom:1:12
 // CHECK-LITERAL:   |
 // CHECK-LITERAL: 1 | fn gen() { yield 1; }
-// CHECK-LITERAL:   |             ^
+// CHECK-LITERAL:   |            ^
+// CHECK-LITERAL: 1 error generated.

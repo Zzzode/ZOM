@@ -2,7 +2,8 @@
 
 
 // CHECK-LITERAL: Error [ZOM2072]: Type expected
-// CHECK-LITERAL:   --> conformance/raises_empty_reject_neg_01.zom:1:18
+// CHECK-LITERAL:   --> conformance/raises_empty_reject_neg_01.zom:1:17
 // CHECK-LITERAL:   |
 // CHECK-LITERAL: 1 | fn bad() raises -> i32;
-// CHECK-LITERAL:   |                  ^
+// CHECK-LITERAL:   |                 ^
+// CHECK-LITERAL: 1 error generated.

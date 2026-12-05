@@ -1,13 +1,14 @@
 // RUN: ! %zomc compile --dump-ast %corpus/15-concurrency/spawn_priority_nocall_reject_neg_01.zom 2>&1 | %FileCheck %s
 
 
-// CHECK-LITERAL: Error [ZOM2025]: Expected '('
-// CHECK-LITERAL:   --> conformance/spawn_priority_nocall_reject_neg_01.zom:2:28
-// CHECK-LITERAL:   |
-// CHECK-LITERAL: 2 |     let t = spawn priority do_work();
-// CHECK-LITERAL:   |                            ^
 // CHECK-LITERAL: Error [ZOM2056]: Expression expected
 // CHECK-LITERAL:   --> conformance/spawn_priority_nocall_reject_neg_01.zom:2:13
 // CHECK-LITERAL:   |
 // CHECK-LITERAL: 2 |     let t = spawn priority do_work();
 // CHECK-LITERAL:   |             ^
+// CHECK-LITERAL: Error [ZOM2025]: Expected '('
+// CHECK-LITERAL:   --> conformance/spawn_priority_nocall_reject_neg_01.zom:2:28
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 2 |     let t = spawn priority do_work();
+// CHECK-LITERAL:   |                            ^
+// CHECK-LITERAL: 2 errors generated.
