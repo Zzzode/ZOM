@@ -1124,6 +1124,9 @@ add_test(
     "-DZOM_SOURCE_ROOT=${CMAKE_SOURCE_DIR}"
     "-DZOM_TEST_PREFIX=${CMAKE_BINARY_DIR}/test-prefixes/core-source-install-layout"
     "-DZOMC_FILE_NAME=$<TARGET_FILE_NAME:zomc>"
+    "-DZOM_INSTALL_BINDIR=${CMAKE_INSTALL_BINDIR}"
+    "-DZOM_INSTALL_LIBDIR=${CMAKE_INSTALL_LIBDIR}"
+    "-DZOM_EXPECT_RUNTIME_ENTRY=$<TARGET_EXISTS:zom-runtime-entry>"
     -P
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/verify-core-source-install.cmake")
 set_tests_properties(
