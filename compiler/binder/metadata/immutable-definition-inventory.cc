@@ -5,14 +5,13 @@
 
 #include "compiler/binder/metadata/immutable-definition-inventory.h"
 
+#include "zc/core/map.h"
+
 namespace zomlang::compiler::binder {
 namespace {
 
 template <typename Handle>
-struct NodeHandleEntry final {
-  ast::NodeId node;
-  Handle handle;
-};
+using NodeHandles = zc::HashMap<uint32_t, Handle>;
 
 struct ImplementationOccurrenceEntry final {
   ast::NodeId node;
@@ -57,11 +56,6 @@ bool sameDefinitionSite(const DefinitionSite& left, const DefinitionSite& right)
          leftPattern.patternPath.asPtr() == rightPattern.patternPath.asPtr();
 }
 
-bool sameSourceSpan(const identity::SourceSpan& left, const identity::SourceSpan& right) {
-  return left.source().encode().asPtr() == right.source().encode().asPtr() &&
-         left.byteStart() == right.byteStart() && left.byteEnd() == right.byteEnd();
-}
-
 template <typename Entry, typename Handle>
 zc::Maybe<const Entry&> findByHandle(zc::ArrayPtr<const Entry> entries, Handle handle) noexcept {
   for (const auto& entry : entries) {
@@ -71,11 +65,22 @@ zc::Maybe<const Entry&> findByHandle(zc::ArrayPtr<const Entry> entries, Handle h
 }
 
 template <typename Entry>
-bool hasNode(zc::ArrayPtr<Entry> entries, ast::NodeId node) {
-  for (const auto& entry : entries) {
-    if (entry.node == node) { return true; }
+auto indexHandles(zc::ArrayPtr<const Entry> entries) {
+  using Handle = decltype(zc::instance<const Entry&>().handle());
+  zc::HashMap<Handle, size_t> result;
+  result.reserve(entries.size());
+  for (size_t index = 0; index < entries.size(); ++index) {
+    const auto handle = entries[index].handle();
+    result.findOrCreate(handle, [&] { return typename decltype(result)::Entry{handle, index}; });
   }
-  return false;
+  return result;
+}
+
+static auto copyNodeHandles(const auto& nodes) {
+  zc::Decay<decltype(nodes)> result;
+  result.reserve(nodes.size());
+  result.insertAll(nodes);
+  return result;
 }
 
 template <typename Entry>
@@ -86,11 +91,8 @@ zc::Vector<Entry> cloneEntries(zc::ArrayPtr<const Entry> entries) {
 }
 
 template <typename Handle>
-zc::Maybe<Handle> handleAt(zc::ArrayPtr<const NodeHandleEntry<Handle>> entries,
-                           ast::NodeId node) noexcept {
-  for (const auto& entry : entries) {
-    if (entry.node == node) { return entry.handle; }
-  }
+zc::Maybe<Handle> handleAt(const NodeHandles<Handle>& entries, ast::NodeId node) noexcept {
+  ZC_IF_SOME(handle, entries.find(node.value)) { return handle; }
   return zc::none;
 }
 
@@ -99,7 +101,7 @@ bool sameEntries(zc::ArrayPtr<const Entry> left, zc::ArrayPtr<const Entry> right
   if (left.size() != right.size()) { return false; }
   for (size_t index = 0; index < left.size(); ++index) {
     if (left[index].handle() != right[index].handle() || left[index].key() != right[index].key() ||
-        left[index].record().encode().asPtr() != right[index].record().encode().asPtr()) {
+        left[index].record() != right[index].record()) {
       return false;
     }
   }
@@ -110,10 +112,10 @@ bool sameEntries(zc::ArrayPtr<const Entry> left, zc::ArrayPtr<const Entry> right
 
 struct ImmutableDefinitionInventory::Impl final {
   Impl(MaterializedModuleSkeletonIdentities&& identities, zc::Vector<BoundOwnerBody>&& ownerBodies,
-       zc::Vector<NodeHandleEntry<identity::DefId>>&& definitionNodes,
-       zc::Vector<NodeHandleEntry<identity::GenericParameterId>>&& genericParameterNodes,
-       zc::Vector<NodeHandleEntry<identity::CallableParameterId>>&& callableParameterNodes,
-       zc::Vector<NodeHandleEntry<OwnerLocalBindingId>>&& ownerLocalBindingNodes,
+       NodeHandles<identity::DefId>&& definitionNodes,
+       NodeHandles<identity::GenericParameterId>&& genericParameterNodes,
+       NodeHandles<identity::CallableParameterId>&& callableParameterNodes,
+       NodeHandles<OwnerLocalBindingId>&& ownerLocalBindingNodes,
        zc::Vector<MaterializedDefinitionInventoryEntry>&& definitions,
        zc::Vector<MaterializedGenericParameterInventoryEntry>&& genericParameters,
        zc::Vector<MaterializedCallableParameterInventoryEntry>&& callableParameters,
@@ -123,7 +125,7 @@ struct ImmutableDefinitionInventory::Impl final {
        zc::Vector<MaterializedDefinitionIdentityEntry>&& closureDefinitionIdentities,
        zc::Vector<MaterializedImplAuthorityInventoryEntry>&& implAuthorities,
        zc::Vector<MaterializedImplOccurrenceInventoryEntry>&& impls,
-       zc::Vector<ImplementationOccurrenceEntry>&& implementations) noexcept
+       zc::Vector<ImplementationOccurrenceEntry>&& implementations)
       : identities(zc::mv(identities)),
         ownerBodies(zc::mv(ownerBodies)),
         definitionNodes(zc::mv(definitionNodes)),
@@ -139,14 +141,26 @@ struct ImmutableDefinitionInventory::Impl final {
         closureDefinitionIdentities(zc::mv(closureDefinitionIdentities)),
         implAuthorities(zc::mv(implAuthorities)),
         impls(zc::mv(impls)),
-        implementations(zc::mv(implementations)) {}
+        implementations(zc::mv(implementations)) {
+    definitionIndices.reserve(this->definitions.size());
+    namedDefinitions.reserve(this->definitions.size());
+    for (size_t index = 0; index < this->definitions.size(); ++index) {
+      const auto& definition = this->definitions[index];
+      definitionIndices.findOrCreate(definition.definition, [&] {
+        return decltype(definitionIndices)::Entry{definition.definition, index};
+      });
+      namedDefinitions.findOrCreate(definition.key.bytes(), [&] {
+        return decltype(namedDefinitions)::Entry{definition.key.bytes(), definition.definition};
+      });
+    }
+  }
 
   MaterializedModuleSkeletonIdentities identities;
   zc::Vector<BoundOwnerBody> ownerBodies;
-  zc::Vector<NodeHandleEntry<identity::DefId>> definitionNodes;
-  zc::Vector<NodeHandleEntry<identity::GenericParameterId>> genericParameterNodes;
-  zc::Vector<NodeHandleEntry<identity::CallableParameterId>> callableParameterNodes;
-  zc::Vector<NodeHandleEntry<OwnerLocalBindingId>> ownerLocalBindingNodes;
+  NodeHandles<identity::DefId> definitionNodes;
+  NodeHandles<identity::GenericParameterId> genericParameterNodes;
+  NodeHandles<identity::CallableParameterId> callableParameterNodes;
+  NodeHandles<OwnerLocalBindingId> ownerLocalBindingNodes;
   zc::Vector<MaterializedDefinitionInventoryEntry> definitions;
   zc::Vector<MaterializedGenericParameterInventoryEntry> genericParameters;
   zc::Vector<MaterializedCallableParameterInventoryEntry> callableParameters;
@@ -157,6 +171,9 @@ struct ImmutableDefinitionInventory::Impl final {
   zc::Vector<MaterializedImplAuthorityInventoryEntry> implAuthorities;
   zc::Vector<MaterializedImplOccurrenceInventoryEntry> impls;
   zc::Vector<ImplementationOccurrenceEntry> implementations;
+  zc::HashMap<identity::DefId, size_t> definitionIndices;
+  // The borrowed digests refer to the frozen definitions above.
+  zc::HashMap<zc::ArrayPtr<const uint8_t>, identity::DefId> namedDefinitions;
 };
 
 ImmutableDefinitionInventory::ImmutableDefinitionInventory(zc::Own<Impl>&& impl) noexcept
@@ -185,60 +202,65 @@ zc::Maybe<ImmutableDefinitionInventory> ImmutableDefinitionInventory::from(
     return zc::none;
   }
 
-  zc::Vector<NodeHandleEntry<identity::DefId>> definitionNodes(definitions.size());
+  NodeHandles<identity::DefId> definitionNodes;
+  definitionNodes.reserve(definitions.size());
+  const auto definitionHandles = indexHandles(identities.definitions());
   zc::Vector<MaterializedDefinitionInventoryEntry> definitionEntries(definitions.size());
   for (const auto& fact : definitions) {
     const auto node = declarationNode(fact.site);
-    const auto identity = findByHandle(identities.definitions(), fact.identity);
+    const auto identity = definitionHandles.find(fact.identity);
     if (node == zc::none || identity == zc::none ||
-        hasNode(definitionNodes.asPtr(), ZC_ASSERT_NONNULL(node))) {
+        definitionNodes.find(ZC_ASSERT_NONNULL(node).value) != zc::none) {
       return zc::none;
     }
-    definitionNodes.add(NodeHandleEntry<identity::DefId>{ZC_ASSERT_NONNULL(node), fact.identity});
+    definitionNodes.insert(ZC_ASSERT_NONNULL(node).value, fact.identity);
     zc::Maybe<identity::DeclaredDefinitionName> bindingName = fact.name.clone();
     definitionEntries.add(MaterializedDefinitionInventoryEntry{
         ZC_ASSERT_NONNULL(node), fact.site.clone(), fact.identity,
-        ZC_ASSERT_NONNULL(identity).key().clone(), ZC_ASSERT_NONNULL(identity).record().clone(),
-        zc::mv(bindingName), fact.source.clone()});
+        identities.definitions()[ZC_ASSERT_NONNULL(identity)].key().clone(),
+        identities.definitions()[ZC_ASSERT_NONNULL(identity)].record().clone(), zc::mv(bindingName),
+        fact.source.clone()});
   }
 
-  zc::Vector<NodeHandleEntry<identity::GenericParameterId>> genericParameterNodes(
-      genericParameters.size());
+  NodeHandles<identity::GenericParameterId> genericParameterNodes;
+  genericParameterNodes.reserve(genericParameters.size());
+  const auto genericParameterHandles = indexHandles(identities.genericParameters());
   zc::Vector<MaterializedGenericParameterInventoryEntry> genericParameterEntries(
       genericParameters.size());
   for (const auto& fact : genericParameters) {
     const auto node = declarationNode(fact.site);
-    const auto identity = findByHandle(identities.genericParameters(), fact.identity);
+    const auto identity = genericParameterHandles.find(fact.identity);
     if (node == zc::none || identity == zc::none ||
-        hasNode(genericParameterNodes.asPtr(), ZC_ASSERT_NONNULL(node))) {
+        genericParameterNodes.find(ZC_ASSERT_NONNULL(node).value) != zc::none) {
       return zc::none;
     }
-    genericParameterNodes.add(
-        NodeHandleEntry<identity::GenericParameterId>{ZC_ASSERT_NONNULL(node), fact.identity});
+    genericParameterNodes.insert(ZC_ASSERT_NONNULL(node).value, fact.identity);
     genericParameterEntries.add(MaterializedGenericParameterInventoryEntry{
         ZC_ASSERT_NONNULL(node), fact.site.clone(), fact.identity,
-        ZC_ASSERT_NONNULL(identity).key().clone(), ZC_ASSERT_NONNULL(identity).record().clone(),
+        identities.genericParameters()[ZC_ASSERT_NONNULL(identity)].key().clone(),
+        identities.genericParameters()[ZC_ASSERT_NONNULL(identity)].record().clone(),
         fact.name.clone(), fact.source.clone()});
   }
 
-  zc::Vector<NodeHandleEntry<identity::CallableParameterId>> callableParameterNodes(
-      callableParameters.size());
+  NodeHandles<identity::CallableParameterId> callableParameterNodes;
+  callableParameterNodes.reserve(callableParameters.size());
+  const auto callableParameterHandles = indexHandles(identities.callableParameters());
   zc::Vector<MaterializedCallableParameterInventoryEntry> callableParameterEntries(
       callableParameters.size());
   for (const auto& fact : callableParameters) {
     const auto node = declarationNode(fact.site);
-    const auto identity = findByHandle(identities.callableParameters(), fact.identity);
+    const auto identity = callableParameterHandles.find(fact.identity);
     if (node == zc::none || identity == zc::none ||
-        hasNode(callableParameterNodes.asPtr(), ZC_ASSERT_NONNULL(node))) {
+        callableParameterNodes.find(ZC_ASSERT_NONNULL(node).value) != zc::none) {
       return zc::none;
     }
-    callableParameterNodes.add(
-        NodeHandleEntry<identity::CallableParameterId>{ZC_ASSERT_NONNULL(node), fact.identity});
+    callableParameterNodes.insert(ZC_ASSERT_NONNULL(node).value, fact.identity);
     zc::Maybe<identity::DeclaredDefinitionName> bindingName;
     ZC_IF_SOME(value, fact.name) { bindingName = value.clone(); }
     callableParameterEntries.add(MaterializedCallableParameterInventoryEntry{
         ZC_ASSERT_NONNULL(node), fact.site.clone(), fact.identity,
-        ZC_ASSERT_NONNULL(identity).key().clone(), ZC_ASSERT_NONNULL(identity).record().clone(),
+        identities.callableParameters()[ZC_ASSERT_NONNULL(identity)].key().clone(),
+        identities.callableParameters()[ZC_ASSERT_NONNULL(identity)].record().clone(),
         zc::mv(bindingName), fact.source.clone()});
   }
 
@@ -254,8 +276,8 @@ zc::Maybe<ImmutableDefinitionInventory> ImmutableDefinitionInventory::from(
     return zc::none;
   }
 
-  zc::Vector<NodeHandleEntry<OwnerLocalBindingId>> ownerLocalBindingNodes(
-      ownerLocalBindings.size());
+  NodeHandles<OwnerLocalBindingId> ownerLocalBindingNodes;
+  ownerLocalBindingNodes.reserve(ownerLocalBindings.size());
   zc::Vector<MaterializedOwnerLocalBindingInventoryEntry> ownerLocalEntries(
       ownerLocalBindings.size());
   size_t ownerLocalIndex = 0;
@@ -265,12 +287,12 @@ zc::Maybe<ImmutableDefinitionInventory> ImmutableDefinitionInventory::from(
       const auto& fact = ownerLocalBindings[ownerLocalIndex++];
       if (!fact.node || !fact.identity.belongsTo(identities.context()) ||
           !fact.identity.belongsTo(identities.module()) ||
-          hasNode(ownerLocalBindingNodes.asPtr(), fact.node) || fact.kind != stable.kind() ||
+          ownerLocalBindingNodes.find(fact.node.value) != zc::none || fact.kind != stable.kind() ||
           fact.name != stable.name() || fact.nameSpace != stable.nameSpace() ||
           fact.activation != stable.activation()) {
         return zc::none;
       }
-      ownerLocalBindingNodes.add(NodeHandleEntry<OwnerLocalBindingId>{fact.node, fact.identity});
+      ownerLocalBindingNodes.insert(fact.node.value, fact.identity);
       ownerLocalEntries.add(MaterializedOwnerLocalBindingInventoryEntry{
           fact.node, fact.site.clone(), fact.identity, stable.key().clone(), fact.source.clone()});
     }
@@ -316,8 +338,7 @@ zc::Maybe<ImmutableDefinitionInventory> ImmutableDefinitionInventory::from(
   }
   if (closureDefinitions.size() != expectedClosureDefinitions) { return zc::none; }
   zc::Vector<MaterializedClosureDefinitionEntry> closureEntries(closureDefinitions.size());
-  zc::Vector<MaterializedDefinitionIdentityEntry> closureIdentityEntries(
-      closureDefinitions.size());
+  zc::Vector<MaterializedDefinitionIdentityEntry> closureIdentityEntries(closureDefinitions.size());
   size_t closureIndex = 0;
   for (const auto& body : ownerBodies) {
     for (const auto& stable : body.closures().values()) {
@@ -394,8 +415,8 @@ zc::Maybe<ImmutableDefinitionInventory> ImmutableDefinitionInventory::from(
       zc::mv(genericParameterNodes), zc::mv(callableParameterNodes), zc::mv(ownerLocalBindingNodes),
       zc::mv(definitionEntries), zc::mv(genericParameterEntries), zc::mv(callableParameterEntries),
       zc::mv(ownerLocalEntries), zc::mv(anonymousEntries), zc::mv(closureEntries),
-      zc::mv(closureIdentityEntries), zc::mv(implAuthorityEntries),
-      zc::mv(implEntries), zc::mv(implementationEntries)));
+      zc::mv(closureIdentityEntries), zc::mv(implAuthorityEntries), zc::mv(implEntries),
+      zc::mv(implementationEntries)));
 }
 
 ImmutableDefinitionInventory ImmutableDefinitionInventory::clone() const {
@@ -453,10 +474,10 @@ ImmutableDefinitionInventory ImmutableDefinitionInventory::clone() const {
     impls.add(MaterializedImplOccurrenceInventoryEntry{
         entry.occurrence, entry.key.clone(), entry.authority, entry.node, entry.source.clone()});
   }
-  auto definitionNodes = cloneEntries(impl->definitionNodes.asPtr());
-  auto genericParameterNodes = cloneEntries(impl->genericParameterNodes.asPtr());
-  auto callableParameterNodes = cloneEntries(impl->callableParameterNodes.asPtr());
-  auto ownerLocalBindingNodes = cloneEntries(impl->ownerLocalBindingNodes.asPtr());
+  auto definitionNodes = copyNodeHandles(impl->definitionNodes);
+  auto genericParameterNodes = copyNodeHandles(impl->genericParameterNodes);
+  auto callableParameterNodes = copyNodeHandles(impl->callableParameterNodes);
+  auto ownerLocalBindingNodes = copyNodeHandles(impl->ownerLocalBindingNodes);
   auto implementations = cloneEntries(impl->implementations.asPtr());
   return ImmutableDefinitionInventory(zc::heap<Impl>(
       impl->identities.clone(), zc::mv(ownerBodies), zc::mv(definitionNodes),
@@ -475,8 +496,7 @@ query::DatabaseRevision ImmutableDefinitionInventory::revision() const noexcept 
   return impl->identities.revision();
 }
 
-const identity::ContextFingerprint& ImmutableDefinitionInventory::fingerprint()
-    const noexcept {
+const identity::ContextFingerprint& ImmutableDefinitionInventory::fingerprint() const noexcept {
   return impl->identities.fingerprint();
 }
 
@@ -532,6 +552,17 @@ zc::Maybe<const MaterializedDefinitionIdentityEntry&> ImmutableDefinitionInvento
   return findByHandle(impl->closureDefinitionIdentities.asPtr(), handle);
 }
 
+zc::Maybe<size_t> ImmutableDefinitionInventory::indexOf(identity::DefId definition) const noexcept {
+  ZC_IF_SOME(index, impl->definitionIndices.find(definition)) { return index; }
+  return zc::none;
+}
+
+zc::Maybe<identity::DefId> ImmutableDefinitionInventory::namedDefinition(
+    const identity::DefinitionKey& key) const noexcept {
+  ZC_IF_SOME(definition, impl->namedDefinitions.find(key.bytes())) { return definition; }
+  return zc::none;
+}
+
 zc::Maybe<const MaterializedImplementationIdentityEntry&>
 ImmutableDefinitionInventory::implementation(identity::ImplId handle) const noexcept {
   return findByHandle(identities().implementations(), handle);
@@ -550,22 +581,22 @@ ImmutableDefinitionInventory::callableParameter(
 
 zc::Maybe<identity::DefId> ImmutableDefinitionInventory::definitionAt(
     ast::NodeId node) const noexcept {
-  return handleAt(impl->definitionNodes.asPtr(), node);
+  return handleAt(impl->definitionNodes, node);
 }
 
 zc::Maybe<identity::GenericParameterId> ImmutableDefinitionInventory::genericParameterAt(
     ast::NodeId node) const noexcept {
-  return handleAt(impl->genericParameterNodes.asPtr(), node);
+  return handleAt(impl->genericParameterNodes, node);
 }
 
 zc::Maybe<identity::CallableParameterId> ImmutableDefinitionInventory::callableParameterAt(
     ast::NodeId node) const noexcept {
-  return handleAt(impl->callableParameterNodes.asPtr(), node);
+  return handleAt(impl->callableParameterNodes, node);
 }
 
 zc::Maybe<OwnerLocalBindingId> ImmutableDefinitionInventory::ownerLocalBindingAt(
     ast::NodeId node) const noexcept {
-  return handleAt(impl->ownerLocalBindingNodes.asPtr(), node);
+  return handleAt(impl->ownerLocalBindingNodes, node);
 }
 
 zc::Maybe<const MaterializedAnonymousEntityEntry&> ImmutableDefinitionInventory::anonymousEntityAt(
@@ -600,6 +631,11 @@ ImmutableDefinitionInventory::anonymousEntities() const noexcept {
 zc::ArrayPtr<const MaterializedClosureDefinitionEntry>
 ImmutableDefinitionInventory::closureDefinitions() const noexcept {
   return impl->closureDefinitions.asPtr();
+}
+
+zc::ArrayPtr<const MaterializedDefinitionIdentityEntry>
+ImmutableDefinitionInventory::closureDefinitionIdentities() const noexcept {
+  return impl->closureDefinitionIdentities.asPtr();
 }
 
 zc::Maybe<const MaterializedClosureDefinitionEntry&>
@@ -673,7 +709,7 @@ bool ImmutableDefinitionInventory::matches(
     if (entry == zc::none || ZC_ASSERT_NONNULL(entry).entity != fact.identity ||
         ZC_ASSERT_NONNULL(entry).key != fact.key ||
         !sameDefinitionSite(ZC_ASSERT_NONNULL(entry).site, fact.site) ||
-        !sameSourceSpan(ZC_ASSERT_NONNULL(entry).source, fact.source)) {
+        ZC_ASSERT_NONNULL(entry).source != fact.source) {
       return false;
     }
   }
@@ -683,8 +719,7 @@ bool ImmutableDefinitionInventory::matches(
     if (stored.definition != rederived.definition || stored.node != rederived.node ||
         stored.key != rederived.key || stored.closureKey != rederived.closureKey ||
         stored.record.encode().asPtr() != rederived.record.encode().asPtr() ||
-        !sameDefinitionSite(stored.site, rederived.site) ||
-        !sameSourceSpan(stored.source, rederived.source)) {
+        !sameDefinitionSite(stored.site, rederived.site) || stored.source != rederived.source) {
       return false;
     }
   }

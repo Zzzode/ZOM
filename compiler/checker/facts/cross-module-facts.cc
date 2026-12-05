@@ -5,6 +5,7 @@
 
 #include "compiler/checker/facts/cross-module-facts.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "zc/core/string.h"
@@ -485,16 +486,9 @@ zc::Maybe<ImportedSignatureView> ImportedSignatureViewBuilder::build(
     }
   }
 
-  for (size_t outer = 1; outer < modules.size(); ++outer) {
-    size_t index = outer;
-    while (index != 0 &&
-           less(modules[index].canonicalRecord(), modules[index - 1].canonicalRecord())) {
-      auto temporary = zc::mv(modules[index]);
-      modules[index] = zc::mv(modules[index - 1]);
-      modules[index - 1] = zc::mv(temporary);
-      --index;
-    }
-  }
+  basic::stableSort(modules.asPtr(), [](const auto& left, const auto& right) {
+    return less(left.canonicalRecord(), right.canonicalRecord());
+  });
   for (size_t index = 1; index < modules.size(); ++index) {
     if (!less(modules[index - 1].canonicalRecord(), modules[index].canonicalRecord())) {
       return zc::none;

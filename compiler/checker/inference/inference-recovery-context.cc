@@ -5,6 +5,7 @@
 
 #include "compiler/checker/inference/inference-recovery-context.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 
 namespace zomlang::compiler::checker::inference {
@@ -389,17 +390,10 @@ TypeErrorIssueResult InferenceRecoveryContext::join(
     }
     ordered.add(input);
   }
-  for (size_t index = 1; index < ordered.size(); ++index) {
-    const auto current = ordered[index];
-    size_t insertion = index;
-    while (insertion > 0 &&
-           lessOrdinal(impl->errors[checked::TypeErrorTag::slot(current)].ordinal,
-                       impl->errors[checked::TypeErrorTag::slot(ordered[insertion - 1])].ordinal)) {
-      ordered[insertion] = ordered[insertion - 1];
-      --insertion;
-    }
-    ordered[insertion] = current;
-  }
+  basic::stableSort(ordered.asPtr(), [&](const auto& left, const auto& right) {
+    return lessOrdinal(impl->errors[checked::TypeErrorTag::slot(left)].ordinal,
+                       impl->errors[checked::TypeErrorTag::slot(right)].ordinal);
+  });
   for (size_t index = 1; index < ordered.size(); ++index) {
     if (ordered[index - 1] == ordered[index]) {
       return impl->reject(InferenceRecoveryInvariant::InvalidJoin, parentNode, parent.sourceSpan,
@@ -419,48 +413,38 @@ InferenceRecoveryFinishResult InferenceRecoveryContext::finish() {
   impl->state = ContextState::Closed;
   if (impl->errors.size() == 0) { return InferenceRecoverySolved{}; }
 
-  for (size_t index = 1; index < impl->joins.size(); ++index) {
-    auto current = zc::mv(impl->joins[index]);
-    auto currentSpan = encodeSpan(current.span);
-    size_t insertion = index;
-    while (insertion > 0) {
-      const auto& previous = impl->joins[insertion - 1];
-      auto previousSpan = encodeSpan(previous.span);
-      bool currentLess = current.syntaxKind < previous.syntaxKind ||
-                         (current.syntaxKind == previous.syntaxKind &&
-                          (current.schemaPreorder < previous.schemaPreorder ||
-                           (current.schemaPreorder == previous.schemaPreorder &&
-                            lessBytes(currentSpan.asPtr(), previousSpan.asPtr()))));
-      const bool sameParentKey = current.syntaxKind == previous.syntaxKind &&
-                                 current.schemaPreorder == previous.schemaPreorder &&
-                                 !lessBytes(currentSpan.asPtr(), previousSpan.asPtr()) &&
-                                 !lessBytes(previousSpan.asPtr(), currentSpan.asPtr());
-      if (sameParentKey) {
-        const size_t shared = current.inputs.size() < previous.inputs.size()
-                                  ? current.inputs.size()
-                                  : previous.inputs.size();
-        for (size_t inputIndex = 0; inputIndex < shared; ++inputIndex) {
-          const auto currentSlot = checked::TypeErrorTag::slot(current.inputs[inputIndex]);
-          const auto previousSlot = checked::TypeErrorTag::slot(previous.inputs[inputIndex]);
-          if (currentSlot != previousSlot) {
-            currentLess = currentSlot < previousSlot;
-            break;
-          }
+  struct JoinOrder final {
+    uint32_t syntaxKind;
+    uint32_t preorder;
+    zc::Array<uint8_t> span;
+    zc::ArrayPtr<const checked::TypeErrorId> inputs;
+    checked::TypeErrorId selected;
+  };
+  basic::stableSortByKey(
+      impl->joins,
+      [](const auto& join) {
+        return JoinOrder{join.syntaxKind, join.schemaPreorder, encodeSpan(join.span),
+                         join.inputs.asPtr(), join.selected};
+      },
+      [](const JoinOrder& left, const JoinOrder& right) {
+        if (left.syntaxKind != right.syntaxKind) return left.syntaxKind < right.syntaxKind;
+        if (left.preorder != right.preorder) return left.preorder < right.preorder;
+        if (left.span.asPtr() != right.span.asPtr()) {
+          return lessBytes(left.span.asPtr(), right.span.asPtr());
         }
-        if (!currentLess && current.inputs.size() != previous.inputs.size()) {
-          currentLess = current.inputs.size() < previous.inputs.size();
+        const size_t shared =
+            left.inputs.size() < right.inputs.size() ? left.inputs.size() : right.inputs.size();
+        for (size_t index = 0; index < shared; ++index) {
+          const auto leftSlot = checked::TypeErrorTag::slot(left.inputs[index]);
+          const auto rightSlot = checked::TypeErrorTag::slot(right.inputs[index]);
+          if (leftSlot != rightSlot) return leftSlot < rightSlot;
         }
-        if (!currentLess && current.inputs.size() == previous.inputs.size()) {
-          currentLess = checked::TypeErrorTag::slot(current.selected) <
-                        checked::TypeErrorTag::slot(previous.selected);
+        if (left.inputs.size() != right.inputs.size()) {
+          return left.inputs.size() < right.inputs.size();
         }
-      }
-      if (!currentLess) { break; }
-      impl->joins[insertion] = zc::mv(impl->joins[insertion - 1]);
-      --insertion;
-    }
-    impl->joins[insertion] = zc::mv(current);
-  }
+        return checked::TypeErrorTag::slot(left.selected) <
+               checked::TypeErrorTag::slot(right.selected);
+      });
 
   identity::CanonicalEncoder encoder;
   encodeRaw(encoder, impl->ownerRecord.asPtr());

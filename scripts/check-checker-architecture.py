@@ -684,7 +684,7 @@ def check_marker_proof_authority(files: dict[Path, str], errors: list[str]) -> N
             )
     signature_source = files.get(SIGNATURE_FACTS_SOURCE, "")
     for marker in (
-        "buildSourceGenericParameters(input, definition.definition)",
+        "buildSourceGenericParameters(input, genericIndex, definition.definition)",
         "if (isNominalDefinition(definitionKind))",
         "definitionKind == identity::DefinitionKind::Field",
         "definitionKind == identity::DefinitionKind::EnumVariant",

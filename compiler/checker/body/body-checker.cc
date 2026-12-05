@@ -9,6 +9,7 @@
 
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/ast/generated/node-traverse.h"
+#include "compiler/basic/sort.h"
 #include "compiler/binder/metadata/definition-inventory.h"
 #include "compiler/checker/body/marker-proof.h"
 #include "compiler/checker/facts/nominal-substitution.h"
@@ -218,39 +219,9 @@ zc::Maybe<ast::NodeId> callFormSpawnInnerCall(const ast::Tree& tree, ast::NodeId
 // structural containment so the generic direct-call rail can widen exactly the
 // spawn entry's i64 argument carrier without touching unrelated callers.
 bool isCallFormSpawnInnerCall(const ast::Tree& tree, ast::NodeId callNode) {
-  bool found = false;
-  ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node&) {
-    if (callFormSpawnInnerCall(tree, node) == callNode) { found = true; }
-  });
-  return found;
-}
-
-// A pattern inside a match arm is covered by the arm's exhaustiveness fact, not
-// by a standalone pattern fact. The body-checker only produces pattern facts
-// for identifier patterns in variable declarators, so match-arm patterns must
-// not enter the requirement/production inventory at all. Sub-patterns of an
-// EnumPattern (e.g. `v` in `Result::Ok(v)`) are also covered by the arm's
-// exhaustiveness fact, so they are recognized here too.
-bool isMatchArmPattern(const ast::Tree& tree, ast::NodeId node) {
-  bool found = false;
-  ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId, const ast::Node& syntax) {
-    if ((syntax.kind == ast::SyntaxKind::MatchArmStmt &&
-         ast::NodeId(syntax.payload.words[ast::kMatchArmStmtPatternWord]) == node) ||
-        (syntax.kind == ast::SyntaxKind::MatchArmExpr &&
-         ast::NodeId(syntax.payload.words[ast::kMatchArmExprPatternWord]) == node)) {
-      found = true;
-    }
-    if (syntax.kind == ast::SyntaxKind::EnumPattern) {
-      const ast::NodeList args{syntax.payload.words[ast::kEnumPatternArgsFirstWord],
-                               syntax.payload.words[ast::kEnumPatternArgsSizeWord]};
-      if (tree.contains(args)) {
-        for (size_t i = 0; i < args.size; ++i) {
-          if (tree.list(args)[i] == node) { found = true; }
-        }
-      }
-    }
-  });
-  return found;
+  const auto statement = tree.parentOf(callNode);
+  const auto spawn = tree.parentOf(statement);
+  return callFormSpawnInnerCall(tree, spawn) == callNode;
 }
 
 bool isOwnerLocalPattern(const driver::module_graph_query::CheckerBoundModuleView& boundModule,
@@ -428,14 +399,13 @@ bool implMethodReceiverIsBorrowed(const BodyCheckingInput& input, identity::DefI
 zc::Maybe<identity::DefId> returnValueOwner(
     const driver::module_graph_query::CheckerBoundModuleView& boundModule, ast::NodeId value) {
   const auto& tree = boundModule.tree();
-  bool isReturnValue = false;
-  ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId, const ast::Node& syntax) {
-    if (syntax.kind == ast::SyntaxKind::ReturnStmt &&
-        ast::NodeId(syntax.payload.words[ast::kReturnStmtValueWord]) == value) {
-      isReturnValue = true;
-    }
-  });
-  if (!isReturnValue) return zc::none;
+  const auto parent = tree.parentOf(value);
+  if (!tree.contains(parent)) { return zc::none; }
+  const auto& syntax = tree.node(parent);
+  if (syntax.kind != ast::SyntaxKind::ReturnStmt ||
+      ast::NodeId(syntax.payload.words[ast::kReturnStmtValueWord]) != value) {
+    return zc::none;
+  }
 
   return enclosingBodyOwner(boundModule, value);
 }
@@ -520,68 +490,26 @@ zc::Maybe<identity::SemanticTypeId> canonicalErrorUnionType(const BodyCheckingIn
     return true;
   };
   if (!appendFlat(success) || !appendFlat(raises)) return zc::none;
-  // Deduplicate by semantic type id before sorting.
-  zc::Vector<identity::SemanticTypeId> unique;
+  struct Alternative {
+    identity::SemanticTypeId id;
+    zc::Array<uint8_t> key;
+  };
+  zc::HashSet<identity::SemanticTypeId> seen;
+  zc::Vector<Alternative> alternatives;
   for (const auto id : flat) {
-    bool duplicate = false;
-    for (const auto existing : unique) {
-      if (existing == id) {
-        duplicate = true;
-        break;
-      }
-    }
-    if (!duplicate) unique.add(id);
-  }
-  if (unique.size() < 2) return zc::none;
-  // Sort by canonical key encoding so the union is in canonical order.
-  zc::Vector<zc::Array<uint8_t>> keys;
-  for (const auto id : unique) {
+    if (seen.contains(id)) { continue; }
+    seen.insert(id);
     auto lookup = input.semanticTypes.get(id);
-    if (!lookup.is<type::SemanticTypeLookup>()) return zc::none;
-    auto bytesPtr = lookup.get<type::SemanticTypeLookup>().key().bytes();
-    auto bytes = zc::heapArray<uint8_t>(bytesPtr.size());
-    for (size_t k = 0; k < bytesPtr.size(); ++k) bytes[k] = bytesPtr[k];
-    keys.add(zc::mv(bytes));
+    if (!lookup.is<type::SemanticTypeLookup>()) { return zc::none; }
+    const auto bytes = lookup.get<type::SemanticTypeLookup>().key().bytes();
+    alternatives.add(Alternative{id, zc::heapArray(bytes)});
   }
-  // Insertion sort by key bytes in ascending order. The canonical union
-  // encoding requires strictly ascending alternatives (encodeSet rejects
-  // anything else), so the comparison must place the smaller key first.
-  for (size_t i = 1; i < unique.size(); ++i) {
-    for (size_t j = i; j > 0; --j) {
-      const auto& prev = keys[j - 1];
-      const auto& cur = keys[j];
-      bool greater = false;
-      const size_t minSize = prev.size() < cur.size() ? prev.size() : cur.size();
-      for (size_t k = 0; k < minSize; ++k) {
-        if (prev[k] > cur[k]) {
-          greater = true;
-          break;
-        }
-        if (prev[k] < cur[k]) break;
-      }
-      if (!greater && prev.size() > cur.size()) greater = true;
-      if (!greater && prev.size() < cur.size()) greater = false;
-      if (!greater && prev.size() == cur.size()) {
-        bool equal = true;
-        for (size_t k = 0; k < minSize; ++k) {
-          if (prev[k] != cur[k]) {
-            equal = false;
-            break;
-          }
-        }
-        if (equal) greater = false;
-      }
-      if (!greater) break;
-      auto tmpId = unique[j - 1];
-      unique[j - 1] = unique[j];
-      unique[j] = tmpId;
-      auto tmpKey = zc::mv(keys[j - 1]);
-      keys[j - 1] = zc::mv(keys[j]);
-      keys[j] = zc::mv(tmpKey);
-    }
-  }
-  zc::Vector<identity::SemanticTypeId> sortedAlternatives;
-  for (const auto id : unique) sortedAlternatives.add(id);
+  if (alternatives.size() < 2) { return zc::none; }
+  basic::stableSort(alternatives.asPtr(), [](const Alternative& left, const Alternative& right) {
+    return left.key.asPtr() < right.key.asPtr();
+  });
+  zc::Vector<identity::SemanticTypeId> sortedAlternatives(alternatives.size());
+  for (const auto& alternative : alternatives) { sortedAlternatives.add(alternative.id); }
   auto canonical = input.semanticTypes.canonicalizeClosed(
       type::semantic::TypeData(type::semantic::UnionTypeData{zc::mv(sortedAlternatives)}));
   if (!canonical.is<type::semantic::CanonicalTypeData>()) return zc::none;
@@ -4061,23 +3989,6 @@ bool isFloatToIntLiteralCastSite(const ast::Tree& tree, ast::NodeId node) {
 
 namespace {
 
-// Builds the big-endian magnitude bytes of a non-negative integer, stripping
-// leading zero bytes so zero is an empty magnitude (matching the canonical
-// integer representation used by the literal facts).
-zc::Array<uint8_t> magnitudeBytes(uint64_t magnitude) {
-  zc::Vector<uint8_t> bytes;
-  uint64_t remaining = magnitude;
-  while (remaining != 0) {
-    bytes.add(static_cast<uint8_t>(remaining & 0xff));
-    remaining >>= 8;
-  }
-  auto result = zc::heapArray<uint8_t>(bytes.size());
-  for (size_t index = 0; index < bytes.size(); ++index) {
-    result[index] = bytes[bytes.size() - index - 1];
-  }
-  return result;
-}
-
 // Folds one integer binary over two integer-literal operands. Returns the
 // canonical signed result, or none when the operation has no defined constant
 // value at this slice (division by zero, a shift wider than the operand width,
@@ -4194,10 +4105,10 @@ zc::Maybe<signature::CanonicalInteger> foldIntegerBinary(ast::BinaryOperatorKind
   // magnitude is representable, so the bound is inclusive.
   if (!signedKind && negative && magnitude != 0) return zc::none;
   if (magnitude > maxMagnitude) return zc::none;
-  return signature::CanonicalInteger{negative && magnitude != 0
-                                         ? signature::IntegerSign::Negative
-                                         : signature::IntegerSign::NonNegative,
-                                     magnitudeBytes(magnitude)};
+  return signature::CanonicalInteger::fromScalar(negative && magnitude != 0
+                                                     ? signature::IntegerSign::Negative
+                                                     : signature::IntegerSign::NonNegative,
+                                                 magnitude);
 }
 
 // Saturating float-to-integer magnitude for the `as` cast fold. Truncates
@@ -4252,36 +4163,34 @@ zc::Maybe<signature::CanonicalInteger> floatToIntMagnitude(double value,
       return zc::none;
   }
   const auto zero = [] {
-    return signature::CanonicalInteger{signature::IntegerSign::NonNegative, zc::Array<uint8_t>()};
+    return signature::CanonicalInteger::fromScalar(signature::IntegerSign::NonNegative, 0);
   };
   if (zc::isNaN(value)) return zero();
   // Infinity saturates to the extreme value.
   if (value == zc::inf()) {
-    return signature::CanonicalInteger{signature::IntegerSign::NonNegative,
-                                       magnitudeBytes(maxMagnitude)};
+    return signature::CanonicalInteger::fromScalar(signature::IntegerSign::NonNegative,
+                                                   maxMagnitude);
   }
   if (value == -zc::inf()) {
     if (!isSigned) return zero();
     const uint64_t minMagnitude = (kind == PrimitiveKind::I64 || kind == PrimitiveKind::Isize)
                                       ? maxMagnitude + 1
                                       : maxMagnitude;
-    return signature::CanonicalInteger{signature::IntegerSign::Negative,
-                                       magnitudeBytes(minMagnitude)};
+    return signature::CanonicalInteger::fromScalar(signature::IntegerSign::Negative, minMagnitude);
   }
   // Clamp to the int64 range before truncating so the cast is never undefined.
   constexpr double kInt64Max = 9223372036854775807.0;
   constexpr double kInt64MinAsDouble = -9223372036854775808.0;
   if (value >= kInt64Max) {
-    return signature::CanonicalInteger{signature::IntegerSign::NonNegative,
-                                       magnitudeBytes(maxMagnitude)};
+    return signature::CanonicalInteger::fromScalar(signature::IntegerSign::NonNegative,
+                                                   maxMagnitude);
   }
   if (value <= kInt64MinAsDouble) {
     if (!isSigned) return zero();
     const uint64_t minMagnitude = (kind == PrimitiveKind::I64 || kind == PrimitiveKind::Isize)
                                       ? maxMagnitude + 1
                                       : maxMagnitude;
-    return signature::CanonicalInteger{signature::IntegerSign::Negative,
-                                       magnitudeBytes(minMagnitude)};
+    return signature::CanonicalInteger::fromScalar(signature::IntegerSign::Negative, minMagnitude);
   }
   const int64_t truncated = static_cast<int64_t>(value);
   if (truncated < 0) {
@@ -4293,11 +4202,11 @@ zc::Maybe<signature::CanonicalInteger> floatToIntMagnitude(double value,
                                       ? maxMagnitude + 1
                                       : maxMagnitude;
     const uint64_t clamped = magnitude > minMagnitude ? minMagnitude : magnitude;
-    return signature::CanonicalInteger{signature::IntegerSign::Negative, magnitudeBytes(clamped)};
+    return signature::CanonicalInteger::fromScalar(signature::IntegerSign::Negative, clamped);
   }
   const uint64_t magnitude = static_cast<uint64_t>(truncated);
   const uint64_t clamped = magnitude > maxMagnitude ? maxMagnitude : magnitude;
-  return signature::CanonicalInteger{signature::IntegerSign::NonNegative, magnitudeBytes(clamped)};
+  return signature::CanonicalInteger::fromScalar(signature::IntegerSign::NonNegative, clamped);
 }
 
 // Folds one primitive unary operator over one integer-literal operand. The
@@ -4357,14 +4266,14 @@ zc::Maybe<signature::CanonicalInteger> foldIntegerUnary(checker::PrimitiveOperat
       // negative value.
       if (!signedKind || magnitude > maxMagnitude) return zc::none;
       if (magnitude == 0) {
-        return signature::CanonicalInteger{signature::IntegerSign::NonNegative, magnitudeBytes(0)};
+        return signature::CanonicalInteger::fromScalar(signature::IntegerSign::NonNegative, 0);
       }
-      return signature::CanonicalInteger{
+      return signature::CanonicalInteger::fromScalar(
           negative ? signature::IntegerSign::NonNegative : signature::IntegerSign::Negative,
-          magnitudeBytes(magnitude)};
+          magnitude);
     case checker::PrimitiveOperation::UnaryPlus:
       if (magnitude > maxMagnitude) return zc::none;
-      return signature::CanonicalInteger{operand.sign, magnitudeBytes(magnitude)};
+      return signature::CanonicalInteger::fromScalar(operand.sign, magnitude);
     case checker::PrimitiveOperation::BitNot: {
       if (magnitude > maxMagnitude || !signedKind) return zc::none;
       // `~v` equals `-v - 1` in two's complement. For a non-negative operand
@@ -4374,12 +4283,12 @@ zc::Maybe<signature::CanonicalInteger> foldIntegerUnary(checker::PrimitiveOperat
         // A canonical negative value always has a non-zero magnitude, but guard
         // the subtraction so a malformed sign/magnitude pair cannot underflow.
         if (magnitude == 0) return zc::none;
-        return signature::CanonicalInteger{signature::IntegerSign::NonNegative,
-                                           magnitudeBytes(magnitude - 1)};
+        return signature::CanonicalInteger::fromScalar(signature::IntegerSign::NonNegative,
+                                                       magnitude - 1);
       }
       if (magnitude + 1 > maxMagnitude) return zc::none;
-      return signature::CanonicalInteger{signature::IntegerSign::Negative,
-                                         magnitudeBytes(magnitude + 1)};
+      return signature::CanonicalInteger::fromScalar(signature::IntegerSign::Negative,
+                                                     magnitude + 1);
     }
     default:
       return zc::none;
@@ -5674,41 +5583,6 @@ struct ReferenceReborrowShape final {
   identity::SemanticTypeId referentType;
 };
 
-/// \brief Finds the nearest enclosing UnsafeBlockExpr ancestor of `target`
-/// within the subtree rooted at `root`. The AST has no parent pointers, so
-/// this walks the tree tracking the unsafe-block stack. Returns the nearest
-/// enclosing unsafe block, or none when the target is outside every unsafe
-/// block.
-void findEnclosingUnsafe(const ast::Tree& tree, ast::NodeId node, ast::NodeId target,
-                         zc::Vector<ast::NodeId>& unsafeStack, zc::Maybe<ast::NodeId>& result,
-                         bool& done) {
-  if (done) return;
-  const auto& syntax = tree.node(node);
-  bool pushed = false;
-  if (syntax.kind == ast::SyntaxKind::UnsafeBlockExpr) {
-    unsafeStack.add(node);
-    pushed = true;
-  }
-  if (node == target) {
-    if (!unsafeStack.empty()) { result = unsafeStack[unsafeStack.size() - 1]; }
-    done = true;
-    return;
-  }
-  ast::visitChildNodeIds(tree, syntax, [&](ast::NodeId child) {
-    if (!done) findEnclosingUnsafe(tree, child, target, unsafeStack, result, done);
-  });
-  if (pushed) unsafeStack.pop();
-}
-
-zc::Maybe<ast::NodeId> enclosingUnsafeBlock(const ast::Tree& tree, ast::NodeId root,
-                                            ast::NodeId target) {
-  zc::Vector<ast::NodeId> unsafeStack;
-  zc::Maybe<ast::NodeId> result;
-  bool done = false;
-  findEnclosingUnsafe(tree, root, target, unsafeStack, result, done);
-  return result;
-}
-
 zc::Maybe<identity::SemanticTypeId> referenceSourceType(
     const BodyCheckingInput& input, ast::NodeId source,
     zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes) {
@@ -6203,15 +6077,9 @@ zc::Maybe<zc::Vector<AdmittedScalarCapture>> admittedScalarCaptureSet(
     if (bodyIsBinary && !isI32(entry.type)) { return zc::none; }
   }
   // Canonical field order: owner-local declaration preorder.
-  for (size_t i = 1; i < captured.size(); ++i) {
-    for (size_t j = 0; j < i; ++j) {
-      if (captured[i].binding.index() < captured[j].binding.index()) {
-        auto temporary = zc::mv(captured[j]);
-        captured[j] = zc::mv(captured[i]);
-        captured[i] = zc::mv(temporary);
-      }
-    }
-  }
+  basic::stableSort(captured.asPtr(), [](const auto& left, const auto& right) {
+    return left.binding.index() < right.binding.index();
+  });
   return captured;
 }
 
@@ -9536,11 +9404,10 @@ bool isJoinOnceControlNode(ast::SyntaxKind kind) {
 // conditional node. A join on only one branch is unprovable even when both
 // arms join, so it fails closed. A loop nesting never reaches this pass: the
 // ownership surface admission rejects a call-bearing loop as ZOM4096 first.
-ast::NodeId joinOnceControlAncestor(const ast::Tree& tree, zc::ArrayPtr<const ast::NodeId> parents,
-                                    ast::NodeId node, ast::NodeId stop) {
+ast::NodeId joinOnceControlAncestor(const ast::Tree& tree, ast::NodeId node, ast::NodeId stop) {
   ast::NodeId current = node;
   while (current && current != stop) {
-    const auto parent = parents[current.value];
+    const auto parent = tree.lastParentOf(current);
     if (!parent || parent == stop) break;
     if (isJoinOnceControlNode(tree.node(parent).kind)) return parent;
     current = parent;
@@ -9549,12 +9416,11 @@ ast::NodeId joinOnceControlAncestor(const ast::Tree& tree, zc::ArrayPtr<const as
 }
 
 // Finds the StatementListItem directly under `bodyBlock` containing `node`.
-ast::NodeId joinOnceEnclosingStatementItem(const ast::Tree& tree,
-                                           zc::ArrayPtr<const ast::NodeId> parents,
-                                           ast::NodeId node, ast::NodeId bodyBlock) {
+ast::NodeId joinOnceEnclosingStatementItem(const ast::Tree& tree, ast::NodeId node,
+                                           ast::NodeId bodyBlock) {
   ast::NodeId current = node;
   while (current && current != bodyBlock) {
-    const auto parent = parents[current.value];
+    const auto parent = tree.lastParentOf(current);
     if (!parent) break;
     if (parent == bodyBlock && tree.node(current).kind == ast::SyntaxKind::StatementListItem) {
       return current;
@@ -9601,11 +9467,10 @@ checked::CheckerNoteId joinOnceNoteId(JoinOnceCondition condition) {
 // it) as the enclosing function's exit, or a spawn whose callee is a closure
 // literal reports a spurious not-dominated/returned violation and masks the
 // whitelist rejection of that entry.
-bool insideNestedClosure(const ast::Tree& tree, zc::ArrayPtr<const ast::NodeId> parents,
-                         ast::NodeId node, ast::NodeId root) {
+bool insideNestedClosure(const ast::Tree& tree, ast::NodeId node, ast::NodeId root) {
   ast::NodeId current = node;
   while (current && current != root) {
-    const auto parent = parents[current.value];
+    const auto parent = tree.lastParentOf(current);
     if (!parent) break;
     const auto parentKind = tree.node(parent).kind;
     if (parentKind == ast::SyntaxKind::FunctionExpression ||
@@ -9621,11 +9486,10 @@ bool insideNestedClosure(const ast::Tree& tree, zc::ArrayPtr<const ast::NodeId> 
 // invalid NodeId when the node sits outside every scope of that body. A scope
 // child carries the scope join obligation instead of the function-level
 // join-once obligation.
-ast::NodeId enclosingScope(const ast::Tree& tree, zc::ArrayPtr<const ast::NodeId> parents,
-                           ast::NodeId node, ast::NodeId boundary) {
+ast::NodeId enclosingScope(const ast::Tree& tree, ast::NodeId node, ast::NodeId boundary) {
   ast::NodeId current = node;
   while (current && current != boundary) {
-    const auto parent = parents[current.value];
+    const auto parent = tree.lastParentOf(current);
     if (!parent) break;
     if (tree.node(parent).kind == ast::SyntaxKind::ScopeExpression) return parent;
     current = parent;
@@ -9634,7 +9498,6 @@ ast::NodeId enclosingScope(const ast::Tree& tree, zc::ArrayPtr<const ast::NodeId
 }
 
 zc::Vector<JoinOnceViolation> collectJoinOnceViolations(const BodyCheckingInput& input,
-                                                        zc::ArrayPtr<const ast::NodeId> parents,
                                                         zc::ArrayPtr<const uint32_t> preorders) {
   const auto& boundModule = input.boundModule;
   const auto& tree = boundModule.tree();
@@ -9747,8 +9610,7 @@ zc::Vector<JoinOnceViolation> collectJoinOnceViolations(const BodyCheckingInput&
 
     // A join nested in a conditional branch is not a straight-line fact.
     for (const auto* site : handleCalls) {
-      const auto control =
-          joinOnceControlAncestor(tree, parents, site->call, ZC_ASSERT_NONNULL(bodyBlock));
+      const auto control = joinOnceControlAncestor(tree, site->call, ZC_ASSERT_NONNULL(bodyBlock));
       if (control) {
         addViolation(JoinOnceCondition::Conditional, site->call, control, handle.owner);
       }
@@ -9775,7 +9637,7 @@ zc::Vector<JoinOnceViolation> collectJoinOnceViolations(const BodyCheckingInput&
     // function-level arms below would accept a join outside the scope or a use
     // that resumes after the scope ends, so scope handles take this dedicated
     // walk and skip every generic arm.
-    const ast::NodeId scopeNode = enclosingScope(tree, parents, handle.bindingNode, block);
+    const ast::NodeId scopeNode = enclosingScope(tree, handle.bindingNode, block);
     if (scopeNode) {
       const auto scope = scopeNode;
       const JoinOnceCallSite* straightJoinInScope = nullptr;
@@ -9783,7 +9645,7 @@ zc::Vector<JoinOnceViolation> collectJoinOnceViolations(const BodyCheckingInput&
       for (const auto& site : callSites) {
         if (site.binding != binding || site.owner != owner) continue;
         if (!subtreeContains(tree, scope, site.call)) continue;
-        if (joinOnceControlAncestor(tree, parents, site.call, scope)) continue;
+        if (joinOnceControlAncestor(tree, site.call, scope)) continue;
         straightJoinInScope = &site;
         ++straightJoinInScopeCount;
       }
@@ -9800,7 +9662,7 @@ zc::Vector<JoinOnceViolation> collectJoinOnceViolations(const BodyCheckingInput&
         }
         ast::NodeId current = node;
         while (current && current != scope) {
-          const auto parent = parents[current.value];
+          const auto parent = tree.lastParentOf(current);
           if (!parent || parent == scope) break;
           const auto parentKind = tree.node(parent).kind;
           if (parentKind == ast::SyntaxKind::ReturnStmt ||
@@ -9827,8 +9689,7 @@ zc::Vector<JoinOnceViolation> collectJoinOnceViolations(const BodyCheckingInput&
 
     zc::Vector<ast::NodeId> returnStmts;
     ast::visitTreePreOrder(tree, block, [&](ast::NodeId node, const ast::Node& syntax) {
-      if (syntax.kind == ast::SyntaxKind::ReturnStmt &&
-          !insideNestedClosure(tree, parents, node, block)) {
+      if (syntax.kind == ast::SyntaxKind::ReturnStmt && !insideNestedClosure(tree, node, block)) {
         returnStmts.add(node);
       }
     });
@@ -9857,7 +9718,7 @@ zc::Vector<JoinOnceViolation> collectJoinOnceViolations(const BodyCheckingInput&
       }
       ast::NodeId current = node;
       while (current && current != block) {
-        const auto parent = parents[current.value];
+        const auto parent = tree.lastParentOf(current);
         if (!parent || parent == block) break;
         const auto parentKind = tree.node(parent).kind;
         if (parentKind == ast::SyntaxKind::StructLiteralExpr ||
@@ -9889,14 +9750,14 @@ zc::Vector<JoinOnceViolation> collectJoinOnceViolations(const BodyCheckingInput&
     unsigned straightJoinCount = 0;
     for (const auto& site : callSites) {
       if (site.owner != owner || site.binding != binding) continue;
-      const auto control = joinOnceControlAncestor(tree, parents, site.call, block);
+      const auto control = joinOnceControlAncestor(tree, site.call, block);
       if (control) continue;
       straightJoin = JoinOnceCallSite{site.call, site.receiverIdent, site.binding, site.owner};
       ++straightJoinCount;
     }
     if (straightJoinCount == 1) {
-      const auto joinItem = joinOnceEnclosingStatementItem(
-          tree, parents, ZC_ASSERT_NONNULL(straightJoin).call, block);
+      const auto joinItem =
+          joinOnceEnclosingStatementItem(tree, ZC_ASSERT_NONNULL(straightJoin).call, block);
       if (joinItem) {
         const ast::NodeId joinItemNode = joinItem;
         const ast::NodeList blockStatements{
@@ -9928,7 +9789,7 @@ zc::Vector<JoinOnceViolation> collectJoinOnceViolations(const BodyCheckingInput&
                 ast::visitTreePreOrder(
                     tree, statement, [&](ast::NodeId child, const ast::Node& childSyntax) {
                       if (!found && childSyntax.kind == ast::SyntaxKind::ReturnStmt &&
-                          !insideNestedClosure(tree, parents, child, statement)) {
+                          !insideNestedClosure(tree, child, statement)) {
                         found = child;
                       }
                     });
@@ -10007,23 +9868,14 @@ zc::Vector<JoinOnceViolation> collectJoinOnceViolations(const BodyCheckingInput&
   // Emitter ordinals must be globally ordered by owner preorder and then by
   // the primary node's tree preorder; the rejection builder assigns item
   // ordinals in this final order.
-  for (size_t i = 1; i < violations.size(); ++i) {
-    for (size_t j = i; j > 0; --j) {
-      const auto& left = violations[j - 1];
-      const auto& right = violations[j];
-      const auto leftOwner = definitionPreorder(boundModule, left.owner);
-      const auto rightOwner = definitionPreorder(boundModule, right.owner);
-      const uint64_t leftKey = (static_cast<uint64_t>(ZC_ASSERT_NONNULL(leftOwner)) << 32) |
-                               preorders[left.primaryNode.value];
-      const uint64_t rightKey = (static_cast<uint64_t>(ZC_ASSERT_NONNULL(rightOwner)) << 32) |
-                                preorders[right.primaryNode.value];
-      if (leftKey > rightKey) {
-        auto temporary = zc::mv(violations[j - 1]);
-        violations[j - 1] = zc::mv(violations[j]);
-        violations[j] = zc::mv(temporary);
-      }
-    }
-  }
+  basic::stableSortByKey(
+      violations,
+      [&](const auto& violation) {
+        const auto owner = definitionPreorder(boundModule, violation.owner);
+        return (static_cast<uint64_t>(ZC_ASSERT_NONNULL(owner)) << 32) |
+               preorders[violation.primaryNode.value];
+      },
+      [](uint64_t left, uint64_t right) { return left < right; });
   return violations;
 }
 
@@ -10037,21 +9889,15 @@ zc::Maybe<BodyCheckingResult> rejectJoinOnceViolations(
   const auto& tree = boundModule.tree();
   const auto& parsedModule = boundModule.parsedModule();
 
-  zc::Vector<ast::NodeId> parents;
-  parents.resize(tree.nodeCount() + 1);
-  for (auto& parent : parents) { parent = ast::NodeId(); }
   zc::Vector<uint32_t> preorders;
   preorders.resize(tree.nodeCount() + 1);
   for (auto& ordinal : preorders) { ordinal = UINT32_MAX; }
   uint32_t nextPreorder = 0;
   ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node&) {
     preorders[node.value] = nextPreorder++;
-    ast::visitChildNodeIds(tree, tree.node(node), [&](ast::NodeId child) {
-      if (tree.contains(child)) parents[child.value] = node;
-    });
   });
 
-  auto violations = collectJoinOnceViolations(input, parents.asPtr(), preorders.asPtr());
+  auto violations = collectJoinOnceViolations(input, preorders.asPtr());
   if (violations.empty()) return zc::none;
 
   zc::Vector<checked::CheckerFailureRef> failures;
@@ -10319,26 +10165,19 @@ zc::Maybe<BodyCheckingResult> rejectTaskIntrinsicWhitelistViolations(
     preorders[node.value] = nextPreorder++;
   });
   // Emitter ordinals must be globally ordered by owner preorder and then by the
-  // call node's tree preorder; use the same insertion sort as the join-once
-  // rejection so item ordinals are assigned in this final order.
-  for (size_t i = 1; i < violations.size(); ++i) {
-    for (size_t j = i; j > 0; --j) {
-      const auto& left = violations[j - 1];
-      const auto& right = violations[j];
-      const auto leftOwner = definitionPreorder(boundModule, left.owner);
-      const auto rightOwner = definitionPreorder(boundModule, right.owner);
-      if (leftOwner == zc::none || rightOwner == zc::none) return zc::none;
-      const uint64_t leftKey = (static_cast<uint64_t>(ZC_ASSERT_NONNULL(leftOwner)) << 32) |
-                               preorders[left.callNode.value];
-      const uint64_t rightKey = (static_cast<uint64_t>(ZC_ASSERT_NONNULL(rightOwner)) << 32) |
-                                preorders[right.callNode.value];
-      if (leftKey > rightKey) {
-        auto temporary = zc::mv(violations[j - 1]);
-        violations[j - 1] = zc::mv(violations[j]);
-        violations[j] = zc::mv(temporary);
-      }
-    }
-  }
+  // call node's tree preorder, as for join-once failures.
+  bool missingOwner = false;
+  basic::stableSortByKey(
+      violations,
+      [&](const auto& violation) -> uint64_t {
+        ZC_IF_SOME(owner, definitionPreorder(boundModule, violation.owner)) {
+          return (static_cast<uint64_t>(owner) << 32) | preorders[violation.callNode.value];
+        }
+        missingOwner = true;
+        return 0;
+      },
+      [](uint64_t left, uint64_t right) { return left < right; });
+  if (missingOwner) { return zc::none; }
 
   zc::Vector<checked::CheckerFailureRef> failures;
   zc::Vector<checked::FrozenRecoveryLedger> ledgers;
@@ -11102,15 +10941,28 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
   zc::Vector<BodyProductionSite> productionSites;
   zc::Maybe<checked::CheckedFactsInvariantRejected> failure;
   uint32_t schemaPreorder = 0;
+  enum BodyNodeRole : uint8_t {
+    QualifiedMemberBase = 1 << 0,
+    EnumDiscriminant = 1 << 1,
+    ConstructionCallee = 1 << 2,
+    ReborrowDereference = 1 << 3,
+    ForInCollection = 1 << 4,
+    ExcludedSubtree = 1 << 5,
+  };
+  zc::Vector<uint8_t> roles;
+  roles.resize(tree.nodeCount() + 1);
+  for (auto& role : roles) { role = 0; }
+  const auto mark = [&](ast::NodeId node, BodyNodeRole role) {
+    roles[node.value] |= static_cast<uint8_t>(role);
+  };
+  const auto hasRole = [&](ast::NodeId node, BodyNodeRole role) {
+    return tree.contains(node) && (roles[node.value] & static_cast<uint8_t>(role)) != 0;
+  };
   // Pre-compute return value nodes whose enclosing function returns an erasable
   // dyn existential. The visitor below adds a Coercion requirement for each
   // such node (except identity returns), matching the coercion fact the body
   // checker records at the same site.
-  struct ReturnValueInfo {
-    ast::NodeId node;
-    identity::SemanticTypeId expectedType;
-  };
-  zc::Vector<ReturnValueInfo> erasableReturnValues;
+  zc::HashMap<uint32_t, identity::SemanticTypeId> erasableReturnValues;
   ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId, const ast::Node& syntax) {
     if (syntax.kind != ast::SyntaxKind::ReturnStmt) return;
     const ast::NodeId value(syntax.payload.words[ast::kReturnStmtValueWord]);
@@ -11125,13 +10977,14 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
         zc::none) {
       return;
     }
-    erasableReturnValues.add(ReturnValueInfo{value, ZC_ASSERT_NONNULL(returnType)});
+    if (erasableReturnValues.find(value.value) == zc::none) {
+      erasableReturnValues.insert(value.value, ZC_ASSERT_NONNULL(returnType));
+    }
   });
   // Collect IdentExpr nodes that are the base of a qualified member access
   // (`Color` in `Color::Red`). These are type-namespace references resolved by
   // the binder, not value references; the body checker must not classify them
   // as IdentifierReference production sites or require NodeType facts for them.
-  zc::Vector<ast::NodeId> qualifiedMemberBases;
   ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node& syntax) {
     if (syntax.kind != ast::SyntaxKind::MemberExpression) return;
     if (static_cast<ast::MemberAccessKind>(
@@ -11141,7 +10994,7 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
     }
     const ast::NodeId object(syntax.payload.words[ast::kMemberExpressionObjectWord]);
     if (tree.contains(object) && tree.node(object).kind == ast::SyntaxKind::IdentExpr) {
-      qualifiedMemberBases.add(object);
+      mark(object, QualifiedMemberBase);
     }
   });
   // Collect discriminant expression nodes of enum variants with explicit
@@ -11150,14 +11003,13 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
   // signature. The body checker must not produce node-type or literal facts
   // for them, since the HIR count equations only cover function bodies and
   // value-declaration initializers.
-  zc::Vector<ast::NodeId> enumDiscriminantNodes;
   ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node& syntax) {
     if (syntax.kind == ast::SyntaxKind::UnitVariant) {
       const ast::NodeId discriminant(syntax.payload.words[ast::kUnitVariantDiscriminantWord]);
-      if (tree.contains(discriminant)) { enumDiscriminantNodes.add(discriminant); }
+      if (tree.contains(discriminant)) { mark(discriminant, EnumDiscriminant); }
     } else if (syntax.kind == ast::SyntaxKind::TupleVariant) {
       const ast::NodeId discriminant(syntax.payload.words[ast::kTupleVariantDiscriminantWord]);
-      if (tree.contains(discriminant)) { enumDiscriminantNodes.add(discriminant); }
+      if (tree.contains(discriminant)) { mark(discriminant, EnumDiscriminant); }
     }
   });
   // Collect callee MemberExpression nodes of enum tuple-variant construction
@@ -11169,7 +11021,6 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
   // variant is a value, not a callable, so only TupleVariant definitions admit
   // the construction shape and a call on a unit variant keeps its existing
   // ConcreteMethodCall rejection.
-  zc::Vector<ast::NodeId> constructionCallees;
   ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node& syntax) {
     if (syntax.kind != ast::SyntaxKind::CallExpression) return;
     const ast::NodeId callee(syntax.payload.words[ast::kCallExpressionCalleeWord]);
@@ -11204,7 +11055,7 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
       }
       if (tree.contains(definition.node) &&
           tree.node(definition.node).kind == ast::SyntaxKind::TupleVariant) {
-        constructionCallees.add(callee);
+        mark(callee, ConstructionCallee);
       }
       break;
     }
@@ -11213,7 +11064,6 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
   // expression (the `*p` inside `&*p`).  The ReferenceReborrow production
   // handles the outer node and produces no UnsafeOperation fact on the inner
   // deref, so the operator-requirement pass must not register one for it.
-  zc::Vector<ast::NodeId> reborrowDereferences;
   ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId, const ast::Node& syntax) {
     if (syntax.kind != ast::SyntaxKind::UnaryExpression) return;
     const auto op =
@@ -11225,49 +11075,38 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
     if (inner.kind != ast::SyntaxKind::UnaryExpression) return;
     if (static_cast<ast::UnaryOperatorKind>(inner.payload.words[ast::kUnaryExpressionOpWord]) ==
         ast::UnaryOperatorKind::Deref) {
-      reborrowDereferences.add(operand);
+      mark(operand, ReborrowDereference);
     }
   });
   // Collect for-in collection nodes: an ArrayLiteral that is the collection
   // of a ForInStatement has no declared type and needs no NodeType fact; the
   // for-in binding's type is resolved from the first element's NodeType fact.
-  zc::Vector<ast::NodeId> forInCollections;
   ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId, const ast::Node& syntax) {
     if (syntax.kind == ast::SyntaxKind::ForInStatement) {
       const ast::NodeId collection(syntax.payload.words[ast::kForInStatementExpressionWord]);
-      if (tree.contains(collection)) { forInCollections.add(collection); }
+      if (tree.contains(collection)) { mark(collection, ForInCollection); }
     }
   });
-  // Collect every node inside a struct or class field's default-value
-  // expression. A field default belongs to the field signature, not to any
-  // executable body: `FieldDecl` owns no body, so nothing downstream claims a
-  // checked fact on its initializer, and the pre-pass has no owner to attach a
-  // recovery ledger to when a shape does not build. Producing facts there only
-  // gives the inventory a shape it cannot lower, which surfaced as a
-  // missing-fact invariant for `a: i32 = 1 + 2` or `v: [i32; 2] = [1, 2]`.
-  zc::Vector<ast::NodeId> fieldInitializerNodes;
-  ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId, const ast::Node& syntax) {
-    if (syntax.kind != ast::SyntaxKind::FieldDecl) { return; }
-    const ast::NodeId initializer(syntax.payload.words[ast::kFieldDeclInitWord]);
-    if (!tree.contains(initializer)) { return; }
-    ast::visitTreePreOrder(tree, initializer, [&](ast::NodeId node, const ast::Node&) {
-      fieldInitializerNodes.add(node);
-    });
+  // Field defaults and attributes are checked by signature and binding
+  // producers. Visit each excluded node once, including shared syntax.
+  zc::Vector<ast::NodeId> pending;
+  ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node& syntax) {
+    if (syntax.kind == ast::SyntaxKind::FieldDecl) {
+      node = ast::NodeId(syntax.payload.words[ast::kFieldDeclInitWord]);
+    } else if (syntax.kind != ast::SyntaxKind::Attribute) {
+      return;
+    }
+    if (!tree.contains(node)) { return; }
+    pending.add(node);
+    while (!pending.empty()) {
+      const auto current = pending.back();
+      pending.removeLast();
+      if (hasRole(current, ExcludedSubtree)) { continue; }
+      mark(current, ExcludedSubtree);
+      ast::visitChildNodeIds(tree, tree.node(current),
+                             [&](ast::NodeId child) { pending.add(child); });
+    }
   });
-  // Collect every node inside an attribute subtree (`#[...]`). Attribute
-  // arguments are a closed declarative vocabulary, not executable code: the
-  // binder does not resolve their identifiers and no downstream producer claims
-  // checked facts for them. Registering requirements on keyword arguments such
-  // as the `role = task_spawn` assignment would surface as a missing-fact
-  // invariant, so the whole subtree is excluded like a field initializer.
-  zc::Vector<ast::NodeId> attributeSubtreeNodes;
-  ast::visitTreePreOrder(
-      tree, tree.root(), [&](ast::NodeId attributeNode, const ast::Node& syntax) {
-        if (syntax.kind != ast::SyntaxKind::Attribute) { return; }
-        ast::visitTreePreOrder(tree, attributeNode, [&](ast::NodeId node, const ast::Node&) {
-          attributeSubtreeNodes.add(node);
-        });
-      });
   ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node& syntax) {
     if (failure != zc::none) return;
     const uint32_t ordinal = schemaPreorder++;
@@ -11278,18 +11117,13 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
     }
     // The ordinal above must still advance for a skipped node: the checked-node
     // key of every later node is derived from this dense preorder range.
-    for (const auto fieldInitializer : fieldInitializerNodes) {
-      if (fieldInitializer == node) { return; }
-    }
-    for (const auto attributeNode : attributeSubtreeNodes) {
-      if (attributeNode == node) { return; }
-    }
+    if (hasRole(node, ExcludedSubtree)) { return; }
     // EnumPattern nodes inside match arms are skipped by the bodyNode check
     // below (match-arm patterns are covered by the arm's exhaustiveness fact),
     // but the exhaustiveness loop produces NodeType and Literal facts on them
     // so the HIR builder can synthesize `scrutinee == discriminant`. Add the
     // requirements here, before the skip, so the count gate admits the facts.
-    if (syntax.kind == ast::SyntaxKind::EnumPattern && isMatchArmPattern(tree, node)) {
+    if (syntax.kind == ast::SyntaxKind::EnumPattern && tree.isMatchArmPattern(node)) {
       auto span = parsedModule.spanFor(syntax.range);
       if (span == zc::none) {
         failure = rejectInvariant(signature::CheckerInvariantKind::InputReceiptMismatch,
@@ -11306,7 +11140,7 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
     // NodeType fact (the variant payload type) produced by the exhaustiveness
     // pass so the body checker resolves the binding's type when the arm body
     // references it. Add the requirement before the bodyNode skip.
-    if (syntax.kind == ast::SyntaxKind::IdentifierPattern && isMatchArmPattern(tree, node)) {
+    if (syntax.kind == ast::SyntaxKind::IdentifierPattern && tree.isMatchArmPattern(node)) {
       auto span = parsedModule.spanFor(syntax.range);
       if (span == zc::none) {
         failure = rejectInvariant(signature::CheckerInvariantKind::InputReceiptMismatch,
@@ -11321,40 +11155,12 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
     const bool bodyNode = (isExpression(syntax.kind) || isPattern(syntax.kind) ||
                            syntax.kind == ast::SyntaxKind::MatchStmt ||
                            syntax.kind == ast::SyntaxKind::SuspendStatement) &&
-                          !(isPattern(syntax.kind) && isMatchArmPattern(tree, node));
+                          !(isPattern(syntax.kind) && tree.isMatchArmPattern(node));
     if (!bodyNode) return;
-    // A for-in collection ArrayLiteral has no declared type and needs no
-    // production site; its element types are produced by the scalar-literal
-    // pre-pass and the for-in binding's type is resolved from the first
-    // element's NodeType fact.
-    if (syntax.kind == ast::SyntaxKind::ArrayLiteral) {
-      bool isForInCollection = false;
-      for (const auto collection : forInCollections) {
-        if (collection == node) {
-          isForInCollection = true;
-          break;
-        }
-      }
-      if (isForInCollection) return;
-    }
-    // Skip enum variant discriminant expressions; they belong to the variant
-    // signature, not the body.
-    for (const auto discriminant : enumDiscriminantNodes) {
-      if (discriminant == node) return;
-    }
-    // Skip the base identifier of a qualified member access; it is a
-    // type-namespace reference, not a value production site, and needs no
-    // NodeType fact or production site.
-    if (syntax.kind == ast::SyntaxKind::IdentExpr) {
-      for (const auto base : qualifiedMemberBases) {
-        if (base == node) return;
-      }
-    }
-    // Skip the constructor-callee MemberExpression of an enum tuple-variant
-    // construction call; it is a type-namespace reference, not a value
-    // production site, and needs no NodeType/Literal/Member/Place fact.
-    for (const auto callee : constructionCallees) {
-      if (callee == node) return;
+    if ((syntax.kind == ast::SyntaxKind::ArrayLiteral && hasRole(node, ForInCollection)) ||
+        hasRole(node, EnumDiscriminant) || hasRole(node, QualifiedMemberBase) ||
+        hasRole(node, ConstructionCallee)) {
+      return;
     }
     auto span = parsedModule.spanFor(syntax.range);
     if (span == zc::none) {
@@ -11378,14 +11184,7 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
         // A for-in collection ArrayLiteral has no declared type; its element
         // types are produced by the scalar-literal pre-pass and the for-in
         // binding's type is resolved from the first element's NodeType fact.
-        bool isForInCollection = false;
-        for (const auto collection : forInCollections) {
-          if (collection == node) {
-            isForInCollection = true;
-            break;
-          }
-        }
-        if (!isForInCollection) {
+        if (!hasRole(node, ForInCollection)) {
           addNodeRequirement(nodeRequirements, CheckedFactGroup::NodeType, node, key);
         }
       }
@@ -11430,14 +11229,12 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
       // identity return needs no DynErase. The identity test statically
       // mirrors the producer's return type resolution so this requirement and
       // the produced coercion fact always agree.
-      for (const auto& info : erasableReturnValues) {
-        if (info.node != node) continue;
+      ZC_IF_SOME(expectedType, erasableReturnValues.find(node.value)) {
         if (!isIdentityExistentialReturn(boundModule, buildInput.identities,
-                                         buildInput.semanticTypes, node, info.expectedType, 0,
+                                         buildInput.semanticTypes, node, expectedType, 0,
                                          buildInput.importedSignatures)) {
           addNodeRequirement(nodeRequirements, CheckedFactGroup::Coercion, node, key);
         }
-        break;
       }
       if (isScalarLiteral(syntax.kind)) {
         addNodeRequirement(nodeRequirements, CheckedFactGroup::Literal, node, key);
@@ -11449,14 +11246,7 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
         // A for-in collection ArrayLiteral has no declared type and needs no
         // Aggregate fact; its element types are produced by the scalar-literal
         // pre-pass.
-        bool isForInCollection = false;
-        for (const auto collection : forInCollections) {
-          if (collection == node) {
-            isForInCollection = true;
-            break;
-          }
-        }
-        if (!isForInCollection) {
+        if (!hasRole(node, ForInCollection)) {
           addNodeRequirement(nodeRequirements, CheckedFactGroup::Aggregate, node, key);
         }
       } else if (syntax.kind == ast::SyntaxKind::CastExpression) {
@@ -11472,12 +11262,7 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
         bool isConstruction = false;
         if (syntax.kind == ast::SyntaxKind::CallExpression) {
           const ast::NodeId callCallee(syntax.payload.words[ast::kCallExpressionCalleeWord]);
-          for (const auto callee : constructionCallees) {
-            if (callee == callCallee) {
-              isConstruction = true;
-              break;
-            }
-          }
+          isConstruction = hasRole(callCallee, ConstructionCallee);
         }
         if (isConstruction) {
           // An enum tuple-variant construction (`Result::Ok(41)`) produces a
@@ -11608,14 +11393,8 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
           // ReferenceReborrow production on the outer node, which produces no
           // UnsafeOperation fact.  Skip the operator requirement so the count
           // gate does not demand a fact that will never arrive.
-          bool isReborrowDeref = false;
-          for (const auto reborrow : reborrowDereferences) {
-            if (reborrow == node) {
-              isReborrowDeref = true;
-              break;
-            }
-          }
-          if (!isReborrowDeref && !addOperatorRequirements(syntax, node, key, nodeRequirements)) {
+          if (!hasRole(node, ReborrowDereference) &&
+              !addOperatorRequirements(syntax, node, key, nodeRequirements)) {
             failure =
                 rejectInvariant(signature::CheckerInvariantKind::InvalidFact, boundModule.module(),
                                 ordinal, zc::none, node, sourceSpan.clone());
@@ -11659,14 +11438,7 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
           break;
         case ast::SyntaxKind::CallExpression: {
           const ast::NodeId callCallee(syntax.payload.words[ast::kCallExpressionCalleeWord]);
-          bool isConstruction = false;
-          for (const auto callee : constructionCallees) {
-            if (callee == callCallee) {
-              isConstruction = true;
-              break;
-            }
-          }
-          if (isConstruction) {
+          if (hasRole(callCallee, ConstructionCallee)) {
             production = BodyProductionKind::EnumVariantConstruction;
           } else {
             production = tree.node(callCallee).kind == ast::SyntaxKind::MemberExpression
@@ -12856,135 +12628,45 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
         // read produces only its receiver node-type fact; the enclosing member
         // expression's place fact covers the projection.
         if (input.boundModule.tree().node(site.node).kind == ast::SyntaxKind::ThisExpr) {
-          zc::Maybe<ThisReceiverFieldShape> admittedThisField;
           const auto& tree = input.boundModule.tree();
-          for (size_t index = 1; index <= tree.nodeCount(); ++index) {
-            const ast::NodeId candidate(static_cast<uint32_t>(index));
-            if (!tree.contains(candidate) ||
-                tree.node(candidate).kind != ast::SyntaxKind::MemberExpression) {
-              continue;
-            }
-            const auto& member = tree.node(candidate);
-            if (static_cast<ast::MemberAccessKind>(
-                    member.payload.words[ast::kMemberExpressionAccessWord]) !=
-                ast::MemberAccessKind::Dot) {
-              continue;
-            }
-            const ast::NodeId object(member.payload.words[ast::kMemberExpressionObjectWord]);
-            if (object != site.node) { continue; }
-            auto shape = thisReceiverFieldShape(input, candidate);
-            if (shape != zc::none) {
-              if (admittedThisField != zc::none) {
-                admittedThisField = zc::none;
-                break;
+          const auto member = tree.parentOf(site.node);
+          if (tree.contains(member) &&
+              tree.node(member).kind == ast::SyntaxKind::MemberExpression) {
+            const auto& syntax = tree.node(member);
+            const ast::NodeId object(syntax.payload.words[ast::kMemberExpressionObjectWord]);
+            if (object == site.node) {
+              const auto access = static_cast<ast::MemberAccessKind>(
+                  syntax.payload.words[ast::kMemberExpressionAccessWord]);
+              if (access == ast::MemberAccessKind::Dot) {
+                ZC_IF_SOME(field, thisReceiverFieldShape(input, member)) {
+                  nodeTypes.add(checked::NodeTypeMap::Entry{site.node, field.receiverReferenceType,
+                                                            zc::Array<uint8_t>()});
+                  continue;
+                }
+                ZC_IF_SOME(field, destructorFieldShape(input, member)) {
+                  nodeTypes.add(checked::NodeTypeMap::Entry{site.node, field.receiverReferenceType,
+                                                            zc::Array<uint8_t>()});
+                  continue;
+                }
               }
-              admittedThisField = shape;
-            }
-          }
-          if (admittedThisField != zc::none) {
-            nodeTypes.add(checked::NodeTypeMap::Entry{
-                site.node, ZC_ASSERT_NONNULL(admittedThisField).receiverReferenceType,
-                zc::Array<uint8_t>()});
-            continue;
-          }
-          // A `this` expression inside a destructor body that is the receiver
-          // of an admitted `this.field` access produces the destruction-place
-          // reference type.
-          zc::Maybe<DestructorFieldShape> admittedDestructorField;
-          for (size_t index = 1; index <= tree.nodeCount(); ++index) {
-            const ast::NodeId candidate(static_cast<uint32_t>(index));
-            if (!tree.contains(candidate) ||
-                tree.node(candidate).kind != ast::SyntaxKind::MemberExpression) {
-              continue;
-            }
-            const auto& member = tree.node(candidate);
-            if (static_cast<ast::MemberAccessKind>(
-                    member.payload.words[ast::kMemberExpressionAccessWord]) !=
-                ast::MemberAccessKind::Dot) {
-              continue;
-            }
-            const ast::NodeId object(member.payload.words[ast::kMemberExpressionObjectWord]);
-            if (object != site.node) { continue; }
-            auto shape = destructorFieldShape(input, candidate);
-            if (shape != zc::none) {
-              if (admittedDestructorField != zc::none) {
-                admittedDestructorField = zc::none;
-                break;
+              const auto call = tree.parentOf(member);
+              if (tree.contains(call) && tree.node(call).kind == ast::SyntaxKind::CallExpression &&
+                  ast::NodeId(tree.node(call).payload.words[ast::kCallExpressionCalleeWord]) ==
+                      member) {
+                if (thisReceiverMethodCallShape(input, call) != zc::none) {
+                  const auto receiver = enclosingMethodReceiver(input, site.node);
+                  nodeTypes.add(checked::NodeTypeMap::Entry{
+                      site.node, ZC_ASSERT_NONNULL(receiver).receiverReferenceType,
+                      zc::Array<uint8_t>()});
+                  continue;
+                }
+                ZC_IF_SOME(method, destructorSelfCallShape(input, call)) {
+                  nodeTypes.add(checked::NodeTypeMap::Entry{site.node, method.receiverSourceType,
+                                                            zc::Array<uint8_t>()});
+                  continue;
+                }
               }
-              admittedDestructorField = shape;
             }
-          }
-          if (admittedDestructorField != zc::none) {
-            nodeTypes.add(checked::NodeTypeMap::Entry{
-                site.node, ZC_ASSERT_NONNULL(admittedDestructorField).receiverReferenceType,
-                zc::Array<uint8_t>()});
-            continue;
-          }
-          // A `this` expression that is the receiver of an admitted zero-arg
-          // self-call (`this.method()`) is typed as the enclosing receiver
-          // reference; the call site supplies the typed call fact.
-          zc::Maybe<identity::SemanticTypeId> admittedThisCallReceiver;
-          for (size_t index = 1; index <= tree.nodeCount(); ++index) {
-            const ast::NodeId candidate(static_cast<uint32_t>(index));
-            if (!tree.contains(candidate) ||
-                tree.node(candidate).kind != ast::SyntaxKind::CallExpression) {
-              continue;
-            }
-            const ast::NodeId callCallee(
-                tree.node(candidate).payload.words[ast::kCallExpressionCalleeWord]);
-            if (!tree.contains(callCallee) ||
-                tree.node(callCallee).kind != ast::SyntaxKind::MemberExpression) {
-              continue;
-            }
-            const ast::NodeId callObject(
-                tree.node(callCallee).payload.words[ast::kMemberExpressionObjectWord]);
-            if (callObject != site.node) { continue; }
-            if (thisReceiverMethodCallShape(input, candidate) == zc::none) { continue; }
-            if (admittedThisCallReceiver != zc::none) {
-              admittedThisCallReceiver = zc::none;
-              break;
-            }
-            admittedThisCallReceiver =
-                ZC_ASSERT_NONNULL(enclosingMethodReceiver(input, site.node)).receiverReferenceType;
-          }
-          if (admittedThisCallReceiver != zc::none) {
-            nodeTypes.add(checked::NodeTypeMap::Entry{
-                site.node, ZC_ASSERT_NONNULL(admittedThisCallReceiver), zc::Array<uint8_t>()});
-            continue;
-          }
-          // A `this` expression inside a destructor body that is the receiver
-          // of an admitted zero-arg self-call (`this.method()`) is typed as
-          // the destruction-place mutable reference; the call site supplies
-          // the typed call fact.
-          zc::Maybe<identity::SemanticTypeId> admittedDestructorCallReceiver;
-          for (size_t index = 1; index <= tree.nodeCount(); ++index) {
-            const ast::NodeId candidate(static_cast<uint32_t>(index));
-            if (!tree.contains(candidate) ||
-                tree.node(candidate).kind != ast::SyntaxKind::CallExpression) {
-              continue;
-            }
-            const ast::NodeId callCallee(
-                tree.node(candidate).payload.words[ast::kCallExpressionCalleeWord]);
-            if (!tree.contains(callCallee) ||
-                tree.node(callCallee).kind != ast::SyntaxKind::MemberExpression) {
-              continue;
-            }
-            const ast::NodeId callObject(
-                tree.node(callCallee).payload.words[ast::kMemberExpressionObjectWord]);
-            if (callObject != site.node) { continue; }
-            auto shape = destructorSelfCallShape(input, candidate);
-            if (shape == zc::none) { continue; }
-            if (admittedDestructorCallReceiver != zc::none) {
-              admittedDestructorCallReceiver = zc::none;
-              break;
-            }
-            admittedDestructorCallReceiver = ZC_ASSERT_NONNULL(shape).receiverSourceType;
-          }
-          if (admittedDestructorCallReceiver != zc::none) {
-            nodeTypes.add(checked::NodeTypeMap::Entry{
-                site.node, ZC_ASSERT_NONNULL(admittedDestructorCallReceiver),
-                zc::Array<uint8_t>()});
-            continue;
           }
         }
         ZC_IF_SOME(method, unsupportedInherentMethodThis(input, site.node)) {
@@ -14706,15 +14388,14 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
               zc::Array<uint8_t>()});
         }
       } else if (site.production == BodyProductionKind::OwnerLocalMethodReference) {
-        ast::NodeId callNode;
-        ast::visitTreePreOrder(
-            input.boundModule.tree(), input.boundModule.tree().root(),
-            [&](ast::NodeId node, const ast::Node& syntax) {
-              if (syntax.kind == ast::SyntaxKind::CallExpression &&
-                  ast::NodeId(syntax.payload.words[ast::kCallExpressionCalleeWord]) == site.node) {
-                callNode = node;
-              }
-            });
+        const auto& tree = input.boundModule.tree();
+        auto callNode = tree.parentOf(site.node);
+        if (!tree.contains(callNode) ||
+            tree.node(callNode).kind != ast::SyntaxKind::CallExpression ||
+            ast::NodeId(tree.node(callNode).payload.words[ast::kCallExpressionCalleeWord]) !=
+                site.node) {
+          callNode = ast::NodeId();
+        }
         zc::Maybe<ast::NodeId> immutableReceiver;
         auto shape =
             concreteMethodCallShape(input, callNode, nodeTypes.asPtr(), &immutableReceiver);
@@ -14809,9 +14490,10 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
             // A raw-pointer dereference is an unsafe operation. Find the
             // nearest enclosing unsafe block (if any) to decide whether the
             // operation is acknowledged.
-            auto enclosing = enclosingUnsafeBlock(input.boundModule.tree(),
-                                                  input.boundModule.tree().root(), site.node);
-            const bool acknowledged = enclosing != zc::none;
+            const auto enclosingNode = input.boundModule.tree().enclosingUnsafeBlock(site.node);
+            const bool acknowledged = static_cast<bool>(enclosingNode);
+            zc::Maybe<ast::NodeId> enclosing;
+            if (acknowledged) { enclosing = enclosingNode; }
             unsafeOperations.add(checked::UnsafeOperationFactMap::Entry{
                 site.node,
                 checked::UnsafeScopeFact{site.node, checked::UnsafeOperation::RawDereference,
@@ -15162,24 +14844,12 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
         }
         ZC_IF_SOME(value, shape) {
           producedType = value.enumType;
-          // Build the big-endian magnitude of the discriminant, stripping
-          // leading zero bytes so zero is an empty magnitude.
-          zc::Vector<uint8_t> bytes;
-          uint64_t remaining = value.discriminant;
-          while (remaining != 0) {
-            bytes.add(static_cast<uint8_t>(remaining & 0xff));
-            remaining >>= 8;
-          }
-          auto magnitude = zc::heapArray<uint8_t>(bytes.size());
-          for (size_t index = 0; index < bytes.size(); ++index) {
-            magnitude[index] = bytes[bytes.size() - index - 1];
-          }
+          auto magnitude = signature::CanonicalInteger::fromScalar(
+              signature::IntegerSign::NonNegative, value.discriminant);
           literals.add(checked::LiteralFactMap::Entry{
               site.node,
               checked::CheckedLiteralFact{
-                  site.node,
-                  signature::CanonicalConstValue::integer(signature::CanonicalInteger{
-                      signature::IntegerSign::NonNegative, zc::mv(magnitude)}),
+                  site.node, signature::CanonicalConstValue::integer(zc::mv(magnitude)),
                   value.enumType, site.key.sourceSpan.clone()},
               zc::Array<uint8_t>()});
           // A concrete enum variant value assigned to an annotated dyn
@@ -15272,25 +14942,13 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
                                  site.key.sourceSpan.clone(), factPath(site.primaryGroup));
         }
         producedType = ZC_ASSERT_NONNULL(i32Type);
-        // Build the big-endian magnitude of the byte length, stripping leading
-        // zero bytes so zero is an empty magnitude.
-        zc::Vector<uint8_t> bytes;
-        uint64_t remaining = ZC_ASSERT_NONNULL(text).size();
-        while (remaining != 0) {
-          bytes.add(static_cast<uint8_t>(remaining & 0xff));
-          remaining >>= 8;
-        }
-        auto magnitude = zc::heapArray<uint8_t>(bytes.size());
-        for (size_t index = 0; index < bytes.size(); ++index) {
-          magnitude[index] = bytes[bytes.size() - index - 1];
-        }
+        auto magnitude = signature::CanonicalInteger::fromScalar(
+            signature::IntegerSign::NonNegative, ZC_ASSERT_NONNULL(text).size());
         literals.add(checked::LiteralFactMap::Entry{
             site.node,
-            checked::CheckedLiteralFact{
-                site.node,
-                signature::CanonicalConstValue::integer(signature::CanonicalInteger{
-                    signature::IntegerSign::NonNegative, zc::mv(magnitude)}),
-                ZC_ASSERT_NONNULL(i32Type), site.key.sourceSpan.clone()},
+            checked::CheckedLiteralFact{site.node,
+                                        signature::CanonicalConstValue::integer(zc::mv(magnitude)),
+                                        ZC_ASSERT_NONNULL(i32Type), site.key.sourceSpan.clone()},
             zc::Array<uint8_t>()});
       } else if (site.production == BodyProductionKind::ArrayIndexFold) {
         // A constant-index read `a[i]` on an array-literal-initialized local
@@ -15500,13 +15158,12 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
                                  site.key.sourceSpan.clone(), factPath(site.primaryGroup));
         }
         producedType = ZC_ASSERT_NONNULL(i32Type);
-        auto magnitude = magnitudeBytes(array.length);
         literals.add(checked::LiteralFactMap::Entry{
             site.node,
             checked::CheckedLiteralFact{
                 site.node,
-                signature::CanonicalConstValue::integer(signature::CanonicalInteger{
-                    signature::IntegerSign::NonNegative, zc::mv(magnitude)}),
+                signature::CanonicalConstValue::integer(signature::CanonicalInteger::fromScalar(
+                    signature::IntegerSign::NonNegative, array.length)),
                 ZC_ASSERT_NONNULL(i32Type), site.key.sourceSpan.clone()},
             zc::Array<uint8_t>()});
       } else if (site.production == BodyProductionKind::StringConcatFold) {
@@ -15865,22 +15522,12 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
                                    site.key.schemaPreorder, zc::none, site.node,
                                    site.key.sourceSpan.clone(), factPath(site.primaryGroup));
           }
-          zc::Vector<uint8_t> discriminantBytes;
-          uint64_t remaining = value.discriminant;
-          while (remaining != 0) {
-            discriminantBytes.add(static_cast<uint8_t>(remaining & 0xff));
-            remaining >>= 8;
-          }
-          auto discriminantMagnitude = zc::heapArray<uint8_t>(discriminantBytes.size());
-          for (size_t index = 0; index < discriminantBytes.size(); ++index) {
-            discriminantMagnitude[index] = discriminantBytes[discriminantBytes.size() - index - 1];
-          }
+          auto discriminantMagnitude = signature::CanonicalInteger::fromScalar(
+              signature::IntegerSign::NonNegative, value.discriminant);
           literals.add(checked::LiteralFactMap::Entry{
               site.node,
               checked::CheckedLiteralFact{
-                  site.node,
-                  signature::CanonicalConstValue::integer(signature::CanonicalInteger{
-                      signature::IntegerSign::NonNegative, zc::mv(discriminantMagnitude)}),
+                  site.node, signature::CanonicalConstValue::integer(zc::mv(discriminantMagnitude)),
                   ZC_ASSERT_NONNULL(discriminantType), site.key.sourceSpan.clone()},
               zc::Array<uint8_t>()});
           zc::Vector<checked::AggregateElementFact> elements;
@@ -16504,16 +16151,8 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
           // Produce the Literal fact carrying the variant discriminant as an
           // integer constant so the HIR builder synthesizes
           // `scrutinee == discriminant` through the equality path.
-          zc::Vector<uint8_t> bytes;
-          uint64_t remaining = value.discriminant;
-          while (remaining != 0) {
-            bytes.add(static_cast<uint8_t>(remaining & 0xff));
-            remaining >>= 8;
-          }
-          auto magnitude = zc::heapArray<uint8_t>(bytes.size());
-          for (size_t byteIndex = 0; byteIndex < bytes.size(); ++byteIndex) {
-            magnitude[byteIndex] = bytes[bytes.size() - byteIndex - 1];
-          }
+          auto magnitude = signature::CanonicalInteger::fromScalar(
+              signature::IntegerSign::NonNegative, value.discriminant);
           auto patternSpan = input.boundModule.parsedModule().spanFor(
               input.boundModule.tree().node(pattern).range);
           if (patternSpan == zc::none) {
@@ -16525,9 +16164,7 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
           literals.add(checked::LiteralFactMap::Entry{
               pattern,
               checked::CheckedLiteralFact{
-                  pattern,
-                  signature::CanonicalConstValue::integer(signature::CanonicalInteger{
-                      signature::IntegerSign::NonNegative, zc::mv(magnitude)}),
+                  pattern, signature::CanonicalConstValue::integer(zc::mv(magnitude)),
                   value.enumType, ZC_ASSERT_NONNULL(patternSpan).clone()},
               zc::Array<uint8_t>()});
           covered.add(checked::PatternConstructor(checked::EnumVariantPattern{value.variant}));
@@ -16540,24 +16177,19 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
       }
       // The canonical codec requires covered constructors in ascending encoded
       // order. EnumVariantPattern records sort by their variant DefinitionKey,
-      // which may differ from source arm order. Insertion-sort the entries by
+      // which may differ from source arm order. Sort the entries by
       // their variant key.
-      for (size_t i = 1; i < covered.size(); ++i) {
-        for (size_t j = i; j > 0; --j) {
-          const auto& prevVariant =
-              covered[j - 1].variant().get<checked::EnumVariantPattern>().variant;
-          const auto& curVariant = covered[j].variant().get<checked::EnumVariantPattern>().variant;
-          auto prevEntry = input.identities.definition(prevVariant);
-          auto curEntry = input.identities.definition(curVariant);
-          if (prevEntry == zc::none || curEntry == zc::none ||
-              !(ZC_ASSERT_NONNULL(curEntry).key() < ZC_ASSERT_NONNULL(prevEntry).key())) {
-            break;
-          }
-          auto temporary = zc::mv(covered[j - 1]);
-          covered[j - 1] = zc::mv(covered[j]);
-          covered[j] = zc::mv(temporary);
+      const auto enumPatternLess = [&](const auto& left, const auto& right) {
+        const auto leftEntry = input.identities.definition(
+            left.variant().template get<checked::EnumVariantPattern>().variant);
+        const auto rightEntry = input.identities.definition(
+            right.variant().template get<checked::EnumVariantPattern>().variant);
+        if (leftEntry == zc::none || rightEntry == zc::none) {
+          return rightEntry == zc::none && leftEntry != zc::none;
         }
-      }
+        return ZC_ASSERT_NONNULL(leftEntry).key() < ZC_ASSERT_NONNULL(rightEntry).key();
+      };
+      basic::stableSort(covered.asPtr(), enumPatternLess);
       // Enumerate every variant of the closed enum domain and diff against the
       // covered set. A match that leaves a variant uncovered is unsound: the
       // scrutinee can reach a variant with no arm.
@@ -16613,23 +16245,7 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
       }
       if (missing.size() > 0) {
         // Sort missing by variant key for deterministic diagnostic output.
-        for (size_t i = 1; i < missing.size(); ++i) {
-          for (size_t j = i; j > 0; --j) {
-            const auto& prevVariant =
-                missing[j - 1].variant().get<checked::EnumVariantPattern>().variant;
-            const auto& curVariant =
-                missing[j].variant().get<checked::EnumVariantPattern>().variant;
-            auto prevEntry = input.identities.definition(prevVariant);
-            auto curEntry = input.identities.definition(curVariant);
-            if (prevEntry == zc::none || curEntry == zc::none ||
-                !(ZC_ASSERT_NONNULL(curEntry).key() < ZC_ASSERT_NONNULL(prevEntry).key())) {
-              break;
-            }
-            auto temporary = zc::mv(missing[j - 1]);
-            missing[j - 1] = zc::mv(missing[j]);
-            missing[j] = zc::mv(temporary);
-          }
-        }
+        basic::stableSort(missing.asPtr(), enumPatternLess);
         ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, site.node)) {
           ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
             return rejectNonExhaustiveMatch(site, ownerOrdinal, zc::mv(missing));

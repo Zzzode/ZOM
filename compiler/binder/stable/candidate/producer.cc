@@ -5,12 +5,13 @@
 
 #include "compiler/binder/stable/candidate/producer.h"
 
-#include "zc/core/debug.h"
-#include "zc/core/vector.h"
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/ast/generated/node-traverse.h"
+#include "compiler/basic/sort.h"
 #include "compiler/binder/canonical/canonical-definition-header-producer.h"
 #include "compiler/binder/canonical/canonical-impl-header-producer.h"
+#include "zc/core/debug.h"
+#include "zc/core/vector.h"
 
 namespace zomlang::compiler::binder {
 
@@ -314,16 +315,9 @@ private:
   }
 
   void sortReferences() {
-    for (size_t index = 1; index < references.size(); ++index) {
-      size_t insertion = index;
-      while (insertion != 0 &&
-             referenceLessThan(references[insertion], references[insertion - 1])) {
-        auto displaced = zc::mv(references[insertion - 1]);
-        references[insertion - 1] = zc::mv(references[insertion]);
-        references[insertion] = zc::mv(displaced);
-        --insertion;
-      }
-    }
+    basic::stableSort(references.asPtr(), [&](const auto& left, const auto& right) {
+      return referenceLessThan(left, right);
+    });
   }
 
   zc::Maybe<const DefinitionInventoryEntry&> definition(ast::NodeId node) const {
@@ -433,17 +427,10 @@ private:
       }
       order.add(index);
     }
-    for (size_t index = 1; index < order.size(); ++index) {
-      const size_t current = order[index];
-      size_t insertion = index;
-      while (insertion != 0 &&
-             comparePath(paths[occurrences[current].node.value].asPtr(),
-                         paths[occurrences[order[insertion - 1]].node.value].asPtr()) < 0) {
-        order[insertion] = order[insertion - 1];
-        --insertion;
-      }
-      order[insertion] = current;
-    }
+    basic::stableSort(order.asPtr(), [&](const auto& left, const auto& right) {
+      return comparePath(paths[occurrences[left].node.value].asPtr(),
+                         paths[occurrences[right].node.value].asPtr()) < 0;
+    });
 
     zc::Vector<FirstOccurrence> firstOccurrences;
     for (const auto index : order) {

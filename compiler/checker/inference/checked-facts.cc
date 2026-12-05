@@ -5,6 +5,7 @@
 
 #include "compiler/checker/inference/checked-facts.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/diagnostics/core/diagnostic-info.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 
@@ -42,27 +43,6 @@ void encodeRaw(identity::CanonicalEncoder& encoder, zc::ArrayPtr<const uint8_t> 
   for (const auto byte : bytes) encoder.encodeUint8(byte);
 }
 
-bool sameSpan(const identity::SourceSpan& left, const identity::SourceSpan& right) {
-  identity::CanonicalEncoder leftEncoder;
-  identity::CanonicalEncoder rightEncoder;
-  left.encode(leftEncoder);
-  right.encode(rightEncoder);
-  auto leftBytes = leftEncoder.finish();
-  auto rightBytes = rightEncoder.finish();
-  return sameBytes(leftBytes.asPtr(), rightBytes.asPtr());
-}
-
-bool sameSemanticOptions(const identity::SemanticCompilerOptionsKey& left,
-                         const identity::SemanticCompilerOptionsKey& right) {
-  identity::CanonicalEncoder leftEncoder;
-  identity::CanonicalEncoder rightEncoder;
-  left.encode(leftEncoder);
-  right.encode(rightEncoder);
-  auto leftBytes = leftEncoder.finish();
-  auto rightBytes = rightEncoder.finish();
-  return sameBytes(leftBytes.asPtr(), rightBytes.asPtr());
-}
-
 bool sameBindingTarget(const binder::BindingTarget& left,
                        const binder::BindingTarget& right) noexcept {
   const auto& leftValue = left.value();
@@ -92,19 +72,25 @@ bool sameBindingTarget(const binder::BindingTarget& left,
              rightValue.get<binder::ModuleBindingTarget>().module;
 }
 
-template <typename Map, typename Key>
-zc::Maybe<const typename Map::Entry&> factEntry(const Map& map, const Key& key) {
-  for (const auto& entry : map.entries()) {
-    if (entry.key == key) return entry;
-  }
-  return zc::none;
-}
-
 class CheckedFactEncoder final {
 public:
   CheckedFactEncoder(const CheckedFactsCandidate& candidate,
                      const CheckedFactsVerificationInput& input)
-      : candidate(candidate), input(input) {}
+      : candidate(candidate), input(input) {
+    for (const auto& requirement : input.nodeRequirements) {
+      siteKeys.upsert(requirement.node.value, zc::Maybe<const CheckedNodeKey&>(requirement.key),
+                      [](auto& existing, auto&& addition) {
+                        if (existing == zc::none) return;
+                        const auto& left = ZC_ASSERT_NONNULL(existing);
+                        const auto& right = ZC_ASSERT_NONNULL(addition);
+                        if (left.syntaxKind != right.syntaxKind ||
+                            left.schemaPreorder != right.schemaPreorder ||
+                            left.sourceSpan != right.sourceSpan) {
+                          existing = zc::none;
+                        }
+                      });
+    }
+  }
 
   zc::Maybe<zc::Array<uint8_t>> substitution(uint32_t recordIndex) {
     if (recordIndex >= candidate.substitutionStore.records().size()) return zc::none;
@@ -141,15 +127,9 @@ public:
       dependencyEncoder.encodeDigest(dependency.value);
       dependencies.add(dependencyEncoder.finish());
     }
-    for (size_t index = 1; index < dependencies.size(); ++index) {
-      auto current = zc::mv(dependencies[index]);
-      size_t insertion = index;
-      while (insertion > 0 && lessBytes(current.asPtr(), dependencies[insertion - 1].asPtr())) {
-        dependencies[insertion] = zc::mv(dependencies[insertion - 1]);
-        --insertion;
-      }
-      dependencies[insertion] = zc::mv(current);
-    }
+    basic::stableSort(dependencies.asPtr(), [](const auto& left, const auto& right) {
+      return lessBytes(left.asPtr(), right.asPtr());
+    });
     for (size_t index = 1; index < dependencies.size(); ++index) {
       if (sameBytes(dependencies[index - 1].asPtr(), dependencies[index].asPtr())) {
         return zc::none;
@@ -244,11 +224,11 @@ public:
     identity::CanonicalEncoder encoder;
     bool encoded = false;
     if (group == CheckedFactGroup::DefinitionType) {
-      ZC_IF_SOME(entry, factEntry(candidate.definitionTypes, definition)) {
+      ZC_IF_SOME(entry, candidate.definitionTypes.entryFor(definition)) {
         encoded = encodeDefinition(encoder, entry.key) && encodeType(encoder, entry.value);
       }
     } else if (group == CheckedFactGroup::Constant) {
-      ZC_IF_SOME(entry, factEntry(candidate.constants, definition)) {
+      ZC_IF_SOME(entry, candidate.constants.entryFor(definition)) {
         encoded = encodeConstant(encoder, entry.value);
       }
     }
@@ -259,7 +239,7 @@ public:
   zc::Maybe<zc::Array<uint8_t>> captureFact(const CaptureKey& key) {
     identity::CanonicalEncoder encoder;
     bool encoded = false;
-    ZC_IF_SOME(entry, factEntry(candidate.captures, key)) {
+    ZC_IF_SOME(entry, candidate.captures.entryFor(key)) {
       const auto& fact = entry.value;
       auto node = checkedNode(fact.place.node);
       ZC_IF_SOME(nodeKey, node) {
@@ -305,22 +285,8 @@ private:
   }
 
   zc::Maybe<const CheckedNodeKey&> checkedNode(ast::NodeId node) const {
-    zc::Maybe<const CheckedNodeKey&> result;
-    for (const auto& requirement : input.nodeRequirements) {
-      if (requirement.node != node) continue;
-      if (result == zc::none) {
-        result = requirement.key;
-        continue;
-      }
-      bool matches = false;
-      ZC_IF_SOME(existing, result) {
-        matches = existing.syntaxKind == requirement.key.syntaxKind &&
-                  existing.schemaPreorder == requirement.key.schemaPreorder &&
-                  sameSpan(existing.sourceSpan, requirement.key.sourceSpan);
-      }
-      if (!matches) return zc::none;
-    }
-    return result;
+    ZC_IF_SOME(key, siteKeys.find(node.value)) { return key; }
+    return zc::none;
   }
 
   void encodeNode(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key) const {
@@ -929,7 +895,7 @@ private:
 
   bool encodeNodeType(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
                       ast::NodeId node) const {
-    ZC_IF_SOME(entry, factEntry(candidate.nodeTypes, node)) {
+    ZC_IF_SOME(entry, candidate.nodeTypes.entryFor(node)) {
       encodeNode(encoder, key);
       return encodeType(encoder, entry.value);
     }
@@ -938,7 +904,7 @@ private:
 
   bool encodeLiteral(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
                      ast::NodeId node) const {
-    ZC_IF_SOME(entry, factEntry(candidate.literals, node)) {
+    ZC_IF_SOME(entry, candidate.literals.entryFor(node)) {
       encodeNode(encoder, key);
       return encodeConstValue(encoder, entry.value.literal) &&
              encodeType(encoder, entry.value.type) &&
@@ -979,7 +945,7 @@ private:
 
   bool encodeAggregate(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
                        ast::NodeId node) const {
-    ZC_IF_SOME(entry, factEntry(candidate.aggregates, node)) {
+    ZC_IF_SOME(entry, candidate.aggregates.entryFor(node)) {
       const auto& fact = entry.value;
       encodeNode(encoder, key);
       const auto& kind = fact.kind.variant();
@@ -1022,7 +988,7 @@ private:
 
   bool encodePlaceMapFact(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
                           ast::NodeId node) const {
-    ZC_IF_SOME(entry, factEntry(candidate.places, node)) {
+    ZC_IF_SOME(entry, candidate.places.entryFor(node)) {
       return encodePlace(encoder, key, entry.value);
     }
     return false;
@@ -1030,7 +996,7 @@ private:
 
   bool encodeCoercionMapFact(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
                              ast::NodeId node) const {
-    ZC_IF_SOME(entry, factEntry(candidate.coercions, node)) {
+    ZC_IF_SOME(entry, candidate.coercions.entryFor(node)) {
       encodeNode(encoder, key);
       return encodeCoercion(encoder, entry.value);
     }
@@ -1039,7 +1005,7 @@ private:
 
   bool encodeCast(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
                   ast::NodeId node) const {
-    ZC_IF_SOME(entry, factEntry(candidate.casts, node)) {
+    ZC_IF_SOME(entry, candidate.casts.entryFor(node)) {
       const auto& fact = entry.value;
       if (!enumInRange(fact.mode, CastMode::Guaranteed, CastMode::ForcedChecked) ||
           !enumInRange(fact.kind, CastKind::IntegerWiden, CastKind::RawPointerReinterpret) ||
@@ -1076,7 +1042,7 @@ private:
 
   bool encodeCall(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
                   ast::NodeId node) const {
-    ZC_IF_SOME(entry, factEntry(candidate.calls, node)) {
+    ZC_IF_SOME(entry, candidate.calls.entryFor(node)) {
       encodeNode(encoder, key);
       if (!encodeCallEnvelope(encoder, entry.value.invocation)) return false;
       entry.value.sourceSpan.encode(encoder);
@@ -1087,7 +1053,7 @@ private:
 
   bool encodeCompoundAssignment(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
                                 ast::NodeId node) const {
-    ZC_IF_SOME(entry, factEntry(candidate.compoundAssignments, node)) {
+    ZC_IF_SOME(entry, candidate.compoundAssignments.entryFor(node)) {
       const auto& fact = entry.value;
       if (!enumInRange(fact.operation, CompoundAssignmentOperation::AddAssign,
                        CompoundAssignmentOperation::NullCoalesceAssign)) {
@@ -1108,7 +1074,7 @@ private:
 
   bool encodeMember(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
                     ast::NodeId node) const {
-    ZC_IF_SOME(entry, factEntry(candidate.members, node)) {
+    ZC_IF_SOME(entry, candidate.members.entryFor(node)) {
       const auto& fact = entry.value;
       encodeNode(encoder, key);
       return encodeType(encoder, fact.receiverType) && encodeDefinition(encoder, fact.member) &&
@@ -1120,7 +1086,7 @@ private:
 
   bool encodeIndex(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
                    ast::NodeId node) const {
-    ZC_IF_SOME(entry, factEntry(candidate.indexes, node)) {
+    ZC_IF_SOME(entry, candidate.indexes.entryFor(node)) {
       const auto& fact = entry.value;
       if (!enumInRange(fact.accessMode, IndexAccessMode::Read, IndexAccessMode::MutablePlace)) {
         return false;
@@ -1138,7 +1104,7 @@ private:
 
   bool encodePatternMapFact(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
                             ast::NodeId node) const {
-    ZC_IF_SOME(entry, factEntry(candidate.patterns, node)) {
+    ZC_IF_SOME(entry, candidate.patterns.entryFor(node)) {
       const auto& fact = entry.value;
       encodeNode(encoder, key);
       if (!encodeType(encoder, fact.scrutineeType) ||
@@ -1177,7 +1143,7 @@ private:
 
   bool encodeObservedOperation(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
                                ast::NodeId node) const {
-    ZC_IF_SOME(entry, factEntry(candidate.observedOperations, node)) {
+    ZC_IF_SOME(entry, candidate.observedOperations.entryFor(node)) {
       const auto& fact = entry.value;
       if (!enumInRange(fact.operation, ObservedOperation::Raise, ObservedOperation::Suspend)) {
         return false;
@@ -1193,7 +1159,7 @@ private:
 
   bool encodeMarkerObligation(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
                               ast::NodeId node) const {
-    ZC_IF_SOME(entry, factEntry(candidate.markerObligations, node)) {
+    ZC_IF_SOME(entry, candidate.markerObligations.entryFor(node)) {
       const auto& fact = entry.value;
       if (!enumInRange(fact.polarity, Polarity::Positive, Polarity::Negative)) return false;
       encodeNode(encoder, key);
@@ -1208,7 +1174,7 @@ private:
 
   bool encodeExhaustiveness(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
                             ast::NodeId node) const {
-    ZC_IF_SOME(entry, factEntry(candidate.exhaustiveness, node)) {
+    ZC_IF_SOME(entry, candidate.exhaustiveness.entryFor(node)) {
       const auto& fact = entry.value;
       if (!enumInRange(fact.domain, ExhaustivenessDomain::Closed,
                        ExhaustivenessDomain::OpenRequiresCatchAll)) {
@@ -1240,7 +1206,7 @@ private:
 
   bool encodeUnsafeOperation(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
                              ast::NodeId node) const {
-    ZC_IF_SOME(entry, factEntry(candidate.unsafeOperations, node)) {
+    ZC_IF_SOME(entry, candidate.unsafeOperations.entryFor(node)) {
       const auto& fact = entry.value;
       if (!enumInRange(fact.operation, UnsafeOperation::RawDereference,
                        UnsafeOperation::PackedFieldAccess)) {
@@ -1264,7 +1230,7 @@ private:
 
   bool encodeProjection(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
                         ast::NodeId node) const {
-    ZC_IF_SOME(entry, factEntry(candidate.projections, node)) {
+    ZC_IF_SOME(entry, candidate.projections.entryFor(node)) {
       const auto& fact = entry.value;
       encodeNode(encoder, key);
       return encodeProjectionKey(encoder, fact.key) && encodeType(encoder, fact.result) &&
@@ -1275,7 +1241,7 @@ private:
 
   bool encodeObligation(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
                         ast::NodeId node) const {
-    ZC_IF_SOME(entry, factEntry(candidate.obligations, node)) {
+    ZC_IF_SOME(entry, candidate.obligations.entryFor(node)) {
       const auto& fact = entry.value;
       encodeNode(encoder, key);
       if (!encodeType(encoder, fact.subject) || !encodeInterface(encoder, fact.interface)) {
@@ -1307,7 +1273,7 @@ private:
 
   bool encodeErrorUnionShape(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
                              ast::NodeId node) const {
-    ZC_IF_SOME(entry, factEntry(candidate.errorUnionShapes, node)) {
+    ZC_IF_SOME(entry, candidate.errorUnionShapes.entryFor(node)) {
       const auto& fact = entry.value;
       if (!enumInRange(fact.origin, ErrorUnionShapeOrigin::RaisingCall,
                        ErrorUnionShapeOrigin::Coercion)) {
@@ -1327,7 +1293,7 @@ private:
 
   bool encodeErrorOperator(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
                            ast::NodeId node) const {
-    ZC_IF_SOME(entry, factEntry(candidate.errorOperators, node)) {
+    ZC_IF_SOME(entry, candidate.errorOperators.entryFor(node)) {
       const auto& fact = entry.value;
       if (!enumInRange(fact.kind, ErrorOperatorKind::Propagate, ErrorOperatorKind::ForcedUnwrap)) {
         return false;
@@ -1351,7 +1317,7 @@ private:
   // encoders, so no revision-local slot reaches the byte stream.
   bool encodeTaskSpawn(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
                        ast::NodeId node) const {
-    ZC_IF_SOME(entry, factEntry(candidate.taskSpawns, node)) {
+    ZC_IF_SOME(entry, candidate.taskSpawns.entryFor(node)) {
       const auto& fact = entry.value;
       encodeNode(encoder, key);
       if (!encodeDefinition(encoder, fact.entryCallee) || !encodeNode(encoder, fact.argumentNode) ||
@@ -1366,7 +1332,7 @@ private:
 
   bool encodeTaskJoin(identity::CanonicalEncoder& encoder, const CheckedNodeKey& key,
                       ast::NodeId node) const {
-    ZC_IF_SOME(entry, factEntry(candidate.taskJoins, node)) {
+    ZC_IF_SOME(entry, candidate.taskJoins.entryFor(node)) {
       const auto& fact = entry.value;
       encodeNode(encoder, key);
       if (!encodeNode(encoder, fact.handleNode) || !encodeType(encoder, fact.resultType)) {
@@ -1378,6 +1344,7 @@ private:
     return false;
   }
 
+  zc::HashMap<uint32_t, zc::Maybe<const CheckedNodeKey&>> siteKeys;
   const CheckedFactsCandidate& candidate;
   const CheckedFactsVerificationInput& input;
 };
@@ -1389,15 +1356,7 @@ bool encodeSortedRecords(identity::CanonicalEncoder& encoder,
     if (record.size() == 0) return false;
     sorted.add(record);
   }
-  for (size_t index = 1; index < sorted.size(); ++index) {
-    const auto current = sorted[index];
-    size_t insertion = index;
-    while (insertion > 0 && lessBytes(current, sorted[insertion - 1])) {
-      sorted[insertion] = sorted[insertion - 1];
-      --insertion;
-    }
-    sorted[insertion] = current;
-  }
+  basic::stableSort(sorted.asPtr(), lessBytes);
   for (size_t index = 1; index < sorted.size(); ++index) {
     if (sameBytes(sorted[index - 1], sorted[index])) return false;
   }
@@ -1428,12 +1387,10 @@ CheckedFactsVerificationResult reject(signature::CheckerVerificationFailure&& fa
 
 template <typename Key, typename Value>
 bool recordsAreCanonical(const ImmutableFactMap<Key, Value>& map) {
+  if (!map.hasUniqueKeys()) return false;
   const auto entries = map.entries();
   for (size_t index = 0; index < entries.size(); ++index) {
     if (entries[index].canonicalRecord.size() == 0) return false;
-    for (size_t previous = 0; previous < index; ++previous) {
-      if (entries[previous].key == entries[index].key) return false;
-    }
     if (index > 0 && !lessBytes(entries[index - 1].canonicalRecord.asPtr(),
                                 entries[index].canonicalRecord.asPtr())) {
       return false;
@@ -1469,74 +1426,50 @@ zc::Vector<zc::ArrayPtr<const uint8_t>> storeRecordViews(
   return result;
 }
 
-template <typename Value>
-bool containsNode(const ImmutableFactMap<ast::NodeId, Value>& map, ast::NodeId node) {
-  for (const auto& entry : map.entries()) {
-    if (entry.key == node) return true;
-  }
-  return false;
-}
-
-template <typename Value>
-bool containsDefinition(const ImmutableFactMap<identity::DefId, Value>& map,
-                        identity::DefId definition) {
-  for (const auto& entry : map.entries()) {
-    if (entry.key == definition) return true;
-  }
-  return false;
-}
-
-bool containsCapture(const CaptureFactMap& map, const CaptureKey& key) {
-  for (const auto& entry : map.entries()) {
-    if (entry.key == key) return true;
-  }
-  return false;
-}
-
 bool hasNodeFact(const CheckedFactsCandidate& candidate, CheckedFactGroup group, ast::NodeId node) {
   switch (group) {
     case CheckedFactGroup::NodeType:
-      return containsNode(candidate.nodeTypes, node);
+      return candidate.nodeTypes.indexOf(node) != zc::none;
     case CheckedFactGroup::Literal:
-      return containsNode(candidate.literals, node);
+      return candidate.literals.indexOf(node) != zc::none;
     case CheckedFactGroup::Aggregate:
-      return containsNode(candidate.aggregates, node);
+      return candidate.aggregates.indexOf(node) != zc::none;
     case CheckedFactGroup::Place:
-      return containsNode(candidate.places, node);
+      return candidate.places.indexOf(node) != zc::none;
     case CheckedFactGroup::Coercion:
-      return containsNode(candidate.coercions, node);
+      return candidate.coercions.indexOf(node) != zc::none;
     case CheckedFactGroup::Cast:
-      return containsNode(candidate.casts, node);
+      return candidate.casts.indexOf(node) != zc::none;
     case CheckedFactGroup::Call:
-      return containsNode(candidate.calls, node);
+      return candidate.calls.indexOf(node) != zc::none;
     case CheckedFactGroup::CompoundAssignment:
-      return containsNode(candidate.compoundAssignments, node);
+      return candidate.compoundAssignments.indexOf(node) != zc::none;
     case CheckedFactGroup::Member:
-      return containsNode(candidate.members, node);
+      return candidate.members.indexOf(node) != zc::none;
     case CheckedFactGroup::Index:
-      return containsNode(candidate.indexes, node);
+      return candidate.indexes.indexOf(node) != zc::none;
     case CheckedFactGroup::Pattern:
-      return containsNode(candidate.patterns, node);
+      return candidate.patterns.indexOf(node) != zc::none;
     case CheckedFactGroup::ObservedOperation:
-      return containsNode(candidate.observedOperations, node);
+      return candidate.observedOperations.indexOf(node) != zc::none;
     case CheckedFactGroup::MarkerObligation:
-      return containsNode(candidate.markerObligations, node);
+      return candidate.markerObligations.indexOf(node) != zc::none;
     case CheckedFactGroup::Exhaustiveness:
-      return containsNode(candidate.exhaustiveness, node);
+      return candidate.exhaustiveness.indexOf(node) != zc::none;
     case CheckedFactGroup::UnsafeOperation:
-      return containsNode(candidate.unsafeOperations, node);
+      return candidate.unsafeOperations.indexOf(node) != zc::none;
     case CheckedFactGroup::Projection:
-      return containsNode(candidate.projections, node);
+      return candidate.projections.indexOf(node) != zc::none;
     case CheckedFactGroup::Obligation:
-      return containsNode(candidate.obligations, node);
+      return candidate.obligations.indexOf(node) != zc::none;
     case CheckedFactGroup::ErrorUnionShape:
-      return containsNode(candidate.errorUnionShapes, node);
+      return candidate.errorUnionShapes.indexOf(node) != zc::none;
     case CheckedFactGroup::ErrorOperator:
-      return containsNode(candidate.errorOperators, node);
+      return candidate.errorOperators.indexOf(node) != zc::none;
     case CheckedFactGroup::Spawn:
-      return containsNode(candidate.taskSpawns, node);
+      return candidate.taskSpawns.indexOf(node) != zc::none;
     case CheckedFactGroup::Join:
-      return containsNode(candidate.taskJoins, node);
+      return candidate.taskJoins.indexOf(node) != zc::none;
     case CheckedFactGroup::DefinitionType:
     case CheckedFactGroup::Constant:
     case CheckedFactGroup::Capture:
@@ -1549,29 +1482,22 @@ bool hasDefinitionFact(const CheckedFactsCandidate& candidate, CheckedFactGroup 
                        identity::DefId definition) {
   switch (group) {
     case CheckedFactGroup::DefinitionType:
-      return containsDefinition(candidate.definitionTypes, definition);
+      return candidate.definitionTypes.indexOf(definition) != zc::none;
     case CheckedFactGroup::Constant:
-      return containsDefinition(candidate.constants, definition);
+      return candidate.constants.indexOf(definition) != zc::none;
     default:
       return false;
   }
 }
 
-bool hasNodeRequirement(zc::ArrayPtr<const NodeFactRequirement> requirements,
-                        CheckedFactGroup group, ast::NodeId node) {
-  for (const auto& requirement : requirements) {
-    if (requirement.group == group && requirement.node == node) return true;
-  }
-  return false;
-}
+template <typename Id>
+struct FactRequirementKey final {
+  CheckedFactGroup group;
+  Id id;
 
-bool hasDefinitionRequirement(zc::ArrayPtr<const DefinitionFactRequirement> requirements,
-                              CheckedFactGroup group, identity::DefId definition) {
-  for (const auto& requirement : requirements) {
-    if (requirement.group == group && requirement.definition == definition) return true;
-  }
-  return false;
-}
+  bool operator==(const FactRequirementKey&) const noexcept = default;
+  uint32_t hashCode() const noexcept { return zc::hashCode(group, id); }
+};
 
 bool encodeDisplayType(identity::CanonicalEncoder& encoder, identity::SemanticTypeId semanticType,
                        const type::SemanticTypeStore& semanticTypes) {
@@ -1771,7 +1697,7 @@ bool sameFailure(const CheckerFailureRef& left, const CheckerFailureRef& right,
                  identity::ModuleId module, const CheckerIdentityAuthority& identities,
                  const type::SemanticTypeStore& semanticTypes) {
   if (left.diagnostic != right.diagnostic || left.stage != right.stage ||
-      left.primaryNode != right.primaryNode || !sameSpan(left.primarySpan, right.primarySpan) ||
+      left.primaryNode != right.primaryNode || left.primarySpan != right.primarySpan ||
       left.producer != right.producer ||
       left.emitterOrdinal.stageTag != right.emitterOrdinal.stageTag ||
       left.emitterOrdinal.ownerSchemaPreorder != right.emitterOrdinal.ownerSchemaPreorder ||
@@ -1790,8 +1716,7 @@ bool sameFailure(const CheckerFailureRef& left, const CheckerFailureRef& right,
   for (size_t index = 0; index < left.notes.size(); ++index) {
     const auto& leftNote = left.notes[index];
     const auto& rightNote = right.notes[index];
-    if (!(leftNote.diagnostic == rightNote.diagnostic) ||
-        !sameSpan(leftNote.span, rightNote.span) ||
+    if (!(leftNote.diagnostic == rightNote.diagnostic) || leftNote.span != rightNote.span ||
         (leftNote.causeDefinition == zc::none) != (rightNote.causeDefinition == zc::none) ||
         leftNote.arguments.size() != rightNote.arguments.size()) {
       return false;
@@ -1946,7 +1871,7 @@ bool validateCrossFactRules(const CheckedFactsCandidate& candidate) {
   }
   for (const auto& entry : candidate.compoundAssignments.entries()) {
     const auto& fact = entry.value;
-    if (containsNode(candidate.calls, entry.key) || fact.invocation.receiver == zc::none ||
+    if (candidate.calls.indexOf(entry.key) != zc::none || fact.invocation.receiver == zc::none ||
         fact.invocation.receiverMode == zc::none ||
         fact.invocation.receiverAdjustment == zc::none || fact.invocation.arguments.size() != 1) {
       return false;
@@ -1969,6 +1894,35 @@ bool validateCrossFactRules(const CheckedFactsCandidate& candidate) {
 }  // namespace
 
 CaptureKey CaptureKey::clone() const { return CaptureKey{closure.clone(), target.clone()}; }
+
+uint32_t CaptureKey::hashCode() const {
+  uint32_t ownerHash = 0;
+  const auto& owner = closure.owner();
+  ZC_IF_SOME(key, owner.definitionKey()) { ownerHash = zc::hashCode(key.bytes()); }
+  ZC_IF_SOME(key, owner.moduleKey()) {
+    // Module keys compare structurally. Use their source-independent component path.
+    for (const auto& segment : key.path()) { ownerHash = zc::hashCode(ownerHash, segment.text()); }
+  }
+  const auto& binding = target.value();
+  uint32_t targetHash = 0;
+  ZC_IF_SOME(value, binding.tryGet<binder::DefinitionBindingTarget>()) {
+    targetHash = value.definition.hashCode();
+  }
+  ZC_IF_SOME(value, binding.tryGet<binder::GenericParameterBindingTarget>()) {
+    targetHash = value.parameter.hashCode();
+  }
+  ZC_IF_SOME(value, binding.tryGet<binder::CallableParameterBindingTarget>()) {
+    targetHash = value.parameter.hashCode();
+  }
+  ZC_IF_SOME(value, binding.tryGet<binder::OwnerLocalBindingTarget>()) {
+    targetHash = zc::hashCode(value.binding.index());
+  }
+  ZC_IF_SOME(value, binding.tryGet<binder::ModuleBindingTarget>()) {
+    targetHash = value.module.hashCode();
+  }
+  return zc::hashCode(ownerHash, closure.role(), closure.path().components(), binding.which(),
+                      targetHash);
+}
 
 bool CaptureKey::operator==(const CaptureKey& other) const noexcept {
   return closure == other.closure && sameBindingTarget(target, other.target);
@@ -2018,8 +1972,9 @@ zc::Maybe<zc::Array<uint8_t>> CheckedFactsCanonicalCodec::encodeCaptureFact(
 
 bool CheckedFactsCanonicalCodec::recordsMatch(const CheckedFactsCandidate& candidate,
                                               const CheckedFactsVerificationInput& input) {
+  CheckedFactEncoder encoder(candidate, input);
   for (uint32_t index = 0; index < candidate.substitutionStore.records().size(); ++index) {
-    auto expected = encodeSubstitution(index, candidate, input);
+    auto expected = encoder.substitution(index);
     if (expected == zc::none) return false;
     bool matches = false;
     ZC_IF_SOME(record, expected) {
@@ -2029,7 +1984,7 @@ bool CheckedFactsCanonicalCodec::recordsMatch(const CheckedFactsCandidate& candi
     if (!matches) return false;
   }
   for (uint32_t index = 0; index < candidate.witnessStore.records().size(); ++index) {
-    auto expected = encodeWitness(index, candidate, input);
+    auto expected = encoder.witness(index);
     if (expected == zc::none) return false;
     bool matches = false;
     ZC_IF_SOME(record, expected) {
@@ -2039,15 +1994,15 @@ bool CheckedFactsCanonicalCodec::recordsMatch(const CheckedFactsCandidate& candi
     if (!matches) return false;
   }
 
-#define ZOM_MATCH_NODE_RECORDS(name, group)                                               \
-  for (const auto& entry : candidate.name.entries()) {                                    \
-    auto expected = encodeNodeFact(CheckedFactGroup::group, entry.key, candidate, input); \
-    if (expected == zc::none) return false;                                               \
-    bool matches = false;                                                                 \
-    ZC_IF_SOME(record, expected) {                                                        \
-      matches = sameBytes(record.asPtr(), entry.canonicalRecord.asPtr());                 \
-    }                                                                                     \
-    if (!matches) return false;                                                           \
+#define ZOM_MATCH_NODE_RECORDS(name, group)                               \
+  for (const auto& entry : candidate.name.entries()) {                    \
+    auto expected = encoder.nodeFact(CheckedFactGroup::group, entry.key); \
+    if (expected == zc::none) return false;                               \
+    bool matches = false;                                                 \
+    ZC_IF_SOME(record, expected) {                                        \
+      matches = sameBytes(record.asPtr(), entry.canonicalRecord.asPtr()); \
+    }                                                                     \
+    if (!matches) return false;                                           \
   }
   ZOM_MATCH_NODE_RECORDS(nodeTypes, NodeType)
   ZOM_MATCH_NODE_RECORDS(literals, Literal)
@@ -2072,22 +2027,22 @@ bool CheckedFactsCanonicalCodec::recordsMatch(const CheckedFactsCandidate& candi
   ZOM_MATCH_NODE_RECORDS(taskJoins, Join)
 #undef ZOM_MATCH_NODE_RECORDS
 
-#define ZOM_MATCH_DEFINITION_RECORDS(name, group)                                               \
-  for (const auto& entry : candidate.name.entries()) {                                          \
-    auto expected = encodeDefinitionFact(CheckedFactGroup::group, entry.key, candidate, input); \
-    if (expected == zc::none) return false;                                                     \
-    bool matches = false;                                                                       \
-    ZC_IF_SOME(record, expected) {                                                              \
-      matches = sameBytes(record.asPtr(), entry.canonicalRecord.asPtr());                       \
-    }                                                                                           \
-    if (!matches) return false;                                                                 \
+#define ZOM_MATCH_DEFINITION_RECORDS(name, group)                               \
+  for (const auto& entry : candidate.name.entries()) {                          \
+    auto expected = encoder.definitionFact(CheckedFactGroup::group, entry.key); \
+    if (expected == zc::none) return false;                                     \
+    bool matches = false;                                                       \
+    ZC_IF_SOME(record, expected) {                                              \
+      matches = sameBytes(record.asPtr(), entry.canonicalRecord.asPtr());       \
+    }                                                                           \
+    if (!matches) return false;                                                 \
   }
   ZOM_MATCH_DEFINITION_RECORDS(definitionTypes, DefinitionType)
   ZOM_MATCH_DEFINITION_RECORDS(constants, Constant)
 #undef ZOM_MATCH_DEFINITION_RECORDS
 
   for (const auto& entry : candidate.captures.entries()) {
-    auto expected = encodeCaptureFact(entry.key, candidate, input);
+    auto expected = encoder.captureFact(entry.key);
     if (expected == zc::none) return false;
     bool matches = false;
     ZC_IF_SOME(record, expected) {
@@ -2189,26 +2144,27 @@ zc::Maybe<const FrozenWitnessStore::Record&> FrozenWitnessStore::lookup(
 
 bool CheckedFactsCanonicalCodec::writeCanonicalRecords(CheckedFactsCandidate& candidate,
                                                        const CheckedFactsVerificationInput& input) {
+  CheckedFactEncoder encoder(candidate, input);
   for (uint32_t index = 0; index < candidate.substitutionStore.impl->records.size(); ++index) {
-    auto encoded = encodeSubstitution(index, candidate, input);
+    auto encoded = encoder.substitution(index);
     if (encoded == zc::none) return false;
     ZC_IF_SOME(record, encoded) {
       candidate.substitutionStore.impl->records[index].canonicalRecord = zc::mv(record);
     }
   }
   for (uint32_t index = 0; index < candidate.witnessStore.impl->records.size(); ++index) {
-    auto encoded = encodeWitness(index, candidate, input);
+    auto encoded = encoder.witness(index);
     if (encoded == zc::none) return false;
     ZC_IF_SOME(record, encoded) {
       candidate.witnessStore.impl->records[index].canonicalRecord = zc::mv(record);
     }
   }
 
-#define ZOM_WRITE_NODE_RECORDS(name, group)                                              \
-  for (auto& entry : candidate.name.values) {                                            \
-    auto encoded = encodeNodeFact(CheckedFactGroup::group, entry.key, candidate, input); \
-    if (encoded == zc::none) return false;                                               \
-    ZC_IF_SOME(record, encoded) { entry.canonicalRecord = zc::mv(record); }              \
+#define ZOM_WRITE_NODE_RECORDS(name, group)                                 \
+  for (auto& entry : candidate.name.values) {                               \
+    auto encoded = encoder.nodeFact(CheckedFactGroup::group, entry.key);    \
+    if (encoded == zc::none) return false;                                  \
+    ZC_IF_SOME(record, encoded) { entry.canonicalRecord = zc::mv(record); } \
   }
   ZOM_WRITE_NODE_RECORDS(nodeTypes, NodeType)
   ZOM_WRITE_NODE_RECORDS(literals, Literal)
@@ -2234,39 +2190,32 @@ bool CheckedFactsCanonicalCodec::writeCanonicalRecords(CheckedFactsCandidate& ca
 #undef ZOM_WRITE_NODE_RECORDS
 
   for (auto& entry : candidate.constants.values) {
-    auto revision = computeConstantEvaluationRevision(entry.value, candidate, input);
+    auto revision = encoder.constantRevision(entry.value);
     if (revision == zc::none) return false;
     ZC_IF_SOME(value, revision) { entry.value.evaluationRevision = value; }
   }
 
-#define ZOM_WRITE_DEFINITION_RECORDS(name, group)                                              \
-  for (auto& entry : candidate.name.values) {                                                  \
-    auto encoded = encodeDefinitionFact(CheckedFactGroup::group, entry.key, candidate, input); \
-    if (encoded == zc::none) return false;                                                     \
-    ZC_IF_SOME(record, encoded) { entry.canonicalRecord = zc::mv(record); }                    \
+#define ZOM_WRITE_DEFINITION_RECORDS(name, group)                              \
+  for (auto& entry : candidate.name.values) {                                  \
+    auto encoded = encoder.definitionFact(CheckedFactGroup::group, entry.key); \
+    if (encoded == zc::none) return false;                                     \
+    ZC_IF_SOME(record, encoded) { entry.canonicalRecord = zc::mv(record); }    \
   }
   ZOM_WRITE_DEFINITION_RECORDS(definitionTypes, DefinitionType)
   ZOM_WRITE_DEFINITION_RECORDS(constants, Constant)
 #undef ZOM_WRITE_DEFINITION_RECORDS
 
   for (auto& entry : candidate.captures.values) {
-    auto encoded = encodeCaptureFact(entry.key, candidate, input);
+    auto encoded = encoder.captureFact(entry.key);
     if (encoded == zc::none) return false;
     ZC_IF_SOME(record, encoded) { entry.canonicalRecord = zc::mv(record); }
   }
 
-#define ZOM_SORT_RECORDS(name)                                                         \
-  for (size_t index = 1; index < candidate.name.values.size(); ++index) {              \
-    auto current = zc::mv(candidate.name.values[index]);                               \
-    size_t insertion = index;                                                          \
-    while (insertion > 0 &&                                                            \
-           lessBytes(current.canonicalRecord.asPtr(),                                  \
-                     candidate.name.values[insertion - 1].canonicalRecord.asPtr())) {  \
-      candidate.name.values[insertion] = zc::mv(candidate.name.values[insertion - 1]); \
-      --insertion;                                                                     \
-    }                                                                                  \
-    candidate.name.values[insertion] = zc::mv(current);                                \
-  }
+#define ZOM_SORT_RECORDS(name)                                                               \
+  basic::stableSort(candidate.name.values.asPtr(), [](const auto& left, const auto& right) { \
+    return lessBytes(left.canonicalRecord.asPtr(), right.canonicalRecord.asPtr());           \
+  });                                                                                        \
+  candidate.name.refreshIndex();
   ZOM_SORT_RECORDS(nodeTypes)
   ZOM_SORT_RECORDS(definitionTypes)
   ZOM_SORT_RECORDS(literals)
@@ -3206,7 +3155,7 @@ bool validateTypedFacts(const CheckedFactsCandidate& candidate,
         !validType(input.semanticTypes, fact.indexType) ||
         !validType(input.semanticTypes, fact.elementType) ||
         !validType(input.semanticTypes, fact.accessResultType) ||
-        !containsNode(candidate.calls, entry.key)) {
+        candidate.calls.indexOf(entry.key) == zc::none) {
       return false;
     }
   }
@@ -3367,7 +3316,7 @@ CheckedFactsVerificationResult CheckedFactsVerifier::verify(
       candidate.importedSignatureViewRevision.digest() !=
           input.importedSignatureViewRevision.digest() ||
       candidate.coherenceViewRevision.digest() != input.coherenceViewRevision.digest() ||
-      !sameSemanticOptions(candidate.semanticOptions, input.semanticOptions) ||
+      candidate.semanticOptions != input.semanticOptions ||
       candidate.substitutionStore.semanticContext() != candidate.semanticContext ||
       candidate.witnessStore.semanticContext() != candidate.semanticContext) {
     return reject(checkerInvariant(signature::CheckerInvariantKind::InputReceiptMismatch,
@@ -3420,6 +3369,9 @@ CheckedFactsVerificationResult CheckedFactsVerifier::verify(
                                    candidate.module, 0));
   }
 
+  using NodeRequirementKey = FactRequirementKey<uint32_t>;
+  zc::HashSet<NodeRequirementKey> nodeRequirements;
+  nodeRequirements.reserve(input.nodeRequirements.size());
   for (size_t index = 0; index < input.nodeRequirements.size(); ++index) {
     const auto& requirement = input.nodeRequirements[index];
     // A dereference registers an UnsafeOperation requirement from syntax alone,
@@ -3439,23 +3391,27 @@ CheckedFactsVerificationResult CheckedFactsVerifier::verify(
                                        candidate.module, static_cast<uint32_t>(index)));
       }
     }
-    for (size_t previous = 0; previous < index; ++previous) {
-      if (input.nodeRequirements[previous].group == requirement.group &&
-          input.nodeRequirements[previous].node == requirement.node) {
-        return reject(checkerInvariant(signature::CheckerInvariantKind::AdditionalFact,
-                                       candidate.module, static_cast<uint32_t>(index)));
-      }
+    const NodeRequirementKey key{requirement.group, requirement.node.value};
+    if (nodeRequirements.contains(key)) {
+      return reject(checkerInvariant(signature::CheckerInvariantKind::AdditionalFact,
+                                     candidate.module, static_cast<uint32_t>(index)));
     }
+    nodeRequirements.insert(key);
   }
+  using DefinitionRequirementKey = FactRequirementKey<identity::DefId>;
+  zc::HashSet<DefinitionRequirementKey> definitionRequirements;
+  definitionRequirements.reserve(input.definitionRequirements.size());
   for (size_t index = 0; index < input.definitionRequirements.size(); ++index) {
     const auto& requirement = input.definitionRequirements[index];
     if (!hasDefinitionFact(candidate, requirement.group, requirement.definition)) {
       return reject(checkerInvariant(signature::CheckerInvariantKind::MissingRequiredFact,
                                      candidate.module, static_cast<uint32_t>(index)));
     }
+    const DefinitionRequirementKey key{requirement.group, requirement.definition};
+    if (!definitionRequirements.contains(key)) { definitionRequirements.insert(key); }
   }
   for (size_t index = 0; index < input.captureRequirements.size(); ++index) {
-    if (!containsCapture(candidate.captures, input.captureRequirements[index].key)) {
+    if (candidate.captures.indexOf(input.captureRequirements[index].key) == zc::none) {
       return reject(checkerInvariant(signature::CheckerInvariantKind::MissingRequiredFact,
                                      candidate.module, static_cast<uint32_t>(index)));
     }
@@ -3463,7 +3419,8 @@ CheckedFactsVerificationResult CheckedFactsVerifier::verify(
 
 #define ZOM_REJECT_ADDITIONAL_NODE(name, group)                                                    \
   for (const auto& entry : candidate.name.entries()) {                                             \
-    if (!hasNodeRequirement(input.nodeRequirements, CheckedFactGroup::group, entry.key)) {         \
+    if (!nodeRequirements.contains(                                                                \
+            NodeRequirementKey{CheckedFactGroup::group, entry.key.value})) {                       \
       return reject(                                                                               \
           checkerInvariant(signature::CheckerInvariantKind::AdditionalFact, candidate.module, 0)); \
     }                                                                                              \
@@ -3493,15 +3450,15 @@ CheckedFactsVerificationResult CheckedFactsVerifier::verify(
 #undef ZOM_REJECT_ADDITIONAL_NODE
 
   for (const auto& entry : candidate.definitionTypes.entries()) {
-    if (!hasDefinitionRequirement(input.definitionRequirements, CheckedFactGroup::DefinitionType,
-                                  entry.key)) {
+    if (!definitionRequirements.contains(
+            DefinitionRequirementKey{CheckedFactGroup::DefinitionType, entry.key})) {
       return reject(
           checkerInvariant(signature::CheckerInvariantKind::AdditionalFact, candidate.module, 0));
     }
   }
   for (const auto& entry : candidate.constants.entries()) {
-    if (!hasDefinitionRequirement(input.definitionRequirements, CheckedFactGroup::Constant,
-                                  entry.key)) {
+    if (!definitionRequirements.contains(
+            DefinitionRequirementKey{CheckedFactGroup::Constant, entry.key})) {
       return reject(
           checkerInvariant(signature::CheckerInvariantKind::AdditionalFact, candidate.module, 0));
     }

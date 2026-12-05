@@ -5,6 +5,7 @@
 
 #include "compiler/checker/borrow/borrow-interface.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/type/type-substitution.h"
 #include "zc/core/string.h"
 
@@ -439,19 +440,6 @@ bool bytesLess(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> rig
   return less(left, right);
 }
 
-template <typename Value, typename Less>
-void insertionSort(zc::Vector<Value>& values, Less&& comparator) {
-  for (size_t index = 1; index < values.size(); ++index) {
-    auto current = zc::mv(values[index]);
-    size_t insertion = index;
-    while (insertion != 0 && comparator(current, values[insertion - 1])) {
-      values[insertion] = zc::mv(values[insertion - 1]);
-      --insertion;
-    }
-    values[insertion] = zc::mv(current);
-  }
-}
-
 }  // namespace
 
 struct VerifiedBorrowInterfaceSurface::Impl final {
@@ -744,7 +732,7 @@ BorrowInterfaceBuildResult BorrowInterfaceBuilder::build(const BorrowInterfaceBu
   }
   if (sourceFailures.size() != 0) { return BorrowInterfaceSourceRejected{zc::mv(sourceFailures)}; }
 
-  insertionSort(encoded, [](const auto& left, const auto& right) {
+  basic::stableSort(encoded.asPtr(), [](const auto& left, const auto& right) {
     return bytesLess(left.bytes.asPtr(), right.bytes.asPtr());
   });
   zc::Vector<zc::ArrayPtr<const uint8_t>> recordViews(encoded.size());

@@ -8,6 +8,7 @@
 #include "compiler/type/semantic-type-data.h"
 #include "tests/unittests/compiler/checker/checker-authority-test-fixture.h"
 #include "zc/core/encoding.h"
+#include "zc/core/time.h"
 #include "zc/ztest/test.h"
 
 namespace zomlang::compiler::checker::checked {
@@ -38,6 +39,38 @@ struct SingleRecordGroup final {
     return zc::arrayPtr(recordValues);
   }
 };
+
+ZC_TEST("CheckedFacts maps preserve record order and index sparse node ids") {
+  constexpr uint32_t count = 65536;
+  zc::Vector<NodeTypeMap::Entry> entries(count);
+  for (uint32_t index = 0; index < count; ++index) {
+    entries.add(NodeTypeMap::Entry{ast::NodeId(UINT32_MAX - index * 13), {}, {}});
+  }
+  const auto& clock = zc::systemPreciseMonotonicClock();
+  const auto start = clock.now();
+  const auto map = NodeTypeMap::fromEntries(zc::mv(entries));
+  ZC_REQUIRE(map.hasUniqueKeys());
+  for (uint32_t index = 0; index < count; ++index) {
+    const auto node = ast::NodeId(UINT32_MAX - index * 13);
+    auto position = map.indexOf(node);
+    ZC_REQUIRE(position != zc::none);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(position) == index);
+    ZC_EXPECT(map.entries()[index].key == node);
+  }
+  ZC_EXPECT(map.entryFor(ast::NodeId(1)) == zc::none);
+  const auto elapsed = clock.now() - start;
+  ZC_LOG(INFO, "Checked-facts indexing elapsed in microseconds", elapsed / zc::MICROSECONDS);
+  ZC_EXPECT(elapsed < 800 * zc::MILLISECONDS);
+
+  zc::Vector<NodeTypeMap::Entry> duplicates;
+  duplicates.add(NodeTypeMap::Entry{ast::NodeId(1), {}, {}});
+  duplicates.add(NodeTypeMap::Entry{ast::NodeId(1), {}, {}});
+  const auto duplicateMap = NodeTypeMap::fromEntries(zc::mv(duplicates));
+  ZC_EXPECT(!duplicateMap.hasUniqueKeys());
+  const auto first = duplicateMap.indexOf(ast::NodeId(1));
+  ZC_REQUIRE(first != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(first) == 0);
+}
 
 template <typename Map>
 Map emptyMap() {

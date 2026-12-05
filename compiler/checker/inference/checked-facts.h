@@ -23,6 +23,7 @@
 #include "compiler/type/semantic-type-store.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
+#include "zc/core/map.h"
 #include "zc/core/memory.h"
 #include "zc/core/one-of.h"
 #include "zc/core/string.h"
@@ -69,10 +70,48 @@ public:
 
   ZC_NODISCARD zc::ArrayPtr<const Entry> entries() const noexcept { return values.asPtr(); }
   ZC_NODISCARD size_t size() const noexcept { return values.size(); }
+  ZC_NODISCARD bool hasUniqueKeys() const noexcept { return index.size() == values.size(); }
+  ZC_NODISCARD zc::Maybe<size_t> indexOf(const Key& key) const noexcept {
+    ZC_IF_SOME(position, index.find(indexKey(key))) { return position; }
+    return zc::none;
+  }
+  ZC_NODISCARD zc::Maybe<const Entry&> entryFor(const Key& key) const noexcept {
+    ZC_IF_SOME(position, indexOf(key)) { return values[position]; }
+    return zc::none;
+  }
 
 private:
-  explicit ImmutableFactMap(zc::Vector<Entry>&& entries) : values(zc::mv(entries)) {}
+  static decltype(auto) indexKey(const Key& key) noexcept {
+    if constexpr (zc::isSameType<Key, ast::NodeId>()) {
+      return uint32_t(key.value);
+    } else {
+      return (key);
+    }
+  }
+
+  explicit ImmutableFactMap(zc::Vector<Entry>&& entries) : values(zc::mv(entries)) {
+    index.reserve(values.size());
+    for (size_t position = 0; position < values.size(); ++position) {
+      const auto& key = values[position].key;
+      const auto& lookup = indexKey(key);
+      if (index.find(lookup) != zc::none) continue;
+      if constexpr (requires { key.clone(); }) {
+        index.insert(key.clone(), position);
+      } else {
+        index.insert(lookup, position);
+      }
+    }
+  }
+
+  void refreshIndex() {
+    for (size_t remaining = values.size(); remaining > 0; --remaining) {
+      const auto position = remaining - 1;
+      ZC_IF_SOME(entry, index.find(indexKey(values[position].key))) { entry = position; }
+    }
+  }
+
   zc::Vector<Entry> values;
+  zc::HashMap<zc::Decay<decltype(indexKey(zc::instance<const Key&>()))>, size_t> index;
   friend class CheckedFactsCanonicalCodec;
 };
 
@@ -649,6 +688,7 @@ struct CaptureKey final {
   binder::AnonymousOwnerLocalKey closure;
   binder::BindingTarget target;
   ZC_NODISCARD CaptureKey clone() const;
+  ZC_NODISCARD uint32_t hashCode() const;
   bool operator==(const CaptureKey& other) const noexcept;
 };
 

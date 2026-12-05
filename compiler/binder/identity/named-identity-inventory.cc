@@ -1,5 +1,6 @@
 #include "compiler/binder/identity/named-identity-inventory.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "zc/core/debug.h"
@@ -31,29 +32,15 @@ bool sameModule(const identity::ModuleKey& left, const identity::ModuleKey& righ
 }
 
 void sortDefinitions(zc::Vector<NamedDefinitionInventoryInput>& inputs) {
-  for (size_t index = 1; index < inputs.size(); ++index) {
-    auto current = zc::mv(inputs[index]);
-    size_t insertion = index;
-    while (insertion != 0 && compareBytes(current.authority.key().bytes(),
-                                          inputs[insertion - 1].authority.key().bytes()) < 0) {
-      inputs[insertion] = zc::mv(inputs[insertion - 1]);
-      --insertion;
-    }
-    inputs[insertion] = zc::mv(current);
-  }
+  basic::stableSort(inputs.asPtr(), [&](const auto& left, const auto& right) {
+    return compareBytes(left.authority.key().bytes(), right.authority.key().bytes()) < 0;
+  });
 }
 
 void sortImplementations(zc::Vector<identity::ImplIdentityAuthority>& authorities) {
-  for (size_t index = 1; index < authorities.size(); ++index) {
-    auto current = zc::mv(authorities[index]);
-    size_t insertion = index;
-    while (insertion != 0 &&
-           compareBytes(current.key().bytes(), authorities[insertion - 1].key().bytes()) < 0) {
-      authorities[insertion] = zc::mv(authorities[insertion - 1]);
-      --insertion;
-    }
-    authorities[insertion] = zc::mv(current);
-  }
+  basic::stableSort(authorities.asPtr(), [&](const auto& left, const auto& right) {
+    return compareBytes(left.key().bytes(), right.key().bytes()) < 0;
+  });
 }
 
 }  // namespace

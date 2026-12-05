@@ -5,13 +5,13 @@
 
 #pragma once
 
+#include "compiler/binder/graph/materialized-module-skeleton.h"
+#include "compiler/binder/metadata/binding-metadata.h"
+#include "compiler/binder/stable/stable-binding-facts.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/memory.h"
 #include "zc/core/vector.h"
-#include "compiler/binder/metadata/binding-metadata.h"
-#include "compiler/binder/graph/materialized-module-skeleton.h"
-#include "compiler/binder/stable/stable-binding-facts.h"
 
 namespace zomlang::compiler::binder {
 
@@ -123,6 +123,11 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const BoundOwnerBody> ownerBodies() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const MaterializedDefinitionInventoryEntry> definitions()
       const noexcept;
+  /// \brief Returns the named definition's position in declaration inventory order.
+  ZC_NODISCARD zc::Maybe<size_t> indexOf(identity::DefId definition) const noexcept;
+  /// \brief Resolves the stable digest to its local named definition.
+  ZC_NODISCARD zc::Maybe<identity::DefId> namedDefinition(
+      const identity::DefinitionKey& key) const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const MaterializedGenericParameterInventoryEntry> genericParameters()
       const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const MaterializedCallableParameterInventoryEntry> callableParameters()
@@ -150,6 +155,8 @@ public:
       ast::NodeId node, AnonymousOwnerLocalRole role) const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const MaterializedClosureDefinitionEntry> closureDefinitions()
       const noexcept;
+  ZC_NODISCARD zc::ArrayPtr<const MaterializedDefinitionIdentityEntry> closureDefinitionIdentities()
+      const noexcept;
   ZC_NODISCARD zc::Maybe<const MaterializedClosureDefinitionEntry&> closureDefinition(
       identity::DefId handle) const noexcept;
   ZC_NODISCARD zc::Maybe<identity::DefId> closureDefinitionAt(ast::NodeId node) const noexcept;
@@ -158,16 +165,16 @@ public:
       ImplOccurrenceId occurrence) const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const MaterializedAnonymousEntityEntry> anonymousEntities()
       const noexcept;
-  ZC_NODISCARD bool matches(const MaterializedModuleSkeletonIdentities& identities,
-                            zc::ArrayPtr<const BoundOwnerBody> ownerBodies,
-                            zc::ArrayPtr<const DefinitionFact> definitions,
-                            zc::ArrayPtr<const GenericParameterFact> genericParameters,
-                            zc::ArrayPtr<const CallableParameterFact> callableParameters,
-                            zc::ArrayPtr<const ImplBindingFact> implementations,
-                            zc::ArrayPtr<const OwnerLocalBindingFact> ownerLocalBindings,
-                            zc::ArrayPtr<const AnonymousEntityFact> anonymousEntities,
-                            zc::ArrayPtr<const MaterializedClosureDefinitionEntry>
-                                closureDefinitions) const;
+  ZC_NODISCARD bool matches(
+      const MaterializedModuleSkeletonIdentities& identities,
+      zc::ArrayPtr<const BoundOwnerBody> ownerBodies,
+      zc::ArrayPtr<const DefinitionFact> definitions,
+      zc::ArrayPtr<const GenericParameterFact> genericParameters,
+      zc::ArrayPtr<const CallableParameterFact> callableParameters,
+      zc::ArrayPtr<const ImplBindingFact> implementations,
+      zc::ArrayPtr<const OwnerLocalBindingFact> ownerLocalBindings,
+      zc::ArrayPtr<const AnonymousEntityFact> anonymousEntities,
+      zc::ArrayPtr<const MaterializedClosureDefinitionEntry> closureDefinitions) const;
 
 private:
   struct Impl;
