@@ -5,7 +5,10 @@
 
 #include "compiler/checker/borrow/borrow-interface.h"
 
+#include "compiler/checker/diagnostics/borrow-interface-diagnostic-projector.h"
+#include "compiler/identity/source/source-snapshot.h"
 #include "tests/unittests/compiler/checker/checker-authority-test-fixture.h"
+#include "tests/unittests/compiler/test-semantic-identities.h"
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"
 
@@ -283,7 +286,7 @@ ZC_TEST("BorrowInterfaceBuilder.PublishesSingleInputAndReceiverRelations") {
             BorrowInputRegion::receiver());
 }
 
-ZC_TEST("BorrowInterfaceBuilder.SelectsClosedSourceFailurePrecedence") {
+ZC_TEST("BorrowInterfaceBuilder projects the selected source failures in order") {
   BorrowInterfaceFixture fixture;
   zc::Vector<signature::SemanticSignature> definitions;
 
@@ -323,6 +326,65 @@ ZC_TEST("BorrowInterfaceBuilder.SelectsClosedSourceFailurePrecedence") {
   ZC_EXPECT(failures[0].traversalOrdinal == 0);
   ZC_EXPECT(failures[1].traversalOrdinal == 1);
   ZC_EXPECT(failures[2].traversalOrdinal == 2);
+
+  const auto& identities = fixture.session.identityAuthority();
+  auto projected = projectBorrowSignatureFailures(identities, failures.asPtr());
+  ZC_REQUIRE(projected.is<diagnostics::SemanticDiagnosticFactBatch>());
+  const auto& batch = projected.get<diagnostics::SemanticDiagnosticFactBatch>();
+  const diagnostics::DiagID codes[] = {diagnostics::DiagID::BorrowOutputRegionAmbiguous,
+                                       diagnostics::DiagID::BorrowOutputRegionUnexpressible,
+                                       diagnostics::DiagID::BorrowExternContractUnverified};
+  ZC_REQUIRE(batch.facts.size() == zc::size(codes));
+  ZC_REQUIRE(batch.provenance.size() == 2 * batch.facts.size());
+  const auto& module = ZC_REQUIRE_NONNULL(identities.module(fixture.moduleId)).key();
+  for (size_t i = 0; i < batch.facts.size(); ++i) {
+    const auto& failure = failures[i];
+    const auto& fact = batch.facts[i];
+    const auto owner = ZC_REQUIRE_NONNULL(identities.definition(failure.callable)).key().encode();
+    const uint32_t eventPath[] = {static_cast<uint32_t>(failure.kind), failure.traversalOrdinal};
+    ZC_EXPECT(fact.code() == codes[i]);
+    ZC_REQUIRE(fact.occurrence().isSemantic());
+    ZC_EXPECT(fact.occurrence().module() == module);
+    ZC_EXPECT(fact.occurrence().semanticDomain() ==
+              diagnostics::SemanticDiagnosticDomain::BorrowInterface);
+    ZC_EXPECT(fact.occurrence().semanticOwnerBytes() == owner.asPtr());
+    ZC_EXPECT(fact.occurrence().semanticEventPath() == zc::arrayPtr(eventPath));
+    ZC_REQUIRE(fact.secondary().size() == 1);
+    ZC_EXPECT(fact.secondary()[0].role() == diagnostics::DiagnosticSecondaryRole::Highlight);
+    ZC_EXPECT(batch.provenance[2 * i].key == fact.primary());
+    ZC_EXPECT(batch.provenance[2 * i + 1].key == fact.secondary()[0].provenance());
+    const diagnostics::DiagnosticSourceRange primary{failure.primarySpan.byteStart(),
+                                                     failure.primarySpan.byteEnd(), true};
+    const diagnostics::DiagnosticSourceRange declaration{failure.declarationSpan.byteStart(),
+                                                         failure.declarationSpan.byteEnd(), true};
+    ZC_EXPECT(batch.provenance[2 * i].range == primary);
+    ZC_EXPECT(batch.provenance[2 * i + 1].range == declaration);
+  }
+}
+
+ZC_TEST("BorrowSignatureFailures reject absent owners and foreign source spans") {
+  BorrowInterfaceFixture fixture;
+  const auto& identities = fixture.session.identityAuthority();
+  const auto kind = BorrowSignatureFailureKind::AmbiguousDirectResult;
+  using Failure = diagnostics::SemanticDiagnosticBatchProjectionFailure;
+
+  const BorrowSignatureFailure absentOwner[] = {
+      {kind, identity::DefId(), fixture.sourceSpan(), fixture.sourceSpan(), 0},
+  };
+  auto rejectedOwner = projectBorrowSignatureFailures(identities, zc::arrayPtr(absentOwner));
+  ZC_REQUIRE(rejectedOwner.is<Failure>());
+  ZC_EXPECT(rejectedOwner.get<Failure>() == Failure::InvalidOwnerIdentity);
+
+  auto foreignSource = ZC_REQUIRE_NONNULL(identity::ImmutableSourceSnapshot::from(
+      tests::test_identity_detail::source(), zc::heapArray<uint8_t>(8, uint8_t{0})));
+  const BorrowSignatureFailure foreignDeclaration[] = {
+      {kind, fixture.definition(0), fixture.sourceSpan(),
+       ZC_REQUIRE_NONNULL(foreignSource.span(0, 1)), 0},
+  };
+  auto rejectedProjection =
+      projectBorrowSignatureFailures(identities, zc::arrayPtr(foreignDeclaration));
+  ZC_REQUIRE(rejectedProjection.is<Failure>());
+  ZC_EXPECT(rejectedProjection.get<Failure>() == Failure::InvalidFactProjection);
 }
 
 ZC_TEST("BorrowInterfaceBuilder.RejectsModeTypeAndReceiverProjectionMismatch") {

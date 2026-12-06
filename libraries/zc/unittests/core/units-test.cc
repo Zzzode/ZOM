@@ -149,6 +149,11 @@ constexpr Bounded<value, T> boundedValue(NoInfer<T> runtimeValue = value) {
   return Bounded<value, T>(runtimeValue, unsafe);
 }
 
+TEST(UnitMeasure, AssertMaxBitsThrowsOnOverflow) {
+  ZC_EXPECT(assertMaxBits<6>(boundedValue<64>(63)).unwrap() == 63);
+  ZC_EXPECT_THROW_MESSAGE("integer overflow", (void)assertMaxBits<6>(boundedValue<64>(64)));
+}
+
 TEST(UnitMeasure, Bounded) {
   // TODO(someday): Some script should attempt to compile this test once with each "COMPILE ERROR"
   //   line restored to verify that they actually error out.

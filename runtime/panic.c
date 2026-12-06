@@ -16,6 +16,8 @@
 
 #include <stddef.h>
 
+#include "runtime/host-coverage.h"
+
 #if defined(ZOM_FREESTANDING_LINUX_RUNTIME)
 #include "runtime/syscall/syscall.h"
 #else
@@ -108,12 +110,14 @@ _Noreturn void __zom_abort_panic(const ZomPanicInfo* info) {
   const uint64_t defaultAction[4] = {0};  // handler, flags, restorer, mask.
   zomSyscall6(ZOM_SYS_SIGPROCMASK, kSignalUnblock, (intptr_t)&signalMask, 0, sizeof(signalMask), 0,
               0);
+  ZOM_FLUSH_HOST_COVERAGE();
   zomSyscall3(ZOM_SYS_TGKILL, pid, tid, kAbortSignal);
   zomSyscall6(ZOM_SYS_SIGACTION, kAbortSignal, (intptr_t)&defaultAction, 0, sizeof(signalMask), 0,
               0);
   zomSyscall3(ZOM_SYS_TGKILL, pid, tid, kAbortSignal);
   zomExitGroup(128 + kAbortSignal);
 #else
+  ZOM_FLUSH_HOST_COVERAGE();
   abort();
 #endif
 }

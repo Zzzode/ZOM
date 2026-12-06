@@ -20,143 +20,111 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 # THE SOFTWARE.
 
-# This script generates the test keys and certificates used in tls-test.c++.
+# Generate the certificates and private keys used only by the loopback TLS tests.
+# Usage: bash make-test-certs.sh > test-certificates.h
 
-set -euxo pipefail
+set -euo pipefail
 
-mkdir -p tmp/test-certs
-cd tmp/test-certs
+cert_dir=$(mktemp -d)
+trap 'rm -rf "$cert_dir"' EXIT
+cd "$cert_dir"
 
-# Clean up from previous runs.
-rm -rf demoCA *.key *.csr *.crt
+export ZC_TEST_CERT_HOST=example.com
 
-# Function to fake out OpenSSL CA configuration. Pass base name of files as parameter.
-setup_ca_dir() {
-  rm -rf demoCA
-  mkdir -p demoCA/private demoCA/newcerts
-  ln -s ../../$1.key demoCA/private/cakey.pem
-  ln -s ../$1.crt demoCA/cacert.pem
-  touch demoCA/index.txt
-  echo 1000 > demoCA/serial
+cat > openssl.cnf <<'EOF'
+[ ca ]
+default_ca = test_ca
+
+[ test_ca ]
+database = index.txt
+serial = serial
+new_certs_dir = .
+default_md = sha256
+policy = matching_name
+unique_subject = no
+
+[ matching_name ]
+commonName = supplied
+
+[ req ]
+distinguished_name = distinguished_name
+
+[ distinguished_name ]
+
+[ ca_certificate ]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign, cRLSign
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
+
+[ leaf_certificate ]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = serverAuth, clientAuth
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
+subjectAltName = DNS:$ENV::ZC_TEST_CERT_HOST
+EOF
+
+touch index.txt
+echo 1000 > serial
+
+request() {
+  local name=$1 common_name=$2
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$name.key"
+  openssl req -new -config openssl.cnf -key "$name.key" -subj "/CN=$common_name" -out "$name.csr"
 }
 
-# Create CA key and root cert
-openssl genrsa -out ca.key 4096
-openssl req -key ca.key -new -x509 -days 36500 -sha256 -extensions v3_ca -out ca.crt << EOF
-US
-California
-Palo Alto
-Sandstorm.io
-Testing Department
-ca.example.com
-garply@sandstorm.io
-EOF
-echo
+self_signed() {
+  local key=$1 common_name=$2 certificate=$3 extensions=$4
+  openssl req -new -x509 -days 36500 -config openssl.cnf -extensions "$extensions" \
+    -key "$key.key" -subj "/CN=$common_name" -out "$certificate.crt"
+}
 
-# Create intermediate certificate and CSR.
-openssl genrsa -out int.key 4096
-openssl req -new -sha256 -key int.key -out int.csr << EOF
-US
-California
-Palo Alto
-Sandstorm.io
-Testing Department
-int-ca.example.com
-garply@sandstorm.io
+sign() {
+  local issuer=$1 key=$2 csr=$3 certificate=$4 extensions=$5
+  local start=${6:-200101000000Z} end=${7:-21200101000000Z}
+  openssl ca -batch -notext -config openssl.cnf -extensions "$extensions" \
+    -cert "$issuer.crt" -keyfile "$key.key" -in "$csr.csr" -out "$certificate.crt" \
+    -startdate "$start" -enddate "$end"
+}
 
+request root ca.example.com
+self_signed root ca.example.com bootstrap ca_certificate
+sign bootstrap root root root ca_certificate
 
-EOF
-echo
+request intermediate int-ca.example.com
+sign root root intermediate intermediate ca_certificate
 
-# Sign the intermediate cert with the CA key.
-setup_ca_dir ca
-openssl ca -extensions v3_ca -days 36500 -notext -md sha256 -in int.csr -out int.crt << EOF
-y
-y
-EOF
-cat ca.crt int.crt > ca-chain.crt
+request host example.com
+sign intermediate intermediate host host leaf_certificate
+sign intermediate intermediate host expired leaf_certificate 160101000000Z 160102000000Z
+self_signed host example.com host-bootstrap leaf_certificate
+sign host-bootstrap host host self-signed leaf_certificate
 
-# Create host key and CSR
-openssl genrsa -out example.key 4096
-openssl req -new -sha256 -key example.key -out example.csr << EOF
-US
-California
-Palo Alto
-Sandstorm.io
-Testing Department
-example.com
-garply@sandstorm.io
+request alternate example.net
+ZC_TEST_CERT_HOST=example.net sign intermediate intermediate alternate alternate leaf_certificate
 
-
-EOF
-echo
-
-# Sign valid host certificate with intermediate CA.
-setup_ca_dir int
-openssl ca -extensions v3_ca -days 36524 -notext -md sha256 -in example.csr -out valid.crt << EOF
-y
-y
-EOF
-
-# Sign expired host certificate with intermediate CA.
-setup_ca_dir int
-openssl ca -extensions v3_ca -startdate 160101000000Z -enddate 160101000000Z -notext -md sha256 -in example.csr -out expired.crt << EOF
-y
-y
-EOF
-
-# Create alternate host key and CSR
-openssl genrsa -out example2.key 4096
-openssl req -new -sha256 -key example2.key -out example2.csr << EOF
-US
-California
-Palo Alto
-Sandstorm.io
-Testing Department
-example.net
-garply@sandstorm.io
-
-
-EOF
-echo
-
-# Sign valid host certificate with intermediate CA.
-setup_ca_dir int
-openssl ca -extensions v3_ca -days 36524 -notext -md sha256 -in example2.csr -out valid2.crt << EOF
-y
-y
-EOF
-
-# Create self-signed host certificate.
-openssl req -key example.key -new -x509 -days 36524 -sha256 -out self.crt << EOF
-US
-California
-Palo Alto
-Sandstorm.io
-Testing Department
-example.com
-garply@sandstorm.io
-EOF
-echo
-
-# Cleanup
-rm -rf demoCA
-
-# Output code.
 write_constant() {
-  echo "static constexpr char $1[] ="
-  sed -e 's/^.*$/    "\0\\n"/g;s/--END .*$/\0;/g' $2
-  echo
+  printf 'inline constexpr char %s[] =\n' "$1"
+  awk '{ printf "    \"%s\\n\"", $0; print /^-----END/ ? ";" : "" }' "$2"
+  printf '\n'
 }
 
-echo "Writing code to: tmp/test-certs/test-keys.h"
+cat <<'EOF'
+// Generated by make-test-certs.sh for the loopback TLS tests.
 
-exec 1> test-keys.h
-write_constant CA_CERT ca.crt
-write_constant INTERMEDIATE_CERT int.crt
-write_constant HOST_KEY example.key
-write_constant VALID_CERT valid.crt
-write_constant HOST_KEY2 example2.key
-write_constant VALID_CERT2 valid2.crt
+#pragma once
+
+namespace zc::tls_test {
+
+EOF
+write_constant CA_CERT root.crt
+write_constant INTERMEDIATE_CERT intermediate.crt
+write_constant HOST_KEY host.key
+write_constant VALID_CERT host.crt
+write_constant HOST_KEY2 alternate.key
+write_constant VALID_CERT2 alternate.crt
 write_constant EXPIRED_CERT expired.crt
-write_constant SELF_SIGNED_CERT self.crt
+write_constant SELF_SIGNED_CERT self-signed.crt
+echo '}  // namespace zc::tls_test'

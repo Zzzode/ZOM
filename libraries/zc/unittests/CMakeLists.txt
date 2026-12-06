@@ -6,24 +6,25 @@ file(
   GLOB TEST_SUBDIRS
   RELATIVE ${ZC_TEST_DIR}
   ${ZC_TEST_DIR}/*)
-list(REMOVE_ITEM TEST_SUBDIRS "zip")
+list(REMOVE_ITEM TEST_SUBDIRS "tls" "zip")
 
-set(REGULAR_TEST_SOURCES "")
+set(TEST_SOURCES ${ZC_TEST_DIR}/tls/readiness-io-test.cc)
 foreach(SUBDIR ${TEST_SUBDIRS})
   file(GLOB_RECURSE SUBDIR_SOURCES "${ZC_TEST_DIR}/${SUBDIR}/*-test.cc")
-  list(APPEND REGULAR_TEST_SOURCES ${SUBDIR_SOURCES})
+  list(APPEND TEST_SOURCES ${SUBDIR_SOURCES})
 endforeach()
 
-if(DEFINED ZC_HAS_BROTLI AND ZC_HAS_BROTLI)
-  file(GLOB_RECURSE ZIP_TEST_SOURCES ${ZC_TEST_DIR}/zip/*-test.cc)
-  message(STATUS "Including ZIP tests due to ZC_HAS_BROTLI being set")
-else()
-  message(STATUS "Skipping ZIP tests as ZC_HAS_BROTLI is not set")
+if(ZC_HAS_OPENSSL)
+  list(APPEND TEST_SOURCES ${ZC_TEST_DIR}/tls/tls-test.cc ${ZC_TEST_DIR}/tls/tls-win32-test.cc)
+endif()
+if(ZC_HAS_BROTLI)
+  list(APPEND TEST_SOURCES ${ZC_TEST_DIR}/zip/brotli-test.cc)
+endif()
+if(ZC_HAS_ZLIB)
+  list(APPEND TEST_SOURCES ${ZC_TEST_DIR}/zip/gzip-test.cc)
 endif()
 
-set(ALL_TEST_SOURCES ${REGULAR_TEST_SOURCES} ${ZIP_TEST_SOURCES})
-
-foreach(TEST_SOURCE ${ALL_TEST_SOURCES})
+foreach(TEST_SOURCE ${TEST_SOURCES})
   get_filename_component(TEST_NAME ${TEST_SOURCE} NAME_WE)
   get_filename_component(TEST_DIR ${TEST_SOURCE} DIRECTORY)
   get_filename_component(TEST_DIR_NAME ${TEST_DIR} NAME)
@@ -32,14 +33,6 @@ foreach(TEST_SOURCE ${ALL_TEST_SOURCES})
     if(TEST_SOURCE MATCHES "core/filesystem-disk-generic-test.cc"
        OR TEST_SOURCE MATCHES "core/filesystem-disk-old-kernel-test.cc")
       message(STATUS "Skipping Linux-specific test: ${TEST_SOURCE}")
-      continue()
-    endif()
-  endif()
-
-  # Skip TLS tests if OpenSSL is not available
-  if(TEST_SOURCE MATCHES "tls/tls-test.cc")
-    if(NOT DEFINED ZC_HAS_OPENSSL OR NOT ZC_HAS_OPENSSL)
-      message(STATUS "Skipping TLS test: ${TEST_SOURCE} (ZC_HAS_OPENSSL not set)")
       continue()
     endif()
   endif()

@@ -9,10 +9,6 @@
       "reason": "Compiled only when ZOM_ENABLE_LLVM_BACKEND is enabled; verified in the check-backend-llvm job rather than the LLVM-free coverage preset."
     },
     {
-      "path": "compiler/basic/io-utils.cc",
-      "reason": "Linked only by zomc CLI output paths; its legacy unit test file has disabled stubs so no unittest executable pulls this archive member."
-    },
-    {
       "path": "compiler/driver/package/linux-native-sandbox-platform.cc",
       "reason": "Privileged Linux namespace, seccomp, and cgroup execution backend exercised by the privileged check-linux-sandbox-integration job rather than unprivileged unittest targets."
     },

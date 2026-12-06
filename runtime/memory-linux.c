@@ -5,6 +5,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef ZOM_RUNTIME_HOST_COVERAGE_TEST
+// The hosted test executable must leave libc's memory symbols available to
+// the profiler and to the rest of the process.
+#define memcpy __zom_runtime_memcpy
+#define memmove __zom_runtime_memmove
+#define memset __zom_runtime_memset
+#endif
+
 // The LLVM target can emit these calls when legalizing aggregate operations.
 // The freestanding archive supplies them even though its own C code is built
 // with -fno-builtin.
