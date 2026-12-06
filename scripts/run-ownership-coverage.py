@@ -140,7 +140,15 @@ def main() -> int:
     merged = PROFILES / "merged.profdata"
     run(["llvm-profdata", "merge", "-sparse", *map(str, raw_profiles), "-o", str(merged)])
     with EXPORT.open("w", encoding="utf-8") as handle:
-        command = ["llvm-cov", "export", str(TEST), f"-instr-profile={merged}"]
+        command = [
+            "llvm-cov",
+            "export",
+            str(TEST),
+            f"-instr-profile={merged}",
+            # ZC header mappings belong to the frontend LCOV report. Linked ZC
+            # objects can contribute these even when the compiler treats them as system headers.
+            "-ignore-filename-regex=(^|/)libraries/zc/.*[.]h$",
+        ]
         command.extend(f"-object={binary}" for binary in binaries if binary != TEST)
         subprocess.run(
             command,
