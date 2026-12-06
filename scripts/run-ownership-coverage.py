@@ -35,6 +35,7 @@ def unit_test_binaries() -> list[Path]:
     tests = payload.get("tests")
     if not isinstance(tests, list):
         raise ValueError("ctest unit-test listing has invalid tests payload")
+    build_root = BUILD.resolve()
     binaries: set[Path] = {TEST}
     for test in tests:
         if not isinstance(test, dict):
@@ -50,7 +51,7 @@ def unit_test_binaries() -> list[Path]:
         if not isinstance(command, list) or not command or not isinstance(command[0], str):
             continue
         candidate = Path(command[0])
-        if candidate.is_file():
+        if candidate.is_file() and candidate.resolve().is_relative_to(build_root):
             binaries.add(candidate)
     return sorted(binaries)
 

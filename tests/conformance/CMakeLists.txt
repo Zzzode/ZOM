@@ -59,6 +59,9 @@ set_tests_properties(ownership-determinism PROPERTIES
   LABELS "conformance;ownership;determinism"
   TIMEOUT 300
 )
+if(ZOM_ENABLE_COVERAGE)
+  add_coverage_to_test(ownership-determinism)
+endif()
 
 add_test(
   NAME ownership-determinism-negative

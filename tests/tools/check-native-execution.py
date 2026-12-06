@@ -39,7 +39,7 @@ EMIT_REJECTION_RECORD = "error: operational failure [backend]: binary-emission-u
 
 def run_command(command: list[str], cwd: Path, profile_path: Path) -> tuple[int, str]:
     environment = dict(os.environ)
-    environment["LLVM_PROFILE_FILE"] = str(profile_path)
+    environment.setdefault("LLVM_PROFILE_FILE", str(profile_path))
     result = subprocess.run(
         command,
         cwd=cwd,

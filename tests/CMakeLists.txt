@@ -1056,6 +1056,10 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       --target-reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/aggregate-consumer/Zom.toml::aggregate_consumer::aggregate_consumer")
   set_tests_properties(native-run-cli PROPERTIES LABELS "unittest;cli;llvm" TIMEOUT 1200)
+  if(ZOM_ENABLE_COVERAGE)
+    add_coverage_to_test(object-emission-cli)
+    add_coverage_to_test(native-run-cli)
+  endif()
 endif()
 if(ZOM_ENABLE_LLVM_BACKEND AND TARGET zom-runtime-assets)
   add_executable(native-backend-cli-test integration/native/backend-cli-test.cc)
@@ -1071,6 +1075,9 @@ if(ZOM_ENABLE_LLVM_BACKEND AND TARGET zom-runtime-assets)
       "${CMAKE_INSTALL_LIBDIR}" "$<TARGET_FILE_NAME:zomc>"
       "${ZOM_RESOLVED_LLVM_TOOLS_BINARY_DIR}/llvm-readobj")
   set_tests_properties(native-backend-cli PROPERTIES LABELS "integration;cli;llvm;install" TIMEOUT 180)
+  if(ZOM_ENABLE_COVERAGE)
+    add_coverage_to_test(native-backend-cli)
+  endif()
 endif()
 add_test(
   NAME package-workspace-build
@@ -1147,11 +1154,11 @@ set_tests_properties(
   core-library-install-consumer
   PROPERTIES LABELS "integration;core;install" RUN_SERIAL TRUE TIMEOUT 120)
 if(ZOM_ENABLE_COVERAGE)
-  # Collect each subprocess profile outside its artifact-free working directory.
-  set_tests_properties(
-    core-library-install-consumer PROPERTIES
-      ENVIRONMENT
-        "LLVM_PROFILE_FILE=${CMAKE_BINARY_DIR}/coverage/core-library-install-consumer-%m-%p.profraw;ZC_CLEAN_SHUTDOWN=1")
+  add_coverage_to_test(package-invocation-cli)
+  add_coverage_to_test(format-cli)
+  add_coverage_to_test(native-execution-cli)
+  add_coverage_to_test(package-workspace-build)
+  add_coverage_to_test(core-library-install-consumer)
 endif()
 
 # RFC 0016 -- LLVM discovery-gate configure fixtures. Drives the real gate

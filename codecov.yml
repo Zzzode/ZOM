@@ -1,5 +1,9 @@
 # Codecov configuration for ZOM project
 
+codecov:
+  branch: develop
+  require_ci_to_pass: true
+
 coverage:
   status:
     project:
@@ -16,17 +20,18 @@ coverage:
   ignore:
     - "**/*-test.cc"
     - "**/unittests/**"
+    - "tests/**"
     - "**/tests/**"
+    - "libraries/zc/ztest/**"
+    - "thirdparty/**"
     - "build-*/**"
     - "examples/**"
     - "docs/**"
     - "scripts/**"
     - "cmake/**"
+    - "tools/**"
 
 comment:
   layout: "reach,diff,flags,tree"
   behavior: default
   require_changes: false
-
-fixes:
-  - "build-coverage/coverage/::"
