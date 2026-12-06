@@ -41,7 +41,7 @@ in-repo corpus that must become source diagnostics.
 - [x] A1. AST node/token id space: AttributeList id 0x000 collides with
   SyntaxKind::Unknown; any attributed parameter is seen as Unknown and ICEs
   in the body checker. DONE 2026-09-21 (commit on feat/remaining-work):
-  gen_ast.py kNodeKindBase 0x200 offsets emitted node values + category ranges;
+  gen-ast.py kNodeKindBase 0x200 offsets emitted node values + category ranges;
   schema fingerprint and name-keyed node-schema lookup unchanged; attributed
   `#[zom::param::move] x: i32` now compiles. Also fixed the interface-body
   bracket heuristic in pattern-parser that misfired ZOM2077 on an attributed

@@ -179,7 +179,7 @@ Best-practice choices for ZOM:
   path. Downstream of object emission.
 - **DAP**: a thin bridge reusing `lldb-dap`, plus ZOM-type pretty-printers (the
   `rust-lldb`/`rust-gdb` wrapper + Python printer model). The existing
-  `tools/gdb`/`tools/lldb` scripts follow this shape for compiler internals and
+  scripts under `tools/debuggers/` follow this shape for compiler internals and
   are to be repointed at ZOM *program* types once native output exists.
 - **Sequencing**: the native-output prerequisite (object emission + linking)
   now exists for the admitted native slice on a matching host; debug-info generation and

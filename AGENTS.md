@@ -338,6 +338,8 @@ the trigger matrix in `.codex/subagents/README.md`.
 
 ## Documentation Conventions
 
+- Under `compiler/`, use `.def` for hand-authored X-macro tables and reserve
+  `.inc` for machine-generated includes inside `generated/` directories.
 - **English only.** Doxygen `/// \brief …` on public interfaces; `//` for implementation notes.
 - No Chinese anywhere in docs. The only tolerated Chinese text in the entire
   repository is the rule above (Attention §5) — and that one sentence is

@@ -12,14 +12,13 @@
 // License for the specific language governing permissions and limitations under
 // the License.
 
-#include "compiler/binder/surface/owner-body-query.h"
-
-#include "zc/core/vector.h"
-#include "zc/ztest/test.h"
 #include "compiler/ast/generated/node-schema.h"
 #include "compiler/binder/stable/stable-binding-codec.h"
+#include "compiler/binder/surface/surface-owner-body-query.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
+#include "zc/core/vector.h"
+#include "zc/ztest/test.h"
 
 namespace zomlang::compiler::binder {
 namespace {

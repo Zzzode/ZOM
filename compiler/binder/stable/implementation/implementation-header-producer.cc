@@ -3,12 +3,12 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
-#include "compiler/binder/stable/implementation/header-producer.h"
+#include "compiler/binder/stable/implementation/implementation-header-producer.h"
 
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/basic/sort.h"
 #include "compiler/binder/metadata/definition-inventory.h"
-#include "compiler/binder/stable/candidate/verifier.h"
+#include "compiler/binder/stable/candidate/stable-candidate-verifier.h"
 #include "compiler/binder/stable/stable-binding-codec.h"
 #include "zc/core/debug.h"
 

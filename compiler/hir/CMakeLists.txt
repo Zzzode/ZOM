@@ -33,7 +33,7 @@ set(HIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-task-invocation.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/hir-builder.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/hir-fn-builder.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/loop-context.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/build/hir-loop-context.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-closed-value.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-fixed-array.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-expr-binary.cc

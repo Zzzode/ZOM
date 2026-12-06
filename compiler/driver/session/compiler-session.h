@@ -46,7 +46,7 @@
 #include "compiler/package/package-diagnostic.h"
 #include "compiler/package/package-input-installer.h"
 #include "compiler/package/package-resolver.h"
-#include "compiler/package/source-snapshot.h"
+#include "compiler/package/package-source-snapshot.h"
 #include "compiler/target/target-registry.h"
 #include "compiler/type/semantic-type-store.h"
 #include "compiler/workspace/query/module-graph/materialized-module-graph-query.h"

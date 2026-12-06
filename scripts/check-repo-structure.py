@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Check repository layout, source inventories, and naming conventions."""
+
+import argparse
+import re
+import sys
+from collections import defaultdict
+from collections.abc import Iterator
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+
+ROOT = Path(__file__).resolve().parents[1]
+REQUIRED_TOOLS = (
+    "tools/zomc/CMakeLists.txt",
+    "tools/debuggers/gdb/zomlang_gdb.py",
+    "tools/debuggers/lldb/zomlang_lldb.py",
+)
+REQUIRED_SYMLINKS = {"CLAUDE.md": "AGENTS.md", ".claude": ".codex"}
+KEBAB_FILENAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)*")
+CMAKE_TOKEN = re.compile(
+    r"(?P<comment>\#(?:\[(?P<comment_equals>=*)\[.*?\](?P=comment_equals)\]|[^\n]*))"
+    r'|"(?P<quoted>(?:\\.|[^"\\])*)"'
+    r"|\[(?P<bracket_equals>=*)\[(?P<bracket>.*?)\](?P=bracket_equals)\]"
+    r'|(?:\\.|[^\s()#"\[\\])+|[()\[]',
+    re.DOTALL,
+)
+
+
+def cmake_globs(source: str) -> Iterator[tuple[int, str]]:
+    """Find literal file(GLOB) and file(GLOB_RECURSE) commands."""
+    depth = 0
+    previous = None
+    file_command = None
+    for token in CMAKE_TOKEN.finditer(source):
+        if token["comment"] is not None:
+            continue
+        value = token[0]
+
+        if file_command is not None:
+            # CMake expands each unquoted list element into a separate argument.
+            operation = token["bracket"] or token["quoted"] or value.lstrip(";").partition(";")[0]
+            if not operation:
+                continue
+            operation = operation.removeprefix("\n").upper()
+            if operation in {"GLOB", "GLOB_RECURSE"}:
+                line = source.count("\n", 0, file_command.start()) + 1
+                yield line, operation
+            file_command = None
+
+        if value == "(":
+            if depth == 0 and previous is not None and previous[0].lower() == "file":
+                file_command = previous
+            depth += 1
+        elif value == ")":
+            depth -= 1
+        previous = token
+
+
+def check(root: Path) -> list[str]:
+    errors = []
+    utils = root / "utils"
+    if utils.exists() or utils.is_symlink():
+        errors.append("utils: use tools/ for developer utilities")
+    for path in REQUIRED_TOOLS:
+        if not (root / path).is_file():
+            errors.append(f"{path}: required tool file is missing")
+
+    for path, target in REQUIRED_SYMLINKS.items():
+        link = root / path
+        if not link.is_symlink() or link.readlink() != Path(target) or not link.exists():
+            errors.append(f"{path}: required symlink to {target}")
+
+    for directory in ("compiler", "tools"):
+        for path in sorted((root / directory).rglob("CMakeLists.txt")):
+            if not path.is_file():
+                continue
+            for line, operation in cmake_globs(path.read_text(encoding="utf-8")):
+                errors.append(
+                    f"{path.relative_to(root)}:{line}: file({operation}) violates "
+                    "the explicit source list rule"
+                )
+
+    basenames = defaultdict(list)
+    for path in sorted((root / "compiler").rglob("*")):
+        if not (path.is_file() or path.is_symlink()):
+            continue
+        relative = path.relative_to(root)
+        if path.suffix in {".h", ".cc"}:
+            basenames[path.name].append(relative.as_posix())
+        if path.suffix == ".inc" and "generated" not in relative.parts[:-1]:
+            errors.append(
+                f"{relative}: reserve .inc files for generated/ directories "
+                "and use .def for hand-authored X-Macro tables"
+            )
+    for basename, paths in sorted(basenames.items()):
+        if len(paths) > 1:
+            errors.append(f"duplicate compiler basename {basename}: {', '.join(paths)}")
+
+    for path in sorted((root / "scripts").rglob("*")):
+        relative = path.relative_to(root)
+        if "__pycache__" in relative.parts[:-1]:
+            continue
+        if (path.is_file() or path.is_symlink()) and not KEBAB_FILENAME.fullmatch(path.name):
+            errors.append(f"{relative}: use a kebab-case filename")
+    return errors
+
+
+def self_test() -> list[str]:
+    with TemporaryDirectory(prefix="zom-repo-structure-") as directory:
+        root = Path(directory)
+
+        def write(path: str, content: str = "") -> Path:
+            file = root / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(content, encoding="utf-8")
+            return file
+
+        for path in REQUIRED_TOOLS:
+            write(path)
+        write("AGENTS.md")
+        (root / ".codex").mkdir()
+        for path, target in REQUIRED_SYMLINKS.items():
+            (root / path).symlink_to(target)
+
+        write("compiler/ast/tree.h")
+        write("compiler/ast/tree.cc")
+        write("compiler/hir/hir-node-records.def")
+        write("compiler/syntax/generated/detail/node-kind.inc")
+        write("scripts/codegen/generate-tree.py")
+        write("scripts/codegen/__pycache__/generate_tree.cpython-312.pyc")
+        write(
+            "compiler/CMakeLists.txt",
+            "# file(GLOB EXAMPLE *.cc)\n"
+            "#[=[\nfile(GLOB_RECURSE EXAMPLE *.cc)\n]=]\n"
+            'file(READ "example.txt" EXAMPLE)\n'
+            'message("Example:\nfile(GLOB EXAMPLE *.cc)")\n'
+            "message(file(GLOB EXAMPLE *.cc))\n",
+        )
+        baseline = check(root)
+        if baseline:
+            return [f"Valid fixture rejected: {error}" for error in baseline]
+
+        failures = []
+
+        def expect(mutation: str, diagnostic: str) -> None:
+            errors = check(root)
+            if not any(diagnostic in error for error in errors):
+                failures.append(f"Mutation {mutation} did not report {diagnostic}")
+
+        utils = root / "utils"
+        utils.mkdir()
+        expect("utils directory", "utils: use tools/")
+        utils.rmdir()
+        utils.symlink_to("missing")
+        expect("dangling utils symlink", "utils: use tools/")
+        utils.unlink()
+
+        for path in REQUIRED_TOOLS:
+            (root / path).unlink()
+            expect(f"remove {path}", f"{path}: required tool file is missing")
+            write(path)
+
+        for path, target in REQUIRED_SYMLINKS.items():
+            link = root / path
+            diagnostic = f"{path}: required symlink to {target}"
+            link.unlink()
+            expect(f"remove {path}", diagnostic)
+            write(path, target)
+            expect(f"regular file at {path}", diagnostic)
+            link.unlink()
+            link.symlink_to("tools")
+            expect(f"wrong target for {path}", diagnostic)
+            link.unlink()
+            link.symlink_to(target)
+
+        mutations = (
+            ("compiler/ast/CMakeLists.txt", "file(GLOB SOURCES *.cc)", ":1: file(GLOB)"),
+            (
+                "tools/extra/CMakeLists.txt",
+                "# Sources\nFILE ( #[=[ comment ]=]\n GLOB_RECURSE SOURCES *.cc)",
+                ":2: file(GLOB_RECURSE)",
+            ),
+            ("tools/quoted/CMakeLists.txt", 'file("GLOB" SOURCES *.cc)', ":1: file(GLOB)"),
+            ("tools/list/CMakeLists.txt", "file(GLOB;SOURCES;*.cc)", ":1: file(GLOB)"),
+            (
+                "tools/bracket/CMakeLists.txt",
+                "file([=[\nGLOB_RECURSE]=] SOURCES *.cc)",
+                ":1: file(GLOB_RECURSE)",
+            ),
+            ("compiler/hir/tree.h", "", "duplicate compiler basename tree.h"),
+            ("compiler/hir/tree.cc", "", "duplicate compiler basename tree.cc"),
+            ("compiler/hir/not-generated/table.inc", "", "reserve .inc files for generated/"),
+            ("scripts/codegen/invalid_name.py", "", "use a kebab-case filename"),
+            ("scripts/InvalidName.sh", "", "use a kebab-case filename"),
+        )
+        for path, content, diagnostic in mutations:
+            file = write(path, content)
+            expect(f"add {path}", diagnostic)
+            file.unlink()
+        return failures
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--self-test", action="store_true")
+    args = parser.parse_args()
+
+    errors = self_test() if args.self_test else check(ROOT)
+    if errors:
+        for error in errors:
+            print(error, file=sys.stderr)
+        return 1
+    check_name = "repository structure self-test" if args.self_test else "repository structure"
+    print(f"{check_name}: passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

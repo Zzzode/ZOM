@@ -45,7 +45,7 @@ public:
   zc::Maybe<const record&> accessor(HirNodeId node) const noexcept {                         \
     return lookup(accessor##Records, HirNodeKind::kind, node);                               \
   }
-#include "compiler/hir/hir-node-records.inc"
+#include "compiler/hir/hir-node-records.def"
 #undef ZOM_HIR_NODE
 
 private:
@@ -71,7 +71,7 @@ private:
 
   zc::Vector<HirNodeIndex> index;
 #define ZOM_HIR_NODE(kind, record, accessor) zc::Vector<record> accessor##Records;
-#include "compiler/hir/hir-node-records.inc"
+#include "compiler/hir/hir-node-records.def"
 #undef ZOM_HIR_NODE
 
   friend struct test::HirCandidateTestAccess;

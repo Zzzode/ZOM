@@ -205,7 +205,7 @@ zc::Maybe<HirNodeKind> VerifiedHirModule::lookupHirNodeKind(HirNodeId node) cons
   zc::Maybe<const record&> VerifiedHirModule::accessor(HirNodeId node) const noexcept { \
     return impl->nodes.accessor(node);                                                  \
   }
-#include "compiler/hir/hir-node-records.inc"
+#include "compiler/hir/hir-node-records.def"
 #undef ZOM_HIR_NODE
 
 zc::Maybe<zc::String> VerifiedHirModule::dump() const {

@@ -32,7 +32,7 @@ struct UnicodeRange {
 /// \brief Unicode Character Database release used for identifier tables.
 inline constexpr char kUnicodeIdentifierDataVersion[] = "15.1.0";
 
-/// \brief UCD property file used by scripts/codegen/gen_unicode_data.py.
+/// \brief UCD property file used by scripts/codegen/gen-unicode-data.py.
 inline constexpr char kUnicodeIdentifierDataSource[] =
     "https://www.unicode.org/Public/15.1.0/ucd/DerivedCoreProperties.txt";
 

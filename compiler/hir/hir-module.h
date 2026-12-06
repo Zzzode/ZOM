@@ -685,7 +685,7 @@ private:
 enum class HirNodeKind : uint8_t {
   Invalid,
 #define ZOM_HIR_NODE(kind, record, accessor) kind,
-#include "compiler/hir/hir-node-records.inc"
+#include "compiler/hir/hir-node-records.def"
 #undef ZOM_HIR_NODE
 };
 
@@ -724,7 +724,7 @@ public:
 #define ZOM_HIR_NODE(kind, record, accessor)                         \
   ZC_NODISCARD zc::ArrayPtr<const record> accessor() const noexcept; \
   ZC_NODISCARD zc::Maybe<const record&> accessor(HirNodeId node) const noexcept;
-#include "compiler/hir/hir-node-records.inc"
+#include "compiler/hir/hir-node-records.def"
 #undef ZOM_HIR_NODE
   ZC_NODISCARD zc::Maybe<zc::String> dump() const;
 

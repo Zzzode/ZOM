@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-CLI_SOURCE = Path("utils/zomc/zomc.cc")
+CLI_SOURCE = Path("tools/zomc/zomc.cc")
 CLI_DIR = CLI_SOURCE.parent
 CLI_EMIT_SOURCE = CLI_DIR / "zomc-emit.cc"
 CLI_FORMAT_SOURCE = CLI_DIR / "zomc-fmt-lsp.cc"
@@ -38,7 +38,7 @@ CI_WORKFLOW = Path(".github/workflows/CI.yml")
 SANDBOX_RUNNER = Path("scripts/run-linux-sandbox-integration.sh")
 TESTS_CMAKE = Path("tests/CMakeLists.txt")
 PERFORMANCE_CMAKE = Path("tests/performance/CMakeLists.txt")
-PERFORMANCE_RUNNER = Path("scripts/run_package_resolver_performance.py")
+PERFORMANCE_RUNNER = Path("scripts/run-package-resolver-performance.py")
 PERFORMANCE_SOURCE = Path(
     "tests/performance/package-resolver-performance.cc"
 )
@@ -52,7 +52,7 @@ FEATURE_RESOLVER_SOURCE = Path(
     "compiler/package/feature-resolver.cc"
 )
 LOCKFILE_SOURCE = Path("compiler/package/lockfile.cc")
-PACKAGE_ORACLE_GENERATOR = Path("scripts/codegen/gen_package_oracles.py")
+PACKAGE_ORACLE_GENERATOR = Path("scripts/codegen/gen-package-oracles.py")
 CONFORMANCE_CMAKE = Path("tests/conformance/CMakeLists.txt")
 CMAKE_PRESETS = Path("CMakePresets.json")
 SESSION_HEADER = Path("compiler/driver/session/compiler-session.h")
@@ -118,7 +118,7 @@ def production_sources() -> dict[Path, str]:
 
     product_roots = [
         ROOT / name
-        for name in ("compiler", "runtime", "tools", "tests", "utils")
+        for name in ("compiler", "runtime", "tools", "tests")
     ]
     excluded_directory_names = {".antlr_build", "Output", "Testing", "__pycache__"}
     for product_root in product_roots:
@@ -443,7 +443,7 @@ def check_release_performance_gate(files: dict[Path, str], errors: list[str]) ->
         (
             "add_executable(package-resolver-performance-test",
             "NAME performance-package-resolver",
-            '"${ZOM_ROOT}/scripts/run_package_resolver_performance.py" --executable',
+            '"${ZOM_ROOT}/scripts/run-package-resolver-performance.py" --executable',
             "$<TARGET_FILE:package-resolver-performance-test>",
             "--max-rss-bytes 1073741824",
         ),

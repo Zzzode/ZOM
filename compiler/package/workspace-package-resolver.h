@@ -19,7 +19,7 @@
 #include "compiler/package/package-compilation-request.h"
 #include "compiler/package/package-input-installer.h"
 #include "compiler/package/package-resolver.h"
-#include "compiler/package/source-snapshot.h"
+#include "compiler/package/package-source-snapshot.h"
 #include "compiler/package/verified-package-inputs.h"
 #include "compiler/package/workspace-normalizer.h"
 #include "compiler/target/target-registry.h"

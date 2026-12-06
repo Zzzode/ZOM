@@ -11,7 +11,7 @@ Updated: 2026-12-05
 | Governing decisions | [RFC 0021](../../rfc/0021-target-aware-lir-and-llvm-translation.md) (IMPLEMENTING), [RFC 0010](../../rfc/0010-intermediate-representation-pipeline.md), [RFC 0053](../../rfc/0053-lir-structural-verification-and-translation-validation.md) (DRAFT, implemented) |
 | Production implementation | [`compiler/lir/`](../../../compiler/lir/) |
 | Structural verifier | [`compiler/lir/verify/`](../../../compiler/lir/verify/) (`LirStructuralVerifier`) |
-| Production driver | [`utils/zomc/zomc.cc`](../../../utils/zomc/zomc.cc) backend path |
+| Production driver | [`tools/zomc/zomc-native.cc`](../../../tools/zomc/zomc-native.cc) backend path |
 | Native verification | [`tests/unittests/compiler/lir/`](../../../tests/unittests/compiler/lir/), object-emission and native-run integration tests |
 
 Production LIR uses typed slots and blocks. The CLI verifies the module at

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and limitations under
 // the License.
 
-#include "compiler/package/source-snapshot.h"
+#include "compiler/package/package-source-snapshot.h"
 
 #include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-encoder.h"

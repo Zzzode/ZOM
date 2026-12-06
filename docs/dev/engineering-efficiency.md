@@ -76,9 +76,10 @@ slice into its own independent full closeout.
    before the full build to catch stale dependency edges.
 
 8. **Check generated path inventories before building moved sources.** Search
-   the original path both with and without its file extension. Run the affected
-   generators and architecture checks directly before compiling any dependent
-   targets.
+   the original path both with and without its file extension. Search for the
+   basename and parent path independently where CMake or a script assembles the
+   path from variables. Run the affected generators and architecture checks
+   directly before compiling any dependent targets.
 
 ---
 
@@ -484,3 +485,10 @@ already updated, but the schema generator rejected the owner mismatch. A direct
 generator run and a search for the extensionless path found the remaining
 production and test descriptors in seconds. Run this preflight before starting
 the full cross-module build.
+
+### 2026-12 - Consolidating the tool directories
+
+The install-layout test assembled the debugger source path from a fixed
+`tools/` prefix and a debugger-specific relative path. A search for the
+complete old path missed that caller. The local install-layout run exposed it
+and verified the corrected source path with its existing byte checks.

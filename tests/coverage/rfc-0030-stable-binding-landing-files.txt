@@ -26,8 +26,8 @@ compiler/workspace/query/binding/active-definition-authority-session.h
 compiler/workspace/query/binding/contextual-binding-key.cc
 compiler/workspace/query/binding/contextual-binding-key.h
 compiler/workspace/query/binding/named-item-query.cc
-compiler/workspace/query/binding/owner-body-query.cc
-compiler/workspace/query/binding/owner-body-query.h
+compiler/workspace/query/binding/workspace-owner-body-query.cc
+compiler/workspace/query/binding/workspace-owner-body-query.h
 scripts/check-binder-architecture.py
 scripts/check-compiler-session-architecture.py
 scripts/check-landing-scope.py

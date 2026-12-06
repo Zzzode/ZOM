@@ -7,7 +7,7 @@
 
 #include <cstdint>
 
-#include "compiler/mir/build/loop-context.h"
+#include "compiler/mir/build/mir-loop-context.h"
 #include "compiler/mir/built-mir.h"
 #include "zc/core/common.h"
 #include "zc/core/vector.h"

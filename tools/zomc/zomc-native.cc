@@ -40,7 +40,7 @@
 #include "compiler/mono/instance-set.h"
 #endif
 
-#include "utils/zomc/zomc-internal.h"
+#include "tools/zomc/zomc-internal.h"
 
 namespace zomlang::compiler::utils {
 

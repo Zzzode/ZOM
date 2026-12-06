@@ -230,7 +230,7 @@ CompactSpan FunctionBuilder::span(HirNodeId node) const {
 #define ZOM_HIR_NODE(kind, record, accessor) \
   case HirNodeKind::kind:                    \
     return ZC_ASSERT_NONNULL(module.accessor(node)).sourceSpan;
-#include "compiler/hir/hir-node-records.inc"
+#include "compiler/hir/hir-node-records.def"
 #undef ZOM_HIR_NODE
     case HirNodeKind::Invalid:
       return declaration.sourceSpan;

@@ -21,7 +21,7 @@
 #include "compiler/workspace/query/binding/incremental-package-graph-query-input.h"
 #include "compiler/workspace/query/binding/named-identity-inventory-query.h"
 #include "compiler/workspace/query/binding/named-item-query.h"
-#include "compiler/workspace/query/binding/owner-body-query.h"
+#include "compiler/workspace/query/binding/workspace-owner-body-query.h"
 #include "compiler/workspace/query/module-graph/module-dependency-provenance-query.h"
 #include "compiler/workspace/query/module-graph/module-graph-query-input.h"
 #include "compiler/workspace/query/module-graph/module-graph-query.h"
@@ -4188,7 +4188,7 @@ ZC_TEST("Final-sealed named-item queries reject inactive authority records") {
   ZC_EXPECT(provenance.keyFailure().kind() == binder::BinderKeyFailureKind::InactiveOwner);
 }
 
-ZC_TEST("Named-item syntax forwards selected-source rejection") {
+ZC_TEST("Named-item and owner-body queries forward selected-source rejection") {
   auto database = queryDatabase(scheduler());
   ZC_REQUIRE(registerIncrementalBindingQueryAdapter(database));
   ContextualIdentityAuthorityInputLedger state;
@@ -4236,6 +4236,28 @@ ZC_TEST("Named-item syntax forwards selected-source rejection") {
   expectSourceRejection(sealed.getCapability<RevisionLocalImplementationSitesQuery>(module));
   expectSourceRejection(sealed.getCapability<ModuleBodyProvenanceQuery>(module));
 
+  auto moduleOwner = binder::StableBodyOwnerKey::module(semanticModule());
+  auto definitionOwner =
+      binder::StableBodyOwnerKey::definition(itemKey.definition().definition().clone());
+  auto moduleBody = contextual(roots, semanticModule(), moduleOwner);
+  auto definitionBody = contextual(roots, semanticModule(), definitionOwner);
+  auto moduleKey = contextual(roots, semanticModule());
+  auto ownerProvenance = sealed.getCapability<OwnerBodyProvenanceQuery>(moduleBody);
+  expectSourceRejection(ownerProvenance);
+  expectSourceRejection(sealed.getCapability<OwnerBodyProvenanceQuery>(definitionBody));
+
+  using OwnerProvenanceFailure =
+      query::CapabilityFailureContract<OwnerBodyProvenanceQuery,
+                                       query::SourceRejection<diagnostics::DiagnosticFact>>;
+  auto encodedRejection = OwnerProvenanceFailure::encode(ownerProvenance.diagnostics());
+  ZC_EXPECT(encodedRejection.asPtr() == expectedBytes.asPtr());
+  auto decodedRejection = OwnerProvenanceFailure::decode(encodedRejection.asPtr());
+  ZC_REQUIRE(decodedRejection != zc::none);
+  ZC_EXPECT(OwnerProvenanceFailure::encode(ZC_REQUIRE_NONNULL(decodedRejection)).asPtr() ==
+            expectedBytes.asPtr());
+  const uint8_t malformedRejection[] = {0xff};
+  ZC_EXPECT(OwnerProvenanceFailure::decode(malformedRejection) == zc::none);
+
   const auto expectSemanticFailure = [&](const auto& result) {
     ZC_REQUIRE(result.kind() == query::QueryValueKind::SemanticFailure);
     ZC_EXPECT(result.semanticFailureBytes() == expectedBytes.asPtr());
@@ -4243,15 +4265,23 @@ ZC_TEST("Named-item syntax forwards selected-source rejection") {
   expectSemanticFailure(sealed.get<NamedDefinitionInventoryQuery>(module));
   expectSemanticFailure(sealed.get<NamedImplementationInventoryQuery>(module));
   expectSemanticFailure(sealed.get<ModuleBodySyntaxQuery>(module));
+  expectSemanticFailure(sealed.get<ModuleBodyOwnersQuery>(moduleKey));
+  expectSemanticFailure(sealed.get<OwnerBodySyntaxQuery>(moduleBody));
+  expectSemanticFailure(sealed.get<OwnerBodySyntaxQuery>(definitionBody));
   expectSemanticFailure(sealed.get<binder::ModuleExportNames>(semanticModule()));
 
-  auto skeleton = sealed.get<binder::BindModuleSkeleton>(semanticModule());
-  ZC_REQUIRE(skeleton.kind() == query::QueryValueKind::Value);
-  const auto& payload = skeleton.value().storage();
-  ZC_REQUIRE(payload.is<binder::BinderSourceRejected>());
-  auto skeletonDiagnostics = binder::encodeStableBindingDiagnosticFacts(
-      payload.get<binder::BinderSourceRejected>().diagnostics.values());
-  ZC_EXPECT(ZC_REQUIRE_NONNULL(skeletonDiagnostics).asPtr() == expectedBytes.asPtr());
+  const auto expectBindingRejection = [&](const auto& result) {
+    ZC_REQUIRE(result.kind() == query::QueryValueKind::Value);
+    const auto& payload = result.value().storage();
+    ZC_REQUIRE(payload.template is<binder::BinderSourceRejected>());
+    auto actual = binder::encodeStableBindingDiagnosticFacts(
+        payload.template get<binder::BinderSourceRejected>().diagnostics.values());
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(actual).asPtr() == expectedBytes.asPtr());
+  };
+  expectBindingRejection(sealed.get<binder::BindModuleSkeleton>(semanticModule()));
+  expectBindingRejection(sealed.get<binder::BindOwnerBody>(moduleBody));
+  expectBindingRejection(sealed.get<binder::BindOwnerBody>(definitionBody));
+  expectBindingRejection(sealed.get<binder::ModuleBindingAllocationPlanQuery>(moduleKey));
 }
 
 ZC_TEST("Named-item and module-body queries preserve stable identity rejection") {

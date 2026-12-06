@@ -13,8 +13,8 @@ from Unicode Character Database version 15.1.0.
 
 ## Generation
 
-`scripts/codegen/gen_unicode_normalization.py` generates the compiler tables.
-`scripts/codegen/gen_unicode_normalization_tests.py` generates the compact
+`scripts/codegen/gen-unicode-normalization.py` generates the compiler tables.
+`scripts/codegen/gen-unicode-normalization-tests.py` generates the compact
 normalization conformance oracle.
 
 The Unicode data is distributed under the terms in `LICENSE.txt`.

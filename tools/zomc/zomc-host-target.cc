@@ -28,7 +28,7 @@
 #include "compiler/package/workspace-package-resolver.h"
 #include "compiler/target/target-registry.h"
 #include "compiler/type/core-distribution.h"
-#include "utils/zomc/zomc-internal.h"
+#include "tools/zomc/zomc-internal.h"
 #include "zc/core/exception.h"
 #include "zc/core/filesystem.h"
 

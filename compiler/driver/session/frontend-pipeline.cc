@@ -27,7 +27,7 @@
 #include "compiler/binder/identity/local-identity.h"
 #include "compiler/binder/metadata/definition-inventory.h"
 #include "compiler/binder/stable/candidate/producer.h"
-#include "compiler/binder/stable/candidate/verifier.h"
+#include "compiler/binder/stable/candidate/stable-candidate-verifier.h"
 #include "compiler/checker/admission/surface-admission.h"
 #include "compiler/checker/body/body-checker.h"
 #include "compiler/checker/checker-bound-module-view.h"

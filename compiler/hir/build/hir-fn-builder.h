@@ -8,8 +8,8 @@
 #include <cstdint>
 
 #include "compiler/ast/tree.h"
+#include "compiler/hir/build/hir-loop-context.h"
 #include "compiler/hir/build/hir-pending.h"
-#include "compiler/hir/build/loop-context.h"
 #include "compiler/hir/hir-node-table.h"
 
 namespace zomlang::compiler::hir {

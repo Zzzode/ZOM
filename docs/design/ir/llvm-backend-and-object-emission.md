@@ -6,7 +6,7 @@ Updated: 2026-12-05
 |---|---|
 | Authority | Non-normative compiler implementation guide |
 | Governing decisions | [RFC 0016](../../rfc/0016-context-bound-target-registry-verification.md), [RFC 0021](../../rfc/0021-target-aware-lir-and-llvm-translation.md), [RFC 0043](../../rfc/0043-platform-link-and-executable-publication.md) |
-| Implementation | [LLVM translator](../../../compiler/backend/llvm/llvm-translator.cc), [CLI driver](../../../utils/zomc/zomc.cc), [link and publication](../../../compiler/ir/) |
+| Implementation | [LLVM translator](../../../compiler/backend/llvm/llvm-translator.cc), [CLI driver](../../../tools/zomc/zomc-native.cc), [link and publication](../../../compiler/ir/) |
 | Native verification | `llvm-translation-test`, `object-emission-cli`, `native-run-cli`, `native-backend-cli` |
 
 ## Production pipeline

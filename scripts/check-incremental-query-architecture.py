@@ -16,7 +16,7 @@ COMPILER_ROOT = Path("compiler")
 # Product subsystems that live at the repo top level (compiler is walked
 # separately above). Kept as a tuple so the product-tree walk and the
 # obsolete-topology filter share one definition.
-PRODUCT_SUBSYSTEMS = ("compiler", "runtime", "tools", "tests", "utils")
+PRODUCT_SUBSYSTEMS = ("compiler", "runtime", "tools", "tests")
 COMPILER_CMAKE = COMPILER_ROOT / "CMakeLists.txt"
 QUERY_CMAKE = QUERY_ROOT / "CMakeLists.txt"
 QUERY_DATABASE_HEADER = QUERY_ROOT / "query-database.h"
@@ -34,7 +34,7 @@ DRIVER_MATERIALIZED_MODULE_GRAPH = (
 )
 DRIVER_NAMED_IDENTITY_QUERY = COMPILER_ROOT / "workspace/query/binding/named-identity-inventory-query.cc"
 DRIVER_NAMED_ITEM_QUERY = COMPILER_ROOT / "workspace/query/binding/named-item-query.cc"
-DRIVER_OWNER_BODY_QUERY = COMPILER_ROOT / "workspace/query/binding/owner-body-query.cc"
+DRIVER_OWNER_BODY_QUERY = COMPILER_ROOT / "workspace/query/binding/workspace-owner-body-query.cc"
 DRIVER_MODULE_RESOLUTION_QUERY = COMPILER_ROOT / "workspace/query/module-graph/incremental-module-resolution-query.cc"
 DRIVER_MODULE_GRAPH_INPUT = COMPILER_ROOT / "workspace/query/module-graph/module-graph-query-input.cc"
 DRIVER_MODULE_GRAPH_INPUT_AUTHORITY = DRIVER_MODULE_GRAPH_INPUT.with_name(
@@ -1265,7 +1265,7 @@ def self_test() -> list[str]:
     )
 
     mutation = dict(base)
-    mutation[Path("utils/escaped-semantic-context.cc")] = (
+    mutation[Path("tools/escaped-semantic-context.cc")] = (
         "void escape(Context& context) { context.semanticContextResources(); }\n"
     )
     expect_failure(mutation, "semantic context capability resources escape", failures)

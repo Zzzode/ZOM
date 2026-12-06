@@ -9,7 +9,7 @@
 #include "compiler/binder/stable/stable-binding-codec.h"
 #include "compiler/parser/query/parse-source-query.h"
 #include "compiler/query/source-query-input.h"
-#include "compiler/workspace/query/binding/owner-body-query.h"
+#include "compiler/workspace/query/binding/workspace-owner-body-query.h"
 #include "query-descriptor-inventory.generated.h"
 
 namespace zomlang::compiler::driver::module_graph_query {

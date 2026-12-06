@@ -29,7 +29,7 @@ coverage:
     - "docs/**"
     - "scripts/**"
     - "cmake/**"
-    - "tools/**"
+    - "tools/debuggers/**"
 
 comment:
   layout: "reach,diff,flags,tree"

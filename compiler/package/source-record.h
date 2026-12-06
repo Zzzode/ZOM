@@ -19,7 +19,7 @@
 #include "compiler/identity/canonical/canonical-url.h"
 #include "compiler/identity/key/package-key.h"
 #include "compiler/package/manifest-parser.h"
-#include "compiler/package/source-snapshot.h"
+#include "compiler/package/package-source-snapshot.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/one-of.h"

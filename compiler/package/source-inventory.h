@@ -37,7 +37,7 @@ public:
   /// files outside the canonical namespace rather than rejecting the package.
   ///
   /// This lenient skip differs deliberately from `admittedEntries` in
-  /// `source-snapshot.cc`, which fails closed on a non-canonical entry and also
+  /// `package-source-snapshot.cc`, which fails closed on a non-canonical entry and also
   /// rejects duplicate, Unicode-collision, and case-fold-collision names. The two
   /// serve different roles: this walk lists source-relative paths for manifest
   /// processing, while `admittedEntries` materializes a collision-safe verified

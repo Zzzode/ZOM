@@ -25,7 +25,7 @@
 #include "compiler/lsp/json-serialize.h"
 #include "compiler/lsp/lifecycle.h"
 #include "compiler/source/manager.h"
-#include "utils/zomc/zomc-internal.h"
+#include "tools/zomc/zomc-internal.h"
 #include "zc/core/exception.h"
 #include "zc/core/filesystem.h"
 #include "zc/core/io.h"

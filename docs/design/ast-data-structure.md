@@ -70,7 +70,7 @@ struct NodePayload final {
 };
 ```
 
-`schema.yml` owns `storage.payload_words`; `gen_ast.py` emits
+`schema.yml` owns `storage.payload_words`; `gen-ast.py` emits
 `generated/node-layout.h`, and `tree.h` statically verifies the resulting byte
 capacity. Generated constants and accessors assign semantic meaning to payload
 words for each schema node. Hand-written code uses generated names instead of
@@ -172,7 +172,7 @@ slot.
 ## Schema And Generation
 
 `compiler/ast/schema.yml` is the implementation-side source of
-truth for syntax node payloads. `scripts/codegen/gen_ast.py` emits generated
+truth for syntax node payloads. `scripts/codegen/gen-ast.py` emits generated
 headers into `compiler/ast/generated/`.
 
 | File | Purpose |
@@ -259,5 +259,5 @@ python3 scripts/check-format.py
 Schema changes also require regenerating generated AST headers:
 
 ```bash
-python3 scripts/codegen/gen_ast.py --write
+python3 scripts/codegen/gen-ast.py --write
 ```

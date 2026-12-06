@@ -12,7 +12,7 @@
 // License for the specific language governing permissions and limitations under
 // the License.
 
-#include "utils/zomc/zomc-internal.h"
+#include "tools/zomc/zomc-internal.h"
 
 namespace zomlang::compiler::utils {
 

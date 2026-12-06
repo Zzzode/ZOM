@@ -496,7 +496,7 @@ def catalog(outputs: dict[Path, bytes]) -> bytes:
             "path": str(path.relative_to(ROOT)),
             "byteLength": len(value),
             "sha256": sha256(value),
-            "producer": "scripts/codegen/gen_package_oracles.py",
+            "producer": "scripts/codegen/gen-package-oracles.py",
         }
         for path, value in sorted(outputs.items(), key=lambda item: str(item[0]))
     ]
@@ -511,10 +511,10 @@ def catalog(outputs: dict[Path, bytes]) -> bytes:
             },
             {
                 "path": "build/generated/package-resolver-performance-edges.bin",
-                "producer": "scripts/codegen/gen_package_resolver_performance_edges.py --packages 10000 --edges 50000",
+                "producer": "scripts/codegen/gen-package-resolver-performance-edges.py --packages 10000 --edges 50000",
                 "checker": "performance-package-resolver",
                 "checkedIn": False,
-                "sha256": "2564b53511aa1bf693654f0272a7d56201211ddcd6596885958858ecfe5432ed",
+                "sha256": "67e451c0e8518211ff34ca8929744fd5e45a5d2a95921cd09769eafde924eadb",
                 "reason": "The 400008-byte performance payload is build output with a fixed generator input and executable SHA-256 check.",
             },
             {

@@ -46,8 +46,8 @@ CMakePresets.json
 compiler/CMakeLists.txt
 compiler/basic/CMakeLists.txt
 compiler/trace/CMakeLists.txt
-utils/CMakeLists.txt
-utils/zomc/**
+tools/CMakeLists.txt
+tools/zomc/**
 cmake/utils/core-library.cmake
 ```
 
