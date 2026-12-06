@@ -18,7 +18,10 @@ DECLARATIONS_SPEC = Path("docs/spec/chapters/06-declarations.md")
 INTERFACES_SPEC = Path("docs/spec/chapters/09-interfaces.md")
 ATTRIBUTES_SPEC = Path("docs/spec/chapters/16-attributes-and-annotations.md")
 GRAMMAR_REFERENCE = Path("docs/spec/chapters/17-grammar-reference.md")
-SIGNATURE_BUILDER = Path("compiler/checker/facts/signature-facts-builder.cc")
+SIGNATURE_FACTS_ROOT = Path("compiler/checker/facts")
+SIGNATURE_IMPL_SOURCE = SIGNATURE_FACTS_ROOT / "signature-impl-source.cc"
+BEHAVIOR_BODY_DIAGNOSTIC = "SignatureSourceDiagnostic::BehaviorInterfaceRequiresImplBody"
+POSITIVE_MARKER_DIAGNOSTIC = "SignatureSourceDiagnostic::PositiveMarkerImplRequiresUnsafe"
 PARSE_DIAGNOSTICS = Path("compiler/diagnostics/defs/diagnostics-parse.def")
 PARSER_TEST = Path("tests/unittests/compiler/parser/parser-test.cc")
 DRIVER_TEST = Path(
@@ -57,7 +60,6 @@ def production_sources() -> dict[Path, str]:
         INTERFACES_SPEC: read(INTERFACES_SPEC),
         ATTRIBUTES_SPEC: read(ATTRIBUTES_SPEC),
         GRAMMAR_REFERENCE: read(GRAMMAR_REFERENCE),
-        SIGNATURE_BUILDER: read(SIGNATURE_BUILDER),
         PARSE_DIAGNOSTICS: read(PARSE_DIAGNOSTICS),
         PARSER_TEST: read(PARSER_TEST),
         DRIVER_TEST: read(DRIVER_TEST),
@@ -177,13 +179,21 @@ def check_parser_and_diagnostics(files: dict[Path, str], errors: list[str]) -> N
     if "markerImplRest" not in grammar or "# markerImplPlain" not in grammar:
         errors.append(f"{ANTLR_PARSER}: plain marker candidate route is missing")
 
-    signature = files[SIGNATURE_BUILDER]
-    behavior = signature.find("SignatureSourceDiagnostic::BehaviorInterfaceRequiresImplBody")
-    unsafe = signature.find("SignatureSourceDiagnostic::PositiveMarkerImplRequiresUnsafe")
+    signature = files.get(SIGNATURE_IMPL_SOURCE, "")
+    behavior = signature.find(BEHAVIOR_BODY_DIAGNOSTIC)
+    unsafe = signature.find(POSITIVE_MARKER_DIAGNOSTIC)
     if behavior < 0 or unsafe < 0 or behavior >= unsafe:
         errors.append(
-            f"{SIGNATURE_BUILDER}: behavior-body rejection must precede positive marker safety"
+            f"{SIGNATURE_IMPL_SOURCE}: behavior-body rejection must precede positive marker safety"
         )
+    for path, text in files.items():
+        if (
+            path.parent == SIGNATURE_FACTS_ROOT
+            and path.suffix in {".cc", ".h"}
+            and path != SIGNATURE_IMPL_SOURCE
+            and (BEHAVIOR_BODY_DIAGNOSTIC in text or POSITIVE_MARKER_DIAGNOSTIC in text)
+        ):
+            errors.append(f"{path}: marker precedence must be decided in {SIGNATURE_IMPL_SOURCE}")
 
 
 def check_removed_fields(files: dict[Path, str], errors: list[str]) -> None:
@@ -431,6 +441,25 @@ def run_self_test() -> int:
         for failure in failures:
             print(f"  - {failure}", file=sys.stderr)
         return 1
+
+    failures += expect_rejection(
+        baseline,
+        "marker safety checked before behavior body",
+        lambda files: files.__setitem__(
+            SIGNATURE_IMPL_SOURCE,
+            POSITIVE_MARKER_DIAGNOSTIC + "\n" + files[SIGNATURE_IMPL_SOURCE],
+        ),
+        "behavior-body rejection must precede positive marker safety",
+    )
+    failures += expect_rejection(
+        baseline,
+        "marker safety check duplicated in a different signature unit",
+        lambda files: files.__setitem__(
+            SIGNATURE_FACTS_ROOT / "signature-item-types.cc",
+            POSITIVE_MARKER_DIAGNOSTIC,
+        ),
+        "marker precedence must be decided in",
+    )
 
     failures += expect_rejection(
         baseline,

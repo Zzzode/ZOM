@@ -15,6 +15,21 @@ TYPE_ROOT = Path("compiler/type")
 SIGNATURE_FACTS_HEADER = CHECKER_ROOT / "facts/signature-facts.h"
 SIGNATURE_FACTS_SOURCE = CHECKER_ROOT / "facts/signature-facts.cc"
 SIGNATURE_BUILDER_SOURCE = CHECKER_ROOT / "facts/signature-facts-builder.cc"
+SIGNATURE_IMPL_SOURCE = CHECKER_ROOT / "facts/signature-impl-source.cc"
+SIGNATURE_ITEM_TYPES_SOURCE = CHECKER_ROOT / "facts/signature-item-types.cc"
+SIGNATURE_BUILD_SOURCES = (
+    SIGNATURE_BUILDER_SOURCE,
+    SIGNATURE_IMPL_SOURCE,
+    SIGNATURE_ITEM_TYPES_SOURCE,
+    CHECKER_ROOT / "facts/signature-interface-heritage.cc",
+    CHECKER_ROOT / "facts/signature-item-bindings.cc",
+    CHECKER_ROOT / "facts/signature-item-callables.cc",
+    CHECKER_ROOT / "facts/signature-marker-registry.cc",
+    CHECKER_ROOT / "facts/signature-source-parameters.cc",
+    CHECKER_ROOT / "facts/signature-source-type.cc",
+    CHECKER_ROOT / "facts/signature-source-type-dyn.cc",
+    CHECKER_ROOT / "facts/signature-source-type-resolution.cc",
+)
 SIGNATURE_VERIFIER_SOURCE = CHECKER_ROOT / "facts/signature-facts-verifier.cc"
 SIGNATURE_INTERNAL_HEADER = CHECKER_ROOT / "facts/signature-facts-internal.h"
 MARKER_PROOF_HEADER = CHECKER_ROOT / "body/marker-proof.h"
@@ -705,16 +720,25 @@ def check_marker_proof_authority(files: dict[Path, str], errors: list[str]) -> N
             errors.append(
                 f"{path}: duplicate MarkerProofEngine owner is forbidden; {MARKER_PROOF_HEADER} is canonical"
             )
-    signature_source = files.get(SIGNATURE_BUILDER_SOURCE, "")
-    for marker in (
-        "buildSourceGenericParameters(input, genericIndex, definition.definition)",
-        "if (isNominalDefinition(definitionKind))",
-        "definitionKind == identity::DefinitionKind::Field",
-        "definitionKind == identity::DefinitionKind::EnumVariant",
-    ):
-        if marker not in signature_source:
+    signature_producers = {
+        SIGNATURE_BUILDER_SOURCE: (
+            "if (isNominalDefinition(definitionKind))",
+            "definitionKind == identity::DefinitionKind::Field",
+            "definitionKind == identity::DefinitionKind::EnumVariant",
+        ),
+        SIGNATURE_ITEM_TYPES_SOURCE: (
+            "buildSourceGenericParameters(input, genericIndex, definition.definition)",
+            "DefinitionSignatureBuilder::buildNominal(",
+            "DefinitionSignatureBuilder::buildField(",
+            "DefinitionSignatureBuilder::buildEnumVariant(",
+        ),
+    }
+    for path, markers in signature_producers.items():
+        for marker in markers:
+            if marker in files.get(path, ""):
+                continue
             errors.append(
-                f"{SIGNATURE_BUILDER_SOURCE}: missing nominal marker-proof producer {marker}"
+                f"{path}: missing nominal marker-proof producer {marker}"
             )
     marker_test = files.get(MARKER_PROOF_TEST, "")
     if "signature::SignatureFactsBuilder::build(" not in marker_test:
@@ -912,8 +936,8 @@ def check_type_key_pattern_closure(files: dict[Path, str], errors: list[str]) ->
                 f"{SIGNATURE_FACTS_SOURCE}: missing pattern codec marker {marker}"
             )
     construction = "SignatureFactsCanonicalCodec::makeImplPatternKey(completePattern, input.identities)"
-    if construction not in files.get(SIGNATURE_BUILDER_SOURCE, ""):
-        errors.append(f"{SIGNATURE_BUILDER_SOURCE}: missing pattern codec marker {construction}")
+    if construction not in files.get(SIGNATURE_IMPL_SOURCE, ""):
+        errors.append(f"{SIGNATURE_IMPL_SOURCE}: missing pattern codec marker {construction}")
     if "implPatternParametersAreBound" in header or "implPatternParametersAreBound" in source:
         errors.append("removed implPatternParametersAreBound compatibility API remains")
     domain_counts = {
@@ -1143,9 +1167,14 @@ def check_recursive_body(files: dict[Path, str], errors: list[str]) -> None:
 
 
 def check_wiring(files: dict[Path, str], errors: list[str]) -> None:
+    for source in SIGNATURE_BUILD_SOURCES:
+        if source not in files:
+            errors.append(f"{source}: missing signature construction source")
+        marker = "${CMAKE_CURRENT_SOURCE_DIR}/" + source.relative_to(CHECKER_ROOT).as_posix()
+        if marker not in files.get(CHECKER_CMAKE, ""):
+            errors.append(f"{CHECKER_CMAKE}: missing Checker architecture wiring marker: {marker}")
     required = (
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-facts.cc"),
-        (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-facts-builder.cc"),
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-facts-verifier.cc"),
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/body/body-checker.cc"),
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/facts/constant-evaluation.cc"),
@@ -1503,7 +1532,7 @@ def run_self_test() -> int:
         "impl-pattern production construction removed",
         lambda files: remove_once(
             files,
-            SIGNATURE_BUILDER_SOURCE,
+            SIGNATURE_IMPL_SOURCE,
             "SignatureFactsCanonicalCodec::makeImplPatternKey(completePattern, input.identities)",
         ),
         "missing pattern codec marker SignatureFactsCanonicalCodec::makeImplPatternKey",
@@ -1682,6 +1711,22 @@ def run_self_test() -> int:
             "if (isNominalDefinition(definitionKind))",
         ),
         "missing nominal marker-proof producer",
+    )
+    failures += expect_rejection(
+        baseline,
+        "split nominal signature producer removed",
+        lambda files: remove_once(
+            files, SIGNATURE_ITEM_TYPES_SOURCE, "DefinitionSignatureBuilder::buildNominal("
+        ),
+        "missing nominal marker-proof producer",
+    )
+    failures += expect_rejection(
+        baseline,
+        "split source missing from checker target",
+        lambda files: remove_once(
+            files, CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-source-type-dyn.cc"
+        ),
+        "missing Checker architecture wiring marker",
     )
     failures += expect_rejection(
         baseline,

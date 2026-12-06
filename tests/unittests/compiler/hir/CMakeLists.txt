@@ -1,4 +1,5 @@
 add_ztest_unit_test(hir-module-test hir-module-test.cc LIBRARIES driver SHARDS 8)
+add_ztest_unit_test(hir-shape-test hir-shape-test.cc LIBRARIES hir parser)
 add_ztest_unit_test(loop-context-test loop-context-test.cc LIBRARIES hir)
 
 # The suite drives every case through a real CompilerSession under ASan; it is

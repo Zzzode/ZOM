@@ -950,8 +950,8 @@ query::QueryDatabase queryDatabase(basic::ThreadPool& queryScheduler) {
 using FinalQuerySnapshot =
     query::SealedQuerySnapshot<CompilationRootSetQueryKey, identity::Sha256Digest>;
 
-graph_query::CompleteCompilationContextAuthority completeContextAuthority(
-    bool includeDependency = false) {
+template <typename Check>
+auto withCompleteContextSources(bool includeDependency, Check check) {
   auto registry = targetRegistry();
   auto request = packageRequest(registry);
   auto rootSet = PackageRootSetKey::fromVerified(request);
@@ -1022,8 +1022,14 @@ graph_query::CompleteCompilationContextAuthority completeContextAuthority(
       searchEntries.asPtr(),
       ZC_REQUIRE_NONNULL(policyTemplate),
   };
-  auto authority = graph_query::CompleteCompilationContextAuthority::fromVerified(sources);
-  return zc::mv(ZC_REQUIRE_NONNULL(authority));
+  return check(sources);
+}
+
+graph_query::CompleteCompilationContextAuthority completeContextAuthority(bool includeDependency) {
+  return withCompleteContextSources(includeDependency, [](const auto& sources) {
+    auto authority = graph_query::CompleteCompilationContextAuthority::fromVerified(sources);
+    return zc::mv(ZC_REQUIRE_NONNULL(authority));
+  });
 }
 
 FinalQuerySnapshot sealDatabase(query::QueryDatabase& database,
@@ -1085,6 +1091,38 @@ graph_query::MaterializedModuleGraph materializedGraphFixture(bool includeDepend
   auto materialized = sealed.getCapability<graph_query::MaterializeModuleGraph>(roots);
   ZC_REQUIRE(materialized.isPublished());
   return materialized.lease().capability().clone();
+}
+
+ZC_TEST("Complete context authority independently verifies the exact package dependency closure") {
+  using graph_query::CompleteCompilationContextAuthority;
+  using graph_query::CompleteCompilationContextAuthorityInputVerifier;
+
+  withCompleteContextSources(true, [](const auto& sources) {
+    auto built = CompleteCompilationContextAuthority::fromVerified(sources);
+    ZC_REQUIRE(built != zc::none);
+    const auto& authority = ZC_REQUIRE_NONNULL(built);
+    auto bytes = authority.encodeCanonical();
+    auto decoded = CompleteCompilationContextAuthority::decodeCanonical(bytes.asPtr());
+    ZC_REQUIRE(decoded != zc::none);
+    const auto& candidate = ZC_REQUIRE_NONNULL(decoded);
+    ZC_EXPECT(candidate == authority);
+    ZC_EXPECT(candidate.packageGraph() == sources.packageGraph);
+    ZC_EXPECT(candidate.completeCrates().size() == 3);
+    ZC_EXPECT(CompleteCompilationContextAuthorityInputVerifier::verify(candidate, sources));
+
+    auto originalWitness = graph_query::computeCompleteCompilationContextWitness(authority);
+    auto decodedWitness = graph_query::computeCompleteCompilationContextWitness(candidate);
+    ZC_REQUIRE(originalWitness != zc::none);
+    ZC_REQUIRE(decodedWitness != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(decodedWitness) == ZC_REQUIRE_NONNULL(originalWitness));
+    ZC_EXPECT(CompleteCompilationContextAuthority::decodeCanonical(
+                  bytes.slice(0, bytes.size() - 1)) == zc::none);
+
+    auto incomplete = sources;
+    incomplete.moduleSearchRoots = sources.moduleSearchRoots.slice(0, 2);
+    ZC_EXPECT(CompleteCompilationContextAuthority::fromVerified(incomplete) == zc::none);
+    ZC_EXPECT(!CompleteCompilationContextAuthorityInputVerifier::verify(candidate, incomplete));
+  });
 }
 
 ZC_TEST("MaterializedBindingCapabilityTest.SkeletonPublishesMembershipGatedIdentityWitness") {

@@ -12,1932 +12,341 @@
 // License for the specific language governing permissions and limitations under
 // the License.
 
-#include <stdio.h>
+#include "utils/zomc/zomc-internal.h"
 
-#if defined(__linux__) || defined(__APPLE__)
-#include <unistd.h>
+namespace zomlang::compiler::utils {
 
-#include <cstdlib>
-#endif
-#if defined(__APPLE__)
-#include <mach-o/dyld.h>
-#endif
-
-#include "compiler/artifact/link/link-plan-codec.h"
-#include "compiler/artifact/publication/executable-publication.h"
-#include "compiler/artifact/target/host-execution-profile.h"
-#include "compiler/ast/dump.h"
-#include "compiler/ast/tree.h"
-#include "compiler/basic/compiler-opts.h"
-#include "compiler/basic/crypto/sha256.h"
-#include "compiler/basic/io-utils.h"
-#include "compiler/basic/string-pool.h"
-#include "compiler/basic/zomlang-opts.h"
-#include "compiler/cst/lexeme-stream-builder.h"
-#include "compiler/diagnostics/consumer/terminal-diagnostic-renderer.h"
-#include "compiler/diagnostics/fact/source-diagnostic-draft-buffer.h"
-#include "compiler/diagnostics/incident/compiler-incident.h"
-#include "compiler/driver/core/diagnostic-projector.h"
-#include "compiler/driver/session/compiler-session.h"
-#include "compiler/format/lexeme-printer.h"
-#include "compiler/identity/canonical/canonical-encoder.h"
-#include "compiler/identity/diagnostics/identity-diagnostic-projector.h"
-#include "compiler/ir/diagnostics/ir-capability-failure-projector.h"
-#include "compiler/ir/diagnostics/ir-diagnostic-projector.h"
-#include "compiler/ir/instance-identity.h"
-#include "compiler/lexer/lexer.h"
-#include "compiler/lsp/frame.h"
-#include "compiler/lsp/json-parse.h"
-#include "compiler/lsp/json-serialize.h"
-#include "compiler/lsp/lifecycle.h"
-#include "compiler/package/lockfile.h"
-#include "compiler/package/package-compilation-request.h"
-#include "compiler/package/package-diagnostic.h"
-#include "compiler/package/source-record.h"
-#include "compiler/package/workspace-loader.h"
-#include "compiler/package/workspace-package-resolver.h"
-#include "compiler/source/manager.h"
-#include "compiler/target/target-registry.h"
-#include "compiler/type/core-distribution.h"
-#include "zc/core/common.h"
-#include "zc/core/encoding.h"
-#include "zc/core/exception.h"
-#include "zc/core/filesystem.h"
-#include "zc/core/io.h"
-#include "zc/core/main.h"
-#include "zc/core/one-of.h"
-#include "zc/core/string.h"
-#include "zc/core/subprocess.h"
-#include "zc/core/time.h"
-#include "zc/core/vector.h"
-
-#if ZOM_ENABLE_LLVM_BACKEND
-// RFC 0021 O5/KR5.1: the object-emission path is compiled only when the LLVM
-// backend is built. These headers stay behind the flag so the frontend-only
-// build never references the isolation-wall shim or LIR lowering.
-#include "compiler/artifact/target/toolchain-discovery.h"
-#include "compiler/backend/llvm/llvm-translator.h"
-#include "compiler/lir/mir-to-lir.h"
-#include "compiler/lir/verify/lir-verification-failure.h"
-#include "compiler/lir/verify/lir-verifier.h"
-#include "compiler/mir/built-mir.h"
-#include "compiler/mono/instance-set.h"
-#endif
-
-#ifndef VERSION
-#define VERSION "(unknown)"
-#endif
-
-namespace zomlang {
-namespace compiler {
-namespace utils {
-
-namespace package = driver::package;
-
-static constexpr char VERSION_STRING[] = "ZomLang Version " VERSION;
-
-zc::Maybe<zc::Path> currentExecutablePath(const zc::Filesystem& filesystem) {
-#if defined(__linux__)
-  size_t capacity = 256;
-  for (;;) {
-    zc::Vector<char> path;
-    path.resize(capacity);
-    const ssize_t length = readlink("/proc/self/exe", path.begin(), path.size());
-    if (length <= 0) return zc::none;
-    if (static_cast<size_t>(length) < path.size()) {
-      path[static_cast<size_t>(length)] = '\0';
-      return filesystem.getCurrentPath().eval(zc::StringPtr(path.begin()));
-    }
-    if (capacity > static_cast<size_t>(-1) / 2) return zc::none;
-    capacity *= 2;
-  }
-#elif defined(__APPLE__)
-  uint32_t size = 0;
-  if (_NSGetExecutablePath(nullptr, &size) != -1 || size == 0) { return zc::none; }
-  zc::Vector<char> path(size);
-  path.resize(size);
-  if (_NSGetExecutablePath(path.begin(), &size) != 0 || size == 0) { return zc::none; }
-  char* resolved = realpath(path.begin(), nullptr);
-  if (resolved == nullptr) { return zc::none; }
-  auto evaluated = filesystem.getCurrentPath().eval(zc::StringPtr(resolved));
-  free(resolved);
-  return evaluated;
-#else
-  (void)filesystem;
-  return zc::none;
-#endif
+CompilerMain::CompilerMain(zc::ProcessContext& context) : context(context) {
+  session = sessionSpace.construct(contextFactory, langOpts, compilerOpts);
 }
 
-struct HostTargetConfiguration final {
-  zc::StringPtr architecture;
-  zc::StringPtr vendor;
-  zc::StringPtr operatingSystem;
-  zc::StringPtr environment;
-  zc::StringPtr triple;
-  zc::StringPtr dataLayout;
-  ir::ObjectFormat objectFormat;
-};
-
-constexpr HostTargetConfiguration kLinuxX86{
-    "x86_64"_zc,
-    "unknown"_zc,
-    "linux"_zc,
-    "gnu"_zc,
-    "x86_64-unknown-linux-gnu"_zc,
-    "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"_zc,
-    ir::ObjectFormat::Elf};
-constexpr HostTargetConfiguration kLinuxArm{
-    "aarch64"_zc,
-    "unknown"_zc,
-    "linux"_zc,
-    "gnu"_zc,
-    "aarch64-unknown-linux-gnu"_zc,
-    "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"_zc,
-    ir::ObjectFormat::Elf};
-constexpr HostTargetConfiguration kDarwinX86{
-    "x86_64"_zc,
-    "apple"_zc,
-    "darwin"_zc,
-    "unknown"_zc,
-    "x86_64-apple-darwin"_zc,
-    "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"_zc,
-    ir::ObjectFormat::MachO};
-constexpr HostTargetConfiguration kDarwinArm{
-    "aarch64"_zc,
-    "apple"_zc,
-    "darwin"_zc,
-    "unknown"_zc,
-    "aarch64-apple-darwin"_zc,
-    "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32"_zc,
-    ir::ObjectFormat::MachO};
-
-HostTargetConfiguration hostTargetConfiguration() {
-#if defined(__aarch64__) || defined(__arm64__)
-#if defined(__APPLE__)
-  return kDarwinArm;
-#elif defined(__linux__)
-  return kLinuxArm;
-#else
-#error "The compiler host target must have a registered profile."
-#endif
-#elif defined(__x86_64__)
-#if defined(__APPLE__)
-  return kDarwinX86;
-#elif defined(__linux__)
-  return kLinuxX86;
-#else
-#error "The compiler host target must have a registered profile."
-#endif
-#elif defined(__i386__) && defined(__linux__)
-  return {
-      "i686"_zc,
-      "unknown"_zc,
-      "linux"_zc,
-      "gnu"_zc,
-      "i686-unknown-linux-gnu"_zc,
-      "e-m:e-p:32:32-p270:32:32-p271:32:32-p272:64:64-i128:128-f64:32:64-f80:32-n8:16:32-S128"_zc,
-      ir::ObjectFormat::Elf};
-#else
-#error "The compiler host target must have a registered profile."
-#endif
+zc::MainFunc CompilerMain::getMain() {
+  return zc::MainBuilder(context, VERSION_STRING, "Command-line tool for Zomlang Compiler.")
+      .addSubCommand("compile", ZC_BIND_METHOD(*this, getCompileMain),
+                     "Compiles source code in one or more target.")
+      .addSubCommand("build", ZC_BIND_METHOD(*this, getBuildMain),
+                     "Build a selected package target through verified Built MIR.")
+      .addSubCommand("run", ZC_BIND_METHOD(*this, getRunMain),
+                     "Run a zomlang program with project configuration.")
+      .addSubCommand("fmt", ZC_BIND_METHOD(*this, getFmtMain),
+                     "Format Zomlang sources in place, or check for drift with --check.")
+      .addSubCommand("lsp", ZC_BIND_METHOD(*this, getLspMain),
+                     "Serve the Language Server Protocol over stdio.")
+      .build();
 }
 
-class CompilerMain {
-public:
-  explicit CompilerMain(zc::ProcessContext& context) : context(context) {
-    session = sessionSpace.construct(contextFactory, langOpts, compilerOpts);
+zc::MainFunc CompilerMain::getCompileMain() {
+  action = CompilationAction::Emit;
+  zc::MainBuilder builder(context, VERSION_STRING,
+                          "Compiles Zomlang sources and generates one or more targets.");
+  addCompileOptions(builder);
+  return builder.build();
+}
+
+zc::MainFunc CompilerMain::getBuildMain() {
+  action = CompilationAction::FrontendOnly;
+  zc::MainBuilder builder(context, VERSION_STRING,
+                          "Build one selected package target through verified Built MIR.");
+  addBuildOptions(builder);
+  return builder.build();
+}
+
+zc::MainFunc CompilerMain::getRunMain() {
+  action = CompilationAction::Run;
+  zc::MainBuilder builder(context, VERSION_STRING,
+                          "Compile, link, and execute one selected package target.");
+  addCompileOptions(builder);
+  return builder.build();
+}
+
+// =====================================================================================
+void CompilerMain::addPackageSelectionOptions(zc::MainBuilder& builder) {
+  builder
+      .addOptionWithArg({"manifest-path"}, ZC_BIND_METHOD(*this, setManifestPath),
+                        "<path-to-Zom.toml>", "Select the package manifest.")
+      .addOptionWithArg({"package"}, ZC_BIND_METHOD(*this, addPackageSelection), "<name>",
+                        "Select one workspace package.")
+      .addOption({"lib"}, ZC_BIND_METHOD(*this, addLibraryTarget),
+                 "Compile the package library target.")
+      .addOptionWithArg({"bin"}, ZC_BIND_METHOD(*this, addBinaryTarget), "<name>",
+                        "Compile a named binary target.")
+      .addOptionWithArg({"test"}, ZC_BIND_METHOD(*this, addTestTarget), "<name>",
+                        "Compile a named test target.")
+      .addOptionWithArg({"bench"}, ZC_BIND_METHOD(*this, addBenchmarkTarget), "<name>",
+                        "Compile a named benchmark target.")
+      .addOptionWithArg({"example"}, ZC_BIND_METHOD(*this, addExampleTarget), "<name>",
+                        "Compile a named example target.")
+      .addOptionWithArg({"features"}, ZC_BIND_METHOD(*this, addFeatureList), "<name[,name...]>",
+                        "Enable package features.")
+      .addOption({"no-default-features"}, ZC_BIND_METHOD(*this, disableDefaultFeatures),
+                 "Disable the package default feature set.")
+      .addOptionWithArg({"target"}, ZC_BIND_METHOD(*this, addTargetProfile), "<profile>",
+                        "Select a registered target profile.")
+      .addOption({"locked"}, ZC_BIND_METHOD(*this, enableLockedMode),
+                 "Require the existing canonical lock graph.")
+      .addOption({"update-lock"}, ZC_BIND_METHOD(*this, enableUpdateLockMode),
+                 "Resolve and atomically update Zom.lock.");
+}
+
+void CompilerMain::addCompilationPolicyOptions(zc::MainBuilder& builder) {
+  builder
+      .addOptionWithArg({'O', "optimize"}, ZC_BIND_METHOD(*this, setOptimizationLevel), "<level>",
+                        "Set optimization level: 0, 1, 2, 3 (default: 0)")
+      .addOptionWithArg({"panic"}, ZC_BIND_METHOD(*this, setPanicStrategy), "<strategy>",
+                        "Set panic strategy: abort, unwind (default: abort)")
+      .addOption({"no-unicode"}, ZC_BIND_METHOD(*this, disableUnicode),
+                 "Disable Unicode support in identifiers")
+      .addOption({"allow-dollar-identifiers"}, ZC_BIND_METHOD(*this, enableDollarIdentifiers),
+                 "Allow dollar signs in identifiers")
+      .addOption({"experimental-captures"}, ZC_BIND_METHOD(*this, enableExperimentalCaptures),
+                 "Enable the experimental single-Copy-scalar capturing-closure slice")
+      .addOption({"no-regex-literals"}, ZC_BIND_METHOD(*this, disableRegexLiterals),
+                 "Disable regex literal syntax")
+      .expectZeroOrMoreArgs("<source>", ZC_BIND_METHOD(*this, rejectPositionalSource))
+      .callAfterParsing(ZC_BIND_METHOD(*this, emitOutput));
+}
+
+void CompilerMain::addCompileOptions(zc::MainBuilder& builder) {
+  addPackageSelectionOptions(builder);
+  builder
+      .addOptionWithArg({'o', "output"}, ZC_BIND_METHOD(*this, addOutput), "<dir>",
+                        "Specify the output directory or file path.")
+      .addOptionWithArg({"emit"}, ZC_BIND_METHOD(*this, setEmitType), "<type>",
+                        "Set output type: ast, dispatch, binary (default: binary)")
+      .addOptionWithArg({"ast-format"}, ZC_BIND_METHOD(*this, setASTDumpFormat), "<format>",
+                        "Set AST dump format: tree, json, raw (default: tree)")
+      .addOption({"dump-ast"}, ZC_BIND_METHOD(*this, enableASTDump),
+                 "Dump AST to stdout (shorthand for --emit=ast)")
+      .addOption({"dump-dispatch"}, ZC_BIND_METHOD(*this, enableDispatchDump),
+                 "Dump checked call dispatch records to stdout (shorthand for --emit=dispatch)")
+      .addOption({"dump-hir"}, ZC_BIND_METHOD(*this, enableHirDump),
+                 "Dump the verified semantic HIR to stdout (shorthand for --emit=hir)")
+      .addOption({"dump-mir"}, ZC_BIND_METHOD(*this, enableMirDump),
+                 "Dump canonical Built MIR function records to stdout (shorthand for --emit=mir)")
+      .addOption({"check"}, ZC_BIND_METHOD(*this, enableCheck),
+                 "Check sources without emitting an artifact");
+  addCompilationPolicyOptions(builder);
+}
+
+void CompilerMain::addBuildOptions(zc::MainBuilder& builder) {
+  addPackageSelectionOptions(builder);
+  addCompilationPolicyOptions(builder);
+}
+
+// =====================================================================================
+// "compile" command
+
+zc::MainBuilder::Validity CompilerMain::rejectPositionalSource(zc::StringPtr value) {
+  packageRequest.positionalArguments.add(zc::str(value));
+  return true;
+}
+
+zc::MainBuilder::Validity CompilerMain::setManifestPath(zc::StringPtr value) {
+  manifestPaths.add(zc::str(value));
+  return true;
+}
+
+zc::MainBuilder::Validity CompilerMain::addPackageSelection(zc::StringPtr value) {
+  packageRequest.packageSelections.add(zc::str(value));
+  return true;
+}
+
+zc::MainBuilder::Validity CompilerMain::addLibraryTarget() {
+  zc::Maybe<identity::TargetName> noName;
+  packageRequest.targetSelections.add(
+      package::RequestedTargetSelection(identity::CrateTargetKind::Library, zc::mv(noName)));
+  return true;
+}
+
+zc::MainBuilder::Validity CompilerMain::addNamedTarget(identity::CrateTargetKind kind,
+                                                       zc::StringPtr value) {
+  auto name = identity::TargetName::fromSource(value);
+  if (name == zc::none) { return zc::str("Invalid target name."); }
+  ZC_IF_SOME(admitted, name) {
+    zc::Maybe<identity::TargetName> selected = zc::mv(admitted);
+    packageRequest.targetSelections.add(package::RequestedTargetSelection(kind, zc::mv(selected)));
   }
+  return true;
+}
 
-  zc::MainFunc getMain() {
-    return zc::MainBuilder(context, VERSION_STRING, "Command-line tool for Zomlang Compiler.")
-        .addSubCommand("compile", ZC_BIND_METHOD(*this, getCompileMain),
-                       "Compiles source code in one or more target.")
-        .addSubCommand("build", ZC_BIND_METHOD(*this, getBuildMain),
-                       "Build a selected package target through verified Built MIR.")
-        .addSubCommand("run", ZC_BIND_METHOD(*this, getRunMain),
-                       "Run a zomlang program with project configuration.")
-        .addSubCommand("fmt", ZC_BIND_METHOD(*this, getFmtMain),
-                       "Format Zomlang sources in place, or check for drift with --check.")
-        .addSubCommand("lsp", ZC_BIND_METHOD(*this, getLspMain),
-                       "Serve the Language Server Protocol over stdio.")
-        .build();
+zc::MainBuilder::Validity CompilerMain::addBinaryTarget(zc::StringPtr value) {
+  return addNamedTarget(identity::CrateTargetKind::Binary, value);
+}
+zc::MainBuilder::Validity CompilerMain::addTestTarget(zc::StringPtr value) {
+  return addNamedTarget(identity::CrateTargetKind::Test, value);
+}
+zc::MainBuilder::Validity CompilerMain::addBenchmarkTarget(zc::StringPtr value) {
+  return addNamedTarget(identity::CrateTargetKind::Benchmark, value);
+}
+zc::MainBuilder::Validity CompilerMain::addExampleTarget(zc::StringPtr value) {
+  return addNamedTarget(identity::CrateTargetKind::Example, value);
+}
+
+zc::MainBuilder::Validity CompilerMain::addFeatureList(zc::StringPtr value) {
+  packageRequest.featureLists.add(zc::str(value));
+  return true;
+}
+zc::MainBuilder::Validity CompilerMain::disableDefaultFeatures() {
+  packageRequest.useDefaultFeatures = false;
+  return true;
+}
+zc::MainBuilder::Validity CompilerMain::addTargetProfile(zc::StringPtr value) {
+  packageRequest.targetProfiles.add(zc::str(value));
+  return true;
+}
+zc::MainBuilder::Validity CompilerMain::enableLockedMode() {
+  ++packageRequest.lockedCount;
+  return true;
+}
+zc::MainBuilder::Validity CompilerMain::enableUpdateLockMode() {
+  ++packageRequest.updateLockCount;
+  return true;
+}
+
+zc::MainBuilder::Validity CompilerMain::addOutput(zc::StringPtr spec) {
+  if (action == CompilationAction::FrontendOnly) {
+    return "Cannot combine --check with an output selector.";
   }
+  outputActionRequested = true;
+  compilerOpts.emission.outputPath = zc::str(spec);
+  return true;
+}
 
-  zc::MainFunc getCompileMain() {
-    action = CompilationAction::Emit;
-    zc::MainBuilder builder(context, VERSION_STRING,
-                            "Compiles Zomlang sources and generates one or more targets.");
-    addCompileOptions(builder);
-    return builder.build();
+zc::MainBuilder::Validity CompilerMain::setEmitType(zc::StringPtr type) {
+  if (action == CompilationAction::FrontendOnly) {
+    return "Cannot combine --check with an output selector.";
   }
-
-  ZC_NODISCARD zc::MainFunc getBuildMain() {
-    action = CompilationAction::FrontendOnly;
-    zc::MainBuilder builder(context, VERSION_STRING,
-                            "Build one selected package target through verified Built MIR.");
-    addBuildOptions(builder);
-    return builder.build();
-  }
-
-  ZC_NODISCARD zc::MainFunc getRunMain() {
-    action = CompilationAction::Run;
-    zc::MainBuilder builder(context, VERSION_STRING,
-                            "Compile, link, and execute one selected package target.");
-    addCompileOptions(builder);
-    return builder.build();
-  }
-
-  // =====================================================================================
-  // "fmt" command
-  //
-  // RFC 0044 O6/KR6.2: the deterministic source formatter. `fmt` normalizes each
-  // source in place; `fmt --check` reports formatting drift without writing. The
-  // formatter consumes the RFC 0023 verified lexeme stream and applies only the
-  // whitespace normalizations RFC 0044 permits (trailing-whitespace strip, one
-  // final newline, one space after a comma) -- each proven to re-lex to the
-  // identical token sequence. Structural indentation and line reflow are later
-  // RFC 0044 refinements layered on this base.
-
-  ZC_NODISCARD zc::MainFunc getFmtMain() {
-    zc::MainBuilder builder(context, VERSION_STRING,
-                            "Formats Zomlang sources with the fixed project style.");
-    return builder
-        .addOption(
-            {"check"}, ZC_BIND_METHOD(*this, enableFmtCheck),
-            "Report formatting drift without writing; exit non-zero if any file would change.")
-        .expectOneOrMoreArgs("<source>", ZC_BIND_METHOD(*this, addFmtSource))
-        .callAfterParsing(ZC_BIND_METHOD(*this, runFmt))
-        .build();
-  }
-
-  zc::MainBuilder::Validity enableFmtCheck() {
-    fmtCheckOnly = true;
-    return true;
-  }
-
-  zc::MainBuilder::Validity addFmtSource(zc::StringPtr value) {
-    fmtSources.add(zc::str(value));
-    return true;
-  }
-
-  zc::MainBuilder::Validity runFmt() {
-    uint64_t driftedFiles = 0;
-    for (const zc::String& sourcePath : fmtSources) {
-      auto formatted = formatSourceFile(sourcePath);
-      ZC_IF_SOME(canonical, formatted) {
-        if (canonical.changed) {
-          ++driftedFiles;
-          if (fmtCheckOnly) {
-            context.warning(zc::str(sourcePath, ": formatting drift"));
-          } else if (!writeSourceFile(sourcePath, canonical.text)) {
-            return zc::str("Failed to write formatted output to ", sourcePath, ".");
-          }
-        }
-      } else {
-        return zc::str("Failed to format ", sourcePath, ".");
-      }
-    }
-    if (fmtCheckOnly && driftedFiles > 0) {
-      return zc::str(driftedFiles, " file(s) are not formatted; run `zomc fmt` to fix.");
-    }
-    return true;
-  }
-
-  // =====================================================================================
-  // "lsp" command
-  //
-  // RFC 0023: the Language Server Protocol entry point. This slice serves the
-  // lifecycle only -- initialize, initialized, shutdown, exit -- and answers
-  // every other request with MethodNotFound. Document synchronization is
-  // deliberately absent: `ide::EditorDocumentAdapter` requires a resolved
-  // `identity::CrateKey`, which needs workspace resolution that this slice does
-  // not perform, and accepting didOpen without it would publish snapshots
-  // scoped to a fabricated crate.
-
-  ZC_NODISCARD zc::MainFunc getLspMain() {
-    zc::MainBuilder builder(context, VERSION_STRING,
-                            "Serves the Language Server Protocol over stdio.");
-    return builder.callAfterParsing(ZC_BIND_METHOD(*this, runLsp)).build();
-  }
-
-  zc::MainBuilder::Validity runLsp() {
-    lsp::LifecycleHandler handler;
-    zc::FdInputStream input(STDIN_FILENO);
-    zc::FdOutputStream output(STDOUT_FILENO);
-
-    // One growing buffer holds whatever has been read but not yet consumed, so a
-    // frame split across reads is reassembled rather than dropped.
-    zc::Vector<uint8_t> pending;
-    auto chunk = zc::heapArray<uint8_t>(16384);
-
-    for (;;) {
-      size_t consumed = 0;
-      bool exhausted = false;
-
-      // Drain every complete frame the buffer already holds before reading more.
-      while (!exhausted) {
-        auto decoded = lsp::decodeFrame(pending.asPtr().slice(consumed, pending.size()));
-        if (decoded.is<lsp::FrameDecodeFailure>()) {
-          const auto failure = decoded.get<lsp::FrameDecodeFailure>();
-          if (failure == lsp::FrameDecodeFailure::Incomplete) {
-            exhausted = true;
-            break;
-          }
-          // A malformed header leaves the next frame boundary unknowable, so the
-          // connection cannot be resynchronized.
-          return operationalFailure("lsp"_zc, "malformed-frame"_zc);
-        }
-
-        const auto& frame = decoded.get<lsp::DecodedFrame>();
-        const size_t frameEnd = consumed + frame.consumed;
-        auto message = lsp::parseJson(frame.payload);
-
-        lsp::LifecycleOutcome outcome =
-            message == zc::none ? lsp::LifecycleOutcome(lsp::LifecycleAction::Respond,
-                                                        lsp::LifecycleHandler::parseErrorResponse())
-                                : handler.handle(ZC_ASSERT_NONNULL(message));
-        consumed = frameEnd;
-
-        switch (outcome.action) {
-          case lsp::LifecycleAction::Respond: {
-            auto body = lsp::serializeJson(outcome.response);
-            auto encoded = lsp::encodeFrame(body.asPtr());
-            output.write(encoded.asPtr());
-            break;
-          }
-          case lsp::LifecycleAction::Silent:
-            break;
-          case lsp::LifecycleAction::ExitSuccess:
-            return true;
-          case lsp::LifecycleAction::ExitFailure:
-            return operationalFailure("lsp"_zc, "exit-without-shutdown"_zc);
-        }
-      }
-
-      // Drop the consumed prefix so the buffer tracks the unparsed tail only.
-      if (consumed > 0) {
-        zc::Vector<uint8_t> remainder(pending.size() - consumed);
-        for (size_t index = consumed; index < pending.size(); ++index) {
-          remainder.add(pending[index]);
-        }
-        pending = zc::mv(remainder);
-      }
-
-      const size_t read = input.tryRead(chunk.asPtr(), 1);
-      if (read == 0) {
-        // The client closed the stream. A clean shutdown already returned above,
-        // so reaching EOF here means the session ended without one.
-        return operationalFailure("lsp"_zc, "unexpected-end-of-input"_zc);
-      }
-      for (size_t index = 0; index < read; ++index) { pending.add(chunk[index]); }
-    }
-  }
-
-  // The canonical bytes for one formatted source plus whether they differ from
-  // the input.
-  struct FormattedSource final {
-    zc::String text;
-    bool changed;
-  };
-
-  // Reads, lexes, and normalizes one source file. Returns none only when the file
-  // cannot be read or its bytes do not partition into a verified lexeme stream.
-  ZC_NODISCARD zc::Maybe<FormattedSource> formatSourceFile(zc::StringPtr sourcePath) {
-    zc::Maybe<zc::String> sourceBytes = readSourceFile(sourcePath);
-    ZC_IF_SOME(source, sourceBytes) {
-      source::SourceManager sourceManager;
-      basic::StringPool stringPool;
-      basic::LangOptions options;
-      auto bufferId = sourceManager.addMemBufferCopy(source.asBytes(), sourcePath);
-      diagnostics::SourceDiagnosticDraftBuffer diagnosticFacts(sourceManager, bufferId);
-      lexer::Lexer lexer(sourceManager, diagnosticFacts.lexerSink(), options, stringPool, bufferId);
-      zc::Vector<lexer::Token> tokens;
-      lexer::Token token;
-      do {
-        lexer.lex(token);
-        tokens.add(token);
-      } while (token.getKind() != ast::SyntaxKind::EndOfFile);
-
-      auto bufferBytes = sourceManager.getEntireTextForBuffer(bufferId);
-      auto built = cst::buildLexemeStreamFromTokens(bufferBytes, tokens.asPtr());
-      if (!built.is<cst::VerifiedLexemeStream>()) { return zc::none; }
-      const cst::VerifiedLexemeStream& stream = built.get<cst::VerifiedLexemeStream>();
-
-      auto result = format::normalizeTriviaWhitespace(stream);
-      zc::String canonical = result.apply(source);
-      const bool changed = canonical != source;
-      return FormattedSource{zc::mv(canonical), changed};
-    }
-    return zc::none;
-  }
-
-  // Reads a source file into a String, resolving absolute and relative paths the
-  // same way the object writer does. Returns none if the file cannot be opened.
-  ZC_NODISCARD zc::Maybe<zc::String> readSourceFile(zc::StringPtr sourcePath) {
-    zc::Maybe<zc::String> contents;
-    auto exception = zc::runCatchingExceptions([&]() {
-      auto filesystem = zc::newDiskFilesystem();
-      const bool isAbsolute = sourcePath.size() > 0 && sourcePath[0] == '/';
-      const zc::Directory& baseDir = isAbsolute ? filesystem->getRoot() : filesystem->getCurrent();
-      const zc::StringPtr pathText = isAbsolute ? sourcePath.slice(1) : sourcePath;
-      auto file = baseDir.openFile(zc::Path::parse(pathText));
-      contents = file->readAllText();
-    });
-    if (exception != zc::none) { return zc::none; }
-    return contents;
-  }
-
-  // Replaces a source file with the formatted bytes, resolving paths like the
-  // object writer. Returns false if the write fails.
-  ZC_NODISCARD bool writeSourceFile(zc::StringPtr sourcePath, zc::StringPtr text) {
-    bool ok = false;
-    auto exception = zc::runCatchingExceptions([&]() {
-      auto filesystem = zc::newDiskFilesystem();
-      const bool isAbsolute = sourcePath.size() > 0 && sourcePath[0] == '/';
-      const zc::Directory& baseDir = isAbsolute ? filesystem->getRoot() : filesystem->getCurrent();
-      const zc::StringPtr pathText = isAbsolute ? sourcePath.slice(1) : sourcePath;
-      auto file = baseDir.openFile(zc::Path::parse(pathText),
-                                   zc::WriteMode::MODIFY | zc::WriteMode::CREATE);
-      file->writeAll(text);
-      ok = true;
-    });
-    if (exception != zc::none) { return false; }
-    return ok;
-  }
-
-  void addPackageSelectionOptions(zc::MainBuilder& builder) {
-    builder
-        .addOptionWithArg({"manifest-path"}, ZC_BIND_METHOD(*this, setManifestPath),
-                          "<path-to-Zom.toml>", "Select the package manifest.")
-        .addOptionWithArg({"package"}, ZC_BIND_METHOD(*this, addPackageSelection), "<name>",
-                          "Select one workspace package.")
-        .addOption({"lib"}, ZC_BIND_METHOD(*this, addLibraryTarget),
-                   "Compile the package library target.")
-        .addOptionWithArg({"bin"}, ZC_BIND_METHOD(*this, addBinaryTarget), "<name>",
-                          "Compile a named binary target.")
-        .addOptionWithArg({"test"}, ZC_BIND_METHOD(*this, addTestTarget), "<name>",
-                          "Compile a named test target.")
-        .addOptionWithArg({"bench"}, ZC_BIND_METHOD(*this, addBenchmarkTarget), "<name>",
-                          "Compile a named benchmark target.")
-        .addOptionWithArg({"example"}, ZC_BIND_METHOD(*this, addExampleTarget), "<name>",
-                          "Compile a named example target.")
-        .addOptionWithArg({"features"}, ZC_BIND_METHOD(*this, addFeatureList), "<name[,name...]>",
-                          "Enable package features.")
-        .addOption({"no-default-features"}, ZC_BIND_METHOD(*this, disableDefaultFeatures),
-                   "Disable the package default feature set.")
-        .addOptionWithArg({"target"}, ZC_BIND_METHOD(*this, addTargetProfile), "<profile>",
-                          "Select a registered target profile.")
-        .addOption({"locked"}, ZC_BIND_METHOD(*this, enableLockedMode),
-                   "Require the existing canonical lock graph.")
-        .addOption({"update-lock"}, ZC_BIND_METHOD(*this, enableUpdateLockMode),
-                   "Resolve and atomically update Zom.lock.");
-  }
-
-  void addCompilationPolicyOptions(zc::MainBuilder& builder) {
-    builder
-        .addOptionWithArg({'O', "optimize"}, ZC_BIND_METHOD(*this, setOptimizationLevel), "<level>",
-                          "Set optimization level: 0, 1, 2, 3 (default: 0)")
-        .addOptionWithArg({"panic"}, ZC_BIND_METHOD(*this, setPanicStrategy), "<strategy>",
-                          "Set panic strategy: abort, unwind (default: abort)")
-        .addOption({"no-unicode"}, ZC_BIND_METHOD(*this, disableUnicode),
-                   "Disable Unicode support in identifiers")
-        .addOption({"allow-dollar-identifiers"}, ZC_BIND_METHOD(*this, enableDollarIdentifiers),
-                   "Allow dollar signs in identifiers")
-        .addOption({"experimental-captures"}, ZC_BIND_METHOD(*this, enableExperimentalCaptures),
-                   "Enable the experimental single-Copy-scalar capturing-closure slice")
-        .addOption({"no-regex-literals"}, ZC_BIND_METHOD(*this, disableRegexLiterals),
-                   "Disable regex literal syntax")
-        .expectZeroOrMoreArgs("<source>", ZC_BIND_METHOD(*this, rejectPositionalSource))
-        .callAfterParsing(ZC_BIND_METHOD(*this, emitOutput));
-  }
-
-  void addCompileOptions(zc::MainBuilder& builder) {
-    addPackageSelectionOptions(builder);
-    builder
-        .addOptionWithArg({'o', "output"}, ZC_BIND_METHOD(*this, addOutput), "<dir>",
-                          "Specify the output directory or file path.")
-        .addOptionWithArg({"emit"}, ZC_BIND_METHOD(*this, setEmitType), "<type>",
-                          "Set output type: ast, dispatch, binary (default: binary)")
-        .addOptionWithArg({"ast-format"}, ZC_BIND_METHOD(*this, setASTDumpFormat), "<format>",
-                          "Set AST dump format: tree, json, raw (default: tree)")
-        .addOption({"dump-ast"}, ZC_BIND_METHOD(*this, enableASTDump),
-                   "Dump AST to stdout (shorthand for --emit=ast)")
-        .addOption({"dump-dispatch"}, ZC_BIND_METHOD(*this, enableDispatchDump),
-                   "Dump checked call dispatch records to stdout (shorthand for --emit=dispatch)")
-        .addOption({"dump-hir"}, ZC_BIND_METHOD(*this, enableHirDump),
-                   "Dump the verified semantic HIR to stdout (shorthand for --emit=hir)")
-        .addOption({"dump-mir"}, ZC_BIND_METHOD(*this, enableMirDump),
-                   "Dump canonical Built MIR function records to stdout (shorthand for --emit=mir)")
-        .addOption({"check"}, ZC_BIND_METHOD(*this, enableCheck),
-                   "Check sources without emitting an artifact");
-    addCompilationPolicyOptions(builder);
-  }
-
-  void addBuildOptions(zc::MainBuilder& builder) {
-    addPackageSelectionOptions(builder);
-    addCompilationPolicyOptions(builder);
-  }
-
-  // =====================================================================================
-  // "compile" command
-
-  zc::MainBuilder::Validity rejectPositionalSource(zc::StringPtr value) {
-    packageRequest.positionalArguments.add(zc::str(value));
-    return true;
-  }
-
-  zc::MainBuilder::Validity setManifestPath(zc::StringPtr value) {
-    manifestPaths.add(zc::str(value));
-    return true;
-  }
-
-  zc::MainBuilder::Validity addPackageSelection(zc::StringPtr value) {
-    packageRequest.packageSelections.add(zc::str(value));
-    return true;
-  }
-
-  zc::MainBuilder::Validity addLibraryTarget() {
-    zc::Maybe<identity::TargetName> noName;
-    packageRequest.targetSelections.add(
-        package::RequestedTargetSelection(identity::CrateTargetKind::Library, zc::mv(noName)));
-    return true;
-  }
-
-  zc::MainBuilder::Validity addNamedTarget(identity::CrateTargetKind kind, zc::StringPtr value) {
-    auto name = identity::TargetName::fromSource(value);
-    if (name == zc::none) { return zc::str("Invalid target name."); }
-    ZC_IF_SOME(admitted, name) {
-      zc::Maybe<identity::TargetName> selected = zc::mv(admitted);
-      packageRequest.targetSelections.add(
-          package::RequestedTargetSelection(kind, zc::mv(selected)));
-    }
-    return true;
-  }
-
-  zc::MainBuilder::Validity addBinaryTarget(zc::StringPtr value) {
-    return addNamedTarget(identity::CrateTargetKind::Binary, value);
-  }
-  zc::MainBuilder::Validity addTestTarget(zc::StringPtr value) {
-    return addNamedTarget(identity::CrateTargetKind::Test, value);
-  }
-  zc::MainBuilder::Validity addBenchmarkTarget(zc::StringPtr value) {
-    return addNamedTarget(identity::CrateTargetKind::Benchmark, value);
-  }
-  zc::MainBuilder::Validity addExampleTarget(zc::StringPtr value) {
-    return addNamedTarget(identity::CrateTargetKind::Example, value);
-  }
-
-  zc::MainBuilder::Validity addFeatureList(zc::StringPtr value) {
-    packageRequest.featureLists.add(zc::str(value));
-    return true;
-  }
-  zc::MainBuilder::Validity disableDefaultFeatures() {
-    packageRequest.useDefaultFeatures = false;
-    return true;
-  }
-  zc::MainBuilder::Validity addTargetProfile(zc::StringPtr value) {
-    packageRequest.targetProfiles.add(zc::str(value));
-    return true;
-  }
-  zc::MainBuilder::Validity enableLockedMode() {
-    ++packageRequest.lockedCount;
-    return true;
-  }
-  zc::MainBuilder::Validity enableUpdateLockMode() {
-    ++packageRequest.updateLockCount;
-    return true;
-  }
-
-  zc::MainBuilder::Validity addOutput(zc::StringPtr spec) {
-    if (action == CompilationAction::FrontendOnly) {
-      return "Cannot combine --check with an output selector.";
-    }
-    outputActionRequested = true;
-    compilerOpts.emission.outputPath = zc::str(spec);
-    return true;
-  }
-
-  zc::MainBuilder::Validity setEmitType(zc::StringPtr type) {
-    if (action == CompilationAction::FrontendOnly) {
-      return "Cannot combine --check with an output selector.";
-    }
-    outputActionRequested = true;
-    if (type == "ast") {
-      compilerOpts.emission.outputType = basic::CompilerOptions::EmissionOptions::OutputType::AST;
-    } else if (type == "dispatch") {
-      compilerOpts.emission.outputType =
-          basic::CompilerOptions::EmissionOptions::OutputType::Dispatch;
-    } else if (type == "hir") {
-      compilerOpts.emission.outputType = basic::CompilerOptions::EmissionOptions::OutputType::Hir;
-    } else if (type == "mir") {
-      compilerOpts.emission.outputType = basic::CompilerOptions::EmissionOptions::OutputType::Mir;
-    } else if (type == "binary") {
-      compilerOpts.emission.outputType =
-          basic::CompilerOptions::EmissionOptions::OutputType::Binary;
-    } else {
-      return zc::str("Invalid output type: ", type,
-                     ". Valid types are: ast, dispatch, hir, mir, binary");
-    }
-    return true;
-  }
-
-  zc::MainBuilder::Validity setASTDumpFormat(zc::StringPtr format) {
-    if (format == "tree") {
-      compilerOpts.emission.astDumpFormat =
-          basic::CompilerOptions::EmissionOptions::ASTDumpFormat::Tree;
-    } else if (format == "json") {
-      compilerOpts.emission.astDumpFormat =
-          basic::CompilerOptions::EmissionOptions::ASTDumpFormat::Json;
-    } else if (format == "raw") {
-      compilerOpts.emission.astDumpFormat =
-          basic::CompilerOptions::EmissionOptions::ASTDumpFormat::Raw;
-    } else {
-      return zc::str("Invalid AST format: ", format, ". Valid formats are: tree, json, raw");
-    }
-    return true;
-  }
-
-  zc::MainBuilder::Validity enableASTDump() {
-    if (action == CompilationAction::FrontendOnly) {
-      return "Cannot combine --check with an output selector.";
-    }
-    outputActionRequested = true;
+  outputActionRequested = true;
+  if (type == "ast") {
     compilerOpts.emission.outputType = basic::CompilerOptions::EmissionOptions::OutputType::AST;
-    return true;
-  }
-
-  zc::MainBuilder::Validity enableDispatchDump() {
-    if (action == CompilationAction::FrontendOnly) {
-      return "Cannot combine --check with an output selector.";
-    }
-    outputActionRequested = true;
+  } else if (type == "dispatch") {
     compilerOpts.emission.outputType =
         basic::CompilerOptions::EmissionOptions::OutputType::Dispatch;
-    return true;
-  }
-
-  zc::MainBuilder::Validity enableHirDump() {
-    if (action == CompilationAction::FrontendOnly) {
-      return "Cannot combine --check with an output selector.";
-    }
-    outputActionRequested = true;
+  } else if (type == "hir") {
     compilerOpts.emission.outputType = basic::CompilerOptions::EmissionOptions::OutputType::Hir;
-    return true;
-  }
-
-  zc::MainBuilder::Validity enableMirDump() {
-    if (action == CompilationAction::FrontendOnly) {
-      return "Cannot combine --check with an output selector.";
-    }
-    outputActionRequested = true;
+  } else if (type == "mir") {
     compilerOpts.emission.outputType = basic::CompilerOptions::EmissionOptions::OutputType::Mir;
+  } else if (type == "binary") {
+    compilerOpts.emission.outputType = basic::CompilerOptions::EmissionOptions::OutputType::Binary;
+  } else {
+    return zc::str("Invalid output type: ", type,
+                   ". Valid types are: ast, dispatch, hir, mir, binary");
+  }
+  return true;
+}
+
+zc::MainBuilder::Validity CompilerMain::setASTDumpFormat(zc::StringPtr format) {
+  if (format == "tree") {
+    compilerOpts.emission.astDumpFormat =
+        basic::CompilerOptions::EmissionOptions::ASTDumpFormat::Tree;
+  } else if (format == "json") {
+    compilerOpts.emission.astDumpFormat =
+        basic::CompilerOptions::EmissionOptions::ASTDumpFormat::Json;
+  } else if (format == "raw") {
+    compilerOpts.emission.astDumpFormat =
+        basic::CompilerOptions::EmissionOptions::ASTDumpFormat::Raw;
+  } else {
+    return zc::str("Invalid AST format: ", format, ". Valid formats are: tree, json, raw");
+  }
+  return true;
+}
+
+zc::MainBuilder::Validity CompilerMain::enableASTDump() {
+  if (action == CompilationAction::FrontendOnly) {
+    return "Cannot combine --check with an output selector.";
+  }
+  outputActionRequested = true;
+  compilerOpts.emission.outputType = basic::CompilerOptions::EmissionOptions::OutputType::AST;
+  return true;
+}
+
+zc::MainBuilder::Validity CompilerMain::enableDispatchDump() {
+  if (action == CompilationAction::FrontendOnly) {
+    return "Cannot combine --check with an output selector.";
+  }
+  outputActionRequested = true;
+  compilerOpts.emission.outputType = basic::CompilerOptions::EmissionOptions::OutputType::Dispatch;
+  return true;
+}
+
+zc::MainBuilder::Validity CompilerMain::enableHirDump() {
+  if (action == CompilationAction::FrontendOnly) {
+    return "Cannot combine --check with an output selector.";
+  }
+  outputActionRequested = true;
+  compilerOpts.emission.outputType = basic::CompilerOptions::EmissionOptions::OutputType::Hir;
+  return true;
+}
+
+zc::MainBuilder::Validity CompilerMain::enableMirDump() {
+  if (action == CompilationAction::FrontendOnly) {
+    return "Cannot combine --check with an output selector.";
+  }
+  outputActionRequested = true;
+  compilerOpts.emission.outputType = basic::CompilerOptions::EmissionOptions::OutputType::Mir;
+  return true;
+}
+
+zc::MainBuilder::Validity CompilerMain::enableCheck() {
+  if (outputActionRequested) { return "Cannot combine --check with an output selector."; }
+  action = CompilationAction::FrontendOnly;
+  return true;
+}
+
+zc::MainBuilder::Validity CompilerMain::setOptimizationLevel(zc::StringPtr level) {
+  if (level == "0") {
+    compilerOpts.optimization.level = 0;
+  } else if (level == "1") {
+    compilerOpts.optimization.level = 1;
+  } else if (level == "2") {
+    compilerOpts.optimization.level = 2;
+  } else if (level == "3") {
+    compilerOpts.optimization.level = 3;
+  } else {
+    return zc::str("Invalid optimization level: ", level, ". Valid levels are: 0, 1, 2, 3");
+  }
+  return true;
+}
+
+zc::MainBuilder::Validity CompilerMain::setPanicStrategy(zc::StringPtr strategy) {
+  ++packageRequest.panicCount;
+  packageRequest.panicStrategy = zc::str(strategy);
+  if (strategy == "abort") {
+    compilerOpts.panicStrategy = basic::CompilerOptions::PanicStrategy::Abort;
+  } else if (strategy == "unwind") {
+    compilerOpts.panicStrategy = basic::CompilerOptions::PanicStrategy::Unwind;
+  } else {
     return true;
   }
-
-  zc::MainBuilder::Validity enableCheck() {
-    if (outputActionRequested) { return "Cannot combine --check with an output selector."; }
-    action = CompilationAction::FrontendOnly;
-    return true;
-  }
-
-  zc::MainBuilder::Validity setOptimizationLevel(zc::StringPtr level) {
-    if (level == "0") {
-      compilerOpts.optimization.level = 0;
-    } else if (level == "1") {
-      compilerOpts.optimization.level = 1;
-    } else if (level == "2") {
-      compilerOpts.optimization.level = 2;
-    } else if (level == "3") {
-      compilerOpts.optimization.level = 3;
-    } else {
-      return zc::str("Invalid optimization level: ", level, ". Valid levels are: 0, 1, 2, 3");
-    }
-    return true;
-  }
-
-  zc::MainBuilder::Validity setPanicStrategy(zc::StringPtr strategy) {
-    ++packageRequest.panicCount;
-    packageRequest.panicStrategy = zc::str(strategy);
-    if (strategy == "abort") {
-      compilerOpts.panicStrategy = basic::CompilerOptions::PanicStrategy::Abort;
-    } else if (strategy == "unwind") {
-      compilerOpts.panicStrategy = basic::CompilerOptions::PanicStrategy::Unwind;
-    } else {
-      return true;
-    }
-    return true;
-  }
-
-  zc::MainBuilder::Validity disableUnicode() {
-    langOpts.useUnicode = false;
-    packageRequest.languageOptions.useUnicode = false;
-    return true;
-  }
-
-  zc::MainBuilder::Validity enableDollarIdentifiers() {
-    langOpts.allowDollarIdentifiers = true;
-    packageRequest.languageOptions.allowDollarIdentifiers = true;
-    return true;
-  }
-
-  // Session-scoped experimental gate only: deliberately not copied onto the
-  // package request, so it stays out of the canonical request, crate identity,
-  // and every persisted artifact.
-  zc::MainBuilder::Validity enableExperimentalCaptures() {
-    langOpts.experimentalCaptures = true;
-    return true;
-  }
-
-  zc::MainBuilder::Validity disableRegexLiterals() {
-    langOpts.supportRegexLiterals = false;
-    packageRequest.languageOptions.supportRegexLiterals = false;
-    return true;
-  }
-
-  template <typename Scalar>
-  static Scalar requireScalar(zc::StringPtr text) {
-    auto result = Scalar::fromCanonical(text);
-    ZC_IF_SOME(value, result) { return zc::mv(value); }
-    ZC_UNREACHABLE;
-  }
-
-  static identity::CanonicalTargetSpecificationKey semanticProjection(
-      const HostTargetConfiguration& config, uint32_t pointerWidth) {
-    zc::Vector<identity::TargetFeatureName> features;
-    auto sortedFeatures = identity::SortedTargetFeatureSet::from(zc::mv(features));
-    ZC_IF_SOME(featureValues, sortedFeatures) {
-      auto projection = identity::CanonicalTargetSpecificationKey::from(
-          requireScalar<identity::TargetComponentName>(config.architecture),
-          requireScalar<identity::TargetComponentName>(config.vendor),
-          requireScalar<identity::TargetComponentName>(config.operatingSystem),
-          requireScalar<identity::TargetComponentName>(config.environment),
-          requireScalar<identity::TargetComponentName>("zom"_zc), pointerWidth,
-          identity::Endianness::Little, zc::mv(featureValues));
-      ZC_IF_SOME(value, projection) { return zc::mv(value); }
-    }
-    ZC_UNREACHABLE;
-  }
-
-  static ir::TargetRegistrySnapshot targetRegistry() {
-    zc::Vector<ir::RegisteredTargetProfileRecord> profiles;
-    // Builds one registered profile record from a target configuration. The
-    // The host profile defaults to "host". Explicit profiles use target triples.
-    auto addProfile = [&](const HostTargetConfiguration& config, zc::StringPtr profileName,
-                          uint32_t pointerWidth) {
-      zc::Vector<ir::CanonicalTargetFeature> backendFeatures;
-      auto specification = ir::CanonicalTargetSpec::from(
-          config.triple, config.dataLayout, "generic"_zc, zc::mv(backendFeatures), "zom"_zc,
-          ir::BackendPanicStrategy::Abort, config.objectFormat);
-      auto name = package::RegisteredTargetProfileName::from(profileName);
-      ZC_IF_SOME(profileNameValue, name) {
-        ZC_IF_SOME(specificationValue, specification) {
-          zc::Vector<identity::TargetFeatureName> semanticFeatures;
-          zc::Vector<ir::CanonicalTargetSpec> specifications;
-          specifications.add(zc::mv(specificationValue));
-          auto profile = ir::RegisteredTargetProfileRecord::from(
-              zc::mv(profileNameValue), semanticProjection(config, pointerWidth),
-              zc::mv(semanticFeatures), zc::mv(specifications));
-          ZC_IF_SOME(profileValue, profile) {
-            profiles.add(zc::mv(profileValue));
-            return;
-          }
-        }
-      }
-      ZC_UNREACHABLE;
-    };
-
-    const auto host = hostTargetConfiguration();
-    addProfile(host, "host"_zc, static_cast<uint32_t>(sizeof(void*) * 8));
-    for (const auto& config : {kLinuxX86, kLinuxArm, kDarwinX86, kDarwinArm}) {
-      addProfile(config, config.triple, 64);
-    }
-
-    auto hostName = package::RegisteredTargetProfileName::from("host"_zc);
-    ZC_IF_SOME(hostProfileName, hostName) {
-      auto registry = ir::TargetRegistrySnapshot::from(zc::mv(hostProfileName), zc::mv(profiles));
-      ZC_IF_SOME(value, registry) { return zc::mv(value); }
-    }
-    ZC_UNREACHABLE;
-  }
-
-  static package::RegisteredTargetService packageTargetService(
-      const ir::TargetRegistrySnapshot& registry) {
-    auto service = registry.packageTargetService();
-    ZC_IF_SOME(value, service) { return zc::mv(value); }
-    ZC_UNREACHABLE;
-  }
-
-  zc::MainBuilder::Validity diagnoseTargetSelectionIssue(
-      ir::TargetSelectionVerificationIssue issue,
-      package::PackagePanicStrategy requestedPanicStrategy) {
-    if (issue == ir::TargetSelectionVerificationIssue::CapabilityUnavailable) {
-      if (requestedPanicStrategy == package::PackagePanicStrategy::Unwind) {
-        return operationalFailure("target"_zc, "panic-unwind-unsupported"_zc);
-      }
-      return operationalFailure("target"_zc, "capability-unavailable"_zc);
-    }
-    ZC_REQUIRE(commandIncidents.add(ir::IrDiagnosticProjector::project(issue)),
-               "target-selection incident must fit the registered inventory");
-    reportSessionIncident();
-    return true;
-  }
-
-  zc::Maybe<zc::Vector<driver::CoreSourceInput>> readCoreSources(
-      const zc::Filesystem& filesystem) const {
-    try {
-      auto executable = currentExecutablePath(filesystem);
-      if (executable == zc::none) { return zc::none; }
-      // The core library is a standard ZOM package rooted at share/zom/core/.
-      // Its Zom.toml manifest declares the lib target whose path locates the
-      // source tree, so the compiler discovers core sources the same way it
-      // would for any user project.
-      const auto packageRoot = ZC_ASSERT_NONNULL(executable)
-                                   .parent()
-                                   .parent()
-                                   .append(zc::Path({"share"_zc, "zom"_zc, "core"_zc}));
-      auto packageDir = filesystem.getRoot().tryOpenSubdir(packageRoot);
-      if (packageDir == zc::none) { return zc::none; }
-      auto& dir = ZC_ASSERT_NONNULL(packageDir);
-      auto manifestSource = dir->openFile(zc::Path("Zom.toml"_zc))->readAllText();
-      auto inventory = package::PackageSourceInventory::walk(*dir);
-      if (inventory == zc::none) { return zc::none; }
-      zc::Vector<identity::CanonicalPathSegment> manifestSegments;
-      auto manifestSegment = identity::CanonicalPathSegment::fromSource("Zom.toml"_zc);
-      if (manifestSegment == zc::none) { return zc::none; }
-      manifestSegments.add(zc::mv(ZC_ASSERT_NONNULL(manifestSegment)));
-      auto manifestPath =
-          identity::CanonicalWorkspaceRelativePath::from(0, zc::mv(manifestSegments));
-      package::ManifestParser parser;
-      auto parsed = parser.parseWorkspaceManifest(zc::mv(manifestPath), manifestSource,
-                                                  ZC_ASSERT_NONNULL(inventory));
-      if (parsed.is<package::ManifestFailure>()) { return zc::none; }
-      const auto& manifest = parsed.get<package::NormalizedManifest>();
-      if (!manifest.hasLibrary()) { return zc::none; }
-      // The lib path is package-root-relative (e.g. "src/core.zom"). Its
-      // parent directory is the source root for recursive collection.
-      zc::Path libRelativePath(nullptr);
-      for (const auto& segment : manifest.library().path().segments()) {
-        libRelativePath = zc::mv(libRelativePath).append(segment.text());
-      }
-      auto sourceRoot = packageRoot.append(libRelativePath.parent());
-      auto sourceDir = filesystem.getRoot().tryOpenSubdir(sourceRoot);
-      if (sourceDir == zc::none) { return zc::none; }
-      zc::Vector<driver::CoreSourceInput> sources;
-      ZC_IF_SOME(root, sourceDir) { collectCoreSources(*root, ""_zc, sources); }
-      if (sources.empty()) { return zc::none; }
-      return zc::mv(sources);
-    } catch (const zc::Exception&) { return zc::none; }
-  }
-
-  void collectCoreSources(const zc::ReadableDirectory& directory, zc::StringPtr prefix,
-                          zc::Vector<driver::CoreSourceInput>& sources) const {
-    for (const auto& entry : directory.listEntries()) {
-      auto path = prefix.size() == 0 ? zc::str(entry.name) : zc::str(prefix, "/"_zc, entry.name);
-      if (entry.type == zc::FsNode::Type::DIRECTORY) {
-        auto subdir = directory.tryOpenSubdir(zc::Path::parse(entry.name));
-        ZC_IF_SOME(child, subdir) { collectCoreSources(*child, path, sources); }
-        continue;
-      }
-      if (entry.type != zc::FsNode::Type::FILE) { continue; }
-      if (!path.endsWith(".zom"_zc)) { continue; }
-      auto file = directory.openFile(zc::Path::parse(entry.name));
-      auto bytes = file->readAllBytes();
-      auto modulePath = zc::heapString(path.slice(0, path.size() - 4));
-      auto dottedModulePath = modulePath.replace("/"_zc, "."_zc);
-      sources.add(driver::CoreSourceInput{zc::mv(dottedModulePath), zc::mv(path), zc::mv(bytes)});
-    }
-  }
-
-  zc::Maybe<package::InstalledPackageInputs> resolvePackageInput(
-      const zc::Filesystem& filesystem, zc::PathPtr workspaceRoot,
-      const package::NormalizedPackageCompilationRequest& normalizedRequest,
-      package::VerifiedPackageCompilationRequest&& request,
-      ir::VerifiedTargetSelection&& verifiedHostTarget,
-      ir::VerifiedTargetSelection&& verifiedTarget, const package::NormalizedWorkspace& workspace) {
-    auto& resolverMemory = session->getPackageResolutionMemoryResource();
-    auto snapshotParent =
-        filesystem.getRoot().tryOpenSubdir(workspaceRoot.parent(), zc::WriteMode::MODIFY);
-    if (snapshotParent == zc::none) {
-      reportOperationalFailure("package-materialization"_zc, "fresh-directory-create-failed"_zc);
-      return zc::none;
-    }
-    zc::Own<const zc::Directory> snapshotParentDirectory;
-    ZC_IF_SOME(directory, snapshotParent) { snapshotParentDirectory = zc::mv(directory); }
-    package::ReplacementFreshSourceDirectoryFactory factory(*snapshotParentDirectory);
-
-    auto resolved = package::resolveWorkspacePackageInput(
-        filesystem, workspaceRoot, resolverMemory, normalizedRequest, zc::mv(request),
-        zc::mv(verifiedHostTarget), zc::mv(verifiedTarget), workspace, factory);
-    ZC_SWITCH_ONEOF(resolved) {
-      ZC_CASE_ONEOF(inputs, package::InstalledPackageInputs) { return zc::mv(inputs); }
-      ZC_CASE_ONEOF(failure, package::ResolveFailure) {
-        emitResolveFailure(failure);
-        return zc::none;
-      }
-      ZC_CASE_ONEOF(failure, package::VerifyFailure) {
-        reportOperationalFailure("package-verification"_zc, package::verifyFailureDisplay(failure));
-        return zc::none;
-      }
-    }
-    ZC_UNREACHABLE;
-  }
-
-  // Reports each source-less workspace-resolution failure on the operational rail.
-  void emitResolveFailure(const package::ResolveFailure& failure) {
-    ZC_SWITCH_ONEOF(failure) {
-      ZC_CASE_ONEOF(materialization, package::SourceMaterializationFailed) {
-        reportOperationalFailure("package-materialization"_zc,
-                                 package::materializationIssueDisplay(materialization.issue));
-      }
-      ZC_CASE_ONEOF(_, package::SnapshotParentUnavailable) {
-        reportOperationalFailure("package-materialization"_zc, "fresh-directory-create-failed"_zc);
-      }
-      ZC_CASE_ONEOF(_, package::PackageNameOrVersionInvalid) {
-        reportOperationalFailure("package-resolution"_zc, "package-name-or-version-invalid"_zc);
-      }
-      ZC_CASE_ONEOF(_, package::LocalRecordRejected) {
-        reportOperationalFailure("package-resolution"_zc, "local-record-rejected"_zc);
-      }
-      ZC_CASE_ONEOF(_, package::LockReadFailed) {
-        reportOperationalFailure("package-resolution"_zc, "lock-read-failed"_zc);
-      }
-      ZC_CASE_ONEOF(_, package::LockTrustDomainMismatch) {
-        reportOperationalFailure("package-resolution"_zc, "lock-trust-domain-mismatch"_zc);
-      }
-      ZC_CASE_ONEOF(_, package::LockedResolveFailed) {
-        reportOperationalFailure("package-resolution"_zc, "locked-resolve-failed"_zc);
-      }
-      ZC_CASE_ONEOF(_, package::LockWriteFailed) {
-        reportOperationalFailure("package-resolution"_zc, "lock-write-failed"_zc);
-      }
-      ZC_CASE_ONEOF(_, package::ResolveFailed) {
-        reportOperationalFailure("package-resolution"_zc, "resolve-failed"_zc);
-      }
-    }
-  }
-
-  zc::MainBuilder::Validity emitOutput() {
-    auto result = emitOutputImpl();
-    ZC_IF_SOME(issue, session->finishResolvedPackageSnapshots()) {
-#if ZOM_ENABLE_LLVM_BACKEND
-      nativeExitStatus = zc::none;
-#endif
-      reportOperationalFailure("package-materialization"_zc,
-                               package::materializationIssueDisplay(issue));
-      result = true;
-    }
-    if (reportSessionIncident()) return true;
-    if (!diagnosticsPublished) {
-      if (!session->finalizeDiagnostics()) {
-        reportSessionIncident();
-        return true;
-      }
-      ZC_IF_SOME(diagnostics, session->getDiagnostics()) {
-        if (diagnostics.displayedCount() != 0) return publishDiagnostics();
-      }
-    }
-#if ZOM_ENABLE_LLVM_BACKEND
-    if (result.getError() == zc::none) {
-      ZC_IF_SOME(status, nativeExitStatus) {
-        ::fflush(nullptr);
-        _exit(status);
-      }
-    }
-#endif
-    return result;
-  }
-
-  zc::MainBuilder::Validity emitOutputImpl() {
-    if (reportSessionIncident()) { return true; }
-    if (manifestPaths.size() > 1) {
-      return operationalFailure("package-invocation"_zc, "invalid-manifest-path"_zc);
-    }
-    auto registry = targetRegistry();
-    auto targets = packageTargetService(registry);
-    auto normalized = package::normalizePackageCompilationRequest(zc::mv(packageRequest), targets);
-    if (normalized.is<package::InvocationIssue>()) {
-      return operationalFailure(
-          "package-invocation"_zc,
-          package::invocationIssueDisplay(normalized.get<package::InvocationIssue>()));
-    }
-    const auto& normalizedRequest = normalized.get<package::NormalizedPackageCompilationRequest>();
-    auto verifiedHostTarget = registry.verify(normalizedRequest.hostTarget());
-    if (verifiedHostTarget.is<ir::TargetSelectionVerificationIssue>()) {
-      return diagnoseTargetSelectionIssue(
-          verifiedHostTarget.get<ir::TargetSelectionVerificationIssue>(),
-          normalizedRequest.hostTarget().panicStrategy());
-    }
-    auto verifiedTarget = registry.verify(normalizedRequest.target());
-    if (verifiedTarget.is<ir::TargetSelectionVerificationIssue>()) {
-      return diagnoseTargetSelectionIssue(
-          verifiedTarget.get<ir::TargetSelectionVerificationIssue>(),
-          normalizedRequest.target().panicStrategy());
-    }
-    auto filesystem = zc::newDiskFilesystem();
-    auto manifest = package::discoverManifestPath(*filesystem, manifestPaths.asPtr());
-    if (manifest.is<package::InvocationIssue>()) {
-      return operationalFailure(
-          "package-invocation"_zc,
-          package::invocationIssueDisplay(manifest.get<package::InvocationIssue>()));
-    }
-    auto loadResult = package::loadWorkspace(*filesystem, zc::mv(manifest.get<zc::Path>()));
-    if (loadResult.is<package::WorkspaceLoadFailure>()) {
-      auto& failure = loadResult.get<package::WorkspaceLoadFailure>();
-      ZC_SWITCH_ONEOF(failure) {
-        ZC_CASE_ONEOF(parseFailure, package::ManifestParseFailed) {
-          ZC_REQUIRE(session->addPackageDiagnostics(
-                         package::projectManifestFailure(parseFailure.diagnosticDocuments.asPtr(),
-                                                         parseFailure.failure),
-                         parseFailure.diagnosticDocuments.asPtr()),
-                     "manifest parse failure must resolve its retained provenance");
-          return publishDiagnostics();
-        }
-        ZC_CASE_ONEOF(normalizeFailure, package::WorkspaceNormalizeFailed) {
-          ZC_REQUIRE(
-              session->addPackageDiagnostics(
-                  package::projectManifestFailure(normalizeFailure.diagnosticDocuments.asPtr(),
-                                                  normalizeFailure.failure),
-                  normalizeFailure.diagnosticDocuments.asPtr()),
-              "workspace normalize failure must resolve its retained provenance");
-          return publishDiagnostics();
-        }
-        ZC_CASE_ONEOF(_, package::ManifestReadFailed) {
-          return operationalFailure("package-manifest"_zc, "manifest-read-failed"_zc);
-        }
-        ZC_CASE_ONEOF(_, package::InventoryRejected) {
-          return operationalFailure("package-input"_zc, "source-inventory-rejected"_zc);
-        }
-        ZC_CASE_ONEOF(_, package::DiagnosticDocumentRejected) {
-          return operationalFailure("package-diagnostics"_zc, "diagnostic-document-rejected"_zc);
-        }
-      }
-      ZC_UNREACHABLE
-    }
-    {
-      auto& workspace = loadResult.get<package::LoadedWorkspace>();
-      auto verified = package::verifyPackageCompilationRequest(
-          normalized.get<package::NormalizedPackageCompilationRequest>(), workspace.workspace);
-      if (verified.is<package::TargetSelectionIssue>()) {
-        return operationalFailure(
-            "package-target-selection"_zc,
-            package::targetSelectionIssueDisplay(verified.get<package::TargetSelectionIssue>()));
-      }
-      if (verified.is<package::PackageToolchainModuleRootFailure>()) {
-        const auto& failure = verified.get<package::PackageToolchainModuleRootFailure>();
-        ZC_REQUIRE(
-            session->addPackageDiagnostics(package::projectToolchainModuleRootFailure(
-                                               workspace.diagnosticDocuments.asPtr(), failure),
-                                           workspace.diagnosticDocuments.asPtr()),
-            "verified package reservation failure must resolve its retained manifest");
-        return publishDiagnostics();
-      }
-      auto& verifiedRequest = verified.get<package::VerifiedPackageCompilationRequest>();
-      auto packageInput = resolvePackageInput(
-          *filesystem, workspace.rootPath, normalizedRequest, zc::mv(verifiedRequest),
-          zc::mv(verifiedHostTarget.get<ir::VerifiedTargetSelection>()),
-          zc::mv(verifiedTarget.get<ir::VerifiedTargetSelection>()), workspace.workspace);
-      if (packageInput == zc::none) {
-        return operationalFailure("package-session"_zc, "input-verification-failed"_zc);
-      }
-      ZC_IF_SOME(input, packageInput) {
-        if (!session->installVerifiedPackageInput(zc::mv(input))) {
-          return operationalFailure("package-session"_zc, "input-installation-failed"_zc);
-        }
-      }
-      auto coreSources = readCoreSources(*filesystem);
-      if (coreSources == zc::none) {
-        return operationalFailure("core-distribution"_zc, "core-source-read-failed"_zc);
-      }
-      if (!session->installCoreSources(zc::mv(ZC_ASSERT_NONNULL(coreSources)))) {
-        if (reportSessionIncident()) return true;
-        return operationalFailure("core-distribution"_zc, "installation-unavailable"_zc);
-      }
-      auto finalizedRoots = session->getFinalizedCompilationRoots();
-      bool rootsAdmitted = finalizedRoots.size() != 0;
-      for (const auto& root : finalizedRoots) {
-        rootsAdmitted = session->addVerifiedPackageRoot(root) != zc::none && rootsAdmitted;
-      }
-      if (!rootsAdmitted) {
-        return operationalFailure("package-build"_zc, "build-result-integrity-violation"_zc);
-      }
-    }
-
-    const auto& options = session->getCompilerOptions();
-
-    // 1. Parsing and structural discovery
-    const bool frontendReady = session->parseSources();
-
-    // 2. Early AST emission skips graph, binding, and checker failures after verified parsing.
-    if (options.emission.outputType == basic::CompilerOptions::EmissionOptions::OutputType::AST &&
-        session->hasVerifiedParsedSyntax()) {
-      return emitAST();
-    }
-    if (!frontendReady || session->hasDiagnosticErrors()) {
-      if (reportSessionIncident()) { return true; }
-      if (session->hasDiagnosticErrors()) return publishDiagnostics();
-      return zc::str("Compilation failed during parsing or module discovery.");
-    }
-
-    // 3. Binding
-    if (!session->bindSources() || session->hasDiagnosticErrors()) {
-      if (reportSessionIncident()) { return true; }
-      if (session->hasDiagnosticErrors()) return publishDiagnostics();
-      return zc::str("Compilation failed due to binding errors.");
-    }
-
-    // 4. Type checking (this also constructs and verifies HIR, Built MIR, and the
-    // ownership overlays for every ordinary module).
-    if (!session->checkSources() || session->hasDiagnosticErrors()) {
-      if (reportSessionIncident()) { return true; }
-      if (session->hasDiagnosticErrors()) return publishDiagnostics();
-      if (reportIrOperationalFailures()) return true;
-      return zc::str("Compilation failed due to type checking errors.");
-    }
-
-    // 4b. IR dumps run after the full HIR/MIR pipeline succeeds and stop here.
-    if (options.emission.outputType == basic::CompilerOptions::EmissionOptions::OutputType::Hir) {
-      return emitHir();
-    }
-    if (options.emission.outputType == basic::CompilerOptions::EmissionOptions::OutputType::Mir) {
-      return emitMir();
-    }
-
-    if (action == CompilationAction::Run) {
-#if ZOM_ENABLE_LLVM_BACKEND
-      return runNativeExecutable();
-#else
-      return "The run command requires native code generation.";
-#endif
-    }
-    if (action == CompilationAction::FrontendOnly) return true;
-
-    // 5. Dispatch Dump
-    if (options.emission.outputType ==
-        basic::CompilerOptions::EmissionOptions::OutputType::Dispatch) {
-      return emitDispatch();
-    }
-
-    // 6. Final Emission
-    if (options.panicStrategy == basic::CompilerOptions::PanicStrategy::Unwind) {
-      return operationalFailure("target"_zc, "panic-unwind-unsupported"_zc);
-    }
-    switch (options.emission.outputType) {
-      case basic::CompilerOptions::EmissionOptions::OutputType::Binary:
-        return emitBinary();
-
-      default:
-        return zc::str("Unknown or unsupported output type specified.");
-    }
-  }
-
-  zc::MainBuilder::Validity emitAST() {
-    const auto modules = session->retainedParsedModules();
-    if (modules.size() == 0) { return "Failed to retain verified parser results."; }
-    const auto& options = session->getCompilerOptions();
-
-    zc::Maybe<zc::Own<zc::OutputStream>> outputStream = createOutputStream(
-        options.emission.outputPath, options.emission.astDumpFormat, DumpOutputKind::Ast);
-    ZC_IF_SOME(stream, outputStream) {
-      return dumpASTsToStream(*stream, modules, options.emission.astDumpFormat);
-    }
-
-    return "Failed to create output stream.";
-  }
-
-  zc::MainBuilder::Validity emitDispatch() {
-    zc::Maybe<zc::Own<zc::OutputStream>> outputStream = createOutputStream(
-        compilerOpts.emission.outputPath, ASTDumpFormat::Tree, DumpOutputKind::Dispatch);
-    ZC_IF_SOME(stream, outputStream) { return dumpDispatchToStream(*stream); }
-
-    return "Failed to create output stream.";
-  }
-
-  // RFC 0048 deterministic IR dumps. HIR uses its canonical textual dump; MIR uses
-  // the canonical per-function framed records rendered as hex. Both are
-  // build-path independent and stable across processes, so the corpus parity
-  // tool can diff them across builds for accepted programs.
-  zc::MainBuilder::Validity emitHir() {
-    zc::Maybe<zc::Own<zc::OutputStream>> outputStream = createOutputStream(
-        compilerOpts.emission.outputPath, ASTDumpFormat::Tree, DumpOutputKind::Hir);
-    ZC_IF_SOME(stream, outputStream) {
-      const auto modules = session->getVerifiedHirModules();
-      for (size_t index = 0; index < modules.size(); ++index) {
-        stream->write(zc::str("=== module ", index, " ===\n").asBytes());
-        auto text = modules[index].dump();
-        if (text == zc::none) { return "HIR dump is unavailable."; }
-        ZC_IF_SOME(value, text) { stream->write(value.asBytes()); }
-        stream->write("\n"_zcb);
-      }
-      return true;
-    }
-    return "Failed to create output stream.";
-  }
-
-  zc::MainBuilder::Validity emitMir() {
-    zc::Maybe<zc::Own<zc::OutputStream>> outputStream = createOutputStream(
-        compilerOpts.emission.outputPath, ASTDumpFormat::Tree, DumpOutputKind::Mir);
-    ZC_IF_SOME(stream, outputStream) {
-      const auto modules = session->getOwnershipCheckedMirModules();
-      const auto types = session->getSemanticTypeStore();
-      const auto repository = session->getCheckedFactsRepository();
-      if (types == zc::none || repository == zc::none) { return "MIR dump is unavailable."; }
-      const auto leases = session->getCheckedEvidenceLeases();
-      for (size_t moduleIndex = 0; moduleIndex < modules.size(); ++moduleIndex) {
-        const auto& built = modules[moduleIndex].builtMir();
-        zc::Maybe<checker::checked::CheckedFactsRecordView> records;
-        for (const auto& lease : leases) {
-          if (lease.module() == built.module()) {
-            records.emplace(ZC_ASSERT_NONNULL(repository), lease);
-            break;
-          }
-        }
-        const auto functions = built.functions();
-        stream->write(zc::str("=== module ", moduleIndex, " revision ",
-                              zc::encodeHex(built.revision().digest().bytes()), " functions ",
-                              functions.size(), " ===\n")
-                          .asBytes());
-        for (size_t functionIndex = 0; functionIndex < functions.size(); ++functionIndex) {
-          auto encoded = built.encodeFunctionRecord(functions[functionIndex],
-                                                    ZC_ASSERT_NONNULL(types), records);
-          if (encoded == zc::none) { return "MIR function encoding failed."; }
-          const auto& bytes = ZC_ASSERT_NONNULL(encoded);
-          stream->write(
-              zc::str("--- function ", functionIndex, " bytes ", bytes.size(), " ---\n").asBytes());
-          stream->write(zc::encodeHex(bytes.asPtr()).asBytes());
-          stream->write("\n"_zcb);
-        }
-      }
-      // RFC 0056: the monomorphized instances are post-MIR artifacts, so they
-      // render in their own deterministic section in byte-sorted identity
-      // order: the derived object symbol, the length-framed identity, and the
-      // canonical substituted body. A module with zero instances prints
-      // nothing, so generic-parametric-only and instance-free sources keep
-      // their source-only dump. Generic templates stay in the source function
-      // section above; instances never replace them there.
-      const auto monoSets = session->getVerifiedMonoInstanceSets();
-      for (size_t moduleIndex = 0; moduleIndex < monoSets.size(); ++moduleIndex) {
-        const auto& instances = monoSets[moduleIndex].instances();
-        if (instances.size() == 0) { continue; }
-        stream->write(zc::str("=== module ", moduleIndex, " instances ", instances.size(), " ===\n")
-                          .asBytes());
-        for (size_t instanceIndex = 0; instanceIndex < instances.size(); ++instanceIndex) {
-          const auto& instance = instances[instanceIndex];
-          auto symbol = ir::deriveMonoInstanceSymbol(instance.identityFrame.asPtr());
-          if (symbol == zc::none) { return "Mono instance identity frame is malformed."; }
-          const auto& built = modules[moduleIndex].builtMir();
-          auto encoded = built.encodeFunctionRecord(instance.body, ZC_ASSERT_NONNULL(types));
-          if (encoded == zc::none) { return "Mono instance body encoding failed."; }
-          const auto& body = ZC_ASSERT_NONNULL(encoded);
-          stream->write(zc::str("--- instance ", instanceIndex, " symbol ",
-                                ZC_ASSERT_NONNULL(symbol), " identity ",
-                                instance.identityFrame.size(), " bytes body ", body.size(),
-                                " bytes ---\n")
-                            .asBytes());
-          stream->write(zc::encodeHex(instance.identityFrame.asPtr()).asBytes());
-          stream->write("\n"_zcb);
-          stream->write(zc::encodeHex(body.asPtr()).asBytes());
-          stream->write("\n"_zcb);
-        }
-      }
-      return true;
-    }
-    return "Failed to create output stream.";
-  }
-
-private:
-  enum class CompilationAction : uint8_t { Emit, FrontendOnly, Run };
-
-  using ASTDumpFormat = basic::CompilerOptions::EmissionOptions::ASTDumpFormat;
-
-  enum class DumpOutputKind {
-    Ast,
-    Dispatch,
-    Hir,
-    Mir,
-  };
-
-  static ast::AstDumpFormat toAstDumpFormat(ASTDumpFormat format) {
-    switch (format) {
-      case ASTDumpFormat::Tree:
-        return ast::AstDumpFormat::Tree;
-      case ASTDumpFormat::Json:
-        return ast::AstDumpFormat::Json;
-      case ASTDumpFormat::Raw:
-        return ast::AstDumpFormat::Raw;
-    }
-    ZC_UNREACHABLE;
-  }
-
-  /// Creates an appropriate output stream based on the given path and format
-  zc::Maybe<zc::Own<zc::OutputStream>> createOutputStream(
-      const zc::Maybe<zc::StringPtr>& outputPath, ASTDumpFormat format, DumpOutputKind kind) {
-    ZC_IF_SOME(path, outputPath) { return createFileOutputStream(path, format, kind); }
-    // Use stdout file descriptor to ensure shell redirection works properly
-    return zc::heap<zc::FdOutputStream>(STDOUT_FILENO);
-  }
-
-  /// Creates a file output stream, handling directory paths appropriately
-  zc::Maybe<zc::Own<zc::OutputStream>> createFileOutputStream(zc::StringPtr outputPath,
-                                                              ASTDumpFormat format,
-                                                              DumpOutputKind kind) {
-    zc::Maybe<zc::Own<zc::OutputStream>> result;
-    auto exception = zc::runCatchingExceptions([&]() {
-      auto filesystem = zc::newDiskFilesystem();
-      const bool isAbsolute = outputPath.size() > 0 && outputPath[0] == '/';
-
-      const zc::Directory& baseDir = isAbsolute ? filesystem->getRoot() : filesystem->getCurrent();
-      const zc::StringPtr pathText = isAbsolute ? outputPath.slice(1) : outputPath;
-      const zc::Path path = resolveOutputPath(pathText, format, kind, baseDir);
-
-      auto file = baseDir.openFile(
-          path, zc::WriteMode::CREATE | zc::WriteMode::MODIFY | zc::WriteMode::CREATE_PARENT);
-      result = zc::heap<basic::FileOutputStream>(zc::mv(file));
-    });
-    if (exception != zc::none) { return zc::none; }
-    return result;
-  }
-
-  /// Resolves the final output path, generating filename if path is a directory
-  zc::Path resolveOutputPath(zc::StringPtr outputPath, ASTDumpFormat format, DumpOutputKind kind,
-                             const zc::Directory& currentDir) {
-    zc::Path path = zc::Path::parse(outputPath);
-
-    if (currentDir.exists(path)) {
-      auto stat = currentDir.lstat(path);
-      if (stat.type == zc::FsNode::Type::DIRECTORY) {
-        zc::String filename = generateDefaultFilename(format, kind);
-        path = path.append(zc::mv(filename));
-      }
-    }
-
-    return path;
-  }
-
-  /// Generates a default filename based on the first source file and format
-  zc::String generateDefaultFilename(ASTDumpFormat format, DumpOutputKind kind) {
-    static constexpr char kDefaultBaseName[] = "ast_dump";
-
-    auto maybeBaseName = extractSourceBaseName();
-    zc::String baseName;
-    ZC_IF_SOME(name, maybeBaseName) {
-      baseName = zc::mv(name);
-    } else {
-      baseName = zc::str(kDefaultBaseName);
-    }
-    zc::StringPtr extension;
-    switch (kind) {
-      case DumpOutputKind::Ast:
-        extension = ast::astDumpFileExtension(toAstDumpFormat(format));
-        break;
-      case DumpOutputKind::Dispatch:
-        extension = ".dispatch.txt"_zc;
-        break;
-      case DumpOutputKind::Hir:
-        extension = ".hir.txt"_zc;
-        break;
-      case DumpOutputKind::Mir:
-        extension = ".mir.txt"_zc;
-        break;
-    }
-
-    return zc::str(baseName, extension);
-  }
-
-  /// Extracts base name from the first source file
-  zc::Maybe<zc::String> extractSourceBaseName() {
-    auto modules = session->materializeParsedModules();
-    if (modules == zc::none || ZC_ASSERT_NONNULL(modules).size() == 0) { return zc::none; }
-
-    const source::BufferId& firstBufferId = ZC_ASSERT_NONNULL(modules)[0].buffer();
-
-    const auto& sourceManager = session->getSourceManager();
-    zc::StringPtr filePath = sourceManager.getIdentifierForBuffer(firstBufferId);
-
-    zc::Path sourcePath = zc::Path::parse(filePath);
-    auto basenamePath = sourcePath.basename();
-
-    if (basenamePath.size() == 0) return zc::none;
-
-    zc::StringPtr filename = basenamePath[0];
-    return filename.endsWith(".zom") ? zc::str(filename.slice(0, filename.size() - 4))
-                                     : zc::str(filename);
-  }
-
-  zc::MainBuilder::Validity dumpASTsToStream(zc::OutputStream& outputStream, const auto& modules,
-                                             ASTDumpFormat format) {
-    for (const auto& module : modules) {
-      const auto& parsedModule = module.parsedModule();
-      if (parsedModule.source().crate().unit().kind() !=
-          identity::CompilationUnitKind::UserPackage) {
-        continue;
-      }
-      const auto syntax = parsedModule.sourceBackedSyntax();
-
-      ZC_IF_SOME(error, ast::dumpTree(outputStream, syntax.tree(), syntax.sourceManager(),
-                                      toAstDumpFormat(format))) {
-        return zc::mv(error);
-      }
-    }
-
-    return true;
-  }
-
-  zc::MainBuilder::Validity dumpDispatchToStream(zc::OutputStream&) {
-    return "Verified checked dispatch facts are unavailable.";
-  }
-
-  zc::MainBuilder::Validity emitBinary() {
-#if ZOM_ENABLE_LLVM_BACKEND
-    return emitNativeObject();
-#else
-    return operationalFailure("backend"_zc, "binary-emission-unavailable"_zc);
-#endif
-  }
-
-#if ZOM_ENABLE_LLVM_BACKEND
-  zc::Maybe<int> nativeExitStatus;
-
-  struct ReportedLirIncident final {};
-  struct NativeObject final {
-    zc::Array<uint8_t> bytes;
-    bool hasModuleInitializer;
-  };
-  using NativeObjectResult = zc::OneOf<NativeObject, zc::String, ReportedLirIncident>;
-
-  NativeObjectResult buildNativeObject() {
-    const auto mirModules = session->getOwnershipCheckedMirModules();
-    if (mirModules.size() != 1) {
-      return NativeObjectResult(zc::str(
-          "Binary emission currently supports exactly one module; got ", mirModules.size(), "."));
-    }
-    const auto semanticTypes = session->getSemanticTypeStore();
-    const auto verifiedTarget = session->getVerifiedTarget();
-    if (semanticTypes == zc::none || verifiedTarget == zc::none) {
-      return NativeObjectResult(zc::str("Binary emission requires semantic types and a target."));
-    }
-
-    zc::Vector<lir::InstanceBody> instances;
-    for (const auto& monoSet : session->getVerifiedMonoInstanceSets()) {
-      for (const auto& instance : monoSet.instances()) {
-        instances.add(
-            lir::InstanceBody{instance.identity, instance.body, instance.identityFrame.asPtr()});
-      }
-    }
-    const auto identities = session->materializeCheckerIdentityAuthority();
-    zc::Maybe<const checker::CheckerIdentityAuthority&> identityView;
-    ZC_IF_SOME(authority, identities) { identityView = authority; }
-    auto lowered = lir::MirToLirLowering::lowerModule(
-        mirModules[0].builtMir().functions(), ZC_ASSERT_NONNULL(semanticTypes),
-        ZC_ASSERT_NONNULL(verifiedTarget).targetSpec(), instances.asPtr(),
-        lir::LoweringMetadata{session->getVerifiedSignatureFacts(), identityView,
-                              session->getFrozenCoherenceView(),
-                              session->getImportedSignatureViews()});
-    if (lowered.is<lir::UnsupportedFeature>()) {
-      return NativeObjectResult(zc::str("MIR to LIR lowering is unavailable for ",
-                                        lowered.get<lir::UnsupportedFeature>().reason, "."));
-    }
-    if (lowered.is<lir::InvalidMir>()) {
-      return NativeObjectResult(zc::str("Internal compiler error during MIR to LIR lowering: ",
-                                        lowered.get<lir::InvalidMir>().reason));
-    }
-    const auto& lirModule = lowered.get<lir::Module>();
-    bool hasModuleInitializer = false;
-    for (const auto& function : lirModule.functions()) {
-      if (function.symbolName() == "zom.module_init"_zc) {
-        hasModuleInitializer = true;
-        break;
-      }
-    }
-    backend::llvm::LlvmTranslator translator;
-    // RFC 0053: check LIR structure before handing the module to LLVM.
-    auto structural = lir::LirStructuralVerifier::verify(lirModule);
-    // Use the same projection path for structural findings and the CLI test.
-    if (const char* forced = getenv("ZOM_FORCE_LIR_VERIFICATION_FAULT")) {
-      if (forced[0] != '\0') {
-        structural = lir::LirVerificationFinding{lir::LirVerificationFaultKind::DanglingBlockTarget,
-                                                 1, 1, 0};
-      }
-    }
-    if (structural != zc::none) {
-      // Project the finding through the internal incident rail and abort
-      // before the emitter writes any object bytes.
-      auto rejected = lir::projectLirVerificationIncident(ZC_ASSERT_NONNULL(structural));
-      if (rejected == zc::none) {
-        return NativeObjectResult(
-            zc::str("Internal compiler error: LIR structural verification failed (fault ",
-                    static_cast<unsigned>(ZC_ASSERT_NONNULL(structural).fault), ")."));
-      }
-      ZC_REQUIRE(commandIncidents.merge(zc::mv(ZC_ASSERT_NONNULL(rejected).incidents)),
-                 "LIR verification incident must fit the registered inventory");
-      return NativeObjectResult(ReportedLirIncident{});
-    }
-    const auto level =
-        static_cast<backend::llvm::OptLevel>(session->getCompilerOptions().optimization.level);
-    auto result = translator.translate(lirModule, ZC_ASSERT_NONNULL(verifiedTarget), level);
-    if (!result.verified()) {
-      return NativeObjectResult(zc::str("LLVM translation failed: ", result.diagnostic()));
-    }
-    const auto object = result.objectCode();
-    auto owned = zc::heapArray<uint8_t>(object.size());
-    for (size_t index = 0; index < object.size(); ++index) owned[index] = object[index];
-    return NativeObjectResult(NativeObject{zc::mv(owned), hasModuleInitializer});
-  }
-
-  // An execution request needs both an admitted target and a known host profile.
-  zc::Maybe<zc::String> crossTargetRejection(const ir::CanonicalTargetSpec& target) {
-    const auto hostProfile = ir::currentHostExecutionProfile();
-    if (hostProfile == zc::none) return zc::str("The native execution host is unsupported.");
-    const auto artifactProfile = ir::artifactExecutionProfileFromTargetSpec(target);
-    if (artifactProfile == zc::none) {
-      return zc::str("Cannot execute target '", target.triple(),
-                     "': execution profile unavailable.");
-    }
-    auto compatibility =
-        ir::runCompatibility(ZC_REQUIRE_NONNULL(artifactProfile), ZC_REQUIRE_NONNULL(hostProfile));
-    if (compatibility.isCompatible()) { return zc::none; }
-    zc::StringPtr dimension;
-    switch (compatibility.reason()) {
-      case ir::HostMismatchReason::OperatingSystem:
-        dimension = "operating system"_zc;
-        break;
-      case ir::HostMismatchReason::CpuArchitecture:
-        dimension = "CPU architecture"_zc;
-        break;
-      case ir::HostMismatchReason::ObjectFormatKind:
-        dimension = "object format"_zc;
-        break;
-      case ir::HostMismatchReason::PointerWidth:
-        dimension = "pointer width"_zc;
-        break;
-      case ir::HostMismatchReason::AbiCapability:
-        dimension = "ABI capability"_zc;
-        break;
-    }
-    return zc::str("Cannot execute target '", target.triple(), "': ", dimension,
-                   " mismatch with this host.");
-  }
-
-  zc::MainBuilder::Validity emitNativeObject() {
-    NativeObjectResult result = buildNativeObject();
-    if (result.is<ReportedLirIncident>()) return true;
-    if (result.is<zc::String>()) { return zc::mv(result).get<zc::String>(); }
-    const auto& options = session->getCompilerOptions();
-    if (options.emission.outputPath == zc::none) {
-      return zc::str("Binary emission requires an output path (-o <file>).");
-    }
-    ZC_IF_SOME(path, options.emission.outputPath) {
-      if (!writeObjectFile(path, result.get<NativeObject>().bytes.asPtr())) {
-        return zc::str("Failed to write the object file to ", path, ".");
-      }
-    }
-    return true;
-  }
-
-  static zc::Maybe<zc::String> canonicalAbsolutePath(zc::StringPtr path) {
-    if (path.size() == 0 || path[0] != '/') return zc::none;
-    char* resolved = realpath(path.cStr(), nullptr);
-    if (resolved == nullptr) return zc::none;
-    ZC_DEFER(free(resolved));
-    return zc::str(resolved);
-  }
-
-  static zc::String commonDirectory(zc::StringPtr first, zc::StringPtr second) {
-    size_t slash = 0;
-    for (size_t index = 0; index < first.size() && index < second.size(); ++index) {
-      if (first[index] != second[index]) break;
-      if (first[index] == '/') slash = index;
-    }
-    return zc::heapString(first.slice(0, slash));
-  }
-
-#if defined(__APPLE__)
-  static zc::Maybe<zc::String> queryAppleToolchain(zc::StringPtr option, zc::StringPtr tool) {
-    auto command = zc::SubprocessCommand("/usr/bin/xcrun"_zc);
-    command.envPolicy(zc::SubprocessEnvPolicy::Empty).arg("--sdk"_zc).arg("macosx"_zc).arg(option);
-    if (tool.size() != 0) command.arg(tool);
-    const auto result = command.run();
-    if (!result.spawned() || !result.output().succeeded() || result.output().stdoutTruncated) {
-      return zc::none;
-    }
-    const auto bytes = result.output().capturedStdout.asPtr();
-    if (bytes.size() <= 1 || bytes.back() != '\n') return zc::none;
-    for (const auto byte : bytes.first(bytes.size() - 1)) {
-      if (byte == '\0' || byte == '\n') return zc::none;
-    }
-    return canonicalAbsolutePath(zc::heapString(bytes.first(bytes.size() - 1).asChars()));
-  }
-#endif
-
-  static zc::Maybe<ir::ToolchainClosureRecord> discoverNativeToolchain(
-      const zc::Filesystem& filesystem, const ir::CanonicalTargetSpec& target) {
-    zc::Maybe<zc::String> linker;
-    zc::Maybe<zc::String> systemLibrary;
-#if defined(__APPLE__)
-    linker = queryAppleToolchain("--find"_zc, "ld"_zc);
-    ZC_IF_SOME(sdk, queryAppleToolchain("--show-sdk-path"_zc, ""_zc)) {
-      systemLibrary = canonicalAbsolutePath(zc::str(sdk, "/usr/lib/libSystem.tbd"));
-    }
-    if (systemLibrary == zc::none) return zc::none;
-#elif defined(__linux__)
-    linker = canonicalAbsolutePath("/usr/bin/ld"_zc);
-    if (linker == zc::none) linker = canonicalAbsolutePath("/usr/bin/ld.lld"_zc);
-#endif
-    if (linker == zc::none) return zc::none;
-    const zc::StringPtr linkerPath = ZC_ASSERT_NONNULL(linker);
-    const auto kind = target.objectFormat() == ir::ObjectFormat::MachO
-                          ? ir::LinkerDriverKind::MachODriver
-                          : ir::LinkerDriverKind::ElfDriver;
-    auto root = commonDirectory(linkerPath, linkerPath);
-    ZC_IF_SOME(path, systemLibrary) { root = commonDirectory(linkerPath, path); }
-    const auto sysroot = ir::VerifiedSysroot::open(filesystem, root);
-    if (sysroot == zc::none) return zc::none;
-    zc::Vector<ir::ToolchainSearchInput> inputs;
-    ZC_IF_SOME(path, systemLibrary) {
-      inputs.add(ir::ToolchainSearchInput{ir::LinkInputRole::DefaultLibrary,
-                                          zc::heapString(path.slice(root.size() + 1))});
-    }
-    const ir::ToolchainSearchSpec spec{zc::heapArray(target.targetSpecId().bytes()), kind,
-                                       zc::heapString(linkerPath.slice(root.size() + 1)),
-                                       inputs.releaseAsArray()};
-    auto discovered = ir::discoverToolchain(ZC_ASSERT_NONNULL(sysroot), spec);
-    if (!discovered.ok() ||
-        !ir::verifyClosureMatchesHostFormat(discovered.closure(), target.objectFormat())) {
-      return zc::none;
-    }
-    return zc::mv(discovered).takeClosure();
-  }
-
-  // Routes an RFC 0010 operation rejection to its public capability or internal incident rail.
-  template <typename VerifiedValue>
-  void materializeIrRejection(const ir::IrOperationResult<VerifiedValue>& result) {
-    if (result.isCapabilityRejected()) {
-      auto groups = ir::groupIrCapabilityFailures(result.capabilityFailures());
-      for (const auto& group : groups) {
-        reportOperationalFailure("ir"_zc, ir::irOperationalFailureDisplay(group.facts()[0].kind()));
-      }
-    } else if (result.isIrInvariantRejected()) {
-      auto projected = ir::IrDiagnosticProjector::projectAll(result.invariantFailures());
-      ZC_REQUIRE(projected != zc::none && commandIncidents.merge(ZC_ASSERT_NONNULL(projected)),
-                 "IR incident projection must fit the registered inventory");
-    } else if (result.isIdentityInvariantRejected()) {
-      auto projected =
-          identity::IdentityDiagnosticProjector::projectAll(result.identityFailures().facts());
-      ZC_REQUIRE(projected != zc::none && commandIncidents.merge(ZC_ASSERT_NONNULL(projected)),
-                 "IR identity incident projection must fit the registered inventory");
-    }
-  }
-
-  zc::MainBuilder::Validity runNativeExecutable() {
-#ifndef ZOM_RUNTIME_ASSET_DIRECTORY
-    return "This compiler build has no native runtime for its host.";
-#else
-    const auto target = session->getVerifiedTarget();
-    if (target == zc::none) return "Native execution requires a verified target.";
-    const auto& specification = ZC_ASSERT_NONNULL(target).targetSpec();
-    ZC_IF_SOME(rejection, crossTargetRejection(specification)) { return zc::mv(rejection); }
-    NativeObjectResult objectResult = buildNativeObject();
-    if (objectResult.is<ReportedLirIncident>()) return true;
-    if (objectResult.is<zc::String>()) { return zc::mv(objectResult).get<zc::String>(); }
-    auto native = zc::mv(objectResult).get<NativeObject>();
-    if (!native.hasModuleInitializer) {
-      return "This program cannot be run: no argument-less function lowers to the "
-             "reserved `zom.module_init` entry the runtime starts. Object emission "
-             "(`zomc compile --emit=binary`) still supports this module.";
-    }
-
-    auto filesystem = zc::newDiskFilesystem();
-    const char* temporary = getenv("TMPDIR");
-    auto parent = canonicalAbsolutePath(
-        temporary == nullptr || temporary[0] == '\0' ? "/tmp"_zc : zc::StringPtr(temporary));
-    if (parent == zc::none) return "The native temporary directory is unavailable.";
-    const auto& directory = ZC_ASSERT_NONNULL(parent);
-    auto runRoot = zc::str(directory, directory == "/"_zc ? "" : "/", "zom-run-XXXXXX");
-    if (mkdtemp(runRoot.begin()) == nullptr) return "Native temporary directory creation failed.";
-    zc::Maybe<int> status;
-    bool cleaned = false;
-    auto run = [&]() {
-      ZC_DEFER(cleaned = filesystem->getRoot().tryRemove(zc::Path::parse(runRoot.slice(1))));
-      return linkAndRunNative(*filesystem, runRoot, specification, native.bytes.asPtr(), status);
-    };
-    auto result = run();
-    if (!cleaned) return "Native temporary directory cleanup failed.";
-    nativeExitStatus = status;
-    return result;
-#endif
-  }
-
-#ifdef ZOM_RUNTIME_ASSET_DIRECTORY
-  zc::MainBuilder::Validity linkAndRunNative(const zc::Filesystem& filesystem,
-                                             zc::StringPtr runRoot,
-                                             const ir::CanonicalTargetSpec& target,
-                                             zc::ArrayPtr<const uint8_t> moduleObject,
-                                             zc::Maybe<int>& exitStatus) {
-    auto executable = currentExecutablePath(filesystem);
-    if (executable == zc::none) return "The compiler executable path is unavailable.";
-    const auto assetPath =
-        ZC_ASSERT_NONNULL(executable).parent().eval(ZOM_RUNTIME_ASSET_DIRECTORY ""_zc);
-    auto assets = filesystem.getRoot().tryOpenSubdir(assetPath);
-    if (assets == zc::none) return "Native runtime assets are unavailable.";
-    const auto& assetDirectory = *ZC_ASSERT_NONNULL(assets);
-    auto entry = assetDirectory.tryOpenFile(zc::Path("entry.o"_zc));
-    auto archive = assetDirectory.tryOpenFile(zc::Path("libruntime.a"_zc));
-    if (entry == zc::none || archive == zc::none) return "Native runtime assets are unavailable.";
-    const auto entryBytes = ZC_ASSERT_NONNULL(entry)->readAllBytes();
-    const auto archiveBytes = ZC_ASSERT_NONNULL(archive)->readAllBytes();
-
-    auto closure = discoverNativeToolchain(filesystem, target);
-    if (closure == zc::none) return "Native toolchain discovery failed.";
-
-    auto runDirectory =
-        filesystem.getRoot().openSubdir(zc::Path::parse(runRoot.slice(1)), zc::WriteMode::MODIFY);
-    auto objectRecords = zc::heapArrayBuilder<ir::LinkInputRecord>(3);
-    const auto stage = [&](zc::StringPtr name, zc::ArrayPtr<const zc::byte> bytes) {
-      auto digest = identity::sha256(bytes);
-      if (digest == zc::none) return false;
-      auto record =
-          ir::LinkInputRecord::make(zc::str(runRoot, "/", name), ir::LinkInputRole::ObjectArtifact,
-                                    ZC_ASSERT_NONNULL(digest), bytes.size());
-      if (record == zc::none) return false;
-      runDirectory->openFile(zc::Path(name), zc::WriteMode::CREATE | zc::WriteMode::PRIVATE)
-          ->writeAll(bytes);
-      objectRecords.add(zc::mv(ZC_ASSERT_NONNULL(record)));
-      return true;
-    };
-    if (!stage("entry.o"_zc, entryBytes.asPtr()) || !stage("module.o"_zc, moduleObject) ||
-        !stage("runtime.a"_zc, archiveBytes.asPtr())) {
-      return "Native link inputs could not be staged.";
-    }
-
-    const auto profile = ir::artifactExecutionProfileFromTargetSpec(target);
-    if (profile == zc::none) return "The object target has no native execution profile.";
-    const auto& intended = ZC_ASSERT_NONNULL(profile);
-    const auto machine = intended.cpuArchitecture() == "aarch64"_zc ? ir::ExecutableMachine::AArch64
-                                                                    : ir::ExecutableMachine::X86_64;
-    const bool macho = target.objectFormat() == ir::ObjectFormat::MachO;
-    auto runtimeSymbols = zc::heapArray<zc::String>(1);
-    runtimeSymbols[0] = zc::str(macho ? "___zom_runtime_exit" : "__zom_runtime_exit");
-    auto inspection = ir::ExecutableInspectionProfile::make(
-        target.objectFormat(), machine, intended.pointerWidthBits(), zc::mv(runtimeSymbols),
-        zc::str(macho ? "___zom_" : "__zom_"));
-    if (inspection == zc::none) return "Native inspection profile verification failed.";
-    auto artifactProfile =
-        ir::artifactExecutionProfileFromInspection(target.triple(), ZC_ASSERT_NONNULL(inspection));
-    const auto entrySymbol = macho ? "main"_zc : "_start"_zc;
-    ir::ExecutableLinkRequest request{
-        zc::mv(ZC_ASSERT_NONNULL(closure)),   zc::mv(ZC_ASSERT_NONNULL(inspection)),
-        zc::heapArray(entrySymbol.asBytes()), objectRecords.finish(),
-        zc::Array<ir::LinkInputRecord>(),     zc::str(runRoot),
-        zc::str(runRoot, "/program")};
-    auto plan = ir::LinkPlanVerifier::verify(zc::mv(request));
-    if (!plan.isVerified()) {
-      materializeIrRejection(plan);
-      if (reportSessionIncident()) { return true; }
-      return zc::str("Native link plan verification failed.");
-    }
-
-    ir::PublicationOutcome publication =
-        ir::linkAndPublish(zc::mv(plan).takeVerified(), filesystem);
-    if (publication.isRecoveryRequired()) {
-      // A recovery-required outcome still carries the failure algebra that forced
-      // recovery: the snapshot arm always carries a primary rejection, and the
-      // publication arm carries one when a primary cause was recorded. Route it
-      // through the request failure rails before returning the neutral recovery
-      // message, so the RFC 0010 facts are not discarded.
-      ir::LinkRecoveryRequired recovery = zc::mv(publication).takeRecoveryRequired();
-      if (recovery.isSnapshotRecoveryRequired()) {
-        ir::SnapshotRecoveryRequired snapshot = zc::mv(recovery).takeSnapshot();
-        materializeIrRejection(snapshot.primary);
-      } else {
-        ir::PublicationRecoveryRequired pub = zc::mv(recovery).takePublication();
-        ZC_IF_SOME(primary, pub.primary) { materializeIrRejection(primary); }
-      }
-      if (reportSessionIncident()) { return true; }
-      return zc::str("Native run publication could not be committed.");
-    }
-    if (publication.isRejected()) {
-      ir::PublicationRejection rejection = zc::mv(publication).takeRejected();
-      materializeIrRejection(rejection);
-      if (reportSessionIncident()) { return true; }
-      return zc::str("Native linking or publication failed.");
-    }
-    ir::PublishedExecutableArtifact artifact = zc::mv(publication).takePublished();
-
-    // The host side describes the running compiler host. A genuine cross-target
-    // artifact (a differing OS, CPU architecture, object format, or pointer
-    // width) is rejected before any process spawn.
-    auto hostProfile = ir::currentHostExecutionProfile();
-    if (artifactProfile == zc::none || hostProfile == zc::none ||
-        !ir::runCompatibility(ZC_REQUIRE_NONNULL(artifactProfile), ZC_REQUIRE_NONNULL(hostProfile))
-             .isCompatible()) {
-      return zc::str("Published executable is not compatible with this host.");
-    }
-
-    zc::SubprocessCommand command(artifact.finalDestination());
-    command.envPolicy(zc::SubprocessEnvPolicy::Inherit);
-    zc::SubprocessResult executed = command.run();
-    // A spawn failure or a signal termination is a run error: the program never
-    // produced an exit status to propagate.
-    if (!executed.spawned()) { return zc::str("Published executable failed to start."); }
-    const zc::SubprocessOutput& output = executed.output();
-    if (output.terminationKind != zc::SubprocessTerminationKind::Exited) {
-      return zc::str("Published executable was terminated by signal ", output.signal, ".");
-    }
-    exitStatus = output.code;
-    return true;
-  }
-#endif
-
-  // Writes raw object bytes to `outputPath`, honoring the same absolute/relative
-  // base-directory resolution as the text dump writer but without formatting.
-  ZC_NODISCARD bool writeObjectFile(zc::StringPtr outputPath, zc::ArrayPtr<const uint8_t> bytes) {
-    bool ok = false;
-    auto exception = zc::runCatchingExceptions([&]() {
-      auto filesystem = zc::newDiskFilesystem();
-      const bool isAbsolute = outputPath.size() > 0 && outputPath[0] == '/';
-      const zc::Directory& baseDir = isAbsolute ? filesystem->getRoot() : filesystem->getCurrent();
-      const zc::StringPtr pathText = isAbsolute ? outputPath.slice(1) : outputPath;
-      auto file = baseDir.openFile(zc::Path::parse(pathText), zc::WriteMode::CREATE |
-                                                                  zc::WriteMode::MODIFY |
-                                                                  zc::WriteMode::CREATE_PARENT);
-      file->writeAll(bytes);
-      ok = true;
-    });
-    if (exception != zc::none) return false;
-    return ok;
-  }
-#endif
-
-private:
-  void reportOperationalFailure(zc::StringPtr domain, zc::StringPtr reason) {
-    context.error(zc::str("error: operational failure [", domain, "]: ", reason));
-  }
-
-  zc::MainBuilder::Validity operationalFailure(zc::StringPtr domain, zc::StringPtr reason) {
-    reportOperationalFailure(domain, reason);
-    return true;
-  }
-
-  bool reportIrOperationalFailures() {
-    const auto groups = session->getIrCapabilityFailureGroups();
-    if (groups.size() == 0) return false;
-    for (const auto& group : groups) {
-      reportOperationalFailure("ir"_zc, ir::irOperationalFailureDisplay(group.facts()[0].kind()));
-    }
-    return true;
-  }
-
-  zc::MainBuilder::Validity publishDiagnostics() {
-    if (diagnosticsPublished) return true;
-    if (!session->finalizeDiagnostics()) {
-      reportSessionIncident();
-      return true;
-    }
-    auto diagnostics = session->getDiagnostics();
-    if (diagnostics == zc::none) {
-      context.error("error: operational failure [diagnostics]: publication-unavailable"_zc);
-      return true;
-    }
-    zc::FdOutputStream output(STDERR_FILENO);
-    auto failure = diagnostics::renderTerminalDiagnostics(ZC_ASSERT_NONNULL(diagnostics), *session,
-                                                          output, false);
-    if (failure != zc::none) {
-      context.error("error: operational failure [diagnostics]: terminal-render-failed"_zc);
-      return true;
-    }
-    diagnosticsPublished = true;
-    context.error(zc::StringPtr());
-    return true;
-  }
-
-  bool reportSessionIncident() {
-    basic::BoundedIncidentSet incidents;
-    ZC_REQUIRE(incidents.merge(session->getIncidents()) && incidents.merge(commandIncidents),
-               "request incidents must fit the registered inventory");
-    if (incidents.empty()) { return false; }
-    auto record = diagnostics::renderCompilerIncident(VERSION_STRING, incidents);
-    context.error(record == zc::none ? "error: internal compiler error"_zc
-                                     : zc::StringPtr(ZC_ASSERT_NONNULL(record)));
-    return true;
-  }
-
-  zc::ProcessContext& context;
-  identity::SemanticContextFactory contextFactory;
-  zc::Own<driver::CompilerSession> session;
-  zc::SpaceFor<driver::CompilerSession> sessionSpace;
-  basic::CompilerOptions compilerOpts;
-  basic::LangOptions langOpts;
-  CompilationAction action = CompilationAction::Emit;
-  bool outputActionRequested = false;
-  package::RawPackageCompilationRequest packageRequest;
-  zc::Vector<zc::String> manifestPaths;
-  basic::BoundedIncidentSet commandIncidents;
-  bool diagnosticsPublished = false;
-  bool fmtCheckOnly = false;
-  zc::Vector<zc::String> fmtSources;
-};
-
-}  // namespace utils
-}  // namespace compiler
-}  // namespace zomlang
+  return true;
+}
+
+zc::MainBuilder::Validity CompilerMain::disableUnicode() {
+  langOpts.useUnicode = false;
+  packageRequest.languageOptions.useUnicode = false;
+  return true;
+}
+
+zc::MainBuilder::Validity CompilerMain::enableDollarIdentifiers() {
+  langOpts.allowDollarIdentifiers = true;
+  packageRequest.languageOptions.allowDollarIdentifiers = true;
+  return true;
+}
+
+// Session-scoped experimental gate only: deliberately not copied onto the
+// package request, so it stays out of the canonical request, crate identity,
+// and every persisted artifact.
+zc::MainBuilder::Validity CompilerMain::enableExperimentalCaptures() {
+  langOpts.experimentalCaptures = true;
+  return true;
+}
+
+zc::MainBuilder::Validity CompilerMain::disableRegexLiterals() {
+  langOpts.supportRegexLiterals = false;
+  packageRequest.languageOptions.supportRegexLiterals = false;
+  return true;
+}
+
+}  // namespace zomlang::compiler::utils
 
 ZC_MAIN(zomlang::compiler::utils::CompilerMain)

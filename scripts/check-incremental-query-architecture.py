@@ -37,6 +37,21 @@ DRIVER_NAMED_ITEM_QUERY = COMPILER_ROOT / "workspace/query/binding/named-item-qu
 DRIVER_OWNER_BODY_QUERY = COMPILER_ROOT / "workspace/query/binding/owner-body-query.cc"
 DRIVER_MODULE_RESOLUTION_QUERY = COMPILER_ROOT / "workspace/query/module-graph/incremental-module-resolution-query.cc"
 DRIVER_MODULE_GRAPH_INPUT = COMPILER_ROOT / "workspace/query/module-graph/module-graph-query-input.cc"
+DRIVER_MODULE_GRAPH_INPUT_AUTHORITY = DRIVER_MODULE_GRAPH_INPUT.with_name(
+    "module-graph-query-input-authority.cc"
+)
+DRIVER_MODULE_GRAPH_INPUT_CODEC = DRIVER_MODULE_GRAPH_INPUT.with_name(
+    "module-graph-query-input-codec.cc"
+)
+DRIVER_MODULE_GRAPH_INPUT_TRANSACTION = DRIVER_MODULE_GRAPH_INPUT.with_name(
+    "module-graph-query-input-transaction.cc"
+)
+DRIVER_MODULE_GRAPH_INPUT_SOURCES = (
+    DRIVER_MODULE_GRAPH_INPUT,
+    DRIVER_MODULE_GRAPH_INPUT_AUTHORITY,
+    DRIVER_MODULE_GRAPH_INPUT_CODEC,
+    DRIVER_MODULE_GRAPH_INPUT_TRANSACTION,
+)
 DRIVER_MODULE_GRAPH_QUERY = COMPILER_ROOT / "workspace/query/module-graph/module-graph-query.cc"
 DRIVER_WORKSPACE = DRIVER_SESSION.with_name("package-workspace.cc")
 DRIVER_FRONTEND = DRIVER_SESSION.with_name("frontend-pipeline.cc")
@@ -680,7 +695,7 @@ def check_active_identity_materialization(files: dict[Path, str], errors: list[s
     membership = files.get(DRIVER_ACTIVE_IDENTITY_MEMBERSHIP, "")
     materialized_graph = files.get(DRIVER_MATERIALIZED_MODULE_GRAPH, "")
     adapter = files.get(DRIVER_TOPOLOGY_ADAPTER, "")
-    graph_input = files.get(DRIVER_MODULE_GRAPH_INPUT, "")
+    graph_input = "\n".join(files.get(path, "") for path in DRIVER_MODULE_GRAPH_INPUT_SOURCES)
     test = files.get(DRIVER_AUTHORITY_SESSION_TEST, "")
     for text, path, marker, description in (
         (
@@ -955,7 +970,7 @@ def check_nested_parallel_demands(files: dict[Path, str], errors: list[str]) -> 
 def check_production_topology_integration(files: dict[Path, str], errors: list[str]) -> None:
     session = "\n".join(files.get(path, "") for path in SESSION_SOURCES)
     adapter = files.get(DRIVER_TOPOLOGY_ADAPTER, "")
-    graph_input = files.get(DRIVER_MODULE_GRAPH_INPUT, "")
+    graph_input = "\n".join(files.get(path, "") for path in DRIVER_MODULE_GRAPH_INPUT_SOURCES)
     graph_query = files.get(DRIVER_MODULE_GRAPH_QUERY, "")
     resolution_query = files.get(DRIVER_MODULE_RESOLUTION_QUERY, "")
     source_query = files.get(SOURCE_QUERY_INPUT, "")
@@ -1301,12 +1316,12 @@ def self_test() -> list[str]:
             "selected source verifier",
         ),
         (
-            DRIVER_MODULE_GRAPH_INPUT,
+            DRIVER_MODULE_GRAPH_INPUT_TRANSACTION,
             "ModuleGraphInputTransactionVerifier::verify(",
             "independent graph input transaction verifier",
         ),
         (
-            DRIVER_MODULE_GRAPH_INPUT,
+            DRIVER_MODULE_GRAPH_INPUT_TRANSACTION,
             "reconstructVerifierSites(",
             "independent parsed-site reconstruction",
         ),

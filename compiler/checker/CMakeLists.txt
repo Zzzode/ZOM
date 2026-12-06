@@ -30,6 +30,16 @@ set(CHECKER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-facts.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-facts-builder.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-facts-verifier.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-impl-source.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-interface-heritage.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-item-bindings.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-item-callables.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-item-types.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-marker-registry.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-source-parameters.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-source-type.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-source-type-dyn.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-source-type-resolution.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/inference/checked-facts.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/inference/inference-recovery-context.cc
 )

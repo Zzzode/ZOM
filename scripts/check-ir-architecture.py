@@ -63,7 +63,10 @@ SESSION_IMPL = SESSION_SOURCE.with_name("session-impl.h")
 FRONTEND_PIPELINE = SESSION_SOURCE.with_name("frontend-pipeline.cc")
 BACKEND_PIPELINE = SESSION_SOURCE.with_name("backend-pipeline.cc")
 CLI_SOURCE = Path("utils/zomc/zomc.cc")
-ZOMC_CMAKE = Path("utils/zomc/CMakeLists.txt")
+CLI_DIR = CLI_SOURCE.parent
+CLI_NATIVE_SOURCE = CLI_DIR / "zomc-native.cc"
+CLI_HEADER = CLI_DIR / "zomc-internal.h"
+ZOMC_CMAKE = CLI_DIR / "CMakeLists.txt"
 RUNTIME_CMAKE = Path("runtime/CMakeLists.txt")
 RUNTIME_ARCHIVE_INSTALL = 'install(FILES "$<TARGET_FILE:runtime>" DESTINATION "${runtime_install_dir}")'
 RUNTIME_ENTRY = Path("runtime/entry-linux.S")
@@ -172,6 +175,12 @@ FORBIDDEN_BUILT_MIR_DUPLICATE_BORROW_MARKERS = (
 def relative(path: Path) -> Path:
     return path.relative_to(ROOT)
 
+def cli_sources(files: dict[Path, str]) -> dict[Path, str]:
+    return {
+        path: files[path]
+        for path in sorted(files)
+        if path.parent == CLI_DIR and path.suffix in {".cc", ".h"}
+    }
 
 def load_files() -> dict[Path, str]:
     files: dict[Path, str] = {}
@@ -180,6 +189,9 @@ def load_files() -> dict[Path, str]:
             files[relative(path)] = path.read_text(encoding="utf-8")
     for path in DOCS_ROOT.rglob("*.md"):
         files[relative(path)] = path.read_text(encoding="utf-8")
+    for path in (ROOT / CLI_DIR).iterdir():
+        if path.is_file() and path.suffix in {".cc", ".h"}:
+            files[relative(path)] = path.read_text(encoding="utf-8")
     files[Path("AGENTS.md")] = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     for path in (
         COMPILER_CMAKE,
@@ -188,7 +200,6 @@ def load_files() -> dict[Path, str]:
         TARGET_CMAKE,
         MIR_CMAKE,
         MONO_CMAKE,
-        CLI_SOURCE,
         ZOMC_CMAKE,
         RUNTIME_CMAKE,
         RUNTIME_ENTRY,
@@ -294,16 +305,16 @@ def check_executable_publication_contract(files: dict[Path, str], errors: list[s
     for source_name in ("link-plan-codec.cc", "executable-inspector.cc", "executable-publication.cc"):
         if source_name not in files.get(ARTIFACT_CMAKE, ""):
             errors.append(f"{ARTIFACT_CMAKE}: missing D5 source {source_name}")
-    cli = files.get(CLI_SOURCE, "")
+    cli = "\n".join(cli_sources(files).values())
     for marker in (
         "CompilationAction::Run",
-        "runNativeExecutable()",
+        "CompilerMain::runNativeExecutable()",
         "ir::linkAndPublish(",
         "ir::runCompatibility(",
         "zc::SubprocessCommand command(",
     ):
         if marker not in cli:
-            errors.append(f"{CLI_SOURCE}: missing native-run cutover marker {marker}")
+            errors.append(f"{CLI_DIR}: missing native-run cutover marker {marker}")
     cli_cmake = files.get(ZOMC_CMAKE, "")
     for marker in ("ZOM_RUNTIME_ASSET_DIRECTORY", "zom-runtime-assets"):
         if marker not in cli_cmake:
@@ -492,13 +503,14 @@ def check_wiring(files: dict[Path, str], errors: list[str]) -> None:
 
 
 def check_cli_surface(files: dict[Path, str], errors: list[str]) -> None:
-    cli = files.get(CLI_SOURCE, "")
-    options = files.get(COMPILER_OPTIONS, "")
-    for marker in RETIRED_PROTOTYPE_MARKERS:
-        if marker in cli or marker in options:
-            errors.append(f"{CLI_SOURCE}: retired IR prototype marker is forbidden: {marker}")
-    if re.search(r'\btype\s*==\s*"ir"', cli) or "ast, dispatch, ir, binary" in cli:
-        errors.append(f"{CLI_SOURCE}: non-producing --emit=ir surface is forbidden")
+    sources = cli_sources(files)
+    for path, text in (*sources.items(), (COMPILER_OPTIONS, files.get(COMPILER_OPTIONS, ""))):
+        for marker in RETIRED_PROTOTYPE_MARKERS:
+            if marker in text:
+                errors.append(f"{path}: retired IR prototype marker is forbidden: {marker}")
+    for path, text in sources.items():
+        if re.search(r'\btype\s*==\s*"ir"', text) or "ast, dispatch, ir, binary" in text:
+            errors.append(f"{path}: non-producing --emit=ir surface is forbidden")
 
 
 def analyze(files: dict[Path, str]) -> list[str]:
@@ -691,6 +703,20 @@ def run_self_test() -> int:
     )
     failures += expect_rejection(
         baseline,
+        "IR CLI restored in a split header",
+        lambda files: append_source(files, CLI_HEADER, '\nif (type == "ir") emitIR();\n'),
+        f"{CLI_HEADER}: non-producing --emit=ir surface is forbidden",
+    )
+    failures += expect_rejection(
+        baseline,
+        "link publication internals included by a split CLI source",
+        lambda files: append_source(
+            files, CLI_NATIVE_SOURCE, f'\n#include "{LINK_PUBLICATION_INTERNAL_INCLUDE}"\n'
+        ),
+        f"{CLI_NATIVE_SOURCE}: including {LINK_PUBLICATION_INTERNAL_INCLUDE} is forbidden",
+    )
+    failures += expect_rejection(
+        baseline,
         "irgen include restored",
         lambda files: append_source(
             files,
@@ -794,7 +820,7 @@ def run_self_test() -> int:
     failures += expect_rejection(
         baseline,
         "native run cutover removed",
-        lambda files: remove_once(files, CLI_SOURCE, "ir::linkAndPublish("),
+        lambda files: remove_once(files, CLI_NATIVE_SOURCE, "ir::linkAndPublish("),
         "missing native-run cutover marker",
     )
     failures += expect_rejection(
