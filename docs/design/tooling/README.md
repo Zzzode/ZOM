@@ -48,7 +48,7 @@ Best practice (Cargo/Go/SwiftPM) is a single front-end command, so separate
 package-manager and build-tool binaries are not part of the design. "Crate"
 remains only as the ecosystem noun for a ZOM package.
 
-The compiler driver at `compiler/driver/package/` already
+The package module at `compiler/package/`
 implements manifest parsing, deterministic resolution, the canonical lockfile,
 digest-verified source snapshots, a sandboxed build-script runtime, and the
 canonical package-compilation request. The package and build engines are

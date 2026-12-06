@@ -98,11 +98,17 @@ ZOM is a modern systems programming language.
 | `compiler/type/` | Canonical immutable semantic type data and the session-owned semantic type store |
 | `compiler/diagnostics/` | Compile-time diagnostic catalog, canonical facts, collection, materialization, policy, rendering, and consumers |
 | `compiler/basic/incident/` | Dependency-minimal compiler incident descriptors and bounded aggregation |
-| `compiler/driver/` | Cross-module `CompilerSession`, module discovery, interface publication, and package orchestration |
+| `compiler/syntax/` | Shared syntax kinds and lexical utilities |
+| `compiler/target/` | Target registry and verified target selection |
+| `compiler/package/` | Package inputs, resolution, and crate graph construction |
+| `compiler/workspace/` | Module discovery and incremental graph and binding materialization |
+| `compiler/interface/` | Verified module interfaces, imported signature views, and borrow evidence |
+| `compiler/artifact/` | Host toolchains, linking, executable inspection, and artifact publication |
+| `compiler/driver/` | Cross-module `CompilerSession` and pipeline orchestration |
 | `compiler/identity/` | Branded canonical package, crate, module, definition, source, and revision identities |
 | `compiler/hir/` | Checked-module assembly and semantic HIR |
 | `compiler/mir/` | Evidence-bound Built MIR |
-| `compiler/ir/` | Shared IR identity, failure algebra, diagnostics, and target registry |
+| `compiler/ir/` | Shared IR identity, failure algebra, source tables, and layouts |
 | `runtime/` | Pure C ABI static archive, process entry, panic, trivial drop, and native task primitives |
 | `tests/` | ztest unit tests and LLVM lit conformance runners |
 | `docs/spec/` | Normative language specification and grammar artifacts |

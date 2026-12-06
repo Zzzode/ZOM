@@ -20,9 +20,9 @@
 
 #include "compiler/cst/parse-eligibility.h"
 
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/cst/lexeme-codec.h"
 #include "compiler/cst/recovery-codec.h"
-#include "compiler/identity/crypto/sha256.h"
 #include "zc/core/vector.h"
 #include "zc/ztest/test.h"
 

@@ -33,7 +33,7 @@ QUERY_CAPABILITY_TEST = (
 )
 PROVENANCE_QUERY_IMPLEMENTATION = (
     ROOT
-    / "compiler/driver/query/module-graph/module-dependency-provenance-query.cc"
+    / "compiler/workspace/query/module-graph/module-dependency-provenance-query.cc"
 )
 STABLE_BINDING_SCHEMA = (
     ROOT / "compiler/binder/stable-binding-schema.def"

@@ -41,7 +41,7 @@ coordination happens via well-defined types.
 2. Multi-character operators are dispatched from the first character's branch.
    Symmetric rule: for each two-character operator, the handler lives inside the
      `case <first-char>` branch and consumes **exactly** the right number of bytes.
-3. All keywords live in `ast/kinds.h` between `FirstKeyword` and `LastKeyword`.
+3. All keywords live in `syntax/kinds.h` between `FirstKeyword` and `LastKeyword`.
    Never hard-code string comparisons in `lexer.cc` — use the centralized lookup.
 4. Lexer never produces a partial token or falls back to `Identifier` for a
    malformed but recognizable operator. Report a typed draft to the shared
@@ -50,7 +50,7 @@ coordination happens via well-defined types.
 ### Audit Checklist (Spec ↔ Lexer)
 
 - [ ] Every `ERROR_*` / `KEYWORD_*` / `OP_*` in `ZomLexer.g4` has a matching
-      case in `lexer.cc` and a matching entry in `ast/kinds.h` and `token.cc`.
+      case in `lexer.cc` and a matching entry in `syntax/kinds.h` and `token.cc`.
 - [ ] Every reserved keyword listed in `02-lexical-structure.md` § Keywords is
       accepted by a current grammar path. A keyword with no grammar rule must be
       **deleted** from the reservation list per Rule #4 of design principles.

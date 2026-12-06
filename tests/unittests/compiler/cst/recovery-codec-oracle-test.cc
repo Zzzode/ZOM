@@ -22,9 +22,9 @@
 // and verifies the recovery sequence as pure data over a verified lexeme stream;
 // it runs no live parser and binds no diagnostics.
 
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/cst/lexeme-codec.h"
 #include "compiler/cst/recovery-codec.h"
-#include "compiler/identity/crypto/sha256.h"
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"
 

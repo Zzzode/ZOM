@@ -16,6 +16,7 @@
 
 #include <cstdint>
 
+#include "compiler/checker/admission/surface-admission.h"
 #include "compiler/checker/body/body-checker.h"
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/hir/hir-module.h"
@@ -25,7 +26,6 @@
 #include "compiler/ir/diagnostics/ir-failure.h"
 #include "compiler/ir/ir-identity.h"
 #include "compiler/mir/built-mir.h"
-#include "compiler/ownership/admission/surface-admission.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/memory.h"

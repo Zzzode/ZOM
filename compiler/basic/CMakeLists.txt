@@ -7,3 +7,6 @@ set(BASIC_SRC
 
 add_library(basic STATIC ${BASIC_SRC})
 target_link_libraries(basic PUBLIC zc)
+
+add_library(compiler_sha256 STATIC crypto/sha256.cc)
+target_link_libraries(compiler_sha256 PUBLIC zc)

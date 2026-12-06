@@ -90,8 +90,8 @@ surface; `↗` means it escalates to another subagent after doing its part.
 | Diagnostics architecture or compiler incident | ✅ staged RFC 0047 routing | ✅ governance | ↗ source facts | ↗ typed projectors | ✅ query incident transport | ✅ catalog and consumers | | ↗ IR projector | ↗ design drift | ↗ ownership projector | ✅ native verification | ↗ IDE/LSP projection |
 
 Path ownership and contract review are distinct where the table names a
-mandatory reviewer. `module-system` owns files under `compiler/driver`,
-including `borrow-evidence.{h,cc}`; `runtime-memory` reviews their ownership and
+mandatory reviewer. `module-system` owns `compiler/interface/borrow-evidence.{h,cc}`;
+`runtime-memory` reviews its ownership and
 lifetime contracts without taking file ownership.
 `runtime-memory` is the primary owner of
 `compiler/ownership/**`. Specialized semantic and

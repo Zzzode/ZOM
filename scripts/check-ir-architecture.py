@@ -10,36 +10,40 @@ ROOT = Path(__file__).resolve().parents[1]
 COMPILER_ROOT = ROOT / "compiler"
 DOCS_ROOT = ROOT / "docs"
 IR_ROOT = Path("compiler/ir")
+ARTIFACT_ROOT = Path("compiler/artifact")
+TARGET_ROOT = Path("compiler/target")
 IRGEN_ROOT = Path("compiler/irgen")
 MIR_ROOT = Path("compiler/mir")
-TARGET_HEADER = IR_ROOT / "target/target-registry.h"
-TARGET_SOURCE = IR_ROOT / "target/target-registry.cc"
+TARGET_HEADER = TARGET_ROOT / "target-registry.h"
+TARGET_SOURCE = TARGET_ROOT / "target-registry.cc"
 FAILURE_HEADER = IR_ROOT / "diagnostics/ir-failure.h"
 FAILURE_SOURCE = IR_ROOT / "diagnostics/ir-failure.cc"
 IDENTITY_HEADER = IR_ROOT / "ir-identity.h"
 IDENTITY_SOURCE = IR_ROOT / "ir-identity.cc"
 IR_CMAKE = IR_ROOT / "CMakeLists.txt"
-LINK_PLAN_HEADER = IR_ROOT / "link/link-plan-codec.h"
-LINK_PLAN_SOURCE = IR_ROOT / "link/link-plan-codec.cc"
-EXECUTABLE_INSPECTOR_HEADER = IR_ROOT / "publication/executable-inspector.h"
-EXECUTABLE_INSPECTOR_SOURCE = IR_ROOT / "publication/executable-inspector.cc"
-EXECUTABLE_PUBLICATION_HEADER = IR_ROOT / "publication/executable-publication.h"
-EXECUTABLE_PUBLICATION_SOURCE = IR_ROOT / "publication/executable-publication.cc"
+ARTIFACT_CMAKE = ARTIFACT_ROOT / "CMakeLists.txt"
+TARGET_CMAKE = TARGET_ROOT / "CMakeLists.txt"
+LINK_PLAN_HEADER = ARTIFACT_ROOT / "link/link-plan-codec.h"
+LINK_PLAN_SOURCE = ARTIFACT_ROOT / "link/link-plan-codec.cc"
+EXECUTABLE_INSPECTOR_HEADER = ARTIFACT_ROOT / "publication/executable-inspector.h"
+EXECUTABLE_INSPECTOR_SOURCE = ARTIFACT_ROOT / "publication/executable-inspector.cc"
+EXECUTABLE_PUBLICATION_HEADER = ARTIFACT_ROOT / "publication/executable-publication.h"
+EXECUTABLE_PUBLICATION_SOURCE = ARTIFACT_ROOT / "publication/executable-publication.cc"
 # RFC 0043 D3b: the snapshot capability, its token seam, and its test peer are a
 # test-only internal surface. Only the implementation file may include it from
 # the compiler tree; every other production translation unit is forbidden (the
 # invoke-linker-test lives under tests/, outside this scan, so it is exempt).
-INVOKE_LINKER_INTERNAL_HEADER = IR_ROOT / "link/invoke-linker-internal.h"
-INVOKE_LINKER_INTERNAL_INCLUDE = 'compiler/ir/link/invoke-linker-internal.h'
-INVOKE_LINKER_INTERNAL_ALLOWED = (IR_ROOT / "link/invoke-linker.cc",)
-EXECUTABLE_PUBLICATION_INTERNAL_HEADER = IR_ROOT / "publication/executable-publication-internal.h"
-EXECUTABLE_PUBLICATION_INTERNAL_INCLUDE = 'compiler/ir/publication/executable-publication-internal.h'
-EXECUTABLE_PUBLICATION_INTERNAL_ALLOWED = (IR_ROOT / "publication/executable-publication.cc",)
-LINK_PUBLICATION_INTERNAL_HEADER = IR_ROOT / "link/link-publication-internal.h"
-LINK_PUBLICATION_INTERNAL_INCLUDE = 'compiler/ir/link/link-publication-internal.h'
+INVOKE_LINKER_INTERNAL_HEADER = ARTIFACT_ROOT / "link/invoke-linker-internal.h"
+INVOKE_LINKER_INTERNAL_INCLUDE = 'compiler/artifact/link/invoke-linker-internal.h'
+INVOKE_LINKER_INTERNAL_ALLOWED = (ARTIFACT_ROOT / "link/invoke-linker.cc",)
+EXECUTABLE_PUBLICATION_INTERNAL_HEADER = ARTIFACT_ROOT / "publication/executable-publication-internal.h"
+EXECUTABLE_PUBLICATION_INTERNAL_INCLUDE = 'compiler/artifact/publication/executable-publication-internal.h'
+EXECUTABLE_PUBLICATION_INTERNAL_ALLOWED = (ARTIFACT_ROOT / "publication/executable-publication.cc",)
+LINK_PUBLICATION_INTERNAL_HEADER = ARTIFACT_ROOT / "link/link-publication-internal.h"
+LINK_PUBLICATION_INTERNAL_INCLUDE = 'compiler/artifact/link/link-publication-internal.h'
 LINK_PUBLICATION_INTERNAL_ALLOWED = (
-    IR_ROOT / "publication/executable-publication.cc",
-    IR_ROOT / "link/invoke-linker.cc",
+    ARTIFACT_ROOT / "publication/executable-publication.cc",
+    ARTIFACT_ROOT / "link/invoke-linker.cc",
 )
 HIR_HEADER = Path("compiler/hir/hir-module.h")
 HIR_NODE_TABLE = HIR_HEADER.with_name("hir-node-table.h")
@@ -152,7 +156,7 @@ REQUIRED_SESSION_MIR_MARKERS = {
 
 FORBIDDEN_BUILT_MIR_DEPENDENCIES = (
     "compiler/irgen/",
-    "compiler/ir/target/target-registry.h",
+    "compiler/target/target-registry.h",
     "TargetDataLayout",
     "CanonicalTargetSpec",
     "VerifiedTargetSelection",
@@ -180,6 +184,8 @@ def load_files() -> dict[Path, str]:
     for path in (
         COMPILER_CMAKE,
         IR_CMAKE,
+        ARTIFACT_CMAKE,
+        TARGET_CMAKE,
         MIR_CMAKE,
         MONO_CMAKE,
         CLI_SOURCE,
@@ -208,12 +214,12 @@ def check_invoke_linker_internal_boundary(files: dict[Path, str], errors: list[s
             errors.append(
                 f"{path}: including {INVOKE_LINKER_INTERNAL_INCLUDE} is forbidden; the D3b "
                 "snapshot capability is a test-only internal surface (only "
-                "compiler/ir/link/invoke-linker.cc may include it)"
+                "compiler/artifact/link/invoke-linker.cc may include it)"
             )
 
 
 def check_publication_internal_boundaries(files: dict[Path, str], errors: list[str]) -> None:
-    """D1 and its candidate attorney stay confined to their owning IR sources."""
+    """D1 and its candidate attorney stay confined to their owning artifact sources."""
     boundaries = (
         (
             EXECUTABLE_PUBLICATION_INTERNAL_HEADER,
@@ -286,8 +292,8 @@ def check_executable_publication_contract(files: dict[Path, str], errors: list[s
         if marker not in publication_source:
             errors.append(f"{EXECUTABLE_PUBLICATION_SOURCE}: missing D5 consuming chain {marker}")
     for source_name in ("link-plan-codec.cc", "executable-inspector.cc", "executable-publication.cc"):
-        if source_name not in files.get(IR_CMAKE, ""):
-            errors.append(f"{IR_CMAKE}: missing D5 source {source_name}")
+        if source_name not in files.get(ARTIFACT_CMAKE, ""):
+            errors.append(f"{ARTIFACT_CMAKE}: missing D5 source {source_name}")
     cli = files.get(CLI_SOURCE, "")
     for marker in (
         "CompilationAction::Run",
@@ -355,11 +361,11 @@ def check_target_registry(files: dict[Path, str], errors: list[str]) -> None:
     for marker in REQUIRED_TARGET_MARKERS:
         if marker not in header:
             errors.append(f"{TARGET_HEADER}: missing canonical target marker {marker}")
-    if '#include "compiler/ir/target/target-registry.h"' not in source:
+    if '#include "compiler/target/target-registry.h"' not in source:
         errors.append(f"{TARGET_SOURCE}: target registry must include its canonical owner header")
     for marker in FORBIDDEN_TARGET_DEPENDENCIES:
         if marker in header or marker in source:
-            errors.append(f"{IR_ROOT}: target registry depends on forbidden semantic marker {marker}")
+            errors.append(f"{TARGET_ROOT}: target registry depends on forbidden semantic marker {marker}")
 
 
 def check_ir_storage(files: dict[Path, str], errors: list[str]) -> None:
@@ -465,10 +471,10 @@ def check_failure_contract(files: dict[Path, str], errors: list[str]) -> None:
         if source_name not in cmake:
             errors.append(f"{IR_CMAKE}: missing canonical IR source {source_name}")
     if not re.search(
-        r"\badd_library\s*\(\s*target_registry\s+STATIC\s+[^)]*\btarget/target-registry\.cc\b",
-        cmake,
+        r"\badd_library\s*\(\s*target_registry\s+STATIC\s+[^)]*\btarget-registry\.cc\b",
+        files.get(TARGET_CMAKE, ""),
     ):
-        errors.append(f"{IR_CMAKE}: target_registry must compile target/target-registry.cc")
+        errors.append(f"{TARGET_CMAKE}: target_registry must compile target-registry.cc")
 
 
 def check_wiring(files: dict[Path, str], errors: list[str]) -> None:
@@ -629,7 +635,7 @@ def run_self_test() -> int:
         baseline,
         "Built MIR target dependency injected",
         lambda files: append_source(
-            files, MIR_SOURCE, '\n#include "compiler/ir/target/target-registry.h"\n'
+            files, MIR_SOURCE, '\n#include "compiler/target/target-registry.h"\n'
         ),
         "Built MIR depends on forbidden target/prototype marker",
     )
@@ -662,8 +668,8 @@ def run_self_test() -> int:
     failures += expect_rejection(
         baseline,
         "target registry build owner removed",
-        lambda files: remove_once(files, IR_CMAKE, "target/target-registry.cc"),
-        "target_registry must compile target/target-registry.cc",
+        lambda files: remove_once(files, TARGET_CMAKE, "target-registry.cc"),
+        "target_registry must compile target-registry.cc",
     )
     failures += expect_rejection(
         baseline,
@@ -735,31 +741,31 @@ def run_self_test() -> int:
     )
     failures += expect_rejection(
         baseline,
-        "invoke-linker internal header leaked into another IR translation unit",
+        "invoke-linker internal header leaked into another artifact translation unit",
         lambda files: files.__setitem__(
-            IR_ROOT / "target/target-registry.cc",
+            ARTIFACT_ROOT / "target/toolchain-discovery.cc",
             f'#include "{INVOKE_LINKER_INTERNAL_INCLUDE}"\n'
-            + files[IR_ROOT / "target/target-registry.cc"],
+            + files[ARTIFACT_ROOT / "target/toolchain-discovery.cc"],
         ),
         "is a test-only internal surface",
     )
     failures += expect_rejection(
         baseline,
-        "D1 publication entry point leaked into another IR translation unit",
+        "D1 publication entry point leaked into another artifact translation unit",
         lambda files: files.__setitem__(
-            IR_ROOT / "target/target-registry.cc",
+            ARTIFACT_ROOT / "target/toolchain-discovery.cc",
             f'#include "{EXECUTABLE_PUBLICATION_INTERNAL_INCLUDE}"\n'
-            + files[IR_ROOT / "target/target-registry.cc"],
+            + files[ARTIFACT_ROOT / "target/toolchain-discovery.cc"],
         ),
         "D1 publication entry point is an internal surface",
     )
     failures += expect_rejection(
         baseline,
-        "D1 link-publication attorney leaked into another IR translation unit",
+        "D1 link-publication attorney leaked into another artifact translation unit",
         lambda files: files.__setitem__(
-            IR_ROOT / "target/target-registry.cc",
+            ARTIFACT_ROOT / "target/toolchain-discovery.cc",
             f'#include "{LINK_PUBLICATION_INTERNAL_INCLUDE}"\n'
-            + files[IR_ROOT / "target/target-registry.cc"],
+            + files[ARTIFACT_ROOT / "target/toolchain-discovery.cc"],
         ),
         "D1 link-publication attorney is an internal surface",
     )

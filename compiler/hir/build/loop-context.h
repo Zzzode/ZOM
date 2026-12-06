@@ -9,7 +9,7 @@
 
 #include "compiler/ast/node-id.h"
 #include "compiler/ast/tree.h"
-#include "compiler/hir/hir-node-id.h"
+#include "compiler/ir/hir-node-id.h"
 #include "zc/core/common.h"
 #include "zc/core/vector.h"
 

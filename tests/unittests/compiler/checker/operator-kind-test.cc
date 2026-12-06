@@ -14,9 +14,9 @@
 
 #include "compiler/checker/operator-kind.h"
 
+#include "compiler/basic/crypto/sha256.h"
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"
-#include "compiler/identity/crypto/sha256.h"
 
 namespace zomlang::compiler::checker {
 namespace {

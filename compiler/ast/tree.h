@@ -17,9 +17,9 @@
 #include <cstdint>
 
 #include "compiler/ast/generated/node-layout.h"
-#include "compiler/ast/kinds.h"
 #include "compiler/ast/node-id.h"
 #include "compiler/source/location.h"
+#include "compiler/syntax/kinds.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/memory.h"

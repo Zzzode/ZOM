@@ -7,7 +7,7 @@
 
 #include "compiler/basic/incident/compiler-incident.h"
 #include "compiler/ir/diagnostics/ir-failure.h"
-#include "compiler/ir/target/target-registry.h"
+#include "compiler/target/target-registry.h"
 #include "zc/core/common.h"
 
 namespace zomlang::compiler::ir {

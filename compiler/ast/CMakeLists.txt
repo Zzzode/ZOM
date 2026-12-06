@@ -7,5 +7,4 @@ set(AST_SRC
 )
 
 add_library(ast STATIC ${AST_SRC})
-add_library(syntax_kinds INTERFACE)
 target_link_libraries(ast PUBLIC identity source syntax_kinds)

@@ -250,10 +250,10 @@ No current-graph search participates in the erase.
 RFC 0030 `R30-12D` owns exactly these authority files:
 
 ```text
-compiler/driver/query/binding/active-definition-authority-query.h
-compiler/driver/query/binding/active-definition-authority-query.cc
-compiler/driver/query/binding/active-definition-authority-session.h
-compiler/driver/query/binding/active-definition-authority-session.cc
+compiler/workspace/query/binding/active-definition-authority-query.h
+compiler/workspace/query/binding/active-definition-authority-query.cc
+compiler/workspace/query/binding/active-definition-authority-session.h
+compiler/workspace/query/binding/active-definition-authority-session.cc
 tests/unittests/compiler/driver/active-definition-authority-query-test.cc
 tests/unittests/compiler/driver/active-definition-authority-session-test.cc
 ```
@@ -261,7 +261,7 @@ tests/unittests/compiler/driver/active-definition-authority-session-test.cc
 The RFC 0030 exact `R29-12AB` landing set adds:
 
 ```text
-compiler/driver/query/binding/active-definition-authority-session.h
+compiler/workspace/query/binding/active-definition-authority-session.h
 ```
 
 The newline-sorted landing allowlist must contain the same path. No other

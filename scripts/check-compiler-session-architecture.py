@@ -20,117 +20,123 @@ SESSION_IMPLEMENTATION = (
     SESSION_SOURCE, SESSION_IMPL, WORKSPACE_SOURCE, FRONTEND_SOURCE, BACKEND_SOURCE
 )
 DRIVER_ROOT = Path("compiler/driver")
+INTERFACE_ROOT = Path("compiler/interface")
+WORKSPACE_ROOT = Path("compiler/workspace")
 CORE_ROOT = DRIVER_ROOT / "core"
-CRATE_GRAPH_HEADER = Path("compiler/driver/graph/crate-graph.h")
-CRATE_GRAPH_SOURCE = Path("compiler/driver/graph/crate-graph.cc")
-MODULE_DISCOVERY_HEADER = Path("compiler/driver/graph/module-discovery.h")
-MODULE_DISCOVERY_SOURCE = Path("compiler/driver/graph/module-discovery.cc")
-COHERENCE_BUILDER_HEADER = Path("compiler/driver/interface/coherence-builder.h")
-COHERENCE_BUILDER_SOURCE = Path("compiler/driver/interface/coherence-builder.cc")
+CRATE_GRAPH_HEADER = Path("compiler/package/crate-graph.h")
+CRATE_GRAPH_SOURCE = Path("compiler/package/crate-graph.cc")
+MODULE_DISCOVERY_HEADER = Path("compiler/workspace/graph/module-discovery.h")
+MODULE_DISCOVERY_SOURCE = Path("compiler/workspace/graph/module-discovery.cc")
+COHERENCE_BUILDER_HEADER = Path("compiler/interface/coherence-builder.h")
+COHERENCE_BUILDER_SOURCE = Path("compiler/interface/coherence-builder.cc")
 IMPORTED_VIEW_PROJECTOR_HEADER = Path(
-    "compiler/driver/interface/imported-signature-view-projector.h"
+    "compiler/interface/imported-signature-view-projector.h"
 )
 IMPORTED_VIEW_PROJECTOR_SOURCE = Path(
-    "compiler/driver/interface/imported-signature-view-projector.cc"
+    "compiler/interface/imported-signature-view-projector.cc"
 )
-MODULE_INTERFACE_HEADER = Path("compiler/driver/interface/module-interface.h")
-MODULE_INTERFACE_SOURCE = Path("compiler/driver/interface/module-interface.cc")
+MODULE_INTERFACE_HEADER = Path("compiler/interface/module-interface.h")
+MODULE_INTERFACE_SOURCE = Path("compiler/interface/module-interface.cc")
 MODULE_INTERFACE_DIAGNOSTIC_PROJECTOR_HEADER = Path(
-    "compiler/driver/diagnostics/module-interface-diagnostic-projector.h"
+    "compiler/interface/module-interface-diagnostic-projector.h"
 )
 MODULE_INTERFACE_DIAGNOSTIC_PROJECTOR_SOURCE = Path(
-    "compiler/driver/diagnostics/module-interface-diagnostic-projector.cc"
+    "compiler/interface/module-interface-diagnostic-projector.cc"
 )
-BORROW_EVIDENCE_HEADER = Path("compiler/driver/interface/borrow-evidence.h")
-BORROW_EVIDENCE_SOURCE = Path("compiler/driver/interface/borrow-evidence.cc")
-INTERFACE_SOURCE_HEADER = Path("compiler/driver/interface/interface-source.h")
+BORROW_EVIDENCE_HEADER = Path("compiler/interface/borrow-evidence.h")
+BORROW_EVIDENCE_SOURCE = Path("compiler/interface/borrow-evidence.cc")
+INTERFACE_SOURCE_HEADER = Path("compiler/interface/interface-source.h")
 ACTIVE_DEFINITION_AUTHORITY_QUERY_HEADER = Path(
-    "compiler/driver/query/binding/active-definition-authority-query.h"
+    "compiler/workspace/query/binding/active-definition-authority-query.h"
 )
 ACTIVE_DEFINITION_AUTHORITY_QUERY_SOURCE = Path(
-    "compiler/driver/query/binding/active-definition-authority-query.cc"
+    "compiler/workspace/query/binding/active-definition-authority-query.cc"
 )
 ACTIVE_DEFINITION_AUTHORITY_SESSION_HEADER = Path(
-    "compiler/driver/query/binding/active-definition-authority-session.h"
+    "compiler/workspace/query/binding/active-definition-authority-session.h"
 )
 ACTIVE_DEFINITION_AUTHORITY_SESSION_SOURCE = Path(
-    "compiler/driver/query/binding/active-definition-authority-session.cc"
+    "compiler/workspace/query/binding/active-definition-authority-session.cc"
 )
 ACTIVE_IDENTITY_MEMBERSHIP_QUERY_HEADER = Path(
-    "compiler/driver/query/binding/active-identity-membership-query.h"
+    "compiler/workspace/query/binding/active-identity-membership-query.h"
 )
 ACTIVE_IDENTITY_MEMBERSHIP_QUERY_SOURCE = Path(
-    "compiler/driver/query/binding/active-identity-membership-query.cc"
+    "compiler/workspace/query/binding/active-identity-membership-query.cc"
 )
 CONTEXTUAL_BINDING_KEY_HEADER = Path(
-    "compiler/driver/query/binding/contextual-binding-key.h"
+    "compiler/workspace/query/binding/contextual-binding-key.h"
 )
 CONTEXTUAL_BINDING_KEY_SOURCE = Path(
-    "compiler/driver/query/binding/contextual-binding-key.cc"
+    "compiler/workspace/query/binding/contextual-binding-key.cc"
 )
 INCREMENTAL_BINDING_QUERY_ADAPTER_HEADER = Path(
-    "compiler/driver/query/binding/incremental-binding-query-adapter.h"
+    "compiler/workspace/query/binding/incremental-binding-query-adapter.h"
 )
 INCREMENTAL_BINDING_QUERY_ADAPTER_SOURCE = Path(
-    "compiler/driver/query/binding/incremental-binding-query-adapter.cc"
+    "compiler/workspace/query/binding/incremental-binding-query-adapter.cc"
 )
 INCREMENTAL_PACKAGE_GRAPH_INPUT_HEADER = Path(
-    "compiler/driver/query/binding/incremental-package-graph-query-input.h"
+    "compiler/workspace/query/binding/incremental-package-graph-query-input.h"
 )
 INCREMENTAL_PACKAGE_GRAPH_INPUT_SOURCE = Path(
-    "compiler/driver/query/binding/incremental-package-graph-query-input.cc"
+    "compiler/workspace/query/binding/incremental-package-graph-query-input.cc"
 )
 INCREMENTAL_MODULE_RESOLUTION_QUERY_HEADER = Path(
-    "compiler/driver/query/module-graph/incremental-module-resolution-query.h"
+    "compiler/workspace/query/module-graph/incremental-module-resolution-query.h"
 )
 INCREMENTAL_MODULE_RESOLUTION_QUERY_SOURCE = Path(
-    "compiler/driver/query/module-graph/incremental-module-resolution-query.cc"
+    "compiler/workspace/query/module-graph/incremental-module-resolution-query.cc"
 )
 NAMED_IDENTITY_INVENTORY_QUERY_HEADER = Path(
-    "compiler/driver/query/binding/named-identity-inventory-query.h"
+    "compiler/workspace/query/binding/named-identity-inventory-query.h"
 )
 NAMED_IDENTITY_INVENTORY_QUERY_SOURCE = Path(
-    "compiler/driver/query/binding/named-identity-inventory-query.cc"
+    "compiler/workspace/query/binding/named-identity-inventory-query.cc"
 )
-NAMED_ITEM_QUERY_HEADER = Path("compiler/driver/query/binding/named-item-query.h")
-NAMED_ITEM_QUERY_SOURCE = Path("compiler/driver/query/binding/named-item-query.cc")
-OWNER_BODY_QUERY_HEADER = Path("compiler/driver/query/binding/owner-body-query.h")
-OWNER_BODY_QUERY_SOURCE = Path("compiler/driver/query/binding/owner-body-query.cc")
+NAMED_ITEM_QUERY_HEADER = Path("compiler/workspace/query/binding/named-item-query.h")
+NAMED_ITEM_QUERY_SOURCE = Path("compiler/workspace/query/binding/named-item-query.cc")
+OWNER_BODY_QUERY_HEADER = Path("compiler/workspace/query/binding/owner-body-query.h")
+OWNER_BODY_QUERY_SOURCE = Path("compiler/workspace/query/binding/owner-body-query.cc")
 CORE_FILES = frozenset(
     {
         Path("compiler/driver/core/diagnostic-projector.h"),
         Path("compiler/driver/core/diagnostic-projector.cc"),
-        Path("compiler/driver/core/marker-authority.h"),
-        Path("compiler/driver/core/marker-authority.cc"),
     }
 )
+MARKER_AUTHORITY_FILES = {
+    Path("compiler/checker/core/marker-authority.h"),
+    Path("compiler/checker/core/marker-authority.cc"),
+}
 MODULE_GRAPH_QUERY_INPUT_HEADER = Path(
-    "compiler/driver/query/module-graph/module-graph-query-input.h"
+    "compiler/workspace/query/module-graph/module-graph-query-input.h"
 )
 MODULE_GRAPH_QUERY_INPUT_SOURCE = Path(
-    "compiler/driver/query/module-graph/module-graph-query-input.cc"
+    "compiler/workspace/query/module-graph/module-graph-query-input.cc"
 )
 MODULE_DEPENDENCY_PROVENANCE_QUERY_HEADER = Path(
-    "compiler/driver/query/module-graph/module-dependency-provenance-query.h"
+    "compiler/workspace/query/module-graph/module-dependency-provenance-query.h"
 )
 MODULE_DEPENDENCY_PROVENANCE_QUERY_SOURCE = Path(
-    "compiler/driver/query/module-graph/module-dependency-provenance-query.cc"
+    "compiler/workspace/query/module-graph/module-dependency-provenance-query.cc"
 )
-MODULE_GRAPH_QUERY_HEADER = Path("compiler/driver/query/module-graph/module-graph-query.h")
-MODULE_GRAPH_QUERY_SOURCE = Path("compiler/driver/query/module-graph/module-graph-query.cc")
+MODULE_GRAPH_QUERY_HEADER = Path("compiler/workspace/query/module-graph/module-graph-query.h")
+MODULE_GRAPH_QUERY_SOURCE = Path("compiler/workspace/query/module-graph/module-graph-query.cc")
 MATERIALIZED_MODULE_GRAPH_QUERY_HEADER = Path(
-    "compiler/driver/query/module-graph/materialized-module-graph-query.h"
+    "compiler/workspace/query/module-graph/materialized-module-graph-query.h"
 )
 MATERIALIZED_MODULE_GRAPH_QUERY_SOURCE = Path(
-    "compiler/driver/query/module-graph/materialized-module-graph-query.cc"
+    "compiler/workspace/query/module-graph/materialized-module-graph-query.cc"
 )
 MODULE_SKELETON_QUERY_SOURCE = Path(
-    "compiler/driver/query/module-graph/module-skeleton-query.cc"
+    "compiler/workspace/query/module-graph/module-skeleton-query.cc"
 )
 QUERY_DATABASE_HEADER = Path("compiler/query/query-database.h")
 QUERY_DATABASE_SOURCE = Path("compiler/query/query-database.cc")
 DRIVER_CMAKE = Path("compiler/driver/CMakeLists.txt")
-PACKAGE_CMAKE = Path("compiler/driver/package/CMakeLists.txt")
+PACKAGE_CMAKE = Path("compiler/package/CMakeLists.txt")
+INTERFACE_CMAKE = INTERFACE_ROOT / "CMakeLists.txt"
+WORKSPACE_CMAKE = WORKSPACE_ROOT / "CMakeLists.txt"
 CLI_SOURCE = Path("utils/zomc/zomc.cc")
 THREAD_POOL_HEADER = Path("compiler/basic/thread-pool.h")
 THREAD_POOL_SOURCE = Path("compiler/basic/thread-pool.cc")
@@ -144,11 +150,25 @@ BINDING_INPUT_SOURCE = Path("compiler/binder/binding-input.cc")
 # (VerifiedPreparatoryCrateGraph::buildPlan) moved here from CompilerSession so the
 # CLI and the IDE workspace service share one verify-and-build entry point; the
 # required-presence check below keeps that ownership anchored to this file.
-VERIFIED_PACKAGE_INPUTS_SOURCE = Path("compiler/driver/package/verified-package-inputs.cc")
-PACKAGE_GRAPH_PROJECTION_SOURCE = DRIVER_ROOT / "package/package-graph-query-projection.cc"
+VERIFIED_PACKAGE_INPUTS_SOURCE = Path("compiler/package/verified-package-inputs.cc")
+PACKAGE_GRAPH_PROJECTION_SOURCE = DRIVER_ROOT / "session/package-graph-query-projection.cc"
 
-EXPECTED_DRIVER_FILES = {
+MATERIALIZATION_FILES = {
+    WORKSPACE_ROOT / "materialization" / f"{name}.{extension}"
+    for name in (
+        "materialized-module-skeleton-query",
+        "materialized-owner-body-query",
+        "verified-bound-module-query",
+    )
+    for extension in ("h", "cc")
+}
+
+EXPECTED_SESSION_FILES = {
     DRIVER_CMAKE,
+    INTERFACE_CMAKE,
+    WORKSPACE_CMAKE,
+    PACKAGE_GRAPH_PROJECTION_SOURCE,
+    *MATERIALIZATION_FILES,
     SESSION_HEADER,
     *SESSION_IMPLEMENTATION,
     CRATE_GRAPH_HEADER,
@@ -187,6 +207,7 @@ EXPECTED_DRIVER_FILES = {
     OWNER_BODY_QUERY_HEADER,
     OWNER_BODY_QUERY_SOURCE,
     *CORE_FILES,
+    *MARKER_AUTHORITY_FILES,
     MODULE_GRAPH_QUERY_INPUT_HEADER,
     MODULE_GRAPH_QUERY_INPUT_SOURCE,
     MODULE_DEPENDENCY_PROVENANCE_QUERY_HEADER,
@@ -198,20 +219,22 @@ EXPECTED_DRIVER_FILES = {
     MODULE_SKELETON_QUERY_SOURCE,
 }
 
-DRIVER_TARGET_SOURCES = {
-    "driver": {
+SESSION_TARGET_SOURCES = {
+    (DRIVER_CMAKE, "driver"): {
         *(path for path in SESSION_IMPLEMENTATION if path.suffix == ".cc"),
         PACKAGE_GRAPH_PROJECTION_SOURCE,
         CORE_ROOT / "diagnostic-projector.cc",
     },
-    "driver_interface": {
-        path for path in EXPECTED_DRIVER_FILES
-        if path.suffix == ".cc"
-        and path.relative_to(DRIVER_ROOT).parts[0] in {"diagnostics", "interface"}
+    (INTERFACE_CMAKE, "driver_interface"): {
+        path for path in EXPECTED_SESSION_FILES
+        if path.suffix == ".cc" and INTERFACE_ROOT in path.parents
     },
-    "driver_module_graph": {MODULE_DISCOVERY_SOURCE} | {
-        path for path in EXPECTED_DRIVER_FILES
-        if path.suffix == ".cc" and (DRIVER_ROOT / "query") in path.parents
+    (WORKSPACE_CMAKE, "driver_module_graph"): {MODULE_DISCOVERY_SOURCE} | {
+        path for path in EXPECTED_SESSION_FILES
+        if path.suffix == ".cc" and (WORKSPACE_ROOT / "query") in path.parents
+    },
+    (WORKSPACE_CMAKE, "binder_materialization"): {
+        path for path in MATERIALIZATION_FILES if path.suffix == ".cc"
     },
 }
 
@@ -377,7 +400,7 @@ def production_sources() -> dict[Path, str]:
             for path in base.rglob(suffix):
                 relative_path = relative(path)
                 result[relative_path] = path.read_text(encoding="utf-8")
-    for path in (DRIVER_CMAKE, PACKAGE_CMAKE):
+    for path in (DRIVER_CMAKE, PACKAGE_CMAKE, INTERFACE_CMAKE, WORKSPACE_CMAKE):
         result[path] = (ROOT / path).read_text(encoding="utf-8")
     return result
 
@@ -464,13 +487,15 @@ def check_driver_surface(
     files: dict[Path, str], stripped_sources: dict[Path, str], errors: list[str],
     scan_paths: set[Path] | None
 ) -> None:
-    driver_files = {
-        path
-        for path in files
-        if DRIVER_ROOT in path.parents and "package" not in path.relative_to(DRIVER_ROOT).parts
+    session_roots = {DRIVER_ROOT, INTERFACE_ROOT, WORKSPACE_ROOT}
+    session_files = {
+        path for path in files
+        if session_roots.intersection(path.parents)
+        or path in {CRATE_GRAPH_HEADER, CRATE_GRAPH_SOURCE}
+        or path in MARKER_AUTHORITY_FILES
     }
-    unexpected = sorted(driver_files - EXPECTED_DRIVER_FILES)
-    missing = sorted(EXPECTED_DRIVER_FILES - driver_files)
+    unexpected = sorted(session_files - EXPECTED_SESSION_FILES)
+    missing = sorted(EXPECTED_SESSION_FILES - session_files)
     for path in unexpected:
         errors.append(f"{path}: unexpected compiler driver surface")
     for path in missing:
@@ -483,7 +508,7 @@ def check_driver_surface(
             errors.append(f"{path}: forbidden CompilerDriver identifier remains")
         if "compiler/driver/driver.h" in files[path]:
             errors.append(f"{path}: forbidden driver.h include remains")
-        if (DRIVER_ROOT in path.parents and "package" not in path.relative_to(DRIVER_ROOT).parts) and re.search(
+        if (session_roots.intersection(path.parents) or path in MARKER_AUTHORITY_FILES) and re.search(
             r"\b(?:ZC_IREQUIRE|ZC_FAIL(?:_ASSERT)?)\b", text
         ):
             errors.append(f"{path}: raw session invariant assertion is forbidden")
@@ -724,10 +749,10 @@ def static_library_sources(cmake: str, path: Path, target: str) -> set[Path]:
 
 def check_build_wiring(files: dict[Path, str], errors: list[str]) -> None:
     cmake = files.get(DRIVER_CMAKE, "")
-    for target, expected in DRIVER_TARGET_SOURCES.items():
-        actual = static_library_sources(cmake, DRIVER_CMAKE, target)
+    for (target_cmake, target), expected in SESSION_TARGET_SOURCES.items():
+        actual = static_library_sources(files.get(target_cmake, ""), target_cmake, target)
         for source in sorted(expected - actual):
-            errors.append(f"{DRIVER_CMAKE}: {target} is missing source {source}")
+            errors.append(f"{target_cmake}: {target} is missing source {source}")
         for source in sorted(actual - expected):
             errors.append(f"{DRIVER_CMAKE}: {target} has unexpected source {source}")
     package_sources = static_library_sources(
@@ -771,8 +796,8 @@ def check_crate_graph_authority(
         if path in {
             CRATE_GRAPH_SOURCE,
             CRATE_GRAPH_HEADER,
-            Path("compiler/driver/package/package-compilation-request.h"),
-            Path("compiler/driver/package/package-compilation-request.cc"),
+            Path("compiler/package/package-compilation-request.h"),
+            Path("compiler/package/package-compilation-request.cc"),
         } or (scan_paths is not None and path not in scan_paths):
             continue
         if "finalizeRoots(" in text and path.suffix in {".h", ".cc"}:
@@ -1054,11 +1079,11 @@ def run_self_test() -> int:
         lambda files: files.__setitem__(
             PACKAGE_CMAKE,
             files[PACKAGE_CMAKE].replace(
-                "${CMAKE_CURRENT_SOURCE_DIR}/../graph/crate-graph.cc",
+                "${CMAKE_CURRENT_SOURCE_DIR}/crate-graph.cc",
                 "",
             ),
         ),
-        "driver_package is missing source compiler/driver/graph/crate-graph.cc",
+        "driver_package is missing source compiler/package/crate-graph.cc",
     )
     failures += expect_rejection(
         baseline, baseline_stripped_sources,

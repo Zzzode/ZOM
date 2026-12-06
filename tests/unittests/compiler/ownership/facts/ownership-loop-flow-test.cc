@@ -12,12 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "compiler/driver/interface/borrow-evidence.h"
-#include "compiler/driver/package/manifest-parser.h"
-#include "compiler/driver/package/source-record.h"
 #include "compiler/driver/session/compiler-session.h"
 #include "compiler/identity/source/source-snapshot.h"
-#include "compiler/ir/target/target-registry.h"
+#include "compiler/interface/borrow-evidence.h"
 #include "compiler/mir/built-mir.h"
 #include "compiler/ownership/facts/flow-subset.h"
 #include "compiler/ownership/facts/flow.h"
@@ -25,6 +22,9 @@
 #include "compiler/ownership/facts/inputs.h"
 #include "compiler/ownership/facts/region-membership.h"
 #include "compiler/ownership/overlay/ownership-event-overlay.h"
+#include "compiler/package/manifest-parser.h"
+#include "compiler/package/source-record.h"
+#include "compiler/target/target-registry.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
 #include "tests/unittests/compiler/test-semantic-type-context.h"

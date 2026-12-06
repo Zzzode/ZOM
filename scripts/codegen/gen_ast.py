@@ -22,9 +22,8 @@ import yaml
 
 REPO_ROOT = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", ".."))
 DEFAULT_SCHEMA = os.path.join(REPO_ROOT, "compiler", "ast", "schema.yml")
-DEFAULT_OUTPUT_DIR = os.path.join(
-    REPO_ROOT, "compiler", "ast", "generated"
-)
+DEFAULT_OUTPUT_DIR = os.path.join(REPO_ROOT, "compiler", "ast", "generated")
+DEFAULT_SYNTAX_OUTPUT_DIR = os.path.join(REPO_ROOT, "compiler", "syntax", "generated")
 NAMESPACE_OPEN = "namespace zomlang {\nnamespace compiler {\nnamespace ast {"
 NAMESPACE_CLOSE = "}  // namespace ast\n}  // namespace compiler\n}  // namespace zomlang"
 
@@ -766,7 +765,7 @@ def generate_node_schema_h(schema: dict[str, Any]) -> str:
         generated_notice(),
         '#include <cstdint>',
         "",
-        '#include "compiler/ast/kinds.h"',
+        '#include "compiler/syntax/kinds.h"',
         "",
         NAMESPACE_OPEN,
         "",
@@ -986,19 +985,23 @@ GENERATORS = {
 }
 
 
-def write_outputs(schema: dict[str, Any], output_dir: str) -> None:
-    os.makedirs(output_dir, exist_ok=True)
+def output_paths(output_dir: str, syntax_output_dir: str):
     for filename, generator in GENERATORS.items():
-        path = os.path.join(output_dir, filename)
+        directory = syntax_output_dir if filename == "node-kind.inc" else output_dir
+        yield os.path.join(directory, filename), generator
+
+
+def write_outputs(schema: dict[str, Any], output_dir: str, syntax_output_dir: str) -> None:
+    for path, generator in output_paths(output_dir, syntax_output_dir):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(generator(schema))
         print(f"wrote {path}")
 
 
-def check_outputs(schema: dict[str, Any], output_dir: str) -> bool:
+def check_outputs(schema: dict[str, Any], output_dir: str, syntax_output_dir: str) -> bool:
     current = True
-    for filename, generator in GENERATORS.items():
-        path = os.path.join(output_dir, filename)
+    for path, generator in output_paths(output_dir, syntax_output_dir):
         try:
             with open(path, "r", encoding="utf-8") as handle:
                 actual = handle.read()
@@ -1019,10 +1022,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--output-dir",
         "--out-dir",
-        default=DEFAULT_OUTPUT_DIR,
         dest="output_dir",
-        help="directory for generated files",
+        help="directory for generated AST files",
     )
+    parser.add_argument("--syntax-output-dir", help="directory for the generated syntax kinds")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--check", action="store_true", help="fail if generated files differ from the schema"
@@ -1038,12 +1041,16 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     print(f"schema ok: {len(variants(schema))} variants")
+    output_dir = os.path.abspath(args.output_dir or DEFAULT_OUTPUT_DIR)
+    syntax_output_dir = os.path.abspath(
+        args.syntax_output_dir or args.output_dir or DEFAULT_SYNTAX_OUTPUT_DIR
+    )
     if args.check:
-        return 0 if check_outputs(schema, os.path.abspath(args.output_dir)) else 1
+        return 0 if check_outputs(schema, output_dir, syntax_output_dir) else 1
     if not args.write:
         print("no files written; pass --write to generate outputs")
         return 0
-    write_outputs(schema, os.path.abspath(args.output_dir))
+    write_outputs(schema, output_dir, syntax_output_dir)
     return 0
 
 

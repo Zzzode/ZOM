@@ -15,6 +15,7 @@ set(CHECKER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-types.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/marker-proof.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/borrow/borrow-interface.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/core/marker-authority.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/borrow-interface-diagnostic-projector.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/checker-source-diagnostic-projector.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/checker-diagnostic-projector.cc
@@ -36,8 +37,10 @@ set(CHECKER_SRC
 add_library(checker_bound_module STATIC checker-bound-module-view.cc)
 target_link_libraries(checker_bound_module PUBLIC binder_materialization)
 
+add_library(surface_admission STATIC admission/surface-admission.cc)
+target_link_libraries(surface_admission PUBLIC checker_bound_module)
+
 add_library(checker STATIC "${CHECKER_SRC}")
-target_sources(checker PRIVATE ../driver/core/marker-authority.cc)
 target_link_libraries(
   checker PUBLIC binder checker_bound_module core_distribution type
           PRIVATE surface_admission)

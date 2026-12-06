@@ -9,7 +9,7 @@
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/identity/canonical/canonical-scalar.h"
-#include "compiler/lexer/utils.h"
+#include "compiler/syntax/utils.h"
 #include "zc/core/debug.h"
 
 namespace zomlang::compiler::binder {

@@ -18,15 +18,15 @@
 #include <cstdint>
 #include <cstdlib>
 
-#include "compiler/ast/kinds.h"
 #include "compiler/basic/zomlang-opts.h"
 #include "compiler/diagnostics/core/diagnostic-ids.h"
 #include "compiler/diagnostics/fact/source-diagnostic-sink.h"
 #include "compiler/lexer/bigint.h"
 #include "compiler/lexer/token.h"
-#include "compiler/lexer/utils.h"
 #include "compiler/source/location.h"
 #include "compiler/source/manager.h"
+#include "compiler/syntax/kinds.h"
+#include "compiler/syntax/utils.h"
 #include "zc/core/common.h"
 #include "zc/core/debug.h"
 #include "zc/core/string.h"

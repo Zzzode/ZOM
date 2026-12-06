@@ -7,6 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LEXER_DIR = ROOT / "compiler" / "lexer"
+SYNTAX_DIR = ROOT / "compiler" / "syntax"
 PARSER_DIR = ROOT / "compiler" / "parser"
 LEXER_TEST_DIR = ROOT / "tests" / "unittests" / "compiler" / "lexer"
 CONFORMANCE_CORPUS = ROOT / "tests" / "conformance" / "corpus"
@@ -19,12 +20,12 @@ CONFORMANCE_AST = (
 DESIGN_DIR = ROOT / "docs" / "design"
 LEXICAL_SPEC = ROOT / "docs" / "spec" / "chapters" / "02-lexical-structure.md"
 ZOM_LEXER_G4 = ROOT / "docs" / "spec" / "ZomLexer.g4"
-KINDS_H = ROOT / "compiler" / "ast" / "kinds.h"
+KINDS_H = SYNTAX_DIR / "kinds.h"
 TOKEN_CC = LEXER_DIR / "token.cc"
-UTILS_CC = LEXER_DIR / "utils.cc"
+UTILS_CC = SYNTAX_DIR / "utils.cc"
 LEXER_INVENTORY_TEST = LEXER_TEST_DIR / "lexer-inventory-test.cc"
-UNICODE_H = LEXER_DIR / "unicode-data.h"
-UNICODE_CC = LEXER_DIR / "unicode-data.cc"
+UNICODE_H = SYNTAX_DIR / "unicode-data.h"
+UNICODE_CC = SYNTAX_DIR / "unicode-data.cc"
 GENERATOR = ROOT / "scripts" / "codegen" / "gen_unicode_data.py"
 EXPECTED_UCD_VERSION = "15.1.0"
 EXPECTED_UCD_SOURCE = (

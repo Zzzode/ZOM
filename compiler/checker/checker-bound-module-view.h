@@ -6,7 +6,7 @@
 #pragma once
 
 #include "compiler/binder/graph/parsed-module.h"
-#include "compiler/binder/query/verified-bound-module-query.h"
+#include "compiler/workspace/materialization/verified-bound-module-query.h"
 
 namespace zomlang::compiler::driver::module_graph_query {
 

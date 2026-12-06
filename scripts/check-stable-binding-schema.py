@@ -19,8 +19,8 @@ FACTS_SOURCE = ROOT / "compiler/binder/stable/stable-binding-facts.cc"
 CODEC_HEADER = ROOT / "compiler/binder/stable/stable-binding-codec.h"
 CODEC_SOURCE = ROOT / "compiler/binder/stable/stable-binding-codec.cc"
 BINDER_CMAKE = ROOT / "compiler/binder/CMakeLists.txt"
-CONTEXTUAL_HEADER = ROOT / "compiler/driver/query/binding/contextual-binding-key.h"
-CONTEXTUAL_SOURCE = ROOT / "compiler/driver/query/binding/contextual-binding-key.cc"
+CONTEXTUAL_HEADER = ROOT / "compiler/workspace/query/binding/contextual-binding-key.h"
+CONTEXTUAL_SOURCE = ROOT / "compiler/workspace/query/binding/contextual-binding-key.cc"
 METADATA_HEADER = ROOT / "compiler/binder/metadata/binding-metadata.h"
 NATIVE_TEST = (
     ROOT
@@ -31,7 +31,7 @@ TEST_CMAKE = (
 )
 CONTEXTUAL_TEST = (
     ROOT
-    / "tests/unittests/compiler/driver/"
+    / "tests/unittests/compiler/workspace/"
     "query/binding/active-definition-authority-query-test.cc"
 )
 

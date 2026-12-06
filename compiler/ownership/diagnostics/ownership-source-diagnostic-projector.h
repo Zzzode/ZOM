@@ -14,9 +14,9 @@
 
 #pragma once
 
+#include "compiler/checker/admission/surface-admission.h"
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/diagnostics/fact/semantic-diagnostic-fact.h"
-#include "compiler/ownership/admission/surface-admission.h"
 #include "compiler/ownership/diagnostics/ownership-source-failure.h"
 #include "zc/core/array.h"
 

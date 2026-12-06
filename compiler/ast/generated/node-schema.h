@@ -20,7 +20,7 @@
 
 #include <cstdint>
 
-#include "compiler/ast/kinds.h"
+#include "compiler/syntax/kinds.h"
 
 namespace zomlang {
 namespace compiler {

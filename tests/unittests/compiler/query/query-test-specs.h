@@ -16,8 +16,8 @@
 
 #include <unistd.h>
 
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/basic/thread-pool.h"
-#include "compiler/identity/crypto/sha256.h"
 #include "compiler/query/query-database.h"
 #include "query-descriptor-inventory.generated.h"
 #include "zc/core/debug.h"

@@ -22,7 +22,7 @@ Route here when **any** of these are true:
 - Query keys, explicit inputs, immutable snapshots, memo validation,
   red-green reuse, durability, or projection shielding change.
 - Imported-interface or borrow-evidence publication changes under
-  `compiler/driver`, including `borrow-evidence.{h,cc}`.
+  `compiler/interface`, including `borrow-evidence.{h,cc}`.
 - Adding a whole-program analysis that spans translation units.
 
 Do **not** route here when:
@@ -37,8 +37,11 @@ Do **not** route here when:
 compiler/binder/module-*
 compiler/driver/**
 compiler/identity/**
+compiler/interface/**
+compiler/package/**
 compiler/query/**
 compiler/source/**
+compiler/workspace/**
 compiler/basic/incident/**
 core/Zom.toml
 docs/package-system.md
@@ -46,7 +49,7 @@ docs/spec/chapters/13-modules-and-imports.md
 docs/spec/chapters/23-visibility-ladder.md
 ```
 
-`compiler/driver/interface/borrow-evidence.{h,cc}` remains under this
+`compiler/interface/borrow-evidence.{h,cc}` is under this
 subagent's primary file ownership. Any change to its ownership, lifetime, or
 memory contract requires a mandatory `runtime-memory` review.
 

@@ -16,7 +16,7 @@
 
 #include <cstdint>
 
-#include "compiler/driver/interface/borrow-evidence.h"
+#include "compiler/interface/borrow-evidence.h"
 #include "compiler/mir/built-mir.h"
 #include "compiler/ownership/facts/flow.h"
 #include "compiler/ownership/facts/init.h"

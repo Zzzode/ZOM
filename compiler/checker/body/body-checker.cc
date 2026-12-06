@@ -12,12 +12,12 @@
 #include "compiler/checker/body/body-checker-context.h"
 #include "compiler/checker/body/body-requirements-impl.h"
 #include "compiler/checker/body/marker-proof.h"
+#include "compiler/checker/core/marker-authority.h"
 #include "compiler/checker/facts/constant-evaluation.h"
 #include "compiler/checker/facts/nominal-substitution.h"
 #include "compiler/checker/facts/scalar-literal-facts.h"
 #include "compiler/checker/inference/inference-recovery-context.h"
 #include "compiler/checker/operator-kind.h"
-#include "compiler/driver/core/marker-authority.h"
 #include "compiler/type/semantic-type-data.h"
 #include "compiler/type/type-substitution.h"
 

@@ -8,6 +8,7 @@
 #include <cstdint>
 
 #include "compiler/ast/node-id.h"
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/binder/graph/parsed-module.h"
 #include "compiler/binder/metadata/immutable-definition-inventory.h"
 #include "compiler/checker/checker-identity-authority.h"
@@ -16,7 +17,6 @@
 #include "compiler/checker/facts/signature-facts.h"
 #include "compiler/checker/operator-kind.h"
 #include "compiler/diagnostics/core/diagnostic-ids.h"
-#include "compiler/identity/crypto/sha256.h"
 #include "compiler/identity/handle.h"
 #include "compiler/identity/key/crate-key.h"
 #include "compiler/identity/semantic/context-fingerprint.h"

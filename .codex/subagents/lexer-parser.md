@@ -30,6 +30,7 @@ Do **not** route here when:
 ## Owns
 
 ```
+compiler/syntax/**
 compiler/lexer/**
 compiler/parser/**
 compiler/ast/**

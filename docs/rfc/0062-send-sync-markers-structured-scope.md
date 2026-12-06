@@ -164,7 +164,7 @@ The claim that this is a mechanical configuration addition is false. The
 extension must change at least five hard-wired sites:
 
 1. `CoreSemanticRole` currently enumerates only `Copy`/`Linear`
-   (`compiler/source/core-distribution.h`); it gains `Send`/`Sync` roles, which
+   (`compiler/type/core-distribution.h`); it gains `Send`/`Sync` roles, which
    changes the canonical source-distribution codec.
 2. `CoreStandardMarkerPolicyTemplate::from` rejects any template that is not a
    single `Copy` entry (`core-distribution.cc`); the single-entry guard is

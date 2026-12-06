@@ -9,7 +9,7 @@
 | Last verified | 2026-09-14 |
 | Normative sources | [Classes And Structures](../../spec/chapters/08-classes-and-structures.md), [Enumerations](../../spec/chapters/10-enumerations.md), [Patterns](../../spec/chapters/07-patterns.md), [Generics](../../spec/chapters/12-generics.md) |
 | Governing decisions | [RFC 0002](../../rfc/0002-parser-architecture.md) (parser, LANDED); [RFC 0049](../../rfc/0049-algebraic-data-type-design.md) (complete ADT model, DRAFT, open proposal) |
-| Production evidence | [AST schema](../../../compiler/ast/schema.yml), [parser implementation](../../../compiler/parser/), [surface admission](../../../compiler/ownership/admission/surface-admission.cc), [HIR aggregate records](../../../compiler/hir/hir-module.h) |
+| Production evidence | [AST schema](../../../compiler/ast/schema.yml), [parser implementation](../../../compiler/parser/), [surface admission](../../../compiler/checker/admission/surface-admission.cc), [HIR aggregate records](../../../compiler/hir/hir-module.h) |
 | Verification evidence | Conformance corpus aggregate cases, [HIR tests](../../../tests/unittests/compiler/hir/hir-module-test.cc) |
 
 This note describes which ADT surface exists in the production compiler today.

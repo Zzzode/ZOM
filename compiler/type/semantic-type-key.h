@@ -14,8 +14,8 @@
 
 #pragma once
 
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/identity/brand.h"
-#include "compiler/identity/crypto/sha256.h"
 #include "compiler/type/semantic-type-data.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"

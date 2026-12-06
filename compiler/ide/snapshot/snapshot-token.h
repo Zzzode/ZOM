@@ -16,7 +16,7 @@
 
 #include <cstdint>
 
-#include "compiler/ast/kinds.h"
+#include "compiler/syntax/kinds.h"
 #include "zc/core/common.h"
 
 namespace zomlang::compiler::ide {

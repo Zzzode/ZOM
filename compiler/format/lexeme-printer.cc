@@ -14,9 +14,9 @@
 
 #include "compiler/format/lexeme-printer.h"
 
-#include "compiler/ast/kinds.h"
 #include "compiler/format/doc-renderer.h"
 #include "compiler/format/doc.h"
+#include "compiler/syntax/kinds.h"
 #include "zc/core/vector.h"
 
 namespace zomlang::compiler::format {

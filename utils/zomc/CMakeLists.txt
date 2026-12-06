@@ -1,5 +1,5 @@
 add_executable(zomc zomc.cc)
-target_link_libraries(zomc PRIVATE driver format lsp)
+target_link_libraries(zomc PRIVATE artifact driver format lsp)
 target_compile_definitions(zomc PRIVATE "VERSION=\"${VERSION}\"")
 
 # RFC 0021 O5/KR5.1: when the LLVM backend is built, link the isolation-wall

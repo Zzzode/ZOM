@@ -16,7 +16,7 @@
 
 #include <cstdint>
 
-#include "compiler/identity/crypto/sha256.h"
+#include "compiler/basic/crypto/sha256.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/one-of.h"

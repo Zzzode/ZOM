@@ -4,6 +4,3 @@ set(SOURCE_SRC
 
 add_library(source STATIC ${SOURCE_SRC})
 target_link_libraries(source PUBLIC basic)
-
-add_library(core_distribution STATIC core-distribution.cc)
-target_link_libraries(core_distribution PUBLIC type)

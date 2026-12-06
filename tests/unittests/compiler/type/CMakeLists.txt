@@ -15,3 +15,7 @@ add_ztest_unit_test(
   ${CMAKE_CURRENT_SOURCE_DIR}/type-substitution-test.cc
   LIBRARIES type
 )
+
+add_ztest_unit_test(
+  core-core-distribution-test core-distribution-test.cc
+  LIBRARIES core_distribution)

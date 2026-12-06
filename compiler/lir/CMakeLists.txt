@@ -8,4 +8,4 @@ set(LIR_SRC
 )
 
 add_library(lir STATIC ${LIR_SRC})
-target_link_libraries(lir PUBLIC mir)
+target_link_libraries(lir PUBLIC mir PRIVATE artifact)

@@ -12,14 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "compiler/driver/package/manifest-parser.h"
-#include "compiler/driver/package/source-record.h"
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/driver/session/compiler-session.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
-#include "compiler/identity/crypto/sha256.h"
-#include "compiler/ir/target/target-registry.h"
 #include "compiler/ownership/facts/inputs.h"
 #include "compiler/ownership/overlay/ownership-checked-mir.h"
+#include "compiler/package/manifest-parser.h"
+#include "compiler/package/source-record.h"
+#include "compiler/target/target-registry.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
 #include "tests/unittests/compiler/ownership/ownership-facts-differential-oracle.h"
 #include "zc/core/encoding.h"

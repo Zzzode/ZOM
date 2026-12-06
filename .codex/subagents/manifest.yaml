@@ -41,6 +41,7 @@ subagents:
   - id: lexer-parser
     name: Lexer & Parser
     owns:
+      - "compiler/syntax/**"
       - "compiler/lexer/**"
       - "compiler/parser/**"
       - "compiler/ast/**"
@@ -78,6 +79,9 @@ subagents:
       - "compiler/identity/**"
       - "compiler/query/**"
       - "compiler/source/**"
+      - "compiler/package/**"
+      - "compiler/workspace/**"
+      - "compiler/interface/**"
       - "compiler/basic/incident/**"
       - "compiler/binder/module-*"
       - "compiler/driver/**"
@@ -116,6 +120,8 @@ subagents:
   - id: ir-backend
     name: Intermediate Representations & Native Backend
     owns:
+      - "compiler/target/**"
+      - "compiler/artifact/**"
       - "compiler/hir/**"
       - "compiler/ir/**"
       - "compiler/mir/**"

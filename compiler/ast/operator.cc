@@ -14,8 +14,8 @@
 
 #include "compiler/ast/operator.h"
 
-#include "compiler/ast/kinds.h"
 #include "compiler/source/location.h"
+#include "compiler/syntax/kinds.h"
 
 namespace zomlang {
 namespace compiler {

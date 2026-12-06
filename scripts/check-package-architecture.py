@@ -16,19 +16,19 @@ ROOT = Path(__file__).resolve().parents[1]
 
 CLI_SOURCE = Path("utils/zomc/zomc.cc")
 REQUEST_HEADER = Path(
-    "compiler/driver/package/package-compilation-request.h"
+    "compiler/package/package-compilation-request.h"
 )
 REQUEST_SOURCE = Path(
-    "compiler/driver/package/package-compilation-request.cc"
+    "compiler/package/package-compilation-request.cc"
 )
 DRIVER_CMAKE = Path("compiler/driver/CMakeLists.txt")
-PACKAGE_CMAKE = Path("compiler/driver/package/CMakeLists.txt")
+PACKAGE_CMAKE = Path("compiler/package/CMakeLists.txt")
 ROOT_CMAKE = Path("CMakeLists.txt")
 THIRDPARTY_CMAKE = Path("thirdparty/CMakeLists.txt")
 LSP_CMAKE = Path("compiler/lsp/CMakeLists.txt")
 OPTIONS_CMAKE = Path("cmake/utils/options.cmake")
 SANDBOX_TEST_CMAKE = Path(
-    "tests/unittests/compiler/driver/CMakeLists.txt"
+    "tests/unittests/compiler/package/CMakeLists.txt"
 )
 CI_WORKFLOW = Path(".github/workflows/CI.yml")
 SANDBOX_RUNNER = Path("scripts/run-linux-sandbox-integration.sh")
@@ -39,15 +39,15 @@ PERFORMANCE_SOURCE = Path(
     "tests/performance/package-resolver-performance.cc"
 )
 RESOLVER_HEADER = Path(
-    "compiler/driver/package/package-resolver.h"
+    "compiler/package/package-resolver.h"
 )
 RESOLVER_SOURCE = Path(
-    "compiler/driver/package/package-resolver.cc"
+    "compiler/package/package-resolver.cc"
 )
 FEATURE_RESOLVER_SOURCE = Path(
-    "compiler/driver/package/feature-resolver.cc"
+    "compiler/package/feature-resolver.cc"
 )
-LOCKFILE_SOURCE = Path("compiler/driver/package/lockfile.cc")
+LOCKFILE_SOURCE = Path("compiler/package/lockfile.cc")
 PACKAGE_ORACLE_GENERATOR = Path("scripts/codegen/gen_package_oracles.py")
 CONFORMANCE_CMAKE = Path("tests/conformance/CMakeLists.txt")
 CMAKE_PRESETS = Path("CMakePresets.json")

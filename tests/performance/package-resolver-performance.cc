@@ -12,14 +12,14 @@
 // See the License for the specific language governing permissions and limitations under
 // the License.
 
+#include "compiler/basic/crypto/sha256.h"
+#include "compiler/identity/canonical/canonical-encoder.h"
+#include "compiler/package/lockfile.h"
+#include "compiler/package/package-resolver.h"
+#include "compiler/package/source-record.h"
 #include "zc/core/filesystem.h"
 #include "zc/core/string-tree.h"
 #include "zc/ztest/test.h"
-#include "compiler/driver/package/lockfile.h"
-#include "compiler/driver/package/package-resolver.h"
-#include "compiler/driver/package/source-record.h"
-#include "compiler/identity/canonical/canonical-encoder.h"
-#include "compiler/identity/crypto/sha256.h"
 
 namespace zomlang::compiler::driver::package {
 namespace {
@@ -230,8 +230,9 @@ ZC_TEST("PackageResolverPerformance.ResolvesCanonicalTenThousandPackageGraph") {
       ZC_REQUIRE(replayed.is<ResolutionOutput>());
       ZC_EXPECT(replayed.get<ResolutionOutput>().encode(resource).asPtr() ==
                 expectedResolution.asPtr());
+    } else {
+      ZC_FAIL_REQUIRE("resolver lock replay fixture was not retained");
     }
-    else { ZC_FAIL_REQUIRE("resolver lock replay fixture was not retained"); }
     ZC_EXPECT(replayMetrics.solverInvocations == 0);
     ZC_EXPECT(replayMetrics.packageVisits == kPackageCount);
     ZC_EXPECT(replayMetrics.edgeVisits == kEdgeCount);

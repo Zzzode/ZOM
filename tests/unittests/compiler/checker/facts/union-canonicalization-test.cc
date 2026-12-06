@@ -20,8 +20,8 @@
 // the interned semantic type's canonical key bytes -- never on diagnostic text.
 
 #include "compiler/ast/tree.h"
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/checker/facts/signature-facts.h"
-#include "compiler/identity/crypto/sha256.h"
 #include "compiler/type/semantic-type-data.h"
 #include "compiler/type/semantic-type-store.h"
 #include "tests/unittests/compiler/checker/checker-authority-test-fixture.h"

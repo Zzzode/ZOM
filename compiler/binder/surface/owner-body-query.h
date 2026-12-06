@@ -16,11 +16,11 @@
 
 #include <cstdint>
 
-#include "compiler/ast/kinds.h"
 #include "compiler/binder/identity/local-identity.h"
 #include "compiler/binder/metadata/binding-metadata.h"
 #include "compiler/binder/stable/stable-binding-facts.h"
 #include "compiler/binder/surface/module-body-syntax.h"
+#include "compiler/syntax/kinds.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/memory.h"

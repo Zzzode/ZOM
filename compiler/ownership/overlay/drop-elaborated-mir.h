@@ -14,7 +14,7 @@
 
 #pragma once
 
-#include "compiler/driver/interface/borrow-evidence.h"
+#include "compiler/interface/borrow-evidence.h"
 #include "compiler/ir/diagnostics/ir-failure.h"
 #include "compiler/mir/built-mir.h"
 #include "compiler/ownership/facts/init.h"

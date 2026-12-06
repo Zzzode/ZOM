@@ -177,7 +177,7 @@ headers into `compiler/ast/generated/`.
 
 | File | Purpose |
 |---|---|
-| `generated/node-kind.inc` | `SyntaxKind` node rows included by `ast/kinds.h` |
+| `generated/node-kind.inc` | `SyntaxKind` node rows included by `syntax/kinds.h` |
 | `generated/node-layout.h` | Schema-owned payload capacity used by `NodePayload` |
 | `generated/node-payload.h` | Payload word counts and named payload indexes |
 | `generated/node-accessors.h` | Node kind names and schema helper functions |

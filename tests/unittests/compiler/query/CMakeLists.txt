@@ -31,12 +31,12 @@ add_custom_target(query-test-descriptor-inventory
 
 add_library(
   query-capability-production-fixture STATIC
-  ${CMAKE_SOURCE_DIR}/compiler/driver/query/binding/active-definition-authority-query.cc
-  ${CMAKE_SOURCE_DIR}/compiler/driver/query/binding/incremental-binding-query-adapter.cc
-  ${CMAKE_SOURCE_DIR}/compiler/driver/query/module-graph/incremental-module-resolution-query.cc
-  ${CMAKE_SOURCE_DIR}/compiler/driver/query/binding/incremental-package-graph-query-input.cc
-  ${CMAKE_SOURCE_DIR}/compiler/driver/query/module-graph/module-graph-query-input.cc
-  ${CMAKE_SOURCE_DIR}/compiler/driver/query/module-graph/module-graph-query.cc)
+  ${CMAKE_SOURCE_DIR}/compiler/workspace/query/binding/active-definition-authority-query.cc
+  ${CMAKE_SOURCE_DIR}/compiler/workspace/query/binding/incremental-binding-query-adapter.cc
+  ${CMAKE_SOURCE_DIR}/compiler/workspace/query/module-graph/incremental-module-resolution-query.cc
+  ${CMAKE_SOURCE_DIR}/compiler/workspace/query/binding/incremental-package-graph-query-input.cc
+  ${CMAKE_SOURCE_DIR}/compiler/workspace/query/module-graph/module-graph-query-input.cc
+  ${CMAKE_SOURCE_DIR}/compiler/workspace/query/module-graph/module-graph-query.cc)
 add_dependencies(query-capability-production-fixture query-test-descriptor-inventory)
 # The fixture compiles the driver providers with the test inventory's bindings.
 target_include_directories(query-capability-production-fixture

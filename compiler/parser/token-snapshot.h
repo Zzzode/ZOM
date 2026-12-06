@@ -5,11 +5,11 @@
 
 #pragma once
 
+#include "compiler/source/manager.h"
+#include "compiler/syntax/kinds.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/string.h"
-#include "compiler/ast/kinds.h"
-#include "compiler/source/manager.h"
 
 namespace zomlang::compiler::parser {
 

@@ -5,11 +5,8 @@
 
 #include "compiler/ownership/overlay/ownership-event-overlay.h"
 
-#include "compiler/driver/interface/borrow-evidence.h"
-#include "compiler/driver/package/manifest-parser.h"
-#include "compiler/driver/package/source-record.h"
 #include "compiler/driver/session/compiler-session.h"
-#include "compiler/ir/target/target-registry.h"
+#include "compiler/interface/borrow-evidence.h"
 #include "compiler/mir/built-mir.h"
 #include "compiler/ownership/diagnostics/ownership-source-diagnostic-projector.h"
 #include "compiler/ownership/diagnostics/source-suppression.h"
@@ -18,7 +15,10 @@
 #include "compiler/ownership/facts/loans.h"
 #include "compiler/ownership/facts/paths.h"
 #include "compiler/ownership/facts/resources.h"
+#include "compiler/package/manifest-parser.h"
+#include "compiler/package/source-record.h"
 #include "compiler/source/manager.h"
+#include "compiler/target/target-registry.h"
 #include "compiler/type/semantic-type-data.h"
 #include "compiler/type/semantic-type-store.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"

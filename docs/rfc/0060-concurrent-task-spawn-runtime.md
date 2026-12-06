@@ -93,7 +93,7 @@ end-to-end executable slice.
   `ZExt`, so mixed-width task values have no ABI carrier; widening the slice
   requires the cast-statement work recorded in the implementation plan.
 - No seccomp sandbox policy change in the first slice. The existing sandbox
-  whitelist (`compiler/driver/package/linux-sandbox-policy.cc`) contains
+  whitelist (`compiler/package/linux-sandbox-policy.cc`) contains
   neither `clone` (56) nor `futex` (202) and defaults to `SECCOMP_RET_TRAP`;
   task integration tests therefore run in a non-sandbox privileged lane, and
   the argument-constrained policy extension is a separately reviewed
@@ -528,9 +528,9 @@ an invariant. There is no global id allocator and no monotonic-id claim.
 | Task runtime, freestanding syscall layer, spec chapter 15 | `runtime/task/**`, `runtime/syscall/**`, `docs/spec/chapters/15-concurrency.md` | `concurrency` |
 | HIR/MIR/LIR/LLVM task nodes, `ExternCall` terminator (0x0c), faults 0x13/0x0a, `lir::Function` linkage field, LLVM extern path, entry thunk | `compiler/hir/**`, `compiler/mir/**`, `compiler/lir/**`, `compiler/backend/llvm/**` | `ir-backend` |
 | Spawn whitelist admission, spawn/join facts, concrete `Task<i64>` negative Copy, binder-published thunk definition identity | `compiler/checker/**`, `compiler/type/**`, `compiler/binder/**`, `compiler/identity/**`, `core/**` | `binder-checker` |
-| Link-plan runtime symbols/records and `__zom_` domain ordering | `compiler/ir/link/link-plan-codec.cc`, `compiler/ir/publication/executable-inspector.cc` | `ir-backend` |
+| Link-plan runtime symbols/records and `__zom_` domain ordering | `compiler/artifact/link/link-plan-codec.cc`, `compiler/artifact/publication/executable-inspector.cc` | `ir-backend` |
 | Freestanding build boundary, marker reuse, runtime CMake, ownership fact walkers | `runtime/CMakeLists.txt`, `compiler/ownership/**`, `libraries/zc/**` | `runtime-memory` |
-| Seccomp policy extension with `clone` (56) and `futex` (202) argument constraints | `compiler/driver/package/linux-sandbox-policy.cc` | `concurrency` (separate follow-up; the slice tests run outside the sandbox lane) |
+| Seccomp policy extension with `clone` (56) and `futex` (202) argument constraints | `compiler/package/linux-sandbox-policy.cc` | `concurrency` (separate follow-up; the slice tests run outside the sandbox lane) |
 | Spec alignment and drift | `docs/spec/**`, `docs/design/**` | `spec-audit` |
 | Freestanding integration tests, privileged non-sandbox lane, native-run, object emission, parity | `tests/**`, `scripts/**` | `verification` |
 

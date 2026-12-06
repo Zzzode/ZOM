@@ -5,11 +5,11 @@
 
 #pragma once
 
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/diagnostics/fact/diagnostic-fact.h"
-#include "compiler/identity/crypto/sha256.h"
-#include "compiler/identity/source/source-query-input.h"
 #include "compiler/parser/query/canonical-parsed-source.h"
 #include "compiler/query/query-database.h"
+#include "compiler/query/source-query-input.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/vector.h"

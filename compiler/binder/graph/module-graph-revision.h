@@ -5,8 +5,8 @@
 
 #pragma once
 
+#include "compiler/basic/crypto/sha256.h"
 #include "zc/core/common.h"
-#include "compiler/identity/crypto/sha256.h"
 
 namespace zomlang::compiler::binder {
 

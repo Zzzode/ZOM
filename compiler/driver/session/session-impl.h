@@ -22,12 +22,12 @@
 #include "compiler/checker/body/body-checker.h"
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/diagnostics/incident/diagnostic-incident-projector.h"
-#include "compiler/driver/graph/module-discovery.h"
-#include "compiler/driver/interface/imported-signature-view-projector.h"
-#include "compiler/driver/query/binding/incremental-binding-query-adapter.h"
 #include "compiler/driver/session/compiler-session.h"
+#include "compiler/interface/imported-signature-view-projector.h"
 #include "compiler/query/query-database.h"
 #include "compiler/source/manager.h"
+#include "compiler/workspace/graph/module-discovery.h"
+#include "compiler/workspace/query/binding/incremental-binding-query-adapter.h"
 #include "zc/core/map.h"
 
 namespace zomlang::compiler::driver {

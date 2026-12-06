@@ -16,9 +16,9 @@
 
 #include <cstddef>
 
-#include "compiler/ast/kinds.h"
 #include "compiler/lexer/token.h"
 #include "compiler/parser/token-snapshot.h"
+#include "compiler/syntax/kinds.h"
 #include "zc/core/common.h"
 #include "zc/core/string.h"
 #include "zc/core/vector.h"

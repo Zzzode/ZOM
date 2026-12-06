@@ -34,7 +34,9 @@ Do not route here when:
 
 ```text
 compiler/hir/**
+compiler/target/**
 compiler/ir/**
+compiler/artifact/**
 compiler/mir/**
 compiler/lir/**
 compiler/backend/**

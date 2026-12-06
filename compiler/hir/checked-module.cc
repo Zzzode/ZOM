@@ -5,10 +5,10 @@
 
 #include "compiler/hir/checked-module.h"
 
-#include "compiler/driver/interface/interface-source.h"
+#include "compiler/checker/admission/surface-admission.h"
 #include "compiler/identity/key/definition-key.h"
 #include "compiler/identity/key/source-key.h"
-#include "compiler/ownership/admission/surface-admission.h"
+#include "compiler/interface/interface-source.h"
 
 namespace zomlang::compiler::hir {
 namespace {

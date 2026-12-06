@@ -29,3 +29,6 @@ add_dependencies(query query-descriptor-inventory)
 target_link_libraries(query PUBLIC zc basic)
 target_link_libraries(query PRIVATE compiler_sha256)
 target_include_directories(query PUBLIC "${CMAKE_CURRENT_BINARY_DIR}")
+
+add_library(source_query_input STATIC source-query-input.cc)
+target_link_libraries(source_query_input PUBLIC identity query PRIVATE target_registry)

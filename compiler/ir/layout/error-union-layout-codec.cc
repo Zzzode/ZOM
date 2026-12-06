@@ -14,8 +14,8 @@
 
 #include "compiler/ir/layout/error-union-layout-codec.h"
 
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
-#include "compiler/identity/crypto/sha256.h"
 
 namespace zomlang::compiler::ir {
 namespace {
