@@ -288,7 +288,7 @@ jobs:
         run: cmake --preset coverage -DPython3_EXECUTABLE="$(command -v python3)"
 
       - name: Build tests
-        run: cmake --build --preset coverage --target all
+        run: cmake --build --preset coverage --target all --parallel 3
 
       - name: Generate coverage report
         run: cmake --build --preset coverage --target coverage

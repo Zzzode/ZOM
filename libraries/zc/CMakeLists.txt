@@ -31,6 +31,13 @@ target_link_libraries(ztest zc)
 
 set_target_include_directories(${ZOM_ROOT}/libraries async core http parse tls zip ztest)
 
+if(ZOM_ENABLE_COVERAGE)
+  # Clang omits coverage mappings for code defined in system headers.
+  foreach(target IN ITEMS async core http parse tls zip)
+    target_compile_definitions(${target} PRIVATE ZC_HEADER_WARNINGS=1)
+  endforeach()
+endif()
+
 find_package(OpenSSL QUIET COMPONENTS SSL Crypto)
 set(ZC_HAS_OPENSSL ${OpenSSL_FOUND})
 if(ZC_HAS_OPENSSL)

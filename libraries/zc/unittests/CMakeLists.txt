@@ -63,6 +63,7 @@ foreach(TEST_SOURCE ${TEST_SOURCES})
     TIMEOUT 120
   )
   if (ZOM_ENABLE_COVERAGE)
+    target_compile_definitions(${UNIQUE_TEST_NAME} PRIVATE ZC_HEADER_WARNINGS=1)
     add_coverage_to_test(${UNIQUE_TEST_NAME})
     add_test_to_coverage(${UNIQUE_TEST_NAME})
   endif()
