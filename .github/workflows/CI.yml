@@ -145,11 +145,11 @@ jobs:
         if: matrix.os == 'ubuntu-24.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build clang
+          sudo apt-get install -y cmake ninja-build clang libssl-dev zlib1g-dev libbrotli-dev
 
       - name: Install dependencies (macOS)
         if: matrix.os == 'macos-latest'
-        run: brew install bash cmake ninja
+        run: brew install bash cmake ninja openssl@3 brotli
 
       - name: Install Python dependencies
         run: python3 -m pip install lit psutil PyYAML
@@ -161,7 +161,11 @@ jobs:
           printf '%s  %s\n' "${ANTLR_SHA256}" "${ANTLRJAR}" | shasum -a 256 --check
 
       - name: Configure CMake
-        run: cmake --preset debug -DPython3_EXECUTABLE="$(command -v python3)"
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            export OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+          fi
+          cmake --preset debug -DPython3_EXECUTABLE="$(command -v python3)"
 
       - name: Build tests
         run: cmake --build --preset debug
@@ -171,7 +175,7 @@ jobs:
 
   check-linux-sandbox-integration:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       CC: clang
       CXX: clang++
@@ -204,6 +208,53 @@ jobs:
       - name: Run production sandbox in delegated cgroup
         run: scripts/run-linux-sandbox-integration.sh build-sanitizer
 
+      - name: Configure and build sandbox coverage tests
+        run: |
+          sudo apt-get install -y llvm
+          cmake --preset coverage -B build-sandbox-coverage \
+            -DPython3_EXECUTABLE="$(command -v python3)" \
+            -DZOM_ENABLE_PRIVILEGED_LINUX_SANDBOX_TESTS=ON \
+            -DCMAKE_CXX_FLAGS="-mllvm -runtime-counter-relocation"
+          cmake --build build-sandbox-coverage --parallel 4 \
+            --target package-linux-native-sandbox-integration-test task-runtime-integration-test
+
+      - name: Collect sandbox and task coverage in delegated cgroup
+        run: |
+          mkdir -p build-sandbox-coverage/coverage
+          # The child records counters through an inherited mapping before exec.
+          # Task runtime CTest supplies its own regular profile pattern.
+          export LLVM_PROFILE_FILE="$PWD/build-sandbox-coverage/coverage/sandbox-%p%c.profraw"
+          export ZC_CLEAN_SHUTDOWN=1
+          scripts/run-linux-sandbox-integration.sh build-sandbox-coverage --with-task-runtime
+
+      - name: Export and validate sandbox and task coverage
+        working-directory: build-sandbox-coverage
+        run: |
+          llvm-profdata merge -sparse coverage/*.profraw -o coverage/coverage.profdata
+          llvm-cov export -format=lcov -instr-profile=coverage/coverage.profdata \
+            tests/unittests/compiler/driver/package-linux-native-sandbox-integration-test \
+            -object=tests/unittests/runtime/task-runtime-integration-test > coverage/raw.lcov
+          python3 ../scripts/check-coverage-lcov.py linux-sandbox coverage/raw.lcov coverage/coverage.lcov
+
+      - name: Save sandbox and task coverage evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-sandbox-coverage
+          path: build-sandbox-coverage/coverage/coverage.lcov
+          if-no-files-found: error
+
+      - name: Upload sandbox and task coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          slug: Zzzode/ZOM
+          files: build-sandbox-coverage/coverage/coverage.lcov
+          disable_search: true
+          flags: linux-sandbox
+          name: codecov-linux-sandbox
+          fail_ci_if_error: false
+          verbose: true
+
   generate-coverage:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -224,7 +275,7 @@ jobs:
       - name: Install dependencies (Ubuntu)
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build clang llvm
+          sudo apt-get install -y cmake ninja-build clang llvm libssl-dev zlib1g-dev libbrotli-dev
           python3 -m pip install lit psutil PyYAML
 
       - name: Install pinned ANTLR grammar oracle
@@ -242,38 +293,21 @@ jobs:
       - name: Generate coverage report
         run: cmake --build --preset coverage --target coverage
 
-      - name: Fix coverage paths for codecov
+      - name: Validate frontend coverage data
         run: |
-          # Fix absolute paths in lcov file to be relative to project root
-          sed -i "s|SF:${{github.workspace}}/|SF:|g" build-coverage/coverage/coverage.lcov
-          # Verify the file exists and has content
-          ls -la build-coverage/coverage/coverage.lcov
-          echo "First 10 lines of coverage file:"
-          head -10 build-coverage/coverage/coverage.lcov
-          echo "Coverage file size: $(wc -l < build-coverage/coverage/coverage.lcov) lines"
+          report=build-coverage/coverage/coverage.lcov
+          python3 scripts/check-coverage-lcov.py unittests "$report" "$report"
 
-      - name: Validate coverage data
-        run: |
-          # Check if coverage file is not empty
-          if [ ! -s build-coverage/coverage/coverage.lcov ]; then
-            echo "Error: Coverage file is empty or does not exist"
-            exit 1
-          fi
-          # Check if coverage file contains valid lcov data
-          if ! grep -q "^SF:" build-coverage/coverage/coverage.lcov; then
-            echo "Error: Coverage file does not contain valid lcov data"
-            exit 1
-          fi
-          echo "Coverage file validation passed"
+      - name: Save frontend coverage evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-coverage
+          path: build-coverage/coverage/coverage.lcov
+          if-no-files-found: error
 
       - name: Generate ownership coverage report
         id: ownership-report
         run: python3 scripts/run-ownership-coverage.py
-
-      - name: Check ownership coverage floor and baseline
-        run: |
-          python3 scripts/check-ownership-coverage.py --self-test
-          python3 scripts/check-ownership-coverage.py --check
 
       - name: Save ownership coverage evidence
         if: ${{ !cancelled() && steps.ownership-report.outcome == 'success' }}
@@ -297,6 +331,11 @@ jobs:
           name: codecov-umbrella
           fail_ci_if_error: false
           verbose: true
+
+      - name: Check ownership coverage floor and baseline
+        run: |
+          python3 scripts/check-ownership-coverage.py --self-test
+          python3 scripts/check-ownership-coverage.py --check
 
   # RFC 0016 / O2-KR2.5 -- LLVM backend gate. This is the ONLY job that enables
   # ZOM_ENABLE_LLVM_BACKEND; every frontend job above leaves it OFF and links no
@@ -326,7 +365,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build clang binutils git
+          sudo apt-get install -y cmake ninja-build clang llvm binutils git
           python3 -m pip install lit psutil PyYAML
 
       - name: Verify LLVM lock matches the CMake gate
@@ -389,6 +428,51 @@ jobs:
 
       - name: Run the LLVM test suite
         run: ctest --test-dir build-llvm --output-on-failure --no-tests=error -L llvm
+
+      - name: Configure and build LLVM backend coverage tests
+        run: |
+          cmake --preset coverage -B build-llvm-coverage \
+            -DPython3_EXECUTABLE="$(command -v python3)" \
+            -DZOM_ENABLE_LLVM_BACKEND=ON \
+            -DLLVM_DIR="$HOME/toolchains/llvm22/lib/cmake/llvm"
+          cmake --build build-llvm-coverage --parallel 4 \
+            --target llvm-translation-test native-backend-cli-test zomc
+
+      - name: Collect LLVM backend coverage
+        run: |
+          mkdir -p build-llvm-coverage/coverage
+          export LLVM_PROFILE_FILE="$PWD/build-llvm-coverage/coverage/llvm-%m-%p.profraw"
+          export ZC_CLEAN_SHUTDOWN=1
+          ctest --test-dir build-llvm-coverage --output-on-failure --no-tests=error -R '^llvm-translation-test$'
+          ctest --test-dir build-llvm-coverage --output-on-failure --no-tests=error -L llvm
+
+      - name: Export and validate LLVM backend coverage
+        working-directory: build-llvm-coverage
+        run: |
+          llvm-profdata merge -sparse coverage/*.profraw -o coverage/coverage.profdata
+          llvm-cov export -format=lcov -instr-profile=coverage/coverage.profdata \
+            tests/unittests/compiler/backend/llvm-translation-test \
+            -object=bin/zomc > coverage/raw.lcov
+          python3 ../scripts/check-coverage-lcov.py backend-llvm coverage/raw.lcov coverage/coverage.lcov
+
+      - name: Save LLVM backend coverage evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-llvm-coverage
+          path: build-llvm-coverage/coverage/coverage.lcov
+          if-no-files-found: error
+
+      - name: Upload LLVM backend coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          slug: Zzzode/ZOM
+          files: build-llvm-coverage/coverage/coverage.lcov
+          disable_search: true
+          flags: backend-llvm
+          name: codecov-backend-llvm
+          fail_ci_if_error: false
+          verbose: true
 
   # TODO(O2-KR2.5): add the macos-15 backend lane (RFC 0016 desirable target).
   # Deferred here because a from-source LLVM build on macOS CI is heavy and this

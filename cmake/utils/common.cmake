@@ -63,8 +63,8 @@ if(ZOM_ENABLE_COVERAGE)
 
   message(STATUS "Enable Coverage")
 
-  # Define the coverage macro for all targets
-  add_compile_definitions(ZOM_ENABLE_COVERAGE)
+  # Clang omits coverage mappings for code defined in system headers.
+  add_compile_definitions(ZOM_ENABLE_COVERAGE ZC_HEADER_WARNINGS=1)
 
   if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     message(WARN "This compiler is not supported for zom")

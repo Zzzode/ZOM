@@ -406,8 +406,7 @@ private:
     ZC_IF_SOME(n, reinterpret_cast<TlsConnection*>(BIO_get_data(b))
                       ->readBuffer.read(zc::asBytes(out, outl))) {
       return n;
-    }
-    else {
+    } else {
       BIO_set_retry_read(b);
       return -1;
     }
@@ -418,8 +417,7 @@ private:
     ZC_IF_SOME(n, reinterpret_cast<TlsConnection*>(BIO_get_data(b))
                       ->writeBuffer.write(zc::asBytes(in, inl))) {
       return n;
-    }
-    else {
+    } else {
       BIO_set_retry_write(b);
       return -1;
     }
@@ -503,8 +501,9 @@ public:
         tasks(*this) {}
 
   void taskFailed(Exception&& e) override {
-    ZC_IF_SOME(handler, acceptErrorHandler) { handler(zc::mv(e)); }
-    else if (e.getType() != Exception::Type::DISCONNECTED) {
+    ZC_IF_SOME(handler, acceptErrorHandler) {
+      handler(zc::mv(e));
+    } else if (e.getType() != Exception::Type::DISCONNECTED) {
       ZC_LOG(ERROR, "error accepting tls connection", zc::mv(e));
     }
   };
@@ -638,8 +637,9 @@ public:
 
     if (addr.startsWith("[")) {
       // IPv6, like "[1234:5678::abcd]:123". Take the part between the brackets.
-      ZC_IF_SOME(pos, addr.findFirst(']')) { hostname = zc::str(addr.slice(1, pos)); }
-      else {
+      ZC_IF_SOME(pos, addr.findFirst(']')) {
+        hostname = zc::str(addr.slice(1, pos));
+      } else {
         // Uhh??? Just take the whole thing, cert will fail later.
         hostname = zc::heapString(addr);
       }
@@ -666,8 +666,11 @@ public:
         // us what the actual parser decided the hostname is. However, when I tried this it proved
         // rather cumbersome and actually broke code in the Workers Runtime that does complicated
         // stacking of zc::Network implementations.
-        ZC_IF_SOME(pos, addr.findFirst(':')) { hostname = zc::heapString(addr.first(pos)); }
-        else { hostname = zc::heapString(addr); }
+        ZC_IF_SOME(pos, addr.findFirst(':')) {
+          hostname = zc::heapString(addr.first(pos));
+        } else {
+          hostname = zc::heapString(addr);
+        }
       }
     }
 
@@ -819,35 +822,35 @@ TlsContext::TlsContext(Options options) {
 int TlsContext::SniCallback::callback(SSL* ssl, int* ad, void* arg) {
   // The third parameter is actually type TlsSniCallback*.
 
-  ZC_IF_SOME(
-      exception, zc::runCatchingExceptions([&]() {
-        TlsSniCallback& sni = *reinterpret_cast<TlsSniCallback*>(arg);
+  ZC_IF_SOME(exception, zc::runCatchingExceptions([&]() {
+               TlsSniCallback& sni = *reinterpret_cast<TlsSniCallback*>(arg);
 
-        const char* name = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
-        if (name != nullptr) {
-          ZC_IF_SOME(kp, sni.getKey(name)) {
-            if (!SSL_use_PrivateKey(ssl, reinterpret_cast<EVP_PKEY*>(kp.privateKey.pkey))) {
-              throwOpensslError();
-            }
+               const char* name = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+               if (name != nullptr) {
+                 ZC_IF_SOME(kp, sni.getKey(name)) {
+                   if (!SSL_use_PrivateKey(ssl, reinterpret_cast<EVP_PKEY*>(kp.privateKey.pkey))) {
+                     throwOpensslError();
+                   }
 
-            if (!SSL_use_certificate(ssl, reinterpret_cast<X509*>(kp.certificate.chain[0]))) {
-              throwOpensslError();
-            }
+                   if (!SSL_use_certificate(ssl,
+                                            reinterpret_cast<X509*>(kp.certificate.chain[0]))) {
+                     throwOpensslError();
+                   }
 
-            if (!SSL_clear_chain_certs(ssl)) { throwOpensslError(); }
+                   if (!SSL_clear_chain_certs(ssl)) { throwOpensslError(); }
 
-            for (size_t i = 1; i < zc::size(kp.certificate.chain); i++) {
-              X509* x509 = reinterpret_cast<X509*>(kp.certificate.chain[i]);
-              if (x509 == nullptr) break;  // end of chain
+                   for (size_t i = 1; i < zc::size(kp.certificate.chain); i++) {
+                     X509* x509 = reinterpret_cast<X509*>(kp.certificate.chain[i]);
+                     if (x509 == nullptr) break;  // end of chain
 
-              if (!SSL_add0_chain_cert(ssl, x509)) { throwOpensslError(); }
+                     if (!SSL_add0_chain_cert(ssl, x509)) { throwOpensslError(); }
 
-              // SSL_add0_chain_cert() does NOT up the refcount itself.
-              X509_up_ref(x509);
-            }
-          }
-        }
-      })) {
+                     // SSL_add0_chain_cert() does NOT up the refcount itself.
+                     X509_up_ref(x509);
+                   }
+                 }
+               }
+             })) {
     ZC_LOG(ERROR, "exception when invoking SNI callback", exception);
     *ad = SSL_AD_INTERNAL_ERROR;
     return SSL_TLSEXT_ERR_ALERT_FATAL;
@@ -977,8 +980,9 @@ int TlsPrivateKey::passwordCallback(char* buf, int size, int rwflag, void* u) {
     int result = zc::min(p.size(), size);
     memcpy(buf, p.begin(), result);
     return result;
+  } else {
+    return 0;
   }
-  else { return 0; }
 }
 
 // =======================================================================================
@@ -1099,13 +1103,13 @@ zc::String TlsPeerIdentity::getCommonName() {
     ZC_FAIL_REQUIRE("client did not provide a certificate") { return nullptr; }
   }
 
-  X509_NAME* subj = X509_get_subject_name(reinterpret_cast<X509*>(cert));
+  const X509_NAME* subj = X509_get_subject_name(reinterpret_cast<const X509*>(cert));
 
   int index = X509_NAME_get_index_by_NID(subj, NID_commonName, -1);
   ZC_ASSERT(index != -1, "certificate has no common name?");
-  X509_NAME_ENTRY* entry = X509_NAME_get_entry(subj, index);
+  const X509_NAME_ENTRY* entry = X509_NAME_get_entry(subj, index);
   ZC_ASSERT(entry != nullptr);
-  ASN1_STRING* data = X509_NAME_ENTRY_get_data(entry);
+  const ASN1_STRING* data = X509_NAME_ENTRY_get_data(entry);
   ZC_ASSERT(data != nullptr);
 
   unsigned char* out = nullptr;

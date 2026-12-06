@@ -4,6 +4,9 @@ add_ztest_unit_test(
 add_ztest_unit_test(compiler-incident-test compiler-incident-test.cc LIBRARIES driver)
 add_ztest_unit_test(diagnostic-fact-codec-test diagnostic-fact-codec-test.cc LIBRARIES diagnostics)
 add_ztest_unit_test(diagnostic-fact-test diagnostic-fact-test.cc LIBRARIES diagnostics)
+add_ztest_unit_test(
+  diagnostic-incident-projector-test diagnostic-incident-projector-test.cc
+  LIBRARIES diagnostics)
 add_ztest_unit_test(diagnostic-materializer-test diagnostic-materializer-test.cc LIBRARIES binder)
 add_ztest_unit_test(diagnostic-policy-test diagnostic-policy-test.cc LIBRARIES diagnostics)
 add_ztest_unit_test(diagnostic-test diagnostic-test.cc LIBRARIES diagnostics)

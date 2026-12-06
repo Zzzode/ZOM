@@ -111,15 +111,15 @@ public:
 
 #if ZC_COMPILER_SUPPORTS_STL_STRING_INTEROP
   template <typename T,
-            typename = EnableIf<canConvert<decltype(instance<T>().c_str()), const char*>()>,
-            typename = decltype(instance<T>().size())>
+            typename = EnableIf<canConvert<decltype(instance<const T&>().c_str()), const char*>()>,
+            typename = decltype(instance<const T&>().size())>
   inline constexpr StringPtr(const T& t ZC_LIFETIMEBOUND) : StringPtr(t.c_str(), t.size()) {}
   // Allow implicit conversion from any class that has a c_str() and a size() method (namely,
   // std::string). We use a template trick to detect std::string in order to avoid including the
   // header for those who don't want it.
   template <typename T,
-            typename = EnableIf<canConvert<decltype(instance<T>().c_str()), const char*>()>,
-            typename = decltype(instance<T>().size())>
+            typename = EnableIf<canConvert<decltype(instance<const T&>().c_str()), const char*>()>,
+            typename = decltype(instance<const T&>().size())>
   inline constexpr operator T() const {
     return {cStr(), size()};
   }

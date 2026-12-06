@@ -33,6 +33,15 @@
 namespace zc {
 namespace {
 
+#if !_WIN32
+TEST(Io, ScatterGatherLimitMatchesHost) {
+  auto limit = miniposix::iovMax();
+  auto hostLimit = ::sysconf(_SC_IOV_MAX);
+  ZC_ASSERT(hostLimit > 0);
+  ZC_EXPECT(limit == static_cast<size_t>(hostLimit));
+}
+#endif
+
 TEST(Io, WriteVec) {
   // Check that writing an array of arrays works even when some of the arrays are empty.  (This
   // used to not work in some cases.)

@@ -2,8 +2,8 @@
 
 set -euo pipefail
 
-if [[ $# -ne 1 ]]; then
-  echo "usage: $0 <cmake-build-directory>" >&2
+if [[ $# -lt 1 || $# -gt 2 || ($# -eq 2 && $2 != --with-task-runtime) ]]; then
+  echo "usage: $0 <cmake-build-directory> [--with-task-runtime]" >&2
   exit 2
 fi
 
@@ -120,7 +120,7 @@ fi
 test_command=(
   ctest --test-dir "$1"
   -R '^linux-native-sandbox-integration$'
-  --output-on-failure --verbose
+  --output-on-failure --verbose --no-tests=error
 )
 (
   test_process_id=${BASHPID}
@@ -128,4 +128,8 @@ test_command=(
     "${test_host_cgroup}/cgroup.procs" >/dev/null
   ZOM_LINUX_SANDBOX_CGROUP_PARENT="${cgroup_parent}" \
     "${test_command[@]}"
+  if [[ $# -eq 2 ]]; then
+    ctest --test-dir "$1" -R '^task-runtime-integration$' \
+      --output-on-failure --verbose --no-tests=error
+  fi
 )
