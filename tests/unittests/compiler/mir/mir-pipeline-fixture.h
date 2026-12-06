@@ -6,10 +6,10 @@
 #pragma once
 
 #include "compiler/diagnostics/core/diagnostic-ids.h"
-#include "compiler/driver/package/manifest-parser.h"
-#include "compiler/driver/package/source-record.h"
 #include "compiler/driver/session/compiler-session.h"
-#include "compiler/ir/target/target-registry.h"
+#include "compiler/package/manifest-parser.h"
+#include "compiler/package/source-record.h"
+#include "compiler/target/target-registry.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
 #include "zc/core/memory.h"

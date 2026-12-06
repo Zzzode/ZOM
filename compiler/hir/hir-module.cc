@@ -7,9 +7,9 @@
 
 #include <cstdint>
 
+#include "compiler/checker/admission/surface-admission.h"
 #include "compiler/hir/hir-candidate-impl.h"
 #include "compiler/hir/hir-internal.h"
-#include "compiler/ownership/admission/surface-admission.h"
 #include "zc/core/encoding.h"
 #include "zc/core/map.h"
 

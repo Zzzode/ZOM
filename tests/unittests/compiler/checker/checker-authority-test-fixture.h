@@ -6,9 +6,9 @@
 #pragma once
 
 #include "compiler/checker/checker-identity-authority.h"
-#include "compiler/driver/package/manifest-parser.h"
-#include "compiler/driver/package/source-record.h"
 #include "compiler/driver/session/compiler-session.h"
+#include "compiler/package/manifest-parser.h"
+#include "compiler/package/source-record.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
 #include "zc/core/time.h"
 #include "zc/ztest/test.h"

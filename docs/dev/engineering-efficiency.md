@@ -75,6 +75,11 @@ slice into its own independent full closeout.
    native test fixtures that used to inherit the archive. Use those links
    before the full build to catch stale dependency edges.
 
+8. **Check generated path inventories before building moved sources.** Search
+   the original path both with and without its file extension. Run the affected
+   generators and architecture checks directly before compiling any dependent
+   targets.
+
 ---
 
 ## 3. Code-change efficiency and safety rules
@@ -470,3 +475,12 @@ native test links that archive explicitly.
 The focused gate for this split includes the module discovery, binding query
 adapter, and semantic snapshot facade test executables. Their actual links
 exercise the production target edges and the fixture's explicit dependency.
+
+### 2026-12 - Layering the compiler directories
+
+The first sanitizer build reached an extensionless query descriptor owner that
+still named the old module-graph input directory. The compiler includes were
+already updated, but the schema generator rejected the owner mismatch. A direct
+generator run and a search for the extensionless path found the remaining
+production and test descriptors in seconds. Run this preflight before starting
+the full cross-module build.

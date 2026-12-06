@@ -31,6 +31,8 @@ run() {
 }
 
 # Architecture / drift inventories and their mutation self-tests.
+run "module layering"              $PY scripts/check-module-layering.py --check
+run "module layering self-test"    $PY scripts/check-module-layering.py --self-test
 run "binder architecture"          $PY scripts/check-binder-architecture.py --check
 run "binder architecture self-test" $PY scripts/check-binder-architecture.py --self-test
 run "stable binding schema"        $PY scripts/check-stable-binding-schema.py --check

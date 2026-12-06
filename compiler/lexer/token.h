@@ -14,8 +14,8 @@
 
 #pragma once
 
-#include "compiler/ast/kinds.h"
 #include "compiler/source/location.h"
+#include "compiler/syntax/kinds.h"
 #include "zc/core/common.h"
 #include "zc/core/string.h"
 

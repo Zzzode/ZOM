@@ -5,9 +5,9 @@
 
 #include "compiler/ir/instance-identity.h"
 
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
-#include "compiler/identity/crypto/sha256.h"
 #include "zc/core/debug.h"
 
 namespace zomlang::compiler::ir {

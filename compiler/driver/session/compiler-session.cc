@@ -13,13 +13,13 @@
 // the License.
 
 #include "compiler/binder/diagnostics/module-graph-diagnostic-projector.h"
-#include "compiler/binder/query/verified-bound-module-query.h"
 #include "compiler/diagnostics/fact/diagnostic-materializer.h"
 #include "compiler/diagnostics/incident/diagnostic-incident-projector.h"
-#include "compiler/driver/query/module-graph/module-graph-query.h"
 #include "compiler/driver/session/session-impl.h"
 #include "compiler/identity/canonical/identity-interner-set.h"
 #include "compiler/identity/diagnostics/identity-diagnostic-projector.h"
+#include "compiler/workspace/materialization/verified-bound-module-query.h"
+#include "compiler/workspace/query/module-graph/module-graph-query.h"
 #include "query-descriptor-inventory.generated.h"
 
 namespace zomlang::compiler::driver {

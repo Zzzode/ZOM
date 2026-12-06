@@ -6,3 +6,6 @@ set(TYPE_SRC
 
 add_library(type STATIC ${TYPE_SRC})
 target_link_libraries(type PUBLIC identity)
+
+add_library(core_distribution STATIC core-distribution.cc)
+target_link_libraries(core_distribution PUBLIC type)

@@ -8,8 +8,8 @@
 #include <cstdint>
 
 #include "compiler/checker/body/body-checker.h"
+#include "compiler/checker/core/marker-authority.h"
 #include "compiler/checker/facts/nominal-substitution.h"
-#include "compiler/driver/core/marker-authority.h"
 #include "zc/core/array.h"
 
 namespace zomlang::compiler::checker::marker {

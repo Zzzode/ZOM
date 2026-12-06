@@ -449,20 +449,20 @@ tests/unittests/compiler/identity/key/definition-key-test.cc
 scripts/check-stable-binding-schema.py
 scripts/check-binder-architecture.py
 scripts/check-compiler-session-architecture.py
-compiler/driver/query/binding/active-definition-authority-query.h
-compiler/driver/query/binding/active-definition-authority-query.cc
-compiler/driver/query/binding/active-definition-authority-session.h
-compiler/driver/query/binding/active-definition-authority-session.cc
+compiler/workspace/query/binding/active-definition-authority-query.h
+compiler/workspace/query/binding/active-definition-authority-query.cc
+compiler/workspace/query/binding/active-definition-authority-session.h
+compiler/workspace/query/binding/active-definition-authority-session.cc
 compiler/driver/session/compiler-session.cc
-compiler/driver/query/binding/contextual-binding-key.h
-compiler/driver/query/binding/contextual-binding-key.cc
+compiler/workspace/query/binding/contextual-binding-key.h
+compiler/workspace/query/binding/contextual-binding-key.cc
 compiler/driver/CMakeLists.txt
-compiler/driver/query/binding/named-item-query.cc
-compiler/driver/query/binding/owner-body-query.h
-compiler/driver/query/binding/owner-body-query.cc
-tests/unittests/compiler/driver/active-definition-authority-query-test.cc
-tests/unittests/compiler/driver/active-definition-authority-session-test.cc
-tests/unittests/compiler/driver/package-compilation-request-test.cc
+compiler/workspace/query/binding/named-item-query.cc
+compiler/workspace/query/binding/owner-body-query.h
+compiler/workspace/query/binding/owner-body-query.cc
+tests/unittests/compiler/workspace/query/binding/active-definition-authority-query-test.cc
+tests/unittests/compiler/workspace/query/binding/active-definition-authority-session-test.cc
+tests/unittests/compiler/package/package-compilation-request-test.cc
 tests/coverage/rfc-0030-stable-binding-landing-files.txt
 scripts/check-landing-scope.py
 ```
@@ -537,7 +537,7 @@ not disposable validation and does not reimplement Binder production logic.
 ### R30-13 Completion Contract
 
 `R30-13` adds the comprehensive Q3 schema mutation test to
-`tests/unittests/compiler/driver/package-compilation-request-test.cc`.
+`tests/unittests/compiler/package/package-compilation-request-test.cc`.
 The test exercises the production codecs for
 `CanonicalCompilationRootRecord`, `CanonicalTargetSelectionRecord`,
 `CanonicalLanguageOptionsRecord`, and
@@ -646,10 +646,10 @@ is not rewritten for this transaction.
 |---|---|---|
 | RFC authority | `docs/rfc/0025-*` through `docs/rfc/0030-*`; affected trackers for RFCs 0017 through 0020 and 0025 through 0030; `docs/rfc/README.md` | `rfc` |
 | Task routing | `.codex/subagents/manifest.yaml`, `.codex/subagents/task-router.md`, `.codex/subagents/verification.md`, `.codex/subagents/binder-checker.md` | `task-router` |
-| Stable contextual contracts | `compiler/driver/contextual-binding-key.*`, `compiler/driver/active-definition-authority-query.*`, `compiler/driver/active-definition-authority-session.{h,cc}`, `compiler/driver/session/compiler-session.cc`, `compiler/driver/named-item-query.*`, `compiler/driver/owner-body-query.*`, `compiler/driver/CMakeLists.txt` | `module-system` |
+| Stable contextual contracts | `compiler/workspace/query/binding/contextual-binding-key.*`, `compiler/workspace/query/binding/active-definition-authority-query.*`, `compiler/workspace/query/binding/active-definition-authority-session.{h,cc}`, `compiler/driver/session/compiler-session.cc`, `compiler/workspace/query/binding/named-item-query.*`, `compiler/workspace/query/binding/owner-body-query.*`, `compiler/driver/CMakeLists.txt` | `module-system` |
 | Stable Binder foundation | `compiler/binder/stable-binding-*`, `compiler/binder/CMakeLists.txt` | `binder-checker` |
 | Diagnostic schema contract | `compiler/diagnostics/**` | `error-system` |
-| Native tests and gates | `tests/unittests/compiler/binder/**`, `tests/unittests/compiler/driver/package-compilation-request-test.cc`, `tests/unittests/compiler/diagnostics/diagnostic-fact-test.cc`, `tests/unittests/compiler/diagnostics/CMakeLists.txt`, `tests/coverage/rfc-0030-stable-binding-landing-files.txt`, `scripts/check-stable-binding-schema.py`, `scripts/check-binder-architecture.py`, `scripts/check-compiler-session-architecture.py`, `scripts/check-landing-scope.py` | `verification` |
+| Native tests and gates | `tests/unittests/compiler/binder/**`, `tests/unittests/compiler/package/package-compilation-request-test.cc`, `tests/unittests/compiler/diagnostics/diagnostic-fact-test.cc`, `tests/unittests/compiler/diagnostics/CMakeLists.txt`, `tests/coverage/rfc-0030-stable-binding-landing-files.txt`, `scripts/check-stable-binding-schema.py`, `scripts/check-binder-architecture.py`, `scripts/check-compiler-session-architecture.py`, `scripts/check-landing-scope.py` | `verification` |
 
 ## Security And Safety Impact
 

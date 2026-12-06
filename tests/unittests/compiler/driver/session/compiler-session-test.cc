@@ -16,9 +16,9 @@
 
 #include "compiler/basic/compiler-opts.h"
 #include "compiler/binder/diagnostics/module-graph-diagnostic-projector.h"
-#include "compiler/driver/package/manifest-parser.h"
-#include "compiler/driver/package/source-record.h"
 #include "compiler/identity/encode-statistics.h"
+#include "compiler/package/manifest-parser.h"
+#include "compiler/package/source-record.h"
 #include "compiler/source/manager.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
 #include "zc/core/common.h"
@@ -536,6 +536,41 @@ ZC_TEST("CompilerSessionTest.CheckerPreflightPublishesAnnotatedConstantFacts") {
   ZC_REQUIRE(session->bindSources());
   ZC_EXPECT(session->checkSources());
   ZC_EXPECT(!session->hasDiagnosticErrors());
+}
+
+ZC_TEST("CompilerSessionTest.LiteralForInLoopPublishesMir") {
+  auto session = packageSession(
+      "fn entry() -> i32 {\n"
+      "  mut sum = 0;\n"
+      "  for (let value in [1, 2, 3]) { sum = sum + value; }\n"
+      "  return sum;\n"
+      "}\n"_zc);
+
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_REQUIRE(session->checkSources());
+  ZC_EXPECT(!session->hasDiagnosticErrors());
+  ZC_EXPECT(session->getIncidents().empty());
+  const auto modules = session->getOwnershipCheckedMirModules();
+  ZC_REQUIRE(modules.size() == 1);
+  ZC_EXPECT(modules[0].builtMir().functions().size() == 1);
+}
+
+ZC_TEST("CompilerSessionTest.ForInLoopOverLocalArrayRejectsBeforeHir") {
+  auto session = packageSession(
+      "fn entry() -> i32 {\n"
+      "  mut sum = 0;\n"
+      "  let values = [1, 2, 3];\n"
+      "  for (let value in values) { sum = sum + value; }\n"
+      "  return sum;\n"
+      "}\n"_zc);
+
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ControlFlowSemanticsUnavailable) == 1);
+  ZC_EXPECT(session->getIncidents().empty());
+  ZC_EXPECT(session->getVerifiedHirModules().size() == 0);
 }
 
 ZC_TEST("CompilerSessionTest.ErrorPropagateNonUnionUsesCheckerDiagnostic") {

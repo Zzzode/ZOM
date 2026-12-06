@@ -1136,11 +1136,11 @@ The production descriptor and verifier families are:
 Input-transaction consumers are:
 
 - `compiler/binder/binding-input.cc`;
-- `compiler/driver/query/binding/active-definition-authority-session.cc`;
+- `compiler/workspace/query/binding/active-definition-authority-session.cc`;
 - `compiler/driver/session/compiler-session.cc`;
 - `compiler/driver/core-library-query-provider.cc`;
-- `compiler/driver/query/module-graph/incremental-module-resolution-query.cc`;
-- `compiler/driver/query/module-graph/module-graph-query-input.cc`; and
+- `compiler/workspace/query/module-graph/incremental-module-resolution-query.cc`;
+- `compiler/workspace/query/module-graph/module-graph-query-input.cc`; and
 - `tests/unittests/compiler/binder/binding-input-test.cc`.
 
 The native query test inventory and exact cutover tests are:
@@ -1546,7 +1546,7 @@ The review partitions have these exact file sets:
 | `R28-13B` | `compiler/query/query-database.h`; `compiler/query/query-database.cc` |
 | `R28-13C` | `compiler/query/query-descriptor-schema.def`; `compiler/query/CMakeLists.txt` |
 | `R28-13C1` | `scripts/generate-query-descriptor-schema.py`; `scripts/check-query-descriptor-architecture.py` |
-| `R28-13D.1` | `compiler/identity/source/source-query-input.{h,cc}`; `compiler/driver/active-definition-authority-query.{h,cc}`; `compiler/driver/query/binding/active-definition-authority-session.cc` |
+| `R28-13D.1` | `compiler/identity/source/source-query-input.{h,cc}`; `compiler/driver/active-definition-authority-query.{h,cc}`; `compiler/workspace/query/binding/active-definition-authority-session.cc` |
 | `R28-13D.2` | `compiler/driver/core-library-query-provider.{h,cc}`; `compiler/driver/core-library-query-verifier.{h,cc}` |
 | `R28-13D.3` | `compiler/driver/incremental-binding-query-adapter.{h,cc}`; `compiler/driver/incremental-module-resolution-query.{h,cc}`; `compiler/driver/incremental-package-graph-query-input.{h,cc}` |
 | `R28-13D.4` | `compiler/driver/module-graph-query-input.{h,cc}`; `compiler/driver/module-graph-query.{h,cc}`; `compiler/driver/session/compiler-session.cc` |
@@ -1568,7 +1568,7 @@ documentation.
 `R28-16A` owns
 `compiler/driver/module-dependency-provenance-query.{h,cc}`,
 `compiler/query/query-descriptor-schema.def`, and
-`compiler/driver/query/module-graph/module-graph-query-input.cc`, where
+`compiler/workspace/query/module-graph/module-graph-query-input.cc`, where
 `registerModuleGraphQueries` installs the descriptor for the existing
 `CompilerSession` registration path, plus
 `compiler/driver/CMakeLists.txt`. `R28-16B` owns

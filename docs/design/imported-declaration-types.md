@@ -61,7 +61,7 @@ fingerprint (`InputReceiptMismatch`).
 
 ### 2.2 Module interface verifier
 
-Site: `compiler/driver/interface/module-interface.cc`, structural field 16.
+Site: `compiler/interface/module-interface.cc`, structural field 16.
 
 The verifier independently rebuilds the borrow surface and compares revisions with
 the one the session published. The rebuild did not receive the imported view, so

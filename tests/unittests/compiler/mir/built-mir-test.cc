@@ -5,12 +5,12 @@
 
 #include "compiler/mir/built-mir.h"
 
-#include "compiler/driver/package/manifest-parser.h"
-#include "compiler/driver/package/source-record.h"
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/driver/session/compiler-session.h"
-#include "compiler/identity/crypto/sha256.h"
 #include "compiler/identity/source/source-snapshot.h"
-#include "compiler/ir/target/target-registry.h"
+#include "compiler/package/manifest-parser.h"
+#include "compiler/package/source-record.h"
+#include "compiler/target/target-registry.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
 #include "tests/unittests/compiler/mir/mir-pipeline-fixture.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"

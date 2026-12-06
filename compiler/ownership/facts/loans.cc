@@ -14,7 +14,7 @@
 
 #include "compiler/ownership/facts/loans.h"
 
-#include "compiler/driver/interface/borrow-evidence.h"
+#include "compiler/interface/borrow-evidence.h"
 #include "compiler/ir/diagnostics/ir-failure.h"
 
 namespace zomlang::compiler::ownership::facts {

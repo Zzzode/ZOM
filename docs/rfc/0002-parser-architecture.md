@@ -1010,7 +1010,7 @@ slice updates.
 | Area | Paths | Owner |
 |---|---|---|
 | RFC governance | `docs/rfc/0002-parser-architecture.md`, `docs/rfc/README.md` | `rfc` |
-| Lexer and parser | `compiler/lexer/**`, `compiler/parser/**`, `compiler/parser/parser-coverage.yml`, `compiler/ast/kinds.h`, `docs/spec/ZomLexer.g4`, `docs/spec/ZomParser.g4`, `docs/spec/chapters/02-lexical-structure.md`, `docs/spec/chapters/04-expressions.md`, `docs/spec/chapters/17-grammar-reference.md` | `lexer-parser` |
+| Lexer and parser | `compiler/lexer/**`, `compiler/parser/**`, `compiler/parser/parser-coverage.yml`, `compiler/syntax/kinds.h`, `docs/spec/ZomLexer.g4`, `docs/spec/ZomParser.g4`, `docs/spec/chapters/02-lexical-structure.md`, `docs/spec/chapters/04-expressions.md`, `docs/spec/chapters/17-grammar-reference.md` | `lexer-parser` |
 | Diagnostics | `compiler/diagnostics/**`, `docs/spec/chapters/11-error-handling.md` | `error-system` |
 | Binder and checker contracts | `compiler/binder/**`, `compiler/checker/**`, `docs/spec/chapters/03-types.md`, `docs/spec/chapters/06-declarations.md`, `docs/spec/chapters/08-classes-and-structures.md`, `docs/spec/chapters/09-interfaces.md`, `docs/spec/chapters/10-enumerations.md`, `docs/spec/chapters/12-generics.md` | `binder-checker` |
 | Driver and module boundary | `compiler/driver/**`, `compiler/symbol/**`, `docs/spec/chapters/13-modules-and-imports.md`, `docs/spec/chapters/23-visibility-ladder.md` | `module-system` |

@@ -232,7 +232,7 @@ jobs:
         run: |
           llvm-profdata merge -sparse coverage/*.profraw -o coverage/coverage.profdata
           llvm-cov export -format=lcov -instr-profile=coverage/coverage.profdata \
-            tests/unittests/compiler/driver/package-linux-native-sandbox-integration-test \
+            tests/unittests/compiler/package/package-linux-native-sandbox-integration-test \
             -object=tests/unittests/runtime/task-runtime-integration-test > coverage/raw.lcov
           python3 ../scripts/check-coverage-lcov.py linux-sandbox coverage/raw.lcov coverage/coverage.lcov
 

@@ -21,23 +21,23 @@ COMPILER_CMAKE = COMPILER_ROOT / "CMakeLists.txt"
 QUERY_CMAKE = QUERY_ROOT / "CMakeLists.txt"
 QUERY_DATABASE_HEADER = QUERY_ROOT / "query-database.h"
 QUERY_DATABASE_SOURCE = QUERY_ROOT / "query-database.cc"
-QUERY_SHA256_INCLUDE = '#include "compiler/identity/crypto/sha256.h"'
+QUERY_SHA256_INCLUDE = '#include "compiler/basic/crypto/sha256.h"'
 DRIVER_SESSION = COMPILER_ROOT / "driver/session/compiler-session.cc"
-DRIVER_TOPOLOGY_ADAPTER = COMPILER_ROOT / "driver/query/binding/incremental-binding-query-adapter.cc"
-DRIVER_AUTHORITY_QUERY = COMPILER_ROOT / "driver/query/binding/active-definition-authority-query.cc"
-DRIVER_AUTHORITY_SESSION = COMPILER_ROOT / "driver/query/binding/active-definition-authority-session.cc"
+DRIVER_TOPOLOGY_ADAPTER = COMPILER_ROOT / "workspace/query/binding/incremental-binding-query-adapter.cc"
+DRIVER_AUTHORITY_QUERY = COMPILER_ROOT / "workspace/query/binding/active-definition-authority-query.cc"
+DRIVER_AUTHORITY_SESSION = COMPILER_ROOT / "workspace/query/binding/active-definition-authority-session.cc"
 DRIVER_ACTIVE_IDENTITY_MEMBERSHIP = (
-    COMPILER_ROOT / "driver/query/binding/active-identity-membership-query.cc"
+    COMPILER_ROOT / "workspace/query/binding/active-identity-membership-query.cc"
 )
 DRIVER_MATERIALIZED_MODULE_GRAPH = (
-    COMPILER_ROOT / "driver/query/module-graph/materialized-module-graph-query.cc"
+    COMPILER_ROOT / "workspace/query/module-graph/materialized-module-graph-query.cc"
 )
-DRIVER_NAMED_IDENTITY_QUERY = COMPILER_ROOT / "driver/query/binding/named-identity-inventory-query.cc"
-DRIVER_NAMED_ITEM_QUERY = COMPILER_ROOT / "driver/query/binding/named-item-query.cc"
-DRIVER_OWNER_BODY_QUERY = COMPILER_ROOT / "driver/query/binding/owner-body-query.cc"
-DRIVER_MODULE_RESOLUTION_QUERY = COMPILER_ROOT / "driver/query/module-graph/incremental-module-resolution-query.cc"
-DRIVER_MODULE_GRAPH_INPUT = COMPILER_ROOT / "driver/query/module-graph/module-graph-query-input.cc"
-DRIVER_MODULE_GRAPH_QUERY = COMPILER_ROOT / "driver/query/module-graph/module-graph-query.cc"
+DRIVER_NAMED_IDENTITY_QUERY = COMPILER_ROOT / "workspace/query/binding/named-identity-inventory-query.cc"
+DRIVER_NAMED_ITEM_QUERY = COMPILER_ROOT / "workspace/query/binding/named-item-query.cc"
+DRIVER_OWNER_BODY_QUERY = COMPILER_ROOT / "workspace/query/binding/owner-body-query.cc"
+DRIVER_MODULE_RESOLUTION_QUERY = COMPILER_ROOT / "workspace/query/module-graph/incremental-module-resolution-query.cc"
+DRIVER_MODULE_GRAPH_INPUT = COMPILER_ROOT / "workspace/query/module-graph/module-graph-query-input.cc"
+DRIVER_MODULE_GRAPH_QUERY = COMPILER_ROOT / "workspace/query/module-graph/module-graph-query.cc"
 DRIVER_WORKSPACE = DRIVER_SESSION.with_name("package-workspace.cc")
 DRIVER_FRONTEND = DRIVER_SESSION.with_name("frontend-pipeline.cc")
 DRIVER_BACKEND = DRIVER_SESSION.with_name("backend-pipeline.cc")
@@ -47,26 +47,27 @@ SESSION_SOURCES = (
 )
 IDE_SNAPSHOT = COMPILER_ROOT / "ide/snapshot/semantic-snapshot-facade.cc"
 BINDER_MATERIALIZERS = {
-    COMPILER_ROOT / "binder/query/materialized-module-skeleton-query.cc": "MaterializeModuleSkeleton",
-    COMPILER_ROOT / "binder/query/materialized-owner-body-query.cc": "MaterializeOwnerBody",
-    COMPILER_ROOT / "binder/query/verified-bound-module-query.cc": "VerifyBoundModule",
+    COMPILER_ROOT / "workspace/materialization/materialized-module-skeleton-query.cc": "MaterializeModuleSkeleton",
+    COMPILER_ROOT / "workspace/materialization/materialized-owner-body-query.cc": "MaterializeOwnerBody",
+    COMPILER_ROOT / "workspace/materialization/verified-bound-module-query.cc": "VerifyBoundModule",
 }
 CHECKER_BOUND_VIEW = COMPILER_ROOT / "checker/checker-bound-module-view.cc"
-DRIVER_PACKAGE_GRAPH_INPUT = COMPILER_ROOT / "driver/query/binding/incremental-package-graph-query-input.cc"
-IDENTITY_SOURCE_QUERY_INPUT = COMPILER_ROOT / "identity/source/source-query-input.cc"
+DRIVER_PACKAGE_GRAPH_INPUT = COMPILER_ROOT / "workspace/query/binding/incremental-package-graph-query-input.cc"
+SOURCE_QUERY_INPUT = QUERY_ROOT / "source-query-input.cc"
+SOURCE_QUERY_INPUT_HEADER = SOURCE_QUERY_INPUT.with_suffix(".h")
 PARSER_PARSE_SOURCE_QUERY = COMPILER_ROOT / "parser/query/parse-source-query.cc"
 PARSER_PARSE_SOURCE_QUERY_VERIFIER = COMPILER_ROOT / "parser/query/parse-source-query-verifier.cc"
 DRIVER_TOPOLOGY_ADAPTER_TEST = Path(
-    "tests/unittests/compiler/driver/query/binding/incremental-binding-query-adapter-test.cc"
+    "tests/unittests/compiler/workspace/query/binding/incremental-binding-query-adapter-test.cc"
 )
 DRIVER_SESSION_TEST = Path(
     "tests/unittests/compiler/driver/session/compiler-session-package-test.cc"
 )
 DRIVER_MODULE_RESOLUTION_QUERY_TEST = Path(
-    "tests/unittests/compiler/driver/query/module-graph/incremental-module-resolution-query-test.cc"
+    "tests/unittests/compiler/workspace/query/module-graph/incremental-module-resolution-query-test.cc"
 )
 DRIVER_MODULE_GRAPH_QUERY_TEST = Path(
-    "tests/unittests/compiler/driver/query/module-graph/module-graph-query-input-test.cc"
+    "tests/unittests/compiler/workspace/query/module-graph/module-graph-query-input-test.cc"
 )
 QUERY_DATABASE_TEST = Path(
     "tests/unittests/compiler/query/query-database-test.cc"
@@ -78,7 +79,7 @@ ACTIVE_IDENTITY_MATERIALIZATION = (
     COMPILER_ROOT / "driver/active-identity-materialization.h"
 )
 DRIVER_AUTHORITY_SESSION_TEST = Path(
-    "tests/unittests/compiler/driver/query/binding/active-definition-authority-session-test.cc"
+    "tests/unittests/compiler/workspace/query/binding/active-definition-authority-session-test.cc"
 )
 BINDER_MODULE_BODY_SYNTAX_TEST = Path(
     "tests/unittests/compiler/binder/surface/module-body-syntax-test.cc"
@@ -110,6 +111,7 @@ MATERIALIZATION_CAPABILITY_TOKENS = (
 
 QUERY_FORBIDDEN_INCLUDES = (
     "compiler/ast/",
+    "compiler/basic/crypto/sha256.h",
     "compiler/binder/",
     "compiler/checker/",
     "compiler/diagnostics/",
@@ -122,7 +124,27 @@ QUERY_FORBIDDEN_INCLUDES = (
     "compiler/parser/",
     "compiler/source/",
     "compiler/type/",
+    "compiler/target/",
+    "compiler/workspace/",
+    "compiler/package/",
+    "compiler/interface/",
+    "compiler/artifact/",
 )
+
+QUERY_ADAPTER_INCLUDES = {
+    SOURCE_QUERY_INPUT_HEADER: (
+        QUERY_SHA256_INCLUDE,
+        '#include "compiler/identity/key/crate-key.h"',
+    ),
+    SOURCE_QUERY_INPUT: (
+        '#include "compiler/identity/canonical/canonical-decoder.h"',
+        '#include "compiler/identity/canonical/canonical-encoder.h"',
+        '#include "compiler/identity/key/crate-key.h"',
+        '#include "compiler/identity/key/source-key.h"',
+        '#include "compiler/identity/source/source-snapshot.h"',
+        '#include "compiler/target/registered-target-selection.h"',
+    ),
+}
 
 QUERY_FORBIDDEN_LINK_TARGETS = (
     "ast",
@@ -262,6 +284,8 @@ def query_sources(files: dict[Path, str]) -> list[tuple[Path, str]]:
 
 def check_query_leaf(files: dict[Path, str], errors: list[str]) -> None:
     for path, text in query_sources(files):
+        for include in QUERY_ADAPTER_INCLUDES.get(path, ()):
+            text = text.replace(include, "", 1)
         if path == QUERY_DATABASE_SOURCE:
             # The digest header belongs to the dependency-minimal compiler_sha256 target.
             text = text.replace(QUERY_SHA256_INCLUDE, "", 1)
@@ -934,7 +958,7 @@ def check_production_topology_integration(files: dict[Path, str], errors: list[s
     graph_input = files.get(DRIVER_MODULE_GRAPH_INPUT, "")
     graph_query = files.get(DRIVER_MODULE_GRAPH_QUERY, "")
     resolution_query = files.get(DRIVER_MODULE_RESOLUTION_QUERY, "")
-    source_query = files.get(IDENTITY_SOURCE_QUERY_INPUT, "")
+    source_query = files.get(SOURCE_QUERY_INPUT, "")
     parse_query = files.get(PARSER_PARSE_SOURCE_QUERY, "")
     parse_verifier = files.get(PARSER_PARSE_SOURCE_QUERY_VERIFIER, "")
     named_identity = files.get(DRIVER_NAMED_IDENTITY_QUERY, "")
@@ -1071,7 +1095,7 @@ def check_production_topology_integration(files: dict[Path, str], errors: list[s
         ("SourceFileKey::decodeCanonical(decoder)", "canonical source key admission"),
     ):
         if marker not in source_query:
-            errors.append(f"{IDENTITY_SOURCE_QUERY_INPUT}: missing {description}: {marker}")
+            errors.append(f"{SOURCE_QUERY_INPUT}: missing {description}: {marker}")
 
     for marker, description in (
         ("CanonicalParsedSource::fromParsed", "query-safe parsed value admission"),
@@ -1213,7 +1237,15 @@ def self_test() -> list[str]:
     mutation[QUERY_DATABASE_HEADER] += f"\n{QUERY_SHA256_INCLUDE}\n"
     expect_failure(
         mutation,
-        f"{QUERY_DATABASE_HEADER}: query runtime includes forbidden semantic path compiler/identity/",
+        f"{QUERY_DATABASE_HEADER}: query runtime includes forbidden semantic path compiler/basic/crypto/sha256.h",
+        failures,
+    )
+
+    mutation = dict(base)
+    mutation[SOURCE_QUERY_INPUT] += '\n#include "compiler/identity/brand.h"\n'
+    expect_failure(
+        mutation,
+        f"{SOURCE_QUERY_INPUT}: query runtime includes forbidden semantic path compiler/identity/",
         failures,
     )
 

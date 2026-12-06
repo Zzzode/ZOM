@@ -12,17 +12,17 @@
 // See the License for the specific language governing permissions and limitations under
 // the License.
 
+#include "compiler/checker/admission/surface-admission.h"
 #include "compiler/checker/body/body-checker.h"
 #include "compiler/checker/checker-identity-authority.h"
-#include "compiler/driver/interface/coherence-builder.h"
-#include "compiler/driver/interface/imported-signature-view-projector.h"
-#include "compiler/driver/package/manifest-parser.h"
-#include "compiler/driver/package/source-record.h"
-#include "compiler/driver/package/trusted-runtime-manifest.h"
 #include "compiler/driver/session/compiler-session.h"
 #include "compiler/hir/hir-module.h"
-#include "compiler/ownership/admission/surface-admission.h"
+#include "compiler/interface/coherence-builder.h"
+#include "compiler/interface/imported-signature-view-projector.h"
 #include "compiler/ownership/facts/region-membership.h"
+#include "compiler/package/manifest-parser.h"
+#include "compiler/package/source-record.h"
+#include "compiler/package/trusted-runtime-manifest.h"
 #include "compiler/source/manager.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
 #include "tests/unittests/compiler/mir/built-mir-test-access.h"

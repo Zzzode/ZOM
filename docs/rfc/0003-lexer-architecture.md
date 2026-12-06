@@ -169,7 +169,7 @@ The lexical source of truth is split by responsibility:
   contract for productions that consume tokens.
 - `docs/spec/ZomLexer.g4` is an executable lexer oracle derived from the
   lexical chapter. It is not an independent authority.
-- `compiler/ast/kinds.h` defines the token enum consumed by
+- `compiler/syntax/kinds.h` defines the token enum consumed by
   C++ code.
 - `compiler/lexer/token.cc` defines static token spelling and
   token labels.
@@ -453,7 +453,7 @@ stream invariants, not semantic correctness.
 | Area | Paths | Owner |
 |---|---|---|
 | RFC governance | `docs/rfc/0003-lexer-architecture.md`, `docs/rfc/README.md` | `rfc` |
-| Lexer and parser token contract | `compiler/lexer/**`, `compiler/parser/**`, `compiler/ast/kinds.h`, `docs/spec/ZomLexer.g4`, `docs/spec/chapters/02-lexical-structure.md`, `docs/spec/chapters/17-grammar-reference.md` | `lexer-parser` |
+| Lexer and parser token contract | `compiler/lexer/**`, `compiler/parser/**`, `compiler/syntax/kinds.h`, `docs/spec/ZomLexer.g4`, `docs/spec/chapters/02-lexical-structure.md`, `docs/spec/chapters/17-grammar-reference.md` | `lexer-parser` |
 | Diagnostics | `compiler/diagnostics/**`, `docs/spec/chapters/11-error-handling.md` | `error-system` |
 | Spec alignment | `docs/spec/**`, `docs/reports/*spec-alignment*` | `spec-audit` |
 | Tests and verification | `tests/**`, `examples/**`, `docs/reports/*coverage*` | `verification` |

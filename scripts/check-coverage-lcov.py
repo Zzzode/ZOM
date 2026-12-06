@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SANDBOX = "compiler/driver/package/linux-native-sandbox-platform.cc"
+SANDBOX = "compiler/package/linux-native-sandbox-platform.cc"
 ZC_HEADERS_WITHOUT_LINUX_RUNTIME_CODE = {
     # Declarations and compile-time constants.
     "async/async-io-internal.h",

@@ -13,7 +13,7 @@
 // the License.
 
 #include "compiler/lexer/lexer.h"
-#include "compiler/lexer/unicode-data.h"
+#include "compiler/syntax/unicode-data.h"
 #include "tests/unittests/compiler/lexer/utils.h"
 #include "zc/ztest/test.h"
 

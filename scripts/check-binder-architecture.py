@@ -37,6 +37,8 @@ STABLE_BINDING_QUERY_TEST = TESTS / "stable/stable-binding-query-test.cc"
 CANONICAL_HEADER_VERIFIER_HEADER = BINDER / "canonical/canonical-header-verifier.h"
 CANONICAL_HEADER_VERIFIER_SOURCE = BINDER / "canonical/canonical-header-verifier.cc"
 BINDER_CMAKE = BINDER / "CMakeLists.txt"
+WORKSPACE = Path("compiler/workspace")
+WORKSPACE_CMAKE = WORKSPACE / "CMakeLists.txt"
 TEST_CMAKE = TESTS / "CMakeLists.txt"
 TEST_SOURCE = TESTS / "binding-input-test.cc"
 BODY_BINDING_SOURCE = BINDER / "body-binding.cc"
@@ -44,7 +46,7 @@ CLOSURE_FREE_VARIABLES_SOURCE = BINDER / "closure-free-variables.cc"
 PARSE_SOURCE_PROVIDER = Path("compiler/parser/query/parse-source-query.cc")
 DRIVER_SESSION_SOURCE = Path("compiler/driver/session/compiler-session.cc")
 DRIVER_SESSION_TEST = Path(
-    "tests/unittests/compiler/driver/compiler-session-package-test.cc"
+    "tests/unittests/compiler/driver/session/compiler-session-package-test.cc"
 )
 FACT_SCHEMA = BINDER / "binding-fact-schema.def"
 FACT_SCHEMA_GATE = Path("scripts/check-binder-fact-schema.py")
@@ -67,13 +69,13 @@ MODULE_BODY_TEST_SOURCE = TESTS / "module-body-syntax-test.cc"
 NAMED_INVENTORY_HEADER = BINDER / "identity/named-identity-inventory.h"
 NAMED_INVENTORY_SOURCE = BINDER / "identity/named-identity-inventory.cc"
 NAMED_INVENTORY_QUERY_SOURCE = Path(
-    "compiler/driver/query/binding/named-identity-inventory-query.cc"
+    "compiler/workspace/query/binding/named-identity-inventory-query.cc"
 )
 NAMED_INVENTORY_QUERY_TEST = Path(
-    "tests/unittests/compiler/driver/named-identity-inventory-query-test.cc"
+    "tests/unittests/compiler/workspace/query/binding/named-identity-inventory-query-test.cc"
 )
 INCREMENTAL_BINDING_QUERY_TEST = Path(
-    "tests/unittests/compiler/driver/incremental-binding-query-adapter-test.cc"
+    "tests/unittests/compiler/workspace/query/binding/incremental-binding-query-adapter-test.cc"
 )
 
 PRODUCTION_COMPONENTS = (
@@ -218,9 +220,6 @@ CURRENT_BINDER_COMPONENTS = (
     "metadata/immutable-definition-inventory.cc",
     "graph/materialized-module-skeleton.cc",
     "graph/module-skeleton-query-codec.cc",
-    "query/materialized-module-skeleton-query.cc",
-    "query/materialized-owner-body-query.cc",
-    "query/verified-bound-module-query.cc",
     "surface/materialized-export-surface-verifier.cc",
     "graph/module-binding-allocation-plan.cc",
     "graph/module-graph-revision.cc",
@@ -228,6 +227,12 @@ CURRENT_BINDER_COMPONENTS = (
     "surface/owner-body-query.cc",
     "stable/candidate/producer.cc",
     "stable/candidate/verifier.cc",
+)
+
+WORKSPACE_MATERIALIZATION_COMPONENTS = (
+    "materialization/materialized-module-skeleton-query.cc",
+    "materialization/materialized-owner-body-query.cc",
+    "materialization/verified-bound-module-query.cc",
 )
 
 REMOVED_BATCH_COMPONENTS = (
@@ -257,6 +262,16 @@ def current_check(files: dict[Path, str]) -> list[str]:
             errors.append(f"{path}: current Binder component is missing")
         if f"${{CMAKE_CURRENT_SOURCE_DIR}}/{component}" not in cmake:
             errors.append(f"{BINDER_CMAKE}: current Binder component is omitted: {component}")
+    for component in WORKSPACE_MATERIALIZATION_COMPONENTS:
+        path = WORKSPACE / component
+        if path not in files:
+            errors.append(f"{path}: current Binder materialization component is missing")
+        library = re.search(
+            r"add_library\(binder_materialization\s+STATIC\s+([^)]*)\)",
+            files.get(WORKSPACE_CMAKE, ""),
+        )
+        if not library or component not in library[1].split():
+            errors.append(f"{WORKSPACE_CMAKE}: Binder materialization component is omitted: {component}")
     for component in REMOVED_BATCH_COMPONENTS:
         path = BINDER / component
         if path in files:
@@ -274,8 +289,8 @@ def current_check(files: dict[Path, str]) -> list[str]:
         if not any(marker in text for text in files.values()):
             errors.append(f"current Binder architecture is missing: {marker}")
     codec = BINDER / "graph/module-skeleton-query-codec.cc"
-    if re.search(r'#include "compiler/driver/', files.get(codec, "")):
-        errors.append(f"{codec}: Binder codecs must be independent of the driver")
+    if re.search(r'#include "compiler/(?:driver|workspace)/', files.get(codec, "")):
+        errors.append(f"{codec}: Binder codecs must be independent of driver and workspace")
     if not re.search(r'stable/stable-binding-query-test\.cc"\s+LIBRARIES\s+binder\)', test_cmake):
         errors.append(f"{TEST_CMAKE}: stable Binder codec oracle must link only Binder")
 
@@ -307,8 +322,14 @@ def current_self_test(files: dict[Path, str]) -> list[str]:
         (
             BINDER / "graph/module-skeleton-query-codec.cc",
             '#include "compiler/binder/graph/module-skeleton-query.h"',
-            '#include "compiler/driver/query/module-graph/module-graph-query.h"',
-            "Binder codecs must be independent of the driver",
+            '#include "compiler/workspace/query/module-graph/module-graph-query.h"',
+            "Binder codecs must be independent of driver and workspace",
+        ),
+        (
+            WORKSPACE_CMAKE,
+            "materialization/materialized-module-skeleton-query.cc",
+            "materialization/missing-module-skeleton-query.cc",
+            "Binder materialization component is omitted",
         ),
         (
             PARSE_SOURCE_PROVIDER,

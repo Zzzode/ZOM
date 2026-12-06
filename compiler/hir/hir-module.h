@@ -7,7 +7,7 @@
 
 #include "compiler/checker/operator-kind.h"
 #include "compiler/hir/checked-module.h"
-#include "compiler/hir/hir-node-id.h"
+#include "compiler/ir/hir-node-id.h"
 #include "compiler/ir/source-file-table.h"
 #include "compiler/type/semantic-type-data.h"
 #include "compiler/type/semantic-type-store.h"

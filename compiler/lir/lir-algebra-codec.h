@@ -14,7 +14,7 @@
 
 #pragma once
 
-#include "compiler/identity/crypto/sha256.h"
+#include "compiler/basic/crypto/sha256.h"
 #include "zc/core/array.h"
 #include "zc/core/string.h"
 #include "zc/core/vector.h"

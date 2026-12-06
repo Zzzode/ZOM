@@ -36,7 +36,7 @@ Build two lists:
 1. **Tokens & keywords present:**
    - From `ZomLexer.g4`: every `TOKEN_NAME` rule.
    - From `02-lexical-structure.md` § Keywords and § Operators & Punctuation.
-   - From `ast/kinds.h`: every `SyntaxKind` between `FirstToken..LastToken`
+   - From `syntax/kinds.h`: every `SyntaxKind` between `FirstToken..LastToken`
      and `FirstKeyword..LastKeyword`.
    - From `lexer.cc` / `token.cc`: every case branch in the switch.
    - From the reserved-keyword list in `02-lexical-structure.md`.
@@ -58,8 +58,8 @@ Compute these set differences. Every non-empty set → one finding.
 
 | Check Set | Meaning | Severity if non-empty |
 |---|---|---|
-| `ZomLexer.g4 tokens \ ast/kinds.h` | Token in grammar but no SyntaxKind | 🟠 High |
-| `ast/kinds.h tokens \ ZomLexer.g4` | Dead SyntaxKind / undocumented token | 🟡 Medium |
+| `ZomLexer.g4 tokens \ syntax/kinds.h` | Token in grammar but no SyntaxKind | High |
+| `syntax/kinds.h tokens \ ZomLexer.g4` | Dead SyntaxKind / undocumented token | Medium |
 | `ZomLexer.g4 tokens \ lexer.cc cases` | Token not lexed (like ERR-001: `?!`) | 🔴 Critical when semantic depends on it; 🟠 High otherwise |
 | `lexer.cc string compares ∉ kinds.h` | Keyword hard-coded in lexer, not in centralized enum | 🟠 High |
 | `02 keywords \ parser acceptance paths` | Reserved keyword with no grammar rule | 🟡 Medium → **delete** per Rule #4 |

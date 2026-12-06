@@ -6,10 +6,10 @@
 #pragma once
 
 #include "compiler/binder/graph/parsed-module.h"
-#include "compiler/identity/source/source-query-input.h"
 #include "compiler/identity/source/source-snapshot.h"
 #include "compiler/parser/query/canonical-parsed-source.h"
 #include "compiler/parser/token-snapshot.h"
+#include "compiler/query/source-query-input.h"
 #include "compiler/source/manager.h"
 #include "zc/core/debug.h"
 

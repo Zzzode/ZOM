@@ -24,14 +24,14 @@ Missing any one of them is a bug, even if the other four agree.
 | 2 | **Lexer grammar** | `docs/spec/ZomLexer.g4` | ANTLR grammar tokens |
 | 3 | **Grammar reference** | `docs/spec/chapters/17-grammar-reference.md` | EBNF productions |
 | 4 | **Expression semantics chapter** | `docs/spec/chapters/04-expressions.md` | Precedence + associativity tables |
-| 5 | **Implementation** | `compiler/lexer/*.cc`, `compiler/parser/*.cc`, `compiler/ast/kinds.h` | C++ source |
+| 5 | **Implementation** | `compiler/lexer/*.cc`, `compiler/parser/*.cc`, `compiler/syntax/kinds.h` | C++ source |
 
 ### Workflow for Any Construct Change
 
 1. Update the lexical chapter (1) and `ZomLexer.g4` (2).
 2. Update the EBNF in chapter 17 (3).
 3. Update the precedence / semantics in chapter 04 (4) *if* it involves an operator.
-4. Update `ast/kinds.h` + lexer + parser (5) to match (1-4).
+4. Update `syntax/kinds.h` + lexer + parser (5) to match (1-4).
 5. Add or regenerate a lit expectation under `tests/conformance/expectations/ast/`
    with a matching source under `tests/conformance/corpus/`.
 6. Run `/skill spec-alignment` to confirm no regressions in the other 40 constructs.

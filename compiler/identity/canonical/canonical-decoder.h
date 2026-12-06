@@ -16,9 +16,9 @@
 
 #include <cstdint>
 
+#include "compiler/basic/crypto/sha256.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
-#include "compiler/identity/crypto/sha256.h"
 
 namespace zomlang::compiler::identity {
 

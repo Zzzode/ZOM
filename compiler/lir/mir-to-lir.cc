@@ -13,12 +13,12 @@
 
 #include "compiler/lir/mir-to-lir.h"
 
+#include "compiler/artifact/target/host-execution-profile.h"
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/checker/facts/coherence-facts.h"
 #include "compiler/checker/facts/cross-module-facts.h"
 #include "compiler/checker/facts/signature-facts.h"
 #include "compiler/ir/instance-identity.h"
-#include "compiler/ir/target/host-execution-profile.h"
 #include "compiler/lir/mir-operand-type.h"
 #include "compiler/mir/built-mir.h"
 #include "compiler/type/semantic-type-data.h"

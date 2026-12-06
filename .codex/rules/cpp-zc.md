@@ -153,7 +153,7 @@ Rules that hold regardless of size:
 - Keep CMake source lists **explicit**; do not use `GLOB_RECURSE` for build
   inputs. A new source file must be added deliberately, and source deletions
   must fail the link instead of silently dropping a translation unit.
-- Includes are repo-root-relative (`#include "compiler/ir/target/registry.h"`), never
+- Includes are repo-root-relative (`#include "compiler/target/target-registry.h"`), never
   relative. Moving a file is then a mechanical string rewrite.
 
 When a file resists every group, leave it flat rather than forcing it. Root vocabulary with
@@ -211,7 +211,7 @@ Known exceptions (documented here — do not add without amending this list):
 - `compiler/basic/sort.h` wraps the C++ stable sorting algorithm for contiguous
   `zc` ranges. The header defines the template once and exposes only `zc` types.
 
-- `compiler/driver/package/manifest-parser.cc` may use
+- `compiler/package/manifest-parser.cc` may use
   `std::string_view` and non-owning raw pointers returned by the vendored
   toml++ API. The adapter must not expose either through a ZOM header or retain
   a pointer beyond the owning `toml::parse_result`. RFC 0012 and its

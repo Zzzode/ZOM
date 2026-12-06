@@ -6,9 +6,9 @@
 #include "compiler/cst/parser-event-stream.h"
 
 #include "compiler/ast/generated/node-factory.h"
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/cst/lexeme-codec.h"
 #include "compiler/cst/recovery-codec.h"
-#include "compiler/identity/crypto/sha256.h"
 #include "compiler/source/manager.h"
 #include "zc/core/debug.h"
 #include "zc/ztest/test.h"

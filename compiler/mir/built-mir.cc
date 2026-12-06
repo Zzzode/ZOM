@@ -5,16 +5,16 @@
 
 #include "compiler/mir/built-mir.h"
 
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/basic/sort.h"
+#include "compiler/checker/admission/surface-admission.h"
 #include "compiler/checker/body/marker-proof.h"
+#include "compiler/checker/core/marker-authority.h"
 #include "compiler/checker/facts/signature-facts.h"
-#include "compiler/driver/core/marker-authority.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
-#include "compiler/identity/crypto/sha256.h"
 #include "compiler/identity/key/definition-key.h"
 #include "compiler/ir/instance-identity.h"
 #include "compiler/mir/build/recursive-mir-builder.h"
-#include "compiler/ownership/admission/surface-admission.h"
 #include "compiler/type/semantic-type-store.h"
 #include "zc/core/map.h"
 

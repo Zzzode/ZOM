@@ -7,18 +7,18 @@
 
 #include <cstdint>
 
+#include "compiler/ast/node-id.h"
+#include "compiler/binder/graph/parsed-module.h"
+#include "compiler/binder/identity/identity-pre-admission.h"
+#include "compiler/binder/identity/local-identity.h"
+#include "compiler/identity/key/definition-key.h"
+#include "compiler/identity/key/source-key.h"
+#include "compiler/syntax/kinds.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/memory.h"
 #include "zc/core/one-of.h"
 #include "zc/core/vector.h"
-#include "compiler/ast/kinds.h"
-#include "compiler/ast/node-id.h"
-#include "compiler/binder/identity/identity-pre-admission.h"
-#include "compiler/binder/identity/local-identity.h"
-#include "compiler/binder/graph/parsed-module.h"
-#include "compiler/identity/key/definition-key.h"
-#include "compiler/identity/key/source-key.h"
 
 namespace zomlang::compiler::binder {
 

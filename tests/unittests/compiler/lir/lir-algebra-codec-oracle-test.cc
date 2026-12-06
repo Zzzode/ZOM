@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "compiler/identity/crypto/sha256.h"
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/lir/lir-algebra-codec.h"
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"

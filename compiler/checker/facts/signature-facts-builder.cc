@@ -18,6 +18,7 @@
 #include "compiler/basic/sort.h"
 #include "compiler/binder/metadata/definition-inventory.h"
 #include "compiler/binder/metadata/immutable-definition-inventory.h"
+#include "compiler/checker/admission/surface-admission.h"
 #include "compiler/checker/checker-bound-module-view.h"
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/checker/facts/cross-module-facts.h"
@@ -25,7 +26,6 @@
 #include "compiler/checker/facts/signature-facts-internal.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
-#include "compiler/ownership/admission/surface-admission.h"
 #include "zc/core/map.h"
 #include "zc/core/one-of.h"
 

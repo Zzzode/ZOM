@@ -3,7 +3,7 @@
 
 #include "compiler/type/semantic-type-key.h"
 
-#include "compiler/identity/crypto/sha256.h"
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/type/semantic-type-store.h"
 #include "compiler/type/type-substitution.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"

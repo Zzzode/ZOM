@@ -20,8 +20,8 @@
 // deterministic LexemeStreamId; it runs no live lexer or parser and reads no
 // filesystem.
 
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/cst/lexeme-codec.h"
-#include "compiler/identity/crypto/sha256.h"
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"
 

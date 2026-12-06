@@ -174,7 +174,7 @@ syntax rejection retains its diagnostic facts and the byte provenance created
 by that parse. Session and IDE materializers read those retained ranges.
 
 The driver owns module graph orchestration. Binder owns skeleton, owner-body,
-and verified bound-module materialization under `compiler/binder/query`.
+and verified bound-module materialization under `compiler/workspace/materialization`.
 Checker owns the bound-module projection under `compiler/checker`.
 
 ### Complete-context admission
@@ -239,8 +239,8 @@ publication also publishes no value, capability, or dependencies.
 | Inventory generation | `scripts/generate-query-descriptor-schema.py` |
 | Production database construction and registration | `compiler/driver/session/compiler-session.cc` |
 | Production parse capability | `compiler/parser/query/parse-source-query.h`, `parse-source-query.cc` |
-| Binder identity and provenance descriptors | `compiler/driver/query/binding/named-identity-inventory-query.h`, `named-identity-inventory-query.cc`, `named-item-query.h`, `named-item-query.cc`, `owner-body-query.h`, `owner-body-query.cc` |
-| Complete-context authority input | `compiler/driver/query/module-graph/module-graph-query-input.h`, `module-graph-query-input.cc` |
+| Binder identity and provenance descriptors | `compiler/workspace/query/binding/named-identity-inventory-query.h`, `named-identity-inventory-query.cc`, `named-item-query.h`, `named-item-query.cc`, `owner-body-query.h`, `owner-body-query.cc` |
+| Complete-context authority input | `compiler/workspace/query/module-graph/module-graph-query-input.h`, `module-graph-query-input.cc` |
 
 ## Failure, Safety, And Resource Boundaries
 

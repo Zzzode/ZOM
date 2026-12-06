@@ -5,11 +5,11 @@
 
 #pragma once
 
+#include "compiler/checker/admission/surface-admission.h"
 #include "compiler/hir/build/hir-pending.h"
 #include "compiler/hir/hir-internal.h"
 #include "compiler/hir/hir-node-table.h"
 #include "compiler/hir/hir-shape.h"
-#include "compiler/ownership/admission/surface-admission.h"
 #include "zc/core/map.h"
 
 namespace zomlang::compiler::hir::detail {

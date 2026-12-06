@@ -14,8 +14,8 @@
 
 #include "compiler/backend/llvm/llvm-translator.h"
 
-#include "compiler/ir/target/target-registry.h"
 #include "compiler/lir/verify/lir-verifier.h"
+#include "compiler/target/target-registry.h"
 #include "zc/core/map.h"
 
 // This is the ONLY translation unit permitted to include `llvm/...` headers.

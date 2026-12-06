@@ -5,8 +5,8 @@
 
 #pragma once
 
-#include "compiler/identity/source/source-query-input.h"
 #include "compiler/query/query-database.h"
+#include "compiler/query/source-query-input.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 

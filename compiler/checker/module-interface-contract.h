@@ -5,9 +5,9 @@
 
 #pragma once
 
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/binder/metadata/binding-metadata.h"
 #include "compiler/checker/facts/signature-facts.h"
-#include "compiler/identity/crypto/sha256.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/vector.h"

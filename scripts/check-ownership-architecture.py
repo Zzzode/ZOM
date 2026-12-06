@@ -14,8 +14,8 @@ DROP_ELABORATED_HEADER = Path("compiler/ownership/overlay/drop-elaborated-mir.h"
 DROP_ELABORATED_TEST = Path(
     "tests/unittests/compiler/ownership/overlay/ownership-drop-elaboration-test.cc"
 )
-ADMISSION_HEADER = Path("compiler/ownership/admission/surface-admission.h")
-ADMISSION_SOURCE = Path("compiler/ownership/admission/surface-admission.cc")
+ADMISSION_HEADER = Path("compiler/checker/admission/surface-admission.h")
+ADMISSION_SOURCE = Path("compiler/checker/admission/surface-admission.cc")
 MOVE_PATHS = Path("compiler/ownership/facts/paths.cc")
 MOVE_PATHS_HEADER = Path("compiler/ownership/facts/paths.h")
 FLOW = Path("compiler/ownership/facts/flow.cc")
@@ -39,8 +39,8 @@ OWNERSHIP_CHECKED_MIR = Path("compiler/ownership/overlay/ownership-checked-mir.c
 OWNERSHIP_CHECKED_MIR_HEADER = Path(
     "compiler/ownership/overlay/ownership-checked-mir.h"
 )
-BORROW_EVIDENCE_HEADER = Path("compiler/driver/interface/borrow-evidence.h")
-BORROW_EVIDENCE_SOURCE = Path("compiler/driver/interface/borrow-evidence.cc")
+BORROW_EVIDENCE_HEADER = Path("compiler/interface/borrow-evidence.h")
+BORROW_EVIDENCE_SOURCE = Path("compiler/interface/borrow-evidence.cc")
 HIR = Path("compiler/hir/hir-module.cc")
 HIR_BUILDER = Path("compiler/hir/build/hir-builder.cc")
 HIR_HEADER = Path("compiler/hir/hir-module.h")

@@ -5,11 +5,11 @@
 
 #include "compiler/ir/diagnostics/ir-capability-failure-projector.h"
 
+#include "compiler/artifact/link/link-plan-codec.h"
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/diagnostics/core/diagnostic-info.h"
-#include "compiler/identity/crypto/sha256.h"
 #include "compiler/identity/diagnostics/identity-diagnostic-projector.h"
 #include "compiler/ir/diagnostics/ir-diagnostic-projector.h"
-#include "compiler/ir/link/link-plan-codec.h"
 #include "zc/ztest/test.h"
 
 namespace zomlang::compiler::ir {

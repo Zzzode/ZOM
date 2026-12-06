@@ -8,8 +8,8 @@
 #include <cstdint>
 
 #include "compiler/ast/tree.h"
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/diagnostics/fact/diagnostic-fact.h"
-#include "compiler/identity/crypto/sha256.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/memory.h"

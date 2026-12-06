@@ -10,8 +10,8 @@
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/identity/key/source-key.h"
-#include "compiler/identity/source/source-query-input.h"
 #include "compiler/parser/token-snapshot.h"
+#include "compiler/query/source-query-input.h"
 #include "compiler/source/manager.h"
 #include "zc/core/debug.h"
 

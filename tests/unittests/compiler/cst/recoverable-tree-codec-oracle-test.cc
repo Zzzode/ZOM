@@ -24,10 +24,10 @@
 // parserEventStreamId, which is itself the digest of the event preimage).
 
 #include "compiler/ast/generated/node-factory.h"
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/cst/lexeme-codec.h"
 #include "compiler/cst/parser-event-stream.h"
 #include "compiler/cst/recovery-codec.h"
-#include "compiler/identity/crypto/sha256.h"
 #include "compiler/source/manager.h"
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"

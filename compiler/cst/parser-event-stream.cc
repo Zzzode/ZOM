@@ -6,9 +6,9 @@
 #include "compiler/cst/parser-event-stream.h"
 
 #include "compiler/ast/schema-verifier.h"
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/cst/parse-eligibility.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
-#include "compiler/identity/crypto/sha256.h"
 #include "compiler/source/manager.h"
 #include "zc/core/arena.h"
 #include "zc/core/debug.h"

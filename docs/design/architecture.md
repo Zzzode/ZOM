@@ -1,7 +1,7 @@
 <!-- @dsCard group="Design Documents" name="ARCHITECTURE" -->
 # ZOM Compiler Architecture - Current Implementation
 
-Updated: 2026-09-06
+Updated: 2026-12-06
 
 This document describes executable code in the repository. RFC status and
 future contracts are tracked under `docs/rfc`; a contract is listed here only
@@ -53,26 +53,58 @@ the entire stage.
 
 ## 2. Live Module Inventory
 
+Direct compiler includes follow sixteen layers. A compiler module can include
+its own headers and the public headers of explicitly declared lower-layer
+modules. `scripts/check-module-layering.py` validates the direct dependency
+matrix, detects cyclic components, and checks private header boundaries.
+Repository lint runs the gate and its mutation tests. CMake independently
+enforces acyclic target dependencies with `GLOBAL_DEPENDS_NO_CYCLES`.
+
+| Layer | Compiler modules |
+|---|---|
+| L00 | `basic`, `syntax` |
+| L01 | `identity`, `lsp`, `source`, `trace` |
+| L02 | `ast`, `diagnostics`, `target`, `type` |
+| L03 | `lexer`, `package`, `query` |
+| L04 | `cst` |
+| L05 | `format`, `parser` |
+| L06 | `binder`, `ide` |
+| L07 | `workspace` |
+| L08 | `checker` |
+| L09 | `ir` |
+| L10 | `artifact`, `interface` |
+| L11 | `hir` |
+| L12 | `mir` |
+| L13 | `lir`, `ownership` |
+| L14 | `backend`, `mono` |
+| L15 | `driver` |
+
 | Path | Responsibility | Published result |
 |---|---|---|
+| `compiler/basic` | Supply shared compiler utilities, incident primitives, and SHA-256 | thread pools, incident descriptors, and digests |
+| `compiler/syntax` | Define shared syntax kinds and lexical utilities | `SyntaxKind`, `syntax/generated/node-kind.inc`, and Unicode identifier classification |
 | `compiler/source` | Own source buffers and source locations | `BufferId`, `SourceLoc`, source text views |
+| `compiler/target` | Admit canonical compilation targets | `TargetRegistrySnapshot` and `VerifiedTargetSelection` |
 | `compiler/lexer` | Produce tokens on demand | parser-consumed tokens |
 | `compiler/parser` | Parse a retained source snapshot directly into schema-verified syntax | `ast::Tree`, `ParsedTokenSnapshot`, and opt-in `RecoverableSyntaxTree` |
 | `compiler/cst` | Validate the byte-covering lexeme and recovery streams and replay explicit tooling events | `VerifiedLexemeStream`, `RecoverableSyntaxTree`, and `ParseSyntaxVerifier` |
 | `compiler/query` | Own tracked inputs, immutable snapshots, dependency validation, red-green memo reuse, revision-local capabilities, complete-context snapshot admission, and deterministic demand telemetry | `QueryDatabase`, `QuerySnapshot`, `QueryCapabilityLease`, dependency groups, and memo metadata; see [Incremental Query Runtime](query-runtime.md) |
 | `compiler/ast` | Own immutable schema-backed syntax | `Tree`, `NodeId`, schema verification, deterministic dumps |
 | `compiler/identity` | Define and freeze canonical semantic identities | context-branded package, crate, source, module, definition, impl, and type handles |
-| `compiler/driver/package` | Resolve packages, targets, source snapshots, and build scripts | verified package-session inputs and finalized compilation roots |
-| `compiler/driver` | Own the session, discover source candidates, and sequence graph, parse, bind, check, evidence, HIR, and MIR boundaries | `VerifiedCrateGraph`, `VerifiedModuleGraph`, interfaces, evidence repositories, and atomic stage publications |
+| `compiler/package` | Resolve packages, construct crate graphs, and admit source snapshots and build scripts | `VerifiedCrateGraph`, verified package inputs, and finalized compilation roots |
+| `compiler/workspace` | Discover modules and materialize incremental graph and binding queries | module graph, named-item and owner-body facts, and verified bound modules |
+| `compiler/driver` | Own the session and sequence graph, parse, bind, check, evidence, HIR, and MIR boundaries | session diagnostics, evidence repositories, and atomic stage publications |
 | `compiler/binder` | Admit parsed modules, derive and resolve canonical dependencies, verify graph and binder input, construct scopes, resolve names, and publish export surfaces | `VerifiedParsedModule`, `VerifiedModuleGraph`, `VerifiedBindingOutput` |
-| `compiler/type` | Canonicalize and intern closed semantic type payloads | `SemanticTypeId` and immutable lookup views |
-| `compiler/checker` | Produce and verify signatures, coherence, inference, body facts, dispatch, borrow surfaces, and checked facts | revision-bound verified fact families and repository leases |
-| `compiler/hir` | Assemble checked modules and lower admitted source through recursive and legacy HIR construction | `VerifiedCheckedModule`, `VerifiedHirModule` |
+| `compiler/type` | Canonicalize and intern closed semantic type payloads and define core distribution inputs | `SemanticTypeId`, immutable lookup views, and core semantic configuration |
+| `compiler/checker` | Admit source surfaces and verify signatures, coherence, inference, body facts, dispatch, and borrow surfaces | revision-bound verified fact families and repository leases |
+| `compiler/interface` | Construct module interfaces and project imported signatures, coherence, and borrow evidence | verified interfaces, signature views, and evidence |
+| `compiler/hir` | Assemble checked modules and lower admitted source into HIR | `VerifiedCheckedModule`, `VerifiedHirModule` |
 | `compiler/mir` | Lower and independently verify evidence-bound Built MIR | `VerifiedBuiltMir` |
-| `compiler/ownership` | Admit source shapes, derive and structurally verify move/loan/region/init facts, elaborate drops/coroutines | `CheckedMir`, `VerifiedExecutableMir` |
+| `compiler/ownership` | Derive and structurally verify move/loan/region/init facts and elaborate drops and coroutines | `CheckedMir`, `VerifiedExecutableMir` |
 | `compiler/lir` | Lower admitted MIR shapes into the target-aware LIR slice | `lir::Module` checked by `LirStructuralVerifier` before translation |
 | `compiler/backend/llvm` | Translate LIR to verified LLVM IR and emit native objects | `LlvmTranslationResult` (verified textual IR and object bytes) |
-| `compiler/ir` | Own target selections, canonical IR identity, the shared failure algebra, link plans, executable inspection, and recoverable publication | `VerifiedTargetSelection`, `VerifiedLinkPlan`, `PublishedExecutableArtifact`, typed IR failures |
+| `compiler/ir` | Own canonical IR identity, shared layouts and source tables, and the failure algebra | IR identities, layout data, source references, and typed IR failures |
+| `compiler/artifact` | Select host toolchains, plan linking, inspect executable images, and publish native artifacts | `VerifiedLinkPlan` and `PublishedExecutableArtifact` |
 | `compiler/format` | Format source over the lexeme stream and Doc IR | `zomc fmt` core |
 | `compiler/ide` | Project language services onto published semantic snapshots and adapt editor documents | semantic snapshot facade, editor document adapter |
 | `compiler/lsp` | Serve the lifecycle-only Language Server Protocol over stdio | `zomc lsp` base-protocol transport |

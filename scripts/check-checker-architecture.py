@@ -24,8 +24,8 @@ CROSS_MODULE_FACTS_SOURCE = CHECKER_ROOT / "facts/cross-module-facts.cc"
 COHERENCE_FACTS_HEADER = CHECKER_ROOT / "facts/coherence-facts.h"
 COHERENCE_FACTS_SOURCE = CHECKER_ROOT / "facts/coherence-facts.cc"
 MODULE_INTERFACE_CONTRACT_SOURCE = CHECKER_ROOT / "module-interface-contract.cc"
-MODULE_INTERFACE_HEADER = Path("compiler/driver/interface/module-interface.h")
-MODULE_INTERFACE_SOURCE = Path("compiler/driver/interface/module-interface.cc")
+MODULE_INTERFACE_HEADER = Path("compiler/interface/module-interface.h")
+MODULE_INTERFACE_SOURCE = Path("compiler/interface/module-interface.cc")
 CHECKED_MODULE_HEADER = Path("compiler/hir/checked-module.h")
 CHECKED_MODULE_SOURCE = Path("compiler/hir/checked-module.cc")
 HIR_MODULE_HEADER = Path("compiler/hir/hir-module.h")
@@ -38,8 +38,8 @@ OWNERSHIP_OVERLAY_SOURCE = Path(
 ORDINARY_CORE_INTERFACE_CONSUMERS = (
     MODULE_INTERFACE_HEADER,
     MODULE_INTERFACE_SOURCE,
-    Path("compiler/driver/interface/borrow-evidence.h"),
-    Path("compiler/driver/interface/borrow-evidence.cc"),
+    Path("compiler/interface/borrow-evidence.h"),
+    Path("compiler/interface/borrow-evidence.cc"),
     CHECKED_MODULE_HEADER,
     CHECKED_MODULE_SOURCE,
     HIR_MODULE_HEADER,
@@ -49,12 +49,13 @@ ORDINARY_CORE_INTERFACE_CONSUMERS = (
     Path("compiler/ownership/overlay/ownership-event-overlay.h"),
     OWNERSHIP_OVERLAY_SOURCE,
 )
-COHERENCE_BUILDER_HEADER = Path("compiler/driver/interface/coherence-builder.h")
-COHERENCE_BUILDER_SOURCE = Path("compiler/driver/interface/coherence-builder.cc")
+COHERENCE_BUILDER_HEADER = Path("compiler/interface/coherence-builder.h")
+COHERENCE_BUILDER_SOURCE = Path("compiler/interface/coherence-builder.cc")
 OPERATOR_KIND_HEADER = CHECKER_ROOT / "operator-kind.h"
 OPERATOR_KIND_SOURCE = CHECKER_ROOT / "operator-kind.cc"
 CHECKER_CMAKE = CHECKER_ROOT / "CMakeLists.txt"
-DRIVER_CMAKE = Path("compiler/driver/CMakeLists.txt")
+INTERFACE_CMAKE = Path("compiler/interface/CMakeLists.txt")
+MARKER_AUTHORITY_HEADER = CHECKER_ROOT / "core/marker-authority.h"
 SEMANTIC_TYPE_KEY_HEADER = TYPE_ROOT / "semantic-type-key.h"
 SEMANTIC_TYPE_KEY_SOURCE = TYPE_ROOT / "semantic-type-key.cc"
 SEMANTIC_TYPE_STORE_HEADER = TYPE_ROOT / "semantic-type-store.h"
@@ -127,10 +128,10 @@ VERIFIED_SIGNATURE_FACTS_ALLOWED = {
     Path("compiler/lir/mir-to-lir.h"),
     CHECKER_ROOT / "body/marker-proof.h",
     CHECKER_ROOT / "body/marker-proof.cc",
-    Path("compiler/driver/interface/module-interface.h"),
-    Path("compiler/driver/interface/module-interface.cc"),
-    Path("compiler/driver/interface/borrow-evidence.h"),
-    Path("compiler/driver/interface/borrow-evidence.cc"),
+    Path("compiler/interface/module-interface.h"),
+    Path("compiler/interface/module-interface.cc"),
+    Path("compiler/interface/borrow-evidence.h"),
+    Path("compiler/interface/borrow-evidence.cc"),
     Path("compiler/hir/checked-module.h"),
     Path("compiler/hir/checked-module.cc"),
     Path("compiler/hir/hir-module.h"),
@@ -431,7 +432,7 @@ def production_files() -> dict[Path, str]:
             relative_path = relative(path)
             files[relative_path] = path.read_text(encoding="utf-8")
     files[CHECKER_CMAKE] = (ROOT / CHECKER_CMAKE).read_text(encoding="utf-8")
-    files[DRIVER_CMAKE] = (ROOT / DRIVER_CMAKE).read_text(encoding="utf-8")
+    files[INTERFACE_CMAKE] = (ROOT / INTERFACE_CMAKE).read_text(encoding="utf-8")
     files[TEST_CMAKE] = (ROOT / TEST_CMAKE).read_text(encoding="utf-8")
     files[CHECKER_DIAGNOSTICS] = (ROOT / CHECKER_DIAGNOSTICS).read_text(
         encoding="utf-8"
@@ -513,6 +514,8 @@ def check_canonical_type_boundary(files: dict[Path, str], errors: list[str]) -> 
         if not is_checker_source(path):
             continue
         for include in TYPE_INCLUDE_PATTERN.findall(text):
+            if path == MARKER_AUTHORITY_HEADER and include == "core-distribution.h":
+                continue
             if include not in CANONICAL_TYPE_HEADERS:
                 errors.append(f"{path}: non-canonical Checker type dependency {include}")
         if TYPE_TREE_IDENTIFIER_PATTERN.search(strip_cpp_comments_and_literals(text)):
@@ -1152,10 +1155,10 @@ def check_wiring(files: dict[Path, str], errors: list[str]) -> None:
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/checker-diagnostic-id.cc"),
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/operator-kind.cc"),
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/body/marker-proof.cc"),
-        (CHECKER_CMAKE, "target_sources(checker PRIVATE ../driver/core/marker-authority.cc)"),
-        (DRIVER_CMAKE, "imported-signature-view-projector.cc"),
-        (DRIVER_CMAKE, "module-interface.cc"),
-        (DRIVER_CMAKE, "coherence-builder.cc"),
+        (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/core/marker-authority.cc"),
+        (INTERFACE_CMAKE, "imported-signature-view-projector.cc"),
+        (INTERFACE_CMAKE, "module-interface.cc"),
+        (INTERFACE_CMAKE, "coherence-builder.cc"),
     )
     for path, marker in required:
         if marker not in files.get(path, ""):

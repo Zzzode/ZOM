@@ -64,13 +64,13 @@ MODULE_RESOLUTION_IMPLEMENTATION = Path(
 COMPILER_SESSION = Path("compiler/driver/session/compiler-session.cc")
 SESSION_IMPL = COMPILER_SESSION.with_name("session-impl.h")
 FRONTEND_SOURCE = COMPILER_SESSION.with_name("frontend-pipeline.cc")
-CRATE_GRAPH = Path("compiler/driver/graph/crate-graph.h")
-CRATE_GRAPH_IMPLEMENTATION = Path("compiler/driver/graph/crate-graph.cc")
+CRATE_GRAPH = Path("compiler/package/crate-graph.h")
+CRATE_GRAPH_IMPLEMENTATION = Path("compiler/package/crate-graph.cc")
 PACKAGE_COMPILATION_REQUEST = Path(
-    "compiler/driver/package/package-compilation-request.h"
+    "compiler/package/package-compilation-request.h"
 )
 PACKAGE_COMPILATION_REQUEST_IMPLEMENTATION = Path(
-    "compiler/driver/package/package-compilation-request.cc"
+    "compiler/package/package-compilation-request.cc"
 )
 SEMANTIC_TYPE_STORE = Path("compiler/type/semantic-type-store.h")
 SEMANTIC_TYPE_KEY = Path("compiler/type/semantic-type-key.h")

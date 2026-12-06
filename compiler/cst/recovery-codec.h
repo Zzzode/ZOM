@@ -16,8 +16,8 @@
 
 #include <cstdint>
 
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/cst/lexeme-codec.h"
-#include "compiler/identity/crypto/sha256.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/vector.h"

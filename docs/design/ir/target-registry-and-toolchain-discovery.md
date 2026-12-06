@@ -9,8 +9,8 @@ Updated: 2026-12-05
 | Authority | Non-normative compiler implementation guide |
 | Coverage | Verified target selection, LLVM target binding, and explicit toolchain discovery |
 | Governing decisions | [RFC 0016](../../rfc/0016-context-bound-target-registry-verification.md) (IMPLEMENTING) |
-| Production implementation | [`compiler/ir/target/`](../../../compiler/ir/target/) |
-| Native verification | [`tests/unittests/compiler/ir/target/`](../../../tests/unittests/compiler/ir/target/) |
+| Production implementation | [`compiler/target/`](../../../compiler/target/) and [`compiler/artifact/target/`](../../../compiler/artifact/target/) |
+| Native verification | [`tests/unittests/compiler/target/`](../../../tests/unittests/compiler/target/) and [`tests/unittests/compiler/artifact/target/`](../../../tests/unittests/compiler/artifact/target/) |
 
 ## Role In The Pipeline
 

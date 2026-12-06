@@ -5,14 +5,14 @@
 
 #include "compiler/hir/hir-module.h"
 
+#include "compiler/basic/crypto/sha256.h"
+#include "compiler/checker/admission/surface-admission.h"
 #include "compiler/checker/checker-identity-authority.h"
-#include "compiler/driver/package/manifest-parser.h"
-#include "compiler/driver/package/source-record.h"
 #include "compiler/driver/session/compiler-session.h"
 #include "compiler/hir/checked-module.h"
 #include "compiler/hir/hir-node-table.h"
-#include "compiler/identity/crypto/sha256.h"
-#include "compiler/ownership/admission/surface-admission.h"
+#include "compiler/package/manifest-parser.h"
+#include "compiler/package/source-record.h"
 #include "compiler/type/semantic-type-data.h"
 #include "compiler/type/semantic-type-store.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
