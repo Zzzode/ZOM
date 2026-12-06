@@ -1842,7 +1842,8 @@ bool markerShapeInventoryPublishes(zc::StringPtr sourceText) {
 // Drives the production marker and signature stages over a source and returns
 // the raw signature build result so source-level rejections can be asserted
 // structurally (diagnostic enum, site node, typed arguments).
-SignatureFactsBuildResult buildSignatures(zc::StringPtr sourceText) {
+SignatureFactsBuildResult buildSignatures(zc::StringPtr sourceText,
+                                          zc::Maybe<PrimitiveKind> builtinCopy = zc::none) {
   tests::checker_fixture::CheckerAuthoritySession session(sourceText);
   const auto& identities = session.identityAuthority();
   zc::Vector<ownership::AdmittedBoundModule> admitted(identities.modules().size());
@@ -1862,10 +1863,30 @@ SignatureFactsBuildResult buildSignatures(zc::StringPtr sourceText) {
                                          session.module(), shapeInputs.asPtr(), identities);
   ZC_REQUIRE(shapeResult.is<VerifiedMarkerShapeInventory>());
   auto shapes = zc::mv(shapeResult).get<VerifiedMarkerShapeInventory>();
-  const auto configuration = MarkerPolicyConfiguration::explicitOnly();
-  zc::Vector<identity::ModuleId> noPreludeModules;
-  auto policyResult = MarkerPolicyRegistryBuilder::build(session.module(), configuration, shapes,
-                                                         noPreludeModules.asPtr(), identities);
+  auto configuration = MarkerPolicyConfiguration::explicitOnly();
+  zc::Vector<identity::ModuleId> authorizedPreludeModules;
+  ZC_IF_SOME(primitive, builtinCopy) {
+    auto standardMarkers = driver::core_library_test::standardMarkerAuthority(
+        identities, session.semanticContext(), identities.fingerprint().clone());
+    ZC_REQUIRE(standardMarkers != zc::none);
+    const auto copyDefinition =
+        ZC_ASSERT_NONNULL(standardMarkers).definition(source::core::CoreSemanticRole::Copy);
+    auto copy = identities.definition(copyDefinition);
+    ZC_REQUIRE(copy != zc::none);
+    auto owner = identities.module(ZC_ASSERT_NONNULL(copy).record().module());
+    ZC_REQUIRE(owner != zc::none);
+    authorizedPreludeModules.add(ZC_ASSERT_NONNULL(owner).handle());
+    zc::Vector<PrimitiveKind> primitives;
+    primitives.add(primitive);
+    zc::Vector<MarkerPolicyConfigurationEntry> entries;
+    entries.add(MarkerPolicyConfigurationEntry{
+        ZC_ASSERT_NONNULL(copy).key().clone(), {}, zc::mv(primitives), {}, {}});
+    auto builtin = MarkerPolicyConfiguration::from(zc::mv(entries));
+    ZC_REQUIRE(builtin != zc::none);
+    configuration = zc::mv(ZC_ASSERT_NONNULL(builtin));
+  }
+  auto policyResult = MarkerPolicyRegistryBuilder::build(
+      session.module(), configuration, shapes, authorizedPreludeModules.asPtr(), identities);
   ZC_REQUIRE(policyResult.is<VerifiedMarkerPolicyRegistry>());
   auto policies = zc::mv(policyResult).get<VerifiedMarkerPolicyRegistry>();
   ZC_IF_SOME(value, userIndex) {
@@ -2693,6 +2714,270 @@ impl !Copy for Task<i64>;
     ZC_EXPECT(nominal.arguments.size() == 1);
   }
   ZC_EXPECT(negativeTaskFacts == 1);
+}
+
+namespace {
+void expectSignatureDiagnostics(zc::StringPtr source,
+                                zc::ArrayPtr<const SignatureSourceDiagnostic> expected) {
+  auto result = buildSignatures(source);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == expected.size());
+  for (const auto diagnostic : expected) {
+    size_t matches = 0;
+    for (const auto& failure : failures) { matches += failure.diagnostic == diagnostic; }
+    ZC_EXPECT(matches == 1, static_cast<uint16_t>(diagnostic));
+  }
+}
+}  // namespace
+
+ZC_TEST("SignatureFactsBuilder classifies unsupported and ill-typed module initializers") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+let comparison = false < true;
+let arithmetic = false + true;
+let logical = true && false;
+let wellTyped = 1 + 2;
+let mixed = [true, false, 1];
+let noInit: i32;
+let outOfRange: u8 = 256;
+)zom"_zc;
+  constexpr SignatureSourceDiagnostic expected[] = {
+      SignatureSourceDiagnostic::InvalidComparisonOperands,
+      SignatureSourceDiagnostic::InvalidBinaryOperands,
+      SignatureSourceDiagnostic::BinaryOperatorSemanticsUnavailable,
+      SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable,
+      SignatureSourceDiagnostic::ArrayElementTypeMismatch,
+      SignatureSourceDiagnostic::ModuleBindingInitializerRequired,
+      SignatureSourceDiagnostic::BodyLiteralOutOfRange,
+  };
+  expectSignatureDiagnostics(source, zc::arrayPtr(expected));
+}
+
+ZC_TEST("SignatureFactsBuilder publishes source types and nominal members") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+alias Count = i32;
+class Parent {}
+class Child : Parent {
+  public mut example: Count;
+  protected static let enabled: bool = true;
+}
+error ParseError { code: u32; }
+enum Event<T> { Idle, Payload(T), Ready = 10, }
+interface Walk { fn step(this); }
+interface Read { fn read(this); }
+interface Mark {}
+interface WithAssociated : Walk + Read {
+  type Item<T> : Walk + Read + Mark = T;
+}
+)zom"_zc;
+  SourceFactsFixture fixture(source);
+  size_t aliases = 0;
+  size_t derivedClasses = 0;
+  size_t errors = 0;
+  size_t protectedStaticFields = 0;
+  size_t variants = 0;
+  size_t associatedTypes = 0;
+  for (const auto& signature : fixture.signatureFacts().signatures()) {
+    const auto& payload = signature.payload.variant();
+    if (payload.is<TypeAliasSignature>()) {
+      ++aliases;
+      const auto target = payload.get<TypeAliasSignature>().target;
+      auto lookup = fixture.session.semanticTypes().get(target);
+      ZC_REQUIRE(lookup.is<type::SemanticTypeLookup>());
+      const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+      ZC_REQUIRE(data.is<type::semantic::PrimitiveTypeData>());
+      ZC_EXPECT(data.get<type::semantic::PrimitiveTypeData>().kind == PrimitiveKind::I32);
+    } else if (payload.is<NominalSignature>() && payload.get<NominalSignature>().base != zc::none) {
+      ++derivedClasses;
+      ZC_EXPECT(payload.get<NominalSignature>().declaredFields.size() == 2);
+    } else if (signature.definitionKind == identity::DefinitionKind::Error) {
+      ++errors;
+      ZC_REQUIRE(payload.is<NominalSignature>());
+      ZC_EXPECT(payload.get<NominalSignature>().declaredFields.size() == 1);
+    } else if (signature.definitionKind == identity::DefinitionKind::Field &&
+               signature.scope.variant().is<MemberSignatureScope>() &&
+               signature.scope.variant().get<MemberSignatureScope>().visibility ==
+                   MemberVisibility::Protected) {
+      ++protectedStaticFields;
+      ZC_REQUIRE(signature.modifiers.size() == 1);
+      ZC_EXPECT(signature.modifiers[0] == SignatureModifier::Static);
+    } else if (payload.is<EnumVariantSignature>()) {
+      ++variants;
+    } else if (payload.is<AssociatedTypeSignature>()) {
+      ++associatedTypes;
+      const auto& item = payload.get<AssociatedTypeSignature>();
+      ZC_EXPECT(item.genericParameters.size() == 1);
+      ZC_EXPECT(item.bounds.size() == 2);
+      ZC_EXPECT(item.markerBounds.size() == 1);
+      ZC_EXPECT(item.defaultType != zc::none);
+    }
+  }
+  ZC_EXPECT(aliases == 1);
+  ZC_EXPECT(derivedClasses == 1);
+  ZC_EXPECT(errors == 1);
+  ZC_EXPECT(protectedStaticFields == 1);
+  ZC_EXPECT(variants == 3);
+  ZC_EXPECT(associatedTypes == 1);
+  const auto* associated =
+      findInterfaceSignature(fixture.signatureFacts(), fixture.session, "WithAssociated"_zc);
+  ZC_REQUIRE(associated != nullptr);
+  ZC_EXPECT(associated->parents.size() == 2);
+}
+
+ZC_TEST("SignatureFactsBuilder reports malformed type declarations at their source sites") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+alias Unresolved = Missing;
+interface Behavior { fn act(this); }
+interface Duplicate {
+  type Item : Behavior + Behavior;
+}
+interface MalformedBounds {
+  type Dynamic : dyn Behavior;
+  type Primitive : i32;
+}
+enum Invalid { Computed = 1 + 2, }
+interface GenericMarker<T> {}
+let length: i32 = 0;
+class BadBase : typeof length {}
+)zom"_zc;
+  constexpr SignatureSourceDiagnostic expected[] = {
+      SignatureSourceDiagnostic::TypeNameUnresolved,
+      SignatureSourceDiagnostic::DuplicateInterfaceBound,
+      SignatureSourceDiagnostic::DynTypeNotAllowedAsBound,
+      SignatureSourceDiagnostic::AssociatedTypeBoundNotFound,
+      SignatureSourceDiagnostic::EnumDiscriminantSemanticsUnavailable,
+      SignatureSourceDiagnostic::GenericMarkerInterfaceNotAllowed,
+      SignatureSourceDiagnostic::TypeExpressionSemanticsUnavailable,
+  };
+  expectSignatureDiagnostics(source, zc::arrayPtr(expected));
+}
+
+ZC_TEST("SignatureFactsBuilder preserves object safety and associated binding diagnostics") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+interface GenericMethod { fn method<T>(this); }
+interface SelfReturn { fn transform(this) -> Self; }
+interface MoveSelf { fn consume(#[zom::param::move] this); }
+interface StaticMethod { static fn create(); }
+interface GenericAssociated { type Item<T>; }
+interface UnsizedParam { fn write(this, bytes: [u8]); }
+interface UnsafeChild : GenericMethod {}
+interface Collection { type Item; }
+alias DynGeneric = dyn GenericMethod;
+alias DynSelf = dyn SelfReturn;
+alias DynMove = dyn MoveSelf;
+alias DynStatic = dyn StaticMethod;
+alias DynGenericAssociated = dyn GenericAssociated;
+alias DynUnsized = dyn UnsizedParam;
+alias DynChild = dyn UnsafeChild;
+alias DynMissing = dyn Collection;
+alias DynDuplicate = dyn Collection<Item = u8, Item = i32>;
+)zom"_zc;
+  constexpr SignatureSourceDiagnostic expected[] = {
+      SignatureSourceDiagnostic::DynGenericMethod,
+      SignatureSourceDiagnostic::DynSelfReturn,
+      SignatureSourceDiagnostic::DynMoveSelf,
+      SignatureSourceDiagnostic::DynStaticMethod,
+      SignatureSourceDiagnostic::DynGatNotAllowed,
+      SignatureSourceDiagnostic::DynUnsizedParameter,
+      SignatureSourceDiagnostic::DynSuperNotObjectSafe,
+      SignatureSourceDiagnostic::DynUnassociatedType,
+      SignatureSourceDiagnostic::DynDuplicateAssociatedTypeBinding,
+  };
+  expectSignatureDiagnostics(source, zc::arrayPtr(expected));
+}
+
+ZC_TEST("SignatureFactsBuilder interns an existential with a bound associated type") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+interface Collection { type Item; }
+alias Bytes = dyn Collection<Item = u8>;
+)zom"_zc;
+  SourceFactsFixture fixture(source);
+  zc::Maybe<identity::SemanticTypeId> target;
+  for (const auto& signature : fixture.signatureFacts().signatures()) {
+    const auto& payload = signature.payload.variant();
+    if (payload.is<TypeAliasSignature>()) { target = payload.get<TypeAliasSignature>().target; }
+  }
+  ZC_REQUIRE(target != zc::none);
+  auto lookup = fixture.session.semanticTypes().get(ZC_ASSERT_NONNULL(target));
+  ZC_REQUIRE(lookup.is<type::SemanticTypeLookup>());
+  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+  ZC_REQUIRE(data.is<type::semantic::ExistentialTypeData>());
+  ZC_EXPECT(data.get<type::semantic::ExistentialTypeData>().associatedBindings.size() == 1);
+}
+
+ZC_TEST("SignatureFactsBuilder publishes distinct behavior and marker impl constraints") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+interface HasValue { fn value(this) -> i32; }
+interface Valid { fn valid(this) -> bool; }
+interface Marker {}
+struct Plain {}
+unsafe impl HasValue for Plain where Plain: Valid, Plain: Marker {}
+)zom"_zc;
+  auto result = buildSignatures(source);
+  ZC_REQUIRE(result.is<VerifiedSignatureFacts>());
+  const auto heads = result.get<VerifiedSignatureFacts>().implHeads();
+  ZC_REQUIRE(heads.size() == 1);
+  ZC_EXPECT(heads[0].safety == ImplSafety::UnsafeAssertion);
+  ZC_REQUIRE(heads[0].whereConstraints.size() == 2);
+  size_t implementsCount = 0;
+  size_t markerCount = 0;
+  for (const auto& constraint : heads[0].whereConstraints) {
+    if (constraint.variant().is<ImplementsConstraint>()) {
+      ++implementsCount;
+      ZC_EXPECT(constraint.variant().get<ImplementsConstraint>().subject == heads[0].selfType);
+    }
+    if (constraint.variant().is<MarkerConstraint>()) {
+      ++markerCount;
+      const auto& marker = constraint.variant().get<MarkerConstraint>();
+      ZC_EXPECT(marker.subject == heads[0].selfType);
+      ZC_EXPECT(marker.polarity == Polarity::Positive);
+    }
+  }
+  ZC_EXPECT(implementsCount == 1);
+  ZC_EXPECT(markerCount == 1);
+}
+
+ZC_TEST("SignatureFactsBuilder keeps impl predicate and marker shape failures on the source rail") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+interface Behavior { fn action(this); }
+interface Marker {}
+struct Plain {}
+impl<T> Behavior for Plain where Plain: i32 {}
+impl Marker for Plain {}
+impl Behavior for Plain;
+)zom"_zc;
+  constexpr SignatureSourceDiagnostic expected[] = {
+      SignatureSourceDiagnostic::PrimitiveTypeBoundUnsupported,
+      SignatureSourceDiagnostic::MarkerInterfaceRequiresBodylessImpl,
+      SignatureSourceDiagnostic::BehaviorInterfaceRequiresImplBody,
+  };
+  expectSignatureDiagnostics(source, zc::arrayPtr(expected));
+}
+
+ZC_TEST("SignatureFactsBuilder rejects an explicit marker impl for an authorized builtin") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+import core::marker::{Copy};
+unsafe impl Copy for i32;
+)zom"_zc;
+  auto result = buildSignatures(source, PrimitiveKind::I32);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].diagnostic ==
+            SignatureSourceDiagnostic::ExplicitImplConflictsWithBuiltinMarker);
+}
+
+ZC_TEST(
+    "SignatureFactsBuilder suppresses impl facts for an interface with an invalid generic bound") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+interface Invalid<T: i32> { type Item; }
+struct Plain {}
+impl Invalid<i32> for Plain {}
+)zom"_zc;
+  constexpr SignatureSourceDiagnostic expected[] = {
+      SignatureSourceDiagnostic::PrimitiveTypeBoundUnsupported,
+  };
+  expectSignatureDiagnostics(source, zc::arrayPtr(expected));
 }
 
 }  // namespace zomlang::compiler::checker::signature

@@ -1,0 +1,457 @@
+// Copyright (c) 2024-2025 Zode.Z. All rights reserved
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+// WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+// License for the specific language governing permissions and limitations under
+// the License.
+
+#include <unistd.h>
+
+#include <cstdlib>
+
+#include "compiler/artifact/link/link-plan-codec.h"
+#include "compiler/artifact/publication/executable-publication.h"
+#include "compiler/artifact/target/host-execution-profile.h"
+#include "compiler/basic/crypto/sha256.h"
+#include "compiler/identity/diagnostics/identity-diagnostic-projector.h"
+#include "compiler/ir/diagnostics/ir-capability-failure-projector.h"
+#include "compiler/ir/diagnostics/ir-diagnostic-projector.h"
+#include "zc/core/exception.h"
+#include "zc/core/filesystem.h"
+#include "zc/core/subprocess.h"
+#include "zc/core/time.h"
+#if ZOM_ENABLE_LLVM_BACKEND
+// RFC 0021 O5/KR5.1: the object-emission path is compiled only when the LLVM
+// backend is built. These headers stay behind the flag so the frontend-only
+// build never references the isolation-wall shim or LIR lowering.
+#include "compiler/artifact/target/toolchain-discovery.h"
+#include "compiler/backend/llvm/llvm-translator.h"
+#include "compiler/lir/mir-to-lir.h"
+#include "compiler/lir/verify/lir-verification-failure.h"
+#include "compiler/lir/verify/lir-verifier.h"
+#include "compiler/mir/built-mir.h"
+#include "compiler/mono/instance-set.h"
+#endif
+
+#include "utils/zomc/zomc-internal.h"
+
+namespace zomlang::compiler::utils {
+
+zc::MainBuilder::Validity CompilerMain::emitBinary() {
+#if ZOM_ENABLE_LLVM_BACKEND
+  return emitNativeObject();
+#else
+  return operationalFailure("backend"_zc, "binary-emission-unavailable"_zc);
+#endif
+}
+
+#if ZOM_ENABLE_LLVM_BACKEND
+CompilerMain::NativeObjectResult CompilerMain::buildNativeObject() {
+  const auto mirModules = session->getOwnershipCheckedMirModules();
+  if (mirModules.size() != 1) {
+    return NativeObjectResult(zc::str("Binary emission currently supports exactly one module; got ",
+                                      mirModules.size(), "."));
+  }
+  const auto semanticTypes = session->getSemanticTypeStore();
+  const auto verifiedTarget = session->getVerifiedTarget();
+  if (semanticTypes == zc::none || verifiedTarget == zc::none) {
+    return NativeObjectResult(zc::str("Binary emission requires semantic types and a target."));
+  }
+
+  zc::Vector<lir::InstanceBody> instances;
+  for (const auto& monoSet : session->getVerifiedMonoInstanceSets()) {
+    for (const auto& instance : monoSet.instances()) {
+      instances.add(
+          lir::InstanceBody{instance.identity, instance.body, instance.identityFrame.asPtr()});
+    }
+  }
+  const auto identities = session->materializeCheckerIdentityAuthority();
+  zc::Maybe<const checker::CheckerIdentityAuthority&> identityView;
+  ZC_IF_SOME(authority, identities) { identityView = authority; }
+  auto lowered = lir::MirToLirLowering::lowerModule(
+      mirModules[0].builtMir().functions(), ZC_ASSERT_NONNULL(semanticTypes),
+      ZC_ASSERT_NONNULL(verifiedTarget).targetSpec(), instances.asPtr(),
+      lir::LoweringMetadata{session->getVerifiedSignatureFacts(), identityView,
+                            session->getFrozenCoherenceView(),
+                            session->getImportedSignatureViews()});
+  if (lowered.is<lir::UnsupportedFeature>()) {
+    return NativeObjectResult(zc::str("MIR to LIR lowering is unavailable for ",
+                                      lowered.get<lir::UnsupportedFeature>().reason, "."));
+  }
+  if (lowered.is<lir::InvalidMir>()) {
+    return NativeObjectResult(zc::str("Internal compiler error during MIR to LIR lowering: ",
+                                      lowered.get<lir::InvalidMir>().reason));
+  }
+  const auto& lirModule = lowered.get<lir::Module>();
+  bool hasModuleInitializer = false;
+  for (const auto& function : lirModule.functions()) {
+    if (function.symbolName() == "zom.module_init"_zc) {
+      hasModuleInitializer = true;
+      break;
+    }
+  }
+  backend::llvm::LlvmTranslator translator;
+  // RFC 0053: check LIR structure before handing the module to LLVM.
+  auto structural = lir::LirStructuralVerifier::verify(lirModule);
+  // Use the same projection path for structural findings and the CLI test.
+  if (const char* forced = getenv("ZOM_FORCE_LIR_VERIFICATION_FAULT")) {
+    if (forced[0] != '\0') {
+      structural =
+          lir::LirVerificationFinding{lir::LirVerificationFaultKind::DanglingBlockTarget, 1, 1, 0};
+    }
+  }
+  if (structural != zc::none) {
+    // Project the finding through the internal incident rail and abort
+    // before the emitter writes any object bytes.
+    auto rejected = lir::projectLirVerificationIncident(ZC_ASSERT_NONNULL(structural));
+    if (rejected == zc::none) {
+      return NativeObjectResult(
+          zc::str("Internal compiler error: LIR structural verification failed (fault ",
+                  static_cast<unsigned>(ZC_ASSERT_NONNULL(structural).fault), ")."));
+    }
+    ZC_REQUIRE(commandIncidents.merge(zc::mv(ZC_ASSERT_NONNULL(rejected).incidents)),
+               "LIR verification incident must fit the registered inventory");
+    return NativeObjectResult(ReportedLirIncident{});
+  }
+  const auto level =
+      static_cast<backend::llvm::OptLevel>(session->getCompilerOptions().optimization.level);
+  auto result = translator.translate(lirModule, ZC_ASSERT_NONNULL(verifiedTarget), level);
+  if (!result.verified()) {
+    return NativeObjectResult(zc::str("LLVM translation failed: ", result.diagnostic()));
+  }
+  const auto object = result.objectCode();
+  auto owned = zc::heapArray<uint8_t>(object.size());
+  for (size_t index = 0; index < object.size(); ++index) owned[index] = object[index];
+  return NativeObjectResult(NativeObject{zc::mv(owned), hasModuleInitializer});
+}
+
+// An execution request needs both an admitted target and a known host profile.
+zc::Maybe<zc::String> CompilerMain::crossTargetRejection(const ir::CanonicalTargetSpec& target) {
+  const auto hostProfile = ir::currentHostExecutionProfile();
+  if (hostProfile == zc::none) return zc::str("The native execution host is unsupported.");
+  const auto artifactProfile = ir::artifactExecutionProfileFromTargetSpec(target);
+  if (artifactProfile == zc::none) {
+    return zc::str("Cannot execute target '", target.triple(), "': execution profile unavailable.");
+  }
+  auto compatibility =
+      ir::runCompatibility(ZC_REQUIRE_NONNULL(artifactProfile), ZC_REQUIRE_NONNULL(hostProfile));
+  if (compatibility.isCompatible()) { return zc::none; }
+  zc::StringPtr dimension;
+  switch (compatibility.reason()) {
+    case ir::HostMismatchReason::OperatingSystem:
+      dimension = "operating system"_zc;
+      break;
+    case ir::HostMismatchReason::CpuArchitecture:
+      dimension = "CPU architecture"_zc;
+      break;
+    case ir::HostMismatchReason::ObjectFormatKind:
+      dimension = "object format"_zc;
+      break;
+    case ir::HostMismatchReason::PointerWidth:
+      dimension = "pointer width"_zc;
+      break;
+    case ir::HostMismatchReason::AbiCapability:
+      dimension = "ABI capability"_zc;
+      break;
+  }
+  return zc::str("Cannot execute target '", target.triple(), "': ", dimension,
+                 " mismatch with this host.");
+}
+
+zc::MainBuilder::Validity CompilerMain::emitNativeObject() {
+  NativeObjectResult result = buildNativeObject();
+  if (result.is<ReportedLirIncident>()) return true;
+  if (result.is<zc::String>()) { return zc::mv(result).get<zc::String>(); }
+  const auto& options = session->getCompilerOptions();
+  if (options.emission.outputPath == zc::none) {
+    return zc::str("Binary emission requires an output path (-o <file>).");
+  }
+  ZC_IF_SOME(path, options.emission.outputPath) {
+    if (!writeObjectFile(path, result.get<NativeObject>().bytes.asPtr())) {
+      return zc::str("Failed to write the object file to ", path, ".");
+    }
+  }
+  return true;
+}
+
+zc::Maybe<zc::String> CompilerMain::canonicalAbsolutePath(zc::StringPtr path) {
+  if (path.size() == 0 || path[0] != '/') return zc::none;
+  char* resolved = realpath(path.cStr(), nullptr);
+  if (resolved == nullptr) return zc::none;
+  ZC_DEFER(free(resolved));
+  return zc::str(resolved);
+}
+
+zc::String CompilerMain::commonDirectory(zc::StringPtr first, zc::StringPtr second) {
+  size_t slash = 0;
+  for (size_t index = 0; index < first.size() && index < second.size(); ++index) {
+    if (first[index] != second[index]) break;
+    if (first[index] == '/') slash = index;
+  }
+  return zc::heapString(first.slice(0, slash));
+}
+
+#if defined(__APPLE__)
+zc::Maybe<zc::String> CompilerMain::queryAppleToolchain(zc::StringPtr option, zc::StringPtr tool) {
+  auto command = zc::SubprocessCommand("/usr/bin/xcrun"_zc);
+  command.envPolicy(zc::SubprocessEnvPolicy::Empty).arg("--sdk"_zc).arg("macosx"_zc).arg(option);
+  if (tool.size() != 0) command.arg(tool);
+  const auto result = command.run();
+  if (!result.spawned() || !result.output().succeeded() || result.output().stdoutTruncated) {
+    return zc::none;
+  }
+  const auto bytes = result.output().capturedStdout.asPtr();
+  if (bytes.size() <= 1 || bytes.back() != '\n') return zc::none;
+  for (const auto byte : bytes.first(bytes.size() - 1)) {
+    if (byte == '\0' || byte == '\n') return zc::none;
+  }
+  return canonicalAbsolutePath(zc::heapString(bytes.first(bytes.size() - 1).asChars()));
+}
+#endif
+
+zc::Maybe<ir::ToolchainClosureRecord> CompilerMain::discoverNativeToolchain(
+    const zc::Filesystem& filesystem, const ir::CanonicalTargetSpec& target) {
+  zc::Maybe<zc::String> linker;
+  zc::Maybe<zc::String> systemLibrary;
+#if defined(__APPLE__)
+  linker = queryAppleToolchain("--find"_zc, "ld"_zc);
+  ZC_IF_SOME(sdk, queryAppleToolchain("--show-sdk-path"_zc, ""_zc)) {
+    systemLibrary = canonicalAbsolutePath(zc::str(sdk, "/usr/lib/libSystem.tbd"));
+  }
+  if (systemLibrary == zc::none) return zc::none;
+#elif defined(__linux__)
+  linker = canonicalAbsolutePath("/usr/bin/ld"_zc);
+  if (linker == zc::none) linker = canonicalAbsolutePath("/usr/bin/ld.lld"_zc);
+#endif
+  if (linker == zc::none) return zc::none;
+  const zc::StringPtr linkerPath = ZC_ASSERT_NONNULL(linker);
+  const auto kind = target.objectFormat() == ir::ObjectFormat::MachO
+                        ? ir::LinkerDriverKind::MachODriver
+                        : ir::LinkerDriverKind::ElfDriver;
+  auto root = commonDirectory(linkerPath, linkerPath);
+  ZC_IF_SOME(path, systemLibrary) { root = commonDirectory(linkerPath, path); }
+  const auto sysroot = ir::VerifiedSysroot::open(filesystem, root);
+  if (sysroot == zc::none) return zc::none;
+  zc::Vector<ir::ToolchainSearchInput> inputs;
+  ZC_IF_SOME(path, systemLibrary) {
+    inputs.add(ir::ToolchainSearchInput{ir::LinkInputRole::DefaultLibrary,
+                                        zc::heapString(path.slice(root.size() + 1))});
+  }
+  const ir::ToolchainSearchSpec spec{zc::heapArray(target.targetSpecId().bytes()), kind,
+                                     zc::heapString(linkerPath.slice(root.size() + 1)),
+                                     inputs.releaseAsArray()};
+  auto discovered = ir::discoverToolchain(ZC_ASSERT_NONNULL(sysroot), spec);
+  if (!discovered.ok() ||
+      !ir::verifyClosureMatchesHostFormat(discovered.closure(), target.objectFormat())) {
+    return zc::none;
+  }
+  return zc::mv(discovered).takeClosure();
+}
+
+// Routes an RFC 0010 operation rejection to its public capability or internal incident rail.
+template <typename VerifiedValue>
+void CompilerMain::materializeIrRejection(const ir::IrOperationResult<VerifiedValue>& result) {
+  if (result.isCapabilityRejected()) {
+    auto groups = ir::groupIrCapabilityFailures(result.capabilityFailures());
+    for (const auto& group : groups) {
+      reportOperationalFailure("ir"_zc, ir::irOperationalFailureDisplay(group.facts()[0].kind()));
+    }
+  } else if (result.isIrInvariantRejected()) {
+    auto projected = ir::IrDiagnosticProjector::projectAll(result.invariantFailures());
+    ZC_REQUIRE(projected != zc::none && commandIncidents.merge(ZC_ASSERT_NONNULL(projected)),
+               "IR incident projection must fit the registered inventory");
+  } else if (result.isIdentityInvariantRejected()) {
+    auto projected =
+        identity::IdentityDiagnosticProjector::projectAll(result.identityFailures().facts());
+    ZC_REQUIRE(projected != zc::none && commandIncidents.merge(ZC_ASSERT_NONNULL(projected)),
+               "IR identity incident projection must fit the registered inventory");
+  }
+}
+
+zc::MainBuilder::Validity CompilerMain::runNativeExecutable() {
+#ifndef ZOM_RUNTIME_ASSET_DIRECTORY
+  return "This compiler build has no native runtime for its host.";
+#else
+  const auto target = session->getVerifiedTarget();
+  if (target == zc::none) return "Native execution requires a verified target.";
+  const auto& specification = ZC_ASSERT_NONNULL(target).targetSpec();
+  ZC_IF_SOME(rejection, crossTargetRejection(specification)) { return zc::mv(rejection); }
+  NativeObjectResult objectResult = buildNativeObject();
+  if (objectResult.is<ReportedLirIncident>()) return true;
+  if (objectResult.is<zc::String>()) { return zc::mv(objectResult).get<zc::String>(); }
+  auto native = zc::mv(objectResult).get<NativeObject>();
+  if (!native.hasModuleInitializer) {
+    return "This program cannot be run: no argument-less function lowers to the "
+           "reserved `zom.module_init` entry the runtime starts. Object emission "
+           "(`zomc compile --emit=binary`) still supports this module.";
+  }
+
+  auto filesystem = zc::newDiskFilesystem();
+  const char* temporary = getenv("TMPDIR");
+  auto parent = canonicalAbsolutePath(
+      temporary == nullptr || temporary[0] == '\0' ? "/tmp"_zc : zc::StringPtr(temporary));
+  if (parent == zc::none) return "The native temporary directory is unavailable.";
+  const auto& directory = ZC_ASSERT_NONNULL(parent);
+  auto runRoot = zc::str(directory, directory == "/"_zc ? "" : "/", "zom-run-XXXXXX");
+  if (mkdtemp(runRoot.begin()) == nullptr) return "Native temporary directory creation failed.";
+  zc::Maybe<int> status;
+  bool cleaned = false;
+  auto run = [&]() {
+    ZC_DEFER(cleaned = filesystem->getRoot().tryRemove(zc::Path::parse(runRoot.slice(1))));
+    return linkAndRunNative(*filesystem, runRoot, specification, native.bytes.asPtr(), status);
+  };
+  auto result = run();
+  if (!cleaned) return "Native temporary directory cleanup failed.";
+  nativeExitStatus = status;
+  return result;
+#endif
+}
+
+#ifdef ZOM_RUNTIME_ASSET_DIRECTORY
+zc::MainBuilder::Validity CompilerMain::linkAndRunNative(const zc::Filesystem& filesystem,
+                                                         zc::StringPtr runRoot,
+                                                         const ir::CanonicalTargetSpec& target,
+                                                         zc::ArrayPtr<const uint8_t> moduleObject,
+                                                         zc::Maybe<int>& exitStatus) {
+  auto executable = currentExecutablePath(filesystem);
+  if (executable == zc::none) return "The compiler executable path is unavailable.";
+  const auto assetPath =
+      ZC_ASSERT_NONNULL(executable).parent().eval(ZOM_RUNTIME_ASSET_DIRECTORY ""_zc);
+  auto assets = filesystem.getRoot().tryOpenSubdir(assetPath);
+  if (assets == zc::none) return "Native runtime assets are unavailable.";
+  const auto& assetDirectory = *ZC_ASSERT_NONNULL(assets);
+  auto entry = assetDirectory.tryOpenFile(zc::Path("entry.o"_zc));
+  auto archive = assetDirectory.tryOpenFile(zc::Path("libruntime.a"_zc));
+  if (entry == zc::none || archive == zc::none) return "Native runtime assets are unavailable.";
+  const auto entryBytes = ZC_ASSERT_NONNULL(entry)->readAllBytes();
+  const auto archiveBytes = ZC_ASSERT_NONNULL(archive)->readAllBytes();
+
+  auto closure = discoverNativeToolchain(filesystem, target);
+  if (closure == zc::none) return "Native toolchain discovery failed.";
+
+  auto runDirectory =
+      filesystem.getRoot().openSubdir(zc::Path::parse(runRoot.slice(1)), zc::WriteMode::MODIFY);
+  auto objectRecords = zc::heapArrayBuilder<ir::LinkInputRecord>(3);
+  const auto stage = [&](zc::StringPtr name, zc::ArrayPtr<const zc::byte> bytes) {
+    auto digest = identity::sha256(bytes);
+    if (digest == zc::none) return false;
+    auto record =
+        ir::LinkInputRecord::make(zc::str(runRoot, "/", name), ir::LinkInputRole::ObjectArtifact,
+                                  ZC_ASSERT_NONNULL(digest), bytes.size());
+    if (record == zc::none) return false;
+    runDirectory->openFile(zc::Path(name), zc::WriteMode::CREATE | zc::WriteMode::PRIVATE)
+        ->writeAll(bytes);
+    objectRecords.add(zc::mv(ZC_ASSERT_NONNULL(record)));
+    return true;
+  };
+  if (!stage("entry.o"_zc, entryBytes.asPtr()) || !stage("module.o"_zc, moduleObject) ||
+      !stage("runtime.a"_zc, archiveBytes.asPtr())) {
+    return "Native link inputs could not be staged.";
+  }
+
+  const auto profile = ir::artifactExecutionProfileFromTargetSpec(target);
+  if (profile == zc::none) return "The object target has no native execution profile.";
+  const auto& intended = ZC_ASSERT_NONNULL(profile);
+  const auto machine = intended.cpuArchitecture() == "aarch64"_zc ? ir::ExecutableMachine::AArch64
+                                                                  : ir::ExecutableMachine::X86_64;
+  const bool macho = target.objectFormat() == ir::ObjectFormat::MachO;
+  auto runtimeSymbols = zc::heapArray<zc::String>(1);
+  runtimeSymbols[0] = zc::str(macho ? "___zom_runtime_exit" : "__zom_runtime_exit");
+  auto inspection = ir::ExecutableInspectionProfile::make(
+      target.objectFormat(), machine, intended.pointerWidthBits(), zc::mv(runtimeSymbols),
+      zc::str(macho ? "___zom_" : "__zom_"));
+  if (inspection == zc::none) return "Native inspection profile verification failed.";
+  auto artifactProfile =
+      ir::artifactExecutionProfileFromInspection(target.triple(), ZC_ASSERT_NONNULL(inspection));
+  const auto entrySymbol = macho ? "main"_zc : "_start"_zc;
+  ir::ExecutableLinkRequest request{
+      zc::mv(ZC_ASSERT_NONNULL(closure)),   zc::mv(ZC_ASSERT_NONNULL(inspection)),
+      zc::heapArray(entrySymbol.asBytes()), objectRecords.finish(),
+      zc::Array<ir::LinkInputRecord>(),     zc::str(runRoot),
+      zc::str(runRoot, "/program")};
+  auto plan = ir::LinkPlanVerifier::verify(zc::mv(request));
+  if (!plan.isVerified()) {
+    materializeIrRejection(plan);
+    if (reportSessionIncident()) { return true; }
+    return zc::str("Native link plan verification failed.");
+  }
+
+  ir::PublicationOutcome publication = ir::linkAndPublish(zc::mv(plan).takeVerified(), filesystem);
+  if (publication.isRecoveryRequired()) {
+    // A recovery-required outcome still carries the failure algebra that forced
+    // recovery: the snapshot arm always carries a primary rejection, and the
+    // publication arm carries one when a primary cause was recorded. Route it
+    // through the request failure rails before returning the neutral recovery
+    // message, so the RFC 0010 facts are not discarded.
+    ir::LinkRecoveryRequired recovery = zc::mv(publication).takeRecoveryRequired();
+    if (recovery.isSnapshotRecoveryRequired()) {
+      ir::SnapshotRecoveryRequired snapshot = zc::mv(recovery).takeSnapshot();
+      materializeIrRejection(snapshot.primary);
+    } else {
+      ir::PublicationRecoveryRequired pub = zc::mv(recovery).takePublication();
+      ZC_IF_SOME(primary, pub.primary) { materializeIrRejection(primary); }
+    }
+    if (reportSessionIncident()) { return true; }
+    return zc::str("Native run publication could not be committed.");
+  }
+  if (publication.isRejected()) {
+    ir::PublicationRejection rejection = zc::mv(publication).takeRejected();
+    materializeIrRejection(rejection);
+    if (reportSessionIncident()) { return true; }
+    return zc::str("Native linking or publication failed.");
+  }
+  ir::PublishedExecutableArtifact artifact = zc::mv(publication).takePublished();
+
+  // The host side describes the running compiler host. A genuine cross-target
+  // artifact (a differing OS, CPU architecture, object format, or pointer
+  // width) is rejected before any process spawn.
+  auto hostProfile = ir::currentHostExecutionProfile();
+  if (artifactProfile == zc::none || hostProfile == zc::none ||
+      !ir::runCompatibility(ZC_REQUIRE_NONNULL(artifactProfile), ZC_REQUIRE_NONNULL(hostProfile))
+           .isCompatible()) {
+    return zc::str("Published executable is not compatible with this host.");
+  }
+
+  zc::SubprocessCommand command(artifact.finalDestination());
+  command.envPolicy(zc::SubprocessEnvPolicy::Inherit);
+  zc::SubprocessResult executed = command.run();
+  // A spawn failure or a signal termination is a run error: the program never
+  // produced an exit status to propagate.
+  if (!executed.spawned()) { return zc::str("Published executable failed to start."); }
+  const zc::SubprocessOutput& output = executed.output();
+  if (output.terminationKind != zc::SubprocessTerminationKind::Exited) {
+    return zc::str("Published executable was terminated by signal ", output.signal, ".");
+  }
+  exitStatus = output.code;
+  return true;
+}
+#endif
+
+// Writes raw object bytes to `outputPath`, honoring the same absolute/relative
+// base-directory resolution as the text dump writer but without formatting.
+bool CompilerMain::writeObjectFile(zc::StringPtr outputPath, zc::ArrayPtr<const uint8_t> bytes) {
+  bool ok = false;
+  auto exception = zc::runCatchingExceptions([&]() {
+    auto filesystem = zc::newDiskFilesystem();
+    const bool isAbsolute = outputPath.size() > 0 && outputPath[0] == '/';
+    const zc::Directory& baseDir = isAbsolute ? filesystem->getRoot() : filesystem->getCurrent();
+    const zc::StringPtr pathText = isAbsolute ? outputPath.slice(1) : outputPath;
+    auto file =
+        baseDir.openFile(zc::Path::parse(pathText), zc::WriteMode::CREATE | zc::WriteMode::MODIFY |
+                                                        zc::WriteMode::CREATE_PARENT);
+    file->writeAll(bytes);
+    ok = true;
+  });
+  if (exception != zc::none) return false;
+  return ok;
+}
+#endif
+
+}  // namespace zomlang::compiler::utils

@@ -1,0 +1,587 @@
+// Copyright (c) 2026 Zode.Z. All rights reserved
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and limitations under
+// the License.
+
+#include "compiler/ast/generated/node-payload.h"
+#include "compiler/basic/sort.h"
+#include "compiler/checker/admission/surface-admission.h"
+#include "compiler/checker/checker-bound-module-view.h"
+#include "compiler/checker/checker-identity-authority.h"
+#include "compiler/checker/facts/signature-facts-build-internal.h"
+#include "compiler/identity/canonical/canonical-encoder.h"
+
+namespace zomlang::compiler::checker::signature {
+
+namespace detail {
+
+zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
+    const SignatureFactsBuildInput& input, zc::ArrayPtr<const identity::DefId> failedInterfaces,
+    zc::Vector<SignatureSourceFailureRef>& sourceFailures,
+    zc::Vector<BuiltImplHead>& builtImplHeads, zc::Vector<BuiltMarkerFact>& builtMarkerFacts) {
+  const auto& tree = input.boundModule.tree();
+  const auto module = input.boundModule.module();
+  for (const auto& implementation : input.boundModule.definitions().impls()) {
+    if (!tree.contains(implementation.node)) {
+      return buildReject(
+          checkerInvariant(CheckerInvariantKind::InvalidFact, module, implementation.node.value));
+    }
+    const auto& syntax = tree.node(implementation.node);
+    if (syntax.kind == ast::SyntaxKind::StandaloneImplDecl) {
+      zc::Vector<identity::GenericParameterId> genericParameterIds;
+      const ast::NodeId genericNode(syntax.payload.words[ast::kStandaloneImplDeclTypeParamsIdWord]);
+      if (tree.contains(genericNode)) {
+        const auto& generics = tree.node(genericNode);
+        if (generics.kind != ast::SyntaxKind::GenericParams) {
+          return buildReject(checkerInvariant(CheckerInvariantKind::InvalidFact, module,
+                                              implementation.node.value));
+        }
+        const ast::NodeList parameters{generics.payload.words[ast::kGenericParamsParamsFirstWord],
+                                       generics.payload.words[ast::kGenericParamsParamsSizeWord]};
+        if (!tree.contains(parameters) || parameters.size > UINT32_MAX) {
+          return buildReject(checkerInvariant(CheckerInvariantKind::InvalidFact, module,
+                                              implementation.node.value));
+        }
+        for (const auto parameter : tree.list(parameters)) {
+          auto identity = input.boundModule.definitions().genericParameterAt(parameter);
+          if (identity == zc::none) {
+            return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module,
+                                                parameter.value));
+          }
+          ZC_IF_SOME(value, identity) { genericParameterIds.add(value); }
+        }
+      }
+      SourceTypeBuilder typeBuilder(input.boundModule, input.identities, input.semanticTypes,
+                                    genericParameterIds.asPtr(), sourceFailures);
+      struct BuiltConstraint final {
+        CanonicalConstraint constraint;
+        zc::Array<uint8_t> record;
+      };
+      zc::Vector<BuiltConstraint> builtConstraints;
+      bool predicateRejected = false;
+      const ast::NodeId whereClause(syntax.payload.words[ast::kStandaloneImplDeclWhereWord]);
+      if (tree.contains(whereClause)) {
+        const auto& whereSyntax = tree.node(whereClause);
+        if (whereSyntax.kind != ast::SyntaxKind::WhereClause) {
+          return buildReject(
+              checkerInvariant(CheckerInvariantKind::InvalidFact, module, whereClause.value));
+        }
+        const ast::NodeList predicates{whereSyntax.payload.words[ast::kWhereClausePredsFirstWord],
+                                       whereSyntax.payload.words[ast::kWhereClausePredsSizeWord]};
+        if (!tree.contains(predicates)) {
+          return buildReject(
+              checkerInvariant(CheckerInvariantKind::InvalidFact, module, whereClause.value));
+        }
+        for (const auto predicate : tree.list(predicates)) {
+          if (!tree.contains(predicate)) {
+            return buildReject(
+                checkerInvariant(CheckerInvariantKind::InvalidFact, module, predicate.value));
+          }
+          const auto& predicateSyntax = tree.node(predicate);
+          if (predicateSyntax.kind != ast::SyntaxKind::WherePred ||
+              static_cast<ast::WhereBoundKind>(
+                  predicateSyntax.payload.words[ast::kWherePredKindWord]) !=
+                  ast::WhereBoundKind::Implements) {
+            return buildReject(
+                checkerInvariant(CheckerInvariantKind::InvalidFact, module, predicate.value));
+          }
+          auto subject =
+              typeBuilder.build(ast::NodeId(predicateSyntax.payload.words[ast::kWherePredTyWord]));
+          auto bound = typeBuilder.buildGenericBound(
+              ast::NodeId(predicateSyntax.payload.words[ast::kWherePredBoundWord]));
+          if (subject == zc::none || bound == zc::none) {
+            if (!sourceFailures.empty()) {
+              predicateRejected = true;
+              break;
+            }
+            return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module,
+                                                predicate.value));
+          }
+          identity::SemanticTypeId subjectType;
+          InterfaceInstantiation interface{identity::DefId(),
+                                           zc::Vector<identity::SemanticTypeId>()};
+          ZC_IF_SOME(value, subject) { subjectType = value.type; }
+          ZC_IF_SOME(value, bound) { interface = zc::mv(value); }
+          auto shape = input.markerShapes.shape(interface.interface);
+          if (shape == zc::none) {
+            return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module,
+                                                predicate.value));
+          }
+          zc::Maybe<CanonicalConstraint> constraint;
+          ZC_IF_SOME(value, shape) {
+            if (value == InterfaceMarkerShape::GenericMarkerShape) {
+              return buildReject(
+                  checkerInvariant(CheckerInvariantKind::InvalidFact, module, predicate.value));
+            }
+            if (value == InterfaceMarkerShape::ClosedMarker) {
+              if (!interface.arguments.empty()) {
+                return buildReject(
+                    checkerInvariant(CheckerInvariantKind::InvalidFact, module, predicate.value));
+              }
+              constraint = CanonicalConstraint(
+                  MarkerConstraint{subjectType, interface.interface, Polarity::Positive});
+            } else {
+              constraint =
+                  CanonicalConstraint(ImplementsConstraint{subjectType, zc::mv(interface)});
+            }
+          }
+          ZC_IF_SOME(value, constraint) {
+            auto record = SignatureFactsCanonicalCodec::encodeConstraint(
+                value, input.boundModule.module(), input.identities, input.semanticTypes);
+            if (record == zc::none) {
+              return buildReject(checkerInvariant(CheckerInvariantKind::CanonicalCodecMismatch,
+                                                  module, predicate.value));
+            }
+            ZC_IF_SOME(bytes, record) {
+              builtConstraints.add(BuiltConstraint{zc::mv(value), zc::mv(bytes)});
+            }
+          }
+        }
+      }
+      if (predicateRejected) { continue; }
+      basic::stableSort(builtConstraints.asPtr(), [](const auto& left, const auto& right) {
+        return lessBytes(left.record.asPtr(), right.record.asPtr());
+      });
+      for (size_t index = 1; index < builtConstraints.size(); ++index) {
+        if (sameBytes(builtConstraints[index - 1].record.asPtr(),
+                      builtConstraints[index].record.asPtr())) {
+          return buildReject(
+              checkerInvariant(CheckerInvariantKind::InvalidFact, module, whereClause.value));
+        }
+      }
+      zc::Vector<CanonicalConstraint> whereConstraints(builtConstraints.size());
+      for (auto& constraint : builtConstraints) {
+        whereConstraints.add(zc::mv(constraint.constraint));
+      }
+      const ast::NodeId interfaceNode(syntax.payload.words[ast::kStandaloneImplDeclInterfaceWord]);
+      auto interfacePattern = typeBuilder.buildPatternInterface(interfaceNode);
+      auto interfaceValue = typeBuilder.buildInterface(interfaceNode);
+      auto self =
+          typeBuilder.build(ast::NodeId(syntax.payload.words[ast::kStandaloneImplDeclForTyWord]));
+      if (interfacePattern == zc::none || interfaceValue == zc::none || self == zc::none) {
+        if (!sourceFailures.empty()) { continue; }
+        return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module,
+                                            implementation.node.value));
+      }
+      identity::DefId interfaceDefinition;
+      ZC_IF_SOME(value, interfaceValue) { interfaceDefinition = value.interface; }
+      bool interfaceSuppressed = false;
+      for (const auto failed : failedInterfaces) {
+        if (failed == interfaceDefinition) {
+          interfaceSuppressed = true;
+          break;
+        }
+      }
+      if (interfaceSuppressed) continue;
+      auto markerShape = input.markerShapes.shape(interfaceDefinition);
+      if (markerShape == zc::none) {
+        return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module,
+                                            implementation.node.value));
+      }
+      bool markerOnlyTarget = false;
+      ZC_IF_SOME(shape, markerShape) {
+        if (shape == InterfaceMarkerShape::GenericMarkerShape) {
+          return buildReject(checkerInvariant(CheckerInvariantKind::InvalidFact, module,
+                                              implementation.node.value));
+        }
+        markerOnlyTarget = shape == InterfaceMarkerShape::ClosedMarker;
+      }
+      if (markerOnlyTarget) {
+        auto failure =
+            signatureSourceFailure(SignatureSourceDiagnostic::MarkerInterfaceRequiresBodylessImpl,
+                                   input.boundModule, implementation.node, interfaceNode);
+        if (failure == zc::none) {
+          return buildReject(checkerInvariant(CheckerInvariantKind::InvalidFact, module,
+                                              implementation.node.value));
+        }
+        ZC_IF_SOME(value, failure) { sourceFailures.add(zc::mv(value)); }
+        continue;
+      }
+      struct BuiltAssociatedBinding final {
+        AssociatedTypeBindingData binding;
+        zc::Array<uint8_t> key;
+      };
+      zc::Vector<BuiltAssociatedBinding> builtAssociatedBindings;
+      const ast::NodeId membersNode(syntax.payload.words[ast::kStandaloneImplDeclMembersIdWord]);
+      if (!tree.contains(membersNode) ||
+          tree.node(membersNode).kind != ast::SyntaxKind::ClassMemberList) {
+        return buildReject(
+            checkerInvariant(CheckerInvariantKind::InvalidFact, module, implementation.node.value));
+      }
+      const auto& membersSyntax = tree.node(membersNode);
+      const ast::NodeList members{
+          membersSyntax.payload.words[ast::kClassMemberListMembersFirstWord],
+          membersSyntax.payload.words[ast::kClassMemberListMembersSizeWord]};
+      if (!tree.contains(members)) {
+        return buildReject(
+            checkerInvariant(CheckerInvariantKind::InvalidFact, module, membersNode.value));
+      }
+      struct InterfaceAssociatedMember final {
+        identity::DefId definition;
+        identity::SemanticIdentifier name;
+        bool isGeneric;
+      };
+      zc::Vector<InterfaceAssociatedMember> interfaceAssociatedMembers;
+      {
+        // The impl head names the interface by a NamedTypeExpr; resolve it to
+        // the InterfaceDecl declaration node and enumerate its directly
+        // declared associated types. The interface is usually local, but a
+        // coherence cross-module case implements an imported interface, whose
+        // AST lives in the owning module's retained bound view. Impl
+        // assignments are absent from binding metadata, so a metadata scope
+        // walk cannot find them.
+        const driver::module_graph_query::CheckerBoundModuleView* interfaceModule = nullptr;
+        zc::Maybe<ast::NodeId> interfaceDeclNode;
+        for (const auto& candidateModule : input.identities.modules()) {
+          for (const auto& candidate : candidateModule.definitions().definitions()) {
+            if (candidate.definition != interfaceDefinition ||
+                !candidateModule.tree().contains(candidate.node) ||
+                candidateModule.tree().node(candidate.node).kind !=
+                    ast::SyntaxKind::InterfaceDecl) {
+              continue;
+            }
+            if (interfaceModule != nullptr) {
+              return buildReject(checkerInvariant(CheckerInvariantKind::AdditionalFact, module,
+                                                  implementation.node.value));
+            }
+            interfaceModule = &candidateModule;
+            interfaceDeclNode = candidate.node;
+          }
+        }
+        if (interfaceModule == nullptr || interfaceDeclNode == zc::none) {
+          return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module,
+                                              implementation.node.value));
+        }
+        const ast::Tree& interfaceTree = interfaceModule->tree();
+        const ast::NodeId interfaceMembers(interfaceTree.node(ZC_ASSERT_NONNULL(interfaceDeclNode))
+                                               .payload.words[ast::kInterfaceDeclMembersIdWord]);
+        if (interfaceTree.contains(interfaceMembers) &&
+            interfaceTree.node(interfaceMembers).kind == ast::SyntaxKind::ClassMemberList) {
+          const ast::NodeList interfaceMemberList{
+              interfaceTree.node(interfaceMembers)
+                  .payload.words[ast::kClassMemberListMembersFirstWord],
+              interfaceTree.node(interfaceMembers)
+                  .payload.words[ast::kClassMemberListMembersSizeWord]};
+          if (interfaceTree.contains(interfaceMemberList)) {
+            for (const auto interfaceMember : interfaceTree.list(interfaceMemberList)) {
+              if (!interfaceTree.contains(interfaceMember) ||
+                  interfaceTree.node(interfaceMember).kind != ast::SyntaxKind::AssociatedTypeDecl) {
+                continue;
+              }
+              const auto& associatedNode = interfaceTree.node(interfaceMember);
+              auto associatedDefinition =
+                  interfaceModule->definitions().definitionAt(interfaceMember);
+              const auto associatedNameId =
+                  ast::IdentId(associatedNode.payload.words[ast::kAssociatedTypeDeclNameWord]);
+              auto associatedName =
+                  identity::SemanticIdentifier::fromSource(interfaceTree.ident(associatedNameId));
+              if (associatedDefinition == zc::none || associatedName == zc::none) {
+                return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact,
+                                                    module, interfaceMember.value));
+              }
+              const ast::NodeId associatedTypeParams(
+                  associatedNode.payload.words[ast::kAssociatedTypeDeclTypeParamsIdWord]);
+              interfaceAssociatedMembers.add(
+                  InterfaceAssociatedMember{ZC_ASSERT_NONNULL(associatedDefinition),
+                                            zc::mv(ZC_ASSERT_NONNULL(associatedName)),
+                                            interfaceTree.contains(associatedTypeParams)});
+            }
+          }
+        }
+      }
+      for (const auto member : tree.list(members)) {
+        if (!tree.contains(member)) {
+          return buildReject(
+              checkerInvariant(CheckerInvariantKind::InvalidFact, module, member.value));
+        }
+        const auto& memberSyntax = tree.node(member);
+        if (memberSyntax.kind != ast::SyntaxKind::AssociatedTypeDecl) continue;
+        const auto assignedName =
+            ast::IdentId(memberSyntax.payload.words[ast::kAssociatedTypeDeclNameWord]);
+        auto assignedIdentifier =
+            identity::SemanticIdentifier::fromSource(tree.ident(assignedName));
+        if (assignedIdentifier == zc::none) {
+          return buildReject(
+              checkerInvariant(CheckerInvariantKind::InvalidFact, module, member.value));
+        }
+        const auto& assignedIdentifierValue = ZC_ASSERT_NONNULL(assignedIdentifier);
+        const InterfaceAssociatedMember* matched = nullptr;
+        for (const auto& interfaceAssociated : interfaceAssociatedMembers) {
+          if (interfaceAssociated.name == assignedIdentifierValue) {
+            matched = &interfaceAssociated;
+            break;
+          }
+        }
+        if (matched == nullptr) {
+          auto failure =
+              signatureSourceFailure(SignatureSourceDiagnostic::ImplAssociatedTypeNotMember,
+                                     input.boundModule, implementation.node, member);
+          if (failure == zc::none) {
+            return buildReject(
+                checkerInvariant(CheckerInvariantKind::InputReceiptMismatch, module, member.value));
+          }
+          ZC_IF_SOME(value, failure) {
+            value.arguments.add(SignatureSourceArgument(
+                SignatureIdentifierDisplayArg{zc::mv(ZC_ASSERT_NONNULL(assignedIdentifier))}));
+            value.arguments.add(
+                SignatureSourceArgument(SignatureDefinitionDisplayArg{interfaceDefinition}));
+            sourceFailures.add(zc::mv(value));
+          }
+          continue;
+        }
+        if (matched->isGeneric) {
+          // Generic associated type (GAT) assignments are a later contract;
+          // close the grammatically admitted form on the source rail rather
+          // than aborting with an invariant.
+          auto failure = signatureSourceFailure(
+              SignatureSourceDiagnostic::ImplGenericAssociatedTypeUnsupported, input.boundModule,
+              implementation.node, member);
+          if (failure == zc::none) {
+            return buildReject(
+                checkerInvariant(CheckerInvariantKind::InputReceiptMismatch, module, member.value));
+          }
+          sourceFailures.add(zc::mv(ZC_ASSERT_NONNULL(failure)));
+          continue;
+        }
+        const ast::NodeId target(memberSyntax.payload.words[ast::kAssociatedTypeDeclDefaultTyWord]);
+        auto targetType = typeBuilder.build(target);
+        if (targetType == zc::none) {
+          if (!sourceFailures.empty()) { continue; }
+          return buildReject(
+              checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module, member.value));
+        }
+        identity::SemanticTypeId type;
+        ZC_IF_SOME(value, targetType) { type = value.type; }
+        auto associatedEntry = input.identities.definition(matched->definition);
+        if (associatedEntry == zc::none) {
+          return buildReject(
+              checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module, member.value));
+        }
+        ZC_IF_SOME(value, associatedEntry) {
+          identity::CanonicalEncoder encoder;
+          value.key().encode(encoder);
+          builtAssociatedBindings.add(BuiltAssociatedBinding{
+              AssociatedTypeBindingData{matched->definition, type}, encoder.finish()});
+        }
+      }
+      if (!sourceFailures.empty()) { continue; }
+      for (const auto& required : interfaceAssociatedMembers) {
+        if (required.isGeneric) { continue; }
+        bool assigned = false;
+        for (const auto& binding : builtAssociatedBindings) {
+          if (binding.binding.associated == required.definition) {
+            assigned = true;
+            break;
+          }
+        }
+        if (!assigned) {
+          auto failure =
+              signatureSourceFailure(SignatureSourceDiagnostic::ImplMissingAssociatedType,
+                                     input.boundModule, implementation.node, implementation.node);
+          if (failure == zc::none) {
+            return buildReject(checkerInvariant(CheckerInvariantKind::InputReceiptMismatch, module,
+                                                implementation.node.value));
+          }
+          ZC_IF_SOME(value, failure) {
+            value.arguments.add(
+                SignatureSourceArgument(SignatureDefinitionDisplayArg{required.definition}));
+            value.arguments.add(
+                SignatureSourceArgument(SignatureDefinitionDisplayArg{interfaceDefinition}));
+            sourceFailures.add(zc::mv(value));
+          }
+        }
+      }
+      if (!sourceFailures.empty()) { continue; }
+      basic::stableSort(builtAssociatedBindings.asPtr(), [](const auto& left, const auto& right) {
+        return lessBytes(left.key.asPtr(), right.key.asPtr());
+      });
+      for (size_t index = 1; index < builtAssociatedBindings.size(); ++index) {
+        if (sameBytes(builtAssociatedBindings[index - 1].key.asPtr(),
+                      builtAssociatedBindings[index].key.asPtr())) {
+          return buildReject(checkerInvariant(CheckerInvariantKind::InvalidFact, module,
+                                              implementation.node.value));
+        }
+      }
+      zc::Vector<AssociatedTypeBindingData> associatedBindings(builtAssociatedBindings.size());
+      for (auto& binding : builtAssociatedBindings) { associatedBindings.add(binding.binding); }
+      PatternInterfaceInstantiation patternInterface{interfaceDefinition,
+                                                     zc::Vector<TypeKeyPattern>()};
+      ZC_IF_SOME(value, interfacePattern) { patternInterface = zc::mv(value); }
+      BuiltSourceType selfValue{identity::SemanticTypeId(),
+                                TypeKeyPattern::primitive(PrimitiveKind::Unit)};
+      ZC_IF_SOME(value, self) { selfValue = zc::mv(value); }
+      ImplPattern completePattern{zc::mv(patternInterface), selfValue.pattern.clone()};
+      auto patternKey =
+          SignatureFactsCanonicalCodec::makeImplPatternKey(completePattern, input.identities);
+      auto head = typeHead(selfValue.type, input.semanticTypes);
+      if (patternKey == zc::none || head == zc::none) {
+        return buildReject(checkerInvariant(CheckerInvariantKind::CanonicalCodecMismatch, module,
+                                            implementation.node.value));
+      }
+      zc::Maybe<ImplPatternKey> retainedPattern;
+      ZC_IF_SOME(value, patternKey) { retainedPattern = zc::mv(value); }
+      zc::Maybe<CanonicalTypeHead> retainedHead;
+      ZC_IF_SOME(value, head) { retainedHead = zc::mv(value); }
+      zc::Vector<identity::GenericParameterKey> genericParameterKeys(genericParameterIds.size());
+      for (const auto parameter : genericParameterIds) {
+        auto entry = input.identities.genericParameter(parameter);
+        if (entry == zc::none) {
+          return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module,
+                                              implementation.node.value));
+        }
+        ZC_IF_SOME(value, entry) { genericParameterKeys.add(value.key().clone()); }
+      }
+      ZC_IF_SOME(patternValue, retainedPattern) {
+        ZC_IF_SOME(headValue, retainedHead) {
+          ImplHead implHead{implementation.authority,
+                            zc::mv(patternValue),
+                            selfValue.type,
+                            zc::mv(headValue),
+                            zc::mv(genericParameterKeys),
+                            zc::mv(whereConstraints),
+                            syntax.payload.words[ast::kStandaloneImplDeclIsUnsafeWord] != 0
+                                ? ImplSafety::UnsafeAssertion
+                                : ImplSafety::Safe,
+                            zc::mv(associatedBindings),
+                            implementation.source.clone()};
+          auto record = SignatureFactsCanonicalCodec::encodeImplHead(implHead, input.identities,
+                                                                     input.semanticTypes);
+          if (record == zc::none) {
+            return buildReject(checkerInvariant(CheckerInvariantKind::CanonicalCodecMismatch,
+                                                module, implementation.node.value));
+          }
+          ZC_IF_SOME(value, record) {
+            builtImplHeads.add(BuiltImplHead{zc::mv(implHead), zc::mv(value)});
+          }
+        }
+      }
+      continue;
+    }
+    if (syntax.kind != ast::SyntaxKind::MarkerImpl) {
+      return buildReject(
+          checkerInvariant(CheckerInvariantKind::InvalidFact, module, implementation.node.value));
+    }
+    SourceTypeBuilder typeBuilder(input.boundModule, input.identities, input.semanticTypes,
+                                  zc::ArrayPtr<const identity::GenericParameterId>(),
+                                  sourceFailures);
+    const ast::NodeId markerPath(syntax.payload.words[ast::kMarkerImplMarkerPathWord]);
+    auto markerDefinition = typeBuilder.definitionAtPath(markerPath);
+    auto self = typeBuilder.build(ast::NodeId(syntax.payload.words[ast::kMarkerImplForTyWord]));
+    if (markerDefinition == zc::none && sourceFailures.empty()) {
+      typeBuilder.recordUnresolvedMarkerPath(markerPath);
+    }
+    if (markerDefinition == zc::none || self == zc::none) {
+      if (!sourceFailures.empty()) { continue; }
+      return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module,
+                                          implementation.node.value));
+    }
+    identity::DefId marker;
+    ZC_IF_SOME(value, markerDefinition) { marker = value; }
+    bool interfaceSuppressed = false;
+    for (const auto failed : failedInterfaces) {
+      if (failed == marker) {
+        interfaceSuppressed = true;
+        break;
+      }
+    }
+    if (interfaceSuppressed) continue;
+    auto markerShape = input.markerShapes.shape(marker);
+    if (markerShape == zc::none) {
+      return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module,
+                                          implementation.node.value));
+    }
+    bool behaviorTarget = false;
+    ZC_IF_SOME(shape, markerShape) {
+      if (shape == InterfaceMarkerShape::GenericMarkerShape) {
+        return buildReject(
+            checkerInvariant(CheckerInvariantKind::InvalidFact, module, implementation.node.value));
+      }
+      behaviorTarget = shape == InterfaceMarkerShape::Behavior;
+    }
+    if (behaviorTarget) {
+      auto failure =
+          signatureSourceFailure(SignatureSourceDiagnostic::BehaviorInterfaceRequiresImplBody,
+                                 input.boundModule, implementation.node, markerPath);
+      if (failure == zc::none) {
+        return buildReject(
+            checkerInvariant(CheckerInvariantKind::InvalidFact, module, implementation.node.value));
+      }
+      ZC_IF_SOME(value, failure) { sourceFailures.add(zc::mv(value)); }
+      continue;
+    }
+    const bool negated = syntax.payload.words[ast::kMarkerImplIsNegatedWord] != 0;
+    const bool unsafe = syntax.payload.words[ast::kMarkerImplIsUnsafeWord] != 0;
+    if (!negated && !unsafe) {
+      auto failure =
+          signatureSourceFailure(SignatureSourceDiagnostic::PositiveMarkerImplRequiresUnsafe,
+                                 input.boundModule, implementation.node, implementation.node);
+      if (failure == zc::none) {
+        return buildReject(
+            checkerInvariant(CheckerInvariantKind::InvalidFact, module, implementation.node.value));
+      }
+      ZC_IF_SOME(value, failure) { sourceFailures.add(zc::mv(value)); }
+      continue;
+    }
+    if (negated && unsafe) {
+      return buildReject(
+          checkerInvariant(CheckerInvariantKind::InvalidFact, module, implementation.node.value));
+    }
+    identity::SemanticTypeId subject;
+    ZC_IF_SOME(value, self) { subject = value.type; }
+    bool builtinConflict = false;
+    auto subjectLookup = input.semanticTypes.get(subject);
+    if (subjectLookup.is<identity::IdentityInvariant>()) {
+      return buildReject(zc::mv(subjectLookup.get<identity::IdentityInvariant>()));
+    }
+    ZC_IF_SOME(policy, input.markerPolicies.policy(marker)) {
+      const auto& subjectData = subjectLookup.get<type::SemanticTypeLookup>().data();
+      if (subjectData.is<type::semantic::PrimitiveTypeData>()) {
+        const auto primitive = subjectData.get<type::semantic::PrimitiveTypeData>().kind;
+        for (const auto authorized : policy.builtinPrimitives) {
+          if (authorized == primitive) {
+            builtinConflict = true;
+            break;
+          }
+        }
+      }
+    }
+    if (builtinConflict) {
+      auto failure =
+          signatureSourceFailure(SignatureSourceDiagnostic::ExplicitImplConflictsWithBuiltinMarker,
+                                 input.boundModule, implementation.node, implementation.node);
+      if (failure == zc::none) {
+        return buildReject(
+            checkerInvariant(CheckerInvariantKind::InvalidFact, module, implementation.node.value));
+      }
+      ZC_IF_SOME(value, failure) { sourceFailures.add(zc::mv(value)); }
+      continue;
+    }
+    zc::Maybe<identity::SourceSpan> declarationSpan = implementation.source.clone();
+    MarkerFact markerFact{
+        MarkerFactKey{marker, subject}, negated ? Polarity::Negative : Polarity::Positive,
+        MarkerEvidence(ExplicitMarkerEvidence{implementation.authority}), zc::mv(declarationSpan)};
+    auto record = SignatureFactsCanonicalCodec::encodeMarkerFact(markerFact, input.identities,
+                                                                 input.semanticTypes);
+    if (record == zc::none) {
+      return buildReject(checkerInvariant(CheckerInvariantKind::CanonicalCodecMismatch, module,
+                                          implementation.node.value));
+    }
+    ZC_IF_SOME(value, record) {
+      builtMarkerFacts.add(BuiltMarkerFact{zc::mv(markerFact), zc::mv(value)});
+    }
+  }
+  return zc::none;
+}
+
+}  // namespace detail
+
+}  // namespace zomlang::compiler::checker::signature

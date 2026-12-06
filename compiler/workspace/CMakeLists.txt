@@ -13,6 +13,9 @@ add_library(driver_module_graph STATIC
   query/module-graph/materialized-module-graph-query.cc
   query/module-graph/module-dependency-provenance-query.cc
   query/module-graph/module-graph-query.cc
+  query/module-graph/module-graph-query-input-authority.cc
+  query/module-graph/module-graph-query-input-codec.cc
+  query/module-graph/module-graph-query-input-transaction.cc
   query/module-graph/module-graph-query-input.cc
   query/module-graph/module-skeleton-query.cc)
 target_link_libraries(driver_module_graph PUBLIC binder core_distribution driver_package_request)

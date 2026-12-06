@@ -208,7 +208,8 @@ public:
   // caller-owned session. Drain tests embed their own session and stop here to
   // observe the HIR-phase capability diagnostic; returns the checkSources()
   // result, which is false when a capability diagnostic is published.
-  static bool prepareCheckedSession(driver::CompilerSession& session, zc::StringPtr sourceText) {
+  static bool prepareCheckedSession(driver::CompilerSession& session, zc::StringPtr sourceText,
+                                    zc::Maybe<driver::CoreSourceInput> extraCore = zc::none) {
     auto registry = targetRegistry();
     auto input = driver::VerifiedPackageSessionInput::from(
         compilationRequest(registry), verifiedTargetSelection(registry),
@@ -217,7 +218,9 @@ public:
         resolvedSnapshots(sourceText));
     ZC_REQUIRE(input != zc::none);
     ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
-    driver::core_library_test::installCoreSources(session);
+    auto coreInputs = driver::core_library_test::coreSourceInputs();
+    ZC_IF_SOME(core, extraCore) { coreInputs.add(zc::mv(core)); }
+    ZC_REQUIRE(session.installCoreSources(zc::mv(coreInputs)));
     const auto roots = session.getFinalizedCompilationRoots();
     ZC_REQUIRE(roots.size() == 1);
     ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
@@ -226,9 +229,10 @@ public:
     return session.checkSources();
   }
 
-  explicit HirPipelineFixture(zc::StringPtr sourceText)
+  explicit HirPipelineFixture(zc::StringPtr sourceText,
+                              zc::Maybe<driver::CoreSourceInput> extraCore = zc::none)
       : session(contextFactory, languageOptions, compilerOptions) {
-    ZC_REQUIRE(prepareCheckedSession(session, sourceText));
+    ZC_REQUIRE(prepareCheckedSession(session, sourceText, zc::mv(extraCore)));
     ZC_REQUIRE(!session.hasDiagnosticErrors());
     auto identities = session.materializeCheckerIdentityAuthority();
     ZC_REQUIRE(identities != zc::none);
@@ -250,6 +254,124 @@ private:
   identity::SemanticContextFactory contextFactory;
   driver::CompilerSession session;
 };
+
+ZC_TEST("HIR collects local increments, compound assignments, and nested write operands") {
+  HirPipelineFixture fixture(
+      "fn prefix_statement() -> i32 { mut x = 41; ++x; return x; }\n"
+      "fn postfix_return() -> i32 { mut x = 42; return x--; }\n"
+      "fn compound(p: i32) -> i32 { mut x = 30; x += p; x += 1; return x; }\n"
+      "fn nested() -> i32 { mut x = 1; x = (x + 1) * 2; return x; }\n"
+      "fn unary() -> i32 { let x = 1; return -x; }\n"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_EXPECT(module.functions().size() == 5);
+  ZC_EXPECT(module.localWrites().size() == 4);
+  ZC_EXPECT(module.primitiveBinaryOperations().size() >= 6);
+  for (const auto& write : module.localWrites()) {
+    ZC_EXPECT(write.kind == HirLocalWriteKind::Overwrite);
+  }
+}
+
+ZC_TEST("HIR resolves sequential enum, postfix, parameter, and cast initializers") {
+  HirPipelineFixture fixture(
+      "enum Flag { Clear, Set }\n"
+      "fn selected() -> i32 { let flag = Flag::Set; let a = 20; let b = a + 22; return b; }\n"
+      "fn postfix() -> i32 { mut x = 42; let y = x++; return y; }\n"
+      "fn cast() -> i32 { let a = 41 as i32; let b = a + 1; return b; }\n"
+      "fn parameter(p: i32) -> i32 { let x = 2; let y = p + (x * 2); return y; }\n"
+      "fn choose(p: bool) -> i32 { let x = p ? 40 : 0; let y = x + 2; return y; }\n"
+      "fn choose_local() -> i32 { let b = true; let x = b ? 40 : 42; return x; }\n"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_EXPECT(module.functions().size() == 6);
+  ZC_EXPECT(module.locals().size() >= 13);
+  ZC_EXPECT(module.localWrites().size() == 1);
+  ZC_EXPECT(module.parameterReferences().size() != 0);
+  ZC_EXPECT(module.conditionals().size() == 2);
+}
+
+ZC_TEST("HIR collects parameter operands in both conditional initialization arms") {
+  HirPipelineFixture fixture(
+      "fn choose(flag: bool, left: i32, right: i32) -> i32 {\n"
+      "  let result: i32;\n"
+      "  if (flag) { result = left; } else { result = right; }\n"
+      "  return result;\n"
+      "}\n"
+      "fn compare(limit: i32, value: i32) -> i32 {\n"
+      "  mut result: i32 = 0;\n"
+      "  if (limit > 1) { result = value; } else { result = limit; }\n"
+      "  return result;\n"
+      "}\n"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_EXPECT(module.conditionalLocalWrites().size() == 2);
+  ZC_EXPECT(module.localWrites().size() == 4);
+  ZC_EXPECT(module.parameterReferences().size() >= 6);
+}
+
+ZC_TEST("HIR separates a raw pointer write from the returned unsafe read") {
+  HirPipelineFixture fixture(
+      "fn update(ptr: *mut i32) -> i32 {\n"
+      "  unsafe { *ptr = 41; };\n"
+      "  return unsafe { *ptr };\n"
+      "}\n"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_EXPECT(module.rawPointerWrites().size() == 1);
+  ZC_EXPECT(module.unsafeBlocks().size() >= 1);
+  ZC_EXPECT(module.returns().size() == 1);
+}
+
+ZC_TEST("HIR preserves dynamic erasure across aggregate fields and both call positions") {
+  HirPipelineFixture fixture(
+      "interface Animal { fn speak(this) -> i32; }\n"
+      "struct Dog { tag: i32, }\n"
+      "impl Animal for Dog { fn speak(this) -> i32 { return 41; } }\n"
+      "struct Zoo { animal: dyn Animal, size: i32, }\n"
+      "fn make_zoo() -> Zoo { return Zoo { animal: Dog { tag: 0 }, size: 1 }; }\n"
+      "fn make_animal() -> dyn Animal { return Dog { tag: 0 }; }\n"
+      "fn call_speak(a: dyn Animal) -> i32 { return a.speak(); }\n"
+      "fn call_result() -> i32 { let a: dyn Animal = make_animal(); return call_speak(a); }\n"
+      "fn call_concrete() -> i32 { let dog = Dog { tag: 0 }; return call_speak(dog); }\n"
+      "fn read_field() -> i32 {\n"
+      "  let zoo = Zoo { animal: Dog { tag: 41 }, size: 2 };\n"
+      "  let a: dyn Animal = zoo.animal;\n"
+      "  return a.speak();\n"
+      "}\n"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_EXPECT(module.receiverCalls().size() == 2);
+  ZC_EXPECT(module.calls().size() >= 3);
+  ZC_EXPECT(module.localFieldProjections().size() == 1);
+  ZC_EXPECT(module.aggregates().size() >= 4);
+}
+
+ZC_TEST("HIR publishes folded scalar returns and an enum payload return") {
+  HirPipelineFixture fixture(
+      "enum Answer { Yes(i32), No(i32) }\n"
+      "fn text() -> str { return \"hello\" + \" world\"; }\n"
+      "fn integer() -> i32 { return 1.5 as i32; }\n"
+      "fn payload() -> Answer { return Answer::Yes(41); }\n"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_EXPECT(module.functions().size() == 3);
+  ZC_EXPECT(module.returns().size() == 3);
+  ZC_EXPECT(module.expressions().size() >= 2);
+  ZC_EXPECT(module.aggregates().size() == 1);
+}
+
+ZC_TEST("HIR keeps impl receiver projections and scalar argument carriers") {
+  HirPipelineFixture fixture(
+      "struct Cell {\n"
+      "  value: i32,\n"
+      "  mutating fn bump(this) -> i32 { this.value = 42; return this.value; }\n"
+      "}\n"
+      "interface Read { fn read(this) -> i32; }\n"
+      "impl Read for Cell { fn read(this) -> i32 { return this.value; } }\n"
+      "fn get_cell() -> i32 { let cell = Cell { value: 41 }; return cell.read(); }\n"
+      "fn bump_cell() -> i32 { mut cell = Cell { value: 0 }; return cell.bump(); }\n"
+      "fn doubled(x: i32) -> i32 { let r: i32 = x + x; return r; }\n"
+      "fn double_local() -> i32 { let a: i32 = 21; return doubled(a); }\n"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_EXPECT(module.parameterFieldProjections().size() == 2);
+  ZC_EXPECT(module.parameterFieldWrites().size() == 1);
+  ZC_EXPECT(module.receiverCalls().size() == 2);
+  ZC_EXPECT(module.calls().size() == 1);
+}
 
 const driver::module_graph_query::CheckerBoundModuleView& checkerBoundModule(
     const checker::CheckerIdentityAuthority& authority, identity::ModuleId module) {
@@ -7103,6 +7225,223 @@ ZC_TEST("HIR pipeline drains a generic method call on an instantiated nominal") 
   ZC_EXPECT(!checked);
   ZC_EXPECT(session.hasDiagnosticErrors());
   ZC_EXPECT(session.getVerifiedHirModules().size() == 0);
+}
+
+ZC_TEST("HIR task spawn and join retain argument carriers and handle locals") {
+  constexpr auto taskCore = R"zom(
+module task;
+import marker::{Copy};
+
+export class Task<T> {
+  private handle: i64,
+  public fn join(#[zom::param::move] this) -> i64 { return __zom_task_join(this.handle); }
+}
+
+impl !Copy for Task<i64>;
+
+#[zom::intrinsic(role = task_spawn)]
+fn __zom_task_spawn(entry: fn(i64) -> i64, argument: i64) -> Task<i64>;
+#[zom::intrinsic(role = task_join)]
+fn __zom_task_join(handle: i64) -> i64;
+)zom"_zc;
+  HirPipelineFixture fixture(
+      R"zom(
+import core::task::{Task};
+
+fn compute(x: i64) -> i64 { return x + x; }
+
+fn seeded() -> i64 {
+  let seed: i64 = 21;
+  let work = spawn compute(seed);
+  let result = work.join();
+  return result;
+}
+
+fn parameterized(seed: i64) -> i64 {
+  let work = spawn compute(seed);
+  let result = work.join();
+  return result;
+}
+
+class Runner {
+  public fn run() -> i64 {
+    let work = spawn compute(21);
+    let result = work.join();
+    return result;
+  }
+}
+)zom"_zc,
+      driver::CoreSourceInput{zc::heapString("core.task"_zc), zc::heapString("core/task.zom"_zc),
+                              zc::heapArray<zc::byte>(taskCore.asBytes())});
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.taskSpawns().size() == 3);
+  ZC_REQUIRE(module.taskJoins().size() == 3);
+  const auto entry = module.taskSpawns()[0].entryCallee;
+  size_t literalArguments = 0;
+  size_t localArguments = 0;
+  size_t parameterArguments = 0;
+  for (const auto& spawn : module.taskSpawns()) {
+    ZC_EXPECT(spawn.entryCallee == entry);
+    literalArguments += module.expressions(spawn.argument) != zc::none;
+    localArguments += module.localReferences(spawn.argument) != zc::none;
+    parameterArguments += module.parameterReferences(spawn.argument) != zc::none;
+  }
+  ZC_EXPECT(literalArguments == 1);
+  ZC_EXPECT(localArguments == 1);
+  ZC_EXPECT(parameterArguments == 1);
+  for (const auto& join : module.taskJoins()) {
+    ZC_EXPECT(module.localReferences(join.handle) != zc::none);
+  }
+}
+
+ZC_TEST("HIR verified match chains retain discriminants and destructured enum operands") {
+  HirPipelineFixture fixture(R"zom(
+enum Color { Red, Green, Blue }
+enum Either { Left(i32), Right(i32) }
+enum Triple { First(i32), Second(i32), Third(i32) }
+
+fn byNumber(value: i32) -> i32 {
+  match value { when 1 => return 41; when 2 => return 7; default => return 0; }
+}
+
+fn byColor(value: Color) -> i32 {
+  match value {
+    when Color::Red => return 41;
+    when Color::Green => return 7;
+    when Color::Blue => return 0;
+  }
+}
+
+fn byEither(value: Either) -> i32 {
+  match value { when Either::Left(n) => return n; when Either::Right(n) => return n; }
+}
+
+fn byTriple(value: Triple) -> i32 {
+  match value {
+    when Triple::First(n) => return n;
+    when Triple::Second(n) => return n;
+    when Triple::Third(n) => return n;
+  }
+}
+)zom"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_EXPECT(module.functions().size() == 4);
+  ZC_EXPECT(module.parameterFieldProjections().size() == 5);
+  ZC_REQUIRE(module.conditionals().size() == 7);
+  for (const auto& conditional : module.conditionals()) {
+    const auto& comparison =
+        ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(conditional.condition));
+    ZC_EXPECT(comparison.operation == checker::PrimitiveOperation::Eq);
+    ZC_EXPECT(module.parameterReferences(comparison.left) != zc::none);
+  }
+}
+
+ZC_TEST("HIR conditional returns retain checked calls, unary guards, and arm operations") {
+  HirPipelineFixture fixture(R"zom(
+fn predicate(a: bool, b: bool) -> bool { return a && b; }
+
+fn withCall(flag: bool) -> i32 {
+  if (predicate(flag, true)) { return 41; } else { return 7; }
+}
+
+fn withMatchGuard(b: bool, x: i32) -> i32 {
+  match b { when true if (x > 0) => return 41; default => return 7; }
+}
+
+fn withNot(b: bool) -> i32 {
+  if (!b) { return 41; } else { return 7; }
+}
+
+fn withLiteralNot() -> i32 {
+  if (!false) { return 41; } else { return 7; }
+}
+
+fn withBinaryArm(x: i32) -> i32 {
+  if (x < 0) { return 0 - x; } else { return x; }
+}
+
+struct Cell {
+  value: i32,
+  fn choose(this, flag: bool) -> i32 {
+    if (flag) { return 41; } else { return 7; }
+  }
+}
+)zom"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.conditionals().size() == 6);
+  ZC_REQUIRE(module.calls().size() == 1);
+  const auto& call = module.calls()[0];
+  ZC_REQUIRE(call.arguments.size() == 2);
+  ZC_EXPECT(call.arguments[0].parameter != zc::none);
+  ZC_EXPECT(call.arguments[1].value != zc::none);
+  size_t callConditions = 0;
+  size_t arithmeticArms = 0;
+  for (const auto& conditional : module.conditionals()) {
+    callConditions += module.calls(conditional.condition) != zc::none;
+    ZC_IF_SOME(operation, module.primitiveBinaryOperations(conditional.thenReturnValue)) {
+      if (operation.operation == checker::PrimitiveOperation::Sub) ++arithmeticArms;
+    }
+  }
+  ZC_EXPECT(callConditions == 1);
+  ZC_EXPECT(arithmeticArms == 1);
+}
+
+ZC_TEST("HIR leading-local conditionals retain computed operands and arm bindings") {
+  HirPipelineFixture fixture(R"zom(
+fn computedParameter(x: i32) -> i32 {
+  if (x + 1 < 3) { return 41; } else { return 7; }
+}
+
+fn computedLocals() -> i32 {
+  let a: f32 = 1.5;
+  let b: f32 = 2.5;
+  if (a + b < 10.0) { return 41; } else { return 7; }
+}
+
+fn localGuard(x: i32) -> i32 {
+  let initial: i32 = x;
+  let offset: i32 = initial + 1;
+  let flag = !false;
+  if (!flag) { return initial + x; } else { return offset - 1; }
+}
+
+fn matchHoisted(b: bool) -> i32 {
+  match b {
+    when true => { let n = 40; let result = n; return result + 1; }
+    when false => { let n = 42; let result = n; return result - 1; }
+  }
+}
+)zom"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.conditionals().size() == 4);
+  ZC_EXPECT(module.locals().size() >= 10);
+  size_t binaryArms = 0;
+  for (const auto& conditional : module.conditionals()) {
+    binaryArms += module.primitiveBinaryOperations(conditional.thenReturnValue) != zc::none;
+    binaryArms += module.primitiveBinaryOperations(conditional.elseReturnValue) != zc::none;
+  }
+  ZC_EXPECT(binaryArms == 4);
+}
+
+ZC_TEST("HIR primitive returns lower literal unary operations and a receiver comparison") {
+  HirPipelineFixture fixture(R"zom(
+fn invert() -> bool { return !false; }
+fn negate() -> i32 { return -42; }
+fn complement() -> i32 { return ~41; }
+fn retain() -> i32 { return +41; }
+
+struct Cell {
+  value: i32,
+  fn below(this, candidate: i32) -> bool { return candidate < 41; }
+}
+)zom"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_EXPECT(module.functions().size() == 5);
+  size_t comparisonReturns = 0;
+  for (const auto& operation : module.primitiveBinaryOperations()) {
+    if (operation.operation == checker::PrimitiveOperation::Lt) ++comparisonReturns;
+  }
+  ZC_EXPECT(comparisonReturns == 1);
 }
 
 }  // namespace

@@ -114,6 +114,15 @@ MODULE_GRAPH_QUERY_INPUT_HEADER = Path(
 MODULE_GRAPH_QUERY_INPUT_SOURCE = Path(
     "compiler/workspace/query/module-graph/module-graph-query-input.cc"
 )
+MODULE_GRAPH_QUERY_INPUT_PARTS = {
+    MODULE_GRAPH_QUERY_INPUT_SOURCE.with_name(name)
+    for name in (
+        "module-graph-query-input-authority.cc",
+        "module-graph-query-input-codec.cc",
+        "module-graph-query-input-transaction.cc",
+        "module-graph-query-input-internal.h",
+    )
+}
 MODULE_DEPENDENCY_PROVENANCE_QUERY_HEADER = Path(
     "compiler/workspace/query/module-graph/module-dependency-provenance-query.h"
 )
@@ -138,6 +147,9 @@ PACKAGE_CMAKE = Path("compiler/package/CMakeLists.txt")
 INTERFACE_CMAKE = INTERFACE_ROOT / "CMakeLists.txt"
 WORKSPACE_CMAKE = WORKSPACE_ROOT / "CMakeLists.txt"
 CLI_SOURCE = Path("utils/zomc/zomc.cc")
+CLI_ROOT = CLI_SOURCE.parent
+CLI_INTERNAL = CLI_ROOT / "zomc-internal.h"
+CLI_NATIVE = CLI_ROOT / "zomc-native.cc"
 THREAD_POOL_HEADER = Path("compiler/basic/thread-pool.h")
 THREAD_POOL_SOURCE = Path("compiler/basic/thread-pool.cc")
 BRAND_SOURCE = Path("compiler/identity/brand.cc")
@@ -210,6 +222,7 @@ EXPECTED_SESSION_FILES = {
     *MARKER_AUTHORITY_FILES,
     MODULE_GRAPH_QUERY_INPUT_HEADER,
     MODULE_GRAPH_QUERY_INPUT_SOURCE,
+    *MODULE_GRAPH_QUERY_INPUT_PARTS,
     MODULE_DEPENDENCY_PROVENANCE_QUERY_HEADER,
     MODULE_DEPENDENCY_PROVENANCE_QUERY_SOURCE,
     MODULE_GRAPH_QUERY_HEADER,
@@ -697,32 +710,43 @@ def check_cli_root(
     files: dict[Path, str], stripped_sources: dict[Path, str], errors: list[str],
     scan_paths: set[Path] | None
 ) -> None:
-    source = files.get(CLI_SOURCE, "")
-    for marker in CLI_MARKERS:
-        if marker not in source:
-            errors.append(f"{CLI_SOURCE}: missing process-root session marker: {marker}")
+    state = files.get(CLI_INTERNAL, "")
+    for path, marker in [
+        *((CLI_INTERNAL, marker) for marker in CLI_MARKERS[:-1]),
+        (CLI_SOURCE, CLI_MARKERS[-1]),
+    ]:
+        if marker not in files.get(path, ""):
+            errors.append(f"{path}: missing process-root session marker: {marker}")
 
-    native_entries = re.findall(r"\bMirToLirLowering::(lower\w+)\s*\(", source)
-    if native_entries != ["lowerModule"]:
-        errors.append(f"{CLI_SOURCE}: native emission must invoke lowerModule exactly once")
-    if re.search(r"\blir::(?:BasicBlock|Function|Module)\s*(?:[({]|\w+\s*[({])", source):
-        errors.append(f"{CLI_SOURCE}: native emission must not construct LIR records")
+    native_entries = []
+    for path, source in sorted(files.items()):
+        if path.parent != CLI_ROOT or path.suffix not in {".cc", ".h"}:
+            continue
+        native_entries.extend(
+            (path, entry)
+            for entry in re.findall(r"\bMirToLirLowering::(lower\w+)\s*\(", source)
+        )
+        if re.search(r"\blir::(?:BasicBlock|Function|Module)\s*(?:[({]|\w+\s*[({])", source):
+            errors.append(f"{path}: native emission must not construct LIR records")
+    if native_entries != [(CLI_NATIVE, "lowerModule")]:
+        errors.append(f"{CLI_NATIVE}: native emission must invoke lowerModule exactly once")
 
-    factory_position = source.find("identity::SemanticContextFactory contextFactory;")
-    session_position = source.find("zc::Own<driver::CompilerSession> session;")
+    factory_position = state.find("identity::SemanticContextFactory contextFactory;")
+    session_position = state.find("zc::Own<driver::CompilerSession> session;")
     if factory_position < 0 or session_position < 0 or factory_position > session_position:
-        errors.append(f"{CLI_SOURCE}: context factory must outlive the CompilerSession")
+        errors.append(f"{CLI_INTERNAL}: context factory must outlive the CompilerSession")
 
     factory_declaration = re.compile(
         r"\b(?:identity::)?SemanticContextFactory\s+[A-Za-z_]\w*\s*(?:[;{]|\()"
     )
     for path, text in sorted(stripped_sources.items()):
         if path in {
-            CLI_SOURCE,
             BRAND_HEADER,
             BRAND_SOURCE,
         } or (scan_paths is not None and path not in scan_paths):
             continue
+        if path == CLI_INTERNAL:
+            text = text.replace(CLI_MARKERS[0], "", 1)
         if "SemanticContextFactory" in text and factory_declaration.search(text):
             errors.append(f"{path}: secondary process-root SemanticContextFactory is forbidden")
 
@@ -910,8 +934,8 @@ def run_self_test() -> int:
         baseline, baseline_stripped_sources,
         "native lowering fallback",
         lambda files: files.__setitem__(
-            CLI_SOURCE,
-            files[CLI_SOURCE] + "\nvoid escape() { lir::MirToLirLowering::lowerOther(); }\n",
+            CLI_ROOT / "alternate-emitter.cc",
+            "void escape() { lir::MirToLirLowering::lowerOther(); }\n",
         ),
         "native emission must invoke lowerModule exactly once",
     )
@@ -919,9 +943,17 @@ def run_self_test() -> int:
         baseline, baseline_stripped_sources,
         "CLI-owned LIR records",
         lambda files: files.__setitem__(
-            CLI_SOURCE, files[CLI_SOURCE] + "\nvoid escape() { lir::BasicBlock block{}; }\n"
+            CLI_ROOT / "alternate-emitter.h", "void escape() { lir::BasicBlock block{}; }\n"
         ),
         "native emission must not construct LIR records",
+    )
+    failures += expect_rejection(
+        baseline, baseline_stripped_sources,
+        "second CLI process-root factory",
+        lambda files: files.__setitem__(
+            CLI_INTERNAL, files[CLI_INTERNAL] + "\nidentity::SemanticContextFactory other;\n"
+        ),
+        "secondary process-root SemanticContextFactory is forbidden",
     )
     failures += expect_rejection(
         baseline, baseline_stripped_sources,
@@ -1072,6 +1104,18 @@ def run_self_test() -> int:
             ),
         ),
         f"driver is missing source {PACKAGE_GRAPH_PROJECTION_SOURCE}",
+    )
+    failures += expect_rejection(
+        baseline, baseline_stripped_sources,
+        "missing module graph transaction source wiring",
+        lambda files: files.__setitem__(
+            WORKSPACE_CMAKE,
+            files[WORKSPACE_CMAKE].replace(
+                "query/module-graph/module-graph-query-input-transaction.cc", "",
+            ),
+        ),
+        "driver_module_graph is missing source "
+        "compiler/workspace/query/module-graph/module-graph-query-input-transaction.cc",
     )
     failures += expect_rejection(
         baseline, baseline_stripped_sources,

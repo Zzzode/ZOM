@@ -116,9 +116,20 @@ private:
       ast::NodeId expression, identity::SemanticTypeId resultType) const;
 
   HirFactCollection collectCallable(const CallableSite& site);
+  class CallableBodyCollector;
   SpecializedHirFactCollection collectTaskInvocation(const CallableSite& site);
   SpecializedHirFactCollection collectClosureInvocation(const CallableSite& site);
   SpecializedHirFactCollection collectExpressionReturn(const CallableSite& site);
+  struct ConditionalReturnState;
+  SpecializedHirFactCollection collectConditionalReturn(const CallableSite& site);
+  SpecializedHirFactCollection collectLeadingLocalReturn(const CallableSite& site,
+                                                         ConditionalReturnState& state);
+  SpecializedHirFactCollection collectChainedMatchReturn(const CallableSite& site,
+                                                         ConditionalReturnState& state);
+  SpecializedHirFactCollection collectConditionAndArms(const CallableSite& site,
+                                                       ConditionalReturnState& state);
+  SpecializedHirFactCollection collectPrimitiveBinaryReturn(const CallableSite& site);
+  SpecializedHirFactCollection collectPrimitiveUnaryReturn(const CallableSite& site);
   zc::OneOf<LoopFacts, HirBuildResult> collectLoopFacts(
       const CallableSite& site, identity::SemanticTypeId resultType,
       zc::ArrayPtr<const HirParameter> parameters);

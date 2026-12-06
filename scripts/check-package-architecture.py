@@ -15,6 +15,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 CLI_SOURCE = Path("utils/zomc/zomc.cc")
+CLI_DIR = CLI_SOURCE.parent
+CLI_EMIT_SOURCE = CLI_DIR / "zomc-emit.cc"
+CLI_FORMAT_SOURCE = CLI_DIR / "zomc-fmt-lsp.cc"
+CLI_HEADER = CLI_DIR / "zomc-internal.h"
 REQUEST_HEADER = Path(
     "compiler/package/package-compilation-request.h"
 )
@@ -236,13 +240,18 @@ def require_markers(
 
 
 def check_package_only_cli(files: dict[Path, str], errors: list[str]) -> None:
+    cli_sources = {
+        path: files[path]
+        for path in sorted(files)
+        if path.parent == CLI_DIR and path.suffix in {".cc", ".h"}
+    }
     require_markers(
-        files,
-        CLI_SOURCE,
+        {CLI_DIR: "\n".join(cli_sources.values())},
+        CLI_DIR,
         (
             '.addSubCommand("compile"',
             '.addSubCommand("build"',
-            "void addBuildOptions(",
+            "void CompilerMain::addBuildOptions(",
             '.addOptionWithArg({"manifest-path"}',
             '.addOptionWithArg({"package"}',
             '.addOption({"lib"}',
@@ -281,25 +290,21 @@ def check_package_only_cli(files: dict[Path, str], errors: list[str]) -> None:
         "positional-source rejection",
         errors,
     )
-    cli_code = strip_cpp_comments_and_literals(files.get(CLI_SOURCE, ""))
-    if re.search(r"\bsession\s*->\s*addSourceFile\s*\(", cli_code):
-        errors.append(
-            f"{CLI_SOURCE}: positional direct-source installation is forbidden"
-        )
-    if re.search(r"\bsession\s*->\s*addPackageSourceFile\s*\(", cli_code):
-        errors.append(f"{CLI_SOURCE}: package source path reread is forbidden")
-    cli_source = files.get(CLI_SOURCE, "")
-    compile_start = cli_source.find("void addCompileOptions(")
-    compile_end = cli_source.find('// "compile" command', compile_start)
-    compile_options = (
-        cli_source[compile_start:compile_end]
-        if compile_start != -1 and compile_end != -1
-        else cli_source
+    direct_source_args = re.compile(
+        r"\.expect(?:Arg|OptionalArg|OneArgs|OneOrMoreArgs)\s*\(\s*\"<source>\""
     )
-    if re.search(r"\.expect(?:One|OneOrMore)Args\s*\(\s*\"<source>\"", compile_options):
-        errors.append(
-            f"{CLI_SOURCE}: positional direct-source compatibility is forbidden"
-        )
+    for path, cli_source in cli_sources.items():
+        cli_code = strip_cpp_comments_and_literals(cli_source)
+        if re.search(r"\bsession\s*->\s*addSourceFile\s*\(", cli_code):
+            errors.append(f"{path}: positional direct-source installation is forbidden")
+        if re.search(r"\bsession\s*->\s*addPackageSourceFile\s*\(", cli_code):
+            errors.append(f"{path}: package source path reread is forbidden")
+
+        # The standalone formatter owns its positional source list.
+        for body in function_bodies(cli_source, "CompilerMain::getFmtMain("):
+            cli_source = cli_source.replace(body, "", 1)
+        if direct_source_args.search(cli_source):
+            errors.append(f"{path}: positional direct-source compatibility is forbidden")
 
 
 def check_vendored_only_dependencies(files: dict[Path, str], errors: list[str]) -> None:
@@ -762,6 +767,29 @@ def run_self_test() -> int:
 
     failures: list[str] = []
     fixtures = (
+        (
+            "verified package root admission removed from the emitter",
+            remove_marker(CLI_EMIT_SOURCE, "session->addVerifiedPackageRoot("),
+            "missing package-only CLI marker",
+        ),
+        (
+            "direct source installation inserted into a CLI header",
+            append_text(CLI_HEADER, "\nvoid bypass() { session->addSourceFile(path); }\n"),
+            f"{CLI_HEADER}: positional direct-source installation is forbidden",
+        ),
+        (
+            "package source reread inserted into the emitter",
+            append_text(CLI_EMIT_SOURCE, "\nvoid bypass() { session->addPackageSourceFile(path); }\n"),
+            f"{CLI_EMIT_SOURCE}: package source path reread is forbidden",
+        ),
+        (
+            "a positional source option added outside the formatter command",
+            append_text(
+                CLI_FORMAT_SOURCE,
+                '\nvoid bypass() { builder.expectArg("<source>", addSource); }\n',
+            ),
+            f"{CLI_FORMAT_SOURCE}: positional direct-source compatibility is forbidden",
+        ),
         (
             "positional direct-source compatibility",
             remove_marker(

@@ -1,4 +1,10 @@
-add_executable(zomc zomc.cc)
+add_executable(zomc
+  zomc.cc
+  zomc-emit.cc
+  zomc-fmt-lsp.cc
+  zomc-host-target.cc
+  zomc-native.cc
+)
 target_link_libraries(zomc PRIVATE artifact driver format lsp)
 target_compile_definitions(zomc PRIVATE "VERSION=\"${VERSION}\"")
 

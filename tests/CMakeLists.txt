@@ -127,6 +127,16 @@ add_test(
     --zomc
     "$<TARGET_FILE:zomc>")
 set_tests_properties(format-cli PROPERTIES LABELS "unittest;format;cli" TIMEOUT 180)
+
+add_test(
+  NAME lsp-cli
+  COMMAND
+    ${Python3_EXECUTABLE}
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-lsp-cli.py"
+    --zomc
+    "$<TARGET_FILE:zomc>")
+set_tests_properties(lsp-cli PROPERTIES LABELS "unittest;lsp;cli" TIMEOUT 120)
+
 # RFC 0021 O5/KR5.1: with the LLVM backend built, binary emission is available
 # (`zomc compile --emit=binary` writes an object), so the native-execution
 # check runs the full compile-link-inspect-publish-execute path via
@@ -1156,6 +1166,7 @@ set_tests_properties(
 if(ZOM_ENABLE_COVERAGE)
   add_coverage_to_test(package-invocation-cli)
   add_coverage_to_test(format-cli)
+  add_coverage_to_test(lsp-cli)
   add_coverage_to_test(native-execution-cli)
   add_coverage_to_test(package-workspace-build)
   add_coverage_to_test(core-library-install-consumer)

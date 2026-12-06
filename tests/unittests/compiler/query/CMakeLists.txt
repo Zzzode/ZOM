@@ -35,6 +35,9 @@ add_library(
   ${CMAKE_SOURCE_DIR}/compiler/workspace/query/binding/incremental-binding-query-adapter.cc
   ${CMAKE_SOURCE_DIR}/compiler/workspace/query/module-graph/incremental-module-resolution-query.cc
   ${CMAKE_SOURCE_DIR}/compiler/workspace/query/binding/incremental-package-graph-query-input.cc
+  ${CMAKE_SOURCE_DIR}/compiler/workspace/query/module-graph/module-graph-query-input-authority.cc
+  ${CMAKE_SOURCE_DIR}/compiler/workspace/query/module-graph/module-graph-query-input-codec.cc
+  ${CMAKE_SOURCE_DIR}/compiler/workspace/query/module-graph/module-graph-query-input-transaction.cc
   ${CMAKE_SOURCE_DIR}/compiler/workspace/query/module-graph/module-graph-query-input.cc
   ${CMAKE_SOURCE_DIR}/compiler/workspace/query/module-graph/module-graph-query.cc)
 add_dependencies(query-capability-production-fixture query-test-descriptor-inventory)
