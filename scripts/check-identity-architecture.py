@@ -141,7 +141,7 @@ CANONICAL_IMPL_HEADER_PRODUCER_TEST = Path(
 )
 BINDER_CMAKE = Path("compiler/binder/CMakeLists.txt")
 BINDER_TEST_CMAKE = Path("tests/unittests/compiler/binder/CMakeLists.txt")
-BINDING_VERIFIER = Path("compiler/binder/stable/header/verifier.cc")
+BINDING_VERIFIER = Path("compiler/binder/stable/header/stable-header-verifier.cc")
 CANONICAL_OVERLOAD_HEADER = Path(
     "compiler/identity/canonical/overload-header.h"
 )

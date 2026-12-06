@@ -26,7 +26,7 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/source-archive.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/source-inventory.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/source-record.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/source-snapshot.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/package-source-snapshot.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/source-tree.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/trusted-runtime-manifest.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/trusted-runtime-elf.cc

@@ -23,10 +23,11 @@ Reproduce with
 
 ## 2. Wall 1: the ladder routes by function count, not by shape family
 
-`utils/zomc/zomc.cc` selects the backend slice by module function count. A
-one-function module enters `lowerStandaloneFunction`, which tries every
-single-function template in order; the two-function branch additionally tries
-the call-module carriers.
+At the measured revision, the CLI selected the backend slice by module
+function count. A one-function module entered `lowerStandaloneFunction`,
+which tried every single-function template in order. The two-function branch
+also tried the call-module carriers. The current emission entry point is
+`tools/zomc/zomc-native.cc`.
 
 The three-arm fixture declares only `pick`, so it is routed to the standalone
 ladder. The chained-conditional call carrier

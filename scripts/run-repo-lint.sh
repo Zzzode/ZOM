@@ -31,6 +31,8 @@ run() {
 }
 
 # Architecture / drift inventories and their mutation self-tests.
+run "repository structure"         $PY scripts/check-repo-structure.py --check
+run "repository structure self-test" $PY scripts/check-repo-structure.py --self-test
 run "module layering"              $PY scripts/check-module-layering.py --check
 run "module layering self-test"    $PY scripts/check-module-layering.py --self-test
 run "binder architecture"          $PY scripts/check-binder-architecture.py --check
@@ -73,11 +75,11 @@ run "incremental query benchmark runner self-test" \
                                    $PY scripts/run-incremental-query-benchmarks.py --self-test
 
 # Generated-file freshness.
-run "ast generated schema"         $PY scripts/codegen/gen_ast.py --check
+run "ast generated schema"         $PY scripts/codegen/gen-ast.py --check
 run "canonical header schema"      $PY scripts/generate-canonical-header-syntax-schema.py --check
 run "canonical header schema self-test" $PY scripts/generate-canonical-header-syntax-schema.py --self-test
-run "package generated oracles"    $PY scripts/codegen/gen_package_oracles.py --check
-run "package generated oracles self-test" $PY scripts/codegen/gen_package_oracles.py --self-test
+run "package generated oracles"    $PY scripts/codegen/gen-package-oracles.py --check
+run "package generated oracles self-test" $PY scripts/codegen/gen-package-oracles.py --self-test
 run "third-party integrity"        $PY scripts/check-thirdparty.py --check
 run "third-party integrity self-test" $PY scripts/check-thirdparty.py --self-test
 

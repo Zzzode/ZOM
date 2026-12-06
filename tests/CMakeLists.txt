@@ -1113,7 +1113,7 @@ if(ZOM_GDB_EXECUTABLE)
     COMMAND
       "${ZOM_GDB_EXECUTABLE}"
       --batch
-      -ex "source ${CMAKE_SOURCE_DIR}/tools/gdb/zomlang_gdb.py"
+      -ex "source ${CMAKE_SOURCE_DIR}/tools/debuggers/gdb/zomlang_gdb.py"
       -ex "help zomkind"
       -ex "help zominfo")
   set_tests_properties(gdb-helper PROPERTIES LABELS "unittest;debugger;gdb" TIMEOUT 120)
@@ -1126,7 +1126,7 @@ if(ZOM_LLDB_EXECUTABLE)
     COMMAND
       "${ZOM_LLDB_EXECUTABLE}"
       --batch
-      -o "command script import ${CMAKE_SOURCE_DIR}/tools/lldb/zomlang_lldb.py"
+      -o "command script import ${CMAKE_SOURCE_DIR}/tools/debuggers/lldb/zomlang_lldb.py"
       -o "help zomkind"
       -o "help zominfo")
   set_tests_properties(lldb-helper PROPERTIES LABELS "unittest;debugger;lldb" TIMEOUT 120)

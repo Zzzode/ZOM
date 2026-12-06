@@ -3,13 +3,13 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
-#include "compiler/binder/stable/header/verifier.h"
+#include "compiler/binder/stable/header/stable-header-verifier.h"
 
 #include "compiler/ast/generated/node-accessors.h"
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/ast/generated/node-schema.h"
 #include "compiler/binder/metadata/definition-inventory.h"
-#include "compiler/binder/stable/candidate/verifier.h"
+#include "compiler/binder/stable/candidate/stable-candidate-verifier.h"
 #include "compiler/binder/stable/stable-binding-codec.h"
 #include "zc/core/debug.h"
 

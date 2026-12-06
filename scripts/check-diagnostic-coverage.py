@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DIAGNOSTIC_ROOT = ROOT / "compiler/diagnostics"
 PRODUCTION_ROOTS = (
     ROOT / "compiler",
-    ROOT / "utils",
+    ROOT / "tools",
 )
 TEST_ROOT = ROOT / "tests"
 DEFINITION_PATTERN = re.compile(r"DIAG\(\s*(\d+)\s*,\s*([A-Za-z][A-Za-z0-9_]*)")
@@ -91,7 +91,7 @@ def listed_files(root: Path, patterns: tuple[str, ...]):
 
 
 def source_files(root: Path):
-    return listed_files(root, ("*.cc", "*.h", "*.inc"))
+    return listed_files(root, ("*.cc", "*.h", "*.def", "*.inc"))
 
 
 def load_definitions() -> dict[str, Definition]:
@@ -260,6 +260,10 @@ def run_self_test() -> int:
 
     failures: list[str] = []
 
+    cli_source = ROOT / "tools/zomc/zomc.cc"
+    if not any(cli_source in source_files(root) for root in PRODUCTION_ROOTS):
+        failures.append("toolchain CLI is missing from the production source inventory")
+
     injected = dict(definitions)
     injected["InjectedDeadDiagnostic"] = Definition(9999, Path("injected.def"))
     routing_only = """
@@ -328,7 +332,7 @@ bool verify(DiagID other) {
         for failure in failures:
             print(f"  - {failure}", file=sys.stderr)
         return 1
-    print("diagnostic coverage producer fixtures passed (4/4).")
+    print("diagnostic coverage inventory and producer fixtures passed (5/5).")
     return 0
 
 

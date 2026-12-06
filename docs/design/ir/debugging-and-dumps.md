@@ -10,7 +10,7 @@ Updated: 2026-09-14
 | Coverage | Current HIR and MIR canonical dump surfaces, record access, tests, and architecture gate |
 | HIR implementation | [`compiler/hir/`](../../../compiler/hir/) |
 | Built MIR implementation | [`built-mir.cc`](../../../compiler/mir/built-mir.cc) |
-| CLI implementation | [`zomc.cc`](../../../utils/zomc/zomc.cc) |
+| CLI implementation | [`zomc.cc`](../../../tools/zomc/zomc.cc) |
 
 The compiler has a deterministic HIR diagnostic dump and a deterministic
 canonical-record MIR emission mode used by the RFC 0048 corpus parity
@@ -110,11 +110,11 @@ compiler executable when an invariant failure needs control-flow inspection:
 ```bash
 # macOS and other LLDB hosts
 lldb build-sanitizer/bin/zomc
-(lldb) command script import tools/lldb/zomlang_lldb.py
+(lldb) command script import tools/debuggers/lldb/zomlang_lldb.py
 
 # Linux and other GDB hosts
 gdb build-sanitizer/bin/zomc
-(gdb) source tools/gdb/zomlang_gdb.py
+(gdb) source tools/debuggers/gdb/zomlang_gdb.py
 ```
 
 Installed toolchains place the same helpers under

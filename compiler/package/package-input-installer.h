@@ -18,7 +18,7 @@
 #include "compiler/package/crate-graph.h"
 #include "compiler/package/package-compilation-request.h"
 #include "compiler/package/package-resolver.h"
-#include "compiler/package/source-snapshot.h"
+#include "compiler/package/package-source-snapshot.h"
 #include "compiler/target/target-registry.h"
 #include "zc/core/common.h"
 #include "zc/core/one-of.h"

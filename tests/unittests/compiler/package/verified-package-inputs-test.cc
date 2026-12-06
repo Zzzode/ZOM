@@ -23,7 +23,7 @@
 
 #include "compiler/package/verified-package-inputs.h"
 
-#include "compiler/package/source-snapshot.h"
+#include "compiler/package/package-source-snapshot.h"
 #include "tests/unittests/compiler/checker/checker-authority-test-fixture.h"
 #include "zc/core/memory.h"
 #include "zc/core/vector.h"

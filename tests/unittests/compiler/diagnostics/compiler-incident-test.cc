@@ -5,7 +5,7 @@
 
 #include "compiler/basic/incident/compiler-incident.h"
 
-#include "compiler/diagnostics/incident/compiler-incident.h"
+#include "compiler/diagnostics/incident/compiler-incident-renderer.h"
 #include "compiler/driver/core/diagnostic-projector.h"
 #include "compiler/identity/diagnostics/identity-diagnostic-projector.h"
 #include "zc/ztest/test.h"
@@ -153,19 +153,22 @@ ZC_TEST("CoreDiagnosticProjector preserves registered session invariant identiti
       CoreDiagnosticProjector::project(CoreSessionInvariantKind::InvalidInstallationState);
   ZC_EXPECT(invalidState.domain() == basic::CompilerIncidentDomain::Driver);
   ZC_EXPECT(invalidState.kind().tag() ==
-            kKindOffset + static_cast<uint32_t>(CoreSessionInvariantKind::InvalidInstallationState));
+            kKindOffset +
+                static_cast<uint32_t>(CoreSessionInvariantKind::InvalidInstallationState));
 
   const auto crateRejected =
       CoreDiagnosticProjector::project(CoreSessionInvariantKind::CoreCrateProjectionRejected);
   ZC_EXPECT(crateRejected.domain() == basic::CompilerIncidentDomain::Driver);
   ZC_EXPECT(crateRejected.kind().tag() ==
-            kKindOffset + static_cast<uint32_t>(CoreSessionInvariantKind::CoreCrateProjectionRejected));
+            kKindOffset +
+                static_cast<uint32_t>(CoreSessionInvariantKind::CoreCrateProjectionRejected));
 
   const auto sourceRejected =
       CoreDiagnosticProjector::project(CoreSessionInvariantKind::CoreSourceRegistrationRejected);
   ZC_EXPECT(sourceRejected.domain() == basic::CompilerIncidentDomain::Driver);
   ZC_EXPECT(sourceRejected.kind().tag() ==
-            kKindOffset + static_cast<uint32_t>(CoreSessionInvariantKind::CoreSourceRegistrationRejected));
+            kKindOffset +
+                static_cast<uint32_t>(CoreSessionInvariantKind::CoreSourceRegistrationRejected));
 
   const auto markerNotFound =
       CoreDiagnosticProjector::project(CoreSessionInvariantKind::CoreMarkerNotFound);

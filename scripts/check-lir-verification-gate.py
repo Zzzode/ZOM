@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI_DIR = Path("utils/zomc")
+CLI_DIR = Path("tools/zomc")
 EMITTER_BODY = re.compile(
     r"^CompilerMain::NativeObjectResult CompilerMain::buildNativeObject\(\) \{\n"
     r"(?P<body>.*?)^\}",

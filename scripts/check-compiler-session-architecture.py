@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPILER_ROOT = ROOT / "compiler"
-UTILS_ROOT = ROOT / "utils"
+TOOLS_ROOT = ROOT / "tools"
 SESSION_HEADER = Path("compiler/driver/session/compiler-session.h")
 SESSION_SOURCE = Path("compiler/driver/session/compiler-session.cc")
 SESSION_IMPL = SESSION_SOURCE.with_name("session-impl.h")
@@ -96,8 +96,8 @@ NAMED_IDENTITY_INVENTORY_QUERY_SOURCE = Path(
 )
 NAMED_ITEM_QUERY_HEADER = Path("compiler/workspace/query/binding/named-item-query.h")
 NAMED_ITEM_QUERY_SOURCE = Path("compiler/workspace/query/binding/named-item-query.cc")
-OWNER_BODY_QUERY_HEADER = Path("compiler/workspace/query/binding/owner-body-query.h")
-OWNER_BODY_QUERY_SOURCE = Path("compiler/workspace/query/binding/owner-body-query.cc")
+OWNER_BODY_QUERY_HEADER = Path("compiler/workspace/query/binding/workspace-owner-body-query.h")
+OWNER_BODY_QUERY_SOURCE = Path("compiler/workspace/query/binding/workspace-owner-body-query.cc")
 CORE_FILES = frozenset(
     {
         Path("compiler/driver/core/diagnostic-projector.h"),
@@ -146,7 +146,7 @@ DRIVER_CMAKE = Path("compiler/driver/CMakeLists.txt")
 PACKAGE_CMAKE = Path("compiler/package/CMakeLists.txt")
 INTERFACE_CMAKE = INTERFACE_ROOT / "CMakeLists.txt"
 WORKSPACE_CMAKE = WORKSPACE_ROOT / "CMakeLists.txt"
-CLI_SOURCE = Path("utils/zomc/zomc.cc")
+CLI_SOURCE = Path("tools/zomc/zomc.cc")
 CLI_ROOT = CLI_SOURCE.parent
 CLI_INTERNAL = CLI_ROOT / "zomc-internal.h"
 CLI_NATIVE = CLI_ROOT / "zomc-native.cc"
@@ -408,7 +408,7 @@ def relative(path: Path) -> Path:
 
 def production_sources() -> dict[Path, str]:
     result: dict[Path, str] = {}
-    for base in (COMPILER_ROOT, UTILS_ROOT):
+    for base in (COMPILER_ROOT, TOOLS_ROOT):
         for suffix in ("*.h", "*.cc"):
             for path in base.rglob(suffix):
                 relative_path = relative(path)

@@ -29,9 +29,9 @@ CONTEXT_VALIDATOR_HEADER = BINDER / "internal/binding-context-validator.h"
 CONTEXT_VALIDATOR_SOURCE = BINDER / "binding-context-validator.cc"
 PUBLICATION_SOURCE = BINDER / "binding-publication.cc"
 VERIFIER_SOURCE = BINDER / "binding-verifier.cc"
-STABLE_IDENTITY_VERIFIER_SOURCE = BINDER / "stable/candidate/verifier.cc"
-STABLE_HEADER_VERIFIER_HEADER = BINDER / "stable/header/verifier.h"
-STABLE_HEADER_VERIFIER_SOURCE = BINDER / "stable/header/verifier.cc"
+STABLE_IDENTITY_VERIFIER_SOURCE = BINDER / "stable/candidate/stable-candidate-verifier.cc"
+STABLE_HEADER_VERIFIER_HEADER = BINDER / "stable/header/stable-header-verifier.h"
+STABLE_HEADER_VERIFIER_SOURCE = BINDER / "stable/header/stable-header-verifier.cc"
 STABLE_HEADER_VERIFIER_TEST = TESTS / "stable/header/verifier-test.cc"
 STABLE_BINDING_QUERY_TEST = TESTS / "stable/stable-binding-query-test.cc"
 CANONICAL_HEADER_VERIFIER_HEADER = BINDER / "canonical/canonical-header-verifier.h"
@@ -224,9 +224,9 @@ CURRENT_BINDER_COMPONENTS = (
     "graph/module-binding-allocation-plan.cc",
     "graph/module-graph-revision.cc",
     "graph/module-graph-source-failure.cc",
-    "surface/owner-body-query.cc",
+    "surface/surface-owner-body-query.cc",
     "stable/candidate/producer.cc",
-    "stable/candidate/verifier.cc",
+    "stable/candidate/stable-candidate-verifier.cc",
 )
 
 WORKSPACE_MATERIALIZATION_COMPONENTS = (
@@ -345,7 +345,7 @@ def current_self_test(files: dict[Path, str]) -> list[str]:
         ),
         (
             BINDER_CMAKE,
-            "${CMAKE_CURRENT_SOURCE_DIR}/stable/candidate/verifier.cc",
+            "${CMAKE_CURRENT_SOURCE_DIR}/stable/candidate/stable-candidate-verifier.cc",
             "${CMAKE_CURRENT_SOURCE_DIR}/binding-verifier.cc",
             "removed batch Binder component remains",
         ),

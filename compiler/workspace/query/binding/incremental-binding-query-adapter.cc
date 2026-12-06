@@ -16,7 +16,7 @@
 #include "compiler/workspace/query/binding/incremental-package-graph-query-input.h"
 #include "compiler/workspace/query/binding/named-identity-inventory-query.h"
 #include "compiler/workspace/query/binding/named-item-query.h"
-#include "compiler/workspace/query/binding/owner-body-query.h"
+#include "compiler/workspace/query/binding/workspace-owner-body-query.h"
 #include "compiler/workspace/query/module-graph/incremental-module-resolution-query.h"
 #include "query-descriptor-inventory.generated.h"
 

@@ -19,10 +19,10 @@ add_custom_command(
   OUTPUT "${PACKAGE_RESOLVER_EDGE_FIXTURE}"
   COMMAND
     ${Python3_EXECUTABLE}
-    "${ZOM_ROOT}/scripts/codegen/gen_package_resolver_performance_edges.py"
+    "${ZOM_ROOT}/scripts/codegen/gen-package-resolver-performance-edges.py"
     --output "${PACKAGE_RESOLVER_EDGE_FIXTURE}" --packages 10000 --edges 50000
   DEPENDS
-    "${ZOM_ROOT}/scripts/codegen/gen_package_resolver_performance_edges.py"
+    "${ZOM_ROOT}/scripts/codegen/gen-package-resolver-performance-edges.py"
   COMMENT "Generating canonical RFC 0012 resolver performance edges"
   VERBATIM)
 
@@ -44,7 +44,7 @@ add_test(
   NAME performance-package-resolver
   COMMAND
     ${Python3_EXECUTABLE}
-    "${ZOM_ROOT}/scripts/run_package_resolver_performance.py" --executable
+    "${ZOM_ROOT}/scripts/run-package-resolver-performance.py" --executable
     $<TARGET_FILE:package-resolver-performance-test> --max-rss-bytes 1073741824)
 set_tests_properties(
   performance-package-resolver

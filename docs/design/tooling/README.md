@@ -30,10 +30,10 @@ repository.
 
 | Top-level dir | State |
 |---|---|
-| `compiler/` `runtime/` `tools/` `utils/` `tests/` | The compiler, runtime, tools, the single front-end CLI `zomc` (`utils/zomc/`), and tests. Real and substantial. |
+| `compiler/` `runtime/` `tools/` `tests/` | The compiler, runtime, toolchain programs and debugger helpers, and tests. |
 | `core/` | The `.zom` core library, a standard ZOM package with `Zom.toml` manifest and real `src/`. RFC 0025 (IMPLEMENTING). |
 
-`zomc` is one binary (`utils/zomc/zomc.cc`) built on
+`zomc` is one binary (`tools/zomc/zomc.cc`) built on
 `zc::MainBuilder`; the registered subcommands are `compile`, `build`, `run`,
 `fmt`, and `lsp`. Growing one binary into ZOM's `cargo`/`go` rather than
 adding sibling binaries remains the design direction.
@@ -41,7 +41,7 @@ adding sibling binaries remains the design direction.
 The empty `zomcrate/` and `zomforge/` placeholder directories were **removed**
 on 2026-08-27, the redundant `products/` shell was dropped, and on 2026-08-28
 the `zomlang/` implementation namespace directory was dropped too, so the
-subsystems (`compiler/`, `runtime/`, `tools/`, `tests/`, `utils/`) sit at the
+subsystems (`compiler/`, `runtime/`, `tools/`, `tests/`) sit at the
 repository root. Internal code uses bare `#include "compiler/..."`; the
 `zomlang/` prefix survives only for exported headers under `include/zomlang/`.
 Best practice (Cargo/Go/SwiftPM) is a single front-end command, so separate

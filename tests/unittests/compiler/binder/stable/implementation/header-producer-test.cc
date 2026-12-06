@@ -3,14 +3,13 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
-#include "compiler/binder/stable/implementation/header-producer.h"
-
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/basic/string-pool.h"
 #include "compiler/basic/zomlang-opts.h"
 #include "compiler/binder/metadata/definition-inventory.h"
 #include "compiler/binder/stable/candidate/producer.h"
-#include "compiler/binder/stable/candidate/verifier.h"
+#include "compiler/binder/stable/candidate/stable-candidate-verifier.h"
+#include "compiler/binder/stable/implementation/implementation-header-producer.h"
 #include "compiler/diagnostics/fact/source-diagnostic-draft-buffer.h"
 #include "compiler/parser/parser.h"
 #include "tests/unittests/compiler/binder/graph/parsed-module-query-test-fixture.h"

@@ -3,11 +3,11 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
-#include "zc/ztest/test.h"
 #include "compiler/binder/graph/module-skeleton-query.h"
+#include "compiler/binder/stable/header/stable-header-verifier.h"
 #include "compiler/binder/stable/stable-binding-codec.h"
-#include "compiler/binder/stable/header/verifier.h"
 #include "tests/unittests/compiler/binder/stable/header/fixture.h"
+#include "zc/ztest/test.h"
 
 namespace zomlang::compiler::binder {
 namespace {

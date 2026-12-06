@@ -8,7 +8,7 @@ add_library(driver_module_graph STATIC
   query/binding/incremental-package-graph-query-input.cc
   query/binding/named-identity-inventory-query.cc
   query/binding/named-item-query.cc
-  query/binding/owner-body-query.cc
+  query/binding/workspace-owner-body-query.cc
   query/module-graph/incremental-module-resolution-query.cc
   query/module-graph/materialized-module-graph-query.cc
   query/module-graph/module-dependency-provenance-query.cc

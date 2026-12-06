@@ -32,8 +32,8 @@ set_target_properties(
 add_dependencies(zomc zomcore-distribution)
 install(TARGETS zomc RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(
-  FILES "${CMAKE_SOURCE_DIR}/tools/gdb/zomlang_gdb.py"
+  FILES "${CMAKE_SOURCE_DIR}/tools/debuggers/gdb/zomlang_gdb.py"
   DESTINATION "${CMAKE_INSTALL_DATADIR}/zom/debuggers/gdb")
 install(
-  FILES "${CMAKE_SOURCE_DIR}/tools/lldb/zomlang_lldb.py"
+  FILES "${CMAKE_SOURCE_DIR}/tools/debuggers/lldb/zomlang_lldb.py"
   DESTINATION "${CMAKE_INSTALL_DATADIR}/zom/debuggers/lldb")

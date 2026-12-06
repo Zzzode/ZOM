@@ -109,7 +109,7 @@ enforces acyclic target dependencies with `GLOBAL_DEPENDS_NO_CYCLES`.
 | `compiler/ide` | Project language services onto published semantic snapshots and adapt editor documents | semantic snapshot facade, editor document adapter |
 | `compiler/lsp` | Serve the lifecycle-only Language Server Protocol over stdio | `zomc lsp` base-protocol transport |
 | `compiler/diagnostics` | Validate the catalog, collect and materialize canonical user diagnostics, apply display policy, render terminal output, and project diagnostics-pipeline incidents | sealed `CompilationDiagnosticFacts`, immutable `ResolvedDiagnosticBatch`, `DiagnosticPolicyResult`, and registered incident descriptors; see [Diagnostics Architecture](diagnostics.md) |
-| `utils/zomc` | Admit a workspace and invoke the production session | `compile`, `build`, `run`, `fmt`, and `lsp` subcommands; `run` executes on a compatible Linux or macOS host |
+| `tools/zomc` | Admit a workspace and invoke the production session | `compile`, `build`, `run`, `fmt`, and `lsp` subcommands; `run` executes on a compatible Linux or macOS host |
 | `libraries/zc` | Own the core ownership, container, string, sum-type, and exception library | `zc::Own`, `zc::Vector`, `zc::String`, `zc::Maybe`, `zc::OneOf` |
 | `runtime` | Provide the platform entry and the pure C ABI archive | process exit, panic, trivial drop, and task spawn/join |
 

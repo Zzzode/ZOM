@@ -6,7 +6,7 @@
 #include "compiler/binder/metadata/definition-inventory.h"
 #include "compiler/binder/query/binding-query-rejection.h"
 #include "compiler/binder/stable/candidate/producer.h"
-#include "compiler/binder/stable/candidate/verifier.h"
+#include "compiler/binder/stable/candidate/stable-candidate-verifier.h"
 #include "compiler/binder/stable/stable-binding-codec.h"
 #include "compiler/binder/stable/stable-binding-diagnostic-fact.h"
 #include "compiler/diagnostics/toolchain/module-root-argument.h"

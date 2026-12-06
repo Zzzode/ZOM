@@ -3,7 +3,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
-#include "compiler/diagnostics/incident/compiler-incident.h"
+#include "compiler/diagnostics/incident/compiler-incident-renderer.h"
 
 #include "compiler/basic/crypto/sha256.h"
 #include "zc/core/debug.h"

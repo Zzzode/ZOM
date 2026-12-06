@@ -239,7 +239,7 @@ publication also publishes no value, capability, or dependencies.
 | Inventory generation | `scripts/generate-query-descriptor-schema.py` |
 | Production database construction and registration | `compiler/driver/session/compiler-session.cc` |
 | Production parse capability | `compiler/parser/query/parse-source-query.h`, `parse-source-query.cc` |
-| Binder identity and provenance descriptors | `compiler/workspace/query/binding/named-identity-inventory-query.h`, `named-identity-inventory-query.cc`, `named-item-query.h`, `named-item-query.cc`, `owner-body-query.h`, `owner-body-query.cc` |
+| Binder identity and provenance descriptors | `compiler/workspace/query/binding/named-identity-inventory-query.h`, `named-identity-inventory-query.cc`, `named-item-query.h`, `named-item-query.cc`, `workspace-owner-body-query.h`, `workspace-owner-body-query.cc` |
 | Complete-context authority input | `compiler/workspace/query/module-graph/module-graph-query-input.h`, `module-graph-query-input.cc` |
 
 ## Failure, Safety, And Resource Boundaries

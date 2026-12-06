@@ -14,7 +14,7 @@ ZOM deliberately splits headers into two tiers:
   unambiguously against this include root (the LLVM/Swift `include/<project>/`
   convention).
 - **Internal headers — co-located with their `.cc` in the subsystem trees**
-  (`compiler/`, `runtime/`, `tools/`, `tests/`, `utils/` at the repo root). Every
+  (`compiler/`, `runtime/`, `tools/`, `tests/` at the repo root). Every
   header used only inside the compiler lives next to its implementation
   (`compiler/lexer/lexer.h` beside `lexer.cc`). Internal code
   `#include "compiler/..."` resolves against the repository root, which

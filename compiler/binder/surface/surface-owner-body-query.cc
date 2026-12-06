@@ -12,7 +12,7 @@
 // License for the specific language governing permissions and limitations under
 // the License.
 
-#include "compiler/binder/surface/owner-body-query.h"
+#include "compiler/binder/surface/surface-owner-body-query.h"
 
 #include "compiler/ast/generated/node-schema.h"
 #include "compiler/basic/sort.h"

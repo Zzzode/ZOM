@@ -5,43 +5,43 @@
       "path": "tests/fixtures/Zom.lock.golden",
       "byteLength": 2498,
       "sha256": "1c740af8208dbabe4683b1d4e8581aaca95f4112151c210b8424f50592a5f8c7",
-      "producer": "scripts/codegen/gen_package_oracles.py"
+      "producer": "scripts/codegen/gen-package-oracles.py"
     },
     {
       "path": "tests/fixtures/package-oracles/linux-seccomp-aarch64-bootstrap.bpf",
       "byteLength": 704,
       "sha256": "bc73026ef01827a882538ffd7405b1bbda5ff3ace08d15c06cbdbe80d9f4033b",
-      "producer": "scripts/codegen/gen_package_oracles.py"
+      "producer": "scripts/codegen/gen-package-oracles.py"
     },
     {
       "path": "tests/fixtures/package-oracles/linux-seccomp-aarch64-runtime.bpf",
       "byteLength": 584,
       "sha256": "e5442959710b82f7cef71c704b98feb1855d5cc444f60815277a1adcaa70df4f",
-      "producer": "scripts/codegen/gen_package_oracles.py"
+      "producer": "scripts/codegen/gen-package-oracles.py"
     },
     {
       "path": "tests/fixtures/package-oracles/linux-seccomp-x86_64-bootstrap.bpf",
       "byteLength": 720,
       "sha256": "98dbe2df91eedb4cd8c805e239558cde4deabd3ab0d37dbda75e1d6dad22466e",
-      "producer": "scripts/codegen/gen_package_oracles.py"
+      "producer": "scripts/codegen/gen-package-oracles.py"
     },
     {
       "path": "tests/fixtures/package-oracles/linux-seccomp-x86_64-runtime.bpf",
       "byteLength": 600,
       "sha256": "0a3a652806873f8018139385f0d52614e45c744045560cb16dec84198a81b0e7",
-      "producer": "scripts/codegen/gen_package_oracles.py"
+      "producer": "scripts/codegen/gen-package-oracles.py"
     },
     {
       "path": "tests/fixtures/package-oracles/package-codec-oracles.json",
       "byteLength": 3799,
       "sha256": "d1cffe9a99721ef7452a469a7f3496a5bd0ea840b9339e4b691e2fdeffbaedfe",
-      "producer": "scripts/codegen/gen_package_oracles.py"
+      "producer": "scripts/codegen/gen-package-oracles.py"
     },
     {
       "path": "tests/fixtures/pubgrub-scenarios.json",
       "byteLength": 2283,
       "sha256": "7d416253c1996825022bc7c49134acbfea495135e347b683d0b7e0cc4e04af32",
-      "producer": "scripts/codegen/gen_package_oracles.py"
+      "producer": "scripts/codegen/gen-package-oracles.py"
     }
   ],
   "delegated": [
@@ -52,10 +52,10 @@
     },
     {
       "path": "build/generated/package-resolver-performance-edges.bin",
-      "producer": "scripts/codegen/gen_package_resolver_performance_edges.py --packages 10000 --edges 50000",
+      "producer": "scripts/codegen/gen-package-resolver-performance-edges.py --packages 10000 --edges 50000",
       "checker": "performance-package-resolver",
       "checkedIn": false,
-      "sha256": "2564b53511aa1bf693654f0272a7d56201211ddcd6596885958858ecfe5432ed",
+      "sha256": "67e451c0e8518211ff34ca8929744fd5e45a5d2a95921cd09769eafde924eadb",
       "reason": "The 400008-byte performance payload is build output with a fixed generator input and executable SHA-256 check."
     },
     {

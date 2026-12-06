@@ -6,7 +6,7 @@
 #pragma once
 
 #include "compiler/binder/graph/module-binding-allocation-plan.h"
-#include "compiler/binder/surface/owner-body-query.h"
+#include "compiler/binder/surface/surface-owner-body-query.h"
 #include "compiler/workspace/materialization/materialized-module-skeleton-query.h"
 
 namespace zomlang::compiler::binder {

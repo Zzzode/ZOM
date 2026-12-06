@@ -6,8 +6,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 HELPERS = (
-    ROOT / "tools/gdb/zomlang_gdb.py",
-    ROOT / "tools/lldb/zomlang_lldb.py",
+    ROOT / "tools/debuggers/gdb/zomlang_gdb.py",
+    ROOT / "tools/debuggers/lldb/zomlang_lldb.py",
 )
 
 

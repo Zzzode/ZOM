@@ -3,7 +3,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
-#include "compiler/mir/build/loop-context.h"
+#include "compiler/mir/build/mir-loop-context.h"
 
 namespace zomlang::compiler::mir::detail {
 

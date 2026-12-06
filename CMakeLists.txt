@@ -47,7 +47,7 @@ add_subdirectory(libraries)
 include(${ZOM_CMAKE_DIR}/utils/core-library.cmake)
 add_subdirectory(compiler)
 add_subdirectory(runtime)
-add_subdirectory(utils)
+add_subdirectory(tools)
 add_subdirectory(tests)
 add_subdirectory(examples)
 

@@ -3,8 +3,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
-#include "compiler/workspace/query/binding/owner-body-query.h"
-
+#include "compiler/workspace/query/binding/workspace-owner-body-query.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
 #include "zc/ztest/test.h"
 

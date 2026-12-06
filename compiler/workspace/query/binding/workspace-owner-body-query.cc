@@ -1,4 +1,4 @@
-#include "compiler/workspace/query/binding/owner-body-query.h"
+#include "compiler/workspace/query/binding/workspace-owner-body-query.h"
 
 #include "compiler/ast/generated/node-accessors.h"
 #include "compiler/ast/generated/node-schema.h"

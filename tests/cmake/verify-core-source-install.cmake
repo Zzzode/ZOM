@@ -61,7 +61,7 @@ foreach(
     IN ITEMS
        "gdb/zomlang_gdb.py"
        "lldb/zomlang_lldb.py")
-  file(SHA256 "${ZOM_SOURCE_ROOT}/tools/${ZOM_DEBUGGER}" ZOM_SOURCE_DIGEST)
+  file(SHA256 "${ZOM_SOURCE_ROOT}/tools/debuggers/${ZOM_DEBUGGER}" ZOM_SOURCE_DIGEST)
   file(SHA256 "${ZOM_TEST_PREFIX}/share/zom/debuggers/${ZOM_DEBUGGER}" ZOM_INSTALLED_DIGEST)
   if(NOT ZOM_SOURCE_DIGEST STREQUAL ZOM_INSTALLED_DIGEST)
     message(FATAL_ERROR "Installed debugger helper bytes differ for ${ZOM_DEBUGGER}")

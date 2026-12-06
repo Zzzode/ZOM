@@ -66,8 +66,8 @@ scripts/check-english-only.py
 scripts/check-spec-alignment.py
 scripts/check-rfc.py
 scripts/check-no-internal-versioning.py
-scripts/codegen/gen_ast.py
-scripts/codegen/gen_package_oracles.py
+scripts/codegen/gen-ast.py
+scripts/codegen/gen-package-oracles.py
 scripts/generate-canonical-header-syntax-schema.py
 scripts/generate-query-descriptor-schema.py
 scripts/check-query-descriptor-architecture.py

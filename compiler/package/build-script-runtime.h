@@ -22,7 +22,7 @@
 #include "compiler/identity/semantic/context-fingerprint.h"
 #include "compiler/package/manifest-model.h"
 #include "compiler/package/package-compilation-request.h"
-#include "compiler/package/source-snapshot.h"
+#include "compiler/package/package-source-snapshot.h"
 #include "compiler/package/source-tree.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
