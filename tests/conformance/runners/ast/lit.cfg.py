@@ -83,7 +83,7 @@ if os.environ.get("ZOM_ENABLE_COVERAGE"):
         os.environ.get("CMAKE_BINARY_DIR", ""), "coverage"
     )
     os.makedirs(coverage_dir, exist_ok=True)
-    profile_path = os.path.join(coverage_dir, "lit-%m.profraw")
+    profile_path = os.path.join(coverage_dir, "ast-lit-%4m.profraw")
     for i, (pattern, _) in enumerate(config.substitutions):
         if pattern == "%zomc":
             config.substitutions[i] = (

@@ -292,9 +292,10 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           slug: Zzzode/ZOM
           files: ${{github.workspace}}/build-coverage/coverage/coverage.lcov
+          disable_search: true
           flags: unittests
           name: codecov-umbrella
-          fail_ci_if_error: true
+          fail_ci_if_error: false
           verbose: true
 
   # RFC 0016 / O2-KR2.5 -- LLVM backend gate. This is the ONLY job that enables

@@ -1,9 +1,10 @@
 function(add_coverage_to_test TEST_NAME)
-  set_tests_properties(
-    ${TEST_NAME}
-    PROPERTIES
-      ENVIRONMENT
-      "LLVM_PROFILE_FILE=${CMAKE_BINARY_DIR}/coverage/${TEST_NAME}.profraw")
+  set_property(
+    TEST ${TEST_NAME}
+    APPEND
+    PROPERTY ENVIRONMENT
+      "LLVM_PROFILE_FILE=${CMAKE_BINARY_DIR}/coverage/${TEST_NAME}-%m-%p.profraw"
+      "ZC_CLEAN_SHUTDOWN=1")
 endfunction()
 
 function(create_coverage_target)
@@ -20,9 +21,11 @@ function(create_coverage_target)
 
     add_custom_target(
       ${COVERAGE_NAME}_create_dir
+      COMMAND ${CMAKE_COMMAND} -E rm -rf ${COVERAGE_DIR}
       COMMAND ${CMAKE_COMMAND} -E make_directory ${COVERAGE_DIR}
       WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
-      COMMENT "Creating coverage directory for ${COVERAGE_NAME}")
+      COMMENT "Recreating coverage directory for ${COVERAGE_NAME}"
+      VERBATIM)
 
     add_custom_target(
       ${COVERAGE_NAME}_run_tests
@@ -73,16 +76,8 @@ function(create_coverage_target)
       endforeach()
     endif()
 
-    # Build exclude patterns
-    set(COVERAGE_EXCLUDE_PATTERNS ".*-test\.cc")
-    if(COVERAGE_EXCLUDES)
-      list(APPEND COVERAGE_EXCLUDE_PATTERNS ${COVERAGE_EXCLUDES})
-    endif()
-     
-    # Join exclude patterns with | for regex OR
-    string(REPLACE ";" "|" COVERAGE_EXCLUDES "${COVERAGE_EXCLUDE_PATTERNS}")
-    # Escape the pattern for shell
-    set(COVERAGE_EXCLUDES "'${COVERAGE_EXCLUDES}'")
+    # Keep the literal dot escape and let VERBATIM quote the command argument.
+    string(JOIN "|" COVERAGE_EXCLUDE_REGEX [[.*-test\.cc$]] ${COVERAGE_EXCLUDES})
 
     add_custom_target(
       ${COVERAGE_NAME}_generate_html_report
@@ -90,10 +85,11 @@ function(create_coverage_target)
         ${XCRUN} llvm-cov show -format=html
         -instr-profile=${COVERAGE_DIR}/coverage.profdata
         ${COVERAGE_TARGET_FILES}
-        -ignore-filename-regex=${COVERAGE_EXCLUDES}
+        "-ignore-filename-regex=${COVERAGE_EXCLUDE_REGEX}"
         -output-dir=${COVERAGE_DIR}/html
       WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
-      COMMENT "Generating HTML coverage report for ${COVERAGE_NAME}")
+      COMMENT "Generating HTML coverage report for ${COVERAGE_NAME}"
+      VERBATIM)
     add_dependencies(${COVERAGE_NAME}_generate_html_report
                      ${COVERAGE_NAME}_merge_profdata)
 
@@ -103,10 +99,11 @@ function(create_coverage_target)
         ${XCRUN} llvm-cov report -format=text
         ${COVERAGE_TARGET_FILES}
         -instr-profile=${COVERAGE_DIR}/coverage.profdata
-        -ignore-filename-regex=${COVERAGE_EXCLUDES}
+        "-ignore-filename-regex=${COVERAGE_EXCLUDE_REGEX}"
         > ${COVERAGE_DIR}/coverage.txt
       WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
-      COMMENT "Generating text coverage report for ${COVERAGE_NAME}")
+      COMMENT "Generating text coverage report for ${COVERAGE_NAME}"
+      VERBATIM)
     add_dependencies(${COVERAGE_NAME}_generate_text_report
                      ${COVERAGE_NAME}_merge_profdata)
 
@@ -117,10 +114,11 @@ function(create_coverage_target)
         ${XCRUN} llvm-cov export -format=lcov
         ${COVERAGE_TARGET_FILES}
         -instr-profile=${COVERAGE_DIR}/coverage.profdata
-        -ignore-filename-regex=${COVERAGE_EXCLUDES}
+        "-ignore-filename-regex=${COVERAGE_EXCLUDE_REGEX}"
         > ${COVERAGE_DIR}/coverage.lcov
       WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
-      COMMENT "Generating lcov coverage report for ${COVERAGE_NAME}")
+      COMMENT "Generating lcov coverage report for ${COVERAGE_NAME}"
+      VERBATIM)
     add_dependencies(${COVERAGE_NAME}_generate_lcov_report
                      ${COVERAGE_NAME}_merge_profdata)
 
