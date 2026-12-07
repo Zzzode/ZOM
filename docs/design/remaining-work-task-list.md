@@ -36,7 +36,7 @@ in-repo corpus that must become source diagnostics.
   duplicate `MarkerProofEngine` forward declaration. Full serial sanitizer
   suite (335/335) and every architecture/coverage gate pass.
 
-## Phase A — Close the checker representability cracks (unblocks the middle end)
+## Phase A -- Close the checker representability cracks (unblocks the middle end)
 
 - [x] A1. AST node/token id space: AttributeList id 0x000 collides with
   SyntaxKind::Unknown; any attributed parameter is seen as Unknown and ICEs
@@ -56,13 +56,13 @@ in-repo corpus that must become source diagnostics.
   unaffected and the other object-safety diagnostics (ZOM4001/4002/4005/4007)
   are unchanged. The positive object-safe dyn *value* path remains the A8 slice;
   the earlier "buildCallableParameters fails / MissingRequiredFact" diagnosis was
-  stale — buildDyn/internExistential already succeed (a mismatched initializer
+  stale -- buildDyn/internExistential already succeed (a mismatched initializer
   reports ZOM4009 with the existential printed).
 - [x] A3. Interface inheritance signature publication (RFC 0005 OS-0, ZOM4008).
   PARTIAL 2026-09-22: the binder only resolves names inside detached declaration
   and member bodies, so an interface heritage header never got a node binding
   for its parent path and MarkerShapeInventoryBuilder failed closed with a
-  MissingRequiredFact invariant — a safe locally-defined `interface Child : Base`
+  MissingRequiredFact invariant -- a safe locally-defined `interface Child : Base`
   ICEd even without dyn. Added a checker fallback that resolves a relative
   single-segment heritage path to a unique locally-defined named type, preferring
   the binder binding when present. Safe local single/multiple inheritance now
@@ -76,19 +76,13 @@ in-repo corpus that must become source diagnostics.
   instead of a bare reject; cycles also deserve a user diagnostic); inherited
   members/associated types are still reference-only, not added to the child
   inventory (A10/A11/A12).
-- A4. Pre-monomorphization parametric return: `fn f<T>() -> T` hits the
-  borrow-rail ZOM4083; slice `[T]` parameter hits an InvalidFact in
-  borrow classification. Decide and implement the parametric region/borrow
-  contract so these signatures build. (RFC 0007 boundary)
-- A5. dyn marker bounds. STORE LAYER DONE 2026-09-22: the canonical semantic
-  type key now encodes a non-empty existential marker sequence in strictly
-  ascending canonical order with no duplicates (wrong kind/foreign handle fails
-  closed), replacing the blanket reject and the hardcoded size-0 marker
-  sequence; empty-marker key bytes are unchanged. Remaining: the production
-  producer (`buildDyn` still hardcodes an empty marker vector and never reads
-  `kDynTypeExprMarkersIdWord`), marker-name resolution with a closed unknown
-  diagnostic, source-side sorting, and multi-qualified markers, so `dyn I + M`
-  is still not observable from source.
+- [x] A4. DONE. Borrow interface regression tests verify that `fn f<T>() -> T`
+  and `fn id<T>(x: T) -> T` publish no return region relation. Slice parameters
+  `[T]` and `[i32]` publish valid borrow summaries.
+- [x] A5. DONE. Existential marker bounds resolve through local definitions and
+  authorized imports in signatures and body annotations. The checker requires
+  closed marker interfaces, reports invalid and duplicate bounds at their source
+  paths, and interns markers in canonical definition-key order.
 - A6. DONE 2026-09-22: a dyn principal resolving to a struct, class, enum, or
   error emits ZOM4110 DynPrincipalNotInterface (with the offending definition)
   at the principal node across every drained type position; parenthesized
@@ -115,9 +109,9 @@ in-repo corpus that must become source diagnostics.
   the validator (generic behavior interfaces still ICE on bad args), and the
   O(N x D) local-name scan makes the 256-parent corpus slow under ASan.
 - A7c. DONE 2026-09-23: `dyn I` in an interface-bound position is a closed
-  source error everywhere the bound rail runs — generic parameter bounds
+  source error everywhere the bound rail runs -- generic parameter bounds
   (`fn f<T: dyn I>()`), associated type bounds (`type X : dyn I;`), and impl
-  `where` predicates (`impl I for T where T: dyn I`) — via
+  `where` predicates (`impl I for T where T: dyn I`) -- via
   ZOM4121 DynTypeNotAllowedAsBound emitted at the single SourceTypeBuilder
   bound funnel. Function-level `where` clauses are still parser-unparsed
   (ZOM2076), so they never reach this rail.
@@ -203,7 +197,7 @@ in-repo corpus that must become source diagnostics.
   (`<T as I>::Item`, `T::Item`, GATs, defaults).
 - A12. GATs with bounds and default associated types at value/body level.
 
-## Phase B — Finish the middle end (RFC 0048 recursive builder)
+## Phase B -- Finish the middle end (RFC 0048 recursive builder)
 
 - B1. Migrate remaining statement families off the legacy shape rail:
   full if/else (not only 4-block diamonds), arbitrary while/loop nesting,
@@ -222,7 +216,7 @@ in-repo corpus that must become source diagnostics.
 - B8. Phase 3-5 of RFC 0048: generalize structural lowering for control,
   unsafe, borrow, and composite constructs.
 
-## Phase C — Ownership / borrow / lifetime (RFC 0007, the big one)
+## Phase C -- Ownership / borrow / lifetime (RFC 0007, the big one)
 
 - C1. General region liveness beyond the 4-block/5-block fixed shapes
   (already partial: move-source facts, reducible while).
@@ -238,7 +232,7 @@ in-repo corpus that must become source diagnostics.
   boundary.
 - C8. NLL-style region inference at general CFG (not just reducible shapes).
 
-## Phase D — Error handling ABI (RFC 0006 + RFC 0046)
+## Phase D -- Error handling ABI (RFC 0006 + RFC 0046)
 
 - D1. Error union semantic type (`error` / `T!`) and raises-carrying
   function signatures (currently raises is rejected before a type exists).
@@ -249,7 +243,7 @@ in-repo corpus that must become source diagnostics.
   forced-error panic/abort ABI (RFC 0046, DRAFT).
 - D5. Error-region output relationships in borrow.
 
-## Phase E — Generics / monomorphization (gate to general codegen)
+## Phase E -- Generics / monomorphization (gate to general codegen)
 
 - E1. Generic function and generic type instantiation pipeline
   (substitution + witness args -> InstanceId).
@@ -259,7 +253,7 @@ in-repo corpus that must become source diagnostics.
   exist so per-instance LIR verification faults become representable.
 - E4. Generic trait methods / associated types in codegen.
 
-## Phase F — Backend generalization (RFC 0010/0021)
+## Phase F -- Backend generalization (RFC 0010/0021)
 
 - F1. General MIR-to-LIR legalization beyond admitted constructs.
 - F2. Complete the target C ABI, including floating-point aggregates,
@@ -270,7 +264,7 @@ in-repo corpus that must become source diagnostics.
 - F7. Full linked executable beyond the bundled start entry: libc interop,
   real `main`, args/env.
 
-## Phase G — Runtime
+## Phase G -- Runtime
 
 - G1. Real allocator integration / heap operations (new/delete).
 - G2. GC or ownership runtime hooks for the Copy/Linear model.
@@ -278,7 +272,7 @@ in-repo corpus that must become source diagnostics.
 - G4. Drop glue codegen for all shapes; runtime __zom_* ABI completion.
 - G5. Static initializers / module init execution semantics.
 
-## Phase H — Concurrency (chapter 15, design only today)
+## Phase H -- Concurrency (chapter 15, design only today)
 
 - H1. async/await and Future state machine lowering (coroutine elaboration
   RFC 0007).
@@ -287,14 +281,14 @@ in-repo corpus that must become source diagnostics.
 - H4. Mutex/Shared primitives and their thread-safety proofs.
 - H5. Cancel primitives.
 
-## Phase I — FFI / interop (chapter 18)
+## Phase I -- FFI / interop (chapter 18)
 
 - I1. extern fn declarations with real ABI (binder accepts shape today).
 - I2. C type interop (C strings, raw pointers, struct layout).
 - I3. `#[zom::ffi]` / `@foreign` blocks and safe wrappers.
 - I4. Linker invocation for external libraries beyond the bundled runtime.
 
-## Phase J — Standard / core library
+## Phase J -- Standard / core library
 
 - J1. Source-backed core library (RFC 0025): done. The core library ships
   as a standard ZOM package with a `Zom.toml` manifest and self-hosted
@@ -306,7 +300,7 @@ in-repo corpus that must become source diagnostics.
 - J3. Collections: Vector, String, HashMap implemented in ZOM.
 - J4. Core distribution packaging/install and std stability ladder.
 
-## Phase K — IDE / tooling (RFC 0023)
+## Phase K -- IDE / tooling (RFC 0023)
 
 - K1. Finish CST->AST replacement (RFC 0023 D1-D5); text-sync atomically
   coupled to crate resolution.
@@ -316,7 +310,7 @@ in-repo corpus that must become source diagnostics.
   snapshots.
 - K4. IDE service 3b: crate resolution in the single-file/IDE path.
 
-## Phase L — Process / governance / verification
+## Phase L -- Process / governance / verification
 
 - L1. Review the structural verification contract and native behavior tests
   under RFC 0053 before moving the RFC from DRAFT to REVIEW.

@@ -1,0 +1,19 @@
+// RUN: cd %corpus && ! %zomc compile --check 03-types/dyn_marker_bounds_invalid_neg_58.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// CHECK-NOT: internal compiler error
+// CHECK: Error [ZOM4090]:
+// CHECK: Error [ZOM4120]:
+// CHECK-SAME: cannot find type `unknown`
+// CHECK: Error [ZOM4158]:
+// CHECK-SAME: conformance::Plain
+// CHECK: Error [ZOM4158]:
+// CHECK-SAME: conformance::Behavior
+// CHECK: Error [ZOM4158]:
+// CHECK-SAME: conformance::Generic
+// CHECK: Error [ZOM4106]:
+// CHECK: Error [ZOM4122]:
+// CHECK-SAME: conformance::LocalMark
+// CHECK: Error [ZOM4122]:
+// CHECK-SAME: conformance::LocalMark
+// CHECK-NOT: Error [

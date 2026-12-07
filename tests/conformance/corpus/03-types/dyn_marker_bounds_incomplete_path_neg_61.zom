@@ -1,0 +1,6 @@
+interface Drawable {
+    fn draw(this);
+}
+interface Marker {}
+
+let value: dyn Drawable + Marker::;

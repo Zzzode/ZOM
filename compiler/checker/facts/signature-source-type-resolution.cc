@@ -22,6 +22,91 @@ namespace zomlang::compiler::checker::signature {
 
 namespace detail {
 
+namespace {
+
+bool isNamedTypeDefinition(identity::DefinitionKind kind) {
+  return kind == identity::DefinitionKind::Class || kind == identity::DefinitionKind::Struct ||
+         kind == identity::DefinitionKind::Enum || kind == identity::DefinitionKind::Error ||
+         kind == identity::DefinitionKind::Interface || kind == identity::DefinitionKind::TypeAlias;
+}
+
+struct SelectedTypeImport final {
+  zc::Maybe<identity::DefId> definition;
+  bool ambiguous;
+};
+
+SelectedTypeImport lookupImportedType(const CheckerBoundModuleView& boundModule,
+                                      const cross_module::ImportedSignatureView& importedSignatures,
+                                      zc::StringPtr name) {
+  zc::Maybe<identity::DefId> result;
+  for (const auto& fact : boundModule.resolvedImports()) {
+    const auto& target = fact.canonicalTarget.value();
+    if (fact.binding.localNamespace() != identity::DefinitionNamespace::Type ||
+        fact.binding.localName().text() != name || !target.is<binder::DefinitionBindingTarget>()) {
+      continue;
+    }
+    if (importedSignatures.authorization(
+            binder::BindingTarget::semanticImport(fact.binding.clone())) == zc::none) {
+      continue;
+    }
+    const auto definition = target.get<binder::DefinitionBindingTarget>().definition;
+    ZC_IF_SOME(existing, result) {
+      if (existing != definition) return {zc::none, true};
+    }
+    result = definition;
+  }
+  return {result, false};
+}
+
+zc::Maybe<identity::DefId> lookupExportedType(const binder::VerifiedExportSurface& surface,
+                                              const cross_module::ImportedSignatureModule& module,
+                                              zc::StringPtr name, bool implicitPrelude) {
+  if (surface.revision().digest() != module.bindingSurfaceRevision().variant().value.digest()) {
+    return zc::none;
+  }
+  zc::Maybe<identity::DefId> result;
+  // The export supplies the source name and visibility. The imported view
+  // supplies the authority to use its definition, including re-exports.
+  for (const auto& exported : surface.exports()) {
+    const auto& target = exported.canonicalTarget.value();
+    if (exported.name.nameSpace() != binder::Namespace::Type ||
+        exported.name.name().text() != name || !target.is<binder::DefinitionBindingTarget>()) {
+      continue;
+    }
+    if (implicitPrelude && module.authorization(exported.bindingIdentity) == zc::none) continue;
+    const auto definition = target.get<binder::DefinitionBindingTarget>().definition;
+    auto resolved = module.lookupDefinition(definition);
+    if (resolved == zc::none) resolved = module.supportDefinition(definition);
+    ZC_IF_SOME(signature, resolved) {
+      if (!isNamedTypeDefinition(signature.definitionKind)) continue;
+      ZC_IF_SOME(previous, result) {
+        if (previous != definition) return zc::none;
+      }
+      result = definition;
+    }
+  }
+  return result;
+}
+
+bool matchesModulePath(zc::ArrayPtr<const identity::ModulePathSegment> modulePath,
+                       zc::ArrayPtr<const identity::SemanticIdentifier> sourcePath) {
+  if (modulePath.size() != sourcePath.size()) return false;
+  for (size_t index = 0; index < sourcePath.size(); ++index) {
+    if (modulePath[index].text() != sourcePath[index].text()) return false;
+  }
+  return true;
+}
+
+bool matchesModuleSubpath(const identity::ModuleKey& candidate, const identity::ModuleKey& base,
+                          zc::ArrayPtr<const identity::SemanticIdentifier> suffix) {
+  const auto basePath = base.path();
+  const auto candidatePath = candidate.path();
+  return candidate.crate() == base.crate() && candidatePath.startsWith(basePath) &&
+         matchesModulePath(candidatePath.slice(basePath.size()), suffix);
+}
+
+}  // namespace
+
 zc::Maybe<InterfaceInstantiation> SourceTypeBuilder::buildInterface(ast::NodeId node) {
   const auto& tree = boundModule.tree();
   if (!tree.contains(node)) return zc::none;
@@ -156,8 +241,107 @@ zc::Maybe<identity::DefId> SourceTypeBuilder::definitionAtPath(ast::NodeId node)
   return resolvedDefinition(node);
 }
 
-/// \brief Record ZOM4120 for a marker implementation's `AttributePath` that
-/// names no definition.
+zc::Maybe<identity::DefId> SourceTypeBuilder::resolveDynMarkerPath(
+    ast::NodeId markerPathNode) const {
+  ZC_IF_SOME(target, resolvedTarget(markerPathNode)) {
+    if (target.is<binder::DefinitionBindingTarget>()) {
+      return target.get<binder::DefinitionBindingTarget>().definition;
+    }
+  }
+
+  const auto& tree = boundModule.tree();
+  if (!tree.contains(markerPathNode)) return zc::none;
+  const auto& syntax = tree.node(markerPathNode);
+  if (syntax.kind != ast::SyntaxKind::AttributePath) return zc::none;
+  const bool rooted = syntax.payload.words[ast::kAttributePathLeadingWord] != 0;
+  const ast::IdentList segments{syntax.payload.words[ast::kAttributePathSegmentsFirstWord],
+                                syntax.payload.words[ast::kAttributePathSegmentsSizeWord]};
+  if (!tree.contains(segments) || segments.size == 0) return zc::none;
+  zc::Vector<identity::SemanticIdentifier> names(segments.size);
+  for (const auto segment : tree.identList(segments)) {
+    if (!tree.contains(segment)) return zc::none;
+    ZC_IF_SOME(name, identity::SemanticIdentifier::fromSource(tree.ident(segment))) {
+      names.add(zc::mv(name));
+    } else {
+      return zc::none;
+    }
+  }
+
+  const auto prefix = names.first(names.size() - 1);
+  const auto name = names.back().text();
+  bool selfQualified = false;
+  ZC_IF_SOME(module, identities.module(boundModule.module())) {
+    selfQualified = matchesModulePath(module.key().path(), prefix);
+  }
+  if (rooted && prefix.size() == 0) return zc::none;
+  if (!rooted && (prefix.size() == 0 || selfQualified)) {
+    zc::Maybe<identity::DefId> result;
+    for (const auto& definition : boundModule.bindings().definitions()) {
+      if (definition.nameSpace != binder::Namespace::Type ||
+          !isNamedTypeDefinition(definition.kind) || definition.name.text() != name) {
+        continue;
+      }
+      ZC_IF_SOME(entry, identities.definition(definition.identity)) {
+        if (entry.record().owners().size() != 0) continue;
+        if (result != zc::none) return zc::none;
+        result = definition.identity;
+      }
+    }
+    if (result != zc::none || selfQualified || importedSignatures == nullptr) return result;
+    auto selected = lookupImportedType(boundModule, *importedSignatures, name);
+    if (selected.ambiguous || selected.definition != zc::none) return selected.definition;
+    ZC_IF_SOME(prelude, boundModule.preludeSurface()) {
+      ZC_IF_SOME(module, importedSignatures->source(prelude.module)) {
+        return lookupExportedType(prelude.surface, module, name, true);
+      }
+    }
+    return zc::none;
+  }
+  if (importedSignatures == nullptr) return zc::none;
+
+  auto aliasName = identity::DeclaredDefinitionName::fromCanonical(prefix[0].text());
+  if (aliasName == zc::none) return zc::none;
+  auto aliasKey =
+      binder::BindingNameKey::from(binder::Namespace::Module, zc::mv(ZC_ASSERT_NONNULL(aliasName)));
+  if (aliasKey == zc::none) return zc::none;
+  zc::Maybe<identity::ModuleId> aliasTarget;
+  if (!rooted) {
+    for (const auto& module : importedSignatures->modules()) {
+      // Each module target was projected from an exact requester import or module alias.
+      ZC_IF_SOME(target, module.moduleTarget(ZC_ASSERT_NONNULL(aliasKey))) {
+        ZC_IF_SOME(previous, aliasTarget) {
+          if (previous != target.module) return zc::none;
+        }
+        aliasTarget = target.module;
+      }
+    }
+  }
+
+  zc::Maybe<const identity::ModuleKey&> aliasModule;
+  ZC_IF_SOME(target, aliasTarget) {
+    ZC_IF_SOME(entry, identities.module(target)) { aliasModule = entry.key(); }
+  }
+  zc::Maybe<const cross_module::ImportedSignatureModule&> selected;
+  for (const auto& module : importedSignatures->modules()) {
+    ZC_IF_SOME(entry, identities.module(module.sourceModule())) {
+      bool matchesAlias = false;
+      ZC_IF_SOME(base, aliasModule) {
+        matchesAlias = matchesModuleSubpath(entry.key(), base, prefix.slice(1));
+      }
+      if (!matchesModulePath(entry.key().path(), prefix) && !matchesAlias) continue;
+      if (selected != zc::none) return zc::none;
+      selected = module;
+    }
+  }
+  ZC_IF_SOME(module, selected) {
+    ZC_IF_SOME(source, identities.boundModule(module.sourceModule())) {
+      return lookupExportedType(source.bindingSurface(), module, name, false);
+    }
+  }
+  return zc::none;
+}
+
+/// \brief Record ZOM4120 for a marker `AttributePath` that names no definition.
 ///
 /// `impl !std::marker::Shared for T` writes its trait as an attribute path,
 /// which `resolvedDefinition` never resolves: it reads module paths and
@@ -335,13 +519,9 @@ zc::Maybe<identity::DefId> SourceTypeBuilder::resolvedDefinition(ast::NodeId nod
   const auto name = tree.ident(tree.identList(segments)[0]);
   zc::Maybe<identity::DefId> result;
   for (const auto& definition : boundModule.bindings().definitions()) {
-    const auto kind = definition.kind;
-    const bool isNamedType =
-        kind == identity::DefinitionKind::Class || kind == identity::DefinitionKind::Struct ||
-        kind == identity::DefinitionKind::Enum || kind == identity::DefinitionKind::Error ||
-        kind == identity::DefinitionKind::Interface || kind == identity::DefinitionKind::TypeAlias;
-    if (!isNamedType || definition.nameSpace != binder::Namespace::Type ||
-        definition.name.text() != name || result != zc::none) {
+    if (!isNamedTypeDefinition(definition.kind) ||
+        definition.nameSpace != binder::Namespace::Type || definition.name.text() != name ||
+        result != zc::none) {
       continue;
     }
     result = definition.identity;
@@ -369,29 +549,7 @@ zc::Maybe<identity::DefId> SourceTypeBuilder::resolvedImportedDefinition(ast::No
                                 syntax.payload.words[ast::kModulePathSegmentsSizeWord]};
   if (!tree.contains(segments) || segments.size != 1) return zc::none;
   const auto name = tree.ident(tree.identList(segments)[0]);
-  zc::Maybe<identity::DefId> result;
-  for (const auto& fact : boundModule.resolvedImports()) {
-    if (fact.binding.localNamespace() != identity::DefinitionNamespace::Type ||
-        fact.binding.localName().text() != name) {
-      continue;
-    }
-    if (!fact.canonicalTarget.value().is<binder::DefinitionBindingTarget>()) continue;
-    // An import the requester's verified imported view does not authorize
-    // cannot name the type, so it is skipped rather than trusted.
-    if (importedSignatures->authorization(
-            binder::BindingTarget::semanticImport(fact.binding.clone())) == zc::none) {
-      continue;
-    }
-    const auto definition =
-        fact.canonicalTarget.value().get<binder::DefinitionBindingTarget>().definition;
-    // Two imports cannot share one local name, but a resolved inventory that
-    // shows two distinct targets for the name is ambiguous, not a winner.
-    ZC_IF_SOME(existing, result) {
-      if (existing != definition) return zc::none;
-    }
-    result = definition;
-  }
-  return result;
+  return lookupImportedType(boundModule, *importedSignatures, name).definition;
 }
 
 zc::Maybe<identity::GenericParameterId> SourceTypeBuilder::resolvedCurrentGenericParameter(

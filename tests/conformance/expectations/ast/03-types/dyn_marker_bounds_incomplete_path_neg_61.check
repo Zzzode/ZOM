@@ -1,0 +1,4 @@
+// RUN: ! %zomc compile --dump-ast %corpus/03-types/dyn_marker_bounds_incomplete_path_neg_61.zom 2>&1 | %FileCheck %s
+
+// CHECK-NOT: internal compiler error
+// CHECK: Error [ZOM2077]:

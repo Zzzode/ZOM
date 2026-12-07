@@ -1,0 +1,9 @@
+// RUN: %zomc compile --dump-ast %corpus/03-types/dyn_marker_bounds_body_mismatch_neg_60.zom | %FileCheck %s
+
+// CHECK: DynTypeExpr
+// CHECK: DynTypeMarkerList {{.*}} n_markers=1
+// CHECK: segments=["First"] leading=None
+// CHECK: LetStmt
+// CHECK: DynTypeExpr
+// CHECK: DynTypeMarkerList {{.*}} n_markers=1
+// CHECK: segments=["Second"] leading=None

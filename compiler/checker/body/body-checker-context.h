@@ -493,7 +493,8 @@ enum class JoinOnceCondition : uint8_t {
 zc::Maybe<identity::SemanticTypeId> probeSourceType(
     const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
     type::SemanticTypeStore& semanticTypes, ast::NodeId syntax,
-    const cross_module::ImportedSignatureView* importedSignatures);
+    const cross_module::ImportedSignatureView* importedSignatures,
+    const signature::VerifiedSignatureFacts* localSignatures = nullptr);
 
 checked::CheckedNodeKey cloneNodeKey(const checked::CheckedNodeKey& key);
 

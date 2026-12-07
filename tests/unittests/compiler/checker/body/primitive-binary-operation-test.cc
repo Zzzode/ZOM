@@ -1472,6 +1472,130 @@ ZC_TEST("ConcreteToDynErasure.IdentityDynParameterCopyNeedsNoCoercion") {
   ZC_EXPECT(result.get<checked::CheckedFactsCandidate>().coercions.size() == 0);
 }
 
+ZC_TEST("ConcreteToDynErasure.DirectCallResultKeepsItsExistentialIdentity") {
+  PrimitiveBinaryFixture fixture(R"zom(interface Drawable { fn draw(this); }
+fn keep(value: dyn Drawable) -> dyn Drawable {
+    return value;
+}
+fn forward(value: dyn Drawable) -> dyn Drawable {
+    return keep(value);
+}
+fn copy(value: dyn Drawable) -> i32 {
+    let first = keep(value);
+    let next = first;
+    let copied: dyn Drawable = next;
+    return 1;
+}
+)zom");
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_EXPECT(facts.calls().entries().size() == 2);
+  ZC_EXPECT(facts.coercions().size() == 0);
+}
+
+ZC_TEST("ConcreteToDynErasure.AssociatedTypeWitnessIsSharedAcrossInitializers") {
+  PrimitiveBinaryFixture fixture(R"zom(interface Iterator { type Item; }
+struct Counter {}
+impl Iterator for Counter { type Item = i32; }
+fn erase(first: Counter, second: Counter) -> i32 {
+    let one: dyn Iterator<Item = i32> = first;
+    let two: dyn Iterator<Item = i32> = second;
+    return 1;
+}
+)zom");
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_REQUIRE(facts.coercions().size() == 2);
+  const auto& witnesses = facts.witnessStore();
+  const auto records = witnesses.records();
+  ZC_REQUIRE(records.size() == 1);
+  ZC_REQUIRE(records[0].value.entries.size() == 1);
+  const auto& entry = records[0].value.entries[0];
+  ZC_REQUIRE(entry.associatedBindings.size() == 1);
+  ZC_EXPECT(entry.associatedBindings[0].type ==
+            fixture.primitive(type::semantic::PrimitiveKind::I32));
+  auto witnessId = witnesses.idAt(0);
+  ZC_REQUIRE(witnessId != zc::none);
+  for (const auto& adjustment : facts.coercions().entries()) {
+    ZC_EXPECT(adjustment.value.site == checked::CoercionSite::AnnotatedInitializer);
+    ZC_REQUIRE(adjustment.value.steps.size() == 1);
+    const auto& step = adjustment.value.steps[0].variant();
+    ZC_REQUIRE(step.is<checked::DynEraseStep>());
+    ZC_EXPECT(step.get<checked::DynEraseStep>().witnesses == ZC_ASSERT_NONNULL(witnessId));
+  }
+}
+
+ZC_TEST("DynMarkerBounds.ReorderedBodyAnnotationIsAnIdentityCopy") {
+  PrimitiveBinaryFixture fixture(R"zom(interface Drawable { fn draw(this); }
+interface First {}
+interface Second {}
+fn copy(value: dyn Drawable + Second + First) -> i32 {
+    let local: dyn Drawable + First + Second = value;
+    return 1;
+}
+)zom");
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_EXPECT(facts.coercions().size() == 0);
+}
+
+ZC_TEST("DynMarkerBounds.BodyAnnotationMismatchRendersBothMarkers") {
+  PrimitiveBinaryFixture fixture(R"zom(interface Drawable { fn draw(this); }
+interface First {}
+interface Second {}
+fn copy(value: dyn Drawable + First) -> i32 {
+    let local: dyn Drawable + Second = value;
+    return 1;
+}
+)zom");
+  auto result = fixture.runBodyChecker();
+  ZC_REQUIRE(result.is<checked::CheckedFactsSourceRejected>());
+  const auto& failures = result.get<checked::CheckedFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].diagnostic == checked::CheckerErrorId::TypeCheckerTypeMismatch());
+  ZC_REQUIRE(failures[0].arguments.size() == 2);
+  ZC_EXPECT(fixture.render(failures[0].arguments[0]) == "dyn app::Drawable + app::Second"_zc);
+  ZC_EXPECT(fixture.render(failures[0].arguments[1]) == "dyn app::Drawable + app::First"_zc);
+}
+
+ZC_TEST("DynMarkerBounds.BodyAnnotationReportsEveryInvalidBound") {
+  PrimitiveBinaryFixture fixture(R"zom(interface Drawable { fn draw(this); }
+interface Marker {}
+struct Plain {}
+fn check() -> i32 {
+    let local: dyn Drawable + Missing + Plain + Marker + app::Marker;
+    return 1;
+}
+)zom");
+  auto result = fixture.runBodyChecker();
+  ZC_REQUIRE(result.is<BodyTypeAnnotationsRejected>());
+  const auto& failures = result.get<BodyTypeAnnotationsRejected>().failures;
+  ZC_REQUIRE(failures.size() == 3);
+  ZC_EXPECT(failures[0].diagnostic == signature::SignatureSourceDiagnostic::TypeNameUnresolved);
+  ZC_EXPECT(failures[1].diagnostic ==
+            signature::SignatureSourceDiagnostic::DynMarkerNotMarkerInterface);
+  ZC_EXPECT(failures[2].diagnostic ==
+            signature::SignatureSourceDiagnostic::DuplicateInterfaceBound);
+}
+
+ZC_TEST("DynMarkerBounds.ConcreteValueRequiresMarkerErasureSupport") {
+  PrimitiveBinaryFixture fixture(R"zom(interface Drawable { fn draw(this); }
+interface Marker {}
+struct Circle {}
+impl Drawable for Circle {}
+unsafe impl Marker for Circle;
+fn erase(value: Circle) -> i32 {
+    let local: dyn Drawable + Marker = value;
+    return 1;
+}
+)zom");
+  auto result = fixture.runBodyChecker();
+  ZC_REQUIRE(result.is<checked::CheckedFactsSourceRejected>());
+  const auto& failures = result.get<checked::CheckedFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].diagnostic == checked::CheckerErrorId::TypeCheckerTypeMismatch());
+  ZC_REQUIRE(failures[0].arguments.size() == 2);
+  ZC_EXPECT(fixture.render(failures[0].arguments[0]) == "dyn app::Drawable + app::Marker"_zc);
+  ZC_EXPECT(fixture.render(failures[0].arguments[1]) == "app::Circle"_zc);
+}
+
 // Chaining through an earlier dyn-erased local records only one erasure; the
 // dyn-to-dyn second copy is an identity move rather than a fabricated erasure.
 ZC_TEST("ConcreteToDynErasure.ErasedLocalChainRecordsSingleErasure") {

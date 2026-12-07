@@ -184,7 +184,8 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildBind
   if (tree.contains(annotation)) {
     zc::Vector<identity::GenericParameterId> noGenerics;
     SourceTypeBuilder typeBuilder(input.boundModule, input.identities, input.semanticTypes,
-                                  noGenerics.asPtr(), sourceFailures);
+                                  noGenerics.asPtr(), sourceFailures, zc::none, zc::none,
+                                  input.importedSignatures, false, &input.markerShapes);
     auto builtType = typeBuilder.build(annotation);
     if (builtType == zc::none) {
       if (!sourceFailures.empty()) { return zc::none; }

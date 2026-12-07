@@ -118,7 +118,7 @@ bool Parser::Impl::followsFieldTypeColonWithoutSemicolon(size_t index) const {
 
 // RFC 0002: Validation helper, NOT a production-selection range scan.  Callers in
 // parsePostfixExpressionAt (expression-parser.cc) have already identified a potential struct
-// literal — either by finding '<'…'>' followed by '{' (line 853), or by seeing '{' directly
+// literal - either by finding '<'...'>' followed by '{' (line 853), or by seeing '{' directly
 // (line 944).  This function merely validates that the tokens preceding '{' form a valid
 // type path (with optional generic arguments).  Forward-only scanning via consumeTypePath
 // and consumeBalancedAngleList is used to confirm the type-path shape, not to choose
@@ -130,7 +130,7 @@ bool Parser::Impl::isStructLiteralTypeReference(size_t start, size_t end) const 
   if (!consumeTypePath(cursor, end)) { return false; }
   if (cursor.position() == end) { return true; }
 
-  // consumeBalancedAngleList validates that the <…> generic argument list is balanced;
+  // consumeBalancedAngleList validates that the <...> generic argument list is balanced;
   // this is boundary-detection within an already-identified type path, not production
   // selection.
   return cursor.peek() == ast::SyntaxKind::LessThan && consumeBalancedAngleList(cursor, end) &&
@@ -173,7 +173,7 @@ bool Parser::Impl::consumeTypePath(TokenCursor& cursor, size_t limit) const {
   return true;
 }
 
-// RFC 0002: Boundary detection only — caller has already committed to parsing a type path.
+// RFC 0002: Boundary detection only - caller has already committed to parsing a type path.
 // Returns the index one past the end of the type path starting at 'start'.
 size_t Parser::Impl::findTypePathEnd(size_t start, size_t end) const {
   TokenCursor cursor = tokenCursorAt(start);
@@ -188,7 +188,7 @@ bool Parser::Impl::isDynAssocBindingArgList(size_t openAngle, size_t closeAngle)
          kindAt(cursor + 1) == ast::SyntaxKind::Equals;
 }
 
-// RFC 0002: findMatchingRight* pattern — allowed. Caller has already seen the opening '<'
+// RFC 0002: findMatchingRight* pattern - allowed. Caller has already seen the opening '<'
 // and committed to parsing angle-delimited content. Returns the matching '>' index.
 size_t Parser::Impl::findMatchingAngleClose(size_t openIndex, size_t limit) const {
   if (openIndex >= limit || kindAt(openIndex) != ast::SyntaxKind::LessThan) { return limit; }
@@ -220,7 +220,7 @@ size_t Parser::Impl::findMatchingAngleClose(size_t openIndex, size_t limit) cons
   return limit;
 }
 
-// RFC 0002: Boundary detection / content validation for a <…> generic argument list.
+// RFC 0002: Boundary detection / content validation for a <...> generic argument list.
 // Callers (isStructLiteralTypeReference, consumeFunctionTypeHead) have already committed to
 // parsing a specific production; this function only advances the cursor through the balanced
 // angle brackets and reports whether the content is well-formed.  Not used for production
@@ -700,9 +700,15 @@ Parser::Impl::TypeParseResult Parser::Impl::parseDynType(ParserSyntaxFactory& bu
     cursor.advance();
 
     const size_t markerStart = cursor.position();
-    const size_t markerEnd = findAttributePathEnd(markerStart, limit);
-    if (markerEnd <= markerStart) {
-      diagnosticEngine.report<diagnostics::DiagID::TypeExpected>(diagnosticLoc(markerStart));
+    if (markerStart < limit && cursor.peek() == ast::SyntaxKind::ColonColon) cursor.advance();
+    const size_t segmentStart = cursor.position();
+    const size_t markerEnd = findAttributePathEnd(segmentStart, limit);
+    if (markerEnd == segmentStart) {
+      diagnosticEngine.report<diagnostics::DiagID::TypeExpected>(diagnosticLoc(segmentStart));
+      return TypeParseResult();
+    }
+    if (kindAt(markerEnd - 1) == ast::SyntaxKind::ColonColon) {
+      diagnosticEngine.report<diagnostics::DiagID::IdentifierExpected>(diagnosticLoc(markerEnd));
       return TypeParseResult();
     }
 
@@ -801,13 +807,13 @@ Parser::Impl::TypeParseResult Parser::Impl::parseParenthesizedOrTupleType(
   const size_t innerStart = start + 1;
 
   // Find the boundary of the first type-like construct (boundary detection per RFC 0002).
-  // consumeTypeLike does not create AST nodes — it only locates the boundary.
+  // consumeTypeLike does not create AST nodes - it only locates the boundary.
   const size_t firstElemEnd = consumeTypeLike(innerStart, closeParen);
 
   if (firstElemEnd > innerStart && firstElemEnd < closeParen) {
     const ast::SyntaxKind afterFirst = kindAt(firstElemEnd);
     if (afterFirst == ast::SyntaxKind::Comma || afterFirst == ast::SyntaxKind::DotDotDot) {
-      // Simple first element followed by comma or '...' — tuple type.
+      // Simple first element followed by comma or '...' - tuple type.
       const ast::NodeId tuple = parseTupleTypeRange(builder, start, closeParen + 1);
       if (tuple) { cursor.moveTo(closeParen + 1); }
       return TypeParseResult{tuple, tuple ? cursor.position() : start};
@@ -829,7 +835,7 @@ Parser::Impl::TypeParseResult Parser::Impl::parseParenthesizedOrTupleType(
         if (tuple) { cursor.moveTo(closeParen + 1); }
         return TypeParseResult{tuple, tuple ? cursor.position() : start};
       }
-      // Single compound element — parenthesized type.
+      // Single compound element - parenthesized type.
       if (cursor.position() != closeParen) {
         diagnosticEngine.report<diagnostics::DiagID::UnexpectedTokenExpected>(
             diagnosticLoc(cursor.position()));
@@ -841,7 +847,7 @@ Parser::Impl::TypeParseResult Parser::Impl::parseParenthesizedOrTupleType(
     }
   }
 
-  // Single simple element consumed to the closing paren — parenthesized type.
+  // Single simple element consumed to the closing paren - parenthesized type.
   cursor.moveTo(innerStart);
   TypeParseResult inner = parseTypeExpression(builder, cursor, closeParen);
   if (!inner.node) { return inner; }
@@ -1154,7 +1160,7 @@ ast::NodeList Parser::Impl::parseTypeArguments(ParserSyntaxFactory& builder, siz
   return parseTypeArgumentList(builder, cursor, end + 1, physicalEnd);
 }
 
-// RFC 0002: Boundary detection only — caller has already identified the start token as
+// RFC 0002: Boundary detection only - caller has already identified the start token as
 // type-like (identifier, '{', '(', '[', or primitive keyword). Scans forward to find
 // where the type-like construct ends, using findMatchingRight* for delimited groups.
 size_t Parser::Impl::consumeTypeLike(size_t start, size_t limit) const {
@@ -1212,7 +1218,7 @@ size_t Parser::Impl::consumeTypeLike(size_t start, size_t limit) const {
   return cursor;
 }
 
-// RFC 0002: Boundary detection only — uses findMatchingAngleClose to locate the closing '>'
+// RFC 0002: Boundary detection only - uses findMatchingAngleClose to locate the closing '>'
 // of a generic argument list, then inspects the following token to distinguish initializer
 // syntax (Foo<T>(...) or Foo<T>{...}) from other uses. Caller has already committed to
 // parsing a generic type.
@@ -1287,7 +1293,7 @@ ast::NodeId Parser::Impl::parseTypeParameters(ParserSyntaxFactory& builder, size
 
   const size_t closeAngle = findMatchingAngleClose(start, limit);
   if (closeAngle >= limit) { return ast::NodeId(); }
-  if (start + 1 >= closeAngle) { return ast::NodeId(); }  // Empty <> — already diagnosed.
+  if (start + 1 >= closeAngle) { return ast::NodeId(); }  // Empty <> - already diagnosed.
 
   zc::Vector<ast::NodeId> params;
   size_t cursor = start + 1;

@@ -306,7 +306,8 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildCall
     }
     SourceTypeBuilder typeBuilder(input.boundModule, input.identities, input.semanticTypes,
                                   visibleGenericParameters, sourceFailures, contextualInterface,
-                                  taskHandleType, input.importedSignatures);
+                                  taskHandleType, input.importedSignatures, false,
+                                  &input.markerShapes);
     auto builtReturn = typeBuilder.build(returnType);
     if (builtReturn == zc::none) {
       if (!sourceFailures.empty()) { return zc::none; }
@@ -336,7 +337,8 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildCall
     if (tree.contains(raisesType)) {
       SourceTypeBuilder raisesTypeBuilder(input.boundModule, input.identities, input.semanticTypes,
                                           visibleGenericParameters, sourceFailures,
-                                          contextualInterface);
+                                          contextualInterface, zc::none, input.importedSignatures,
+                                          false, &input.markerShapes);
       auto builtRaises = raisesTypeBuilder.build(raisesType);
       if (builtRaises == zc::none) {
         if (!sourceFailures.empty()) { return zc::none; }
@@ -484,7 +486,8 @@ zc::Maybe<SignatureFactsInvariantRejected> buildClosureSignatures(
           ast::IdentId(parameterSyntax.payload.words[ast::kFunctionParameterDeclNameWord])));
       SourceTypeBuilder parameterTypeBuilder(
           input.boundModule, input.identities, input.semanticTypes,
-          zc::ArrayPtr<const identity::GenericParameterId>{}, sourceFailures, zc::none);
+          zc::ArrayPtr<const identity::GenericParameterId>{}, sourceFailures, zc::none, zc::none,
+          input.importedSignatures, false, &input.markerShapes);
       auto builtParameterType = parameterTypeBuilder.build(
           ast::NodeId(parameterSyntax.payload.words[ast::kFunctionParameterDeclTyWord]));
       if (label == zc::none || builtParameterType == zc::none) {
@@ -530,7 +533,8 @@ zc::Maybe<SignatureFactsInvariantRejected> buildClosureSignatures(
     if (!tree.contains(returnType)) { continue; }
     SourceTypeBuilder closureTypeBuilder(input.boundModule, input.identities, input.semanticTypes,
                                          zc::ArrayPtr<const identity::GenericParameterId>{},
-                                         sourceFailures, zc::none);
+                                         sourceFailures, zc::none, zc::none,
+                                         input.importedSignatures, false, &input.markerShapes);
     auto closureReturn = closureTypeBuilder.build(returnType);
     if (closureReturn == zc::none) {
       if (sourceFailures.empty()) {

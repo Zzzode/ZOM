@@ -65,7 +65,8 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildAlia
   // so the alias carries no generic parameters to resolve.
   zc::Vector<identity::GenericParameterId> noGenerics;
   SourceTypeBuilder typeBuilder(input.boundModule, input.identities, input.semanticTypes,
-                                noGenerics.asPtr(), sourceFailures);
+                                noGenerics.asPtr(), sourceFailures, zc::none, zc::none,
+                                input.importedSignatures, false, &input.markerShapes);
   auto builtType = typeBuilder.build(target);
   if (builtType == zc::none) {
     if (!sourceFailures.empty()) { return zc::none; }
@@ -123,8 +124,9 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildAsso
       zc::mv(ZC_ASSERT_NONNULL(associatedGenericValues).identities);
   zc::Vector<GenericParameterSignature> associatedGenericParameters =
       zc::mv(ZC_ASSERT_NONNULL(associatedGenericValues).signatures);
-  SourceTypeBuilder associatedTypeBuilder(input.boundModule, input.identities, input.semanticTypes,
-                                          associatedGenericIds.asPtr(), sourceFailures);
+  SourceTypeBuilder associatedTypeBuilder(
+      input.boundModule, input.identities, input.semanticTypes, associatedGenericIds.asPtr(),
+      sourceFailures, zc::none, zc::none, input.importedSignatures, false, &input.markerShapes);
   zc::Vector<InterfaceInstantiation> associatedBounds;
   zc::Vector<identity::DefId> associatedMarkerBounds;
   const ast::NodeId associatedBoundList(
@@ -410,7 +412,8 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildNomi
   zc::Vector<GenericParameterSignature> genericParameters =
       zc::mv(ZC_ASSERT_NONNULL(builtGenericValues).signatures);
   SourceTypeBuilder typeBuilder(input.boundModule, input.identities, input.semanticTypes,
-                                genericParameterIds.asPtr(), sourceFailures);
+                                genericParameterIds.asPtr(), sourceFailures, zc::none, zc::none,
+                                input.importedSignatures, false, &input.markerShapes);
   zc::Maybe<identity::SemanticTypeId> base;
   if (tree.contains(baseNode)) {
     auto builtBase = typeBuilder.build(baseNode);
@@ -520,7 +523,8 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildFiel
   }
   SourceTypeBuilder typeBuilder(input.boundModule, input.identities, input.semanticTypes,
                                 genericParameterIds.asPtr(), sourceFailures, zc::none,
-                                fieldTaskHandleType, input.importedSignatures);
+                                fieldTaskHandleType, input.importedSignatures, false,
+                                &input.markerShapes);
   const ast::NodeId typeNode(syntax.payload.words[ast::kFieldDeclTyWord]);
   auto builtType = typeBuilder.build(typeNode);
   if (builtType == zc::none) {
@@ -595,7 +599,8 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildEnum
   zc::Vector<identity::GenericParameterId> genericParameterIds =
       zc::mv(ZC_ASSERT_NONNULL(ownerGenericValues).identities);
   SourceTypeBuilder typeBuilder(input.boundModule, input.identities, input.semanticTypes,
-                                genericParameterIds.asPtr(), sourceFailures);
+                                genericParameterIds.asPtr(), sourceFailures, zc::none, zc::none,
+                                input.importedSignatures, false, &input.markerShapes);
   const auto& syntax = tree.node(definition.node);
   zc::Vector<identity::SemanticTypeId> payload;
   ast::NodeId discriminantNode;
@@ -741,7 +746,8 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildInte
       zc::mv(ZC_ASSERT_NONNULL(builtGenericParams).signatures);
   SourceTypeBuilder interfaceTypeBuilder(input.boundModule, input.identities, input.semanticTypes,
                                          genericParameterIds.asPtr(), sourceFailures,
-                                         definition.definition);
+                                         definition.definition, zc::none, input.importedSignatures,
+                                         false, &input.markerShapes);
 
   struct BuiltInterface final {
     InterfaceInstantiation interface;

@@ -61,7 +61,8 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
         }
       }
       SourceTypeBuilder typeBuilder(input.boundModule, input.identities, input.semanticTypes,
-                                    genericParameterIds.asPtr(), sourceFailures);
+                                    genericParameterIds.asPtr(), sourceFailures, zc::none, zc::none,
+                                    input.importedSignatures, false, &input.markerShapes);
       struct BuiltConstraint final {
         CanonicalConstraint constraint;
         zc::Array<uint8_t> record;
@@ -472,7 +473,8 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
     }
     SourceTypeBuilder typeBuilder(input.boundModule, input.identities, input.semanticTypes,
                                   zc::ArrayPtr<const identity::GenericParameterId>(),
-                                  sourceFailures);
+                                  sourceFailures, zc::none, zc::none, input.importedSignatures,
+                                  false, &input.markerShapes);
     const ast::NodeId markerPath(syntax.payload.words[ast::kMarkerImplMarkerPathWord]);
     auto markerDefinition = typeBuilder.definitionAtPath(markerPath);
     auto self = typeBuilder.build(ast::NodeId(syntax.payload.words[ast::kMarkerImplForTyWord]));

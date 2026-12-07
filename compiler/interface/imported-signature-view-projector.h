@@ -17,6 +17,17 @@ class AdmittedBoundModule;
 
 namespace zomlang::compiler::interface {
 
+namespace detail {
+
+bool isDirectModuleImport(const binder::ImportBindingFact& import,
+                          const binder::VerifiedExportSurface& source);
+bool importsConfiguredPrelude(const ownership::AdmittedBoundModule& requester,
+                              const binder::VerifiedExportSurface& source);
+zc::Maybe<binder::BindingNameKey> moduleAliasName(const checker::CheckerBoundModuleView& requester,
+                                                  const binder::ModuleAliasBindingFact& alias);
+
+}  // namespace detail
+
 /// \brief Projects the exact requester-visible signature capability from prior interfaces.
 class ImportedSignatureViewProjector final {
 public:

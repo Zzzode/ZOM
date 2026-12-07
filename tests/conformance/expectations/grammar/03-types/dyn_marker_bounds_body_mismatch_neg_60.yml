@@ -1,0 +1,5 @@
+section: "Existential Types"
+covers_rule: "dynType, markerPath"
+expected: "ACCEPT"
+notes:
+  - "The diagnostics runner checks that a local annotation with a distinct marker yields a type mismatch."

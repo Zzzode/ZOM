@@ -264,3 +264,5 @@ DIAG(4147, TaskSpawnWhitelistNote, kNote,
 // RFC 0062 structured scope join obligation.
 DIAG(4157, ScopeChildNotJoined, kError,
      "a task spawned inside this scope is not joined before the scope completes", 0)
+DIAG(4158, DynMarkerNotMarkerInterface, kError,
+     "{0} is not a marker interface and cannot be used as a dyn marker bound", 1)

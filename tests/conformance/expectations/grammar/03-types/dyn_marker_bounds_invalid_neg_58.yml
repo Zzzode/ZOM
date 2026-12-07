@@ -1,0 +1,5 @@
+section: "Existential Types"
+covers_rule: "dynType, markerPath"
+expected: "ACCEPT"
+notes:
+  - "The diagnostics runner checks each invalid or duplicate bound in one marker list."
