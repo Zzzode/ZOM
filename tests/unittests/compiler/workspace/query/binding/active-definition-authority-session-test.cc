@@ -7,6 +7,7 @@
 
 #include "compiler/basic/crypto/sha256.h"
 #include "compiler/basic/thread-pool.h"
+#include "compiler/binder/diagnostics/binding-source-diagnostic-projector.h"
 #include "compiler/binder/graph/module-skeleton-query.h"
 #include "compiler/binder/stable/stable-binding-codec.h"
 #include "compiler/binder/stable/stable-binding-diagnostic-fact.h"
@@ -1757,6 +1758,72 @@ ZC_TEST("MaterializedBindingCapabilityTest.VerifiedModuleInternsOneDefIdPerClosu
   ZC_EXPECT(closures[0].definition != closures[1].definition);
   ZC_EXPECT(closures[0].key != closures[1].key);
   ZC_EXPECT(closures[0].closureKey != closures[1].closureKey);
+
+  const auto copy = inventory.clone();
+  ZC_EXPECT(copy.semanticContext() == inventory.semanticContext());
+  ZC_EXPECT(copy.revision() == inventory.revision());
+  ZC_EXPECT(copy.fingerprint().digest() == inventory.fingerprint().digest());
+  ZC_REQUIRE(copy.closureDefinitions().size() == 3);
+  ZC_REQUIRE(copy.closureDefinitionIdentities().size() == 3);
+  for (const auto& entry : closures) {
+    const auto& record = ZC_REQUIRE_NONNULL(copy.closureDefinition(entry.definition));
+    ZC_EXPECT(record.key == entry.key);
+    ZC_EXPECT(record.closureKey == entry.closureKey);
+    ZC_EXPECT(record.source == entry.source);
+    ZC_EXPECT(copy.closureDefinitionAt(entry.node) == entry.definition);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(copy.definition(entry.definition)).key() == entry.key);
+    ZC_EXPECT(copy.indexOf(entry.definition) == zc::none);
+  }
+  for (size_t index = 0; index < copy.definitions().size(); ++index) {
+    const auto& entry = copy.definitions()[index];
+    ZC_EXPECT(copy.namedDefinition(entry.key) == entry.definition);
+    ZC_EXPECT(copy.indexOf(entry.definition) == index);
+    ZC_EXPECT(copy.definitionAt(entry.node) == entry.definition);
+  }
+  ZC_EXPECT(copy.closureDefinition(identity::DefId()) == zc::none);
+  ZC_EXPECT(copy.closureDefinitionAt(ast::NodeId()) == zc::none);
+}
+
+ZC_TEST("Binding source diagnostics project control transfers to keyword positions") {
+  auto database = queryDatabase(scheduler());
+  ZC_REQUIRE(registerIncrementalBindingQueryAdapter(database));
+  ContextualIdentityAuthorityInputLedger state;
+  auto roots = packageRoots();
+  stageBaseInputs(state, database,
+                  "module root;\n"
+                  "fn invalid() {\n"
+                  "  break;\n"
+                  "  continue;\n"
+                  "}\n"_zc);
+  ZC_REQUIRE(commitAuthority(state, database, roots));
+  auto sealed = sealDatabase(database, roots);
+  auto verified = sealed.getCapability<graph_query::VerifyBoundModule>(
+      ContextualModuleKey::from(roots.clone(), semanticModule()));
+  ZC_REQUIRE(verified.isPublished());
+  const auto& capability = verified.lease().capability();
+  auto parsed = binder::CanonicalParsedModule::fromQueryResult(
+      capability.parsedSourceLease().capability().clone());
+  const auto projection =
+      binder::projectBindingSourceDiagnostics(capability.bindings(), ZC_REQUIRE_NONNULL(parsed));
+  ZC_REQUIRE(projection.is<diagnostics::SemanticDiagnosticFactBatch>());
+  const auto& batch = projection.get<diagnostics::SemanticDiagnosticFactBatch>();
+  ZC_REQUIRE(batch.facts.size() == 2);
+  ZC_REQUIRE(batch.provenance.size() == 2);
+  const auto expectPoint = [&](diagnostics::DiagID code, uint64_t start) {
+    for (size_t index = 0; index < batch.facts.size(); ++index) {
+      const auto& fact = batch.facts[index];
+      if (fact.code() != code) { continue; }
+      const diagnostics::DiagnosticSourceRange expected{start, start, false};
+      const auto& site = batch.provenance[index];
+      ZC_EXPECT(site.key == fact.primary());
+      ZC_EXPECT(site.range == expected);
+      ZC_EXPECT(fact.arguments().size() == 0);
+      return;
+    }
+    ZC_FAIL_EXPECT("Missing control transfer diagnostic", static_cast<uint32_t>(code));
+  };
+  expectPoint(diagnostics::DiagID::BreakTargetNotFound, 30);
+  expectPoint(diagnostics::DiagID::ContinueTargetNotFound, 39);
 }
 
 ZC_TEST("MaterializedBindingCapabilityTest.OwnerBodyProjectsExplicitClosureCaptures") {
@@ -2624,6 +2691,29 @@ ZC_TEST("CheckerIdentityAuthority resolves every retained identity domain") {
   modules.add(zc::mv(ZC_REQUIRE_NONNULL(view)));
 
   const auto& supplied = modules[0];
+  const auto& inventory = supplied.definitions();
+  const auto retained = inventory.clone();
+  ZC_REQUIRE(retained.genericParameters().size() == inventory.genericParameters().size());
+  ZC_REQUIRE(retained.callableParameters().size() == inventory.callableParameters().size());
+  ZC_REQUIRE(retained.impls().size() == 1);
+  ZC_REQUIRE(retained.implAuthorities().size() == 1);
+  for (const auto& parameter : inventory.genericParameters()) {
+    ZC_EXPECT(retained.genericParameterAt(parameter.node) == parameter.parameter);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(retained.genericParameter(parameter.parameter)).key() ==
+              parameter.key);
+  }
+  for (const auto& parameter : inventory.callableParameters()) {
+    ZC_EXPECT(retained.callableParameterAt(parameter.node) == parameter.parameter);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(retained.callableParameter(parameter.parameter)).key() ==
+              parameter.key);
+  }
+  const auto& implementation = inventory.impls()[0];
+  ZC_EXPECT(retained.impls()[0].key.encode().asPtr() == implementation.key.encode().asPtr());
+  ZC_EXPECT(retained.impls()[0].source == implementation.source);
+  ZC_EXPECT(retained.implementationAt(implementation.node) == implementation.occurrence);
+  ZC_EXPECT(retained.implementationAuthority(implementation.occurrence) ==
+            implementation.authority);
+  ZC_EXPECT(retained.implAuthorities()[0].key == inventory.implAuthorities()[0].key);
   const auto& suppliedBound = supplied.boundModuleLease().capability();
   const auto& suppliedGraph = suppliedBound.graphLease().capability();
   const size_t graphModuleCount = suppliedGraph.modules().size();

@@ -14,9 +14,9 @@
 
 #include "compiler/identity/canonical/header-type.h"
 
+#include "compiler/identity/canonical/canonical-decoder.h"
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"
-#include "compiler/identity/canonical/canonical-decoder.h"
 
 namespace zomlang::compiler::identity {
 namespace {
@@ -377,9 +377,64 @@ ZC_TEST("CanonicalHeaderTypeSyntax preserves ordered children clone accessors an
   auto slice = CanonicalHeaderTypeSyntax::slice(predefined(PredefinedTypeKind::I8));
   ZC_EXPECT(dynamicArray.kind() == CanonicalHeaderTypeSyntaxKind::DynamicArray);
   ZC_EXPECT(slice.kind() == CanonicalHeaderTypeSyntaxKind::Slice);
+  ZC_EXPECT(hasPredefinedKind(ZC_REQUIRE_NONNULL(dynamicArray.element()), PredefinedTypeKind::I8));
+  ZC_EXPECT(hasPredefinedKind(ZC_REQUIRE_NONNULL(slice.element()), PredefinedTypeKind::I8));
   ZC_EXPECT(dynamicArray.encode().asPtr() != slice.encode().asPtr());
   expectHex(dynamicArray, "070201"_zc);
   expectHex(slice, "080201"_zc);
+}
+
+ZC_TEST("CanonicalHeaderTypeSyntax exposes wrapper operands and only the matching metadata") {
+  auto optional = CanonicalHeaderTypeSyntax::optional(predefined(PredefinedTypeKind::I8), 2);
+  auto reference = CanonicalHeaderTypeSyntax::reference(ReferenceMutability::Mutable,
+                                                        predefined(PredefinedTypeKind::I16));
+  auto pointer = CanonicalHeaderTypeSyntax::rawPointer(RawPointerMutability::Const,
+                                                       predefined(PredefinedTypeKind::I32));
+  const auto& optionalType = ZC_REQUIRE_NONNULL(optional);
+  const auto& referenceType = ZC_REQUIRE_NONNULL(reference);
+  const auto& pointerType = ZC_REQUIRE_NONNULL(pointer);
+  ZC_EXPECT(optionalType.optionalDepth() == 2);
+  ZC_EXPECT(referenceType.referenceMutability() == ReferenceMutability::Mutable);
+  ZC_EXPECT(pointerType.rawPointerMutability() == RawPointerMutability::Const);
+  ZC_EXPECT(hasPredefinedKind(ZC_REQUIRE_NONNULL(optionalType.element()), PredefinedTypeKind::I8));
+  ZC_EXPECT(
+      hasPredefinedKind(ZC_REQUIRE_NONNULL(referenceType.element()), PredefinedTypeKind::I16));
+  ZC_EXPECT(hasPredefinedKind(ZC_REQUIRE_NONNULL(pointerType.element()), PredefinedTypeKind::I32));
+  ZC_EXPECT(referenceType.optionalDepth() == zc::none);
+  ZC_EXPECT(pointerType.referenceMutability() == zc::none);
+  ZC_EXPECT(optionalType.rawPointerMutability() == zc::none);
+
+  auto query = CanonicalHeaderTypeSyntax::typeQuery(relativeName("VALUE"_zc));
+  const auto& queryName = ZC_REQUIRE_NONNULL(query.typeQueryName());
+  ZC_REQUIRE(queryName.suffix().size() == 1);
+  ZC_EXPECT(queryName.suffix()[0].text() == "VALUE"_zc);
+  ZC_EXPECT(query.element() == zc::none);
+  ZC_EXPECT(referenceType.typeQueryName() == zc::none);
+}
+
+ZC_TEST("CanonicalHeaderTypeSyntax exposes projection operands and dynamic principal distinctly") {
+  auto principal = namedHeader("Iterable"_zc);
+  auto dynamic = CanonicalHeaderTypeSyntax::dynamic(principal.clone(), {}, {});
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(dynamic.dynamicPrincipal()) == principal);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(dynamic.dynamicMarkers()).size() == 0);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(dynamic.dynamicBindings()).size() == 0);
+
+  auto interfaceType = CanonicalHeaderTypeSyntax::named(zc::mv(principal));
+  auto projection = CanonicalHeaderTypeSyntax::associatedProjection(
+      predefined(PredefinedTypeKind::I64), interfaceType.clone(), identifier("Item"_zc));
+  ZC_EXPECT(
+      hasPredefinedKind(ZC_REQUIRE_NONNULL(projection.associatedBase()), PredefinedTypeKind::I64));
+  const auto& projectedInterface = ZC_REQUIRE_NONNULL(projection.associatedInterface());
+  ZC_EXPECT(projectedInterface.encode().asPtr() == interfaceType.encode().asPtr());
+  ZC_EXPECT(projection.associatedMember() == "Item"_zc);
+  ZC_EXPECT(projection.dynamicPrincipal() == zc::none);
+  ZC_EXPECT(projection.dynamicMarkers() == zc::none);
+  ZC_EXPECT(projection.dynamicBindings() == zc::none);
+  ZC_EXPECT(dynamic.associatedBase() == zc::none);
+  ZC_EXPECT(dynamic.associatedInterface() == zc::none);
+  ZC_EXPECT(dynamic.associatedMember() == zc::none);
+  ZC_EXPECT(dynamic.tupleElements() == zc::none);
+  ZC_EXPECT(dynamic.objectMembers() == zc::none);
 }
 
 }  // namespace zomlang::compiler::identity

@@ -15,38 +15,47 @@
 #include "compiler/binder/diagnostics/binder-diagnostic-id.h"
 
 namespace zomlang::compiler::binder {
+namespace {
 
-zc::Maybe<BinderErrorId> BinderErrorId::fromDiagnosticId(
-    diagnostics::DiagID diagnostic) noexcept {
-  switch (diagnostic) {
-#define BINDER_ERROR(Name)        \
-  case diagnostics::DiagID::Name: \
-    return BinderErrorId::Name();
+using diagnostics::DiagID;
+
+constexpr DiagID errorIds[] = {
+#define BINDER_ERROR(Name) DiagID::Name,
 #define BINDER_NOTE(Name)
 #include "compiler/binder/binder-source-diagnostics.def"
 #undef BINDER_NOTE
 #undef BINDER_ERROR
-    default:
-      return zc::none;
-  }
-}
+};
 
-diagnostics::DiagID BinderErrorId::diagnosticId() const noexcept { return value; }
-
-zc::Maybe<BinderNoteId> BinderNoteId::fromDiagnosticId(diagnostics::DiagID diagnostic) noexcept {
-  switch (diagnostic) {
+constexpr DiagID noteIds[] = {
 #define BINDER_ERROR(Name)
-#define BINDER_NOTE(Name)         \
-  case diagnostics::DiagID::Name: \
-    return BinderNoteId::Name();
+#define BINDER_NOTE(Name) DiagID::Name,
 #include "compiler/binder/binder-source-diagnostics.def"
 #undef BINDER_NOTE
 #undef BINDER_ERROR
-    default:
-      return zc::none;
+};
+
+bool containsId(zc::ArrayPtr<const DiagID> values, DiagID diagnostic) noexcept {
+  for (const auto value : values) {
+    if (value == diagnostic) { return true; }
   }
+  return false;
 }
 
-diagnostics::DiagID BinderNoteId::diagnosticId() const noexcept { return value; }
+}  // namespace
+
+zc::Maybe<BinderErrorId> BinderErrorId::fromDiagnosticId(DiagID diagnostic) noexcept {
+  if (!containsId(zc::arrayPtr(errorIds), diagnostic)) { return zc::none; }
+  return BinderErrorId(diagnostic);
+}
+
+DiagID BinderErrorId::diagnosticId() const noexcept { return value; }
+
+zc::Maybe<BinderNoteId> BinderNoteId::fromDiagnosticId(DiagID diagnostic) noexcept {
+  if (!containsId(zc::arrayPtr(noteIds), diagnostic)) { return zc::none; }
+  return BinderNoteId(diagnostic);
+}
+
+DiagID BinderNoteId::diagnosticId() const noexcept { return value; }
 
 }  // namespace zomlang::compiler::binder

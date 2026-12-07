@@ -10,12 +10,14 @@
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/driver/session/compiler-session.h"
 #include "compiler/hir/checked-module.h"
+#include "compiler/hir/hir-call-arithmetic.h"
 #include "compiler/hir/hir-node-table.h"
 #include "compiler/package/manifest-parser.h"
 #include "compiler/package/source-record.h"
 #include "compiler/type/semantic-type-data.h"
 #include "compiler/type/semantic-type-store.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
+#include "tests/unittests/compiler/test-semantic-identities.h"
 #include "zc/core/encoding.h"
 #include "zc/core/time.h"
 #include "zc/ztest/test.h"
@@ -255,6 +257,398 @@ private:
   identity::SemanticContextFactory contextFactory;
   driver::CompilerSession session;
 };
+
+using checker::PrimitiveOperation;
+using type::semantic::PrimitiveKind;
+
+constexpr ir::CompactSpan callArithmeticSpan{ir::SourceFileId::ModuleSource, 1, 8};
+
+HirLocalId arithmeticLocal(uint32_t ordinal) {
+  return ZC_REQUIRE_NONNULL(HirLocalId::fromOrdinal(ordinal));
+}
+
+checker::checked::CanonicalConstValue arithmeticLiteral(uint64_t value) {
+  return checker::checked::CanonicalConstValue::integer(
+      checker::signature::CanonicalInteger::fromScalar(checker::signature::IntegerSign::NonNegative,
+                                                       value));
+}
+
+class CallArithmeticTypes final {
+public:
+  CallArithmeticTypes()
+      : context(ZC_REQUIRE_NONNULL(factory.issue())),
+        interners(ZC_REQUIRE_NONNULL(identity::IdentityInternerSet::create(factory, context))),
+        store(ZC_REQUIRE_NONNULL(factory.issueSemanticTypeStoreConstructionToken(context)),
+              interners),
+        definitions(tests::makeTestDefinitionIds(3)) {}
+
+  identity::SemanticTypeId intern(type::semantic::TypeData data) {
+    auto canonical = store.canonicalizeClosed(zc::mv(data));
+    ZC_REQUIRE(canonical.is<type::semantic::CanonicalTypeData>());
+    auto result = store.intern(zc::mv(canonical).get<type::semantic::CanonicalTypeData>());
+    ZC_REQUIRE(result.is<type::SemanticTypeInterned>());
+    return result.get<type::SemanticTypeInterned>().id;
+  }
+
+  identity::SemanticTypeId primitive(PrimitiveKind kind) {
+    return intern(type::semantic::TypeData(type::semantic::PrimitiveTypeData{kind}));
+  }
+
+private:
+  identity::SemanticContextFactory factory;
+  identity::SemanticContextBrand context;
+  identity::IdentityInternerSet interners;
+
+public:
+  type::SemanticTypeStore store;
+  zc::Vector<identity::DefId> definitions;
+};
+
+HirFunctionDeclaration arithmeticFunction(HirNodeId node, identity::DefId definition,
+                                          identity::SemanticTypeId result, HirNodeId body) {
+  return {node,
+          definition,
+          result,
+          {},
+          zc::none,
+          HirVisibility::external(),
+          HirLinkage::Internal,
+          callArithmeticSpan,
+          body,
+          zc::none};
+}
+
+HirParameter arithmeticParameter(identity::SemanticTypeId type) {
+  const uint8_t keyBytes[32] = {1};
+  return {ZC_REQUIRE_NONNULL(identity::CallableParameterKey::fromBytes(zc::arrayPtr(keyBytes))),
+          type, callArithmeticSpan};
+}
+
+// The matcher admits candidates before publication. Holding the records until
+// insertion lets each rejection test change one part of an otherwise valid pair.
+struct CallArithmeticCandidate final {
+  CallArithmeticCandidate(const CallArithmeticTypes& types, identity::SemanticTypeId type,
+                          bool withConstant = true)
+      : hasConstant(withConstant),
+        calleeBody{table.allocateNode(), {}, callArithmeticSpan},
+        callerBody{table.allocateNode(), {}, callArithmeticSpan},
+        callee(
+            arithmeticFunction(table.allocateNode(), types.definitions[0], type, calleeBody.node)),
+        caller(
+            arithmeticFunction(table.allocateNode(), types.definitions[1], type, callerBody.node)),
+        call{table.allocateNode(), callee.definition, type, type, {}, zc::none, zc::none,
+             callArithmeticSpan},
+        calleeValue{table.allocateNode(), type, arithmeticLiteral(40), HirValueCategory::Value,
+                    callArithmeticSpan},
+        calleeReturn{table.allocateNode(), type, calleeValue.node, callArithmeticSpan},
+        constant{table.allocateNode(), type, arithmeticLiteral(2), HirValueCategory::Value,
+                 callArithmeticSpan},
+        left{table.allocateNode(), arithmeticLocal(withConstant ? 2 : 1), type,
+             HirValueCategory::Place, callArithmeticSpan},
+        binary{table.allocateNode(),
+               left.node,
+               constant.node,
+               type,
+               type,
+               HirValueCategory::Value,
+               PrimitiveOperation::Add,
+               callArithmeticSpan},
+        callLocal{table.allocateNode(),
+                  arithmeticLocal(1),
+                  type,
+                  call.node,
+                  callArithmeticSpan,
+                  zc::none},
+        constantLocal{table.allocateNode(), arithmeticLocal(2), type,
+                      constant.node,        callArithmeticSpan, zc::none},
+        resultLocal{table.allocateNode(),
+                    arithmeticLocal(withConstant ? 3 : 2),
+                    type,
+                    binary.node,
+                    callArithmeticSpan,
+                    zc::none},
+        returned{table.allocateNode(), resultLocal.local, type, HirValueCategory::Place,
+                 callArithmeticSpan},
+        callerReturn{table.allocateNode(), type, returned.node, callArithmeticSpan} {
+    calleeBody.statements.add(calleeReturn.node);
+    callerBody.statements.add(callLocal.node);
+    if (hasConstant) callerBody.statements.add(constantLocal.node);
+    callerBody.statements.add(resultLocal.node);
+    callerBody.statements.add(callerReturn.node);
+  }
+
+  zc::Maybe<detail::CallArithmeticParts> match(const type::SemanticTypeStore& types) {
+    const auto callerNode = caller.node;
+    const auto bodyNode = callerBody.node;
+    table.add(zc::mv(calleeBody));
+    table.add(zc::mv(callerBody));
+    if (includeCallee) table.add(zc::mv(callee));
+    table.add(zc::mv(caller));
+    table.add(zc::mv(call));
+    table.add(zc::mv(calleeValue));
+    table.add(zc::mv(calleeReturn));
+    table.add(zc::mv(constant));
+    table.add(zc::mv(left));
+    table.add(zc::mv(binary));
+    table.add(zc::mv(callLocal));
+    if (hasConstant) table.add(zc::mv(constantLocal));
+    table.add(zc::mv(resultLocal));
+    table.add(zc::mv(returned));
+    table.add(zc::mv(callerReturn));
+    return detail::matchCallThenLocalArithmetic(table, types,
+                                                ZC_REQUIRE_NONNULL(table.functions(callerNode)),
+                                                ZC_REQUIRE_NONNULL(table.blocks(bodyNode)));
+  }
+
+  detail::HirNodeTable table;
+  bool hasConstant;
+  bool includeCallee = true;
+  HirBlockStatement calleeBody;
+  HirBlockStatement callerBody;
+  HirFunctionDeclaration callee;
+  HirFunctionDeclaration caller;
+  HirDirectCallExpression call;
+  HirScalarLiteralExpression calleeValue;
+  HirReturnStatement calleeReturn;
+  HirScalarLiteralExpression constant;
+  HirLocalReferenceExpression left;
+  HirPrimitiveBinaryExpression binary;
+  HirLocalBinding callLocal;
+  HirLocalBinding constantLocal;
+  HirLocalBinding resultLocal;
+  HirLocalReferenceExpression returned;
+  HirReturnStatement callerReturn;
+};
+
+ZC_TEST("HIR call arithmetic admits both binding forms and all fixed-width integer carriers") {
+  CallArithmeticTypes types;
+  const PrimitiveKind integerKinds[] = {
+      PrimitiveKind::I8, PrimitiveKind::I16, PrimitiveKind::I32, PrimitiveKind::I64,
+      PrimitiveKind::U8, PrimitiveKind::U16, PrimitiveKind::U32, PrimitiveKind::U64,
+  };
+  for (const auto kind : integerKinds) {
+    const auto type = types.primitive(kind);
+    const bool bindingForms[] = {false, true};
+    for (const bool withConstant : bindingForms) {
+      CallArithmeticCandidate candidate(types, type, withConstant);
+      auto result = candidate.match(types.store);
+      const auto& parts = ZC_REQUIRE_NONNULL(result);
+      ZC_EXPECT(parts.operation == PrimitiveOperation::Add);
+      ZC_EXPECT(parts.call.callee == types.definitions[0]);
+      ZC_EXPECT(parts.callLocal.initializer == parts.call.node);
+      ZC_EXPECT(parts.resultLocal.initializer == parts.binary.node);
+      ZC_EXPECT(parts.callLocal.type == type);
+      ZC_EXPECT(parts.resultLocal.type == type);
+      ZC_EXPECT(parts.resultLocal.local.ordinal() == (withConstant ? 3u : 2u));
+      ZC_EXPECT(parts.returnStatement.resultType == type);
+      ZC_EXPECT((parts.constantLocal != zc::none) == withConstant);
+      ZC_EXPECT((parts.constant != zc::none) == withConstant);
+      if (withConstant) {
+        ZC_EXPECT(ZC_REQUIRE_NONNULL(parts.constantLocal).initializer ==
+                  ZC_REQUIRE_NONNULL(parts.constant).node);
+        const auto& integer =
+            ZC_REQUIRE_NONNULL(ZC_REQUIRE_NONNULL(parts.constant).value.integerValue());
+        ZC_REQUIRE(integer.magnitude.size() == 1);
+        ZC_EXPECT(integer.magnitude[0] == 2);
+      }
+    }
+  }
+}
+
+ZC_TEST("HIR call arithmetic rejects unsupported carriers, operations, and local operands") {
+  CallArithmeticTypes types;
+  const auto i32 = types.primitive(PrimitiveKind::I32);
+  zc::Vector<identity::SemanticTypeId> tupleElements;
+  tupleElements.add(i32);
+  tupleElements.add(i32);
+  const identity::SemanticTypeId unsupported[] = {
+      types.primitive(PrimitiveKind::Isize),
+      types.primitive(PrimitiveKind::Usize),
+      types.primitive(PrimitiveKind::F32),
+      types.intern(type::semantic::TypeData(type::semantic::TupleTypeData{zc::mv(tupleElements)})),
+      {},
+  };
+  for (const auto type : unsupported) {
+    CallArithmeticCandidate candidate(types, type);
+    ZC_EXPECT(candidate.match(types.store) == zc::none);
+  }
+  const auto rejects = [&](zc::StringPtr reason, auto mutation, bool withConstant = true) {
+    CallArithmeticCandidate candidate(types, i32, withConstant);
+    mutation(candidate);
+    ZC_EXPECT(candidate.match(types.store) == zc::none, reason);
+  };
+  rejects("power", [](auto& candidate) { candidate.binary.operation = PrimitiveOperation::Pow; });
+  rejects("comparison",
+          [](auto& candidate) { candidate.binary.operation = PrimitiveOperation::Eq; });
+  rejects("operand has a different type",
+          [&](auto& candidate) { candidate.left.type = types.primitive(PrimitiveKind::I64); });
+  rejects("nested arithmetic",
+          [](auto& candidate) { candidate.binary.right = candidate.binary.node; });
+  rejects(
+      "constant has a different integer type",
+      [&](auto& candidate) { candidate.constant.type = types.primitive(PrimitiveKind::I64); },
+      false);
+  rejects("literal is a place",
+          [](auto& candidate) { candidate.constant.category = HirValueCategory::Place; });
+  rejects("operand names the result being initialized",
+          [](auto& candidate) { candidate.left.local = candidate.resultLocal.local; });
+  rejects(
+      "operand names the result in the two-binding form",
+      [](auto& candidate) { candidate.left.local = candidate.resultLocal.local; }, false);
+  rejects("operand local is unallocated", [](auto& candidate) { candidate.left.local = {}; });
+  rejects("reference is a value",
+          [](auto& candidate) { candidate.left.category = HirValueCategory::Value; });
+}
+
+ZC_TEST("HIR call arithmetic rejects malformed caller records") {
+  CallArithmeticTypes types;
+  const auto i32 = types.primitive(PrimitiveKind::I32);
+  const auto i64 = types.primitive(PrimitiveKind::I64);
+  const auto rejects = [&](zc::StringPtr reason, auto mutation, bool withConstant = true) {
+    CallArithmeticCandidate candidate(types, i32, withConstant);
+    mutation(candidate);
+    ZC_EXPECT(candidate.match(types.store) == zc::none, reason);
+  };
+  rejects("caller is a method", [&](auto& c) { c.caller.receiver = arithmeticParameter(i32); });
+  rejects("caller has a parameter",
+          [&](auto& c) { c.caller.parameters.add(arithmeticParameter(i32)); });
+  rejects("caller has an unsafe result", [](auto& c) { c.caller.unsafeBlock = c.binary.node; });
+  rejects("caller has an unsafe write", [](auto& c) { c.caller.writeUnsafeBlock = c.binary.node; });
+  rejects("caller has no statements", [](auto& c) { c.callerBody.statements.clear(); });
+  rejects("call statement is not a binding",
+          [](auto& c) { c.callerBody.statements[0] = c.call.node; });
+  rejects("constant statement is not a binding",
+          [](auto& c) { c.callerBody.statements[1] = c.constant.node; });
+  rejects("result statement is not a binding",
+          [](auto& c) { c.callerBody.statements[2] = c.binary.node; });
+  rejects("final statement is not a return",
+          [](auto& c) { c.callerBody.statements[3] = c.resultLocal.node; });
+  rejects("call ordinal", [](auto& c) { c.callLocal.local = arithmeticLocal(2); });
+  rejects("constant ordinal", [](auto& c) { c.constantLocal.local = arithmeticLocal(1); });
+  rejects("three-binding result ordinal",
+          [](auto& c) { c.resultLocal.local = arithmeticLocal(4); });
+  rejects(
+      "two-binding result ordinal", [](auto& c) { c.resultLocal.local = arithmeticLocal(3); },
+      false);
+  rejects("call is uninitialized", [](auto& c) { c.callLocal.initializer = zc::none; });
+  rejects("constant is uninitialized", [](auto& c) { c.constantLocal.initializer = zc::none; });
+  rejects("result is uninitialized", [](auto& c) { c.resultLocal.initializer = zc::none; });
+  rejects("call binding has an erasure",
+          [&](auto& c) { c.callLocal.erasure = HirErasureRecord{i32, i64, {}, {}}; });
+  rejects("constant binding has an erasure",
+          [&](auto& c) { c.constantLocal.erasure = HirErasureRecord{i32, i64, {}, {}}; });
+  rejects("result binding has an erasure",
+          [&](auto& c) { c.resultLocal.erasure = HirErasureRecord{i32, i64, {}, {}}; });
+  rejects("call initializer is a literal",
+          [](auto& c) { c.callLocal.initializer = c.constant.node; });
+  rejects("constant initializer is a reference",
+          [](auto& c) { c.constantLocal.initializer = c.left.node; });
+  rejects("result initializer is a literal",
+          [](auto& c) { c.resultLocal.initializer = c.constant.node; });
+  rejects("return value is a literal", [](auto& c) { c.callerReturn.value = c.constant.node; });
+  rejects("return references a different local",
+          [](auto& c) { c.returned.local = c.callLocal.local; });
+  rejects("return reference is a value",
+          [](auto& c) { c.returned.category = HirValueCategory::Value; });
+  rejects("call has one argument", [&](auto& c) {
+    c.call.arguments.add(HirDirectCallArgument{i32, arithmeticLiteral(1), zc::none, zc::none,
+                                               zc::none, zc::none, callArithmeticSpan});
+  });
+  rejects("call result disagrees with its binding", [&](auto& c) { c.call.resultType = i64; });
+  rejects("binary result disagrees with its binding", [&](auto& c) { c.binary.type = i64; });
+  rejects("binary operand type disagrees with its binding",
+          [&](auto& c) { c.binary.operandType = i64; });
+  rejects("binary result is a place", [](auto& c) { c.binary.category = HirValueCategory::Place; });
+  rejects("return reference type disagrees with its binding",
+          [&](auto& c) { c.returned.type = i64; });
+  rejects("call and result bindings disagree", [&](auto& c) {
+    c.call.resultType = i64;
+    c.callLocal.type = i64;
+  });
+  rejects("caller result disagrees with its binding", [&](auto& c) { c.caller.resultType = i64; });
+  rejects("constant type disagrees with call binding", [&](auto& c) {
+    c.constant.type = i64;
+    c.constantLocal.type = i64;
+  });
+}
+
+ZC_TEST("HIR call arithmetic requires a parameter-free constant-return callee in the same pair") {
+  CallArithmeticTypes types;
+  const auto i32 = types.primitive(PrimitiveKind::I32);
+  const auto i64 = types.primitive(PrimitiveKind::I64);
+  const auto rejects = [&](zc::StringPtr reason, auto mutation) {
+    CallArithmeticCandidate candidate(types, i32);
+    mutation(candidate);
+    ZC_EXPECT(candidate.match(types.store) == zc::none, reason);
+  };
+  rejects("only the caller is in the module", [](auto& c) { c.includeCallee = false; });
+  rejects("module contains three functions", [&](auto& c) {
+    c.table.add(
+        arithmeticFunction(c.table.allocateNode(), types.definitions[2], i32, c.calleeBody.node));
+  });
+  rejects("module has two records for the caller",
+          [](auto& c) { c.callee.definition = c.caller.definition; });
+  rejects("call names an absent definition",
+          [&](auto& c) { c.call.callee = types.definitions[2]; });
+  rejects("callee is a method", [&](auto& c) { c.callee.receiver = arithmeticParameter(i32); });
+  rejects("callee has a parameter",
+          [&](auto& c) { c.callee.parameters.add(arithmeticParameter(i32)); });
+  rejects("callee has an unsafe result",
+          [](auto& c) { c.callee.unsafeBlock = c.calleeValue.node; });
+  rejects("callee has an unsafe write",
+          [](auto& c) { c.callee.writeUnsafeBlock = c.calleeValue.node; });
+  rejects("callee has a different result type", [&](auto& c) { c.callee.resultType = i64; });
+  rejects("callee lacks a block", [](auto& c) { c.callee.body = c.calleeValue.node; });
+  rejects("callee has more than one statement",
+          [](auto& c) { c.calleeBody.statements.add(c.callLocal.node); });
+  rejects("callee's statement is not a return",
+          [](auto& c) { c.calleeBody.statements[0] = c.callLocal.node; });
+  rejects("callee return type does not match its signature",
+          [&](auto& c) { c.calleeReturn.resultType = i64; });
+  rejects("callee returns a reference", [](auto& c) { c.calleeReturn.value = c.left.node; });
+  rejects("callee returns a literal of a different type",
+          [&](auto& c) { c.calleeValue.type = i64; });
+  rejects("callee returns a literal marked as a place",
+          [](auto& c) { c.calleeValue.category = HirValueCategory::Place; });
+}
+
+ZC_TEST("HIR call arithmetic preserves the caller and callee identities through lowering") {
+  HirPipelineFixture fixture(
+      "fn callee() -> i32 { return 40; }\n"
+      "fn entry() -> i32 { let x = callee(); let y: i32 = x + 2; return y; }\n"_zc);
+  const auto& module = fixture.hirModule();
+  const auto& session = fixture.compilerSession();
+  ZC_REQUIRE(module.functions().size() == 2);
+  ZC_REQUIRE(module.calls().size() == 1);
+  const auto& call = module.calls()[0];
+  for (const auto& function : module.functions()) {
+    const auto& block = ZC_REQUIRE_NONNULL(module.blocks(function.body));
+    const auto match = detail::matchCallThenLocalArithmetic(
+        module, ZC_REQUIRE_NONNULL(session.getSemanticTypeStore()), function, block);
+    if (function.definition == call.callee) {
+      ZC_EXPECT(match == zc::none);
+    } else {
+      const auto& parts = ZC_REQUIRE_NONNULL(match);
+      ZC_EXPECT(parts.call.node == call.node);
+      ZC_EXPECT(parts.constant == zc::none);
+      ZC_EXPECT(parts.operation == PrimitiveOperation::Add);
+      ZC_EXPECT(parts.returnStatement.resultType == function.resultType);
+    }
+  }
+  ZC_REQUIRE(session.getOwnershipCheckedMirModules().size() == 1);
+  const auto& built = session.getOwnershipCheckedMirModules()[0].builtMir();
+  ZC_REQUIRE(built.functions().size() == 2);
+  bool foundCall = false;
+  for (const auto& function : built.functions()) {
+    for (const auto& block : function.blocks) {
+      if (block.terminator.kind() != mir::MirTerminatorKind::Call) continue;
+      ZC_EXPECT(!foundCall);
+      ZC_EXPECT(block.terminator.callValue().callee.isSourceFor(call.callee));
+      foundCall = true;
+    }
+  }
+  ZC_EXPECT(foundCall);
+}
 
 ZC_TEST("HIR collects local increments, compound assignments, and nested write operands") {
   HirPipelineFixture fixture(

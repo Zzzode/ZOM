@@ -85,11 +85,15 @@ IrIncidentProducer producer(const IrFailureFact& failure) noexcept {
 
 basic::CompilerIncidentDescriptor IrDiagnosticProjector::project(
     const IrFailureFact& failure) noexcept {
+  return project(failure.phase(), failure.kind(), producer(failure));
+}
+
+basic::CompilerIncidentDescriptor IrDiagnosticProjector::project(
+    IrFailurePhase phase, IrFailureKind kind, IrIncidentProducer producer) noexcept {
   return basic::CompilerIncidentDescriptor(
-      domain(failure.phase()),
-      basic::CompilerIncidentPhaseKey(static_cast<uint32_t>(failure.phase())),
-      basic::CompilerIncidentKindKey(kindTag(failure.kind())),
-      basic::CompilerIncidentProducerKey(static_cast<uint32_t>(producer(failure))), 1);
+      domain(phase), basic::CompilerIncidentPhaseKey(static_cast<uint32_t>(phase)),
+      basic::CompilerIncidentKindKey(kindTag(kind)),
+      basic::CompilerIncidentProducerKey(static_cast<uint32_t>(producer)), 1);
 }
 
 zc::Maybe<basic::BoundedIncidentSet> IrDiagnosticProjector::projectAll(
@@ -122,6 +126,11 @@ basic::CompilerIncidentDescriptor IrDiagnosticProjector::project(
       basic::CompilerIncidentKindKey(static_cast<uint32_t>(kind)),
       basic::CompilerIncidentProducerKey(static_cast<uint32_t>(IrIncidentProducer::PhaseBoundary)),
       1);
+}
+
+basic::CompilerIncidentDescriptor IrDiagnosticProjector::projectLirVerificationFailure() noexcept {
+  return project(IrFailurePhase::LirVerification, IrFailureKind::InvalidFact,
+                 IrIncidentProducer::PhaseBoundary);
 }
 
 }  // namespace zomlang::compiler::ir

@@ -319,7 +319,9 @@ ir::IrOperationResult<facts::VerifiedOwnershipInputs> verifyOwnershipInputs(
 
 ir::IrOperationResult<CheckedMir> buildCheckedMir(
     const DropElaborationFixture& fixture,
-    const interface::borrow_evidence::BorrowEvidenceRepositoryCapability& capability) {
+    const interface::borrow_evidence::BorrowEvidenceRepositoryCapability& capability,
+    zc::Maybe<const interface::borrow_evidence::BorrowEvidenceRepositoryCapability&>
+        finalizationCapability = zc::none) {
   auto overlayInput = fixture.overlayInput();
   const mir::BuiltMirInput mirInput{overlayInput.hir, overlayInput.body, {}};
   auto mirCandidate = mir::BuiltMirBuilder::build(mirInput);
@@ -340,6 +342,10 @@ ir::IrOperationResult<CheckedMir> buildCheckedMir(
   auto inputs = verifyOwnershipInputs(rebuiltInput, overlay, capability);
   ZC_REQUIRE(inputs.isVerified());
 
+  ZC_IF_SOME(finalizerRepository, finalizationCapability) {
+    return Finalizer::finalizeOwnership(zc::mv(builtMir), zc::mv(overlay),
+                                        zc::mv(inputs).takeVerified(), finalizerRepository);
+  }
   return Finalizer::finalizeOwnership(zc::mv(builtMir), zc::mv(overlay),
                                       zc::mv(inputs).takeVerified(), capability);
 }
@@ -433,6 +439,55 @@ ZC_TEST("Drop elaborator rejects a foreign lease") {
                 ir::IrFailureKind::InputRevisionMismatch);
     }
   }
+}
+
+ZC_TEST("Ownership finalizer rejects a foreign repository even for identical source") {
+  constexpr auto source = "fn entry() -> i32 { return 0; }"_zc;
+  DropElaborationFixture local(source);
+  DropElaborationFixture foreign(source);
+  auto repository = local.compilerSession().getBorrowEvidenceRepository();
+  auto foreignRepository = foreign.compilerSession().getBorrowEvidenceRepository();
+  auto capability = ZC_REQUIRE_NONNULL(repository).capability();
+  auto foreignCapability = ZC_REQUIRE_NONNULL(foreignRepository).capability();
+  const auto& original = local.builtMir();
+  auto accepted = buildCheckedMir(local, capability);
+  ZC_REQUIRE(accepted.isVerified());
+  const auto& checked = accepted.verifiedValue();
+  ZC_EXPECT(checked.semanticContext() == original.semanticContext());
+  ZC_EXPECT(checked.contextFingerprint().digest() == original.contextFingerprint().digest());
+  ZC_EXPECT(checked.module() == original.module());
+  ZC_EXPECT(checked.builtRevision().digest() == original.revision().digest());
+  ZC_EXPECT(checked.borrowEvidenceRevision().digest() ==
+            original.borrowEvidenceRevision().digest());
+  ZC_EXPECT(checked.eventOverlay().revision() == checked.facts().overlayRevision());
+
+  auto rejected = buildCheckedMir(local, capability, foreignCapability);
+  ZC_REQUIRE(rejected.isIrInvariantRejected());
+  const auto failures = rejected.invariantFailures().facts();
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].kind() == ir::IrFailureKind::InputRevisionMismatch);
+  ZC_EXPECT(failures[0].phase() == ir::IrFailurePhase::ProofValidation);
+  auto owner = failures[0].owner().definitionId();
+  ZC_REQUIRE(original.functions().size() == 1);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(owner) == original.functions()[0].owner);
+}
+
+ZC_TEST("Ownership finalizer rejects a foreign repository on empty MIR") {
+  DropElaborationFixture local("struct Cell { value: i32, }"_zc);
+  DropElaborationFixture foreign("fn entry() -> i32 { return 0; }"_zc);
+  auto repository = local.compilerSession().getBorrowEvidenceRepository();
+  auto foreignRepository = foreign.compilerSession().getBorrowEvidenceRepository();
+  auto capability = ZC_REQUIRE_NONNULL(repository).capability();
+  auto foreignCapability = ZC_REQUIRE_NONNULL(foreignRepository).capability();
+  ZC_REQUIRE(local.builtMir().functions().size() == 0);
+
+  auto rejected = buildCheckedMir(local, capability, foreignCapability);
+  ZC_REQUIRE(rejected.isIdentityInvariantRejected());
+  const auto failures = rejected.identityFailures().facts();
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].kind() == identity::IdentityInvariantKind::InvalidHandle);
+  ZC_EXPECT(failures[0].phase() == identity::IdentityAllocationPhase::Definition);
+  ZC_EXPECT(failures[0].apiSite() == identity::IdentityApiSite::HandleLookup);
 }
 
 ZC_TEST("Coroutine elaborator publishes a wrapper with the discharge inventory") {

@@ -16,7 +16,7 @@
 
 #include "compiler/basic/incident/compiler-incident.h"
 #include "compiler/lir/verify/lir-verifier.h"
-#include "zc/core/one-of.h"
+#include "zc/core/common.h"
 
 namespace zomlang::compiler::lir {
 
@@ -29,12 +29,10 @@ struct RejectedLirVerification final {
 /// \brief Maps a structural-verifier finding to the internal compiler-incident
 /// rail.
 ///
-/// Structural verification is a compiler self-consistency check, not a source
-/// diagnostic: a finding means lowering produced an LIR module that breaks the
-/// structural invariants. The fact is admitted at
-/// `IrFailurePhase::LirVerification` under session ownership (the pre-
-/// monomorphization module has no InstanceId), kind `InvalidFact`. Returns none
-/// only if the fact cannot be admitted or projected.
+/// Structural findings are compiler self-consistency failures. Each finding
+/// contributes one occurrence of `IrFailureKind::InvalidFact` at the
+/// `IrFailurePhase::LirVerification` phase boundary. The incident carries the
+/// phase, kind, and producer used for aggregation.
 zc::Maybe<RejectedLirVerification> projectLirVerificationIncident(
     const LirVerificationFinding& finding) noexcept;
 

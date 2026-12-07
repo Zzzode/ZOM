@@ -15,7 +15,9 @@
 #include "compiler/driver/session/compiler-session.h"
 
 #include "compiler/basic/compiler-opts.h"
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/binder/diagnostics/module-graph-diagnostic-projector.h"
+#include "compiler/diagnostics/incident/diagnostic-incident-projector.h"
 #include "compiler/identity/encode-statistics.h"
 #include "compiler/package/manifest-parser.h"
 #include "compiler/package/source-record.h"
@@ -286,6 +288,240 @@ size_t diagnosticSize(CompilerSession& session) {
 }
 
 }  // namespace
+
+namespace {
+
+using diagnostics::DiagnosticIncidentKind;
+using diagnostics::DiagnosticIncidentPhase;
+using diagnostics::DiagnosticIncidentProducer;
+
+void expectDiagnosticIncident(const CompilerSession& session, DiagnosticIncidentPhase phase,
+                              DiagnosticIncidentKind kind, DiagnosticIncidentProducer producer,
+                              uint64_t count = 1) {
+  const auto expected = diagnostics::DiagnosticIncidentProjector::project(phase, kind, producer);
+  for (const auto& incident : session.getIncidents().descriptors()) {
+    if (incident == expected.repeated(count)) return;
+  }
+  ZC_FAIL_EXPECT("expected diagnostic incident");
+}
+
+package::PackageDiagnosticDocument retainedManifest() {
+  const auto source = "a\xFFz"_zc.asBytes();
+  zc::Vector<identity::CanonicalPathSegment> segments;
+  segments.add(sessionScalar<identity::CanonicalPathSegment>("Zom.toml"_zc));
+  auto key = package::InputDocumentKey::from(
+      package::InputDocumentKind::Manifest,
+      package::DiagnosticDocumentPath::workspace(
+          identity::CanonicalWorkspaceRelativePath::from(0, zc::mv(segments))),
+      ZC_REQUIRE_NONNULL(identity::sha256(source)));
+  return ZC_REQUIRE_NONNULL(
+      package::PackageDiagnosticDocument::from(zc::mv(ZC_REQUIRE_NONNULL(key)), source));
+}
+
+package::PackageDiagnosticProjectionResult manifestProjection(
+    const package::PackageDiagnosticDocument& document, package::ManifestIssue issue,
+    uint64_t start = 1, uint64_t end = 2) {
+  auto span = package::ManifestSpan::from(document.key().clone(),
+                                          document.sourceView().originalSize(), start, end);
+  auto provenance = package::DiagnosticProvenance::from(
+      package::DiagnosticAnchor::manifest(zc::mv(ZC_REQUIRE_NONNULL(span))), {});
+  auto failure = package::ManifestFailure::invalid(zc::mv(ZC_REQUIRE_NONNULL(provenance)), issue);
+  return package::projectManifestFailure(zc::arrayPtr(&document, 1), failure);
+}
+
+}  // namespace
+
+ZC_TEST("CompilerSessionTest.RetainsPackageAuthorityAndRemapsEscapedPresentation") {
+  auto session = RetainedPackageSession();
+  const auto document = retainedManifest();
+  const auto documents = zc::arrayPtr(&document, 1);
+  ZC_REQUIRE(session->addPackageDiagnostics(
+      manifestProjection(document, package::ManifestIssue::InvalidUtf8), documents));
+  ZC_REQUIRE(session->addPackageDiagnostics(
+      manifestProjection(document, package::ManifestIssue::InvalidPath, 2, 3), documents));
+  ZC_EXPECT(session->hasDiagnosticErrors());
+  const auto& published = finalizedDiagnostics(*session);
+  ZC_EXPECT(session->hasDiagnosticErrors());
+  const auto facts = published.authoritative().diagnostics();
+  ZC_REQUIRE(facts.size() == 2);
+  auto otherSession = RetainedPackageSession();
+  for (const auto& fact : facts) {
+    ZC_EXPECT(fact.code() == diagnostics::DiagID::PackageManifestInvalid);
+    ZC_REQUIRE(fact.arguments().size() == 1);
+    const auto argument = fact.arguments()[0].asPtr();
+    const auto expected = argument == "invalid-utf8"
+                              ? diagnostics::DiagnosticSourceRange{1, 5, true}
+                              : diagnostics::DiagnosticSourceRange{5, 6, true};
+    ZC_EXPECT(argument == "invalid-utf8" || argument == "invalid-path");
+    ZC_REQUIRE(fact.related().size() == 1);
+    const auto& highlight = fact.related()[0];
+    ZC_EXPECT(highlight.role == diagnostics::DiagnosticSecondaryRole::Highlight);
+    const auto presented = session->resolve(highlight.location);
+    const auto& location = ZC_REQUIRE_NONNULL(presented);
+    ZC_EXPECT(location.displayName == document.displayName());
+    ZC_EXPECT(location.source == "a\\xFFz"_zc.asBytes());
+    ZC_EXPECT(location.range == expected);
+    ZC_EXPECT(otherSession->resolve(highlight.location) == zc::none);
+  }
+
+  ZC_EXPECT(!session->addPackageDiagnostics(
+      manifestProjection(document, package::ManifestIssue::TomlSyntax), documents));
+  expectDiagnosticIncident(*session, DiagnosticIncidentPhase::Publication,
+                           DiagnosticIncidentKind::ProjectionRejected,
+                           DiagnosticIncidentProducer::Package);
+  ZC_EXPECT(finalizedDiagnostics(*session).authoritative().size() == 2);
+}
+
+ZC_TEST("CompilerSessionTest.RejectsMissingOrAmbiguousPackageDocumentAuthorities") {
+  auto session = RetainedPackageSession();
+  const auto document = retainedManifest();
+  using package::ManifestIssue;
+  using package::PackageDiagnosticFactProjection;
+  ZC_EXPECT(!session->addPackageDiagnostics(
+      package::PackageDiagnosticProjectionFailure::InvalidFact, {}));
+  expectDiagnosticIncident(*session, DiagnosticIncidentPhase::Projection,
+                           DiagnosticIncidentKind::ProjectionRejected,
+                           DiagnosticIncidentProducer::Package);
+  ZC_EXPECT(!session->addPackageDiagnostics(
+      manifestProjection(document, ManifestIssue::InvalidUtf8), {}));
+  expectDiagnosticIncident(*session, DiagnosticIncidentPhase::Projection,
+                           DiagnosticIncidentKind::MissingAuthority,
+                           DiagnosticIncidentProducer::Package);
+  const package::PackageDiagnosticDocument duplicates[] = {document.clone(), document.clone()};
+  ZC_EXPECT(!session->addPackageDiagnostics(
+      manifestProjection(document, ManifestIssue::InvalidUtf8), zc::arrayPtr(duplicates)));
+  auto projection = manifestProjection(document, ManifestIssue::InvalidUtf8);
+  ZC_REQUIRE(projection.is<PackageDiagnosticFactProjection>());
+  auto& authorities = projection.get<PackageDiagnosticFactProjection>().documents;
+  ZC_REQUIRE(authorities.size() == 1);
+  ++authorities[0].byteLength;
+  ZC_EXPECT(!session->addPackageDiagnostics(zc::mv(projection), zc::arrayPtr(&document, 1)));
+  expectDiagnosticIncident(*session, DiagnosticIncidentPhase::Projection,
+                           DiagnosticIncidentKind::InvalidProvenance,
+                           DiagnosticIncidentProducer::Package, 2);
+
+  ZC_EXPECT(!session->hasDiagnosticErrors());
+  ZC_REQUIRE(session->addPackageDiagnostics(
+      manifestProjection(document, ManifestIssue::InvalidUtf8), zc::arrayPtr(&document, 1)));
+  ZC_EXPECT(finalizedDiagnostics(*session).authoritative().size() == 1);
+}
+
+ZC_TEST("CompilerSessionTest.DoesNotPublishAnIncompletePackageDiagnosticBatch") {
+  auto session = packageSession("let value = 0;\n"_zc);
+  const auto document = retainedManifest();
+  const auto documents = zc::arrayPtr(&document, 1);
+  auto projected = manifestProjection(document, package::ManifestIssue::InvalidUtf8);
+  ZC_REQUIRE(projected.is<package::PackageDiagnosticFactProjection>());
+  projected.get<package::PackageDiagnosticFactProjection>().provenance.clear();
+  ZC_EXPECT(!session->addPackageDiagnostics(zc::mv(projected), documents));
+  ZC_EXPECT(!session->addPackageDiagnostics(
+      manifestProjection(document, package::ManifestIssue::InvalidUtf8), documents));
+  expectDiagnosticIncident(*session, DiagnosticIncidentPhase::Collection,
+                           DiagnosticIncidentKind::InvalidProvenance,
+                           DiagnosticIncidentProducer::Package, 2);
+  ZC_EXPECT(!session->parseSources());
+  ZC_EXPECT(!session->hasVerifiedParsedSyntax());
+  ZC_EXPECT(!session->finalizeDiagnostics());
+  ZC_EXPECT(!session->finalizeDiagnostics());
+  ZC_EXPECT(session->getDiagnostics() == zc::none);
+  expectDiagnosticIncident(*session, DiagnosticIncidentPhase::Collection,
+                           DiagnosticIncidentKind::InvalidProvenance,
+                           DiagnosticIncidentProducer::Driver);
+}
+
+ZC_TEST("CompilerSessionTest.RejectsPublicationAfterSealingTheDiagnosticBatch") {
+  auto bindSession = packageSession("missing_value;\n"_zc);
+  ZC_REQUIRE(bindSession->parseSources());
+  ZC_REQUIRE(bindSession->finalizeDiagnostics());
+  ZC_EXPECT(!bindSession->bindSources());
+  expectDiagnosticIncident(*bindSession, DiagnosticIncidentPhase::Publication,
+                           DiagnosticIncidentKind::ProjectionRejected,
+                           DiagnosticIncidentProducer::Binder);
+  ZC_EXPECT(finalizedDiagnostics(*bindSession).authoritative().size() == 0);
+}
+
+ZC_TEST("CompilerSessionTest.RequiresPackageStateBeforeInstallingCoreSources") {
+  auto session = RetainedPackageSession();
+  ZC_EXPECT(!session->installCoreSources(core_library_test::coreSourceInputs()));
+  const auto incidents = session->getIncidents().descriptors();
+  ZC_REQUIRE(incidents.size() == 1);
+  ZC_EXPECT(incidents[0] == core::CoreDiagnosticProjector::project(
+                                core::CoreSessionInvariantKind::InvalidInstallationState));
+  ZC_EXPECT(!session->hasDiagnosticErrors());
+  ZC_EXPECT(session->getOwnershipEventOverlayInput(identity::ModuleId{}) == zc::none);
+}
+
+ZC_TEST("CompilerSessionTest.OverlayLookupRequiresMatchingRetainedModuleLineage") {
+  auto session = packageSession("fn entry() -> i32 { return 7; }\n"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_REQUIRE(session->checkSources());
+  const auto checked = session->getOwnershipCheckedMirModules();
+  ZC_REQUIRE(checked.size() == 1);
+  const auto requested = session->getOwnershipEventOverlayInput(checked[0].module());
+  const auto& overlay = ZC_REQUIRE_NONNULL(requested);
+  ZC_EXPECT(&overlay.built == &checked[0].builtMir());
+  ZC_EXPECT(&overlay.hir == &session->getVerifiedHirModules()[0]);
+  ZC_EXPECT(overlay.hir.module() == checked[0].module());
+  ZC_EXPECT(session->getOwnershipEventOverlayInput(identity::ModuleId{}) == zc::none);
+  ZC_EXPECT(session->getIrIdentityInvariantFailures().size() == 0);
+  ZC_EXPECT(session->getIrCapabilityFailureGroups().size() == 0);
+}
+
+ZC_TEST("CompilerSessionTest.RejectsUnsupportedScopeCleanupAtTheScope") {
+  constexpr auto prefix =
+      "struct Cell { value: i64, }\n"
+      "fn entry() -> i64 {\n "_zc;
+  constexpr auto scope = "scope { let val = Cell { value: 1 }; }"_zc;
+  const auto program = zc::str(prefix, scope, ";\n return 0;\n}\n");
+  auto session = packageSession(program);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  ZC_EXPECT(session->getIncidents().empty());
+  ZC_EXPECT(session->getIrIdentityInvariantFailures().size() == 0);
+  ZC_EXPECT(session->getVerifiedHirModules().size() == 0);
+  ZC_EXPECT(session->getOwnershipCheckedMirModules().size() == 0);
+
+  const auto facts = finalizedDiagnostics(*session).authoritative().diagnostics();
+  ZC_REQUIRE(facts.size() == 1);
+  ZC_EXPECT(facts[0].code() == diagnostics::DiagID::FunctionBodySemanticsUnavailable);
+  ZC_EXPECT(facts[0].primary().range().byteStart == prefix.size());
+  ZC_REQUIRE(facts[0].related().size() == 1);
+  const auto& highlight = facts[0].related()[0];
+  ZC_EXPECT(highlight.role == diagnostics::DiagnosticSecondaryRole::Highlight);
+  const auto& range = highlight.location.range();
+  ZC_EXPECT(range.byteStart == prefix.size());
+  ZC_EXPECT(range.byteEnd == prefix.size() + scope.size());
+  ZC_EXPECT(range.isTokenRange);
+}
+
+ZC_TEST("CompilerSessionTest.MonomorphizationRejectsBooleanArithmeticWithoutPartialPublication") {
+  constexpr auto prefix =
+      "fn add<T>(a: T, b: T) -> T { return a + b; }\n"
+      "fn entry() -> bool { return "_zc;
+  const auto program = zc::str(prefix, "add<bool>(true, false); }\n");
+  auto session = packageSession(program);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  ZC_EXPECT(session->getIncidents().empty());
+  ZC_EXPECT(session->getIrIdentityInvariantFailures().size() == 0);
+  ZC_EXPECT(session->getVerifiedHirModules().size() == 0);
+  ZC_EXPECT(session->getOwnershipCheckedMirModules().size() == 0);
+  ZC_EXPECT(session->getVerifiedExecutableMirModules().size() == 0);
+  ZC_EXPECT(session->getVerifiedMonoInstanceSets().size() == 0);
+
+  const auto facts = finalizedDiagnostics(*session).authoritative().diagnostics();
+  ZC_REQUIRE(facts.size() == 1);
+  const auto& fact = facts[0];
+  ZC_EXPECT(fact.code() == diagnostics::DiagID::FunctionBodySemanticsUnavailable);
+  ZC_EXPECT(fact.primary().range().byteStart == prefix.size());
+  const auto where = session->resolve(fact.primary());
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(where).source == program.asBytes());
+  auto other = RetainedPackageSession();
+  ZC_EXPECT((*other).resolve(fact.primary()) == zc::none);
+}
 
 ZC_TEST("CompilerSessionTest.BasicInitialization") {
   auto langOpts = basic::LangOptions();

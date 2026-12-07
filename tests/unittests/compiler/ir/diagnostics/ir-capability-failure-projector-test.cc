@@ -137,6 +137,23 @@ ZC_TEST("IR capability diagnostic registrations remain user actionable") {
                        "Generic instantiation exceeds the configured compiler limit"_zcc);
 }
 
+ZC_TEST("Source-less IR capability failures have distinct operational tokens") {
+  const struct {
+    IrFailureKind kind;
+    zc::StringPtr token;
+  } cases[] = {
+      {IrFailureKind::UnsupportedTargetCapability, "unsupported-target-capability"_zc},
+      {IrFailureKind::UnsupportedSourceConstruct, "unsupported-source-construct"_zc},
+      {IrFailureKind::UnsupportedExpressionStatement, "unsupported-expression-statement"_zc},
+      {IrFailureKind::OutputCreationFailed, "output-creation-failed"_zc},
+      {IrFailureKind::RecursiveInstantiation, "recursive-instantiation"_zc},
+      {IrFailureKind::InstantiationBudgetExceeded, "instantiation-budget-exceeded"_zc},
+  };
+  for (const auto& item : cases) {
+    ZC_EXPECT(irOperationalFailureDisplay(item.kind) == item.token);
+  }
+}
+
 ZC_TEST("IR capability grouping deduplicates one canonical root") {
   zc::Vector<IrFailureFact> facts;
   facts.add(targetSelectionFact(IrRejectedBranch::CapabilityRejected,
@@ -193,6 +210,12 @@ ZC_TEST("Target selection contract failures project to IR incidents") {
   ZC_EXPECT(descriptor.domain() == basic::CompilerIncidentDomain::Ir);
   ZC_EXPECT(descriptor.phase().tag() == static_cast<uint32_t>(IrFailurePhase::TargetSelection));
   ZC_EXPECT(descriptor.kind().tag() == static_cast<uint32_t>(IrFailureKind::InputRevisionMismatch));
+  const auto mismatchedProjection =
+      IrDiagnosticProjector::project(target::TargetSelectionVerificationIssue::ProjectionMismatch);
+  ZC_EXPECT(mismatchedProjection.domain() == basic::CompilerIncidentDomain::Ir);
+  ZC_EXPECT(mismatchedProjection.phase().tag() ==
+            static_cast<uint32_t>(IrFailurePhase::TargetSelection));
+  ZC_EXPECT(mismatchedProjection.kind().tag() == static_cast<uint32_t>(IrFailureKind::InvalidFact));
 }
 
 ZC_TEST("A rejected link plan materializes its invariant as an incident") {

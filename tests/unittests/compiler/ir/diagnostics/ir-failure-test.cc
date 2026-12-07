@@ -5,6 +5,9 @@
 
 #include "compiler/ir/diagnostics/ir-failure.h"
 
+#include "compiler/identity/source/source-snapshot.h"
+#include "compiler/ir/diagnostics/ir-diagnostic-projector.h"
+#include "tests/unittests/compiler/test-semantic-identities.h"
 #include "zc/ztest/test.h"
 
 namespace zomlang::compiler::ir {
@@ -479,6 +482,93 @@ ZC_TEST("Unified verification failures sort identity facts before IR invariant f
     ZC_EXPECT(values.facts()[0].isIdentity());
     ZC_EXPECT(!values.facts()[1].isIdentity());
   }
+}
+
+ZC_TEST("IR invariants preserve and project their typed diagnostic sites") {
+  const auto definitions = tests::makeTestDefinitionIds(2);
+  class Resolver final : public IrFailureIdentityResolver {
+  public:
+    explicit Resolver(identity::DefId definition) : definition(definition) {}
+    ExpandedIrIdentityResult expand(identity::ModuleId) const override {
+      ZC_FAIL_REQUIRE("definition site requested a module");
+    }
+    ExpandedIrIdentityResult expand(identity::DefId handle) const override {
+      ZC_REQUIRE(handle == definition);
+      auto expanded = ExpandedIrIdentity::from(zc::heapArray("definition0"_zc.asBytes()));
+      return ExpandedIrIdentityValue{zc::mv(ZC_REQUIRE_NONNULL(expanded))};
+    }
+    ExpandedIrIdentityResult expand(InstanceId) const override {
+      ZC_FAIL_REQUIRE("definition site requested an instance");
+    }
+
+  private:
+    identity::DefId definition;
+  } resolver(definitions[0]);
+  auto source = identity::ImmutableSourceSnapshot::from(tests::test_identity_detail::source(),
+                                                        zc::heapArray("let x = 0;"_zc.asBytes()));
+  auto span = ZC_REQUIRE_NONNULL(source).span(4, 5);
+  const auto fallback = IrFailureFallbackContext::from(IrFailurePhase::HirConstruction,
+                                                       IrFailureOwner::definition(definitions[0]));
+  const auto admit = [&](IrFailurePhase phase, IrFailureSite&& site, uint32_t ordinal) {
+    auto descriptor = IrFailureDescriptor::decoded(
+        IrRejectedBranch::IrInvariantRejected, phase, IrFailureKind::MissingRequiredFact,
+        IrFailureOwner::definition(definitions[0]), zc::mv(site), IrFailureDetail::none(),
+        ZC_REQUIRE_NONNULL(span).clone(), zc::Vector<uint32_t>(), ordinal);
+    return IrFailureFactory::admit(zc::mv(descriptor), ZC_REQUIRE_NONNULL(fallback), resolver);
+  };
+
+  auto frontend =
+      admit(IrFailurePhase::HirConstruction,
+            IrFailureSite::frontendHandoff({3, 7, ZC_REQUIRE_NONNULL(span).clone()}), 1);
+  const auto node = ZC_REQUIRE_NONNULL(hir::HirNodeId::fromOrdinal(2));
+  auto hir = admit(IrFailurePhase::HirVerification, IrFailureSite::hir(definitions[0], node), 2);
+  const auto block = ZC_REQUIRE_NONNULL(mir::MirBlockId::fromOrdinal(4));
+  auto mir =
+      admit(IrFailurePhase::BuiltMirVerification, IrFailureSite::mir(definitions[0], block, 3), 3);
+  const auto cloneFact = [](const IrFailureAdmissionResult& result) {
+    ZC_REQUIRE(result.is<AcceptedIrFailureDescriptor>());
+    const auto& fact = result.get<AcceptedIrFailureDescriptor>().fact;
+    auto copy = fact.clone();
+    ZC_EXPECT(copy.canonicalSortKey() == fact.canonicalSortKey());
+    return copy;
+  };
+  auto frontendFact = cloneFact(frontend);
+  auto hirFact = cloneFact(hir);
+  auto mirFact = cloneFact(mir);
+  const auto& checkedNode =
+      ZC_REQUIRE_NONNULL(frontendFact.site()).frontendHandoffValue().checkedNode;
+  ZC_EXPECT(checkedNode.schemaPreorder == 7);
+  ZC_EXPECT(checkedNode.sourceSpan == ZC_REQUIRE_NONNULL(span));
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(hirFact.site()).hirValue().node == node);
+  const auto& mirSite = ZC_REQUIRE_NONNULL(mirFact.site()).mirValue();
+  ZC_EXPECT(mirSite.block == block);
+  ZC_EXPECT(mirSite.statement == 3u);
+
+  zc::Vector<IrFailureFact> facts;
+  facts.add(zc::mv(mirFact));
+  facts.add(zc::mv(hirFact));
+  facts.add(zc::mv(frontendFact));
+  auto sorted = SortedIrInvariantFailureFacts::from(zc::mv(facts));
+  const auto incidents =
+      ZC_REQUIRE_NONNULL(IrDiagnosticProjector::projectAll(ZC_REQUIRE_NONNULL(sorted)));
+  ZC_REQUIRE(incidents.size() == 3);
+  const IrIncidentProducer producers[] = {IrIncidentProducer::FrontendHandoff,
+                                          IrIncidentProducer::Hir, IrIncidentProducer::Mir};
+  for (size_t index = 0; index < incidents.size(); ++index) {
+    const auto& incident = incidents.descriptors()[index];
+    ZC_EXPECT(incident.domain() == basic::CompilerIncidentDomain::Ir);
+    ZC_EXPECT(incident.kind().tag() == static_cast<uint32_t>(IrFailureKind::MissingRequiredFact));
+    ZC_EXPECT(incident.producer().tag() == static_cast<uint32_t>(producers[index]));
+  }
+
+  const auto foreignSite =
+      admit(IrFailurePhase::HirVerification, IrFailureSite::hir(definitions[1], node), 4);
+  ZC_REQUIRE(foreignSite.is<FallbackIrFailureDescriptor>());
+  const auto& fallbackFact = foreignSite.get<FallbackIrFailureDescriptor>().fact;
+  ZC_EXPECT(fallbackFact.kind() == IrFailureKind::InvalidFact);
+  ZC_EXPECT(fallbackFact.site() == zc::none);
+  ZC_EXPECT(fallbackFact.sourceSpan() == zc::none);
+  ZC_EXPECT(fallbackFact.traversalOrdinal() == 4);
 }
 
 ZC_TEST("Feature boundary result is the sole typed source-rejecting extension") {

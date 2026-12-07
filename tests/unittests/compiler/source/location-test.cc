@@ -1,8 +1,8 @@
 #include "compiler/source/location.h"
 
-#include "zc/core/debug.h"
-#include "zc/ztest/test.h"
 #include "compiler/source/manager.h"
+#include "zc/core/io.h"
+#include "zc/ztest/test.h"
 
 namespace zomlang {
 namespace compiler {
@@ -14,13 +14,30 @@ ZC_TEST("SourceLocation InvalidLocation") {
   ZC_EXPECT(loc.getAdvancedLoc(1).isInvalid());
 }
 
-ZC_TEST("SourceLocation ValidLocation") {
-  zomlang::compiler::source::SourceManager sm;
-  zc::String code = zc::str("test");
-  // auto bufferId = sm.addBuffer(zc::str("test.zom"), code);
+ZC_TEST("SourceLocation formats physical coordinates and remembers the last buffer") {
+  SourceManager manager;
+  const auto first = manager.addMemBufferCopy("one\nsecond"_zcb, "first.zom"_zc);
+  const auto second = manager.addMemBufferCopy("third"_zcb, "other.zom"_zc);
+  const auto loc = manager.getLocForOffset(first, 5);
+  const auto next = manager.getLocForOffset(first, 6);
+  const auto other = manager.getLocForBufferStart(second);
+  uint64_t lastBufferId = 0;
 
-  // zomlang::compiler::source::SourceLoc loc = sm.getLocForOffset(bufferId, 0);
-  // ZC_EXPECT(!loc.isInvalid());
+  const auto firstText = zc::str("SourceLoc(first.zom:2:2 @ 0x",
+                                 zc::hex(reinterpret_cast<uintptr_t>(loc.getOpaqueValue())), ")");
+  ZC_EXPECT(loc.toString(manager, lastBufferId) == firstText);
+  ZC_EXPECT(lastBufferId == static_cast<uint64_t>(first));
+  ZC_EXPECT(next.toString(manager, lastBufferId) ==
+            zc::str("SourceLoc(line:2:3 @ 0x",
+                    zc::hex(reinterpret_cast<uintptr_t>(next.getOpaqueValue())), ")"));
+  ZC_EXPECT(other.toString(manager, lastBufferId) ==
+            zc::str("SourceLoc(other.zom:1:1 @ 0x",
+                    zc::hex(reinterpret_cast<uintptr_t>(other.getOpaqueValue())), ")"));
+  ZC_EXPECT(lastBufferId == static_cast<uint64_t>(second));
+
+  zc::VectorOutputStream output;
+  loc.print(output, manager);
+  ZC_EXPECT(output.getArray() == firstText.asBytes());
 }
 
 ZC_TEST("SourceLocation ToStringInvalid") {
@@ -29,37 +46,31 @@ ZC_TEST("SourceLocation ToStringInvalid") {
   uint64_t lastBufferId = 0;
 
   zc::String result = loc.toString(sm, lastBufferId);
-  ZC_EXPECT(result.contains("invalid"));
+  ZC_EXPECT(result == "SourceLoc(invalid)"_zc);
+  ZC_EXPECT(lastBufferId == 0);
 }
 
 ZC_TEST("SourceLocation SourceRangeInvalid") {
-  zomlang::compiler::source::SourceRange range;
+  SourceManager manager;
+  SourceRange range;
   ZC_EXPECT(range.isInvalid());
+  ZC_EXPECT(range.getText(manager) == ""_zc);
 }
 
-ZC_TEST("SourceLocation SourceRangeValid") {
-  zomlang::compiler::source::SourceManager sm;
-  zc::String code = zc::str("test");
-  // auto bufferId = sm.addBuffer(zc::str("test.zom"), code);
-
-  // zomlang::compiler::source::SourceLoc start = sm.getLocForOffset(bufferId, 0);
-  // zomlang::compiler::source::SourceLoc end = sm.getLocForOffset(bufferId, 4);
-  // zomlang::compiler::source::SourceRange range(start, end);
-
-  // ZC_EXPECT(!range.isInvalid());
-}
-
-ZC_TEST("SourceLocation SourceRangeGetText") {
-  zomlang::compiler::source::SourceManager sm;
-  zc::String code = zc::str("hello world");
-  // auto bufferId = sm.addBuffer(zc::str("test.zom"), code);
-
-  // zomlang::compiler::source::SourceLoc start = sm.getLocForOffset(bufferId, 0);
-  // zomlang::compiler::source::SourceLoc end = sm.getLocForOffset(bufferId, 5);
-  // zomlang::compiler::source::SourceRange range(start, end);
-
-  // zc::String text = range.getText(sm);
-  // ZC_EXPECT(text == "hello");
+ZC_TEST("SourceLocation ranges extract precisely the bytes before the end location") {
+  SourceManager manager;
+  const auto id = manager.addMemBufferCopy("hello world"_zcb, "range.zom"_zc);
+  const auto start = manager.getLocForOffset(id, 6);
+  const auto end = manager.getRangeForBuffer(id).getEnd();
+  const SourceRange range(start, end);
+  const CharSourceRange chars = CharSourceRange::getCharRange(start, end);
+  ZC_EXPECT(range.isValid());
+  ZC_EXPECT(range.getLength() == 5);
+  ZC_EXPECT(range.getText(manager) == "world"_zc);
+  ZC_EXPECT(chars.getIsCharRange());
+  ZC_EXPECT(chars.contains(start));
+  ZC_EXPECT(!chars.contains(end));
+  ZC_EXPECT(chars.getText(manager) == "world"_zc);
 }
 
 ZC_TEST("SourceLocation CharSourceRangeInvalid") {

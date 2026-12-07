@@ -14,8 +14,14 @@
 
 #include "compiler/source/manager.h"
 
+#include <unistd.h>
+
+#include <cstdlib>
+
+#include "compiler/basic/string-pool.h"
 #include "compiler/source/location.h"
 #include "zc/core/common.h"
+#include "zc/core/filesystem.h"
 #include "zc/core/string.h"
 #include "zc/ztest/test.h"
 
@@ -64,6 +70,10 @@ ZC_TEST("SourceManager: Buffer Identification") {
   BufferId id2 = manager.addMemBufferCopy("content2"_zcb, "file2.txt");
 
   ZC_EXPECT(id1 != id2);
+  ZC_EXPECT(id1 < id2);
+  ZC_EXPECT(id2 > id1);
+  ZC_EXPECT(id1 <= id1);
+  ZC_EXPECT(id2 >= id2);
   ZC_EXPECT(manager.getIdentifierForBuffer(id1) != manager.getIdentifierForBuffer(id2));
 }
 
@@ -291,6 +301,83 @@ ZC_TEST("SourceManager: Line Column Binary Mapping Handles Boundaries") {
     ZC_EXPECT(lineCol.line == 4);
     ZC_EXPECT(lineCol.column == 1);
   }
+}
+
+ZC_TEST("SourceManager extracts only valid ranges and interns equivalent slices") {
+  basic::StringPool pool;
+  SourceManager manager(pool);
+  const auto first = manager.addMemBufferCopy("abc:def"_zcb, "first.zom"_zc);
+  const auto second = manager.addMemBufferCopy("def"_zcb, "second.zom"_zc);
+  const auto whole = manager.getRangeForBuffer(first);
+  const SourceRange suffix(manager.getLocForOffset(first, 4), whole.getEnd());
+  const SourceRange reversed(suffix.getEnd(), suffix.getStart());
+  const SourceRange empty(whole.getEnd(), whole.getEnd());
+  const auto interned = pool.intern("def"_zc);
+
+  ZC_EXPECT(manager.extractText(suffix, first) == "def"_zcb);
+  ZC_EXPECT(manager.extractText(suffix, zc::none) == "def"_zcb);
+  ZC_EXPECT(manager.extractTextFast(suffix, first) == "def"_zcb);
+  ZC_EXPECT(manager.extractTextAsStringPtr(suffix, first).begin() == interned.begin());
+  ZC_EXPECT(manager.extractTextFastAsStringPtr(suffix, first).begin() == interned.begin());
+  ZC_EXPECT(
+      manager.extractTextFastAsStringPtr(manager.getRangeForBuffer(second).getAsRange(), second)
+          .begin() == interned.begin());
+
+  ZC_EXPECT(manager.extractText(reversed, first).size() == 0);
+  ZC_EXPECT(manager.extractText(reversed, zc::none).size() == 0);
+  ZC_EXPECT(manager.extractTextFast(reversed, first).size() == 0);
+  ZC_EXPECT(manager.extractText(suffix, BufferId(0)).size() == 0);
+  ZC_EXPECT(manager.extractTextFast(suffix, BufferId(0)).size() == 0);
+  ZC_EXPECT(manager.extractText({}, zc::none).size() == 0);
+  ZC_EXPECT(manager.extractTextFast({}, first).size() == 0);
+  ZC_EXPECT(manager.extractTextAsStringPtr(empty) == ""_zc);
+  ZC_EXPECT(manager.extractTextFastAsStringPtr(empty, first) == ""_zc);
+}
+
+ZC_TEST("SourceManager applies virtual file display names and line offsets within their range") {
+  SourceManager manager;
+  const auto id = manager.addMemBufferCopy("before\nmapped\nafter"_zcb, "physical.zom"_zc);
+  const auto mapped = manager.getLocForOffset(id, 7);
+  const auto end = manager.getLocForOffset(id, 13);
+  manager.createVirtualFile(mapped, "generated.zom"_zc, 40, 6);
+
+  const auto invalid = manager.getVirtualFile({});
+  ZC_EXPECT(invalid == zc::none);
+  ZC_EXPECT(manager.findBufferContainingLoc({}) == zc::none);
+  ZC_EXPECT(manager.getDisplayNameForLoc(mapped) == "generated.zom"_zc);
+  ZC_EXPECT(manager.getLineNumber(mapped) == 42);
+  const auto outsideVirtualFile = manager.getVirtualFile(end);
+  ZC_EXPECT(outsideVirtualFile == zc::none);
+  ZC_EXPECT(manager.getDisplayNameForLoc(end) == "physical.zom"_zc);
+  ZC_EXPECT(manager.getLineNumber(end) == 2);
+}
+
+ZC_TEST("SourceManager loads external source bytes and resolves physical coordinates") {
+  auto disk = zc::newDiskFilesystem();
+  char scratch[] = "/tmp/zom-source-manager-XXXXXX";
+  ZC_REQUIRE(mkdtemp(scratch) != nullptr);
+  const auto directoryPath = zc::Path::parse(zc::StringPtr(scratch).slice(1));
+  ZC_DEFER((void)disk->getRoot().tryRemove(directoryPath));
+  auto directory = disk->getRoot().openSubdir(directoryPath, zc::WriteMode::MODIFY);
+  directory->openFile(zc::Path::parse("source.zom"_zc), zc::WriteMode::CREATE)
+      ->writeAll("header\nvalue\n"_zc);
+  const auto path = zc::str(scratch, "/source.zom");
+
+  SourceManager manager;
+  const auto id = manager.getFileSystemSourceBufferID(path, "display.zom"_zc);
+  const auto& buffer = ZC_REQUIRE_NONNULL(id);
+  ZC_EXPECT(manager.getIdentifierForBuffer(buffer) == "display.zom"_zc);
+  ZC_EXPECT(manager.getEntireTextForBuffer(buffer) == "header\nvalue\n"_zcb);
+  ZC_EXPECT(manager.getFileSystemSourceBufferID(zc::str(scratch, "/./source.zom")) == buffer);
+  ZC_EXPECT(manager.getFileSystemSourceBufferID(""_zc) == zc::none);
+
+  const auto location = manager.getLocFromExternalSource(path, 2, 2);
+  ZC_EXPECT(location == manager.getLocForOffset(buffer, 8));
+  ZC_EXPECT(manager.getManagedBufferIds().size() == 1);
+  const auto coordinates = manager.getLineAndColumn(location);
+  ZC_EXPECT(coordinates.line == 2);
+  ZC_EXPECT(coordinates.column == 2);
+  ZC_EXPECT(manager.getLocFromExternalSource(path, 2, 20).isInvalid());
 }
 
 }  // namespace source

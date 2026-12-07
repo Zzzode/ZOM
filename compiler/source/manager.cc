@@ -414,21 +414,21 @@ zc::Maybe<BufferId> SourceManager::getFileSystemSourceBufferID(
   zc::Path nativePath = cwd.evalNative(path);
   ZC_REQUIRE(path.size() > 0);
 
+  auto cacheKey = nativePath.toString();
+  ZC_IF_SOME(bufferId, impl->pathToBufferId.find(cacheKey)) { return bufferId; }
+
   const zc::ReadableDirectory& dir =
       nativePath.startsWith(cwd) ? impl->fs->getCurrent() : impl->fs->getRoot();
   const zc::Path sourcePath = nativePath.startsWith(cwd)
                                   ? nativePath.slice(cwd.size(), nativePath.size()).clone()
                                   : zc::mv(nativePath);
 
-  // Check if the path is already in the cache
-  ZC_IF_SOME(bufferId, impl->pathToBufferId.find(path)) { return bufferId; }
-
   ZC_IF_SOME(file, dir.tryOpenFile(sourcePath)) {
     zc::Array<zc::byte> data = file->readAllBytes();
     const BufferId bufferId = addNewSourceBuffer(zc::mv(data), displayIdentifier.size() == 0
                                                                    ? sourcePath.toString()
                                                                    : zc::str(displayIdentifier));
-    impl->pathToBufferId.insert(sourcePath.toString(), bufferId);
+    impl->pathToBufferId.insert(zc::mv(cacheKey), bufferId);
     return bufferId;
   }
 

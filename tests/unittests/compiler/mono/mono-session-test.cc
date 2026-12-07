@@ -3,9 +3,11 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
+#include "compiler/ir/diagnostics/ir-capability-failure-projector.h"
 #include "compiler/lir/mir-to-lir.h"
 #include "compiler/lir/verify/lir-verifier.h"
 #include "compiler/mir/built-mir.h"
+#include "compiler/mono/instance-set-builder.h"
 #include "tests/unittests/compiler/mir/mir-pipeline-fixture.h"
 #include "zc/ztest/test.h"
 
@@ -223,6 +225,278 @@ ZC_TEST("MonoSession.twoRootsShareOneEmittedInstanceBody") {
   ZC_EXPECT(secondBlocks[0].terminator().kind() == lir::TerminatorKind::Call);
   ZC_EXPECT(firstBlocks[0].terminator().calleeIndex() == 2);
   ZC_EXPECT(secondBlocks[0].terminator().calleeIndex() == 2);
+}
+
+namespace {
+
+checker::checked::CheckedFactsRecordView monoRecords(const driver::CompilerSession& session) {
+  const auto leases = session.getCheckedEvidenceLeases();
+  ZC_REQUIRE(leases.size() == 1);
+  return {ZC_REQUIRE_NONNULL(session.getCheckedFactsRepository()), leases[0]};
+}
+
+void expectBudgetDiagnostic(const diagnostics::SemanticDiagnosticFactBatch& batch, size_t index,
+                            const ir::IrFailureFact& root) {
+  const auto& diagnostic = batch.facts[index];
+  const auto& occurrence = diagnostic.occurrence();
+  const auto& location = ZC_REQUIRE_NONNULL(root.sourceSpan());
+  ZC_EXPECT(diagnostic.code() == diagnostics::DiagID::InstantiationBudgetExceeded);
+  ZC_EXPECT(diagnostic.arguments().size() == 0);
+  ZC_REQUIRE(occurrence.isSemantic());
+  ZC_EXPECT(occurrence.semanticDomain() == diagnostics::SemanticDiagnosticDomain::IrCapability);
+  ZC_EXPECT(occurrence.source() == location.source());
+  ZC_EXPECT(occurrence.semanticOwnerBytes() == root.canonicalSortKey());
+  const auto path = occurrence.semanticEventPath();
+  ZC_REQUIRE(path.size() == 2);
+  ZC_EXPECT(path[0] == static_cast<uint32_t>(ir::IrFailurePhase::Monomorphization));
+  ZC_EXPECT(path[1] == static_cast<uint32_t>(ir::IrFailureKind::InstantiationBudgetExceeded));
+  const auto secondary = diagnostic.secondary();
+  ZC_REQUIRE(secondary.size() == 1);
+  ZC_EXPECT(secondary[0].role() == diagnostics::DiagnosticSecondaryRole::Highlight);
+  ZC_EXPECT(secondary[0].code() == zc::none);
+  const auto expectRange = [&](const diagnostics::DiagnosticProvenanceKey& key) {
+    size_t matches = 0;
+    for (const auto& entry : batch.provenance) {
+      if (entry.key != key) continue;
+      ZC_EXPECT(entry.range.byteStart == location.byteStart());
+      ZC_EXPECT(entry.range.byteEnd == location.byteEnd());
+      ++matches;
+    }
+    ZC_EXPECT(matches == 1);
+  };
+  expectRange(diagnostic.primary());
+  expectRange(secondary[0].provenance());
+}
+
+class PublishedIdentityResolver final : public ir::IrFailureIdentityResolver {
+public:
+  explicit PublishedIdentityResolver(zc::ArrayPtr<const MonoInstance> instances)
+      : instances(instances) {}
+
+  ir::ExpandedIrIdentityResult expand(identity::ModuleId) const override {
+    ZC_FAIL_REQUIRE("instance-owned failure unexpectedly requested a module key");
+  }
+
+  ir::ExpandedIrIdentityResult expand(identity::DefId) const override {
+    ZC_FAIL_REQUIRE("instance-owned failure unexpectedly requested a definition key");
+  }
+
+  ir::ExpandedIrIdentityResult expand(ir::InstanceId identity) const override {
+    for (const auto& instance : instances) {
+      if (instance.identity == identity)
+        return expanded(zc::heapArray(instance.identityFrame.asPtr()));
+    }
+    ZC_FAIL_REQUIRE("expected a published instance identity");
+  }
+
+private:
+  static ir::ExpandedIrIdentityResult expanded(zc::Array<uint8_t>&& bytes) {
+    auto value = ir::ExpandedIrIdentity::from(zc::mv(bytes));
+    return ir::ExpandedIrIdentityValue{zc::mv(ZC_REQUIRE_NONNULL(value))};
+  }
+
+  zc::ArrayPtr<const MonoInstance> instances;
+};
+
+ir::IrFailureFact admitCapability(const PublishedIdentityResolver& identities,
+                                  ir::IrFailureKind kind, ir::InstanceId owner,
+                                  ir::IrFailureDetail&& detail, const identity::SourceSpan& span,
+                                  uint32_t ordinal) {
+  constexpr auto phase = ir::IrFailurePhase::Monomorphization;
+  auto fallback = ir::IrFailureFallbackContext::from(phase, ir::IrFailureOwner::instance(owner));
+  auto descriptor = ir::IrFailureDescriptor::decoded(
+      ir::IrRejectedBranch::CapabilityRejected, phase, kind, ir::IrFailureOwner::instance(owner),
+      zc::none, zc::mv(detail), span.clone(), {}, ordinal);
+  auto result =
+      ir::IrFailureFactory::admit(zc::mv(descriptor), ZC_REQUIRE_NONNULL(fallback), identities);
+  ZC_REQUIRE(result.is<ir::AcceptedIrFailureDescriptor>());
+  return zc::mv(result.get<ir::AcceptedIrFailureDescriptor>().fact);
+}
+
+}  // namespace
+
+ZC_TEST("MonoInstanceSet reports instance and substitution budgets at the demanding call") {
+  mir::MirPipelineFixture fixture(kTwoDistinctInstancesProgram);
+  const auto& session = fixture.sessionRef();
+  const auto checked = session.getOwnershipCheckedMirModules();
+  const auto published = session.getVerifiedMonoInstanceSets();
+  ZC_REQUIRE(checked.size() == 1 && published.size() == 1);
+  const auto expectedInstances = published[0].instances();
+  ZC_REQUIRE(expectedInstances.size() == 2);
+  auto overlay = session.getOwnershipEventOverlayInput(checked[0].module());
+  const auto& body = ZC_REQUIRE_NONNULL(overlay).body;
+  const auto records = monoRecords(session);
+  const auto nodeCount = countFunctionTypeCarriers(expectedInstances[0].body);
+
+  ZC_REQUIRE(countFunctionTypeCarriers(expectedInstances[1].body) == nodeCount);
+  ZC_REQUIRE(nodeCount > 1);
+
+  struct BudgetCase final {
+    uint64_t instances;
+    uint64_t nodes;
+    uint64_t requestedNodes;
+    uint64_t requestedInstances;
+  };
+  const BudgetCase cases[] = {{1, 2 * nodeCount, nodeCount, 2}, {2, nodeCount - 1, nodeCount, 1}};
+  zc::Vector<ir::IrFailureFact> budgetFacts;
+  for (const auto& limit : cases) {
+    const MonomorphizationInput input{checked[0],      body.signatureFacts, records,
+                                      body.identities, body.semanticTypes,  limit.instances,
+                                      limit.nodes};
+    const auto result = MonoInstanceSetBuilder::build(input);
+    ZC_REQUIRE(result.isCapabilityRejected());
+    const auto facts = result.capabilityFailures().facts();
+    ZC_REQUIRE(facts.size() == 1);
+    const auto& failure = facts[0];
+    ZC_EXPECT(failure.phase() == ir::IrFailurePhase::Monomorphization);
+    ZC_EXPECT(failure.kind() == ir::IrFailureKind::InstantiationBudgetExceeded);
+    const auto demanded = ZC_REQUIRE_NONNULL(failure.owner().instanceId());
+    const auto& instance =
+        demanded == expectedInstances[0].identity ? expectedInstances[0] : expectedInstances[1];
+    ZC_EXPECT(demanded == instance.identity);
+    const auto& location = ZC_REQUIRE_NONNULL(failure.sourceSpan());
+    const auto expected = checked[0].builtMir().sourceFiles().expand(instance.callSiteSpan);
+    ZC_EXPECT(location.source() == expected.source());
+    ZC_EXPECT(location.byteStart() == expected.byteStart());
+    ZC_EXPECT(location.byteEnd() == expected.byteEnd());
+    const auto& detail = failure.detail().budgetValue();
+    ZC_EXPECT(detail.root == instance.identity);
+    ZC_REQUIRE(detail.expansionChain.size() == 1);
+    ZC_EXPECT(detail.expansionChain[0] == instance.identity);
+    ZC_EXPECT(detail.requestedInstanceCount == limit.requestedInstances);
+    ZC_EXPECT(detail.requestedSubstitutionNodeCount == limit.requestedNodes);
+    ZC_EXPECT(detail.instanceLimit == limit.instances);
+    ZC_EXPECT(detail.substitutionNodeLimit == limit.nodes);
+    budgetFacts.add(failure.clone());
+    budgetFacts.add(failure.clone());
+  }
+
+  auto sortedBudgetFacts = ir::SortedCapabilityFailureFacts::from(zc::mv(budgetFacts));
+  const auto& sorted = ZC_REQUIRE_NONNULL(sortedBudgetFacts);
+  auto groups = ir::groupIrCapabilityFailures(sorted);
+  ZC_REQUIRE(groups.size() == 2);
+  for (const auto& group : groups) {
+    ZC_EXPECT(group.occurrenceCount() == 2);
+    ZC_EXPECT(group.kind() == ir::IrFailureKind::InstantiationBudgetExceeded);
+  }
+  ZC_EXPECT(groups[0].facts()[0].detail().budgetValue().root !=
+            groups[1].facts()[0].detail().budgetValue().root);
+  auto projected = ir::projectIrCapabilityFailures(sorted, body.identities);
+  ZC_REQUIRE(projected.is<ir::IrCapabilityFailureProjection>());
+  const auto& projection = projected.get<ir::IrCapabilityFailureProjection>();
+  ZC_EXPECT(projection.operationalFailures.size() == 0);
+  ZC_REQUIRE(projection.sourceDiagnostics.facts.size() == groups.size());
+  ZC_EXPECT(projection.sourceDiagnostics.provenance.size() == 2 * groups.size());
+  for (size_t index = 0; index < groups.size(); ++index) {
+    expectBudgetDiagnostic(projection.sourceDiagnostics, index, groups[index].facts()[0]);
+  }
+
+  const MonomorphizationInput exact{checked[0],      body.signatureFacts, records,
+                                    body.identities, body.semanticTypes,  2,
+                                    2 * nodeCount};
+  auto candidate = MonoInstanceSetBuilder::build(exact);
+  ZC_REQUIRE(candidate.isVerified());
+  auto verified = MonoInstanceSetVerifier::verify(zc::mv(candidate).takeVerified(), exact);
+  ZC_REQUIRE(verified.isVerified());
+  const auto instances = verified.verifiedValue().instances();
+  ZC_REQUIRE(instances.size() == expectedInstances.size());
+  for (size_t index = 0; index < instances.size(); ++index) {
+    ZC_EXPECT(instances[index].identityFrame.asPtr() ==
+              expectedInstances[index].identityFrame.asPtr());
+    ZC_EXPECT(instances[index].callSiteSpan == expectedInstances[index].callSiteSpan);
+  }
+}
+
+ZC_TEST("IR capability grouping separates instances and cycle roots at one span") {
+  mir::MirPipelineFixture fixture(kTwoDistinctInstancesProgram);
+  const auto& session = fixture.sessionRef();
+  const auto sets = session.getVerifiedMonoInstanceSets();
+  ZC_REQUIRE(sets.size() == 1);
+  const auto instances = sets[0].instances();
+  ZC_REQUIRE(instances.size() == 2);
+  const auto& built = fixture.builtMir();
+  const PublishedIdentityResolver resolver(instances);
+  const auto span = built.sourceFiles().expand(instances[0].callSiteSpan);
+  const auto owner = instances[0].identity;
+  zc::Vector<ir::IrFailureFact> unsupported;
+  zc::Vector<ir::IrFailureFact> recursive;
+  for (uint32_t ordinal : {7, 3}) {
+    for (const auto& instance : instances) {
+      unsupported.add(admitCapability(resolver, ir::IrFailureKind::UnsupportedSourceConstruct,
+                                      instance.identity, ir::IrFailureDetail::none(), span,
+                                      ordinal));
+      zc::Vector<ir::InstanceId> chain;
+      chain.add(instance.identity);
+      if (owner != instance.identity) chain.add(owner);
+      chain.add(instance.identity);
+      auto cycle = ir::IrFailureDetail::instantiationCycle(instance.identity, zc::mv(chain));
+      recursive.add(admitCapability(resolver, ir::IrFailureKind::RecursiveInstantiation, owner,
+                                    zc::mv(ZC_REQUIRE_NONNULL(cycle)), span, ordinal));
+    }
+  }
+
+  const auto groupPairs = [](zc::Vector<ir::IrFailureFact>&& facts, ir::IrFailureKind kind) {
+    auto sorted = ir::SortedCapabilityFailureFacts::from(zc::mv(facts));
+    auto groups = ir::groupIrCapabilityFailures(ZC_REQUIRE_NONNULL(sorted));
+    ZC_REQUIRE(groups.size() == 2);
+    for (const auto& group : groups) {
+      ZC_EXPECT(group.kind() == kind);
+      ZC_REQUIRE(group.occurrenceCount() == 2 && group.facts().size() == 2);
+      ZC_EXPECT(group.facts()[0].traversalOrdinal() == 3);
+      ZC_EXPECT(group.facts()[1].traversalOrdinal() == 7);
+    }
+    return groups;
+  };
+
+  const auto instanceGroups =
+      groupPairs(zc::mv(unsupported), ir::IrFailureKind::UnsupportedSourceConstruct);
+  ZC_EXPECT(instanceGroups[0].facts()[0].owner().instanceId() !=
+            instanceGroups[1].facts()[0].owner().instanceId());
+  for (const auto& group : instanceGroups) {
+    ZC_EXPECT(group.facts()[0].owner().instanceId() == group.facts()[1].owner().instanceId());
+  }
+  const auto cycleGroups = groupPairs(zc::mv(recursive), ir::IrFailureKind::RecursiveInstantiation);
+  ZC_EXPECT(cycleGroups[0].facts()[0].detail().cycleValue().root !=
+            cycleGroups[1].facts()[0].detail().cycleValue().root);
+  for (const auto& group : cycleGroups) {
+    ZC_EXPECT(group.facts()[0].detail().cycleValue().root ==
+              group.facts()[1].detail().cycleValue().root);
+  }
+}
+
+ZC_TEST("MonoInstanceSet rejects foreign MIR and evidence before publishing instances") {
+  mir::MirPipelineFixture fixture(kIdentityProgram);
+  mir::MirPipelineFixture other(kIdentityProgram);
+  const auto& session = fixture.sessionRef();
+  const auto& foreignSession = other.sessionRef();
+  const auto checked = session.getOwnershipCheckedMirModules();
+  const auto foreignChecked = foreignSession.getOwnershipCheckedMirModules();
+  ZC_REQUIRE(checked.size() == 1 && foreignChecked.size() == 1);
+  auto overlay = session.getOwnershipEventOverlayInput(checked[0].module());
+  const auto& body = ZC_REQUIRE_NONNULL(overlay).body;
+  const auto records = monoRecords(session);
+  const auto foreignRecords = monoRecords(foreignSession);
+
+  const MonomorphizationInput original{checked[0], body.signatureFacts, records, body.identities,
+                                       body.semanticTypes};
+  auto candidate = MonoInstanceSetBuilder::build(original);
+  ZC_REQUIRE(candidate.isVerified());
+
+  const MonomorphizationInput wrongMir{foreignChecked[0], body.signatureFacts, records,
+                                       body.identities, body.semanticTypes};
+  auto rejected = MonoInstanceSetVerifier::verify(zc::mv(candidate).takeVerified(), wrongMir);
+  ZC_REQUIRE(rejected.isIdentityInvariantRejected());
+  ZC_REQUIRE(rejected.identityFailures().facts().size() == 1);
+  ZC_EXPECT(rejected.identityFailures().facts()[0].kind() ==
+            identity::IdentityInvariantKind::InvalidHandle);
+
+  const MonomorphizationInput wrongRecords{checked[0], body.signatureFacts, foreignRecords,
+                                           body.identities, body.semanticTypes};
+  const auto missingEdge = MonoInstanceSetBuilder::build(wrongRecords);
+  ZC_REQUIRE(missingEdge.isIdentityInvariantRejected());
+  ZC_REQUIRE(missingEdge.identityFailures().facts().size() == 1);
+  ZC_EXPECT(missingEdge.identityFailures().facts()[0].kind() ==
+            identity::IdentityInvariantKind::InvalidHandle);
 }
 
 }  // namespace zomlang::compiler::mono

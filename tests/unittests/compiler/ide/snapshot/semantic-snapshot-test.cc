@@ -112,5 +112,75 @@ ZC_TEST("SemanticSnapshot unavailable arm distinguishes each reason") {
                 .unavailableReason() == SnapshotUnavailableReason::EvaluationRejected);
 }
 
+ZC_TEST("Snapshot token categories distinguish literals, trivia and token range boundaries") {
+  using Kind = ast::SyntaxKind;
+  using Category = SnapshotTokenCategory;
+  struct Case {
+    Kind kind;
+    Category expected;
+  };
+  const Case cases[] = {
+      {Kind::Identifier, Category::Identifier},
+      {Kind::StringLiteral, Category::StringLiteral},
+      {Kind::IntegerLiteral, Category::NumberLiteral},
+      {Kind::BigIntLiteralToken, Category::NumberLiteral},
+      {Kind::FloatLiteral, Category::NumberLiteral},
+      {Kind::CharacterLiteral, Category::CharacterLiteral},
+      {Kind::NoSubstitutionTemplateLiteral, Category::TemplateLiteral},
+      {Kind::TemplateHead, Category::TemplateLiteral},
+      {Kind::TemplateMiddle, Category::TemplateLiteral},
+      {Kind::TemplateTail, Category::TemplateLiteral},
+      {Kind::Comment, Category::Comment},
+      {Kind::SingleLineComment, Category::Comment},
+      {Kind::MultiLineComment, Category::Comment},
+      {Kind::AbstractKeyword, Category::Keyword},
+      {Kind::ScopeKeyword, Category::Keyword},
+      {Kind::LessThan, Category::Operator},
+      {Kind::PlusEquals, Category::Operator},
+      {Kind::ErrorPropagate, Category::Operator},
+      {Kind::ErrorUnwrap, Category::Operator},
+      {Kind::At, Category::Other},
+      {Kind::Hash, Category::Other},
+      {Kind::Underscore, Category::Other},
+      {Kind::LeftParen, Category::Punctuation},
+      {Kind::RightBracket, Category::Punctuation},
+      {Kind::EndOfFile, Category::Other},
+      {Kind::IdentExpr, Category::Other},
+  };
+  for (const auto& entry : cases) {
+    ZC_EXPECT(projectTokenCategory(entry.kind) == entry.expected, static_cast<int>(entry.kind));
+  }
+}
+
+ZC_TEST("Snapshot outline categories retain declaration kinds and omit non-symbol nodes") {
+  using Kind = ast::SyntaxKind;
+  using Category = SnapshotOutlineCategory;
+  struct Case {
+    Kind kind;
+    Category expected;
+  };
+  const Case cases[] = {
+      {Kind::FunctionDecl, Category::Function},
+      {Kind::ClassDecl, Category::Class},
+      {Kind::StructDecl, Category::Struct},
+      {Kind::InterfaceDecl, Category::Interface},
+      {Kind::EnumDeclaration, Category::Enum},
+      {Kind::ModuleDeclaration, Category::Module},
+      {Kind::ImportDeclaration, Category::Import},
+      {Kind::ExportDeclaration, Category::Export},
+      {Kind::AliasDecl, Category::TypeAlias},
+      {Kind::StandaloneImplDecl, Category::Implementation},
+      {Kind::MarkerImpl, Category::Implementation},
+      {Kind::ErrorDecl, Category::Error},
+      {Kind::LetStmt, Category::Variable},
+  };
+  for (const auto& entry : cases) {
+    ZC_EXPECT(projectOutlineCategory(entry.kind) == entry.expected, static_cast<int>(entry.kind));
+  }
+  ZC_EXPECT(projectOutlineCategory(Kind::SourceFile) == zc::none);
+  ZC_EXPECT(projectOutlineCategory(Kind::IdentExpr) == zc::none);
+  ZC_EXPECT(projectOutlineCategory(Kind::FnKeyword) == zc::none);
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::ide

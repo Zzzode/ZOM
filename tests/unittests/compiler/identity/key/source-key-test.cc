@@ -436,4 +436,55 @@ ZC_TEST("SourceSpan and ModuleKey reject malformed values") {
   ZC_EXPECT(ModuleKey::from(crate("a"_zc), zc::mv(emptyPath)) == zc::none);
 }
 
+ZC_TEST("ImmutableSourceSnapshot owns bytes and permits empty ranges at EOF") {
+  const auto key = localSource();
+  auto admitted = ImmutableSourceSnapshot::from(key.clone(), zc::heapArray("abc"_zcb));
+  const auto& original = ZC_REQUIRE_NONNULL(admitted);
+  const auto clone = original.clone();
+  ZC_EXPECT(clone.source().sameAs(key));
+  ZC_EXPECT(clone.bytes() == "abc"_zcb);
+  ZC_EXPECT(clone.bytes().begin() != original.bytes().begin());
+  ZC_EXPECT(clone.contentDigest() == original.contentDigest());
+  ZC_EXPECT(zc::encodeHex(clone.contentDigest().bytes()) ==
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"_zc);
+
+  auto eofSpan = clone.span(3, 3);
+  const auto& atEnd = ZC_REQUIRE_NONNULL(eofSpan);
+  ZC_EXPECT(atEnd.belongsTo(key));
+  ZC_EXPECT(atEnd.byteStart() == 3);
+  ZC_EXPECT(atEnd.byteEnd() == 3);
+  ZC_EXPECT(clone.unbrandedRange(3, 3) != zc::none);
+  ZC_EXPECT(clone.unbrandedRange(3, 2) == zc::none);
+  ZC_EXPECT(clone.unbrandedRange(3, 4) == zc::none);
+}
+
+ZC_TEST("UnbrandedSourceRange equality includes source, content and both bounds") {
+  const auto key = source();
+  auto first = ImmutableSourceSnapshot::from(key.clone(), zc::heapArray("abc"_zcb));
+  auto edited = ImmutableSourceSnapshot::from(key.clone(), zc::heapArray("abd"_zcb));
+  auto foreign = ImmutableSourceSnapshot::from(source("b"_zc), zc::heapArray("abc"_zcb));
+  const auto& snapshotValue = ZC_REQUIRE_NONNULL(first);
+  auto range = snapshotValue.unbrandedRange(1, 2);
+  auto startChanged = snapshotValue.unbrandedRange(0, 2);
+  auto endChanged = snapshotValue.unbrandedRange(1, 3);
+  auto contentChanged = ZC_REQUIRE_NONNULL(edited).unbrandedRange(1, 2);
+  auto sourceChanged = ZC_REQUIRE_NONNULL(foreign).unbrandedRange(1, 2);
+  const auto& value = ZC_REQUIRE_NONNULL(range);
+  const auto clone = value.clone();
+
+  ZC_EXPECT(clone.belongsTo(key));
+  ZC_EXPECT(!clone.belongsTo(ZC_REQUIRE_NONNULL(foreign).source()));
+  ZC_EXPECT(clone.contentDigest() == snapshotValue.contentDigest());
+  ZC_EXPECT(clone.byteStart() == 1);
+  ZC_EXPECT(clone.byteEnd() == 2);
+  ZC_EXPECT(UnbrandedSourceRange::same(value, clone));
+  ZC_EXPECT(!UnbrandedSourceRange::same(value, ZC_REQUIRE_NONNULL(startChanged)));
+  ZC_EXPECT(!UnbrandedSourceRange::same(value, ZC_REQUIRE_NONNULL(endChanged)));
+  ZC_EXPECT(!UnbrandedSourceRange::same(value, ZC_REQUIRE_NONNULL(contentChanged)));
+  ZC_EXPECT(!UnbrandedSourceRange::same(value, ZC_REQUIRE_NONNULL(sourceChanged)));
+  ZC_EXPECT(!UnbrandedSourceRange::same(zc::none, value));
+  ZC_EXPECT(!UnbrandedSourceRange::same(value, zc::none));
+  ZC_EXPECT(UnbrandedSourceRange::same(zc::none, zc::none));
+}
+
 }  // namespace zomlang::compiler::identity

@@ -29,9 +29,14 @@ public:
   ZC_NODISCARD static basic::CompilerIncidentDescriptor project(
       target::TargetSelectionVerificationIssue issue) noexcept;
 
+  /// \brief Projects a structural LIR failure at the phase boundary.
+  ZC_NODISCARD static basic::CompilerIncidentDescriptor projectLirVerificationFailure() noexcept;
+
 private:
   ZC_NODISCARD static basic::CompilerIncidentDescriptor project(
       const IrFailureFact& failure) noexcept;
+  ZC_NODISCARD static basic::CompilerIncidentDescriptor project(
+      IrFailurePhase phase, IrFailureKind kind, IrIncidentProducer producer) noexcept;
 };
 
 }  // namespace zomlang::compiler::ir

@@ -47,15 +47,18 @@ zc::String escapeJsonString(zc::StringPtr str) {
       case '\t':
         result.addAll("\\t"_zc.asArray());
         break;
-      default:
-        if (static_cast<unsigned char>(c) < 0x20) {
-          // Control characters need to be escaped as \uXXXX
+      default: {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte < 0x20) {
+          constexpr zc::StringPtr hexDigits = "0123456789abcdef"_zc;
           result.addAll("\\u00"_zc.asArray());
-          result.addAll(zc::hex(static_cast<unsigned char>(c)));
+          result.add(hexDigits[byte >> 4]);
+          result.add(hexDigits[byte & 0x0f]);
         } else {
           result.add(c);
         }
         break;
+      }
     }
   }
 
