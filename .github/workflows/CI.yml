@@ -95,6 +95,47 @@ jobs:
           clang-format --version
           python3 scripts/check-format.py
 
+  check-clang-tidy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CC: /usr/bin/clang
+      CXX: /usr/bin/clang++
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install static analysis dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang clang-tidy libssl-dev zlib1g-dev libbrotli-dev
+          python3 -m pip install lit psutil PyYAML
+
+      - name: Configure the compile database and generate headers
+        run: |
+          cmake --preset debug -DPython3_EXECUTABLE="$(command -v python3)"
+          cmake --build --preset debug --target query-descriptor-inventory
+
+      - name: Check changed C++ sources
+        run: |
+          /usr/bin/clang-tidy --version
+          python3 scripts/check-clang-tidy.py --clang-tidy /usr/bin/clang-tidy --self-test
+          python3 scripts/check-clang-tidy.py --clang-tidy /usr/bin/clang-tidy --check --build-dir build-debug
+
+      - name: Check standard library exceptions against the base
+        if: >-
+          github.event_name == 'pull_request' ||
+          (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000')
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 scripts/check-std-usage.py --check --base "$BASE_SHA"
+
   # Build-free repository lint: architecture/drift inventories, stay-dead and
   # naming policies, spec <-> grammar <-> implementation set equality, and
   # generated-file freshness. These checks assert source/artifact policy, not

@@ -33,6 +33,8 @@ run() {
 # Architecture / drift inventories and their mutation self-tests.
 run "repository structure"         $PY scripts/check-repo-structure.py --check
 run "repository structure self-test" $PY scripts/check-repo-structure.py --self-test
+run "C++ standard-library usage"    $PY scripts/check-std-usage.py --check
+run "C++ standard-library usage self-test" $PY scripts/check-std-usage.py --self-test
 run "module layering"              $PY scripts/check-module-layering.py --check
 run "module layering self-test"    $PY scripts/check-module-layering.py --self-test
 run "binder architecture"          $PY scripts/check-binder-architecture.py --check
