@@ -86,9 +86,8 @@ in-repo corpus that must become source diagnostics.
 - A6. DONE 2026-09-22: a dyn principal resolving to a struct, class, enum, or
   error emits ZOM4110 DynPrincipalNotInterface (with the offending definition)
   at the principal node across every drained type position; parenthesized
-  principals are identical (parser strips them). Type-alias principals stay on
-  ZOM4106 until A11; unresolvable principals in parameter/return positions
-  (binder does not cover those positions) remain an invariant.
+  principals are identical (parser strips them). Type-alias principals emit
+  ZOM4106. Unresolvable principals emit ZOM4120.
 - A7. DONE 2026-09-22: unknown dyn head binding emits ZOM4108
   DynUnknownAssociatedTypeBinding at the binding node, carrying the written
   name (new SignatureIdentifierDisplayArg) and the principal interface. A name
@@ -192,9 +191,11 @@ in-repo corpus that must become source diagnostics.
 - A9. dyn upcast `dyn I as dyn J` (ZOM4044) and invalid-upcast rejection;
   vtable/super offset representation. Depends on A3.
 - A10. dyn method calls / trait dispatch through an existential receiver.
-- A11. Type-alias expansion (ZOM4106 currently rejects all alias targets):
-  transparent alias resolution for types; associated-type projection
-  (`<T as I>::Item`, `T::Item`, GATs, defaults).
+- A11. Type aliases expand transparently in signatures, implementation
+  patterns, and body type annotations. This covers local and authorized imported
+  aliases, generic arguments, and defaults that refer to earlier parameters.
+  Associated-type projection (`<T as I>::Item`, `T::Item`) and interface-bound
+  alias normalization remain open.
 - A12. GATs with bounds and default associated types at value/body level.
 
 ## Phase B -- Finish the middle end (RFC 0048 recursive builder)

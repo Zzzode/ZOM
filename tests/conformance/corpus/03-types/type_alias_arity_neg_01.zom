@@ -1,0 +1,6 @@
+alias Pair<A, B = A> = (A, B);
+alias DefaultFirst<A = i32, B> = B;
+
+fn too_few(value: Pair) {}
+fn too_many(value: Pair<i32, i32, i32>) {}
+fn missing_required_tail(value: DefaultFirst<i32>) {}

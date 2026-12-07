@@ -1,0 +1,13 @@
+// RUN: %zomc compile --dump-ast %corpus/03-types/type_alias_cycles_neg_01.zom | %FileCheck %s
+
+// CHECK: AliasDecl {{.*}} name="Direct"
+// CHECK: ModulePath {{.*}} segments=["Direct"]
+// CHECK: AliasDecl {{.*}} name="Generic"
+// CHECK: GenericParams {{.*}} nparams=1
+// CHECK: ModulePath {{.*}} segments=["Generic"]
+// CHECK: AliasDecl {{.*}} name="Defaulted"
+// CHECK: GenericParams {{.*}} nparams=1
+// CHECK: default_ty:
+// CHECK-NEXT: NamedTypeExpr
+// CHECK-NEXT: path:
+// CHECK-NEXT: ModulePath {{.*}} segments=["Defaulted"]

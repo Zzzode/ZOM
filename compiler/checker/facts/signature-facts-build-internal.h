@@ -57,7 +57,11 @@ zc::Maybe<identity::DefId> authorityDefinitionId(
 struct BuiltSourceType final {
   identity::SemanticTypeId type;
   TypeKeyPattern pattern;
+  bool containsAlias = false;
 };
+
+zc::Maybe<zc::Vector<TypeKeyPattern>> sortSetPatterns(zc::Vector<TypeKeyPattern>&& patterns,
+                                                      const CheckerIdentityAuthority& identities);
 
 class SourceTypeBuilder final {
 public:
@@ -71,9 +75,13 @@ public:
                     const cross_module::ImportedSignatureView* importedSignatures = nullptr,
                     bool lexicalTypeScope = false,
                     const VerifiedMarkerShapeInventory* markerShapes = nullptr,
-                    zc::Maybe<zc::ArrayPtr<const SemanticSignature>> localSignatures = zc::none);
+                    zc::Maybe<zc::ArrayPtr<const SemanticSignature>> localSignatures = zc::none,
+                    zc::Maybe<zc::Vector<identity::DefId>&> aliasStack = zc::none);
+  ZC_DISALLOW_COPY_AND_MOVE(SourceTypeBuilder);
 
+  void seedAlias(identity::DefId definition);
   zc::Maybe<BuiltSourceType> build(ast::NodeId node);
+  zc::Maybe<BuiltSourceType> buildAliasDefault(ast::NodeId node, size_t precedingCount);
   zc::Maybe<InterfaceInstantiation> buildInterface(ast::NodeId node);
   zc::Maybe<InterfaceInstantiation> buildGenericBound(ast::NodeId node);
   zc::Maybe<PatternInterfaceInstantiation> buildPatternInterface(ast::NodeId node);
@@ -119,6 +127,19 @@ private:
   zc::Maybe<BuiltSourceType> buildNamed(ast::NodeId node);
   zc::Maybe<BuiltSourceType> buildNamedDefinition(identity::DefId definition,
                                                   const ast::NodeList& arguments, ast::NodeId site);
+  zc::Maybe<BuiltSourceType> buildAliasType(identity::DefId definition,
+                                            const ast::NodeList& arguments, ast::NodeId site);
+  zc::Maybe<TypeKeyPattern> patternForSemanticType(identity::SemanticTypeId type) const;
+  zc::Maybe<identity::SemanticTypeId> expandLocalAlias(identity::DefId definition,
+                                                       ast::NodeId alias,
+                                                       const ast::NodeList& arguments,
+                                                       ast::NodeId site);
+  zc::Maybe<identity::SemanticTypeId> expandImportedAlias(identity::DefId definition,
+                                                          const ast::NodeList& arguments,
+                                                          ast::NodeId site);
+  bool checkAliasTypeArgumentCount(size_t actual, size_t required, size_t total, ast::NodeId site);
+  zc::Maybe<zc::Vector<identity::SemanticTypeId>> buildAliasArguments(
+      const ast::NodeList& arguments);
   bool checkNamedTypeArgumentCount(identity::DefId definition, size_t actual, ast::NodeId site);
   zc::Maybe<ast::NodeId> localDefinitionNode(identity::DefId definition) const;
   zc::Maybe<zc::Vector<InterfaceInstantiation>> directSuperInterfaces(ast::NodeId interfaceNode);
@@ -190,9 +211,9 @@ private:
   bool lexicalTypeScope;
   const VerifiedMarkerShapeInventory* markerShapes;
   zc::Maybe<zc::ArrayPtr<const SemanticSignature>> localSignatures;
-  // Stack of type alias definitions currently being resolved on this builder,
-  // used to detect recursive alias cycles (A = B, B = A).
-  zc::Vector<identity::DefId> visitingAliases;
+  // Nested alias builders share the outer builder's active declarations.
+  zc::Vector<identity::DefId> ownedVisitingAliases;
+  zc::Vector<identity::DefId>& visitingAliases;
 };
 
 struct BuiltSourceGenericParameters final {

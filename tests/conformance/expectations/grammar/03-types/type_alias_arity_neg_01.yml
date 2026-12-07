@@ -1,0 +1,5 @@
+section: "Declarations, Type Aliases"
+covers_rule: "declaration (typeAliasDeclaration)"
+expected: "ACCEPT"
+notes:
+  - "The checker requires a type argument for each parameter through the last required parameter."

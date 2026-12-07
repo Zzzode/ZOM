@@ -1020,12 +1020,21 @@ ast::NodeId Parser::Impl::parseAliasDeclaration(ParserSyntaxFactory& builder, si
     }
   }
 
-  if (nameIndex < end) { diagnoseDeclarationTypeParameterSyntax(nameIndex + 1, end); }
-
-  TokenCursor equalsCursor = tokenCursorAt(start + 1);
+  // Skip type parameter defaults before looking for the alias target delimiter.
+  TokenCursor equalsCursor = tokenCursorAt(nameIndex < end ? nameIndex + 1 : start + 1);
+  if (equalsCursor.position() < end && equalsCursor.peek() == ast::SyntaxKind::LessThan) {
+    consumeBalancedAngleList(equalsCursor, end);
+  }
   const size_t equals = consumeBalancedUntil(equalsCursor, end, ast::SyntaxKind::Equals);
   ast::IdentId name;
   if (nameIndex < end) { name = internIdent(builder, nameIndex); }
+  ast::NodeId typeParams;
+  if (nameIndex < end && nameIndex + 1 < equals &&
+      kindAt(nameIndex + 1) == ast::SyntaxKind::LessThan) {
+    typeParams = parseTypeParameters(builder, nameIndex + 1, equals);
+  } else if (nameIndex < end) {
+    diagnoseDeclarationTypeParameterSyntax(nameIndex + 1, equals);
+  }
   if (end == 0 || kindAt(end - 1) != ast::SyntaxKind::Semicolon) {
     diagnosticEngine.report<diagnostics::DiagID::ExpectedToken>(diagnosticLoc(end), ";"_zc);
     return ast::NodeId();
@@ -1041,7 +1050,7 @@ ast::NodeId Parser::Impl::parseAliasDeclaration(ParserSyntaxFactory& builder, si
       }
       return ast::NodeId();
     }
-    return builder.makeAliasDecl(rangeFor(start, end), name, ast::NodeId(), target);
+    return builder.makeAliasDecl(rangeFor(start, end), name, typeParams, target);
   } else {
     diagnosticEngine.report<diagnostics::DiagID::ExpectedToken>(diagnosticLoc(nameIndex + 1),
                                                                 "="_zc);

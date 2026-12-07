@@ -1,30 +1,45 @@
 // RUN: %zomc compile --dump-ast %corpus/03-types/type_alias_edge_01.zom | %FileCheck %s
 
 
-// CHECK: SourceFile #12 @1:1..2:1 file_name="type_alias_edge_01.zom"
+// CHECK: SourceFile #17 @1:1..2:1 file_name="type_alias_edge_01.zom"
 // CHECK-NEXT:   module: null
 // CHECK-NEXT:   statements:
-// CHECK-NEXT:     StatementListItem #11 @1:1..1:40
+// CHECK-NEXT:     StatementListItem #16 @1:1..1:40
 // CHECK-NEXT:       item:
-// CHECK-NEXT:         AliasDecl #10 @1:1..1:40 name="Many"
-// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:         AliasDecl #15 @1:1..1:40 name="Many"
+// CHECK-NEXT:           type_params_id:
+// CHECK-NEXT:             GenericParams #5 @1:11..1:24 nparams=4
+// CHECK-NEXT:               params:
+// CHECK-NEXT:                 GenericTypeParam #1 @1:12..1:13 name="A"
+// CHECK-NEXT:                   bounds_id: null
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:                 GenericTypeParam #2 @1:15..1:16 name="B"
+// CHECK-NEXT:                   bounds_id: null
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:                 GenericTypeParam #3 @1:18..1:19 name="C"
+// CHECK-NEXT:                   bounds_id: null
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:                 GenericTypeParam #4 @1:21..1:22 name="D"
+// CHECK-NEXT:                   bounds_id: null
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:               where_: null
 // CHECK-NEXT:           target:
-// CHECK-NEXT:             TupleTypeExpr #9 @1:27..1:39
+// CHECK-NEXT:             TupleTypeExpr #14 @1:27..1:39
 // CHECK-NEXT:               elems:
-// CHECK-NEXT:                 NamedTypeExpr #2 @1:28..1:29
+// CHECK-NEXT:                 NamedTypeExpr #7 @1:28..1:29
 // CHECK-NEXT:                   path:
-// CHECK-NEXT:                     ModulePath #1 @1:28..1:29 segments=["A"] root=Relative
+// CHECK-NEXT:                     ModulePath #6 @1:28..1:29 segments=["A"] root=Relative
 // CHECK-NEXT:                   args: []
-// CHECK-NEXT:                 NamedTypeExpr #4 @1:31..1:32
+// CHECK-NEXT:                 NamedTypeExpr #9 @1:31..1:32
 // CHECK-NEXT:                   path:
-// CHECK-NEXT:                     ModulePath #3 @1:31..1:32 segments=["B"] root=Relative
+// CHECK-NEXT:                     ModulePath #8 @1:31..1:32 segments=["B"] root=Relative
 // CHECK-NEXT:                   args: []
-// CHECK-NEXT:                 NamedTypeExpr #6 @1:34..1:35
+// CHECK-NEXT:                 NamedTypeExpr #11 @1:34..1:35
 // CHECK-NEXT:                   path:
-// CHECK-NEXT:                     ModulePath #5 @1:34..1:35 segments=["C"] root=Relative
+// CHECK-NEXT:                     ModulePath #10 @1:34..1:35 segments=["C"] root=Relative
 // CHECK-NEXT:                   args: []
-// CHECK-NEXT:                 NamedTypeExpr #8 @1:37..1:38
+// CHECK-NEXT:                 NamedTypeExpr #13 @1:37..1:38
 // CHECK-NEXT:                   path:
-// CHECK-NEXT:                     ModulePath #7 @1:37..1:38 segments=["D"] root=Relative
+// CHECK-NEXT:                     ModulePath #12 @1:37..1:38 segments=["D"] root=Relative
 // CHECK-NEXT:                   args: []
 // CHECK-NEXT:       attrs: null

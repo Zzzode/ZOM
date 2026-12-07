@@ -61,15 +61,23 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildAlia
     return buildReject(
         checkerInvariant(CheckerInvariantKind::InvalidFact, module, definition.node.value));
   }
-  // The parser does not parse generic parameters for type aliases yet,
-  // so the alias carries no generic parameters to resolve.
-  zc::Vector<identity::GenericParameterId> noGenerics;
+  auto generics = buildSourceGenericParameters(input, genericIndex, definition.definition);
+  bool genericsRejected = false;
+  auto genericValues = takeListBuildValue(generics, sourceFailures, genericsRejected);
+  if (genericValues == zc::none) {
+    if (genericsRejected) return zc::none;
+    return buildReject(
+        checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module, definition.node.value));
+  }
+  auto& aliasGenerics = ZC_ASSERT_NONNULL(genericValues);
   SourceTypeBuilder typeBuilder(input.boundModule, input.identities, input.semanticTypes,
-                                noGenerics.asPtr(), sourceFailures, zc::none, zc::none,
-                                input.importedSignatures, false, &input.markerShapes);
+                                aliasGenerics.identities.asPtr(), sourceFailures, zc::none,
+                                zc::none, input.importedSignatures, false, &input.markerShapes);
+  typeBuilder.seedAlias(definition.definition);
+  const auto failureCount = sourceFailures.size();
   auto builtType = typeBuilder.build(target);
   if (builtType == zc::none) {
-    if (!sourceFailures.empty()) { return zc::none; }
+    if (sourceFailures.size() != failureCount) return zc::none;
     auto failure = signatureSourceFailure(SignatureSourceDiagnostic::TypeAliasTargetUnsupported,
                                           input.boundModule, definition.node, definition.node);
     if (failure == zc::none) {
@@ -83,8 +91,8 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildAlia
     built.add(BuiltSignature{
         SemanticSignature{definition.definition, definitionKind, zc::mv(scope),
                           zc::Vector<SignatureModifier>(), zc::Vector<NormalizedAttributeFact>(),
-                          SemanticSignaturePayload(TypeAliasSignature{
-                              zc::Vector<GenericParameterSignature>(), value.type}),
+                          SemanticSignaturePayload(
+                              TypeAliasSignature{zc::mv(aliasGenerics.signatures), value.type}),
                           bound.source.clone()},
         SignatureDefinitionRequirement{definition.definition, definitionKind, zc::Array<uint8_t>()},
         definition.key.encode()});

@@ -40,6 +40,7 @@ set(CHECKER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-marker-registry.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-source-parameters.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-source-type.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-source-type-alias.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-source-type-dyn.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-source-type-resolution.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-type-patterns.cc
