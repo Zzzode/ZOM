@@ -20,6 +20,7 @@
 #include "compiler/ir/diagnostics/ir-failure.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
+#include "zc/core/debug.h"
 #include "zc/core/filesystem.h"
 #include "zc/core/string.h"
 

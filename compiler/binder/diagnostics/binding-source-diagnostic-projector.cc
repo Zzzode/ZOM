@@ -6,6 +6,7 @@
 #include "compiler/binder/diagnostics/binding-source-diagnostic-projector.h"
 
 #include "compiler/binder/stable/stable-binding-diagnostic-fact.h"
+#include "compiler/binder/stable/stable-binding-facts.h"
 
 namespace zomlang::compiler::binder {
 namespace {

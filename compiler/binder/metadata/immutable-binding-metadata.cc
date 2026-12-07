@@ -5,6 +5,7 @@
 
 #include "compiler/binder/metadata/immutable-binding-metadata.h"
 
+#include "compiler/binder/stable/stable-binding-facts.h"
 namespace zomlang::compiler::binder {
 namespace {
 

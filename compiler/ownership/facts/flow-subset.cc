@@ -14,6 +14,7 @@
 
 #include "compiler/ownership/facts/flow-subset.h"
 
+#include "compiler/mir/built-mir.h"
 namespace zomlang::compiler::ownership::facts {
 namespace {
 

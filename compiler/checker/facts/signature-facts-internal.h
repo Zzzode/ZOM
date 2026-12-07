@@ -39,6 +39,14 @@ bool sameBytes(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> rig
 
 void encodeAscii(identity::CanonicalEncoder& encoder, zc::StringPtr value);
 
+void encodeRaw(identity::CanonicalEncoder& encoder, zc::ArrayPtr<const uint8_t> bytes);
+
+template <typename T>
+bool isKnownEnum(T value, T first, T last) {
+  const auto encoded = static_cast<uint64_t>(value);
+  return encoded >= static_cast<uint64_t>(first) && encoded <= static_cast<uint64_t>(last);
+}
+
 identity::IdentityInvariant identityInvariant(identity::IdentityInvariantKind kind,
                                               identity::IdentityAllocationPhase phase,
                                               uint32_t ordinal);

@@ -4,6 +4,7 @@
 // you may not use this file except in compliance with the License.
 
 #include "compiler/binder/stable/header/stable-header-verifier.h"
+#include "compiler/binder/stable/stable-binding-facts.h"
 #include "tests/unittests/compiler/binder/stable/header/fixture.h"
 #include "zc/ztest/test.h"
 

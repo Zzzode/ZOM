@@ -5,6 +5,7 @@
 
 #include "compiler/checker/diagnostics/checker-diagnostic-projector.h"
 
+#include "compiler/checker/facts/signature-facts.h"
 #include "compiler/identity/diagnostics/identity-diagnostic-projector.h"
 
 namespace zomlang::compiler::checker {

@@ -6,6 +6,8 @@
 #include "compiler/hir/hir-internal.h"
 
 #include "compiler/basic/sort.h"
+#include "compiler/checker/facts/signature-facts.h"
+#include "compiler/checker/inference/checked-facts.h"
 #include "compiler/hir/hir-shape.h"
 #include "compiler/identity/key/definition-key.h"
 

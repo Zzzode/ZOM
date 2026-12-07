@@ -15,7 +15,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMA = ROOT / "compiler/binder/stable-binding-schema.def"
 FACTS_HEADER = ROOT / "compiler/binder/stable/stable-binding-facts.h"
+FACTS_FWD_HEADER = ROOT / "compiler/binder/stable/stable-binding-facts-fwd.h"
 FACTS_SOURCE = ROOT / "compiler/binder/stable/stable-binding-facts.cc"
+FACTS_INTERNAL_HEADER = ROOT / "compiler/binder/stable/stable-binding-facts-internal.h"
+MODULE_FACTS_SOURCE = ROOT / "compiler/binder/stable/stable-module-binding-facts.cc"
+OWNER_BODY_FACTS_SOURCE = ROOT / "compiler/binder/stable/stable-owner-body-facts.cc"
 CODEC_HEADER = ROOT / "compiler/binder/stable/stable-binding-codec.h"
 CODEC_SOURCE = ROOT / "compiler/binder/stable/stable-binding-codec.cc"
 BINDER_CMAKE = ROOT / "compiler/binder/CMakeLists.txt"
@@ -37,7 +41,11 @@ CONTEXTUAL_TEST = (
 
 REPOSITORY_INPUTS = {
     "facts-header": FACTS_HEADER,
+    "facts-fwd-header": FACTS_FWD_HEADER,
+    "facts-internal-header": FACTS_INTERNAL_HEADER,
     "facts-source": FACTS_SOURCE,
+    "module-facts-source": MODULE_FACTS_SOURCE,
+    "owner-body-facts-source": OWNER_BODY_FACTS_SOURCE,
     "codec-header": CODEC_HEADER,
     "codec-source": CODEC_SOURCE,
     "binder-cmake": BINDER_CMAKE,
@@ -1616,12 +1624,22 @@ def validate_repository_wiring(text: str, inputs: dict[str, str]) -> list[str]:
     ):
         errors.append("stable-binding-facts.cc must directly consume the stable schema")
 
-    for name in ("facts-header", "facts-source", "codec-header", "codec-source"):
+    for name in (
+        "facts-header",
+        "facts-fwd-header",
+        "facts-internal-header",
+        "facts-source",
+        "module-facts-source",
+        "owner-body-facts-source",
+        "codec-header",
+        "codec-source",
+    ):
         if re.search(r'#include\s+"compiler/driver/', inputs[name]):
             errors.append(f"{name} must not include driver headers")
 
     binder_cmake = inputs["binder-cmake"]
-    for source in ("stable/stable-binding-facts.cc", "stable/stable-binding-codec.cc"):
+    for path in (FACTS_SOURCE, MODULE_FACTS_SOURCE, OWNER_BODY_FACTS_SOURCE, CODEC_SOURCE):
+        source = path.relative_to(BINDER_CMAKE.parent).as_posix()
         if binder_cmake.count(f"${{CMAKE_CURRENT_SOURCE_DIR}}/{source}") != 1:
             errors.append(f"Binder target must contain {source} exactly once")
 
@@ -1897,6 +1915,22 @@ def self_test(text: str) -> list[str]:
             inputs["binder-cmake"].replace(
                 "  ${CMAKE_CURRENT_SOURCE_DIR}/stable/stable-binding-facts.cc\n", "", 1
             ),
+        ),
+    ))
+    wiring_cases.append((
+        "missing owner body facts source wiring",
+        with_input(
+            "binder-cmake",
+            inputs["binder-cmake"].replace(
+                "  ${CMAKE_CURRENT_SOURCE_DIR}/stable/stable-owner-body-facts.cc\n", "", 1
+            ),
+        ),
+    ))
+    wiring_cases.append((
+        "driver dependency in split facts",
+        with_input(
+            "module-facts-source",
+            inputs["module-facts-source"] + '\n#include "compiler/driver/session/compiler-session.h"\n',
         ),
     ))
     wiring_cases.append((

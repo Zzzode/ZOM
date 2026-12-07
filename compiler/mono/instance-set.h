@@ -9,8 +9,8 @@
 
 #include "compiler/identity/brand.h"
 #include "compiler/identity/semantic/context-fingerprint.h"
-#include "compiler/ir/diagnostics/ir-failure.h"
 #include "compiler/ir/ir-identity.h"
+#include "compiler/ir/source-file-table.h"
 #include "compiler/mir/built-mir.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"

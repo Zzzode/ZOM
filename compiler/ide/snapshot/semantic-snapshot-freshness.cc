@@ -19,6 +19,7 @@
 #include "compiler/identity/key/source-key.h"
 #include "compiler/parser/query/effective-source-query.h"
 #include "compiler/parser/query/parse-source-query.h"
+#include "compiler/query/query-database.h"
 #include "compiler/query/source-query-input.h"
 #include "zc/core/vector.h"
 

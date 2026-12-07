@@ -10,6 +10,7 @@
 #include "compiler/diagnostics/core/diagnostic-info.h"
 #include "compiler/identity/diagnostics/identity-diagnostic-projector.h"
 #include "compiler/ir/diagnostics/ir-diagnostic-projector.h"
+#include "compiler/ir/diagnostics/ir-failure.h"
 #include "zc/ztest/test.h"
 
 namespace zomlang::compiler::ir {

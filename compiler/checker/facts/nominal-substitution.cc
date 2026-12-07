@@ -14,13 +14,13 @@
 
 #include "compiler/checker/facts/nominal-substitution.h"
 
+#include "compiler/checker/facts/signature-facts.h"
 #include "compiler/identity/key/definition-key.h"
 
 namespace zomlang::compiler::checker::signature {
 
 bool nominalTypeSubstitutions(const CheckerIdentityAuthority& identities,
-                              identity::DefId definition,
-                              const NominalSignature& nominalSignature,
+                              identity::DefId definition, const NominalSignature& nominalSignature,
                               const type::semantic::NominalTypeData& subject,
                               zc::Vector<type::semantic::TypeSubstitution>& output) {
   if (nominalSignature.genericParameters.size() != subject.arguments.size()) return false;
@@ -48,8 +48,8 @@ bool nominalTypeSubstitutions(const CheckerIdentityAuthority& identities,
       ZC_IF_SOME(key, owner) { matchesOwner = key == ownerKey; }
       if (!matchesOwner) return false;
     }
-    output.add(type::semantic::TypeSubstitution{generic.parameter.clone(),
-                                                subject.arguments[index]});
+    output.add(
+        type::semantic::TypeSubstitution{generic.parameter.clone(), subject.arguments[index]});
   }
   return true;
 }

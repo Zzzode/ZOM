@@ -5,6 +5,7 @@
 
 #include "compiler/checker/module-interface-contract.h"
 
+#include "compiler/checker/facts/signature-facts.h"
 #include "zc/core/vector.h"
 
 namespace zomlang::compiler::checker::module_interface {

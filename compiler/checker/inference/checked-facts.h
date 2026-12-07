@@ -15,6 +15,8 @@
 #include "compiler/checker/diagnostics/checker-diagnostic-id.h"
 #include "compiler/checker/facts/cross-module-facts.h"
 #include "compiler/checker/facts/signature-facts.h"
+#include "compiler/checker/inference/checked-facts-fwd.h"
+#include "compiler/checker/inference/checked-node-key.h"
 #include "compiler/checker/operator-kind.h"
 #include "compiler/diagnostics/core/diagnostic-ids.h"
 #include "compiler/identity/handle.h"
@@ -157,8 +159,6 @@ private:
   friend class FrozenRecoveryLedger;
   friend class inference::InferenceRecoveryContext;
 };
-using CanonicalSubstitutionId = identity::StoreHandle<CanonicalSubstitutionTag>;
-using WitnessArgumentsId = identity::StoreHandle<WitnessArgumentsTag>;
 using TypeErrorId = identity::StoreHandle<TypeErrorTag>;
 
 struct SubstitutionData final {
@@ -981,12 +981,6 @@ struct CheckedFactsCandidate final {
   zc::Vector<FrozenRecoveryLedger> recoveryLedgers;
   zc::Vector<CheckerFailureRef> sourceFailures;
   zc::Vector<CheckerAdvisoryRef> advisories;
-};
-
-struct CheckedNodeKey final {
-  uint32_t syntaxKind;
-  uint32_t schemaPreorder;
-  identity::SourceSpan sourceSpan;
 };
 
 /// \brief Exact ordered canonical record groups for RFC 0005 checked-facts framing.

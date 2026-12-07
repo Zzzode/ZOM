@@ -6,7 +6,8 @@
 #include "compiler/binder/surface/owner-body-syntax.h"
 #include "compiler/binder/surface/surface-owner-body-query.h"
 #include "compiler/diagnostics/fact/diagnostic-fact.h"
-#include "compiler/query/query-database.h"
+#include "compiler/query/query-database-fwd.h"
+#include "compiler/query/query-types.h"
 #include "compiler/workspace/query/binding/contextual-binding-key.h"
 
 namespace zomlang::compiler::workspace::incremental_binding_query {

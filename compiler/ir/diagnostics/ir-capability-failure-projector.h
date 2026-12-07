@@ -8,7 +8,7 @@
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/diagnostics/core/diagnostic-ids.h"
 #include "compiler/diagnostics/fact/semantic-diagnostic-fact.h"
-#include "compiler/ir/diagnostics/ir-failure.h"
+#include "compiler/ir/diagnostics/ir-failure-fwd.h"
 #include "zc/core/common.h"
 #include "zc/core/memory.h"
 #include "zc/core/vector.h"

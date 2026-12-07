@@ -12,6 +12,11 @@ SCHEMA = Path("compiler/ast/schema.yml")
 PAYLOAD = Path("compiler/ast/generated/node-payload.h")
 FACTORY = Path("compiler/ast/generated/node-factory.h")
 DECLARATION_PARSER = Path("compiler/parser/syntax/declaration-parser.cc")
+DECLARATION_PARSER_SOURCES = (
+    DECLARATION_PARSER,
+    DECLARATION_PARSER.with_name("module-declaration-parser.cc"),
+    DECLARATION_PARSER.with_name("named-type-declaration-parser.cc"),
+)
 STATEMENT_PARSER = Path("compiler/parser/syntax/statement-parser.cc")
 ANTLR_PARSER = Path("docs/spec/ZomParser.g4")
 DECLARATIONS_SPEC = Path("docs/spec/chapters/06-declarations.md")
@@ -129,7 +134,8 @@ def check_parser_and_diagnostics(files: dict[Path, str], errors: list[str]) -> N
         "builder.makeMarkerImpl(rangeFor(start, end), isUnsafe, isNegated",
     ):
         require(parser, marker, DECLARATION_PARSER, errors)
-    forbid(parser, "makeImplIfaceList(builder, ifaceStart", DECLARATION_PARSER, errors)
+    for path in DECLARATION_PARSER_SOURCES:
+        forbid(files[path], "makeImplIfaceList(builder, ifaceStart", path, errors)
     marker_parser_start = parser.find("Parser::Impl::parseMarkerImplDeclaration")
     marker_parser_end = parser.find("\n}\n\n}  // namespace parser", marker_parser_start)
     if marker_parser_start < 0 or marker_parser_end < 0:
@@ -509,6 +515,15 @@ def run_self_test() -> int:
         lambda files: remove_once(files, DECLARATION_PARSER, "DiagID::ImplRequiresSingleInterface"),
         "missing singular impl marker",
     )
+    for path in DECLARATION_PARSER_SOURCES[1:]:
+        failures += expect_rejection(
+            baseline,
+            f"impl interface list restored in {path.name}",
+            lambda files: files.__setitem__(
+                path, files[path] + "\nmakeImplIfaceList(builder, ifaceStart, end);\n"
+            ),
+            f"{path}: removed impl source marker remains: makeImplIfaceList(builder, ifaceStart",
+        )
     failures += expect_rejection(
         baseline,
         "diagnostic registry removed",
@@ -660,7 +675,7 @@ def run_self_test() -> int:
         for failure in failures:
             print(f"  - {failure}", file=sys.stderr)
         return 1
-    print("Impl source architecture negative fixtures passed (20/20).")
+    print("Impl source architecture negative fixtures passed (22/22).")
     return 0
 
 

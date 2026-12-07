@@ -34,7 +34,6 @@
 
 #include "compiler/artifact/link/invoke-linker.h"
 #include "compiler/artifact/link/link-plan-codec.h"
-#include "compiler/ir/diagnostics/ir-failure.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/filesystem.h"

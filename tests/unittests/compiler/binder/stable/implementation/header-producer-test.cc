@@ -10,6 +10,7 @@
 #include "compiler/binder/stable/candidate/producer.h"
 #include "compiler/binder/stable/candidate/stable-candidate-verifier.h"
 #include "compiler/binder/stable/implementation/implementation-header-producer.h"
+#include "compiler/binder/stable/stable-binding-facts.h"
 #include "compiler/diagnostics/fact/source-diagnostic-draft-buffer.h"
 #include "compiler/parser/parser.h"
 #include "tests/unittests/compiler/binder/graph/parsed-module-query-test-fixture.h"

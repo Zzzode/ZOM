@@ -15,6 +15,7 @@
 #include "compiler/checker/core/marker-authority.h"
 
 #include "compiler/basic/sort.h"
+#include "compiler/checker/facts/signature-facts.h"
 #include "zc/core/debug.h"
 
 namespace zomlang::compiler::checker::core {

@@ -5,6 +5,7 @@
 
 #include "compiler/mono/instance-cloner.h"
 
+#include "compiler/mir/built-mir.h"
 #include "compiler/type/semantic-type-store.h"
 #include "compiler/type/type-substitution.h"
 #include "zc/core/debug.h"

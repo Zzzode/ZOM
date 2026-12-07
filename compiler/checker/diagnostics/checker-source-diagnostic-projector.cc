@@ -8,6 +8,8 @@
 #include <cstring>
 
 #include "compiler/ast/generated/node-traverse.h"
+#include "compiler/checker/facts/signature-facts.h"
+#include "compiler/checker/inference/checked-facts.h"
 #include "compiler/diagnostics/text/diagnostic-text.h"
 #include "zc/core/string.h"
 #include "zc/core/vector.h"

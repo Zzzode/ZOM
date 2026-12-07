@@ -16,7 +16,7 @@
 
 #include "compiler/ide/snapshot/semantic-snapshot-key.h"
 #include "compiler/ide/snapshot/semantic-snapshot.h"
-#include "compiler/query/query-database.h"
+#include "compiler/query/query-cancellation.h"
 #include "compiler/query/query-types.h"
 
 namespace zomlang::compiler::ide {

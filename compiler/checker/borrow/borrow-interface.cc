@@ -6,6 +6,7 @@
 #include "compiler/checker/borrow/borrow-interface.h"
 
 #include "compiler/basic/sort.h"
+#include "compiler/checker/facts/signature-facts.h"
 #include "compiler/type/type-substitution.h"
 #include "zc/core/string.h"
 

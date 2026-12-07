@@ -6,7 +6,7 @@
 #pragma once
 
 #include "compiler/basic/incident/compiler-incident.h"
-#include "compiler/ir/diagnostics/ir-failure.h"
+#include "compiler/ir/diagnostics/ir-failure-fwd.h"
 #include "compiler/target/target-registry.h"
 #include "zc/core/common.h"
 

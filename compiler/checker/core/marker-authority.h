@@ -16,7 +16,7 @@
 
 #include <cstdint>
 
-#include "compiler/checker/facts/signature-facts.h"
+#include "compiler/checker/facts/signature-facts-fwd.h"
 #include "compiler/identity/key/definition-key.h"
 #include "compiler/identity/semantic/context-fingerprint.h"
 #include "compiler/type/core-distribution.h"

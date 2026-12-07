@@ -9,6 +9,7 @@
 #include "compiler/identity/key/source-key.h"
 #include "compiler/parser/query/effective-source-query.h"
 #include "compiler/parser/query/parse-source-query.h"
+#include "compiler/query/query-database.h"
 #include "zc/core/debug.h"
 
 namespace zomlang::compiler::parser {

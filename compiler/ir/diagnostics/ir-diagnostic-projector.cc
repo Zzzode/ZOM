@@ -5,6 +5,7 @@
 
 #include "compiler/ir/diagnostics/ir-diagnostic-projector.h"
 
+#include "compiler/ir/diagnostics/ir-failure.h"
 namespace zomlang::compiler::ir {
 namespace {
 

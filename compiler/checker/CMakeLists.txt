@@ -27,6 +27,7 @@ set(CHECKER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/nominal-substitution.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/scalar-literal-facts.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/constant-evaluation.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-fact-records.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-facts.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-facts-builder.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-facts-verifier.cc
@@ -40,7 +41,10 @@ set(CHECKER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-source-type.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-source-type-dyn.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-source-type-resolution.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-type-patterns.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/inference/checked-facts.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/inference/checked-facts-codec.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/inference/checked-facts-validation.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/inference/inference-recovery-context.cc
 )
 

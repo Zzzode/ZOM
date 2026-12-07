@@ -15,8 +15,8 @@
 #pragma once
 
 #include "compiler/interface/borrow-evidence.h"
-#include "compiler/ir/diagnostics/ir-failure.h"
-#include "compiler/mir/built-mir.h"
+#include "compiler/ir/diagnostics/ir-failure-fwd.h"
+#include "compiler/mir/built-mir-fwd.h"
 #include "compiler/ownership/facts/init.h"
 #include "compiler/ownership/facts/resources.h"
 #include "compiler/ownership/overlay/ownership-checked-mir.h"

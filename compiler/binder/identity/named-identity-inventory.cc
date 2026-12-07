@@ -1,6 +1,7 @@
 #include "compiler/binder/identity/named-identity-inventory.h"
 
 #include "compiler/basic/sort.h"
+#include "compiler/binder/stable/stable-binding-facts.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "zc/core/debug.h"

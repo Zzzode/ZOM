@@ -26,6 +26,7 @@
 #include "compiler/basic/thread-pool.h"
 #include "compiler/ide/document/document-version.h"
 #include "compiler/ide/snapshot/semantic-snapshot-key.h"
+#include "compiler/query/query-database.h"
 #include "compiler/query/source-query-input.h"
 #include "compiler/target/target-registry.h"
 #include "compiler/workspace/query/binding/incremental-binding-query-adapter.h"

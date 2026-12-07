@@ -5,11 +5,11 @@
 
 #pragma once
 
-#include "zc/core/debug.h"
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/hir/hir-module.h"
-#include "compiler/mir/built-mir.h"
 #include "compiler/ir/ir-identity.h"
+#include "compiler/mir/built-mir-fwd.h"
+#include "zc/core/debug.h"
 
 namespace zomlang::compiler::mir {
 

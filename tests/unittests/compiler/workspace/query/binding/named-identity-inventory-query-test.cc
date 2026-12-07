@@ -5,7 +5,9 @@
 
 #include "compiler/workspace/query/binding/named-identity-inventory-query.h"
 
+#include "compiler/binder/stable/stable-binding-facts.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
+#include "compiler/query/query-database.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
 #include "zc/ztest/test.h"
 

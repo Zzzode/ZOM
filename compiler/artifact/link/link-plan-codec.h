@@ -17,7 +17,7 @@
 #include <cstdint>
 
 #include "compiler/basic/crypto/sha256.h"
-#include "compiler/ir/diagnostics/ir-failure.h"
+#include "compiler/ir/diagnostics/ir-failure-fwd.h"
 #include "compiler/target/target-registry.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"

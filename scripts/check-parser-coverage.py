@@ -20,6 +20,8 @@ PARSER_SOURCES = sorted(PARSER_DIR.rglob("*.cc"))
 DOMAIN_PARSER_SOURCES = [
     PARSER_DIR / "syntax" / "declaration-parser.cc",
     PARSER_DIR / "syntax" / "expression-parser.cc",
+    PARSER_DIR / "syntax" / "module-declaration-parser.cc",
+    PARSER_DIR / "syntax" / "named-type-declaration-parser.cc",
     PARSER_DIR / "parser-recovery.cc",
     PARSER_DIR / "syntax" / "pattern-parser.cc",
     PARSER_DIR / "syntax" / "statement-parser.cc",
@@ -390,6 +392,8 @@ def validate_parser_architecture() -> None:
     for path in [
         PARSER_DIR / "syntax" / "declaration-parser.cc",
         PARSER_DIR / "syntax" / "expression-parser.cc",
+        PARSER_DIR / "syntax" / "module-declaration-parser.cc",
+        PARSER_DIR / "syntax" / "named-type-declaration-parser.cc",
         PARSER_DIR / "syntax" / "pattern-parser.cc",
         PARSER_DIR / "syntax" / "statement-parser.cc",
         PARSER_DIR / "syntax" / "type-parser.cc",

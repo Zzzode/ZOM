@@ -15,6 +15,7 @@
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/parser/query/parse-source-query.h"
+#include "compiler/query/query-database.h"
 #include "compiler/syntax/kinds.h"
 #include "compiler/target/target-registry.h"
 #include "compiler/type/core-distribution.h"

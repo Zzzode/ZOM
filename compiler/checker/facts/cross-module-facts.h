@@ -7,7 +7,7 @@
 
 #include "compiler/basic/crypto/sha256.h"
 #include "compiler/binder/metadata/binding-metadata.h"
-#include "compiler/checker/facts/signature-facts.h"
+#include "compiler/checker/facts/signature-facts-fwd.h"
 #include "compiler/checker/module-interface-contract.h"
 #include "compiler/identity/semantic/context-fingerprint.h"
 #include "zc/core/array.h"

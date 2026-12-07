@@ -8,6 +8,7 @@
 #include "compiler/binder/graph/parsed-module.h"
 #include "compiler/binder/identity/named-identity-inventory.h"
 #include "compiler/binder/identity/revision-local-identity-sites.h"
+#include "compiler/binder/stable/stable-binding-facts-fwd.h"
 #include "zc/core/common.h"
 
 namespace zomlang::compiler::binder {

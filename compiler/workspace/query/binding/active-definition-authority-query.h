@@ -7,7 +7,8 @@
 
 #include "compiler/basic/crypto/sha256.h"
 #include "compiler/identity/key/definition-key.h"
-#include "compiler/query/query-database.h"
+#include "compiler/query/query-database-fwd.h"
+#include "compiler/query/query-types.h"
 #include "compiler/workspace/query/binding/contextual-binding-key.h"
 #include "zc/core/vector.h"
 

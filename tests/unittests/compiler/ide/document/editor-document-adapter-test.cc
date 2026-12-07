@@ -33,6 +33,7 @@
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/key/source-key.h"
 #include "compiler/identity/source/source-snapshot.h"
+#include "compiler/query/query-database.h"
 #include "compiler/query/source-query-input.h"
 #include "compiler/target/target-registry.h"
 #include "compiler/workspace/query/binding/incremental-binding-query-adapter.h"

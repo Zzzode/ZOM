@@ -6,6 +6,7 @@
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/package/package-compilation-request.h"
+#include "compiler/query/query-database.h"
 #include "compiler/type/core-distribution.h"
 #include "compiler/workspace/query/binding/active-definition-authority-query.h"
 #include "compiler/workspace/query/module-graph/materialized-module-graph-query.h"

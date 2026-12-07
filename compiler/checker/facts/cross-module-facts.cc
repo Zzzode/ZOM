@@ -7,6 +7,7 @@
 
 #include "compiler/basic/sort.h"
 #include "compiler/checker/checker-identity-authority.h"
+#include "compiler/checker/facts/signature-facts.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "zc/core/string.h"
 #include "zc/core/vector.h"

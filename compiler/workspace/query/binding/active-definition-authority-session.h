@@ -6,7 +6,8 @@
 #pragma once
 
 #include "compiler/binder/stable/stable-binding-facts.h"
-#include "compiler/query/query-database.h"
+#include "compiler/query/query-database-fwd.h"
+#include "compiler/query/query-types.h"
 #include "compiler/workspace/query/binding/active-definition-authority-query.h"
 #include "compiler/workspace/query/binding/active-identity-membership-query.h"
 #include "compiler/workspace/query/binding/incremental-binding-query-adapter.h"

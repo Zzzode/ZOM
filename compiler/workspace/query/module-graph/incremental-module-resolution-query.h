@@ -6,7 +6,8 @@
 #pragma once
 
 #include "compiler/binder/graph/module-resolution.h"
-#include "compiler/query/query-database.h"
+#include "compiler/query/query-database-fwd.h"
+#include "compiler/query/query-types.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/vector.h"

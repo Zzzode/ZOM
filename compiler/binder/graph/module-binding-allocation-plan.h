@@ -14,10 +14,10 @@
 
 #pragma once
 
+#include "compiler/binder/stable/stable-binding-facts-fwd.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/one-of.h"
-#include "compiler/binder/stable/stable-binding-facts.h"
 
 namespace zomlang::compiler::binder {
 

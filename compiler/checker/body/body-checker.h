@@ -9,7 +9,7 @@
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/checker/facts/coherence-facts.h"
 #include "compiler/checker/facts/cross-module-facts.h"
-#include "compiler/checker/facts/signature-facts.h"
+#include "compiler/checker/facts/signature-facts-fwd.h"
 #include "compiler/checker/inference/checked-facts.h"
 #include "compiler/identity/brand.h"
 #include "compiler/identity/key/crate-key.h"

@@ -6,8 +6,11 @@
 #include "compiler/mono/instance-set-builder.h"
 
 #include "compiler/checker/facts/checked-facts-repository.h"
+#include "compiler/checker/facts/signature-facts.h"
 #include "compiler/identity/diagnostics/identity-invariant.h"
+#include "compiler/ir/diagnostics/ir-failure.h"
 #include "compiler/ir/instance-identity.h"
+#include "compiler/mir/built-mir.h"
 #include "compiler/mono/instance-fixpoint.h"
 #include "compiler/mono/instance-set.h"
 #include "compiler/ownership/overlay/ownership-checked-mir.h"

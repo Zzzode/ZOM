@@ -3,6 +3,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
+#include "compiler/query/query-database.h"
 #include "compiler/workspace/query/module-graph/materialized-module-graph-query.h"
 #include "compiler/workspace/query/module-graph/module-dependency-provenance-query.h"
 #include "compiler/workspace/query/module-graph/module-graph-query-input-internal.h"

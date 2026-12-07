@@ -7,10 +7,10 @@
 
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/checker/facts/checked-facts-repository.h"
-#include "compiler/checker/facts/signature-facts.h"
+#include "compiler/checker/facts/signature-facts-fwd.h"
 #include "compiler/identity/handle.h"
-#include "compiler/ir/diagnostics/ir-failure.h"
-#include "compiler/mir/built-mir.h"
+#include "compiler/ir/diagnostics/ir-failure-fwd.h"
+#include "compiler/mir/built-mir-fwd.h"
 #include "compiler/mono/instance-cloner.h"
 #include "compiler/mono/instance-set.h"
 #include "compiler/type/semantic-type-store.h"

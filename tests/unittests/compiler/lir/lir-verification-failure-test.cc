@@ -18,6 +18,7 @@
 #include "compiler/lir/verify/lir-verification-failure.h"
 
 #include "compiler/ir/diagnostics/ir-diagnostic-projector.h"
+#include "compiler/ir/diagnostics/ir-failure.h"
 #include "zc/ztest/test.h"
 
 namespace zomlang::compiler::lir {

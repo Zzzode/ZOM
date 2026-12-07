@@ -8,7 +8,7 @@
 #include "compiler/basic/crypto/sha256.h"
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/checker/facts/cross-module-facts.h"
-#include "compiler/checker/facts/signature-facts.h"
+#include "compiler/checker/facts/signature-facts-fwd.h"
 #include "compiler/identity/key/definition-key.h"
 #include "compiler/identity/semantic/context-fingerprint.h"
 #include "compiler/type/semantic-type-store.h"

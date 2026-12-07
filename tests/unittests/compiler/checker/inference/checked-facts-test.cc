@@ -86,7 +86,8 @@ public:
             "class RecoveryOwner { fn act() {} }\n"
             "impl Behavior for RecoveryOwner {}\n"
             "fn genericRoot<T>(value: T) -> T { return value; }\n"
-            "fn paramRoot(value: i32) {}\n"_zc),
+            "fn paramRoot(value: i32) {}\n"
+            "enum Phase { Initial, Final }\n"_zc),
         storeBrands(session.brands()),
         semanticTypes(session.semanticTypes()) {
     context = session.semanticContext();
@@ -1386,6 +1387,197 @@ ZC_TEST("CheckedFactsSourceRejectionVerifier.ReencodesPrimitiveTypeDisplayArgume
   ZC_REQUIRE(failure.is<signature::CheckerInvariantFact>());
   ZC_EXPECT(failure.get<signature::CheckerInvariantFact>().kind ==
             signature::CheckerInvariantKind::InvalidEmitterOrdinal);
+}
+
+ZC_TEST("CheckedFactsSourceRejectionVerifier.ValidatesExhaustivenessPatterns") {
+  CheckedFactsCodecFixture fixture;
+  const auto input = fixture.input({});
+  const auto makePatterns = [&](identity::DefId variant) {
+    auto name = identity::SemanticIdentifier::fromCanonical("field"_zc);
+    ZC_REQUIRE(name != zc::none);
+    zc::Vector<identity::SemanticIdentifier> fields;
+    fields.add(zc::mv(ZC_ASSERT_NONNULL(name)));
+
+    zc::Vector<PatternConstructor> patterns;
+    patterns.add(PatternConstructor(WildcardPattern{}));
+    patterns.add(PatternConstructor(LiteralPattern{CanonicalLiteral::boolean(true)}));
+    patterns.add(PatternConstructor(TuplePattern{2}));
+    patterns.add(PatternConstructor(ObjectPattern{zc::mv(fields)}));
+    patterns.add(PatternConstructor(UnionAlternativePattern{1, fixture.i32Type()}));
+    patterns.add(PatternConstructor(EnumVariantPattern{variant}));
+    patterns.add(PatternConstructor(NominalPattern{fixture.definitionNamed("RecoveryOwner"_zc)}));
+    return patterns;
+  };
+  const auto variant = fixture.definitionNamed("Initial"_zc);
+  auto patterns = makePatterns(variant);
+  const auto declared = CheckerDisplayArgument(PatternsDisplayArg{zc::mv(patterns)});
+  auto canonical = CheckedFactsCanonicalCodec::encodeDisplayArgument(
+      declared, input.module, input.identities, input.semanticTypes);
+  ZC_REQUIRE(canonical != zc::none);
+  auto wrongVariant = makePatterns(fixture.definitionNamed("Final"_zc));
+  auto different = CheckedFactsCanonicalCodec::encodeDisplayArgument(
+      CheckerDisplayArgument(PatternsDisplayArg{zc::mv(wrongVariant)}), input.module,
+      input.identities, input.semanticTypes);
+  ZC_REQUIRE(different != zc::none);
+  ZC_EXPECT(!sameBytes(ZC_ASSERT_NONNULL(canonical).asPtr(), ZC_ASSERT_NONNULL(different).asPtr()));
+  auto unknown = makePatterns(identity::DefId());
+  ZC_EXPECT(CheckedFactsCanonicalCodec::encodeDisplayArgument(
+                CheckerDisplayArgument(PatternsDisplayArg{zc::mv(unknown)}), input.module,
+                input.identities, input.semanticTypes) == zc::none);
+  ZC_EXPECT(CheckedFactsCanonicalCodec::encodeDisplayArgument(
+                CheckerDisplayArgument(PatternsDisplayArg{}), input.module, input.identities,
+                input.semanticTypes) == zc::none);
+
+  const auto makeFailure = [&](identity::DefId missing) {
+    zc::Vector<CheckerDisplayArgument> arguments;
+    arguments.add(CheckerDisplayArgument(PatternsDisplayArg{makePatterns(missing)}));
+    constexpr auto stage = CheckerDiagnosticStage::Exhaustiveness;
+    return CheckerFailureRef{CheckerErrorId::CheckerNonExhaustiveMatch(),
+                             stage,
+                             ast::NodeId(1),
+                             fixture.checkedNode(0).sourceSpan,
+                             zc::mv(arguments),
+                             {},
+                             CheckerDiagnosticProducer::Exhaustiveness,
+                             CheckerRecoveryPolicy(NoRecoveryPolicy{}),
+                             {static_cast<uint8_t>(stage), 0, 0, 0},
+                             zc::none};
+  };
+  zc::Vector<CheckerFailureRef> registered;
+  registered.add(makeFailure(variant));
+  const auto verification = fixture.input({}, {}, registered.asPtr());
+  const auto verify = [&](identity::DefId missing) {
+    zc::Vector<CheckerFailureRef> failures;
+    failures.add(makeFailure(missing));
+    return CheckedFactsSourceRejectionVerifier::verify(
+        CheckedFactsSourceRejected{zc::mv(failures), {}, {}}, verification);
+  };
+  ZC_EXPECT(verify(variant).is<CheckedFactsSourceRejected>());
+  ZC_EXPECT(verify(fixture.definitionNamed("Final"_zc)).is<CheckedFactsInvariantRejected>());
+  ZC_EXPECT(verify(identity::DefId()).is<CheckedFactsInvariantRejected>());
+}
+
+ZC_TEST("CheckedFactsSourceRejectionVerifier.PreservesCoherenceNoteAuthorityAndOrdering") {
+  CheckedFactsCodecFixture fixture;
+  const auto interface = fixture.definitionNamed("Behavior"_zc);
+  const auto owner = fixture.definitionNamed("RecoveryOwner"_zc);
+  const auto makeFailure = [&](uint32_t ordinal, identity::DefId cause) {
+    zc::Vector<CheckerDisplayArgument> arguments;
+    arguments.add(CheckerDisplayArgument(DefinitionDisplayArg{interface}));
+    arguments.add(CheckerDisplayArgument(TypeDisplayArg{fixture.i32Type(), zc::none}));
+    zc::Vector<CheckerNoteRef> notes;
+    notes.add(CheckerNoteRef{
+        CheckerNoteId::PreviousImplHere(), fixture.checkedNode(0).sourceSpan, {}, cause});
+    constexpr auto stage = CheckerDiagnosticStage::Coherence;
+    return CheckerFailureRef{CheckerErrorId::ConflictingImpl(),
+                             stage,
+                             ast::NodeId(1),
+                             fixture.checkedNode(0).sourceSpan,
+                             zc::mv(arguments),
+                             zc::mv(notes),
+                             CheckerDiagnosticProducer::Coherence,
+                             CheckerRecoveryPolicy(NoRecoveryPolicy{}),
+                             {static_cast<uint8_t>(stage), 0, 0, ordinal},
+                             zc::none};
+  };
+  zc::Vector<CheckerFailureRef> registered;
+  registered.add(makeFailure(0, owner));
+  registered.add(makeFailure(1, owner));
+  const auto input = fixture.input({}, {}, registered.asPtr());
+  const auto verify = [&](uint32_t first, uint32_t second, identity::DefId cause) {
+    zc::Vector<CheckerFailureRef> failures;
+    failures.add(makeFailure(first, owner));
+    failures.add(makeFailure(second, cause));
+    return CheckedFactsSourceRejectionVerifier::verify(
+        CheckedFactsSourceRejected{zc::mv(failures), {}, {}}, input);
+  };
+  ZC_EXPECT(verify(0, 1, owner).is<CheckedFactsSourceRejected>());
+  ZC_EXPECT(verify(1, 0, owner).is<CheckedFactsInvariantRejected>());
+  ZC_EXPECT(verify(0, 0, owner).is<CheckedFactsInvariantRejected>());
+  ZC_EXPECT(verify(0, 1, interface).is<CheckedFactsInvariantRejected>());
+  ZC_EXPECT(verify(0, 1, identity::DefId()).is<CheckedFactsInvariantRejected>());
+}
+
+ZC_TEST("CheckedFactsSourceRejectionVerifier.ValidatesBodyArgumentsAndRecoveryLedgerOwnership") {
+  CheckedFactsCodecFixture fixture;
+  constexpr auto stage = CheckerDiagnosticStage::Body;
+  const auto safeLedger = fixture.recoveryLedger();
+  const auto recovery = safeLedger.idAt(0);
+  ZC_REQUIRE(recovery != zc::none);
+  const auto makeFailure = [&](CheckerErrorId diagnostic, CheckerDiagnosticProducer producer,
+                               CheckerRecoveryClass recoveryClass, TypeErrorId error,
+                               zc::Vector<CheckerDisplayArgument>&& arguments) {
+    return CheckerFailureRef{diagnostic,
+                             stage,
+                             ast::NodeId(1),
+                             fixture.checkedNode(0).sourceSpan,
+                             zc::mv(arguments),
+                             {},
+                             producer,
+                             CheckerRecoveryPolicy(CreateRootRecoveryPolicy{recoveryClass, true}),
+                             {static_cast<uint8_t>(stage), 0, 0, 0},
+                             error};
+  };
+  const auto makeInferenceArguments = [&] {
+    auto alias = identity::SemanticIdentifier::fromCanonical("Number"_zc);
+    ZC_REQUIRE(alias != zc::none);
+    zc::Vector<CheckerDisplayArgument> arguments;
+    arguments.add(CheckerDisplayArgument(TypeDisplayArg{fixture.i32Type(), zc::mv(alias)}));
+    arguments.add(CheckerDisplayArgument(TypeDisplayArg{fixture.i32Type(), zc::none}));
+    arguments.add(CheckerDisplayArgument(ConstraintContextDisplayArg{ConstraintReasonKind::Bound}));
+    return arguments;
+  };
+  const auto makeCallArguments = [] {
+    zc::Vector<CheckerDisplayArgument> arguments;
+    arguments.add(CheckerDisplayArgument(CountDisplayArg{2}));
+    arguments.add(CheckerDisplayArgument(CountDisplayArg{1}));
+    return arguments;
+  };
+  const auto makeFieldArguments = [] {
+    auto field = identity::SemanticIdentifier::fromCanonical("unexpected"_zc);
+    ZC_REQUIRE(field != zc::none);
+    zc::Vector<CheckerDisplayArgument> arguments;
+    arguments.add(CheckerDisplayArgument(IdentifierDisplayArg{zc::mv(ZC_ASSERT_NONNULL(field))}));
+    return arguments;
+  };
+  const auto makeDynArguments = [&] {
+    zc::Vector<CheckerDisplayArgument> arguments;
+    arguments.add(
+        CheckerDisplayArgument(DefinitionDisplayArg{fixture.definitionNamed("Behavior"_zc)}));
+    arguments.add(CheckerDisplayArgument(DefinitionDisplayArg{fixture.definitionNamed("act"_zc)}));
+    arguments.add(CheckerDisplayArgument(TypeDisplayArg{fixture.i32Type(), zc::none}));
+    return arguments;
+  };
+  const auto check = [&](CheckerErrorId diagnostic, CheckerDiagnosticProducer producer,
+                         CheckerRecoveryClass recoveryClass, auto makeArguments) {
+    const auto verify = [&](bool owned, bool correctSchema) {
+      auto ledger = fixture.recoveryLedger();
+      auto issued = ledger.idAt(0);
+      ZC_REQUIRE(issued != zc::none);
+      const auto used = owned ? ZC_ASSERT_NONNULL(issued) : ZC_ASSERT_NONNULL(recovery);
+      zc::Vector<CheckerFailureRef> registered;
+      registered.add(makeFailure(diagnostic, producer, recoveryClass, used, makeArguments()));
+      const auto input = fixture.input({}, {}, registered.asPtr());
+      zc::Vector<CheckerFailureRef> failures;
+      auto arguments = correctSchema ? makeArguments() : zc::Vector<CheckerDisplayArgument>();
+      failures.add(makeFailure(diagnostic, producer, recoveryClass, used, zc::mv(arguments)));
+      zc::Vector<FrozenRecoveryLedger> ledgers;
+      ledgers.add(zc::mv(ledger));
+      return CheckedFactsSourceRejectionVerifier::verify(
+          CheckedFactsSourceRejected{zc::mv(failures), {}, zc::mv(ledgers)}, input);
+    };
+    ZC_EXPECT(verify(true, true).template is<CheckedFactsSourceRejected>());
+    ZC_EXPECT(verify(false, true).template is<CheckedFactsInvariantRejected>());
+    ZC_EXPECT(verify(true, false).template is<CheckedFactsInvariantRejected>());
+  };
+  check(CheckerErrorId::CannotUnifyTypes(), CheckerDiagnosticProducer::Inference,
+        CheckerRecoveryClass::TypeMismatch, makeInferenceArguments);
+  check(CheckerErrorId::CallArgumentCountMismatch(), CheckerDiagnosticProducer::Call,
+        CheckerRecoveryClass::TypeMismatch, makeCallArguments);
+  check(CheckerErrorId::UnknownStructField(), CheckerDiagnosticProducer::Aggregate,
+        CheckerRecoveryClass::InvalidOperation, makeFieldArguments);
+  check(CheckerErrorId::DynUnsizedParameter(), CheckerDiagnosticProducer::DynUse,
+        CheckerRecoveryClass::FailedObligation, makeDynArguments);
 }
 
 ZC_TEST("CheckedFactsCanonicalCodec.ExpandsStoreValuesIndependentlyOfIssuerSlots") {

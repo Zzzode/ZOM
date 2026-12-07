@@ -13,6 +13,7 @@
 #include "compiler/identity/key/source-key.h"
 #include "compiler/parser/parser.h"
 #include "compiler/parser/query/effective-source-query.h"
+#include "compiler/query/query-database.h"
 #include "compiler/source/manager.h"
 #include "query-descriptor-inventory.generated.h"
 #include "zc/core/debug.h"
