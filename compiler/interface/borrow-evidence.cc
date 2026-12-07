@@ -9,7 +9,7 @@
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "zc/core/map.h"
 
-namespace zomlang::compiler::driver::borrow_evidence {
+namespace zomlang::compiler::interface::borrow_evidence {
 namespace {
 
 bool lessBytes(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> right) noexcept {
@@ -241,7 +241,7 @@ zc::Maybe<zc::Array<uint8_t>> encodeInventory(
     const identity::ContextFingerprint& fingerprint, identity::ModuleId module,
     const checker::signature::SignatureFactsRevision& signatureRevision,
     zc::ArrayPtr<const EncodedSummary> summaries,
-    const module_interface::ModuleInterfaceRevision& ownInterface,
+    const checker::module_interface::ModuleInterfaceRevision& ownInterface,
     const checker::borrow::BorrowInterfaceRevision& ownBorrow,
     zc::ArrayPtr<const EncodedImportedSurface> imported,
     const checker::CheckerIdentityAuthority& identities) {
@@ -342,17 +342,18 @@ zc::Maybe<BorrowEvidenceRevision> BorrowEvidenceRevision::computeFramed(
 }
 
 struct ImportedBorrowSurface::Impl final {
-  Impl(identity::ModuleId module, module_interface::ModuleInterfaceRevision interfaceRevision,
+  Impl(identity::ModuleId module,
+       checker::module_interface::ModuleInterfaceRevision interfaceRevision,
        checker::borrow::VerifiedBorrowInterfaceSurface&& surface)
       : module(module), interfaceRevision(interfaceRevision), surface(zc::mv(surface)) {}
 
   identity::ModuleId module;
-  module_interface::ModuleInterfaceRevision interfaceRevision;
+  checker::module_interface::ModuleInterfaceRevision interfaceRevision;
   checker::borrow::VerifiedBorrowInterfaceSurface surface;
 };
 
 ImportedBorrowSurface::ImportedBorrowSurface(
-    identity::ModuleId module, module_interface::ModuleInterfaceRevision interfaceRevision,
+    identity::ModuleId module, checker::module_interface::ModuleInterfaceRevision interfaceRevision,
     checker::borrow::VerifiedBorrowInterfaceSurface&& surface)
     : impl(zc::heap<Impl>(module, interfaceRevision, zc::mv(surface))) {}
 ImportedBorrowSurface::ImportedBorrowSurface(zc::Own<Impl>&& impl) noexcept : impl(zc::mv(impl)) {}
@@ -360,7 +361,7 @@ ImportedBorrowSurface::~ImportedBorrowSurface() noexcept(false) = default;
 ImportedBorrowSurface::ImportedBorrowSurface(ImportedBorrowSurface&&) noexcept = default;
 ImportedBorrowSurface& ImportedBorrowSurface::operator=(ImportedBorrowSurface&&) noexcept = default;
 identity::ModuleId ImportedBorrowSurface::module() const noexcept { return impl->module; }
-const module_interface::ModuleInterfaceRevision& ImportedBorrowSurface::interfaceRevision()
+const checker::module_interface::ModuleInterfaceRevision& ImportedBorrowSurface::interfaceRevision()
     const noexcept {
   return impl->interfaceRevision;
 }
@@ -428,7 +429,7 @@ struct VerifiedBorrowEvidence::Impl final {
        identity::ContextFingerprint&& contextFingerprint, identity::ModuleId module,
        checker::signature::SignatureFactsRevision signatureRevision,
        zc::Vector<checker::borrow::BorrowSignatureSummary>&& localSummaries,
-       module_interface::ModuleInterfaceRevision ownInterfaceRevision,
+       checker::module_interface::ModuleInterfaceRevision ownInterfaceRevision,
        checker::borrow::BorrowInterfaceRevision ownBorrowRevision,
        zc::Vector<ImportedBorrowSurface>&& importedSurfaces, BorrowEvidenceRevision revision)
       : semanticContext(semanticContext),
@@ -446,7 +447,7 @@ struct VerifiedBorrowEvidence::Impl final {
   identity::ModuleId module;
   checker::signature::SignatureFactsRevision signatureRevision;
   zc::Vector<checker::borrow::BorrowSignatureSummary> localSummaries;
-  module_interface::ModuleInterfaceRevision ownInterfaceRevision;
+  checker::module_interface::ModuleInterfaceRevision ownInterfaceRevision;
   checker::borrow::BorrowInterfaceRevision ownBorrowRevision;
   zc::Vector<ImportedBorrowSurface> importedSurfaces;
   BorrowEvidenceRevision revision;
@@ -483,8 +484,8 @@ zc::ArrayPtr<const checker::borrow::BorrowSignatureSummary> VerifiedBorrowEviden
     const noexcept {
   return impl->localSummaries;
 }
-const module_interface::ModuleInterfaceRevision& VerifiedBorrowEvidence::ownInterfaceRevision()
-    const noexcept {
+const checker::module_interface::ModuleInterfaceRevision&
+VerifiedBorrowEvidence::ownInterfaceRevision() const noexcept {
   return impl->ownInterfaceRevision;
 }
 const checker::borrow::BorrowInterfaceRevision& VerifiedBorrowEvidence::ownBorrowRevision()
@@ -720,4 +721,4 @@ zc::Maybe<VerifiedBorrowEvidenceLease> BorrowEvidenceRepository::lease(
   return zc::none;
 }
 
-}  // namespace zomlang::compiler::driver::borrow_evidence
+}  // namespace zomlang::compiler::interface::borrow_evidence

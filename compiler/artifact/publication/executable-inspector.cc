@@ -14,7 +14,7 @@
 
 #include "compiler/artifact/publication/executable-inspector.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::artifact {
 namespace {
 
 bool rangeFits(size_t offset, size_t size, size_t total) {
@@ -381,15 +381,15 @@ zc::Maybe<ExecutableInspectionFailure> ExecutableImageInspector::inspect(
     zc::ArrayPtr<const uint8_t> bytes, const ExecutableInspectionProfile& profile,
     zc::ArrayPtr<const uint8_t> entrySymbol) {
   switch (profile.objectFormat()) {
-    case ObjectFormat::Elf:
+    case target::ObjectFormat::Elf:
       return inspectElf(bytes, profile, entrySymbol);
-    case ObjectFormat::MachO:
+    case target::ObjectFormat::MachO:
       return inspectMachO(bytes, profile, entrySymbol);
-    case ObjectFormat::Coff:
-    case ObjectFormat::Wasm:
+    case target::ObjectFormat::Coff:
+    case target::ObjectFormat::Wasm:
       return ExecutableInspectionFailure::AbiMismatch;
   }
   return ExecutableInspectionFailure::MalformedImage;
 }
 
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::artifact

@@ -17,7 +17,7 @@
 #include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::target {
 namespace {
 
 bool isAscii(zc::StringPtr value) {
@@ -319,7 +319,7 @@ ObjectFormat CanonicalTargetSpec::objectFormat() const noexcept { return objectV
 const identity::Sha256Digest& CanonicalTargetSpec::targetSpecId() const noexcept { return idValue; }
 
 RegisteredTargetProfileRecord::RegisteredTargetProfileRecord(
-    driver::package::RegisteredTargetProfileName&& name,
+    RegisteredTargetProfileName&& name,
     identity::CanonicalTargetSpecificationKey&& semanticProjection,
     zc::Vector<identity::TargetFeatureName>&& semanticFeatures,
     zc::Vector<CanonicalTargetSpec>&& specifications) noexcept
@@ -346,7 +346,7 @@ zc::ArrayPtr<const CanonicalTargetSpec> RegisteredTargetProfileRecord::specifica
 }
 
 zc::Maybe<RegisteredTargetProfileRecord> RegisteredTargetProfileRecord::from(
-    driver::package::RegisteredTargetProfileName&& name,
+    RegisteredTargetProfileName&& name,
     identity::CanonicalTargetSpecificationKey&& semanticProjection,
     zc::Vector<identity::TargetFeatureName>&& semanticFeatures,
     zc::Vector<CanonicalTargetSpec>&& specifications) {
@@ -374,13 +374,11 @@ zc::Maybe<RegisteredTargetProfileRecord> RegisteredTargetProfileRecord::from(
                                        zc::mv(semanticFeatures), zc::mv(specifications));
 }
 
-VerifiedTargetSelection::VerifiedTargetSelection(
-    driver::package::RegisteredTargetSelection&& packageSelection,
-    CanonicalTargetSpec&& spec) noexcept
+VerifiedTargetSelection::VerifiedTargetSelection(RegisteredTargetSelection&& packageSelection,
+                                                 CanonicalTargetSpec&& spec) noexcept
     : packageSelectionValue(zc::mv(packageSelection)), specificationValue(zc::mv(spec)) {}
 
-const driver::package::RegisteredTargetSelection& VerifiedTargetSelection::packageSelection()
-    const noexcept {
+const RegisteredTargetSelection& VerifiedTargetSelection::packageSelection() const noexcept {
   return packageSelectionValue;
 }
 
@@ -392,16 +390,15 @@ const identity::Sha256Digest& VerifiedTargetSelection::targetSpecId() const noex
   return specificationValue.targetSpecId();
 }
 
-TargetRegistrySnapshot::TargetRegistrySnapshot(
-    driver::package::RegisteredTargetProfileName&& hostProfile,
-    zc::Vector<RegisteredTargetProfileRecord>&& profiles,
-    const identity::Sha256Digest& revision) noexcept
+TargetRegistrySnapshot::TargetRegistrySnapshot(RegisteredTargetProfileName&& hostProfile,
+                                               zc::Vector<RegisteredTargetProfileRecord>&& profiles,
+                                               const identity::Sha256Digest& revision) noexcept
     : hostProfileValue(zc::mv(hostProfile)),
       profileValues(zc::mv(profiles)),
       revisionValue(revision) {}
 
 zc::Maybe<TargetRegistrySnapshot> TargetRegistrySnapshot::from(
-    driver::package::RegisteredTargetProfileName&& hostProfile,
+    RegisteredTargetProfileName&& hostProfile,
     zc::Vector<RegisteredTargetProfileRecord>&& profiles) {
   if (profiles.size() == 0) { return zc::none; }
   sortCanonical(profiles, [](const auto& left, const auto& right) {
@@ -429,19 +426,18 @@ const identity::Sha256Digest& TargetRegistrySnapshot::revision() const noexcept 
   return revisionValue;
 }
 
-zc::Maybe<driver::package::RegisteredTargetService> TargetRegistrySnapshot::packageTargetService()
-    const {
-  zc::Vector<driver::package::RegisteredTargetProfile> profiles(profileValues.size());
+zc::Maybe<RegisteredTargetService> TargetRegistrySnapshot::packageTargetService() const {
+  zc::Vector<RegisteredTargetProfile> profiles(profileValues.size());
   for (const auto& profile : profileValues) {
-    profiles.add(driver::package::RegisteredTargetProfile::from(profile.nameValue.clone(),
-                                                                profile.projectionValue.clone()));
+    profiles.add(
+        RegisteredTargetProfile::from(profile.nameValue.clone(), profile.projectionValue.clone()));
   }
-  return driver::package::RegisteredTargetService::fromVerifiedRegistry(
-      revisionValue, hostProfileValue.clone(), zc::mv(profiles));
+  return RegisteredTargetService::fromVerifiedRegistry(revisionValue, hostProfileValue.clone(),
+                                                       zc::mv(profiles));
 }
 
 TargetSelectionVerificationResult TargetRegistrySnapshot::verify(
-    const driver::package::RegisteredTargetSelection& selection) const {
+    const RegisteredTargetSelection& selection) const {
   if (selection.registryRevision() != revisionValue) {
     return TargetSelectionVerificationIssue::RegistryRevisionMismatch;
   }
@@ -450,7 +446,7 @@ TargetSelectionVerificationResult TargetRegistrySnapshot::verify(
     if (!sameProjection(profile.projectionValue, selection.semanticProjection())) {
       return TargetSelectionVerificationIssue::ProjectionMismatch;
     }
-    const auto required = selection.panicStrategy() == driver::package::PackagePanicStrategy::Abort
+    const auto required = selection.panicStrategy() == PackagePanicStrategy::Abort
                               ? BackendPanicStrategy::Abort
                               : BackendPanicStrategy::Unwind;
     for (const auto& specification : profile.specificationValues) {
@@ -463,4 +459,4 @@ TargetSelectionVerificationResult TargetRegistrySnapshot::verify(
   return TargetSelectionVerificationIssue::InvalidFact;
 }
 
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::target

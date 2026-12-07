@@ -7,7 +7,7 @@
 #include "compiler/diagnostics/fact/diagnostic-fact.h"
 #include "compiler/workspace/query/binding/incremental-binding-query-adapter.h"
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 
 /// \brief Revision-local identity syntax provenance for one selected module source.
 struct IdentitySyntaxSiteInventoryQuery final {
@@ -197,71 +197,17 @@ struct ModuleBodyProvenanceQuery final {
                                   const Key& key, const Capability& candidate);
 };
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query
 
 namespace zomlang::compiler::query {
 
 template <>
-class CapabilityFailureContract<driver::incremental_binding_query::IdentitySyntaxSiteInventoryQuery,
-                                SourceRejection<diagnostics::DiagnosticFact>>
-    final {
-public:
-  using Descriptor = driver::incremental_binding_query::IdentitySyntaxSiteInventoryQuery;
-  using Sequence = CanonicalNonEmptySequence<diagnostics::DiagnosticFact>;
-  ZC_NODISCARD static zc::Array<uint8_t> encode(const Sequence& diagnostics);
-  ZC_NODISCARD static zc::Maybe<Sequence> decode(zc::ArrayPtr<const uint8_t> bytes);
-  ZC_NODISCARD static CapabilityRejectionCheck verify(CapabilityQueryContext<Descriptor>& context,
-                                                      const Descriptor::Key& key,
-                                                      const Sequence& diagnostics);
-};
-
-template <>
-class CapabilityFailureContract<driver::incremental_binding_query::IdentitySyntaxSiteInventoryQuery,
-                                KeyRejection<binder::BinderKeyFailure>>
-    final {
-public:
-  using Descriptor = driver::incremental_binding_query::IdentitySyntaxSiteInventoryQuery;
-  ZC_NODISCARD static zc::Array<uint8_t> encode(const binder::BinderKeyFailure& failure);
-  ZC_NODISCARD static zc::Maybe<binder::BinderKeyFailure> decode(zc::ArrayPtr<const uint8_t> bytes);
-  ZC_NODISCARD static CapabilityRejectionCheck verify(CapabilityQueryContext<Descriptor>& context,
-                                                      const Descriptor::Key& key,
-                                                      const binder::BinderKeyFailure& failure);
-};
-
-template <>
-class CapabilityFailureContract<driver::incremental_binding_query::StableIdentityAdmissionQuery,
-                                SourceRejection<diagnostics::DiagnosticFact>>
-    final {
-public:
-  using Descriptor = driver::incremental_binding_query::StableIdentityAdmissionQuery;
-  using Sequence = CanonicalNonEmptySequence<diagnostics::DiagnosticFact>;
-  ZC_NODISCARD static zc::Array<uint8_t> encode(const Sequence& diagnostics);
-  ZC_NODISCARD static zc::Maybe<Sequence> decode(zc::ArrayPtr<const uint8_t> bytes);
-  ZC_NODISCARD static CapabilityRejectionCheck verify(CapabilityQueryContext<Descriptor>& context,
-                                                      const Descriptor::Key& key,
-                                                      const Sequence& diagnostics);
-};
-
-template <>
-class CapabilityFailureContract<driver::incremental_binding_query::StableIdentityAdmissionQuery,
-                                KeyRejection<binder::BinderKeyFailure>>
-    final {
-public:
-  using Descriptor = driver::incremental_binding_query::StableIdentityAdmissionQuery;
-  ZC_NODISCARD static zc::Array<uint8_t> encode(const binder::BinderKeyFailure& failure);
-  ZC_NODISCARD static zc::Maybe<binder::BinderKeyFailure> decode(zc::ArrayPtr<const uint8_t> bytes);
-  ZC_NODISCARD static CapabilityRejectionCheck verify(CapabilityQueryContext<Descriptor>& context,
-                                                      const Descriptor::Key& key,
-                                                      const binder::BinderKeyFailure& failure);
-};
-
-template <>
 class CapabilityFailureContract<
-    driver::incremental_binding_query::RevisionLocalDefinitionSitesQuery,
+    workspace::incremental_binding_query::IdentitySyntaxSiteInventoryQuery,
     SourceRejection<diagnostics::DiagnosticFact>>
     final {
 public:
-  using Descriptor = driver::incremental_binding_query::RevisionLocalDefinitionSitesQuery;
+  using Descriptor = workspace::incremental_binding_query::IdentitySyntaxSiteInventoryQuery;
   using Sequence = CanonicalNonEmptySequence<diagnostics::DiagnosticFact>;
   ZC_NODISCARD static zc::Array<uint8_t> encode(const Sequence& diagnostics);
   ZC_NODISCARD static zc::Maybe<Sequence> decode(zc::ArrayPtr<const uint8_t> bytes);
@@ -272,11 +218,11 @@ public:
 
 template <>
 class CapabilityFailureContract<
-    driver::incremental_binding_query::RevisionLocalDefinitionSitesQuery,
+    workspace::incremental_binding_query::IdentitySyntaxSiteInventoryQuery,
     KeyRejection<binder::BinderKeyFailure>>
     final {
 public:
-  using Descriptor = driver::incremental_binding_query::RevisionLocalDefinitionSitesQuery;
+  using Descriptor = workspace::incremental_binding_query::IdentitySyntaxSiteInventoryQuery;
   ZC_NODISCARD static zc::Array<uint8_t> encode(const binder::BinderKeyFailure& failure);
   ZC_NODISCARD static zc::Maybe<binder::BinderKeyFailure> decode(zc::ArrayPtr<const uint8_t> bytes);
   ZC_NODISCARD static CapabilityRejectionCheck verify(CapabilityQueryContext<Descriptor>& context,
@@ -285,40 +231,11 @@ public:
 };
 
 template <>
-class CapabilityFailureContract<
-    driver::incremental_binding_query::RevisionLocalImplementationSitesQuery,
-    SourceRejection<diagnostics::DiagnosticFact>>
-    final {
-public:
-  using Descriptor = driver::incremental_binding_query::RevisionLocalImplementationSitesQuery;
-  using Sequence = CanonicalNonEmptySequence<diagnostics::DiagnosticFact>;
-  ZC_NODISCARD static zc::Array<uint8_t> encode(const Sequence& diagnostics);
-  ZC_NODISCARD static zc::Maybe<Sequence> decode(zc::ArrayPtr<const uint8_t> bytes);
-  ZC_NODISCARD static CapabilityRejectionCheck verify(CapabilityQueryContext<Descriptor>& context,
-                                                      const Descriptor::Key& key,
-                                                      const Sequence& diagnostics);
-};
-
-template <>
-class CapabilityFailureContract<
-    driver::incremental_binding_query::RevisionLocalImplementationSitesQuery,
-    KeyRejection<binder::BinderKeyFailure>>
-    final {
-public:
-  using Descriptor = driver::incremental_binding_query::RevisionLocalImplementationSitesQuery;
-  ZC_NODISCARD static zc::Array<uint8_t> encode(const binder::BinderKeyFailure& failure);
-  ZC_NODISCARD static zc::Maybe<binder::BinderKeyFailure> decode(zc::ArrayPtr<const uint8_t> bytes);
-  ZC_NODISCARD static CapabilityRejectionCheck verify(CapabilityQueryContext<Descriptor>& context,
-                                                      const Descriptor::Key& key,
-                                                      const binder::BinderKeyFailure& failure);
-};
-
-template <>
-class CapabilityFailureContract<driver::incremental_binding_query::ModuleBodyProvenanceQuery,
+class CapabilityFailureContract<workspace::incremental_binding_query::StableIdentityAdmissionQuery,
                                 SourceRejection<diagnostics::DiagnosticFact>>
     final {
 public:
-  using Descriptor = driver::incremental_binding_query::ModuleBodyProvenanceQuery;
+  using Descriptor = workspace::incremental_binding_query::StableIdentityAdmissionQuery;
   using Sequence = CanonicalNonEmptySequence<diagnostics::DiagnosticFact>;
   ZC_NODISCARD static zc::Array<uint8_t> encode(const Sequence& diagnostics);
   ZC_NODISCARD static zc::Maybe<Sequence> decode(zc::ArrayPtr<const uint8_t> bytes);
@@ -328,11 +245,96 @@ public:
 };
 
 template <>
-class CapabilityFailureContract<driver::incremental_binding_query::ModuleBodyProvenanceQuery,
+class CapabilityFailureContract<workspace::incremental_binding_query::StableIdentityAdmissionQuery,
                                 KeyRejection<binder::BinderKeyFailure>>
     final {
 public:
-  using Descriptor = driver::incremental_binding_query::ModuleBodyProvenanceQuery;
+  using Descriptor = workspace::incremental_binding_query::StableIdentityAdmissionQuery;
+  ZC_NODISCARD static zc::Array<uint8_t> encode(const binder::BinderKeyFailure& failure);
+  ZC_NODISCARD static zc::Maybe<binder::BinderKeyFailure> decode(zc::ArrayPtr<const uint8_t> bytes);
+  ZC_NODISCARD static CapabilityRejectionCheck verify(CapabilityQueryContext<Descriptor>& context,
+                                                      const Descriptor::Key& key,
+                                                      const binder::BinderKeyFailure& failure);
+};
+
+template <>
+class CapabilityFailureContract<
+    workspace::incremental_binding_query::RevisionLocalDefinitionSitesQuery,
+    SourceRejection<diagnostics::DiagnosticFact>>
+    final {
+public:
+  using Descriptor = workspace::incremental_binding_query::RevisionLocalDefinitionSitesQuery;
+  using Sequence = CanonicalNonEmptySequence<diagnostics::DiagnosticFact>;
+  ZC_NODISCARD static zc::Array<uint8_t> encode(const Sequence& diagnostics);
+  ZC_NODISCARD static zc::Maybe<Sequence> decode(zc::ArrayPtr<const uint8_t> bytes);
+  ZC_NODISCARD static CapabilityRejectionCheck verify(CapabilityQueryContext<Descriptor>& context,
+                                                      const Descriptor::Key& key,
+                                                      const Sequence& diagnostics);
+};
+
+template <>
+class CapabilityFailureContract<
+    workspace::incremental_binding_query::RevisionLocalDefinitionSitesQuery,
+    KeyRejection<binder::BinderKeyFailure>>
+    final {
+public:
+  using Descriptor = workspace::incremental_binding_query::RevisionLocalDefinitionSitesQuery;
+  ZC_NODISCARD static zc::Array<uint8_t> encode(const binder::BinderKeyFailure& failure);
+  ZC_NODISCARD static zc::Maybe<binder::BinderKeyFailure> decode(zc::ArrayPtr<const uint8_t> bytes);
+  ZC_NODISCARD static CapabilityRejectionCheck verify(CapabilityQueryContext<Descriptor>& context,
+                                                      const Descriptor::Key& key,
+                                                      const binder::BinderKeyFailure& failure);
+};
+
+template <>
+class CapabilityFailureContract<
+    workspace::incremental_binding_query::RevisionLocalImplementationSitesQuery,
+    SourceRejection<diagnostics::DiagnosticFact>>
+    final {
+public:
+  using Descriptor = workspace::incremental_binding_query::RevisionLocalImplementationSitesQuery;
+  using Sequence = CanonicalNonEmptySequence<diagnostics::DiagnosticFact>;
+  ZC_NODISCARD static zc::Array<uint8_t> encode(const Sequence& diagnostics);
+  ZC_NODISCARD static zc::Maybe<Sequence> decode(zc::ArrayPtr<const uint8_t> bytes);
+  ZC_NODISCARD static CapabilityRejectionCheck verify(CapabilityQueryContext<Descriptor>& context,
+                                                      const Descriptor::Key& key,
+                                                      const Sequence& diagnostics);
+};
+
+template <>
+class CapabilityFailureContract<
+    workspace::incremental_binding_query::RevisionLocalImplementationSitesQuery,
+    KeyRejection<binder::BinderKeyFailure>>
+    final {
+public:
+  using Descriptor = workspace::incremental_binding_query::RevisionLocalImplementationSitesQuery;
+  ZC_NODISCARD static zc::Array<uint8_t> encode(const binder::BinderKeyFailure& failure);
+  ZC_NODISCARD static zc::Maybe<binder::BinderKeyFailure> decode(zc::ArrayPtr<const uint8_t> bytes);
+  ZC_NODISCARD static CapabilityRejectionCheck verify(CapabilityQueryContext<Descriptor>& context,
+                                                      const Descriptor::Key& key,
+                                                      const binder::BinderKeyFailure& failure);
+};
+
+template <>
+class CapabilityFailureContract<workspace::incremental_binding_query::ModuleBodyProvenanceQuery,
+                                SourceRejection<diagnostics::DiagnosticFact>>
+    final {
+public:
+  using Descriptor = workspace::incremental_binding_query::ModuleBodyProvenanceQuery;
+  using Sequence = CanonicalNonEmptySequence<diagnostics::DiagnosticFact>;
+  ZC_NODISCARD static zc::Array<uint8_t> encode(const Sequence& diagnostics);
+  ZC_NODISCARD static zc::Maybe<Sequence> decode(zc::ArrayPtr<const uint8_t> bytes);
+  ZC_NODISCARD static CapabilityRejectionCheck verify(CapabilityQueryContext<Descriptor>& context,
+                                                      const Descriptor::Key& key,
+                                                      const Sequence& diagnostics);
+};
+
+template <>
+class CapabilityFailureContract<workspace::incremental_binding_query::ModuleBodyProvenanceQuery,
+                                KeyRejection<binder::BinderKeyFailure>>
+    final {
+public:
+  using Descriptor = workspace::incremental_binding_query::ModuleBodyProvenanceQuery;
   ZC_NODISCARD static zc::Array<uint8_t> encode(const binder::BinderKeyFailure& failure);
   ZC_NODISCARD static zc::Maybe<binder::BinderKeyFailure> decode(zc::ArrayPtr<const uint8_t> bytes);
   ZC_NODISCARD static CapabilityRejectionCheck verify(CapabilityQueryContext<Descriptor>& context,

@@ -16,7 +16,7 @@
 
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::artifact {
 namespace {
 
 // Orders two capability names by their raw bytes; returns <0, 0, or >0.
@@ -59,7 +59,7 @@ zc::Maybe<zc::Vector<zc::String>> splitTriple(zc::StringPtr triple) {
 }  // namespace
 
 zc::Maybe<HostExecutionProfile> HostExecutionProfile::make(
-    zc::StringPtr operatingSystem, zc::StringPtr cpuArchitecture, ObjectFormat objectFormat,
+    zc::StringPtr operatingSystem, zc::StringPtr cpuArchitecture, target::ObjectFormat objectFormat,
     uint32_t pointerWidthBits, zc::Array<zc::String>&& abiCapabilities) {
   if (operatingSystem.size() == 0 || cpuArchitecture.size() == 0 || pointerWidthBits == 0) {
     return zc::none;
@@ -148,7 +148,7 @@ zc::Maybe<HostExecutionProfile> artifactExecutionProfileFromInspection(
 }
 
 zc::Maybe<HostExecutionProfile> artifactExecutionProfileFromTargetSpec(
-    const CanonicalTargetSpec& spec) {
+    const target::CanonicalTargetSpec& spec) {
   auto fields = splitTriple(spec.triple());
   ZC_IF_SOME(parts, fields) {
     const zc::StringPtr architecture = parts[0];
@@ -188,10 +188,10 @@ zc::Maybe<HostExecutionProfile> currentHostExecutionProfile() {
 
 #if defined(__linux__)
   const zc::StringPtr operatingSystem = "linux"_zc;
-  const ObjectFormat objectFormat = ObjectFormat::Elf;
+  const target::ObjectFormat objectFormat = target::ObjectFormat::Elf;
 #elif defined(__APPLE__)
   const zc::StringPtr operatingSystem = "darwin"_zc;
-  const ObjectFormat objectFormat = ObjectFormat::MachO;
+  const target::ObjectFormat objectFormat = target::ObjectFormat::MachO;
 #else
   return zc::none;  // unsupported host operating system: fail closed
 #endif
@@ -203,4 +203,4 @@ zc::Maybe<HostExecutionProfile> currentHostExecutionProfile() {
                                     zc::Array<zc::String>());
 }
 
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::artifact

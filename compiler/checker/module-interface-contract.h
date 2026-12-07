@@ -12,7 +12,7 @@
 #include "zc/core/common.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::module_interface {
+namespace zomlang::compiler::checker::module_interface {
 
 /// \brief Domain-separated revision of one RFC 0015 verified module interface.
 class ModuleInterfaceRevision final {
@@ -134,4 +134,4 @@ struct AuthorizedSignatureBundle final {
   ZC_NODISCARD AuthorizedSignatureBundle clone() const;
 };
 
-}  // namespace zomlang::compiler::module_interface
+}  // namespace zomlang::compiler::checker::module_interface

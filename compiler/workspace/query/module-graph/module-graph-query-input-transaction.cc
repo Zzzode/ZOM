@@ -15,7 +15,7 @@
 #include "zc/core/map.h"
 #include "zc/core/string.h"
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::workspace::module_graph_query {
 
 using detail::compareBytes;
 using detail::decodeCrate;
@@ -1442,4 +1442,4 @@ query::InputCommitResult VerifiedModuleGraphInputTransaction::commit(
   return result;
 }
 
-}  // namespace zomlang::compiler::driver::module_graph_query
+}  // namespace zomlang::compiler::workspace::module_graph_query

@@ -38,7 +38,7 @@ namespace zomlang::compiler::identity {
 class CanonicalEncoder;
 }
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::checker {
 class CheckerBoundModuleView;
 }
 
@@ -1325,11 +1325,10 @@ struct SourceTypeResolution final {
 };
 
 /// \brief Resolve a type expression in its lexical generic and import scopes.
-ZC_NODISCARD SourceTypeResolution
-resolveSourceType(const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-                  const CheckerIdentityAuthority& identities,
-                  type::SemanticTypeStore& semanticTypes, ast::NodeId typeSyntax,
-                  const cross_module::ImportedSignatureView* importedSignatures = nullptr);
+ZC_NODISCARD SourceTypeResolution resolveSourceType(
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    type::SemanticTypeStore& semanticTypes, ast::NodeId typeSyntax,
+    const cross_module::ImportedSignatureView* importedSignatures = nullptr);
 
 /// \brief Structured advisory retained by a successful or source-rejected signature result.
 struct SignatureAdvisoryRef final {
@@ -1445,8 +1444,7 @@ struct ValidatedInterfaceHeritage final {
 class InterfaceHeritageValidator final {
 public:
   ZC_NODISCARD static zc::OneOf<ValidatedInterfaceHeritage, SignatureFactsInvariantRejected>
-  validate(const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-           const CheckerIdentityAuthority& identities);
+  validate(const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities);
 };
 
 using MarkerShapeInventoryBuildResult =

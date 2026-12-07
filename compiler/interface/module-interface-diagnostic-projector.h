@@ -10,7 +10,7 @@
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 
-namespace zomlang::compiler::driver {
+namespace zomlang::compiler::interface {
 
 enum class ModuleInterfaceIncidentProducer : uint8_t {
   Verifier = 0x01,
@@ -29,4 +29,4 @@ public:
           ModuleInterfaceIncidentProducer::Verifier) noexcept;
 };
 
-}  // namespace zomlang::compiler::driver
+}  // namespace zomlang::compiler::interface

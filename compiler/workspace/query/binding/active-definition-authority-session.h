@@ -13,7 +13,7 @@
 #include "compiler/workspace/query/module-graph/module-graph-query-input.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 
 using ContextualDefinitionAuthorityEntry =
     module_graph_query::CanonicalInputEntry<ContextualDefinitionKey,
@@ -131,4 +131,4 @@ private:
   zc::Own<Impl> impl;
 };
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query

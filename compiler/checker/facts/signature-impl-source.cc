@@ -239,7 +239,7 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
         // AST lives in the owning module's retained bound view. Impl
         // assignments are absent from binding metadata, so a metadata scope
         // walk cannot find them.
-        const driver::module_graph_query::CheckerBoundModuleView* interfaceModule = nullptr;
+        const CheckerBoundModuleView* interfaceModule = nullptr;
         zc::Maybe<ast::NodeId> interfaceDeclNode;
         for (const auto& candidateModule : input.identities.modules()) {
           for (const auto& candidate : candidateModule.definitions().definitions()) {

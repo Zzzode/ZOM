@@ -13,7 +13,7 @@
 #include "zc/core/debug.h"
 #include "zc/core/string.h"
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::workspace::module_graph_query {
 
 using detail::decodeCrate;
 using detail::frame;
@@ -24,7 +24,7 @@ using detail::sortByBytes;
 using detail::unframeCanonicalInput;
 
 zc::Maybe<identity::source_query::CanonicalCompilationOptions> canonicalCompilationOptions(
-    const driver::package::VerifiedPackageCompilationRequest& request) {
+    const package::VerifiedPackageCompilationRequest& request) {
   identity::CanonicalEncoder hostEncoder;
   request.hostTarget().encode(hostEncoder);
   auto host = hostEncoder.finish();
@@ -1264,4 +1264,4 @@ query::FinalAuthorityCheck CompleteCompilationContextAuthorityInput::verifyFinal
   return query::FinalAuthorityCheck::Rejected;
 }
 
-}  // namespace zomlang::compiler::driver::module_graph_query
+}  // namespace zomlang::compiler::workspace::module_graph_query

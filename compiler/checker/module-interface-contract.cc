@@ -7,7 +7,7 @@
 
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::module_interface {
+namespace zomlang::compiler::checker::module_interface {
 namespace {
 
 constexpr char kModuleInterfaceRevisionDomain[] = "zom.module-interface-revision";
@@ -161,4 +161,4 @@ AuthorizedSignatureBundle AuthorizedSignatureBundle::clone() const {
                                    zc::mv(supportValues)};
 }
 
-}  // namespace zomlang::compiler::module_interface
+}  // namespace zomlang::compiler::checker::module_interface

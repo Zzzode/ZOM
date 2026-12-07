@@ -938,8 +938,8 @@ bool subtreeContains(const ast::Tree& tree, ast::NodeId root, ast::NodeId target
   return contains;
 }
 
-bool ownerFor(const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-              ast::NodeId sourceNode, zc::Maybe<identity::DefId>& owner) {
+bool ownerFor(const CheckerBoundModuleView& boundModule, ast::NodeId sourceNode,
+              zc::Maybe<identity::DefId>& owner) {
   bool found = false;
   size_t bestDepth = 0;
   identity::DefId best;
@@ -981,7 +981,7 @@ zc::Maybe<PrimitiveOperation> primitiveOperationFor(const ast::Node& syntax) {
 }
 
 zc::Maybe<DispatchSiteRequirement> siteRequirementFor(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
+    const CheckerBoundModuleView& boundModule,
     const checked::NodeFactRequirement& bodyRequirement) {
   const auto& tree = boundModule.tree();
   if (!tree.contains(bodyRequirement.node)) return zc::none;
@@ -1091,7 +1091,7 @@ zc::ArrayPtr<const DispatchNodeProjection> VerifiedDispatchSiteInventory::nodePr
 }
 
 DispatchSiteInventoryBuildResult DispatchSiteInventoryBuilder::build(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
+    const CheckerBoundModuleView& boundModule,
     const body::VerifiedBodyFactRequirementInventory& bodyRequirements) {
   if (boundModule.semanticContext() != bodyRequirements.semanticContext() ||
       boundModule.module() != bodyRequirements.module() ||

@@ -8,7 +8,7 @@
 #include "compiler/basic/sort.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver {
+namespace zomlang::compiler::package {
 namespace {
 
 bool sameBytes(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> right) {
@@ -887,4 +887,4 @@ const identity::ContextFingerprint& VerifiedPreparatoryCrateGraph::fingerprint()
   return impl->fingerprint;
 }
 
-}  // namespace zomlang::compiler::driver
+}  // namespace zomlang::compiler::package

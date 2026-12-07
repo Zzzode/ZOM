@@ -18,7 +18,7 @@
 #include "zc/core/vector.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 struct ManifestIssueCase final {
@@ -312,4 +312,4 @@ ZC_TEST("PackageDiagnosticTest.ClassifiesMaterializationIssuesAsOperationalToken
   }
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

@@ -56,7 +56,10 @@ the entire stage.
 Direct compiler includes follow sixteen layers. A compiler module can include
 its own headers and the public headers of explicitly declared lower-layer
 modules. `scripts/check-module-layering.py` validates the direct dependency
-matrix, detects cyclic components, and checks private header boundaries.
+matrix, detects cyclic components, and checks private headers and namespace
+ownership. Compiler module namespaces follow `zomlang::compiler::<module>`.
+Forward declarations and template specializations retain the namespace of the
+declared symbol or primary template.
 Repository lint runs the gate and its mutation tests. CMake independently
 enforces acyclic target dependencies with `GLOBAL_DEPENDS_NO_CYCLES`.
 
@@ -292,16 +295,15 @@ publications.
 
 ## 6. IR And Backend Boundary
 
-`compiler/ir` owns the immutable target registry plus common IR identity,
-failure, and diagnostic-fact projection contracts:
+`compiler/target` owns the immutable target registry. It defines canonical
+target features, specifications and digests, registered target profiles and
+registry revisions, and verified target selection for package-session admission.
 
-- canonical target features;
-- canonical target specifications and target-spec digests;
-- registered target profiles and registry revisions; and
-- verified host and target selections used by package-session admission;
-- closed source, identity, capability, and invariant failure branches; and
-- deterministic projection to source-backed diagnostics, compiler incidents, or
-  operational failures according to failure class.
+`compiler/artifact` owns host execution profiles, toolchain discovery, link
+planning, and executable publication. `compiler/ir` owns common IR identity,
+failure, and diagnostic-fact projection contracts. It defines closed source,
+identity, capability, and invariant failure branches, and projects failures to
+source-backed diagnostics, compiler incidents, or operational failures.
 
 `zomc` registers the host profile and the x86-64 and AArch64 profiles for
 Linux and macOS. `VerifiedTargetSelection` binds the registry revision and

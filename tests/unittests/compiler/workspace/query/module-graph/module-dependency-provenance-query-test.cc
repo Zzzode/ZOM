@@ -9,7 +9,7 @@
 #include "tests/unittests/compiler/test-semantic-identities.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::workspace::module_graph_query {
 namespace {
 
 using ExpectedFailureAlternatives =
@@ -167,4 +167,4 @@ ZC_TEST("ModuleDependencyProvenanceQueryTest.StructuralEqualityDetectsCandidateM
   ZC_EXPECT(!first.sameAs(changedRequest));
 }
 
-}  // namespace zomlang::compiler::driver::module_graph_query
+}  // namespace zomlang::compiler::workspace::module_graph_query

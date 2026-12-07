@@ -29,7 +29,7 @@
 #include "zc/core/vector.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 namespace fixture = ::zomlang::compiler::tests::checker_fixture;
@@ -73,4 +73,4 @@ ZC_TEST("verifyAndBuildPackageInputs reports a typed mismatch when snapshots lea
 }
 
 }  // namespace
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

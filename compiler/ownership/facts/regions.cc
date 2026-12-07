@@ -233,7 +233,7 @@ struct VerifiedReborrowRegions::Impl final {
   identity::ModuleId module;
   mir::MirRevisionId builtRevision;
   EventOverlayRevision overlayRevision;
-  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
+  interface::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
   zc::Vector<ReborrowRegion> regions;
 };
 
@@ -256,7 +256,7 @@ const mir::MirRevisionId& VerifiedReborrowRegions::builtRevision() const noexcep
 const EventOverlayRevision& VerifiedReborrowRegions::overlayRevision() const noexcept {
   return impl->overlayRevision;
 }
-const driver::borrow_evidence::BorrowEvidenceRevision&
+const interface::borrow_evidence::BorrowEvidenceRevision&
 VerifiedReborrowRegions::borrowEvidenceRevision() const noexcept {
   return impl->borrowEvidenceRevision;
 }

@@ -18,7 +18,7 @@
 #include "compiler/workspace/query/module-graph/module-graph-query-input.h"
 #include "query-descriptor-inventory.generated.h"
 
-namespace zomlang::compiler {
+namespace zomlang::compiler::workspace {
 namespace {
 
 constexpr zc::StringPtr kDependencyWitnessDomain = "zom.materialized-module-dependency-witness"_zc;
@@ -142,8 +142,8 @@ void appendUint64(zc::Vector<uint8_t>& bytes, uint64_t value) {
 }
 
 bool stableEdgesMatchGraph(
-    const driver::module_graph_query::ModuleGraphRecord& graph,
-    zc::ArrayPtr<const driver::module_graph_query::StableMaterializedDependencyWitness> edges) {
+    const workspace::module_graph_query::ModuleGraphRecord& graph,
+    zc::ArrayPtr<const workspace::module_graph_query::StableMaterializedDependencyWitness> edges) {
   for (const auto& edge : edges) {
     if (edge.requester() != edge.request().requester() ||
         !containsModule(graph.modules(), edge.requester()) ||
@@ -211,10 +211,10 @@ zc::Maybe<Key> decodeInputKey(zc::ArrayPtr<const uint8_t> bytes) {
 }
 
 bool rootsMatchMaterializedEntries(
-    const driver::incremental_binding_query::CompilationRootSetQueryKey& contextRoots,
-    zc::ArrayPtr<const driver::module_graph_query::MaterializedCompilationUnitEntry> units,
-    zc::ArrayPtr<const driver::module_graph_query::MaterializedCrateEntry> crates) {
-  using driver::incremental_binding_query::CompilationRootKind;
+    const workspace::incremental_binding_query::CompilationRootSetQueryKey& contextRoots,
+    zc::ArrayPtr<const workspace::module_graph_query::MaterializedCompilationUnitEntry> units,
+    zc::ArrayPtr<const workspace::module_graph_query::MaterializedCrateEntry> crates) {
+  using workspace::incremental_binding_query::CompilationRootKind;
   size_t toolchainRoots = 0;
   for (const auto& root : contextRoots.roots()) {
     size_t matches = 0;
@@ -247,10 +247,10 @@ bool rootsMatchMaterializedEntries(
   return toolchainRoots == toolchainCrates;
 }
 
-zc::Maybe<const driver::module_graph_query::MaterializedModuleEntry&> moduleEntryFor(
-    zc::ArrayPtr<const driver::module_graph_query::MaterializedModuleEntry> modules,
+zc::Maybe<const workspace::module_graph_query::MaterializedModuleEntry&> moduleEntryFor(
+    zc::ArrayPtr<const workspace::module_graph_query::MaterializedModuleEntry> modules,
     identity::ModuleId handle) {
-  zc::Maybe<const driver::module_graph_query::MaterializedModuleEntry&> result;
+  zc::Maybe<const workspace::module_graph_query::MaterializedModuleEntry&> result;
   for (const auto& module : modules) {
     if (module.handle() != handle) { continue; }
     if (result != zc::none) { return zc::none; }
@@ -261,8 +261,8 @@ zc::Maybe<const driver::module_graph_query::MaterializedModuleEntry&> moduleEntr
 
 zc::Maybe<identity::Sha256Digest> computeGraphRevision(
     const identity::ContextFingerprint& fingerprint,
-    const driver::module_graph_query::ModuleGraphRecord& graph,
-    zc::ArrayPtr<const driver::module_graph_query::StableMaterializedDependencyWitness> edges) {
+    const workspace::module_graph_query::ModuleGraphRecord& graph,
+    zc::ArrayPtr<const workspace::module_graph_query::StableMaterializedDependencyWitness> edges) {
   zc::Vector<uint8_t> preimage;
   for (const auto byte : kGraphRevisionDomain.asBytes()) { preimage.add(byte); }
   preimage.add(0);
@@ -284,16 +284,16 @@ zc::Maybe<identity::Sha256Digest> computeGraphRevision(
 }
 
 struct ProviderAcquisition final {
-  ProviderAcquisition(driver::incremental_binding_query::CompilationRootSetQueryKey&& contextRoots,
-                      zc::Vector<identity::CompilationUnitIdentity>&& units,
-                      zc::Vector<identity::ToolchainSemanticContextInput>&& toolchainInputs,
-                      zc::Vector<identity::PackageDependencyEdgeKey>&& packageEdges,
-                      zc::Vector<identity::CrateKey>&& crates,
-                      zc::Vector<identity::CrateDependencyEdgeKey>&& crateEdges,
-                      zc::Vector<identity::SourceFileKey>&& sources,
-                      zc::Vector<identity::ModuleKey>&& modules,
-                      driver::module_graph_query::ModuleGraphRecord&& graph,
-                      driver::module_graph_query::ModuleGraphSccRecord&& scc) noexcept
+  ProviderAcquisition(
+      workspace::incremental_binding_query::CompilationRootSetQueryKey&& contextRoots,
+      zc::Vector<identity::CompilationUnitIdentity>&& units,
+      zc::Vector<identity::ToolchainSemanticContextInput>&& toolchainInputs,
+      zc::Vector<identity::PackageDependencyEdgeKey>&& packageEdges,
+      zc::Vector<identity::CrateKey>&& crates,
+      zc::Vector<identity::CrateDependencyEdgeKey>&& crateEdges,
+      zc::Vector<identity::SourceFileKey>&& sources, zc::Vector<identity::ModuleKey>&& modules,
+      workspace::module_graph_query::ModuleGraphRecord&& graph,
+      workspace::module_graph_query::ModuleGraphSccRecord&& scc) noexcept
       : contextRoots(zc::mv(contextRoots)),
         units(zc::mv(units)),
         toolchainInputs(zc::mv(toolchainInputs)),
@@ -305,7 +305,7 @@ struct ProviderAcquisition final {
         graph(zc::mv(graph)),
         scc(zc::mv(scc)) {}
 
-  driver::incremental_binding_query::CompilationRootSetQueryKey contextRoots;
+  workspace::incremental_binding_query::CompilationRootSetQueryKey contextRoots;
   zc::Vector<identity::CompilationUnitIdentity> units;
   zc::Vector<identity::ToolchainSemanticContextInput> toolchainInputs;
   zc::Vector<identity::PackageDependencyEdgeKey> packageEdges;
@@ -313,8 +313,8 @@ struct ProviderAcquisition final {
   zc::Vector<identity::CrateDependencyEdgeKey> crateEdges;
   zc::Vector<identity::SourceFileKey> sources;
   zc::Vector<identity::ModuleKey> modules;
-  driver::module_graph_query::ModuleGraphRecord graph;
-  driver::module_graph_query::ModuleGraphSccRecord scc;
+  workspace::module_graph_query::ModuleGraphRecord graph;
+  workspace::module_graph_query::ModuleGraphSccRecord scc;
 };
 
 struct ProviderSourceContent final {
@@ -336,7 +336,7 @@ struct ProviderSourceContent final {
 struct ResolvedProviderAcquisition final {
   ResolvedProviderAcquisition(
       ProviderAcquisition&& acquisition, identity::ContextFingerprint&& fingerprint,
-      zc::Vector<driver::module_graph_query::StableMaterializedDependencyWitness>&&
+      zc::Vector<workspace::module_graph_query::StableMaterializedDependencyWitness>&&
           requestEdges) noexcept
       : acquisition(zc::mv(acquisition)),
         fingerprint(zc::mv(fingerprint)),
@@ -344,16 +344,16 @@ struct ResolvedProviderAcquisition final {
 
   ProviderAcquisition acquisition;
   identity::ContextFingerprint fingerprint;
-  zc::Vector<driver::module_graph_query::StableMaterializedDependencyWitness> requestEdges;
+  zc::Vector<workspace::module_graph_query::StableMaterializedDependencyWitness> requestEdges;
 };
 
 struct MaterializedProviderAcquisition final {
   MaterializedProviderAcquisition(
       ResolvedProviderAcquisition&& resolved, identity::SemanticContextBrand context,
-      zc::Vector<driver::module_graph_query::MaterializedCompilationUnitEntry>&& units,
-      zc::Vector<driver::module_graph_query::MaterializedCrateEntry>&& crates,
-      zc::Vector<driver::module_graph_query::MaterializedSourceEntry>&& sources,
-      zc::Vector<driver::module_graph_query::MaterializedModuleEntry>&& modules) noexcept
+      zc::Vector<workspace::module_graph_query::MaterializedCompilationUnitEntry>&& units,
+      zc::Vector<workspace::module_graph_query::MaterializedCrateEntry>&& crates,
+      zc::Vector<workspace::module_graph_query::MaterializedSourceEntry>&& sources,
+      zc::Vector<workspace::module_graph_query::MaterializedModuleEntry>&& modules) noexcept
       : resolved(zc::mv(resolved)),
         context(context),
         units(zc::mv(units)),
@@ -363,15 +363,15 @@ struct MaterializedProviderAcquisition final {
 
   ResolvedProviderAcquisition resolved;
   identity::SemanticContextBrand context;
-  zc::Vector<driver::module_graph_query::MaterializedCompilationUnitEntry> units;
-  zc::Vector<driver::module_graph_query::MaterializedCrateEntry> crates;
-  zc::Vector<driver::module_graph_query::MaterializedSourceEntry> sources;
-  zc::Vector<driver::module_graph_query::MaterializedModuleEntry> modules;
+  zc::Vector<workspace::module_graph_query::MaterializedCompilationUnitEntry> units;
+  zc::Vector<workspace::module_graph_query::MaterializedCrateEntry> crates;
+  zc::Vector<workspace::module_graph_query::MaterializedSourceEntry> sources;
+  zc::Vector<workspace::module_graph_query::MaterializedModuleEntry> modules;
 };
 
 template <typename Descriptor>
 query::TypedQueryResult<typename Descriptor::Value> requireValue(
-    query::CapabilityQueryContext<driver::module_graph_query::MaterializeModuleGraph>& context,
+    query::CapabilityQueryContext<workspace::module_graph_query::MaterializeModuleGraph>& context,
     const typename Descriptor::Key& key) {
   auto result = context.template get<Descriptor>(key);
   if (result.isRuntimeFailure()) {
@@ -400,9 +400,8 @@ zc::Maybe<const Entry&> inputEntryFor(zc::ArrayPtr<const Entry> entries,
 using GraphContextAcquisition = zc::OneOf<ProviderAcquisition, query::QueryRuntimeFailure>;
 
 GraphContextAcquisition acquireProviderContext(
-    query::CapabilityQueryContext<driver::module_graph_query::MaterializeModuleGraph>& context,
-    const driver::incremental_binding_query::CompilationRootSetQueryKey& key) {
-  using namespace driver;
+    query::CapabilityQueryContext<workspace::module_graph_query::MaterializeModuleGraph>& context,
+    const workspace::incremental_binding_query::CompilationRootSetQueryKey& key) {
   auto authority =
       requireValue<module_graph_query::CompleteCompilationContextAuthorityInput>(context, key);
   if (authority.isRuntimeFailure()) { return authority.runtimeFailure(); }
@@ -601,7 +600,7 @@ zc::Maybe<identity::ContextFingerprint> computeProviderFingerprint(
 }
 
 using MaterializerProviderResult =
-    query::CapabilityProviderResult<driver::module_graph_query::MaterializeModuleGraph>;
+    query::CapabilityProviderResult<workspace::module_graph_query::MaterializeModuleGraph>;
 using ProviderModuleAcquisitionResult =
     zc::OneOf<ResolvedProviderAcquisition, MaterializerProviderResult>;
 
@@ -617,9 +616,8 @@ zc::Maybe<const ProviderSourceContent&> sourceContentFor(
 }
 
 ProviderModuleAcquisitionResult acquireProviderModules(
-    query::CapabilityQueryContext<driver::module_graph_query::MaterializeModuleGraph>& context,
+    query::CapabilityQueryContext<workspace::module_graph_query::MaterializeModuleGraph>& context,
     ProviderAcquisition&& acquisition) {
-  using namespace driver;
   zc::Vector<identity::SourceFileKey> moduleSources(acquisition.modules.size());
   zc::Vector<module_graph_query::ModuleDependencyRequestSetRecord> requestSets(
       acquisition.modules.size());
@@ -784,17 +782,18 @@ using MaterializedProviderAcquisitionResult =
     zc::OneOf<MaterializedProviderAcquisition, MaterializerProviderResult>;
 
 template <typename GlobalKey, typename MembershipDescriptor, typename Lookup>
-query::TypedQueryResult<driver::module_graph_query::MaterializedIdentityEntry<
+query::TypedQueryResult<workspace::module_graph_query::MaterializedIdentityEntry<
     GlobalKey, GlobalKey, typename query::ActiveMaterialization<GlobalKey>::Handle>>
 materializeProviderIdentity(
-    query::CapabilityQueryContext<driver::module_graph_query::MaterializeModuleGraph>& context,
-    const driver::module_graph_query::ModuleGraphIdentityMaterializationResources& resources,
-    const driver::incremental_binding_query::CompilationRootSetQueryKey& contextRoots,
+    query::CapabilityQueryContext<workspace::module_graph_query::MaterializeModuleGraph>& context,
+    const workspace::module_graph_query::ModuleGraphIdentityMaterializationResources& resources,
+    const workspace::incremental_binding_query::CompilationRootSetQueryKey& contextRoots,
     const GlobalKey& key, const typename MembershipDescriptor::Record& expectedAuthority,
     Lookup lookup) {
   using MembershipKey = typename MembershipDescriptor::Key;
   using Handle = typename query::ActiveMaterialization<GlobalKey>::Handle;
-  using Entry = driver::module_graph_query::MaterializedIdentityEntry<GlobalKey, GlobalKey, Handle>;
+  using Entry =
+      workspace::module_graph_query::MaterializedIdentityEntry<GlobalKey, GlobalKey, Handle>;
   auto membershipKey = MembershipKey::from(contextRoots.clone(), key.clone());
   auto handle = context.template materializeActive<GlobalKey, MembershipDescriptor>(
       membershipKey, expectedAuthority);
@@ -818,9 +817,8 @@ materializeProviderIdentity(
 }
 
 MaterializedProviderAcquisitionResult materializeProviderIdentities(
-    query::CapabilityQueryContext<driver::module_graph_query::MaterializeModuleGraph>& context,
+    query::CapabilityQueryContext<workspace::module_graph_query::MaterializeModuleGraph>& context,
     ResolvedProviderAcquisition&& resolved) {
-  using namespace driver;
   using Resource = module_graph_query::ModuleGraphIdentityMaterializationResources;
   auto resources = context.template semanticContextResources<Resource>();
   if (resources == zc::none) {
@@ -899,7 +897,7 @@ MaterializedProviderAcquisitionResult materializeProviderIdentities(
 }
 
 zc::Maybe<identity::ModuleId> materializedModuleHandle(
-    zc::ArrayPtr<const driver::module_graph_query::MaterializedModuleEntry> modules,
+    zc::ArrayPtr<const workspace::module_graph_query::MaterializedModuleEntry> modules,
     const identity::ModuleKey& key) {
   zc::Maybe<identity::ModuleId> result;
   for (const auto& module : modules) {
@@ -911,9 +909,9 @@ zc::Maybe<identity::ModuleId> materializedModuleHandle(
 }
 
 MaterializerProviderResult publishProviderCandidate(
-    query::CapabilityQueryContext<driver::module_graph_query::MaterializeModuleGraph>& context,
+    query::CapabilityQueryContext<workspace::module_graph_query::MaterializeModuleGraph>& context,
     MaterializedProviderAcquisition&& materialized) {
-  using namespace driver::module_graph_query;
+  using namespace workspace::module_graph_query;
   auto witness = MaterializedModuleGraphWitness::from(
       zc::mv(materialized.resolved.acquisition.contextRoots),
       zc::mv(materialized.resolved.fingerprint), zc::mv(materialized.resolved.acquisition.graph),
@@ -947,8 +945,8 @@ MaterializerProviderResult publishProviderCandidate(
 }
 
 zc::Maybe<MaterializerProviderResult> acquireGraphRejection(
-    query::CapabilityQueryContext<driver::module_graph_query::MaterializeModuleGraph>& context,
-    const driver::incremental_binding_query::CompilationRootSetQueryKey& key) {
+    query::CapabilityQueryContext<workspace::module_graph_query::MaterializeModuleGraph>& context,
+    const workspace::incremental_binding_query::CompilationRootSetQueryKey& key) {
   auto acquisition = acquireProviderContext(context, key);
   if (acquisition.is<query::QueryRuntimeFailure>()) { return zc::none; }
   auto resolved = acquireProviderModules(context, zc::mv(acquisition).get<ProviderAcquisition>());
@@ -978,9 +976,9 @@ query::TypedQueryResult<Handle> mapIdentityInternResult(
 }
 
 }  // namespace
-}  // namespace zomlang::compiler
+}  // namespace zomlang::compiler::workspace
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::workspace::module_graph_query {
 
 struct StableMaterializedDependencyWitness::Impl final {
   Impl(identity::ModuleKey&& requester, identity::ModuleResolutionKey&& request,
@@ -1443,11 +1441,11 @@ bool MaterializeModuleGraph::verify(query::CapabilityQueryContext<MaterializeMod
          candidate.witness().contextRoots() == key;
 }
 
-}  // namespace zomlang::compiler::driver::module_graph_query
+}  // namespace zomlang::compiler::workspace::module_graph_query
 
 namespace zomlang::compiler::query {
 
-using MaterializeModuleGraphDescriptor = driver::module_graph_query::MaterializeModuleGraph;
+using MaterializeModuleGraphDescriptor = workspace::module_graph_query::MaterializeModuleGraph;
 
 zc::Array<uint8_t> CapabilityFailureContract<
     MaterializeModuleGraphDescriptor,
@@ -1470,7 +1468,7 @@ CapabilityRejectionCheck CapabilityFailureContract<MaterializeModuleGraphDescrip
                                                    SourceRejection<diagnostics::DiagnosticFact>>::
     verify(CapabilityQueryContext<MaterializeModuleGraphDescriptor>& context,
            const MaterializeModuleGraphDescriptor::Key& key, const Sequence& diagnostics) {
-  auto rejected = acquireGraphRejection(context, key);
+  auto rejected = workspace::acquireGraphRejection(context, key);
   return rejected != zc::none && ZC_ASSERT_NONNULL(rejected).isSourceRejected() &&
                  ZC_ASSERT_NONNULL(rejected).diagnostics().values() == diagnostics.values()
              ? CapabilityRejectionCheck::Verified
@@ -1494,7 +1492,7 @@ CapabilityRejectionCheck CapabilityFailureContract<MaterializeModuleGraphDescrip
     verify(CapabilityQueryContext<MaterializeModuleGraphDescriptor>& context,
            const MaterializeModuleGraphDescriptor::Key& key,
            const binder::BinderKeyFailure& failure) {
-  auto rejected = acquireGraphRejection(context, key);
+  auto rejected = workspace::acquireGraphRejection(context, key);
   return rejected != zc::none && ZC_ASSERT_NONNULL(rejected).isKeyRejected() &&
                  ZC_ASSERT_NONNULL(rejected).keyFailure() == failure
              ? CapabilityRejectionCheck::Verified
@@ -1511,7 +1509,7 @@ ActiveMaterialization<identity::CompilationUnitIdentity>::materialize(
   if (!context.isValid()) {
     return TypedQueryResult<Handle>::runtimeFailure(QueryRuntimeFailure::InvariantViolation);
   }
-  return mapIdentityInternResult(resources.internCompilationUnit(context, key));
+  return workspace::mapIdentityInternResult(resources.internCompilationUnit(context, key));
 }
 
 TypedQueryResult<identity::CrateId> ActiveMaterialization<identity::CrateKey>::materialize(
@@ -1523,7 +1521,7 @@ TypedQueryResult<identity::CrateId> ActiveMaterialization<identity::CrateKey>::m
   if (!context.isValid()) {
     return TypedQueryResult<Handle>::runtimeFailure(QueryRuntimeFailure::InvariantViolation);
   }
-  return mapIdentityInternResult(resources.internCrate(context, key));
+  return workspace::mapIdentityInternResult(resources.internCrate(context, key));
 }
 
 TypedQueryResult<identity::SourceFileId>
@@ -1537,7 +1535,7 @@ ActiveMaterialization<identity::SourceFileKey>::materialize(const Resource& reso
   if (!context.isValid()) {
     return TypedQueryResult<Handle>::runtimeFailure(QueryRuntimeFailure::InvariantViolation);
   }
-  return mapIdentityInternResult(resources.internSourceFile(context, key));
+  return workspace::mapIdentityInternResult(resources.internSourceFile(context, key));
 }
 
 TypedQueryResult<identity::ModuleId> ActiveMaterialization<identity::ModuleKey>::materialize(
@@ -1549,7 +1547,7 @@ TypedQueryResult<identity::ModuleId> ActiveMaterialization<identity::ModuleKey>:
   if (!context.isValid()) {
     return TypedQueryResult<Handle>::runtimeFailure(QueryRuntimeFailure::InvariantViolation);
   }
-  return mapIdentityInternResult(resources.internModule(context, key));
+  return workspace::mapIdentityInternResult(resources.internModule(context, key));
 }
 
 TypedQueryResult<identity::DefId> ActiveMaterialization<identity::DefinitionKey>::materialize(
@@ -1561,7 +1559,7 @@ TypedQueryResult<identity::DefId> ActiveMaterialization<identity::DefinitionKey>
   if (!context.isValid()) {
     return TypedQueryResult<Handle>::runtimeFailure(QueryRuntimeFailure::InvariantViolation);
   }
-  return mapIdentityInternResult(resources.internDefinition(context, key, record));
+  return workspace::mapIdentityInternResult(resources.internDefinition(context, key, record));
 }
 
 }  // namespace zomlang::compiler::query

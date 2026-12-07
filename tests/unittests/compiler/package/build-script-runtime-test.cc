@@ -19,7 +19,7 @@
 #include "zc/core/time.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 BuildScriptLimitKey limits(BuildScriptLimitValues values = BuildScriptLimitKey::defaults()) {
@@ -363,4 +363,4 @@ ZC_TEST("Build-script contract verifier enforces exact output set and resource l
             BuildScriptIssue::OutputSizeLimit);
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

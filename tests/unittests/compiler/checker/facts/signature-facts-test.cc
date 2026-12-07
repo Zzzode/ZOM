@@ -99,7 +99,7 @@ fn PatternGeneric<T>(value: T) {}
   zc::Own<CheckerIdentityAuthority> registries;
 
 private:
-  const driver::module_graph_query::CheckerBoundModuleView& userBoundModule() const {
+  const checker::CheckerBoundModuleView& userBoundModule() const {
     auto module = session.identityAuthority().boundModule(session.module());
     ZC_REQUIRE(module != zc::none);
     return ZC_REQUIRE_NONNULL(module);
@@ -460,9 +460,7 @@ const SIGNATURE6: unit = ();
   zc::Own<MarkerPolicyRegistryRevision> policyRevision;
 
 private:
-  const driver::module_graph_query::CheckerBoundModuleView& boundModule() const {
-    return session.boundModule();
-  }
+  const checker::CheckerBoundModuleView& boundModule() const { return session.boundModule(); }
 
   static DefinitionFixture findDefinition(const binder::ImmutableDefinitionInventory& inventory,
                                           identity::DefinitionKind kind, zc::StringPtr name) {

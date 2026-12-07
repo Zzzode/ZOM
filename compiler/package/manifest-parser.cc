@@ -30,7 +30,7 @@
 #include "zc/core/debug.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 bool isAllowedTopLevel(std::string_view key) {
@@ -1752,4 +1752,4 @@ RawManifestParseResult ManifestParser::parseWorkspaceManifestRaw(
   return NormalizedManifest(zc::mv(normalized));
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

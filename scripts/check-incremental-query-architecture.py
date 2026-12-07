@@ -23,6 +23,9 @@ QUERY_DATABASE_HEADER = QUERY_ROOT / "query-database.h"
 QUERY_DATABASE_SOURCE = QUERY_ROOT / "query-database.cc"
 QUERY_SHA256_INCLUDE = '#include "compiler/basic/crypto/sha256.h"'
 DRIVER_SESSION = COMPILER_ROOT / "driver/session/compiler-session.cc"
+BINDING_QUERY_REGISTRATION = (
+    "workspace::incremental_binding_query::registerIncrementalBindingQueryAdapter"
+)
 DRIVER_TOPOLOGY_ADAPTER = COMPILER_ROOT / "workspace/query/binding/incremental-binding-query-adapter.cc"
 DRIVER_AUTHORITY_QUERY = COMPILER_ROOT / "workspace/query/binding/active-definition-authority-query.cc"
 DRIVER_AUTHORITY_SESSION = COMPILER_ROOT / "workspace/query/binding/active-definition-authority-session.cc"
@@ -623,7 +626,7 @@ def check_active_definition_authority(files: dict[Path, str], errors: list[str])
         (
             compiler_session,
             DRIVER_SESSION,
-            "incremental_binding_query::ContextualIdentityAuthorityInputTransaction::prepare(",
+            "workspace::incremental_binding_query::ContextualIdentityAuthorityInputTransaction::prepare(",
             "production authority transaction preparation",
         ),
         (
@@ -982,13 +985,17 @@ def check_production_topology_integration(files: dict[Path, str], errors: list[s
     package_graph = files.get(DRIVER_PACKAGE_GRAPH_INPUT, "")
     graph_test = files.get(DRIVER_MODULE_GRAPH_QUERY_TEST, "")
 
+    if not re.search(re.escape(BINDING_QUERY_REGISTRATION) + r"\(\s*queryDatabase\s*\)", session):
+        errors.append(f"{DRIVER_SESSION}: missing binding query registration")
     for marker, description in (
         ("basic::ThreadPool queryScheduler;", "session-owned query scheduler"),
         ("query::QueryDatabase queryDatabase;", "session-owned query database"),
-        ("registerIncrementalBindingQueryAdapter(queryDatabase)", "binding query registration"),
-        ("module_graph_query::registerModuleGraphQueries(queryDatabase)", "graph input registration"),
         (
-            "module_graph_query::registerStableModuleGraphQueries(queryDatabase)",
+            "workspace::module_graph_query::registerModuleGraphQueries(queryDatabase)",
+            "graph input registration",
+        ),
+        (
+            "workspace::module_graph_query::registerStableModuleGraphQueries(queryDatabase)",
             "stable graph registration",
         ),
         (
@@ -1017,7 +1024,7 @@ def check_production_topology_integration(files: dict[Path, str], errors: list[s
             "staging SCC demand",
         ),
         (
-            "getCapability<module_graph_query::MaterializeModuleGraph>",
+            "getCapability<workspace::module_graph_query::MaterializeModuleGraph>",
             "admitted graph materialization",
         ),
         ("checkerFactIndexByModule", "checker module index"),
@@ -1295,6 +1302,7 @@ def self_test() -> list[str]:
     expect_failure(mutation, "retired query mechanism reconstructParseRejection", failures)
 
     for path, marker, description in (
+        (DRIVER_SESSION, BINDING_QUERY_REGISTRATION, "binding query registration"),
         (
             DRIVER_WORKSPACE,
             "graph_query::VerifiedModuleGraphInputTransaction::prepare(",
@@ -1302,7 +1310,7 @@ def self_test() -> list[str]:
         ),
         (
             DRIVER_FRONTEND,
-            "getCapability<module_graph_query::MaterializeModuleGraph>",
+            "getCapability<workspace::module_graph_query::MaterializeModuleGraph>",
             "admitted graph materialization",
         ),
         (

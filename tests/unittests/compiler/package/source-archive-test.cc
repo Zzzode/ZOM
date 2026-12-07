@@ -17,7 +17,7 @@
 #include "source-archive-test-data.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 class MemoryZstdInput final : public ZstdInput {
@@ -54,4 +54,4 @@ ZC_TEST("SourceArchiveTest.StreamsZstandardIntoUstarAdmission") {
   ZC_EXPECT(record.files()[0].byteLength() == 7);
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

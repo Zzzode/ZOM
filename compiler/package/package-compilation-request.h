@@ -29,7 +29,7 @@
 #include "zc/core/string.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 class VerifiedBuildScriptResultSet;
 class VerifiedBuildScriptPlan;
@@ -97,8 +97,8 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const RequestedTargetSelection> requestedTargets() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const identity::FeatureName> requestedFeatures() const noexcept;
   ZC_NODISCARD bool useDefaultFeatures() const noexcept;
-  ZC_NODISCARD const RegisteredTargetSelection& hostTarget() const noexcept;
-  ZC_NODISCARD const RegisteredTargetSelection& target() const noexcept;
+  ZC_NODISCARD const target::RegisteredTargetSelection& hostTarget() const noexcept;
+  ZC_NODISCARD const target::RegisteredTargetSelection& target() const noexcept;
   ZC_NODISCARD const SelectedLanguageOptions& languageOptions() const noexcept;
   ZC_NODISCARD PackageLockMode lockMode() const noexcept;
   void encode(identity::CanonicalEncoder& encoder) const;
@@ -108,27 +108,27 @@ private:
   NormalizedPackageCompilationRequest(
       identity::PackageName&& package, zc::Vector<RequestedTargetSelection>&& targets,
       identity::SortedFeatureSet&& features, bool useDefaultFeatures,
-      RegisteredTargetSelection&& hostTarget, RegisteredTargetSelection&& target,
+      target::RegisteredTargetSelection&& hostTarget, target::RegisteredTargetSelection&& target,
       SelectedLanguageOptions languageOptions, PackageLockMode lockMode) noexcept;
   identity::PackageName packageValue;
   zc::Vector<RequestedTargetSelection> targetValues;
   identity::SortedFeatureSet featureValues;
   bool defaultFeatureValue;
-  RegisteredTargetSelection hostTargetValue;
-  RegisteredTargetSelection targetValue;
+  target::RegisteredTargetSelection hostTargetValue;
+  target::RegisteredTargetSelection targetValue;
   SelectedLanguageOptions languageOptionValues;
   PackageLockMode lockModeValue;
 
   friend zc::OneOf<NormalizedPackageCompilationRequest, InvocationIssue>
   normalizePackageCompilationRequest(RawPackageCompilationRequest&&,
-                                     const RegisteredTargetService&);
+                                     const target::RegisteredTargetService&);
 };
 
 using PackageCompilationNormalizationResult =
     zc::OneOf<NormalizedPackageCompilationRequest, InvocationIssue>;
 
 ZC_NODISCARD PackageCompilationNormalizationResult normalizePackageCompilationRequest(
-    RawPackageCompilationRequest&& raw, const RegisteredTargetService& targets);
+    RawPackageCompilationRequest&& raw, const target::RegisteredTargetService& targets);
 
 enum class TargetSelectionIssue : uint8_t {
   UnknownWorkspacePackage = 0x01,
@@ -267,8 +267,8 @@ private:
 class VerifiedPackageCompilationRequest final {
 public:
   ZC_NODISCARD static zc::Maybe<VerifiedPackageCompilationRequest> from(
-      zc::Vector<VerifiedCompilationRoot>&& roots, RegisteredTargetSelection&& hostTarget,
-      RegisteredTargetSelection&& target, SelectedLanguageOptions languageOptions,
+      zc::Vector<VerifiedCompilationRoot>&& roots, target::RegisteredTargetSelection&& hostTarget,
+      target::RegisteredTargetSelection&& target, SelectedLanguageOptions languageOptions,
       PackageLockMode lockMode);
 
   VerifiedPackageCompilationRequest(VerifiedPackageCompilationRequest&&) noexcept = default;
@@ -277,8 +277,8 @@ public:
   ZC_DISALLOW_COPY(VerifiedPackageCompilationRequest);
 
   ZC_NODISCARD zc::ArrayPtr<const VerifiedCompilationRoot> roots() const noexcept;
-  ZC_NODISCARD const RegisteredTargetSelection& hostTarget() const noexcept;
-  ZC_NODISCARD const RegisteredTargetSelection& target() const noexcept;
+  ZC_NODISCARD const target::RegisteredTargetSelection& hostTarget() const noexcept;
+  ZC_NODISCARD const target::RegisteredTargetSelection& target() const noexcept;
   ZC_NODISCARD const SelectedLanguageOptions& languageOptions() const noexcept;
   ZC_NODISCARD PackageLockMode lockMode() const noexcept;
 
@@ -288,13 +288,13 @@ public:
 
 private:
   VerifiedPackageCompilationRequest(zc::Vector<VerifiedCompilationRoot>&& roots,
-                                    RegisteredTargetSelection&& hostTarget,
-                                    RegisteredTargetSelection&& target,
+                                    target::RegisteredTargetSelection&& hostTarget,
+                                    target::RegisteredTargetSelection&& target,
                                     SelectedLanguageOptions languageOptions,
                                     PackageLockMode lockMode) noexcept;
   zc::Vector<VerifiedCompilationRoot> rootValues;
-  RegisteredTargetSelection hostTargetValue;
-  RegisteredTargetSelection targetValue;
+  target::RegisteredTargetSelection hostTargetValue;
+  target::RegisteredTargetSelection targetValue;
   SelectedLanguageOptions languageOptionValues;
   PackageLockMode lockModeValue;
 };
@@ -310,4 +310,4 @@ ZC_NODISCARD PackageCompilationVerificationResult verifyPackageCompilationReques
 /// \brief Returns the stable non-secret display token for an invocation issue.
 ZC_NODISCARD zc::StringPtr invocationIssueDisplay(InvocationIssue issue) noexcept;
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

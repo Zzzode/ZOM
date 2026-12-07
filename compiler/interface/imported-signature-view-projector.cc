@@ -9,7 +9,7 @@
 #include "compiler/checker/admission/surface-admission.h"
 #include "compiler/checker/checker-identity-authority.h"
 
-namespace zomlang::compiler::driver {
+namespace zomlang::compiler::interface {
 namespace {
 
 using checker::cross_module::ImportedDefinitionBindingSelection;
@@ -41,9 +41,8 @@ zc::Maybe<binder::BindingNameKey> importName(const identity::ImportBindingKey& b
       local ? binding.localName().clone() : binding.sourceName().clone());
 }
 
-zc::Maybe<binder::BindingNameKey> moduleAliasName(
-    const module_graph_query::CheckerBoundModuleView& requester,
-    const binder::ModuleAliasBindingFact& alias) {
+zc::Maybe<binder::BindingNameKey> moduleAliasName(const checker::CheckerBoundModuleView& requester,
+                                                  const binder::ModuleAliasBindingFact& alias) {
   const auto& tree = requester.tree();
   if (!tree.contains(alias.node)) { return zc::none; }
   const auto& syntax = tree.node(alias.node);
@@ -61,7 +60,7 @@ zc::Maybe<binder::BindingNameKey> moduleAliasName(
 }
 
 zc::Maybe<binder::BindingTarget> signatureRootBinding(const ExportedBinding& binding) {
-  if (!module_interface::isSignatureRootBinding(binding.bindingIdentity) ||
+  if (!checker::module_interface::isSignatureRootBinding(binding.bindingIdentity) ||
       !binding.target.variant().is<DefinitionTypeEnrichedTarget>()) {
     return zc::none;
   }
@@ -76,7 +75,8 @@ zc::Maybe<identity::DefId> canonicalDefinition(const ExportedBinding& binding) {
 bool hasDefinitionSelection(zc::ArrayPtr<const ImportedDefinitionBindingSelection> selections,
                             const binder::BindingTarget& requesterBinding) {
   for (const auto& selection : selections) {
-    if (module_interface::sameSignatureRootBinding(selection.requesterBinding, requesterBinding)) {
+    if (checker::module_interface::sameSignatureRootBinding(selection.requesterBinding,
+                                                            requesterBinding)) {
       return true;
     }
   }
@@ -251,4 +251,4 @@ zc::Maybe<checker::cross_module::ImportedSignatureView> ImportedSignatureViewPro
       zc::mv(modules), identities);
 }
 
-}  // namespace zomlang::compiler::driver
+}  // namespace zomlang::compiler::interface

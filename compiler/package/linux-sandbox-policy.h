@@ -19,7 +19,7 @@
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 enum class LinuxSandboxArchitecture : uint8_t { X86_64 = 0x01, AArch64 = 0x02 };
 enum class LinuxSandboxFilterPhase : uint8_t { Bootstrap = 0x01, Runtime = 0x02 };
@@ -40,4 +40,4 @@ ZC_NODISCARD zc::Array<LinuxSandboxBpfInstruction> generateLinuxSandboxFilter(
 ZC_NODISCARD zc::Array<uint8_t> encodeLinuxSandboxFilter(
     zc::ArrayPtr<const LinuxSandboxBpfInstruction> instructions);
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

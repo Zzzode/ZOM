@@ -19,7 +19,7 @@
 #include "zc/core/common.h"
 #include "zc/core/memory.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 /// \brief Validated 32-byte Ed25519 public key.
 class Ed25519PublicKey final {
@@ -84,4 +84,4 @@ private:
   zc::Own<Impl> impl;
 };
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

@@ -63,7 +63,8 @@ class SourceManager;
 
 namespace checker {
 class CheckerIdentityAuthority;
-}
+class CheckerBoundModuleView;
+}  // namespace checker
 
 namespace basic {
 class BoundedIncidentSet;
@@ -71,10 +72,6 @@ class StringPool;
 }  // namespace basic
 
 namespace driver {
-
-namespace module_graph_query {
-class CheckerBoundModuleView;
-}
 
 /// \brief Caller-owned verified parser result and its source-manager handle.
 class ParsedModuleRecord final {
@@ -99,7 +96,7 @@ class VerifiedPackageSessionInput final {
 public:
   ZC_NODISCARD static zc::Maybe<VerifiedPackageSessionInput> from(
       package::VerifiedPackageCompilationRequest&& request,
-      ir::VerifiedTargetSelection&& hostTarget, ir::VerifiedTargetSelection&& target,
+      target::VerifiedTargetSelection&& hostTarget, target::VerifiedTargetSelection&& target,
       package::ResolutionOutput&& graph,
       zc::Vector<package::ResolvedPackageSourceSnapshot>&& snapshots);
 
@@ -169,11 +166,11 @@ public:
   ZC_NODISCARD bool hasVerifiedParsedSyntax() const noexcept;
 
   using MaterializedModuleGraphLease =
-      query::QueryCapabilityLease<const module_graph_query::MaterializedModuleGraph>;
+      query::QueryCapabilityLease<const workspace::module_graph_query::MaterializedModuleGraph>;
   /// \brief Demands the retained module graph for this session.
   ZC_NODISCARD zc::Maybe<MaterializedModuleGraphLease> materializeModuleGraph() const;
   /// \brief Returns the verified standard marker authority after successful checking.
-  ZC_NODISCARD zc::Maybe<const core::VerifiedCoreStandardMarkerAuthority&>
+  ZC_NODISCARD zc::Maybe<const checker::core::VerifiedCoreStandardMarkerAuthority&>
   getStandardMarkerAuthority() const noexcept;
   /// \brief Materializes retained Checker identity authority from the verified binding snapshot.
   ZC_NODISCARD zc::Maybe<checker::CheckerIdentityAuthority> materializeCheckerIdentityAuthority()
@@ -188,7 +185,7 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const checker::cross_module::ImportedSignatureView>
   getImportedSignatureViews() const noexcept;
   /// \brief Returns immutable verified module interfaces in dependency order.
-  ZC_NODISCARD zc::ArrayPtr<const VerifiedModuleInterface> getVerifiedModuleInterfaces()
+  ZC_NODISCARD zc::ArrayPtr<const interface::VerifiedModuleInterface> getVerifiedModuleInterfaces()
       const noexcept;
   /// \brief Returns the context-complete coherence authority after successful checking.
   ZC_NODISCARD zc::Maybe<const checker::coherence::FrozenCoherenceView&> getFrozenCoherenceView()
@@ -206,7 +203,7 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const checker::dispatch::VerifiedDispatchFacts>
   getVerifiedDispatchFacts() const noexcept;
   /// \brief Returns the session-owned append-only RFC 0013 borrow-evidence authority.
-  ZC_NODISCARD zc::Maybe<const borrow_evidence::BorrowEvidenceRepository&>
+  ZC_NODISCARD zc::Maybe<const interface::borrow_evidence::BorrowEvidenceRepository&>
   getBorrowEvidenceRepository() const noexcept;
   /// \brief Returns immutable verified HIR modules in dependency order.
   ZC_NODISCARD zc::ArrayPtr<const hir::VerifiedHirModule> getVerifiedHirModules() const noexcept;
@@ -287,11 +284,12 @@ public:
   /// \brief Returns post-build roots whose complete CrateKey values may enter identity freeze.
   ZC_NODISCARD zc::ArrayPtr<const package::FinalizedCompilationRoot> getFinalizedCompilationRoots()
       const noexcept;
-  ZC_NODISCARD zc::Maybe<const VerifiedCrateGraph&> getVerifiedCrateGraph() const noexcept;
-  ZC_NODISCARD zc::ArrayPtr<const VerifiedPreparatoryCrateGraph> getVerifiedPreparatoryCrateGraphs()
+  ZC_NODISCARD zc::Maybe<const package::VerifiedCrateGraph&> getVerifiedCrateGraph() const noexcept;
+  ZC_NODISCARD zc::ArrayPtr<const package::VerifiedPreparatoryCrateGraph>
+  getVerifiedPreparatoryCrateGraphs() const noexcept;
+  ZC_NODISCARD zc::Maybe<const target::VerifiedTargetSelection&> getVerifiedHostTarget()
       const noexcept;
-  ZC_NODISCARD zc::Maybe<const ir::VerifiedTargetSelection&> getVerifiedHostTarget() const noexcept;
-  ZC_NODISCARD zc::Maybe<const ir::VerifiedTargetSelection&> getVerifiedTarget() const noexcept;
+  ZC_NODISCARD zc::Maybe<const target::VerifiedTargetSelection&> getVerifiedTarget() const noexcept;
 
   ZC_NODISCARD zc::Maybe<const package::ResolutionOutput&> getResolvedPackageGraph() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const package::ResolvedPackageSourceSnapshot>

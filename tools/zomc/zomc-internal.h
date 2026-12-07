@@ -33,14 +33,14 @@
 #endif
 
 #if ZOM_ENABLE_LLVM_BACKEND
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::artifact {
 class ToolchainClosureRecord;
 }
 #endif
 
 namespace zomlang::compiler::utils {
 
-namespace package = driver::package;
+namespace package = ::zomlang::compiler::package;
 
 inline constexpr char VERSION_STRING[] = "ZomLang Version " VERSION;
 
@@ -114,12 +114,12 @@ private:
   ZC_NODISCARD zc::Maybe<zc::String> readSourceFile(zc::StringPtr sourcePath);
   ZC_NODISCARD bool writeSourceFile(zc::StringPtr sourcePath, zc::StringPtr text);
 
-  static ir::TargetRegistrySnapshot targetRegistry();
-  static package::RegisteredTargetService packageTargetService(
-      const ir::TargetRegistrySnapshot& registry);
+  static target::TargetRegistrySnapshot targetRegistry();
+  static target::RegisteredTargetService packageTargetService(
+      const target::TargetRegistrySnapshot& registry);
   zc::MainBuilder::Validity diagnoseTargetSelectionIssue(
-      ir::TargetSelectionVerificationIssue issue,
-      package::PackagePanicStrategy requestedPanicStrategy);
+      target::TargetSelectionVerificationIssue issue,
+      target::PackagePanicStrategy requestedPanicStrategy);
   zc::Maybe<zc::Vector<driver::CoreSourceInput>> readCoreSources(
       const zc::Filesystem& filesystem) const;
   void collectCoreSources(const zc::ReadableDirectory& directory, zc::StringPtr prefix,
@@ -128,8 +128,9 @@ private:
       const zc::Filesystem& filesystem, zc::PathPtr workspaceRoot,
       const package::NormalizedPackageCompilationRequest& normalizedRequest,
       package::VerifiedPackageCompilationRequest&& request,
-      ir::VerifiedTargetSelection&& verifiedHostTarget,
-      ir::VerifiedTargetSelection&& verifiedTarget, const package::NormalizedWorkspace& workspace);
+      target::VerifiedTargetSelection&& verifiedHostTarget,
+      target::VerifiedTargetSelection&& verifiedTarget,
+      const package::NormalizedWorkspace& workspace);
   void emitResolveFailure(const package::ResolveFailure& failure);
 
   zc::MainBuilder::Validity emitOutput();
@@ -170,20 +171,20 @@ private:
   };
   using NativeObjectResult = zc::OneOf<NativeObject, zc::String, ReportedLirIncident>;
   NativeObjectResult buildNativeObject();
-  zc::Maybe<zc::String> crossTargetRejection(const ir::CanonicalTargetSpec& target);
+  zc::Maybe<zc::String> crossTargetRejection(const target::CanonicalTargetSpec& target);
   zc::MainBuilder::Validity emitNativeObject();
   static zc::Maybe<zc::String> canonicalAbsolutePath(zc::StringPtr path);
   static zc::String commonDirectory(zc::StringPtr first, zc::StringPtr second);
 #if defined(__APPLE__)
   static zc::Maybe<zc::String> queryAppleToolchain(zc::StringPtr option, zc::StringPtr tool);
 #endif
-  static zc::Maybe<ir::ToolchainClosureRecord> discoverNativeToolchain(
-      const zc::Filesystem& filesystem, const ir::CanonicalTargetSpec& target);
+  static zc::Maybe<artifact::ToolchainClosureRecord> discoverNativeToolchain(
+      const zc::Filesystem& filesystem, const target::CanonicalTargetSpec& target);
   zc::MainBuilder::Validity runNativeExecutable();
 #ifdef ZOM_RUNTIME_ASSET_DIRECTORY
   zc::MainBuilder::Validity linkAndRunNative(const zc::Filesystem& filesystem,
                                              zc::StringPtr runRoot,
-                                             const ir::CanonicalTargetSpec& target,
+                                             const target::CanonicalTargetSpec& target,
                                              zc::ArrayPtr<const uint8_t> moduleObject,
                                              zc::Maybe<int>& exitStatus);
 #endif

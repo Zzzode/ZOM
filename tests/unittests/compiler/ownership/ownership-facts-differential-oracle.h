@@ -272,7 +272,7 @@ class OwnershipFactsOracle final {
 public:
   OwnershipFactsOracle(const mir::VerifiedBuiltMir& builtMir,
                        const VerifiedOwnershipEventOverlay& overlay,
-                       const driver::borrow_evidence::VerifiedBorrowEvidence& evidence)
+                       const interface::borrow_evidence::VerifiedBorrowEvidence& evidence)
       : builtMir(builtMir), overlay(overlay), evidence(evidence) {}
 
   /// \brief Independently recomputes the move-path inventory.
@@ -1982,7 +1982,7 @@ private:
 
   const mir::VerifiedBuiltMir& builtMir;
   const VerifiedOwnershipEventOverlay& overlay;
-  const driver::borrow_evidence::VerifiedBorrowEvidence& evidence;
+  const interface::borrow_evidence::VerifiedBorrowEvidence& evidence;
 };
 
 // ---------------------------------------------------------------------------

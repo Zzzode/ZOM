@@ -17,7 +17,7 @@
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/identity/text/unicode-normalization.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 zc::Array<uint8_t> encodePath(const identity::CanonicalRelativePath& path) {
@@ -190,4 +190,4 @@ SourceTreeBuildResult SourceTreeBuilder::finish() {
   return MaterializationIssue::SourceTreeDigestMismatch;
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

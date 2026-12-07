@@ -16,7 +16,7 @@
 
 #include "compiler/interface/module-interface.h"
 
-namespace zomlang::compiler::driver {
+namespace zomlang::compiler::interface {
 
 /// \brief One verified interface originating from any compilation unit.
 ///
@@ -27,4 +27,4 @@ struct VerifiedInterfaceSource final {
   const VerifiedModuleInterface& interface;
 };
 
-}  // namespace zomlang::compiler::driver
+}  // namespace zomlang::compiler::interface

@@ -613,9 +613,9 @@ bool appendProjection(SemanticDiagnosticFactBatch& batch,
   return true;
 }
 
-zc::Maybe<zc::Array<uint8_t>> checkerOwner(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    const CheckerIdentityAuthority& identities, uint32_t ownerSchemaPreorder) {
+zc::Maybe<zc::Array<uint8_t>> checkerOwner(const CheckerBoundModuleView& boundModule,
+                                           const CheckerIdentityAuthority& identities,
+                                           uint32_t ownerSchemaPreorder) {
   zc::Maybe<ast::NodeId> ownerNode;
   uint32_t preorder = 0;
   ast::visitTreePreOrder(boundModule.tree(), boundModule.tree().root(),
@@ -721,8 +721,8 @@ void appendDigestPath(zc::Vector<uint32_t>& path, zc::ArrayPtr<const uint8_t> by
 }  // namespace
 
 SemanticDiagnosticBatchProjectionResult projectSignatureSourceDiagnostics(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    const CheckerIdentityAuthority& identities, const type::SemanticTypeStore& semanticTypes,
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    const type::SemanticTypeStore& semanticTypes,
     const signature::SignatureFactsSourceRejected& rejected) {
   auto module = identities.module(boundModule.module());
   if (module == zc::none) return SemanticDiagnosticBatchProjectionFailure::InvalidModuleIdentity;
@@ -795,8 +795,8 @@ SemanticDiagnosticBatchProjectionResult projectSignatureAdvisories(
 }
 
 SemanticDiagnosticBatchProjectionResult projectCheckedFactsSourceFailures(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    const CheckerIdentityAuthority& identities, const type::SemanticTypeStore& semanticTypes,
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    const type::SemanticTypeStore& semanticTypes,
     zc::ArrayPtr<const checked::CheckerFailureRef> failures) {
   auto module = identities.module(boundModule.module());
   if (module == zc::none) return SemanticDiagnosticBatchProjectionFailure::InvalidModuleIdentity;

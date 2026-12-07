@@ -20,7 +20,7 @@
 #include "zc/core/vector.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 constexpr size_t kTarBlockSize = 512;
@@ -222,4 +222,4 @@ ZC_TEST("ArchiveReader.ForwardsTypedInputAndOutputFailures") {
   ZC_EXPECT(reader.read(outputInput, failedOutput) == MaterializationIssue::DestinationWriteFailed);
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

@@ -14,7 +14,7 @@
 #include "compiler/workspace/query/binding/workspace-owner-body-query.h"
 #include "query-descriptor-inventory.generated.h"
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::workspace::module_graph_query {
 
 namespace {
 
@@ -1457,11 +1457,11 @@ bool MaterializeOwnerBody::verify(query::CapabilityQueryContext<MaterializeOwner
          candidate.skeletonLease().revision() == context.snapshotRevision();
 }
 
-}  // namespace zomlang::compiler::driver::module_graph_query
+}  // namespace zomlang::compiler::workspace::module_graph_query
 
 namespace zomlang::compiler::query {
 
-using MaterializeOwnerBodyDescriptor = driver::module_graph_query::MaterializeOwnerBody;
+using MaterializeOwnerBodyDescriptor = workspace::module_graph_query::MaterializeOwnerBody;
 
 zc::Array<uint8_t> CapabilityFailureContract<
     MaterializeOwnerBodyDescriptor,
@@ -1484,9 +1484,9 @@ CapabilityRejectionCheck CapabilityFailureContract<MaterializeOwnerBodyDescripto
                                                    SourceRejection<diagnostics::DiagnosticFact>>::
     verify(CapabilityQueryContext<MaterializeOwnerBodyDescriptor>& context,
            const MaterializeOwnerBodyDescriptor::Key& key, const Sequence& diagnostics) {
-  auto skeletonKey = driver::incremental_binding_query::ContextualModuleKey::from(
+  auto skeletonKey = workspace::incremental_binding_query::ContextualModuleKey::from(
       key.contextRoots().clone(), key.body().module().clone());
-  auto skeleton = context.getCapability<driver::module_graph_query::MaterializeModuleSkeleton>(
+  auto skeleton = context.getCapability<workspace::module_graph_query::MaterializeModuleSkeleton>(
       zc::mv(skeletonKey));
   if (skeleton.isSourceRejected()) {
     auto actual = encode(skeleton.diagnostics());
@@ -1526,9 +1526,9 @@ CapabilityFailureContract<MaterializeOwnerBodyDescriptor, KeyRejection<binder::B
     verify(CapabilityQueryContext<MaterializeOwnerBodyDescriptor>& context,
            const MaterializeOwnerBodyDescriptor::Key& key,
            const binder::BinderKeyFailure& failure) {
-  auto skeletonKey = driver::incremental_binding_query::ContextualModuleKey::from(
+  auto skeletonKey = workspace::incremental_binding_query::ContextualModuleKey::from(
       key.contextRoots().clone(), key.body().module().clone());
-  auto skeleton = context.getCapability<driver::module_graph_query::MaterializeModuleSkeleton>(
+  auto skeleton = context.getCapability<workspace::module_graph_query::MaterializeModuleSkeleton>(
       zc::mv(skeletonKey));
   if (skeleton.isKeyRejected()) {
     return skeleton.keyFailure() == failure ? CapabilityRejectionCheck::Verified

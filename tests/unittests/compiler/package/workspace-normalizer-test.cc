@@ -16,7 +16,7 @@
 
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 identity::CanonicalWorkspaceRelativePath directory(zc::StringPtr text) {
@@ -136,4 +136,4 @@ ZC_TEST("WorkspaceNormalizer.RejectsDuplicateCandidatePaths") {
   ZC_EXPECT(result.get<ManifestFailure>().issue() == ManifestIssue::DuplicateCanonicalValue);
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

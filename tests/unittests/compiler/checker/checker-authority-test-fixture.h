@@ -14,7 +14,7 @@
 #include "zc/ztest/test.h"
 
 namespace zomlang::compiler::tests::checker_fixture {
-namespace package = driver::package;
+namespace package = ::zomlang::compiler::package;
 
 template <typename Scalar>
 Scalar scalar(zc::StringPtr text) {
@@ -70,51 +70,51 @@ inline identity::CanonicalTargetSpecificationKey targetProjection() {
   ZC_FAIL_REQUIRE("invalid checker-authority fixture target projection");
 }
 
-inline package::RegisteredTargetProfileName targetProfileName() {
-  auto result = package::RegisteredTargetProfileName::from("host"_zc);
+inline target::RegisteredTargetProfileName targetProfileName() {
+  auto result = target::RegisteredTargetProfileName::from("host"_zc);
   ZC_IF_SOME(value, result) { return zc::mv(value); }
   ZC_FAIL_REQUIRE("invalid checker-authority fixture target profile name");
 }
 
-inline ir::TargetRegistrySnapshot targetRegistry() {
-  zc::Vector<ir::CanonicalTargetFeature> targetFeatures;
-  auto targetSpec = ir::CanonicalTargetSpec::from(
+inline target::TargetRegistrySnapshot targetRegistry() {
+  zc::Vector<target::CanonicalTargetFeature> targetFeatures;
+  auto targetSpec = target::CanonicalTargetSpec::from(
       "x86_64-zom-none"_zc, "e-p:64:64"_zc, "generic"_zc, zc::mv(targetFeatures), "zom"_zc,
-      ir::BackendPanicStrategy::Unwind, ir::ObjectFormat::Elf);
+      target::BackendPanicStrategy::Unwind, target::ObjectFormat::Elf);
   ZC_REQUIRE(targetSpec != zc::none);
   zc::Vector<identity::TargetFeatureName> semanticFeatures;
-  zc::Vector<ir::CanonicalTargetSpec> specifications;
+  zc::Vector<target::CanonicalTargetSpec> specifications;
   ZC_IF_SOME(value, targetSpec) { specifications.add(zc::mv(value)); }
-  auto profile = ir::RegisteredTargetProfileRecord::from(
+  auto profile = target::RegisteredTargetProfileRecord::from(
       targetProfileName(), targetProjection(), zc::mv(semanticFeatures), zc::mv(specifications));
   ZC_REQUIRE(profile != zc::none);
-  zc::Vector<ir::RegisteredTargetProfileRecord> profiles;
+  zc::Vector<target::RegisteredTargetProfileRecord> profiles;
   ZC_IF_SOME(value, profile) { profiles.add(zc::mv(value)); }
-  auto registry = ir::TargetRegistrySnapshot::from(targetProfileName(), zc::mv(profiles));
+  auto registry = target::TargetRegistrySnapshot::from(targetProfileName(), zc::mv(profiles));
   ZC_IF_SOME(value, registry) { return zc::mv(value); }
   ZC_FAIL_REQUIRE("invalid checker-authority fixture target registry");
 }
 
-inline package::RegisteredTargetSelection targetSelection(
-    const ir::TargetRegistrySnapshot& registry) {
+inline target::RegisteredTargetSelection targetSelection(
+    const target::TargetRegistrySnapshot& registry) {
   auto service = registry.packageTargetService();
   ZC_REQUIRE(service != zc::none);
   ZC_IF_SOME(targets, service) {
-    auto result = targets.select(zc::none, package::PackagePanicStrategy::Unwind);
+    auto result = targets.select(zc::none, target::PackagePanicStrategy::Unwind);
     ZC_IF_SOME(value, result) { return zc::mv(value); }
   }
   ZC_FAIL_REQUIRE("invalid checker-authority fixture target selection");
 }
 
-inline ir::VerifiedTargetSelection verifiedTargetSelection(
-    const ir::TargetRegistrySnapshot& registry) {
+inline target::VerifiedTargetSelection verifiedTargetSelection(
+    const target::TargetRegistrySnapshot& registry) {
   auto result = registry.verify(targetSelection(registry));
-  ZC_REQUIRE(result.is<ir::VerifiedTargetSelection>());
-  return zc::mv(result.get<ir::VerifiedTargetSelection>());
+  ZC_REQUIRE(result.is<target::VerifiedTargetSelection>());
+  return zc::mv(result.get<target::VerifiedTargetSelection>());
 }
 
 inline package::VerifiedPackageCompilationRequest compilationRequest(
-    const ir::TargetRegistrySnapshot& registry) {
+    const target::TargetRegistrySnapshot& registry) {
   zc::Vector<package::VerifiedCompilationRoot> roots;
   roots.add(package::VerifiedCompilationRoot::from(packageKey(), identity::CrateTargetKind::Binary,
                                                    scalar<identity::TargetName>("app"_zc), 2026,
@@ -265,7 +265,7 @@ public:
 
   identity::ModuleId module() const noexcept { return userModule; }
 
-  const driver::module_graph_query::CheckerBoundModuleView& boundModule() const {
+  const checker::CheckerBoundModuleView& boundModule() const {
     auto bound = identityAuthority().boundModule(module());
     ZC_REQUIRE(bound != zc::none);
     ZC_IF_SOME(value, bound) { return value; }

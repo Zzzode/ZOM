@@ -18,7 +18,7 @@
 
 #include "compiler/artifact/publication/executable-publication.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::artifact {
 
 enum class PublicationCheckpoint : uint8_t {
   StartedDurable = 0x01,
@@ -95,4 +95,4 @@ struct PublicationTransactionTestAccess final {
 ZC_NODISCARD PublicationOutcome publishLinkedOutput(LinkedOutputCandidate candidate,
                                                     VerifiedExecutableManifest manifest);
 
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::artifact

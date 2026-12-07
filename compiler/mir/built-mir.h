@@ -860,14 +860,14 @@ public:
       zc::ArrayPtr<const uint8_t> expandedModuleKey,
       const checker::checked::CheckedFactsRevision& checkedFactsRevision,
       const checker::dispatch::DispatchFactsRevision& dispatchFactsRevision,
-      const driver::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision,
+      const interface::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision,
       zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctions);
   ZC_NODISCARD static zc::Maybe<MirRevisionId> computeBuilt(
       const identity::ContextFingerprint& contextFingerprint,
       zc::ArrayPtr<const uint8_t> expandedModuleKey,
       const checker::checked::CheckedFactsRevision& checkedFactsRevision,
       const checker::dispatch::DispatchFactsRevision& dispatchFactsRevision,
-      const driver::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision,
+      const interface::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision,
       zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctions);
 };
 
@@ -914,9 +914,9 @@ public:
   ZC_NODISCARD const checker::checked::CheckedFactsRevision& checkedFactsRevision() const noexcept;
   ZC_NODISCARD const checker::dispatch::DispatchFactsRevision& dispatchFactsRevision()
       const noexcept;
-  ZC_NODISCARD const driver::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision()
+  ZC_NODISCARD const interface::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision()
       const noexcept;
-  ZC_NODISCARD const driver::borrow_evidence::VerifiedBorrowEvidenceLease& borrowEvidenceLease()
+  ZC_NODISCARD const interface::borrow_evidence::VerifiedBorrowEvidenceLease& borrowEvidenceLease()
       const noexcept;
   ZC_NODISCARD const MirRevisionId& revision() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const MirFunction> functions() const noexcept;
@@ -928,14 +928,16 @@ public:
 private:
   ZC_NODISCARD ownership::AdmittedBoundModule retainAdmittedBoundModule() const;
   ZC_NODISCARD checker::CheckerIdentityAuthority retainIdentityAuthority() const;
-  ZC_NODISCARD driver::borrow_evidence::VerifiedBorrowEvidenceLease retainBorrowEvidenceLease()
+  ZC_NODISCARD interface::borrow_evidence::VerifiedBorrowEvidenceLease retainBorrowEvidenceLease()
       const;
-  ZC_NODISCARD driver::borrow_evidence::BorrowEvidenceRepositoryCapability
+  ZC_NODISCARD interface::borrow_evidence::BorrowEvidenceRepositoryCapability
   retainBorrowEvidenceCapability() const;
   ZC_NODISCARD bool matchesBorrowEvidenceInput(
-      const driver::borrow_evidence::VerifiedBorrowEvidenceLease& lease,
-      const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& capability) const noexcept;
-  ZC_NODISCARD driver::borrow_evidence::BorrowEvidenceLookupResult borrowEvidence() const noexcept;
+      const interface::borrow_evidence::VerifiedBorrowEvidenceLease& lease,
+      const interface::borrow_evidence::BorrowEvidenceRepositoryCapability& capability)
+      const noexcept;
+  ZC_NODISCARD interface::borrow_evidence::BorrowEvidenceLookupResult borrowEvidence()
+      const noexcept;
   struct Impl;
   explicit VerifiedBuiltMir(zc::Own<Impl>&& impl) noexcept;
   zc::Own<Impl> impl;

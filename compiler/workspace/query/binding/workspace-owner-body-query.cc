@@ -13,7 +13,7 @@
 #include "query-descriptor-inventory.generated.h"
 #include "zc/core/debug.h"
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 namespace {
 
 constexpr zc::StringPtr kFailureDomain = "zom.owner-body-query-failure"_zc;
@@ -1015,7 +1015,7 @@ query::CapabilityRejectionCheck verifyOwnerBodyKeyRejection(
              : query::CapabilityRejectionCheck::Rejected;
 }
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query
 
 namespace zomlang::compiler::binder {
 namespace {
@@ -1042,10 +1042,10 @@ query::TypedQueryResult<ModuleBindingAllocationPlanQuery::Value> allocationPlanR
   return query::TypedQueryResult<ModuleBindingAllocationPlanQuery::Value>::runtimeFailure(failure);
 }
 
-driver::incremental_binding_query::ContextualBodyOwnerKey allocationBodyKey(
+workspace::incremental_binding_query::ContextualBodyOwnerKey allocationBodyKey(
     const ModuleBindingAllocationPlanQuery::Key& key, const StableOwnerBodyQueryKey& owner) {
-  return driver::incremental_binding_query::ContextualBodyOwnerKey::from(key.contextRoots().clone(),
-                                                                         owner.clone());
+  return workspace::incremental_binding_query::ContextualBodyOwnerKey::from(
+      key.contextRoots().clone(), owner.clone());
 }
 
 bool sameAllocationModule(const identity::ModuleKey& left, const identity::ModuleKey& right) {
@@ -1057,7 +1057,7 @@ bool sameAllocationModule(const identity::ModuleKey& left, const identity::Modul
 zc::Array<uint8_t> BindOwnerBody::encodeKey(const Key& key) { return key.encodeCanonical(); }
 
 zc::Maybe<BindOwnerBody::Key> BindOwnerBody::decodeKey(zc::ArrayPtr<const uint8_t> bytes) {
-  return driver::incremental_binding_query::ContextualBodyOwnerKey::decodeCanonical(bytes);
+  return workspace::incremental_binding_query::ContextualBodyOwnerKey::decodeCanonical(bytes);
 }
 
 zc::Array<uint8_t> BindOwnerBody::encodeValue(const Value& value) {
@@ -1071,7 +1071,7 @@ zc::Maybe<BindOwnerBody::Value> BindOwnerBody::decodeValue(zc::ArrayPtr<const ui
 query::TypedQueryResult<BindOwnerBody::Value> BindOwnerBody::provide(query::QueryContext& context,
                                                                      const Key& key) {
   auto provenance =
-      context.getCapability<driver::incremental_binding_query::OwnerBodyProvenanceQuery>(
+      context.getCapability<workspace::incremental_binding_query::OwnerBodyProvenanceQuery>(
           key.clone());
   if (provenance.isRuntimeRejected()) {
     return ownerBodyRuntimeFailure(provenance.runtimeFailure());
@@ -1111,7 +1111,8 @@ query::TypedQueryResult<BindOwnerBody::Value> BindOwnerBody::provide(query::Quer
     return ownerBodyRuntimeFailure(query::QueryRuntimeFailure::InvariantViolation);
   }
 
-  auto syntax = context.get<driver::incremental_binding_query::OwnerBodySyntaxQuery>(key.clone());
+  auto syntax =
+      context.get<workspace::incremental_binding_query::OwnerBodySyntaxQuery>(key.clone());
   if (syntax.isRuntimeFailure()) { return ownerBodyRuntimeFailure(syntax.runtimeFailure()); }
   if (syntax.kind() != query::QueryValueKind::Value) {
     return ownerBodyRuntimeFailure(query::QueryRuntimeFailure::InvariantViolation);
@@ -1190,7 +1191,7 @@ query::TypedQueryResult<BindOwnerBody::Value> BindOwnerBody::provide(query::Quer
 bool BindOwnerBody::verify(query::QueryContext& context, const Key& key,
                            const query::TypedQueryResult<Value>& result) {
   auto provenance =
-      context.getCapability<driver::incremental_binding_query::OwnerBodyProvenanceQuery>(
+      context.getCapability<workspace::incremental_binding_query::OwnerBodyProvenanceQuery>(
           key.clone());
   if (!provenance.isPublished()) {
     if (provenance.isSourceRejected()) {
@@ -1223,7 +1224,8 @@ bool BindOwnerBody::verify(query::QueryContext& context, const Key& key,
                skeletonResult.get<BinderKeyRejected>().failure;
   }
   const auto& skeletonValue = skeletonResult.get<BinderQueryValue<BoundModuleSkeleton>>();
-  auto syntax = context.get<driver::incremental_binding_query::OwnerBodySyntaxQuery>(key.clone());
+  auto syntax =
+      context.get<workspace::incremental_binding_query::OwnerBodySyntaxQuery>(key.clone());
   if (syntax.isRuntimeFailure() || syntax.kind() != query::QueryValueKind::Value ||
       result.kind() != query::QueryValueKind::Value ||
       !result.value().storage().is<BinderQueryValue<BoundOwnerBody>>()) {
@@ -1272,7 +1274,7 @@ zc::Array<uint8_t> ModuleBindingAllocationPlanQuery::encodeKey(const Key& key) {
 
 zc::Maybe<ModuleBindingAllocationPlanQuery::Key> ModuleBindingAllocationPlanQuery::decodeKey(
     zc::ArrayPtr<const uint8_t> bytes) {
-  return driver::incremental_binding_query::ContextualModuleKey::decodeCanonical(bytes);
+  return workspace::incremental_binding_query::ContextualModuleKey::decodeCanonical(bytes);
 }
 
 zc::Array<uint8_t> ModuleBindingAllocationPlanQuery::encodeValue(const Value& value) {
@@ -1397,7 +1399,8 @@ bool ModuleBindingAllocationPlanQuery::verify(query::QueryContext& context, cons
 
 namespace zomlang::compiler::query {
 
-using OwnerBodyProvenanceDescriptor = driver::incremental_binding_query::OwnerBodyProvenanceQuery;
+using OwnerBodyProvenanceDescriptor =
+    workspace::incremental_binding_query::OwnerBodyProvenanceQuery;
 
 zc::Array<uint8_t> CapabilityFailureContract<
     OwnerBodyProvenanceDescriptor,
@@ -1420,8 +1423,8 @@ CapabilityRejectionCheck CapabilityFailureContract<OwnerBodyProvenanceDescriptor
                                                    SourceRejection<diagnostics::DiagnosticFact>>::
     verify(CapabilityQueryContext<OwnerBodyProvenanceDescriptor>& context,
            const OwnerBodyProvenanceDescriptor::Key& key, const Sequence& diagnostics) {
-  return driver::incremental_binding_query::verifyOwnerBodySourceRejection(context, key,
-                                                                           diagnostics.values());
+  return workspace::incremental_binding_query::verifyOwnerBodySourceRejection(context, key,
+                                                                              diagnostics.values());
 }
 
 zc::Array<uint8_t> CapabilityFailureContract<
@@ -1440,7 +1443,7 @@ CapabilityRejectionCheck
 CapabilityFailureContract<OwnerBodyProvenanceDescriptor, KeyRejection<binder::BinderKeyFailure>>::
     verify(CapabilityQueryContext<OwnerBodyProvenanceDescriptor>& context,
            const OwnerBodyProvenanceDescriptor::Key& key, const binder::BinderKeyFailure& failure) {
-  return driver::incremental_binding_query::verifyOwnerBodyKeyRejection(context, key, failure);
+  return workspace::incremental_binding_query::verifyOwnerBodyKeyRejection(context, key, failure);
 }
 
 }  // namespace zomlang::compiler::query

@@ -257,7 +257,7 @@ SESSION_HEADER_MARKERS = (
     "identity::SemanticContextBrand getSemanticContextBrand() const noexcept;",
     "addVerifiedPackageRoot(",
     "zc::Maybe<zc::Vector<ParsedModuleRecord>> materializeParsedModules() const;",
-    "zc::Maybe<const VerifiedCrateGraph&> getVerifiedCrateGraph() const noexcept;",
+    "zc::Maybe<const package::VerifiedCrateGraph&> getVerifiedCrateGraph() const noexcept;",
     "getVerifiedPreparatoryCrateGraphs()\n      const noexcept;",
     "zc::Maybe<MaterializedModuleGraphLease> materializeModuleGraph() const;",
     "zc::Maybe<checker::CheckerIdentityAuthority> materializeCheckerIdentityAuthority()",
@@ -275,7 +275,7 @@ SESSION_HEADER_MARKERS = (
 
 SESSION_SOURCE_MARKERS = (
     "identity::SemanticContextBrand contextBrand;",
-    "public module_graph_query::ModuleGraphIdentityMaterializationResources",
+    "public workspace::module_graph_query::ModuleGraphIdentityMaterializationResources",
     "identity::IdentityInternerSet& identityInterners() const override",
     "return ZC_ASSERT_NONNULL(identityInternerSet);",
     "identity::IdentityInternResult<identity::DefId> internDefinition(",
@@ -306,30 +306,30 @@ SESSION_SOURCE_MARKERS = (
     "CompilerSession::Impl::BackendPipeline::lower(",
     "impl->backend.lower(*impl, backendInput, stagedBackend)",
     "binder::ParsedModuleVerifier::verifyQueryResult(",
-    "extractStructuralModuleDependencyRequests(parsed.lease().capability().tree())",
-    "incremental_binding_query::StableIdentityAdmissionQuery",
+    "workspace::extractStructuralModuleDependencyRequests(parsed.lease().capability().tree())",
+    "workspace::incremental_binding_query::StableIdentityAdmissionQuery",
     "stagedCompilationRoots = zc::none;",
     "const auto& roots = snapshot.contextRoots();",
     "const auto& roots = finalSnapshot.contextRoots();",
-    "incremental_binding_query::ContextualIdentityAuthorityInputTransaction::prepare(",
+    "workspace::incremental_binding_query::ContextualIdentityAuthorityInputTransaction::prepare(",
     "binder::DefinitionInventory::collect(tree);",
     "while (true) {",
-    "zc::Maybe<VerifiedCrateGraph> crateGraph;",
-    "zc::Vector<VerifiedPreparatoryCrateGraph> preparatoryCrateGraphs;",
+    "zc::Maybe<package::VerifiedCrateGraph> crateGraph;",
+    "zc::Vector<package::VerifiedPreparatoryCrateGraph> preparatoryCrateGraphs;",
     "const auto& fingerprint = checkerAuthority.fingerprint();",
     "graph_query::VerifiedModuleGraphInputTransaction::prepare(",
     "authorityStagingSnapshot.get<graph_query::ModuleGraph>(",
     "authorityStagingSnapshot.get<graph_query::ModuleGraphScc>(",
-    "snapshot.getCapability<module_graph_query::MaterializeModuleGraph>(roots)",
+    "snapshot.getCapability<workspace::module_graph_query::MaterializeModuleGraph>(roots)",
     "compilationSnapshot = zc::mv(admitted).takeSnapshot();",
-    "VerifiedPreparatoryCrateGraph::build(request, node, resolution, plan, completed)",
-    "executor.execute(node, graph.get<VerifiedPreparatoryCrateGraph>(), completed)",
+    "package::VerifiedPreparatoryCrateGraph::build(request, node, resolution, plan, completed)",
+    "executor.execute(node, graph.get<package::VerifiedPreparatoryCrateGraph>(), completed)",
     "zc::Maybe<identity::RegistryBrandIssuer> factStoreBrands;",
     "zc::Own<checker::checked::CheckedFactsRepository> checkedFactsRepository;",
-    "zc::Own<borrow_evidence::BorrowEvidenceRepository> borrowEvidenceRepository;",
+    "zc::Own<interface::borrow_evidence::BorrowEvidenceRepository> borrowEvidenceRepository;",
     "zc::Vector<checker::signature::VerifiedSignatureFacts> signatureFacts;",
     "zc::Vector<checker::cross_module::ImportedSignatureView> importedSignatureViews;",
-    "zc::Vector<VerifiedModuleInterface> moduleInterfaces;",
+    "zc::Vector<interface::VerifiedModuleInterface> moduleInterfaces;",
     "zc::Maybe<checker::coherence::FrozenCoherenceView> coherenceView;",
     "zc::Vector<checker::checked::CheckedEvidenceLease> checkedEvidence;",
     "zc::Vector<checker::dispatch::VerifiedDispatchFacts> dispatchFacts;",
@@ -338,7 +338,7 @@ SESSION_SOURCE_MARKERS = (
     "checker::dispatch::DispatchSiteInventoryBuilder::build(boundView.boundModule(), inventory)",
     "checker::dispatch::DispatchFactsBuilder::build(",
     "checker::dispatch::DispatchFactsVerifier::verify(",
-    "borrow_evidence::BorrowEvidenceRepository::create(",
+    "interface::borrow_evidence::BorrowEvidenceRepository::create(",
     "hir::CheckedModuleBuilder::build(",
     "hir::HirBuilder::build(",
     "hir::HirVerifier::verify(",
@@ -603,7 +603,7 @@ def check_session_ownership(
         errors.append(f"{SESSION_SOURCE}: discovery scheduler must have exactly one request site")
     if "binder::VerifiedModuleGraphBuilder::build(" in source:
         errors.append(f"{SESSION_SOURCE}: session-owned module graph publication is forbidden")
-    if source.count("getCapability<module_graph_query::MaterializeModuleGraph>") != 3:
+    if source.count("getCapability<workspace::module_graph_query::MaterializeModuleGraph>") != 3:
         errors.append(f"{SESSION_SOURCE}: verified materialized graph demand is missing")
     if "resolver.resolve(zc::mv(request))" in source:
         errors.append(f"{SESSION_SOURCE}: batch module resolution authority is forbidden")
@@ -1175,7 +1175,7 @@ def run_self_test() -> int:
         baseline, baseline_stripped_sources,
         "missing preparatory crate graph",
         lambda files: replace_session_fragment(files,
-                "VerifiedPreparatoryCrateGraph::build(request, node, resolution, plan, completed)",
+                "package::VerifiedPreparatoryCrateGraph::build(request, node, resolution, plan, completed)",
                 "bypassPreparatoryCrateGraph(request, node, resolution, plan, completed)",
                 1,
         ),
@@ -1252,8 +1252,8 @@ def run_self_test() -> int:
         baseline, baseline_stripped_sources,
         "missing stable module graph demand",
         lambda files: replace_session_fragment(files,
-                "snapshot.getCapability<module_graph_query::MaterializeModuleGraph>",
-                "snapshot.getCapability<module_graph_query::RemovedModuleGraphQuery>",
+                "snapshot.getCapability<workspace::module_graph_query::MaterializeModuleGraph>",
+                "snapshot.getCapability<workspace::module_graph_query::RemovedModuleGraphQuery>",
                 1,
         ),
         "verified materialized graph demand is missing",
@@ -1331,7 +1331,7 @@ def run_self_test() -> int:
         lambda files: files.__setitem__(
             SESSION_SOURCE,
             files[SESSION_SOURCE]
-            + "\nvoid bypass() { VerifiedPreparatoryCrateGraph::buildPlan(request, graph); }\n",
+            + "\nvoid bypass() { package::VerifiedPreparatoryCrateGraph::buildPlan(request, graph); }\n",
         ),
         "build-plan authority bypasses verified-package-inputs.cc",
     )

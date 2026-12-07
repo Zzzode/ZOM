@@ -157,7 +157,7 @@ class DropElaborator final {
 public:
   ZC_NODISCARD static ir::IrOperationResult<DropElaboratedMir> elaborateDrops(
       CheckedMir&& checked,
-      const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& repository);
+      const interface::borrow_evidence::BorrowEvidenceRepositoryCapability& repository);
 
   /// \brief Pure discharge-inventory computation over verified facts and CFG.
   ///
@@ -180,7 +180,7 @@ public:
   /// the private lease and identity-authority methods.
   ZC_NODISCARD static bool recheckLineage(
       const CheckedMir& checked,
-      const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& repository);
+      const interface::borrow_evidence::BorrowEvidenceRepositoryCapability& repository);
 
   /// \brief Retains the checker identity authority for IR failure construction.
   ///
@@ -243,7 +243,7 @@ class CoroutineElaborator final {
 public:
   ZC_NODISCARD static ir::IrOperationResult<CoroutineElaboratedMir> elaborateCoroutines(
       DropElaboratedMir&& elaborated,
-      const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& repository);
+      const interface::borrow_evidence::BorrowEvidenceRepositoryCapability& repository);
 };
 
 /// \brief Immutable RFC 0007 verified executable MIR capability.
@@ -297,7 +297,7 @@ class ExecutableMirVerifier final {
 public:
   ZC_NODISCARD static ir::IrOperationResult<VerifiedExecutableMir> verifyExecutableMir(
       CoroutineElaboratedMir&& elaborated,
-      const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& repository);
+      const interface::borrow_evidence::BorrowEvidenceRepositoryCapability& repository);
 };
 
 }  // namespace zomlang::compiler::ownership

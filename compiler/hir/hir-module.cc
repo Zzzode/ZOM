@@ -24,7 +24,7 @@ void appendDigest(zc::Vector<char>& output, const identity::Sha256Digest& digest
 }
 
 void appendInterfaceRevision(zc::Vector<char>& output,
-                             const module_interface::ImportedInterfaceRevision& revision) {
+                             const checker::module_interface::ImportedInterfaceRevision& revision) {
   append(output, "user:"_zc);
   appendDigest(output, revision.variant().value.digest());
 }
@@ -55,7 +55,7 @@ struct VerifiedHirModule::Impl final {
   Impl(VerifiedCheckedModule&& admittedCheckedModule, ownership::AdmittedBoundModule&& boundModule,
        checker::CheckerIdentityAuthority&& identities,
        const checker::checked::CheckedFactsRepository& checkedRepository,
-       driver::borrow_evidence::BorrowEvidenceRepositoryCapability&& borrowEvidenceCapability,
+       interface::borrow_evidence::BorrowEvidenceRepositoryCapability&& borrowEvidenceCapability,
        const type::SemanticTypeStore& semanticTypes, HirNodeTable&& nodes,
        ir::SourceFileTable&& sourceFiles) noexcept
       : admittedCheckedModule(zc::mv(admittedCheckedModule)),
@@ -97,11 +97,11 @@ struct VerifiedHirModule::Impl final {
   identity::Sha256Digest parsedModuleReceipt;
   checker::checked::CheckedFactsRevision checkedFactsRevision;
   checker::dispatch::DispatchFactsRevision dispatchFactsRevision;
-  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
+  interface::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
   ModuleInterfaceLineage ownInterface;
   zc::Vector<ModuleInterfaceLineage> visibleImportedInterfaces;
   const checker::checked::CheckedFactsRepository& checkedRepository;
-  driver::borrow_evidence::BorrowEvidenceRepositoryCapability borrowEvidenceCapability;
+  interface::borrow_evidence::BorrowEvidenceRepositoryCapability borrowEvidenceCapability;
   const type::SemanticTypeStore& semanticTypes;
   HirNodeTable nodes;
   ir::SourceFileTable sourceFileTable;
@@ -148,8 +148,8 @@ const checker::dispatch::DispatchFactsRevision& VerifiedHirModule::dispatchFacts
   return impl->dispatchFactsRevision;
 }
 
-const driver::borrow_evidence::BorrowEvidenceRevision& VerifiedHirModule::borrowEvidenceRevision()
-    const noexcept {
+const interface::borrow_evidence::BorrowEvidenceRevision&
+VerifiedHirModule::borrowEvidenceRevision() const noexcept {
   return impl->borrowEvidenceRevision;
 }
 
@@ -175,8 +175,8 @@ const checker::checked::CheckedEvidenceLease& VerifiedHirModule::checkedEvidence
   return impl->admittedCheckedModule.checkedEvidenceLease();
 }
 
-const driver::borrow_evidence::VerifiedBorrowEvidenceLease& VerifiedHirModule::borrowEvidenceLease()
-    const noexcept {
+const interface::borrow_evidence::VerifiedBorrowEvidenceLease&
+VerifiedHirModule::borrowEvidenceLease() const noexcept {
   return impl->admittedCheckedModule.borrowEvidenceLease();
 }
 
@@ -184,7 +184,7 @@ const VerifiedCheckedModule& VerifiedHirModule::admittedCheckedModule() const no
   return impl->admittedCheckedModule;
 }
 
-driver::borrow_evidence::BorrowEvidenceRepositoryCapability
+interface::borrow_evidence::BorrowEvidenceRepositoryCapability
 VerifiedHirModule::borrowEvidenceCapability() const noexcept {
   return impl->borrowEvidenceCapability.clone();
 }

@@ -8,12 +8,13 @@
 #include "compiler/binder/graph/parsed-module.h"
 #include "compiler/workspace/materialization/verified-bound-module-query.h"
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::checker {
 
 /// \brief Checker handoff retaining one verified bound-module capability lease.
 class CheckerBoundModuleView final {
 public:
-  using BoundModuleLease = query::QueryCapabilityLease<const VerifiedBoundModule>;
+  using BoundModuleLease =
+      query::QueryCapabilityLease<const workspace::module_graph_query::VerifiedBoundModule>;
 
   ~CheckerBoundModuleView() noexcept(false);
   CheckerBoundModuleView(CheckerBoundModuleView&&) noexcept;
@@ -48,4 +49,4 @@ private:
   zc::Own<Impl> impl;
 };
 
-}  // namespace zomlang::compiler::driver::module_graph_query
+}  // namespace zomlang::compiler::checker

@@ -117,9 +117,9 @@ ir::IrOperationResult<Result> reject(const mir::VerifiedBuiltMir& builtMir,
 
 bool matches(const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
              const facts::VerifiedOwnershipInputs& facts,
-             const driver::borrow_evidence::VerifiedBorrowEvidenceLease& lease,
-             const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& capability,
-             const driver::borrow_evidence::BorrowEvidenceLookupResult& evidence) {
+             const interface::borrow_evidence::VerifiedBorrowEvidenceLease& lease,
+             const interface::borrow_evidence::BorrowEvidenceRepositoryCapability& capability,
+             const interface::borrow_evidence::BorrowEvidenceLookupResult& evidence) {
   if (!evidence.isResolved() ||
       evidence.evidence().semanticContext() != builtMir.semanticContext() ||
       evidence.evidence().contextFingerprint().digest() != builtMir.contextFingerprint().digest() ||
@@ -472,7 +472,7 @@ CheckedMir DropElaboratedMir::takeCheckedMir() && noexcept { return zc::mv(impl-
 
 ir::IrOperationResult<DropElaboratedMir> DropElaborator::elaborateDrops(
     CheckedMir&& checked,
-    const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& repository) {
+    const interface::borrow_evidence::BorrowEvidenceRepositoryCapability& repository) {
   const auto& builtMir = checked.builtMir();
   const auto identities = retainIdentityAuthority(builtMir);
   if (!recheckLineage(checked, repository)) {
@@ -501,7 +501,7 @@ zc::Maybe<zc::Vector<DropDischargeRecord>> DropElaborator::computeDischarges(
 
 bool DropElaborator::recheckLineage(
     const CheckedMir& checked,
-    const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& capability) {
+    const interface::borrow_evidence::BorrowEvidenceRepositoryCapability& capability) {
   const auto& builtMir = checked.builtMir();
   const auto& overlay = checked.eventOverlay();
   const auto& facts = checked.facts();
@@ -550,7 +550,7 @@ CheckedMir CoroutineElaboratedMir::takeCheckedMir() && noexcept {
 
 ir::IrOperationResult<CoroutineElaboratedMir> CoroutineElaborator::elaborateCoroutines(
     DropElaboratedMir&& elaborated,
-    const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& repository) {
+    const interface::borrow_evidence::BorrowEvidenceRepositoryCapability& repository) {
   const auto& builtMir = elaborated.checkedMir().builtMir();
   const auto identities = DropElaborator::retainIdentityAuthority(builtMir);
   if (!DropElaborator::recheckLineage(elaborated.checkedMir(), repository)) {
@@ -594,7 +594,7 @@ CheckedMir VerifiedExecutableMir::takeCheckedMir() && noexcept {
 
 ir::IrOperationResult<VerifiedExecutableMir> ExecutableMirVerifier::verifyExecutableMir(
     CoroutineElaboratedMir&& elaborated,
-    const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& repository) {
+    const interface::borrow_evidence::BorrowEvidenceRepositoryCapability& repository) {
   const auto& dropElaborated = elaborated.impl->elaborated;
   const auto& builtMir = dropElaborated.checkedMir().builtMir();
   const auto identities = DropElaborator::retainIdentityAuthority(builtMir);

@@ -17,7 +17,7 @@
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 zc::Array<uint8_t> bytes(zc::StringPtr text) {
@@ -617,4 +617,4 @@ ZC_TEST("Trusted build runtime key requires exact declared object bytes") {
   }
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

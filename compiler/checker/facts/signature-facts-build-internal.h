@@ -21,10 +21,10 @@
 
 namespace zomlang::compiler::checker::signature::detail {
 
-zc::Maybe<SignatureSourceFailureRef> signatureSourceFailure(
-    SignatureSourceDiagnostic diagnostic,
-    const driver::module_graph_query::CheckerBoundModuleView& input, ast::NodeId owner,
-    ast::NodeId primary, uint32_t itemOrdinal = 0);
+zc::Maybe<SignatureSourceFailureRef> signatureSourceFailure(SignatureSourceDiagnostic diagnostic,
+                                                            const CheckerBoundModuleView& input,
+                                                            ast::NodeId owner, ast::NodeId primary,
+                                                            uint32_t itemOrdinal = 0);
 
 SignatureFactsInvariantRejected buildReject(CheckerInvariantFact&& fact);
 
@@ -33,7 +33,7 @@ SignatureFactsInvariantRejected buildReject(identity::IdentityInvariant&& fact);
 zc::Maybe<const binder::MaterializedDefinitionInventoryEntry&> materializedDefinition(
     const binder::ImmutableDefinitionInventory& definitions, identity::DefId definition);
 
-bool bindingInventoryMatches(const driver::module_graph_query::CheckerBoundModuleView& input,
+bool bindingInventoryMatches(const CheckerBoundModuleView& input,
                              const binder::ImmutableBindingMetadata& metadata);
 
 bool isImplOwnedAssociatedType(const binder::MaterializedDefinitionInventoryEntry& entry);
@@ -61,7 +61,7 @@ struct BuiltSourceType final {
 
 class SourceTypeBuilder final {
 public:
-  SourceTypeBuilder(const driver::module_graph_query::CheckerBoundModuleView& boundModule,
+  SourceTypeBuilder(const CheckerBoundModuleView& boundModule,
                     const CheckerIdentityAuthority& identities,
                     type::SemanticTypeStore& semanticTypes,
                     zc::ArrayPtr<const identity::GenericParameterId> genericParameters,
@@ -164,7 +164,7 @@ private:
                                  zc::ArrayPtr<const identity::GenericParameterId> interfaceGenerics,
                                  zc::Vector<ObjectSafetyCause>& causes);
 
-  const driver::module_graph_query::CheckerBoundModuleView& boundModule;
+  const CheckerBoundModuleView& boundModule;
   const CheckerIdentityAuthority& identities;
   type::SemanticTypeStore& semanticTypes;
   zc::ArrayPtr<const identity::GenericParameterId> genericParameters;

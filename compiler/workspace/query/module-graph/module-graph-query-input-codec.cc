@@ -9,7 +9,7 @@
 #include "zc/core/debug.h"
 #include "zc/core/string.h"
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::workspace::module_graph_query {
 
 using detail::compareBytes;
 using detail::decodeCrate;
@@ -841,4 +841,4 @@ ZOM_DEFINE_TRANSACTION_WITNESS_INPUT(ContextualIdentityAuthorityTransactionWitne
 
 #undef ZOM_DEFINE_TRANSACTION_WITNESS_INPUT
 
-}  // namespace zomlang::compiler::driver::module_graph_query
+}  // namespace zomlang::compiler::workspace::module_graph_query

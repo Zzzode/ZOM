@@ -17,7 +17,7 @@
 #include "query-descriptor-inventory.generated.h"
 #include "zc/core/debug.h"
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 namespace {
 
 struct LoadedIdentitySource final {
@@ -1236,7 +1236,7 @@ query::CapabilityRejectionCheck verifyBinderKeyRejection(
              : query::CapabilityRejectionCheck::Rejected;
 }
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query
 
 namespace zomlang::compiler::query {
 namespace {
@@ -1277,7 +1277,7 @@ zc::Maybe<binder::BinderKeyFailure> decodeBinderKeyFailure(zc::ArrayPtr<const ui
   CapabilityFailureContract<DescriptorName, SourceRejection<diagnostics::DiagnosticFact>>::verify( \
       CapabilityQueryContext<DescriptorName>& context, const DescriptorName::Key& key,             \
       const Sequence& diagnostics) {                                                               \
-    return driver::incremental_binding_query::verifyBinderSourceRejection(                         \
+    return workspace::incremental_binding_query::verifyBinderSourceRejection(                      \
         context, key, diagnostics.values(), Reconstruction);                                       \
   }                                                                                                \
   zc::Array<uint8_t>                                                                               \
@@ -1294,37 +1294,39 @@ zc::Maybe<binder::BinderKeyFailure> decodeBinderKeyFailure(zc::ArrayPtr<const ui
   CapabilityFailureContract<DescriptorName, KeyRejection<binder::BinderKeyFailure>>::verify(       \
       CapabilityQueryContext<DescriptorName>& context, const DescriptorName::Key& key,             \
       const binder::BinderKeyFailure& failure) {                                                   \
-    return driver::incremental_binding_query::verifyBinderKeyRejection(context, key, failure,      \
-                                                                       Reconstruction);            \
+    return workspace::incremental_binding_query::verifyBinderKeyRejection(context, key, failure,   \
+                                                                          Reconstruction);         \
   }
 
 using IdentitySiteInventoryDescriptor =
-    driver::incremental_binding_query::IdentitySyntaxSiteInventoryQuery;
+    workspace::incremental_binding_query::IdentitySyntaxSiteInventoryQuery;
 using StableIdentityAdmissionDescriptor =
-    driver::incremental_binding_query::StableIdentityAdmissionQuery;
+    workspace::incremental_binding_query::StableIdentityAdmissionQuery;
 using DefinitionSitesDescriptor =
-    driver::incremental_binding_query::RevisionLocalDefinitionSitesQuery;
+    workspace::incremental_binding_query::RevisionLocalDefinitionSitesQuery;
 using ImplementationSitesDescriptor =
-    driver::incremental_binding_query::RevisionLocalImplementationSitesQuery;
-using ModuleBodyProvenanceDescriptor = driver::incremental_binding_query::ModuleBodyProvenanceQuery;
+    workspace::incremental_binding_query::RevisionLocalImplementationSitesQuery;
+using ModuleBodyProvenanceDescriptor =
+    workspace::incremental_binding_query::ModuleBodyProvenanceQuery;
 
 ZOM_DEFINE_BINDER_FAILURE_CONTRACTS(
     IdentitySiteInventoryDescriptor,
-    driver::incremental_binding_query::BinderCapabilityFailureReconstruction::IdentitySiteInventory)
+    workspace::incremental_binding_query::BinderCapabilityFailureReconstruction::
+        IdentitySiteInventory)
 ZOM_DEFINE_BINDER_FAILURE_CONTRACTS(
     StableIdentityAdmissionDescriptor,
-    driver::incremental_binding_query::BinderCapabilityFailureReconstruction::
+    workspace::incremental_binding_query::BinderCapabilityFailureReconstruction::
         StableIdentityAdmission)
 ZOM_DEFINE_BINDER_FAILURE_CONTRACTS(
-    DefinitionSitesDescriptor, driver::incremental_binding_query::
+    DefinitionSitesDescriptor, workspace::incremental_binding_query::
                                    BinderCapabilityFailureReconstruction::StableIdentityDependent)
 ZOM_DEFINE_BINDER_FAILURE_CONTRACTS(
     ImplementationSitesDescriptor,
-    driver::incremental_binding_query::BinderCapabilityFailureReconstruction::
+    workspace::incremental_binding_query::BinderCapabilityFailureReconstruction::
         StableIdentityDependent)
 ZOM_DEFINE_BINDER_FAILURE_CONTRACTS(
     ModuleBodyProvenanceDescriptor,
-    driver::incremental_binding_query::BinderCapabilityFailureReconstruction::
+    workspace::incremental_binding_query::BinderCapabilityFailureReconstruction::
         StableIdentityDependent)
 
 #undef ZOM_DEFINE_BINDER_FAILURE_CONTRACTS

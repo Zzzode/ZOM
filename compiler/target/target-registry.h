@@ -25,7 +25,7 @@
 #include "zc/core/string.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::target {
 
 enum class TargetFeatureState : uint8_t { Enabled = 0x01, Disabled = 0x02 };
 enum class BackendPanicStrategy : uint8_t { Unwind = 0x01, Abort = 0x02 };
@@ -89,7 +89,7 @@ private:
 class RegisteredTargetProfileRecord final {
 public:
   ZC_NODISCARD static zc::Maybe<RegisteredTargetProfileRecord> from(
-      driver::package::RegisteredTargetProfileName&& name,
+      RegisteredTargetProfileName&& name,
       identity::CanonicalTargetSpecificationKey&& semanticProjection,
       zc::Vector<identity::TargetFeatureName>&& semanticFeatures,
       zc::Vector<CanonicalTargetSpec>&& specifications);
@@ -104,11 +104,11 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const CanonicalTargetSpec> specifications() const noexcept;
 
 private:
-  RegisteredTargetProfileRecord(driver::package::RegisteredTargetProfileName&& name,
+  RegisteredTargetProfileRecord(RegisteredTargetProfileName&& name,
                                 identity::CanonicalTargetSpecificationKey&& semanticProjection,
                                 zc::Vector<identity::TargetFeatureName>&& semanticFeatures,
                                 zc::Vector<CanonicalTargetSpec>&& specifications) noexcept;
-  driver::package::RegisteredTargetProfileName nameValue;
+  RegisteredTargetProfileName nameValue;
   identity::CanonicalTargetSpecificationKey projectionValue;
   zc::Vector<identity::TargetFeatureName> semanticFeatureValues;
   zc::Vector<CanonicalTargetSpec> specificationValues;
@@ -128,14 +128,14 @@ public:
   VerifiedTargetSelection& operator=(VerifiedTargetSelection&&) noexcept = default;
   ZC_DISALLOW_COPY(VerifiedTargetSelection);
 
-  ZC_NODISCARD const driver::package::RegisteredTargetSelection& packageSelection() const noexcept;
+  ZC_NODISCARD const RegisteredTargetSelection& packageSelection() const noexcept;
   ZC_NODISCARD const CanonicalTargetSpec& targetSpec() const noexcept;
   ZC_NODISCARD const identity::Sha256Digest& targetSpecId() const noexcept;
 
 private:
-  VerifiedTargetSelection(driver::package::RegisteredTargetSelection&& packageSelection,
+  VerifiedTargetSelection(RegisteredTargetSelection&& packageSelection,
                           CanonicalTargetSpec&& spec) noexcept;
-  driver::package::RegisteredTargetSelection packageSelectionValue;
+  RegisteredTargetSelection packageSelectionValue;
   CanonicalTargetSpec specificationValue;
   friend class TargetRegistrySnapshot;
 };
@@ -147,7 +147,7 @@ using TargetSelectionVerificationResult =
 class TargetRegistrySnapshot final {
 public:
   ZC_NODISCARD static zc::Maybe<TargetRegistrySnapshot> from(
-      driver::package::RegisteredTargetProfileName&& hostProfile,
+      RegisteredTargetProfileName&& hostProfile,
       zc::Vector<RegisteredTargetProfileRecord>&& profiles);
 
   TargetRegistrySnapshot(TargetRegistrySnapshot&&) noexcept = default;
@@ -155,17 +155,17 @@ public:
   ZC_DISALLOW_COPY(TargetRegistrySnapshot);
 
   ZC_NODISCARD const identity::Sha256Digest& revision() const noexcept;
-  ZC_NODISCARD zc::Maybe<driver::package::RegisteredTargetService> packageTargetService() const;
+  ZC_NODISCARD zc::Maybe<RegisteredTargetService> packageTargetService() const;
   ZC_NODISCARD TargetSelectionVerificationResult
-  verify(const driver::package::RegisteredTargetSelection& selection) const;
+  verify(const RegisteredTargetSelection& selection) const;
 
 private:
-  TargetRegistrySnapshot(driver::package::RegisteredTargetProfileName&& hostProfile,
+  TargetRegistrySnapshot(RegisteredTargetProfileName&& hostProfile,
                          zc::Vector<RegisteredTargetProfileRecord>&& profiles,
                          const identity::Sha256Digest& revision) noexcept;
-  driver::package::RegisteredTargetProfileName hostProfileValue;
+  RegisteredTargetProfileName hostProfileValue;
   zc::Vector<RegisteredTargetProfileRecord> profileValues;
   identity::Sha256Digest revisionValue;
 };
 
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::target

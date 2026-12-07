@@ -19,7 +19,7 @@
 namespace zomlang::compiler::mir {
 namespace test_detail {
 
-namespace package = driver::package;
+namespace package = ::zomlang::compiler::package;
 
 template <typename Scalar>
 Scalar mirFixtureScalar(zc::StringPtr text) {
@@ -60,18 +60,18 @@ inline identity::CanonicalRelativePath mirMainPath() {
   return identity::CanonicalRelativePath::from(zc::mv(segments));
 }
 
-inline ir::TargetRegistrySnapshot mirTargetRegistry() {
-  zc::Vector<ir::CanonicalTargetFeature> targetFeatures;
-  auto targetSpec = ir::CanonicalTargetSpec::from(
+inline target::TargetRegistrySnapshot mirTargetRegistry() {
+  zc::Vector<target::CanonicalTargetFeature> targetFeatures;
+  auto targetSpec = target::CanonicalTargetSpec::from(
       "x86_64-zom-none"_zc, "e-p:64:64"_zc, "generic"_zc, zc::mv(targetFeatures), "zom"_zc,
-      ir::BackendPanicStrategy::Unwind, ir::ObjectFormat::Elf);
+      target::BackendPanicStrategy::Unwind, target::ObjectFormat::Elf);
   ZC_REQUIRE(targetSpec != zc::none);
   zc::Vector<identity::TargetFeatureName> semanticFeatures;
-  zc::Vector<ir::CanonicalTargetSpec> specifications;
+  zc::Vector<target::CanonicalTargetSpec> specifications;
   ZC_IF_SOME(value, targetSpec) { specifications.add(zc::mv(value)); }
-  auto profile = ir::RegisteredTargetProfileRecord::from(
+  auto profile = target::RegisteredTargetProfileRecord::from(
       []() {
-        auto result = package::RegisteredTargetProfileName::from("host"_zc);
+        auto result = target::RegisteredTargetProfileName::from("host"_zc);
         ZC_REQUIRE(result != zc::none);
         ZC_IF_SOME(value, result) { return zc::mv(value); }
         ZC_FAIL_REQUIRE("invalid Built MIR fixture target profile name");
@@ -94,36 +94,36 @@ inline ir::TargetRegistrySnapshot mirTargetRegistry() {
       }(),
       zc::mv(semanticFeatures), zc::mv(specifications));
   ZC_REQUIRE(profile != zc::none);
-  zc::Vector<ir::RegisteredTargetProfileRecord> profiles;
+  zc::Vector<target::RegisteredTargetProfileRecord> profiles;
   ZC_IF_SOME(value, profile) { profiles.add(zc::mv(value)); }
-  auto registryName = package::RegisteredTargetProfileName::from("host"_zc);
+  auto registryName = target::RegisteredTargetProfileName::from("host"_zc);
   ZC_REQUIRE(registryName != zc::none);
-  auto registry =
-      ir::TargetRegistrySnapshot::from(zc::mv(ZC_REQUIRE_NONNULL(registryName)), zc::mv(profiles));
+  auto registry = target::TargetRegistrySnapshot::from(zc::mv(ZC_REQUIRE_NONNULL(registryName)),
+                                                       zc::mv(profiles));
   ZC_IF_SOME(value, registry) { return zc::mv(value); }
   ZC_FAIL_REQUIRE("invalid Built MIR fixture target registry");
 }
 
-inline package::RegisteredTargetSelection mirTargetSelection(
-    const ir::TargetRegistrySnapshot& registry) {
+inline target::RegisteredTargetSelection mirTargetSelection(
+    const target::TargetRegistrySnapshot& registry) {
   auto service = registry.packageTargetService();
   ZC_REQUIRE(service != zc::none);
   ZC_IF_SOME(targets, service) {
-    auto result = targets.select(zc::none, package::PackagePanicStrategy::Unwind);
+    auto result = targets.select(zc::none, target::PackagePanicStrategy::Unwind);
     ZC_IF_SOME(value, result) { return zc::mv(value); }
   }
   ZC_FAIL_REQUIRE("invalid Built MIR fixture target selection");
 }
 
-inline ir::VerifiedTargetSelection mirVerifiedTargetSelection(
-    const ir::TargetRegistrySnapshot& registry) {
+inline target::VerifiedTargetSelection mirVerifiedTargetSelection(
+    const target::TargetRegistrySnapshot& registry) {
   auto result = registry.verify(mirTargetSelection(registry));
-  ZC_REQUIRE(result.is<ir::VerifiedTargetSelection>());
-  return zc::mv(result.get<ir::VerifiedTargetSelection>());
+  ZC_REQUIRE(result.is<target::VerifiedTargetSelection>());
+  return zc::mv(result.get<target::VerifiedTargetSelection>());
 }
 
 inline package::VerifiedPackageCompilationRequest mirCompilationRequest(
-    const ir::TargetRegistrySnapshot& registry) {
+    const target::TargetRegistrySnapshot& registry) {
   zc::Vector<package::VerifiedCompilationRoot> roots;
   roots.add(package::VerifiedCompilationRoot::from(
       mirPackageKey(), identity::CrateTargetKind::Binary,

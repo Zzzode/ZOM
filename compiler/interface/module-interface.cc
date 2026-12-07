@@ -13,7 +13,7 @@
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver {
+namespace zomlang::compiler::interface {
 namespace {
 
 void append(zc::Vector<uint8_t>& output, zc::ArrayPtr<const uint8_t> bytes) {
@@ -87,7 +87,7 @@ bool encodeBindingTarget(zc::Vector<uint8_t>& output, const binder::BindingTarge
 
 bool encodeSignatureRootBinding(zc::Vector<uint8_t>& output, const binder::BindingTarget& binding,
                                 const checker::CheckerIdentityAuthority& identities) {
-  if (!module_interface::isSignatureRootBinding(binding)) { return false; }
+  if (!checker::module_interface::isSignatureRootBinding(binding)) { return false; }
   return encodeBindingTarget(output, binding, identities);
 }
 
@@ -207,9 +207,8 @@ zc::Maybe<binder::BindingNameKey> importLocalName(const binder::ImportBindingFac
                                       import.binding.localName().clone());
 }
 
-zc::Maybe<binder::BindingNameKey> moduleAliasName(
-    const module_graph_query::CheckerBoundModuleView& requester,
-    const binder::ModuleAliasBindingFact& alias) {
+zc::Maybe<binder::BindingNameKey> moduleAliasName(const checker::CheckerBoundModuleView& requester,
+                                                  const binder::ModuleAliasBindingFact& alias) {
   const auto& tree = requester.tree();
   if (!tree.contains(alias.node)) { return zc::none; }
   const auto& syntax = tree.node(alias.node);
@@ -238,7 +237,8 @@ void addDefinition(zc::Vector<identity::DefId>& values, identity::DefId value) {
 }
 
 zc::Maybe<const checker::signature::SemanticSignature&> findSignature(
-    const module_interface::AuthorizedSignatureBundle& bundle, identity::DefId definition) {
+    const checker::module_interface::AuthorizedSignatureBundle& bundle,
+    identity::DefId definition) {
   for (const auto& signature : bundle.definitions) {
     if (signature.definition == definition) { return signature; }
   }
@@ -582,7 +582,7 @@ bool collectSignatureReferences(const checker::signature::SemanticSignature& sig
 
 bool lookupBelongsToRoot(const checker::signature::SemanticSignature& signature,
                          zc::ArrayPtr<const identity::DefId> rootDefinitions,
-                         const module_interface::AuthorizedSignatureBundle& bundle) {
+                         const checker::module_interface::AuthorizedSignatureBundle& bundle) {
   if (containsDefinition(rootDefinitions, signature.definition)) { return true; }
   identity::DefId current = signature.definition;
   zc::Vector<identity::DefId> visited;
@@ -732,25 +732,26 @@ bool containsProjectedDefinition(zc::ArrayPtr<const EncodedProjection<Value>> va
   return false;
 }
 
-module_interface::ImportedInterfaceRevision userInterfaceRevision(
-    const module_interface::ModuleInterfaceRevision& value) {
-  return module_interface::ImportedInterfaceRevision(
-      module_interface::UserImportedInterfaceRevision{value});
+checker::module_interface::ImportedInterfaceRevision userInterfaceRevision(
+    const checker::module_interface::ModuleInterfaceRevision& value) {
+  return checker::module_interface::ImportedInterfaceRevision(
+      checker::module_interface::UserImportedInterfaceRevision{value});
 }
 
-module_interface::ImportedBindingSurfaceRevision userBindingSurfaceRevision(
+checker::module_interface::ImportedBindingSurfaceRevision userBindingSurfaceRevision(
     const binder::ExportSurfaceRevision& value) {
-  return module_interface::ImportedBindingSurfaceRevision(
-      module_interface::UserImportedBindingSurfaceRevision{value});
+  return checker::module_interface::ImportedBindingSurfaceRevision(
+      checker::module_interface::UserImportedBindingSurfaceRevision{value});
 }
 
-bool sameInterfaceRevision(const module_interface::ImportedInterfaceRevision& left,
-                           const module_interface::ImportedInterfaceRevision& right) {
+bool sameInterfaceRevision(const checker::module_interface::ImportedInterfaceRevision& left,
+                           const checker::module_interface::ImportedInterfaceRevision& right) {
   return left.variant().value.digest() == right.variant().value.digest();
 }
 
-bool sameBindingSurfaceRevision(const module_interface::ImportedBindingSurfaceRevision& left,
-                                const module_interface::ImportedBindingSurfaceRevision& right) {
+bool sameBindingSurfaceRevision(
+    const checker::module_interface::ImportedBindingSurfaceRevision& left,
+    const checker::module_interface::ImportedBindingSurfaceRevision& right) {
   return left.variant().value.digest() == right.variant().value.digest();
 }
 
@@ -780,7 +781,7 @@ ExportedBinding ExportedBinding::clone() const {
 }
 
 zc::Maybe<zc::Array<uint8_t>> ModuleInterfaceCanonicalCodec::encodeSignatureRoot(
-    const module_interface::SignatureRootAuthorization& root,
+    const checker::module_interface::SignatureRootAuthorization& root,
     const checker::CheckerIdentityAuthority& identities) {
   zc::Vector<uint8_t> output;
   if (!encodeSignatureRootBinding(output, root.binding, identities) ||
@@ -793,12 +794,12 @@ zc::Maybe<zc::Array<uint8_t>> ModuleInterfaceCanonicalCodec::encodeSignatureRoot
   output.add(0x01);
   append(output, surfaceRevision.value.digest().bytes());
   const auto& origin = root.origin.variant();
-  if (origin.is<module_interface::LocalSignatureAuthorization>()) {
+  if (origin.is<checker::module_interface::LocalSignatureAuthorization>()) {
     output.add(0x01);
   } else {
     output.add(0x02);
-    const auto& revision =
-        origin.get<module_interface::ImportedSignatureAuthorization>().interfaceRevision.variant();
+    const auto& revision = origin.get<checker::module_interface::ImportedSignatureAuthorization>()
+                               .interfaceRevision.variant();
     output.add(0x01);
     append(output, revision.value.digest().bytes());
   }
@@ -840,7 +841,7 @@ zc::Maybe<zc::Array<uint8_t>> ModuleInterfaceCanonicalCodec::encodeExportedBindi
 
 struct VerifiedModuleInterface::Impl final {
   Impl(ownership::AdmittedBoundModule&& boundModule, identity::SemanticContextBrand semanticContext,
-       module_interface::ModuleInterfaceRevision revision,
+       checker::module_interface::ModuleInterfaceRevision revision,
        identity::CompilationUnitId compilationUnit, identity::CrateId crate,
        identity::ModuleId module, const identity::Sha256Digest& sourceContentDigest,
        binder::VerifiedExportSurface&& bindingSurface,
@@ -848,7 +849,7 @@ struct VerifiedModuleInterface::Impl final {
        checker::signature::MarkerPolicyRegistryRevision markerPolicyRegistryRevision,
        checker::cross_module::ImportedSignatureViewRevision importedSignatureViewRevision,
        checker::borrow::VerifiedBorrowInterfaceSurface&& borrowSurface,
-       module_interface::AuthorizedSignatureBundle&& signatures,
+       checker::module_interface::AuthorizedSignatureBundle&& signatures,
        zc::Vector<VisibleBinding>&& visibleBindings, zc::Vector<ExportedBinding>&& exportedBindings,
        zc::Vector<checker::signature::ImplHead>&& implHeads,
        zc::Vector<zc::Array<uint8_t>>&& implHeadRecords,
@@ -876,7 +877,7 @@ struct VerifiedModuleInterface::Impl final {
 
   ownership::AdmittedBoundModule boundModule;
   identity::SemanticContextBrand semanticContext;
-  module_interface::ModuleInterfaceRevision revision;
+  checker::module_interface::ModuleInterfaceRevision revision;
   identity::CompilationUnitId compilationUnit;
   identity::CrateId crate;
   identity::ModuleId module;
@@ -886,7 +887,7 @@ struct VerifiedModuleInterface::Impl final {
   checker::signature::MarkerPolicyRegistryRevision markerPolicyRegistryRevision;
   checker::cross_module::ImportedSignatureViewRevision importedSignatureViewRevision;
   checker::borrow::VerifiedBorrowInterfaceSurface borrowSurface;
-  module_interface::AuthorizedSignatureBundle signatures;
+  checker::module_interface::AuthorizedSignatureBundle signatures;
   zc::Vector<VisibleBinding> visibleBindings;
   zc::Vector<ExportedBinding> exportedBindings;
   zc::Vector<checker::signature::ImplHead> implHeads;
@@ -904,7 +905,7 @@ VerifiedModuleInterface& VerifiedModuleInterface::operator=(VerifiedModuleInterf
 identity::SemanticContextBrand VerifiedModuleInterface::semanticContext() const noexcept {
   return impl->semanticContext;
 }
-const module_interface::ModuleInterfaceRevision& VerifiedModuleInterface::revision()
+const checker::module_interface::ModuleInterfaceRevision& VerifiedModuleInterface::revision()
     const noexcept {
   return impl->revision;
 }
@@ -935,7 +936,7 @@ const checker::borrow::VerifiedBorrowInterfaceSurface& VerifiedModuleInterface::
     const noexcept {
   return impl->borrowSurface;
 }
-const module_interface::AuthorizedSignatureBundle& VerifiedModuleInterface::signatures()
+const checker::module_interface::AuthorizedSignatureBundle& VerifiedModuleInterface::signatures()
     const noexcept {
   return impl->signatures;
 }
@@ -954,7 +955,7 @@ zc::ArrayPtr<const checker::signature::MarkerFact> VerifiedModuleInterface::mark
   return impl->markerFacts;
 }
 
-module_graph_query::CheckerBoundModuleView VerifiedModuleInterface::retainBoundModule() const {
+checker::CheckerBoundModuleView VerifiedModuleInterface::retainBoundModule() const {
   return impl->boundModule.boundModule().retain();
 }
 
@@ -1003,12 +1004,14 @@ VerifiedModuleInterface::projectImportedSignatures(
   }
 
   for (size_t index = 0; index < definitionBindings.size(); ++index) {
-    if (!module_interface::isSignatureRootBinding(definitionBindings[index].requesterBinding)) {
+    if (!checker::module_interface::isSignatureRootBinding(
+            definitionBindings[index].requesterBinding)) {
       return zc::none;
     }
     for (size_t prior = 0; prior < index; ++prior) {
-      if (module_interface::sameSignatureRootBinding(definitionBindings[prior].requesterBinding,
-                                                     definitionBindings[index].requesterBinding)) {
+      if (checker::module_interface::sameSignatureRootBinding(
+              definitionBindings[prior].requesterBinding,
+              definitionBindings[index].requesterBinding)) {
         return zc::none;
       }
     }
@@ -1022,15 +1025,15 @@ VerifiedModuleInterface::projectImportedSignatures(
     }
   }
 
-  zc::Vector<EncodedProjection<module_interface::SignatureRootAuthorization>> rootRecords(
+  zc::Vector<EncodedProjection<checker::module_interface::SignatureRootAuthorization>> rootRecords(
       definitionBindings.size());
   zc::Vector<identity::DefId> rootDefinitions(definitionBindings.size());
   for (const auto& selection : definitionBindings) {
     zc::Maybe<identity::DefId> canonicalDefinition;
     for (const auto& exported : impl->exportedBindings) {
       const auto& targetValue = exported.target.variant();
-      if (module_interface::sameSignatureRootBinding(exported.bindingIdentity,
-                                                     selection.sourceBinding) &&
+      if (checker::module_interface::sameSignatureRootBinding(exported.bindingIdentity,
+                                                              selection.sourceBinding) &&
           targetValue.is<DefinitionTypeEnrichedTarget>()) {
         canonicalDefinition = targetValue.get<DefinitionTypeEnrichedTarget>().definition;
         break;
@@ -1038,11 +1041,12 @@ VerifiedModuleInterface::projectImportedSignatures(
     }
     if (canonicalDefinition == zc::none) { return zc::none; }
 
-    zc::Maybe<const module_interface::SignatureRootAuthorization&> sourceRoot;
+    zc::Maybe<const checker::module_interface::SignatureRootAuthorization&> sourceRoot;
     auto sourceBindingTarget = selection.sourceBinding.clone();
     for (const auto& root : impl->signatures.roots) {
       ZC_IF_SOME(definition, canonicalDefinition) {
-        if (module_interface::sameSignatureRootBinding(root.binding, sourceBindingTarget) &&
+        if (checker::module_interface::sameSignatureRootBinding(root.binding,
+                                                                sourceBindingTarget) &&
             root.canonicalDefinition == definition) {
           sourceRoot = root;
           break;
@@ -1055,8 +1059,8 @@ VerifiedModuleInterface::projectImportedSignatures(
     for (const auto& entry : requester.bindingSurface().visibleEntries()) {
       const auto& canonical = entry.canonicalTarget.value();
       ZC_IF_SOME(definition, canonicalDefinition) {
-        if (module_interface::sameSignatureRootBinding(entry.bindingIdentity,
-                                                       selection.requesterBinding) &&
+        if (checker::module_interface::sameSignatureRootBinding(entry.bindingIdentity,
+                                                                selection.requesterBinding) &&
             canonical.is<binder::DefinitionBindingTarget>() &&
             canonical.get<binder::DefinitionBindingTarget>().definition == definition) {
           requesterEntry = entry;
@@ -1083,8 +1087,8 @@ VerifiedModuleInterface::projectImportedSignatures(
         }
         break;
       case checker::cross_module::SignatureViewOrigin::NamespaceImport:
-        if (!module_interface::sameSignatureRootBinding(selection.requesterBinding,
-                                                        sourceBindingTarget)) {
+        if (!checker::module_interface::sameSignatureRootBinding(selection.requesterBinding,
+                                                                 sourceBindingTarget)) {
           return zc::none;
         }
         for (const auto& alias : requester.resolvedModuleAliases()) {
@@ -1111,20 +1115,21 @@ VerifiedModuleInterface::projectImportedSignatures(
               : root.visibility.clone();
       ZC_IF_SOME(entry, requesterEntry) { visibility = entry.visibility.clone(); }
       {
-        module_interface::SignatureRootAuthorization importedRoot{
+        checker::module_interface::SignatureRootAuthorization importedRoot{
             selection.requesterBinding.clone(),
             root.canonicalDefinition,
             zc::mv(visibility),
             root.sourceModule,
             userBindingSurfaceRevision(impl->bindingSurface.revision()),
-            module_interface::SignatureAuthorizationOrigin(
-                module_interface::ImportedSignatureAuthorization{
-                    module_interface::ImportedInterfaceRevision(
-                        module_interface::UserImportedInterfaceRevision{impl->revision})})};
+            checker::module_interface::SignatureAuthorizationOrigin(
+                checker::module_interface::ImportedSignatureAuthorization{
+                    checker::module_interface::ImportedInterfaceRevision(
+                        checker::module_interface::UserImportedInterfaceRevision{
+                            impl->revision})})};
         auto encoded = ModuleInterfaceCanonicalCodec::encodeSignatureRoot(importedRoot, identities);
         ZC_IF_SOME(bytes, encoded) {
           rootDefinitions.add(importedRoot.canonicalDefinition);
-          rootRecords.add(EncodedProjection<module_interface::SignatureRootAuthorization>{
+          rootRecords.add(EncodedProjection<checker::module_interface::SignatureRootAuthorization>{
               zc::mv(importedRoot), zc::mv(bytes)});
         } else {
           return zc::none;
@@ -1351,7 +1356,7 @@ VerifiedModuleInterface::projectImportedSignatures(
       lookupBytes.asPtr(), supportBytes.asPtr(), targetBytes.asPtr());
   if (moduleRecord == zc::none) { return zc::none; }
 
-  zc::Vector<module_interface::SignatureRootAuthorization> roots(rootRecords.size());
+  zc::Vector<checker::module_interface::SignatureRootAuthorization> roots(rootRecords.size());
   for (auto& record : rootRecords) { roots.add(zc::mv(record.value)); }
   zc::Vector<checker::signature::SemanticSignature> definitions(lookupRecords.size());
   for (auto& record : lookupRecords) { definitions.add(zc::mv(record.value)); }
@@ -1467,7 +1472,7 @@ ModuleInterfaceBuildResult ModuleInterfaceVerifier::build(ModuleInterfaceBuildIn
     }
   }
 
-  zc::Vector<module_interface::SignatureRootAuthorization> roots;
+  zc::Vector<checker::module_interface::SignatureRootAuthorization> roots;
   zc::Vector<identity::DefId> rootDefinitions;
   const auto authoritativeModule = [&](const auto& record) -> zc::Maybe<identity::ModuleId> {
     zc::Maybe<identity::ModuleId> owner;
@@ -1498,7 +1503,7 @@ ModuleInterfaceBuildResult ModuleInterfaceVerifier::build(ModuleInterfaceBuildIn
     const auto& canonical = entry.canonicalTarget.value();
     if (!canonical.is<binder::DefinitionBindingTarget>()) { continue; }
     const auto& binding = entry.bindingIdentity.value();
-    if (!module_interface::isSignatureRootBinding(entry.bindingIdentity)) {
+    if (!checker::module_interface::isSignatureRootBinding(entry.bindingIdentity)) {
       return rejectInterface(module, ModuleInterfaceInvariantKind::InvalidProjection,
                              ModuleInterfaceInvariantStage::Projection, 9);
     }
@@ -1537,13 +1542,13 @@ ModuleInterfaceBuildResult ModuleInterfaceVerifier::build(ModuleInterfaceBuildIn
           return rejectInterface(module, ModuleInterfaceInvariantKind::MissingProjection,
                                  ModuleInterfaceInvariantStage::Projection, 10);
         }
-        roots.add(module_interface::SignatureRootAuthorization{
+        roots.add(checker::module_interface::SignatureRootAuthorization{
             entry.bindingIdentity.clone(), canonicalDefinition, entry.visibility.clone(), module,
             userBindingSurfaceRevision(surface.revision()),
-            module_interface::SignatureAuthorizationOrigin(
-                module_interface::LocalSignatureAuthorization{})});
+            checker::module_interface::SignatureAuthorizationOrigin(
+                checker::module_interface::LocalSignatureAuthorization{})});
       } else {
-        zc::Maybe<const module_interface::SignatureRootAuthorization&> importedRoot;
+        zc::Maybe<const checker::module_interface::SignatureRootAuthorization&> importedRoot;
         zc::Maybe<const checker::cross_module::ImportedSignatureModule&> sourceModule;
         for (const auto& importedModule : input.importedSignatures.modules()) {
           ZC_IF_SOME(candidate, importedModule.authorization(entry.bindingIdentity)) {
@@ -1566,12 +1571,13 @@ ModuleInterfaceBuildResult ModuleInterfaceVerifier::build(ModuleInterfaceBuildIn
             const bool matchesSourceModule = root.sourceModule == ownerModule;
             const bool matchesVisibility = sameVisibility(root.visibility, entry.visibility);
             const bool hasImportedOrigin =
-                origin.is<module_interface::ImportedSignatureAuthorization>();
+                origin.is<checker::module_interface::ImportedSignatureAuthorization>();
             const bool matchesInterfaceRevision =
                 hasImportedOrigin &&
-                sameInterfaceRevision(origin.get<module_interface::ImportedSignatureAuthorization>()
-                                          .interfaceRevision,
-                                      importedModule.interfaceRevision());
+                sameInterfaceRevision(
+                    origin.get<checker::module_interface::ImportedSignatureAuthorization>()
+                        .interfaceRevision,
+                    importedModule.interfaceRevision());
             const bool matchesBindingSurfaceRevision = sameBindingSurfaceRevision(
                 root.bindingSurfaceRevision, importedModule.bindingSurfaceRevision());
             if (!matchesCanonicalDefinition || !matchesSourceModule || !matchesVisibility ||
@@ -1585,11 +1591,11 @@ ModuleInterfaceBuildResult ModuleInterfaceVerifier::build(ModuleInterfaceBuildIn
               return rejectInterface(module, ModuleInterfaceInvariantKind::MissingProjection,
                                      ModuleInterfaceInvariantStage::Projection, 12);
             }
-            roots.add(module_interface::SignatureRootAuthorization{
+            roots.add(checker::module_interface::SignatureRootAuthorization{
                 entry.bindingIdentity.clone(), canonicalDefinition, entry.visibility.clone(),
                 root.sourceModule, userBindingSurfaceRevision(surface.revision()),
-                module_interface::SignatureAuthorizationOrigin(
-                    module_interface::ImportedSignatureAuthorization{
+                checker::module_interface::SignatureAuthorizationOrigin(
+                    checker::module_interface::ImportedSignatureAuthorization{
                         importedModule.interfaceRevision().clone()})});
           }
         }
@@ -1691,12 +1697,12 @@ ModuleInterfaceBuildResult ModuleInterfaceVerifier::build(ModuleInterfaceBuildIn
                            input.borrowSurface.revision().digest());
   }
 
-  zc::Vector<EncodedProjection<module_interface::SignatureRootAuthorization>> rootRecords(
+  zc::Vector<EncodedProjection<checker::module_interface::SignatureRootAuthorization>> rootRecords(
       roots.size());
   for (auto& root : roots) {
     auto encoded = ModuleInterfaceCanonicalCodec::encodeSignatureRoot(root, input.identities);
     ZC_IF_SOME(bytes, encoded) {
-      rootRecords.add(EncodedProjection<module_interface::SignatureRootAuthorization>{
+      rootRecords.add(EncodedProjection<checker::module_interface::SignatureRootAuthorization>{
           zc::mv(root), zc::mv(bytes)});
     } else {
       return rejectInterface(module, ModuleInterfaceInvariantKind::CanonicalCodecMismatch,
@@ -1897,7 +1903,7 @@ ModuleInterfaceBuildResult ModuleInterfaceVerifier::build(ModuleInterfaceBuildIn
   identity::CanonicalEncoder moduleEncoder;
   ZC_IF_SOME(moduleEntry, materializedModule) { moduleEntry.key().encode(moduleEncoder); }
   auto moduleBytes = moduleEncoder.finish();
-  auto revision = module_interface::ModuleInterfaceRevision::computeFramed(
+  auto revision = checker::module_interface::ModuleInterfaceRevision::computeFramed(
       fingerprint.digest(), moduleBytes.asPtr(), sourceDigest, surface.revision().digest(),
       input.signatureFacts.revision().digest(), input.markerPolicies.revision().digest(),
       input.importedSignatures.revision().digest(), input.borrowSurface.revision().digest(),
@@ -1908,7 +1914,7 @@ ModuleInterfaceBuildResult ModuleInterfaceVerifier::build(ModuleInterfaceBuildIn
                            ModuleInterfaceInvariantStage::Encoding, 25);
   }
 
-  zc::Vector<module_interface::SignatureRootAuthorization> finalRoots(rootRecords.size());
+  zc::Vector<checker::module_interface::SignatureRootAuthorization> finalRoots(rootRecords.size());
   for (auto& record : rootRecords) { finalRoots.add(zc::mv(record.value)); }
   zc::Vector<checker::signature::SemanticSignature> finalDefinitions(definitionRecords.size());
   for (auto& record : definitionRecords) { finalDefinitions.add(zc::mv(record.value)); }
@@ -1937,8 +1943,8 @@ ModuleInterfaceBuildResult ModuleInterfaceVerifier::build(ModuleInterfaceBuildIn
         input.boundModule.compilationUnit(), input.boundModule.crate(), module, sourceDigest,
         surface.clone(), input.signatureFacts.revision(), input.markerPolicies.revision(),
         input.importedSignatures.revision(), zc::mv(input.borrowSurface),
-        module_interface::AuthorizedSignatureBundle{zc::mv(finalRoots), zc::mv(finalDefinitions),
-                                                    zc::mv(finalSupport)},
+        checker::module_interface::AuthorizedSignatureBundle{
+            zc::mv(finalRoots), zc::mv(finalDefinitions), zc::mv(finalSupport)},
         zc::mv(finalVisible), zc::mv(finalExported), zc::mv(finalImpls), zc::mv(finalImplRecords),
         zc::mv(finalMarkers), zc::mv(finalMarkerRecords)));
   }
@@ -1946,4 +1952,4 @@ ModuleInterfaceBuildResult ModuleInterfaceVerifier::build(ModuleInterfaceBuildIn
                          ModuleInterfaceInvariantStage::Encoding, 25);
 }
 
-}  // namespace zomlang::compiler::driver
+}  // namespace zomlang::compiler::interface

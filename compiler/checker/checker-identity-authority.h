@@ -17,8 +17,8 @@ namespace zomlang::compiler::checker {
 class CheckerIdentityAuthority final {
 public:
   using GraphLease =
-      query::QueryCapabilityLease<const driver::module_graph_query::MaterializedModuleGraph>;
-  using BoundModuleView = driver::module_graph_query::CheckerBoundModuleView;
+      query::QueryCapabilityLease<const workspace::module_graph_query::MaterializedModuleGraph>;
+  using BoundModuleView = CheckerBoundModuleView;
 
   ~CheckerIdentityAuthority() noexcept(false);
   CheckerIdentityAuthority(CheckerIdentityAuthority&&) noexcept;
@@ -38,21 +38,21 @@ public:
   /// \brief Returns the uniquely retained Checker view for one materialized module.
   ZC_NODISCARD zc::Maybe<const BoundModuleView&> boundModule(
       identity::ModuleId handle) const noexcept;
-  ZC_NODISCARD zc::Maybe<const driver::module_graph_query::MaterializedCompilationUnitEntry&>
+  ZC_NODISCARD zc::Maybe<const workspace::module_graph_query::MaterializedCompilationUnitEntry&>
   compilationUnit(identity::CompilationUnitId handle) const noexcept;
-  ZC_NODISCARD zc::Maybe<const driver::module_graph_query::MaterializedCompilationUnitEntry&>
+  ZC_NODISCARD zc::Maybe<const workspace::module_graph_query::MaterializedCompilationUnitEntry&>
   compilationUnit(const identity::CompilationUnitIdentity& key) const noexcept;
-  ZC_NODISCARD zc::Maybe<const driver::module_graph_query::MaterializedCrateEntry&> crate(
+  ZC_NODISCARD zc::Maybe<const workspace::module_graph_query::MaterializedCrateEntry&> crate(
       identity::CrateId handle) const noexcept;
-  ZC_NODISCARD zc::Maybe<const driver::module_graph_query::MaterializedCrateEntry&> crate(
+  ZC_NODISCARD zc::Maybe<const workspace::module_graph_query::MaterializedCrateEntry&> crate(
       const identity::CrateKey& key) const noexcept;
-  ZC_NODISCARD zc::Maybe<const driver::module_graph_query::MaterializedSourceEntry&> sourceFile(
+  ZC_NODISCARD zc::Maybe<const workspace::module_graph_query::MaterializedSourceEntry&> sourceFile(
       identity::SourceFileId handle) const noexcept;
-  ZC_NODISCARD zc::Maybe<const driver::module_graph_query::MaterializedSourceEntry&> sourceFile(
+  ZC_NODISCARD zc::Maybe<const workspace::module_graph_query::MaterializedSourceEntry&> sourceFile(
       const identity::SourceFileKey& key) const noexcept;
-  ZC_NODISCARD zc::Maybe<const driver::module_graph_query::MaterializedModuleEntry&> module(
+  ZC_NODISCARD zc::Maybe<const workspace::module_graph_query::MaterializedModuleEntry&> module(
       identity::ModuleId handle) const noexcept;
-  ZC_NODISCARD zc::Maybe<const driver::module_graph_query::MaterializedModuleEntry&> module(
+  ZC_NODISCARD zc::Maybe<const workspace::module_graph_query::MaterializedModuleEntry&> module(
       const identity::ModuleKey& key) const noexcept;
   ZC_NODISCARD zc::Maybe<const binder::MaterializedDefinitionIdentityEntry&> definition(
       identity::DefId handle) const noexcept;

@@ -16,7 +16,7 @@
 
 #include <cstdint>
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 /// \brief Closed RFC 0012 source-materialization failure classification.
 enum class MaterializationIssue : uint8_t {
@@ -56,4 +56,4 @@ enum class MaterializationIssue : uint8_t {
   SnapshotCleanupFailed = 0x22
 };
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

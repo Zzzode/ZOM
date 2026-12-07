@@ -15,7 +15,7 @@ namespace zomlang::compiler::ownership {
 class AdmittedBoundModule;
 }
 
-namespace zomlang::compiler::driver {
+namespace zomlang::compiler::interface {
 
 /// \brief Projects the exact requester-visible signature capability from prior interfaces.
 class ImportedSignatureViewProjector final {
@@ -27,4 +27,4 @@ public:
       const checker::CheckerIdentityAuthority& identities);
 };
 
-}  // namespace zomlang::compiler::driver
+}  // namespace zomlang::compiler::interface

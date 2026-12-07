@@ -20,7 +20,7 @@
 #include "compiler/workspace/query/module-graph/incremental-module-resolution-query.h"
 #include "query-descriptor-inventory.generated.h"
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 namespace {
 
 constexpr uint64_t kMaximumModuleKeyBytes = 16 * 1024;
@@ -856,4 +856,4 @@ bool registerIncrementalBindingQueryAdapter(query::QueryDatabase& database) {
   return true;
 }
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query

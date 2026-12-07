@@ -17,7 +17,7 @@
 #include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::target {
 namespace {
 
 bool validProfileCharacter(char value) {
@@ -161,4 +161,4 @@ zc::StringPtr RegisteredTargetService::hostProfile() const noexcept {
   return hostProfileValue.text();
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::target

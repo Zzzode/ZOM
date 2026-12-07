@@ -86,6 +86,11 @@ slice into its own independent full closeout.
    sorting. Run the affected test targets under `-DNDEBUG` before repeating
    the full Release suite.
 
+10. **Run source-marker gates after formatting.** Run each affected architecture
+    check and its mutation tests against the formatted source before the full
+    repo-lint run. Longer namespace qualifiers can wrap declarations and calls
+    used by these checks.
+
 ---
 
 ## 3. Code-change efficiency and safety rules
@@ -507,3 +512,12 @@ seconds and narrowed the remaining failures to canonical ordering and a
 macOS capability-pipe payload check. Build the touched targets and repeat the
 focused Release run after each correction, then run the full gate on the
 complete change.
+
+### 2026-12 - Aligning compiler namespace ownership
+
+The focused architecture checks passed before formatting. Clang-format then
+wrapped the borrow-evidence lookup declaration and the binding query
+registration call. The first full repo-lint run took seven minutes and reported
+three failures across the two affected gates and their mutation tests. Repeating
+the focused checks after formatting catches this change to the source markers
+before repo-lint.

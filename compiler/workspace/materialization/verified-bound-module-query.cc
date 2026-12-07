@@ -12,7 +12,7 @@
 #include "compiler/workspace/query/binding/workspace-owner-body-query.h"
 #include "query-descriptor-inventory.generated.h"
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::workspace::module_graph_query {
 
 namespace {
 
@@ -839,11 +839,11 @@ bool registerBoundModuleQueries(query::QueryDatabase& database) {
          database.registerDescriptor<VerifyBoundModule>().isRegistered();
 }
 
-}  // namespace zomlang::compiler::driver::module_graph_query
+}  // namespace zomlang::compiler::workspace::module_graph_query
 
 namespace zomlang::compiler::query {
 
-using VerifyBoundModuleDescriptor = driver::module_graph_query::VerifyBoundModule;
+using VerifyBoundModuleDescriptor = workspace::module_graph_query::VerifyBoundModule;
 
 zc::Array<uint8_t> CapabilityFailureContract<
     VerifyBoundModuleDescriptor,
@@ -870,11 +870,11 @@ CapabilityRejectionCheck CapabilityFailureContract<VerifyBoundModuleDescriptor,
     return actual.values() == diagnostics.values() ? CapabilityRejectionCheck::Verified
                                                    : CapabilityRejectionCheck::Rejected;
   };
-  auto graph = context.getCapability<driver::module_graph_query::MaterializeModuleGraph>(
+  auto graph = context.getCapability<workspace::module_graph_query::MaterializeModuleGraph>(
       key.contextRoots().clone());
   if (graph.isSourceRejected()) { return matches(graph.diagnostics()); }
   auto skeleton =
-      context.getCapability<driver::module_graph_query::MaterializeModuleSkeleton>(key.clone());
+      context.getCapability<workspace::module_graph_query::MaterializeModuleSkeleton>(key.clone());
   if (skeleton.isSourceRejected()) { return matches(skeleton.diagnostics()); }
   if (!skeleton.isPublished()) { return CapabilityRejectionCheck::Rejected; }
   auto sourceKey = identity::source_query::StableSourceQueryKey::fromVerified(
@@ -886,10 +886,10 @@ CapabilityRejectionCheck CapabilityFailureContract<VerifyBoundModuleDescriptor,
   if (!parsed.isPublished()) { return CapabilityRejectionCheck::Rejected; }
   for (const auto& owner :
        skeleton.lease().capability().identities().stableWitness().bodyOwners().values()) {
-    auto ownerKey = driver::incremental_binding_query::ContextualBodyOwnerKey::from(
+    auto ownerKey = workspace::incremental_binding_query::ContextualBodyOwnerKey::from(
         key.contextRoots().clone(), owner.clone());
-    auto body =
-        context.getCapability<driver::module_graph_query::MaterializeOwnerBody>(zc::mv(ownerKey));
+    auto body = context.getCapability<workspace::module_graph_query::MaterializeOwnerBody>(
+        zc::mv(ownerKey));
     if (body.isSourceRejected()) { return matches(body.diagnostics()); }
   }
   return CapabilityRejectionCheck::Rejected;
@@ -911,14 +911,14 @@ CapabilityRejectionCheck
 CapabilityFailureContract<VerifyBoundModuleDescriptor, KeyRejection<binder::BinderKeyFailure>>::
     verify(CapabilityQueryContext<VerifyBoundModuleDescriptor>& context,
            const VerifyBoundModuleDescriptor::Key& key, const binder::BinderKeyFailure& failure) {
-  auto graph = context.getCapability<driver::module_graph_query::MaterializeModuleGraph>(
+  auto graph = context.getCapability<workspace::module_graph_query::MaterializeModuleGraph>(
       key.contextRoots().clone());
   if (graph.isKeyRejected()) {
     return graph.keyFailure() == failure ? CapabilityRejectionCheck::Verified
                                          : CapabilityRejectionCheck::Rejected;
   }
   auto skeleton =
-      context.getCapability<driver::module_graph_query::MaterializeModuleSkeleton>(key.clone());
+      context.getCapability<workspace::module_graph_query::MaterializeModuleSkeleton>(key.clone());
   if (skeleton.isKeyRejected()) {
     return skeleton.keyFailure() == failure ? CapabilityRejectionCheck::Verified
                                             : CapabilityRejectionCheck::Rejected;
@@ -932,10 +932,10 @@ CapabilityFailureContract<VerifyBoundModuleDescriptor, KeyRejection<binder::Bind
   if (!parsed.isPublished()) { return CapabilityRejectionCheck::Rejected; }
   for (const auto& owner :
        skeleton.lease().capability().identities().stableWitness().bodyOwners().values()) {
-    auto ownerKey = driver::incremental_binding_query::ContextualBodyOwnerKey::from(
+    auto ownerKey = workspace::incremental_binding_query::ContextualBodyOwnerKey::from(
         key.contextRoots().clone(), owner.clone());
-    auto body =
-        context.getCapability<driver::module_graph_query::MaterializeOwnerBody>(zc::mv(ownerKey));
+    auto body = context.getCapability<workspace::module_graph_query::MaterializeOwnerBody>(
+        zc::mv(ownerKey));
     if (body.isKeyRejected()) {
       return body.keyFailure() == failure ? CapabilityRejectionCheck::Verified
                                           : CapabilityRejectionCheck::Rejected;

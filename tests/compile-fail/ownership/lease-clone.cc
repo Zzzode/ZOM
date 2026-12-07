@@ -4,7 +4,7 @@
 // repository, Built MIR, and its capability. A non-friend TU must not be able
 // to clone a lease.
 void forbiddenLeaseClone(
-    const zomlang::compiler::driver::borrow_evidence::VerifiedBorrowEvidenceLease& lease) {
+    const zomlang::compiler::interface::borrow_evidence::VerifiedBorrowEvidenceLease& lease) {
   auto copy = lease.clone();
   (void)copy;
 }

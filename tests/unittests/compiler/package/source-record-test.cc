@@ -22,7 +22,7 @@
 #include "zc/core/time.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 identity::CanonicalUrl url() {
@@ -331,4 +331,4 @@ ZC_TEST("SourceRecordTest.VerifiesCompleteRegistryReleaseSignature") {
   ZC_EXPECT(verifiedRelease);
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

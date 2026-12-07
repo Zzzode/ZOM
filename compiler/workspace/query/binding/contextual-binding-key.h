@@ -8,7 +8,7 @@
 #include "compiler/binder/stable/stable-binding-facts.h"
 #include "compiler/workspace/query/binding/incremental-binding-query-adapter.h"
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 
 #define ZOM_DECLARE_CONTEXTUAL_BINDING_KEY(Name, ValueType, ValueName)                      \
   class Name final {                                                                        \
@@ -58,4 +58,4 @@ ZOM_DECLARE_CONTEXTUAL_BINDING_KEY(ContextualCallableParameterKey,
 
 #undef ZOM_DECLARE_CONTEXTUAL_BINDING_KEY
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query

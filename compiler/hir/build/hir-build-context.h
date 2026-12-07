@@ -84,7 +84,7 @@ public:
   HirBuildContext(const ownership::AdmittedBoundModule& bound,
                   const checker::CheckerIdentityAuthority& registries,
                   const checker::checked::VerifiedCheckedFacts& facts,
-                  const module_interface::AuthorizedSignatureBundle& signatures,
+                  const checker::module_interface::AuthorizedSignatureBundle& signatures,
                   const checker::signature::VerifiedSignatureFacts& signatureFacts,
                   zc::ArrayPtr<const checker::dispatch::VerifiedDispatchFact> dispatchRows,
                   const type::SemanticTypeStore& checkedTypes,
@@ -140,7 +140,7 @@ private:
   const ownership::AdmittedBoundModule& bound;
   const checker::CheckerIdentityAuthority& registries;
   const checker::checked::VerifiedCheckedFacts& facts;
-  const module_interface::AuthorizedSignatureBundle& signatures;
+  const checker::module_interface::AuthorizedSignatureBundle& signatures;
   const checker::signature::VerifiedSignatureFacts& signatureFacts;
   zc::ArrayPtr<const checker::signature::SemanticSignature> localSignatures;
   zc::ArrayPtr<const checker::dispatch::VerifiedDispatchFact> dispatchRows;

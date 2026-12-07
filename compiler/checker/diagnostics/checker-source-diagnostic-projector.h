@@ -19,8 +19,8 @@ namespace zomlang::compiler::checker {
 
 /// \brief Project signature-stage failures and advisories into immutable facts.
 ZC_NODISCARD diagnostics::SemanticDiagnosticBatchProjectionResult projectSignatureSourceDiagnostics(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    const CheckerIdentityAuthority& identities, const type::SemanticTypeStore& semanticTypes,
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    const type::SemanticTypeStore& semanticTypes,
     const signature::SignatureFactsSourceRejected& rejected);
 
 /// \brief Project successful signature/coherence advisories for one module.
@@ -30,8 +30,8 @@ ZC_NODISCARD diagnostics::SemanticDiagnosticBatchProjectionResult projectSignatu
 
 /// \brief Project closed Checker source failures into immutable diagnostic facts.
 ZC_NODISCARD diagnostics::SemanticDiagnosticBatchProjectionResult projectCheckedFactsSourceFailures(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    const CheckerIdentityAuthority& identities, const type::SemanticTypeStore& semanticTypes,
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    const type::SemanticTypeStore& semanticTypes,
     zc::ArrayPtr<const checked::CheckerFailureRef> failures);
 
 /// \brief Project one verifier-admitted global coherence source failure.

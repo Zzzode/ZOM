@@ -388,7 +388,7 @@ struct VerifiedLoanFacts::Impl final {
   identity::ModuleId module;
   mir::MirRevisionId builtRevision;
   EventOverlayRevision overlayRevision;
-  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
+  interface::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
   zc::Vector<LoanFact> loans;
 };
 
@@ -409,8 +409,8 @@ const mir::MirRevisionId& VerifiedLoanFacts::builtRevision() const noexcept {
 const EventOverlayRevision& VerifiedLoanFacts::overlayRevision() const noexcept {
   return impl->overlayRevision;
 }
-const driver::borrow_evidence::BorrowEvidenceRevision& VerifiedLoanFacts::borrowEvidenceRevision()
-    const noexcept {
+const interface::borrow_evidence::BorrowEvidenceRevision&
+VerifiedLoanFacts::borrowEvidenceRevision() const noexcept {
   return impl->borrowEvidenceRevision;
 }
 zc::ArrayPtr<const LoanFact> VerifiedLoanFacts::loans() const noexcept {

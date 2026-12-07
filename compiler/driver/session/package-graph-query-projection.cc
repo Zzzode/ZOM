@@ -7,10 +7,10 @@
 #include "compiler/package/package-resolver.h"
 #include "compiler/workspace/query/binding/incremental-package-graph-query-input.h"
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 
 zc::Maybe<CanonicalPackageGraph> CanonicalPackageGraph::fromVerified(
-    const package::ResolutionOutput& resolution, const VerifiedCrateGraph& crateGraph) {
+    const package::ResolutionOutput& resolution, const package::VerifiedCrateGraph& crateGraph) {
   zc::Vector<StablePackageQueryKey> packages(resolution.packages().size());
   for (const auto& record : resolution.packages()) {
     auto package = StablePackageQueryKey::fromVerified(record.key());
@@ -45,4 +45,4 @@ zc::Maybe<CanonicalPackageGraph> CanonicalPackageGraph::fromVerified(
                        zc::mv(crates), zc::mv(crateEdges));
 }
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query

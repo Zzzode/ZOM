@@ -7,7 +7,7 @@
 
 #include "compiler/parser/query/parse-source-query.h"
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::checker {
 
 struct CheckerBoundModuleView::Impl final {
   Impl(BoundModuleLease&& lease, identity::SourceFileId sourceFile,
@@ -129,4 +129,4 @@ const CheckerBoundModuleView::BoundModuleLease& CheckerBoundModuleView::boundMod
     const noexcept {
   return impl->lease;
 }
-}  // namespace zomlang::compiler::driver::module_graph_query
+}  // namespace zomlang::compiler::checker

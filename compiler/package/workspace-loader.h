@@ -22,7 +22,7 @@
 #include "zc/core/one-of.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 /// \brief The manifest could not be read from disk.
 struct ManifestReadFailed final {};
@@ -93,4 +93,4 @@ ZC_NODISCARD zc::OneOf<zc::Path, InvocationIssue> discoverManifestPath(
 ZC_NODISCARD WorkspaceLoadResult loadWorkspace(const zc::Filesystem& filesystem,
                                                zc::Path&& manifestPath);
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

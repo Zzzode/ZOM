@@ -657,7 +657,7 @@ def check_marker_proof_authority(files: dict[Path, str], errors: list[str]) -> N
         "const auto& policy = bodyInput.markerPolicies",
         "const auto& standardMarkers = bodyInput.standardMarkers",
         "bodyInput.boundModule.retain()",
-        "driver::module_graph_query::CheckerBoundModuleView boundModule;",
+        "  CheckerBoundModuleView boundModule;",
         "boundModule(zc::mv(input.impl->boundModule))",
         "SemanticTypeInterningCapability::intern",
         "componentInterner.intern(",
@@ -692,7 +692,7 @@ def check_marker_proof_authority(files: dict[Path, str], errors: list[str]) -> N
         if marker not in session:
             errors.append(f"{SESSION_SOURCE}: missing marker proof session wiring {marker}")
     body_input = files.get(BODY_CHECKER_HEADER, "")
-    if "driver::module_graph_query::CheckerBoundModuleView boundModule;" not in body_input:
+    if "  CheckerBoundModuleView boundModule;" not in body_input:
         errors.append(
             f"{BODY_CHECKER_HEADER}: body checking must retain its bound-module lease"
         )
@@ -701,14 +701,14 @@ def check_marker_proof_authority(files: dict[Path, str], errors: list[str]) -> N
             f"{BODY_CHECKER_HEADER}: marker proof policy must be carried by BodyCheckingInput"
         )
     if (
-        "const driver::core::VerifiedCoreStandardMarkerAuthority& standardMarkers;"
+        "const core::VerifiedCoreStandardMarkerAuthority& standardMarkers;"
         not in body_input
     ):
         errors.append(
             f"{BODY_CHECKER_HEADER}: standard marker authority must be carried by BodyCheckingInput"
         )
     for marker in (
-        "zc::Maybe<core::VerifiedCoreStandardMarkerAuthority> standardMarkerAuthority;",
+        "zc::Maybe<checker::core::VerifiedCoreStandardMarkerAuthority> standardMarkerAuthority;",
     ):
         if marker not in files.get(SESSION_IMPL, ""):
             errors.append(f"{SESSION_IMPL}: missing retained standard marker authority {marker}")
@@ -1688,7 +1688,7 @@ def run_self_test() -> int:
         lambda files: remove_once(
             files,
             BODY_CHECKER_HEADER,
-            "const driver::core::VerifiedCoreStandardMarkerAuthority& standardMarkers;",
+            "const core::VerifiedCoreStandardMarkerAuthority& standardMarkers;",
         ),
         "standard marker authority must be carried by BodyCheckingInput",
     )
@@ -1698,7 +1698,7 @@ def run_self_test() -> int:
         lambda files: remove_once(
             files,
             BODY_CHECKER_HEADER,
-            "driver::module_graph_query::CheckerBoundModuleView boundModule;",
+            "  CheckerBoundModuleView boundModule;",
         ),
         "body checking must retain its bound-module lease",
     )

@@ -5,7 +5,7 @@
 
 #include "compiler/interface/module-interface-diagnostic-projector.h"
 
-namespace zomlang::compiler::driver {
+namespace zomlang::compiler::interface {
 namespace {
 
 uint32_t phaseTag(ModuleInterfaceInvariantStage stage) noexcept {
@@ -54,4 +54,4 @@ zc::Maybe<basic::BoundedIncidentSet> ModuleInterfaceDiagnosticProjector::project
   return incidents;
 }
 
-}  // namespace zomlang::compiler::driver
+}  // namespace zomlang::compiler::interface

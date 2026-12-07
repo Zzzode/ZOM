@@ -24,7 +24,7 @@
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::artifact {
 namespace {
 
 zc::String hex(zc::ArrayPtr<const uint8_t> bytes) { return zc::encodeHex(bytes); }
@@ -72,8 +72,9 @@ zc::Maybe<ToolchainClosureRecord> closureWith(zc::Array<LinkInputRecord>&& crtOb
 ExecutableInspectionProfile inspectionProfile() {
   auto symbols = zc::heapArrayBuilder<zc::String>(1);
   symbols.add(zc::str("__zom_runtime"));
-  auto profile = ExecutableInspectionProfile::make(ObjectFormat::Elf, ExecutableMachine::X86_64, 64,
-                                                   symbols.finish(), zc::str("__zom_"));
+  auto profile =
+      ExecutableInspectionProfile::make(target::ObjectFormat::Elf, ExecutableMachine::X86_64, 64,
+                                        symbols.finish(), zc::str("__zom_"));
   ZC_REQUIRE(profile != zc::none);
   return ZC_REQUIRE_NONNULL(zc::mv(profile));
 }
@@ -182,8 +183,9 @@ ZC_TEST("Link plan id is field sensitive") {
     auto request = minimalRequest();
     auto symbols = zc::heapArrayBuilder<zc::String>(1);
     symbols.add(zc::str("__zom_runtime2"));
-    request.inspectionProfile = ZC_REQUIRE_NONNULL(ExecutableInspectionProfile::make(
-        ObjectFormat::Elf, ExecutableMachine::X86_64, 64, symbols.finish(), zc::str("__zom_")));
+    request.inspectionProfile = ZC_REQUIRE_NONNULL(
+        ExecutableInspectionProfile::make(target::ObjectFormat::Elf, ExecutableMachine::X86_64, 64,
+                                          symbols.finish(), zc::str("__zom_")));
     auto result = LinkPlanVerifier::verify(zc::mv(request));
     ZC_REQUIRE(result.isVerified());
     ZC_EXPECT(result.verifiedValue().id() != baseline);
@@ -217,8 +219,8 @@ ZC_TEST("Link plan verifier rejects an out-of-root output path") {
   ZC_REQUIRE(result.isCapabilityRejected());
   const auto& facts = result.capabilityFailures().facts();
   ZC_REQUIRE(facts.size() == 1);
-  ZC_EXPECT(facts[0].phase() == IrFailurePhase::LinkPlanConstruction);
-  ZC_EXPECT(facts[0].kind() == IrFailureKind::OutputCreationFailed);
+  ZC_EXPECT(facts[0].phase() == ir::IrFailurePhase::LinkPlanConstruction);
+  ZC_EXPECT(facts[0].kind() == ir::IrFailureKind::OutputCreationFailed);
 }
 
 ZC_TEST("Link plan verifier rejects a non-normalized output path") {
@@ -226,7 +228,8 @@ ZC_TEST("Link plan verifier rejects a non-normalized output path") {
   request.outputPath = zc::str("/out/../out/app");
   auto result = LinkPlanVerifier::verify(zc::mv(request));
   ZC_REQUIRE(result.isCapabilityRejected());
-  ZC_EXPECT(result.capabilityFailures().facts()[0].kind() == IrFailureKind::OutputCreationFailed);
+  ZC_EXPECT(result.capabilityFailures().facts()[0].kind() ==
+            ir::IrFailureKind::OutputCreationFailed);
 }
 
 // Invariant (3): the plan must name exactly one non-empty entry symbol.
@@ -238,45 +241,49 @@ ZC_TEST("Link plan verifier rejects a missing entry symbol") {
   ZC_REQUIRE(result.isIrInvariantRejected());
   const auto& facts = result.invariantFailures().facts();
   ZC_REQUIRE(facts.size() == 1);
-  ZC_EXPECT(facts[0].phase() == IrFailurePhase::LinkPlanConstruction);
-  ZC_EXPECT(facts[0].kind() == IrFailureKind::MissingRequiredFact);
+  ZC_EXPECT(facts[0].phase() == ir::IrFailurePhase::LinkPlanConstruction);
+  ZC_EXPECT(facts[0].kind() == ir::IrFailureKind::MissingRequiredFact);
 }
 
 ZC_TEST("Executable inspection profile rejects invalid target and symbol shapes") {
   zc::Array<zc::String> empty;
-  ZC_EXPECT(ExecutableInspectionProfile::make(ObjectFormat::Coff, ExecutableMachine::X86_64, 64,
-                                              zc::mv(empty), zc::str("__zom_")) == zc::none);
+  ZC_EXPECT(ExecutableInspectionProfile::make(target::ObjectFormat::Coff, ExecutableMachine::X86_64,
+                                              64, zc::mv(empty), zc::str("__zom_")) == zc::none);
   zc::Array<zc::String> emptyWidth;
-  ZC_EXPECT(ExecutableInspectionProfile::make(ObjectFormat::Elf, ExecutableMachine::X86_64, 32,
-                                              zc::mv(emptyWidth), zc::str("__zom_")) == zc::none);
+  ZC_EXPECT(ExecutableInspectionProfile::make(target::ObjectFormat::Elf, ExecutableMachine::X86_64,
+                                              32, zc::mv(emptyWidth),
+                                              zc::str("__zom_")) == zc::none);
   zc::Array<zc::String> invalidMachine;
-  ZC_EXPECT(
-      ExecutableInspectionProfile::make(ObjectFormat::Elf, static_cast<ExecutableMachine>(0xff), 64,
-                                        zc::mv(invalidMachine), zc::str("__zom_")) == zc::none);
+  ZC_EXPECT(ExecutableInspectionProfile::make(
+                target::ObjectFormat::Elf, static_cast<ExecutableMachine>(0xff), 64,
+                zc::mv(invalidMachine), zc::str("__zom_")) == zc::none);
   auto duplicate = zc::heapArrayBuilder<zc::String>(2);
   duplicate.add(zc::str("__zom_runtime"));
   duplicate.add(zc::str("__zom_runtime"));
-  ZC_EXPECT(ExecutableInspectionProfile::make(ObjectFormat::Elf, ExecutableMachine::X86_64, 64,
-                                              duplicate.finish(), zc::str("__zom_")) == zc::none);
+  ZC_EXPECT(ExecutableInspectionProfile::make(target::ObjectFormat::Elf, ExecutableMachine::X86_64,
+                                              64, duplicate.finish(),
+                                              zc::str("__zom_")) == zc::none);
   // The runtime-reference domain is the canonical raw prefix derived from the
   // object format; an empty or off-canonical domain (which would silently disable
   // or misdirect the unresolved-runtime check) is rejected.
   zc::Array<zc::String> emptyDomainSyms;
-  ZC_EXPECT(ExecutableInspectionProfile::make(ObjectFormat::Elf, ExecutableMachine::X86_64, 64,
-                                              zc::mv(emptyDomainSyms), zc::str("")) == zc::none);
+  ZC_EXPECT(ExecutableInspectionProfile::make(target::ObjectFormat::Elf, ExecutableMachine::X86_64,
+                                              64, zc::mv(emptyDomainSyms),
+                                              zc::str("")) == zc::none);
   zc::Array<zc::String> wrongDomainSyms;
-  ZC_EXPECT(ExecutableInspectionProfile::make(ObjectFormat::Elf, ExecutableMachine::X86_64, 64,
-                                              zc::mv(wrongDomainSyms), zc::str("x.")) == zc::none);
+  ZC_EXPECT(ExecutableInspectionProfile::make(target::ObjectFormat::Elf, ExecutableMachine::X86_64,
+                                              64, zc::mv(wrongDomainSyms),
+                                              zc::str("x.")) == zc::none);
   // ELF requires __zom_; the Mach-O spelling ___zom_ is off-canonical for ELF.
   zc::Array<zc::String> machODomainOnElf;
-  ZC_EXPECT(ExecutableInspectionProfile::make(ObjectFormat::Elf, ExecutableMachine::X86_64, 64,
-                                              zc::mv(machODomainOnElf),
+  ZC_EXPECT(ExecutableInspectionProfile::make(target::ObjectFormat::Elf, ExecutableMachine::X86_64,
+                                              64, zc::mv(machODomainOnElf),
                                               zc::str("___zom_")) == zc::none);
   // Mach-O requires ___zom_; the ELF spelling __zom_ is off-canonical for Mach-O.
   zc::Array<zc::String> elfDomainOnMachO;
-  ZC_EXPECT(ExecutableInspectionProfile::make(ObjectFormat::MachO, ExecutableMachine::X86_64, 64,
-                                              zc::mv(elfDomainOnMachO),
-                                              zc::str("__zom_")) == zc::none);
+  ZC_EXPECT(
+      ExecutableInspectionProfile::make(target::ObjectFormat::MachO, ExecutableMachine::X86_64, 64,
+                                        zc::mv(elfDomainOnMachO), zc::str("__zom_")) == zc::none);
 }
 
 ZC_TEST("Link plan verifier rejects a non-ASCII or NUL entry symbol") {
@@ -284,24 +291,26 @@ ZC_TEST("Link plan verifier rejects a non-ASCII or NUL entry symbol") {
   request.entrySymbol = zc::heapArray<uint8_t>({0x7a, 0x00, 0x6d});
   auto nulResult = LinkPlanVerifier::verify(zc::mv(request));
   ZC_REQUIRE(nulResult.isIrInvariantRejected());
-  ZC_EXPECT(nulResult.invariantFailures().facts()[0].kind() == IrFailureKind::MissingRequiredFact);
+  ZC_EXPECT(nulResult.invariantFailures().facts()[0].kind() ==
+            ir::IrFailureKind::MissingRequiredFact);
 
   request = minimalRequest();
   request.entrySymbol = zc::heapArray<uint8_t>({0xff});
   auto asciiResult = LinkPlanVerifier::verify(zc::mv(request));
   ZC_REQUIRE(asciiResult.isIrInvariantRejected());
   ZC_EXPECT(asciiResult.invariantFailures().facts()[0].kind() ==
-            IrFailureKind::MissingRequiredFact);
+            ir::IrFailureKind::MissingRequiredFact);
 }
 
 ZC_TEST("Link plan verifier rejects a driver and inspection format mismatch") {
   auto request = minimalRequest();
   zc::Array<zc::String> symbols;
-  request.inspectionProfile = ZC_REQUIRE_NONNULL(ExecutableInspectionProfile::make(
-      ObjectFormat::MachO, ExecutableMachine::X86_64, 64, zc::mv(symbols), zc::str("___zom_")));
+  request.inspectionProfile = ZC_REQUIRE_NONNULL(
+      ExecutableInspectionProfile::make(target::ObjectFormat::MachO, ExecutableMachine::X86_64, 64,
+                                        zc::mv(symbols), zc::str("___zom_")));
   auto result = LinkPlanVerifier::verify(zc::mv(request));
   ZC_REQUIRE(result.isIrInvariantRejected());
-  ZC_EXPECT(result.invariantFailures().facts()[0].kind() == IrFailureKind::InvalidAbi);
+  ZC_EXPECT(result.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidAbi);
 }
 
 // Invariant (1): at least one object artifact must be linked.
@@ -311,7 +320,7 @@ ZC_TEST("Link plan verifier rejects an empty object set") {
   request.objectRecords = zc::Array<LinkInputRecord>();
   auto result = LinkPlanVerifier::verify(zc::mv(request));
   ZC_REQUIRE(result.isIrInvariantRejected());
-  ZC_EXPECT(result.invariantFailures().facts()[0].kind() == IrFailureKind::MissingRequiredFact);
+  ZC_EXPECT(result.invariantFailures().facts()[0].kind() == ir::IrFailureKind::MissingRequiredFact);
 }
 
 // Invariant (4): object records must carry the object-artifact role.
@@ -321,7 +330,7 @@ ZC_TEST("Link plan verifier rejects a mis-roled object record") {
   request.objectRecords = oneInput(input("/out/app.o", LinkInputRole::RuntimeObject, "obj", 512));
   auto result = LinkPlanVerifier::verify(zc::mv(request));
   ZC_REQUIRE(result.isIrInvariantRejected());
-  ZC_EXPECT(result.invariantFailures().facts()[0].kind() == IrFailureKind::InvalidFact);
+  ZC_EXPECT(result.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidFact);
 }
 
 // Invariant (4): duplicate canonical keys in a record sequence reject.
@@ -334,7 +343,7 @@ ZC_TEST("Link plan verifier rejects duplicate object records") {
   request.objectRecords = builder.finish();
   auto result = LinkPlanVerifier::verify(zc::mv(request));
   ZC_REQUIRE(result.isIrInvariantRejected());
-  ZC_EXPECT(result.invariantFailures().facts()[0].kind() == IrFailureKind::AdditionalFact);
+  ZC_EXPECT(result.invariantFailures().facts()[0].kind() == ir::IrFailureKind::AdditionalFact);
 }
 
 // Invariant (5): an object record path outside the output root rejects.
@@ -345,7 +354,7 @@ ZC_TEST("Link plan verifier rejects an out-of-root object path") {
       oneInput(input("/elsewhere/app.o", LinkInputRole::ObjectArtifact, "obj", 512));
   auto result = LinkPlanVerifier::verify(zc::mv(request));
   ZC_REQUIRE(result.isIrInvariantRejected());
-  ZC_EXPECT(result.invariantFailures().facts()[0].kind() == IrFailureKind::InvalidFact);
+  ZC_EXPECT(result.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidFact);
 }
 
 // The record factories fail closed on non-normalized paths and zero byte counts.
@@ -407,4 +416,4 @@ ZC_TEST("Toolchain closure accepts empty and in-root CRT and library sequences")
   ZC_EXPECT(populated != zc::none);
 }
 
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::artifact

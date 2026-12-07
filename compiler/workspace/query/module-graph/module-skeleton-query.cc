@@ -26,9 +26,9 @@
 namespace zomlang::compiler::binder {
 namespace {
 
-namespace binding_query = driver::incremental_binding_query;
-namespace graph_query = driver::module_graph_query;
-namespace resolution_query = driver::incremental_module_resolution_query;
+namespace binding_query = workspace::incremental_binding_query;
+namespace graph_query = workspace::module_graph_query;
+namespace resolution_query = workspace::incremental_module_resolution_query;
 
 template <typename T>
 zc::Maybe<CanonicalSequence<T>> admitFacts(zc::Vector<T>&& values);

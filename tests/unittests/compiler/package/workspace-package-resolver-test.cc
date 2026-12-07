@@ -30,7 +30,7 @@
 #include "zc/core/vector.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 template <typename Scalar>
@@ -89,14 +89,14 @@ zc::Own<zc::Filesystem> workspaceFilesystem() {
   return zc::heap<MemoryFilesystem>(zc::mv(root));
 }
 
-ir::TargetRegistrySnapshot targetRegistry(zc::StringPtr abiProfile = "zom"_zc) {
-  zc::Vector<ir::CanonicalTargetFeature> targetFeatures;
-  auto targetSpec = ir::CanonicalTargetSpec::from(
+target::TargetRegistrySnapshot targetRegistry(zc::StringPtr abiProfile = "zom"_zc) {
+  zc::Vector<target::CanonicalTargetFeature> targetFeatures;
+  auto targetSpec = target::CanonicalTargetSpec::from(
       "x86_64-zom-none"_zc, "e-p:64:64"_zc, "generic"_zc, zc::mv(targetFeatures), abiProfile,
-      ir::BackendPanicStrategy::Unwind, ir::ObjectFormat::Elf);
+      target::BackendPanicStrategy::Unwind, target::ObjectFormat::Elf);
   ZC_REQUIRE(targetSpec != zc::none);
   zc::Vector<identity::TargetFeatureName> semanticFeatures;
-  zc::Vector<ir::CanonicalTargetSpec> specifications;
+  zc::Vector<target::CanonicalTargetSpec> specifications;
   ZC_IF_SOME(value, targetSpec) { specifications.add(zc::mv(value)); }
   zc::Vector<identity::TargetFeatureName> features;
   auto sorted = identity::SortedTargetFeatureSet::from(zc::mv(features));
@@ -114,39 +114,40 @@ ir::TargetRegistrySnapshot targetRegistry(zc::StringPtr abiProfile = "zom"_zc) {
     }
     ZC_FAIL_REQUIRE("invalid resolver fixture target projection");
   }();
-  auto profileName = package::RegisteredTargetProfileName::from("host"_zc);
+  auto profileName = target::RegisteredTargetProfileName::from("host"_zc);
   ZC_REQUIRE(profileName != zc::none);
-  auto profile = ir::RegisteredTargetProfileRecord::from(
+  auto profile = target::RegisteredTargetProfileRecord::from(
       ZC_ASSERT_NONNULL(profileName).clone(), zc::mv(projection), zc::mv(semanticFeatures),
       zc::mv(specifications));
   ZC_REQUIRE(profile != zc::none);
-  zc::Vector<ir::RegisteredTargetProfileRecord> profiles;
+  zc::Vector<target::RegisteredTargetProfileRecord> profiles;
   ZC_IF_SOME(value, profile) { profiles.add(zc::mv(value)); }
-  auto registry =
-      ir::TargetRegistrySnapshot::from(ZC_ASSERT_NONNULL(profileName).clone(), zc::mv(profiles));
+  auto registry = target::TargetRegistrySnapshot::from(ZC_ASSERT_NONNULL(profileName).clone(),
+                                                       zc::mv(profiles));
   ZC_IF_SOME(value, registry) { return zc::mv(value); }
   ZC_FAIL_REQUIRE("invalid resolver fixture target registry");
 }
 
-ir::VerifiedTargetSelection verifiedSelection(const ir::TargetRegistrySnapshot& registry) {
+target::VerifiedTargetSelection verifiedSelection(const target::TargetRegistrySnapshot& registry) {
   auto service = registry.packageTargetService();
   ZC_REQUIRE(service != zc::none);
-  package::RegisteredTargetSelection selection = [&]() {
+  target::RegisteredTargetSelection selection = [&]() {
     ZC_IF_SOME(targets, service) {
-      auto selected = targets.select(zc::none, package::PackagePanicStrategy::Unwind);
+      auto selected = targets.select(zc::none, target::PackagePanicStrategy::Unwind);
       ZC_IF_SOME(value, selected) { return zc::mv(value); }
     }
     ZC_FAIL_REQUIRE("resolver fixture target selection failed");
   }();
   auto verified = registry.verify(selection);
-  ZC_REQUIRE(verified.is<ir::VerifiedTargetSelection>());
-  return zc::mv(verified.get<ir::VerifiedTargetSelection>());
+  ZC_REQUIRE(verified.is<target::VerifiedTargetSelection>());
+  return zc::mv(verified.get<target::VerifiedTargetSelection>());
 }
 
 // The verified selection derived from a fresh, deterministic registry selection.
 // Passing this for host and target byte-matches the request built with
 // selection(registry), the way the driver derives the pair.
-ir::VerifiedTargetSelection verifiedSelectionOf(const ir::TargetRegistrySnapshot& registry) {
+target::VerifiedTargetSelection verifiedSelectionOf(
+    const target::TargetRegistrySnapshot& registry) {
   return verifiedSelection(registry);
 }
 
@@ -165,11 +166,11 @@ identity::PackageKey appPackageKey() {
       }());
 }
 
-package::RegisteredTargetSelection selectionOf(const ir::TargetRegistrySnapshot& registry) {
+target::RegisteredTargetSelection selectionOf(const target::TargetRegistrySnapshot& registry) {
   auto service = registry.packageTargetService();
   ZC_REQUIRE(service != zc::none);
   ZC_IF_SOME(targets, service) {
-    auto selected = targets.select(zc::none, package::PackagePanicStrategy::Unwind);
+    auto selected = targets.select(zc::none, target::PackagePanicStrategy::Unwind);
     ZC_IF_SOME(value, selected) { return zc::mv(value); }
   }
   ZC_FAIL_REQUIRE("resolver fixture target selection failed");
@@ -178,7 +179,7 @@ package::RegisteredTargetSelection selectionOf(const ir::TargetRegistrySnapshot&
 // Builds the verified request directly (the light path the driver and the proven
 // session suite use), so its host/target selections byte-match verifiedSelection.
 VerifiedPackageCompilationRequest verifiedRequest(
-    const ir::TargetRegistrySnapshot& registry,
+    const target::TargetRegistrySnapshot& registry,
     PackageLockMode lockMode = PackageLockMode::PreferLocked) {
   zc::Vector<VerifiedCompilationRoot> roots;
   zc::Vector<identity::CanonicalPathSegment> sourceSegments;
@@ -194,8 +195,8 @@ VerifiedPackageCompilationRequest verifiedRequest(
   ZC_FAIL_REQUIRE("resolver fixture verified request was rejected");
 }
 
-NormalizedPackageCompilationRequest normalizedRequest(const ir::TargetRegistrySnapshot& registry,
-                                                      uint32_t lockedCount = 0) {
+NormalizedPackageCompilationRequest normalizedRequest(
+    const target::TargetRegistrySnapshot& registry, uint32_t lockedCount = 0) {
   auto service = registry.packageTargetService();
   ZC_REQUIRE(service != zc::none);
   RawPackageCompilationRequest raw;
@@ -404,4 +405,4 @@ ZC_TEST("resolveWorkspacePackageInput admits a locked graph naming a trusted reg
 }
 
 }  // namespace
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

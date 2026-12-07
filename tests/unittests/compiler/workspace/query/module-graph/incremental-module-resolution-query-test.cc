@@ -12,7 +12,7 @@
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::incremental_module_resolution_query {
+namespace zomlang::compiler::workspace::incremental_module_resolution_query {
 namespace {
 
 using tests::test_identity_detail::coreCrate;
@@ -257,4 +257,4 @@ ZC_TEST("ResolveModuleRequest shields unrelated catalog bucket changes") {
 }
 
 }  // namespace
-}  // namespace zomlang::compiler::driver::incremental_module_resolution_query
+}  // namespace zomlang::compiler::workspace::incremental_module_resolution_query

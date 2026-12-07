@@ -17,7 +17,7 @@
 #include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 zc::Array<uint8_t> copyBytes(zc::ArrayPtr<const uint8_t> input) {
@@ -578,4 +578,4 @@ TrustedBuildRuntimeKey::verifyEvidence(zc::StringPtr expectedRuntimeAbi, zc::Str
                                 evidence.operationDigest());
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

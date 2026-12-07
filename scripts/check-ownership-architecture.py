@@ -312,7 +312,7 @@ def check(values: dict[Path, str]) -> list[str]:
         "Point activeFrom;",
         "MovePathKey source;",
         "MovePathKey destination;",
-        "const driver::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision()",
+        "const interface::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision()",
         "class VerifiedLoanFacts final",
     ):
         if marker not in loans_header:
@@ -451,7 +451,10 @@ def check(values: dict[Path, str]) -> list[str]:
             errors.append(f"{RESOURCES_HEADER}: missing logical-resource fact contract: {marker}")
 
     mir_header = values.get(MIR_HEADER, "")
-    if "BorrowEvidenceLookupResult borrowEvidence() const noexcept;" not in mir_header:
+    if (
+        "interface::borrow_evidence::BorrowEvidenceLookupResult borrowEvidence() const noexcept;"
+        not in " ".join(mir_header.split())
+    ):
         errors.append(f"{MIR_HEADER}: missing ownership-only borrow-evidence lookup")
     for marker in (
         "UnsafeScopeBoundary = 0x07",
@@ -510,8 +513,8 @@ def check(values: dict[Path, str]) -> list[str]:
         "const VerifiedReborrowRegions& regions() const noexcept;",
         "const VerifiedReborrowStates& states() const noexcept;",
         "const VerifiedOwnershipResourceFacts& resources() const noexcept;",
-        "const driver::borrow_evidence::VerifiedBorrowEvidenceLease& lease,",
-        "const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& capability,",
+        "const interface::borrow_evidence::VerifiedBorrowEvidenceLease& lease,",
+        "const interface::borrow_evidence::BorrowEvidenceRepositoryCapability& capability,",
         "class InputVerifier final",
     ):
         if marker not in inputs_header:
@@ -1030,8 +1033,8 @@ def main() -> int:
             return 1
         loan_lineage_mutation = dict(values)
         loan_lineage_mutation[LOANS_HEADER] = loan_lineage_mutation.get(LOANS_HEADER, "").replace(
-            "const driver::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision()",
-        "const driver::borrow_evidence::BorrowEvidenceRevision& staleBorrowEvidenceRevision()",
+            "const interface::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision()",
+            "const interface::borrow_evidence::BorrowEvidenceRevision& staleBorrowEvidenceRevision()",
             1,
         )
         if not check(loan_lineage_mutation):

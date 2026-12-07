@@ -16,7 +16,7 @@ class RevisionLocalImplementationSites;
 class StableIdentityAdmission;
 }  // namespace zomlang::compiler::binder
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::workspace::module_graph_query {
 
 /// \brief Retained module skeleton identity expansion bound to one graph publication.
 class MaterializedModuleSkeleton final {
@@ -123,16 +123,16 @@ struct MaterializeModuleSkeleton final {
                                   const Key& key, const Capability& candidate);
 };
 
-}  // namespace zomlang::compiler::driver::module_graph_query
+}  // namespace zomlang::compiler::workspace::module_graph_query
 
 namespace zomlang::compiler::query {
 
 template <>
-class CapabilityFailureContract<driver::module_graph_query::MaterializeModuleSkeleton,
+class CapabilityFailureContract<workspace::module_graph_query::MaterializeModuleSkeleton,
                                 SourceRejection<diagnostics::DiagnosticFact>>
     final {
 public:
-  using Descriptor = driver::module_graph_query::MaterializeModuleSkeleton;
+  using Descriptor = workspace::module_graph_query::MaterializeModuleSkeleton;
   using Sequence = CanonicalNonEmptySequence<diagnostics::DiagnosticFact>;
   ZC_NODISCARD static zc::Array<uint8_t> encode(const Sequence& diagnostics);
   ZC_NODISCARD static zc::Maybe<Sequence> decode(zc::ArrayPtr<const uint8_t> bytes);
@@ -142,11 +142,11 @@ public:
 };
 
 template <>
-class CapabilityFailureContract<driver::module_graph_query::MaterializeModuleSkeleton,
+class CapabilityFailureContract<workspace::module_graph_query::MaterializeModuleSkeleton,
                                 KeyRejection<binder::BinderKeyFailure>>
     final {
 public:
-  using Descriptor = driver::module_graph_query::MaterializeModuleSkeleton;
+  using Descriptor = workspace::module_graph_query::MaterializeModuleSkeleton;
   ZC_NODISCARD static zc::Array<uint8_t> encode(const binder::BinderKeyFailure& failure);
   ZC_NODISCARD static zc::Maybe<binder::BinderKeyFailure> decode(zc::ArrayPtr<const uint8_t> bytes);
   ZC_NODISCARD static CapabilityRejectionCheck verify(CapabilityQueryContext<Descriptor>& context,
@@ -154,13 +154,13 @@ public:
                                                       const binder::BinderKeyFailure& failure);
 };
 
-#define ZOM_DECLARE_SKELETON_MATERIALIZER_PERMISSION(GlobalKey, Membership)                  \
-  template <>                                                                                \
-  struct ActiveMaterializerPermission<driver::module_graph_query::MaterializeModuleSkeleton, \
-                                      GlobalKey,                                             \
-                                      driver::incremental_binding_query::Membership##Query>  \
-      final {                                                                                \
-    static constexpr bool allowed = true;                                                    \
+#define ZOM_DECLARE_SKELETON_MATERIALIZER_PERMISSION(GlobalKey, Membership)                     \
+  template <>                                                                                   \
+  struct ActiveMaterializerPermission<workspace::module_graph_query::MaterializeModuleSkeleton, \
+                                      GlobalKey,                                                \
+                                      workspace::incremental_binding_query::Membership##Query>  \
+      final {                                                                                   \
+    static constexpr bool allowed = true;                                                       \
   }
 
 ZOM_DECLARE_SKELETON_MATERIALIZER_PERMISSION(identity::CompilationUnitIdentity,

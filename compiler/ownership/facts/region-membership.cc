@@ -613,7 +613,7 @@ struct VerifiedRegionMemberships::Impl final {
   identity::ModuleId module;
   mir::MirRevisionId builtRevision;
   EventOverlayRevision overlayRevision;
-  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
+  interface::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
   zc::Vector<RegionMembership> memberships;
 };
 
@@ -637,7 +637,7 @@ const mir::MirRevisionId& VerifiedRegionMemberships::builtRevision() const noexc
 const EventOverlayRevision& VerifiedRegionMemberships::overlayRevision() const noexcept {
   return impl->overlayRevision;
 }
-const driver::borrow_evidence::BorrowEvidenceRevision&
+const interface::borrow_evidence::BorrowEvidenceRevision&
 VerifiedRegionMemberships::borrowEvidenceRevision() const noexcept {
   return impl->borrowEvidenceRevision;
 }

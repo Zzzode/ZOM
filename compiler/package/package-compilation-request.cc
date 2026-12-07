@@ -20,7 +20,7 @@
 #include "compiler/package/build-script-runtime.h"
 #include "compiler/package/feature-resolver.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 void sortTargets(zc::Vector<RequestedTargetSelection>& targets) {
@@ -253,7 +253,7 @@ void RequestedTargetSelection::encode(identity::CanonicalEncoder& encoder) const
 NormalizedPackageCompilationRequest::NormalizedPackageCompilationRequest(
     identity::PackageName&& package, zc::Vector<RequestedTargetSelection>&& targets,
     identity::SortedFeatureSet&& features, bool useDefaultFeatures,
-    RegisteredTargetSelection&& hostTarget, RegisteredTargetSelection&& target,
+    target::RegisteredTargetSelection&& hostTarget, target::RegisteredTargetSelection&& target,
     SelectedLanguageOptions languageOptions, PackageLockMode lockMode) noexcept
     : packageValue(zc::mv(package)),
       targetValues(zc::mv(targets)),
@@ -282,11 +282,13 @@ bool NormalizedPackageCompilationRequest::useDefaultFeatures() const noexcept {
   return defaultFeatureValue;
 }
 
-const RegisteredTargetSelection& NormalizedPackageCompilationRequest::hostTarget() const noexcept {
+const target::RegisteredTargetSelection& NormalizedPackageCompilationRequest::hostTarget()
+    const noexcept {
   return hostTargetValue;
 }
 
-const RegisteredTargetSelection& NormalizedPackageCompilationRequest::target() const noexcept {
+const target::RegisteredTargetSelection& NormalizedPackageCompilationRequest::target()
+    const noexcept {
   return targetValue;
 }
 
@@ -462,7 +464,7 @@ bool PackageToolchainModuleRootFailureVerifier::verify(
 }
 
 PackageCompilationNormalizationResult normalizePackageCompilationRequest(
-    RawPackageCompilationRequest&& raw, const RegisteredTargetService& targets) {
+    RawPackageCompilationRequest&& raw, const target::RegisteredTargetService& targets) {
   if (raw.positionalArguments.size() != 0) { return InvocationIssue::PositionalSourceArgument; }
   if (raw.packageSelections.size() == 0) { return InvocationIssue::MissingPackageSelection; }
   if (raw.packageSelections.size() != 1) { return InvocationIssue::DuplicatePackageSelection; }
@@ -481,11 +483,11 @@ PackageCompilationNormalizationResult normalizePackageCompilationRequest(
   }
   if (raw.targetProfiles.size() > 1) { return InvocationIssue::UnknownTargetProfile; }
   if (raw.panicCount > 1) { return InvocationIssue::InvalidPanicStrategy; }
-  PackagePanicStrategy panic;
+  target::PackagePanicStrategy panic;
   if (raw.panicStrategy == "abort") {
-    panic = PackagePanicStrategy::Abort;
+    panic = target::PackagePanicStrategy::Abort;
   } else if (raw.panicStrategy == "unwind") {
-    panic = PackagePanicStrategy::Unwind;
+    panic = target::PackagePanicStrategy::Unwind;
   } else {
     return InvocationIssue::InvalidPanicStrategy;
   }
@@ -690,4 +692,4 @@ zc::StringPtr invocationIssueDisplay(InvocationIssue issue) noexcept {
   ZC_UNREACHABLE;
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

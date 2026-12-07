@@ -18,7 +18,7 @@
 #include "zc/core/time.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 identity::Sha256Digest digest(zc::StringPtr text) {
@@ -474,4 +474,4 @@ ZC_TEST("LockfileTest.ClassifiesClosedSchemaCorruption") {
   ZC_EXPECT(readFailure.get<LockIssue>() == LockIssue::ReadFailed);
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

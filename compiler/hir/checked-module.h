@@ -33,20 +33,20 @@ class HirVerifier;
 /// \brief Exact immutable module-interface revision retained by the frontend handoff.
 struct ModuleInterfaceLineage final {
   identity::ModuleId module;
-  module_interface::ImportedInterfaceRevision revision;
+  checker::module_interface::ImportedInterfaceRevision revision;
 };
 
 /// \brief Complete verified-only inputs for one checked-module assembly.
 struct CheckedModuleBuildInput final {
   const ownership::AdmittedBoundModule& boundModule;
   const checker::signature::VerifiedSignatureFacts& localSignatureFacts;
-  const driver::VerifiedModuleInterface& moduleInterface;
+  const interface::VerifiedModuleInterface& moduleInterface;
   const checker::cross_module::ImportedSignatureView& importedSignatures;
-  zc::ArrayPtr<const driver::VerifiedInterfaceSource> availableModuleInterfaces;
+  zc::ArrayPtr<const interface::VerifiedInterfaceSource> availableModuleInterfaces;
   const checker::checked::CheckedEvidenceLease& checkedLease;
   const checker::checked::CheckedFactsRepository& checkedRepository;
   const checker::dispatch::VerifiedDispatchFacts& dispatchFacts;
-  driver::borrow_evidence::BorrowEvidenceRepository& borrowEvidenceRepository;
+  interface::borrow_evidence::BorrowEvidenceRepository& borrowEvidenceRepository;
   const checker::CheckerIdentityAuthority& identities;
   const type::SemanticTypeStore& semanticTypes;
 };
@@ -69,13 +69,13 @@ public:
   ZC_NODISCARD const checker::checked::CheckedFactsRevision& checkedFactsRevision() const noexcept;
   ZC_NODISCARD const checker::dispatch::DispatchFactsRevision& dispatchFactsRevision()
       const noexcept;
-  ZC_NODISCARD const driver::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision()
+  ZC_NODISCARD const interface::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision()
       const noexcept;
   ZC_NODISCARD const ModuleInterfaceLineage& ownInterface() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const ModuleInterfaceLineage> visibleImportedInterfaces()
       const noexcept;
   ZC_NODISCARD const checker::checked::CheckedEvidenceLease& checkedEvidenceLease() const noexcept;
-  ZC_NODISCARD const driver::borrow_evidence::VerifiedBorrowEvidenceLease& borrowEvidenceLease()
+  ZC_NODISCARD const interface::borrow_evidence::VerifiedBorrowEvidenceLease& borrowEvidenceLease()
       const noexcept;
 
 private:
@@ -85,10 +85,10 @@ private:
   ZC_NODISCARD const checker::checked::CheckedFactsRepository& checkedRepository() const noexcept;
   ZC_NODISCARD const checker::checked::VerifiedCheckedFacts& checkedFacts() const noexcept;
   ZC_NODISCARD const checker::dispatch::VerifiedDispatchFacts& dispatchFacts() const noexcept;
-  ZC_NODISCARD driver::borrow_evidence::BorrowEvidenceRepositoryCapability
+  ZC_NODISCARD interface::borrow_evidence::BorrowEvidenceRepositoryCapability
   borrowEvidenceCapability() const noexcept;
   ZC_NODISCARD checker::CheckerIdentityAuthority retainIdentityAuthority() const;
-  ZC_NODISCARD const driver::VerifiedModuleInterface& ownModuleInterface() const noexcept;
+  ZC_NODISCARD const interface::VerifiedModuleInterface& ownModuleInterface() const noexcept;
   ZC_NODISCARD const checker::signature::VerifiedSignatureFacts& localSignatureFacts()
       const noexcept;
   ZC_NODISCARD const type::SemanticTypeStore& semanticTypes() const noexcept;

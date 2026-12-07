@@ -27,7 +27,7 @@
 #include "zc/core/filesystem.h"
 #include "zc/core/string.h"
 
-namespace zomlang::compiler::ir::detail {
+namespace zomlang::compiler::artifact::detail {
 
 /// \brief The two fixed publication-recovery claim slot names inside a
 ///        transaction root.
@@ -125,4 +125,4 @@ public:
       LinkedOutputCandidate& candidate, CleanupFailureKind kind) noexcept;
 };
 
-}  // namespace zomlang::compiler::ir::detail
+}  // namespace zomlang::compiler::artifact::detail

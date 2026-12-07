@@ -25,7 +25,7 @@
 #include "zc/core/one-of.h"
 #include "zc/core/string.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 /// \brief Closed RFC 0012 manifest failure classification.
 enum class ManifestIssue : uint8_t {
@@ -284,4 +284,4 @@ private:
   zc::Own<Impl> impl;
 };
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

@@ -20,11 +20,11 @@
 #include "zc/core/one-of.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::core {
+namespace zomlang::compiler::checker::core {
 
 class VerifiedCoreStandardMarkerAuthority;
 
-}  // namespace zomlang::compiler::driver::core
+}  // namespace zomlang::compiler::checker::core
 
 namespace zomlang::compiler::checker::body {
 
@@ -73,7 +73,7 @@ using BodyFactRequirementInventoryBuildResult =
 
 /// \brief Inputs for body fact requirement inventory construction.
 struct BodyFactRequirementInventoryBuildInput final {
-  const driver::module_graph_query::CheckerBoundModuleView& boundModule;
+  const CheckerBoundModuleView& boundModule;
   const CheckerIdentityAuthority& identities;
   type::SemanticTypeStore& semanticTypes;
   /// \brief Optional published signature facts used to recognize RFC 0066 task
@@ -102,10 +102,10 @@ public:
 
 /// \brief Complete capability input for production body checking.
 struct BodyCheckingInput final {
-  driver::module_graph_query::CheckerBoundModuleView boundModule;
+  CheckerBoundModuleView boundModule;
   const CheckerIdentityAuthority& identities;
   const signature::VerifiedMarkerPolicyRegistry& markerPolicies;
-  const driver::core::VerifiedCoreStandardMarkerAuthority& standardMarkers;
+  const core::VerifiedCoreStandardMarkerAuthority& standardMarkers;
   const signature::VerifiedSignatureFacts& signatureFacts;
   const cross_module::ImportedSignatureView& importedSignatures;
   const coherence::FrozenCoherenceView& coherence;

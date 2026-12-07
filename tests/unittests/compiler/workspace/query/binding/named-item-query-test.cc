@@ -8,7 +8,7 @@
 #include "tests/unittests/compiler/test-semantic-identities.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 namespace {
 
 template <typename T>
@@ -111,4 +111,4 @@ ZC_TEST("NamedItemQueryTest.KeyFailureCodecPreservesDefinitionOwner") {
   ZC_EXPECT(Contract::decode(withTrailingByte(encoded.asPtr()).asPtr()) == zc::none);
 }
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query

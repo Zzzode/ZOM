@@ -20,7 +20,7 @@
 #include "zc/core/filesystem.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 /// \brief Immutable canonical inventory of admitted regular package files.
 class PackageSourceInventory final {
@@ -64,4 +64,4 @@ private:
   zc::Vector<identity::CanonicalRelativePath> regularFileValues;
 };
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

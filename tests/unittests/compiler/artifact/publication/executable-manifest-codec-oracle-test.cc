@@ -25,7 +25,7 @@
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::artifact {
 namespace {
 
 identity::Sha256Digest digestOf(zc::StringPtr seed) {
@@ -115,7 +115,7 @@ ZC_TEST("Executable manifest decoder accepts only the canonical complete encodin
   auto rejected = ExecutableManifestCodec::decode(truncated.asPtr(), "/out"_zc);
   ZC_REQUIRE(rejected.isIrInvariantRejected());
   ZC_EXPECT(rejected.invariantFailures().facts()[0].kind() ==
-            IrFailureKind::CanonicalCodecMismatch);
+            ir::IrFailureKind::CanonicalCodecMismatch);
 }
 
 // The ExecutableManifestId is sensitive to every framed field.
@@ -160,15 +160,15 @@ ZC_TEST("Executable manifest verifier rejects a bad final destination") {
     auto result = ExecutableManifestVerifier::verify(zc::mv(request));
     ZC_REQUIRE(result.isIrInvariantRejected());
     ZC_EXPECT(result.invariantFailures().facts()[0].phase() ==
-              IrFailurePhase::ExecutablePublication);
-    ZC_EXPECT(result.invariantFailures().facts()[0].kind() == IrFailureKind::InvalidFact);
+              ir::IrFailurePhase::ExecutablePublication);
+    ZC_EXPECT(result.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidFact);
   }
   {
     auto request = minimalRequest();
     request.finalDestination = zc::str("/elsewhere/app");
     auto result = ExecutableManifestVerifier::verify(zc::mv(request));
     ZC_REQUIRE(result.isIrInvariantRejected());
-    ZC_EXPECT(result.invariantFailures().facts()[0].kind() == IrFailureKind::InvalidFact);
+    ZC_EXPECT(result.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidFact);
   }
 }
 
@@ -178,7 +178,7 @@ ZC_TEST("Executable manifest verifier rejects a zero byte count") {
   request.executableByteCount = 0;
   auto result = ExecutableManifestVerifier::verify(zc::mv(request));
   ZC_REQUIRE(result.isIrInvariantRejected());
-  ZC_EXPECT(result.invariantFailures().facts()[0].kind() == IrFailureKind::InvalidFact);
+  ZC_EXPECT(result.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidFact);
 }
 
 // An empty target or toolchain identity is MissingRequiredFact.
@@ -188,14 +188,16 @@ ZC_TEST("Executable manifest verifier rejects a missing identity") {
     request.targetSpecificationIdentity = zc::Array<uint8_t>();
     auto result = ExecutableManifestVerifier::verify(zc::mv(request));
     ZC_REQUIRE(result.isIrInvariantRejected());
-    ZC_EXPECT(result.invariantFailures().facts()[0].kind() == IrFailureKind::MissingRequiredFact);
+    ZC_EXPECT(result.invariantFailures().facts()[0].kind() ==
+              ir::IrFailureKind::MissingRequiredFact);
   }
   {
     auto request = minimalRequest();
     request.toolchainIdentity = zc::Array<uint8_t>();
     auto result = ExecutableManifestVerifier::verify(zc::mv(request));
     ZC_REQUIRE(result.isIrInvariantRejected());
-    ZC_EXPECT(result.invariantFailures().facts()[0].kind() == IrFailureKind::MissingRequiredFact);
+    ZC_EXPECT(result.invariantFailures().facts()[0].kind() ==
+              ir::IrFailureKind::MissingRequiredFact);
   }
 }
 
@@ -219,4 +221,4 @@ ZC_TEST("Executable manifest verifier preserves semantic input digest order") {
 }
 
 }  // namespace
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::artifact

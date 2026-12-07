@@ -26,7 +26,7 @@ namespace zomlang::compiler::identity {
 class CanonicalEncoder;
 }
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 /// \brief One inclusive or exclusive bound in a normalized SemVer interval.
 class SemVerBound final {
@@ -138,4 +138,4 @@ private:
   zc::Vector<SemVerCore> prereleaseCoreValues;
 };
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

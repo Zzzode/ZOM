@@ -27,7 +27,7 @@
 #include "zc/core/vector.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 identity::CanonicalRelativePath path(zc::StringPtr first, zc::StringPtr second) {
@@ -130,4 +130,4 @@ ZC_TEST("PackageSourceInventory::walk silently skips a file with a non-canonical
   ZC_EXPECT(names[0] == "src/main.zom"_zc);
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

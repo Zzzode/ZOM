@@ -12,7 +12,7 @@
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 namespace {
 
 template <typename T>
@@ -393,4 +393,4 @@ ZC_TEST("Active definition authority inputs round trip through QueryDatabase") {
   ZC_EXPECT(ZC_REQUIRE_NONNULL(metadata).minimumDurability() == query::Durability::Low);
 }
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query

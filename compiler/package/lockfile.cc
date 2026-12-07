@@ -19,7 +19,7 @@
 #include "zc/core/encoding.h"
 #include "zc/core/exception.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 template <typename Value>
@@ -1014,4 +1014,4 @@ zc::Maybe<LockWriteStage> AtomicLockfileWriter::write(const zc::Directory& works
   } catch (const zc::Exception&) { return stage; }
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

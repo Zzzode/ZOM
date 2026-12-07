@@ -17,7 +17,7 @@
 #include "compiler/basic/sort.h"
 #include "zc/core/debug.h"
 
-namespace zomlang::compiler::driver::core {
+namespace zomlang::compiler::checker::core {
 namespace {
 
 uint8_t roleTag(source::core::CoreSemanticRole role) { return static_cast<uint8_t>(role); }
@@ -168,4 +168,4 @@ zc::Maybe<checker::signature::MarkerPolicyConfiguration> buildMarkerPolicyConfig
   return checker::signature::MarkerPolicyConfiguration::from(zc::mv(entries));
 }
 
-}  // namespace zomlang::compiler::driver::core
+}  // namespace zomlang::compiler::checker::core

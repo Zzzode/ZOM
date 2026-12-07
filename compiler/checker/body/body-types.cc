@@ -1471,8 +1471,7 @@ zc::Maybe<PrimitiveOperation> scalarArithmeticOperation(ast::BinaryOperatorKind 
 /// or `for` statement. An arithmetic result is not bool, so it is not lowerable
 /// as a condition and stays unsupported there; a comparison result is bool and
 /// is lowerable in both positions.
-bool isConditionPosition(const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-                         ast::NodeId node) {
+bool isConditionPosition(const CheckerBoundModuleView& boundModule, ast::NodeId node) {
   const auto& tree = boundModule.tree();
   const auto parent = tree.parentOf(node);
   if (!tree.contains(parent)) return false;
@@ -1500,8 +1499,7 @@ zc::Maybe<type::semantic::PrimitiveKind> primitiveKindOf(
   return data.get<type::semantic::PrimitiveTypeData>().kind;
 }
 
-bool isStaticLengthMember(const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-                          ast::NodeId node) {
+bool isStaticLengthMember(const CheckerBoundModuleView& boundModule, ast::NodeId node) {
   const auto& tree = boundModule.tree();
   if (!tree.contains(node) || tree.node(node).kind != ast::SyntaxKind::MemberExpression ||
       isMethodCallCallee(tree, node)) {

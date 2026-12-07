@@ -11,7 +11,7 @@
 #include "zc/core/encoding.h"
 #include "zc/core/map.h"
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::workspace::module_graph_query {
 
 using detail::decodeCrate;
 using detail::decodeModule;
@@ -665,4 +665,4 @@ bool registerModuleGraphQueries(query::QueryDatabase& database) {
          database.registerDescriptor<MaterializeModuleGraph>().isRegistered();
 }
 
-}  // namespace zomlang::compiler::driver::module_graph_query
+}  // namespace zomlang::compiler::workspace::module_graph_query

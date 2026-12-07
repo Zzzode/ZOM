@@ -17,7 +17,7 @@
 #include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 bool containsFeature(zc::ArrayPtr<const identity::FeatureName> values, zc::StringPtr name) {
@@ -283,4 +283,4 @@ FeatureExpansionResult FeatureResolver::expand(zc::MemoryResource& resource,
   return expandFeatures(allocation, manifest, domain, requested, useDefaultFeatures);
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

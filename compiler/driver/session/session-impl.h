@@ -47,9 +47,9 @@ struct CompilerSession::Impl final {
 
   struct PackageWorkspace final {
     PackageWorkspace();
-    bool discoverDependencies(const source::BufferId& requesterBuffer,
-                              zc::ArrayPtr<const StructuralModuleDependencyRequest> requests,
-                              bool& addedAny);
+    bool discoverDependencies(
+        const source::BufferId& requesterBuffer,
+        zc::ArrayPtr<const workspace::StructuralModuleDependencyRequest> requests, bool& addedAny);
     bool discoverModuleSourceCandidate(const identity::CrateKey& crate,
                                        zc::ArrayPtr<const identity::ModulePathSegment> selectedPath,
                                        bool& addedAny);
@@ -76,22 +76,23 @@ struct CompilerSession::Impl final {
     /// Complete crate keys retained to replace crate-keyed compilation options.
     zc::Vector<identity::CrateKey> stagedCompilationOptions;
     /// Toolchain-core crate keys retained to replace the active-source family before parsing.
-    zc::Vector<incremental_binding_query::StableCrateQueryKey> stagedCoreSourceCrates;
+    zc::Vector<workspace::incremental_binding_query::StableCrateQueryKey> stagedCoreSourceCrates;
     /// User-package crate keys retained to replace the active-source family before parsing.
-    zc::Vector<incremental_binding_query::StableCrateQueryKey> stagedUserSourceCrates;
+    zc::Vector<workspace::incremental_binding_query::StableCrateQueryKey> stagedUserSourceCrates;
     /// Package-root-set key retained to replace the package-graph input root.
-    zc::Maybe<incremental_binding_query::PackageRootSetKey> stagedPackageRoots;
+    zc::Maybe<workspace::incremental_binding_query::PackageRootSetKey> stagedPackageRoots;
     /// Complete compilation context retained until snapshot verification.
-    zc::Maybe<incremental_binding_query::CompilationRootSetQueryKey> stagedCompilationRoots;
+    zc::Maybe<workspace::incremental_binding_query::CompilationRootSetQueryKey>
+        stagedCompilationRoots;
     /// Explicit storage owner for resolver inputs and the retained resolution output.
     zc::MemoryResource packageResolutionMemory;
     /// Workspace-verified package roots and their semantic identities.
     zc::Maybe<package::VerifiedPackageCompilationRequest> packageRequest;
-    zc::Maybe<ir::VerifiedTargetSelection> verifiedHostTarget;
-    zc::Maybe<ir::VerifiedTargetSelection> verifiedTarget;
+    zc::Maybe<target::VerifiedTargetSelection> verifiedHostTarget;
+    zc::Maybe<target::VerifiedTargetSelection> verifiedTarget;
     zc::Maybe<package::ResolutionOutput> packageGraph;
-    zc::Maybe<VerifiedCrateGraph> crateGraph;
-    zc::Vector<VerifiedPreparatoryCrateGraph> preparatoryCrateGraphs;
+    zc::Maybe<package::VerifiedCrateGraph> crateGraph;
+    zc::Vector<package::VerifiedPreparatoryCrateGraph> preparatoryCrateGraphs;
     zc::Vector<package::ResolvedPackageSourceSnapshot> packageSnapshots;
     zc::Maybe<package::VerifiedBuildScriptPlan> buildScriptPlan;
     zc::Maybe<package::VerifiedBuildScriptResultSet> buildScriptResults;
@@ -123,20 +124,20 @@ struct CompilerSession::Impl final {
     bool check(CompilerSession& session);
     /// Verified revision used for retained materialization.
     using VerifiedCompilationSnapshot =
-        query::SealedQuerySnapshot<incremental_binding_query::CompilationRootSetQueryKey,
+        query::SealedQuerySnapshot<workspace::incremental_binding_query::CompilationRootSetQueryKey,
                                    identity::Sha256Digest>;
     zc::Maybe<VerifiedCompilationSnapshot> compilationSnapshot;
     /// Session-owned append-only checked evidence publication root.
     zc::Own<checker::checked::CheckedFactsRepository> checkedFactsRepository;
     /// Session-owned append-only RFC 0013 borrow-evidence publication root.
-    zc::Own<borrow_evidence::BorrowEvidenceRepository> borrowEvidenceRepository;
+    zc::Own<interface::borrow_evidence::BorrowEvidenceRepository> borrowEvidenceRepository;
     /// Parser results retained only while constructing the verified compilation snapshot.
     zc::Vector<ParsedModuleRecord> parsedModules;
     /// True only after every discovered source publishes a promoted immutable parser result.
     bool verifiedParsedSyntax = false;
     zc::Maybe<checker::signature::VerifiedMarkerShapeInventory> markerShapes;
     zc::Maybe<checker::signature::VerifiedMarkerPolicyRegistry> markerPolicies;
-    zc::Maybe<core::VerifiedCoreStandardMarkerAuthority> standardMarkerAuthority;
+    zc::Maybe<checker::core::VerifiedCoreStandardMarkerAuthority> standardMarkerAuthority;
     zc::Vector<checker::signature::VerifiedSignatureFacts> signatureFacts;
     // Session-scoped role -> intrinsic DefId map. Occupied while core modules are
     // signature-checked and read by later body/HIR stages when a user `spawn`
@@ -144,7 +145,7 @@ struct CompilerSession::Impl final {
     checker::signature::IntrinsicRoleRegistry intrinsicRoleRegistry;
     zc::Vector<checker::cross_module::ImportedSignatureView> importedSignatureViews;
     zc::Vector<checker::body::VerifiedBodyFactRequirementInventory> bodyRequirements;
-    zc::Vector<VerifiedModuleInterface> moduleInterfaces;
+    zc::Vector<interface::VerifiedModuleInterface> moduleInterfaces;
     zc::Maybe<checker::CheckerIdentityAuthority> checkerIdentityAuthority;
     zc::Maybe<checker::coherence::FrozenCoherenceView> coherenceView;
     zc::Vector<checker::checked::CheckedEvidenceLease> checkedEvidence;
@@ -159,16 +160,16 @@ struct CompilerSession::Impl final {
       zc::ArrayPtr<const ownership::AdmittedBoundModule> modules;
       zc::ArrayPtr<const size_t> ordinaryModuleIndices;
       zc::ArrayPtr<const checker::signature::VerifiedSignatureFacts> signatures;
-      zc::ArrayPtr<const VerifiedModuleInterface> interfaces;
+      zc::ArrayPtr<const interface::VerifiedModuleInterface> interfaces;
       zc::ArrayPtr<const checker::cross_module::ImportedSignatureView> importedSignatures;
-      zc::ArrayPtr<const VerifiedInterfaceSource> interfaceSources;
+      zc::ArrayPtr<const interface::VerifiedInterfaceSource> interfaceSources;
       zc::ArrayPtr<const checker::checked::CheckedEvidenceLease> checkedEvidence;
       zc::ArrayPtr<const checker::dispatch::VerifiedDispatchFacts> dispatchFacts;
       zc::ArrayPtr<const checker::body::VerifiedBodyFactRequirementInventory> bodyRequirements;
       const checker::checked::CheckedFactsRepository& checkedRepository;
-      borrow_evidence::BorrowEvidenceRepository& borrowRepository;
+      interface::borrow_evidence::BorrowEvidenceRepository& borrowRepository;
       const checker::CheckerIdentityAuthority& authority;
-      const core::VerifiedCoreStandardMarkerAuthority& standardMarkers;
+      const checker::core::VerifiedCoreStandardMarkerAuthority& standardMarkers;
       const checker::signature::VerifiedMarkerPolicyRegistry& markerPolicies;
       const checker::coherence::FrozenCoherenceView& coherence;
     };

@@ -2107,12 +2107,12 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
 
 LoweringResult MirToLirLowering::lowerModule(zc::ArrayPtr<const mir::MirFunction> functions,
                                              const type::SemanticTypeStore& types,
-                                             zc::Maybe<const ir::CanonicalTargetSpec&> target,
+                                             zc::Maybe<const target::CanonicalTargetSpec&> target,
                                              zc::ArrayPtr<const InstanceBody> instances,
                                              LoweringMetadata metadata) {
   uint32_t pointerBytes = 8;
   ZC_IF_SOME(specification, target) {
-    const auto profile = ir::artifactExecutionProfileFromTargetSpec(specification);
+    const auto profile = artifact::artifactExecutionProfileFromTargetSpec(specification);
     if (profile == zc::none) {
       return UnsupportedFeature{zc::str("no native ABI for target ", specification.triple())};
     }

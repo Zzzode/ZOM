@@ -75,7 +75,7 @@ struct HostTargetConfiguration final {
   zc::StringPtr environment;
   zc::StringPtr triple;
   zc::StringPtr dataLayout;
-  ir::ObjectFormat objectFormat;
+  target::ObjectFormat objectFormat;
 };
 
 constexpr HostTargetConfiguration kLinuxX86{
@@ -85,7 +85,7 @@ constexpr HostTargetConfiguration kLinuxX86{
     "gnu"_zc,
     "x86_64-unknown-linux-gnu"_zc,
     "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"_zc,
-    ir::ObjectFormat::Elf};
+    target::ObjectFormat::Elf};
 constexpr HostTargetConfiguration kLinuxArm{
     "aarch64"_zc,
     "unknown"_zc,
@@ -93,7 +93,7 @@ constexpr HostTargetConfiguration kLinuxArm{
     "gnu"_zc,
     "aarch64-unknown-linux-gnu"_zc,
     "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"_zc,
-    ir::ObjectFormat::Elf};
+    target::ObjectFormat::Elf};
 constexpr HostTargetConfiguration kDarwinX86{
     "x86_64"_zc,
     "apple"_zc,
@@ -101,7 +101,7 @@ constexpr HostTargetConfiguration kDarwinX86{
     "unknown"_zc,
     "x86_64-apple-darwin"_zc,
     "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"_zc,
-    ir::ObjectFormat::MachO};
+    target::ObjectFormat::MachO};
 constexpr HostTargetConfiguration kDarwinArm{
     "aarch64"_zc,
     "apple"_zc,
@@ -109,7 +109,7 @@ constexpr HostTargetConfiguration kDarwinArm{
     "unknown"_zc,
     "aarch64-apple-darwin"_zc,
     "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32"_zc,
-    ir::ObjectFormat::MachO};
+    target::ObjectFormat::MachO};
 
 HostTargetConfiguration hostTargetConfiguration() {
 #if defined(__aarch64__) || defined(__arm64__)
@@ -136,7 +136,7 @@ HostTargetConfiguration hostTargetConfiguration() {
       "gnu"_zc,
       "i686-unknown-linux-gnu"_zc,
       "e-m:e-p:32:32-p270:32:32-p271:32:32-p272:64:64-i128:128-f64:32:64-f80:32-n8:16:32-S128"_zc,
-      ir::ObjectFormat::Elf};
+      target::ObjectFormat::Elf};
 #else
 #error "The compiler host target must have a registered profile."
 #endif
@@ -168,23 +168,23 @@ static identity::CanonicalTargetSpecificationKey semanticProjection(
 
 }  // namespace
 
-ir::TargetRegistrySnapshot CompilerMain::targetRegistry() {
-  zc::Vector<ir::RegisteredTargetProfileRecord> profiles;
+target::TargetRegistrySnapshot CompilerMain::targetRegistry() {
+  zc::Vector<target::RegisteredTargetProfileRecord> profiles;
   // Builds one registered profile record from a target configuration. The
   // The host profile defaults to "host". Explicit profiles use target triples.
   auto addProfile = [&](const HostTargetConfiguration& config, zc::StringPtr profileName,
                         uint32_t pointerWidth) {
-    zc::Vector<ir::CanonicalTargetFeature> backendFeatures;
-    auto specification = ir::CanonicalTargetSpec::from(
+    zc::Vector<target::CanonicalTargetFeature> backendFeatures;
+    auto specification = target::CanonicalTargetSpec::from(
         config.triple, config.dataLayout, "generic"_zc, zc::mv(backendFeatures), "zom"_zc,
-        ir::BackendPanicStrategy::Abort, config.objectFormat);
-    auto name = package::RegisteredTargetProfileName::from(profileName);
+        target::BackendPanicStrategy::Abort, config.objectFormat);
+    auto name = target::RegisteredTargetProfileName::from(profileName);
     ZC_IF_SOME(profileNameValue, name) {
       ZC_IF_SOME(specificationValue, specification) {
         zc::Vector<identity::TargetFeatureName> semanticFeatures;
-        zc::Vector<ir::CanonicalTargetSpec> specifications;
+        zc::Vector<target::CanonicalTargetSpec> specifications;
         specifications.add(zc::mv(specificationValue));
-        auto profile = ir::RegisteredTargetProfileRecord::from(
+        auto profile = target::RegisteredTargetProfileRecord::from(
             zc::mv(profileNameValue), semanticProjection(config, pointerWidth),
             zc::mv(semanticFeatures), zc::mv(specifications));
         ZC_IF_SOME(profileValue, profile) {
@@ -202,26 +202,26 @@ ir::TargetRegistrySnapshot CompilerMain::targetRegistry() {
     addProfile(config, config.triple, 64);
   }
 
-  auto hostName = package::RegisteredTargetProfileName::from("host"_zc);
+  auto hostName = target::RegisteredTargetProfileName::from("host"_zc);
   ZC_IF_SOME(hostProfileName, hostName) {
-    auto registry = ir::TargetRegistrySnapshot::from(zc::mv(hostProfileName), zc::mv(profiles));
+    auto registry = target::TargetRegistrySnapshot::from(zc::mv(hostProfileName), zc::mv(profiles));
     ZC_IF_SOME(value, registry) { return zc::mv(value); }
   }
   ZC_UNREACHABLE;
 }
 
-package::RegisteredTargetService CompilerMain::packageTargetService(
-    const ir::TargetRegistrySnapshot& registry) {
+target::RegisteredTargetService CompilerMain::packageTargetService(
+    const target::TargetRegistrySnapshot& registry) {
   auto service = registry.packageTargetService();
   ZC_IF_SOME(value, service) { return zc::mv(value); }
   ZC_UNREACHABLE;
 }
 
 zc::MainBuilder::Validity CompilerMain::diagnoseTargetSelectionIssue(
-    ir::TargetSelectionVerificationIssue issue,
-    package::PackagePanicStrategy requestedPanicStrategy) {
-  if (issue == ir::TargetSelectionVerificationIssue::CapabilityUnavailable) {
-    if (requestedPanicStrategy == package::PackagePanicStrategy::Unwind) {
+    target::TargetSelectionVerificationIssue issue,
+    target::PackagePanicStrategy requestedPanicStrategy) {
+  if (issue == target::TargetSelectionVerificationIssue::CapabilityUnavailable) {
+    if (requestedPanicStrategy == target::PackagePanicStrategy::Unwind) {
       return operationalFailure("target"_zc, "panic-unwind-unsupported"_zc);
     }
     return operationalFailure("target"_zc, "capability-unavailable"_zc);
@@ -301,7 +301,8 @@ zc::Maybe<package::InstalledPackageInputs> CompilerMain::resolvePackageInput(
     const zc::Filesystem& filesystem, zc::PathPtr workspaceRoot,
     const package::NormalizedPackageCompilationRequest& normalizedRequest,
     package::VerifiedPackageCompilationRequest&& request,
-    ir::VerifiedTargetSelection&& verifiedHostTarget, ir::VerifiedTargetSelection&& verifiedTarget,
+    target::VerifiedTargetSelection&& verifiedHostTarget,
+    target::VerifiedTargetSelection&& verifiedTarget,
     const package::NormalizedWorkspace& workspace) {
   auto& resolverMemory = session->getPackageResolutionMemoryResource();
   auto snapshotParent =

@@ -7,7 +7,7 @@
 
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver {
+namespace zomlang::compiler::interface {
 namespace {
 
 ModuleInterfaceInvariantFact invariant(ModuleInterfaceInvariantKind kind,
@@ -50,4 +50,4 @@ ZC_TEST("ModuleInterfaceDiagnosticProjector rejects an empty invariant set") {
   ZC_EXPECT(ModuleInterfaceDiagnosticProjector::projectAll(invariants) == zc::none);
 }
 
-}  // namespace zomlang::compiler::driver
+}  // namespace zomlang::compiler::interface

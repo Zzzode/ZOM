@@ -23,8 +23,8 @@ namespace zomlang::compiler::checker::signature {
 namespace detail {
 
 SourceTypeBuilder::SourceTypeBuilder(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    type::SemanticTypeStore& semanticTypes,
     zc::ArrayPtr<const identity::GenericParameterId> genericParameters,
     zc::Vector<SignatureSourceFailureRef>& sink, zc::Maybe<identity::DefId> contextualInterface,
     zc::Maybe<identity::SemanticTypeId> taskHandleType,
@@ -484,9 +484,9 @@ using detail::signatureSourceFailure;
 using detail::SourceTypeBuilder;
 
 SourceTypeResolution resolveSourceType(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
-    ast::NodeId typeSyntax, const cross_module::ImportedSignatureView* importedSignatures) {
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    type::SemanticTypeStore& semanticTypes, ast::NodeId typeSyntax,
+    const cross_module::ImportedSignatureView* importedSignatures) {
   SourceTypeResolution result;
   SourceTypeBuilder builder(boundModule, identities, semanticTypes, {}, result.failures, zc::none,
                             zc::none, importedSignatures, true);

@@ -20,7 +20,7 @@
 #include "zc/core/vector.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 identity::CanonicalWorkspaceRelativePath manifestPath() {
@@ -662,4 +662,4 @@ name = "tool"
   ZC_EXPECT(duplicate.get<ManifestFailure>().issue() == ManifestIssue::TargetCollision);
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

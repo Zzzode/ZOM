@@ -14,7 +14,7 @@
 #include "query-descriptor-inventory.generated.h"
 #include "zc/core/debug.h"
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 namespace {
 
 constexpr zc::StringPtr kCompilationUnitMembershipDomain =
@@ -2335,4 +2335,4 @@ bool registerActiveIdentityMembershipQueries(query::QueryDatabase& database) {
   return database.registerDescriptor<ActiveCallableParameterMembershipQuery>().isRegistered();
 }
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query

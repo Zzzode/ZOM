@@ -23,7 +23,7 @@
 #include "zc/core/filesystem.h"
 #include "zc/core/string.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::artifact {
 
 namespace detail {
 /// \brief The sole factory permitted to construct the restricted snapshot record
@@ -216,7 +216,7 @@ enum class CleanupStage : uint8_t {
 /// is not stored as an independent, mutable field: `treePath()` derives it from
 /// the parent and the typed token, so the token and the path can never drift
 /// apart. It deliberately does not copy the primary IR failure kind: the primary
-/// `IrOperationResult` is the sole authority for why the link failed, and
+/// `ir::IrOperationResult` is the sole authority for why the link failed, and
 /// duplicating it here would drift.
 class SnapshotCleanupObligation final {
 public:
@@ -271,7 +271,7 @@ private:
 ///        cleanup obligation a recovery step must adjudicate.
 template <typename VerifiedValue>
 struct RecoveryRequiredOutcome {
-  IrOperationResult<VerifiedValue> primary;
+  ir::IrOperationResult<VerifiedValue> primary;
   SnapshotCleanupObligation obligation;
 };
 
@@ -303,13 +303,13 @@ public:
   /// \brief The operation finished with no unaccounted cleanup obligation: the
   ///        snapshot tree was removed, or its ownership was transferred into the
   ///        verified return capability.
-  ZC_NODISCARD static CleanupAwareOutcome complete(IrOperationResult<VerifiedValue>&& result) {
+  ZC_NODISCARD static CleanupAwareOutcome complete(ir::IrOperationResult<VerifiedValue>&& result) {
     return CleanupAwareOutcome(zc::mv(result), zc::none);
   }
 
   /// \brief The operation finished but its snapshot tree could not be removed.
   ZC_NODISCARD static CleanupAwareOutcome recoveryRequired(
-      IrOperationResult<VerifiedValue>&& primary, SnapshotCleanupObligation&& obligation) {
+      ir::IrOperationResult<VerifiedValue>&& primary, SnapshotCleanupObligation&& obligation) {
     return CleanupAwareOutcome(zc::mv(primary), zc::mv(obligation));
   }
 
@@ -318,7 +318,7 @@ public:
 
   /// \brief The primary IR result of a `Complete` outcome. Requires isComplete();
   ///        an outcome that requires recovery cannot be consumed as a clean one.
-  ZC_NODISCARD IrOperationResult<VerifiedValue>&& takeComplete() && {
+  ZC_NODISCARD ir::IrOperationResult<VerifiedValue>&& takeComplete() && {
     ZC_IREQUIRE(obligationValue == zc::none,
                 "takeComplete() on a RecoveryRequired outcome would drop the cleanup obligation");
     return zc::mv(resultValue);
@@ -334,11 +334,11 @@ public:
   }
 
 private:
-  CleanupAwareOutcome(IrOperationResult<VerifiedValue>&& result,
+  CleanupAwareOutcome(ir::IrOperationResult<VerifiedValue>&& result,
                       zc::Maybe<SnapshotCleanupObligation>&& obligation) noexcept
       : resultValue(zc::mv(result)), obligationValue(zc::mv(obligation)) {}
 
-  IrOperationResult<VerifiedValue> resultValue;
+  ir::IrOperationResult<VerifiedValue> resultValue;
   zc::Maybe<SnapshotCleanupObligation> obligationValue;
 };
 
@@ -351,7 +351,7 @@ private:
 /// into its own primary rejection (a `Clean` disposition yields `Rejected`, an
 /// `Obligated` disposition yields a recovery-required result). Keeping the
 /// primary out of the disposition avoids threading an arbitrary
-/// `IrOperationResult<T>` through the cleanup seam.
+/// `ir::IrOperationResult<T>` through the cleanup seam.
 class CleanupDisposition final {
 public:
   CleanupDisposition(CleanupDisposition&&) noexcept = default;
@@ -489,8 +489,8 @@ private:
 ///      identity it captures, and transfers the still-live transaction root into a
 ///      `LinkedOutputCandidate`.
 ///
-/// Every rejection is an RFC 0010 `IrOperationResult` failure under
-/// `IrFailurePhase::LinkerInvocation`; an input-revision change maps to
+/// Every rejection is an RFC 0010 `ir::IrOperationResult` failure under
+/// `ir::IrFailurePhase::LinkerInvocation`; an input-revision change maps to
 /// `InputRevisionMismatch`, and every other linker failure maps to
 /// `OutputCreationFailed` (capability) or `InvalidFact`. On success the transaction
 /// root is NOT removed - its ownership is transferred into the returned candidate,
@@ -511,4 +511,4 @@ private:
 ZC_NODISCARD CleanupAwareOutcome<LinkedOutputCandidate> linkExecutable(
     VerifiedLinkPlan plan, const zc::Filesystem& filesystem);
 
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::artifact

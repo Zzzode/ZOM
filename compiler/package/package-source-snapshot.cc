@@ -21,7 +21,7 @@
 #include "compiler/package/archive-reader.h"
 #include "zc/core/exception.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 class ReplacementFreshSourceDirectory final : public FreshSourceDirectory {
@@ -617,4 +617,4 @@ SourceSnapshotResult SourceDirectoryMaterializer::materialize(
   return DigestVerifiedSourceSnapshot(directory.release(), zc::mv(second));
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

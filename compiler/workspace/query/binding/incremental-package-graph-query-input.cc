@@ -9,7 +9,7 @@
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "query-descriptor-inventory.generated.h"
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 namespace {
 
 constexpr uint64_t kMaximumPackageOrCrateKeyBytes = 2 * 1024 * 1024;
@@ -578,4 +578,4 @@ bool registerIncrementalPackageGraphQueryInput(query::QueryDatabase& database) {
   return database.registerDescriptor<PackageGraphInput>().isRegistered();
 }
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query

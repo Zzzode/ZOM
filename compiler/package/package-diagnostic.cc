@@ -19,7 +19,7 @@
 #include "zc/core/encoding.h"
 #include "zc/core/memory.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 zc::String escapePath(zc::ArrayPtr<const identity::CanonicalPathSegment> segments,
@@ -503,4 +503,4 @@ PackageDiagnosticProjectionResult projectToolchainModuleRootFailure(
   return zc::mv(projection);
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

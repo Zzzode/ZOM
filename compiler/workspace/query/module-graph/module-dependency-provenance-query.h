@@ -16,7 +16,7 @@
 #include "zc/core/common.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::workspace::module_graph_query {
 
 /// \brief One current syntax occurrence backing a stable dependency request.
 class ModuleDependencyProvenanceSite final {
@@ -135,16 +135,16 @@ struct ModuleDependencyProvenance final {
       const Capability& candidate);
 };
 
-}  // namespace zomlang::compiler::driver::module_graph_query
+}  // namespace zomlang::compiler::workspace::module_graph_query
 
 namespace zomlang::compiler::query {
 
 template <>
-class CapabilityFailureContract<driver::module_graph_query::ModuleDependencyProvenance,
+class CapabilityFailureContract<workspace::module_graph_query::ModuleDependencyProvenance,
                                 SourceRejection<diagnostics::DiagnosticFact>>
     final {
 public:
-  using Descriptor = driver::module_graph_query::ModuleDependencyProvenance;
+  using Descriptor = workspace::module_graph_query::ModuleDependencyProvenance;
   using Sequence = CanonicalNonEmptySequence<diagnostics::DiagnosticFact>;
   ZC_NODISCARD static zc::Array<uint8_t> encode(const Sequence& diagnostics);
   ZC_NODISCARD static zc::Maybe<Sequence> decode(zc::ArrayPtr<const uint8_t> bytes);
@@ -154,11 +154,11 @@ public:
 };
 
 template <>
-class CapabilityFailureContract<driver::module_graph_query::ModuleDependencyProvenance,
+class CapabilityFailureContract<workspace::module_graph_query::ModuleDependencyProvenance,
                                 KeyRejection<binder::BinderKeyFailure>>
     final {
 public:
-  using Descriptor = driver::module_graph_query::ModuleDependencyProvenance;
+  using Descriptor = workspace::module_graph_query::ModuleDependencyProvenance;
   ZC_NODISCARD static zc::Array<uint8_t> encode(const binder::BinderKeyFailure& failure);
   ZC_NODISCARD static zc::Maybe<binder::BinderKeyFailure> decode(zc::ArrayPtr<const uint8_t> bytes);
   ZC_NODISCARD static CapabilityRejectionCheck verify(CapabilityQueryContext<Descriptor>& context,

@@ -13,7 +13,7 @@
 #include "zc/core/encoding.h"
 #include "zc/core/map.h"
 
-namespace zomlang::compiler::driver::incremental_module_resolution_query {
+namespace zomlang::compiler::workspace::incremental_module_resolution_query {
 namespace {
 
 constexpr uint64_t kMaximumSearchRootsPerCrate = 4096;
@@ -824,4 +824,4 @@ bool registerIncrementalModuleResolutionQueries(query::QueryDatabase& database) 
   return database.registerDescriptor<ResolveModuleRequest>().isRegistered();
 }
 
-}  // namespace zomlang::compiler::driver::incremental_module_resolution_query
+}  // namespace zomlang::compiler::workspace::incremental_module_resolution_query

@@ -16,7 +16,7 @@
 
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 constexpr uint16_t kLoadWordAbsolute = 0x20;
@@ -242,4 +242,4 @@ zc::Array<uint8_t> encodeLinuxSandboxFilter(
   return result.releaseAsArray();
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

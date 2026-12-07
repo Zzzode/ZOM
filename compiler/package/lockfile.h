@@ -25,7 +25,7 @@
 #include "zc/core/string.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 enum class LockIssue : uint8_t {
   ReadFailed = 0x01,
@@ -168,4 +168,4 @@ public:
       zc::Maybe<LockWriteStage> injectedFailure = zc::none);
 };
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

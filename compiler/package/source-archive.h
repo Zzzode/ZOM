@@ -18,7 +18,7 @@
 #include "compiler/package/zstd-decoder.h"
 #include "zc/core/common.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 /// \brief Streaming Zstandard-to-ustar admission pipeline.
 class SourceArchiveAdmission final {
@@ -35,4 +35,4 @@ private:
   SourceAdmissionLimits limits;
 };
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

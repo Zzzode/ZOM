@@ -12,7 +12,7 @@
 #include "query-descriptor-inventory.generated.h"
 #include "zc/core/debug.h"
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 namespace {
 
 constexpr zc::StringPtr kAuthoritySetDomain = "zom.active-definition-authority-set"_zc;
@@ -329,4 +329,4 @@ bool registerActiveDefinitionAuthorityInputs(query::QueryDatabase& database) {
   return database.registerDescriptor<ActiveDefinitionAuthorityReadyInput>().isRegistered();
 }
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query

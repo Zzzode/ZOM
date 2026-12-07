@@ -17,7 +17,7 @@
 #include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 zc::Maybe<identity::Sha256Digest> domainDigest(zc::StringPtr domain,
@@ -211,4 +211,4 @@ void VerifiedRegistryReleaseRecord::encode(identity::CanonicalEncoder& encoder) 
   encoder.encodeByteString(signatureValue.bytes());
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

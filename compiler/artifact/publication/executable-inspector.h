@@ -20,7 +20,7 @@
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::artifact {
 
 /// \brief Closed failure classes produced by bounded executable-image inspection.
 enum class ExecutableInspectionFailure : uint8_t {
@@ -50,4 +50,4 @@ public:
       zc::ArrayPtr<const uint8_t> entrySymbol);
 };
 
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::artifact

@@ -133,31 +133,32 @@ CompilerMain::NativeObjectResult CompilerMain::buildNativeObject() {
 }
 
 // An execution request needs both an admitted target and a known host profile.
-zc::Maybe<zc::String> CompilerMain::crossTargetRejection(const ir::CanonicalTargetSpec& target) {
-  const auto hostProfile = ir::currentHostExecutionProfile();
+zc::Maybe<zc::String> CompilerMain::crossTargetRejection(
+    const target::CanonicalTargetSpec& target) {
+  const auto hostProfile = artifact::currentHostExecutionProfile();
   if (hostProfile == zc::none) return zc::str("The native execution host is unsupported.");
-  const auto artifactProfile = ir::artifactExecutionProfileFromTargetSpec(target);
+  const auto artifactProfile = artifact::artifactExecutionProfileFromTargetSpec(target);
   if (artifactProfile == zc::none) {
     return zc::str("Cannot execute target '", target.triple(), "': execution profile unavailable.");
   }
-  auto compatibility =
-      ir::runCompatibility(ZC_REQUIRE_NONNULL(artifactProfile), ZC_REQUIRE_NONNULL(hostProfile));
+  auto compatibility = artifact::runCompatibility(ZC_REQUIRE_NONNULL(artifactProfile),
+                                                  ZC_REQUIRE_NONNULL(hostProfile));
   if (compatibility.isCompatible()) { return zc::none; }
   zc::StringPtr dimension;
   switch (compatibility.reason()) {
-    case ir::HostMismatchReason::OperatingSystem:
+    case artifact::HostMismatchReason::OperatingSystem:
       dimension = "operating system"_zc;
       break;
-    case ir::HostMismatchReason::CpuArchitecture:
+    case artifact::HostMismatchReason::CpuArchitecture:
       dimension = "CPU architecture"_zc;
       break;
-    case ir::HostMismatchReason::ObjectFormatKind:
+    case artifact::HostMismatchReason::ObjectFormatKind:
       dimension = "object format"_zc;
       break;
-    case ir::HostMismatchReason::PointerWidth:
+    case artifact::HostMismatchReason::PointerWidth:
       dimension = "pointer width"_zc;
       break;
-    case ir::HostMismatchReason::AbiCapability:
+    case artifact::HostMismatchReason::AbiCapability:
       dimension = "ABI capability"_zc;
       break;
   }
@@ -216,8 +217,8 @@ zc::Maybe<zc::String> CompilerMain::queryAppleToolchain(zc::StringPtr option, zc
 }
 #endif
 
-zc::Maybe<ir::ToolchainClosureRecord> CompilerMain::discoverNativeToolchain(
-    const zc::Filesystem& filesystem, const ir::CanonicalTargetSpec& target) {
+zc::Maybe<artifact::ToolchainClosureRecord> CompilerMain::discoverNativeToolchain(
+    const zc::Filesystem& filesystem, const target::CanonicalTargetSpec& target) {
   zc::Maybe<zc::String> linker;
   zc::Maybe<zc::String> systemLibrary;
 #if defined(__APPLE__)
@@ -232,24 +233,24 @@ zc::Maybe<ir::ToolchainClosureRecord> CompilerMain::discoverNativeToolchain(
 #endif
   if (linker == zc::none) return zc::none;
   const zc::StringPtr linkerPath = ZC_ASSERT_NONNULL(linker);
-  const auto kind = target.objectFormat() == ir::ObjectFormat::MachO
-                        ? ir::LinkerDriverKind::MachODriver
-                        : ir::LinkerDriverKind::ElfDriver;
+  const auto kind = target.objectFormat() == target::ObjectFormat::MachO
+                        ? artifact::LinkerDriverKind::MachODriver
+                        : artifact::LinkerDriverKind::ElfDriver;
   auto root = commonDirectory(linkerPath, linkerPath);
   ZC_IF_SOME(path, systemLibrary) { root = commonDirectory(linkerPath, path); }
-  const auto sysroot = ir::VerifiedSysroot::open(filesystem, root);
+  const auto sysroot = artifact::VerifiedSysroot::open(filesystem, root);
   if (sysroot == zc::none) return zc::none;
-  zc::Vector<ir::ToolchainSearchInput> inputs;
+  zc::Vector<artifact::ToolchainSearchInput> inputs;
   ZC_IF_SOME(path, systemLibrary) {
-    inputs.add(ir::ToolchainSearchInput{ir::LinkInputRole::DefaultLibrary,
-                                        zc::heapString(path.slice(root.size() + 1))});
+    inputs.add(artifact::ToolchainSearchInput{artifact::LinkInputRole::DefaultLibrary,
+                                              zc::heapString(path.slice(root.size() + 1))});
   }
-  const ir::ToolchainSearchSpec spec{zc::heapArray(target.targetSpecId().bytes()), kind,
-                                     zc::heapString(linkerPath.slice(root.size() + 1)),
-                                     inputs.releaseAsArray()};
-  auto discovered = ir::discoverToolchain(ZC_ASSERT_NONNULL(sysroot), spec);
+  const artifact::ToolchainSearchSpec spec{zc::heapArray(target.targetSpecId().bytes()), kind,
+                                           zc::heapString(linkerPath.slice(root.size() + 1)),
+                                           inputs.releaseAsArray()};
+  auto discovered = artifact::discoverToolchain(ZC_ASSERT_NONNULL(sysroot), spec);
   if (!discovered.ok() ||
-      !ir::verifyClosureMatchesHostFormat(discovered.closure(), target.objectFormat())) {
+      !artifact::verifyClosureMatchesHostFormat(discovered.closure(), target.objectFormat())) {
     return zc::none;
   }
   return zc::mv(discovered).takeClosure();
@@ -317,7 +318,7 @@ zc::MainBuilder::Validity CompilerMain::runNativeExecutable() {
 #ifdef ZOM_RUNTIME_ASSET_DIRECTORY
 zc::MainBuilder::Validity CompilerMain::linkAndRunNative(const zc::Filesystem& filesystem,
                                                          zc::StringPtr runRoot,
-                                                         const ir::CanonicalTargetSpec& target,
+                                                         const target::CanonicalTargetSpec& target,
                                                          zc::ArrayPtr<const uint8_t> moduleObject,
                                                          zc::Maybe<int>& exitStatus) {
   auto executable = currentExecutablePath(filesystem);
@@ -338,13 +339,13 @@ zc::MainBuilder::Validity CompilerMain::linkAndRunNative(const zc::Filesystem& f
 
   auto runDirectory =
       filesystem.getRoot().openSubdir(zc::Path::parse(runRoot.slice(1)), zc::WriteMode::MODIFY);
-  auto objectRecords = zc::heapArrayBuilder<ir::LinkInputRecord>(3);
+  auto objectRecords = zc::heapArrayBuilder<artifact::LinkInputRecord>(3);
   const auto stage = [&](zc::StringPtr name, zc::ArrayPtr<const zc::byte> bytes) {
     auto digest = identity::sha256(bytes);
     if (digest == zc::none) return false;
-    auto record =
-        ir::LinkInputRecord::make(zc::str(runRoot, "/", name), ir::LinkInputRole::ObjectArtifact,
-                                  ZC_ASSERT_NONNULL(digest), bytes.size());
+    auto record = artifact::LinkInputRecord::make(zc::str(runRoot, "/", name),
+                                                  artifact::LinkInputRole::ObjectArtifact,
+                                                  ZC_ASSERT_NONNULL(digest), bytes.size());
     if (record == zc::none) return false;
     runDirectory->openFile(zc::Path(name), zc::WriteMode::CREATE | zc::WriteMode::PRIVATE)
         ->writeAll(bytes);
@@ -356,65 +357,70 @@ zc::MainBuilder::Validity CompilerMain::linkAndRunNative(const zc::Filesystem& f
     return "Native link inputs could not be staged.";
   }
 
-  const auto profile = ir::artifactExecutionProfileFromTargetSpec(target);
+  const auto profile = artifact::artifactExecutionProfileFromTargetSpec(target);
   if (profile == zc::none) return "The object target has no native execution profile.";
   const auto& intended = ZC_ASSERT_NONNULL(profile);
-  const auto machine = intended.cpuArchitecture() == "aarch64"_zc ? ir::ExecutableMachine::AArch64
-                                                                  : ir::ExecutableMachine::X86_64;
-  const bool macho = target.objectFormat() == ir::ObjectFormat::MachO;
+  const auto machine = intended.cpuArchitecture() == "aarch64"_zc
+                           ? artifact::ExecutableMachine::AArch64
+                           : artifact::ExecutableMachine::X86_64;
+  const bool macho = target.objectFormat() == target::ObjectFormat::MachO;
   auto runtimeSymbols = zc::heapArray<zc::String>(1);
   runtimeSymbols[0] = zc::str(macho ? "___zom_runtime_exit" : "__zom_runtime_exit");
-  auto inspection = ir::ExecutableInspectionProfile::make(
+  auto inspection = artifact::ExecutableInspectionProfile::make(
       target.objectFormat(), machine, intended.pointerWidthBits(), zc::mv(runtimeSymbols),
       zc::str(macho ? "___zom_" : "__zom_"));
   if (inspection == zc::none) return "Native inspection profile verification failed.";
-  auto artifactProfile =
-      ir::artifactExecutionProfileFromInspection(target.triple(), ZC_ASSERT_NONNULL(inspection));
+  auto artifactProfile = artifact::artifactExecutionProfileFromInspection(
+      target.triple(), ZC_ASSERT_NONNULL(inspection));
   const auto entrySymbol = macho ? "main"_zc : "_start"_zc;
-  ir::ExecutableLinkRequest request{
-      zc::mv(ZC_ASSERT_NONNULL(closure)),   zc::mv(ZC_ASSERT_NONNULL(inspection)),
-      zc::heapArray(entrySymbol.asBytes()), objectRecords.finish(),
-      zc::Array<ir::LinkInputRecord>(),     zc::str(runRoot),
-      zc::str(runRoot, "/program")};
-  auto plan = ir::LinkPlanVerifier::verify(zc::mv(request));
+  artifact::ExecutableLinkRequest request{zc::mv(ZC_ASSERT_NONNULL(closure)),
+                                          zc::mv(ZC_ASSERT_NONNULL(inspection)),
+                                          zc::heapArray(entrySymbol.asBytes()),
+                                          objectRecords.finish(),
+                                          zc::Array<artifact::LinkInputRecord>(),
+                                          zc::str(runRoot),
+                                          zc::str(runRoot, "/program")};
+  auto plan = artifact::LinkPlanVerifier::verify(zc::mv(request));
   if (!plan.isVerified()) {
     materializeIrRejection(plan);
     if (reportSessionIncident()) { return true; }
     return zc::str("Native link plan verification failed.");
   }
 
-  ir::PublicationOutcome publication = ir::linkAndPublish(zc::mv(plan).takeVerified(), filesystem);
+  artifact::PublicationOutcome publication =
+      artifact::linkAndPublish(zc::mv(plan).takeVerified(), filesystem);
   if (publication.isRecoveryRequired()) {
     // A recovery-required outcome still carries the failure algebra that forced
     // recovery: the snapshot arm always carries a primary rejection, and the
     // publication arm carries one when a primary cause was recorded. Route it
     // through the request failure rails before returning the neutral recovery
     // message, so the RFC 0010 facts are not discarded.
-    ir::LinkRecoveryRequired recovery = zc::mv(publication).takeRecoveryRequired();
+    artifact::LinkRecoveryRequired recovery = zc::mv(publication).takeRecoveryRequired();
     if (recovery.isSnapshotRecoveryRequired()) {
-      ir::SnapshotRecoveryRequired snapshot = zc::mv(recovery).takeSnapshot();
+      artifact::SnapshotRecoveryRequired snapshot = zc::mv(recovery).takeSnapshot();
       materializeIrRejection(snapshot.primary);
     } else {
-      ir::PublicationRecoveryRequired pub = zc::mv(recovery).takePublication();
+      artifact::PublicationRecoveryRequired pub = zc::mv(recovery).takePublication();
       ZC_IF_SOME(primary, pub.primary) { materializeIrRejection(primary); }
     }
     if (reportSessionIncident()) { return true; }
     return zc::str("Native run publication could not be committed.");
   }
   if (publication.isRejected()) {
-    ir::PublicationRejection rejection = zc::mv(publication).takeRejected();
+    artifact::PublicationRejection rejection = zc::mv(publication).takeRejected();
     materializeIrRejection(rejection);
     if (reportSessionIncident()) { return true; }
     return zc::str("Native linking or publication failed.");
   }
-  ir::PublishedExecutableArtifact artifact = zc::mv(publication).takePublished();
+  artifact::PublishedExecutableArtifact artifact = zc::mv(publication).takePublished();
 
   // The host side describes the running compiler host. A genuine cross-target
   // artifact (a differing OS, CPU architecture, object format, or pointer
   // width) is rejected before any process spawn.
-  auto hostProfile = ir::currentHostExecutionProfile();
+  auto hostProfile = artifact::currentHostExecutionProfile();
   if (artifactProfile == zc::none || hostProfile == zc::none ||
-      !ir::runCompatibility(ZC_REQUIRE_NONNULL(artifactProfile), ZC_REQUIRE_NONNULL(hostProfile))
+      !artifact::runCompatibility(ZC_REQUIRE_NONNULL(artifactProfile),
+                                  ZC_REQUIRE_NONNULL(hostProfile))
            .isCompatible()) {
     return zc::str("Published executable is not compatible with this host.");
   }

@@ -19,7 +19,7 @@
 #include "compiler/identity/semantic/context-fingerprint.h"
 #include "compiler/identity/source/source-snapshot.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::artifact {
 namespace {
 
 // ---------------------------------------------------------------------------
@@ -117,26 +117,26 @@ identity::ContextFingerprint linkPlanSessionContext() {
 
 // A resolver that expands nothing: a session-owned fact is admitted without any
 // module/definition/instance expansion, so this is never invoked.
-class UnusedIdentityResolver final : public IrFailureIdentityResolver {
+class UnusedIdentityResolver final : public ir::IrFailureIdentityResolver {
 public:
-  ExpandedIrIdentityResult expand(identity::ModuleId) const override {
+  ir::ExpandedIrIdentityResult expand(identity::ModuleId) const override {
     return rejected(identity::IdentityAllocationPhase::Module);
   }
-  ExpandedIrIdentityResult expand(identity::DefId) const override {
+  ir::ExpandedIrIdentityResult expand(identity::DefId) const override {
     return rejected(identity::IdentityAllocationPhase::Definition);
   }
-  ExpandedIrIdentityResult expand(InstanceId) const override {
+  ir::ExpandedIrIdentityResult expand(ir::InstanceId) const override {
     return rejected(identity::IdentityAllocationPhase::Definition);
   }
 
 private:
-  static ExpandedIrIdentityResult rejected(identity::IdentityAllocationPhase phase) {
+  static ir::ExpandedIrIdentityResult rejected(identity::IdentityAllocationPhase phase) {
     zc::Maybe<zc::Array<uint8_t>> noKey;
     zc::Maybe<identity::UnbrandedSourceRange> noRange;
     auto invariant = identity::IdentityInvariant::from(
         identity::IdentityInvariantKind::InvalidHandle, phase, zc::mv(noKey), zc::mv(noRange),
         identity::IdentityApiSite::HandleLookup, 0);
-    ZC_IF_SOME(value, invariant) { return RejectedIrIdentityValue{zc::mv(value)}; }
+    ZC_IF_SOME(value, invariant) { return ir::RejectedIrIdentityValue{zc::mv(value)}; }
     ZC_UNREACHABLE
   }
 };
@@ -144,40 +144,40 @@ private:
 // Builds a single session-owned LinkPlanConstruction rejection with `kind`.
 // `kind` must be legal for the LinkPlanConstruction phase; the shared failure
 // factory validates the shape and admits the fact.
-IrOperationResult<VerifiedLinkPlan> rejectLinkPlan(IrFailureKind kind, uint32_t ordinal) {
+ir::IrOperationResult<VerifiedLinkPlan> rejectLinkPlan(ir::IrFailureKind kind, uint32_t ordinal) {
   UnusedIdentityResolver resolver;
-  auto fallback =
-      IrFailureFallbackContext::from(IrFailurePhase::LinkPlanConstruction,
-                                     IrFailureOwner::session(linkPlanSessionContext().clone()));
+  auto fallback = ir::IrFailureFallbackContext::from(
+      ir::IrFailurePhase::LinkPlanConstruction,
+      ir::IrFailureOwner::session(linkPlanSessionContext().clone()));
   ZC_IREQUIRE(fallback != zc::none, "Link plan construction failure fallback must be legal");
-  const bool capability = kind == IrFailureKind::OutputCreationFailed;
-  const auto branch =
-      capability ? IrRejectedBranch::CapabilityRejected : IrRejectedBranch::IrInvariantRejected;
-  zc::Maybe<IrFailureSite> noSite;
+  const bool capability = kind == ir::IrFailureKind::OutputCreationFailed;
+  const auto branch = capability ? ir::IrRejectedBranch::CapabilityRejected
+                                 : ir::IrRejectedBranch::IrInvariantRejected;
+  zc::Maybe<ir::IrFailureSite> noSite;
   zc::Maybe<identity::SourceSpan> noSpan;
   zc::Vector<uint32_t> noPath;
-  auto descriptor = IrFailureDescriptor::decoded(
-      branch, IrFailurePhase::LinkPlanConstruction, kind,
-      IrFailureOwner::session(linkPlanSessionContext().clone()), zc::mv(noSite),
-      IrFailureDetail::none(), zc::mv(noSpan), zc::mv(noPath), ordinal);
+  auto descriptor = ir::IrFailureDescriptor::decoded(
+      branch, ir::IrFailurePhase::LinkPlanConstruction, kind,
+      ir::IrFailureOwner::session(linkPlanSessionContext().clone()), zc::mv(noSite),
+      ir::IrFailureDetail::none(), zc::mv(noSpan), zc::mv(noPath), ordinal);
   ZC_IF_SOME(context, fallback) {
-    auto admitted = IrFailureFactory::admit(zc::mv(descriptor), context, resolver);
-    ZC_IREQUIRE(admitted.is<AcceptedIrFailureDescriptor>(),
+    auto admitted = ir::IrFailureFactory::admit(zc::mv(descriptor), context, resolver);
+    ZC_IREQUIRE(admitted.is<ir::AcceptedIrFailureDescriptor>(),
                 "Session-owned link plan rejection must admit without identity expansion");
     if (capability) {
-      zc::Vector<IrFailureFact> facts;
-      facts.add(zc::mv(admitted).get<AcceptedIrFailureDescriptor>().fact);
-      auto sorted = SortedCapabilityFailureFacts::from(zc::mv(facts));
+      zc::Vector<ir::IrFailureFact> facts;
+      facts.add(zc::mv(admitted).get<ir::AcceptedIrFailureDescriptor>().fact);
+      auto sorted = ir::SortedCapabilityFailureFacts::from(zc::mv(facts));
       ZC_IF_SOME(values, sorted) {
-        return IrOperationResult<VerifiedLinkPlan>::capabilityRejected(zc::mv(values));
+        return ir::IrOperationResult<VerifiedLinkPlan>::capabilityRejected(zc::mv(values));
       }
       ZC_UNREACHABLE
     }
-    zc::Vector<IrFailureFact> facts;
-    facts.add(zc::mv(admitted).get<AcceptedIrFailureDescriptor>().fact);
-    auto sorted = SortedIrInvariantFailureFacts::from(zc::mv(facts));
+    zc::Vector<ir::IrFailureFact> facts;
+    facts.add(zc::mv(admitted).get<ir::AcceptedIrFailureDescriptor>().fact);
+    auto sorted = ir::SortedIrInvariantFailureFacts::from(zc::mv(facts));
     ZC_IF_SOME(values, sorted) {
-      return IrOperationResult<VerifiedLinkPlan>::irInvariantRejected(zc::mv(values));
+      return ir::IrOperationResult<VerifiedLinkPlan>::irInvariantRejected(zc::mv(values));
     }
   }
   ZC_UNREACHABLE
@@ -186,17 +186,19 @@ IrOperationResult<VerifiedLinkPlan> rejectLinkPlan(IrFailureKind kind, uint32_t 
 // Orders and checks a record sequence: every record's path must be normalized
 // and inside `root`, and the sorted sequence must contain no duplicate canonical
 // key. On success `records` is left sorted. Returns the failure kind, or none.
-zc::Maybe<IrFailureKind> normalizeInputSequence(zc::Array<LinkInputRecord>& records,
-                                                zc::StringPtr root) {
+zc::Maybe<ir::IrFailureKind> normalizeInputSequence(zc::Array<LinkInputRecord>& records,
+                                                    zc::StringPtr root) {
   for (const auto& record : records) {
-    if (!isNormalizedAbsolutePath(record.path())) { return IrFailureKind::InvalidFact; }
-    if (!isInsideRoot(root, record.path())) { return IrFailureKind::InvalidFact; }
+    if (!isNormalizedAbsolutePath(record.path())) { return ir::IrFailureKind::InvalidFact; }
+    if (!isInsideRoot(root, record.path())) { return ir::IrFailureKind::InvalidFact; }
   }
   basic::stableSort(records.asPtr(), [](const auto& left, const auto& right) {
     return left.compareCanonical(right) < 0;
   });
   for (size_t i = 1; i < records.size(); ++i) {
-    if (records[i].compareCanonical(records[i - 1]) == 0) { return IrFailureKind::AdditionalFact; }
+    if (records[i].compareCanonical(records[i - 1]) == 0) {
+      return ir::IrFailureKind::AdditionalFact;
+    }
   }
   return zc::none;
 }
@@ -236,9 +238,9 @@ int compareSymbols(zc::StringPtr left, zc::StringPtr right) {
 // ---------------------------------------------------------------------------
 
 zc::Maybe<ExecutableInspectionProfile> ExecutableInspectionProfile::make(
-    ObjectFormat objectFormat, ExecutableMachine machine, uint32_t pointerWidthBits,
+    target::ObjectFormat objectFormat, ExecutableMachine machine, uint32_t pointerWidthBits,
     zc::Array<zc::String>&& requiredRuntimeSymbols, zc::String&& runtimeReferenceDomain) {
-  if ((objectFormat != ObjectFormat::Elf && objectFormat != ObjectFormat::MachO) ||
+  if ((objectFormat != target::ObjectFormat::Elf && objectFormat != target::ObjectFormat::MachO) ||
       pointerWidthBits != 64) {
     return zc::none;
   }
@@ -263,7 +265,7 @@ zc::Maybe<ExecutableInspectionProfile> ExecutableInspectionProfile::make(
   // folding, but it may not choose an arbitrary one - an off-canonical value
   // would silently disable or misdirect the unresolved-runtime-symbol check.
   const zc::StringPtr canonicalDomain =
-      objectFormat == ObjectFormat::Elf ? "__zom_"_zc : "___zom_"_zc;
+      objectFormat == target::ObjectFormat::Elf ? "__zom_"_zc : "___zom_"_zc;
   if (runtimeReferenceDomain != canonicalDomain) { return zc::none; }
   return ExecutableInspectionProfile(objectFormat, machine, pointerWidthBits,
                                      zc::mv(requiredRuntimeSymbols),
@@ -367,40 +369,40 @@ LinkPlanId LinkPlanCodec::computeId(const VerifiedLinkPlan& plan) {
 // LinkPlanVerifier
 // ---------------------------------------------------------------------------
 
-IrOperationResult<VerifiedLinkPlan> LinkPlanVerifier::verify(ExecutableLinkRequest&& request) {
+ir::IrOperationResult<VerifiedLinkPlan> LinkPlanVerifier::verify(ExecutableLinkRequest&& request) {
   // Invariant (6): the output path must be normalized and inside the output root.
   if (!isNormalizedAbsolutePath(request.outputRoot) ||
       !isNormalizedAbsolutePath(request.outputPath)) {
-    return rejectLinkPlan(IrFailureKind::OutputCreationFailed, 0);
+    return rejectLinkPlan(ir::IrFailureKind::OutputCreationFailed, 0);
   }
   if (!isInsideRoot(request.outputRoot, request.outputPath)) {
-    return rejectLinkPlan(IrFailureKind::OutputCreationFailed, 1);
+    return rejectLinkPlan(ir::IrFailureKind::OutputCreationFailed, 1);
   }
 
   // Invariant (3): the plan must name exactly one non-empty entry symbol.
   if (!validSymbolBytes(request.entrySymbol.asPtr())) {
-    return rejectLinkPlan(IrFailureKind::MissingRequiredFact, 2);
+    return rejectLinkPlan(ir::IrFailureKind::MissingRequiredFact, 2);
   }
 
   const auto profileFormat = request.inspectionProfile.objectFormat();
-  const bool matchingDriver = (profileFormat == ObjectFormat::Elf &&
+  const bool matchingDriver = (profileFormat == target::ObjectFormat::Elf &&
                                request.closure.linkerKind() == LinkerDriverKind::ElfDriver) ||
-                              (profileFormat == ObjectFormat::MachO &&
+                              (profileFormat == target::ObjectFormat::MachO &&
                                request.closure.linkerKind() == LinkerDriverKind::MachODriver);
-  if (!matchingDriver) { return rejectLinkPlan(IrFailureKind::InvalidAbi, 8); }
+  if (!matchingDriver) { return rejectLinkPlan(ir::IrFailureKind::InvalidAbi, 8); }
 
   // Invariant (1): at least one object artifact must be linked.
   if (request.objectRecords.size() == 0) {
-    return rejectLinkPlan(IrFailureKind::MissingRequiredFact, 3);
+    return rejectLinkPlan(ir::IrFailureKind::MissingRequiredFact, 3);
   }
   for (const auto& record : request.objectRecords) {
     if (record.role() != LinkInputRole::ObjectArtifact) {
-      return rejectLinkPlan(IrFailureKind::InvalidFact, 4);
+      return rejectLinkPlan(ir::IrFailureKind::InvalidFact, 4);
     }
   }
   for (const auto& record : request.runtimeRecords) {
     if (record.role() != LinkInputRole::RuntimeObject) {
-      return rejectLinkPlan(IrFailureKind::InvalidFact, 5);
+      return rejectLinkPlan(ir::IrFailureKind::InvalidFact, 5);
     }
   }
 
@@ -419,7 +421,7 @@ IrOperationResult<VerifiedLinkPlan> LinkPlanVerifier::verify(ExecutableLinkReque
                        zc::mv(request.entrySymbol), zc::mv(request.objectRecords),
                        zc::mv(request.runtimeRecords), zc::mv(request.outputPath), LinkPlanId());
   plan.idValue = LinkPlanCodec::computeId(plan);
-  return IrOperationResult<VerifiedLinkPlan>::verified(zc::mv(plan));
+  return ir::IrOperationResult<VerifiedLinkPlan>::verified(zc::mv(plan));
 }
 
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::artifact

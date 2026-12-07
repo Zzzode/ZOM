@@ -22,7 +22,7 @@
 #include "zc/core/time.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 void putElf16(zc::ArrayPtr<uint8_t> bytes, size_t offset, uint16_t value) {
@@ -81,47 +81,48 @@ identity::CanonicalTargetSpecificationKey projection() {
   ZC_FAIL_REQUIRE("target projection fixture was rejected");
 }
 
-RegisteredTargetProfileName profileName() {
-  auto result = RegisteredTargetProfileName::from("host"_zc);
+target::RegisteredTargetProfileName profileName() {
+  auto result = target::RegisteredTargetProfileName::from("host"_zc);
   ZC_IF_SOME(value, result) { return zc::mv(value); }
   ZC_FAIL_REQUIRE("profile name fixture was rejected");
 }
 
-ir::CanonicalTargetSpec targetSpec() {
-  zc::Vector<ir::CanonicalTargetFeature> features;
-  auto feature = ir::CanonicalTargetFeature::from("sse2"_zc, ir::TargetFeatureState::Enabled);
+target::CanonicalTargetSpec targetSpec() {
+  zc::Vector<target::CanonicalTargetFeature> features;
+  auto feature =
+      target::CanonicalTargetFeature::from("sse2"_zc, target::TargetFeatureState::Enabled);
   ZC_IF_SOME(value, feature) { features.add(zc::mv(value)); }
-  auto result = ir::CanonicalTargetSpec::from(
+  auto result = target::CanonicalTargetSpec::from(
       "x86_64-zom-none"_zc, "e-p:64:64"_zc, "generic"_zc, zc::mv(features), "zom"_zc,
-      ir::BackendPanicStrategy::Unwind, ir::ObjectFormat::Elf);
+      target::BackendPanicStrategy::Unwind, target::ObjectFormat::Elf);
   ZC_IF_SOME(value, result) { return zc::mv(value); }
   ZC_FAIL_REQUIRE("target specification fixture was rejected");
 }
 
-RegisteredTargetSelection targetSelection() {
+target::RegisteredTargetSelection targetSelection() {
   zc::Vector<identity::TargetFeatureName> semanticFeatures;
   semanticFeatures.add(scalar<identity::TargetFeatureName>("sse2"_zc));
-  zc::Vector<ir::CanonicalTargetSpec> specifications;
+  zc::Vector<target::CanonicalTargetSpec> specifications;
   specifications.add(targetSpec());
-  auto profile = ir::RegisteredTargetProfileRecord::from(
+  auto profile = target::RegisteredTargetProfileRecord::from(
       profileName(), projection(), zc::mv(semanticFeatures), zc::mv(specifications));
   ZC_REQUIRE(profile != zc::none);
-  zc::Vector<ir::RegisteredTargetProfileRecord> profiles;
+  zc::Vector<target::RegisteredTargetProfileRecord> profiles;
   ZC_IF_SOME(value, profile) { profiles.add(zc::mv(value)); }
-  auto registry = ir::TargetRegistrySnapshot::from(profileName(), zc::mv(profiles));
+  auto registry = target::TargetRegistrySnapshot::from(profileName(), zc::mv(profiles));
   ZC_REQUIRE(registry != zc::none);
   ZC_IF_SOME(snapshot, registry) {
     auto service = snapshot.packageTargetService();
     ZC_REQUIRE(service != zc::none);
     ZC_IF_SOME(targets, service) {
-      auto selection = targets.select(zc::none, PackagePanicStrategy::Unwind);
+      auto selection = targets.select(zc::none, target::PackagePanicStrategy::Unwind);
       ZC_IF_SOME(value, selection) { return zc::mv(value); }
     }
   }
   ZC_FAIL_REQUIRE("target selection fixture was rejected");
 }
 
-zc::Array<uint8_t> staticPie(const RegisteredTargetSelection& target) {
+zc::Array<uint8_t> staticPie(const target::RegisteredTargetSelection& target) {
   identity::CanonicalEncoder targetEncoder;
   target.encode(targetEncoder);
   auto descriptor = targetEncoder.finish();
@@ -925,4 +926,4 @@ ZC_TEST("Build-script final result set rejects missing duplicate and changed gen
   }
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

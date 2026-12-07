@@ -18,7 +18,7 @@
 #include "compiler/identity/key/package-key.h"
 #include "compiler/package/source-record.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 // Renders a canonical workspace-relative path back to a filesystem path.
@@ -85,8 +85,8 @@ zc::Vector<identity::RegistryIdentity> collectTrustedRegistries(
 WorkspacePackageResolveResult resolveWorkspacePackageInput(
     const zc::Filesystem& filesystem, zc::PathPtr workspaceRoot, zc::MemoryResource& resolverMemory,
     const NormalizedPackageCompilationRequest& normalizedRequest,
-    VerifiedPackageCompilationRequest&& request, ir::VerifiedTargetSelection&& hostTarget,
-    ir::VerifiedTargetSelection&& target, const NormalizedWorkspace& workspace,
+    VerifiedPackageCompilationRequest&& request, target::VerifiedTargetSelection&& hostTarget,
+    target::VerifiedTargetSelection&& target, const NormalizedWorkspace& workspace,
     FreshSourceDirectoryFactory& snapshotFactory) {
   zc::Vector<ResolverRelease> releases(resolverMemory);
   zc::Vector<ResolvedPackageSourceSnapshot> snapshots;
@@ -232,4 +232,4 @@ WorkspacePackageResolveResult resolveWorkspacePackageInput(
                                      zc::mv(graph), zc::mv(selectedSnapshots));
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

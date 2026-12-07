@@ -17,7 +17,7 @@
 #include "compiler/identity/diagnostics/identity-invariant.h"
 #include "compiler/identity/semantic/context-fingerprint.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::artifact {
 namespace {
 
 void appendUint64(zc::Vector<uint8_t>& output, uint64_t value) {
@@ -134,53 +134,54 @@ identity::ContextFingerprint manifestSessionContext() {
 
 // A resolver that expands nothing: a session-owned fact is admitted without any
 // module/definition/instance expansion, so this is never invoked.
-class UnusedIdentityResolver final : public IrFailureIdentityResolver {
+class UnusedIdentityResolver final : public ir::IrFailureIdentityResolver {
 public:
-  ExpandedIrIdentityResult expand(identity::ModuleId) const override {
+  ir::ExpandedIrIdentityResult expand(identity::ModuleId) const override {
     return rejected(identity::IdentityAllocationPhase::Module);
   }
-  ExpandedIrIdentityResult expand(identity::DefId) const override {
+  ir::ExpandedIrIdentityResult expand(identity::DefId) const override {
     return rejected(identity::IdentityAllocationPhase::Definition);
   }
-  ExpandedIrIdentityResult expand(InstanceId) const override {
+  ir::ExpandedIrIdentityResult expand(ir::InstanceId) const override {
     return rejected(identity::IdentityAllocationPhase::Definition);
   }
 
 private:
-  static ExpandedIrIdentityResult rejected(identity::IdentityAllocationPhase phase) {
+  static ir::ExpandedIrIdentityResult rejected(identity::IdentityAllocationPhase phase) {
     zc::Maybe<zc::Array<uint8_t>> noKey;
     zc::Maybe<identity::UnbrandedSourceRange> noRange;
     auto invariant = identity::IdentityInvariant::from(
         identity::IdentityInvariantKind::InvalidHandle, phase, zc::mv(noKey), zc::mv(noRange),
         identity::IdentityApiSite::HandleLookup, 0);
-    ZC_IF_SOME(value, invariant) { return RejectedIrIdentityValue{zc::mv(value)}; }
+    ZC_IF_SOME(value, invariant) { return ir::RejectedIrIdentityValue{zc::mv(value)}; }
     ZC_UNREACHABLE
   }
 };
 
 // Builds a single session-owned ExecutablePublication rejection with `kind`.
-IrOperationResult<VerifiedExecutableManifest> rejectManifest(IrFailureKind kind, uint32_t ordinal) {
+ir::IrOperationResult<VerifiedExecutableManifest> rejectManifest(ir::IrFailureKind kind,
+                                                                 uint32_t ordinal) {
   UnusedIdentityResolver resolver;
-  auto fallback =
-      IrFailureFallbackContext::from(IrFailurePhase::ExecutablePublication,
-                                     IrFailureOwner::session(manifestSessionContext().clone()));
+  auto fallback = ir::IrFailureFallbackContext::from(
+      ir::IrFailurePhase::ExecutablePublication,
+      ir::IrFailureOwner::session(manifestSessionContext().clone()));
   ZC_IREQUIRE(fallback != zc::none, "Executable publication failure fallback must be legal");
-  zc::Maybe<IrFailureSite> noSite;
+  zc::Maybe<ir::IrFailureSite> noSite;
   zc::Maybe<identity::SourceSpan> noSpan;
   zc::Vector<uint32_t> noPath;
-  auto descriptor = IrFailureDescriptor::decoded(
-      IrRejectedBranch::IrInvariantRejected, IrFailurePhase::ExecutablePublication, kind,
-      IrFailureOwner::session(manifestSessionContext().clone()), zc::mv(noSite),
-      IrFailureDetail::none(), zc::mv(noSpan), zc::mv(noPath), ordinal);
+  auto descriptor = ir::IrFailureDescriptor::decoded(
+      ir::IrRejectedBranch::IrInvariantRejected, ir::IrFailurePhase::ExecutablePublication, kind,
+      ir::IrFailureOwner::session(manifestSessionContext().clone()), zc::mv(noSite),
+      ir::IrFailureDetail::none(), zc::mv(noSpan), zc::mv(noPath), ordinal);
   ZC_IF_SOME(context, fallback) {
-    auto admitted = IrFailureFactory::admit(zc::mv(descriptor), context, resolver);
-    ZC_IREQUIRE(admitted.is<AcceptedIrFailureDescriptor>(),
+    auto admitted = ir::IrFailureFactory::admit(zc::mv(descriptor), context, resolver);
+    ZC_IREQUIRE(admitted.is<ir::AcceptedIrFailureDescriptor>(),
                 "Session-owned manifest rejection must admit without identity expansion");
-    zc::Vector<IrFailureFact> facts;
-    facts.add(zc::mv(admitted).get<AcceptedIrFailureDescriptor>().fact);
-    auto sorted = SortedIrInvariantFailureFacts::from(zc::mv(facts));
+    zc::Vector<ir::IrFailureFact> facts;
+    facts.add(zc::mv(admitted).get<ir::AcceptedIrFailureDescriptor>().fact);
+    auto sorted = ir::SortedIrInvariantFailureFacts::from(zc::mv(facts));
     ZC_IF_SOME(values, sorted) {
-      return IrOperationResult<VerifiedExecutableManifest>::irInvariantRejected(zc::mv(values));
+      return ir::IrOperationResult<VerifiedExecutableManifest>::irInvariantRejected(zc::mv(values));
     }
   }
   ZC_UNREACHABLE
@@ -208,11 +209,11 @@ zc::Array<uint8_t> ExecutableManifestCodec::encode(const VerifiedExecutableManif
   return preimage.releaseAsArray();
 }
 
-IrOperationResult<VerifiedExecutableManifest> ExecutableManifestCodec::decode(
+ir::IrOperationResult<VerifiedExecutableManifest> ExecutableManifestCodec::decode(
     zc::ArrayPtr<const uint8_t> bytes, zc::StringPtr outputRoot) {
   DecodeCursor cursor(bytes);
   if (!cursor.consume("zom.executable-manifest"_zc)) {
-    return rejectManifest(IrFailureKind::CanonicalCodecMismatch, 6);
+    return rejectManifest(ir::IrFailureKind::CanonicalCodecMismatch, 6);
   }
   zc::Maybe<uint8_t> separator = cursor.byte();
   zc::Maybe<zc::String> finalDestination = cursor.stringFrame();
@@ -225,29 +226,29 @@ IrOperationResult<VerifiedExecutableManifest> ExecutableManifestCodec::decode(
       targetIdentity == zc::none || executableDigestBytes == zc::none || byteCount == zc::none ||
       linkPlanDigestBytes == zc::none || inputCount == zc::none ||
       ZC_REQUIRE_NONNULL(inputCount) > bytes.size() / 40) {
-    return rejectManifest(IrFailureKind::CanonicalCodecMismatch, 6);
+    return rejectManifest(ir::IrFailureKind::CanonicalCodecMismatch, 6);
   }
   zc::Maybe<identity::Sha256Digest> executableDigest =
       identity::Sha256Digest::fromBytes(ZC_REQUIRE_NONNULL(executableDigestBytes));
   zc::Maybe<identity::Sha256Digest> linkPlanDigest =
       identity::Sha256Digest::fromBytes(ZC_REQUIRE_NONNULL(linkPlanDigestBytes));
   if (executableDigest == zc::none || linkPlanDigest == zc::none) {
-    return rejectManifest(IrFailureKind::CanonicalCodecMismatch, 6);
+    return rejectManifest(ir::IrFailureKind::CanonicalCodecMismatch, 6);
   }
   zc::Vector<identity::Sha256Digest> inputDigests;
   for (uint64_t index = 0; index < ZC_REQUIRE_NONNULL(inputCount); ++index) {
     zc::Maybe<zc::ArrayPtr<const uint8_t>> digestBytes = cursor.frame();
     if (digestBytes == zc::none) {
-      return rejectManifest(IrFailureKind::CanonicalCodecMismatch, 6);
+      return rejectManifest(ir::IrFailureKind::CanonicalCodecMismatch, 6);
     }
     zc::Maybe<identity::Sha256Digest> digest =
         identity::Sha256Digest::fromBytes(ZC_REQUIRE_NONNULL(digestBytes));
-    if (digest == zc::none) { return rejectManifest(IrFailureKind::CanonicalCodecMismatch, 6); }
+    if (digest == zc::none) { return rejectManifest(ir::IrFailureKind::CanonicalCodecMismatch, 6); }
     inputDigests.add(ZC_REQUIRE_NONNULL(digest));
   }
   zc::Maybe<zc::ArrayPtr<const uint8_t>> toolchainIdentity = cursor.frame();
   if (toolchainIdentity == zc::none || !cursor.atEnd()) {
-    return rejectManifest(IrFailureKind::CanonicalCodecMismatch, 6);
+    return rejectManifest(ir::IrFailureKind::CanonicalCodecMismatch, 6);
   }
   auto targetCopy = zc::heapArray<uint8_t>(ZC_REQUIRE_NONNULL(targetIdentity).size());
   for (size_t index = 0; index < targetCopy.size(); ++index) {
@@ -265,14 +266,14 @@ IrOperationResult<VerifiedExecutableManifest> ExecutableManifestCodec::decode(
                                     LinkPlanId::fromDigest(ZC_REQUIRE_NONNULL(linkPlanDigest)),
                                     inputDigests.releaseAsArray(),
                                     zc::mv(toolchainCopy)};
-  IrOperationResult<VerifiedExecutableManifest> result =
+  ir::IrOperationResult<VerifiedExecutableManifest> result =
       ExecutableManifestVerifier::verify(zc::mv(request));
   if (!result.isVerified()) { return result; }
   VerifiedExecutableManifest manifest = zc::mv(result).takeVerified();
   if (encode(manifest).asPtr() != bytes) {
-    return rejectManifest(IrFailureKind::CanonicalCodecMismatch, 6);
+    return rejectManifest(ir::IrFailureKind::CanonicalCodecMismatch, 6);
   }
-  return IrOperationResult<VerifiedExecutableManifest>::verified(zc::mv(manifest));
+  return ir::IrOperationResult<VerifiedExecutableManifest>::verified(zc::mv(manifest));
 }
 
 ExecutableManifestId ExecutableManifestCodec::computeId(
@@ -285,26 +286,28 @@ ExecutableManifestId ExecutableManifestCodec::computeId(
 // ExecutableManifestVerifier
 // ---------------------------------------------------------------------------
 
-IrOperationResult<VerifiedExecutableManifest> ExecutableManifestVerifier::verify(
+ir::IrOperationResult<VerifiedExecutableManifest> ExecutableManifestVerifier::verify(
     ExecutableManifestRequest&& request) {
   // The final destination must be a normalized absolute path inside the output root.
   if (!isNormalizedAbsolutePath(request.outputRoot) ||
       !isNormalizedAbsolutePath(request.finalDestination)) {
-    return rejectManifest(IrFailureKind::InvalidFact, 0);
+    return rejectManifest(ir::IrFailureKind::InvalidFact, 0);
   }
   if (!isInsideRoot(request.outputRoot, request.finalDestination)) {
-    return rejectManifest(IrFailureKind::InvalidFact, 1);
+    return rejectManifest(ir::IrFailureKind::InvalidFact, 1);
   }
 
   // The executable must have a non-zero byte count.
-  if (request.executableByteCount == 0) { return rejectManifest(IrFailureKind::InvalidFact, 2); }
+  if (request.executableByteCount == 0) {
+    return rejectManifest(ir::IrFailureKind::InvalidFact, 2);
+  }
 
   // Target and toolchain identities must be present.
   if (request.targetSpecificationIdentity.size() == 0) {
-    return rejectManifest(IrFailureKind::MissingRequiredFact, 3);
+    return rejectManifest(ir::IrFailureKind::MissingRequiredFact, 3);
   }
   if (request.toolchainIdentity.size() == 0) {
-    return rejectManifest(IrFailureKind::MissingRequiredFact, 4);
+    return rejectManifest(ir::IrFailureKind::MissingRequiredFact, 4);
   }
 
   // The sequence order is semantically meaningful: D1 live-binds it to the
@@ -318,7 +321,7 @@ IrOperationResult<VerifiedExecutableManifest> ExecutableManifestVerifier::verify
       zc::mv(request.inputArtifactDigests), zc::mv(request.toolchainIdentity),
       ExecutableManifestId());
   manifest.idValue = ExecutableManifestCodec::computeId(manifest);
-  return IrOperationResult<VerifiedExecutableManifest>::verified(zc::mv(manifest));
+  return ir::IrOperationResult<VerifiedExecutableManifest>::verified(zc::mv(manifest));
 }
 
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::artifact

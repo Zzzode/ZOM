@@ -177,7 +177,7 @@ bool hasEntryRoot(const VerifiedOwnershipEventOverlay& overlay, identity::DefId 
   return false;
 }
 
-bool hasDirectRootParameter(const driver::borrow_evidence::VerifiedBorrowEvidence& evidence,
+bool hasDirectRootParameter(const interface::borrow_evidence::VerifiedBorrowEvidence& evidence,
                             identity::DefId owner, uint32_t parameter) {
   size_t matches = 0;
   for (const auto& summary : evidence.localSummaries()) {
@@ -334,7 +334,7 @@ zc::Maybe<MirEventKey> localOrigin(const mir::MirFunction& function, const mir::
 zc::Maybe<zc::Vector<ReferenceDefinition>> derive(
     const VerifiedMovePaths& movePaths, const VerifiedLoanFacts& loans,
     const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
-    const driver::borrow_evidence::VerifiedBorrowEvidence& evidence) {
+    const interface::borrow_evidence::VerifiedBorrowEvidence& evidence) {
   zc::Vector<ReferenceDefinition> definitions;
   for (const auto& loan : loans.loans()) {
     zc::Maybe<const mir::MirFunction&> sourceFunction;
@@ -401,7 +401,7 @@ struct VerifiedReferenceDefinitions::Impl final {
   identity::ModuleId module;
   mir::MirRevisionId builtRevision;
   EventOverlayRevision overlayRevision;
-  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
+  interface::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
   zc::Vector<ReferenceDefinition> definitions;
 };
 
@@ -426,7 +426,7 @@ const mir::MirRevisionId& VerifiedReferenceDefinitions::builtRevision() const no
 const EventOverlayRevision& VerifiedReferenceDefinitions::overlayRevision() const noexcept {
   return impl->overlayRevision;
 }
-const driver::borrow_evidence::BorrowEvidenceRevision&
+const interface::borrow_evidence::BorrowEvidenceRevision&
 VerifiedReferenceDefinitions::borrowEvidenceRevision() const noexcept {
   return impl->borrowEvidenceRevision;
 }

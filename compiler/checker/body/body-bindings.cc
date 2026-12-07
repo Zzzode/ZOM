@@ -24,9 +24,9 @@ namespace zomlang::compiler::checker::body::detail {
 // Shape probes use the type when it is available. Local annotations are
 // checked with their diagnostics before any body facts are produced.
 zc::Maybe<identity::SemanticTypeId> probeSourceType(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
-    ast::NodeId syntax, const cross_module::ImportedSignatureView* importedSignatures) {
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    type::SemanticTypeStore& semanticTypes, ast::NodeId syntax,
+    const cross_module::ImportedSignatureView* importedSignatures) {
   return signature::resolveSourceType(boundModule, identities, semanticTypes, syntax,
                                       importedSignatures)
       .type;
@@ -77,9 +77,8 @@ zc::Maybe<const binder::PatternBindingSite&> patternBindingSite(
   return result;
 }
 
-zc::Maybe<identity::DefId> initializerOwner(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    ast::NodeId initializer) {
+zc::Maybe<identity::DefId> initializerOwner(const CheckerBoundModuleView& boundModule,
+                                            ast::NodeId initializer) {
   const auto& tree = boundModule.tree();
   const auto inventory = binder::DefinitionInventory::collect(tree);
   for (const auto& definition : boundModule.definitions().definitions()) {
@@ -148,8 +147,7 @@ bool isCallFormSpawnInnerCall(const ast::Tree& tree, ast::NodeId callNode) {
   return callFormSpawnInnerCall(tree, spawn) == callNode;
 }
 
-bool isOwnerLocalPattern(const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-                         ast::NodeId node) {
+bool isOwnerLocalPattern(const CheckerBoundModuleView& boundModule, ast::NodeId node) {
   const auto& tree = boundModule.tree();
   for (const auto& local : boundModule.definitions().ownerLocalBindings()) {
     const auto& site = local.site.value();
@@ -246,8 +244,8 @@ bool ownsExecutableBody(identity::DefinitionKind kind) noexcept {
 /// `Function` silently disabled every owner-scoped diagnostic inside a method,
 /// constructor, or destructor -- the refusal fell through to the invariant rail
 /// with a fully diagnosed user error already in hand.
-zc::Maybe<identity::DefId> enclosingBodyOwner(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule, ast::NodeId node) {
+zc::Maybe<identity::DefId> enclosingBodyOwner(const CheckerBoundModuleView& boundModule,
+                                              ast::NodeId node) {
   const auto& tree = boundModule.tree();
   zc::Maybe<identity::DefId> result;
   size_t bestDepth = 0;
@@ -272,7 +270,7 @@ zc::Maybe<identity::DefId> enclosingBodyOwner(
 ///
 /// Mirrors hir::detail::hasExecutableBody; the checker cannot depend on the HIR
 /// internal header, so the owner-body walk is duplicated here.
-bool hasExecutableOwnerBody(const driver::module_graph_query::CheckerBoundModuleView& boundModule,
+bool hasExecutableOwnerBody(const CheckerBoundModuleView& boundModule,
                             const binder::MaterializedDefinitionInventoryEntry& definition) {
   for (const auto& body : boundModule.definitions().ownerBodies()) {
     const auto& owner = body.owner().owner();
@@ -291,7 +289,7 @@ bool hasExecutableOwnerBody(const driver::module_graph_query::CheckerBoundModule
 /// supplied by a standalone `impl Interface for Type` block (an Implementation
 /// stable owner). Interface requirement declarations are not impl-owned;
 /// inherent struct/class methods are owned by their nominal, not by an impl.
-bool providedByImplWithBody(const driver::module_graph_query::CheckerBoundModuleView& boundModule,
+bool providedByImplWithBody(const CheckerBoundModuleView& boundModule,
                             const binder::MaterializedDefinitionInventoryEntry& definition) {
   if (definition.record.kind() != identity::DefinitionKind::Method ||
       !hasExecutableOwnerBody(boundModule, definition)) {
@@ -320,8 +318,8 @@ bool implMethodReceiverIsBorrowed(const BodyCheckingInput& input, identity::DefI
   return false;
 }
 
-zc::Maybe<identity::DefId> returnValueOwner(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule, ast::NodeId value) {
+zc::Maybe<identity::DefId> returnValueOwner(const CheckerBoundModuleView& boundModule,
+                                            ast::NodeId value) {
   const auto& tree = boundModule.tree();
   const auto parent = tree.parentOf(value);
   if (!tree.contains(parent)) { return zc::none; }
@@ -520,9 +518,8 @@ zc::Maybe<identity::CallableParameterId> resolvedCallableParameter(
   return result;
 }
 
-zc::Maybe<ast::NodeId> ownerLocalInitializer(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    binder::OwnerLocalBindingId binding) {
+zc::Maybe<ast::NodeId> ownerLocalInitializer(const CheckerBoundModuleView& boundModule,
+                                             binder::OwnerLocalBindingId binding) {
   const auto& tree = boundModule.tree();
   for (const auto& local : boundModule.definitions().ownerLocalBindings()) {
     if (local.binding != binding) continue;
@@ -739,9 +736,9 @@ zc::Maybe<identity::SemanticTypeId> scopeValueType(
 }
 
 zc::Maybe<identity::SemanticTypeId> ownerLocalInitializerDeclaredType(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
-    ast::NodeId initializer, const cross_module::ImportedSignatureView* importedSignatures) {
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    type::SemanticTypeStore& semanticTypes, ast::NodeId initializer,
+    const cross_module::ImportedSignatureView* importedSignatures) {
   const auto& tree = boundModule.tree();
   for (const auto& local : boundModule.definitions().ownerLocalBindings()) {
     if (!local.site.value().is<binder::PatternBindingSite>()) continue;
@@ -790,9 +787,9 @@ zc::Maybe<const type::semantic::ExistentialTypeData&> erasableExistentialType(
 // Resolves the return type annotation of a function definition, or none when
 // the definition is not a function declaration with a return annotation.
 zc::Maybe<identity::SemanticTypeId> functionReturnType(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
-    identity::DefId function, const cross_module::ImportedSignatureView* importedSignatures) {
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    type::SemanticTypeStore& semanticTypes, identity::DefId function,
+    const cross_module::ImportedSignatureView* importedSignatures) {
   const auto& tree = boundModule.tree();
   zc::Maybe<ast::NodeId> functionNode;
   for (const auto& definition : boundModule.definitions().definitions()) {
@@ -815,9 +812,9 @@ zc::Maybe<identity::SemanticTypeId> functionReturnType(
 // Resolves the return type of a direct call's callee, or none when the callee
 // is not a resolvable function declaration.
 zc::Maybe<identity::SemanticTypeId> directCallReturnType(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
-    ast::NodeId callNode, const cross_module::ImportedSignatureView* importedSignatures) {
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    type::SemanticTypeStore& semanticTypes, ast::NodeId callNode,
+    const cross_module::ImportedSignatureView* importedSignatures) {
   const auto& tree = boundModule.tree();
   if (!tree.contains(callNode) || tree.node(callNode).kind != ast::SyntaxKind::CallExpression) {
     return zc::none;
@@ -846,10 +843,9 @@ zc::Maybe<identity::SemanticTypeId> directCallReturnType(
 // shape is treated as a potential erasure so the requirement never under-counts
 // a coercion the producer actually records.
 bool isIdentityExistentialInitializer(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
-    ast::NodeId node, identity::SemanticTypeId declared, unsigned depth,
-    const cross_module::ImportedSignatureView* importedSignatures) {
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    type::SemanticTypeStore& semanticTypes, ast::NodeId node, identity::SemanticTypeId declared,
+    unsigned depth, const cross_module::ImportedSignatureView* importedSignatures) {
   constexpr unsigned kMaxChainDepth = 64;
   if (depth > kMaxChainDepth) { return false; }
   const auto& tree = boundModule.tree();
@@ -908,11 +904,11 @@ bool isIdentityExistentialInitializer(
 // function's erasable existential return type, making the return an identity
 // copy that needs no DynErase. Reuses the identifier-chain identity test for
 // identifier returns and extends it to direct call results.
-bool isIdentityExistentialReturn(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
-    ast::NodeId node, identity::SemanticTypeId declared, unsigned depth,
-    const cross_module::ImportedSignatureView* importedSignatures) {
+bool isIdentityExistentialReturn(const CheckerBoundModuleView& boundModule,
+                                 const CheckerIdentityAuthority& identities,
+                                 type::SemanticTypeStore& semanticTypes, ast::NodeId node,
+                                 identity::SemanticTypeId declared, unsigned depth,
+                                 const cross_module::ImportedSignatureView* importedSignatures) {
   constexpr unsigned kMaxChainDepth = 64;
   if (depth > kMaxChainDepth) { return false; }
   const auto& tree = boundModule.tree();
@@ -1023,8 +1019,7 @@ bool hasImplForErasureOutsideSlice(const BodyCheckingInput& input,
   return false;
 }
 
-bool isMutableOwnerLocal(const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-                         ast::NodeId reference) {
+bool isMutableOwnerLocal(const CheckerBoundModuleView& boundModule, ast::NodeId reference) {
   const auto binding = resolvedOwnerLocal(boundModule.bindings(), reference);
   if (binding == zc::none) return false;
   const auto& tree = boundModule.tree();
@@ -1094,8 +1089,7 @@ bool isAdmittedCompoundAssignment(ast::AssignmentOperatorKind op) noexcept {
 // initializer-less immutable (let) binding shares this shape; whether such a
 // write is a first initialization or a rejected re-write is decided by the
 // LocalWriteRegistry, not by this predicate.
-bool isSimpleLocalWriteShape(const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-                             ast::NodeId assignment) {
+bool isSimpleLocalWriteShape(const CheckerBoundModuleView& boundModule, ast::NodeId assignment) {
   const auto& tree = boundModule.tree();
   if (!tree.contains(assignment)) return false;
   const auto& syntax = tree.node(assignment);
@@ -1178,8 +1172,7 @@ bool isSimpleLocalWriteShape(const driver::module_graph_query::CheckerBoundModul
 // existing mutability requirement. All current scalar-write call sites keep
 // this behavior; an initializer-less let write is recognized separately by the
 // LocalWriteRegistry.
-bool isSimpleLocalWrite(const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-                        ast::NodeId assignment) {
+bool isSimpleLocalWrite(const CheckerBoundModuleView& boundModule, ast::NodeId assignment) {
   if (!isSimpleLocalWriteShape(boundModule, assignment)) return false;
   const auto& tree = boundModule.tree();
   const auto& syntax = tree.node(assignment);
@@ -1191,8 +1184,7 @@ bool isSimpleLocalWrite(const driver::module_graph_query::CheckerBoundModuleView
 // a reference to a callable parameter. A self reference resolves to an owner
 // local, never a parameter, so `v = v` is excluded; a binary or compound RHS
 // is not a literal/parameter, so `v = v + 1` and `v += 1` are excluded.
-bool eligibleLateInitValue(const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-                           const ast::Node& assignment) {
+bool eligibleLateInitValue(const CheckerBoundModuleView& boundModule, const ast::Node& assignment) {
   const auto& tree = boundModule.tree();
   const auto writeOp = static_cast<ast::AssignmentOperatorKind>(
       assignment.payload.words[ast::kAssignmentExprOpWord]);
@@ -1212,8 +1204,7 @@ bool eligibleLateInitValue(const driver::module_graph_query::CheckerBoundModuleV
   return false;
 }
 
-LocalWriteRegistry buildLocalWriteRegistry(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule) {
+LocalWriteRegistry buildLocalWriteRegistry(const CheckerBoundModuleView& boundModule) {
   LocalWriteRegistry registry;
   const auto& tree = boundModule.tree();
   // Unwraps a direct StatementListItem to its item node.
@@ -1504,8 +1495,8 @@ LocalWriteRegistry buildLocalWriteRegistry(
   return registry;
 }
 
-bool isSimpleOwnerLocalFieldWrite(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule, ast::NodeId assignment) {
+bool isSimpleOwnerLocalFieldWrite(const CheckerBoundModuleView& boundModule,
+                                  ast::NodeId assignment) {
   const auto& tree = boundModule.tree();
   if (!tree.contains(assignment)) return false;
   const auto& syntax = tree.node(assignment);
@@ -1544,8 +1535,7 @@ bool isSimpleOwnerLocalFieldWrite(
 /// is an array literal, the index must be an integer literal, and the written
 /// value must be a scalar literal. The body checker validates the element type
 /// and records the indexed place for the write.
-bool isSimpleArrayElementWrite(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule, ast::NodeId assignment) {
+bool isSimpleArrayElementWrite(const CheckerBoundModuleView& boundModule, ast::NodeId assignment) {
   const auto& tree = boundModule.tree();
   if (!tree.contains(assignment)) return false;
   const auto& syntax = tree.node(assignment);
@@ -1574,8 +1564,7 @@ bool isSimpleArrayElementWrite(
 /// Structural only: whether the enclosing method's receiver is mutable is
 /// authorized against the callable signature at fact production, so a write
 /// through a shared receiver drains there instead of being admitted here.
-bool isSimpleReceiverFieldWrite(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule, ast::NodeId assignment) {
+bool isSimpleReceiverFieldWrite(const CheckerBoundModuleView& boundModule, ast::NodeId assignment) {
   const auto& tree = boundModule.tree();
   if (!tree.contains(assignment)) return false;
   const auto& syntax = tree.node(assignment);
@@ -1607,8 +1596,7 @@ bool isSimpleReceiverFieldWrite(
          tree.node(value).kind == ast::SyntaxKind::IdentExpr;
 }
 
-bool isSimpleRawPointerWrite(const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-                             ast::NodeId assignment) {
+bool isSimpleRawPointerWrite(const CheckerBoundModuleView& boundModule, ast::NodeId assignment) {
   const auto& tree = boundModule.tree();
   if (!tree.contains(assignment)) return false;
   const auto& syntax = tree.node(assignment);

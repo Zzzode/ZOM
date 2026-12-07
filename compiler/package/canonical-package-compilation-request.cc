@@ -11,7 +11,7 @@
 #include "zc/core/debug.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 namespace {
 
@@ -84,8 +84,8 @@ const identity::CanonicalRelativePath& VerifiedCompilationRoot::sourcePath() con
 }
 
 VerifiedPackageCompilationRequest::VerifiedPackageCompilationRequest(
-    zc::Vector<VerifiedCompilationRoot>&& roots, RegisteredTargetSelection&& hostTarget,
-    RegisteredTargetSelection&& target, SelectedLanguageOptions languageOptions,
+    zc::Vector<VerifiedCompilationRoot>&& roots, target::RegisteredTargetSelection&& hostTarget,
+    target::RegisteredTargetSelection&& target, SelectedLanguageOptions languageOptions,
     PackageLockMode lockMode) noexcept
     : rootValues(zc::mv(roots)),
       hostTargetValue(zc::mv(hostTarget)),
@@ -94,8 +94,8 @@ VerifiedPackageCompilationRequest::VerifiedPackageCompilationRequest(
       lockModeValue(lockMode) {}
 
 zc::Maybe<VerifiedPackageCompilationRequest> VerifiedPackageCompilationRequest::from(
-    zc::Vector<VerifiedCompilationRoot>&& roots, RegisteredTargetSelection&& hostTarget,
-    RegisteredTargetSelection&& target, SelectedLanguageOptions languageOptions,
+    zc::Vector<VerifiedCompilationRoot>&& roots, target::RegisteredTargetSelection&& hostTarget,
+    target::RegisteredTargetSelection&& target, SelectedLanguageOptions languageOptions,
     PackageLockMode lockMode) {
   if (roots.size() == 0 || digestIsZero(hostTarget.registryRevision()) ||
       hostTarget.registryRevision() != target.registryRevision()) {
@@ -116,11 +116,13 @@ zc::ArrayPtr<const VerifiedCompilationRoot> VerifiedPackageCompilationRequest::r
   return rootValues;
 }
 
-const RegisteredTargetSelection& VerifiedPackageCompilationRequest::hostTarget() const noexcept {
+const target::RegisteredTargetSelection& VerifiedPackageCompilationRequest::hostTarget()
+    const noexcept {
   return hostTargetValue;
 }
 
-const RegisteredTargetSelection& VerifiedPackageCompilationRequest::target() const noexcept {
+const target::RegisteredTargetSelection& VerifiedPackageCompilationRequest::target()
+    const noexcept {
   return targetValue;
 }
 
@@ -149,8 +151,9 @@ bool valid(identity::CrateTargetKind value) {
   return value >= identity::CrateTargetKind::Library &&
          value <= identity::CrateTargetKind::BuildScript;
 }
-bool valid(PackagePanicStrategy value) {
-  return value == PackagePanicStrategy::Abort || value == PackagePanicStrategy::Unwind;
+bool valid(target::PackagePanicStrategy value) {
+  return value == target::PackagePanicStrategy::Abort ||
+         value == target::PackagePanicStrategy::Unwind;
 }
 bool valid(PackageLockMode value) {
   return value == PackageLockMode::LockedOnly || value == PackageLockMode::PreferLocked ||
@@ -337,9 +340,9 @@ bool CanonicalCompilationRootRecord::operator==(const CanonicalCompilationRootRe
 namespace {
 
 zc::Maybe<zc::Array<uint8_t>> encodeLiveTargetSelectionProjection(
-    const RegisteredTargetSelection& selection) {
+    const target::RegisteredTargetSelection& selection) {
   if (zero(selection.registryRevision()) || !valid(selection.panicStrategy()) ||
-      RegisteredTargetProfileName::from(selection.profile()) == zc::none) {
+      target::RegisteredTargetProfileName::from(selection.profile()) == zc::none) {
     return zc::none;
   }
   identity::CanonicalEncoder encoder;
@@ -367,17 +370,18 @@ zc::Array<uint8_t> encodeLiveLanguageOptionsProjection(const SelectedLanguageOpt
 }  // namespace
 
 struct CanonicalTargetSelectionRecord::Impl final {
-  Impl(const identity::Sha256Digest& registryRevision, RegisteredTargetProfileName&& profile,
+  Impl(const identity::Sha256Digest& registryRevision,
+       target::RegisteredTargetProfileName&& profile,
        identity::CanonicalTargetSpecificationKey&& semanticProjection,
-       PackagePanicStrategy panicStrategy) noexcept
+       target::PackagePanicStrategy panicStrategy) noexcept
       : registryRevision(registryRevision),
         profile(zc::mv(profile)),
         semanticProjection(zc::mv(semanticProjection)),
         panicStrategy(panicStrategy) {}
   identity::Sha256Digest registryRevision;
-  RegisteredTargetProfileName profile;
+  target::RegisteredTargetProfileName profile;
   identity::CanonicalTargetSpecificationKey semanticProjection;
-  PackagePanicStrategy panicStrategy;
+  target::PackagePanicStrategy panicStrategy;
 };
 
 CanonicalTargetSelectionRecord::CanonicalTargetSelectionRecord(zc::Own<Impl>&& value) noexcept
@@ -389,9 +393,9 @@ CanonicalTargetSelectionRecord& CanonicalTargetSelectionRecord::operator=(
     CanonicalTargetSelectionRecord&&) noexcept = default;
 
 zc::Maybe<CanonicalTargetSelectionRecord> CanonicalTargetSelectionRecord::project(
-    const RegisteredTargetSelection& selection) {
+    const target::RegisteredTargetSelection& selection) {
   auto encoded = encodeLiveTargetSelectionProjection(selection);
-  auto profile = RegisteredTargetProfileName::from(selection.profile());
+  auto profile = target::RegisteredTargetProfileName::from(selection.profile());
   if (encoded == zc::none || profile == zc::none) { return zc::none; }
   return CanonicalTargetSelectionRecord(
       zc::heap<Impl>(selection.registryRevision(), zc::mv(ZC_ASSERT_NONNULL(profile)),
@@ -411,16 +415,16 @@ zc::Maybe<CanonicalTargetSelectionRecord> CanonicalTargetSelectionRecord::decode
   if (registryRevision == zc::none || profileBytes == zc::none || semanticProjection == zc::none ||
       panicStrategy == zc::none || !decoder.finished() ||
       zero(ZC_ASSERT_NONNULL(registryRevision)) ||
-      !valid(static_cast<PackagePanicStrategy>(ZC_ASSERT_NONNULL(panicStrategy)))) {
+      !valid(static_cast<target::PackagePanicStrategy>(ZC_ASSERT_NONNULL(panicStrategy)))) {
     return zc::none;
   }
   auto profileText = zc::str(ZC_ASSERT_NONNULL(profileBytes).asChars());
-  auto profile = RegisteredTargetProfileName::from(profileText);
+  auto profile = target::RegisteredTargetProfileName::from(profileText);
   if (profile == zc::none) { return zc::none; }
   CanonicalTargetSelectionRecord result(
       zc::heap<Impl>(ZC_ASSERT_NONNULL(registryRevision), zc::mv(ZC_ASSERT_NONNULL(profile)),
                      zc::mv(ZC_ASSERT_NONNULL(semanticProjection)),
-                     static_cast<PackagePanicStrategy>(ZC_ASSERT_NONNULL(panicStrategy))));
+                     static_cast<target::PackagePanicStrategy>(ZC_ASSERT_NONNULL(panicStrategy))));
   if (result.encodeCanonical().asPtr() != bytes) { return zc::none; }
   return result;
 }
@@ -440,7 +444,7 @@ const identity::CanonicalTargetSpecificationKey&
 CanonicalTargetSelectionRecord::semanticProjection() const noexcept {
   return impl->semanticProjection;
 }
-PackagePanicStrategy CanonicalTargetSelectionRecord::panicStrategy() const noexcept {
+target::PackagePanicStrategy CanonicalTargetSelectionRecord::panicStrategy() const noexcept {
   return impl->panicStrategy;
 }
 zc::Array<uint8_t> CanonicalTargetSelectionRecord::encodeCanonical() const {
@@ -765,9 +769,9 @@ zc::Maybe<zc::Array<uint8_t>> encodeIndependentRootProjection(const VerifiedComp
 }
 
 zc::Maybe<zc::Array<uint8_t>> encodeIndependentTargetProjection(
-    const RegisteredTargetSelection& selection) {
+    const target::RegisteredTargetSelection& selection) {
   if (zero(selection.registryRevision()) || !valid(selection.panicStrategy()) ||
-      RegisteredTargetProfileName::from(selection.profile()) == zc::none) {
+      target::RegisteredTargetProfileName::from(selection.profile()) == zc::none) {
     return zc::none;
   }
   identity::CanonicalEncoder encoder;
@@ -847,4 +851,4 @@ bool CanonicalPackageCompilationRequestProjectionVerifier::verify(
   return decoded != zc::none && ZC_ASSERT_NONNULL(decoded) == candidate;
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

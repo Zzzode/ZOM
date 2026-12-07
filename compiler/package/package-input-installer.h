@@ -24,7 +24,7 @@
 #include "zc/core/one-of.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 /// \brief The verified package inputs a session retains after admission.
 ///
@@ -35,8 +35,8 @@ namespace zomlang::compiler::driver::package {
 /// moves each member into its own field; this type carries no session identity.
 struct InstalledPackageInputs final {
   VerifiedPackageCompilationRequest request;
-  ir::VerifiedTargetSelection hostTarget;
-  ir::VerifiedTargetSelection target;
+  target::VerifiedTargetSelection hostTarget;
+  target::VerifiedTargetSelection target;
   ResolutionOutput graph;
   VerifiedBuildScriptPlan buildScriptPlan;
   zc::Vector<ResolvedPackageSourceSnapshot> snapshots;
@@ -61,9 +61,9 @@ struct InstalledPackageInputs final {
 /// \param snapshots The resolved package source snapshots; consumed.
 /// \return The bundled inputs, or the `CrateGraphIssue` when expansion fails.
 ZC_NODISCARD zc::OneOf<InstalledPackageInputs, CrateGraphIssue> buildInstalledPackageInputs(
-    VerifiedPackageCompilationRequest&& request, ir::VerifiedTargetSelection&& hostTarget,
-    ir::VerifiedTargetSelection&& target, ResolutionOutput&& graph,
+    VerifiedPackageCompilationRequest&& request, target::VerifiedTargetSelection&& hostTarget,
+    target::VerifiedTargetSelection&& target, ResolutionOutput&& graph,
     VerifiedBuildScriptPlan&& buildScriptPlan,
     zc::Vector<ResolvedPackageSourceSnapshot>&& snapshots);
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

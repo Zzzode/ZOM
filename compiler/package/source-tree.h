@@ -30,7 +30,7 @@ namespace zomlang::compiler::identity {
 class CanonicalEncoder;
 }
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 /// \brief Canonical inventory record for one admitted regular source file.
 class SourceTreeFile final {
@@ -103,4 +103,4 @@ private:
   zc::Own<Impl> impl;
 };
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

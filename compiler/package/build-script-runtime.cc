@@ -19,7 +19,7 @@
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "zc/core/encoding.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 constexpr uint64_t kMebibyte = 1024U * 1024U;
@@ -204,10 +204,10 @@ void BuildScriptLimitKey::encode(identity::CanonicalEncoder& encoder) const {
 }
 
 BuildScriptExecutableKey::BuildScriptExecutableKey(
-    RegisteredTargetSelection&& target, const identity::Sha256Digest& imageDigest) noexcept
+    target::RegisteredTargetSelection&& target, const identity::Sha256Digest& imageDigest) noexcept
     : targetValue(zc::mv(target)), imageDigestValue(imageDigest) {}
 
-BuildScriptExecutableKey BuildScriptExecutableKey::from(RegisteredTargetSelection&& target,
+BuildScriptExecutableKey BuildScriptExecutableKey::from(target::RegisteredTargetSelection&& target,
                                                         const identity::Sha256Digest& imageDigest) {
   return BuildScriptExecutableKey(zc::mv(target), imageDigest);
 }
@@ -216,7 +216,7 @@ BuildScriptExecutableKey BuildScriptExecutableKey::clone() const {
   return BuildScriptExecutableKey(targetValue.clone(), imageDigestValue);
 }
 
-const RegisteredTargetSelection& BuildScriptExecutableKey::target() const noexcept {
+const target::RegisteredTargetSelection& BuildScriptExecutableKey::target() const noexcept {
   return targetValue;
 }
 
@@ -1054,4 +1054,4 @@ zc::ArrayPtr<const VerifiedBuildScriptResult> VerifiedBuildScriptResultSet::resu
   return impl->resultValues;
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

@@ -21,9 +21,8 @@
 
 namespace zomlang::compiler::checker::body::detail {
 
-zc::Maybe<uint32_t> definitionPreorder(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    identity::DefId definition) {
+zc::Maybe<uint32_t> definitionPreorder(const CheckerBoundModuleView& boundModule,
+                                       identity::DefId definition) {
   ast::NodeId declaration;
   bool foundDefinition = false;
   for (const auto& candidate : boundModule.definitions().definitions()) {

@@ -17,7 +17,7 @@
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 void addFile(SourceTreeBuilder& builder, zc::StringPtr path, zc::StringPtr contents) {
@@ -97,4 +97,4 @@ ZC_TEST("SourceTreeTest.RejectsInvalidPathsBeforeReadingContent") {
   ZC_EXPECT(backslash.beginFile("src\\main.zom"_zc, 0) == MaterializationIssue::BackslashPath);
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

@@ -83,15 +83,16 @@ zc::MainBuilder::Validity CompilerMain::emitOutputImpl() {
   }
   const auto& normalizedRequest = normalized.get<package::NormalizedPackageCompilationRequest>();
   auto verifiedHostTarget = registry.verify(normalizedRequest.hostTarget());
-  if (verifiedHostTarget.is<ir::TargetSelectionVerificationIssue>()) {
+  if (verifiedHostTarget.is<target::TargetSelectionVerificationIssue>()) {
     return diagnoseTargetSelectionIssue(
-        verifiedHostTarget.get<ir::TargetSelectionVerificationIssue>(),
+        verifiedHostTarget.get<target::TargetSelectionVerificationIssue>(),
         normalizedRequest.hostTarget().panicStrategy());
   }
   auto verifiedTarget = registry.verify(normalizedRequest.target());
-  if (verifiedTarget.is<ir::TargetSelectionVerificationIssue>()) {
-    return diagnoseTargetSelectionIssue(verifiedTarget.get<ir::TargetSelectionVerificationIssue>(),
-                                        normalizedRequest.target().panicStrategy());
+  if (verifiedTarget.is<target::TargetSelectionVerificationIssue>()) {
+    return diagnoseTargetSelectionIssue(
+        verifiedTarget.get<target::TargetSelectionVerificationIssue>(),
+        normalizedRequest.target().panicStrategy());
   }
   auto filesystem = zc::newDiskFilesystem();
   auto manifest = package::discoverManifestPath(*filesystem, manifestPaths.asPtr());
@@ -152,8 +153,8 @@ zc::MainBuilder::Validity CompilerMain::emitOutputImpl() {
     auto& verifiedRequest = verified.get<package::VerifiedPackageCompilationRequest>();
     auto packageInput = resolvePackageInput(
         *filesystem, workspace.rootPath, normalizedRequest, zc::mv(verifiedRequest),
-        zc::mv(verifiedHostTarget.get<ir::VerifiedTargetSelection>()),
-        zc::mv(verifiedTarget.get<ir::VerifiedTargetSelection>()), workspace.workspace);
+        zc::mv(verifiedHostTarget.get<target::VerifiedTargetSelection>()),
+        zc::mv(verifiedTarget.get<target::VerifiedTargetSelection>()), workspace.workspace);
     if (packageInput == zc::none) {
       return operationalFailure("package-session"_zc, "input-verification-failed"_zc);
     }

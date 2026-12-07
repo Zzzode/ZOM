@@ -18,7 +18,7 @@
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 SemVerConstraint constraint(zc::StringPtr source) {
@@ -150,4 +150,4 @@ ZC_TEST("SemVerConstraint.PassesFixedCanonicalCodecVector") {
   }
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

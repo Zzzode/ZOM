@@ -29,7 +29,7 @@ class VerifiedSignatureFacts;
 }
 }  // namespace zomlang::compiler::checker
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::target {
 class CanonicalTargetSpec;
 }
 
@@ -74,11 +74,10 @@ public:
   ///
   /// Resolves all callable identities and owns all aggregate layouts in the result.
   /// The target-independent fixture ABI uses the compiler's 64-bit carriers.
-  ZC_NODISCARD static LoweringResult lowerModule(zc::ArrayPtr<const mir::MirFunction> functions,
-                                                 const type::SemanticTypeStore& types,
-                                                 zc::Maybe<const ir::CanonicalTargetSpec&> target,
-                                                 zc::ArrayPtr<const InstanceBody> instances = {},
-                                                 LoweringMetadata metadata = {});
+  ZC_NODISCARD static LoweringResult lowerModule(
+      zc::ArrayPtr<const mir::MirFunction> functions, const type::SemanticTypeStore& types,
+      zc::Maybe<const target::CanonicalTargetSpec&> target,
+      zc::ArrayPtr<const InstanceBody> instances = {}, LoweringMetadata metadata = {});
 };
 
 }  // namespace zomlang::compiler::lir

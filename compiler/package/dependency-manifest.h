@@ -24,7 +24,7 @@
 #include "zc/core/one-of.h"
 #include "zc/core/string.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 enum class VcsSelectorKind : uint8_t { Revision = 0x01, Tag = 0x02, Branch = 0x03 };
 
@@ -188,4 +188,4 @@ private:
 /// \brief Sorts dependency requirements by origin-free canonical bytes and rejects duplicates.
 ZC_NODISCARD bool sortDependencyRequirements(zc::Vector<DependencyRequirement>& requirements);
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

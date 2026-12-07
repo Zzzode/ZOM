@@ -29,7 +29,7 @@ namespace zomlang::compiler::identity {
 class CanonicalEncoder;
 }
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 enum class InputDocumentKind : uint8_t { Manifest = 0x01, Lock = 0x02 };
 enum class DiagnosticDocumentPathKind : uint8_t { Workspace = 0x01, Package = 0x02 };
@@ -458,4 +458,4 @@ private:
   zc::Vector<FeatureEdge> edgeValues;
 };
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

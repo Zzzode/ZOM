@@ -25,7 +25,7 @@
 #include "zc/core/one-of.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver {
+namespace zomlang::compiler::workspace {
 
 /// \brief Closed invariant branch for an empty structural module path.
 class InvalidModuleSourceRequest final {
@@ -177,4 +177,4 @@ ZC_NODISCARD ModuleSourceDiscoveryResult discoverModuleSource(
 ZC_NODISCARD StructuralModuleDependencyRequestResult
 extractStructuralModuleDependencyRequests(const ast::Tree& tree);
 
-}  // namespace zomlang::compiler::driver
+}  // namespace zomlang::compiler::workspace

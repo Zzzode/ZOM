@@ -20,7 +20,7 @@
 #include "zc/core/one-of.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::checker {
 class CheckerBoundModuleView;
 }
 
@@ -290,7 +290,7 @@ using DispatchSiteInventoryBuildResult =
 class DispatchSiteInventoryBuilder final {
 public:
   ZC_NODISCARD static DispatchSiteInventoryBuildResult build(
-      const driver::module_graph_query::CheckerBoundModuleView& boundModule,
+      const CheckerBoundModuleView& boundModule,
       const body::VerifiedBodyFactRequirementInventory& bodyRequirements);
 };
 

@@ -54,7 +54,7 @@ struct TestTarget final {
   zc::StringPtr triple;
   zc::StringPtr layout;
   zc::StringPtr cpu;
-  ir::ObjectFormat format;
+  target::ObjectFormat format;
 };
 
 constexpr TestTarget x86Elf{
@@ -65,7 +65,7 @@ constexpr TestTarget x86Elf{
     "x86_64-unknown-linux-gnu"_zc,
     "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"_zc,
     "x86-64"_zc,
-    ir::ObjectFormat::Elf};
+    target::ObjectFormat::Elf};
 
 constexpr TestTarget x86Mach{
     "x86_64"_zc,
@@ -75,7 +75,7 @@ constexpr TestTarget x86Mach{
     "x86_64-apple-darwin"_zc,
     "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"_zc,
     "x86-64"_zc,
-    ir::ObjectFormat::MachO};
+    target::ObjectFormat::MachO};
 
 constexpr TestTarget armElf{
     "aarch64"_zc,
@@ -85,7 +85,7 @@ constexpr TestTarget armElf{
     "aarch64-unknown-linux-gnu"_zc,
     "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"_zc,
     "generic"_zc,
-    ir::ObjectFormat::Elf};
+    target::ObjectFormat::Elf};
 
 constexpr TestTarget armMach{
     "aarch64"_zc,
@@ -95,9 +95,9 @@ constexpr TestTarget armMach{
     "aarch64-apple-darwin"_zc,
     "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32"_zc,
     "apple-m1"_zc,
-    ir::ObjectFormat::MachO};
+    target::ObjectFormat::MachO};
 
-ir::VerifiedTargetSelection verifiedTarget(const TestTarget& target) {
+target::VerifiedTargetSelection verifiedTarget(const TestTarget& target) {
   using identity::TargetComponentName;
   auto semanticFeatures = identity::SortedTargetFeatureSet::from({});
   auto projection = identity::CanonicalTargetSpecificationKey::from(
@@ -106,23 +106,23 @@ ir::VerifiedTargetSelection verifiedTarget(const TestTarget& target) {
       targetName<TargetComponentName>(target.environment),
       targetName<TargetComponentName>("zom"_zc), 64, identity::Endianness::Little,
       zc::mv(ZC_REQUIRE_NONNULL(semanticFeatures)));
-  auto spec = ir::CanonicalTargetSpec::from(target.triple, target.layout, target.cpu, {}, "zom"_zc,
-                                            ir::BackendPanicStrategy::Abort, target.format);
-  zc::Vector<ir::CanonicalTargetSpec> specs;
+  auto spec =
+      target::CanonicalTargetSpec::from(target.triple, target.layout, target.cpu, {}, "zom"_zc,
+                                        target::BackendPanicStrategy::Abort, target.format);
+  zc::Vector<target::CanonicalTargetSpec> specs;
   specs.add(zc::mv(ZC_REQUIRE_NONNULL(spec)));
-  auto host = driver::package::RegisteredTargetProfileName::from("host"_zc);
-  auto profile = ir::RegisteredTargetProfileRecord::from(
+  auto host = target::RegisteredTargetProfileName::from("host"_zc);
+  auto profile = target::RegisteredTargetProfileRecord::from(
       ZC_REQUIRE_NONNULL(host).clone(), zc::mv(ZC_REQUIRE_NONNULL(projection)), {}, zc::mv(specs));
-  zc::Vector<ir::RegisteredTargetProfileRecord> profiles;
+  zc::Vector<target::RegisteredTargetProfileRecord> profiles;
   profiles.add(zc::mv(ZC_REQUIRE_NONNULL(profile)));
   auto registry =
-      ir::TargetRegistrySnapshot::from(zc::mv(ZC_REQUIRE_NONNULL(host)), zc::mv(profiles));
+      target::TargetRegistrySnapshot::from(zc::mv(ZC_REQUIRE_NONNULL(host)), zc::mv(profiles));
   auto service = ZC_REQUIRE_NONNULL(registry).packageTargetService();
-  auto selected =
-      ZC_REQUIRE_NONNULL(service).select(zc::none, driver::package::PackagePanicStrategy::Abort);
+  auto selected = ZC_REQUIRE_NONNULL(service).select(zc::none, target::PackagePanicStrategy::Abort);
   auto verified = ZC_REQUIRE_NONNULL(registry).verify(ZC_REQUIRE_NONNULL(selected));
-  ZC_REQUIRE(verified.is<ir::VerifiedTargetSelection>());
-  return zc::mv(verified.get<ir::VerifiedTargetSelection>());
+  ZC_REQUIRE(verified.is<target::VerifiedTargetSelection>());
+  return zc::mv(verified.get<target::VerifiedTargetSelection>());
 }
 
 LlvmTranslationResult translateFixture(const lir::Module& module, const TestTarget& target = x86Elf,

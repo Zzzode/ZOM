@@ -18,7 +18,7 @@
 #include "query-descriptor-inventory.generated.h"
 #include "zc/core/debug.h"
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 namespace {
 
 constexpr zc::StringPtr kFailureDomain = "zom.named-item-query-failure"_zc;
@@ -842,11 +842,12 @@ query::CapabilityRejectionCheck verifyNamedItemKeyRejection(
   return query::CapabilityRejectionCheck::Rejected;
 }
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query
 
 namespace zomlang::compiler::query {
 
-using NamedItemProvenanceDescriptor = driver::incremental_binding_query::NamedItemProvenanceQuery;
+using NamedItemProvenanceDescriptor =
+    workspace::incremental_binding_query::NamedItemProvenanceQuery;
 
 zc::Array<uint8_t> CapabilityFailureContract<
     NamedItemProvenanceDescriptor,
@@ -869,8 +870,8 @@ CapabilityRejectionCheck CapabilityFailureContract<NamedItemProvenanceDescriptor
                                                    SourceRejection<diagnostics::DiagnosticFact>>::
     verify(CapabilityQueryContext<NamedItemProvenanceDescriptor>& context,
            const NamedItemProvenanceDescriptor::Key& key, const Sequence& diagnostics) {
-  return driver::incremental_binding_query::verifyNamedItemSourceRejection(context, key,
-                                                                           diagnostics.values());
+  return workspace::incremental_binding_query::verifyNamedItemSourceRejection(context, key,
+                                                                              diagnostics.values());
 }
 
 zc::Array<uint8_t> CapabilityFailureContract<
@@ -889,7 +890,7 @@ CapabilityRejectionCheck
 CapabilityFailureContract<NamedItemProvenanceDescriptor, KeyRejection<binder::BinderKeyFailure>>::
     verify(CapabilityQueryContext<NamedItemProvenanceDescriptor>& context,
            const NamedItemProvenanceDescriptor::Key& key, const binder::BinderKeyFailure& failure) {
-  return driver::incremental_binding_query::verifyNamedItemKeyRejection(context, key, failure);
+  return workspace::incremental_binding_query::verifyNamedItemKeyRejection(context, key, failure);
 }
 
 }  // namespace zomlang::compiler::query
