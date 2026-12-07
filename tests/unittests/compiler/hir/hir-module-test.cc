@@ -895,13 +895,17 @@ ConditionalArms checkConditionalReturn(const mir::MirFunction& function,
   return {thenWrite.value.useValue().operand, elseWrite.value.useValue().operand};
 }
 
-void checkIntegerOperand(const mir::MirOperand& operand, uint8_t expected) {
-  ZC_REQUIRE(operand.kind() == mir::MirOperandKind::Constant);
-  const auto& integer = ZC_REQUIRE_NONNULL(operand.constantValue().value.integerValue());
+void checkIntegerValue(const checker::checked::CanonicalConstValue& value, uint8_t expected) {
+  const auto& integer = ZC_REQUIRE_NONNULL(value.integerValue());
   ZC_EXPECT(integer.sign == checker::signature::IntegerSign::NonNegative);
   const auto bytes = integer.magnitude.asPtr();
   ZC_REQUIRE(bytes.size() == (expected == 0 ? 0u : 1u));
   if (bytes.size() != 0) { ZC_EXPECT(bytes[0] == expected); }
+}
+
+void checkIntegerOperand(const mir::MirOperand& operand, uint8_t expected) {
+  ZC_REQUIRE(operand.kind() == mir::MirOperandKind::Constant);
+  checkIntegerValue(operand.constantValue().value, expected);
 }
 
 ZC_TEST("CheckedModuleBuilder rejects a foreign checker identity authority") {
@@ -7213,6 +7217,70 @@ ZC_TEST("HIR pipeline lowers a for-loop with a trailing break") {
   ZC_EXPECT(loop.continueSpan == zc::none);
   ZC_EXPECT(!loop.breakTargetsEnclosing);
   ZC_EXPECT(loop.update.isValid());
+}
+
+ZC_TEST("HIR nested for-loops preserve each induction local and the labeled outer break") {
+  HirPipelineFixture fixture(R"zom(
+fn answer() -> i32 {
+  mut sum = 1;
+  mut count = 0;
+  outer: for (let i = 0; i < 3; i = i + 1) {
+    for (let j = 1; j <= 4; j = j + 2) {
+      sum = sum + j;
+      count = count + 1;
+      break outer;
+    }
+  }
+  return sum;
+}
+)zom"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.functions().size() == 1);
+  ZC_REQUIRE(module.loops().size() == 2);
+  ZC_REQUIRE(module.locals().size() == 4);
+  const auto& body = ZC_REQUIRE_NONNULL(module.blocks(module.functions()[0].body));
+  ZC_REQUIRE(body.statements.size() == 5);
+  const auto& sum = ZC_REQUIRE_NONNULL(module.locals(body.statements[0]));
+  const auto& count = ZC_REQUIRE_NONNULL(module.locals(body.statements[1]));
+  const auto& outerLocal = ZC_REQUIRE_NONNULL(module.locals(body.statements[2]));
+  const auto& outer = ZC_REQUIRE_NONNULL(module.loops(body.statements[3]));
+  ZC_REQUIRE(outer.body.size() == 2);
+  const auto& innerLocal = ZC_REQUIRE_NONNULL(module.locals(outer.body[0]));
+  const auto& inner = ZC_REQUIRE_NONNULL(module.loops(outer.body[1]));
+  ZC_REQUIRE(inner.body.size() == 2);
+  const auto& outerCondition =
+      ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(outer.condition));
+  const auto& innerCondition =
+      ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(inner.condition));
+  const auto& outerUpdate = ZC_REQUIRE_NONNULL(module.localWrites(outer.update));
+  const auto& innerUpdate = ZC_REQUIRE_NONNULL(module.localWrites(inner.update));
+  ZC_EXPECT(outerCondition.operation == PrimitiveOperation::Lt);
+  ZC_EXPECT(innerCondition.operation == PrimitiveOperation::Le);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(outerCondition.left)).local ==
+            outerLocal.local);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(innerCondition.left)).local ==
+            innerLocal.local);
+  ZC_EXPECT(outerUpdate.local == outerLocal.local);
+  ZC_EXPECT(innerUpdate.local == innerLocal.local);
+  ZC_EXPECT(outerLocal.local != innerLocal.local);
+  const auto& sumWrite = ZC_REQUIRE_NONNULL(module.localWrites(inner.body[0]));
+  const auto& countWrite = ZC_REQUIRE_NONNULL(module.localWrites(inner.body[1]));
+  const auto& sumValue = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(sumWrite.value));
+  const auto& countValue = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(countWrite.value));
+  ZC_EXPECT(sumWrite.local == sum.local);
+  ZC_EXPECT(countWrite.local == count.local);
+  ZC_EXPECT(sumValue.operation == PrimitiveOperation::Add);
+  ZC_EXPECT(countValue.operation == PrimitiveOperation::Add);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(sumValue.left)).local == sum.local);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(sumValue.right)).local == innerLocal.local);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(countValue.left)).local == count.local);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(countValue.right)).value, 1);
+  ZC_EXPECT(outer.breakSpan == zc::none);
+  ZC_EXPECT(module.sourceFiles().contains(ZC_REQUIRE_NONNULL(inner.breakSpan)));
+  ZC_EXPECT(inner.breakTargetsEnclosing);
+  ZC_EXPECT(inner.continueSpan == zc::none);
+  const auto& returned = ZC_REQUIRE_NONNULL(module.returns(body.statements[4]));
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(returned.value)).local == sum.local);
 }
 
 ZC_TEST("HIR pipeline lowers logical operators in a let-binding initializer") {
