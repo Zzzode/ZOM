@@ -12,30 +12,16 @@
 # License for the specific language governing permissions and limitations under
 # the License.
 
-# ZomLang Compiler Fuzz Targets
-#
-# LibFuzzer targets for the lexer and parser. These require a compiler with
-# libFuzzer support (Clang). Build with:
-#
-#   cmake -B build-fuzz -DZOM_ENABLE_FUZZING=ON \
-#     -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
-#     -DCMAKE_CXX_FLAGS="-fsanitize=fuzzer-no-link,address,undefined"
-#   cmake --build build-fuzz --target zom-lexer-fuzzer zom-parser-fuzzer
-#
-# Then run:
-#   ./zom-lexer-fuzzer tests/fuzzing/corpus/lexer/
-#   ./zom-parser-fuzzer tests/fuzzing/corpus/parser/
-
-option(ZOM_ENABLE_FUZZING "Build libFuzzer targets for the compiler" OFF)
-
 if(ZOM_ENABLE_FUZZING)
-  # Lexer fuzzer
-  add_executable(zom-lexer-fuzzer lexer-fuzzer.cc)
-  target_link_libraries(zom-lexer-fuzzer PRIVATE lexer)
-  target_include_directories(zom-lexer-fuzzer PRIVATE ${INCLUDE_DIRS})
+  function(add_zom_fuzzer target source library)
+    add_executable(${target} ${source})
+    target_include_directories(${target} PRIVATE ${INCLUDE_DIRS})
+    target_link_libraries(${target} PRIVATE ${library})
+    target_link_options(${target} PRIVATE -fsanitize=fuzzer)
+  endfunction()
 
-  # Parser fuzzer
-  add_executable(zom-parser-fuzzer parser-fuzzer.cc)
-  target_link_libraries(zom-parser-fuzzer PRIVATE parser)
-  target_include_directories(zom-parser-fuzzer PRIVATE ${INCLUDE_DIRS})
+  add_zom_fuzzer(zom-lexer-fuzzer lexer-fuzzer.cc lexer)
+  add_zom_fuzzer(zom-parser-fuzzer parser-fuzzer.cc parser)
+  add_zom_fuzzer(zom-formatter-fuzzer formatter-fuzzer.cc format)
+  add_zom_fuzzer(zom-manifest-fuzzer manifest-fuzzer.cc driver_package)
 endif()
