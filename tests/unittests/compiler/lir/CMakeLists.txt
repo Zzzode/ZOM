@@ -1,4 +1,6 @@
-add_ztest_unit_tests_from_directory(
-  ${CMAKE_CURRENT_SOURCE_DIR}
-  LIBRARIES lir
-)
+add_ztest_unit_test(lir-aggregate-test lir-aggregate-test.cc LIBRARIES lir)
+add_ztest_unit_test(lir-algebra-codec-oracle-test lir-algebra-codec-oracle-test.cc LIBRARIES lir)
+add_ztest_unit_test(lir-module-test lir-module-test.cc LIBRARIES lir)
+add_ztest_unit_test(lir-verification-failure-test lir-verification-failure-test.cc LIBRARIES lir)
+add_ztest_unit_test(lir-verifier-test lir-verifier-test.cc LIBRARIES lir)
+add_ztest_unit_test(mir-to-lir-test mir-to-lir-test.cc LIBRARIES driver lir)

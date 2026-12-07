@@ -1,0 +1,508 @@
+// Copyright (c) 2026 Zode.Z. All rights reserved.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+
+#include "compiler/lir/mir-to-lir.h"
+
+#include "compiler/lir/verify/lir-verifier.h"
+#include "compiler/mono/instance-set.h"
+#include "tests/unittests/compiler/mir/mir-pipeline-fixture.h"
+#include "tests/unittests/compiler/test-semantic-type-context.h"
+#include "zc/ztest/test.h"
+
+namespace zomlang::compiler::lir {
+namespace {
+
+ValueType integer(IntegerBitWidth width) { return ZC_REQUIRE_NONNULL(ValueType::integer(width)); }
+
+LoweringResult lowerSource(const mir::MirPipelineFixture& fixture, bool includeIdentity = true) {
+  const auto& session = fixture.sessionRef();
+  const auto types = session.getSemanticTypeStore();
+  ZC_REQUIRE(types != zc::none);
+  auto identities = session.materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(identities != zc::none);
+  zc::Maybe<const checker::CheckerIdentityAuthority&> identityView;
+  if (includeIdentity) identityView = ZC_REQUIRE_NONNULL(identities);
+  zc::Vector<InstanceBody> instances;
+  for (const auto& set : session.getVerifiedMonoInstanceSets()) {
+    for (const auto& instance : set.instances()) {
+      instances.add(InstanceBody{instance.identity, instance.body, instance.identityFrame.asPtr()});
+    }
+  }
+  auto target = target::CanonicalTargetSpec::from(
+      "x86_64-unknown-linux-gnu"_zc, "e-p:64:64"_zc, "generic"_zc, {}, "gnu"_zc,
+      target::BackendPanicStrategy::Unwind, target::ObjectFormat::Elf);
+  ZC_REQUIRE(target != zc::none);
+  return MirToLirLowering::lowerModule(
+      fixture.builtMir().functions(), ZC_REQUIRE_NONNULL(types), ZC_REQUIRE_NONNULL(target),
+      instances.asPtr(),
+      LoweringMetadata{session.getVerifiedSignatureFacts(), identityView,
+                       session.getFrozenCoherenceView(), session.getImportedSignatureViews()});
+}
+
+Module requireModule(LoweringResult&& result) {
+  if (result.is<UnsupportedFeature>())
+    ZC_FAIL_REQUIRE(result.get<UnsupportedFeature>().reason.cStr());
+  if (result.is<InvalidMir>()) ZC_FAIL_REQUIRE(result.get<InvalidMir>().reason.cStr());
+  auto module = zc::mv(result.get<Module>());
+  ZC_REQUIRE(LirStructuralVerifier::verify(module) == zc::none);
+  return module;
+}
+
+const Function& sourceFunction(const mir::MirPipelineFixture& fixture, const Module& module,
+                               zc::StringPtr name) {
+  auto identities = fixture.sessionRef().materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(identities != zc::none);
+  for (const auto& function : module.functions()) {
+    ZC_IF_SOME(definition, ZC_REQUIRE_NONNULL(identities).definition(function.owner())) {
+      if (definition.record().name() == name) return function;
+    }
+  }
+  ZC_FAIL_REQUIRE("missing lowered function", name);
+}
+
+const Terminator& ending(const Function& function, TerminatorKind kind) {
+  for (const auto& block : function.blocks()) {
+    if (block.terminator().kind() == kind) return block.terminator();
+  }
+  ZC_FAIL_REQUIRE("missing lowered terminator");
+}
+
+const Statement& operation(const Function& function, StatementKind kind) {
+  for (const auto& block : function.blocks()) {
+    for (const auto& statement : block.statements()) {
+      if (statement.kind() == kind) return statement;
+    }
+  }
+  ZC_FAIL_REQUIRE("missing lowered statement");
+}
+
+ZC_TEST("MIR to LIR uses declaration order for nominal fields and preserves projected reads") {
+  const mir::MirPipelineFixture fixture(R"zom(
+struct Point { x: i32, y: i32, }
+fn first(p: Point) -> i32 { return p.x; }
+fn entry() -> i32 {
+  let p: Point = Point { y: 2, x: 40 };
+  return first(p);
+}
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& entry = sourceFunction(fixture, module, "entry"_zc);
+  const auto& first = sourceFunction(fixture, module, "first"_zc);
+  ZC_EXPECT(entry.symbolName() == "zom.module_init"_zc);
+  ZC_REQUIRE(first.parameters().size() == 1);
+  const auto carrier = first.parameters()[0].carrier();
+  const auto fields = module.aggregateTypes().fields(carrier);
+  ZC_REQUIRE(fields.size() == 2);
+  ZC_EXPECT(fields[0].type == integer(IntegerBitWidth::Bit32));
+  ZC_EXPECT(fields[1].type == fields[0].type);
+  const auto& address = operation(first, StatementKind::TakeAddress);
+  const auto& extract = operation(first, StatementKind::LoadField);
+  ZC_EXPECT(address.sourceOrdinal() == first.parameters()[0].ordinal());
+  ZC_EXPECT(extract.basePointerOrdinal() == address.destinationOrdinal());
+  ZC_EXPECT(extract.fieldOffsetBytes() == 0);
+  ZC_EXPECT(ending(first, TerminatorKind::ReturnLocal).returnLocalOrdinal() ==
+            extract.destinationOrdinal());
+  const auto& init = operation(entry, StatementKind::Assign);
+  ZC_REQUIRE(init.value().isAggregateConstant());
+  const auto& aggregate = init.value().aggregateConstantValue();
+  ZC_EXPECT(aggregate.carrier() == carrier);
+  ZC_REQUIRE(aggregate.fields().size() == 2);
+  ZC_EXPECT(aggregate.fields()[0].constantValue().bits() == 40);
+  ZC_EXPECT(aggregate.fields()[1].constantValue().bits() == 2);
+  const auto& call = ending(entry, TerminatorKind::Call);
+  ZC_REQUIRE(call.calleeIndex() < module.functions().size());
+  ZC_EXPECT(module.functions()[call.calleeIndex()].owner() == first.owner());
+  ZC_REQUIRE(call.callArguments().size() == 1);
+  ZC_EXPECT(call.callArguments()[0].localOrdinal() == init.destinationOrdinal());
+}
+
+ZC_TEST("MIR to LIR preserves written enum discriminants in calls and match conditions") {
+  const mir::MirPipelineFixture fixture(R"zom(
+enum Color { Red = 10, Green = 20, Blue = 30 }
+fn classify(c: Color) -> i32 {
+  match (c) {
+    when Color::Red => return 1;
+    when Color::Green => return 42;
+    when Color::Blue => return 3;
+  }
+}
+fn entry() -> i32 { return classify(Color::Green); }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& classify = sourceFunction(fixture, module, "classify"_zc);
+  const auto& entry = sourceFunction(fixture, module, "entry"_zc);
+  ZC_REQUIRE(classify.parameters().size() == 1);
+  ZC_EXPECT(classify.parameters()[0].carrier() == integer(IntegerBitWidth::Bit32));
+  const auto& call = ending(entry, TerminatorKind::Call);
+  ZC_REQUIRE(call.callArguments().size() == 1);
+  ZC_REQUIRE(call.callArguments()[0].isConstant());
+  ZC_EXPECT(call.callArguments()[0].constantValue().bits() == 20);
+  uint32_t greenTargets = 0;
+  for (const auto& block : classify.blocks()) {
+    for (const auto& condition : block.statements()) {
+      if (condition.kind() != StatementKind::Compare || !condition.right().isConstant() ||
+          condition.right().constantValue().bits() != 20)
+        continue;
+      ZC_EXPECT(condition.comparisonOp() == ComparisonOp::Eq);
+      ZC_EXPECT(condition.left().localOrdinal() == classify.parameters()[0].ordinal());
+      const auto& branch = block.terminator();
+      ZC_REQUIRE(branch.kind() == TerminatorKind::CondBranch);
+      ZC_EXPECT(branch.conditionOrdinal() == condition.destinationOrdinal());
+      ZC_REQUIRE(branch.condTrueTarget().ordinal() <= classify.blocks().size());
+      const auto selected = classify.blocks()[branch.condTrueTarget().ordinal() - 1].statements();
+      ZC_REQUIRE(selected.size() == 1);
+      ZC_REQUIRE(selected[0].kind() == StatementKind::Assign && selected[0].value().isConstant());
+      ZC_EXPECT(selected[0].value().constantValue().bits() == 42);
+      ++greenTargets;
+    }
+  }
+  ZC_EXPECT(greenTargets == 1);
+}
+
+ZC_TEST("MIR to LIR emits one tag and one shared payload slot for three enum variants") {
+  const mir::MirPipelineFixture fixture(R"zom(
+enum Tri { A(i32), B(i32), C(i32) }
+fn pick(t: Tri) -> i32 {
+  match t {
+    when Tri::A(value) => { return value; }
+    when Tri::B(value) => { return value; }
+    when Tri::C(value) => { return value; }
+  }
+}
+fn entry() -> i32 {
+  let value = Tri::B(41);
+  return pick(value);
+}
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& pick = sourceFunction(fixture, module, "pick"_zc);
+  const auto& entry = sourceFunction(fixture, module, "entry"_zc);
+  ZC_REQUIRE(pick.parameters().size() == 1);
+  const auto carrier = pick.parameters()[0].carrier();
+  const auto fields = module.aggregateTypes().fields(carrier);
+  ZC_REQUIRE(fields.size() == 2);
+  ZC_EXPECT(fields[0].name == "tag"_zc);
+  ZC_EXPECT(fields[0].type == integer(IntegerBitWidth::Bit32));
+  ZC_EXPECT(fields[1].type == fields[0].type);
+  const auto& init = operation(entry, StatementKind::Assign);
+  ZC_REQUIRE(init.value().isAggregateConstant());
+  const auto& value = init.value().aggregateConstantValue();
+  ZC_EXPECT(value.carrier() == carrier);
+  ZC_REQUIRE(value.fields().size() == 2);
+  ZC_EXPECT(value.fields()[0].constantValue().bits() == 1);
+  ZC_EXPECT(value.fields()[1].constantValue().bits() == 41);
+
+  size_t tagExtractions = 0;
+  size_t payloadExtractions = 0;
+  for (const auto& block : pick.blocks()) {
+    for (const auto& statement : block.statements()) {
+      if (statement.kind() != StatementKind::ExtractField) continue;
+      ZC_EXPECT(statement.sourceOrdinal() == pick.parameters()[0].ordinal());
+      if (statement.fieldIndex() == 0) ++tagExtractions;
+      if (statement.fieldIndex() == 1) ++payloadExtractions;
+    }
+  }
+  ZC_EXPECT(tagExtractions >= 1);
+  ZC_EXPECT(payloadExtractions == 3);
+}
+
+constexpr auto kDispatchProgram = R"zom(
+interface Animal {
+  fn speak(this) -> i32;
+}
+struct Dog { tag: i32, }
+impl Animal for Dog {
+  fn speak(this) -> i32 { return 41; }
+}
+fn makeAnimal() -> dyn Animal {
+  return Dog { tag: 7 };
+}
+fn callSpeak(a: dyn Animal) -> i32 {
+  return a.speak();
+}
+fn entry() -> i32 {
+  let a: dyn Animal = makeAnimal();
+  return callSpeak(a);
+}
+)zom"_zc;
+
+ZC_TEST("MIR to LIR publishes shared existential data and resolves the exact dispatch slot") {
+  const mir::MirPipelineFixture fixture(kDispatchProgram);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& make = sourceFunction(fixture, module, "makeAnimal"_zc);
+  const auto& dispatch = sourceFunction(fixture, module, "callSpeak"_zc);
+  const auto& entry = sourceFunction(fixture, module, "entry"_zc);
+  const auto fields = module.aggregateTypes().fields(make.returnCarrier());
+  ZC_REQUIRE(fields.size() == 2);
+  ZC_EXPECT(fields[0].name == "data"_zc);
+  ZC_EXPECT(fields[1].name == "vtable"_zc);
+  ZC_EXPECT(fields[0].type == ValueType::pointer(0));
+  ZC_EXPECT(fields[1].type == fields[0].type);
+  ZC_REQUIRE(module.globals().size() == 1);
+  const auto& global = module.globals()[0];
+  ZC_REQUIRE(global.value().fields().size() == 1);
+  ZC_EXPECT(global.value().fields()[0].constantValue().bits() == 7);
+  const auto& globalAddress = operation(make, StatementKind::GlobalAddr);
+  ZC_EXPECT(globalAddress.globalOrdinal() == global.ordinal());
+  ZC_REQUIRE(module.vtables().size() == 1);
+  const auto& table = module.vtables()[0];
+  ZC_REQUIRE(table.functionIndices().size() == 1);
+  const auto methodIndex = table.functionIndices()[0];
+  ZC_REQUIRE(methodIndex < module.functions().size());
+  const auto& method = module.functions()[methodIndex];
+  ZC_REQUIRE(method.parameters().size() == 1);
+  ZC_EXPECT(method.parameters()[0].carrier() == ValueType::pointer(0));
+  ZC_EXPECT(ending(method, TerminatorKind::ReturnInteger).returnIntegerValue().bits() == 41);
+  ZC_EXPECT(operation(make, StatementKind::VtableAddr).vtableOrdinal() == table.ordinal());
+
+  ZC_REQUIRE(dispatch.parameters().size() == 1);
+  ZC_EXPECT(dispatch.parameters()[0].carrier() == make.returnCarrier());
+  const auto& slot = operation(dispatch, StatementKind::VtableSlotLoad);
+  ZC_EXPECT(slot.vtableSlotIndex() == 0);
+  const auto& call = ending(dispatch, TerminatorKind::IndirectCall);
+  ZC_EXPECT(call.indirectCallPointerOrdinal() == slot.destinationOrdinal());
+  ZC_EXPECT(call.indirectReturnCarrier() == integer(IntegerBitWidth::Bit32));
+  ZC_REQUIRE(call.indirectParameterCarriers().size() == 1);
+  ZC_EXPECT(call.indirectParameterCarriers()[0] == ValueType::pointer(0));
+  ZC_REQUIRE(call.callArguments().size() == 1);
+  const auto& receiverData = operation(dispatch, StatementKind::ExtractField);
+  ZC_EXPECT(receiverData.fieldIndex() == 0);
+  ZC_EXPECT(call.callArguments()[0].localOrdinal() == receiverData.destinationOrdinal());
+
+  const auto& makeCall = ending(entry, TerminatorKind::Call);
+  ZC_REQUIRE(makeCall.calleeIndex() < module.functions().size());
+  ZC_EXPECT(module.functions()[makeCall.calleeIndex()].owner() == make.owner());
+  ZC_REQUIRE(makeCall.callNormalTarget().ordinal() <= entry.blocks().size());
+  const auto& dispatchCall = entry.blocks()[makeCall.callNormalTarget().ordinal() - 1].terminator();
+  ZC_REQUIRE(dispatchCall.kind() == TerminatorKind::Call);
+  ZC_REQUIRE(dispatchCall.calleeIndex() < module.functions().size());
+  ZC_EXPECT(module.functions()[dispatchCall.calleeIndex()].owner() == dispatch.owner());
+  ZC_REQUIRE(dispatchCall.callArguments().size() == 1);
+  ZC_EXPECT(dispatchCall.callArguments()[0].localOrdinal() == makeCall.callDestinationOrdinal());
+}
+
+ZC_TEST("MIR to LIR rejects existential erasure without concrete implementation identities") {
+  const mir::MirPipelineFixture fixture(kDispatchProgram);
+  const auto result = lowerSource(fixture, false);
+  ZC_REQUIRE(result.is<UnsupportedFeature>());
+  ZC_EXPECT(result.get<UnsupportedFeature>().reason.endsWith(
+      ": the existential does not have a concrete vtable in this module"_zc));
+}
+
+ZC_TEST(
+    "MIR to LIR routes concrete generic calls to the instance body and preserves argument width") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn identity<T>(value: T) -> T { return value; }
+fn helper() -> i32 { return identity(5); }
+fn entry() -> i64 { return identity<i64>(42); }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  ZC_REQUIRE(module.functions().size() == 4);
+  const auto& entry = sourceFunction(fixture, module, "entry"_zc);
+  const auto& helper = sourceFunction(fixture, module, "helper"_zc);
+  ZC_EXPECT(entry.symbolName() == "zom.module_init"_zc);
+  const auto& entryCall = ending(entry, TerminatorKind::Call);
+  const auto& helperCall = ending(helper, TerminatorKind::Call);
+  ZC_EXPECT(entryCall.calleeIndex() != helperCall.calleeIndex());
+  ZC_REQUIRE(entryCall.calleeIndex() < module.functions().size());
+  ZC_REQUIRE(helperCall.calleeIndex() < module.functions().size());
+  const auto& wide = module.functions()[entryCall.calleeIndex()];
+  const auto& narrow = module.functions()[helperCall.calleeIndex()];
+  ZC_EXPECT(wide.owner() == narrow.owner());
+  ZC_EXPECT(wide.symbolName().startsWith("zom.mono."_zc));
+  ZC_EXPECT(narrow.symbolName().startsWith("zom.mono."_zc));
+  ZC_EXPECT(wide.symbolName() != narrow.symbolName());
+  ZC_EXPECT(wide.returnCarrier() == integer(IntegerBitWidth::Bit64));
+  ZC_EXPECT(narrow.returnCarrier() == integer(IntegerBitWidth::Bit32));
+  ZC_REQUIRE(wide.parameters().size() == 1);
+  ZC_EXPECT(wide.parameters()[0].carrier() == wide.returnCarrier());
+  ZC_EXPECT(ending(wide, TerminatorKind::ReturnLocal).returnLocalOrdinal() ==
+            wide.parameters()[0].ordinal());
+  ZC_REQUIRE(entryCall.callArguments().size() == 1);
+  ZC_REQUIRE(entryCall.callArguments()[0].isConstant());
+  ZC_EXPECT(entryCall.callArguments()[0].constantValue().carrier() == wide.returnCarrier());
+  ZC_EXPECT(entryCall.callArguments()[0].constantValue().bits() == 42);
+}
+
+ZC_TEST("MIR to LIR wraps a throwing callee and branches on its tag before reading success") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn fetch() -> i32 raises str { return 42; }
+fn entry() -> i32 raises bool { return fetch()!!; }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& fetch = sourceFunction(fixture, module, "fetch"_zc);
+  const auto& entry = sourceFunction(fixture, module, "entry"_zc);
+  const auto fields = module.aggregateTypes().fields(fetch.returnCarrier());
+  ZC_REQUIRE(fields.size() == 3);
+  ZC_EXPECT(fields[0].name == "tag"_zc);
+  ZC_EXPECT(fields[0].type == integer(IntegerBitWidth::Bit32));
+  ZC_EXPECT(fields[1].type == fields[0].type);
+  ZC_EXPECT(fields[2].type == ValueType::pointer(0));
+  const auto& zero = operation(fetch, StatementKind::ZeroInitialize);
+  const auto& insert = operation(fetch, StatementKind::InsertField);
+  ZC_EXPECT(insert.destinationOrdinal() == zero.destinationOrdinal());
+  ZC_EXPECT(insert.fieldIndex() == 1);
+  ZC_REQUIRE(insert.storedValue().isConstant());
+  ZC_EXPECT(insert.storedValue().constantValue().bits() == 42);
+  ZC_EXPECT(ending(fetch, TerminatorKind::ReturnLocal).returnLocalOrdinal() ==
+            insert.destinationOrdinal());
+
+  const auto& call = ending(entry, TerminatorKind::Call);
+  ZC_REQUIRE(call.calleeIndex() < module.functions().size());
+  ZC_EXPECT(module.functions()[call.calleeIndex()].owner() == fetch.owner());
+  const auto& tag = operation(entry, StatementKind::ExtractField);
+  ZC_EXPECT(tag.sourceOrdinal() == call.callDestinationOrdinal());
+  ZC_EXPECT(tag.fieldIndex() == 0);
+  const auto& decision = ending(entry, TerminatorKind::CondBranch);
+  const auto& compare = operation(entry, StatementKind::Compare);
+  ZC_EXPECT(compare.comparisonOp() == ComparisonOp::Eq);
+  ZC_REQUIRE(compare.right().isConstant());
+  ZC_EXPECT(compare.right().constantValue().bits() == 0);
+  ZC_EXPECT(decision.conditionOrdinal() == compare.destinationOrdinal());
+  ZC_REQUIRE(decision.condFalseTarget().ordinal() <= entry.blocks().size());
+  ZC_REQUIRE(decision.condTrueTarget().ordinal() <= entry.blocks().size());
+  ZC_EXPECT(entry.blocks()[decision.condFalseTarget().ordinal() - 1].terminator().kind() ==
+            TerminatorKind::Unreachable);
+  const auto& success = entry.blocks()[decision.condTrueTarget().ordinal() - 1];
+  ZC_REQUIRE(success.statements().size() == 1);
+  ZC_EXPECT(success.statements()[0].kind() == StatementKind::ExtractField);
+  ZC_EXPECT(success.statements()[0].fieldIndex() == 1);
+  ZC_EXPECT(success.statements()[0].sourceOrdinal() == call.callDestinationOrdinal());
+  ZC_REQUIRE(success.terminator().kind() == TerminatorKind::ReturnLocal);
+  ZC_EXPECT(success.terminator().returnLocalOrdinal() ==
+            success.statements()[0].destinationOrdinal());
+}
+
+ZC_TEST("MIR to LIR reports the triple when the native target ABI is unavailable") {
+  tests::TestSemanticTypeContext types;
+  const auto registry = mir::test_detail::mirTargetRegistry();
+  const auto selection = mir::test_detail::mirVerifiedTargetSelection(registry);
+  const auto result =
+      MirToLirLowering::lowerModule({}, types.semanticTypes(), selection.targetSpec());
+  ZC_REQUIRE(result.is<UnsupportedFeature>());
+  ZC_EXPECT(result.get<UnsupportedFeature>().reason ==
+            "no native ABI for target x86_64-zom-none"_zc);
+}
+
+ZC_TEST("MIR to LIR gives a non-escaping existential stack storage and a dispatch table") {
+  const mir::MirPipelineFixture fixture(R"zom(
+interface Animal { fn speak(this) -> i32; }
+struct Dog { tag: i32, }
+impl Animal for Dog { fn speak(this) -> i32 { return 41; } }
+fn callSpeak(a: dyn Animal) -> i32 { return a.speak(); }
+fn entry() -> i32 {
+  let dog = Dog { tag: 8 };
+  return callSpeak(dog);
+}
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  ZC_EXPECT(module.globals().size() == 0);
+  ZC_REQUIRE(module.vtables().size() == 1);
+  const auto& entry = sourceFunction(fixture, module, "entry"_zc);
+  const auto& address = operation(entry, StatementKind::TakeAddress);
+  const auto& table = operation(entry, StatementKind::VtableAddr);
+  ZC_EXPECT(table.vtableOrdinal() == module.vtables()[0].ordinal());
+  const auto& call = ending(entry, TerminatorKind::Call);
+  ZC_REQUIRE(call.callArguments().size() == 1);
+  ZC_REQUIRE(call.calleeIndex() < module.functions().size());
+  const auto& target = module.functions()[call.calleeIndex()];
+  ZC_EXPECT(target.owner() == sourceFunction(fixture, module, "callSpeak"_zc).owner());
+  ZC_REQUIRE(target.parameters().size() == 1);
+  const auto carrier = target.parameters()[0].carrier();
+  const auto fields = module.aggregateTypes().fields(carrier);
+  ZC_REQUIRE(fields.size() == 2);
+  ZC_EXPECT(fields[0].type == ValueType::pointer(0));
+  ZC_EXPECT(fields[1].type == ValueType::pointer(0));
+  size_t inserted = 0;
+  for (const auto& block : entry.blocks()) {
+    for (const auto& statement : block.statements()) {
+      if (statement.kind() != StatementKind::InsertField ||
+          statement.destinationOrdinal() != call.callArguments()[0].localOrdinal())
+        continue;
+      ZC_REQUIRE(statement.fieldIndex() < 2);
+      ZC_EXPECT(statement.storedValue().localOrdinal() == (statement.fieldIndex() == 0
+                                                               ? address.destinationOrdinal()
+                                                               : table.destinationOrdinal()));
+      ++inserted;
+    }
+  }
+  ZC_EXPECT(inserted == 2);
+}
+
+ZC_TEST("MIR to LIR writes residual error-union values into the residual payload slot") {
+  using namespace type::semantic;
+  tests::TestSemanticTypeContext types;
+  const auto i32 = types.internPrimitive(PrimitiveKind::I32);
+  const auto f64 = types.internPrimitive(PrimitiveKind::F64);
+  zc::Vector<identity::SemanticTypeId> alternatives;
+  alternatives.add(i32);
+  alternatives.add(f64);
+  const auto sum = types.internType(TypeData(UnionTypeData{zc::mv(alternatives)}));
+
+  constexpr ir::CompactSpan span{ir::SourceFileId::ModuleSource, 1, 7};
+  const auto scope = ZC_REQUIRE_NONNULL(mir::MirSourceScopeId::fromOrdinal(1));
+  const auto block = ZC_REQUIRE_NONNULL(mir::MirBlockId::fromOrdinal(1));
+  const auto valueLocal = ZC_REQUIRE_NONNULL(mir::MirLocalId::fromOrdinal(1));
+  const auto payloadLocal = ZC_REQUIRE_NONNULL(mir::MirLocalId::fromOrdinal(2));
+  const mir::MirPlace value(valueLocal, sum, {}, sum);
+  const mir::MirPlace payload(payloadLocal, f64, {}, f64);
+  constexpr uint64_t bits = 0x3ff8000000000000ULL;
+  zc::Vector<mir::MirStatement> statements;
+  statements.add(mir::MirStatement::assign(
+      value.clone(),
+      mir::MirRvalue::errorUnion(
+          sum, i32, f64, 1,
+          mir::MirOperand::constant(f64, checker::signature::CanonicalConstValue::float64(bits))),
+      mir::MirInitializationKind::Initialize, span));
+  statements.add(mir::MirStatement::assign(
+      payload.clone(), mir::MirRvalue::extractField(mir::MirOperand::copy(value.clone()), 1, f64),
+      mir::MirInitializationKind::Initialize, span));
+  mir::MirFunction body{tests::testDefinition(0),
+                        mir::MirFunctionKind::Function,
+                        identity::DefinitionKind::Function,
+                        f64,
+                        span,
+                        {},
+                        {},
+                        {}};
+  body.sourceScopes.add(mir::MirSourceScope{scope, zc::none, span});
+  body.locals.add(
+      mir::MirLocalDeclaration{valueLocal, mir::MirLocalKind::Temporary, sum, scope, span});
+  body.locals.add(
+      mir::MirLocalDeclaration{payloadLocal, mir::MirLocalKind::FunctionResult, f64, scope, span});
+  body.blocks.add(mir::MirBasicBlock{
+      block, scope, zc::mv(statements),
+      mir::MirTerminator::returnValue(mir::MirOperand::copy(payload.clone()), span)});
+  const auto module = requireModule(
+      MirToLirLowering::lowerModule(zc::arrayPtr(&body, 1), types.semanticTypes(), zc::none));
+  ZC_REQUIRE(module.functions().size() == 1);
+  const auto& result = module.functions()[0];
+  ZC_REQUIRE(result.locals().size() == 2);
+  const auto fields = module.aggregateTypes().fields(result.locals()[0].carrier());
+  ZC_REQUIRE(fields.size() == 3);
+  ZC_EXPECT(fields[0].name == "tag"_zc);
+  ZC_EXPECT(fields[0].type == integer(IntegerBitWidth::Bit32));
+  ZC_EXPECT(fields[1].type == integer(IntegerBitWidth::Bit32));
+  ZC_EXPECT(fields[2].type == ZC_REQUIRE_NONNULL(ValueType::floating(FloatFormat::Binary64)));
+  ZC_REQUIRE(result.blocks().size() == 1);
+  const auto lowered = result.blocks()[0].statements();
+  ZC_REQUIRE(lowered.size() == 4);
+  ZC_EXPECT(lowered[0].kind() == StatementKind::ZeroInitialize);
+  ZC_EXPECT(lowered[0].destinationOrdinal() == valueLocal.ordinal());
+  ZC_EXPECT(lowered[1].kind() == StatementKind::InsertField);
+  ZC_EXPECT(lowered[1].fieldIndex() == 0);
+  ZC_REQUIRE(lowered[1].storedValue().isConstant());
+  ZC_EXPECT(lowered[1].storedValue().constantValue().bits() == 1);
+  ZC_EXPECT(lowered[2].kind() == StatementKind::InsertField);
+  ZC_EXPECT(lowered[2].fieldIndex() == 2);
+  ZC_REQUIRE(lowered[2].storedValue().isFloatConstant());
+  ZC_EXPECT(lowered[2].storedValue().floatConstantValue().bits() == bits);
+  ZC_EXPECT(lowered[3].kind() == StatementKind::ExtractField);
+  ZC_EXPECT(lowered[3].sourceOrdinal() == valueLocal.ordinal());
+  ZC_EXPECT(lowered[3].fieldIndex() == 2);
+  ZC_EXPECT(ending(result, TerminatorKind::ReturnLocal).returnLocalOrdinal() ==
+            lowered[3].destinationOrdinal());
+}
+}  // namespace
+}  // namespace zomlang::compiler::lir

@@ -128,4 +128,64 @@ ZC_TEST("OperatorKind.EnforcesDiagnosticSpecificSubsetsAndReconstruction") {
                                         OperatorKind(CompoundAssignmentOperation::AddAssign)));
 }
 
+ZC_TEST("OperatorKind.MapsCompoundAssignmentSpellingAndWireIdentity") {
+  using Syntax = ast::AssignmentOperatorKind;
+  struct Case final {
+    Syntax syntax;
+    zc::StringPtr spelling;
+    uint8_t code;
+  };
+  const Case cases[] = {
+      {Syntax::AddAssign, "+=", 0x01},
+      {Syntax::SubAssign, "-=", 0x02},
+      {Syntax::MulAssign, "*=", 0x03},
+      {Syntax::DivAssign, "/=", 0x04},
+      {Syntax::ModAssign, "%=", 0x05},
+      {Syntax::PowAssign, "**=", 0x06},
+      {Syntax::ShlAssign, "<<=", 0x07},
+      {Syntax::ShrAssign, ">>=", 0x08},
+      {Syntax::UShrAssign, ">>>=", 0x09},
+      {Syntax::BitAndAssign, "&=", 0x0a},
+      {Syntax::BitOrAssign, "|=", 0x0b},
+      {Syntax::BitXorAssign, "^=", 0x0c},
+      {Syntax::LogicalAndAssign, "&&=", 0x0d},
+      {Syntax::LogicalOrAssign, "||=", 0x0e},
+      {Syntax::NullCoalesceAssign,
+       "?"
+       "?=",
+       0x0f},
+  };
+  for (const auto& test : cases) {
+    const auto mapped = OperatorKind::fromAssignment(test.syntax);
+    const auto& semantic = ZC_REQUIRE_NONNULL(mapped);
+    ZC_REQUIRE(semantic.variant().is<CompoundAssignmentOperation>());
+    const auto rendered = renderOperatorKind(semantic);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(rendered) == test.spelling);
+    const auto encoded = encodeOperatorKind(semantic);
+    const uint8_t expected[] = {0x02, test.code};
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(encoded).asPtr() == zc::arrayPtr(expected));
+  }
+}
+
+ZC_TEST("OperatorKind.RejectsValuesOutsideTheClosedOperatorFamilies") {
+  ZC_EXPECT(OperatorKind::fromUnary(static_cast<ast::UnaryOperatorKind>(0xff)) == zc::none);
+  ZC_EXPECT(OperatorKind::fromPostfix(static_cast<ast::PostfixOperatorKind>(0xff)) == zc::none);
+  ZC_EXPECT(OperatorKind::fromBinary(static_cast<ast::BinaryOperatorKind>(0xff)) == zc::none);
+  ZC_EXPECT(OperatorKind::fromAssignment(static_cast<ast::AssignmentOperatorKind>(0xff)) ==
+            zc::none);
+
+  const OperatorKind invalidValues[] = {
+      OperatorKind(static_cast<PrimitiveOperation>(0xff)),
+      OperatorKind(static_cast<CompoundAssignmentOperation>(0xff)),
+      OperatorKind(static_cast<ErrorOperatorKind>(0xff)),
+  };
+  for (const auto& invalid : invalidValues) {
+    ZC_EXPECT(encodeOperatorKind(invalid) == zc::none);
+    ZC_EXPECT(encodeOperatorKindOracle(invalid) == zc::none);
+    ZC_EXPECT(renderOperatorKind(invalid) == zc::none);
+    ZC_EXPECT(!validateDiagnosticOperator(OperatorDiagnostic::ConstantArithmeticFailure, invalid,
+                                          invalid));
+  }
+}
+
 }  // namespace zomlang::compiler::checker
