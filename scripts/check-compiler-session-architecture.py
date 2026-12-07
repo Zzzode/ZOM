@@ -594,12 +594,13 @@ def check_session_ownership(
 
     if files.get(FRONTEND_SOURCE, "").count("while (true) {") != 1:
         errors.append(f"{SESSION_SOURCE}: must own exactly one discovery fixed-point scheduler")
-    if (
-        source.count(
-            "extractStructuralModuleDependencyRequests(parsed.lease().capability().tree())"
-        )
-        != 1
-    ):
+    discovery_requests = re.findall(
+        r"\bextractStructuralModuleDependencyRequests\s*\(\s*"
+        r"parsed\s*\.\s*lease\s*\(\s*\)\s*\.\s*capability\s*\(\s*\)\s*"
+        r"\.\s*tree\s*\(\s*\)\s*\)",
+        session_source(stripped_sources),
+    )
+    if len(discovery_requests) != 1:
         errors.append(f"{SESSION_SOURCE}: discovery scheduler must have exactly one request site")
     if "binder::VerifiedModuleGraphBuilder::build(" in source:
         errors.append(f"{SESSION_SOURCE}: session-owned module graph publication is forbidden")
@@ -1221,6 +1222,17 @@ def run_self_test() -> int:
     )
     failures += expect_rejection(
         baseline, baseline_stripped_sources,
+        "duplicate discovery request across lines",
+        lambda files: files.__setitem__(
+            FRONTEND_SOURCE,
+            files[FRONTEND_SOURCE]
+            + "\nvoid bypass() { workspace::extractStructuralModuleDependencyRequests(\n"
+            "  parsed.lease().capability().tree()); }\n",
+        ),
+        "discovery scheduler must have exactly one request site",
+    )
+    failures += expect_rejection(
+        baseline, baseline_stripped_sources,
         "session-owned module graph publication",
         lambda files: files.__setitem__(
             SESSION_SOURCE,
@@ -1396,7 +1408,7 @@ def run_self_test() -> int:
         for failure in failures:
             print(f"  - {failure}", file=sys.stderr)
         return 1
-    print("CompilerSession architecture negative fixtures passed (42/42).")
+    print("CompilerSession architecture negative fixtures passed (43/43).")
     return 0
 
 

@@ -516,8 +516,8 @@ complete change.
 ### 2026-12 - Aligning compiler namespace ownership
 
 The focused architecture checks passed before formatting. Clang-format then
-wrapped the borrow-evidence lookup declaration and the binding query
-registration call. The first full repo-lint run took seven minutes and reported
-three failures across the two affected gates and their mutation tests. Repeating
-the focused checks after formatting catches this change to the source markers
-before repo-lint.
+wrapped the borrow-evidence lookup declaration, binding query registration,
+and module discovery request. Full repo-lint runs reported failures across
+three gates and their mutation tests, with the first run taking seven minutes.
+Repeating the focused checks after formatting catches changes to these source
+markers before repo-lint.
