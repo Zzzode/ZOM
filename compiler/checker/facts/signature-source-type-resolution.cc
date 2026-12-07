@@ -296,11 +296,20 @@ zc::Maybe<PatternInterfaceInstantiation> SourceTypeBuilder::buildPatternInterfac
   if (syntax.kind != ast::SyntaxKind::NamedTypeExpr) return zc::none;
   auto definition =
       resolvedDefinition(ast::NodeId(syntax.payload.words[ast::kNamedTypeExprPathWord]));
-  if (definition == zc::none) return zc::none;
+  if (definition == zc::none) {
+    recordUnresolvedTypeName(node);
+    return zc::none;
+  }
   identity::DefId interface;
   ZC_IF_SOME(value, definition) { interface = value; }
   ZC_IF_SOME(record, identities.definition(interface)) {
-    if (record.record().kind() != identity::DefinitionKind::Interface) return zc::none;
+    if (record.record().kind() != identity::DefinitionKind::Interface) {
+      zc::Vector<SignatureSourceArgument> arguments;
+      arguments.add(definitionArg(interface));
+      recordSourceFailure(SignatureSourceDiagnostic::GenericBoundNotInterface, node,
+                          zc::mv(arguments));
+      return zc::none;
+    }
   } else {
     return zc::none;
   }
