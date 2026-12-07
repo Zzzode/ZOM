@@ -2905,16 +2905,56 @@ alias Bytes = dyn Collection<Item = u8>;
 }
 
 namespace {
-identity::SemanticTypeId aliasTarget(const SourceFactsFixture& fixture, zc::StringPtr name) {
-  const auto definition = findInventoryDefinition(fixture.session.boundModule().definitions(),
-                                                  identity::DefinitionKind::TypeAlias, name);
+const SemanticSignaturePayload& sourceSignaturePayload(const SourceFactsFixture& fixture,
+                                                       identity::DefinitionKind kind,
+                                                       zc::StringPtr name) {
+  const auto definition =
+      findInventoryDefinition(fixture.session.boundModule().definitions(), kind, name);
   for (const auto& signature : fixture.signatureFacts().signatures()) {
-    if (signature.definition != definition) continue;
-    const auto& payload = signature.payload.variant();
-    ZC_REQUIRE(payload.is<TypeAliasSignature>());
-    return payload.get<TypeAliasSignature>().target;
+    if (signature.definition == definition) return signature.payload;
   }
-  ZC_FAIL_REQUIRE("missing alias signature");
+  ZC_FAIL_REQUIRE("missing source signature", name);
+}
+
+const TypeAliasSignature& aliasSignature(const SourceFactsFixture& fixture, zc::StringPtr name) {
+  const auto& payload =
+      sourceSignaturePayload(fixture, identity::DefinitionKind::TypeAlias, name).variant();
+  ZC_REQUIRE(payload.is<TypeAliasSignature>());
+  return payload.get<TypeAliasSignature>();
+}
+
+identity::SemanticTypeId aliasTarget(const SourceFactsFixture& fixture, zc::StringPtr name) {
+  return aliasSignature(fixture, name).target;
+}
+
+const CallableSignature& sourceCallable(const SourceFactsFixture& fixture, zc::StringPtr name) {
+  const auto& payload =
+      sourceSignaturePayload(fixture, identity::DefinitionKind::Function, name).variant();
+  ZC_REQUIRE(payload.is<CallableSignature>());
+  return payload.get<CallableSignature>();
+}
+
+zc::Vector<ast::NodeId> localTypeAnnotations(const ast::Tree& tree) {
+  zc::Vector<ast::NodeId> annotations;
+  for (uint32_t index = 1; index <= tree.nodeCount(); ++index) {
+    const ast::NodeId node(index);
+    if (!tree.contains(node) || tree.node(node).kind != ast::SyntaxKind::VariableDeclarator) {
+      continue;
+    }
+    const ast::NodeId type(tree.node(node).payload.words[ast::kVariableDeclaratorTyWord]);
+    if (type) annotations.add(type);
+  }
+  return annotations;
+}
+
+void expectAliasArityFailure(const SignatureSourceFailureRef& failure, uint64_t expected,
+                             uint64_t actual) {
+  ZC_EXPECT(failure.diagnostic == SignatureSourceDiagnostic::ExplicitTypeArgumentCountMismatch);
+  ZC_REQUIRE(failure.arguments.size() == 2);
+  ZC_REQUIRE(failure.arguments[0].variant().is<SignatureCountDisplayArg>());
+  ZC_REQUIRE(failure.arguments[1].variant().is<SignatureCountDisplayArg>());
+  ZC_EXPECT(failure.arguments[0].variant().get<SignatureCountDisplayArg>().count == expected);
+  ZC_EXPECT(failure.arguments[1].variant().get<SignatureCountDisplayArg>().count == actual);
 }
 
 const type::semantic::ExistentialTypeData& existentialType(const SourceFactsFixture& fixture,
@@ -2939,6 +2979,200 @@ zc::Vector<identity::DefId> markerPairInCanonicalOrder(const SourceFactsFixture&
   return markers;
 }
 }  // namespace
+
+ZC_TEST("SignatureFactsBuilder publishes and transparently instantiates generic aliases") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+interface Marker {}
+struct Box<T> {}
+alias Bounded<T: Marker> = T;
+alias Pair<T> = (T, T);
+alias Swap<A, B> = (B, A);
+alias Dependent<A = i32, B = A, C = (A, B)> = (C, B);
+alias Inner<T> = fn(Box<T>) -> (T | bool, T?, T & bool, T[], [T], [T; 3], &T, *const T,
+                                { element: T });
+alias Outer<T> = Inner<T>;
+fn expanded(tuple: Pair<i32>, nested: Swap<Swap<u8, bool>, i32>, defaults: Dependent,
+            overridden: Dependent<u8, bool>, chained: Outer<u8>) {}
+fn canonical(tuple: (i32, i32), nested: (i32, (bool, u8)), defaults: ((i32, i32), i32),
+             overridden: ((u8, bool), bool),
+             chained: fn(Box<u8>) -> (u8 | bool, u8 | null, u8 & bool, u8[], [u8], [u8; 3],
+                                      &u8, *const u8, { element: u8 })) {}
+fn genericCaller<A, B>(swapped: Swap<B, A>, canonical: (A, B)) {}
+)zom"_zc;
+  SourceFactsFixture fixture(source);
+  const auto& expanded = sourceCallable(fixture, "expanded"_zc).parameters;
+  const auto& canonical = sourceCallable(fixture, "canonical"_zc).parameters;
+  ZC_REQUIRE(expanded.size() == 5 && canonical.size() == expanded.size());
+  for (size_t index = 0; index < expanded.size(); ++index) {
+    ZC_EXPECT(expanded[index].type == canonical[index].type, expanded[index].label.text());
+  }
+  const auto& caller = sourceCallable(fixture, "genericCaller"_zc);
+  ZC_REQUIRE(caller.parameters.size() == 2);
+  ZC_EXPECT(caller.parameters[0].type == caller.parameters[1].type);
+
+  const auto& bounded = aliasSignature(fixture, "Bounded"_zc).genericParameters;
+  ZC_REQUIRE(bounded.size() == 1);
+  ZC_REQUIRE(bounded[0].markerBounds.size() == 1);
+  const auto marker = findInventoryDefinition(fixture.session.boundModule().definitions(),
+                                              identity::DefinitionKind::Interface, "Marker"_zc);
+  ZC_EXPECT(bounded[0].markerBounds[0] == marker);
+  const auto& parameters = aliasSignature(fixture, "Dependent"_zc).genericParameters;
+  ZC_REQUIRE(parameters.size() == 3);
+  for (size_t index = 0; index < parameters.size(); ++index) {
+    ZC_EXPECT(parameters[index].index == index);
+    ZC_EXPECT(parameters[index].defaultType != zc::none);
+  }
+  const auto lookup =
+      fixture.session.semanticTypes().get(ZC_REQUIRE_NONNULL(parameters[1].defaultType));
+  ZC_REQUIRE(lookup.is<type::SemanticTypeLookup>());
+  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+  ZC_REQUIRE(data.is<type::semantic::TypeParameterTypeData>());
+  ZC_EXPECT(data.get<type::semantic::TypeParameterTypeData>().parameter == parameters[0].parameter);
+}
+
+ZC_TEST("SignatureFactsBuilder normalizes generic alias targets in impl head patterns") {
+  constexpr auto declarations = R"zom(class RecoveryOwner {}
+interface Iterator { type Item; }
+interface Marker {}
+interface Use<T> { type Output; }
+struct Holder {}
+alias Erased<T> = dyn Iterator<Item = T> + Marker;
+)zom"_zc;
+  SourceFactsFixture expanded(
+      zc::str(declarations, "impl Use<Erased<i32>> for Holder { type Output = i32; }\n"_zc));
+  SourceFactsFixture canonical(zc::str(
+      declarations,
+      "impl Use<dyn Iterator<Item = i32> + Marker> for Holder { type Output = i32; }\n"_zc));
+  const auto expandedHeads = expanded.signatureFacts().implHeads();
+  const auto canonicalHeads = canonical.signatureFacts().implHeads();
+  ZC_REQUIRE(expandedHeads.size() == 1 && canonicalHeads.size() == 1);
+  ZC_EXPECT(expandedHeads[0].pattern.bytes() == canonicalHeads[0].pattern.bytes());
+}
+
+ZC_TEST("SignatureFactsBuilder canonicalizes union, intersection and optional alias uses") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+alias Choice<T> = T | bool;
+alias Both<T> = T & bool;
+fn expanded(choice: Choice<u8> | str, both: Both<u8> & str,
+            optional: Choice<u8>?, nested: Choice<u8>? | str, reduced: Choice<bool>) {}
+fn canonical(choice: u8 | bool | str, both: u8 & bool & str,
+             optional: u8 | bool | null, nested: u8 | bool | null | str, reduced: bool) {}
+)zom"_zc;
+  SourceFactsFixture fixture(source);
+  const auto& expanded = sourceCallable(fixture, "expanded"_zc).parameters;
+  const auto& canonical = sourceCallable(fixture, "canonical"_zc).parameters;
+  ZC_REQUIRE(expanded.size() == 5 && canonical.size() == expanded.size());
+  for (size_t index = 0; index < expanded.size(); ++index) {
+    ZC_EXPECT(expanded[index].type == canonical[index].type, expanded[index].label.text());
+  }
+}
+
+ZC_TEST("resolveSourceType expands aliases in lexical body scope and validates arity") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+alias Pair<A, B = A> = (A, B);
+alias Middle<A = i32, B> = (A, B);
+fn body<T>(value: (T, T)) {
+    let expanded: Pair<T> = value;
+    let canonical: (T, T) = value;
+    let missing: Pair = value;
+    let excess: Pair<T, i32, u8> = value;
+    let missingAfterDefault: Middle<i32> = value;
+}
+)zom"_zc;
+  SourceFactsFixture fixture(source);
+  auto& session = fixture.session;
+  const auto& bound = session.boundModule();
+  const auto annotations = localTypeAnnotations(bound.tree());
+  ZC_REQUIRE(annotations.size() == 5);
+  const auto& parameters = sourceCallable(fixture, "body"_zc).parameters;
+  ZC_REQUIRE(parameters.size() == 1);
+  for (size_t index = 0; index < 2; ++index) {
+    const auto resolved = resolveSourceType(bound, session.identityAuthority(),
+                                            session.semanticTypes(), annotations[index]);
+    ZC_EXPECT(resolved.failures.empty());
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(resolved.type) == parameters[0].type);
+  }
+  const uint64_t expectedCounts[] = {1, 2, 2};
+  const uint64_t actualCounts[] = {0, 3, 1};
+  for (size_t index = 0; index < zc::arrayPtr(expectedCounts).size(); ++index) {
+    const auto syntax = annotations[index + 2];
+    const auto resolved =
+        resolveSourceType(bound, session.identityAuthority(), session.semanticTypes(), syntax);
+    ZC_EXPECT(resolved.type == zc::none);
+    ZC_REQUIRE(resolved.failures.size() == 1);
+    ZC_EXPECT(resolved.failures[0].primaryNode == syntax);
+    expectAliasArityFailure(resolved.failures[0], expectedCounts[index], actualCounts[index]);
+  }
+}
+
+ZC_TEST("SignatureFactsBuilder validates alias arity in signatures") {
+  auto result = buildSignatures(R"zom(class RecoveryOwner {}
+alias Pair<A, B = A> = (A, B);
+alias Middle<A = i32, B> = (A, B);
+fn missing(value: Pair) {}
+fn excess(value: Pair<i32, bool, u8>) {}
+fn missingAfterDefault(value: Middle<i32>) {}
+)zom"_zc);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 3);
+  expectAliasArityFailure(failures[0], 1, 0);
+  expectAliasArityFailure(failures[1], 2, 3);
+  expectAliasArityFailure(failures[2], 2, 1);
+}
+
+ZC_TEST("SignatureFactsBuilder limits alias defaults to preceding type parameters") {
+  auto result = buildSignatures(R"zom(class RecoveryOwner {}
+alias Forward<T = U, U = i32> = T;
+alias SelfDefault<T = T> = T;
+)zom"_zc);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  const zc::StringPtr expectedNames[] = {"U"_zc, "T"_zc};
+  ZC_REQUIRE(failures.size() == zc::arrayPtr(expectedNames).size());
+  for (size_t index = 0; index < failures.size(); ++index) {
+    const auto& failure = failures[index];
+    ZC_EXPECT(failure.diagnostic == SignatureSourceDiagnostic::TypeNameUnresolved);
+    ZC_REQUIRE(failure.arguments.size() == 1);
+    const auto& argument = failure.arguments[0].variant();
+    ZC_REQUIRE(argument.is<SignatureIdentifierDisplayArg>());
+    ZC_EXPECT(argument.get<SignatureIdentifierDisplayArg>().identifier.text() ==
+              expectedNames[index]);
+  }
+}
+
+ZC_TEST("SignatureFactsBuilder anchors direct, mutual, generic and default cycles at aliases") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+alias Direct = Direct;
+alias Left = Right;
+alias Right = Left;
+alias Generic<T> = Generic<T>;
+alias ViaDefault<T = ViaDefault> = T;
+)zom"_zc;
+  auto result = buildSignatures(source);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  const zc::StringPtr declarations[] = {"alias Direct"_zc, "alias Left"_zc, "alias Right"_zc,
+                                        "alias Generic"_zc, "alias ViaDefault"_zc};
+  ZC_REQUIRE(failures.size() == zc::arrayPtr(declarations).size());
+  for (size_t index = 0; index < failures.size(); ++index) {
+    ZC_EXPECT(failures[index].diagnostic == SignatureSourceDiagnostic::RecursiveTypeAliasCycle);
+    ZC_EXPECT(failures[index].primarySpan.byteStart() ==
+              ZC_REQUIRE_NONNULL(source.find(declarations[index])));
+    ZC_EXPECT(failures[index].arguments.empty());
+  }
+}
+
+ZC_TEST("SignatureFactsBuilder rejects a type alias as a dyn principal") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+interface Behavior { fn act(this); }
+alias Direct = Behavior;
+fn invalid(value: dyn Direct) {}
+)zom"_zc;
+  constexpr SignatureSourceDiagnostic expected[] = {
+      SignatureSourceDiagnostic::TypeAliasTargetUnsupported};
+  expectSignatureDiagnostics(source, zc::arrayPtr(expected));
+}
 
 ZC_TEST("SignatureFactsBuilder preserves and canonicalizes dyn marker sets") {
   constexpr auto source = R"zom(class RecoveryOwner {}

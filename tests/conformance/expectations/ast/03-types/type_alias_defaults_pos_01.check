@@ -1,0 +1,34 @@
+// RUN: %zomc compile --dump-ast %corpus/03-types/type_alias_defaults_pos_01.zom | %FileCheck %s
+
+// CHECK: AliasDecl {{.*}} name="Constrained"
+// CHECK-NEXT: type_params_id:
+// CHECK-NEXT: GenericParams {{.*}} nparams=1
+// CHECK-NEXT: params:
+// CHECK-NEXT: GenericTypeParam {{.*}} name="T"
+// CHECK-NEXT: bounds_id:
+// CHECK-NEXT: TypeParameterBoundList
+// CHECK: AliasDecl {{.*}} name="Select"
+// CHECK-NEXT: type_params_id:
+// CHECK-NEXT: GenericParams {{.*}} nparams=2
+// CHECK-NEXT: params:
+// CHECK-NEXT: GenericTypeParam {{.*}} name="A"
+// CHECK-NEXT: bounds_id: null
+// CHECK-NEXT: default_ty: null
+// CHECK-NEXT: GenericTypeParam {{.*}} name="B"
+// CHECK-NEXT: bounds_id: null
+// CHECK-NEXT: default_ty:
+// CHECK-NEXT: NamedTypeExpr
+// CHECK-NEXT: path:
+// CHECK-NEXT: ModulePath {{.*}} segments=["A"]
+// CHECK: target:
+// CHECK-NEXT: NamedTypeExpr
+// CHECK-NEXT: path:
+// CHECK-NEXT: ModulePath {{.*}} segments=["B"]
+// CHECK: AliasDecl {{.*}} name="Counter"
+// CHECK: ModulePath {{.*}} segments=["Select"]
+// CHECK-NEXT: args:
+// CHECK-NEXT: NamedTypeExpr
+// CHECK-NEXT: path:
+// CHECK-NEXT: ModulePath {{.*}} segments=["Select"]
+// CHECK-NEXT: args:
+// CHECK-NEXT: PredefinedTypeExpr {{.*}} kind=I32

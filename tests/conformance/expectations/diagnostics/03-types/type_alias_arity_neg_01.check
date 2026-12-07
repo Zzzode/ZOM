@@ -1,0 +1,9 @@
+// RUN: cd %corpus && ! %zomc compile --check 03-types/type_alias_arity_neg_01.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// CHECK-LITERAL: Error [ZOM4016]: Expected 1 explicit type arguments, got 0
+// CHECK-LITERAL:   --> conformance/03-types/type_alias_arity_neg_01.zom:4:19
+// CHECK-LITERAL: Error [ZOM4016]: Expected 2 explicit type arguments, got 3
+// CHECK-LITERAL:   --> conformance/03-types/type_alias_arity_neg_01.zom:5:20
+// CHECK-LITERAL: Error [ZOM4016]: Expected 2 explicit type arguments, got 1
+// CHECK-LITERAL:   --> conformance/03-types/type_alias_arity_neg_01.zom:6:33

@@ -113,7 +113,8 @@ void Parser::Impl::diagnoseDeclarationTypeParameterSyntax(size_t afterName, size
 bool Parser::Impl::followsFieldTypeColonWithoutSemicolon(size_t index) const {
   const ast::SyntaxKind kind = kindAt(index);
   return kind == ast::SyntaxKind::LeftParen || kind == ast::SyntaxKind::LeftBracket ||
-         kind == ast::SyntaxKind::LeftBrace || isPrimitiveTypeKeyword(kind);
+         kind == ast::SyntaxKind::LeftBrace || kind == ast::SyntaxKind::ColonColon ||
+         isPrimitiveTypeKeyword(kind);
 }
 
 // RFC 0002: Validation helper, NOT a production-selection range scan.  Callers in

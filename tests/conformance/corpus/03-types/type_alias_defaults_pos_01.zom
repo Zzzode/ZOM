@@ -1,0 +1,9 @@
+interface Bound {}
+alias Constrained<T: Bound> = T;
+alias Select<A, B = A> = B;
+alias Counter = Select<Select<i32>>;
+
+fn identity(value: Counter) -> i32 {
+    let result: Select<i32> = value;
+    return result;
+}

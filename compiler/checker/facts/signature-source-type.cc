@@ -30,7 +30,8 @@ SourceTypeBuilder::SourceTypeBuilder(
     zc::Maybe<identity::SemanticTypeId> taskHandleType,
     const cross_module::ImportedSignatureView* importedSignatures, bool lexicalTypeScope,
     const VerifiedMarkerShapeInventory* markerShapes,
-    zc::Maybe<zc::ArrayPtr<const SemanticSignature>> localSignatures)
+    zc::Maybe<zc::ArrayPtr<const SemanticSignature>> localSignatures,
+    zc::Maybe<zc::Vector<identity::DefId>&> aliasStack)
     : boundModule(boundModule),
       identities(identities),
       semanticTypes(semanticTypes),
@@ -41,7 +42,14 @@ SourceTypeBuilder::SourceTypeBuilder(
       importedSignatures(importedSignatures),
       lexicalTypeScope(lexicalTypeScope),
       markerShapes(markerShapes),
-      localSignatures(localSignatures) {}
+      localSignatures(localSignatures),
+      visitingAliases(aliasStack == zc::none ? ownedVisitingAliases
+                                             : ZC_ASSERT_NONNULL(aliasStack)) {}
+
+void SourceTypeBuilder::seedAlias(identity::DefId definition) {
+  ZC_IREQUIRE(visitingAliases.empty(), "an alias can only seed an empty expansion stack");
+  visitingAliases.add(definition);
+}
 
 template <typename DataBuilder, typename PatternBuilder>
 zc::Maybe<BuiltSourceType> SourceTypeBuilder::buildUnary(ast::NodeId child, DataBuilder dataBuilder,
@@ -315,16 +323,18 @@ zc::Maybe<BuiltSourceType> SourceTypeBuilder::buildFunction(const ast::Node& syn
 // already-built member set: absorb the identity element (Never in a union,
 // Any in an intersection), collapse to the annihilator (Any in a union, Never
 // in an intersection), sort and deduplicate members by canonical key bytes,
-// and reduce an empty set to Never/Any and a single member to that member.
+// flatten aliases to sets of the same kind, and reduce empty and singleton sets.
 //
-// Both keys describe the same members. A nested set must already satisfy the
-// closed semantic type encoder's admissibility rules.
+// Both keys describe the same members. An alias expands to an interned set
+// with proper members, so flattening takes one pass over its children.
 zc::Maybe<BuiltSourceType> SourceTypeBuilder::canonicalizeSet(zc::Vector<BuiltSetMember>&& members,
                                                               bool isUnion) {
   const auto identityKind = isUnion ? PrimitiveKind::Never : PrimitiveKind::Any;
   const auto annihilatorKind = isUnion ? PrimitiveKind::Any : PrimitiveKind::Never;
   zc::Vector<BuiltSetMember> retained(members.size());
+  bool containsAlias = false;
   for (auto& member : members) {
+    containsAlias |= member.value.containsAlias;
     auto lookup = semanticTypes.get(member.value.type);
     if (!lookup.is<type::SemanticTypeLookup>()) return zc::none;
     const auto& data = lookup.get<type::SemanticTypeLookup>().data();
@@ -335,7 +345,23 @@ zc::Maybe<BuiltSourceType> SourceTypeBuilder::canonicalizeSet(zc::Vector<BuiltSe
       if (kind == annihilatorKind) return buildPrimitiveType(annihilatorKind);
       if (kind == identityKind) continue;
     }
-    retained.add(zc::mv(member));
+    zc::ArrayPtr<const identity::SemanticTypeId> nested;
+    if (member.value.containsAlias && isUnion && data.is<type::semantic::UnionTypeData>()) {
+      nested = data.get<type::semantic::UnionTypeData>().alternatives.asPtr();
+    } else if (member.value.containsAlias && !isUnion &&
+               data.is<type::semantic::IntersectionTypeData>()) {
+      nested = data.get<type::semantic::IntersectionTypeData>().conjuncts.asPtr();
+    } else {
+      retained.add(zc::mv(member));
+      continue;
+    }
+    for (const auto type : nested) {
+      auto pattern = patternForSemanticType(type);
+      if (pattern == zc::none) return zc::none;
+      auto wrapped = wrapMember(BuiltSourceType{type, zc::mv(ZC_ASSERT_NONNULL(pattern))});
+      if (wrapped == zc::none) return zc::none;
+      retained.add(zc::mv(ZC_ASSERT_NONNULL(wrapped)));
+    }
   }
   basic::stableSort(retained.asPtr(), [](const auto& left, const auto& right) {
     return lessBytes(left.key.asPtr(), right.key.asPtr());
@@ -350,30 +376,42 @@ zc::Maybe<BuiltSourceType> SourceTypeBuilder::canonicalizeSet(zc::Vector<BuiltSe
   if (unique.size() == 0) return buildPrimitiveType(identityKind);
   if (unique.size() == 1) return zc::mv(unique[0].value);
   zc::Vector<identity::SemanticTypeId> types(unique.size());
+  zc::Vector<TypeKeyPattern> patterns(unique.size());
+  for (auto& member : unique) {
+    types.add(member.value.type);
+    patterns.add(zc::mv(member.value.pattern));
+  }
+  auto sorted = sortSetPatterns(zc::mv(patterns), identities);
+  if (sorted == zc::none) return zc::none;
+  auto result =
+      isUnion
+          ? intern(type::semantic::TypeData(type::semantic::UnionTypeData{zc::mv(types)}),
+                   TypeKeyPattern::unionOf(zc::mv(ZC_ASSERT_NONNULL(sorted))))
+          : intern(type::semantic::TypeData(type::semantic::IntersectionTypeData{zc::mv(types)}),
+                   TypeKeyPattern::intersection(zc::mv(ZC_ASSERT_NONNULL(sorted))));
+  ZC_IF_SOME(value, result) { value.containsAlias = containsAlias; }
+  return result;
+}
+
+zc::Maybe<zc::Vector<TypeKeyPattern>> sortSetPatterns(zc::Vector<TypeKeyPattern>&& patterns,
+                                                      const CheckerIdentityAuthority& identities) {
   struct KeyedPattern final {
     TypeKeyPattern pattern;
     TypeKeyPatternKey key;
   };
-  zc::Vector<KeyedPattern> orderedPatterns(unique.size());
-  for (auto& member : unique) {
-    types.add(member.value.type);
+  zc::Vector<KeyedPattern> orderedPatterns(patterns.size());
+  for (auto& pattern : patterns) {
     // Pattern keys inline their children and have their own canonical order.
-    auto key =
-        SignatureFactsCanonicalCodec::makeTypeKeyPatternKey(member.value.pattern, identities);
+    auto key = SignatureFactsCanonicalCodec::makeTypeKeyPatternKey(pattern, identities);
     if (key == zc::none) return zc::none;
-    orderedPatterns.add(KeyedPattern{zc::mv(member.value.pattern), zc::mv(ZC_ASSERT_NONNULL(key))});
+    orderedPatterns.add(KeyedPattern{zc::mv(pattern), zc::mv(ZC_ASSERT_NONNULL(key))});
   }
   basic::stableSort(orderedPatterns.asPtr(), [](const auto& left, const auto& right) {
     return lessBytes(left.key.bytes(), right.key.bytes());
   });
-  zc::Vector<TypeKeyPattern> patterns(orderedPatterns.size());
-  for (auto& entry : orderedPatterns) { patterns.add(zc::mv(entry.pattern)); }
-  if (isUnion) {
-    return intern(type::semantic::TypeData(type::semantic::UnionTypeData{zc::mv(types)}),
-                  TypeKeyPattern::unionOf(zc::mv(patterns)));
-  }
-  return intern(type::semantic::TypeData(type::semantic::IntersectionTypeData{zc::mv(types)}),
-                TypeKeyPattern::intersection(zc::mv(patterns)));
+  zc::Vector<TypeKeyPattern> sorted(orderedPatterns.size());
+  for (auto& entry : orderedPatterns) { sorted.add(zc::mv(entry.pattern)); }
+  return zc::mv(sorted);
 }
 
 zc::Maybe<BuiltSourceType> SourceTypeBuilder::buildPrimitiveType(PrimitiveKind kind) {

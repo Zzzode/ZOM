@@ -1,0 +1,3 @@
+alias Direct = Direct;
+alias Generic<T> = Generic<T>;
+alias Defaulted<T = Defaulted> = T;

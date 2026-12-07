@@ -223,14 +223,11 @@ bool SourceTypeBuilder::recordNonInterfacePrincipal(ast::NodeId principalNode) {
       ast::NodeId(tree.node(principalNode).payload.words[ast::kNamedTypeExprPathWord]));
   if (definition == zc::none) { return false; }
   ZC_IF_SOME(record, identities.definition(ZC_ASSERT_NONNULL(definition))) {
-    // Type aliases resolve to their target through buildNamedDefinition,
-    // but buildInterface only admits interfaces directly. Leave the alias
-    // to the buildInterface none-return path instead of mislabeling the
-    // alias target as a non-interface principal.
-    if (record.record().kind() == identity::DefinitionKind::Interface ||
-        record.record().kind() == identity::DefinitionKind::TypeAlias) {
+    if (record.record().kind() == identity::DefinitionKind::TypeAlias) {
+      recordSourceFailure(SignatureSourceDiagnostic::TypeAliasTargetUnsupported, principalNode, {});
       return true;
     }
+    if (record.record().kind() == identity::DefinitionKind::Interface) return true;
   } else {
     return false;
   }

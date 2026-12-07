@@ -1,0 +1,5 @@
+section: "Declarations, Type Aliases"
+covers_rule: "declaration (typeAliasDeclaration)"
+expected: "ACCEPT"
+notes:
+  - "The checker rejects cycles in alias targets and defaults."

@@ -1,0 +1,9 @@
+// RUN: cd %corpus && ! %zomc compile --check 03-types/type_alias_cycles_neg_01.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// CHECK-LITERAL: Error [ZOM4052]: Recursive type alias cycle
+// CHECK-LITERAL:   --> conformance/03-types/type_alias_cycles_neg_01.zom:1:1
+// CHECK-LITERAL: Error [ZOM4052]: Recursive type alias cycle
+// CHECK-LITERAL:   --> conformance/03-types/type_alias_cycles_neg_01.zom:2:1
+// CHECK-LITERAL: Error [ZOM4052]: Recursive type alias cycle
+// CHECK-LITERAL:   --> conformance/03-types/type_alias_cycles_neg_01.zom:3:1

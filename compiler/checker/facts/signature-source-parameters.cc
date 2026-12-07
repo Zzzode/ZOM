@@ -95,6 +95,9 @@ zc::Maybe<SourceGenericParametersBuildResult> buildSourceGenericParameters(
   SourceTypeBuilder typeBuilder(input.boundModule, input.identities, input.semanticTypes,
                                 identities.asPtr(), listFailures, zc::none, zc::none,
                                 input.importedSignatures, false, &input.markerShapes);
+  const bool isAlias =
+      ZC_ASSERT_NONNULL(ownerDefinition).record.kind() == identity::DefinitionKind::TypeAlias;
+  if (isAlias) typeBuilder.seedAlias(owner);
   zc::Vector<GenericParameterSignature> signatures(entries.size());
   const auto& tree = input.boundModule.tree();
   for (size_t index = 0; index < entries.size(); ++index) {
@@ -182,7 +185,8 @@ zc::Maybe<SourceGenericParametersBuildResult> buildSourceGenericParameters(
     zc::Maybe<identity::SemanticTypeId> defaultType;
     const ast::NodeId defaultNode(syntax.payload.words[ast::kGenericTypeParamDefaultTyWord]);
     if (tree.contains(defaultNode)) {
-      auto builtDefault = typeBuilder.build(defaultNode);
+      auto builtDefault = isAlias ? typeBuilder.buildAliasDefault(defaultNode, index)
+                                  : typeBuilder.build(defaultNode);
       if (builtDefault == zc::none) {
         if (!listFailures.empty()) {
           return SourceGenericParametersBuildResult(SourceListRejected{zc::mv(listFailures)});

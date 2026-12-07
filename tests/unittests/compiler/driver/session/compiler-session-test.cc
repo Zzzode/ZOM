@@ -769,6 +769,200 @@ ZC_TEST("CompilerSessionTest.UnimportedTypeNameStaysUnresolvedInCallableSignatur
   ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::TypeNameUnresolved) == 1);
 }
 
+ZC_TEST("CompilerSessionTest.ExpandsSelectedGenericAliasesInSignaturesAndBodies") {
+  auto session = packageSession(
+      R"zom(import app::child::{Pair as PairOf};
+fn inspect(defaulted: PairOf<i32>, explicit: app::child::Pair<i32, i32>,
+           rooted: ::app::child::Pair<i32>, canonical: (i32, i32)) -> i32 {
+    let local: app::child::Pair<i32> = defaulted;
+    let rootedLocal: ::app::child::Pair<i32> = rooted;
+    return 0;
+}
+)zom"_zc,
+      "module child;\nexport alias Pair<A, B = A> = (A, B);\n"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_REQUIRE(session->checkSources());
+  ZC_EXPECT(!session->hasDiagnosticErrors());
+  ZC_EXPECT(session->getIncidents().empty());
+
+  const auto& parameters = userCallableSignature(*session).parameters;
+  ZC_REQUIRE(parameters.size() == 4);
+  for (const auto& parameter : parameters) { ZC_EXPECT(parameter.type == parameters[3].type); }
+}
+
+ZC_TEST("CompilerSessionTest.ExpandsGenericAliasesThroughImportedModuleNames") {
+  struct ModuleImport final {
+    zc::StringPtr declaration;
+    zc::StringPtr localName;
+  };
+  const ModuleImport imports[] = {{"import app::child;\n"_zc, "child"_zc},
+                                  {"import app::child as lib;\n"_zc, "lib"_zc}};
+  for (const auto& import : imports) {
+    auto session =
+        packageSession(zc::str(import.declaration, "fn inspect(defaulted: ", import.localName,
+                               "::Identity, "
+                               "rooted: ::app::child::Identity, canonical: i32) -> i32 {\n"
+                               "    let local: ",
+                               import.localName,
+                               "::Identity<i32> = canonical;\n"
+                               "    return local;\n}\n"),
+                       "module child;\nexport alias Identity<T = i32> = T;\n"_zc);
+    ZC_REQUIRE(session->parseSources());
+    ZC_REQUIRE(session->bindSources());
+    ZC_REQUIRE(session->checkSources());
+    ZC_EXPECT(!session->hasDiagnosticErrors());
+    ZC_EXPECT(session->getIncidents().empty());
+
+    const auto& parameters = userCallableSignature(*session).parameters;
+    ZC_REQUIRE(parameters.size() == 3);
+    for (const auto& parameter : parameters) { ZC_EXPECT(parameter.type == parameters[2].type); }
+  }
+}
+
+ZC_TEST("CompilerSessionTest.ImportsGenericAliasTargetsAndDefaultTypeSupport") {
+  auto session = packageSession(
+      R"zom(import app::child::{Wrapped};
+fn inspect(defaulted: Wrapped, explicit: Wrapped<i32>) -> i32 { return 0; }
+)zom"_zc,
+      R"zom(module child;
+struct Box<T> { value: T }
+struct Fallback { value: i32 }
+export alias Wrapped<T = Fallback> = Box<T>;
+)zom"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_REQUIRE(session->checkSources());
+  ZC_EXPECT(!session->hasDiagnosticErrors());
+  ZC_EXPECT(session->getIncidents().empty());
+
+  const auto& parameters = userCallableSignature(*session).parameters;
+  ZC_REQUIRE(parameters.size() == 2);
+  const auto& store = ZC_REQUIRE_NONNULL(session->getSemanticTypeStore());
+  const auto defaulted = store.get(parameters[0].type);
+  const auto explicitType = store.get(parameters[1].type);
+  ZC_REQUIRE(defaulted.is<type::SemanticTypeLookup>());
+  ZC_REQUIRE(explicitType.is<type::SemanticTypeLookup>());
+  const auto& defaultedData = defaulted.get<type::SemanticTypeLookup>().data();
+  const auto& explicitData = explicitType.get<type::SemanticTypeLookup>().data();
+  ZC_REQUIRE(defaultedData.is<type::semantic::NominalTypeData>());
+  ZC_REQUIRE(explicitData.is<type::semantic::NominalTypeData>());
+  const auto& defaultedBox = defaultedData.get<type::semantic::NominalTypeData>();
+  const auto& explicitBox = explicitData.get<type::semantic::NominalTypeData>();
+  ZC_EXPECT(defaultedBox.definition == explicitBox.definition);
+  ZC_REQUIRE(defaultedBox.arguments.size() == 1 && explicitBox.arguments.size() == 1);
+  const auto defaultArgument = store.get(defaultedBox.arguments[0]);
+  const auto explicitArgument = store.get(explicitBox.arguments[0]);
+  ZC_REQUIRE(defaultArgument.is<type::SemanticTypeLookup>());
+  ZC_REQUIRE(explicitArgument.is<type::SemanticTypeLookup>());
+  ZC_EXPECT(
+      defaultArgument.get<type::SemanticTypeLookup>().data().is<type::semantic::NominalTypeData>());
+  ZC_EXPECT(explicitArgument.get<type::SemanticTypeLookup>()
+                .data()
+                .is<type::semantic::PrimitiveTypeData>());
+}
+
+ZC_TEST("CompilerSessionTest.ProjectsGenericAliasesThroughFullModuleView") {
+  auto session = packageSession("module app = app::child;\n"_zc,
+                                R"zom(module child;
+export alias Identity<T = i32> = T;
+export fn value() -> i32 { return 1; }
+)zom"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_REQUIRE(session->checkSources());
+  ZC_EXPECT(!session->hasDiagnosticErrors());
+  ZC_EXPECT(session->getIncidents().empty());
+
+  const auto& store = ZC_REQUIRE_NONNULL(session->getSemanticTypeStore());
+  size_t aliases = 0;
+  size_t functions = 0;
+  for (const auto& view : session->getImportedSignatureViews()) {
+    for (const auto& module : view.modules()) {
+      if (module.origin() != checker::cross_module::SignatureViewOrigin::NamespaceImport) continue;
+      for (const auto& signature : module.lookupDefinitions()) {
+        if (signature.definitionKind == identity::DefinitionKind::Function) ++functions;
+        const auto& payload = signature.payload.variant();
+        if (!payload.is<checker::signature::TypeAliasSignature>()) continue;
+        ++aliases;
+        const auto& alias = payload.get<checker::signature::TypeAliasSignature>();
+        ZC_REQUIRE(alias.genericParameters.size() == 1);
+        const auto& parameter = alias.genericParameters[0];
+        const auto defaultType = store.get(ZC_REQUIRE_NONNULL(parameter.defaultType));
+        ZC_REQUIRE(defaultType.is<type::SemanticTypeLookup>());
+        const auto& defaultData = defaultType.get<type::SemanticTypeLookup>().data();
+        ZC_REQUIRE(defaultData.is<type::semantic::PrimitiveTypeData>());
+        ZC_EXPECT(defaultData.get<type::semantic::PrimitiveTypeData>().kind ==
+                  type::semantic::PrimitiveKind::I32);
+        const auto target = store.get(alias.target);
+        ZC_REQUIRE(target.is<type::SemanticTypeLookup>());
+        const auto& targetData = target.get<type::SemanticTypeLookup>().data();
+        ZC_REQUIRE(targetData.is<type::semantic::TypeParameterTypeData>());
+        ZC_EXPECT(targetData.get<type::semantic::TypeParameterTypeData>().parameter ==
+                  parameter.parameter);
+      }
+    }
+  }
+  ZC_EXPECT(aliases == 1);
+  ZC_EXPECT(functions == 1);
+}
+
+ZC_TEST("CompilerSessionTest.RejectsUnauthorizedQualifiedTypeAliases") {
+  auto session = packageSession(
+      R"zom(import app::child::{Selected};
+alias UnselectedAlias = app::child::Unselected<i32>;
+alias PrivateAlias = ::app::child::Hidden<i32>;
+alias UnknownModule = unknown::Selected<i32>;
+alias SupportOnly = app::child::Fallback;
+)zom"_zc,
+      R"zom(module child;
+export struct Fallback { value: i32 }
+export alias Selected<T = Fallback> = T;
+export alias Unselected<T> = T;
+alias Hidden<T> = T;
+)zom"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::TypeNameUnresolved) == 4);
+  ZC_EXPECT(diagnosticSize(*session) == 4);
+  ZC_EXPECT(session->getIncidents().empty());
+}
+
+ZC_TEST("CompilerSessionTest.RejectsImportedGenericAliasArityMismatches") {
+  auto session = packageSession(
+      R"zom(import app::child as lib;
+alias Missing = lib::Pair;
+alias Extra = lib::Pair<i32, i32, i32>;
+)zom"_zc,
+      "module child;\nexport alias Pair<A, B = A> = (A, B);\n"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ExplicitTypeArgumentCountMismatch) == 2);
+  ZC_EXPECT(diagnosticSize(*session) == 2);
+  ZC_EXPECT(session->getIncidents().empty());
+}
+
+ZC_TEST("CompilerSessionTest.RejectsInvalidQualifiedAliasUsesInBodies") {
+  auto session = packageSession(
+      R"zom(import app::child as lib;
+fn inspect() -> i32 {
+    let privateAlias: lib::Hidden<i32> = 0;
+    let extraArgument: lib::Identity<i32, i32> = 0;
+    return 0;
+}
+)zom"_zc,
+      "module child;\nexport alias Identity<T> = T;\nalias Hidden<T> = T;\n"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::TypeNameUnresolved) == 1);
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ExplicitTypeArgumentCountMismatch) == 1);
+  ZC_EXPECT(diagnosticSize(*session) == 2);
+  ZC_EXPECT(session->getIncidents().empty());
+}
+
 ZC_TEST("CompilerSessionTest.ResolvesImportedDynMarkersInCallableSignatures") {
   auto session = packageSession(
       R"zom(import app::child::{UserMarker};

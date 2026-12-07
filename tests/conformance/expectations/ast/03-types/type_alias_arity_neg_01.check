@@ -1,0 +1,19 @@
+// RUN: %zomc compile --dump-ast %corpus/03-types/type_alias_arity_neg_01.zom | %FileCheck %s
+
+// CHECK: AliasDecl {{.*}} name="Pair"
+// CHECK: GenericParams {{.*}} nparams=2
+// CHECK: AliasDecl {{.*}} name="DefaultFirst"
+// CHECK: GenericParams {{.*}} nparams=2
+// CHECK: FunctionDecl {{.*}} name="too_few"
+// CHECK: ModulePath {{.*}} segments=["Pair"]
+// CHECK-NEXT: args: []
+// CHECK: FunctionDecl {{.*}} name="too_many"
+// CHECK: ModulePath {{.*}} segments=["Pair"]
+// CHECK-NEXT: args:
+// CHECK-NEXT: PredefinedTypeExpr {{.*}} kind=I32
+// CHECK-NEXT: PredefinedTypeExpr {{.*}} kind=I32
+// CHECK-NEXT: PredefinedTypeExpr {{.*}} kind=I32
+// CHECK: FunctionDecl {{.*}} name="missing_required_tail"
+// CHECK: ModulePath {{.*}} segments=["DefaultFirst"]
+// CHECK-NEXT: args:
+// CHECK-NEXT: PredefinedTypeExpr {{.*}} kind=I32

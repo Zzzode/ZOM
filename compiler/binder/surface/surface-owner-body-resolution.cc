@@ -535,6 +535,7 @@ zc::Maybe<OwnerBodyLookupFacts> projectOwnerBodyLookups(
     if (isContextualSelfTypePath(entry, entries, syntax)) { continue; }
     zc::Maybe<identity::DeclaredDefinitionName> name;
     Namespace nameSpace = Namespace::Value;
+    bool deferredTypePath = false;
     if (entry.syntaxKind == ast::SyntaxKind::IdentExpr) {
       name = syntax.nodes()[entry.nodeIndex].identifierField(0);
       if (isQualifiedMemberBase(entry, entries, syntax)) { nameSpace = Namespace::Type; }
@@ -564,6 +565,7 @@ zc::Maybe<OwnerBodyLookupFacts> projectOwnerBodyLookups(
         name = zc::mv(terminal);
       } else {
         name = ZC_ASSERT_NONNULL(segments)[0].clone();
+        deferredTypePath = ZC_ASSERT_NONNULL(segments).size() > 1;
       }
       nameSpace = Namespace::Type;
     } else {
@@ -584,6 +586,9 @@ zc::Maybe<OwnerBodyLookupFacts> projectOwnerBodyLookups(
       resolutions.add(zc::mv(ZC_ASSERT_NONNULL(fact)));
       continue;
     }
+    // The deferred member fact carries the full path to the checker, which
+    // can distinguish a module-qualified type from a lexical type member.
+    if (deferredTypePath) { continue; }
     StableFailedLookupOutcome outcome = StableFailedLookupOutcome::missing();
     if (ZC_ASSERT_NONNULL(candidates).values.size() > 1) {
       auto ambiguous = ambiguousLookupOutcome(ZC_ASSERT_NONNULL(candidates));
@@ -772,6 +777,7 @@ bool OwnerBodyLookupProjection::verify(
     if (isContextualSelfTypePath(entry, entries, syntax)) { continue; }
     zc::Maybe<identity::DeclaredDefinitionName> name;
     Namespace nameSpace = Namespace::Value;
+    bool deferredTypePath = false;
     if (entry.syntaxKind == ast::SyntaxKind::IdentExpr) {
       name = syntax.nodes()[entry.nodeIndex].identifierField(0);
       if (isQualifiedMemberBase(entry, entries, syntax)) { nameSpace = Namespace::Type; }
@@ -795,6 +801,7 @@ bool OwnerBodyLookupProjection::verify(
         name = zc::mv(terminal);
       } else {
         name = ZC_ASSERT_NONNULL(segments)[0].clone();
+        deferredTypePath = ZC_ASSERT_NONNULL(segments).size() > 1;
       }
       nameSpace = Namespace::Type;
     } else {
@@ -815,6 +822,7 @@ bool OwnerBodyLookupProjection::verify(
       expectedResolutions.add(zc::mv(ZC_ASSERT_NONNULL(fact)));
       continue;
     }
+    if (deferredTypePath) { continue; }
     StableFailedLookupOutcome outcome = StableFailedLookupOutcome::missing();
     if (ZC_ASSERT_NONNULL(candidates).values.size() > 1) {
       auto ambiguous = verifierAmbiguousLookupOutcome(ZC_ASSERT_NONNULL(candidates));
