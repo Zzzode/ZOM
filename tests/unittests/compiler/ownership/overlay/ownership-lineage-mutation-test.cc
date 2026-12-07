@@ -18,6 +18,7 @@
 #include "compiler/interface/borrow-evidence.h"
 #include "compiler/ir/diagnostics/ir-failure.h"
 #include "compiler/mir/built-mir.h"
+#include "compiler/ownership/facts/borrow-source.h"
 #include "compiler/ownership/facts/escape.h"
 #include "compiler/ownership/facts/flow.h"
 #include "compiler/ownership/facts/init.h"
@@ -25,6 +26,8 @@
 #include "compiler/ownership/facts/loans.h"
 #include "compiler/ownership/facts/paths.h"
 #include "compiler/ownership/facts/refs.h"
+#include "compiler/ownership/facts/region-membership.h"
+#include "compiler/ownership/facts/region-outlives.h"
 #include "compiler/ownership/facts/regions.h"
 #include "compiler/ownership/facts/resources.h"
 #include "compiler/ownership/facts/states.h"
@@ -286,8 +289,17 @@ template <typename Result>
 void expectPublishedRejection(const Result& result, ir::IrFailureKind expected) {
   ZC_EXPECT(!result.isVerified());
   ZC_REQUIRE(result.isIrInvariantRejected());
-  ZC_EXPECT(result.invariantFailures().facts().size() == 1);
+  ZC_REQUIRE(result.invariantFailures().facts().size() == 1);
   ZC_EXPECT(result.invariantFailures().facts()[0].kind() == expected);
+}
+
+void expectMissingDefinition(const auto& result) {
+  ZC_REQUIRE(result.isIdentityInvariantRejected());
+  const auto failures = result.identityFailures().facts();
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].kind() == identity::IdentityInvariantKind::InvalidHandle);
+  ZC_EXPECT(failures[0].phase() == identity::IdentityAllocationPhase::Definition);
+  ZC_EXPECT(failures[0].apiSite() == identity::IdentityApiSite::HandleLookup);
 }
 
 }  // namespace
@@ -329,6 +341,92 @@ ZC_TEST("Ownership lineage mutation rejects a tampered presentation source span"
 
   auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
   expectPublishedRejection(verifiedResult, ir::IrFailureKind::InvalidFact);
+}
+
+ZC_TEST("Ownership fact builders reject foreign lineage before publishing facts") {
+  constexpr auto source = "fn entry(value: &i32) -> &i32 { return &*value; }"_zc;
+  OwnershipPipelineFixture local(source);
+  OwnershipPipelineFixture foreign(source);
+  const auto& built = local.builtMir();
+  const auto& inputs = ownershipInputs(local.compilerSession());
+  const auto& foreignInputs = ownershipInputs(foreign.compilerSession());
+  const auto& overlay = local.compilerSession().getOwnershipCheckedMirModules()[0].eventOverlay();
+  const auto& foreignOverlay =
+      foreign.compilerSession().getOwnershipCheckedMirModules()[0].eventOverlay();
+  ZC_REQUIRE(built.semanticContext() != foreign.builtMir().semanticContext());
+  auto memberships =
+      facts::RegionMembershipBuilder::build(inputs.flow(), inputs.loans(), built, overlay);
+  ZC_REQUIRE(memberships.isVerified());
+
+  constexpr auto mismatch = ir::IrFailureKind::InputRevisionMismatch;
+  expectPublishedRejection(facts::CaptureBuilder::build(foreignInputs.movePaths(), built, overlay),
+                           mismatch);
+  expectPublishedRejection(facts::FlowBuilder::build(built, foreignOverlay), mismatch);
+  expectPublishedRejection(facts::ReferenceDefinitionBuilder::build(
+                               inputs.movePaths(), foreignInputs.loans(), built, overlay),
+                           mismatch);
+  expectPublishedRejection(
+      facts::RegionMembershipBuilder::build(foreignInputs.flow(), inputs.loans(), built, overlay),
+      mismatch);
+  expectPublishedRejection(facts::RegionOutlivesBuilder::build(memberships.verifiedValue(),
+                                                               foreign.builtMir(), foreignOverlay),
+                           mismatch);
+  expectPublishedRejection(
+      facts::ReborrowRegionBuilder::build(inputs.flow(), inputs.loans(), foreignInputs.references(),
+                                          built, overlay),
+      mismatch);
+  expectPublishedRejection(facts::ReborrowStateBuilder::build(
+                               inputs.references(), foreignInputs.regions(), built, overlay),
+                           mismatch);
+  expectPublishedRejection(
+      facts::EscapeBuilder::build(inputs.flow(), inputs.loans(), inputs.references(),
+                                  inputs.resources(), foreignInputs.captures(),
+                                  memberships.verifiedValue(), built, overlay),
+      mismatch);
+
+  auto borrow = facts::BorrowSourceVerifier::verify(built, overlay, inputs.movePaths(),
+                                                    inputs.loans(), foreignInputs.references());
+  ZC_REQUIRE(borrow.isIrInvariantRejected());
+  auto failures = zc::mv(borrow).takeInvariantFailures();
+  ZC_REQUIRE(failures.facts().size() == 1);
+  const auto& failure = failures.facts()[0];
+  ZC_EXPECT(failure.kind() == mismatch);
+  ZC_EXPECT(failure.phase() == ir::IrFailurePhase::ProofValidation);
+  auto owner = failure.owner().definitionId();
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(owner) == built.functions()[0].owner);
+}
+
+ZC_TEST("Empty MIR fact builders report an invalid definition handle for foreign facts") {
+  OwnershipPipelineFixture empty("struct Cell { value: i32, }"_zc);
+  OwnershipPipelineFixture foreign("fn entry() -> i32 { return 0; }"_zc);
+  const auto& checked = empty.compilerSession().getOwnershipCheckedMirModules()[0];
+  ZC_REQUIRE(checked.builtMir().functions().size() == 0);
+  const auto& inputs = checked.facts();
+  const auto& foreignInputs = ownershipInputs(foreign.compilerSession());
+  const auto& built = checked.builtMir();
+  const auto& overlay = checked.eventOverlay();
+  const auto& captures = inputs.captures();
+  ZC_EXPECT(captures.captures().size() == 0);
+  ZC_EXPECT(captures.semanticContext() == checked.semanticContext());
+  ZC_EXPECT(captures.contextFingerprint().digest() == checked.contextFingerprint().digest());
+  ZC_EXPECT(captures.module() == checked.module());
+  ZC_EXPECT(captures.builtRevision().digest() == checked.builtRevision().digest());
+  ZC_EXPECT(captures.overlayRevision() == checked.eventOverlay().revision());
+  ZC_EXPECT(captures.borrowEvidenceRevision().digest() ==
+            checked.borrowEvidenceRevision().digest());
+
+  auto memberships =
+      facts::RegionMembershipBuilder::build(inputs.flow(), inputs.loans(), built, overlay);
+  ZC_REQUIRE(memberships.isVerified());
+  ZC_EXPECT(memberships.verifiedValue().memberships().size() == 0);
+  expectMissingDefinition(facts::CaptureBuilder::build(foreignInputs.movePaths(), built, overlay));
+  expectMissingDefinition(
+      facts::RegionMembershipBuilder::build(foreignInputs.flow(), inputs.loans(), built, overlay));
+  expectMissingDefinition(facts::ReborrowStateBuilder::build(
+      inputs.references(), foreignInputs.regions(), built, overlay));
+  expectMissingDefinition(facts::EscapeBuilder::build(
+      inputs.flow(), inputs.loans(), inputs.references(), inputs.resources(),
+      foreignInputs.captures(), memberships.verifiedValue(), built, overlay));
 }
 
 ZC_TEST("Ownership escape derivation produces one return escape for a parameter reborrow") {
@@ -411,6 +509,20 @@ ZC_TEST("Ownership escape derivation produces a contained return escape for a lo
   ZC_EXPECT(fact.origins[0].route.isDirect());
   ZC_EXPECT(fact.origins[0].origin.root.region.isLoan());
   ZC_EXPECT(fact.origins[0].origin.active.isLoan());
+
+  auto rejected =
+      facts::BorrowSourceVerifier::verify(builtMir, overlay, movePaths.verifiedValue(),
+                                          loans.verifiedValue(), references.verifiedValue());
+  ZC_REQUIRE(rejected.isSourceRejected());
+  auto failures = zc::mv(rejected).takeSourceFailures();
+  ZC_REQUIRE(failures.facts().size() == 1);
+  ZC_REQUIRE(failures.facts()[0].is<BorrowDoesNotLiveLongEnoughFailure>());
+  const auto& failure = failures.facts()[0].get<BorrowDoesNotLiveLongEnoughFailure>();
+  ZC_EXPECT(failure.owner == builtMir.functions()[0].owner);
+  ZC_REQUIRE(failure.causes.size() == 1);
+  const auto issuedLoans = loans.verifiedValue().loans();
+  ZC_REQUIRE(issuedLoans.size() == 1);
+  ZC_EXPECT(failure.causes[0].event == issuedLoans[0].issue);
 }
 
 // The admitted subset produces only Return escapes: the capture inventory is

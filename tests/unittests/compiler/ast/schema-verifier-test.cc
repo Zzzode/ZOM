@@ -74,7 +74,8 @@ Tree buildValidIdentExprTree() {
 
 /// Wrap a single expression node in StatementListItem -> SourceFile so that
 /// the resulting tree has a proper root and can be verified.
-Tree wrapExprInSourceFile(TreeBuilder& builder, NodeId exprNode) {
+Tree wrapExprInSourceFile(TreeBuilder& builder, NodeId exprNode,
+                          zc::StringPtr sourceName = "test.zom"_zc) {
   // StatementListItem { item = exprNode, attrs = none }
   NodePayload listItemPayload;
   listItemPayload.words[0] = exprNode.value;
@@ -86,7 +87,7 @@ Tree wrapExprInSourceFile(TreeBuilder& builder, NodeId exprNode) {
   stmts.add(listItem);
   const NodeList stmtList = builder.makeList(stmts.asPtr());
 
-  const StringId fileName = builder.internString("test.zom"_zc);
+  const StringId fileName = builder.internString(sourceName);
 
   NodePayload sourcePayload;
   sourcePayload.words[0] = fileName.value;
@@ -422,6 +423,64 @@ ZC_TEST("SchemaVerifier.ParsedSourceNoNullRequiredField") {
   checkCase("while (true) { break; }");
   checkCase("for (let i = 0; i < 10; i = i + 1) {}");
   checkCase("return 42;");
+}
+
+ZC_TEST("AstDump serializes source coordinates and escapes string literals") {
+  source::SourceManager sourceManager;
+  const auto buffer = sourceManager.addMemBufferCopy("head\nx"_zcb, "test.zom"_zc);
+  const auto start = sourceManager.getLocForOffset(buffer, 5);
+  const auto end = sourceManager.getLocForOffset(buffer, 6);
+  TreeBuilder builder;
+  NodePayload payload;
+  payload.words[kStringLiteralExprValueWord] =
+      builder.internString("\"\\\b\f\n\r\t\x01 \xc3\xa9"_zc).value;
+  const auto literal =
+      builder.makeNode(SyntaxKind::StringLiteralExpr, source::SourceRange(start, end), payload);
+  const auto tree = wrapExprInSourceFile(builder, literal, "outer/inner\\test.zom"_zc);
+
+  zc::VectorOutputStream output;
+  ZC_REQUIRE(dumpTree(output, tree, sourceManager, AstDumpFormat::Json) == zc::none);
+  const auto json = zc::str(output.getArray().asChars());
+  ZC_EXPECT(json.contains("\"format\": \"zom.ast.json\""_zc));
+  ZC_EXPECT(json.contains("\"root\": 3"_zc));
+  ZC_EXPECT(
+      json.contains("\"span\": {\"start\":{\"line\":2,\"column\":1},"
+                    "\"end\":{\"line\":2,\"column\":2}}"_zc));
+  ZC_EXPECT(json.contains("\"span\": null"_zc));
+  ZC_EXPECT(json.contains("\"value\": \"\\\"\\\\\\b\\f\\n\\r\\t\\u0001 \xc3\xa9\""_zc));
+  ZC_EXPECT(json.contains("\"file_name\": \"test.zom\""_zc));
+  ZC_EXPECT(json.contains("\"module\": null"_zc));
+  ZC_EXPECT(json.contains("\"statements\": [2]"_zc));
+
+  output.clear();
+  ZC_REQUIRE(dumpTree(output, tree, sourceManager, AstDumpFormat::Tree) == zc::none);
+  const auto expected =
+      "SourceFile #3 @0:0..0:0 file_name=\"test.zom\"\n"
+      "  module: null\n"
+      "  statements:\n"
+      "    StatementListItem #2 @0:0..0:0\n"
+      "      item:\n"
+      "        StringLiteralExpr #1 @2:1..2:2"
+      " value=\"\\\"\\\\\\b\\f\\n\\r\\t\\u0001 \xc3\xa9\"\n"
+      "      attrs: null\n"_zcb;
+  ZC_EXPECT(output.getArray() == expected);
+}
+
+ZC_TEST("AstDump raw output identifies nodes and rejects an empty tree without writing") {
+  const auto tree = buildValidIdentExprTree();
+  source::SourceManager manager;
+  zc::VectorOutputStream output;
+  ZC_REQUIRE(dumpTree(output, tree, manager, AstDumpFormat::Raw) == zc::none);
+  const auto raw = zc::str(output.getArray().asChars());
+  ZC_EXPECT(raw.startsWith("root: 3\nnode 1: kind=IdentExpr payload=[1,0,"_zc));
+  ZC_EXPECT(raw.contains("\nnode 2: kind=StatementListItem payload=[1,0,"_zc));
+  ZC_EXPECT(raw.contains("\nnode 3: kind=SourceFile payload=["_zc));
+
+  output.clear();
+  auto error = dumpTree(output, Tree(), manager, AstDumpFormat::Raw);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(error) ==
+            "AST dump failed: root node id #0 is outside this tree"_zc);
+  ZC_EXPECT(output.getArray().size() == 0);
 }
 
 // ---------------------------------------------------------------------------

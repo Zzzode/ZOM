@@ -32,6 +32,13 @@ bool CompilerSession::Impl::BackendPipeline::lower(Impl& session, const Input& i
     }
     return false;
   };
+  const auto rejectIrInvariant = [&](const ir::SortedIrInvariantFailureFacts& failures) {
+    auto projected = ir::IrDiagnosticProjector::projectAll(failures);
+    ZC_REQUIRE(projected != zc::none && session.incidents.merge(ZC_ASSERT_NONNULL(projected)),
+               "IR incident projection must fit the registered inventory");
+    return false;
+  };
+
   const auto rejectIrCapability = [&](const ir::SortedCapabilityFailureFacts& failures) {
     auto projection = ir::projectIrCapabilityFailures(failures, input.authority);
     if (!projection.is<ir::IrCapabilityFailureProjection>()) {
@@ -42,18 +49,20 @@ bool CompilerSession::Impl::BackendPipeline::lower(Impl& session, const Input& i
     }
     auto projected = zc::mv(projection).get<ir::IrCapabilityFailureProjection>();
     irCapabilityFailureGroups = zc::mv(projected.operationalFailures);
-    if (!session.collectSemanticDiagnostics(zc::mv(projected.sourceDiagnostics),
-                                            diagnostics::DiagnosticIncidentProducer::Ir)) {
-      return false;
-    }
+    static_cast<void>(session.collectSemanticDiagnostics(
+        zc::mv(projected.sourceDiagnostics), diagnostics::DiagnosticIncidentProducer::Ir));
     return false;
   };
-  const auto rejectIrInvariant = [&](const ir::SortedIrInvariantFailureFacts& failures) {
-    auto projected = ir::IrDiagnosticProjector::projectAll(failures);
-    ZC_REQUIRE(projected != zc::none && session.incidents.merge(ZC_ASSERT_NONNULL(projected)),
-               "IR incident projection must fit the registered inventory");
-    return false;
-  };
+  const auto rejectIrOperation =
+      [&]<typename Product>(const ir::IrOperationResult<Product>& result) {
+        if (result.isCapabilityRejected()) {
+          return rejectIrCapability(result.capabilityFailures());
+        }
+        if (result.isIdentityInvariantRejected()) {
+          return rejectIrIdentity(result.identityFailures());
+        }
+        return rejectIrInvariant(result.invariantFailures());
+      };
 
   zc::Vector<mir::VerifiedBuiltMir> stagedBuiltMirModules;
   zc::Vector<ownership::VerifiedOwnershipEventOverlay> stagedOwnershipEventOverlays;
@@ -68,39 +77,15 @@ bool CompilerSession::Impl::BackendPipeline::lower(Impl& session, const Input& i
         input.checkedEvidence[ordinaryIndex], input.checkedRepository,
         input.dispatchFacts[ordinaryIndex], input.borrowRepository, input.authority,
         *session.semanticTypeStore});
-    if (checkedModule.isCapabilityRejected()) {
-      return rejectIrCapability(checkedModule.capabilityFailures());
-    }
-    if (checkedModule.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(checkedModule.identityFailures());
-    }
-    if (checkedModule.isIrInvariantRejected()) {
-      return rejectIrInvariant(checkedModule.invariantFailures());
-    }
+    if (!checkedModule.isVerified()) { return rejectIrOperation(checkedModule); }
 
     auto hirCandidate =
         hir::HirBuilder::build(zc::mv(checkedModule).takeVerified(), *session.semanticTypeStore,
                                &session.frontend.intrinsicRoleRegistry);
-    if (hirCandidate.isCapabilityRejected()) {
-      return rejectIrCapability(hirCandidate.capabilityFailures());
-    }
-    if (hirCandidate.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(hirCandidate.identityFailures());
-    }
-    if (hirCandidate.isIrInvariantRejected()) {
-      return rejectIrInvariant(hirCandidate.invariantFailures());
-    }
+    if (!hirCandidate.isVerified()) { return rejectIrOperation(hirCandidate); }
 
     auto verifiedHir = hir::HirVerifier::verify(zc::mv(hirCandidate).takeVerified());
-    if (verifiedHir.isCapabilityRejected()) {
-      return rejectIrCapability(verifiedHir.capabilityFailures());
-    }
-    if (verifiedHir.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(verifiedHir.identityFailures());
-    }
-    if (verifiedHir.isIrInvariantRejected()) {
-      return rejectIrInvariant(verifiedHir.invariantFailures());
-    }
+    if (!verifiedHir.isVerified()) { return rejectIrOperation(verifiedHir); }
     staged.hirModules.add(zc::mv(verifiedHir).takeVerified());
 
     auto crate = input.authority.crate(checkerBound.crate());
@@ -123,26 +108,10 @@ bool CompilerSession::Impl::BackendPipeline::lower(Impl& session, const Input& i
     mirRecords.emplace(input.checkedRepository, input.checkedEvidence[ordinaryIndex]);
     const mir::BuiltMirInput mirInput{staged.hirModules[ordinaryIndex], bodyInput, mirRecords};
     auto mirCandidate = mir::BuiltMirBuilder::build(mirInput);
-    if (mirCandidate.isCapabilityRejected()) {
-      return rejectIrCapability(mirCandidate.capabilityFailures());
-    }
-    if (mirCandidate.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(mirCandidate.identityFailures());
-    }
-    if (mirCandidate.isIrInvariantRejected()) {
-      return rejectIrInvariant(mirCandidate.invariantFailures());
-    }
+    if (!mirCandidate.isVerified()) { return rejectIrOperation(mirCandidate); }
 
     auto verifiedMir = mir::BuiltMirVerifier::verify(zc::mv(mirCandidate).takeVerified(), mirInput);
-    if (verifiedMir.isCapabilityRejected()) {
-      return rejectIrCapability(verifiedMir.capabilityFailures());
-    }
-    if (verifiedMir.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(verifiedMir.identityFailures());
-    }
-    if (verifiedMir.isIrInvariantRejected()) {
-      return rejectIrInvariant(verifiedMir.invariantFailures());
-    }
+    if (!verifiedMir.isVerified()) { return rejectIrOperation(verifiedMir); }
     stagedBuiltMirModules.add(zc::mv(verifiedMir).takeVerified());
 
     const auto& hirModule = staged.hirModules[staged.hirModules.size() - 1];
@@ -150,76 +119,34 @@ bool CompilerSession::Impl::BackendPipeline::lower(Impl& session, const Input& i
     ownership::EventOverlayInput ownershipInput{checkerBound, hirModule.admittedCheckedModule(),
                                                 hirModule, builtMir, zc::mv(bodyInput)};
     auto ownershipCandidate = ownership::EventOverlayBuilder::build(ownershipInput);
-    if (ownershipCandidate.isCapabilityRejected()) {
-      return rejectIrCapability(ownershipCandidate.capabilityFailures());
-    }
-    if (ownershipCandidate.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(ownershipCandidate.identityFailures());
-    }
-    if (ownershipCandidate.isIrInvariantRejected()) {
-      return rejectIrInvariant(ownershipCandidate.invariantFailures());
-    }
+    if (!ownershipCandidate.isVerified()) { return rejectIrOperation(ownershipCandidate); }
     auto verifiedOwnership = ownership::EventOverlayVerifier::verify(
         zc::mv(ownershipCandidate).takeVerified(), ownershipInput);
-    if (verifiedOwnership.isCapabilityRejected()) {
-      return rejectIrCapability(verifiedOwnership.capabilityFailures());
-    }
-    if (verifiedOwnership.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(verifiedOwnership.identityFailures());
-    }
-    if (verifiedOwnership.isIrInvariantRejected()) {
-      return rejectIrInvariant(verifiedOwnership.invariantFailures());
-    }
+    if (!verifiedOwnership.isVerified()) { return rejectIrOperation(verifiedOwnership); }
     stagedOwnershipEventOverlays.add(zc::mv(verifiedOwnership).takeVerified());
 
     auto verifiedMovePaths = ownership::facts::MovePathBuilder::build(
         stagedBuiltMirModules[stagedBuiltMirModules.size() - 1],
         stagedOwnershipEventOverlays[stagedOwnershipEventOverlays.size() - 1]);
-    if (verifiedMovePaths.isCapabilityRejected()) {
-      return rejectIrCapability(verifiedMovePaths.capabilityFailures());
-    }
-    if (verifiedMovePaths.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(verifiedMovePaths.identityFailures());
-    }
-    if (verifiedMovePaths.isIrInvariantRejected()) {
-      return rejectIrInvariant(verifiedMovePaths.invariantFailures());
-    }
+    if (!verifiedMovePaths.isVerified()) { return rejectIrOperation(verifiedMovePaths); }
     auto verifiedFlow = ownership::facts::FlowBuilder::build(
         stagedBuiltMirModules[stagedBuiltMirModules.size() - 1],
         stagedOwnershipEventOverlays[stagedOwnershipEventOverlays.size() - 1]);
-    if (verifiedFlow.isCapabilityRejected()) {
-      return rejectIrCapability(verifiedFlow.capabilityFailures());
-    }
-    if (verifiedFlow.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(verifiedFlow.identityFailures());
-    }
-    if (verifiedFlow.isIrInvariantRejected()) {
-      return rejectIrInvariant(verifiedFlow.invariantFailures());
-    }
+    if (!verifiedFlow.isVerified()) { return rejectIrOperation(verifiedFlow); }
     auto verifiedInitialization = ownership::facts::InitializationBuilder::build(
         stagedBuiltMirModules[stagedBuiltMirModules.size() - 1],
         stagedOwnershipEventOverlays[stagedOwnershipEventOverlays.size() - 1],
         verifiedFlow.verifiedValue(), verifiedMovePaths.verifiedValue());
-    if (verifiedInitialization.isCapabilityRejected()) {
-      return rejectIrCapability(verifiedInitialization.capabilityFailures());
-    }
-    if (verifiedInitialization.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(verifiedInitialization.identityFailures());
-    }
-    if (verifiedInitialization.isIrInvariantRejected()) {
-      return rejectIrInvariant(verifiedInitialization.invariantFailures());
-    }
+    if (!verifiedInitialization.isVerified()) { return rejectIrOperation(verifiedInitialization); }
     auto initializationSource = ownership::facts::InitializationSourceVerifier::verify(
         stagedBuiltMirModules[stagedBuiltMirModules.size() - 1],
         stagedOwnershipEventOverlays[stagedOwnershipEventOverlays.size() - 1],
         verifiedInitialization.verifiedValue());
     if (initializationSource.isSourceRejected()) {
       auto failures = zc::mv(initializationSource).takeSourceFailures();
-      if (!session.collectSemanticDiagnostics(
-              ownership::projectOwnershipSourceFailures(input.authority, failures.facts()),
-              diagnostics::DiagnosticIncidentProducer::Ownership)) {
-        return false;
-      }
+      static_cast<void>(session.collectSemanticDiagnostics(
+          ownership::projectOwnershipSourceFailures(input.authority, failures.facts()),
+          diagnostics::DiagnosticIncidentProducer::Ownership));
       return false;
     }
     if (initializationSource.isIdentityInvariantRejected()) {
@@ -231,28 +158,12 @@ bool CompilerSession::Impl::BackendPipeline::lower(Impl& session, const Input& i
     auto verifiedLoans = ownership::facts::LoanBuilder::build(
         verifiedMovePaths.verifiedValue(), stagedBuiltMirModules[stagedBuiltMirModules.size() - 1],
         stagedOwnershipEventOverlays[stagedOwnershipEventOverlays.size() - 1]);
-    if (verifiedLoans.isCapabilityRejected()) {
-      return rejectIrCapability(verifiedLoans.capabilityFailures());
-    }
-    if (verifiedLoans.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(verifiedLoans.identityFailures());
-    }
-    if (verifiedLoans.isIrInvariantRejected()) {
-      return rejectIrInvariant(verifiedLoans.invariantFailures());
-    }
+    if (!verifiedLoans.isVerified()) { return rejectIrOperation(verifiedLoans); }
     auto verifiedReferences = ownership::facts::ReferenceDefinitionBuilder::build(
         verifiedMovePaths.verifiedValue(), verifiedLoans.verifiedValue(),
         stagedBuiltMirModules[stagedBuiltMirModules.size() - 1],
         stagedOwnershipEventOverlays[stagedOwnershipEventOverlays.size() - 1]);
-    if (verifiedReferences.isCapabilityRejected()) {
-      return rejectIrCapability(verifiedReferences.capabilityFailures());
-    }
-    if (verifiedReferences.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(verifiedReferences.identityFailures());
-    }
-    if (verifiedReferences.isIrInvariantRejected()) {
-      return rejectIrInvariant(verifiedReferences.invariantFailures());
-    }
+    if (!verifiedReferences.isVerified()) { return rejectIrOperation(verifiedReferences); }
     // Reject borrow-source violations (conflicting loans, move-out-of-borrow,
     // and returned references whose origin is a function-local binding) before
     // deriving the reborrow regions. The verifier independently reconstructs
@@ -265,11 +176,9 @@ bool CompilerSession::Impl::BackendPipeline::lower(Impl& session, const Input& i
         verifiedReferences.verifiedValue());
     if (borrowSource.isSourceRejected()) {
       auto failures = zc::mv(borrowSource).takeSourceFailures();
-      if (!session.collectSemanticDiagnostics(
-              ownership::projectOwnershipSourceFailures(input.authority, failures.facts()),
-              diagnostics::DiagnosticIncidentProducer::Ownership)) {
-        return false;
-      }
+      static_cast<void>(session.collectSemanticDiagnostics(
+          ownership::projectOwnershipSourceFailures(input.authority, failures.facts()),
+          diagnostics::DiagnosticIncidentProducer::Ownership));
       return false;
     }
     if (borrowSource.isIdentityInvariantRejected()) {
@@ -282,64 +191,28 @@ bool CompilerSession::Impl::BackendPipeline::lower(Impl& session, const Input& i
         verifiedFlow.verifiedValue(), verifiedLoans.verifiedValue(),
         verifiedReferences.verifiedValue(), stagedBuiltMirModules[stagedBuiltMirModules.size() - 1],
         stagedOwnershipEventOverlays[stagedOwnershipEventOverlays.size() - 1]);
-    if (verifiedRegions.isCapabilityRejected()) {
-      return rejectIrCapability(verifiedRegions.capabilityFailures());
-    }
-    if (verifiedRegions.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(verifiedRegions.identityFailures());
-    }
-    if (verifiedRegions.isIrInvariantRejected()) {
-      return rejectIrInvariant(verifiedRegions.invariantFailures());
-    }
+    if (!verifiedRegions.isVerified()) { return rejectIrOperation(verifiedRegions); }
     auto verifiedReferenceStates = ownership::facts::ReborrowStateBuilder::build(
         verifiedReferences.verifiedValue(), verifiedRegions.verifiedValue(),
         stagedBuiltMirModules[stagedBuiltMirModules.size() - 1],
         stagedOwnershipEventOverlays[stagedOwnershipEventOverlays.size() - 1]);
-    if (verifiedReferenceStates.isCapabilityRejected()) {
-      return rejectIrCapability(verifiedReferenceStates.capabilityFailures());
-    }
-    if (verifiedReferenceStates.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(verifiedReferenceStates.identityFailures());
-    }
-    if (verifiedReferenceStates.isIrInvariantRejected()) {
-      return rejectIrInvariant(verifiedReferenceStates.invariantFailures());
+    if (!verifiedReferenceStates.isVerified()) {
+      return rejectIrOperation(verifiedReferenceStates);
     }
     auto verifiedResources = ownership::facts::ResourceBuilder::build(
         verifiedMovePaths.verifiedValue(), stagedBuiltMirModules[stagedBuiltMirModules.size() - 1],
         stagedOwnershipEventOverlays[stagedOwnershipEventOverlays.size() - 1]);
-    if (verifiedResources.isCapabilityRejected()) {
-      return rejectIrCapability(verifiedResources.capabilityFailures());
-    }
-    if (verifiedResources.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(verifiedResources.identityFailures());
-    }
-    if (verifiedResources.isIrInvariantRejected()) {
-      return rejectIrInvariant(verifiedResources.invariantFailures());
-    }
+    if (!verifiedResources.isVerified()) { return rejectIrOperation(verifiedResources); }
     auto verifiedCaptures = ownership::facts::CaptureBuilder::build(
         verifiedMovePaths.verifiedValue(), stagedBuiltMirModules[stagedBuiltMirModules.size() - 1],
         stagedOwnershipEventOverlays[stagedOwnershipEventOverlays.size() - 1]);
-    if (verifiedCaptures.isCapabilityRejected()) {
-      return rejectIrCapability(verifiedCaptures.capabilityFailures());
-    }
-    if (verifiedCaptures.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(verifiedCaptures.identityFailures());
-    }
-    if (verifiedCaptures.isIrInvariantRejected()) {
-      return rejectIrInvariant(verifiedCaptures.invariantFailures());
-    }
+    if (!verifiedCaptures.isVerified()) { return rejectIrOperation(verifiedCaptures); }
     auto verifiedRegionMemberships = ownership::facts::RegionMembershipBuilder::build(
         verifiedFlow.verifiedValue(), verifiedLoans.verifiedValue(),
         stagedBuiltMirModules[stagedBuiltMirModules.size() - 1],
         stagedOwnershipEventOverlays[stagedOwnershipEventOverlays.size() - 1]);
-    if (verifiedRegionMemberships.isCapabilityRejected()) {
-      return rejectIrCapability(verifiedRegionMemberships.capabilityFailures());
-    }
-    if (verifiedRegionMemberships.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(verifiedRegionMemberships.identityFailures());
-    }
-    if (verifiedRegionMemberships.isIrInvariantRejected()) {
-      return rejectIrInvariant(verifiedRegionMemberships.invariantFailures());
+    if (!verifiedRegionMemberships.isVerified()) {
+      return rejectIrOperation(verifiedRegionMemberships);
     }
     auto verifiedEscapes = ownership::facts::EscapeBuilder::build(
         verifiedFlow.verifiedValue(), verifiedLoans.verifiedValue(),
@@ -347,28 +220,12 @@ bool CompilerSession::Impl::BackendPipeline::lower(Impl& session, const Input& i
         verifiedCaptures.verifiedValue(), verifiedRegionMemberships.verifiedValue(),
         stagedBuiltMirModules[stagedBuiltMirModules.size() - 1],
         stagedOwnershipEventOverlays[stagedOwnershipEventOverlays.size() - 1]);
-    if (verifiedEscapes.isCapabilityRejected()) {
-      return rejectIrCapability(verifiedEscapes.capabilityFailures());
-    }
-    if (verifiedEscapes.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(verifiedEscapes.identityFailures());
-    }
-    if (verifiedEscapes.isIrInvariantRejected()) {
-      return rejectIrInvariant(verifiedEscapes.invariantFailures());
-    }
+    if (!verifiedEscapes.isVerified()) { return rejectIrOperation(verifiedEscapes); }
     auto verifiedRegionOutlives = ownership::facts::RegionOutlivesBuilder::build(
         verifiedRegionMemberships.verifiedValue(),
         stagedBuiltMirModules[stagedBuiltMirModules.size() - 1],
         stagedOwnershipEventOverlays[stagedOwnershipEventOverlays.size() - 1]);
-    if (verifiedRegionOutlives.isCapabilityRejected()) {
-      return rejectIrCapability(verifiedRegionOutlives.capabilityFailures());
-    }
-    if (verifiedRegionOutlives.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(verifiedRegionOutlives.identityFailures());
-    }
-    if (verifiedRegionOutlives.isIrInvariantRejected()) {
-      return rejectIrInvariant(verifiedRegionOutlives.invariantFailures());
-    }
+    if (!verifiedRegionOutlives.isVerified()) { return rejectIrOperation(verifiedRegionOutlives); }
     auto verifiedOwnershipInputs = ownership::facts::InputVerifier::verify(
         zc::mv(verifiedMovePaths).takeVerified(), zc::mv(verifiedFlow).takeVerified(),
         zc::mv(verifiedInitialization).takeVerified(), zc::mv(verifiedLoans).takeVerified(),
@@ -380,14 +237,8 @@ bool CompilerSession::Impl::BackendPipeline::lower(Impl& session, const Input& i
         stagedOwnershipEventOverlays[stagedOwnershipEventOverlays.size() - 1],
         stagedBuiltMirModules[stagedBuiltMirModules.size() - 1].borrowEvidenceLease(),
         input.borrowRepository.capability(), *session.semanticTypeStore);
-    if (verifiedOwnershipInputs.isCapabilityRejected()) {
-      return rejectIrCapability(verifiedOwnershipInputs.capabilityFailures());
-    }
-    if (verifiedOwnershipInputs.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(verifiedOwnershipInputs.identityFailures());
-    }
-    if (verifiedOwnershipInputs.isIrInvariantRejected()) {
-      return rejectIrInvariant(verifiedOwnershipInputs.invariantFailures());
+    if (!verifiedOwnershipInputs.isVerified()) {
+      return rejectIrOperation(verifiedOwnershipInputs);
     }
     stagedOwnershipInputs.add(zc::mv(verifiedOwnershipInputs).takeVerified());
     staged.ownershipAdmittedModules.add(checkerBound.retain());
@@ -406,44 +257,16 @@ bool CompilerSession::Impl::BackendPipeline::lower(Impl& session, const Input& i
     auto checked = ownership::Finalizer::finalizeOwnership(
         zc::mv(stagedBuiltMirModules[index]), zc::mv(stagedOwnershipEventOverlays[index]),
         zc::mv(stagedOwnershipInputs[index]), input.borrowRepository.capability());
-    if (checked.isCapabilityRejected()) { return rejectIrCapability(checked.capabilityFailures()); }
-    if (checked.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(checked.identityFailures());
-    }
-    if (checked.isIrInvariantRejected()) { return rejectIrInvariant(checked.invariantFailures()); }
+    if (!checked.isVerified()) { return rejectIrOperation(checked); }
     auto elaborated = ownership::DropElaborator::elaborateDrops(
         zc::mv(checked).takeVerified(), input.borrowRepository.capability());
-    if (elaborated.isCapabilityRejected()) {
-      return rejectIrCapability(elaborated.capabilityFailures());
-    }
-    if (elaborated.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(elaborated.identityFailures());
-    }
-    if (elaborated.isIrInvariantRejected()) {
-      return rejectIrInvariant(elaborated.invariantFailures());
-    }
+    if (!elaborated.isVerified()) { return rejectIrOperation(elaborated); }
     auto coroutineElaborated = ownership::CoroutineElaborator::elaborateCoroutines(
         zc::mv(elaborated).takeVerified(), input.borrowRepository.capability());
-    if (coroutineElaborated.isCapabilityRejected()) {
-      return rejectIrCapability(coroutineElaborated.capabilityFailures());
-    }
-    if (coroutineElaborated.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(coroutineElaborated.identityFailures());
-    }
-    if (coroutineElaborated.isIrInvariantRejected()) {
-      return rejectIrInvariant(coroutineElaborated.invariantFailures());
-    }
+    if (!coroutineElaborated.isVerified()) { return rejectIrOperation(coroutineElaborated); }
     auto executable = ownership::ExecutableMirVerifier::verifyExecutableMir(
         zc::mv(coroutineElaborated).takeVerified(), input.borrowRepository.capability());
-    if (executable.isCapabilityRejected()) {
-      return rejectIrCapability(executable.capabilityFailures());
-    }
-    if (executable.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(executable.identityFailures());
-    }
-    if (executable.isIrInvariantRejected()) {
-      return rejectIrInvariant(executable.invariantFailures());
-    }
+    if (!executable.isVerified()) { return rejectIrOperation(executable); }
     auto verified = zc::mv(executable).takeVerified();
     staged.ownershipCheckedMirModules.add(zc::mv(verified).takeCheckedMir());
     staged.verifiedExecutableMirModules.add(zc::mv(verified));
@@ -461,26 +284,10 @@ bool CompilerSession::Impl::BackendPipeline::lower(Impl& session, const Input& i
                                           input.signatures[index], ZC_ASSERT_NONNULL(monoRecords),
                                           input.authority, *session.semanticTypeStore};
     auto monoCandidate = mono::MonoInstanceSetBuilder::build(monoInput);
-    if (monoCandidate.isCapabilityRejected()) {
-      return rejectIrCapability(monoCandidate.capabilityFailures());
-    }
-    if (monoCandidate.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(monoCandidate.identityFailures());
-    }
-    if (monoCandidate.isIrInvariantRejected()) {
-      return rejectIrInvariant(monoCandidate.invariantFailures());
-    }
+    if (!monoCandidate.isVerified()) { return rejectIrOperation(monoCandidate); }
     auto verifiedMono =
         mono::MonoInstanceSetVerifier::verify(zc::mv(monoCandidate).takeVerified(), monoInput);
-    if (verifiedMono.isCapabilityRejected()) {
-      return rejectIrCapability(verifiedMono.capabilityFailures());
-    }
-    if (verifiedMono.isIdentityInvariantRejected()) {
-      return rejectIrIdentity(verifiedMono.identityFailures());
-    }
-    if (verifiedMono.isIrInvariantRejected()) {
-      return rejectIrInvariant(verifiedMono.invariantFailures());
-    }
+    if (!verifiedMono.isVerified()) { return rejectIrOperation(verifiedMono); }
     staged.monoInstanceSets.add(zc::mv(verifiedMono).takeVerified());
   }
   if (staged.hirModules.size() != input.ordinaryModuleIndices.size() ||

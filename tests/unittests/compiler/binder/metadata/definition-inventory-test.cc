@@ -14,9 +14,10 @@
 
 #include "compiler/binder/metadata/definition-inventory.h"
 
+#include "compiler/binder/metadata/binding-metadata.h"
+#include "tests/unittests/compiler/test-ast-builder.h"
 #include "zc/core/vector.h"
 #include "zc/ztest/test.h"
-#include "tests/unittests/compiler/test-ast-builder.h"
 
 namespace zomlang::compiler::binder {
 namespace {
@@ -42,6 +43,33 @@ const PatternBindingSite& patternSite(const DefinitionInventoryEntry& entry) {
 }
 
 }  // namespace
+
+ZC_TEST("Binding metadata frames allocations separately from opaque extensions") {
+  const zc::ArrayPtr<const uint8_t> scopes[] = {"A"_zc.asBytes(), "BC"_zc.asBytes()};
+  const zc::ArrayPtr<const uint8_t> labels[] = {"D"_zc.asBytes()};
+
+  const auto allocation = frameBindingAllocationDump(zc::arrayPtr(scopes), zc::arrayPtr(labels));
+  constexpr auto expectedAllocation =
+      "zom.binding-allocation-dump\0"
+      "\0\0\0\0\0\0\0\x02"
+      "\0\0\0\0\0\0\0\x01"
+      "A"
+      "\0\0\0\0\0\0\0\x02"
+      "BC"
+      "\0\0\0\0\0\0\0\x01"
+      "\0\0\0\0\0\0\0\x01"
+      "D"_zc;
+  ZC_EXPECT(allocation.asPtr() == expectedAllocation.asBytes());
+
+  const auto extensions =
+      frameBindingExtensionSequences(zc::arrayPtr(scopes), zc::arrayPtr(labels));
+  constexpr auto expectedExtensions =
+      "\0\0\0\0\0\0\0\x02"
+      "ABC"
+      "\0\0\0\0\0\0\0\x01"
+      "D"_zc;
+  ZC_EXPECT(extensions.asPtr() == expectedExtensions.asBytes());
+}
 
 ZC_TEST("DefinitionInventory.ClassifiesModuleAndLexicalBindings") {
   TestFixture fix;

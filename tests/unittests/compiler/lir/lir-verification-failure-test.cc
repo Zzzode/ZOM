@@ -12,35 +12,44 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// RFC 0053: structural verification findings admit through the
-// IR failure algebra at IrFailurePhase::LirVerification and project to the
-// internal incident rail, rather than being flattened to an operational string.
+// RFC 0053: structural verification findings project to the internal incident
+// rail at IrFailurePhase::LirVerification.
 
 #include "compiler/lir/verify/lir-verification-failure.h"
 
-#include "zc/core/array.h"
+#include "compiler/ir/diagnostics/ir-diagnostic-projector.h"
 #include "zc/ztest/test.h"
 
 namespace zomlang::compiler::lir {
 namespace {
 
-ZC_TEST("LIR structural finding projects to an admitted LirVerification incident") {
+ZC_TEST("LIR structural finding projects to a LirVerification incident") {
   LirVerificationFinding finding{LirVerificationFaultKind::DanglingBlockTarget, 1, 2, 0};
   auto rejected = projectLirVerificationIncident(finding);
-  ZC_REQUIRE(rejected != zc::none);
-  ZC_EXPECT(ZC_ASSERT_NONNULL(rejected).incidents.size() == 1);
+  const auto& findings = ZC_REQUIRE_NONNULL(rejected).incidents;
+  ZC_REQUIRE(findings.size() == 1);
+  const auto& incident = findings.descriptors()[0];
+  ZC_EXPECT(incident.domain() == basic::CompilerIncidentDomain::Ir);
+  ZC_EXPECT(incident.phase().tag() == static_cast<uint32_t>(ir::IrFailurePhase::LirVerification));
+  ZC_EXPECT(incident.kind().tag() == static_cast<uint32_t>(ir::IrFailureKind::InvalidFact));
+  ZC_EXPECT(incident.producer().tag() ==
+            static_cast<uint32_t>(ir::IrIncidentProducer::PhaseBoundary));
+  ZC_EXPECT(incident.occurrences() == 1);
 }
 
-ZC_TEST("Repeated findings of one kind dedupe to one incident descriptor") {
-  LirVerificationFinding first{LirVerificationFaultKind::DanglingBlockTarget, 1, 2, 0};
-  LirVerificationFinding second{LirVerificationFaultKind::DanglingBlockTarget, 1, 7, 0};
+ZC_TEST("LIR verification incidents group findings across fault tags and locations") {
+  const LirVerificationFinding findings[] = {
+      {LirVerificationFaultKind::DanglingBlockTarget, 1, 2, 0},
+      {LirVerificationFaultKind::DanglingBlockTarget, 1, 7, 0},
+      {LirVerificationFaultKind::CarrierMismatch, 5, 1, 17},
+  };
   basic::BoundedIncidentSet merged;
-  auto rejectedFirst = projectLirVerificationIncident(first);
-  auto rejectedSecond = projectLirVerificationIncident(second);
-  ZC_REQUIRE(rejectedFirst != zc::none && rejectedSecond != zc::none);
-  ZC_EXPECT(merged.merge(ZC_ASSERT_NONNULL(rejectedFirst).incidents));
-  (void)merged.merge(ZC_ASSERT_NONNULL(rejectedSecond).incidents);
-  ZC_EXPECT(merged.size() == 1);
+  for (const auto& finding : findings) {
+    const auto rejected = projectLirVerificationIncident(finding);
+    ZC_REQUIRE(merged.merge(ZC_REQUIRE_NONNULL(rejected).incidents));
+  }
+  ZC_REQUIRE(merged.size() == 1);
+  ZC_EXPECT(merged.descriptors()[0].occurrences() == 3);
 }
 
 }  // namespace

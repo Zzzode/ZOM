@@ -19,6 +19,7 @@
 #include "compiler/hir/hir-module.h"
 #include "compiler/interface/coherence-builder.h"
 #include "compiler/interface/imported-signature-view-projector.h"
+#include "compiler/ir/diagnostics/ir-capability-failure-projector.h"
 #include "compiler/ownership/facts/region-membership.h"
 #include "compiler/package/manifest-parser.h"
 #include "compiler/package/source-record.h"
@@ -2967,6 +2968,128 @@ ZC_TEST("CompilerSession rejects a scalar return whose type differs from the sig
   ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::TypeCheckerTypeMismatch) == 1);
   ZC_EXPECT(session.getVerifiedHirModules().size() == 0);
   ZC_EXPECT(session.getOwnershipCheckedMirModules().size() == 0);
+}
+
+ZC_TEST("IR capability projection separates source diagnostics from operational failures") {
+  using namespace ir;
+  constexpr auto program = "fn answer() -> i32 { return 42; }"_zc;
+  basic::LangOptions languageOptions;
+  basic::CompilerOptions compilerOptions;
+  identity::SemanticContextFactory contextFactory;
+  CompilerSession session(contextFactory, languageOptions, compilerOptions);
+  const auto registry = targetRegistry();
+  auto input = VerifiedPackageSessionInput::from(
+      request(registry), verifiedSelection(registry), verifiedSelection(registry),
+      resolution(session.getPackageResolutionMemoryResource(), "app"_zc),
+      resolvedSourceSnapshots("app"_zc, program));
+  ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(ZC_REQUIRE_NONNULL(input))));
+  installCore(session);
+  const auto roots = session.getFinalizedCompilationRoots();
+  ZC_REQUIRE(roots.size() == 1);
+  ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
+  ZC_REQUIRE(session.parseSources());
+  ZC_REQUIRE(session.bindSources());
+  const auto identities = checkerIdentityAuthority(session);
+  const auto& bound = core_library_test::soleUserBoundModule(identities);
+  const auto definitions = bound.definitions().definitions();
+  ZC_REQUIRE(definitions.size() == 1);
+  ZC_REQUIRE(definitions[0].record.name() == "answer"_zc);
+  class SourceOwnerResolver final : public IrFailureIdentityResolver {
+  public:
+    explicit SourceOwnerResolver(const checker::CheckerIdentityAuthority& identities)
+        : identities(identities) {}
+    ExpandedIrIdentityResult expand(identity::ModuleId value) const override {
+      const auto entry = identities.module(value);
+      auto bytes = ExpandedIrIdentity::from(ZC_REQUIRE_NONNULL(entry).key().encode());
+      return ExpandedIrIdentityValue{zc::mv(ZC_REQUIRE_NONNULL(bytes))};
+    }
+    ExpandedIrIdentityResult expand(identity::DefId value) const override {
+      const auto entry = identities.definition(value);
+      auto bytes = ExpandedIrIdentity::from(ZC_REQUIRE_NONNULL(entry).key().encode());
+      return ExpandedIrIdentityValue{zc::mv(ZC_REQUIRE_NONNULL(bytes))};
+    }
+    ExpandedIrIdentityResult expand(InstanceId) const override {
+      ZC_FAIL_REQUIRE("HIR construction failure tried to resolve an instance");
+    }
+
+  private:
+    const checker::CheckerIdentityAuthority& identities;
+  } resolver(identities);
+  auto fallback = IrFailureFallbackContext::from(IrFailurePhase::HirConstruction,
+                                                 IrFailureOwner::module(bound.module()));
+  const auto failure = [&](IrFailureOwner&& owner, zc::Maybe<identity::SourceSpan>&& span,
+                           uint32_t ordinal) {
+    auto descriptor = IrFailureDescriptor::decoded(
+        IrRejectedBranch::CapabilityRejected, IrFailurePhase::HirConstruction,
+        IrFailureKind::UnsupportedExpressionStatement, zc::mv(owner), zc::none,
+        IrFailureDetail::none(), zc::mv(span), zc::Vector<uint32_t>(), ordinal);
+    auto result =
+        IrFailureFactory::admit(zc::mv(descriptor), ZC_REQUIRE_NONNULL(fallback), resolver);
+    ZC_REQUIRE(result.is<AcceptedIrFailureDescriptor>());
+    return zc::mv(result.get<AcceptedIrFailureDescriptor>().fact);
+  };
+  const auto project = [&](zc::Vector<IrFailureFact>&& facts) {
+    auto sorted = SortedCapabilityFailureFacts::from(zc::mv(facts));
+    return projectIrCapabilityFailures(ZC_REQUIRE_NONNULL(sorted), identities);
+  };
+
+  const auto& source = bound.parsedModule().source();
+  const auto snapshot =
+      identity::ImmutableSourceSnapshot::from(source.clone(), zc::heapArray(program.asBytes()));
+  const auto moduleOwner = IrFailureOwner::module(bound.module());
+  const auto definitionOwner = IrFailureOwner::definition(definitions[0].definition);
+  zc::Vector<IrFailureFact> facts;
+  facts.add(failure(moduleOwner.clone(), ZC_REQUIRE_NONNULL(snapshot).span(28, 30), 2));
+  facts.add(failure(moduleOwner.clone(), ZC_REQUIRE_NONNULL(snapshot).span(28, 30), 1));
+  facts.add(failure(moduleOwner.clone(), zc::none, 3));
+  facts.add(failure(definitionOwner.clone(), ZC_REQUIRE_NONNULL(snapshot).span(28, 30), 4));
+  facts.add(failure(definitionOwner.clone(), ZC_REQUIRE_NONNULL(snapshot).span(28, 30), 5));
+  const auto result = project(zc::mv(facts));
+  ZC_REQUIRE(result.is<IrCapabilityFailureProjection>());
+  const auto& projection = result.get<IrCapabilityFailureProjection>();
+  const auto& sourceFacts = projection.sourceDiagnostics.facts;
+  ZC_REQUIRE(sourceFacts.size() == 2);
+  ZC_EXPECT(sourceFacts[0].occurrence() != sourceFacts[1].occurrence());
+  const auto& provenance = projection.sourceDiagnostics.provenance;
+  ZC_REQUIRE(provenance.size() == 4);
+  const diagnostics::DiagnosticSourceRange expected{28, 30, true};
+  for (size_t index = 0; index < sourceFacts.size(); ++index) {
+    const auto& diagnostic = sourceFacts[index];
+    ZC_EXPECT(diagnostic.code() == diagnostics::DiagID::ExpressionStatementSemanticsUnavailable);
+    ZC_REQUIRE(diagnostic.secondary().size() == 1);
+    ZC_EXPECT(diagnostic.secondary()[0].role() == diagnostics::DiagnosticSecondaryRole::Highlight);
+    ZC_EXPECT(provenance[2 * index].key == diagnostic.primary());
+    ZC_EXPECT(provenance[2 * index].range == expected);
+    ZC_EXPECT(provenance[2 * index + 1].key == diagnostic.secondary()[0].provenance());
+    ZC_EXPECT(provenance[2 * index + 1].range == expected);
+  }
+  ZC_REQUIRE(projection.operationalFailures.size() == 1);
+  ZC_EXPECT(projection.operationalFailures[0].diagnosticSpan() == zc::none);
+  ZC_EXPECT(projection.operationalFailures[0].occurrenceCount() == 1);
+  ZC_EXPECT(projection.operationalFailures[0].facts()[0].traversalOrdinal() == 3);
+
+  const auto longer = identity::ImmutableSourceSnapshot::from(
+      source.clone(), zc::heapArray(zc::str(program, "  ").asBytes()));
+  zc::Vector<IrFailureFact> stale;
+  stale.add(failure(moduleOwner.clone(),
+                    ZC_REQUIRE_NONNULL(longer).span(program.size(), program.size() + 2), 6));
+  const auto rejected = project(zc::mv(stale));
+  using ProjectionFailure = diagnostics::SemanticDiagnosticBatchProjectionFailure;
+  ZC_REQUIRE(rejected.is<ProjectionFailure>());
+  ZC_EXPECT(rejected.get<ProjectionFailure>() == ProjectionFailure::InvalidFactProjection);
+
+  zc::Vector<identity::CanonicalPathSegment> path;
+  path.add(scalar<identity::CanonicalPathSegment>("unregistered.zom"_zc));
+  auto unknownSource = identity::SourceFileKey::from(
+      source.crate().clone(), identity::SourceOriginKey::localFile(
+                                  identity::CanonicalWorkspaceRelativePath::from(0, zc::mv(path))));
+  const auto unknown = identity::ImmutableSourceSnapshot::from(zc::mv(unknownSource),
+                                                               zc::heapArray(program.asBytes()));
+  zc::Vector<IrFailureFact> unknownLocation;
+  unknownLocation.add(failure(moduleOwner.clone(), ZC_REQUIRE_NONNULL(unknown).span(28, 30), 7));
+  const auto unresolved = project(zc::mv(unknownLocation));
+  ZC_REQUIRE(unresolved.is<ProjectionFailure>());
+  ZC_EXPECT(unresolved.get<ProjectionFailure>() == ProjectionFailure::InvalidModuleIdentity);
 }
 
 ZC_TEST("CompilerSession rejects unadmitted frontend syntax before Checker publication") {

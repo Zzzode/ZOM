@@ -851,4 +851,213 @@ ZC_TEST("MonoTaskTerminator.cloneTemplateFunctionPreservesTaskSpawnAndJoin") {
   ZC_EXPECT(countFunctionTypeCarriers(cloned) == originalCarriers);
 }
 
+ZC_TEST("MonoTypeWalk substitutes projections and preserves MIR statement payloads") {
+  MonoCoreFixture fixture;
+  const auto owner = fixture.functionDefinition("projected"_zc);
+  const auto field = fixture.functionDefinition("field"_zc);
+  const auto variant = fixture.functionDefinition("variant"_zc);
+  auto key = fixture.genericKey(owner, 0);
+  const auto parameter = fixture.typeParameter(key);
+  const auto i32 = fixture.primitive(tpsem::PrimitiveKind::I32);
+
+  // Use a synthetic projection chain to exercise the raw clone contract.
+  zc::Vector<MirProjection> projections;
+  projections.add(MirProjection::dereference(parameter, parameter));
+  projections.add(MirProjection::downcast(variant, parameter, parameter));
+  projections.add(MirProjection::field(field, parameter, parameter));
+  projections.add(MirProjection::index(localId(3), parameter, parameter));
+  projections.add(ZC_REQUIRE_NONNULL(MirProjection::subslice(2, 5, parameter, parameter)));
+  MirPlace projected(localId(2), parameter, zc::mv(projections), parameter);
+
+  zc::Vector<MirStatement> statements;
+  statements.add(MirStatement::storageLive(localId(2), span()));
+  statements.add(
+      MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Enter, scopeId(1), span()));
+  statements.add(MirStatement::borrowCreation(placeOf(localId(1), parameter), MirBorrowKind::Shared,
+                                              projected.clone(), span()));
+  statements.add(MirStatement::setDiscriminant(projected.clone(), variant, span()));
+  statements.add(MirStatement::assign(placeOf(localId(1), parameter),
+                                      MirRvalue::use(MirOperand::copy(projected.clone())),
+                                      MirInitializationKind::Overwrite, span()));
+  statements.add(MirStatement::deinitialize(zc::mv(projected), span()));
+  statements.add(
+      MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Exit, scopeId(1), span()));
+  statements.add(MirStatement::storageDead(localId(2), span()));
+
+  zc::Vector<MirBasicBlock> blocks;
+  blocks.add(
+      MirBasicBlock{blockId(1), scopeId(1), zc::mv(statements), MirTerminator::returnVoid(span())});
+  auto original = functionWithBlocks(owner, parameter, zc::mv(blocks));
+  auto instance = cloneTemplateFunction(original);
+  const tpsem::TypeSubstitution substitution[] = {{zc::mv(key), i32}};
+  uint64_t rewritten = 0;
+  ZC_REQUIRE(substituteFunctionTypes(instance, zc::arrayPtr(substitution), fixture.store(),
+                                     rewritten) == zc::none);
+  // Result and local (2), three projected places (36), borrow and assignment
+  // destinations (4), and the deinitialized projected place (12).
+  ZC_EXPECT(rewritten == 54);
+  ZC_EXPECT(countFunctionTypeCarriers(instance) == rewritten);
+  forEachFunctionTypeSlot(instance, [&](auto type) { ZC_EXPECT(type == i32); });
+  forEachFunctionTypeSlot(original, [&](auto type) { ZC_EXPECT(type == parameter); });
+
+  const auto& cloned = instance.blocks[0].statements;
+  ZC_REQUIRE(cloned.size() == 8);
+  ZC_EXPECT(cloned[0].kind() == mir::MirStatementKind::StorageLive);
+  ZC_EXPECT(cloned[0].storageLocal() == localId(2));
+  ZC_EXPECT(cloned[1].unsafeScopeBoundaryValue().kind == MirUnsafeScopeBoundaryKind::Enter);
+  ZC_EXPECT(cloned[2].borrowCreationValue().kind == MirBorrowKind::Shared);
+  ZC_EXPECT(cloned[3].setDiscriminantValue().variant == variant);
+  const auto& assignment = cloned[4].assignmentValue();
+  ZC_EXPECT(assignment.initialization == MirInitializationKind::Overwrite);
+  ZC_REQUIRE(assignment.value.useValue().operand.kind() == mir::MirOperandKind::Copy);
+  const auto& path = assignment.value.useValue().operand.place();
+  ZC_EXPECT(path.local() == localId(2));
+  ZC_REQUIRE(path.projections().size() == 5);
+  ZC_EXPECT(path.projections()[0].kind() == mir::MirProjectionKind::Dereference);
+  ZC_EXPECT(path.projections()[1].downcastValue().variant == variant);
+  ZC_EXPECT(path.projections()[2].fieldValue().field == field);
+  ZC_EXPECT(path.projections()[3].indexValue().index == localId(3));
+  ZC_EXPECT(path.projections()[4].subsliceValue().first == 2);
+  ZC_EXPECT(path.projections()[4].subsliceValue().pastLast == 5);
+  ZC_EXPECT(cloned[5].deinitializeValue().destination.local() == localId(2));
+  ZC_EXPECT(cloned[6].unsafeScopeBoundaryValue().kind == MirUnsafeScopeBoundaryKind::Exit);
+  ZC_EXPECT(cloned[7].kind() == mir::MirStatementKind::StorageDead);
+  ZC_EXPECT(cloned[7].storageLocal() == localId(2));
+  for (const auto& statement : cloned) { ZC_EXPECT(statement.sourceSpan() == span()); }
+}
+
+ZC_TEST("MonoTypeWalk rewrites rvalue and call carriers without altering the control flow") {
+  MonoCoreFixture fixture;
+  const auto owner = fixture.functionDefinition("body"_zc);
+  const auto record = fixture.functionDefinition("record"_zc);
+  const auto field = fixture.functionDefinition("field"_zc);
+  const auto target = fixture.functionDefinition("target"_zc);
+  auto key = fixture.genericKey(owner, 0);
+  const auto parameter = fixture.typeParameter(key);
+  const auto i32 = fixture.primitive(tpsem::PrimitiveKind::I32);
+  const auto boolean = fixture.primitive(tpsem::PrimitiveKind::Bool);
+
+  const auto literal = [&](uint8_t magnitude) {
+    return MirOperand::constant(parameter, integerConst(magnitude));
+  };
+  const auto destination = [&] { return placeOf(localId(1), parameter); };
+  const auto operand = [&] { return MirOperand::copy(destination()); };
+  const auto arguments = [&] {
+    zc::Vector<MirOperand> args;
+    args.add(literal(9));
+    return args;
+  };
+  zc::Vector<MirStatement> statements;
+  const auto assign = [&](MirRvalue value) {
+    statements.add(MirStatement::assign(destination(), zc::mv(value),
+                                        MirInitializationKind::Initialize, span()));
+  };
+  zc::Vector<mir::MirNominalAggregateElement> elements;
+  elements.add(mir::MirNominalAggregateElement{field, literal(17)});
+  assign(MirRvalue::nominalAggregate(record, parameter, zc::mv(elements)));
+  assign(MirRvalue::comparison(mir::MirComparisonOperator::Lt, operand(), literal(3), boolean));
+  assign(MirRvalue::erase(operand(), parameter, parameter));
+  assign(MirRvalue::errorUnion(parameter, parameter, boolean, 0, literal(4)));
+  assign(MirRvalue::extractField(operand(), 1, parameter));
+  assign(MirRvalue::discriminant(destination(), boolean));
+  assign(MirRvalue::functionAddress(target, parameter));
+
+  zc::Vector<mir::MirSwitchIntArm> arms;
+  arms.add(mir::MirSwitchIntArm{integerConst(7), blockId(2)});
+  zc::Vector<MirBasicBlock> blocks;
+  blocks.add(MirBasicBlock{blockId(1), scopeId(1), zc::mv(statements),
+                           MirTerminator::switchInt(operand(), zc::mv(arms), blockId(6), span())});
+  blocks.add(
+      MirBasicBlock{blockId(2),
+                    scopeId(1),
+                    {},
+                    MirTerminator::indirectCall(record, target, operand(), arguments(),
+                                                MirCallEffect::activateMutableReceiver(localId(1)),
+                                                destination(), blockId(3), blockId(6), span())});
+  blocks.add(MirBasicBlock{
+      blockId(3),
+      scopeId(1),
+      {},
+      MirTerminator::codePointerCall(operand(), arguments(), MirCallEffect::noActivation(),
+                                     destination(), blockId(4), zc::none, span())});
+  blocks.add(MirBasicBlock{
+      blockId(4),
+      scopeId(1),
+      {},
+      callTerminator(MirCallableIdentity::source(target), parameter, localId(1), blockId(5))});
+  blocks.add(
+      MirBasicBlock{blockId(5), scopeId(1), {}, MirTerminator::gotoTarget(blockId(7), span())});
+  blocks.add(MirBasicBlock{blockId(6), scopeId(1), {}, MirTerminator::unreachable(span())});
+  blocks.add(
+      MirBasicBlock{blockId(7), scopeId(1), {}, MirTerminator::returnValue(operand(), span())});
+  auto original = functionWithBlocks(owner, parameter, zc::mv(blocks));
+  auto instance = cloneTemplateFunction(original);
+  const tpsem::TypeSubstitution substitution[] = {{zc::mv(key), i32}};
+  uint64_t rewritten = 0;
+  ZC_REQUIRE(substituteFunctionTypes(instance, zc::arrayPtr(substitution), fixture.store(),
+                                     rewritten) == zc::none);
+  ZC_EXPECT(rewritten == 54);
+  ZC_EXPECT(countFunctionTypeCarriers(instance) == rewritten);
+  uint64_t boolSlots = 0;
+  forEachFunctionTypeSlot(instance, [&](auto type) {
+    ZC_EXPECT(type == i32 || type == boolean);
+    if (type == boolean) ++boolSlots;
+  });
+  ZC_EXPECT(boolSlots == 3);
+  ZC_EXPECT(original.resultType == parameter);
+  ZC_EXPECT(instance.owner == owner);
+  const auto& cloned = instance.blocks[0].statements;
+  ZC_REQUIRE(cloned.size() == 7);
+  const auto& aggregate = cloned[0].assignmentValue().value.nominalAggregateValue();
+  ZC_EXPECT(aggregate.definition == record);
+  ZC_REQUIRE(aggregate.elements.size() == 1);
+  ZC_EXPECT(aggregate.elements[0].field == field);
+  ZC_EXPECT(aggregate.elements[0].operand.constantValue().type == i32);
+  ZC_EXPECT(cloned[1].assignmentValue().value.comparisonValue().op ==
+            mir::MirComparisonOperator::Lt);
+  const auto& erasure = cloned[2].assignmentValue().value.eraseValue();
+  ZC_EXPECT(erasure.sourceType == i32 && erasure.targetType == i32);
+  const auto& error = cloned[3].assignmentValue().value.errorUnionValue();
+  ZC_EXPECT(error.tag == 0 && error.successType == i32 && error.residualType == boolean);
+  ZC_EXPECT(cloned[4].assignmentValue().value.extractFieldValue().fieldIndex == 1);
+  ZC_EXPECT(cloned[5].assignmentValue().value.discriminantValue().source.local() == localId(1));
+  ZC_EXPECT(cloned[6].assignmentValue().value.functionAddressValue().function == target);
+
+  const auto& branch = instance.blocks[0].terminator.switchIntValue();
+  ZC_EXPECT(branch.defaultTarget == blockId(6));
+  ZC_REQUIRE(branch.arms.size() == 1);
+  ZC_EXPECT(branch.arms[0].target == blockId(2));
+  const auto& matched = ZC_REQUIRE_NONNULL(branch.arms[0].value.integerValue());
+  ZC_REQUIRE(matched.magnitude.size() == 1);
+  ZC_EXPECT(matched.magnitude[0] == 7);
+  const auto& dynamic = instance.blocks[1].terminator.indirectCallValue();
+  ZC_EXPECT(dynamic.interface == record && dynamic.method == target);
+  ZC_EXPECT(dynamic.effect.activatedMutableReceiver() == localId(1));
+  ZC_EXPECT(dynamic.normalTarget == blockId(3) && dynamic.unwindTarget == blockId(6));
+  const auto& pointer = instance.blocks[2].terminator.codePointerCallValue();
+  ZC_EXPECT(pointer.function.place().resultType() == i32);
+  ZC_EXPECT(pointer.normalTarget == blockId(4) && pointer.unwindTarget == zc::none);
+  ZC_EXPECT(instance.blocks[3].terminator.callValue().callee.isSourceFor(target));
+  ZC_EXPECT(instance.blocks[4].terminator.gotoValue().target == blockId(7));
+  ZC_EXPECT(instance.blocks[5].terminator.kind() == mir::MirTerminatorKind::Unreachable);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(instance.blocks[6].terminator.returnValue().value).place().local() ==
+            localId(1));
+}
+
+ZC_TEST("MonoTypeWalk rejects a foreign carrier without charging the node budget") {
+  MonoCoreFixture fixture;
+  MonoCoreFixture foreign;
+  const auto owner = fixture.functionDefinition("body"_zc);
+  const auto result = fixture.primitive(tpsem::PrimitiveKind::I32);
+  auto body = voidFunction(owner, result);
+  body.locals[0].type = foreign.primitive(tpsem::PrimitiveKind::I32);
+  uint64_t count = 19;
+  const tpsem::TypeSubstitution substitution[] = {{fixture.genericKey(owner, 0), result}};
+  auto failure = substituteFunctionTypes(body, zc::arrayPtr(substitution), fixture.store(), count);
+  const auto& invariant = ZC_REQUIRE_NONNULL(failure);
+  ZC_EXPECT(invariant.kind() == identity::IdentityInvariantKind::ForeignContext);
+  ZC_EXPECT(count == 19);
+  ZC_EXPECT(body.resultType == result);
+}
+
 }  // namespace zomlang::compiler::mono
