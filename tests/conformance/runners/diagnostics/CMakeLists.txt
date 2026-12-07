@@ -27,9 +27,14 @@ add_test(
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tests
 )
 
+set(DIAGNOSTIC_TEST_TIMEOUT 900)
+if(ZOM_ENABLE_ADDRESS_SANITIZER OR ZOM_ENABLE_UNDEFINED_SANITIZER)
+  set(DIAGNOSTIC_TEST_TIMEOUT 1500)
+endif()
+
 set_tests_properties(conformance-diagnostics PROPERTIES
   LABELS "conformance;conformance-diagnostics;diagnostics;lit;filecheck;specification"
-  TIMEOUT 900
+  TIMEOUT ${DIAGNOSTIC_TEST_TIMEOUT}
   PROCESSORS 8
   ENVIRONMENT "${DIAGNOSTIC_TEST_ENV}"
 )
