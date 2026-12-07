@@ -6,7 +6,8 @@
 #pragma once
 
 #include "compiler/binder/stable/stable-binding-diagnostic-fact.h"
-#include "compiler/query/query-database.h"
+#include "compiler/binder/stable/stable-binding-facts.h"
+#include "compiler/query/query-types.h"
 
 namespace zomlang::compiler::binder {
 

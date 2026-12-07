@@ -8,6 +8,7 @@
 #include "compiler/binder/stable/stable-binding-diagnostic-fact.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
+#include "compiler/query/query-database.h"
 #include "compiler/workspace/query/binding/named-identity-inventory-query.h"
 #include "compiler/workspace/query/binding/named-item-query.h"
 #include "query-descriptor-inventory.generated.h"

@@ -10,6 +10,7 @@
 #include "compiler/identity/key/crate-key.h"
 #include "compiler/identity/key/source-key.h"
 #include "compiler/identity/source/source-snapshot.h"
+#include "compiler/query/query-database.h"
 #include "compiler/target/registered-target-selection.h"
 #include "query-descriptor-inventory.generated.h"
 #include "zc/core/debug.h"

@@ -9,6 +9,7 @@
 #include "compiler/basic/string-pool.h"
 #include "compiler/basic/zomlang-opts.h"
 #include "compiler/binder/metadata/definition-inventory.h"
+#include "compiler/binder/stable/stable-binding-facts.h"
 #include "compiler/binder/surface/owner-body-syntax.h"
 #include "compiler/binder/surface/surface-owner-body-query.h"
 #include "compiler/diagnostics/fact/source-diagnostic-draft-buffer.h"

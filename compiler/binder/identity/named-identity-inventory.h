@@ -1,10 +1,10 @@
 #pragma once
 
+#include "compiler/binder/stable/stable-binding-facts-fwd.h"
+#include "compiler/identity/key/definition-key.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/vector.h"
-#include "compiler/binder/stable/stable-binding-facts.h"
-#include "compiler/identity/key/definition-key.h"
 
 namespace zomlang::compiler::binder {
 

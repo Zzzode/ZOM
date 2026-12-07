@@ -5,6 +5,7 @@
 
 #include "compiler/ir/diagnostics/ir-capability-failure-projector.h"
 
+#include "compiler/ir/diagnostics/ir-failure.h"
 #include "zc/core/debug.h"
 
 namespace zomlang::compiler::ir {

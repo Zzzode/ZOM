@@ -5,9 +5,10 @@
 
 #include "compiler/binder/surface/materialized-export-surface-verifier.h"
 
+#include "compiler/binder/stable/stable-binding-facts.h"
+#include "compiler/identity/canonical/canonical-encoder.h"
 #include "zc/core/map.h"
 #include "zc/core/string.h"
-#include "compiler/identity/canonical/canonical-encoder.h"
 
 namespace zomlang::compiler::binder {
 namespace {

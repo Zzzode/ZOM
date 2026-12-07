@@ -5,6 +5,7 @@
 
 #include "compiler/binder/metadata/immutable-definition-inventory.h"
 
+#include "compiler/binder/stable/stable-binding-facts.h"
 #include "zc/core/map.h"
 
 namespace zomlang::compiler::binder {

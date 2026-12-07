@@ -6,6 +6,7 @@
 #include "compiler/binder/graph/materialized-module-skeleton.h"
 
 #include "compiler/basic/sort.h"
+#include "compiler/binder/stable/stable-binding-facts.h"
 
 namespace zomlang::compiler::binder {
 namespace {

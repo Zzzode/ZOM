@@ -7,7 +7,8 @@
 
 #include "compiler/basic/crypto/sha256.h"
 #include "compiler/identity/key/crate-key.h"
-#include "compiler/query/query-database.h"
+#include "compiler/query/query-database-fwd.h"
+#include "compiler/query/query-types.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 

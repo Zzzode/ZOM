@@ -15,6 +15,7 @@
 #include "compiler/ownership/overlay/ownership-checked-mir.h"
 
 #include "compiler/ir/diagnostics/ir-failure.h"
+#include "compiler/mir/built-mir.h"
 #include "compiler/type/semantic-type-store.h"
 
 namespace zomlang::compiler::ownership {

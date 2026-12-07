@@ -54,6 +54,8 @@ bool isExpressionIdentifierLike(ast::SyntaxKind kind);
 
 bool isPropertyNameLike(ast::SyntaxKind kind);
 
+bool isFunctionNameToken(ast::SyntaxKind kind);
+
 bool isPrimitiveTypeKeyword(ast::SyntaxKind kind);
 
 uint8_t predefinedTypeCode(ast::SyntaxKind kind);

@@ -18,6 +18,7 @@
 #include "compiler/identity/diagnostics/identity-invariant.h"
 #include "compiler/identity/semantic/context-fingerprint.h"
 #include "compiler/identity/source/source-snapshot.h"
+#include "compiler/ir/diagnostics/ir-failure.h"
 
 namespace zomlang::compiler::artifact {
 namespace {

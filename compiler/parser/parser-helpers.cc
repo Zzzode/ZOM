@@ -39,6 +39,11 @@ bool isPropertyNameLike(ast::SyntaxKind kind) {
          kind == ast::SyntaxKind::SetKeyword || kind == ast::SyntaxKind::ThisKeyword;
 }
 
+bool isFunctionNameToken(ast::SyntaxKind kind) {
+  return kind == ast::SyntaxKind::Identifier || kind == ast::SyntaxKind::GetKeyword ||
+         kind == ast::SyntaxKind::SetKeyword;
+}
+
 // --- Primitive type keywords ---
 
 bool isPrimitiveTypeKeyword(ast::SyntaxKind kind) {

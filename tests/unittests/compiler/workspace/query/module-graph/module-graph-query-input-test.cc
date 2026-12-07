@@ -12,6 +12,7 @@
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/identity/source/source-snapshot.h"
 #include "compiler/parser/parser.h"
+#include "compiler/query/query-database.h"
 #include "compiler/query/source-query-input.h"
 #include "compiler/source/manager.h"
 #include "compiler/target/target-registry.h"

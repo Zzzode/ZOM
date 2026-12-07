@@ -9,8 +9,9 @@
 
 #include "compiler/binder/query/binding-query-rejection.h"
 #include "compiler/binder/stable/stable-binding-codec.h"
-#include "compiler/identity/source/source-snapshot.h"
+#include "compiler/binder/stable/stable-binding-facts.h"
 #include "compiler/parser/query/parse-source-query.h"
+#include "compiler/query/query-database.h"
 #include "compiler/query/source-query-input.h"
 #include "compiler/type/core-distribution.h"
 #include "compiler/workspace/query/binding/incremental-package-graph-query-input.h"
@@ -979,7 +980,6 @@ query::TypedQueryResult<Handle> mapIdentityInternResult(
 }  // namespace zomlang::compiler::workspace
 
 namespace zomlang::compiler::workspace::module_graph_query {
-
 struct StableMaterializedDependencyWitness::Impl final {
   Impl(identity::ModuleKey&& requester, identity::ModuleResolutionKey&& request,
        identity::ModuleKey&& dependency) noexcept

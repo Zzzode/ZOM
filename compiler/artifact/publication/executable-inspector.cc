@@ -14,6 +14,8 @@
 
 #include "compiler/artifact/publication/executable-inspector.h"
 
+#include "zc/core/debug.h"
+
 namespace zomlang::compiler::artifact {
 namespace {
 

@@ -7,6 +7,7 @@
 
 #include "compiler/basic/sort.h"
 #include "compiler/binder/graph/module-skeleton-query.h"
+#include "compiler/query/query-database.h"
 #include "compiler/workspace/query/binding/active-definition-authority-query.h"
 #include "compiler/workspace/query/binding/incremental-binding-query-adapter.h"
 #include "compiler/workspace/query/binding/named-identity-inventory-query.h"
@@ -25,8 +26,7 @@ constexpr zc::StringPtr kImplementationGenericAuthorityDomain =
     "zom.binder.implementation-generic-authority"_zc;
 constexpr zc::StringPtr kGenericMembershipDomain =
     "zom.binder.active-generic-parameter-membership"_zc;
-constexpr zc::StringPtr kCallableMembershipDomain =
-    "zom.binder.active-callable-parameter-membership"_zc;
+constexpr auto kCallableMembershipDomain = "zom.binder.active-callable-parameter-membership"_zc;
 constexpr uint64_t kMaximumActiveCrates = 4096;
 constexpr uint64_t kMaximumEqualImplementationOccurrences = 1048576;
 constexpr uint64_t kMaximumIdentityBytes = 128 * 1024 * 1024;

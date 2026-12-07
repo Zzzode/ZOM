@@ -7,7 +7,7 @@
 
 #include <cstdint>
 
-#include "compiler/checker/inference/checked-facts.h"
+#include "compiler/checker/inference/checked-facts-fwd.h"
 #include "compiler/identity/brand.h"
 #include "zc/core/common.h"
 

@@ -16,7 +16,9 @@ set(BINDER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/surface/module-body-syntax.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/surface/module-body-syntax-producer.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/surface/module-body-syntax-verifier.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/surface/surface-owner-body-flow.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/surface/surface-owner-body-query.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/surface/surface-owner-body-resolution.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/surface/owner-body-syntax.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/surface/verified-export-surface.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/metadata/binding-metadata.cc
@@ -36,6 +38,8 @@ set(BINDER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/stable/stable-binding-codec.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/stable/stable-binding-diagnostic-fact.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/stable/stable-binding-facts.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/stable/stable-module-binding-facts.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/stable/stable-owner-body-facts.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/stable/definition/definition-header-producer.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/stable/header/stable-header-verifier.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/stable/implementation/implementation-header-producer.cc

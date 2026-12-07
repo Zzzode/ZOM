@@ -15,7 +15,7 @@
 #pragma once
 
 #include "compiler/checker/checker-identity-authority.h"
-#include "compiler/checker/facts/signature-facts.h"
+#include "compiler/checker/facts/signature-facts-fwd.h"
 #include "compiler/type/semantic-type-data.h"
 #include "compiler/type/type-substitution.h"
 #include "zc/core/array.h"
@@ -39,8 +39,7 @@ namespace zomlang::compiler::checker::signature {
 /// \param output Appended substitution list; untouched on failure.
 /// \return True when the positional mapping is fully validated.
 bool nominalTypeSubstitutions(const CheckerIdentityAuthority& identities,
-                              identity::DefId definition,
-                              const NominalSignature& nominalSignature,
+                              identity::DefId definition, const NominalSignature& nominalSignature,
                               const type::semantic::NominalTypeData& subject,
                               zc::Vector<type::semantic::TypeSubstitution>& output);
 

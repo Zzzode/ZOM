@@ -7,7 +7,7 @@
 
 #include <cstdint>
 
-#include "compiler/checker/inference/checked-facts.h"
+#include "compiler/checker/inference/checked-facts-fwd.h"
 #include "compiler/identity/handle.h"
 #include "compiler/ir/ir-identity.h"
 #include "compiler/mir/built-mir.h"

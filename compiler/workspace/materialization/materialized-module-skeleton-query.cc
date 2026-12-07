@@ -12,6 +12,7 @@
 #include "compiler/binder/query/binding-source-span.h"
 #include "compiler/binder/stable/stable-binding-codec.h"
 #include "compiler/parser/query/parse-source-query.h"
+#include "compiler/query/query-database.h"
 #include "compiler/query/source-query-input.h"
 #include "compiler/workspace/query/binding/named-item-query.h"
 #include "compiler/workspace/query/module-graph/module-graph-query-input.h"
@@ -19,7 +20,6 @@
 #include "zc/core/map.h"
 
 namespace zomlang::compiler::workspace::module_graph_query {
-
 namespace {
 
 bool graphContainsModule(const MaterializedModuleGraph& graph, const identity::ModuleKey& module) {

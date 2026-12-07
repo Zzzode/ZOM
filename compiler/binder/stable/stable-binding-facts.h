@@ -8,6 +8,7 @@
 #include "compiler/binder/identity/identity-pre-admission.h"
 #include "compiler/binder/identity/local-identity.h"
 #include "compiler/binder/metadata/binding-metadata.h"
+#include "compiler/binder/stable/stable-binding-facts-fwd.h"
 #include "compiler/diagnostics/fact/diagnostic-fact.h"
 #include "compiler/identity/key/definition-key.h"
 #include "compiler/identity/key/import-binding-key.h"

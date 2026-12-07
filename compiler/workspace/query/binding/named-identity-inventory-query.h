@@ -2,7 +2,7 @@
 
 #include "compiler/binder/identity/named-identity-inventory.h"
 #include "compiler/binder/identity/revision-local-identity-sites.h"
-#include "compiler/binder/stable/stable-binding-facts.h"
+#include "compiler/binder/stable/stable-binding-facts-fwd.h"
 #include "compiler/binder/surface/module-body-syntax.h"
 #include "compiler/diagnostics/fact/diagnostic-fact.h"
 #include "compiler/workspace/query/binding/incremental-binding-query-adapter.h"

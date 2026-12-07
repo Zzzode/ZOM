@@ -6,8 +6,9 @@
 #pragma once
 
 #include "compiler/binder/graph/materialized-module-skeleton.h"
+#include "compiler/binder/identity/identity-pre-admission.h"
 #include "compiler/binder/metadata/binding-metadata.h"
-#include "compiler/binder/stable/stable-binding-facts.h"
+#include "compiler/binder/stable/stable-binding-facts-fwd.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/memory.h"

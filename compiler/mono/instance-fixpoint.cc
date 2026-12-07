@@ -6,6 +6,7 @@
 #include "compiler/mono/instance-fixpoint.h"
 
 #include "compiler/basic/sort.h"
+#include "compiler/checker/inference/checked-facts.h"
 #include "compiler/ir/instance-identity.h"
 #include "compiler/mono/instance-cloner.h"
 #include "compiler/type/semantic-type-data.h"

@@ -9,6 +9,7 @@
 #include "compiler/binder/graph/module-resolution.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
+#include "compiler/query/query-database.h"
 #include "compiler/workspace/query/module-graph/module-graph-query-input-internal.h"
 #include "zc/core/debug.h"
 #include "zc/core/encoding.h"

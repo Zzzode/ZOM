@@ -9,7 +9,8 @@
 #include "compiler/binder/surface/module-body-syntax.h"
 #include "compiler/diagnostics/fact/diagnostic-fact.h"
 #include "compiler/identity/key/definition-key.h"
-#include "compiler/query/query-database.h"
+#include "compiler/query/query-database-fwd.h"
+#include "compiler/query/query-types.h"
 #include "compiler/workspace/query/binding/active-definition-authority-query.h"
 
 namespace zomlang::compiler::workspace::incremental_binding_query {

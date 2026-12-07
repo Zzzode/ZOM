@@ -224,7 +224,11 @@ CURRENT_BINDER_COMPONENTS = (
     "graph/module-binding-allocation-plan.cc",
     "graph/module-graph-revision.cc",
     "graph/module-graph-source-failure.cc",
+    "surface/surface-owner-body-flow.cc",
     "surface/surface-owner-body-query.cc",
+    "surface/surface-owner-body-resolution.cc",
+    "stable/stable-module-binding-facts.cc",
+    "stable/stable-owner-body-facts.cc",
     "stable/candidate/producer.cc",
     "stable/candidate/stable-candidate-verifier.cc",
 )
@@ -342,6 +346,12 @@ def current_self_test(files: dict[Path, str]) -> list[str]:
             "${CMAKE_CURRENT_SOURCE_DIR}/graph/materialized-module-skeleton.cc",
             "${CMAKE_CURRENT_SOURCE_DIR}/missing-materialized-module-skeleton.cc",
             "current Binder component is omitted",
+        ),
+        (
+            BINDER_CMAKE,
+            "${CMAKE_CURRENT_SOURCE_DIR}/surface/surface-owner-body-resolution.cc",
+            "",
+            "current Binder component is omitted: surface/surface-owner-body-resolution.cc",
         ),
         (
             BINDER_CMAKE,

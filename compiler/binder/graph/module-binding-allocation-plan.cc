@@ -17,6 +17,7 @@
 #include <cstdint>
 
 #include "compiler/binder/stable/stable-binding-codec.h"
+#include "compiler/binder/stable/stable-binding-facts.h"
 #include "zc/core/debug.h"
 #include "zc/core/vector.h"
 

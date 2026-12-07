@@ -14,7 +14,7 @@
 
 #pragma once
 
-#include "compiler/mir/built-mir.h"
+#include "compiler/mir/built-mir-fwd.h"
 
 namespace zomlang::compiler::ownership::facts {
 

@@ -6,7 +6,8 @@
 #pragma once
 
 #include "compiler/binder/stable/stable-binding-codec.h"
-#include "compiler/query/query-database.h"
+#include "compiler/query/query-database-fwd.h"
+#include "compiler/query/query-types.h"
 
 namespace zomlang::compiler::binder {
 

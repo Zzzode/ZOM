@@ -7,7 +7,7 @@
 
 #include "compiler/basic/incident/compiler-incident.h"
 #include "compiler/checker/facts/dispatch-facts.h"
-#include "compiler/checker/facts/signature-facts.h"
+#include "compiler/checker/facts/signature-facts-fwd.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 

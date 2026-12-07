@@ -5,7 +5,8 @@
 
 #pragma once
 
-#include "compiler/query/query-database.h"
+#include "compiler/query/query-database-fwd.h"
+#include "compiler/query/query-types.h"
 #include "compiler/query/source-query-input.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"

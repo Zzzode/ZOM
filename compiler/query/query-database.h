@@ -14,6 +14,8 @@
 
 #pragma once
 
+#include "compiler/query/query-cancellation.h"
+#include "compiler/query/query-database-fwd.h"
 #include "compiler/query/query-types.h"
 #include "zc/core/debug.h"
 #include "zc/core/function.h"
@@ -25,19 +27,10 @@ class ThreadPool;
 
 namespace zomlang::compiler::query {
 
-class QueryContext;
-template <typename Descriptor>
-class CapabilityQueryContext;
-
-template <typename Key>
-struct ActiveMaterialization;
-
 template <typename Descriptor, typename GlobalIdentityKey, typename MembershipDescriptor>
 struct ActiveMaterializerPermission {
   static constexpr bool allowed = false;
 };
-class QueryDatabase;
-class QuerySnapshot;
 
 namespace _query_detail {
 class CapabilityMemoBuilderBase;
@@ -303,46 +296,6 @@ private:
 
   CapabilityProviderResultKind kindField;
   Storage storageField;
-};
-
-/// \brief Thread-safe cancellation authority for root demands.
-class CancellationSource final {
-public:
-  CancellationSource();
-  ~CancellationSource() noexcept(false);
-  CancellationSource(CancellationSource&&) noexcept;
-  CancellationSource& operator=(CancellationSource&&) noexcept;
-  ZC_DISALLOW_COPY(CancellationSource);
-
-  class Token;
-
-  ZC_NODISCARD Token token() const;
-  void cancel();
-
-private:
-  struct Impl;
-  zc::Own<Impl> impl;
-};
-
-/// \brief Cloneable read-only view of a cancellation source.
-class CancellationSource::Token final {
-public:
-  Token(Token&&) noexcept;
-  Token& operator=(Token&&) noexcept;
-  ~Token() noexcept(false);
-  ZC_DISALLOW_COPY(Token);
-
-  ZC_NODISCARD Token clone() const;
-  ZC_NODISCARD bool isCancelled() const;
-
-private:
-  struct Impl;
-  explicit Token(zc::Own<Impl>&& impl) noexcept;
-  zc::Own<Impl> impl;
-
-  friend class CancellationSource;
-  friend class QueryDatabase;
-  friend class QuerySnapshot;
 };
 
 /// \brief Provider-only capability for tracked query reads.

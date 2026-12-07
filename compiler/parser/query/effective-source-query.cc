@@ -5,6 +5,7 @@
 
 #include "compiler/parser/query/effective-source-query.h"
 
+#include "compiler/query/query-database.h"
 #include "query-descriptor-inventory.generated.h"
 
 namespace zomlang::compiler::parser {

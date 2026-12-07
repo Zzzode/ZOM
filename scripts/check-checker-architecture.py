@@ -13,7 +13,10 @@ COMPILER_ROOT = ROOT / "compiler"
 CHECKER_ROOT = Path("compiler/checker")
 TYPE_ROOT = Path("compiler/type")
 SIGNATURE_FACTS_HEADER = CHECKER_ROOT / "facts/signature-facts.h"
+SIGNATURE_FACTS_FWD_HEADER = CHECKER_ROOT / "facts/signature-facts-fwd.h"
 SIGNATURE_FACTS_SOURCE = CHECKER_ROOT / "facts/signature-facts.cc"
+SIGNATURE_RECORD_SOURCE = CHECKER_ROOT / "facts/signature-fact-records.cc"
+SIGNATURE_PATTERN_SOURCE = CHECKER_ROOT / "facts/signature-type-patterns.cc"
 SIGNATURE_BUILDER_SOURCE = CHECKER_ROOT / "facts/signature-facts-builder.cc"
 SIGNATURE_IMPL_SOURCE = CHECKER_ROOT / "facts/signature-impl-source.cc"
 SIGNATURE_ITEM_TYPES_SOURCE = CHECKER_ROOT / "facts/signature-item-types.cc"
@@ -82,6 +85,16 @@ CHECKER_DIAGNOSTICS = Path("compiler/diagnostics/defs/diagnostics-checker.def")
 CHECKER_SOURCE_DIAGNOSTICS = CHECKER_ROOT / "checker-source-diagnostics.def"
 CHECKED_FACTS_HEADER = CHECKER_ROOT / "inference/checked-facts.h"
 CHECKED_FACTS_SOURCE = CHECKER_ROOT / "inference/checked-facts.cc"
+CHECKED_FACTS_CODEC_SOURCE = CHECKER_ROOT / "inference/checked-facts-codec.cc"
+CHECKED_FACTS_VALIDATION_SOURCE = CHECKER_ROOT / "inference/checked-facts-validation.cc"
+FACT_IMPLEMENTATION_SOURCES = (
+    SIGNATURE_FACTS_SOURCE,
+    SIGNATURE_RECORD_SOURCE,
+    SIGNATURE_PATTERN_SOURCE,
+    CHECKED_FACTS_SOURCE,
+    CHECKED_FACTS_CODEC_SOURCE,
+    CHECKED_FACTS_VALIDATION_SOURCE,
+)
 BODY_CHECKER_SOURCE = CHECKER_ROOT / "body/body-checker.cc"
 BODY_CHECKER_HEADER = CHECKER_ROOT / "body/body-checker.h"
 BODY_CONTEXT_HEADER = CHECKER_ROOT / "body/body-checker-context.h"
@@ -569,6 +582,8 @@ def check_signature_prototype_boundary(files: dict[Path, str], errors: list[str]
         if path in allowed or path.suffix not in {".h", ".cc"}:
             continue
         code = strip_cpp_comments_and_literals(text)
+        if path == SIGNATURE_FACTS_FWD_HEADER:
+            code = re.sub(r"(?m)^class VerifiedSignatureFacts;[ \t]*$", "", code)
         for name in RAW_SIGNATURE_VERIFIER_TYPES:
             if re.search(rf"\b{re.escape(name)}\b", code):
                 errors.append(
@@ -832,7 +847,10 @@ def check_operator_closure(files: dict[Path, str], errors: list[str]) -> None:
 
 def check_type_key_pattern_closure(files: dict[Path, str], errors: list[str]) -> None:
     header = files.get(SIGNATURE_FACTS_HEADER, "")
-    source = files.get(SIGNATURE_FACTS_SOURCE, "")
+    source = files.get(SIGNATURE_PATTERN_SOURCE, "")
+    record_source = files.get(SIGNATURE_RECORD_SOURCE, "")
+    anchor = files.get(SIGNATURE_FACTS_SOURCE, "")
+    signature_sources = (source, record_source, anchor)
     enum_match = re.search(
         r"enum\s+class\s+TypeKeyPatternTag\s*:\s*uint8_t\s*\{(?P<body>.*?)\};",
         header,
@@ -863,14 +881,14 @@ def check_type_key_pattern_closure(files: dict[Path, str], errors: list[str]) ->
     )
     expected_payloads = [payload for _, payload, _, _ in TYPE_KEY_PATTERN_TAGS]
     if impl_match is None:
-        errors.append(f"{SIGNATURE_FACTS_SOURCE}: missing TypeKeyPattern payload owner")
+        errors.append(f"{SIGNATURE_PATTERN_SOURCE}: missing TypeKeyPattern payload owner")
     else:
         actual_payloads = [
             item.strip() for item in impl_match.group("types").split(",")
         ]
         if actual_payloads != expected_payloads:
             errors.append(
-                f"{SIGNATURE_FACTS_SOURCE}: TypeKeyPattern payload sequence differs from "
+                f"{SIGNATURE_PATTERN_SOURCE}: TypeKeyPattern payload sequence differs from "
                 "the canonical RFC 0015 inventory"
             )
 
@@ -878,7 +896,7 @@ def check_type_key_pattern_closure(files: dict[Path, str], errors: list[str]) ->
         factory_marker = f"TypeKeyPattern TypeKeyPattern::{factory}"
         if factory_marker not in source:
             errors.append(
-                f"{SIGNATURE_FACTS_SOURCE}: missing TypeKeyPattern factory {factory}"
+                f"{SIGNATURE_PATTERN_SOURCE}: missing TypeKeyPattern factory {factory}"
             )
         if name == "Parameter":
             projection = "return TypeKeyPatternTag::Parameter;"
@@ -888,7 +906,7 @@ def check_type_key_pattern_closure(files: dict[Path, str], errors: list[str]) ->
             )
         if projection not in source:
             errors.append(
-                f"{SIGNATURE_FACTS_SOURCE}: missing TypeKeyPattern tag projection {name}"
+                f"{SIGNATURE_PATTERN_SOURCE}: missing TypeKeyPattern tag projection {name}"
             )
 
     required_header = (
@@ -920,34 +938,44 @@ def check_type_key_pattern_closure(files: dict[Path, str], errors: list[str]) ->
         "SignatureFactsCanonicalCodec::implPatternKeyIsCanonical",
         "SignatureFactsCanonicalCodec::implPatternIsPublishable",
         "SignatureFactsCanonicalCodec::implPatternHead",
-        "SignatureFactsCanonicalCodec::implPatternIsPublishable(head.pattern,",
-        "SignatureFactsCanonicalCodec::implPatternHead(head.pattern)",
         "PatternByteDecoder patternDecoder(decoder, identities)",
         "if (pattern == zc::none || !decoder.finished()) return zc::none;",
         "if (interface == zc::none || self == zc::none || !decoder.finished()) return zc::none;",
-        "SignatureFactsCanonicalCodec::implPatternKeyIsCanonical(head.pattern, identities)",
-        "encoder.encodeByteString(head.pattern.bytes())",
         "field.name.encode(key)",
         "encodeDefinition(key, binding.associated)",
     )
     for marker in required_source:
         if marker not in source:
             errors.append(
-                f"{SIGNATURE_FACTS_SOURCE}: missing pattern codec marker {marker}"
+                f"{SIGNATURE_PATTERN_SOURCE}: missing pattern codec marker {marker}"
+            )
+    for marker in (
+        "SignatureFactsCanonicalCodec::implPatternIsPublishable(head.pattern,",
+        "SignatureFactsCanonicalCodec::implPatternHead(head.pattern)",
+        "SignatureFactsCanonicalCodec::implPatternKeyIsCanonical(head.pattern, identities)",
+        "encoder.encodeByteString(head.pattern.bytes())",
+    ):
+        if marker not in record_source:
+            errors.append(
+                f"{SIGNATURE_RECORD_SOURCE}: missing pattern codec marker {marker}"
             )
     construction = "SignatureFactsCanonicalCodec::makeImplPatternKey(completePattern, input.identities)"
     if construction not in files.get(SIGNATURE_IMPL_SOURCE, ""):
         errors.append(f"{SIGNATURE_IMPL_SOURCE}: missing pattern codec marker {construction}")
-    if "implPatternParametersAreBound" in header or "implPatternParametersAreBound" in source:
+    if "implPatternParametersAreBound" in header or any(
+        "implPatternParametersAreBound" in unit for unit in signature_sources
+    ):
         errors.append("removed implPatternParametersAreBound compatibility API remains")
-    domain_counts = {
-        "zom.type-key-pattern": 2,
-        "zom.impl-pattern": 3,
-    }
-    for domain, expected_count in domain_counts.items():
-        if source.count(domain) != expected_count:
+    domain_counts = (
+        (SIGNATURE_PATTERN_SOURCE, source, "zom.type-key-pattern", 2),
+        (SIGNATURE_PATTERN_SOURCE, source, "zom.impl-pattern", 2),
+        (SIGNATURE_RECORD_SOURCE, record_source, "zom.impl-pattern", 1),
+        (SIGNATURE_FACTS_SOURCE, anchor, "zom.impl-pattern", 0),
+    )
+    for path, unit, domain, expected_count in domain_counts:
+        if unit.count(domain) != expected_count:
             errors.append(
-                f"{SIGNATURE_FACTS_SOURCE}: {domain} must have exactly {expected_count} "
+                f"{path}: {domain} must have exactly {expected_count} "
                 "canonical owner references"
             )
 
@@ -957,12 +985,12 @@ def check_type_key_pattern_closure(files: dict[Path, str], errors: list[str]) ->
         encode_start,
     )
     if encode_start < 0 or encode_end < 0:
-        errors.append(f"{SIGNATURE_FACTS_SOURCE}: missing closed pattern encoder boundary")
+        errors.append(f"{SIGNATURE_PATTERN_SOURCE}: missing closed pattern encoder boundary")
     else:
         encoder = source[encode_start:encode_end]
         if re.search(r"encodeUint8\s*\(\s*0x[0-9A-Fa-f]+\s*\)", encoder):
             errors.append(
-                f"{SIGNATURE_FACTS_SOURCE}: numeric TypeKeyPattern encoding tag is forbidden"
+                f"{SIGNATURE_PATTERN_SOURCE}: numeric TypeKeyPattern encoding tag is forbidden"
             )
         for name, _, tag, _ in TYPE_KEY_PATTERN_TAGS:
             marker = (
@@ -971,7 +999,7 @@ def check_type_key_pattern_closure(files: dict[Path, str], errors: list[str]) ->
             )
             if marker not in encoder:
                 errors.append(
-                    f"{SIGNATURE_FACTS_SOURCE}: missing canonical pattern encoding tag "
+                    f"{SIGNATURE_PATTERN_SOURCE}: missing canonical pattern encoding tag "
                     f"{name}=0x{tag:02x}"
                 )
 
@@ -994,12 +1022,12 @@ def check_type_key_pattern_closure(files: dict[Path, str], errors: list[str]) ->
         r"decodeImplPatternKey|encodePattern)\s*\([^;{}]*\)\s*(?:noexcept\s*)?\{"
     )
     for path, text in files.items():
-        if not is_checker_source(path) or path == SIGNATURE_FACTS_SOURCE:
+        if not is_checker_source(path) or path == SIGNATURE_PATTERN_SOURCE:
             continue
         if duplicate_codec.search(strip_cpp_comments_and_literals(text)):
             errors.append(
                 f"{path}: duplicate TypeKeyPattern codec owner is forbidden; "
-                f"{SIGNATURE_FACTS_SOURCE} is canonical"
+                f"{SIGNATURE_PATTERN_SOURCE} is canonical"
             )
 
     domain_owners = [
@@ -1007,7 +1035,7 @@ def check_type_key_pattern_closure(files: dict[Path, str], errors: list[str]) ->
         for path, text in files.items()
         if path.suffix == ".cc" and "zom.type-key-pattern" in text
     ]
-    if domain_owners != [SIGNATURE_FACTS_SOURCE]:
+    if domain_owners != [SIGNATURE_PATTERN_SOURCE]:
         errors.append(
             "type-key pattern domain must have exactly one production codec owner"
         )
@@ -1122,6 +1150,8 @@ def check_production_session(files: dict[Path, str], errors: list[str]) -> None:
 def check_checked_facts_codec(files: dict[Path, str], errors: list[str]) -> None:
     header = files.get(CHECKED_FACTS_HEADER, "")
     source = files.get(CHECKED_FACTS_SOURCE, "")
+    codec = files.get(CHECKED_FACTS_CODEC_SOURCE, "")
+    validation = files.get(CHECKED_FACTS_VALIDATION_SOURCE, "")
     body = files.get(BODY_CHECKER_SOURCE, "")
     body_code = strip_cpp_comments_and_literals(body)
     scalar = strip_cpp_comments_and_literals(files.get(SCALAR_LITERAL_FACTS_SOURCE, ""))
@@ -1135,6 +1165,19 @@ def check_checked_facts_codec(files: dict[Path, str], errors: list[str]) -> None
             errors.append(f"{CHECKED_FACTS_HEADER}: missing canonical checked-facts codec marker {marker}")
     if "CheckedFactsCanonicalCodec::recordsMatch(candidate, input)" not in source:
         errors.append(f"{CHECKED_FACTS_SOURCE}: verifier does not independently re-encode candidate facts")
+    for path, unit, markers in (
+        (CHECKED_FACTS_CODEC_SOURCE, codec, (
+            "CheckedFactsCanonicalCodec::recordsMatch(",
+            "CheckedFactsCanonicalCodec::writeCanonicalRecords(",
+        )),
+        (CHECKED_FACTS_VALIDATION_SOURCE, validation, (
+            "CheckedFactsCanonicalCodec::encodeDisplayArgument(",
+            "CheckedFactsSourceRejectionVerifier::verify(",
+        )),
+    ):
+        for marker in markers:
+            if marker not in unit:
+                errors.append(f"{path}: missing canonical checked-facts implementation {marker}")
     if "CheckedFactsCanonicalCodec::writeCanonicalRecords(candidate, codecInput)" not in body:
         errors.append(f"{BODY_CHECKER_SOURCE}: production facts bypass the canonical codec")
     if "CanonicalEncoder" in scalar:
@@ -1173,12 +1216,16 @@ def check_wiring(files: dict[Path, str], errors: list[str]) -> None:
         marker = "${CMAKE_CURRENT_SOURCE_DIR}/" + source.relative_to(CHECKER_ROOT).as_posix()
         if marker not in files.get(CHECKER_CMAKE, ""):
             errors.append(f"{CHECKER_CMAKE}: missing Checker architecture wiring marker: {marker}")
+    for source in FACT_IMPLEMENTATION_SOURCES:
+        if source not in files:
+            errors.append(f"{source}: missing fact implementation source")
+        marker = "${CMAKE_CURRENT_SOURCE_DIR}/" + source.relative_to(CHECKER_ROOT).as_posix()
+        if marker not in files.get(CHECKER_CMAKE, ""):
+            errors.append(f"{CHECKER_CMAKE}: missing Checker architecture wiring marker: {marker}")
     required = (
-        (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-facts.cc"),
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-facts-verifier.cc"),
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/body/body-checker.cc"),
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/facts/constant-evaluation.cc"),
-        (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/inference/checked-facts.cc"),
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/facts/checked-facts-repository.cc"),
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/facts/coherence-facts.cc"),
         (CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/checker-diagnostic-id.cc"),
@@ -1409,8 +1456,8 @@ def run_self_test() -> int:
         baseline,
         "type-key pattern payload added",
         lambda files: files.__setitem__(
-            SIGNATURE_FACTS_SOURCE,
-            files[SIGNATURE_FACTS_SOURCE].replace(
+            SIGNATURE_PATTERN_SOURCE,
+            files[SIGNATURE_PATTERN_SOURCE].replace(
                 "PatternInterfaceBound, PatternInterfaceSelf, PatternParameter>",
                 "PatternInterfaceBound, PatternInterfaceSelf, PatternParameter, PatternFuture>",
                 1,
@@ -1423,7 +1470,7 @@ def run_self_test() -> int:
         "type-key pattern factory removed",
         lambda files: remove_once(
             files,
-            SIGNATURE_FACTS_SOURCE,
+            SIGNATURE_PATTERN_SOURCE,
             "TypeKeyPattern TypeKeyPattern::interfaceSelf",
         ),
         "missing TypeKeyPattern factory interfaceSelf",
@@ -1433,7 +1480,7 @@ def run_self_test() -> int:
         "type-key pattern encoding tag removed",
         lambda files: remove_once(
             files,
-            SIGNATURE_FACTS_SOURCE,
+            SIGNATURE_PATTERN_SOURCE,
             "encoder.encodeUint8(static_cast<uint8_t>(TypeKeyPatternTag::InterfaceSelf));",
         ),
         "missing canonical pattern encoding tag InterfaceSelf=0x10",
@@ -1442,8 +1489,8 @@ def run_self_test() -> int:
         baseline,
         "numeric type-key pattern encoding tag",
         lambda files: files.__setitem__(
-            SIGNATURE_FACTS_SOURCE,
-            files[SIGNATURE_FACTS_SOURCE].replace(
+            SIGNATURE_PATTERN_SOURCE,
+            files[SIGNATURE_PATTERN_SOURCE].replace(
                 "encoder.encodeUint8(static_cast<uint8_t>(TypeKeyPatternTag::InterfaceSelf));",
                 "encoder.encodeUint8(0x10);",
                 1,
@@ -1455,9 +1502,18 @@ def run_self_test() -> int:
         baseline,
         "type-key pattern domain removed",
         lambda files: remove_once(
-            files, SIGNATURE_FACTS_SOURCE, "zom.type-key-pattern"
+            files, SIGNATURE_PATTERN_SOURCE, "zom.type-key-pattern"
         ),
         "zom.type-key-pattern must have exactly 2 canonical owner references",
+    )
+    failures += expect_rejection(
+        baseline,
+        "impl-pattern domain copied to the signature anchor",
+        lambda files: files.__setitem__(
+            SIGNATURE_FACTS_SOURCE,
+            files[SIGNATURE_FACTS_SOURCE] + '\n"zom.impl-pattern"\n',
+        ),
+        "zom.impl-pattern must have exactly 0 canonical owner references",
     )
     failures += expect_rejection(
         baseline,
@@ -1482,7 +1538,7 @@ def run_self_test() -> int:
         "type-key pattern decoder implementation removed",
         lambda files: remove_once(
             files,
-            SIGNATURE_FACTS_SOURCE,
+            SIGNATURE_PATTERN_SOURCE,
             "SignatureFactsCanonicalCodec::decodeTypeKeyPatternKey",
         ),
         "missing pattern codec marker SignatureFactsCanonicalCodec::decodeTypeKeyPatternKey",
@@ -1502,7 +1558,7 @@ def run_self_test() -> int:
         "impl-pattern decoder implementation removed",
         lambda files: remove_once(
             files,
-            SIGNATURE_FACTS_SOURCE,
+            SIGNATURE_PATTERN_SOURCE,
             "SignatureFactsCanonicalCodec::decodeImplPatternKey",
         ),
         "missing pattern codec marker SignatureFactsCanonicalCodec::decodeImplPatternKey",
@@ -1522,7 +1578,7 @@ def run_self_test() -> int:
         "duplicate type-key pattern codec owner",
         lambda files: append_source(
             files,
-            CHECKED_FACTS_SOURCE,
+            SIGNATURE_RECORD_SOURCE,
             "\nvoid SignatureFactsCanonicalCodec::makeTypeKeyPatternKey() {}\n",
         ),
         "duplicate TypeKeyPattern codec owner is forbidden",
@@ -1542,7 +1598,7 @@ def run_self_test() -> int:
         "impl-pattern production verification removed",
         lambda files: remove_once(
             files,
-            SIGNATURE_FACTS_SOURCE,
+            SIGNATURE_RECORD_SOURCE,
             "SignatureFactsCanonicalCodec::implPatternKeyIsCanonical(head.pattern, identities)",
         ),
         "missing pattern codec marker SignatureFactsCanonicalCodec::implPatternKeyIsCanonical",
@@ -1551,7 +1607,7 @@ def run_self_test() -> int:
         baseline,
         "impl-pattern byte embedding removed",
         lambda files: remove_once(
-            files, SIGNATURE_FACTS_SOURCE, "encoder.encodeByteString(head.pattern.bytes())"
+            files, SIGNATURE_RECORD_SOURCE, "encoder.encodeByteString(head.pattern.bytes())"
         ),
         "missing pattern codec marker encoder.encodeByteString(head.pattern.bytes())",
     )
@@ -1559,7 +1615,7 @@ def run_self_test() -> int:
         baseline,
         "object field name key removed",
         lambda files: remove_once(
-            files, SIGNATURE_FACTS_SOURCE, "field.name.encode(key)"
+            files, SIGNATURE_PATTERN_SOURCE, "field.name.encode(key)"
         ),
         "missing pattern codec marker field.name.encode(key)",
     )
@@ -1568,7 +1624,7 @@ def run_self_test() -> int:
         "associated binding identity key removed",
         lambda files: remove_once(
             files,
-            SIGNATURE_FACTS_SOURCE,
+            SIGNATURE_PATTERN_SOURCE,
             "encodeDefinition(key, binding.associated)",
         ),
         "missing pattern codec marker encodeDefinition(key, binding.associated)",
@@ -1594,7 +1650,7 @@ def run_self_test() -> int:
         "impl-pattern publication validation disconnected",
         lambda files: remove_once(
             files,
-            SIGNATURE_FACTS_SOURCE,
+            SIGNATURE_RECORD_SOURCE,
             "SignatureFactsCanonicalCodec::implPatternIsPublishable(head.pattern,",
         ),
         "missing pattern codec marker SignatureFactsCanonicalCodec::implPatternIsPublishable(head.pattern,",
@@ -1604,7 +1660,7 @@ def run_self_test() -> int:
         "impl-pattern head validation disconnected",
         lambda files: remove_once(
             files,
-            SIGNATURE_FACTS_SOURCE,
+            SIGNATURE_RECORD_SOURCE,
             "SignatureFactsCanonicalCodec::implPatternHead(head.pattern)",
         ),
         "missing pattern codec marker SignatureFactsCanonicalCodec::implPatternHead(head.pattern)",
@@ -1879,6 +1935,36 @@ def run_self_test() -> int:
         "body expression folding restored",
         lambda files: append_source(files, BODY_EXPRESSION_SOURCE, "\nvoid ArrayIndexFold();\n"),
         "body checking performs expression folding",
+    )
+    failures += expect_rejection(
+        baseline,
+        "checked-facts codec source omitted from CMake",
+        lambda files: remove_once(
+            files, CHECKER_CMAKE, "${CMAKE_CURRENT_SOURCE_DIR}/inference/checked-facts-codec.cc"
+        ),
+        "missing Checker architecture wiring marker",
+    )
+    failures += expect_rejection(
+        baseline,
+        "checked-facts independent re-encoder removed",
+        lambda files: remove_once(
+            files, CHECKED_FACTS_CODEC_SOURCE, "CheckedFactsCanonicalCodec::recordsMatch("
+        ),
+        "missing canonical checked-facts implementation",
+    )
+    failures += expect_rejection(
+        baseline,
+        "signature pattern source absent",
+        lambda files: files.pop(SIGNATURE_PATTERN_SOURCE),
+        "missing fact implementation source",
+    )
+    failures += expect_rejection(
+        baseline,
+        "verified signature used from declaration header",
+        lambda files: append_source(
+            files, SIGNATURE_FACTS_FWD_HEADER, "\nVerifiedSignatureFacts getVerifiedSignature();\n"
+        ),
+        "verified signature capability is forbidden",
     )
     failures += expect_rejection(
         baseline,

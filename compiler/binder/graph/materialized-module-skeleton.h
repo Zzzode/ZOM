@@ -5,14 +5,14 @@
 
 #pragma once
 
-#include "zc/core/common.h"
-#include "zc/core/memory.h"
-#include "zc/core/vector.h"
-#include "compiler/binder/stable/stable-binding-facts.h"
+#include "compiler/binder/stable/stable-binding-facts-fwd.h"
 #include "compiler/identity/canonical/identity-interner-set.h"
 #include "compiler/identity/materialized-identity-entry.h"
 #include "compiler/identity/semantic/context-fingerprint.h"
 #include "compiler/query/query-types.h"
+#include "zc/core/common.h"
+#include "zc/core/memory.h"
+#include "zc/core/vector.h"
 
 namespace zomlang::compiler::binder {
 

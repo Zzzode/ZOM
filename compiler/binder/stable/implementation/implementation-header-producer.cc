@@ -10,6 +10,7 @@
 #include "compiler/binder/metadata/definition-inventory.h"
 #include "compiler/binder/stable/candidate/stable-candidate-verifier.h"
 #include "compiler/binder/stable/stable-binding-codec.h"
+#include "compiler/binder/stable/stable-binding-facts.h"
 #include "zc/core/debug.h"
 
 namespace zomlang::compiler::binder {

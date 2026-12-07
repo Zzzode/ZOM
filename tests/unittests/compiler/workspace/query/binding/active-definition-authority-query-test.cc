@@ -7,6 +7,7 @@
 
 #include "compiler/basic/thread-pool.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
+#include "compiler/query/query-database.h"
 #include "compiler/workspace/query/binding/contextual-binding-key.h"
 #include "query-descriptor-inventory.generated.h"
 #include "zc/core/encoding.h"

@@ -12,6 +12,7 @@
 #include "compiler/binder/stable/stable-binding-diagnostic-fact.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/parser/query/parse-source-query.h"
+#include "compiler/query/query-database.h"
 #include "compiler/workspace/query/binding/active-definition-authority-query.h"
 #include "compiler/workspace/query/binding/named-identity-inventory-query.h"
 #include "compiler/workspace/query/module-graph/module-graph-query-input.h"

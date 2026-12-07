@@ -18,6 +18,40 @@ REQUIRED_TOOLS = (
 )
 REQUIRED_SYMLINKS = {"CLAUDE.md": "AGENTS.md", ".claude": ".codex"}
 KEBAB_FILENAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)*")
+MAX_HAND_AUTHORED_SOURCE_LINES = 1500
+GENERATED_SOURCE_TABLES = {
+    "compiler/identity/text/unicode-normalization-data.cc",
+    "compiler/syntax/unicode-data.cc",
+}
+# Existing ceilings follow wc -l. Lower them when shrinking a file and remove
+# the entry once the file fits within the common limit.
+LEGACY_LARGE_SOURCE_LIMITS: dict[str, int] = {
+    "compiler/artifact/link/invoke-linker.cc": 1543,
+    "compiler/artifact/publication/executable-publication.cc": 1900,
+    "compiler/binder/stable/stable-binding-codec.cc": 2507,
+    "compiler/checker/body/body-bindings.cc": 1627,
+    "compiler/checker/body/body-call-resolution.cc": 2163,
+    "compiler/checker/body/body-types.cc": 2426,
+    "compiler/checker/facts/dispatch-facts.cc": 1594,
+    "compiler/diagnostics/fact/diagnostic-fact.cc": 1787,
+    "compiler/driver/session/package-workspace.cc": 1708,
+    "compiler/hir/build/collect-closure-bodies.cc": 2045,
+    "compiler/hir/build/collect-loop-facts.cc": 1671,
+    "compiler/interface/module-interface.cc": 1955,
+    "compiler/lexer/lexer.cc": 1542,
+    "compiler/lir/mir-to-lir.cc": 2124,
+    "compiler/mir/built-mir.cc": 2154,
+    "compiler/ownership/facts/init.cc": 1645,
+    "compiler/ownership/overlay/ownership-event-overlay.cc": 2494,
+    "compiler/package/manifest-parser.cc": 1755,
+    "compiler/package/package-resolver.cc": 1926,
+    "compiler/query/query-database.cc": 2022,
+    "compiler/workspace/materialization/materialized-module-skeleton-query.cc": 2339,
+    "compiler/workspace/materialization/materialized-owner-body-query.cc": 1548,
+    "compiler/workspace/query/binding/active-identity-membership-query.cc": 2338,
+    "compiler/workspace/query/module-graph/materialized-module-graph-query.cc": 1565,
+    "compiler/workspace/query/module-graph/module-skeleton-query.cc": 2425,
+}
 CMAKE_TOKEN = re.compile(
     r"(?P<comment>\#(?:\[(?P<comment_equals>=*)\[.*?\](?P=comment_equals)\]|[^\n]*))"
     r'|"(?P<quoted>(?:\\.|[^"\\])*)"'
@@ -57,7 +91,36 @@ def cmake_globs(source: str) -> Iterator[tuple[int, str]]:
         previous = token
 
 
-def check(root: Path) -> list[str]:
+def check_source_sizes(
+    root: Path, sources: list[Path], legacy_limits: dict[str, int]
+) -> list[str]:
+    errors = []
+    remaining = set(legacy_limits)
+    for path in sources:
+        relative = path.relative_to(root)
+        name = relative.as_posix()
+        if "generated" in relative.parts[:-1] or name in GENERATED_SOURCE_TABLES:
+            continue
+
+        lines = path.read_bytes().count(b"\n")
+        if name in legacy_limits:
+            remaining.remove(name)
+            if lines <= MAX_HAND_AUTHORED_SOURCE_LINES:
+                errors.append(f"{name}: remove the stale source-size entry ({lines} lines)")
+            elif lines > legacy_limits[name]:
+                errors.append(f"{name}: {lines} lines exceeds recorded ceiling {legacy_limits[name]}")
+        elif lines > MAX_HAND_AUTHORED_SOURCE_LINES:
+            errors.append(
+                f"{name}: {lines} lines exceeds the hand-authored source limit "
+                f"{MAX_HAND_AUTHORED_SOURCE_LINES}"
+            )
+
+    for name in sorted(remaining):
+        errors.append(f"{name}: source-size entry has no hand-authored compiler source")
+    return errors
+
+
+def check(root: Path, legacy_limits: dict[str, int] = LEGACY_LARGE_SOURCE_LIMITS) -> list[str]:
     errors = []
     utils = root / "utils"
     if utils.exists() or utils.is_symlink():
@@ -82,12 +145,15 @@ def check(root: Path) -> list[str]:
                 )
 
     basenames = defaultdict(list)
+    compiler_sources = []
     for path in sorted((root / "compiler").rglob("*")):
         if not (path.is_file() or path.is_symlink()):
             continue
         relative = path.relative_to(root)
         if path.suffix in {".h", ".cc"}:
             basenames[path.name].append(relative.as_posix())
+        if path.suffix == ".cc" and path.is_file():
+            compiler_sources.append(path)
         if path.suffix == ".inc" and "generated" not in relative.parts[:-1]:
             errors.append(
                 f"{relative}: reserve .inc files for generated/ directories "
@@ -96,6 +162,7 @@ def check(root: Path) -> list[str]:
     for basename, paths in sorted(basenames.items()):
         if len(paths) > 1:
             errors.append(f"duplicate compiler basename {basename}: {', '.join(paths)}")
+    errors.extend(check_source_sizes(root, compiler_sources, legacy_limits))
 
     for path in sorted((root / "scripts").rglob("*")):
         relative = path.relative_to(root)
@@ -137,16 +204,42 @@ def self_test() -> list[str]:
             'message("Example:\nfile(GLOB EXAMPLE *.cc)")\n'
             "message(file(GLOB EXAMPLE *.cc))\n",
         )
-        baseline = check(root)
+        large_source = "compiler/ast/large-tree.cc"
+        limit = MAX_HAND_AUTHORED_SOURCE_LINES
+        ceiling = limit + 2
+        legacy_limits = {large_source: ceiling}
+        write(large_source, "\n" * ceiling)
+        write("compiler/ast/source-at-limit.cc", "\n" * limit + "// Unterminated line")
+        write("compiler/ast/generated/detail/large-table.cc", "\n" * (limit + 10))
+        for path in GENERATED_SOURCE_TABLES:
+            write(path, "\n" * (limit + 10))
+
+        baseline = check(root, legacy_limits)
         if baseline:
             return [f"Valid fixture rejected: {error}" for error in baseline]
 
         failures = []
 
         def expect(mutation: str, diagnostic: str) -> None:
-            errors = check(root)
+            errors = check(root, legacy_limits)
             if not any(diagnostic in error for error in errors):
                 failures.append(f"Mutation {mutation} did not report {diagnostic}")
+
+        extra = write("compiler/ast/new-large-tree.cc", "\n" * (limit + 1))
+        expect("oversized new source", f"{limit + 1} lines exceeds the hand-authored source limit")
+        extra.unlink()
+        extra = write("compiler/ast/generated-tree-table.cc", "\n" * (limit + 1))
+        expect("generated-looking name outside generated directory", f"{extra.relative_to(root)}:")
+        extra.unlink()
+        write(large_source, "\n" * (ceiling + 1))
+        expect("growth beyond the recorded ceiling", f"{ceiling + 1} lines exceeds recorded ceiling")
+        write(large_source, "\n" * limit)
+        expect("source shrinks to the common limit", f"{large_source}: remove the stale")
+        (root / large_source).unlink()
+        expect("source removed", f"{large_source}: source-size entry has no hand-authored")
+        write(large_source, "\n" * (ceiling - 1))
+        if errors := check(root, legacy_limits):
+            failures.extend(f"Shrunken source rejected: {error}" for error in errors)
 
         utils = root / "utils"
         utils.mkdir()

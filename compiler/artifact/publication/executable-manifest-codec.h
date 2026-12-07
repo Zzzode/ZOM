@@ -18,7 +18,7 @@
 
 #include "compiler/artifact/link/link-plan-codec.h"
 #include "compiler/basic/crypto/sha256.h"
-#include "compiler/ir/diagnostics/ir-failure.h"
+#include "compiler/ir/diagnostics/ir-failure-fwd.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/string.h"

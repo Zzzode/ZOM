@@ -6,7 +6,8 @@
 #pragma once
 
 #include "compiler/binder/graph/module-binding-allocation-plan.h"
-#include "compiler/binder/stable/stable-binding-facts.h"
+#include "compiler/binder/metadata/binding-metadata.h"
+#include "compiler/binder/stable/stable-binding-facts-fwd.h"
 #include "compiler/identity/semantic/context-fingerprint.h"
 #include "compiler/query/query-types.h"
 #include "zc/core/array.h"

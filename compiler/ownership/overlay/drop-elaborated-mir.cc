@@ -15,6 +15,7 @@
 #include "compiler/ownership/overlay/drop-elaborated-mir.h"
 
 #include "compiler/ir/diagnostics/ir-failure.h"
+#include "compiler/mir/built-mir.h"
 #include "compiler/ownership/facts/flow-subset.h"
 
 namespace zomlang::compiler::ownership {

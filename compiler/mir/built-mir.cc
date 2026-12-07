@@ -13,6 +13,7 @@
 #include "compiler/checker/facts/signature-facts.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/identity/key/definition-key.h"
+#include "compiler/ir/diagnostics/ir-failure.h"
 #include "compiler/ir/instance-identity.h"
 #include "compiler/mir/build/recursive-mir-builder.h"
 #include "compiler/type/semantic-type-store.h"
@@ -1148,8 +1149,7 @@ bool encodeCalleeIdentity(identity::CanonicalEncoder& encoder, const MirCallable
   auto framed = ir::encodeInstanceIdentity(
       definitionKey.asPtr(), ZC_ASSERT_NONNULL(substitutionBytes), ZC_ASSERT_NONNULL(witnessBytes));
   if (framed == zc::none) { return false; }
-  // The callee slot stays one length-framed byte string for both framings;
-  // the instance frame already opens with its domain tag.
+  // Both callee encodings use one length-framed byte string.
   encoder.encodeByteString(ZC_ASSERT_NONNULL(framed).asPtr());
   return true;
 }

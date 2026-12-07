@@ -6,6 +6,8 @@ set(PARSER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/token-cursor.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/syntax/declaration-parser.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/syntax/expression-parser.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/syntax/module-declaration-parser.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/syntax/named-type-declaration-parser.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/syntax/pattern-parser.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/syntax/statement-parser.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/syntax/type-parser.cc

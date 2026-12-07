@@ -11,6 +11,7 @@
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/parser/query/effective-source-query.h"
 #include "compiler/parser/query/parse-source-query.h"
+#include "compiler/query/query-database.h"
 #include "compiler/workspace/query/binding/active-definition-authority-query.h"
 #include "compiler/workspace/query/binding/active-identity-membership-query.h"
 #include "compiler/workspace/query/binding/incremental-package-graph-query-input.h"

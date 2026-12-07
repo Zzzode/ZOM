@@ -21,6 +21,7 @@
 #include "compiler/binder/graph/parsed-module.h"
 #include "compiler/binder/metadata/binding-metadata.h"
 #include "compiler/binder/metadata/immutable-definition-inventory.h"
+#include "compiler/checker/facts/signature-facts-fwd.h"
 #include "compiler/checker/operator-kind.h"
 #include "compiler/diagnostics/core/diagnostic-ids.h"
 #include "compiler/identity/diagnostics/identity-invariant.h"

@@ -25,6 +25,7 @@
 #include "compiler/identity/key/source-key.h"
 #include "compiler/parser/query/canonical-parsed-source.h"
 #include "compiler/parser/query/parse-source-query.h"
+#include "compiler/query/query-database.h"
 #include "compiler/query/source-query-input.h"
 #include "compiler/source/manager.h"
 #include "query-descriptor-inventory.generated.h"

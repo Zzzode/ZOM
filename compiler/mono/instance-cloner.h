@@ -7,12 +7,12 @@
 
 #include <cstdint>
 
+#include "compiler/identity/diagnostics/identity-invariant.h"
+#include "compiler/mir/built-mir-fwd.h"
+#include "compiler/type/type-substitution.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/function.h"
-#include "compiler/identity/diagnostics/identity-invariant.h"
-#include "compiler/mir/built-mir.h"
-#include "compiler/type/type-substitution.h"
 
 namespace zomlang::compiler::type {
 class SemanticTypeStore;
@@ -42,8 +42,7 @@ ZC_NODISCARD mir::MirFunction cloneTemplateFunction(const mir::MirFunction& temp
 /// \return Nothing on success, or the identity invariant reported by the
 /// canonical substitution walker.
 ZC_NODISCARD zc::Maybe<identity::IdentityInvariant> substituteFunctionTypes(
-    mir::MirFunction& function,
-    zc::ArrayPtr<const type::semantic::TypeSubstitution> substitution,
+    mir::MirFunction& function, zc::ArrayPtr<const type::semantic::TypeSubstitution> substitution,
     type::SemanticTypeStore& semanticTypes, uint64_t& substitutedNodeCount);
 
 /// \brief Invokes callback for every SemanticTypeId carrier slot of one body.
@@ -52,9 +51,8 @@ ZC_NODISCARD zc::Maybe<identity::IdentityInvariant> substituteFunctionTypes(
 /// place results, every projection input/result, constant types, and every
 /// rvalue-carried type. The same slot inventory is used by the builder's node
 /// budget pre-count and the verifier's carrier predicates.
-void forEachFunctionTypeSlot(
-    const mir::MirFunction& function,
-    zc::FunctionParam<void(identity::SemanticTypeId)> callback) noexcept;
+void forEachFunctionTypeSlot(const mir::MirFunction& function,
+                             zc::FunctionParam<void(identity::SemanticTypeId)> callback) noexcept;
 
 /// \brief Counts the type carrier slots in one body using the full node walk.
 ZC_NODISCARD uint64_t countFunctionTypeCarriers(const mir::MirFunction& function) noexcept;

@@ -6,12 +6,13 @@
 #pragma once
 
 #include "compiler/binder/graph/module-graph-revision.h"
-#include "compiler/binder/stable/stable-binding-facts.h"
+#include "compiler/binder/stable/stable-binding-facts-fwd.h"
 #include "compiler/diagnostics/fact/diagnostic-fact.h"
 #include "compiler/identity/canonical/identity-interner-set.h"
 #include "compiler/identity/materialized-identity-entry.h"
 #include "compiler/identity/semantic/context-fingerprint.h"
-#include "compiler/query/query-database.h"
+#include "compiler/query/query-database-fwd.h"
+#include "compiler/query/query-types.h"
 #include "compiler/workspace/query/binding/active-identity-membership-query.h"
 #include "compiler/workspace/query/binding/named-identity-inventory-query.h"
 #include "compiler/workspace/query/module-graph/module-dependency-provenance-query.h"
