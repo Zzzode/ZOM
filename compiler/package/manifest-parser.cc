@@ -27,6 +27,7 @@
 #include "compiler/identity/semantic/semantic-version.h"
 #include "compiler/identity/text/unicode-normalization.h"
 #include "toml++/toml.hpp"
+#include "zc/core/debug.h"
 #include "zc/core/vector.h"
 
 namespace zomlang::compiler::driver::package {
@@ -775,7 +776,8 @@ zc::Vector<TargetManifest> parseRepeatedTargets(const toml::array& targets,
   for (const auto& node : targets) {
     result.add(parseTarget(*node.as_table(), kind, ""_zc, document, source));
   }
-  ZC_IREQUIRE(sortTargetManifests(result), "validated targets must remain canonically unique");
+  // Target validation reports duplicate names and paths after collection.
+  (void)sortTargetManifests(result);
   return result;
 }
 
@@ -1047,8 +1049,8 @@ zc::Vector<DependencyRequirement> parseDependencies(const toml::table& dependenc
   for (const auto& [alias, dependency] : dependencies) {
     result.add(parseDependency(alias, dependency, domain, document, source));
   }
-  ZC_IREQUIRE(sortDependencyRequirements(result),
-              "validated dependency table must remain canonically unique");
+  ZC_REQUIRE(sortDependencyRequirements(result),
+             "validated dependency table must remain canonically unique");
   return result;
 }
 
@@ -1698,8 +1700,7 @@ RawManifestParseResult ManifestParser::parseWorkspaceManifestRaw(
         if (!alreadyNamed) {
           normalized->binaries.add(implicitTarget(identity::CrateTargetKind::Binary, name.clone(),
                                                   zc::mv(mainPath), normalized->document, source));
-          ZC_IREQUIRE(sortTargetManifests(normalized->binaries),
-                      "implicit binary must remain canonically unique");
+          (void)sortTargetManifests(normalized->binaries);
         }
       }
     }

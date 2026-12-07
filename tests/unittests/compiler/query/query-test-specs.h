@@ -705,8 +705,8 @@ inline TypedQueryResult<CrossWorkerCycleAQuery::Value> CrossWorkerCycleAQuery::p
 
 inline void registerCoreKinds(QueryDatabase& database) {
   const auto requireRegistration = []<typename Descriptor>(QueryDatabase& target) {
-    ZC_IREQUIRE(target.registerDescriptor<Descriptor>().isRegistered(),
-                "failed to register query test descriptor");
+    ZC_REQUIRE(target.registerDescriptor<Descriptor>().isRegistered(),
+               "failed to register query test descriptor");
   };
   requireRegistration.template operator()<LowInput>(database);
   requireRegistration.template operator()<MediumInput>(database);
@@ -741,7 +741,7 @@ inline void registerCoreKinds(QueryDatabase& database) {
 
 inline InputTransaction beginTransaction(QueryDatabase& database) {
   auto transaction = database.beginInputTransaction(database.snapshot().revision());
-  ZC_IREQUIRE(transaction.isOpened(), "failed to open query test input transaction");
+  ZC_REQUIRE(transaction.isOpened(), "failed to open query test input transaction");
   return zc::mv(transaction).takeTransaction();
 }
 

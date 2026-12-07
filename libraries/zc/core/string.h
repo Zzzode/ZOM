@@ -634,7 +634,11 @@ String resourceHeapString(MemoryResource& resource, const char* value, size_t si
 template <size_t size>
 inline String resourceHeapString(MemoryResource& resource, const char (&value)[size]) {
   static_assert(size > 0, "string literal storage must include a NUL terminator");
-  ZC_IREQUIRE(value[size - 1] == '\0', "resourceHeapString char array must be NUL-terminated");
+  if (ZC_UNLIKELY(value[size - 1] != '\0')) {
+    _::inlineRequireFailure(__FILE__, __LINE__, "value[size - 1] == '\\0'",
+                            "\"resourceHeapString char array must be NUL-terminated\"",
+                            "resourceHeapString char array must be NUL-terminated");
+  }
   return resourceHeapString(resource, value, size - 1);
 }
 inline String resourceHeapString(MemoryResource& resource, StringPtr value) {

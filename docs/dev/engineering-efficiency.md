@@ -81,6 +81,11 @@ slice into its own independent full closeout.
    path from variables. Run the affected generators and architecture checks
    directly before compiling any dependent targets.
 
+9. **Verify changed preconditions in Release.** Inspect debug-only assertion
+   arguments for required side effects such as registration, cleanup, and
+   sorting. Run the affected test targets under `-DNDEBUG` before repeating
+   the full Release suite.
+
 ---
 
 ## 3. Code-change efficiency and safety rules
@@ -492,3 +497,13 @@ The install-layout test assembled the debugger source path from a fixed
 `tools/` prefix and a debugger-specific relative path. A search for the
 complete old path missed that caller. The local install-layout run exposed it
 and verified the corrected source path with its existing byte checks.
+
+### 2026-12 - Enabling the Release test gate
+
+The first local Release CTest run took 160 seconds and surfaced ten test
+failures. Debug-only assertions had hidden required query registration and
+canonical manifest sorting under `-DNDEBUG`. The 14-target rerun took six
+seconds and narrowed the remaining failures to canonical ordering and a
+macOS capability-pipe payload check. Build the touched targets and repeat the
+focused Release run after each correction, then run the full gate on the
+complete change.

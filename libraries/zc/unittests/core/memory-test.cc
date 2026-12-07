@@ -203,6 +203,15 @@ TEST(MemoryResource, ResourceArrayRollsBackFailedConstruction) {
   EXPECT_EQ(0u, resource.currentAllocatedBytes());
 }
 
+TEST(MemoryResource, ResourceArrayRejectsCapacityOverflowBeforeAllocation) {
+  MemoryResource upstream;
+  CountingMemoryResource resource(upstream);
+  const size_t capacity = static_cast<size_t>(zc::maxValue) / sizeof(ResourceArrayValue) + 1;
+
+  EXPECT_ANY_THROW(resourceHeapArrayBuilder<ResourceArrayValue>(resource, capacity));
+  EXPECT_EQ(0u, resource.peakAllocatedBytes());
+}
+
 TEST(Memory, OwnConst) {
   Own<int> i = heap<int>(2);
   EXPECT_EQ(2, *i);

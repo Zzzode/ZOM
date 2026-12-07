@@ -11,7 +11,6 @@
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/ast/generated/node-traverse.h"
 #include "compiler/type/semantic-type-data.h"
-#include "zc/core/exception.h"
 
 namespace zomlang::compiler::checker::scalar_literal {
 namespace {
@@ -76,24 +75,22 @@ bool payloadHasOnlyWords(const ast::Node& syntax, uint32_t wordCount) noexcept {
 }
 
 zc::Maybe<zc::StringPtr> bigIntText(const ast::Tree& tree, uint32_t rawId) {
-  if (rawId == 0) return zc::none;
-  try {
-    return tree.bigInt(ast::BigIntId(rawId));
-  } catch (const zc::Exception&) { return zc::none; }
+  const auto id = ast::BigIntId(rawId);
+  if (!tree.contains(id)) return zc::none;
+  return tree.bigInt(id);
 }
 
 zc::Maybe<zc::StringPtr> floatText(const ast::Tree& tree, uint32_t rawId) {
-  if (rawId == 0) return zc::none;
-  try {
-    return tree.floatLiteral(ast::FloatId(rawId));
-  } catch (const zc::Exception&) { return zc::none; }
+  const auto id = ast::FloatId(rawId);
+  if (!tree.contains(id)) return zc::none;
+  return tree.floatLiteral(id);
 }
 
 zc::Maybe<zc::StringPtr> stringText(const ast::Tree& tree, uint32_t rawId) {
   if (rawId == 0) return ""_zcc;
-  try {
-    return tree.string(ast::StringId(rawId));
-  } catch (const zc::Exception&) { return zc::none; }
+  const auto id = ast::StringId(rawId);
+  if (!tree.contains(id)) return zc::none;
+  return tree.string(id);
 }
 
 uint8_t digitValue(char value) noexcept {

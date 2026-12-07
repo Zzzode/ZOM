@@ -501,8 +501,7 @@ SnapshotState::SnapshotState(QueryDatabaseIdentity&& database, DatabaseRevision 
 }
 
 SnapshotState::~SnapshotState() noexcept(false) {
-  ZC_IREQUIRE(store.lockExclusive()->snapshots.erase(revision),
-              "query snapshot was not registered");
+  ZC_ASSERT(store.lockExclusive()->snapshots.erase(revision), "query snapshot was not registered");
 }
 
 struct DatabaseData final {
@@ -677,8 +676,8 @@ struct QueryDatabase::Impl final {
   void retainBorrower() { liveBorrowers.fetch_add(1, std::memory_order_relaxed); }
 
   void releaseBorrower() {
-    ZC_IREQUIRE(liveBorrowers.fetch_sub(1, std::memory_order_release) != 0,
-                "query database borrower count underflow");
+    ZC_ASSERT(liveBorrowers.fetch_sub(1, std::memory_order_release) != 0,
+              "query database borrower count underflow");
   }
 
   void requireNoBorrowers() const {
@@ -1465,11 +1464,11 @@ DescriptorRegistrationResult QueryDatabase::installDescriptor(
   if (!metadataMatches || !callbackShapeMatches) {
     return DescriptorRegistrationResult::rejected(DescriptorRegistrationFailure::MetadataMismatch);
   }
-  ZC_IREQUIRE(!locked->registrySealed,
-              "query descriptor registration attempted after registry publication");
+  ZC_REQUIRE(!locked->registrySealed,
+             "query descriptor registration attempted after registry publication");
   if (descriptor.kind == QueryDescriptorKind::RevisionLocalCapability) {
-    ZC_IREQUIRE(locked->capabilityArena->hasResources(),
-                "capability descriptor registration requires semantic resources");
+    ZC_REQUIRE(locked->capabilityArena->hasResources(),
+               "capability descriptor registration requires semantic resources");
   }
   auto& slot = locked->descriptors[ZC_REQUIRE_NONNULL(rowIndex).value()];
   if (slot.registered.get() != nullptr) {

@@ -1,5 +1,13 @@
 cmake_minimum_required(VERSION 3.25.0)
 
+# Let CMake omit repeated libraries when the linker can rescan archives.
+if(POLICY CMP0156)
+  cmake_policy(SET CMP0156 NEW)
+endif()
+if(POLICY CMP0179)
+  cmake_policy(SET CMP0179 NEW)
+endif()
+
 project("ZOM" C CXX)
 
 # Assembly is used by the freestanding runtime entry and task trampoline on

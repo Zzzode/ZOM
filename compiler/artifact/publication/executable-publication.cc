@@ -1003,6 +1003,7 @@ LinkRecoveryRequired LinkRecoveryRequired::snapshot(PublicationRejection&& prima
 LinkRecoveryRequired LinkRecoveryRequired::publication(zc::Maybe<PublicationRejection>&& primary,
                                                        PublicationRecoveryObligation&& obligation) {
   ZC_IF_SOME(value, primary) {
+    (void)value;
     ZC_IREQUIRE(!value.isVerified(), "publication recovery primary must be a rejection");
   }
   return LinkRecoveryRequired(zc::OneOf<SnapshotRecoveryRequired, PublicationRecoveryRequired>(
