@@ -17,7 +17,7 @@
 #include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 bool validInputDocumentKind(InputDocumentKind kind) {
@@ -95,9 +95,7 @@ DiagnosticDocumentPath DiagnosticDocumentPath::package(
 
 DiagnosticDocumentPath DiagnosticDocumentPath::clone() const {
   ZC_SWITCH_ONEOF(value) {
-    ZC_CASE_ONEOF(path, WorkspaceDiagnosticDocumentPath) {
-      return workspace(path.path.clone());
-    }  // namespace zomlang::compiler::driver::package
+    ZC_CASE_ONEOF(path, WorkspaceDiagnosticDocumentPath) { return workspace(path.path.clone()); }
     ZC_CASE_ONEOF(path, PackageDiagnosticDocumentPath) {
       return package(path.sourceDigest, path.relativePath.clone());
     }
@@ -741,4 +739,4 @@ void CanonicalFeatureManifest::encode(identity::CanonicalEncoder& encoder) const
   for (const auto& edge : edgeValues) { edge.encode(encoder); }
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

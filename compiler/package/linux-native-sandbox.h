@@ -20,7 +20,7 @@
 #include "zc/core/memory.h"
 #include "zc/core/one-of.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 enum class LinuxNativeSandboxState : uint8_t {
   SettingUp = 0x01,
@@ -119,4 +119,4 @@ createProductionLinuxNativeSandboxPlatform(
     identity::CanonicalPathSegment&& sandboxName, zc::StringPtr cgroupParentAbsolutePath,
     zc::Own<FreshSourceDirectoryFactory>&& outputSnapshotFactory);
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

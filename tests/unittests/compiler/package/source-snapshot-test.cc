@@ -18,7 +18,7 @@
 #include "zc/core/time.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 class MemoryZstdInput final : public ZstdInput {
@@ -393,4 +393,4 @@ ZC_TEST("SourceSnapshotTest.ForwardsDestinationFaultInjectionAndCleansUp") {
   }
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

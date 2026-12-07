@@ -5,17 +5,17 @@
 
 #pragma once
 
+#include "compiler/checker/facts/cross-module-facts.h"
+#include "compiler/checker/facts/signature-facts.h"
+#include "compiler/checker/inference/checked-facts.h"
+#include "compiler/identity/semantic/context-fingerprint.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
 #include "zc/core/memory.h"
 #include "zc/core/one-of.h"
 #include "zc/core/vector.h"
-#include "compiler/checker/inference/checked-facts.h"
-#include "compiler/checker/facts/cross-module-facts.h"
-#include "compiler/checker/facts/signature-facts.h"
-#include "compiler/identity/semantic/context-fingerprint.h"
 
-namespace zomlang::compiler::driver {
+namespace zomlang::compiler::interface {
 class VerifiedModuleInterface;
 }
 
@@ -113,7 +113,7 @@ private:
   ZC_NODISCARD zc::ArrayPtr<const zc::Array<uint8_t>> implHeadRecords() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const zc::Array<uint8_t>> markerFactRecords() const noexcept;
   zc::Own<Impl> impl;
-  friend class ::zomlang::compiler::driver::VerifiedModuleInterface;
+  friend class ::zomlang::compiler::interface::VerifiedModuleInterface;
   friend class CoherenceVerifier;
 };
 

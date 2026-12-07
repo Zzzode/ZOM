@@ -17,7 +17,7 @@
 #include "compiler/basic/sort.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 bool validSelectorText(zc::StringPtr value) {
@@ -137,9 +137,7 @@ PackageSourceConstraint PackageSourceConstraint::localPath(
 
 PackageSourceConstraint PackageSourceConstraint::clone() const {
   ZC_SWITCH_ONEOF(value) {
-    ZC_CASE_ONEOF(source, RegistrySourceConstraint) {
-      return registry(source.registry.clone());
-    }  // namespace zomlang::compiler::driver::package
+    ZC_CASE_ONEOF(source, RegistrySourceConstraint) { return registry(source.registry.clone()); }
     ZC_CASE_ONEOF(source, VcsSourceConstraint) {
       return vcs(source.repository.clone(), source.selector.clone(), source.subdirectory.clone());
     }
@@ -321,4 +319,4 @@ bool sortDependencyRequirements(zc::Vector<DependencyRequirement>& requirements)
   return true;
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

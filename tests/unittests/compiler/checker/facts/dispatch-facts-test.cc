@@ -291,7 +291,7 @@ public:
   zc::Vector<DispatchSiteRequirement> requirements;
 
 private:
-  const driver::module_graph_query::CheckerBoundModuleView& boundModule() const {
+  const checker::CheckerBoundModuleView& boundModule() const {
     auto view = session.identityAuthority().boundModule(moduleId);
     ZC_REQUIRE(view != zc::none);
     ZC_IF_SOME(value, view) { return value; }

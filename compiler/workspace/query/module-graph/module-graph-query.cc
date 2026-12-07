@@ -14,7 +14,7 @@
 #include "zc/core/map.h"
 #include "zc/core/string.h"
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::workspace::module_graph_query {
 namespace {
 
 constexpr zc::StringPtr kEdgeDomain = "zom.module-dependency-edge"_zc;
@@ -1130,4 +1130,4 @@ bool registerStableModuleGraphQueries(query::QueryDatabase& database) {
          database.registerDescriptor<ModuleGraphScc>().isRegistered();
 }
 
-}  // namespace zomlang::compiler::driver::module_graph_query
+}  // namespace zomlang::compiler::workspace::module_graph_query

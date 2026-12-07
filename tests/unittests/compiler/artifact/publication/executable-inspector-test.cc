@@ -16,7 +16,7 @@
 
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::artifact {
 namespace {
 
 void put16(zc::ArrayPtr<uint8_t> bytes, size_t offset, uint16_t value) {
@@ -36,19 +36,20 @@ void put64(zc::ArrayPtr<uint8_t> bytes, size_t offset, uint64_t value) {
   }
 }
 
-zc::Array<zc::String> runtimeSymbols(ObjectFormat format) {
+zc::Array<zc::String> runtimeSymbols(target::ObjectFormat format) {
   auto result = zc::heapArrayBuilder<zc::String>(1);
   // The required runtime symbol is recorded in the target's raw symbol-table
   // spelling: ELF `__zom_runtime`, Mach-O's leading-underscore `___zom_runtime`.
-  result.add(format == ObjectFormat::Elf ? zc::str("__zom_runtime") : zc::str("___zom_runtime"));
+  result.add(format == target::ObjectFormat::Elf ? zc::str("__zom_runtime")
+                                                 : zc::str("___zom_runtime"));
   return result.finish();
 }
 
-zc::StringPtr runtimeDomain(ObjectFormat format) {
-  return format == ObjectFormat::Elf ? "__zom_"_zc : "___zom_"_zc;
+zc::StringPtr runtimeDomain(target::ObjectFormat format) {
+  return format == target::ObjectFormat::Elf ? "__zom_"_zc : "___zom_"_zc;
 }
 
-ExecutableInspectionProfile profile(ObjectFormat format, ExecutableMachine machine) {
+ExecutableInspectionProfile profile(target::ObjectFormat format, ExecutableMachine machine) {
   return ZC_REQUIRE_NONNULL(ExecutableInspectionProfile::make(
       format, machine, 64, runtimeSymbols(format), zc::str(runtimeDomain(format))));
 }
@@ -137,7 +138,7 @@ constexpr uint8_t machOPreMangledEntryBytes[] = {'_', 'z', 'o', 'm'};
 ZC_TEST("Executable inspector accepts a bounded ELF64 image with required symbols") {
   auto bytes = elfFixture();
   auto result = ExecutableImageInspector::inspect(
-      bytes.asPtr(), profile(ObjectFormat::Elf, ExecutableMachine::X86_64),
+      bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
       zc::arrayPtr(entryBytes, 3));
   ZC_EXPECT(result == zc::none);
 }
@@ -146,26 +147,26 @@ ZC_TEST("Executable inspector rejects ELF ABI symbol and range mismatches") {
   auto bytes = elfFixture();
   put16(bytes, 18, 183);
   ZC_EXPECT(ExecutableImageInspector::inspect(
-                bytes.asPtr(), profile(ObjectFormat::Elf, ExecutableMachine::X86_64),
+                bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
                 zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::AbiMismatch);
 
   bytes = elfFixture();
   bytes[328 + 5] = 'x';
   ZC_EXPECT(ExecutableImageInspector::inspect(
-                bytes.asPtr(), profile(ObjectFormat::Elf, ExecutableMachine::X86_64),
+                bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
                 zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MissingRequiredSymbol);
 
   bytes = elfFixture();
   put64(bytes, 64 + 64 + 24, 1000);
   ZC_EXPECT(ExecutableImageInspector::inspect(
-                bytes.asPtr(), profile(ObjectFormat::Elf, ExecutableMachine::X86_64),
+                bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
                 zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
 }
 
 ZC_TEST("Executable inspector accepts a bounded Mach-O64 image with required symbols") {
   auto bytes = machOFixture();
   auto result = ExecutableImageInspector::inspect(
-      bytes.asPtr(), profile(ObjectFormat::MachO, ExecutableMachine::X86_64),
+      bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
       zc::arrayPtr(machOEntryBytes, 3));
   ZC_EXPECT(result == zc::none);
 }
@@ -178,7 +179,7 @@ ZC_TEST("Executable inspector rejects a pre-mangled Mach-O entry name") {
   // accepting a pre-mangled input.
   auto bytes = machOFixture();
   ZC_EXPECT(ExecutableImageInspector::inspect(
-                bytes.asPtr(), profile(ObjectFormat::MachO, ExecutableMachine::X86_64),
+                bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
                 zc::arrayPtr(machOPreMangledEntryBytes, 4)) ==
             ExecutableInspectionFailure::MissingRequiredSymbol);
 }
@@ -187,20 +188,20 @@ ZC_TEST("Executable inspector rejects Mach-O ABI symbol and command mismatches")
   auto bytes = machOFixture();
   put32(bytes, 4, 0x0100000c);
   ZC_EXPECT(ExecutableImageInspector::inspect(
-                bytes.asPtr(), profile(ObjectFormat::MachO, ExecutableMachine::X86_64),
+                bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
                 zc::arrayPtr(machOEntryBytes, 3)) == ExecutableInspectionFailure::AbiMismatch);
 
   bytes = machOFixture();
   bytes[88 + 6] = 'x';
   ZC_EXPECT(ExecutableImageInspector::inspect(
-                bytes.asPtr(), profile(ObjectFormat::MachO, ExecutableMachine::X86_64),
+                bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
                 zc::arrayPtr(machOEntryBytes, 3)) ==
             ExecutableInspectionFailure::MissingRequiredSymbol);
 
   bytes = machOFixture();
   put32(bytes, 36, 0xffff);
   ZC_EXPECT(ExecutableImageInspector::inspect(
-                bytes.asPtr(), profile(ObjectFormat::MachO, ExecutableMachine::X86_64),
+                bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
                 zc::arrayPtr(machOEntryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
 }
 
@@ -252,9 +253,9 @@ ZC_TEST("Executable inspector rejects a duplicated required symbol in ELF") {
   for (size_t index = 0; index < sizeof(strings) - 1; ++index) {
     bytes[384 + index] = static_cast<uint8_t>(strings[index]);
   }
-  ZC_EXPECT(ExecutableImageInspector::inspect(bytes.asPtr(),
-                                              profile(ObjectFormat::Elf, ExecutableMachine::X86_64),
-                                              zc::arrayPtr(entryBytes, 3)) ==
+  ZC_EXPECT(ExecutableImageInspector::inspect(
+                bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
+                zc::arrayPtr(entryBytes, 3)) ==
             ExecutableInspectionFailure::DuplicateRequiredSymbol);
 }
 
@@ -290,7 +291,7 @@ ZC_TEST("Executable inspector rejects a duplicated required symbol in Mach-O") {
     bytes[104 + index] = static_cast<uint8_t>(strings[index]);
   }
   ZC_EXPECT(ExecutableImageInspector::inspect(
-                bytes.asPtr(), profile(ObjectFormat::MachO, ExecutableMachine::X86_64),
+                bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
                 zc::arrayPtr(machOEntryBytes, 3)) ==
             ExecutableInspectionFailure::DuplicateRequiredSymbol);
 }
@@ -301,7 +302,7 @@ ZC_TEST("Executable inspector maps a recognized wrong-format magic to AbiMismatc
   auto bytes = elfFixture();
   put32(bytes, 0, 0xfeedfacf);
   ZC_EXPECT(ExecutableImageInspector::inspect(
-                bytes.asPtr(), profile(ObjectFormat::Elf, ExecutableMachine::X86_64),
+                bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
                 zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::AbiMismatch);
 
   // (a) Mach-O profile, ELF magic: symmetric.
@@ -311,7 +312,7 @@ ZC_TEST("Executable inspector maps a recognized wrong-format magic to AbiMismatc
   bytes[2] = 'L';
   bytes[3] = 'F';
   ZC_EXPECT(ExecutableImageInspector::inspect(
-                bytes.asPtr(), profile(ObjectFormat::MachO, ExecutableMachine::X86_64),
+                bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
                 zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::AbiMismatch);
 }
 
@@ -320,7 +321,7 @@ ZC_TEST("Executable inspector maps same-format wrong bitness or endianness to Ab
   auto bytes = elfFixture();
   bytes[4] = 1;
   ZC_EXPECT(ExecutableImageInspector::inspect(
-                bytes.asPtr(), profile(ObjectFormat::Elf, ExecutableMachine::X86_64),
+                bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
                 zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::AbiMismatch);
 
   // (b) ELF profile, big-endian ident (EI_DATA=2): the initial matrix is
@@ -328,14 +329,14 @@ ZC_TEST("Executable inspector maps same-format wrong bitness or endianness to Ab
   bytes = elfFixture();
   bytes[5] = 2;
   ZC_EXPECT(ExecutableImageInspector::inspect(
-                bytes.asPtr(), profile(ObjectFormat::Elf, ExecutableMachine::X86_64),
+                bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
                 zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::AbiMismatch);
 
   // (b) Mach-O profile, 32-bit Mach-O magic: correct format, wrong bitness.
   bytes = machOFixture();
   put32(bytes, 0, 0xfeedface);
   ZC_EXPECT(ExecutableImageInspector::inspect(
-                bytes.asPtr(), profile(ObjectFormat::MachO, ExecutableMachine::X86_64),
+                bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
                 zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::AbiMismatch);
 }
 
@@ -348,7 +349,7 @@ ZC_TEST("Executable inspector keeps unrecognizable bytes as MalformedImage") {
   bytes[2] = 0xbe;
   bytes[3] = 0xef;
   ZC_EXPECT(ExecutableImageInspector::inspect(
-                bytes.asPtr(), profile(ObjectFormat::Elf, ExecutableMachine::X86_64),
+                bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
                 zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
 
   // (c) A recognizable ELF64 little-endian ident but a truncated header remains
@@ -356,7 +357,7 @@ ZC_TEST("Executable inspector keeps unrecognizable bytes as MalformedImage") {
   bytes = elfFixture();
   auto truncated = zc::heapArray<uint8_t>(bytes.slice(0, 32));
   ZC_EXPECT(ExecutableImageInspector::inspect(
-                truncated.asPtr(), profile(ObjectFormat::Elf, ExecutableMachine::X86_64),
+                truncated.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
                 zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
 }
 
@@ -367,7 +368,7 @@ ZC_TEST("Executable inspector rejects an out-of-range ELF symbol name offset") {
   auto bytes = elfFixture();
   put32(bytes, 256 + 24, 4096);
   ZC_EXPECT(ExecutableImageInspector::inspect(
-                bytes.asPtr(), profile(ObjectFormat::Elf, ExecutableMachine::X86_64),
+                bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
                 zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
 }
 
@@ -375,7 +376,7 @@ ZC_TEST("Executable inspector rejects an out-of-range Mach-O symbol name offset"
   auto bytes = machOFixture();
   put32(bytes, 56, 4096);
   ZC_EXPECT(ExecutableImageInspector::inspect(
-                bytes.asPtr(), profile(ObjectFormat::MachO, ExecutableMachine::X86_64),
+                bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
                 zc::arrayPtr(machOEntryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
 }
 
@@ -387,9 +388,9 @@ ZC_TEST("Executable inspector rejects an undefined ELF ZOM runtime reference") {
   put32(bytes, 256 + 0, 5);
   bytes[256 + 0 + 4] = 0x10;     // global binding
   put16(bytes, 256 + 0 + 6, 0);  // SHN_UNDEF
-  ZC_EXPECT(ExecutableImageInspector::inspect(bytes.asPtr(),
-                                              profile(ObjectFormat::Elf, ExecutableMachine::X86_64),
-                                              zc::arrayPtr(entryBytes, 3)) ==
+  ZC_EXPECT(ExecutableImageInspector::inspect(
+                bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
+                zc::arrayPtr(entryBytes, 3)) ==
             ExecutableInspectionFailure::UnresolvedRuntimeReference);
 }
 
@@ -401,9 +402,9 @@ ZC_TEST("Executable inspector allows an undefined non-domain ELF import") {
   put32(bytes, 256 + 0, 1);
   bytes[256 + 0 + 4] = 0x10;
   put16(bytes, 256 + 0 + 6, 0);
-  ZC_EXPECT(ExecutableImageInspector::inspect(bytes.asPtr(),
-                                              profile(ObjectFormat::Elf, ExecutableMachine::X86_64),
-                                              zc::arrayPtr(entryBytes, 3)) == zc::none);
+  ZC_EXPECT(ExecutableImageInspector::inspect(
+                bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
+                zc::arrayPtr(entryBytes, 3)) == zc::none);
 }
 
 ZC_TEST("Executable inspector rejects an undefined Mach-O ZOM runtime reference") {
@@ -438,7 +439,7 @@ ZC_TEST("Executable inspector rejects an undefined Mach-O ZOM runtime reference"
     bytes[104 + index] = static_cast<uint8_t>(strings[index]);
   }
   ZC_EXPECT(ExecutableImageInspector::inspect(
-                bytes.asPtr(), profile(ObjectFormat::MachO, ExecutableMachine::X86_64),
+                bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
                 zc::arrayPtr(machOEntryBytes, 3)) ==
             ExecutableInspectionFailure::UnresolvedRuntimeReference);
 }
@@ -475,7 +476,7 @@ ZC_TEST("Executable inspector allows an undefined non-domain Mach-O import") {
     bytes[104 + index] = static_cast<uint8_t>(strings[index]);
   }
   ZC_EXPECT(ExecutableImageInspector::inspect(
-                bytes.asPtr(), profile(ObjectFormat::MachO, ExecutableMachine::X86_64),
+                bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
                 zc::arrayPtr(machOEntryBytes, 3)) == zc::none);
 }
 
@@ -488,7 +489,7 @@ ZC_TEST("Executable inspector rejects a bad name offset on an irrelevant ELF sym
   bytes[256 + 0 + 4] = 0x00;  // local binding, not a match candidate
   put16(bytes, 256 + 0 + 6, 1);
   ZC_EXPECT(ExecutableImageInspector::inspect(
-                bytes.asPtr(), profile(ObjectFormat::Elf, ExecutableMachine::X86_64),
+                bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
                 zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
 }
 
@@ -498,8 +499,8 @@ ZC_TEST("Executable inspector rejects a bad name offset on an irrelevant Mach-O 
   bytes[60] = 0x0e;  // not external, N_SECT: a non-candidate record
   bytes[61] = 1;
   ZC_EXPECT(ExecutableImageInspector::inspect(
-                bytes.asPtr(), profile(ObjectFormat::MachO, ExecutableMachine::X86_64),
+                bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
                 zc::arrayPtr(machOEntryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
 }
 
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::artifact

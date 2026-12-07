@@ -119,9 +119,9 @@ bool matches(const VerifiedMovePaths& movePaths, const VerifiedFlow& flow,
              const VerifiedEscapeFacts& escapes, const VerifiedCaptureFacts& captures,
              const VerifiedRegionOutlives& outlives, const mir::VerifiedBuiltMir& builtMir,
              const VerifiedOwnershipEventOverlay& overlay,
-             const driver::borrow_evidence::VerifiedBorrowEvidenceLease& lease,
-             const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& capability,
-             const driver::borrow_evidence::BorrowEvidenceLookupResult& evidence) {
+             const interface::borrow_evidence::VerifiedBorrowEvidenceLease& lease,
+             const interface::borrow_evidence::BorrowEvidenceRepositoryCapability& capability,
+             const interface::borrow_evidence::BorrowEvidenceLookupResult& evidence) {
   if (!evidence.isResolved() ||
       evidence.evidence().semanticContext() != builtMir.semanticContext() ||
       evidence.evidence().contextFingerprint().digest() != builtMir.contextFingerprint().digest() ||
@@ -592,8 +592,8 @@ struct VerifiedOwnershipInputs::Impl final {
        VerifiedReborrowStates&& states, VerifiedOwnershipResourceFacts&& resources,
        VerifiedEscapeFacts&& escapes, VerifiedCaptureFacts&& captures,
        VerifiedRegionOutlives&& outlives,
-       driver::borrow_evidence::VerifiedBorrowEvidenceLease&& borrowEvidenceLease,
-       driver::borrow_evidence::BorrowEvidenceRepositoryCapability&&
+       interface::borrow_evidence::VerifiedBorrowEvidenceLease&& borrowEvidenceLease,
+       interface::borrow_evidence::BorrowEvidenceRepositoryCapability&&
            borrowEvidenceCapability) noexcept
       : movePaths(zc::mv(movePaths)),
         flow(zc::mv(flow)),
@@ -620,8 +620,8 @@ struct VerifiedOwnershipInputs::Impl final {
   VerifiedEscapeFacts escapes;
   VerifiedCaptureFacts captures;
   VerifiedRegionOutlives outlives;
-  driver::borrow_evidence::VerifiedBorrowEvidenceLease borrowEvidenceLease;
-  driver::borrow_evidence::BorrowEvidenceRepositoryCapability borrowEvidenceCapability;
+  interface::borrow_evidence::VerifiedBorrowEvidenceLease borrowEvidenceLease;
+  interface::borrow_evidence::BorrowEvidenceRepositoryCapability borrowEvidenceCapability;
 };
 
 VerifiedOwnershipInputs::VerifiedOwnershipInputs(zc::Own<Impl>&& impl) noexcept
@@ -645,7 +645,7 @@ const mir::MirRevisionId& VerifiedOwnershipInputs::builtRevision() const noexcep
 const EventOverlayRevision& VerifiedOwnershipInputs::overlayRevision() const noexcept {
   return impl->movePaths.overlayRevision();
 }
-const driver::borrow_evidence::BorrowEvidenceRevision&
+const interface::borrow_evidence::BorrowEvidenceRevision&
 VerifiedOwnershipInputs::borrowEvidenceRevision() const noexcept {
   return impl->loans.borrowEvidenceRevision();
 }
@@ -694,8 +694,8 @@ ir::IrOperationResult<VerifiedOwnershipInputs> InputVerifier::verify(
     VerifiedEscapeFacts&& escapes, VerifiedCaptureFacts&& captures,
     VerifiedRegionOutlives&& outlives, const VerifiedRegionMemberships& memberships,
     const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
-    const driver::borrow_evidence::VerifiedBorrowEvidenceLease& lease,
-    const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& capability,
+    const interface::borrow_evidence::VerifiedBorrowEvidenceLease& lease,
+    const interface::borrow_evidence::BorrowEvidenceRepositoryCapability& capability,
     const type::SemanticTypeStore& semanticTypes) {
   const auto identities = builtMir.retainIdentityAuthority();
   const auto evidence = capability.lookup(lease);

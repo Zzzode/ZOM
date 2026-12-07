@@ -26,7 +26,7 @@
 #include "zc/core/vector.h"
 
 using namespace zomlang::compiler;
-using namespace zomlang::compiler::driver::package;
+using namespace zomlang::compiler::package;
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   const auto bytes = zc::arrayPtr(data, size);

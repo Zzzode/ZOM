@@ -12,7 +12,7 @@
 #include "compiler/query/query-database.h"
 #include "compiler/workspace/query/binding/active-definition-authority-query.h"
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 
 /// \brief Semantic detached syntax for one active named definition.
 struct NamedItemSyntaxQuery final {
@@ -61,16 +61,16 @@ struct NamedItemProvenanceQuery final {
                                   const Key& key, const Capability& candidate);
 };
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query
 
 namespace zomlang::compiler::query {
 
 template <>
-class CapabilityFailureContract<driver::incremental_binding_query::NamedItemProvenanceQuery,
+class CapabilityFailureContract<workspace::incremental_binding_query::NamedItemProvenanceQuery,
                                 SourceRejection<diagnostics::DiagnosticFact>>
     final {
 public:
-  using Descriptor = driver::incremental_binding_query::NamedItemProvenanceQuery;
+  using Descriptor = workspace::incremental_binding_query::NamedItemProvenanceQuery;
   using Sequence = CanonicalNonEmptySequence<diagnostics::DiagnosticFact>;
   ZC_NODISCARD static zc::Array<uint8_t> encode(const Sequence& diagnostics);
   ZC_NODISCARD static zc::Maybe<Sequence> decode(zc::ArrayPtr<const uint8_t> bytes);
@@ -80,11 +80,11 @@ public:
 };
 
 template <>
-class CapabilityFailureContract<driver::incremental_binding_query::NamedItemProvenanceQuery,
+class CapabilityFailureContract<workspace::incremental_binding_query::NamedItemProvenanceQuery,
                                 KeyRejection<binder::BinderKeyFailure>>
     final {
 public:
-  using Descriptor = driver::incremental_binding_query::NamedItemProvenanceQuery;
+  using Descriptor = workspace::incremental_binding_query::NamedItemProvenanceQuery;
   ZC_NODISCARD static zc::Array<uint8_t> encode(const binder::BinderKeyFailure& failure);
   ZC_NODISCARD static zc::Maybe<binder::BinderKeyFailure> decode(zc::ArrayPtr<const uint8_t> bytes);
   ZC_NODISCARD static CapabilityRejectionCheck verify(CapabilityQueryContext<Descriptor>& context,

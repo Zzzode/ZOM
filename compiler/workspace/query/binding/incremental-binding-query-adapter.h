@@ -15,7 +15,7 @@
 #include "zc/core/one-of.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 
 /// \brief Bounded canonical query identity projected from one verified package key.
 class StablePackageQueryKey final {
@@ -332,4 +332,4 @@ struct ActiveCrates final {
 /// \brief Registers the complete production module-topology query family exactly once.
 ZC_NODISCARD bool registerIncrementalBindingQueryAdapter(query::QueryDatabase& database);
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query

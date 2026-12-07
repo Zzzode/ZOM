@@ -35,7 +35,7 @@ enum class SemanticContextResourceFailure : uint8_t {
 };
 
 class CompilerSessionSemanticContextResources final
-    : public module_graph_query::ModuleGraphIdentityMaterializationResources {
+    : public workspace::module_graph_query::ModuleGraphIdentityMaterializationResources {
 public:
   identity::SemanticContextBrand contextBrand;
   mutable zc::Maybe<identity::IdentityInternerSet> identityInternerSet;
@@ -210,10 +210,11 @@ CompilerSession::Impl::Impl(InitializedSemanticContextResources&& initializedCon
       semanticTypeStore(semanticContextResources.semanticTypeStore),
       factStoreBrands(semanticContextResources.factStoreBrands),
       workspace() {
-  if (!incremental_binding_query::registerIncrementalBindingQueryAdapter(queryDatabase) ||
-      !module_graph_query::registerModuleGraphQueries(queryDatabase) ||
-      !module_graph_query::registerBoundModuleQueries(queryDatabase) ||
-      !module_graph_query::registerStableModuleGraphQueries(queryDatabase)) {
+  if (!workspace::incremental_binding_query::registerIncrementalBindingQueryAdapter(
+          queryDatabase) ||
+      !workspace::module_graph_query::registerModuleGraphQueries(queryDatabase) ||
+      !workspace::module_graph_query::registerBoundModuleQueries(queryDatabase) ||
+      !workspace::module_graph_query::registerStableModuleGraphQueries(queryDatabase)) {
     rejectModuleGraph(binder::ModuleGraphIncidentPhase::Initialization,
                       binder::ModuleGraphIncidentKind::RegistrationFailed,
                       binder::ModuleGraphIncidentProducer::QueryRuntime);

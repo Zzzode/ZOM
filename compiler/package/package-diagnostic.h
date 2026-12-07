@@ -28,7 +28,7 @@
 #include "zc/core/string.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 /// \brief Escaped diagnostic source with an original-byte offset projection.
 class SanitizedSourceView final {
@@ -110,4 +110,4 @@ ZC_NODISCARD PackageDiagnosticProjectionResult
 projectToolchainModuleRootFailure(zc::ArrayPtr<const PackageDiagnosticDocument> documents,
                                   const PackageToolchainModuleRootFailure& failure);
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

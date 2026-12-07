@@ -18,7 +18,7 @@
 #include "sodium/crypto_hash_sha256.h"
 #include "sodium/crypto_sign_ed25519.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 zc::Array<zc::byte> copyBytes(zc::ArrayPtr<const zc::byte> bytes) {
@@ -83,4 +83,4 @@ bool SodiumRuntime::verifyEd25519(const Ed25519PublicKey& publicKey,
                                              message.size(), publicKey.bytes().begin()) == 0;
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

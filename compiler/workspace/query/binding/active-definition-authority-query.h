@@ -11,7 +11,7 @@
 #include "compiler/workspace/query/binding/contextual-binding-key.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 
 /// \brief Verified key and complete record pair for the active authority projection.
 class ActiveDefinitionAuthorityRecord final {
@@ -181,4 +181,4 @@ struct ActiveDefinitionAuthorityReadyInput final {
 
 ZC_NODISCARD bool registerActiveDefinitionAuthorityInputs(query::QueryDatabase& database);
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query

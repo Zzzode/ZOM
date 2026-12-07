@@ -74,8 +74,9 @@ private:
   UniqueIdentityIndex<zc::ArrayPtr<const uint8_t>, Entry> keys;
 };
 
-bool hasMatchingGraphMembership(const CheckerIdentityAuthority::BoundModuleView& module,
-                                const driver::module_graph_query::MaterializedModuleGraph& graph) {
+bool hasMatchingGraphMembership(
+    const CheckerIdentityAuthority::BoundModuleView& module,
+    const workspace::module_graph_query::MaterializedModuleGraph& graph) {
   size_t compilationUnitMatches = 0;
   size_t crateMatches = 0;
   size_t sourceMatches = 0;
@@ -224,40 +225,40 @@ zc::Maybe<const CheckerIdentityAuthority::BoundModuleView&> CheckerIdentityAutho
   return result;
 }
 
-zc::Maybe<const driver::module_graph_query::MaterializedCompilationUnitEntry&>
+zc::Maybe<const workspace::module_graph_query::MaterializedCompilationUnitEntry&>
 CheckerIdentityAuthority::compilationUnit(identity::CompilationUnitId handle) const noexcept {
-  return findUnique<driver::module_graph_query::MaterializedCompilationUnitEntry>(
+  return findUnique<workspace::module_graph_query::MaterializedCompilationUnitEntry>(
       impl->graph.capability().units(), handle);
 }
 
-zc::Maybe<const driver::module_graph_query::MaterializedCompilationUnitEntry&>
+zc::Maybe<const workspace::module_graph_query::MaterializedCompilationUnitEntry&>
 CheckerIdentityAuthority::compilationUnit(
     const identity::CompilationUnitIdentity& key) const noexcept {
-  return findUniqueByKey<driver::module_graph_query::MaterializedCompilationUnitEntry>(
+  return findUniqueByKey<workspace::module_graph_query::MaterializedCompilationUnitEntry>(
       impl->graph.capability().units(), key);
 }
 
-zc::Maybe<const driver::module_graph_query::MaterializedCrateEntry&>
+zc::Maybe<const workspace::module_graph_query::MaterializedCrateEntry&>
 CheckerIdentityAuthority::crate(identity::CrateId handle) const noexcept {
-  return findUnique<driver::module_graph_query::MaterializedCrateEntry>(
+  return findUnique<workspace::module_graph_query::MaterializedCrateEntry>(
       impl->graph.capability().crates(), handle);
 }
 
-zc::Maybe<const driver::module_graph_query::MaterializedCrateEntry&>
+zc::Maybe<const workspace::module_graph_query::MaterializedCrateEntry&>
 CheckerIdentityAuthority::crate(const identity::CrateKey& key) const noexcept {
-  return findUniqueByKey<driver::module_graph_query::MaterializedCrateEntry>(
+  return findUniqueByKey<workspace::module_graph_query::MaterializedCrateEntry>(
       impl->graph.capability().crates(), key);
 }
 
-zc::Maybe<const driver::module_graph_query::MaterializedSourceEntry&>
+zc::Maybe<const workspace::module_graph_query::MaterializedSourceEntry&>
 CheckerIdentityAuthority::sourceFile(identity::SourceFileId handle) const noexcept {
-  return findUnique<driver::module_graph_query::MaterializedSourceEntry>(
+  return findUnique<workspace::module_graph_query::MaterializedSourceEntry>(
       impl->graph.capability().sources(), handle);
 }
 
-zc::Maybe<const driver::module_graph_query::MaterializedSourceEntry&>
+zc::Maybe<const workspace::module_graph_query::MaterializedSourceEntry&>
 CheckerIdentityAuthority::sourceFile(const identity::SourceFileKey& key) const noexcept {
-  zc::Maybe<const driver::module_graph_query::MaterializedSourceEntry&> result;
+  zc::Maybe<const workspace::module_graph_query::MaterializedSourceEntry&> result;
   for (const auto& entry : impl->graph.capability().sources()) {
     if (entry.key() != key) { continue; }
     if (result != zc::none) { return zc::none; }
@@ -266,15 +267,15 @@ CheckerIdentityAuthority::sourceFile(const identity::SourceFileKey& key) const n
   return result;
 }
 
-zc::Maybe<const driver::module_graph_query::MaterializedModuleEntry&>
+zc::Maybe<const workspace::module_graph_query::MaterializedModuleEntry&>
 CheckerIdentityAuthority::module(identity::ModuleId handle) const noexcept {
-  return findUnique<driver::module_graph_query::MaterializedModuleEntry>(
+  return findUnique<workspace::module_graph_query::MaterializedModuleEntry>(
       impl->graph.capability().modules(), handle);
 }
 
-zc::Maybe<const driver::module_graph_query::MaterializedModuleEntry&>
+zc::Maybe<const workspace::module_graph_query::MaterializedModuleEntry&>
 CheckerIdentityAuthority::module(const identity::ModuleKey& key) const noexcept {
-  return findUniqueByKey<driver::module_graph_query::MaterializedModuleEntry>(
+  return findUniqueByKey<workspace::module_graph_query::MaterializedModuleEntry>(
       impl->graph.capability().modules(), key);
 }
 

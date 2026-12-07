@@ -19,7 +19,7 @@
 #include "compiler/package/manifest-model.h"
 #include "compiler/package/source-inventory.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 // Builds a canonical workspace-relative path from a filesystem path. Every
@@ -151,4 +151,4 @@ WorkspaceLoadResult loadWorkspace(const zc::Filesystem& filesystem, zc::Path&& m
   ZC_UNREACHABLE;
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

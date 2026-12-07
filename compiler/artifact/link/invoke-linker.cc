@@ -40,7 +40,7 @@
 #define ZOM_LINK_SNAPSHOT_SUPPORTED 0
 #endif
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::artifact {
 
 namespace {
 
@@ -66,26 +66,26 @@ identity::ContextFingerprint linkerInvocationSessionContext() {
 
 // A resolver that expands nothing: a session-owned fact is admitted without any
 // module/definition/instance expansion, so this is never invoked.
-class UnusedIdentityResolver final : public IrFailureIdentityResolver {
+class UnusedIdentityResolver final : public ir::IrFailureIdentityResolver {
 public:
-  ExpandedIrIdentityResult expand(identity::ModuleId) const override {
+  ir::ExpandedIrIdentityResult expand(identity::ModuleId) const override {
     return rejected(identity::IdentityAllocationPhase::Module);
   }
-  ExpandedIrIdentityResult expand(identity::DefId) const override {
+  ir::ExpandedIrIdentityResult expand(identity::DefId) const override {
     return rejected(identity::IdentityAllocationPhase::Definition);
   }
-  ExpandedIrIdentityResult expand(InstanceId) const override {
+  ir::ExpandedIrIdentityResult expand(ir::InstanceId) const override {
     return rejected(identity::IdentityAllocationPhase::Definition);
   }
 
 private:
-  static ExpandedIrIdentityResult rejected(identity::IdentityAllocationPhase phase) {
+  static ir::ExpandedIrIdentityResult rejected(identity::IdentityAllocationPhase phase) {
     zc::Maybe<zc::Array<uint8_t>> noKey;
     zc::Maybe<identity::UnbrandedSourceRange> noRange;
     auto invariant = identity::IdentityInvariant::from(
         identity::IdentityInvariantKind::InvalidHandle, phase, zc::mv(noKey), zc::mv(noRange),
         identity::IdentityApiSite::HandleLookup, 0);
-    ZC_IF_SOME(value, invariant) { return RejectedIrIdentityValue{zc::mv(value)}; }
+    ZC_IF_SOME(value, invariant) { return ir::RejectedIrIdentityValue{zc::mv(value)}; }
     ZC_UNREACHABLE
   }
 };
@@ -97,42 +97,45 @@ private:
 // output - the requested link output could not be produced) and the invariant
 // kinds (InputRevisionMismatch / InvalidFact / CanonicalCodecMismatch) are
 // IrInvariantRejected rows. The failure fact is independent of the verified
-// value type, so the rejection is produced for any `IrOperationResult<T>`.
+// value type, so the rejection is produced for any `ir::IrOperationResult<T>`.
 template <typename T>
-IrOperationResult<T> rejectLinkerInvocation(IrFailureKind kind, uint32_t ordinal) {
+ir::IrOperationResult<T> rejectLinkerInvocation(ir::IrFailureKind kind, uint32_t ordinal) {
   UnusedIdentityResolver resolver;
-  auto fallback = IrFailureFallbackContext::from(
-      IrFailurePhase::LinkerInvocation,
-      IrFailureOwner::session(linkerInvocationSessionContext().clone()));
+  auto fallback = ir::IrFailureFallbackContext::from(
+      ir::IrFailurePhase::LinkerInvocation,
+      ir::IrFailureOwner::session(linkerInvocationSessionContext().clone()));
   ZC_IREQUIRE(fallback != zc::none, "Linker invocation failure fallback must be legal");
-  const bool capability = kind == IrFailureKind::OutputCreationFailed;
-  const auto branch =
-      capability ? IrRejectedBranch::CapabilityRejected : IrRejectedBranch::IrInvariantRejected;
+  const bool capability = kind == ir::IrFailureKind::OutputCreationFailed;
+  const auto branch = capability ? ir::IrRejectedBranch::CapabilityRejected
+                                 : ir::IrRejectedBranch::IrInvariantRejected;
   zc::Maybe<identity::SourceSpan> noSpan;
   zc::Vector<uint32_t> noPath;
   // Every linker-process failure carries a Backend { InvokeLinker } site.
-  zc::Maybe<IrFailureSite> site = IrFailureSite::backend(zc::none, BackendOperation::InvokeLinker);
-  auto descriptor = IrFailureDescriptor::decoded(
-      branch, IrFailurePhase::LinkerInvocation, kind,
-      IrFailureOwner::session(linkerInvocationSessionContext().clone()), zc::mv(site),
-      IrFailureDetail::none(), zc::mv(noSpan), zc::mv(noPath), ordinal);
+  zc::Maybe<ir::IrFailureSite> site =
+      ir::IrFailureSite::backend(zc::none, ir::BackendOperation::InvokeLinker);
+  auto descriptor = ir::IrFailureDescriptor::decoded(
+      branch, ir::IrFailurePhase::LinkerInvocation, kind,
+      ir::IrFailureOwner::session(linkerInvocationSessionContext().clone()), zc::mv(site),
+      ir::IrFailureDetail::none(), zc::mv(noSpan), zc::mv(noPath), ordinal);
   ZC_IF_SOME(context, fallback) {
-    auto admitted = IrFailureFactory::admit(zc::mv(descriptor), context, resolver);
-    ZC_IREQUIRE(admitted.is<AcceptedIrFailureDescriptor>(),
+    auto admitted = ir::IrFailureFactory::admit(zc::mv(descriptor), context, resolver);
+    ZC_IREQUIRE(admitted.is<ir::AcceptedIrFailureDescriptor>(),
                 "Session-owned linker invocation rejection must admit without expansion");
     if (capability) {
-      zc::Vector<IrFailureFact> facts;
-      facts.add(zc::mv(admitted).get<AcceptedIrFailureDescriptor>().fact);
-      auto sorted = SortedCapabilityFailureFacts::from(zc::mv(facts));
+      zc::Vector<ir::IrFailureFact> facts;
+      facts.add(zc::mv(admitted).get<ir::AcceptedIrFailureDescriptor>().fact);
+      auto sorted = ir::SortedCapabilityFailureFacts::from(zc::mv(facts));
       ZC_IF_SOME(values, sorted) {
-        return IrOperationResult<T>::capabilityRejected(zc::mv(values));
+        return ir::IrOperationResult<T>::capabilityRejected(zc::mv(values));
       }
       ZC_UNREACHABLE
     }
-    zc::Vector<IrFailureFact> facts;
-    facts.add(zc::mv(admitted).get<AcceptedIrFailureDescriptor>().fact);
-    auto sorted = SortedIrInvariantFailureFacts::from(zc::mv(facts));
-    ZC_IF_SOME(values, sorted) { return IrOperationResult<T>::irInvariantRejected(zc::mv(values)); }
+    zc::Vector<ir::IrFailureFact> facts;
+    facts.add(zc::mv(admitted).get<ir::AcceptedIrFailureDescriptor>().fact);
+    auto sorted = ir::SortedIrInvariantFailureFacts::from(zc::mv(facts));
+    ZC_IF_SOME(values, sorted) {
+      return ir::IrOperationResult<T>::irInvariantRejected(zc::mv(values));
+    }
   }
   ZC_UNREACHABLE
 }
@@ -140,13 +143,13 @@ IrOperationResult<T> rejectLinkerInvocation(IrFailureKind kind, uint32_t ordinal
 // Re-maps a PreparedLinkInputs rejection into a LinkedOutputCandidate-typed
 // result, preserving the branch (the fact family is identical for both value
 // types). Consumes `preparedResult`, which must be a rejection.
-IrOperationResult<LinkedOutputCandidate> remapPreparedRejection(
-    IrOperationResult<PreparedLinkInputs>&& preparedResult) {
+ir::IrOperationResult<LinkedOutputCandidate> remapPreparedRejection(
+    ir::IrOperationResult<PreparedLinkInputs>&& preparedResult) {
   if (preparedResult.isCapabilityRejected()) {
-    return IrOperationResult<LinkedOutputCandidate>::capabilityRejected(
+    return ir::IrOperationResult<LinkedOutputCandidate>::capabilityRejected(
         zc::mv(preparedResult).takeCapabilityFailures());
   }
-  return IrOperationResult<LinkedOutputCandidate>::irInvariantRejected(
+  return ir::IrOperationResult<LinkedOutputCandidate>::irInvariantRejected(
       zc::mv(preparedResult).takeInvariantFailures());
 }
 
@@ -589,7 +592,7 @@ namespace {
 
 // A rejection produced by the snapshot worker: an RFC failure kind and ordinal.
 struct PrepareRejection {
-  IrFailureKind kind;
+  ir::IrFailureKind kind;
   uint32_t ordinal;
 };
 
@@ -609,7 +612,7 @@ CleanupAwareOutcome<PreparedLinkInputs> PreparedLinkInputs::prepareWithTokenSour
   const ToolchainClosureRecord& closure = plan.toolchainClosure();
 
   using Outcome = CleanupAwareOutcome<PreparedLinkInputs>;
-  auto rejectComplete = [](IrFailureKind kind, uint32_t ordinal) -> Outcome {
+  auto rejectComplete = [](ir::IrFailureKind kind, uint32_t ordinal) -> Outcome {
     return Outcome::complete(rejectLinkerInvocation<PreparedLinkInputs>(kind, ordinal));
   };
 
@@ -617,15 +620,15 @@ CleanupAwareOutcome<PreparedLinkInputs> PreparedLinkInputs::prepareWithTokenSour
   // exec-by-descriptor both require them, so a descriptor-less (in-memory) root
   // fails closed before any tree is created.
   if (filesystemRoot.getFd() == zc::none) {
-    return rejectComplete(IrFailureKind::OutputCreationFailed, 0);
+    return rejectComplete(ir::IrFailureKind::OutputCreationFailed, 0);
   }
 
   // The entry symbol and output parent are required to build the invocation.
   zc::Maybe<zc::String> entryArgument = bytesToArgument(plan.entrySymbol());
-  if (entryArgument == zc::none) { return rejectComplete(IrFailureKind::InvalidFact, 1); }
+  if (entryArgument == zc::none) { return rejectComplete(ir::IrFailureKind::InvalidFact, 1); }
   zc::StringPtr outputPath = plan.outputPath();
   zc::Maybe<zc::String> outputParentMaybe = parentDirectory(outputPath);
-  if (outputParentMaybe == zc::none) { return rejectComplete(IrFailureKind::InvalidFact, 2); }
+  if (outputParentMaybe == zc::none) { return rejectComplete(ir::IrFailureKind::InvalidFact, 2); }
   zc::String outputParent = ZC_REQUIRE_NONNULL(zc::mv(outputParentMaybe));
 
   // Enumerate every input in RFC 0043 canonical order with a snapshot name
@@ -720,11 +723,11 @@ CleanupAwareOutcome<PreparedLinkInputs> PreparedLinkInputs::prepareWithTokenSour
   // A pre-ownership filesystem fault is a Complete rejection: no committed tree
   // exists (the loop never leaves a created directory behind on a throwing path).
   if (acquireException != zc::none) {
-    return rejectComplete(IrFailureKind::OutputCreationFailed, 3);
+    return rejectComplete(ir::IrFailureKind::OutputCreationFailed, 3);
   }
-  if (!parentOpened) { return rejectComplete(IrFailureKind::OutputCreationFailed, 3); }
-  if (tokenSourceFailed) { return rejectComplete(IrFailureKind::OutputCreationFailed, 4); }
-  if (!created) { return rejectComplete(IrFailureKind::OutputCreationFailed, 5); }
+  if (!parentOpened) { return rejectComplete(ir::IrFailureKind::OutputCreationFailed, 3); }
+  if (tokenSourceFailed) { return rejectComplete(ir::IrFailureKind::OutputCreationFailed, 4); }
+  if (!created) { return rejectComplete(ir::IrFailureKind::OutputCreationFailed, 5); }
 
   // Capture the exact stable identity right after creation; it is re-checked
   // before any removal.
@@ -733,7 +736,7 @@ CleanupAwareOutcome<PreparedLinkInputs> PreparedLinkInputs::prepareWithTokenSour
 
   // A helper that rolls back the freshly created tree and reports the outcome for
   // a prepare-time rejection.
-  auto rejectWithRollback = [&](IrFailureKind kind, uint32_t ordinal) -> Outcome {
+  auto rejectWithRollback = [&](ir::IrFailureKind kind, uint32_t ordinal) -> Outcome {
     TreeCleanupOutcome cleanup =
         removeSnapshotTree(*parentDir, *snapshotDir, leafName, directoryIdentity);
     auto primary = rejectLinkerInvocation<PreparedLinkInputs>(kind, ordinal);
@@ -753,7 +756,7 @@ CleanupAwareOutcome<PreparedLinkInputs> PreparedLinkInputs::prepareWithTokenSour
   // content through the held capability, never auto-remove the top-level entry,
   // and report an IdentityUnavailable obligation.
   if (directoryIdentity == zc::none) {
-    return rejectWithRollback(IrFailureKind::OutputCreationFailed, 6);
+    return rejectWithRollback(ir::IrFailureKind::OutputCreationFailed, 6);
   }
 
   // The snapshot work: read + verify each source, write it into the private tree,
@@ -784,13 +787,13 @@ CleanupAwareOutcome<PreparedLinkInputs> PreparedLinkInputs::prepareWithTokenSour
     };
     for (const SnapshotPlan& item : driverPlan) {
       if (!snapshotOne(item)) {
-        rejection = PrepareRejection{IrFailureKind::InputRevisionMismatch, 7};
+        rejection = PrepareRejection{ir::IrFailureKind::InputRevisionMismatch, 7};
         return;
       }
     }
     for (const SnapshotPlan& item : orderedInputs) {
       if (!snapshotOne(item)) {
-        rejection = PrepareRejection{IrFailureKind::InputRevisionMismatch, 8};
+        rejection = PrepareRejection{ir::IrFailureKind::InputRevisionMismatch, 8};
         return;
       }
     }
@@ -818,20 +821,20 @@ CleanupAwareOutcome<PreparedLinkInputs> PreparedLinkInputs::prepareWithTokenSour
     };
     for (const SnapshotPlan& item : driverPlan) {
       if (!reverifyOne(item, /*isDriver=*/true)) {
-        rejection = PrepareRejection{IrFailureKind::InputRevisionMismatch, 9};
+        rejection = PrepareRejection{ir::IrFailureKind::InputRevisionMismatch, 9};
         return;
       }
     }
     for (const SnapshotPlan& item : orderedInputs) {
       if (!reverifyOne(item, /*isDriver=*/false)) {
-        rejection = PrepareRejection{IrFailureKind::InputRevisionMismatch, 10};
+        rejection = PrepareRejection{ir::IrFailureKind::InputRevisionMismatch, 10};
         return;
       }
     }
 
     // The exec target is exactly the driver handle whose bytes were re-verified.
     if (!driverVerified || driverSnapshot->getFd() == zc::none) {
-      rejection = PrepareRejection{IrFailureKind::OutputCreationFailed, 11};
+      rejection = PrepareRejection{ir::IrFailureKind::OutputCreationFailed, 11};
       return;
     }
 
@@ -893,13 +896,13 @@ CleanupAwareOutcome<PreparedLinkInputs> PreparedLinkInputs::prepareWithTokenSour
 
   // A filesystem fault during the work is an OutputCreationFailed rejection.
   if (workException != zc::none && rejection == zc::none) {
-    rejection = PrepareRejection{IrFailureKind::OutputCreationFailed, 12};
+    rejection = PrepareRejection{ir::IrFailureKind::OutputCreationFailed, 12};
   }
 
   if (rejection == zc::none && preparedImpl.get() != nullptr) {
     // Success: the tree is live and owned by the returned capability.
-    return Outcome::complete(
-        IrOperationResult<PreparedLinkInputs>::verified(PreparedLinkInputs(zc::mv(preparedImpl))));
+    return Outcome::complete(ir::IrOperationResult<PreparedLinkInputs>::verified(
+        PreparedLinkInputs(zc::mv(preparedImpl))));
   }
 
   PrepareRejection reject = ZC_REQUIRE_NONNULL(zc::mv(rejection));
@@ -918,13 +921,13 @@ CleanupAwareOutcome<PreparedLinkInputs> PreparedLinkInputs::prepare(const Verifi
                                                                     const zc::Filesystem&) {
   // Unsupported platforms reject before opening any filesystem input.
   return CleanupAwareOutcome<PreparedLinkInputs>::complete(
-      rejectLinkerInvocation<PreparedLinkInputs>(IrFailureKind::OutputCreationFailed, 0));
+      rejectLinkerInvocation<PreparedLinkInputs>(ir::IrFailureKind::OutputCreationFailed, 0));
 }
 
 CleanupAwareOutcome<PreparedLinkInputs> PreparedLinkInputs::prepareWithTokenSource(
     const VerifiedLinkPlan&, const zc::Filesystem&, SnapshotTokenSource&) {
   return CleanupAwareOutcome<PreparedLinkInputs>::complete(
-      rejectLinkerInvocation<PreparedLinkInputs>(IrFailureKind::OutputCreationFailed, 0));
+      rejectLinkerInvocation<PreparedLinkInputs>(ir::IrFailureKind::OutputCreationFailed, 0));
 }
 
 #endif  // ZOM_LINK_SNAPSHOT_SUPPORTED
@@ -1336,7 +1339,7 @@ CleanupAwareOutcome<LinkedOutputCandidate> linkExecutableWithObserver(
   zc::StringPtr outputPath = plan.outputPath();
   if (outputPath.size() < 2 || outputPath[0] != '/') {
     return Outcome::complete(
-        rejectLinkerInvocation<LinkedOutputCandidate>(IrFailureKind::InvalidFact, 20));
+        rejectLinkerInvocation<LinkedOutputCandidate>(ir::IrFailureKind::InvalidFact, 20));
   }
   zc::Path outputRelative = zc::Path::parse(outputPath.slice(1));
   bool outputExists = false;
@@ -1344,11 +1347,11 @@ CleanupAwareOutcome<LinkedOutputCandidate> linkExecutableWithObserver(
       [&]() { outputExists = filesystemRoot.tryLstat(outputRelative) != zc::none; });
   if (existsException != zc::none) {
     return Outcome::complete(
-        rejectLinkerInvocation<LinkedOutputCandidate>(IrFailureKind::OutputCreationFailed, 26));
+        rejectLinkerInvocation<LinkedOutputCandidate>(ir::IrFailureKind::OutputCreationFailed, 26));
   }
   if (outputExists) {
     return Outcome::complete(
-        rejectLinkerInvocation<LinkedOutputCandidate>(IrFailureKind::InvalidFact, 21));
+        rejectLinkerInvocation<LinkedOutputCandidate>(ir::IrFailureKind::InvalidFact, 21));
   }
 
   // Snapshot and re-verify every input into the unified transaction root.
@@ -1361,7 +1364,7 @@ CleanupAwareOutcome<LinkedOutputCandidate> linkExecutableWithObserver(
     return Outcome::recoveryRequired(remapPreparedRejection(zc::mv(rr.primary)),
                                      zc::mv(rr.obligation));
   }
-  IrOperationResult<PreparedLinkInputs> preparedResult = zc::mv(preparedOutcome).takeComplete();
+  ir::IrOperationResult<PreparedLinkInputs> preparedResult = zc::mv(preparedOutcome).takeComplete();
   if (!preparedResult.isVerified()) {
     return Outcome::complete(remapPreparedRejection(zc::mv(preparedResult)));
   }
@@ -1433,8 +1436,8 @@ CleanupAwareOutcome<LinkedOutputCandidate> linkExecutableWithObserver(
   // Classify the spawn + output capture into either a verified CapturedOutput
   // (returned to the caller by transferring the tree) or a rejection.
   CapturedOutput captured;
-  IrOperationResult<LinkedOutputCandidate> rejection =
-      rejectLinkerInvocation<LinkedOutputCandidate>(IrFailureKind::OutputCreationFailed, 27);
+  ir::IrOperationResult<LinkedOutputCandidate> rejection =
+      rejectLinkerInvocation<LinkedOutputCandidate>(ir::IrFailureKind::OutputCreationFailed, 27);
   bool linkVerified = false;
 
   auto spawnException = zc::runCatchingExceptions([&]() {
@@ -1459,27 +1462,27 @@ CleanupAwareOutcome<LinkedOutputCandidate> linkExecutableWithObserver(
 
     zc::SubprocessResult spawnResult = command.run();
     if (!spawnResult.spawned()) {
-      rejection =
-          rejectLinkerInvocation<LinkedOutputCandidate>(IrFailureKind::OutputCreationFailed, 22);
+      rejection = rejectLinkerInvocation<LinkedOutputCandidate>(
+          ir::IrFailureKind::OutputCreationFailed, 22);
       return;
     }
     const zc::SubprocessOutput& output = spawnResult.output();
     if (output.terminationKind == zc::SubprocessTerminationKind::Signaled) {
-      rejection =
-          rejectLinkerInvocation<LinkedOutputCandidate>(IrFailureKind::OutputCreationFailed, 23);
+      rejection = rejectLinkerInvocation<LinkedOutputCandidate>(
+          ir::IrFailureKind::OutputCreationFailed, 23);
       return;
     }
     if (output.code != 0) {
-      rejection =
-          rejectLinkerInvocation<LinkedOutputCandidate>(IrFailureKind::OutputCreationFailed, 24);
+      rejection = rejectLinkerInvocation<LinkedOutputCandidate>(
+          ir::IrFailureKind::OutputCreationFailed, 24);
       return;
     }
     // Capture the output candidate through the held snapshot directory: no-follow
     // open + regular/non-empty/single-link/exact-identity + digest, all from one
     // handle.
     if (!captureOutput(captured) || captured.identity == zc::none || captured.digest == zc::none) {
-      rejection =
-          rejectLinkerInvocation<LinkedOutputCandidate>(IrFailureKind::OutputCreationFailed, 25);
+      rejection = rejectLinkerInvocation<LinkedOutputCandidate>(
+          ir::IrFailureKind::OutputCreationFailed, 25);
       return;
     }
     // Transfer the still-live transaction root into the candidate INSIDE the
@@ -1490,7 +1493,7 @@ CleanupAwareOutcome<LinkedOutputCandidate> linkExecutableWithObserver(
     identity::Sha256Digest digest = ZC_REQUIRE_NONNULL(zc::mv(captured.digest));
     LinkedOutputCandidate candidate = zc::mv(prepared).intoCandidate(
         zc::mv(plan), zc::mv(captured.handle), zc::mv(identity), captured.size, zc::mv(digest));
-    rejection = IrOperationResult<LinkedOutputCandidate>::verified(zc::mv(candidate));
+    rejection = ir::IrOperationResult<LinkedOutputCandidate>::verified(zc::mv(candidate));
     linkVerified = true;
   });
   // A spawn/capture/allocation fault that escaped the classification is a
@@ -1500,7 +1503,7 @@ CleanupAwareOutcome<LinkedOutputCandidate> linkExecutableWithObserver(
   if (spawnException != zc::none) {
     linkVerified = false;
     rejection =
-        rejectLinkerInvocation<LinkedOutputCandidate>(IrFailureKind::OutputCreationFailed, 28);
+        rejectLinkerInvocation<LinkedOutputCandidate>(ir::IrFailureKind::OutputCreationFailed, 28);
   }
 
   if (linkVerified) {
@@ -1527,14 +1530,14 @@ CleanupAwareOutcome<LinkedOutputCandidate> linkExecutableWithObserver(VerifiedLi
                                                                       const zc::Filesystem&,
                                                                       SpawnAttemptObserver*) {
   return CleanupAwareOutcome<LinkedOutputCandidate>::complete(
-      rejectLinkerInvocation<LinkedOutputCandidate>(IrFailureKind::OutputCreationFailed, 20));
+      rejectLinkerInvocation<LinkedOutputCandidate>(ir::IrFailureKind::OutputCreationFailed, 20));
 }
 
 CleanupAwareOutcome<LinkedOutputCandidate> linkExecutable(VerifiedLinkPlan, const zc::Filesystem&) {
   return CleanupAwareOutcome<LinkedOutputCandidate>::complete(
-      rejectLinkerInvocation<LinkedOutputCandidate>(IrFailureKind::OutputCreationFailed, 20));
+      rejectLinkerInvocation<LinkedOutputCandidate>(ir::IrFailureKind::OutputCreationFailed, 20));
 }
 
 #endif  // ZOM_LINK_SNAPSHOT_SUPPORTED
 
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::artifact

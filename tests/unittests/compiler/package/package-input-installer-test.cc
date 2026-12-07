@@ -27,7 +27,7 @@
 #include "zc/core/memory.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 namespace fixture = ::zomlang::compiler::tests::checker_fixture;
@@ -61,4 +61,4 @@ ZC_TEST("buildInstalledPackageInputs expands the final crate graph and bundles t
 }
 
 }  // namespace
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

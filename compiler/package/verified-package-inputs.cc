@@ -17,19 +17,19 @@
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/identity/key/package-key.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 // Canonical byte encoding of a registered target selection, for byte-equality.
-zc::Array<uint8_t> targetSelectionBytes(const RegisteredTargetSelection& selection) {
+zc::Array<uint8_t> targetSelectionBytes(const target::RegisteredTargetSelection& selection) {
   identity::CanonicalEncoder encoder;
   selection.encode(encoder);
   return encoder.finish();
 }
 
 // True when two registered target selections encode to identical canonical bytes.
-bool sameTargetSelection(const RegisteredTargetSelection& left,
-                         const RegisteredTargetSelection& right) {
+bool sameTargetSelection(const target::RegisteredTargetSelection& left,
+                         const target::RegisteredTargetSelection& right) {
   return targetSelectionBytes(left).asPtr() == targetSelectionBytes(right).asPtr();
 }
 
@@ -84,8 +84,8 @@ bool graphAndSnapshotsMatch(const ResolutionOutput& graph,
 }  // namespace
 
 VerifiedPackageInputsResult verifyAndBuildPackageInputs(
-    VerifiedPackageCompilationRequest&& request, ir::VerifiedTargetSelection&& hostTarget,
-    ir::VerifiedTargetSelection&& target, ResolutionOutput&& graph,
+    VerifiedPackageCompilationRequest&& request, target::VerifiedTargetSelection&& hostTarget,
+    target::VerifiedTargetSelection&& target, ResolutionOutput&& graph,
     zc::Vector<ResolvedPackageSourceSnapshot>&& snapshots) {
   const auto& requestHost = request.hostTarget();
   const auto& requestTarget = request.target();
@@ -130,4 +130,4 @@ VerifiedPackageInputsResult verifyAndBuildPackageInputs(
   return zc::mv(built.get<InstalledPackageInputs>());
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

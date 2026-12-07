@@ -27,7 +27,7 @@
 #include "zc/core/memory.h"
 #include "zc/core/one-of.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 /// \brief The writable snapshot parent directory could not be opened.
 struct SnapshotParentUnavailable final {};
@@ -96,8 +96,8 @@ using WorkspacePackageResolveResult =
 ZC_NODISCARD WorkspacePackageResolveResult resolveWorkspacePackageInput(
     const zc::Filesystem& filesystem, zc::PathPtr workspaceRoot, zc::MemoryResource& resolverMemory,
     const NormalizedPackageCompilationRequest& normalizedRequest,
-    VerifiedPackageCompilationRequest&& request, ir::VerifiedTargetSelection&& hostTarget,
-    ir::VerifiedTargetSelection&& target, const NormalizedWorkspace& workspace,
+    VerifiedPackageCompilationRequest&& request, target::VerifiedTargetSelection&& hostTarget,
+    target::VerifiedTargetSelection&& target, const NormalizedWorkspace& workspace,
     FreshSourceDirectoryFactory& snapshotFactory);
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

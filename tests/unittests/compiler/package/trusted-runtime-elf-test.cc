@@ -16,7 +16,7 @@
 
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 void put16(zc::ArrayPtr<uint8_t> bytes, size_t offset, uint16_t value) {
@@ -361,4 +361,4 @@ ZC_TEST("Trusted runtime ELF verifier constructs keys only from exact object and
             TrustedRuntimeInvariantIssue::ObjectDigestMismatch);
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

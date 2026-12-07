@@ -216,7 +216,7 @@ struct VerifiedRegionOutlives::Impl final {
   identity::ModuleId module;
   mir::MirRevisionId builtRevision;
   EventOverlayRevision overlayRevision;
-  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
+  interface::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
   zc::Vector<RegionOutlivesFact> outlives;
 };
 
@@ -239,7 +239,7 @@ const mir::MirRevisionId& VerifiedRegionOutlives::builtRevision() const noexcept
 const EventOverlayRevision& VerifiedRegionOutlives::overlayRevision() const noexcept {
   return impl->overlayRevision;
 }
-const driver::borrow_evidence::BorrowEvidenceRevision&
+const interface::borrow_evidence::BorrowEvidenceRevision&
 VerifiedRegionOutlives::borrowEvidenceRevision() const noexcept {
   return impl->borrowEvidenceRevision;
 }

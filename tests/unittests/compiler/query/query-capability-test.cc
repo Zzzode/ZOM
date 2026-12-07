@@ -29,9 +29,9 @@
 
 namespace zomlang::compiler::query::test {
 
-namespace binding_query = driver::incremental_binding_query;
-namespace graph_query = driver::module_graph_query;
-namespace resolution_query = driver::incremental_module_resolution_query;
+namespace binding_query = workspace::incremental_binding_query;
+namespace graph_query = workspace::module_graph_query;
+namespace resolution_query = workspace::incremental_module_resolution_query;
 namespace source_query = identity::source_query;
 
 using tests::test_identity_detail::coreCrate;
@@ -86,50 +86,49 @@ QueryDatabase productionFinalSealTestDatabase() {
   return QueryDatabase(queryTestScheduler(), queryTestDescriptorInventory(), zc::mv(arena));
 }
 
-driver::package::RegisteredTargetProfileName finalSealProfileName() {
-  auto result = driver::package::RegisteredTargetProfileName::from("query-capability-test"_zc);
+target::RegisteredTargetProfileName finalSealProfileName() {
+  auto result = target::RegisteredTargetProfileName::from("query-capability-test"_zc);
   return zc::mv(ZC_REQUIRE_NONNULL(result));
 }
 
-ir::TargetRegistrySnapshot finalSealTargetRegistry() {
-  zc::Vector<ir::CanonicalTargetFeature> backendFeatures;
-  auto specification = ir::CanonicalTargetSpec::from(
+target::TargetRegistrySnapshot finalSealTargetRegistry() {
+  zc::Vector<target::CanonicalTargetFeature> backendFeatures;
+  auto specification = target::CanonicalTargetSpec::from(
       "x-v-o-e"_zc, "e-p:64:64"_zc, "generic"_zc, zc::mv(backendFeatures), "a"_zc,
-      ir::BackendPanicStrategy::Unwind, ir::ObjectFormat::Elf);
+      target::BackendPanicStrategy::Unwind, target::ObjectFormat::Elf);
   ZC_REQUIRE(specification != zc::none);
   zc::Vector<identity::TargetFeatureName> semanticFeatures;
-  zc::Vector<ir::CanonicalTargetSpec> specifications;
+  zc::Vector<target::CanonicalTargetSpec> specifications;
   specifications.add(zc::mv(ZC_REQUIRE_NONNULL(specification)));
-  auto profile = ir::RegisteredTargetProfileRecord::from(
+  auto profile = target::RegisteredTargetProfileRecord::from(
       finalSealProfileName(), target(), zc::mv(semanticFeatures), zc::mv(specifications));
   ZC_REQUIRE(profile != zc::none);
-  zc::Vector<ir::RegisteredTargetProfileRecord> profiles;
+  zc::Vector<target::RegisteredTargetProfileRecord> profiles;
   profiles.add(zc::mv(ZC_REQUIRE_NONNULL(profile)));
-  auto registry = ir::TargetRegistrySnapshot::from(finalSealProfileName(), zc::mv(profiles));
+  auto registry = target::TargetRegistrySnapshot::from(finalSealProfileName(), zc::mv(profiles));
   return zc::mv(ZC_REQUIRE_NONNULL(registry));
 }
 
-driver::package::RegisteredTargetSelection finalSealTargetSelection(
-    const ir::TargetRegistrySnapshot& registry) {
+target::RegisteredTargetSelection finalSealTargetSelection(
+    const target::TargetRegistrySnapshot& registry) {
   auto service = registry.packageTargetService();
   ZC_REQUIRE(service != zc::none);
   auto selected =
-      ZC_REQUIRE_NONNULL(service).select(zc::none, driver::package::PackagePanicStrategy::Unwind);
+      ZC_REQUIRE_NONNULL(service).select(zc::none, target::PackagePanicStrategy::Unwind);
   return zc::mv(ZC_REQUIRE_NONNULL(selected));
 }
 
-driver::package::VerifiedPackageCompilationRequest finalSealPackageRequest(
-    const ir::TargetRegistrySnapshot& registry) {
+package::VerifiedPackageCompilationRequest finalSealPackageRequest(
+    const target::TargetRegistrySnapshot& registry) {
   zc::Vector<identity::CanonicalPathSegment> path;
   path.add(scalar<identity::CanonicalPathSegment>("test.zom"_zc));
-  zc::Vector<driver::package::VerifiedCompilationRoot> roots;
-  roots.add(driver::package::VerifiedCompilationRoot::from(
+  zc::Vector<package::VerifiedCompilationRoot> roots;
+  roots.add(package::VerifiedCompilationRoot::from(
       package(), identity::CrateTargetKind::Library, scalar<identity::TargetName>("test"_zc), 2026,
       false, identity::CanonicalRelativePath::from(zc::mv(path))));
-  auto request = driver::package::VerifiedPackageCompilationRequest::from(
+  auto request = package::VerifiedPackageCompilationRequest::from(
       zc::mv(roots), finalSealTargetSelection(registry), finalSealTargetSelection(registry),
-      driver::package::SelectedLanguageOptions{true, false, true},
-      driver::package::PackageLockMode::PreferLocked);
+      package::SelectedLanguageOptions{true, false, true}, package::PackageLockMode::PreferLocked);
   return zc::mv(ZC_REQUIRE_NONNULL(request));
 }
 
@@ -168,7 +167,7 @@ graph_query::CompleteCompilationContextAuthority finalSealAuthority() {
   auto request = finalSealPackageRequest(registry);
   auto packageRoots = binding_query::PackageRootSetKey::fromVerified(request);
   auto policyTemplate = source::core::initialCoreMarkerPolicyTemplate();
-  auto options = driver::module_graph_query::canonicalCompilationOptions(request);
+  auto options = workspace::module_graph_query::canonicalCompilationOptions(request);
   ZC_REQUIRE(packageRoots != zc::none);
   ZC_REQUIRE(policyTemplate != zc::none);
   ZC_REQUIRE(options != zc::none);

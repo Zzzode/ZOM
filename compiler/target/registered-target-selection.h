@@ -22,11 +22,9 @@
 #include "zc/core/string.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::ir {
-class TargetRegistrySnapshot;
-}
+namespace zomlang::compiler::target {
 
-namespace zomlang::compiler::driver::package {
+class TargetRegistrySnapshot;
 
 enum class PackagePanicStrategy : uint8_t { Abort = 0x01, Unwind = 0x02 };
 
@@ -120,7 +118,7 @@ private:
   RegisteredTargetProfileName hostProfileValue;
   zc::Vector<RegisteredTargetProfile> profileValues;
   identity::Sha256Digest revisionValue;
-  friend class ::zomlang::compiler::ir::TargetRegistrySnapshot;
+  friend class TargetRegistrySnapshot;
 };
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::target

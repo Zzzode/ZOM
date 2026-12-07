@@ -21,7 +21,7 @@
 #include "zc/core/string-tree.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 constexpr uint32_t kPackageCount = 10'000;
@@ -249,4 +249,4 @@ ZC_TEST("PackageResolverPerformance.ResolvesCanonicalTenThousandPackageGraph") {
   outgoing.clear();
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

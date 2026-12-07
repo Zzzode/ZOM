@@ -14,7 +14,7 @@ class OwnerBodyProvenance;
 class OwnerBodySyntax;
 }  // namespace zomlang::compiler::binder
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::workspace::module_graph_query {
 
 /// \brief Retained owner-body fact expansion bound to one graph publication.
 class MaterializedOwnerBody final {
@@ -173,16 +173,16 @@ struct MaterializeOwnerBody final {
 };
 
 /// \brief Retained aggregation of the graph, skeleton, and owner-body leases.
-}  // namespace zomlang::compiler::driver::module_graph_query
+}  // namespace zomlang::compiler::workspace::module_graph_query
 
 namespace zomlang::compiler::query {
 
 template <>
-class CapabilityFailureContract<driver::module_graph_query::MaterializeOwnerBody,
+class CapabilityFailureContract<workspace::module_graph_query::MaterializeOwnerBody,
                                 SourceRejection<diagnostics::DiagnosticFact>>
     final {
 public:
-  using Descriptor = driver::module_graph_query::MaterializeOwnerBody;
+  using Descriptor = workspace::module_graph_query::MaterializeOwnerBody;
   using Sequence = CanonicalNonEmptySequence<diagnostics::DiagnosticFact>;
   ZC_NODISCARD static zc::Array<uint8_t> encode(const Sequence& diagnostics);
   ZC_NODISCARD static zc::Maybe<Sequence> decode(zc::ArrayPtr<const uint8_t> bytes);
@@ -192,11 +192,11 @@ public:
 };
 
 template <>
-class CapabilityFailureContract<driver::module_graph_query::MaterializeOwnerBody,
+class CapabilityFailureContract<workspace::module_graph_query::MaterializeOwnerBody,
                                 KeyRejection<binder::BinderKeyFailure>>
     final {
 public:
-  using Descriptor = driver::module_graph_query::MaterializeOwnerBody;
+  using Descriptor = workspace::module_graph_query::MaterializeOwnerBody;
   ZC_NODISCARD static zc::Array<uint8_t> encode(const binder::BinderKeyFailure& failure);
   ZC_NODISCARD static zc::Maybe<binder::BinderKeyFailure> decode(zc::ArrayPtr<const uint8_t> bytes);
   ZC_NODISCARD static CapabilityRejectionCheck verify(CapabilityQueryContext<Descriptor>& context,
@@ -204,12 +204,13 @@ public:
                                                       const binder::BinderKeyFailure& failure);
 };
 
-#define ZOM_DECLARE_OWNER_BODY_MATERIALIZER_PERMISSION(GlobalKey, Membership)                      \
-  template <>                                                                                      \
-  struct ActiveMaterializerPermission<driver::module_graph_query::MaterializeOwnerBody, GlobalKey, \
-                                      driver::incremental_binding_query::Membership##Query>        \
-      final {                                                                                      \
-    static constexpr bool allowed = true;                                                          \
+#define ZOM_DECLARE_OWNER_BODY_MATERIALIZER_PERMISSION(GlobalKey, Membership)                  \
+  template <>                                                                                  \
+  struct ActiveMaterializerPermission<workspace::module_graph_query::MaterializeOwnerBody,     \
+                                      GlobalKey,                                               \
+                                      workspace::incremental_binding_query::Membership##Query> \
+      final {                                                                                  \
+    static constexpr bool allowed = true;                                                      \
   }
 
 ZOM_DECLARE_OWNER_BODY_MATERIALIZER_PERMISSION(identity::CompilationUnitIdentity,

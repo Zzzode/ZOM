@@ -16,7 +16,7 @@
 
 #include "compiler/identity/canonical/canonical-encoder.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 constexpr uint32_t kSectionSymbolTable = 2;
@@ -345,7 +345,7 @@ bool hasExactTargetNote(zc::ArrayPtr<const uint8_t> bytes, zc::ArrayPtr<const El
 }
 
 bool isVerifiedStaticPie(zc::ArrayPtr<const uint8_t> bytes,
-                         const RegisteredTargetSelection& target) {
+                         const target::RegisteredTargetSelection& target) {
   if (bytes.size() < 64 || bytes[0] != 0x7f || bytes[1] != 'E' || bytes[2] != 'L' ||
       bytes[3] != 'F' || bytes[4] != 2 || bytes[5] != 1 || bytes[6] != 1) {
     return false;
@@ -675,4 +675,4 @@ zc::OneOf<TrustedBuildRuntimeKey, TrustedRuntimeInvariantIssue> TrustedRuntimeEl
       zc::mv(evidence.get<TrustedRuntimeVerificationEvidence>()));
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

@@ -26,7 +26,7 @@
 #include "zc/core/time.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 enum class FixtureScenario : uint32_t {
@@ -56,8 +56,8 @@ zc::StringPtr hostArchitectureName() {
 #endif
 }
 
-RegisteredTargetProfileName profileName() {
-  auto result = RegisteredTargetProfileName::from("linux-sandbox-host"_zc);
+target::RegisteredTargetProfileName profileName() {
+  auto result = target::RegisteredTargetProfileName::from("linux-sandbox-host"_zc);
   ZC_IF_SOME(value, result) { return zc::mv(value); }
   ZC_FAIL_REQUIRE("invalid Linux sandbox integration profile");
 }
@@ -79,27 +79,28 @@ identity::CanonicalTargetSpecificationKey semanticProjection() {
   ZC_FAIL_REQUIRE("invalid Linux sandbox integration projection");
 }
 
-RegisteredTargetSelection targetSelection() {
-  zc::Vector<ir::CanonicalTargetFeature> targetFeatures;
-  auto targetSpec = ir::CanonicalTargetSpec::from(
+target::RegisteredTargetSelection targetSelection() {
+  zc::Vector<target::CanonicalTargetFeature> targetFeatures;
+  auto targetSpec = target::CanonicalTargetSpec::from(
       zc::str(hostArchitectureName(), "-zom-none"_zc), "e-p:64:64"_zc, "generic"_zc,
-      zc::mv(targetFeatures), "zom"_zc, ir::BackendPanicStrategy::Unwind, ir::ObjectFormat::Elf);
+      zc::mv(targetFeatures), "zom"_zc, target::BackendPanicStrategy::Unwind,
+      target::ObjectFormat::Elf);
   ZC_REQUIRE(targetSpec != zc::none);
   zc::Vector<identity::TargetFeatureName> semanticFeatures;
-  zc::Vector<ir::CanonicalTargetSpec> specifications;
+  zc::Vector<target::CanonicalTargetSpec> specifications;
   ZC_IF_SOME(value, targetSpec) { specifications.add(zc::mv(value)); }
-  auto profile = ir::RegisteredTargetProfileRecord::from(
+  auto profile = target::RegisteredTargetProfileRecord::from(
       profileName(), semanticProjection(), zc::mv(semanticFeatures), zc::mv(specifications));
   ZC_REQUIRE(profile != zc::none);
-  zc::Vector<ir::RegisteredTargetProfileRecord> profiles;
+  zc::Vector<target::RegisteredTargetProfileRecord> profiles;
   ZC_IF_SOME(value, profile) { profiles.add(zc::mv(value)); }
-  auto registry = ir::TargetRegistrySnapshot::from(profileName(), zc::mv(profiles));
+  auto registry = target::TargetRegistrySnapshot::from(profileName(), zc::mv(profiles));
   ZC_REQUIRE(registry != zc::none);
   ZC_IF_SOME(snapshot, registry) {
     auto service = snapshot.packageTargetService();
     ZC_REQUIRE(service != zc::none);
     ZC_IF_SOME(targets, service) {
-      auto selection = targets.select(zc::none, PackagePanicStrategy::Unwind);
+      auto selection = targets.select(zc::none, target::PackagePanicStrategy::Unwind);
       ZC_IF_SOME(value, selection) { return zc::mv(value); }
     }
   }
@@ -140,7 +141,8 @@ void putUint64(zc::ArrayPtr<uint8_t> bytes, size_t offset, uint64_t value) {
   }
 }
 
-zc::Array<uint8_t> fixtureImage(const RegisteredTargetSelection& target, FixtureScenario scenario) {
+zc::Array<uint8_t> fixtureImage(const target::RegisteredTargetSelection& target,
+                                FixtureScenario scenario) {
   auto filesystem = zc::newDiskFilesystem();
   const zc::StringPtr absolutePath = ZOM_LINUX_SANDBOX_RUNTIME_FIXTURE;
   ZC_REQUIRE(absolutePath.startsWith("/"_zc));
@@ -435,4 +437,4 @@ ZC_TEST("Production LinuxNativeSandbox enforces runtime policy and deterministic
   filesystem->getRoot().remove(rootPath);
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

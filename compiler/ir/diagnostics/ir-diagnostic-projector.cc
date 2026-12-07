@@ -103,17 +103,17 @@ zc::Maybe<basic::BoundedIncidentSet> IrDiagnosticProjector::projectAll(
 }
 
 basic::CompilerIncidentDescriptor IrDiagnosticProjector::project(
-    TargetSelectionVerificationIssue issue) noexcept {
+    target::TargetSelectionVerificationIssue issue) noexcept {
   IrFailureKind kind = IrFailureKind::InvalidFact;
   switch (issue) {
-    case TargetSelectionVerificationIssue::RegistryRevisionMismatch:
+    case target::TargetSelectionVerificationIssue::RegistryRevisionMismatch:
       kind = IrFailureKind::InputRevisionMismatch;
       break;
-    case TargetSelectionVerificationIssue::ProjectionMismatch:
-    case TargetSelectionVerificationIssue::InvalidFact:
+    case target::TargetSelectionVerificationIssue::ProjectionMismatch:
+    case target::TargetSelectionVerificationIssue::InvalidFact:
       kind = IrFailureKind::InvalidFact;
       break;
-    case TargetSelectionVerificationIssue::CapabilityUnavailable:
+    case target::TargetSelectionVerificationIssue::CapabilityUnavailable:
       ZC_UNREACHABLE
   }
   return basic::CompilerIncidentDescriptor(

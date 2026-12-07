@@ -17,7 +17,7 @@
 #include "compiler/package/manifest-parser.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 template <typename Scalar>
@@ -173,4 +173,4 @@ ZC_TEST("Build-script plan rejects duplicate nodes predecessors dangling edges a
   }
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

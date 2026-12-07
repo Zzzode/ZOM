@@ -17,7 +17,7 @@
 #include "zc/core/memory.h"
 #include "zc/core/one-of.h"
 
-namespace zomlang::compiler::driver {
+namespace zomlang::compiler::package {
 
 enum class CrateGraphIssue : uint8_t {
   BuildResultsRequired = 0x01,
@@ -94,4 +94,4 @@ private:
   zc::Own<Impl> impl;
 };
 
-}  // namespace zomlang::compiler::driver
+}  // namespace zomlang::compiler::package

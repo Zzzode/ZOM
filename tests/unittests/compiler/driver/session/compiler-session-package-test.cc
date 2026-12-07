@@ -113,45 +113,45 @@ identity::CanonicalTargetSpecificationKey projection(zc::StringPtr abiProfile = 
   ZC_FAIL_REQUIRE("package-session projection was rejected");
 }
 
-package::RegisteredTargetProfileName profileName() {
-  auto result = package::RegisteredTargetProfileName::from("host"_zc);
+target::RegisteredTargetProfileName profileName() {
+  auto result = target::RegisteredTargetProfileName::from("host"_zc);
   ZC_IF_SOME(value, result) { return zc::mv(value); }
   ZC_FAIL_REQUIRE("package-session profile name was rejected");
 }
 
-ir::TargetRegistrySnapshot targetRegistry(zc::StringPtr abiProfile = "zom"_zc) {
-  zc::Vector<ir::CanonicalTargetFeature> targetFeatures;
-  auto targetSpec = ir::CanonicalTargetSpec::from(
+target::TargetRegistrySnapshot targetRegistry(zc::StringPtr abiProfile = "zom"_zc) {
+  zc::Vector<target::CanonicalTargetFeature> targetFeatures;
+  auto targetSpec = target::CanonicalTargetSpec::from(
       "x86_64-zom-none"_zc, "e-p:64:64"_zc, "generic"_zc, zc::mv(targetFeatures), abiProfile,
-      ir::BackendPanicStrategy::Unwind, ir::ObjectFormat::Elf);
+      target::BackendPanicStrategy::Unwind, target::ObjectFormat::Elf);
   ZC_REQUIRE(targetSpec != zc::none);
   zc::Vector<identity::TargetFeatureName> semanticFeatures;
-  zc::Vector<ir::CanonicalTargetSpec> specifications;
+  zc::Vector<target::CanonicalTargetSpec> specifications;
   ZC_IF_SOME(value, targetSpec) { specifications.add(zc::mv(value)); }
-  auto profile = ir::RegisteredTargetProfileRecord::from(
+  auto profile = target::RegisteredTargetProfileRecord::from(
       profileName(), projection(abiProfile), zc::mv(semanticFeatures), zc::mv(specifications));
   ZC_REQUIRE(profile != zc::none);
-  zc::Vector<ir::RegisteredTargetProfileRecord> profiles;
+  zc::Vector<target::RegisteredTargetProfileRecord> profiles;
   ZC_IF_SOME(value, profile) { profiles.add(zc::mv(value)); }
-  auto registry = ir::TargetRegistrySnapshot::from(profileName(), zc::mv(profiles));
+  auto registry = target::TargetRegistrySnapshot::from(profileName(), zc::mv(profiles));
   ZC_IF_SOME(value, registry) { return zc::mv(value); }
   ZC_FAIL_REQUIRE("package-session target registry was rejected");
 }
 
-package::RegisteredTargetSelection selection(const ir::TargetRegistrySnapshot& registry) {
+target::RegisteredTargetSelection selection(const target::TargetRegistrySnapshot& registry) {
   auto service = registry.packageTargetService();
   ZC_REQUIRE(service != zc::none);
   ZC_IF_SOME(targets, service) {
-    auto selected = targets.select(zc::none, package::PackagePanicStrategy::Unwind);
+    auto selected = targets.select(zc::none, target::PackagePanicStrategy::Unwind);
     ZC_IF_SOME(value, selected) { return zc::mv(value); }
   }
   ZC_FAIL_REQUIRE("package-session target selection failed");
 }
 
-ir::VerifiedTargetSelection verifiedSelection(const ir::TargetRegistrySnapshot& registry) {
+target::VerifiedTargetSelection verifiedSelection(const target::TargetRegistrySnapshot& registry) {
   auto verified = registry.verify(selection(registry));
-  ZC_REQUIRE(verified.is<ir::VerifiedTargetSelection>());
-  return zc::mv(verified.get<ir::VerifiedTargetSelection>());
+  ZC_REQUIRE(verified.is<target::VerifiedTargetSelection>());
+  return zc::mv(verified.get<target::VerifiedTargetSelection>());
 }
 
 identity::CanonicalRelativePath path(zc::StringPtr first, zc::StringPtr second) {
@@ -162,7 +162,7 @@ identity::CanonicalRelativePath path(zc::StringPtr first, zc::StringPtr second) 
 }
 
 package::VerifiedPackageCompilationRequest requestForKind(
-    const ir::TargetRegistrySnapshot& registry, zc::StringPtr packageName,
+    const target::TargetRegistrySnapshot& registry, zc::StringPtr packageName,
     identity::CrateTargetKind kind, zc::StringPtr targetName, bool requiresBuildScript = false) {
   zc::Vector<package::VerifiedCompilationRoot> roots;
   roots.add(package::VerifiedCompilationRoot::from(
@@ -176,13 +176,13 @@ package::VerifiedPackageCompilationRequest requestForKind(
 }
 
 package::VerifiedPackageCompilationRequest requestForPackage(
-    const ir::TargetRegistrySnapshot& registry, zc::StringPtr packageName,
+    const target::TargetRegistrySnapshot& registry, zc::StringPtr packageName,
     bool requiresBuildScript = false) {
   return requestForKind(registry, packageName, identity::CrateTargetKind::Binary, packageName,
                         requiresBuildScript);
 }
 
-package::VerifiedPackageCompilationRequest request(const ir::TargetRegistrySnapshot& registry,
+package::VerifiedPackageCompilationRequest request(const target::TargetRegistrySnapshot& registry,
                                                    bool requiresBuildScript = false) {
   return requestForPackage(registry, "app"_zc, requiresBuildScript);
 }
@@ -759,7 +759,7 @@ zc::Vector<package::ResolvedPackageSourceSnapshot> generatedImportSnapshots() {
 }
 
 VerifiedPackageSessionInput packageInput(zc::MemoryResource& resource,
-                                         const ir::TargetRegistrySnapshot& registry,
+                                         const target::TargetRegistrySnapshot& registry,
                                          bool requiresBuildScript = false) {
   auto input = VerifiedPackageSessionInput::from(
       request(registry, requiresBuildScript), verifiedSelection(registry),
@@ -822,7 +822,7 @@ package::BuildScriptLimitKey buildScriptLimits() {
 }
 
 package::BuildScriptExecutionKey executionKey(const package::BuildScriptPlanNode& node,
-                                              const VerifiedPreparatoryCrateGraph& graph) {
+                                              const package::VerifiedPreparatoryCrateGraph& graph) {
   auto registry = targetRegistry();
   zc::Vector<identity::CrateKey> crates(graph.crates().size());
   for (const auto& value : graph.crates()) { crates.add(value.clone()); }
@@ -849,7 +849,8 @@ public:
       : generatedSource(generatedSource) {}
 
   package::BuildScriptExecutionResult execute(
-      const package::BuildScriptPlanNode& node, const VerifiedPreparatoryCrateGraph& crateGraph,
+      const package::BuildScriptPlanNode& node,
+      const package::VerifiedPreparatoryCrateGraph& crateGraph,
       zc::ArrayPtr<const package::VerifiedBuildScriptResult> completedResults) override {
     observedCrateCounts.add(crateGraph.crates().size());
     observedCompletedCounts.add(completedResults.size());
@@ -915,15 +916,16 @@ size_t coreParsedModuleCount(const CompilerSession& session) {
   return ZC_ASSERT_NONNULL(parsedModules).size() - userParsedModuleCount(session);
 }
 
-const module_graph_query::MaterializedModuleEntry& materializedModule(
-    const module_graph_query::MaterializedModuleGraph& graph, identity::ModuleId handle) {
+const workspace::module_graph_query::MaterializedModuleEntry& materializedModule(
+    const workspace::module_graph_query::MaterializedModuleGraph& graph,
+    identity::ModuleId handle) {
   for (const auto& module : graph.modules()) {
     if (module.handle() == handle) { return module; }
   }
   ZC_FAIL_REQUIRE("missing materialized module handle");
 }
 
-size_t userGraphModuleCount(const module_graph_query::MaterializedModuleGraph& graph) {
+size_t userGraphModuleCount(const workspace::module_graph_query::MaterializedModuleGraph& graph) {
   size_t count = 0;
   for (const auto& module : graph.modules()) {
     if (!isToolchainCore(module.key().crate())) { ++count; }
@@ -931,11 +933,11 @@ size_t userGraphModuleCount(const module_graph_query::MaterializedModuleGraph& g
   return count;
 }
 
-size_t coreGraphModuleCount(const module_graph_query::MaterializedModuleGraph& graph) {
+size_t coreGraphModuleCount(const workspace::module_graph_query::MaterializedModuleGraph& graph) {
   return graph.modules().size() - userGraphModuleCount(graph);
 }
 
-size_t userGraphCrateCount(const module_graph_query::MaterializedModuleGraph& graph) {
+size_t userGraphCrateCount(const workspace::module_graph_query::MaterializedModuleGraph& graph) {
   size_t count = 0;
   for (const auto& crate : graph.crates()) {
     if (!isToolchainCore(crate.key())) { ++count; }
@@ -943,11 +945,11 @@ size_t userGraphCrateCount(const module_graph_query::MaterializedModuleGraph& gr
   return count;
 }
 
-size_t coreGraphCrateCount(const module_graph_query::MaterializedModuleGraph& graph) {
+size_t coreGraphCrateCount(const workspace::module_graph_query::MaterializedModuleGraph& graph) {
   return graph.crates().size() - userGraphCrateCount(graph);
 }
 
-size_t userGraphSourceCount(const module_graph_query::MaterializedModuleGraph& graph) {
+size_t userGraphSourceCount(const workspace::module_graph_query::MaterializedModuleGraph& graph) {
   size_t count = 0;
   for (const auto& source : graph.sources()) {
     if (!isToolchainCore(source.key().crate())) { ++count; }
@@ -955,11 +957,11 @@ size_t userGraphSourceCount(const module_graph_query::MaterializedModuleGraph& g
   return count;
 }
 
-size_t coreGraphSourceCount(const module_graph_query::MaterializedModuleGraph& graph) {
+size_t coreGraphSourceCount(const workspace::module_graph_query::MaterializedModuleGraph& graph) {
   return graph.sources().size() - userGraphSourceCount(graph);
 }
 
-size_t userGraphEdgeCount(const module_graph_query::MaterializedModuleGraph& graph,
+size_t userGraphEdgeCount(const workspace::module_graph_query::MaterializedModuleGraph& graph,
                           zc::Maybe<identity::ModuleDependencyKind> kind = zc::none) {
   size_t count = 0;
   for (const auto& edge : graph.requestEdges()) {
@@ -972,7 +974,7 @@ size_t userGraphEdgeCount(const module_graph_query::MaterializedModuleGraph& gra
   return count;
 }
 
-size_t coreGraphEdgeCount(const module_graph_query::MaterializedModuleGraph& graph) {
+size_t coreGraphEdgeCount(const workspace::module_graph_query::MaterializedModuleGraph& graph) {
   size_t count = 0;
   for (const auto& edge : graph.requestEdges()) {
     if (isToolchainCore(materializedModule(graph, edge.requester()).key().crate())) { ++count; }
@@ -994,9 +996,9 @@ size_t coreBoundModuleCount(const checker::CheckerIdentityAuthority& authority) 
   return authority.modules().size() - userBoundModuleCount(authority);
 }
 
-const module_graph_query::CheckerBoundModuleView& soleUserBoundModule(
+const checker::CheckerBoundModuleView& soleUserBoundModule(
     const checker::CheckerIdentityAuthority& authority) {
-  zc::Maybe<const module_graph_query::CheckerBoundModuleView&> selected;
+  zc::Maybe<const checker::CheckerBoundModuleView&> selected;
   for (const auto& bound : authority.modules()) {
     auto crate = authority.crate(bound.crate());
     ZC_REQUIRE(crate != zc::none);
@@ -1008,7 +1010,7 @@ const module_graph_query::CheckerBoundModuleView& soleUserBoundModule(
   ZC_FAIL_REQUIRE("expected exactly one user-package bound module");
 }
 
-const module_graph_query::CheckerBoundModuleView& checkerBoundModule(
+const checker::CheckerBoundModuleView& checkerBoundModule(
     const checker::CheckerIdentityAuthority& authority, identity::ModuleId module) {
   auto view = authority.boundModule(module);
   ZC_REQUIRE(view != zc::none);
@@ -1783,7 +1785,8 @@ ZC_TEST("CompilerSession binds dependency modules before their requesters") {
   auto graphLease = session.materializeModuleGraph();
   ZC_REQUIRE(graphLease != zc::none);
   const auto& graph = ZC_REQUIRE_NONNULL(graphLease).capability();
-  zc::Maybe<const module_graph_query::MaterializedModuleDependencyEdge&> explicitDependency;
+  zc::Maybe<const workspace::module_graph_query::MaterializedModuleDependencyEdge&>
+      explicitDependency;
   for (const auto& edge : graph.requestEdges()) {
     if (edge.request().dependencyKind() != identity::ModuleDependencyKind::Import) { continue; }
     ZC_REQUIRE(explicitDependency == zc::none);
@@ -2034,7 +2037,7 @@ ZC_TEST("Checker identity authority retains materialized modules after session t
 }
 
 ZC_TEST("Module interfaces retain materialized module leases after session teardown") {
-  zc::Maybe<module_graph_query::CheckerBoundModuleView> retainedBoundModule;
+  zc::Maybe<checker::CheckerBoundModuleView> retainedBoundModule;
   {
     basic::LangOptions languageOptions;
     basic::CompilerOptions compilerOptions;
@@ -2123,7 +2126,7 @@ ZC_TEST("CompilerSession retains empty prelude signature lineage after local sha
 
       zc::Vector<checker::signature::VerifiedSignatureFacts> signatures;
       zc::Vector<checker::cross_module::ImportedSignatureView> importedViews;
-      zc::Vector<VerifiedModuleInterface> interfaces;
+      zc::Vector<interface::VerifiedModuleInterface> interfaces;
       zc::Maybe<size_t> userModuleIndex;
       for (const auto candidateIndex : boundModuleIndices) {
         const auto& candidate = identities.modules()[candidateIndex];
@@ -2137,11 +2140,11 @@ ZC_TEST("CompilerSession retains empty prelude signature lineage after local sha
         ZC_REQUIRE(signatureResult.is<checker::signature::VerifiedSignatureFacts>());
         signatures.add(zc::mv(signatureResult).get<checker::signature::VerifiedSignatureFacts>());
 
-        zc::Vector<VerifiedInterfaceSource> interfaceSources(interfaces.size());
+        zc::Vector<interface::VerifiedInterfaceSource> interfaceSources(interfaces.size());
         for (const auto& interface : interfaces) {
-          interfaceSources.add(VerifiedInterfaceSource{interface});
+          interfaceSources.add(interface::VerifiedInterfaceSource{interface});
         }
-        auto importedResult = ImportedSignatureViewProjector::build(
+        auto importedResult = interface::ImportedSignatureViewProjector::build(
             admitted, interfaceSources.asPtr(), semanticTypes, identities);
         ZC_REQUIRE(importedResult != zc::none);
         ZC_IF_SOME(view, importedResult) { importedViews.add(zc::mv(view)); }
@@ -2155,12 +2158,13 @@ ZC_TEST("CompilerSession retains empty prelude signature lineage after local sha
                 zc::ArrayPtr<const checker::signature::SemanticSignature>(), identities,
                 semanticTypes});
         ZC_REQUIRE(borrowResult.is<checker::borrow::VerifiedBorrowInterfaceSurface>());
-        auto interfaceResult = ModuleInterfaceVerifier::build(ModuleInterfaceBuildInput{
-            admitted, moduleSignatures, imported, policies,
-            zc::mv(borrowResult).get<checker::borrow::VerifiedBorrowInterfaceSurface>(),
-            semanticTypes, identities});
-        ZC_REQUIRE(interfaceResult.is<VerifiedModuleInterface>());
-        interfaces.add(zc::mv(interfaceResult).get<VerifiedModuleInterface>());
+        auto interfaceResult =
+            interface::ModuleInterfaceVerifier::build(interface::ModuleInterfaceBuildInput{
+                admitted, moduleSignatures, imported, policies,
+                zc::mv(borrowResult).get<checker::borrow::VerifiedBorrowInterfaceSurface>(),
+                semanticTypes, identities});
+        ZC_REQUIRE(interfaceResult.is<interface::VerifiedModuleInterface>());
+        interfaces.add(zc::mv(interfaceResult).get<interface::VerifiedModuleInterface>());
         if (candidate.module() == bound.module()) {
           ZC_REQUIRE(userModuleIndex == zc::none);
           userModuleIndex = importedViews.size() - 1;
@@ -2328,7 +2332,7 @@ ZC_TEST("MarkerProofEngine resolves explicit builtin and structural evidence") {
       ZC_IF_SOME(policy, policies) {
         zc::Vector<checker::signature::VerifiedSignatureFacts> signatureFacts;
         zc::Vector<checker::cross_module::ImportedSignatureView> importedViews;
-        zc::Vector<VerifiedModuleInterface> interfaces;
+        zc::Vector<interface::VerifiedModuleInterface> interfaces;
         zc::Maybe<size_t> userModuleIndex;
         for (const auto candidateIndex : boundModuleIndices) {
           const auto& candidate = identities.modules()[candidateIndex];
@@ -2343,11 +2347,11 @@ ZC_TEST("MarkerProofEngine resolves explicit builtin and structural evidence") {
           signatureFacts.add(
               zc::mv(signatureResult).get<checker::signature::VerifiedSignatureFacts>());
 
-          zc::Vector<VerifiedInterfaceSource> interfaceSources(interfaces.size());
+          zc::Vector<interface::VerifiedInterfaceSource> interfaceSources(interfaces.size());
           for (const auto& interface : interfaces) {
-            interfaceSources.add(VerifiedInterfaceSource{interface});
+            interfaceSources.add(interface::VerifiedInterfaceSource{interface});
           }
-          auto importedResult = ImportedSignatureViewProjector::build(
+          auto importedResult = interface::ImportedSignatureViewProjector::build(
               admitted, interfaceSources.asPtr(), semanticTypes, identities);
           ZC_REQUIRE(importedResult != zc::none);
           ZC_IF_SOME(imported, importedResult) { importedViews.add(zc::mv(imported)); }
@@ -2360,12 +2364,13 @@ ZC_TEST("MarkerProofEngine resolves explicit builtin and structural evidence") {
                   zc::ArrayPtr<const checker::signature::SemanticSignature>(), identities,
                   semanticTypes});
           ZC_REQUIRE(borrowResult.is<checker::borrow::VerifiedBorrowInterfaceSurface>());
-          auto interfaceResult = ModuleInterfaceVerifier::build(ModuleInterfaceBuildInput{
-              admitted, signatures, imported, policy,
-              zc::mv(borrowResult).get<checker::borrow::VerifiedBorrowInterfaceSurface>(),
-              semanticTypes, identities});
-          ZC_REQUIRE(interfaceResult.is<VerifiedModuleInterface>());
-          interfaces.add(zc::mv(interfaceResult).get<VerifiedModuleInterface>());
+          auto interfaceResult =
+              interface::ModuleInterfaceVerifier::build(interface::ModuleInterfaceBuildInput{
+                  admitted, signatures, imported, policy,
+                  zc::mv(borrowResult).get<checker::borrow::VerifiedBorrowInterfaceSurface>(),
+                  semanticTypes, identities});
+          ZC_REQUIRE(interfaceResult.is<interface::VerifiedModuleInterface>());
+          interfaces.add(zc::mv(interfaceResult).get<interface::VerifiedModuleInterface>());
           if (candidate.module() == boundModule.module()) {
             ZC_REQUIRE(userModuleIndex == zc::none);
             userModuleIndex = interfaces.size() - 1;
@@ -2375,9 +2380,9 @@ ZC_TEST("MarkerProofEngine resolves explicit builtin and structural evidence") {
         ZC_REQUIRE(signatureFacts.size() == interfaces.size());
         ZC_REQUIRE(importedViews.size() == interfaces.size());
         ZC_REQUIRE(userModuleIndex != zc::none);
-        auto coherenceResult = CoherenceBuilder::build(
-            CoherenceBuildInput{session.getSemanticContextBrand(), fingerprint, policy,
-                                interfaces.asPtr(), identities});
+        auto coherenceResult = interface::CoherenceBuilder::build(
+            interface::CoherenceBuildInput{session.getSemanticContextBrand(), fingerprint, policy,
+                                           interfaces.asPtr(), identities});
         ZC_REQUIRE(coherenceResult.is<checker::coherence::CoherenceFrozen>());
         auto coherence = zc::mv(coherenceResult).get<checker::coherence::CoherenceFrozen>();
 

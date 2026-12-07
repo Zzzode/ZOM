@@ -16,7 +16,7 @@
 
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 identity::CanonicalWorkspaceRelativePath manifestPath() {
@@ -104,4 +104,4 @@ ZC_TEST("FeatureResolverTest.RejectsMissingRequestedFeature") {
   ZC_EXPECT(result.get<FeatureIssue>() == FeatureIssue::RequestedFeatureMissing);
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

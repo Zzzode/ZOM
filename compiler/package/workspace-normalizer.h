@@ -20,7 +20,7 @@
 #include "zc/core/string.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 /// \brief One available workspace-member manifest and its package-root inventory.
 class WorkspaceMemberInput final {
@@ -96,4 +96,4 @@ ZC_NODISCARD WorkspaceNormalizeResult
 normalizeWorkspace(zc::StringPtr rootManifestSource, const PackageSourceInventory& rootInventory,
                    zc::Vector<WorkspaceMemberInput>&& availableMembers);
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

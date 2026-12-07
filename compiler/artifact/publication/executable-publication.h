@@ -25,7 +25,7 @@
 #include "zc/core/one-of.h"
 #include "zc/core/string.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::artifact {
 
 namespace detail {
 class PublicationTransactionMinter;
@@ -34,7 +34,7 @@ class PublicationTransactionMinter;
 /// \brief Checks that produced executable bytes carry the expected object-format
 ///        magic.
 ZC_NODISCARD bool inspectExecutableFormat(zc::ArrayPtr<const uint8_t> executableBytes,
-                                          ObjectFormat expectedFormat);
+                                          target::ObjectFormat expectedFormat);
 
 /// \brief The durable stages of one manifest-last publication journal chain.
 ///
@@ -92,7 +92,7 @@ private:
   VerifiedExecutableManifest manifestValue;
 };
 
-using PublicationRejection = IrOperationResult<PublishedExecutableArtifact>;
+using PublicationRejection = ir::IrOperationResult<PublishedExecutableArtifact>;
 
 /// \brief Durable owner proof for a publication pair that a recovery pass must
 ///        adjudicate without deleting by path alone.
@@ -254,4 +254,4 @@ ZC_NODISCARD PublicationOutcome linkAndPublish(VerifiedLinkPlan plan,
 ZC_NODISCARD PublicationRecoveryResult
 recoverLinkedOutputPublication(const zc::Filesystem& filesystem, zc::StringPtr finalDestination);
 
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::artifact

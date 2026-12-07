@@ -9,7 +9,7 @@
 #include "compiler/query/query-database.h"
 #include "compiler/workspace/query/binding/contextual-binding-key.h"
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 
 /// \brief Canonical stable owner inventory for one active module.
 struct ModuleBodyOwnersQuery final {
@@ -81,13 +81,13 @@ struct OwnerBodyProvenanceQuery final {
                                   const Key& key, const Capability& candidate);
 };
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query
 
 namespace zomlang::compiler::binder {
 
 /// \brief Complete stable semantic binding projection for one contextual owner body.
 struct BindOwnerBody final {
-  using Key = driver::incremental_binding_query::ContextualBodyOwnerKey;
+  using Key = workspace::incremental_binding_query::ContextualBodyOwnerKey;
   using Value = BinderQueryResult<BoundOwnerBody>;
 
   static constexpr query::SemanticDescriptorMetadata descriptor{
@@ -110,7 +110,7 @@ struct BindOwnerBody final {
 
 /// \brief Deterministic dense allocation plan for all contextual module body facts.
 struct ModuleBindingAllocationPlanQuery final {
-  using Key = driver::incremental_binding_query::ContextualModuleKey;
+  using Key = workspace::incremental_binding_query::ContextualModuleKey;
   using Value = BinderQueryResult<ModuleBindingAllocationPlan>;
 
   static constexpr query::SemanticDescriptorMetadata descriptor{
@@ -136,11 +136,11 @@ struct ModuleBindingAllocationPlanQuery final {
 namespace zomlang::compiler::query {
 
 template <>
-class CapabilityFailureContract<driver::incremental_binding_query::OwnerBodyProvenanceQuery,
+class CapabilityFailureContract<workspace::incremental_binding_query::OwnerBodyProvenanceQuery,
                                 SourceRejection<diagnostics::DiagnosticFact>>
     final {
 public:
-  using Descriptor = driver::incremental_binding_query::OwnerBodyProvenanceQuery;
+  using Descriptor = workspace::incremental_binding_query::OwnerBodyProvenanceQuery;
   using Sequence = CanonicalNonEmptySequence<diagnostics::DiagnosticFact>;
   ZC_NODISCARD static zc::Array<uint8_t> encode(const Sequence& diagnostics);
   ZC_NODISCARD static zc::Maybe<Sequence> decode(zc::ArrayPtr<const uint8_t> bytes);
@@ -150,11 +150,11 @@ public:
 };
 
 template <>
-class CapabilityFailureContract<driver::incremental_binding_query::OwnerBodyProvenanceQuery,
+class CapabilityFailureContract<workspace::incremental_binding_query::OwnerBodyProvenanceQuery,
                                 KeyRejection<binder::BinderKeyFailure>>
     final {
 public:
-  using Descriptor = driver::incremental_binding_query::OwnerBodyProvenanceQuery;
+  using Descriptor = workspace::incremental_binding_query::OwnerBodyProvenanceQuery;
   ZC_NODISCARD static zc::Array<uint8_t> encode(const binder::BinderKeyFailure& failure);
   ZC_NODISCARD static zc::Maybe<binder::BinderKeyFailure> decode(zc::ArrayPtr<const uint8_t> bytes);
   ZC_NODISCARD static CapabilityRejectionCheck verify(CapabilityQueryContext<Descriptor>& context,

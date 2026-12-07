@@ -18,7 +18,7 @@
 #include "zc/core/debug.h"
 #include "zc/core/map.h"
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::workspace::module_graph_query {
 namespace {
 
 constexpr uint64_t kMaximumDependencySitesOrGraphEdges = 1024 * 1024;
@@ -563,11 +563,12 @@ bool ModuleDependencyProvenance::verify(
   return true;
 }
 
-}  // namespace zomlang::compiler::driver::module_graph_query
+}  // namespace zomlang::compiler::workspace::module_graph_query
 
 namespace zomlang::compiler::query {
 
-using ModuleDependencyProvenanceDescriptor = driver::module_graph_query::ModuleDependencyProvenance;
+using ModuleDependencyProvenanceDescriptor =
+    workspace::module_graph_query::ModuleDependencyProvenance;
 
 zc::Array<uint8_t> CapabilityFailureContract<
     ModuleDependencyProvenanceDescriptor,
@@ -590,7 +591,7 @@ CapabilityRejectionCheck CapabilityFailureContract<ModuleDependencyProvenanceDes
                                                    SourceRejection<diagnostics::DiagnosticFact>>::
     verify(CapabilityQueryContext<ModuleDependencyProvenanceDescriptor>& context,
            const ModuleDependencyProvenanceDescriptor::Key& key, const Sequence& diagnostics) {
-  return driver::module_graph_query::verifySourceRejection(context, key, diagnostics.values());
+  return workspace::module_graph_query::verifySourceRejection(context, key, diagnostics.values());
 }
 
 zc::Array<uint8_t> CapabilityFailureContract<
@@ -610,7 +611,7 @@ CapabilityRejectionCheck CapabilityFailureContract<ModuleDependencyProvenanceDes
     verify(CapabilityQueryContext<ModuleDependencyProvenanceDescriptor>& context,
            const ModuleDependencyProvenanceDescriptor::Key& key,
            const binder::BinderKeyFailure& failure) {
-  return driver::module_graph_query::verifyKeyRejection(context, key, failure);
+  return workspace::module_graph_query::verifyKeyRejection(context, key, failure);
 }
 
 }  // namespace zomlang::compiler::query
@@ -618,10 +619,11 @@ CapabilityRejectionCheck CapabilityFailureContract<ModuleDependencyProvenanceDes
 namespace {
 
 #define ZOM_R28_16A_SELECT_R28_16A(name, capabilityType)                                          \
-  static_assert(zc::isSameType<zomlang::compiler::driver::module_graph_query::name::Capability,   \
-                               zomlang::compiler::driver::module_graph_query::capabilityType>()); \
   static_assert(                                                                                  \
-      zc::isSameType<zomlang::compiler::driver::module_graph_query::name::FailureAlternatives,    \
+      zc::isSameType<zomlang::compiler::workspace::module_graph_query::name::Capability,          \
+                     zomlang::compiler::workspace::module_graph_query::capabilityType>());        \
+  static_assert(                                                                                  \
+      zc::isSameType<zomlang::compiler::workspace::module_graph_query::name::FailureAlternatives, \
                      zomlang::compiler::query::CapabilityFailureList<                             \
                          zomlang::compiler::query::SourceRejection<                               \
                              zomlang::compiler::diagnostics::DiagnosticFact>,                     \

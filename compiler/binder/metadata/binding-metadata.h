@@ -19,10 +19,10 @@
 #include "zc/core/one-of.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::workspace::module_graph_query {
 class MaterializedModuleSkeleton;
 class MaterializedOwnerBody;
-}  // namespace zomlang::compiler::driver::module_graph_query
+}  // namespace zomlang::compiler::workspace::module_graph_query
 
 namespace zomlang::compiler::binder {
 
@@ -76,8 +76,8 @@ private:
   ScopeId(identity::ModuleId module, uint32_t index) noexcept;
   identity::ModuleId moduleValue;
   uint32_t indexValue;
-  friend class ::zomlang::compiler::driver::module_graph_query::MaterializedModuleSkeleton;
-  friend class ::zomlang::compiler::driver::module_graph_query::MaterializedOwnerBody;
+  friend class ::zomlang::compiler::workspace::module_graph_query::MaterializedModuleSkeleton;
+  friend class ::zomlang::compiler::workspace::module_graph_query::MaterializedOwnerBody;
 };
 
 struct ModuleScopeOwner final {
@@ -413,7 +413,7 @@ private:
   LabelOwnerValue valueValue;
   friend class LabelId;
   friend class LabelBuilder;
-  friend class driver::module_graph_query::MaterializedOwnerBody;
+  friend class workspace::module_graph_query::MaterializedOwnerBody;
 };
 
 /// \brief Sealed owner-local label identity.
@@ -436,7 +436,7 @@ private:
   uint32_t indexValue;
   friend class LabelBuilder;
   friend class ControlTransferBuilder;
-  friend class driver::module_graph_query::MaterializedOwnerBody;
+  friend class workspace::module_graph_query::MaterializedOwnerBody;
 };
 
 struct BlockLabelTarget final {
@@ -463,7 +463,7 @@ private:
   LabelTargetValue valueValue;
   friend class LabelBuilder;
   friend class ControlTransferBuilder;
-  friend class driver::module_graph_query::MaterializedOwnerBody;
+  friend class workspace::module_graph_query::MaterializedOwnerBody;
 };
 struct ExplicitLabelControlTarget final {
   LabelId label;

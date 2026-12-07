@@ -18,7 +18,7 @@
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::target {
 namespace {
 
 // Production target registry fixtures use only canonical package and target facts.
@@ -30,8 +30,8 @@ Scalar scalar(zc::StringPtr text) {
   ZC_FAIL_REQUIRE("invalid target registry scalar fixture");
 }
 
-driver::package::RegisteredTargetProfileName profileName(zc::StringPtr text) {
-  auto result = driver::package::RegisteredTargetProfileName::from(text);
+RegisteredTargetProfileName profileName(zc::StringPtr text) {
+  auto result = RegisteredTargetProfileName::from(text);
   ZC_IF_SOME(value, result) { return zc::mv(value); }
   ZC_FAIL_REQUIRE("invalid target registry profile fixture");
 }
@@ -154,7 +154,7 @@ ZC_TEST("Canonical target specification preserves a Mach-O target without host d
 }
 
 ZC_TEST("Target registry verifies a Mach-O host profile selection") {
-  zc::Vector<ir::CanonicalTargetFeature> backendFeatures;
+  zc::Vector<target::CanonicalTargetFeature> backendFeatures;
   auto specification = CanonicalTargetSpec::from(
       "aarch64-apple-darwin"_zc, "e-m:o-i64:64-i128:128-n32:64-S128-Fn32"_zc, "apple-m1"_zc,
       zc::mv(backendFeatures), "zom"_zc, BackendPanicStrategy::Abort, ObjectFormat::MachO);
@@ -165,8 +165,7 @@ ZC_TEST("Target registry verifies a Mach-O host profile selection") {
 
   auto service = registry.packageTargetService();
   ZC_REQUIRE(service != zc::none);
-  auto selection =
-      ZC_REQUIRE_NONNULL(service).select(zc::none, driver::package::PackagePanicStrategy::Abort);
+  auto selection = ZC_REQUIRE_NONNULL(service).select(zc::none, PackagePanicStrategy::Abort);
   ZC_REQUIRE(selection != zc::none);
   auto verified = registry.verify(ZC_REQUIRE_NONNULL(selection));
   ZC_REQUIRE(verified.is<VerifiedTargetSelection>());
@@ -177,7 +176,7 @@ ZC_TEST("Target registry verifies a Mach-O host profile selection") {
 }
 
 ZC_TEST("Target registry verifies an ELF host profile selection") {
-  zc::Vector<ir::CanonicalTargetFeature> backendFeatures;
+  zc::Vector<target::CanonicalTargetFeature> backendFeatures;
   auto specification = CanonicalTargetSpec::from(
       "x86_64-unknown-linux-gnu"_zc,
       "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"_zc,
@@ -190,8 +189,7 @@ ZC_TEST("Target registry verifies an ELF host profile selection") {
 
   auto service = registry.packageTargetService();
   ZC_REQUIRE(service != zc::none);
-  auto selection =
-      ZC_REQUIRE_NONNULL(service).select(zc::none, driver::package::PackagePanicStrategy::Unwind);
+  auto selection = ZC_REQUIRE_NONNULL(service).select(zc::none, PackagePanicStrategy::Unwind);
   ZC_REQUIRE(selection != zc::none);
   auto verified = registry.verify(ZC_REQUIRE_NONNULL(selection));
   ZC_REQUIRE(verified.is<VerifiedTargetSelection>());
@@ -202,7 +200,7 @@ ZC_TEST("Target registry verifies an ELF host profile selection") {
 }
 
 ZC_TEST("Target registry verifies a 32-bit ELF host profile selection") {
-  zc::Vector<ir::CanonicalTargetFeature> backendFeatures;
+  zc::Vector<target::CanonicalTargetFeature> backendFeatures;
   auto specification = CanonicalTargetSpec::from(
       "i686-unknown-linux-gnu"_zc,
       "e-m:e-p:32:32-p270:32:32-p271:32:32-p272:64:64-i128:128-f64:32:64-f80:32-n8:16:32-S128"_zc,
@@ -214,8 +212,7 @@ ZC_TEST("Target registry verifies a 32-bit ELF host profile selection") {
 
   auto service = registry.packageTargetService();
   ZC_REQUIRE(service != zc::none);
-  auto selection =
-      ZC_REQUIRE_NONNULL(service).select(zc::none, driver::package::PackagePanicStrategy::Unwind);
+  auto selection = ZC_REQUIRE_NONNULL(service).select(zc::none, PackagePanicStrategy::Unwind);
   ZC_REQUIRE(selection != zc::none);
   auto verified = registry.verify(ZC_REQUIRE_NONNULL(selection));
   ZC_REQUIRE(verified.is<VerifiedTargetSelection>());
@@ -228,7 +225,7 @@ ZC_TEST("Target registry issues and verifies one revision-bound package selectio
   auto service = registry.packageTargetService();
   ZC_REQUIRE(service != zc::none);
   ZC_IF_SOME(targets, service) {
-    auto selected = targets.select(zc::none, driver::package::PackagePanicStrategy::Unwind);
+    auto selected = targets.select(zc::none, PackagePanicStrategy::Unwind);
     ZC_REQUIRE(selected != zc::none);
     ZC_IF_SOME(selection, selected) {
       identity::CanonicalEncoder selectionEncoder;
@@ -252,7 +249,7 @@ ZC_TEST("Target registry rejects unavailable panic and foreign registry revision
   auto service = unwindOnly.packageTargetService();
   ZC_REQUIRE(service != zc::none);
   ZC_IF_SOME(targets, service) {
-    auto abort = targets.select(zc::none, driver::package::PackagePanicStrategy::Abort);
+    auto abort = targets.select(zc::none, PackagePanicStrategy::Abort);
     ZC_REQUIRE(abort != zc::none);
     ZC_IF_SOME(selection, abort) {
       auto result = unwindOnly.verify(selection);
@@ -262,7 +259,7 @@ ZC_TEST("Target registry rejects unavailable panic and foreign registry revision
     }
 
     auto otherRegistry = snapshot(true);
-    auto unwind = targets.select(zc::none, driver::package::PackagePanicStrategy::Unwind);
+    auto unwind = targets.select(zc::none, PackagePanicStrategy::Unwind);
     ZC_REQUIRE(unwind != zc::none);
     ZC_IF_SOME(selection, unwind) {
       auto result = otherRegistry.verify(selection);
@@ -349,4 +346,4 @@ ZC_TEST("Target registry rejects a non-canonical endianness component") {
   ZC_EXPECT(profile == zc::none);
 }
 
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::target

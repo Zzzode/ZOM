@@ -1016,25 +1016,23 @@ zc::ArrayPtr<const SurfaceFailure> SurfaceSourceRejected::failures() const noexc
 }
 
 struct AdmittedBoundModule::Impl final {
-  explicit Impl(driver::module_graph_query::CheckerBoundModuleView&& boundModule) noexcept
+  explicit Impl(checker::CheckerBoundModuleView&& boundModule) noexcept
       : boundModuleValue(zc::mv(boundModule)) {}
 
-  driver::module_graph_query::CheckerBoundModuleView boundModuleValue;
+  checker::CheckerBoundModuleView boundModuleValue;
 };
 
 AdmittedBoundModule::AdmittedBoundModule(zc::Own<Impl>&& impl) noexcept : impl(zc::mv(impl)) {}
 AdmittedBoundModule::~AdmittedBoundModule() noexcept(false) = default;
 AdmittedBoundModule::AdmittedBoundModule(AdmittedBoundModule&&) noexcept = default;
 AdmittedBoundModule& AdmittedBoundModule::operator=(AdmittedBoundModule&&) noexcept = default;
-const driver::module_graph_query::CheckerBoundModuleView& AdmittedBoundModule::boundModule()
-    const noexcept {
+const checker::CheckerBoundModuleView& AdmittedBoundModule::boundModule() const noexcept {
   return impl->boundModuleValue;
 }
 AdmittedBoundModule AdmittedBoundModule::retain() const {
   return AdmittedBoundModule(zc::heap<Impl>(impl->boundModuleValue.retain()));
 }
-AdmittedBoundModule::operator const driver::module_graph_query::CheckerBoundModuleView&()
-    const noexcept {
+AdmittedBoundModule::operator const checker::CheckerBoundModuleView&() const noexcept {
   return boundModule();
 }
 identity::SemanticContextBrand AdmittedBoundModule::semanticContext() const noexcept {
@@ -1082,7 +1080,7 @@ const binder::VerifiedExportSurface& AdmittedBoundModule::bindingSurface() const
 }
 
 SurfaceAdmissionResult SurfaceAdmissionBuilder::admit(
-    driver::module_graph_query::CheckerBoundModuleView&& boundModule) {
+    checker::CheckerBoundModuleView&& boundModule) {
   zc::Vector<SurfaceFailure> failures;
   uint32_t traversalOrdinal = 0;
   // Custom traversal that skips the interior of unsafe blocks: their tail

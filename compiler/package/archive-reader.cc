@@ -20,7 +20,7 @@
 #include "archive_entry.h"
 #include "compiler/identity/canonical/canonical-scalar.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 struct ArchiveDisposer final {
@@ -248,4 +248,4 @@ zc::Maybe<MaterializationIssue> ArchiveReader::read(ArchiveInput& input, Archive
   return zc::none;
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

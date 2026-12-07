@@ -18,7 +18,7 @@
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 identity::DependencyAlias alias(zc::StringPtr text) {
@@ -90,4 +90,4 @@ ZC_TEST("DependencyManifest.PassesFixedOriginFreeCodecVector") {
   }
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

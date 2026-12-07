@@ -8,7 +8,7 @@
 #include "compiler/checker/facts/coherence-facts.h"
 #include "compiler/interface/module-interface.h"
 
-namespace zomlang::compiler::driver {
+namespace zomlang::compiler::interface {
 
 /// \brief Verified-interface-only input for global coherence construction.
 struct CoherenceBuildInput final {
@@ -26,4 +26,4 @@ public:
       const CoherenceBuildInput& input);
 };
 
-}  // namespace zomlang::compiler::driver
+}  // namespace zomlang::compiler::interface

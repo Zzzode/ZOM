@@ -68,10 +68,9 @@ public:
   AdmittedBoundModule& operator=(AdmittedBoundModule&&) noexcept;
   ZC_DISALLOW_COPY(AdmittedBoundModule);
 
-  ZC_NODISCARD const driver::module_graph_query::CheckerBoundModuleView& boundModule()
-      const noexcept;
+  ZC_NODISCARD const checker::CheckerBoundModuleView& boundModule() const noexcept;
   ZC_NODISCARD AdmittedBoundModule retain() const;
-  ZC_NODISCARD operator const driver::module_graph_query::CheckerBoundModuleView&() const noexcept;
+  ZC_NODISCARD operator const checker::CheckerBoundModuleView&() const noexcept;
   ZC_NODISCARD identity::SemanticContextBrand semanticContext() const noexcept;
   ZC_NODISCARD identity::CompilationUnitId compilationUnit() const noexcept;
   ZC_NODISCARD identity::CrateId crate() const noexcept;
@@ -104,8 +103,7 @@ using SurfaceAdmissionResult = zc::OneOf<AdmittedBoundModule, SurfaceSourceRejec
 /// \brief Admits a bound module only when every parsed frontend form has a complete contract.
 class SurfaceAdmissionBuilder final {
 public:
-  ZC_NODISCARD static SurfaceAdmissionResult admit(
-      driver::module_graph_query::CheckerBoundModuleView&& boundModule);
+  ZC_NODISCARD static SurfaceAdmissionResult admit(checker::CheckerBoundModuleView&& boundModule);
 };
 
 }  // namespace zomlang::compiler::ownership

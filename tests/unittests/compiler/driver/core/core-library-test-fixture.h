@@ -50,7 +50,7 @@ inline void installCoreSources(CompilerSession& session) {
 /// session's checked core modules.
 ///
 /// \return `zc::none` when a name is missing or two definitions claim one name.
-inline zc::Maybe<core::VerifiedCoreStandardMarkerAuthority> standardMarkerAuthority(
+inline zc::Maybe<checker::core::VerifiedCoreStandardMarkerAuthority> standardMarkerAuthority(
     const checker::CheckerIdentityAuthority& identities, identity::SemanticContextBrand context,
     identity::ContextFingerprint&& fingerprint) {
   struct Slot final {
@@ -75,18 +75,18 @@ inline zc::Maybe<core::VerifiedCoreStandardMarkerAuthority> standardMarkerAuthor
       }
     }
   }
-  zc::Vector<core::CoreStandardMarkerBinding> bindings(4);
+  zc::Vector<checker::core::CoreStandardMarkerBinding> bindings(4);
   for (auto& slot : slots) {
     if (slot.definition == zc::none || slot.key == zc::none) return zc::none;
-    bindings.add(core::CoreStandardMarkerBinding{slot.role, ZC_ASSERT_NONNULL(slot.definition),
-                                                 zc::mv(ZC_ASSERT_NONNULL(slot.key))});
+    bindings.add(checker::core::CoreStandardMarkerBinding{
+        slot.role, ZC_ASSERT_NONNULL(slot.definition), zc::mv(ZC_ASSERT_NONNULL(slot.key))});
   }
-  return core::VerifiedCoreStandardMarkerAuthority::from(context, zc::mv(fingerprint),
-                                                         zc::mv(bindings));
+  return checker::core::VerifiedCoreStandardMarkerAuthority::from(context, zc::mv(fingerprint),
+                                                                  zc::mv(bindings));
 }
 
 /// \brief Returns the verified standard marker authority after successful checking.
-inline zc::Maybe<const core::VerifiedCoreStandardMarkerAuthority&> standardMarkerAuthority(
+inline zc::Maybe<const checker::core::VerifiedCoreStandardMarkerAuthority&> standardMarkerAuthority(
     CompilerSession& session) {
   return session.getStandardMarkerAuthority();
 }

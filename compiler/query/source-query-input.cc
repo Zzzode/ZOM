@@ -57,8 +57,8 @@ zc::Maybe<Sha256Digest> validateTargetSelection(zc::ArrayPtr<const uint8_t> byte
   auto profile = decoder.decodeByteString(255);
   auto target = CanonicalTargetSpecificationKey::decodeCanonical(decoder);
   auto panic = decoder.decodeUint8();
-  const auto abortPanic = static_cast<uint8_t>(driver::package::PackagePanicStrategy::Abort);
-  const auto unwindPanic = static_cast<uint8_t>(driver::package::PackagePanicStrategy::Unwind);
+  const auto abortPanic = static_cast<uint8_t>(target::PackagePanicStrategy::Abort);
+  const auto unwindPanic = static_cast<uint8_t>(target::PackagePanicStrategy::Unwind);
   if (registryRevision == zc::none || profile == zc::none || target == zc::none ||
       panic == zc::none || !decoder.finished() ||
       !isValidTargetProfile(ZC_ASSERT_NONNULL(profile).asPtr()) ||

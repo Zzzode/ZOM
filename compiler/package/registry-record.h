@@ -23,7 +23,7 @@
 #include "zc/core/one-of.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 enum class ArchiveFormat : uint8_t { TarZstd = 0x01 };
 
@@ -156,4 +156,4 @@ private:
   Ed25519Signature signatureValue;
 };
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

@@ -4,7 +4,7 @@
 // the HIR/MIR artifacts that embed a capability. A non-friend TU must not be
 // able to duplicate a capability.
 void forbiddenCapabilityClone(
-    const zomlang::compiler::driver::borrow_evidence::BorrowEvidenceRepositoryCapability&
+    const zomlang::compiler::interface::borrow_evidence::BorrowEvidenceRepositoryCapability&
         capability) {
   auto copy = capability.clone();
   (void)copy;

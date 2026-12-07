@@ -41,7 +41,7 @@
 #include "zc/core/filesystem.h"
 #include "zc/core/io.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 constexpr int kRequestDescriptor = 3;
@@ -742,10 +742,10 @@ private:
 };
 
 }  // namespace
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package
 #endif
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 zc::OneOf<zc::Own<LinuxNativeSandboxPlatform>, BuildScriptIssue>
 createProductionLinuxNativeSandboxPlatform(
@@ -799,4 +799,4 @@ createProductionLinuxNativeSandboxPlatform(
 #endif
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

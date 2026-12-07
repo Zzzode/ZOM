@@ -12,7 +12,7 @@
 #include "zc/core/common.h"
 #include "zc/core/memory.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 // Canonical wire foundation and compilation root record.
 
@@ -59,7 +59,7 @@ public:
   ZC_NODISCARD const identity::Sha256Digest& registryRevision() const noexcept;
   ZC_NODISCARD zc::StringPtr profile() const noexcept;
   ZC_NODISCARD const identity::CanonicalTargetSpecificationKey& semanticProjection() const noexcept;
-  ZC_NODISCARD PackagePanicStrategy panicStrategy() const noexcept;
+  ZC_NODISCARD target::PackagePanicStrategy panicStrategy() const noexcept;
   ZC_NODISCARD zc::Array<uint8_t> encodeCanonical() const;
   bool operator==(const CanonicalTargetSelectionRecord& other) const;
 
@@ -67,7 +67,7 @@ private:
   struct Impl;
   explicit CanonicalTargetSelectionRecord(zc::Own<Impl>&& impl) noexcept;
   ZC_NODISCARD static zc::Maybe<CanonicalTargetSelectionRecord> project(
-      const RegisteredTargetSelection& selection);
+      const target::RegisteredTargetSelection& selection);
   zc::Own<Impl> impl;
   friend class CanonicalPackageCompilationRequest;
 };
@@ -128,4 +128,4 @@ public:
                                   const VerifiedPackageCompilationRequest& request);
 };
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

@@ -18,7 +18,7 @@
 #include "zc/core/vector.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 identity::PackageName packageName(zc::StringPtr text) {
@@ -280,4 +280,4 @@ ZC_TEST("ManifestModel.BuildScriptSeparatesOriginAndSortsCapabilities") {
   }
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

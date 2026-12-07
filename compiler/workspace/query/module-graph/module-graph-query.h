@@ -12,7 +12,7 @@
 #include "zc/core/common.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::workspace::module_graph_query {
 
 /// \brief One stable requester-to-dependency graph edge.
 class ModuleDependencyEdgeKey final {
@@ -192,4 +192,4 @@ struct ModuleGraphScc final {
 /// \brief Registers the stable graph and SCC queries.
 ZC_NODISCARD bool registerStableModuleGraphQueries(query::QueryDatabase& database);
 
-}  // namespace zomlang::compiler::driver::module_graph_query
+}  // namespace zomlang::compiler::workspace::module_graph_query

@@ -28,7 +28,7 @@
 #include <cerrno>
 #endif
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 LinuxSandboxResourcePlan linuxSandboxResourcePlan(const BuildScriptLimitKey& limits) noexcept {
   const auto& values = limits.values();
@@ -198,4 +198,4 @@ zc::Maybe<BuildScriptIssue> preflightLinuxNativeSandboxHost() noexcept {
 #endif
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

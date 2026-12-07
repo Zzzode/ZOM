@@ -24,7 +24,7 @@
 #include "zc/core/string.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::artifact {
 
 /// \brief A directory capability bound to its canonical absolute identity.
 ///
@@ -214,6 +214,6 @@ ZC_NODISCARD ToolchainDiscoveryResult discoverToolchain(const VerifiedSysroot& s
 /// \param hostObjectFormat The object format the running host executes.
 /// \return true when the closure's driver family matches the host format.
 ZC_NODISCARD bool verifyClosureMatchesHostFormat(const ToolchainClosureRecord& closure,
-                                                 ObjectFormat hostObjectFormat);
+                                                 target::ObjectFormat hostObjectFormat);
 
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::artifact

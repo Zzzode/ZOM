@@ -57,7 +57,7 @@ public:
   /// \brief Returns the owned immutable verified ownership facts bundle.
   ZC_NODISCARD const facts::VerifiedOwnershipInputs& facts() const noexcept;
   ZC_NODISCARD const mir::MirRevisionId& builtRevision() const noexcept;
-  ZC_NODISCARD const driver::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision()
+  ZC_NODISCARD const interface::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision()
       const noexcept;
 
 private:
@@ -78,7 +78,7 @@ public:
   ZC_NODISCARD static ir::IrOperationResult<CheckedMir> finalizeOwnership(
       mir::VerifiedBuiltMir&& builtMir, VerifiedOwnershipEventOverlay&& eventOverlay,
       facts::VerifiedOwnershipInputs&& facts,
-      const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& repository);
+      const interface::borrow_evidence::BorrowEvidenceRepositoryCapability& repository);
 };
 
 }  // namespace zomlang::compiler::ownership

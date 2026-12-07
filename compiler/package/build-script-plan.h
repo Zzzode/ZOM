@@ -22,11 +22,9 @@
 #include "zc/core/memory.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver {
-class VerifiedPreparatoryCrateGraph;
-}
+namespace zomlang::compiler::package {
 
-namespace zomlang::compiler::driver::package {
+class VerifiedPreparatoryCrateGraph;
 
 /// \brief Canonical key of one preparatory build-script plan node.
 class BuildScriptPlanNodeKey final {
@@ -95,4 +93,4 @@ public:
       zc::ArrayPtr<const VerifiedBuildScriptResult> completedResults) = 0;
 };
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

@@ -23,7 +23,7 @@
 #include "zc/core/one-of.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 enum class FeatureActivationDomain : uint8_t { Target = 0x01, Build = 0x02 };
 enum class FeatureIssue : uint8_t {
@@ -102,4 +102,4 @@ public:
       bool useDefaultFeatures);
 };
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

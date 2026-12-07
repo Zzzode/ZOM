@@ -14,11 +14,11 @@
 
 #include "compiler/package/package-input-installer.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 zc::OneOf<InstalledPackageInputs, CrateGraphIssue> buildInstalledPackageInputs(
-    VerifiedPackageCompilationRequest&& request, ir::VerifiedTargetSelection&& hostTarget,
-    ir::VerifiedTargetSelection&& target, ResolutionOutput&& graph,
+    VerifiedPackageCompilationRequest&& request, target::VerifiedTargetSelection&& hostTarget,
+    target::VerifiedTargetSelection&& target, ResolutionOutput&& graph,
     VerifiedBuildScriptPlan&& buildScriptPlan,
     zc::Vector<ResolvedPackageSourceSnapshot>&& snapshots) {
   auto graphResult = VerifiedCrateGraph::buildFinal(request, graph, buildScriptPlan);
@@ -32,4 +32,4 @@ zc::OneOf<InstalledPackageInputs, CrateGraphIssue> buildInstalledPackageInputs(
                                 zc::mv(graphResult.get<VerifiedCrateGraph>())};
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

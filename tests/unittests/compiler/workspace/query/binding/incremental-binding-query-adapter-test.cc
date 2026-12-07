@@ -18,7 +18,7 @@
 #include "query-descriptor-inventory.generated.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 namespace {
 
 using namespace identity::source_query;
@@ -82,34 +82,34 @@ identity::CanonicalTargetSpecificationKey target() {
   ZC_FAIL_REQUIRE("invalid target fixture");
 }
 
-package::RegisteredTargetProfileName profileName() {
-  auto result = package::RegisteredTargetProfileName::from("host"_zc);
+target::RegisteredTargetProfileName profileName() {
+  auto result = target::RegisteredTargetProfileName::from("host"_zc);
   return zc::mv(ZC_REQUIRE_NONNULL(result));
 }
 
-ir::TargetRegistrySnapshot targetRegistry() {
-  zc::Vector<ir::CanonicalTargetFeature> backendFeatures;
-  auto targetSpec = ir::CanonicalTargetSpec::from(
+target::TargetRegistrySnapshot targetRegistry() {
+  zc::Vector<target::CanonicalTargetFeature> backendFeatures;
+  auto targetSpec = target::CanonicalTargetSpec::from(
       "x86_64-zom-none"_zc, "e-p:64:64"_zc, "generic"_zc, zc::mv(backendFeatures), "zom"_zc,
-      ir::BackendPanicStrategy::Unwind, ir::ObjectFormat::Elf);
+      target::BackendPanicStrategy::Unwind, target::ObjectFormat::Elf);
   ZC_REQUIRE(targetSpec != zc::none);
   zc::Vector<identity::TargetFeatureName> semanticFeatures;
-  zc::Vector<ir::CanonicalTargetSpec> specifications;
+  zc::Vector<target::CanonicalTargetSpec> specifications;
   ZC_IF_SOME(value, targetSpec) { specifications.add(zc::mv(value)); }
-  auto profile = ir::RegisteredTargetProfileRecord::from(
+  auto profile = target::RegisteredTargetProfileRecord::from(
       profileName(), target(), zc::mv(semanticFeatures), zc::mv(specifications));
   ZC_REQUIRE(profile != zc::none);
-  zc::Vector<ir::RegisteredTargetProfileRecord> profiles;
+  zc::Vector<target::RegisteredTargetProfileRecord> profiles;
   ZC_IF_SOME(value, profile) { profiles.add(zc::mv(value)); }
-  auto registry = ir::TargetRegistrySnapshot::from(profileName(), zc::mv(profiles));
+  auto registry = target::TargetRegistrySnapshot::from(profileName(), zc::mv(profiles));
   return zc::mv(ZC_REQUIRE_NONNULL(registry));
 }
 
-package::RegisteredTargetSelection targetSelection(const ir::TargetRegistrySnapshot& registry) {
+target::RegisteredTargetSelection targetSelection(const target::TargetRegistrySnapshot& registry) {
   auto service = registry.packageTargetService();
   ZC_REQUIRE(service != zc::none);
   ZC_IF_SOME(targets, service) {
-    auto selected = targets.select(zc::none, package::PackagePanicStrategy::Unwind);
+    auto selected = targets.select(zc::none, target::PackagePanicStrategy::Unwind);
     return zc::mv(ZC_REQUIRE_NONNULL(selected));
   }
   ZC_UNREACHABLE
@@ -130,7 +130,7 @@ identity::CanonicalRelativePath libraryCompilationRootPath() {
 }
 
 package::VerifiedPackageCompilationRequest compilationRequest(
-    const ir::TargetRegistrySnapshot& registry,
+    const target::TargetRegistrySnapshot& registry,
     package::SelectedLanguageOptions language = package::SelectedLanguageOptions{}) {
   zc::Vector<package::VerifiedCompilationRoot> roots;
   roots.add(package::VerifiedCompilationRoot::from(
@@ -144,7 +144,7 @@ package::VerifiedPackageCompilationRequest compilationRequest(
 }
 
 package::VerifiedPackageCompilationRequest multiTargetCompilationRequest(
-    const ir::TargetRegistrySnapshot& registry) {
+    const target::TargetRegistrySnapshot& registry) {
   zc::Vector<package::VerifiedCompilationRoot> roots;
   roots.add(package::VerifiedCompilationRoot::from(
       packageKey(), identity::CrateTargetKind::Binary,
@@ -314,10 +314,10 @@ CanonicalSourceSnapshot sourceSnapshotValue(zc::StringPtr sourceName, zc::Array<
 }
 
 CanonicalCompilationOptions compilationOptionsValue(
-    const ir::TargetRegistrySnapshot& registry,
+    const target::TargetRegistrySnapshot& registry,
     package::SelectedLanguageOptions language = package::SelectedLanguageOptions{}) {
   auto request = compilationRequest(registry, language);
-  auto result = driver::module_graph_query::canonicalCompilationOptions(request);
+  auto result = workspace::module_graph_query::canonicalCompilationOptions(request);
   return zc::mv(ZC_REQUIRE_NONNULL(result));
 }
 
@@ -943,7 +943,7 @@ ZC_TEST("Incremental binding query backdates semantic inventory and tracks range
 ZC_TEST("Incremental binding query compilation options codec is exact bounded and closed") {
   auto registry = targetRegistry();
   auto request = compilationRequest(registry, package::SelectedLanguageOptions{false, true, false});
-  auto value = driver::module_graph_query::canonicalCompilationOptions(request);
+  auto value = workspace::module_graph_query::canonicalCompilationOptions(request);
   ZC_REQUIRE(value != zc::none);
   auto key = crateKey();
   auto otherKey = crateKey("incremental_binding_query_aux"_zc);
@@ -1000,7 +1000,7 @@ ZC_TEST("Incremental binding query compilation options codec is exact bounded an
 ZC_TEST("Incremental binding query compilation options backdate equals and replace changes") {
   auto registry = targetRegistry();
   auto firstRequest = compilationRequest(registry);
-  auto firstValue = driver::module_graph_query::canonicalCompilationOptions(firstRequest);
+  auto firstValue = workspace::module_graph_query::canonicalCompilationOptions(firstRequest);
   ZC_REQUIRE(firstValue != zc::none);
   auto database = queryTestDatabase();
   ZC_REQUIRE(registerIncrementalBindingQueryAdapter(database));
@@ -1024,7 +1024,7 @@ ZC_TEST("Incremental binding query compilation options backdate equals and repla
 
     auto changedRequest =
         compilationRequest(registry, package::SelectedLanguageOptions{false, false, true});
-    auto changedValue = driver::module_graph_query::canonicalCompilationOptions(changedRequest);
+    auto changedValue = workspace::module_graph_query::canonicalCompilationOptions(changedRequest);
     ZC_REQUIRE(changedValue != zc::none);
     ZC_IF_SOME(changedOptions, changedValue) {
       auto changedWrite = transaction(database);
@@ -1493,4 +1493,4 @@ ZC_TEST(
   ZC_EXPECT(missing.runtimeFailure() == query::QueryRuntimeFailure::MissingInput);
 }
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query

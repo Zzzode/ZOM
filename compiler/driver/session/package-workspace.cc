@@ -149,8 +149,9 @@ VerifiedPackageSessionInput& VerifiedPackageSessionInput::operator=(
     VerifiedPackageSessionInput&&) noexcept = default;
 
 zc::Maybe<VerifiedPackageSessionInput> VerifiedPackageSessionInput::from(
-    package::VerifiedPackageCompilationRequest&& request, ir::VerifiedTargetSelection&& hostTarget,
-    ir::VerifiedTargetSelection&& target, package::ResolutionOutput&& graph,
+    package::VerifiedPackageCompilationRequest&& request,
+    target::VerifiedTargetSelection&& hostTarget, target::VerifiedTargetSelection&& target,
+    package::ResolutionOutput&& graph,
     zc::Vector<package::ResolvedPackageSourceSnapshot>&& snapshots) {
   auto result = package::verifyAndBuildPackageInputs(
       zc::mv(request), zc::mv(hostTarget), zc::mv(target), zc::mv(graph), zc::mv(snapshots));
@@ -164,7 +165,7 @@ CompilerSession::Impl::PackageWorkspace::PackageWorkspace()
 
 bool CompilerSession::Impl::PackageWorkspace::stageParseSourceInputs(
     query::QueryDatabase& queryDatabase) {
-  namespace incremental = incremental_binding_query;
+  namespace incremental = workspace::incremental_binding_query;
 
   if (packageRequest == zc::none || packageGraph == zc::none || crateGraph == zc::none ||
       pendingSourceIdentities.size() == 0) {
@@ -174,7 +175,7 @@ bool CompilerSession::Impl::PackageWorkspace::stageParseSourceInputs(
   zc::Maybe<incremental::PackageRootSetKey> packageRoots;
   zc::Maybe<incremental::CanonicalPackageGraph> packageGraphInput;
   ZC_IF_SOME(request, packageRequest) {
-    compilationOptions = module_graph_query::canonicalCompilationOptions(request);
+    compilationOptions = workspace::module_graph_query::canonicalCompilationOptions(request);
     packageRoots = incremental::PackageRootSetKey::fromVerified(request);
   }
   ZC_IF_SOME(resolution, packageGraph) {
@@ -498,9 +499,9 @@ bool CompilerSession::Impl::PackageWorkspace::discoverModuleSourceCandidate(
     ZC_IF_SOME(snapshotValue, snapshot) {
       const auto searchRoot = parentDirectory(rootValue.sourcePath());
       const auto moduleSuffix = selectedPath.slice(1, selectedPath.size());
-      auto discovered =
-          discoverModuleSource(snapshotValue.snapshot().record(), searchRoot, moduleSuffix);
-      if (discovered.is<InvalidModuleSourceRequest>()) { return false; }
+      auto discovered = workspace::discoverModuleSource(snapshotValue.snapshot().record(),
+                                                        searchRoot, moduleSuffix);
+      if (discovered.is<workspace::InvalidModuleSourceRequest>()) { return false; }
       const auto registerPath = [&](const identity::CanonicalRelativePath& path) {
         bool added = false;
         auto registered = registerVerifiedSource(crate, path, selectedPath, added);
@@ -508,11 +509,13 @@ bool CompilerSession::Impl::PackageWorkspace::discoverModuleSourceCandidate(
         addedAny = addedAny || added;
         return true;
       };
-      if (discovered.is<ResolvedModuleSource>()) {
-        if (!registerPath(discovered.get<ResolvedModuleSource>().path())) { return false; }
+      if (discovered.is<workspace::ResolvedModuleSource>()) {
+        if (!registerPath(discovered.get<workspace::ResolvedModuleSource>().path())) {
+          return false;
+        }
       }
-      if (discovered.is<AmbiguousModuleSource>()) {
-        for (const auto& path : discovered.get<AmbiguousModuleSource>().paths()) {
+      if (discovered.is<workspace::AmbiguousModuleSource>()) {
+        for (const auto& path : discovered.get<workspace::AmbiguousModuleSource>().paths()) {
           if (!registerPath(path)) { return false; }
         }
       }
@@ -525,8 +528,8 @@ bool CompilerSession::Impl::PackageWorkspace::discoverModuleSourceCandidate(
           const auto& result = results.results()[index];
           if (package != planKey.package()) { continue; }
           auto generated =
-              discoverModuleSource(result.run().outputs(), generatedRoot, moduleSuffix);
-          if (generated.is<InvalidModuleSourceRequest>()) { return false; }
+              workspace::discoverModuleSource(result.run().outputs(), generatedRoot, moduleSuffix);
+          if (generated.is<workspace::InvalidModuleSourceRequest>()) { return false; }
           const auto registerGenerated = [&](const identity::CanonicalRelativePath& path) {
             bool added = false;
             auto registered = registerGeneratedSource(crate, result, planKey.producerKey(), path,
@@ -535,12 +538,12 @@ bool CompilerSession::Impl::PackageWorkspace::discoverModuleSourceCandidate(
             addedAny = addedAny || added;
             return true;
           };
-          if (generated.is<ResolvedModuleSource>() &&
-              !registerGenerated(generated.get<ResolvedModuleSource>().path())) {
+          if (generated.is<workspace::ResolvedModuleSource>() &&
+              !registerGenerated(generated.get<workspace::ResolvedModuleSource>().path())) {
             return false;
           }
-          if (generated.is<AmbiguousModuleSource>()) {
-            for (const auto& path : generated.get<AmbiguousModuleSource>().paths()) {
+          if (generated.is<workspace::AmbiguousModuleSource>()) {
+            for (const auto& path : generated.get<workspace::AmbiguousModuleSource>().paths()) {
               if (!registerGenerated(path)) { return false; }
             }
           }
@@ -554,7 +557,7 @@ bool CompilerSession::Impl::PackageWorkspace::discoverModuleSourceCandidate(
 
 bool CompilerSession::Impl::PackageWorkspace::discoverDependencies(
     const source::BufferId& requesterBuffer,
-    zc::ArrayPtr<const StructuralModuleDependencyRequest> requests, bool& addedAny) {
+    zc::ArrayPtr<const workspace::StructuralModuleDependencyRequest> requests, bool& addedAny) {
   if (crateGraph == zc::none) { return false; }
   auto requesterSource = pendingSourceIdentities.find(requesterBuffer);
   auto requesterPath = pendingModulePaths.find(requesterBuffer);
@@ -793,8 +796,8 @@ bool CompilerSession::Impl::stageVerifiedModuleGraphInputs(
     const binder::StructuralModuleResolver& resolver,
     zc::ArrayPtr<const binder::ModuleDependencyRequest> requests,
     zc::ArrayPtr<const binder::ParsedModuleGraphInput> parsedModuleInputs) {
-  namespace graph_query = module_graph_query;
-  namespace resolution_query = incremental_module_resolution_query;
+  namespace graph_query = workspace::module_graph_query;
+  namespace resolution_query = workspace::incremental_module_resolution_query;
 
   if (workspace.packageRequest == zc::none || workspace.packageGraph == zc::none ||
       workspace.crateGraph == zc::none || workspace.corePolicyTemplate == zc::none ||
@@ -1025,9 +1028,9 @@ bool CompilerSession::Impl::stageVerifiedModuleGraphInputs(
   zc::Vector<resolution_query::CanonicalModuleCatalogBucket> buckets(bucketMap.size());
   for (auto& entry : bucketMap) { buckets.add(zc::mv(entry.value)); }
 
-  zc::Maybe<incremental_binding_query::CompilationRootSetQueryKey> contextRoots;
+  zc::Maybe<workspace::incremental_binding_query::CompilationRootSetQueryKey> contextRoots;
   ZC_IF_SOME(request, workspace.packageRequest) {
-    contextRoots = incremental_binding_query::CompilationRootSetQueryKey::fromVerified(
+    contextRoots = workspace::incremental_binding_query::CompilationRootSetQueryKey::fromVerified(
         request, workspace.projectedCoreCrates.asPtr());
   }
   if (contextRoots == zc::none) { return false; }
@@ -1035,16 +1038,17 @@ bool CompilerSession::Impl::stageVerifiedModuleGraphInputs(
   // Construct the CompleteCompilationContextAuthority from the staged inputs.
   // This replaces the deleted bootstrap transaction that previously set this input.
   zc::Maybe<source_query::CanonicalCompilationOptions> canonicalOptions;
-  zc::Maybe<incremental_binding_query::PackageRootSetKey> packageRootSet;
-  zc::Maybe<incremental_binding_query::CanonicalPackageGraph> canonicalPackageGraph;
+  zc::Maybe<workspace::incremental_binding_query::PackageRootSetKey> packageRootSet;
+  zc::Maybe<workspace::incremental_binding_query::CanonicalPackageGraph> canonicalPackageGraph;
   ZC_IF_SOME(request, workspace.packageRequest) {
-    canonicalOptions = module_graph_query::canonicalCompilationOptions(request);
-    packageRootSet = incremental_binding_query::PackageRootSetKey::fromVerified(request);
+    canonicalOptions = workspace::module_graph_query::canonicalCompilationOptions(request);
+    packageRootSet = workspace::incremental_binding_query::PackageRootSetKey::fromVerified(request);
   }
   ZC_IF_SOME(resolution, workspace.packageGraph) {
     ZC_IF_SOME(graph, workspace.crateGraph) {
       canonicalPackageGraph =
-          incremental_binding_query::CanonicalPackageGraph::fromVerified(resolution, graph);
+          workspace::incremental_binding_query::CanonicalPackageGraph::fromVerified(resolution,
+                                                                                    graph);
     }
   }
   if (canonicalOptions == zc::none || packageRootSet == zc::none ||
@@ -1577,23 +1581,25 @@ CompilerSession::getFinalizedCompilationRoots() const noexcept {
   return zc::ArrayPtr<const package::FinalizedCompilationRoot>();
 }
 
-zc::Maybe<const VerifiedCrateGraph&> CompilerSession::getVerifiedCrateGraph() const noexcept {
+zc::Maybe<const package::VerifiedCrateGraph&> CompilerSession::getVerifiedCrateGraph()
+    const noexcept {
   ZC_IF_SOME(graph, impl->workspace.crateGraph) { return graph; }
   return zc::none;
 }
 
-zc::ArrayPtr<const VerifiedPreparatoryCrateGraph>
+zc::ArrayPtr<const package::VerifiedPreparatoryCrateGraph>
 CompilerSession::getVerifiedPreparatoryCrateGraphs() const noexcept {
   return impl->workspace.preparatoryCrateGraphs;
 }
 
-zc::Maybe<const ir::VerifiedTargetSelection&> CompilerSession::getVerifiedHostTarget()
+zc::Maybe<const target::VerifiedTargetSelection&> CompilerSession::getVerifiedHostTarget()
     const noexcept {
   ZC_IF_SOME(target, impl->workspace.verifiedHostTarget) { return target; }
   return zc::none;
 }
 
-zc::Maybe<const ir::VerifiedTargetSelection&> CompilerSession::getVerifiedTarget() const noexcept {
+zc::Maybe<const target::VerifiedTargetSelection&> CompilerSession::getVerifiedTarget()
+    const noexcept {
   ZC_IF_SOME(target, impl->workspace.verifiedTarget) { return target; }
   return zc::none;
 }
@@ -1632,7 +1638,7 @@ zc::Maybe<package::BuildScriptIssue> CompilerSession::executeBuildScripts(
 
   ZC_IF_SOME(plan, impl->workspace.buildScriptPlan) {
     zc::Vector<package::VerifiedBuildScriptResult> completed(plan.nodes().size());
-    zc::Vector<VerifiedPreparatoryCrateGraph> preparatoryGraphs(plan.nodes().size());
+    zc::Vector<package::VerifiedPreparatoryCrateGraph> preparatoryGraphs(plan.nodes().size());
     for (const auto& node : plan.nodes()) {
       bool packageFound = false;
       ZC_IF_SOME(graph, impl->workspace.packageGraph) {
@@ -1652,13 +1658,13 @@ zc::Maybe<package::BuildScriptIssue> CompilerSession::executeBuildScripts(
       const auto& node = plan.nodes()[nodeIndex];
       ZC_IF_SOME(request, impl->workspace.packageRequest) {
         ZC_IF_SOME(resolution, impl->workspace.packageGraph) {
-          auto graph =
-              VerifiedPreparatoryCrateGraph::build(request, node, resolution, plan, completed);
-          if (!graph.is<VerifiedPreparatoryCrateGraph>()) {
+          auto graph = package::VerifiedPreparatoryCrateGraph::build(request, node, resolution,
+                                                                     plan, completed);
+          if (!graph.is<package::VerifiedPreparatoryCrateGraph>()) {
             return package::BuildScriptIssue::BuildResultIntegrityViolation;
           }
-          auto executed =
-              executor.execute(node, graph.get<VerifiedPreparatoryCrateGraph>(), completed);
+          auto executed = executor.execute(
+              node, graph.get<package::VerifiedPreparatoryCrateGraph>(), completed);
           if (executed.is<package::BuildScriptIssue>()) {
             return executed.get<package::BuildScriptIssue>();
           }
@@ -1667,7 +1673,7 @@ zc::Maybe<package::BuildScriptIssue> CompilerSession::executeBuildScripts(
               node.key().preparatory().producerKey().digest()) {
             return package::BuildScriptIssue::BuildResultIntegrityViolation;
           }
-          preparatoryGraphs.add(zc::mv(graph.get<VerifiedPreparatoryCrateGraph>()));
+          preparatoryGraphs.add(zc::mv(graph.get<package::VerifiedPreparatoryCrateGraph>()));
           completed.add(zc::mv(result));
         }
       }

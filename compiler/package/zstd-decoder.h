@@ -23,7 +23,7 @@
 #include "zc/core/memory.h"
 #include "zc/core/one-of.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 class ArchiveInput;
 
@@ -75,4 +75,4 @@ private:
   zc::Own<Impl> impl;
 };
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

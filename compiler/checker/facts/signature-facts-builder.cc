@@ -111,10 +111,10 @@ zc::Maybe<identity::DefId> enclosingDefinitionOwner(
   return zc::none;
 }
 
-zc::Maybe<SignatureSourceFailureRef> signatureSourceFailure(
-    SignatureSourceDiagnostic diagnostic,
-    const driver::module_graph_query::CheckerBoundModuleView& input, ast::NodeId owner,
-    ast::NodeId primary, uint32_t itemOrdinal) {
+zc::Maybe<SignatureSourceFailureRef> signatureSourceFailure(SignatureSourceDiagnostic diagnostic,
+                                                            const CheckerBoundModuleView& input,
+                                                            ast::NodeId owner, ast::NodeId primary,
+                                                            uint32_t itemOrdinal) {
   const auto& tree = input.tree();
   if (!tree.contains(owner) || !tree.contains(primary)) return zc::none;
   auto ownerOrdinal = tree.lastSchemaPreorder(owner);
@@ -189,7 +189,7 @@ bool sameDefinitionSite(const binder::DefinitionSite& left, const binder::Defini
 
 }  // namespace
 
-bool bindingInventoryMatches(const driver::module_graph_query::CheckerBoundModuleView& input,
+bool bindingInventoryMatches(const CheckerBoundModuleView& input,
                              const binder::ImmutableBindingMetadata& metadata) {
   const auto frozenDefinitions = input.definitions().definitions();
   const auto boundDefinitions = metadata.definitions();
@@ -289,9 +289,8 @@ zc::Maybe<const binder::ScopeRecord&> findScope(const binder::ImmutableBindingMe
   return zc::none;
 }
 
-zc::Maybe<SignatureScope> implementationSignatureScope(
-    const driver::module_graph_query::CheckerBoundModuleView& input,
-    binder::ImplOccurrenceId occurrence) {
+zc::Maybe<SignatureScope> implementationSignatureScope(const CheckerBoundModuleView& input,
+                                                       binder::ImplOccurrenceId occurrence) {
   for (const auto& impl : input.definitions().impls()) {
     if (impl.occurrence != occurrence || !input.tree().contains(impl.node)) continue;
     const auto& syntax = input.tree().node(impl.node);
@@ -321,10 +320,11 @@ zc::Maybe<binder::ImplOccurrenceId> implementationOccurrence(
   return zc::none;
 }
 
-zc::Maybe<SignatureScope> signatureScope(
-    const driver::module_graph_query::CheckerBoundModuleView& input,
-    const binder::ImmutableBindingMetadata& metadata, const binder::DefinitionFact& definition,
-    identity::ModuleId module, const CheckerIdentityAuthority& identities) {
+zc::Maybe<SignatureScope> signatureScope(const CheckerBoundModuleView& input,
+                                         const binder::ImmutableBindingMetadata& metadata,
+                                         const binder::DefinitionFact& definition,
+                                         identity::ModuleId module,
+                                         const CheckerIdentityAuthority& identities) {
   if (definition.kind == identity::DefinitionKind::Method ||
       definition.kind == identity::DefinitionKind::Field ||
       definition.kind == identity::DefinitionKind::AssociatedType) {

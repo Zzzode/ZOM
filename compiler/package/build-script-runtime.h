@@ -31,7 +31,7 @@
 #include "zc/core/string.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 class TrustedRuntimeVerificationEvidence;
 
@@ -113,21 +113,21 @@ enum class BuildScriptExecutableFormat : uint8_t { StaticElf = 0x01 };
 /// \brief Verified static build-script image identity.
 class BuildScriptExecutableKey final {
 public:
-  ZC_NODISCARD static BuildScriptExecutableKey from(RegisteredTargetSelection&& target,
+  ZC_NODISCARD static BuildScriptExecutableKey from(target::RegisteredTargetSelection&& target,
                                                     const identity::Sha256Digest& imageDigest);
   BuildScriptExecutableKey(BuildScriptExecutableKey&&) noexcept = default;
   BuildScriptExecutableKey& operator=(BuildScriptExecutableKey&&) noexcept = default;
   ZC_DISALLOW_COPY(BuildScriptExecutableKey);
 
   ZC_NODISCARD BuildScriptExecutableKey clone() const;
-  ZC_NODISCARD const RegisteredTargetSelection& target() const noexcept;
+  ZC_NODISCARD const target::RegisteredTargetSelection& target() const noexcept;
   ZC_NODISCARD const identity::Sha256Digest& imageDigest() const noexcept;
   void encode(identity::CanonicalEncoder& encoder) const;
 
 private:
-  BuildScriptExecutableKey(RegisteredTargetSelection&& target,
+  BuildScriptExecutableKey(target::RegisteredTargetSelection&& target,
                            const identity::Sha256Digest& imageDigest) noexcept;
-  RegisteredTargetSelection targetValue;
+  target::RegisteredTargetSelection targetValue;
   identity::Sha256Digest imageDigestValue;
 };
 
@@ -496,4 +496,4 @@ private:
   zc::Own<Impl> impl;
 };
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

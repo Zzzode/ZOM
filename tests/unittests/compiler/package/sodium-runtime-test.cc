@@ -17,7 +17,7 @@
 #include "zc/core/string.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 uint8_t hexNibble(char value) {
@@ -129,4 +129,4 @@ ZC_TEST("SodiumRuntime.MovePreservesInitializedService") {
                "b00361a396177a9cb410ff61f20015ad"_zc);
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

@@ -30,7 +30,7 @@
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 namespace {
 
 namespace graph_query = module_graph_query;
@@ -259,39 +259,39 @@ source_query::CanonicalCompilationOptions compilationOptions() {
   return zc::mv(ZC_REQUIRE_NONNULL(result));
 }
 
-package::RegisteredTargetProfileName profileName() {
-  auto result = package::RegisteredTargetProfileName::from("authority-test"_zc);
+target::RegisteredTargetProfileName profileName() {
+  auto result = target::RegisteredTargetProfileName::from("authority-test"_zc);
   return zc::mv(ZC_REQUIRE_NONNULL(result));
 }
 
-ir::TargetRegistrySnapshot targetRegistry() {
-  zc::Vector<ir::CanonicalTargetFeature> backendFeatures;
-  auto specification = ir::CanonicalTargetSpec::from(
+target::TargetRegistrySnapshot targetRegistry() {
+  zc::Vector<target::CanonicalTargetFeature> backendFeatures;
+  auto specification = target::CanonicalTargetSpec::from(
       "x86_64-zom-none-unknown"_zc, "e-p:64:64"_zc, "generic"_zc, zc::mv(backendFeatures), "zom"_zc,
-      ir::BackendPanicStrategy::Unwind, ir::ObjectFormat::Elf);
+      target::BackendPanicStrategy::Unwind, target::ObjectFormat::Elf);
   ZC_REQUIRE(specification != zc::none);
   zc::Vector<identity::TargetFeatureName> semanticFeatures;
-  zc::Vector<ir::CanonicalTargetSpec> specifications;
+  zc::Vector<target::CanonicalTargetSpec> specifications;
   specifications.add(zc::mv(ZC_REQUIRE_NONNULL(specification)));
-  auto profile = ir::RegisteredTargetProfileRecord::from(
+  auto profile = target::RegisteredTargetProfileRecord::from(
       profileName(), target(), zc::mv(semanticFeatures), zc::mv(specifications));
   ZC_REQUIRE(profile != zc::none);
-  zc::Vector<ir::RegisteredTargetProfileRecord> profiles;
+  zc::Vector<target::RegisteredTargetProfileRecord> profiles;
   profiles.add(zc::mv(ZC_REQUIRE_NONNULL(profile)));
-  auto registry = ir::TargetRegistrySnapshot::from(profileName(), zc::mv(profiles));
+  auto registry = target::TargetRegistrySnapshot::from(profileName(), zc::mv(profiles));
   return zc::mv(ZC_REQUIRE_NONNULL(registry));
 }
 
-package::RegisteredTargetSelection targetSelection(const ir::TargetRegistrySnapshot& registry) {
+target::RegisteredTargetSelection targetSelection(const target::TargetRegistrySnapshot& registry) {
   auto service = registry.packageTargetService();
   ZC_REQUIRE(service != zc::none);
   auto selected =
-      ZC_REQUIRE_NONNULL(service).select(zc::none, package::PackagePanicStrategy::Unwind);
+      ZC_REQUIRE_NONNULL(service).select(zc::none, target::PackagePanicStrategy::Unwind);
   return zc::mv(ZC_REQUIRE_NONNULL(selected));
 }
 
 package::VerifiedPackageCompilationRequest packageRequest(
-    const ir::TargetRegistrySnapshot& registry) {
+    const target::TargetRegistrySnapshot& registry) {
   zc::Vector<identity::CanonicalPathSegment> path;
   path.add(scalar<identity::CanonicalPathSegment>("root.zom"_zc));
   zc::Vector<package::VerifiedCompilationRoot> roots;
@@ -626,7 +626,7 @@ identity::RequesterModuleAncestry requesterAncestry(identity::ModuleKey&& module
 }
 
 void stageCoreGraphInputs(query::InputTransaction& transaction) {
-  auto inputs = core_library_test::coreSourceInputs();
+  auto inputs = driver::core_library_test::coreSourceInputs();
   auto core = coreCrate();
   zc::Vector<graph_query::SelectedModuleRecord> catalogEntries;
   zc::Vector<source_query::StableSourceQueryKey> activeSources;
@@ -962,7 +962,7 @@ auto withCompleteContextSources(bool includeDependency, Check check) {
 
   auto user = crate();
   auto core = coreCrate();
-  auto canonicalOptions = driver::module_graph_query::canonicalCompilationOptions(request);
+  auto canonicalOptions = workspace::module_graph_query::canonicalCompilationOptions(request);
   ZC_REQUIRE(canonicalOptions != zc::none);
   auto options = zc::mv(ZC_REQUIRE_NONNULL(canonicalOptions));
   zc::Vector<identity::CrateKey> userRoots;
@@ -2341,7 +2341,7 @@ ZC_TEST("VerifiedBoundModuleCapabilityTest.RejectsChildFailureAndLeaseLineageMut
   const auto& capability = verified.lease().capability();
   const auto& skeleton = capability.skeletonLease().capability();
   ZC_EXPECT(skeleton.parsedSourceLease().samePublication(capability.parsedSourceLease()));
-  auto checkerView = graph_query::CheckerBoundModuleView::from(verified.lease().retain());
+  auto checkerView = checker::CheckerBoundModuleView::from(verified.lease().retain());
   ZC_REQUIRE(checkerView != zc::none);
   const auto& view = ZC_REQUIRE_NONNULL(checkerView);
   ZC_EXPECT(view.semanticContext() == capability.context());
@@ -2585,7 +2585,7 @@ ZC_TEST("CheckerBoundModuleView retains its verified bound-module lease") {
     auto key = ContextualModuleKey::from(roots.clone(), semanticModule());
     auto demand = sealed.getCapability<graph_query::VerifyBoundModule>(zc::mv(key));
     ZC_REQUIRE(demand.isPublished());
-    auto candidate = graph_query::CheckerBoundModuleView::from(zc::mv(demand).takeLease());
+    auto candidate = checker::CheckerBoundModuleView::from(zc::mv(demand).takeLease());
     ZC_REQUIRE(candidate != zc::none);
     return zc::mv(ZC_REQUIRE_NONNULL(candidate));
   }();
@@ -2619,7 +2619,7 @@ ZC_TEST("CheckerIdentityAuthority resolves every retained identity domain") {
   auto key = ContextualModuleKey::from(roots.clone(), semanticModule());
   auto demand = sealed.getCapability<graph_query::VerifyBoundModule>(zc::mv(key));
   ZC_REQUIRE(demand.isPublished());
-  auto view = graph_query::CheckerBoundModuleView::from(zc::mv(demand).takeLease());
+  auto view = checker::CheckerBoundModuleView::from(zc::mv(demand).takeLease());
   ZC_REQUIRE(view != zc::none);
   modules.add(zc::mv(ZC_REQUIRE_NONNULL(view)));
 
@@ -2666,7 +2666,7 @@ ZC_TEST("CheckerIdentityAuthority resolves every retained identity domain") {
     auto moduleKey = ContextualModuleKey::from(roots.clone(), entry.key().clone());
     auto moduleDemand = sealed.getCapability<graph_query::VerifyBoundModule>(zc::mv(moduleKey));
     ZC_REQUIRE(moduleDemand.isPublished());
-    auto moduleView = graph_query::CheckerBoundModuleView::from(zc::mv(moduleDemand).takeLease());
+    auto moduleView = checker::CheckerBoundModuleView::from(zc::mv(moduleDemand).takeLease());
     ZC_REQUIRE(moduleView != zc::none);
     modules.add(zc::mv(ZC_REQUIRE_NONNULL(moduleView)));
   }
@@ -2770,7 +2770,7 @@ ZC_TEST("CheckerIdentityAuthority rejects a repeated module in a complete graph"
     auto key = ContextualModuleKey::from(roots.clone(), semanticModule());
     auto demand = sealed.getCapability<graph_query::VerifyBoundModule>(zc::mv(key));
     ZC_REQUIRE(demand.isPublished());
-    auto view = graph_query::CheckerBoundModuleView::from(zc::mv(demand).takeLease());
+    auto view = checker::CheckerBoundModuleView::from(zc::mv(demand).takeLease());
     ZC_REQUIRE(view != zc::none);
     repeated.add(zc::mv(ZC_REQUIRE_NONNULL(view)));
   }
@@ -3840,7 +3840,7 @@ ZC_TEST("Final authority admits module alias source dependencies") {
   auto verifiedKey = ContextualModuleKey::from(roots.clone(), semanticModule());
   auto verified = sealed.getCapability<graph_query::VerifyBoundModule>(zc::mv(verifiedKey));
   ZC_REQUIRE(verified.isPublished());
-  auto view = graph_query::CheckerBoundModuleView::from(verified.lease().retain());
+  auto view = checker::CheckerBoundModuleView::from(verified.lease().retain());
   ZC_REQUIRE(view != zc::none);
   ZC_EXPECT(ZC_REQUIRE_NONNULL(view).dependencySurfaces().size() == 1);
   ZC_EXPECT(ZC_REQUIRE_NONNULL(view).resolvedImports().size() == 0);
@@ -3935,7 +3935,7 @@ ZC_TEST("Materialized skeleton retains dependency import surface") {
   auto verifiedKey = ContextualModuleKey::from(roots.clone(), semanticModule());
   auto verified = sealed.getCapability<graph_query::VerifyBoundModule>(zc::mv(verifiedKey));
   ZC_REQUIRE(verified.isPublished());
-  auto view = graph_query::CheckerBoundModuleView::from(verified.lease().retain());
+  auto view = checker::CheckerBoundModuleView::from(verified.lease().retain());
   ZC_REQUIRE(view != zc::none);
   ZC_EXPECT(ZC_REQUIRE_NONNULL(view).dependencySurfaces().size() == 1);
   ZC_EXPECT(ZC_REQUIRE_NONNULL(view).preludeSurface() == zc::none);
@@ -4618,4 +4618,4 @@ ZC_TEST("Stable graph and independent SCC queries cover the complete core root")
   ZC_EXPECT(witness.contextRoots() == materialized.witness().contextRoots());
 }
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query

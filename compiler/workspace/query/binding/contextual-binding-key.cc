@@ -9,7 +9,7 @@
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "zc/core/debug.h"
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 namespace {
 
 constexpr uint64_t kMaximumContextComponentBytes = 64 * 1024 * 1024;
@@ -142,4 +142,4 @@ ZOM_DEFINE_CONTEXTUAL_BINDING_KEY(ContextualCallableParameterKey,
 
 #undef ZOM_DEFINE_CONTEXTUAL_BINDING_KEY
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query

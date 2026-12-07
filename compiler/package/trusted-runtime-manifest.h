@@ -22,7 +22,7 @@
 #include "zc/core/one-of.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 enum class TrustedRuntimeManifestKind : uint8_t {
   Symbols = 0x01,
@@ -245,4 +245,4 @@ private:
   identity::Sha256Digest operationDigestValue;
 };
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

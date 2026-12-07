@@ -19,7 +19,7 @@
 #include "compiler/package/registry-record.h"
 #include "compiler/package/source-record.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 zc::Array<uint8_t> coordinateBytes(zc::MemoryResource& resource,
@@ -1923,4 +1923,4 @@ ResolutionResult PackageResolver::resolveLocked(zc::MemoryResource& resource,
   return zc::mv(resolution);
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

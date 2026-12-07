@@ -17,7 +17,7 @@
 #include "compiler/basic/crypto/sha256.h"
 #include "zc/core/debug.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::artifact {
 
 namespace {
 
@@ -223,18 +223,18 @@ ToolchainDiscoveryResult discoverToolchain(const VerifiedSysroot& sysroot,
 // verifyClosureMatchesHostFormat
 
 bool verifyClosureMatchesHostFormat(const ToolchainClosureRecord& closure,
-                                    ObjectFormat hostObjectFormat) {
+                                    target::ObjectFormat hostObjectFormat) {
   switch (hostObjectFormat) {
-    case ObjectFormat::Elf:
+    case target::ObjectFormat::Elf:
       return closure.linkerKind() == LinkerDriverKind::ElfDriver;
-    case ObjectFormat::MachO:
+    case target::ObjectFormat::MachO:
       return closure.linkerKind() == LinkerDriverKind::MachODriver;
-    case ObjectFormat::Coff:
-    case ObjectFormat::Wasm:
+    case target::ObjectFormat::Coff:
+    case target::ObjectFormat::Wasm:
       // No driver family is defined for these formats yet; fail closed.
       return false;
   }
   return false;
 }
 
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::artifact

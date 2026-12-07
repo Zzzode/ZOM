@@ -534,9 +534,9 @@ LlvmTranslator::~LlvmTranslator() noexcept = default;
 LlvmTranslator::LlvmTranslator(LlvmTranslator&&) noexcept = default;
 LlvmTranslator& LlvmTranslator::operator=(LlvmTranslator&&) noexcept = default;
 
-LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module,
-                                                const ir::VerifiedTargetSelection& targetSelection,
-                                                OptLevel optLevel) {
+LlvmTranslationResult LlvmTranslator::translate(
+    const lir::Module& module, const target::VerifiedTargetSelection& targetSelection,
+    OptLevel optLevel) {
   const auto functions = module.functions();
   const auto& aggregateTypes = module.aggregateTypes();
   if (functions.size() < 1) {
@@ -561,10 +561,10 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module,
 
   const auto& spec = targetSelection.targetSpec();
   const ::llvm::Triple parsedTriple(spec.triple().cStr());
-  if ((spec.objectFormat() == ir::ObjectFormat::Elf && !parsedTriple.isOSBinFormatELF()) ||
-      (spec.objectFormat() == ir::ObjectFormat::MachO && !parsedTriple.isOSBinFormatMachO()) ||
-      (spec.objectFormat() != ir::ObjectFormat::Elf &&
-       spec.objectFormat() != ir::ObjectFormat::MachO)) {
+  if ((spec.objectFormat() == target::ObjectFormat::Elf && !parsedTriple.isOSBinFormatELF()) ||
+      (spec.objectFormat() == target::ObjectFormat::MachO && !parsedTriple.isOSBinFormatMachO()) ||
+      (spec.objectFormat() != target::ObjectFormat::Elf &&
+       spec.objectFormat() != target::ObjectFormat::MachO)) {
     return LlvmTranslationResult::failure(zc::heapString("LLVM target object format mismatch"));
   }
   std::string lookupError;
@@ -575,7 +575,8 @@ LlvmTranslationResult LlvmTranslator::translate(const lir::Module& module,
   }
   ::llvm::SubtargetFeatures features;
   for (const auto& feature : spec.features()) {
-    features.AddFeature(feature.name().cStr(), feature.state() == ir::TargetFeatureState::Enabled);
+    features.AddFeature(feature.name().cStr(),
+                        feature.state() == target::TargetFeatureState::Enabled);
   }
   const auto codegenLevel = ::llvm::CodeGenOpt::getLevel(static_cast<unsigned>(optLevel));
   if (!codegenLevel) {

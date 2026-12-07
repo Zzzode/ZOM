@@ -18,7 +18,7 @@
 #include "query-descriptor-inventory.generated.h"
 #include "zc/core/map.h"
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::workspace::module_graph_query {
 
 namespace {
 
@@ -2195,11 +2195,12 @@ bool MaterializeModuleSkeleton::verify(
          candidate.contextRoots() == key.contextRoots() && candidate.module() == key.module();
 }
 
-}  // namespace zomlang::compiler::driver::module_graph_query
+}  // namespace zomlang::compiler::workspace::module_graph_query
 
 namespace zomlang::compiler::query {
 
-using MaterializeModuleSkeletonDescriptor = driver::module_graph_query::MaterializeModuleSkeleton;
+using MaterializeModuleSkeletonDescriptor =
+    workspace::module_graph_query::MaterializeModuleSkeleton;
 
 zc::Array<uint8_t> CapabilityFailureContract<
     MaterializeModuleSkeletonDescriptor,
@@ -2222,7 +2223,7 @@ CapabilityRejectionCheck CapabilityFailureContract<MaterializeModuleSkeletonDesc
                                                    SourceRejection<diagnostics::DiagnosticFact>>::
     verify(CapabilityQueryContext<MaterializeModuleSkeletonDescriptor>& context,
            const MaterializeModuleSkeletonDescriptor::Key& key, const Sequence& diagnostics) {
-  auto graph = context.getCapability<driver::module_graph_query::MaterializeModuleGraph>(
+  auto graph = context.getCapability<workspace::module_graph_query::MaterializeModuleGraph>(
       key.contextRoots().clone());
   if (graph.isSourceRejected()) {
     auto actual = encode(graph.diagnostics());
@@ -2255,15 +2256,15 @@ CapabilityRejectionCheck CapabilityFailureContract<MaterializeModuleSkeletonDesc
   if (!result.is<binder::BinderQueryValue<binder::BoundModuleSkeleton>>()) {
     return CapabilityRejectionCheck::Rejected;
   }
-  auto selected = context.get<driver::module_graph_query::SelectedModuleSource>(key.module());
+  auto selected = context.get<workspace::module_graph_query::SelectedModuleSource>(key.module());
   if (selected.isRuntimeFailure() || selected.kind() != QueryValueKind::Value) {
     return CapabilityRejectionCheck::Rejected;
   }
   auto moduleKey =
-      driver::incremental_binding_query::StableModuleQueryKey::fromVerified(key.module());
+      workspace::incremental_binding_query::StableModuleQueryKey::fromVerified(key.module());
   if (moduleKey == zc::none) { return CapabilityRejectionCheck::Rejected; }
   auto provenance =
-      context.getCapability<driver::incremental_binding_query::ModuleBodyProvenanceQuery>(
+      context.getCapability<workspace::incremental_binding_query::ModuleBodyProvenanceQuery>(
           zc::mv(ZC_ASSERT_NONNULL(moduleKey)));
   return provenance.isSourceRejected() ? matches(provenance.diagnostics())
                                        : CapabilityRejectionCheck::Rejected;
@@ -2286,7 +2287,7 @@ CapabilityRejectionCheck CapabilityFailureContract<MaterializeModuleSkeletonDesc
     verify(CapabilityQueryContext<MaterializeModuleSkeletonDescriptor>& context,
            const MaterializeModuleSkeletonDescriptor::Key& key,
            const binder::BinderKeyFailure& failure) {
-  auto selected = context.get<driver::module_graph_query::SelectedModuleSource>(key.module());
+  auto selected = context.get<workspace::module_graph_query::SelectedModuleSource>(key.module());
   if (selected.isRuntimeFailure() &&
       selected.runtimeFailure() != QueryRuntimeFailure::MissingInput) {
     return CapabilityRejectionCheck::Rejected;
@@ -2305,7 +2306,7 @@ CapabilityRejectionCheck CapabilityFailureContract<MaterializeModuleSkeletonDesc
   }
   if (selected.kind() != QueryValueKind::Value) { return CapabilityRejectionCheck::Rejected; }
 
-  auto graph = context.getCapability<driver::module_graph_query::MaterializeModuleGraph>(
+  auto graph = context.getCapability<workspace::module_graph_query::MaterializeModuleGraph>(
       key.contextRoots().clone());
   if (graph.isKeyRejected()) {
     return graph.keyFailure() == failure ? CapabilityRejectionCheck::Verified
@@ -2325,10 +2326,10 @@ CapabilityRejectionCheck CapabilityFailureContract<MaterializeModuleSkeletonDesc
     return CapabilityRejectionCheck::Rejected;
   }
   auto moduleKey =
-      driver::incremental_binding_query::StableModuleQueryKey::fromVerified(key.module());
+      workspace::incremental_binding_query::StableModuleQueryKey::fromVerified(key.module());
   if (moduleKey == zc::none) { return CapabilityRejectionCheck::Rejected; }
   auto provenance =
-      context.getCapability<driver::incremental_binding_query::ModuleBodyProvenanceQuery>(
+      context.getCapability<workspace::incremental_binding_query::ModuleBodyProvenanceQuery>(
           zc::mv(ZC_ASSERT_NONNULL(moduleKey)));
   return provenance.isKeyRejected() && provenance.keyFailure() == failure
              ? CapabilityRejectionCheck::Verified

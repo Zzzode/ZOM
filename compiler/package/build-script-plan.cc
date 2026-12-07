@@ -16,7 +16,7 @@
 
 #include "compiler/basic/sort.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 void sortKeys(zc::Vector<BuildScriptPlanNodeKey>& keys) {
@@ -169,4 +169,4 @@ zc::ArrayPtr<const uint32_t> VerifiedBuildScriptPlan::executionOrder() const noe
   return impl->executionOrderValues;
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

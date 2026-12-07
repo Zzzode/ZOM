@@ -18,7 +18,7 @@
 #include "zc/core/array.h"
 #include "zc/core/string.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::target {
 class VerifiedTargetSelection;
 }
 
@@ -91,9 +91,9 @@ public:
   /// Every optimization level promotes non-escaping slots into SSA. O1 through
   /// O3 also run the corresponding LLVM default per-module pipeline. LLVM
   /// verification must succeed before optimization and before object emission.
-  ZC_NODISCARD LlvmTranslationResult translate(const lir::Module& module,
-                                               const ir::VerifiedTargetSelection& targetSelection,
-                                               OptLevel optLevel);
+  ZC_NODISCARD LlvmTranslationResult
+  translate(const lir::Module& module, const target::VerifiedTargetSelection& targetSelection,
+            OptLevel optLevel);
 
 private:
   struct Impl;

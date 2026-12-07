@@ -116,9 +116,9 @@ ir::IrOperationResult<CheckedMir> reject(const mir::VerifiedBuiltMir& builtMir,
 
 bool matches(const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
              const facts::VerifiedOwnershipInputs& facts,
-             const driver::borrow_evidence::VerifiedBorrowEvidenceLease& lease,
-             const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& capability,
-             const driver::borrow_evidence::BorrowEvidenceLookupResult& evidence) {
+             const interface::borrow_evidence::VerifiedBorrowEvidenceLease& lease,
+             const interface::borrow_evidence::BorrowEvidenceRepositoryCapability& capability,
+             const interface::borrow_evidence::BorrowEvidenceLookupResult& evidence) {
   if (!evidence.isResolved() ||
       evidence.evidence().semanticContext() != builtMir.semanticContext() ||
       evidence.evidence().contextFingerprint().digest() != builtMir.contextFingerprint().digest() ||
@@ -175,7 +175,7 @@ const facts::VerifiedOwnershipInputs& CheckedMir::facts() const noexcept { retur
 const mir::MirRevisionId& CheckedMir::builtRevision() const noexcept {
   return impl->builtMir.revision();
 }
-const driver::borrow_evidence::BorrowEvidenceRevision& CheckedMir::borrowEvidenceRevision()
+const interface::borrow_evidence::BorrowEvidenceRevision& CheckedMir::borrowEvidenceRevision()
     const noexcept {
   return impl->builtMir.borrowEvidenceRevision();
 }
@@ -183,7 +183,7 @@ const driver::borrow_evidence::BorrowEvidenceRevision& CheckedMir::borrowEvidenc
 ir::IrOperationResult<CheckedMir> Finalizer::finalizeOwnership(
     mir::VerifiedBuiltMir&& builtMir, VerifiedOwnershipEventOverlay&& eventOverlay,
     facts::VerifiedOwnershipInputs&& facts,
-    const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& repository) {
+    const interface::borrow_evidence::BorrowEvidenceRepositoryCapability& repository) {
   const auto identities = builtMir.retainIdentityAuthority();
   const auto& lease = builtMir.borrowEvidenceLease();
   const auto evidence = repository.lookup(lease);

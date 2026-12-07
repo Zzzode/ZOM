@@ -62,7 +62,7 @@
 #include "zc/core/vector.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::artifact {
 namespace {
 
 identity::Sha256Digest digestOf(zc::ArrayPtr<const zc::byte> bytes) {
@@ -461,7 +461,7 @@ zc::String soleSnapshotTreeName(const zc::Directory& dir) {
 LinkedOutputCandidate linkExpectingCandidate(VerifiedLinkPlan&& plan, const zc::Filesystem& fs) {
   CleanupAwareOutcome<LinkedOutputCandidate> outcome = linkExecutable(zc::mv(plan), fs);
   ZC_ASSERT(outcome.isComplete());
-  IrOperationResult<LinkedOutputCandidate> result = zc::mv(outcome).takeComplete();
+  ir::IrOperationResult<LinkedOutputCandidate> result = zc::mv(outcome).takeComplete();
   ZC_ASSERT(result.isVerified());
   return zc::mv(result).takeVerified();
 }
@@ -486,13 +486,13 @@ private:
 // Links a plan through the internal observed entry point, expecting a Complete
 // rejection AND that NO spawn was attempted (the rejection fired at or before a
 // D4 pre-spawn gate). Returns the rejection result.
-IrOperationResult<LinkedOutputCandidate> linkExpectingRejectNoSpawn(VerifiedLinkPlan&& plan,
-                                                                    const zc::Filesystem& fs) {
+ir::IrOperationResult<LinkedOutputCandidate> linkExpectingRejectNoSpawn(VerifiedLinkPlan&& plan,
+                                                                        const zc::Filesystem& fs) {
   CountingSpawnObserver observer;
   CleanupAwareOutcome<LinkedOutputCandidate> outcome =
       LinkerInvocationTestAccess::linkExecutableObserved(zc::mv(plan), fs, observer);
   ZC_ASSERT(outcome.isComplete());
-  IrOperationResult<LinkedOutputCandidate> result = zc::mv(outcome).takeComplete();
+  ir::IrOperationResult<LinkedOutputCandidate> result = zc::mv(outcome).takeComplete();
   ZC_EXPECT(!result.isVerified());
   // The core assertion: no spawn was ever attempted.
   ZC_EXPECT(observer.count() == 0u);
@@ -502,20 +502,21 @@ IrOperationResult<LinkedOutputCandidate> linkExpectingRejectNoSpawn(VerifiedLink
 // Links a plan through the internal observed entry point, expecting a Complete
 // rejection AFTER a spawn was attempted (the driver ran and its output failed a
 // D4 post-spawn gate). Returns the rejection result.
-IrOperationResult<LinkedOutputCandidate> linkExpectingRejectAfterSpawn(VerifiedLinkPlan&& plan,
-                                                                       const zc::Filesystem& fs) {
+ir::IrOperationResult<LinkedOutputCandidate> linkExpectingRejectAfterSpawn(
+    VerifiedLinkPlan&& plan, const zc::Filesystem& fs) {
   CountingSpawnObserver observer;
   CleanupAwareOutcome<LinkedOutputCandidate> outcome =
       LinkerInvocationTestAccess::linkExecutableObserved(zc::mv(plan), fs, observer);
   ZC_ASSERT(outcome.isComplete());
-  IrOperationResult<LinkedOutputCandidate> result = zc::mv(outcome).takeComplete();
+  ir::IrOperationResult<LinkedOutputCandidate> result = zc::mv(outcome).takeComplete();
   ZC_EXPECT(!result.isVerified());
   // A spawn was attempted exactly once before the post-spawn failure.
   ZC_EXPECT(observer.count() == 1u);
   return result;
 }
 
-ExecutableInspectionProfile inspectionProfile(ObjectFormat format, ExecutableMachine machine,
+ExecutableInspectionProfile inspectionProfile(target::ObjectFormat format,
+                                              ExecutableMachine machine,
                                               zc::StringPtr requiredRuntimeSymbol = ""_zc) {
   zc::Vector<zc::String> requiredRuntimeSymbols;
   if (requiredRuntimeSymbol.size() != 0) {
@@ -523,7 +524,7 @@ ExecutableInspectionProfile inspectionProfile(ObjectFormat format, ExecutableMac
   }
   auto profile = ExecutableInspectionProfile::make(
       format, machine, 64, requiredRuntimeSymbols.releaseAsArray(),
-      zc::str(format == ObjectFormat::MachO ? "___zom_" : "__zom_"));
+      zc::str(format == target::ObjectFormat::MachO ? "___zom_" : "__zom_"));
   ZC_REQUIRE(profile != zc::none);
   return ZC_REQUIRE_NONNULL(zc::mv(profile));
 }
@@ -531,9 +532,9 @@ ExecutableInspectionProfile inspectionProfile(ObjectFormat format, ExecutableMac
 #if defined(ZOM_FAKE_LINKER_SUCCESS)
 
 #if defined(__APPLE__)
-constexpr ObjectFormat kNativeFormat = ObjectFormat::MachO;
+constexpr target::ObjectFormat kNativeFormat = target::ObjectFormat::MachO;
 #else
-constexpr ObjectFormat kNativeFormat = ObjectFormat::Elf;
+constexpr target::ObjectFormat kNativeFormat = target::ObjectFormat::Elf;
 #endif
 #if defined(__aarch64__)
 constexpr ExecutableMachine kNativeMachine = ExecutableMachine::AArch64;
@@ -589,7 +590,7 @@ VerifiedLinkPlan buildScenario(const zc::Directory& dir, zc::StringPtr base,
                                zc::StringPtr driverFixturePath, Scenario& out,
                                ExecutableMachine machine = kNativeMachine,
                                zc::StringPtr requiredRuntimeSymbol = ""_zc,
-                               ObjectFormat format = kNativeFormat,
+                               target::ObjectFormat format = kNativeFormat,
                                zc::StringPtr libraryName = "libc.a"_zc) {
   out.driverBytes = writeFile(dir, "ld"_zc, fixtureBytes(driverFixturePath).asPtr(),
                               /*executable=*/true);
@@ -615,7 +616,8 @@ VerifiedLinkPlan buildScenario(const zc::Directory& dir, zc::StringPtr base,
 
   auto closure = ToolchainClosureRecord::make(
       zc::arrayPtr(targetIdentity, 3), base,
-      format == ObjectFormat::MachO ? LinkerDriverKind::MachODriver : LinkerDriverKind::ElfDriver,
+      format == target::ObjectFormat::MachO ? LinkerDriverKind::MachODriver
+                                            : LinkerDriverKind::ElfDriver,
       driverPath, digestOf(out.driverBytes.asPtr()), out.driverBytes.size(),
       oneInput(recordFor(crtPath, LinkInputRole::CrtObject, out.crtBytes.asPtr())),
       zc::mv(libraries));
@@ -663,7 +665,7 @@ VerifiedExecutableManifest buildManifest(const LinkedOutputCandidate& candidate,
       plan.id(),
       ExecutablePublicationManifestBinding::inputArtifactDigests(plan),
       copyBytes(toolchain.bytes())};
-  IrOperationResult<VerifiedExecutableManifest> result =
+  ir::IrOperationResult<VerifiedExecutableManifest> result =
       ExecutableManifestVerifier::verify(zc::mv(request));
   ZC_REQUIRE(result.isVerified());
   return zc::mv(result).takeVerified();
@@ -755,36 +757,37 @@ PublicationRecoveryResult crashAndRecoverPublication(PublicationCheckpoint check
 // LinkerInvocation rejection: not just the branch, but phase, kind, the
 // Backend { InvokeLinker, instance none } site, a Session owner, and a None
 // detail. `fact` is the one fact carried by the rejection branch.
-void expectLinkerInvocationRow(const IrFailureFact& fact, IrRejectedBranch branch,
-                               IrFailureKind kind) {
+void expectLinkerInvocationRow(const ir::IrFailureFact& fact, ir::IrRejectedBranch branch,
+                               ir::IrFailureKind kind) {
   ZC_EXPECT(fact.branch() == branch);
-  ZC_EXPECT(fact.phase() == IrFailurePhase::LinkerInvocation);
+  ZC_EXPECT(fact.phase() == ir::IrFailurePhase::LinkerInvocation);
   ZC_EXPECT(fact.kind() == kind);
   // Owner is the session (LinkerInvocation is session-owned, no module/def).
-  ZC_EXPECT(fact.owner().kind() == IrFailureOwnerKind::Session);
+  ZC_EXPECT(fact.owner().kind() == ir::IrFailureOwnerKind::Session);
   ZC_EXPECT(fact.owner().sessionContext() != zc::none);
   // Site is Backend { InvokeLinker }, with no instance under the current contract.
   ZC_IF_SOME(site, fact.site()) {
-    ZC_EXPECT(site.kind() == IrFailureSiteKind::Backend);
-    ZC_EXPECT(site.backendValue().operation == BackendOperation::InvokeLinker);
+    ZC_EXPECT(site.kind() == ir::IrFailureSiteKind::Backend);
+    ZC_EXPECT(site.backendValue().operation == ir::BackendOperation::InvokeLinker);
     ZC_EXPECT(site.backendValue().instance == zc::none);
   } else {
     ZC_FAIL_EXPECT("linker invocation failure must carry a Backend site");
   }
   // Detail is None (no instantiation cycle/budget payload for a link failure).
-  ZC_EXPECT(fact.detail().kind() == IrFailureDetailKind::None);
+  ZC_EXPECT(fact.detail().kind() == ir::IrFailureDetailKind::None);
 }
 
 // Extracts the single fact from a rejection, asserting exactly one is present.
 // Works for both the IrInvariantRejected and CapabilityRejected branches.
-const IrFailureFact& soleFailureFact(const IrOperationResult<LinkedOutputCandidate>& result) {
+const ir::IrFailureFact& soleFailureFact(
+    const ir::IrOperationResult<LinkedOutputCandidate>& result) {
   if (result.isCapabilityRejected()) {
-    zc::ArrayPtr<const IrFailureFact> facts = result.capabilityFailures().facts();
+    zc::ArrayPtr<const ir::IrFailureFact> facts = result.capabilityFailures().facts();
     ZC_REQUIRE(facts.size() == 1);
     return facts[0];
   }
   ZC_REQUIRE(result.isIrInvariantRejected());
-  zc::ArrayPtr<const IrFailureFact> facts = result.invariantFailures().facts();
+  zc::ArrayPtr<const ir::IrFailureFact> facts = result.invariantFailures().facts();
   ZC_REQUIRE(facts.size() == 1);
   return facts[0];
 }
@@ -1081,7 +1084,7 @@ ZC_TEST("publishLinkedOutput rejects a manifest not live-bound to the candidate"
       heldPlan.id(),
       ExecutablePublicationManifestBinding::inputArtifactDigests(heldPlan),
       copyBytes(toolchain.bytes())};
-  IrOperationResult<VerifiedExecutableManifest> manifestResult =
+  ir::IrOperationResult<VerifiedExecutableManifest> manifestResult =
       ExecutableManifestVerifier::verify(zc::mv(request));
   ZC_REQUIRE(manifestResult.isVerified());
 
@@ -1309,8 +1312,8 @@ ZC_TEST("linkAndPublish rejects a structurally linked but malformed executable i
   ZC_REQUIRE(rejection.isIrInvariantRejected());
   ZC_REQUIRE(rejection.invariantFailures().facts().size() == 1);
   ZC_EXPECT(rejection.invariantFailures().facts()[0].phase() ==
-            IrFailurePhase::ExecutablePublication);
-  ZC_EXPECT(rejection.invariantFailures().facts()[0].kind() == IrFailureKind::InvalidFact);
+            ir::IrFailurePhase::ExecutablePublication);
+  ZC_EXPECT(rejection.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidFact);
   ZC_EXPECT(!dir->exists(zc::Path("app"_zc)));
   ZC_EXPECT(!dir->exists(zc::Path("app.zom-artifact"_zc)));
   ZC_EXPECT(countSnapshotTrees(*dir) == 0u);
@@ -1331,8 +1334,8 @@ ZC_TEST("linkAndPublish rejects an executable whose machine differs from the ver
   PublicationRejection rejection = zc::mv(outcome).takeRejected();
   ZC_REQUIRE(rejection.isIrInvariantRejected());
   ZC_EXPECT(rejection.invariantFailures().facts()[0].phase() ==
-            IrFailurePhase::ExecutablePublication);
-  ZC_EXPECT(rejection.invariantFailures().facts()[0].kind() == IrFailureKind::InvalidAbi);
+            ir::IrFailurePhase::ExecutablePublication);
+  ZC_EXPECT(rejection.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidAbi);
   ZC_EXPECT(!dir->exists(zc::Path("app"_zc)));
   ZC_EXPECT(countSnapshotTrees(*dir) == 0u);
 
@@ -1352,8 +1355,8 @@ ZC_TEST("linkAndPublish rejects a missing required runtime symbol") {
   PublicationRejection rejection = zc::mv(outcome).takeRejected();
   ZC_REQUIRE(rejection.isIrInvariantRejected());
   ZC_EXPECT(rejection.invariantFailures().facts()[0].phase() ==
-            IrFailurePhase::ExecutablePublication);
-  ZC_EXPECT(rejection.invariantFailures().facts()[0].kind() == IrFailureKind::InvalidFact);
+            ir::IrFailurePhase::ExecutablePublication);
+  ZC_EXPECT(rejection.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidFact);
   ZC_EXPECT(!dir->exists(zc::Path("app"_zc)));
   ZC_EXPECT(countSnapshotTrees(*dir) == 0u);
 
@@ -1408,7 +1411,7 @@ ZC_TEST("linkExecutable rewrites argv to the exact canonical snapshot order for 
   zc::Vector<zc::String> expected;
   expected.add(zc::str(treePrefix, "driver"));
   expected.add(zc::str("-pie"));
-  if (kNativeFormat == ObjectFormat::MachO) {
+  if (kNativeFormat == target::ObjectFormat::MachO) {
     expected.add(zc::str("-arch"));
     expected.add(zc::str(kNativeMachine == ExecutableMachine::AArch64 ? "arm64" : "x86_64"));
     expected.add(zc::str("-platform_version"));
@@ -1421,7 +1424,7 @@ ZC_TEST("linkExecutable rewrites argv to the exact canonical snapshot order for 
   const size_t outputIndex = expected.size();
   expected.add(zc::str(treePrefix, "output-candidate"));
   expected.add(zc::str("-e"));
-  expected.add(zc::str(kNativeFormat == ObjectFormat::MachO ? "_zom" : "zom"));
+  expected.add(zc::str(kNativeFormat == target::ObjectFormat::MachO ? "_zom" : "zom"));
   for (auto name : {"crt-0", "obj-0", "obj-1", "rt-0", "rt-1", "lib-0"}) {
     expected.add(zc::str(treePrefix, name));
   }
@@ -1445,15 +1448,15 @@ ZC_TEST(
   ZC_DEFER((void)fs->getRoot().tryRemove(zc::Path::parse(base.slice(1))));
 
   struct Target {
-    ObjectFormat format;
+    target::ObjectFormat format;
     ExecutableMachine machine;
     zc::StringPtr architecture;
   };
-  const Target targets[] = {{ObjectFormat::Elf, ExecutableMachine::X86_64, ""_zc},
-                            {ObjectFormat::MachO, ExecutableMachine::X86_64, "x86_64"_zc},
-                            {ObjectFormat::MachO, ExecutableMachine::AArch64, "arm64"_zc}};
+  const Target targets[] = {{target::ObjectFormat::Elf, ExecutableMachine::X86_64, ""_zc},
+                            {target::ObjectFormat::MachO, ExecutableMachine::X86_64, "x86_64"_zc},
+                            {target::ObjectFormat::MachO, ExecutableMachine::AArch64, "arm64"_zc}};
   for (const auto& target : targets) {
-    const bool machO = target.format == ObjectFormat::MachO;
+    const bool machO = target.format == target::ObjectFormat::MachO;
     Scenario scenario;
     auto plan = buildScenario(*dir, base, ZOM_FAKE_LINKER_SUCCESS ""_zc, scenario, target.machine,
                               ""_zc, target.format, machO ? "libSystem.tbd"_zc : ""_zc);
@@ -1615,8 +1618,8 @@ ZC_TEST("linkExecutable rejects a same-length byte change in every input role be
     auto result = linkExpectingRejectNoSpawn(zc::mv(plan), *fs);
     // Same-length change caught by the digest: InputRevisionMismatch (an
     // IrInvariantRejected row). Full RFC row via the shared helper.
-    expectLinkerInvocationRow(soleFailureFact(result), IrRejectedBranch::IrInvariantRejected,
-                              IrFailureKind::InputRevisionMismatch);
+    expectLinkerInvocationRow(soleFailureFact(result), ir::IrRejectedBranch::IrInvariantRejected,
+                              ir::IrFailureKind::InputRevisionMismatch);
 
     // No final path was ever touched. (The spawn-observer count==0 inside
     // linkExpectingRejectNoSpawn is the drift-proof "never spawned" proof; the
@@ -1642,8 +1645,8 @@ ZC_TEST("linkExecutable rejects a pre-existing stale output before snapshotting"
   auto result = linkExpectingRejectNoSpawn(zc::mv(plan), *fs);
   // A pre-existing FINAL output is InvalidFact, an IrInvariantRejected row (the
   // plan's output-path fact cannot be honored) and is rejected before any spawn.
-  expectLinkerInvocationRow(soleFailureFact(result), IrRejectedBranch::IrInvariantRejected,
-                            IrFailureKind::InvalidFact);
+  expectLinkerInvocationRow(soleFailureFact(result), ir::IrRejectedBranch::IrInvariantRejected,
+                            ir::IrFailureKind::InvalidFact);
   // The stale file is left untouched (we reject, we do not clobber it).
   ZC_EXPECT(dir->openFile(zc::Path("app"_zc))->readAllText() == "stale"_zc);
 
@@ -1671,8 +1674,8 @@ ZC_TEST(
   ZC_EXPECT(dir->tryLstat(zc::Path("app"_zc)) != zc::none);
 
   auto result = linkExpectingRejectNoSpawn(zc::mv(plan), *fs);
-  expectLinkerInvocationRow(soleFailureFact(result), IrRejectedBranch::IrInvariantRejected,
-                            IrFailureKind::InvalidFact);
+  expectLinkerInvocationRow(soleFailureFact(result), ir::IrRejectedBranch::IrInvariantRejected,
+                            ir::IrFailureKind::InvalidFact);
   // The broken symlink is left exactly as it was (never followed, never removed).
   ZC_IF_SOME(target, dir->tryReadlink(zc::Path("app"_zc))) {
     ZC_EXPECT(target == "does-not-exist-target"_zc);
@@ -1694,8 +1697,8 @@ ZC_TEST("linkExecutable cleans the transaction root when the driver exits nonzer
   auto result = linkExpectingRejectAfterSpawn(zc::mv(plan), *fs);
   // A nonzero exit is CapabilityRejected: OutputCreationFailed per RFC 0043, after
   // a spawn was attempted (observer count == 1).
-  expectLinkerInvocationRow(soleFailureFact(result), IrRejectedBranch::CapabilityRejected,
-                            IrFailureKind::OutputCreationFailed);
+  expectLinkerInvocationRow(soleFailureFact(result), ir::IrRejectedBranch::CapabilityRejected,
+                            ir::IrFailureKind::OutputCreationFailed);
   // The final path was never written (the driver wrote a partial output-candidate
   // inside the tree, which is discarded), and the transaction root is removed.
   ZC_EXPECT(!dir->exists(zc::Path("app"_zc)));
@@ -1714,8 +1717,8 @@ ZC_TEST("linkExecutable reports a missing output on a clean exit") {
   auto result = linkExpectingRejectAfterSpawn(zc::mv(plan), *fs);
   // A missing output after a clean exit is CapabilityRejected: OutputCreationFailed,
   // after a spawn was attempted (observer count == 1).
-  expectLinkerInvocationRow(soleFailureFact(result), IrRejectedBranch::CapabilityRejected,
-                            IrFailureKind::OutputCreationFailed);
+  expectLinkerInvocationRow(soleFailureFact(result), ir::IrRejectedBranch::CapabilityRejected,
+                            ir::IrFailureKind::OutputCreationFailed);
   ZC_EXPECT(countSnapshotTrees(*dir) == 0u);
 
   fs->getRoot().remove(zc::Path::parse(base.slice(1)));
@@ -1736,8 +1739,8 @@ ZC_TEST("linkExecutable rejects a symlink output candidate (D4 no-follow invaria
   auto result = linkExpectingRejectAfterSpawn(zc::mv(plan), *fs);
   // A non-regular (symlink) output is CapabilityRejected: OutputCreationFailed,
   // after the driver ran (observer count == 1).
-  expectLinkerInvocationRow(soleFailureFact(result), IrRejectedBranch::CapabilityRejected,
-                            IrFailureKind::OutputCreationFailed);
+  expectLinkerInvocationRow(soleFailureFact(result), ir::IrRejectedBranch::CapabilityRejected,
+                            ir::IrFailureKind::OutputCreationFailed);
   // The final path was never touched and the transaction root is cleaned.
   ZC_EXPECT(!dir->exists(zc::Path("app"_zc)));
   ZC_EXPECT(countSnapshotTrees(*dir) == 0u);
@@ -1756,8 +1759,8 @@ ZC_TEST("linkExecutable rejects an empty output candidate (D4 non-empty invarian
   auto plan = buildScenario(*dir, base, ZOM_FAKE_LINKER_EMPTY ""_zc, scenario);
 
   auto result = linkExpectingRejectAfterSpawn(zc::mv(plan), *fs);
-  expectLinkerInvocationRow(soleFailureFact(result), IrRejectedBranch::CapabilityRejected,
-                            IrFailureKind::OutputCreationFailed);
+  expectLinkerInvocationRow(soleFailureFact(result), ir::IrRejectedBranch::CapabilityRejected,
+                            ir::IrFailureKind::OutputCreationFailed);
   ZC_EXPECT(!dir->exists(zc::Path("app"_zc)));
   ZC_EXPECT(countSnapshotTrees(*dir) == 0u);
 
@@ -1774,8 +1777,8 @@ ZC_TEST("linkExecutable rejects a directory output candidate (D4 regular-file in
   auto plan = buildScenario(*dir, base, ZOM_FAKE_LINKER_DIRECTORY ""_zc, scenario);
 
   auto result = linkExpectingRejectAfterSpawn(zc::mv(plan), *fs);
-  expectLinkerInvocationRow(soleFailureFact(result), IrRejectedBranch::CapabilityRejected,
-                            IrFailureKind::OutputCreationFailed);
+  expectLinkerInvocationRow(soleFailureFact(result), ir::IrRejectedBranch::CapabilityRejected,
+                            ir::IrFailureKind::OutputCreationFailed);
   ZC_EXPECT(!dir->exists(zc::Path("app"_zc)));
   ZC_EXPECT(countSnapshotTrees(*dir) == 0u);
 
@@ -1794,8 +1797,8 @@ ZC_TEST("linkExecutable rejects a multiply-linked output candidate (D4 single-li
   auto plan = buildScenario(*dir, base, ZOM_FAKE_LINKER_HARDLINK ""_zc, scenario);
 
   auto result = linkExpectingRejectAfterSpawn(zc::mv(plan), *fs);
-  expectLinkerInvocationRow(soleFailureFact(result), IrRejectedBranch::CapabilityRejected,
-                            IrFailureKind::OutputCreationFailed);
+  expectLinkerInvocationRow(soleFailureFact(result), ir::IrRejectedBranch::CapabilityRejected,
+                            ir::IrFailureKind::OutputCreationFailed);
   ZC_EXPECT(!dir->exists(zc::Path("app"_zc)));
   ZC_EXPECT(countSnapshotTrees(*dir) == 0u);
 
@@ -1820,7 +1823,7 @@ ZC_TEST("linkExecutable maps a snapshot write-call fault to a rejection and clea
 
   CleanupAwareOutcome<LinkedOutputCandidate> outcome = linkExecutable(zc::mv(plan), faultFs);
   ZC_ASSERT(outcome.isComplete());
-  IrOperationResult<LinkedOutputCandidate> result = zc::mv(outcome).takeComplete();
+  ir::IrOperationResult<LinkedOutputCandidate> result = zc::mv(outcome).takeComplete();
   ZC_EXPECT(!result.isVerified());
   ZC_EXPECT(result.isCapabilityRejected());
   ZC_EXPECT(script.fired);
@@ -1847,7 +1850,7 @@ ZC_TEST("linkExecutable maps a pass-2 read-call fault to a rejection and cleans 
 
   CleanupAwareOutcome<LinkedOutputCandidate> outcome = linkExecutable(zc::mv(plan), faultFs);
   ZC_ASSERT(outcome.isComplete());
-  IrOperationResult<LinkedOutputCandidate> result = zc::mv(outcome).takeComplete();
+  ir::IrOperationResult<LinkedOutputCandidate> result = zc::mv(outcome).takeComplete();
   ZC_EXPECT(!result.isVerified());
   ZC_EXPECT(result.isCapabilityRejected());
   ZC_EXPECT(script.fired);
@@ -1945,7 +1948,7 @@ ZC_TEST("cleanup classifies a non-ENOENT fstatat error on the top-level entry as
   CleanupAwareOutcome<PreparedLinkInputs> preparedOutcome =
       PreparedLinkInputs::prepare(plan, *disk);
   ZC_ASSERT(preparedOutcome.isComplete());
-  IrOperationResult<PreparedLinkInputs> preparedResult = zc::mv(preparedOutcome).takeComplete();
+  ir::IrOperationResult<PreparedLinkInputs> preparedResult = zc::mv(preparedOutcome).takeComplete();
   ZC_ASSERT(preparedResult.isVerified());
   PreparedLinkInputs prepared = zc::mv(preparedResult).takeVerified();
 
@@ -2051,7 +2054,7 @@ ZC_TEST("linkExecutable cleanup does not delete a competitor tree that replaced 
 
   CleanupAwareOutcome<PreparedLinkInputs> preparedOutcome = PreparedLinkInputs::prepare(plan, *fs);
   ZC_ASSERT(preparedOutcome.isComplete());
-  IrOperationResult<PreparedLinkInputs> preparedResult = zc::mv(preparedOutcome).takeComplete();
+  ir::IrOperationResult<PreparedLinkInputs> preparedResult = zc::mv(preparedOutcome).takeComplete();
   ZC_ASSERT(preparedResult.isVerified());
   PreparedLinkInputs prepared = zc::mv(preparedResult).takeVerified();
 
@@ -2099,7 +2102,7 @@ ZC_TEST("prepare retries a fresh token on an exclusive-create collision without 
   CleanupAwareOutcome<PreparedLinkInputs> firstOutcome =
       LinkerInvocationTestAccess::prepareWithTokenSource(plan, *fs, firstSource);
   ZC_ASSERT(firstOutcome.isComplete());
-  IrOperationResult<PreparedLinkInputs> firstResult = zc::mv(firstOutcome).takeComplete();
+  ir::IrOperationResult<PreparedLinkInputs> firstResult = zc::mv(firstOutcome).takeComplete();
   ZC_ASSERT(firstResult.isVerified());
   PreparedLinkInputs first = zc::mv(firstResult).takeVerified();
 
@@ -2123,7 +2126,7 @@ ZC_TEST("prepare retries a fresh token on an exclusive-create collision without 
   CleanupAwareOutcome<PreparedLinkInputs> secondOutcome =
       LinkerInvocationTestAccess::prepareWithTokenSource(plan, *fs, secondSource);
   ZC_ASSERT(secondOutcome.isComplete());
-  IrOperationResult<PreparedLinkInputs> secondResult = zc::mv(secondOutcome).takeComplete();
+  ir::IrOperationResult<PreparedLinkInputs> secondResult = zc::mv(secondOutcome).takeComplete();
   ZC_ASSERT(secondResult.isVerified());
   PreparedLinkInputs second = zc::mv(secondResult).takeVerified();
 
@@ -2166,8 +2169,8 @@ ZC_TEST("two overlapping (sequential, not threaded) prepares of the same plan us
   CleanupAwareOutcome<PreparedLinkInputs> secondOutcome = PreparedLinkInputs::prepare(plan, *fs);
   ZC_ASSERT(secondOutcome.isComplete());
 
-  IrOperationResult<PreparedLinkInputs> firstResult = zc::mv(firstOutcome).takeComplete();
-  IrOperationResult<PreparedLinkInputs> secondResult = zc::mv(secondOutcome).takeComplete();
+  ir::IrOperationResult<PreparedLinkInputs> firstResult = zc::mv(firstOutcome).takeComplete();
+  ir::IrOperationResult<PreparedLinkInputs> secondResult = zc::mv(secondOutcome).takeComplete();
   ZC_ASSERT(firstResult.isVerified());
   ZC_ASSERT(secondResult.isVerified());
   // Both trees coexist: two distinct private directories.
@@ -2212,7 +2215,7 @@ ZC_TEST("a prepared capability dropped without discardAndCleanup swallows a clea
   {
     CleanupAwareOutcome<PreparedLinkInputs> outcome = PreparedLinkInputs::prepare(plan, faultFs);
     ZC_ASSERT(outcome.isComplete());
-    IrOperationResult<PreparedLinkInputs> result = zc::mv(outcome).takeComplete();
+    ir::IrOperationResult<PreparedLinkInputs> result = zc::mv(outcome).takeComplete();
     ZC_ASSERT(result.isVerified());
     PreparedLinkInputs prepared = zc::mv(result).takeVerified();
     // `prepared` goes out of scope here; its noexcept destructor runs the armed
@@ -2252,7 +2255,7 @@ ZC_TEST("linkExecutable fails closed on a filesystem exposing no real descriptor
   ZC_REQUIRE(closure != zc::none);
   ExecutableLinkRequest request{
       ZC_REQUIRE_NONNULL(zc::mv(closure)),
-      inspectionProfile(ObjectFormat::Elf, ExecutableMachine::X86_64),
+      inspectionProfile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
       zc::heapArray<uint8_t>({0x7a, 0x6f, 0x6d}),
       oneInput(recordFor("/mem/app.o"_zc, LinkInputRole::ObjectArtifact, objectBytes.asPtr())),
       zc::Array<LinkInputRecord>(),
@@ -2267,7 +2270,7 @@ ZC_TEST("linkExecutable fails closed on a filesystem exposing no real descriptor
   // No tree was created (fail-closed before creation), so the outcome is Complete
   // with a capability rejection, not RecoveryRequired.
   ZC_ASSERT(outcome.isComplete());
-  IrOperationResult<LinkedOutputCandidate> result = zc::mv(outcome).takeComplete();
+  ir::IrOperationResult<LinkedOutputCandidate> result = zc::mv(outcome).takeComplete();
   ZC_EXPECT(!result.isVerified());
   ZC_EXPECT(result.isCapabilityRejected());
   // No snapshot tree survives the fail-closed path.
@@ -3140,7 +3143,7 @@ ZC_TEST("an executable file sync failure rejects before either final rename") {
   auto rejection = zc::mv(outcome).takeRejected();
   ZC_ASSERT(rejection.isCapabilityRejected());
   ZC_EXPECT(rejection.capabilityFailures().facts()[0].kind() ==
-            IrFailureKind::OutputCreationFailed);
+            ir::IrFailureKind::OutputCreationFailed);
   ZC_EXPECT(!dir->exists(zc::Path("app"_zc)));
   ZC_EXPECT(!dir->exists(zc::Path("app.zom-artifact"_zc)));
   ZC_EXPECT(countSnapshotTrees(*dir) == 0u);
@@ -3201,4 +3204,4 @@ ZC_TEST("a committed-pair journal cleanup failure returns recovery and retains t
 #endif  // defined(ZOM_FAKE_LINKER_SUCCESS)
 
 }  // namespace
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::artifact

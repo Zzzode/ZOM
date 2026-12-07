@@ -24,7 +24,7 @@
 #include "zc/core/common.h"
 #include "zc/core/one-of.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 /// \brief Credential-free identity of one mutable VCS selector lookup.
 class VcsSelectorIdentity final {
@@ -136,4 +136,4 @@ private:
   identity::Sha256Digest sourceTreeDigestValue;
 };
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

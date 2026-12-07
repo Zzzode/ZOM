@@ -25,7 +25,7 @@
 #include "zc/core/one-of.h"
 #include "zc/core/string.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 struct ArchiveInputData final {
   size_t byteCount;
@@ -77,4 +77,4 @@ private:
   zc::Own<Impl> impl;
 };
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

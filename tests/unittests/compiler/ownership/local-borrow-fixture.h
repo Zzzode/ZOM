@@ -89,7 +89,7 @@ public:
   const mir::VerifiedBuiltMir& builtMir() const { return ZC_REQUIRE_NONNULL(builtValue); }
   const VerifiedOwnershipEventOverlay& overlay() const { return ZC_REQUIRE_NONNULL(overlayValue); }
 
-  driver::borrow_evidence::VerifiedBorrowEvidence cloneBorrowEvidence() const {
+  interface::borrow_evidence::VerifiedBorrowEvidence cloneBorrowEvidence() const {
     auto repository = seed.sessionRef().getBorrowEvidenceRepository();
     auto result =
         ZC_REQUIRE_NONNULL(repository).capability().lookup(builtMir().borrowEvidenceLease());

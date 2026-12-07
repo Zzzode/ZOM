@@ -5,7 +5,7 @@
 
 #include "compiler/interface/coherence-builder.h"
 
-namespace zomlang::compiler::driver {
+namespace zomlang::compiler::interface {
 
 checker::coherence::CoherenceBuildResult CoherenceBuilder::build(const CoherenceBuildInput& input) {
   checker::coherence::CoherenceCandidate candidate{
@@ -18,4 +18,4 @@ checker::coherence::CoherenceBuildResult CoherenceBuilder::build(const Coherence
                                                        input.identities);
 }
 
-}  // namespace zomlang::compiler::driver
+}  // namespace zomlang::compiler::interface

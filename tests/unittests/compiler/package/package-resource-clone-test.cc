@@ -17,7 +17,7 @@
 #include "compiler/package/manifest-parser.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 template <typename Scalar>
@@ -273,4 +273,4 @@ ZC_TEST("PackageResourceClone.RollbackReturnsAllStorageAfterNestedAllocationFail
   ZC_EXPECT(resource.peakAllocatedBytes() > 0);
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

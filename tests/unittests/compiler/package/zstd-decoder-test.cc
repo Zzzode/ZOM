@@ -19,7 +19,7 @@
 #include "zc/core/vector.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 constexpr zc::byte kHelloFrame[] = {0x28, 0xb5, 0x2f, 0xfd, 0x04, 0x58, 0x51, 0x00,
@@ -150,4 +150,4 @@ ZC_TEST("ZstdDecoder.ForwardsTypedSinkFailure") {
   ZC_EXPECT(decoder.decode(input, output) == MaterializationIssue::ArchiveMetadataLimit);
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

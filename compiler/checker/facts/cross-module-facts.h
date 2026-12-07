@@ -14,10 +14,10 @@
 #include "zc/core/common.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver {
+namespace zomlang::compiler::interface {
 class VerifiedModuleInterface;
 class ImportedSignatureViewProjector;
-}  // namespace zomlang::compiler::driver
+}  // namespace zomlang::compiler::interface
 
 namespace zomlang::compiler::checker {
 class CheckerIdentityAuthority;
@@ -144,8 +144,8 @@ private:
   ZC_NODISCARD identity::ModuleId authorizedRequester() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const uint8_t> canonicalRecord() const noexcept;
   zc::Own<Impl> impl;
-  friend class ::zomlang::compiler::driver::VerifiedModuleInterface;
-  friend class ::zomlang::compiler::driver::ImportedSignatureViewProjector;
+  friend class ::zomlang::compiler::interface::VerifiedModuleInterface;
+  friend class ::zomlang::compiler::interface::ImportedSignatureViewProjector;
   friend class ImportedSignatureViewBuilder;
 };
 

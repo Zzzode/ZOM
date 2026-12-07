@@ -8,7 +8,7 @@
 #include "compiler/basic/sort.h"
 #include "compiler/workspace/query/module-graph/module-graph-query-input.h"
 
-namespace zomlang::compiler::driver::module_graph_query::detail {
+namespace zomlang::compiler::workspace::module_graph_query::detail {
 
 inline constexpr uint64_t kMaximumCanonicalInputSequenceRecords = UINT32_MAX;
 inline constexpr uint64_t kMaximumCanonicalInputValueBytes = SIZE_MAX;
@@ -32,4 +32,4 @@ void sortByBytes(zc::Vector<T>& values, Bytes bytes) {
   });
 }
 
-}  // namespace zomlang::compiler::driver::module_graph_query::detail
+}  // namespace zomlang::compiler::workspace::module_graph_query::detail

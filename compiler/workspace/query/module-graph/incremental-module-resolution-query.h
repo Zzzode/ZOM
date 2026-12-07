@@ -11,7 +11,7 @@
 #include "zc/core/common.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::incremental_module_resolution_query {
+namespace zomlang::compiler::workspace::incremental_module_resolution_query {
 
 /// \brief Exact crate-and-alias key for one explicit dependency-root projection.
 class DependencyAliasRootQueryKey final {
@@ -217,4 +217,4 @@ ZC_NODISCARD bool stageModuleResolutionQueryInputs(
 /// \brief Registers the complete initial module-resolution query family exactly once.
 ZC_NODISCARD bool registerIncrementalModuleResolutionQueries(query::QueryDatabase& database);
 
-}  // namespace zomlang::compiler::driver::incremental_module_resolution_query
+}  // namespace zomlang::compiler::workspace::incremental_module_resolution_query

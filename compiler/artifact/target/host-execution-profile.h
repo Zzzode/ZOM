@@ -23,7 +23,7 @@
 #include "zc/core/string.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::artifact {
 
 /// \brief One execution environment described by the five RFC 0043 host-execution
 /// dimensions.
@@ -58,13 +58,13 @@ public:
   ///         or the ABI capability set is not strictly ascending.
   ZC_NODISCARD static zc::Maybe<HostExecutionProfile> make(zc::StringPtr operatingSystem,
                                                            zc::StringPtr cpuArchitecture,
-                                                           ObjectFormat objectFormat,
+                                                           target::ObjectFormat objectFormat,
                                                            uint32_t pointerWidthBits,
                                                            zc::Array<zc::String>&& abiCapabilities);
 
   ZC_NODISCARD zc::StringPtr operatingSystem() const noexcept { return operatingSystemValue; }
   ZC_NODISCARD zc::StringPtr cpuArchitecture() const noexcept { return cpuArchitectureValue; }
-  ZC_NODISCARD ObjectFormat objectFormat() const noexcept { return objectFormatValue; }
+  ZC_NODISCARD target::ObjectFormat objectFormat() const noexcept { return objectFormatValue; }
   ZC_NODISCARD uint32_t pointerWidthBits() const noexcept { return pointerWidthValue; }
   ZC_NODISCARD zc::ArrayPtr<const zc::String> abiCapabilities() const noexcept {
     return abiCapabilityValues.asPtr();
@@ -74,7 +74,7 @@ public:
 
 private:
   HostExecutionProfile(zc::String&& operatingSystem, zc::String&& cpuArchitecture,
-                       ObjectFormat objectFormat, uint32_t pointerWidthBits,
+                       target::ObjectFormat objectFormat, uint32_t pointerWidthBits,
                        zc::Array<zc::String>&& abiCapabilities) noexcept
       : operatingSystemValue(zc::mv(operatingSystem)),
         cpuArchitectureValue(zc::mv(cpuArchitecture)),
@@ -84,7 +84,7 @@ private:
 
   zc::String operatingSystemValue;
   zc::String cpuArchitectureValue;
-  ObjectFormat objectFormatValue;
+  target::ObjectFormat objectFormatValue;
   uint32_t pointerWidthValue;
   zc::Array<zc::String> abiCapabilityValues;
 };
@@ -179,7 +179,7 @@ ZC_NODISCARD zc::Maybe<HostExecutionProfile> artifactExecutionProfileFromInspect
 /// \return The artifact execution profile, or none when the triple is malformed
 ///         or the architecture or operating system is unsupported.
 ZC_NODISCARD zc::Maybe<HostExecutionProfile> artifactExecutionProfileFromTargetSpec(
-    const CanonicalTargetSpec& spec);
+    const target::CanonicalTargetSpec& spec);
 
 /// \brief Builds the execution profile of the running compiler host.
 ///
@@ -194,4 +194,4 @@ ZC_NODISCARD zc::Maybe<HostExecutionProfile> artifactExecutionProfileFromTargetS
 /// \return The host execution profile, or none on an unsupported host.
 ZC_NODISCARD zc::Maybe<HostExecutionProfile> currentHostExecutionProfile();
 
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::artifact

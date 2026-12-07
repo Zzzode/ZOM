@@ -8,7 +8,7 @@
 #include "tests/unittests/compiler/test-semantic-identities.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 namespace {
 
 template <typename Value>
@@ -307,4 +307,4 @@ ZC_TEST("Active membership queries project and validate every authority domain")
       callableContext, ZC_REQUIRE_NONNULL(projectedCallable), callableMembership));
 }
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query

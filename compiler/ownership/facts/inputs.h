@@ -47,7 +47,7 @@ public:
   ZC_NODISCARD identity::ModuleId module() const noexcept;
   ZC_NODISCARD const mir::MirRevisionId& builtRevision() const noexcept;
   ZC_NODISCARD const EventOverlayRevision& overlayRevision() const noexcept;
-  ZC_NODISCARD const driver::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision()
+  ZC_NODISCARD const interface::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision()
       const noexcept;
   ZC_NODISCARD bool hasLiveBorrowEvidence() const noexcept;
   ZC_NODISCARD const VerifiedMovePaths& movePaths() const noexcept;
@@ -81,8 +81,8 @@ public:
       VerifiedEscapeFacts&& escapes, VerifiedCaptureFacts&& captures,
       VerifiedRegionOutlives&& outlives, const VerifiedRegionMemberships& memberships,
       const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
-      const driver::borrow_evidence::VerifiedBorrowEvidenceLease& lease,
-      const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& capability,
+      const interface::borrow_evidence::VerifiedBorrowEvidenceLease& lease,
+      const interface::borrow_evidence::BorrowEvidenceRepositoryCapability& capability,
       const type::SemanticTypeStore& semanticTypes);
 };
 

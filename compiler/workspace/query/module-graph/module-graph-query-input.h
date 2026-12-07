@@ -28,11 +28,11 @@ namespace zomlang::compiler::source::core {
 class CoreStandardMarkerPolicyTemplate;
 }  // namespace zomlang::compiler::source::core
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 class VerifiedPackageCompilationRequest;
 }
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::workspace::module_graph_query {
 
 ZC_NODISCARD zc::Maybe<identity::source_query::CanonicalCompilationOptions>
 canonicalCompilationOptions(const package::VerifiedPackageCompilationRequest& request);
@@ -700,4 +700,4 @@ public:
 /// \brief Registers the structural inputs owned by the module-graph transaction.
 ZC_NODISCARD bool registerModuleGraphQueries(query::QueryDatabase& database);
 
-}  // namespace zomlang::compiler::driver::module_graph_query
+}  // namespace zomlang::compiler::workspace::module_graph_query

@@ -419,7 +419,7 @@ struct VerifiedEscapeFacts::Impl final {
   identity::ModuleId module;
   mir::MirRevisionId builtRevision;
   EventOverlayRevision overlayRevision;
-  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
+  interface::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
   zc::Vector<EscapeFact> escapes;
 };
 
@@ -441,8 +441,8 @@ const mir::MirRevisionId& VerifiedEscapeFacts::builtRevision() const noexcept {
 const EventOverlayRevision& VerifiedEscapeFacts::overlayRevision() const noexcept {
   return impl->overlayRevision;
 }
-const driver::borrow_evidence::BorrowEvidenceRevision& VerifiedEscapeFacts::borrowEvidenceRevision()
-    const noexcept {
+const interface::borrow_evidence::BorrowEvidenceRevision&
+VerifiedEscapeFacts::borrowEvidenceRevision() const noexcept {
   return impl->borrowEvidenceRevision;
 }
 zc::ArrayPtr<const EscapeFact> VerifiedEscapeFacts::escapes() const noexcept {

@@ -165,9 +165,8 @@ using detail::resolveHeritageParent;
 using detail::signatureSourceFailure;
 
 zc::OneOf<ValidatedInterfaceHeritage, SignatureFactsInvariantRejected>
-InterfaceHeritageValidator::validate(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    const CheckerIdentityAuthority& identities) {
+InterfaceHeritageValidator::validate(const CheckerBoundModuleView& boundModule,
+                                     const CheckerIdentityAuthority& identities) {
   const auto& tree = boundModule.tree();
   const auto& metadata = boundModule.bindings();
   const auto& definitions = boundModule.definitions();

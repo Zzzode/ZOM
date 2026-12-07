@@ -55,7 +55,7 @@ the compiler's internal convention. An entry adapter gives
 including cross-target objects. `zomc run` requires a verified target and
 matching host execution profile. It discovers the platform linker and
 declared default libraries, stages the module, entry object, and C runtime
-archive inside a private temporary directory, and calls `ir::linkAndPublish`.
+archive inside a private temporary directory, and calls `artifact::linkAndPublish`.
 The executable inspector checks the produced format, architecture, entry and
 runtime references before manifest-last publication. Subprocess execution
 returns the program's exit status after temporary directory cleanup.

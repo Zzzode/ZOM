@@ -24,12 +24,13 @@ class BinderDiagnosticProjector;
 class ModuleGraphDiagnosticProjector;
 }  // namespace zomlang::compiler::binder
 
-namespace zomlang::compiler::driver {
+namespace zomlang::compiler::interface {
 class ModuleInterfaceDiagnosticProjector;
-namespace core {
+}
+
+namespace zomlang::compiler::driver::core {
 class CoreDiagnosticProjector;
 }
-}  // namespace zomlang::compiler::driver
 
 namespace zomlang::compiler::ir {
 class IrDiagnosticProjector;
@@ -73,7 +74,7 @@ private:
   friend class checker::CheckerDiagnosticProjector;
   friend class binder::BinderDiagnosticProjector;
   friend class binder::ModuleGraphDiagnosticProjector;
-  friend class driver::ModuleInterfaceDiagnosticProjector;
+  friend class interface::ModuleInterfaceDiagnosticProjector;
   friend class driver::core::CoreDiagnosticProjector;
   friend class ir::IrDiagnosticProjector;
   friend class diagnostics::DiagnosticIncidentProjector;
@@ -97,7 +98,7 @@ private:
   friend class checker::CheckerDiagnosticProjector;
   friend class binder::BinderDiagnosticProjector;
   friend class binder::ModuleGraphDiagnosticProjector;
-  friend class driver::ModuleInterfaceDiagnosticProjector;
+  friend class interface::ModuleInterfaceDiagnosticProjector;
   friend class driver::core::CoreDiagnosticProjector;
   friend class ir::IrDiagnosticProjector;
   friend class diagnostics::DiagnosticIncidentProjector;
@@ -121,7 +122,7 @@ private:
   friend class checker::CheckerDiagnosticProjector;
   friend class binder::BinderDiagnosticProjector;
   friend class binder::ModuleGraphDiagnosticProjector;
-  friend class driver::ModuleInterfaceDiagnosticProjector;
+  friend class interface::ModuleInterfaceDiagnosticProjector;
   friend class driver::core::CoreDiagnosticProjector;
   friend class ir::IrDiagnosticProjector;
   friend class diagnostics::DiagnosticIncidentProjector;
@@ -168,7 +169,7 @@ private:
   friend class checker::CheckerDiagnosticProjector;
   friend class binder::BinderDiagnosticProjector;
   friend class binder::ModuleGraphDiagnosticProjector;
-  friend class driver::ModuleInterfaceDiagnosticProjector;
+  friend class interface::ModuleInterfaceDiagnosticProjector;
   friend class driver::core::CoreDiagnosticProjector;
   friend class ir::IrDiagnosticProjector;
   friend class diagnostics::DiagnosticIncidentProjector;

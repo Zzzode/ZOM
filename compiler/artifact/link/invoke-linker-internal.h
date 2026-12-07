@@ -40,7 +40,7 @@
 #include "zc/core/filesystem.h"
 #include "zc/core/string.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::artifact {
 
 namespace detail {
 /// \brief The attorney/factory that mints the restricted snapshot record types
@@ -277,4 +277,4 @@ struct LinkerInvocationTestAccess {
   }
 };
 
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::artifact

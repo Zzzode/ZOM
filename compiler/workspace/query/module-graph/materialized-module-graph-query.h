@@ -21,7 +21,7 @@
 #include "zc/core/memory.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::workspace::module_graph_query {
 
 template <typename Key, typename Record, typename Handle>
 using MaterializedIdentityEntry = identity::MaterializedIdentityEntry<Key, Record, Handle>;
@@ -229,16 +229,16 @@ struct MaterializeModuleGraph final {
 };
 
 /// \brief Retained materializer for one contextual module skeleton.
-}  // namespace zomlang::compiler::driver::module_graph_query
+}  // namespace zomlang::compiler::workspace::module_graph_query
 
 namespace zomlang::compiler::query {
 
 template <>
-class CapabilityFailureContract<driver::module_graph_query::MaterializeModuleGraph,
+class CapabilityFailureContract<workspace::module_graph_query::MaterializeModuleGraph,
                                 SourceRejection<diagnostics::DiagnosticFact>>
     final {
 public:
-  using Descriptor = driver::module_graph_query::MaterializeModuleGraph;
+  using Descriptor = workspace::module_graph_query::MaterializeModuleGraph;
   using Sequence = CanonicalNonEmptySequence<diagnostics::DiagnosticFact>;
   ZC_NODISCARD static zc::Array<uint8_t> encode(const Sequence& diagnostics);
   ZC_NODISCARD static zc::Maybe<Sequence> decode(zc::ArrayPtr<const uint8_t> bytes);
@@ -248,11 +248,11 @@ public:
 };
 
 template <>
-class CapabilityFailureContract<driver::module_graph_query::MaterializeModuleGraph,
+class CapabilityFailureContract<workspace::module_graph_query::MaterializeModuleGraph,
                                 KeyRejection<binder::BinderKeyFailure>>
     final {
 public:
-  using Descriptor = driver::module_graph_query::MaterializeModuleGraph;
+  using Descriptor = workspace::module_graph_query::MaterializeModuleGraph;
   ZC_NODISCARD static zc::Array<uint8_t> encode(const binder::BinderKeyFailure& failure);
   ZC_NODISCARD static zc::Maybe<binder::BinderKeyFailure> decode(zc::ArrayPtr<const uint8_t> bytes);
   ZC_NODISCARD static CapabilityRejectionCheck verify(CapabilityQueryContext<Descriptor>& context,
@@ -263,8 +263,8 @@ public:
 template <>
 struct ActiveMaterialization<identity::CompilationUnitIdentity> final {
   using Handle = identity::CompilationUnitId;
-  using Record = driver::incremental_binding_query::ActiveCompilationUnitMembership;
-  using Resource = driver::module_graph_query::ModuleGraphIdentityMaterializationResources;
+  using Record = workspace::incremental_binding_query::ActiveCompilationUnitMembership;
+  using Resource = workspace::module_graph_query::ModuleGraphIdentityMaterializationResources;
   ZC_NODISCARD static TypedQueryResult<Handle> materialize(
       const Resource& resources, const identity::CompilationUnitIdentity& key,
       const Record& record);
@@ -274,7 +274,7 @@ template <>
 struct ActiveMaterialization<identity::CrateKey> final {
   using Handle = identity::CrateId;
   using Record = identity::CrateKey;
-  using Resource = driver::module_graph_query::ModuleGraphIdentityMaterializationResources;
+  using Resource = workspace::module_graph_query::ModuleGraphIdentityMaterializationResources;
   ZC_NODISCARD static TypedQueryResult<Handle> materialize(const Resource& resources,
                                                            const identity::CrateKey& key,
                                                            const Record& record);
@@ -284,7 +284,7 @@ template <>
 struct ActiveMaterialization<identity::SourceFileKey> final {
   using Handle = identity::SourceFileId;
   using Record = identity::SourceFileKey;
-  using Resource = driver::module_graph_query::ModuleGraphIdentityMaterializationResources;
+  using Resource = workspace::module_graph_query::ModuleGraphIdentityMaterializationResources;
   ZC_NODISCARD static TypedQueryResult<Handle> materialize(const Resource& resources,
                                                            const identity::SourceFileKey& key,
                                                            const Record& record);
@@ -294,7 +294,7 @@ template <>
 struct ActiveMaterialization<identity::ModuleKey> final {
   using Handle = identity::ModuleId;
   using Record = identity::ModuleKey;
-  using Resource = driver::module_graph_query::ModuleGraphIdentityMaterializationResources;
+  using Resource = workspace::module_graph_query::ModuleGraphIdentityMaterializationResources;
   ZC_NODISCARD static TypedQueryResult<Handle> materialize(const Resource& resources,
                                                            const identity::ModuleKey& key,
                                                            const Record& record);
@@ -304,19 +304,19 @@ template <>
 struct ActiveMaterialization<identity::DefinitionKey> final {
   using Handle = identity::DefId;
   using Record = identity::DefinitionIdentityRecord;
-  using Resource = driver::module_graph_query::ModuleGraphIdentityMaterializationResources;
+  using Resource = workspace::module_graph_query::ModuleGraphIdentityMaterializationResources;
   ZC_NODISCARD static TypedQueryResult<Handle> materialize(const Resource& resources,
                                                            const identity::DefinitionKey& key,
                                                            const Record& record);
 };
 
-#define ZOM_DECLARE_GRAPH_MATERIALIZER_PERMISSION(GlobalKey, Membership)                    \
-  template <>                                                                               \
-  struct ActiveMaterializerPermission<driver::module_graph_query::MaterializeModuleGraph,   \
-                                      GlobalKey,                                            \
-                                      driver::incremental_binding_query::Membership##Query> \
-      final {                                                                               \
-    static constexpr bool allowed = true;                                                   \
+#define ZOM_DECLARE_GRAPH_MATERIALIZER_PERMISSION(GlobalKey, Membership)                       \
+  template <>                                                                                  \
+  struct ActiveMaterializerPermission<workspace::module_graph_query::MaterializeModuleGraph,   \
+                                      GlobalKey,                                               \
+                                      workspace::incremental_binding_query::Membership##Query> \
+      final {                                                                                  \
+    static constexpr bool allowed = true;                                                      \
   }
 
 ZOM_DECLARE_GRAPH_MATERIALIZER_PERMISSION(identity::CompilationUnitIdentity,

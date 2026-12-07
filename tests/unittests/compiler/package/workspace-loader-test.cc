@@ -23,7 +23,7 @@
 #include "zc/core/filesystem.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 // A minimal Filesystem over one in-memory directory. The current path is empty
@@ -169,4 +169,4 @@ ZC_TEST("loadWorkspace reports a typed ManifestParseFailed for a malformed manif
 }
 
 }  // namespace
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

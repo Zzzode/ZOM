@@ -23,7 +23,7 @@
 #include "zc/core/memory.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver {
+namespace zomlang::compiler::workspace {
 namespace {
 
 void addFile(package::SourceTreeBuilder& builder, zc::StringPtr path) {
@@ -309,4 +309,4 @@ ZC_TEST("ModuleDiscoveryTest.RejectsInvalidTreesPathsAndRepeatedSites") {
   ZC_EXPECT(repeatedSiteResult.is<InvalidStructuralModuleDependencyRequests>());
 }
 
-}  // namespace zomlang::compiler::driver
+}  // namespace zomlang::compiler::workspace

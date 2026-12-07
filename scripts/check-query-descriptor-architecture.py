@@ -642,11 +642,11 @@ def check_provenance_owned_aliases(
     expected_owned_assertions = (
         "static_assert("
         "zc::isSameType<"
-        "zomlang::compiler::driver::module_graph_query::name::Capability,"
-        "zomlang::compiler::driver::module_graph_query::capabilityType>());"
+        "zomlang::compiler::workspace::module_graph_query::name::Capability,"
+        "zomlang::compiler::workspace::module_graph_query::capabilityType>());"
         "static_assert("
         "zc::isSameType<"
-        "zomlang::compiler::driver::module_graph_query::name::FailureAlternatives,"
+        "zomlang::compiler::workspace::module_graph_query::name::FailureAlternatives,"
         "zomlang::compiler::query::CapabilityFailureList<"
         "zomlang::compiler::query::SourceRejection<"
         "zomlang::compiler::diagnostics::DiagnosticFact>,"
@@ -847,11 +847,11 @@ def run_self_test() -> None:
                 '"FixtureInput", "zom.query.fixture-input", Low, '
                 '"compiler/example/query-fixture")',
                 'ZOM_COMPLETE_CONTEXT_INPUT(1, '
-                'zomlang::compiler::driver::module_graph_query::'
+                'zomlang::compiler::workspace::module_graph_query::'
                 'CompleteCompilationContextAuthorityInput, '
                 '"CompleteCompilationContextAuthorityInput", '
                 '"zom.input.complete-compilation-context-authority", Frozen, '
-                '"compiler/driver/module-graph-query-input")',
+                '"compiler/workspace/query/module-graph/module-graph-query-input")',
                 'ZOM_CAPABILITY(2, zomlang::compiler::example::FixtureCapability, '
                 '"FixtureCapability", "zom.query.fixture-capability", Retained, '
                 'FinalSealedSnapshot, SourceOrKey, '
@@ -1028,10 +1028,10 @@ def run_self_test() -> None:
     owned_macro = (
         "#define ZOM_R28_16A_SELECT_R28_16A(name, capabilityType) \\\n"
         "  static_assert(zc::isSameType<"
-        "zomlang::compiler::driver::module_graph_query::name::Capability, "
-        "zomlang::compiler::driver::module_graph_query::capabilityType>()); \\\n"
+        "zomlang::compiler::workspace::module_graph_query::name::Capability, "
+        "zomlang::compiler::workspace::module_graph_query::capabilityType>()); \\\n"
         "  static_assert(zc::isSameType<"
-        "zomlang::compiler::driver::module_graph_query::name::FailureAlternatives, "
+        "zomlang::compiler::workspace::module_graph_query::name::FailureAlternatives, "
         "zomlang::compiler::query::CapabilityFailureList<"
         "zomlang::compiler::query::SourceRejection<"
         "zomlang::compiler::diagnostics::DiagnosticFact>, "

@@ -41,7 +41,7 @@ RETENTION = {"Retained", "Evictable"}
 ADMISSION = {"AnySnapshot", "FinalSealedSnapshot"}
 FAILURE_PROJECTION = {"None", "Source", "Key", "SourceOrKey"}
 COMPLETE_CONTEXT_TYPE = (
-    "zomlang::compiler::driver::module_graph_query::"
+    "zomlang::compiler::workspace::module_graph_query::"
     "CompleteCompilationContextAuthorityInput"
 )
 COMPLETE_CONTEXT_NAME = "CompleteCompilationContextAuthorityInput"
@@ -53,14 +53,14 @@ TRANSACTION_WITNESS_OWNER = (
 TRANSACTION_WITNESS_ROWS = (
     (
         55,
-        "zomlang::compiler::driver::module_graph_query::"
+        "zomlang::compiler::workspace::module_graph_query::"
         "ModuleStructureTransactionWitnessInput",
         "ModuleStructureTransactionWitnessInput",
         "zom.query.module-structure-transaction-witness",
     ),
     (
         56,
-        "zomlang::compiler::driver::module_graph_query::"
+        "zomlang::compiler::workspace::module_graph_query::"
         "ContextualIdentityAuthorityTransactionWitnessInput",
         "ContextualIdentityAuthorityTransactionWitnessInput",
         "zom.query.contextual-identity-authority-transaction-witness",

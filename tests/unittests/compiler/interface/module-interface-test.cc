@@ -9,7 +9,7 @@
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver {
+namespace zomlang::compiler::interface {
 namespace {
 
 identity::Sha256Digest repeatedDigest(uint8_t byte) {
@@ -102,7 +102,7 @@ identity::SourceSpan sourceSpan(uint64_t start, uint64_t end) {
 ZC_TEST("ModuleInterfaceRevision.ReproducesRfc0015FramingOracle") {
   const uint8_t moduleBytes[] = {0xa1};
   const zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> emptyRecords;
-  auto revision = module_interface::ModuleInterfaceRevision::computeFramed(
+  auto revision = checker::module_interface::ModuleInterfaceRevision::computeFramed(
       repeatedDigest(0x00), moduleBytes, repeatedDigest(0x22), repeatedDigest(0x33),
       repeatedDigest(0x44), repeatedDigest(0x77), repeatedDigest(0x55), repeatedDigest(0x66),
       emptyRecords, emptyRecords, emptyRecords, emptyRecords, emptyRecords, emptyRecords,
@@ -118,7 +118,7 @@ ZC_TEST("ModuleInterfaceRevision.ReproducesRfc0015FramingOracle") {
 ZC_TEST("ModuleInterfaceRevision.RejectsEmptyOwnerAndNonCanonicalRecords") {
   const zc::ArrayPtr<const uint8_t> noModule;
   const zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> emptyRecords;
-  auto missingOwner = module_interface::ModuleInterfaceRevision::computeFramed(
+  auto missingOwner = checker::module_interface::ModuleInterfaceRevision::computeFramed(
       repeatedDigest(0x00), noModule, repeatedDigest(0x22), repeatedDigest(0x33),
       repeatedDigest(0x44), repeatedDigest(0x77), repeatedDigest(0x55), repeatedDigest(0x66),
       emptyRecords, emptyRecords, emptyRecords, emptyRecords, emptyRecords, emptyRecords,
@@ -129,7 +129,7 @@ ZC_TEST("ModuleInterfaceRevision.RejectsEmptyOwnerAndNonCanonicalRecords") {
   const uint8_t high[] = {0xb2};
   const uint8_t low[] = {0xa1};
   const zc::ArrayPtr<const uint8_t> reversed[] = {high, low};
-  auto nonCanonical = module_interface::ModuleInterfaceRevision::computeFramed(
+  auto nonCanonical = checker::module_interface::ModuleInterfaceRevision::computeFramed(
       repeatedDigest(0x00), moduleBytes, repeatedDigest(0x22), repeatedDigest(0x33),
       repeatedDigest(0x44), repeatedDigest(0x77), repeatedDigest(0x55), repeatedDigest(0x66),
       reversed, emptyRecords, emptyRecords, emptyRecords, emptyRecords, emptyRecords, emptyRecords);
@@ -137,7 +137,7 @@ ZC_TEST("ModuleInterfaceRevision.RejectsEmptyOwnerAndNonCanonicalRecords") {
 
   const zc::ArrayPtr<const uint8_t> empty;
   const zc::ArrayPtr<const uint8_t> emptyEntry[] = {empty};
-  auto emptyProjection = module_interface::ModuleInterfaceRevision::computeFramed(
+  auto emptyProjection = checker::module_interface::ModuleInterfaceRevision::computeFramed(
       repeatedDigest(0x00), moduleBytes, repeatedDigest(0x22), repeatedDigest(0x33),
       repeatedDigest(0x44), repeatedDigest(0x77), repeatedDigest(0x55), repeatedDigest(0x66),
       emptyEntry, emptyRecords, emptyRecords, emptyRecords, emptyRecords, emptyRecords,
@@ -153,7 +153,7 @@ ZC_TEST("ModuleInterfaceRevision.ReproducesRfc0015ImplIntegrationOracle") {
       "000000000001c30000000000000000010000000000000000d4"_zc);
   const zc::ArrayPtr<const uint8_t> implementations[] = {implementation.asPtr()};
   const zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> emptyRecords;
-  auto revision = module_interface::ModuleInterfaceRevision::computeFramed(
+  auto revision = checker::module_interface::ModuleInterfaceRevision::computeFramed(
       repeatedDigest(0x00), moduleBytes, repeatedDigest(0x22), repeatedDigest(0x33),
       repeatedDigest(0x44), repeatedDigest(0x77), repeatedDigest(0x55), repeatedDigest(0x66),
       emptyRecords, emptyRecords, emptyRecords, emptyRecords, emptyRecords, implementations,
@@ -170,7 +170,7 @@ ZC_TEST("ModuleInterfaceRevision.ReproducesRfc0015InterfaceSelfOracle") {
   auto definition = decoded("7a6f6d2e73656d616e7469632d747970652d6b65790010a1"_zc);
   const zc::ArrayPtr<const uint8_t> definitions[] = {definition.asPtr()};
   const zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> emptyRecords;
-  auto revision = module_interface::ModuleInterfaceRevision::computeFramed(
+  auto revision = checker::module_interface::ModuleInterfaceRevision::computeFramed(
       repeatedDigest(0x00), moduleBytes, repeatedDigest(0x22), repeatedDigest(0x33),
       repeatedDigest(0x44), repeatedDigest(0x77), repeatedDigest(0x55), repeatedDigest(0x66),
       emptyRecords, definitions, emptyRecords, emptyRecords, emptyRecords, emptyRecords,
@@ -185,7 +185,7 @@ ZC_TEST("ModuleInterfaceRevision.ReproducesRfc0015InterfaceSelfOracle") {
 ZC_TEST("ModuleInterfaceRevision.ReproducesEndToEndPolicyLineageOracle") {
   const uint8_t moduleBytes[] = {0xa1};
   const zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> emptyRecords;
-  auto revision = module_interface::ModuleInterfaceRevision::computeFramed(
+  auto revision = checker::module_interface::ModuleInterfaceRevision::computeFramed(
       repeatedDigest(0x00), moduleBytes, repeatedDigest(0x22), repeatedDigest(0x33),
       digest("c665ba5bf2be40edc425a063842bee3ce7a6774efbbe64acb8d3824ecf4ec85b"_zc),
       digest("15329853e2faae147a2f5ca73c85a58c4084c70faa3d1faef278c856fd75067b"_zc),
@@ -214,7 +214,7 @@ ZC_TEST("ModuleInterfaceRevision.CoversEveryProjectionSequence") {
   const zc::ArrayPtr<const uint8_t> exports[] = {exported};
   const zc::ArrayPtr<const uint8_t> implementations[] = {implementation};
   const zc::ArrayPtr<const uint8_t> markers[] = {marker};
-  auto revision = module_interface::ModuleInterfaceRevision::computeFramed(
+  auto revision = checker::module_interface::ModuleInterfaceRevision::computeFramed(
       repeatedDigest(0x00), moduleBytes, repeatedDigest(0x22), repeatedDigest(0x33),
       repeatedDigest(0x44), repeatedDigest(0x77), repeatedDigest(0x55), repeatedDigest(0x66), roots,
       definitions, supports, visibles, exports, implementations, markers);
@@ -222,7 +222,7 @@ ZC_TEST("ModuleInterfaceRevision.CoversEveryProjectionSequence") {
   ZC_IF_SOME(value, revision) {
     ZC_EXPECT(zc::encodeHex(value.digest().bytes()) ==
               "a3f7cea452648db7086c42a42c72d6172c3f42fd9ae3538d884b350305800f39"_zc);
-    auto recomputed = module_interface::ModuleInterfaceRevision::computeFramed(
+    auto recomputed = checker::module_interface::ModuleInterfaceRevision::computeFramed(
         repeatedDigest(0x00), moduleBytes, repeatedDigest(0x22), repeatedDigest(0x33),
         repeatedDigest(0x44), repeatedDigest(0x77), repeatedDigest(0x55), repeatedDigest(0x66),
         roots, definitions, supports, visibles, exports, implementations, markers);
@@ -238,7 +238,7 @@ ZC_TEST("ModuleInterfaceRevision.CoversEveryProjectionSequence") {
                                zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> exportValues,
                                zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> implValues,
                                zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> markerValues) {
-      auto changed = module_interface::ModuleInterfaceRevision::computeFramed(
+      auto changed = checker::module_interface::ModuleInterfaceRevision::computeFramed(
           repeatedDigest(0x00), moduleBytes, repeatedDigest(0x22), repeatedDigest(0x33),
           repeatedDigest(0x44), repeatedDigest(0x77), repeatedDigest(0x55), repeatedDigest(0x66),
           rootValues, definitionValues, supportValues, visibleValues, exportValues, implValues,
@@ -259,7 +259,7 @@ ZC_TEST("ModuleInterfaceRevision.CoversEveryProjectionSequence") {
             const identity::Sha256Digest& source, const identity::Sha256Digest& surface,
             const identity::Sha256Digest& signature, const identity::Sha256Digest& policy,
             const identity::Sha256Digest& imported, const identity::Sha256Digest& borrow) {
-          auto changed = module_interface::ModuleInterfaceRevision::computeFramed(
+          auto changed = checker::module_interface::ModuleInterfaceRevision::computeFramed(
               context, owner, source, surface, signature, policy, imported, borrow, roots,
               definitions, supports, visibles, exports, implementations, markers);
           ZC_REQUIRE(changed != zc::none);
@@ -301,21 +301,21 @@ ZC_TEST("ModuleInterfaceVerifiedTypes.HaveNoPublicEmptyConstructionPath") {
 
 ZC_TEST("SignatureRootAuthorization.CloneRetainsSemanticImportBinding") {
   auto binding = binder::BindingTarget::semanticImport(semanticBinding());
-  module_interface::SignatureRootAuthorization root{
+  checker::module_interface::SignatureRootAuthorization root{
       binding.clone(),
       tests::testDefinition(0),
       binder::VisibilityEnvelope::external(),
       moduleIdentity(),
-      module_interface::ImportedBindingSurfaceRevision(
-          module_interface::UserImportedBindingSurfaceRevision{surfaceRevision()}),
-      module_interface::SignatureAuthorizationOrigin(
-          module_interface::LocalSignatureAuthorization{})};
+      checker::module_interface::ImportedBindingSurfaceRevision(
+          checker::module_interface::UserImportedBindingSurfaceRevision{surfaceRevision()}),
+      checker::module_interface::SignatureAuthorizationOrigin(
+          checker::module_interface::LocalSignatureAuthorization{})};
   auto cloned = root.clone();
-  ZC_EXPECT(module_interface::sameSignatureRootBinding(root.binding, cloned.binding));
+  ZC_EXPECT(checker::module_interface::sameSignatureRootBinding(root.binding, cloned.binding));
   ZC_EXPECT(root.canonicalDefinition == cloned.canonicalDefinition);
 
   auto moduleBinding = binder::BindingTarget::module(moduleIdentity());
-  ZC_EXPECT(!module_interface::isSignatureRootBinding(moduleBinding));
+  ZC_EXPECT(!checker::module_interface::isSignatureRootBinding(moduleBinding));
 }
 
 ZC_TEST("TypeEnrichedBindingTarget.CloneRetainsModuleSurfaceRevision") {
@@ -385,4 +385,4 @@ ZC_TEST("ExportedBinding.CloneRetainsBindingAndSourceSpans") {
       expectedRevision.digest());
 }
 
-}  // namespace zomlang::compiler::driver
+}  // namespace zomlang::compiler::interface

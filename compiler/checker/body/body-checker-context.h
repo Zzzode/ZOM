@@ -491,9 +491,9 @@ enum class JoinOnceCondition : uint8_t {
 // Shape probes use the type when it is available. Local annotations are
 // checked with their diagnostics before any body facts are produced.
 zc::Maybe<identity::SemanticTypeId> probeSourceType(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
-    ast::NodeId syntax, const cross_module::ImportedSignatureView* importedSignatures);
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    type::SemanticTypeStore& semanticTypes, ast::NodeId syntax,
+    const cross_module::ImportedSignatureView* importedSignatures);
 
 checked::CheckedNodeKey cloneNodeKey(const checked::CheckedNodeKey& key);
 
@@ -510,8 +510,8 @@ zc::Maybe<const binder::PatternBindingSite&> patternBindingSite(
     const binder::DefinitionInventory& inventory,
     const binder::MaterializedDefinitionInventoryEntry& definition);
 
-zc::Maybe<identity::DefId> initializerOwner(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule, ast::NodeId initializer);
+zc::Maybe<identity::DefId> initializerOwner(const CheckerBoundModuleView& boundModule,
+                                            ast::NodeId initializer);
 
 bool subtreeContains(const ast::Tree& tree, ast::NodeId root, ast::NodeId target);
 
@@ -529,8 +529,7 @@ zc::Maybe<ast::NodeId> callFormSpawnInnerCall(const ast::Tree& tree, ast::NodeId
 // spawn entry's i64 argument carrier without touching unrelated callers.
 bool isCallFormSpawnInnerCall(const ast::Tree& tree, ast::NodeId callNode);
 
-bool isOwnerLocalPattern(const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-                         ast::NodeId node);
+bool isOwnerLocalPattern(const CheckerBoundModuleView& boundModule, ast::NodeId node);
 
 /// \brief Returns the innermost body-owning definition whose subtree contains
 /// `node`.
@@ -544,14 +543,14 @@ bool isOwnerLocalPattern(const driver::module_graph_query::CheckerBoundModuleVie
 /// `Function` silently disabled every owner-scoped diagnostic inside a method,
 /// constructor, or destructor -- the refusal fell through to the invariant rail
 /// with a fully diagnosed user error already in hand.
-zc::Maybe<identity::DefId> enclosingBodyOwner(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule, ast::NodeId node);
+zc::Maybe<identity::DefId> enclosingBodyOwner(const CheckerBoundModuleView& boundModule,
+                                              ast::NodeId node);
 
 /// \brief True when a method definition is a concrete method with a body
 /// supplied by a standalone `impl Interface for Type` block (an Implementation
 /// stable owner). Interface requirement declarations are not impl-owned;
 /// inherent struct/class methods are owned by their nominal, not by an impl.
-bool providedByImplWithBody(const driver::module_graph_query::CheckerBoundModuleView& boundModule,
+bool providedByImplWithBody(const CheckerBoundModuleView& boundModule,
                             const binder::MaterializedDefinitionInventoryEntry& definition);
 
 /// \brief True when an impl method's signature declares a shared or mutable
@@ -559,8 +558,8 @@ bool providedByImplWithBody(const driver::module_graph_query::CheckerBoundModule
 /// `methodReceiverIsBorrowed` admission predicate so the two gates agree.
 bool implMethodReceiverIsBorrowed(const BodyCheckingInput& input, identity::DefId method);
 
-zc::Maybe<identity::DefId> returnValueOwner(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule, ast::NodeId value);
+zc::Maybe<identity::DefId> returnValueOwner(const CheckerBoundModuleView& boundModule,
+                                            ast::NodeId value);
 
 zc::Maybe<identity::SemanticTypeId> callableSuccess(const signature::VerifiedSignatureFacts& facts,
                                                     identity::DefId callable);
@@ -608,12 +607,10 @@ zc::Maybe<binder::OwnerLocalBindingId> resolvedOwnerLocal(
 zc::Maybe<identity::CallableParameterId> resolvedCallableParameter(
     const binder::ImmutableBindingMetadata& bindings, ast::NodeId node);
 
-zc::Maybe<ast::NodeId> ownerLocalInitializer(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    binder::OwnerLocalBindingId binding);
+zc::Maybe<ast::NodeId> ownerLocalInitializer(const CheckerBoundModuleView& boundModule,
+                                             binder::OwnerLocalBindingId binding);
 
-bool isStaticLengthMember(const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-                          ast::NodeId node);
+bool isStaticLengthMember(const CheckerBoundModuleView& boundModule, ast::NodeId node);
 
 zc::Maybe<identity::SemanticTypeId> ownerLocalReferenceType(
     const BodyCheckingInput& input, ast::NodeId node,
@@ -633,9 +630,9 @@ zc::Maybe<identity::SemanticTypeId> scopeValueType(
     zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes);
 
 zc::Maybe<identity::SemanticTypeId> ownerLocalInitializerDeclaredType(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
-    ast::NodeId initializer, const cross_module::ImportedSignatureView* importedSignatures);
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    type::SemanticTypeStore& semanticTypes, ast::NodeId initializer,
+    const cross_module::ImportedSignatureView* importedSignatures);
 
 // Reads the existential payload of `type` when it is in the erasable slice
 // shape, or none for every other type form.
@@ -645,9 +642,9 @@ zc::Maybe<const type::semantic::ExistentialTypeData&> erasableExistentialType(
 // Resolves the return type annotation of a function definition, or none when
 // the definition is not a function declaration with a return annotation.
 zc::Maybe<identity::SemanticTypeId> functionReturnType(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
-    identity::DefId function, const cross_module::ImportedSignatureView* importedSignatures);
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    type::SemanticTypeStore& semanticTypes, identity::DefId function,
+    const cross_module::ImportedSignatureView* importedSignatures);
 
 // Statically decides whether an identifier initializer already carries the
 // declared erasable existential, making the assignment an identity copy that
@@ -663,20 +660,19 @@ zc::Maybe<identity::SemanticTypeId> functionReturnType(
 // shape is treated as a potential erasure so the requirement never under-counts
 // a coercion the producer actually records.
 bool isIdentityExistentialInitializer(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
-    ast::NodeId node, identity::SemanticTypeId declared, unsigned depth,
-    const cross_module::ImportedSignatureView* importedSignatures);
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    type::SemanticTypeStore& semanticTypes, ast::NodeId node, identity::SemanticTypeId declared,
+    unsigned depth, const cross_module::ImportedSignatureView* importedSignatures);
 
 // Statically decides whether a return expression already carries the enclosing
 // function's erasable existential return type, making the return an identity
 // copy that needs no DynErase. Reuses the identifier-chain identity test for
 // identifier returns and extends it to direct call results.
-bool isIdentityExistentialReturn(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
-    ast::NodeId node, identity::SemanticTypeId declared, unsigned depth,
-    const cross_module::ImportedSignatureView* importedSignatures);
+bool isIdentityExistentialReturn(const CheckerBoundModuleView& boundModule,
+                                 const CheckerIdentityAuthority& identities,
+                                 type::SemanticTypeStore& semanticTypes, ast::NodeId node,
+                                 identity::SemanticTypeId declared, unsigned depth,
+                                 const cross_module::ImportedSignatureView* importedSignatures);
 
 // Selects the unique non-generic impl that erases `concrete` to the
 // existential's principal interface. Returns none when no impl applies; the
@@ -694,21 +690,18 @@ bool hasImplForErasureOutsideSlice(const BodyCheckingInput& input,
                                    identity::SemanticTypeId concrete,
                                    const type::semantic::ExistentialTypeData& existential);
 
-bool isMutableOwnerLocal(const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-                         ast::NodeId reference);
+bool isMutableOwnerLocal(const CheckerBoundModuleView& boundModule, ast::NodeId reference);
 
 // A plain local write to a mutable owner local: the structural shape plus the
 // existing mutability requirement. All current scalar-write call sites keep
 // this behavior; an initializer-less let write is recognized separately by the
 // LocalWriteRegistry.
-bool isSimpleLocalWrite(const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-                        ast::NodeId assignment);
+bool isSimpleLocalWrite(const CheckerBoundModuleView& boundModule, ast::NodeId assignment);
 
-LocalWriteRegistry buildLocalWriteRegistry(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule);
+LocalWriteRegistry buildLocalWriteRegistry(const CheckerBoundModuleView& boundModule);
 
-bool isSimpleOwnerLocalFieldWrite(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule, ast::NodeId assignment);
+bool isSimpleOwnerLocalFieldWrite(const CheckerBoundModuleView& boundModule,
+                                  ast::NodeId assignment);
 
 /// \brief Classifies `a[<const>] = <scalar literal>` on a mutable fixed-size
 /// array local inside a function body.
@@ -719,18 +712,15 @@ bool isSimpleOwnerLocalFieldWrite(
 /// validated at fact production. The write is dead when the enclosing return
 /// folds from the same array: the read folds to a constant and the write
 /// elides at the HIR level.
-bool isSimpleArrayElementWrite(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule, ast::NodeId assignment);
+bool isSimpleArrayElementWrite(const CheckerBoundModuleView& boundModule, ast::NodeId assignment);
 
 /// \brief Classifies `this.<field> = <scalar literal>` inside a method body.
 /// Structural only: whether the enclosing method's receiver is mutable is
 /// authorized against the callable signature at fact production, so a write
 /// through a shared receiver drains there instead of being admitted here.
-bool isSimpleReceiverFieldWrite(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule, ast::NodeId assignment);
+bool isSimpleReceiverFieldWrite(const CheckerBoundModuleView& boundModule, ast::NodeId assignment);
 
-bool isSimpleRawPointerWrite(const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-                             ast::NodeId assignment);
+bool isSimpleRawPointerWrite(const CheckerBoundModuleView& boundModule, ast::NodeId assignment);
 
 zc::Maybe<NominalFieldShape> nominalFieldShape(const BodyCheckingInput& input,
                                                const type::semantic::NominalTypeData& instantiated,
@@ -881,8 +871,7 @@ zc::Maybe<PrimitiveOperation> scalarArithmeticOperation(ast::BinaryOperatorKind 
 /// or `for` statement. An arithmetic result is not bool, so it is not lowerable
 /// as a condition and stays unsupported there; a comparison result is bool and
 /// is lowerable in both positions.
-bool isConditionPosition(const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-                         ast::NodeId node);
+bool isConditionPosition(const CheckerBoundModuleView& boundModule, ast::NodeId node);
 
 /// \brief Resolves a semantic type id to its primitive kind, or none for a
 /// non-primitive (nominal, structural, or unknown) type.
@@ -1173,9 +1162,8 @@ zc::Maybe<ConcreteMethodCallShape> thisReceiverMethodCallShape(const BodyCheckin
 zc::Maybe<ConcreteMethodCallShape> destructorSelfCallShape(const BodyCheckingInput& input,
                                                            ast::NodeId callNode);
 
-zc::Maybe<uint32_t> definitionPreorder(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    identity::DefId definition);
+zc::Maybe<uint32_t> definitionPreorder(const CheckerBoundModuleView& boundModule,
+                                       identity::DefId definition);
 
 checked::CheckedFactsSourceRejected rejectTypeMismatch(const BodyProductionSite& site,
                                                        uint32_t ownerPreorder,

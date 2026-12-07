@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check direct include dependencies between compiler modules."""
+"""Check compiler module dependencies and namespace ownership."""
 
 import argparse
 import posixpath
@@ -25,6 +25,21 @@ INCLUDE = re.compile(
     r'^[^\S\n]*(?P<hash>\#)[^\S\n]*include[^\S\n]*"(?P<header>compiler/[^"\n]+)"',
     re.MULTILINE,
 )
+PREPROCESSOR_DIRECTIVE = re.compile(r"^[^\S\n]*\#[^\n]*", re.MULTILINE)
+CPP_IDENTIFIER = r"[A-Za-z_][A-Za-z_0-9]*"
+NAMESPACE_COMPONENT = rf"(?:inline\s+)?{CPP_IDENTIFIER}"
+CPP_SCOPE = re.compile(
+    rf"\b(?:inline\s+)?namespace\b\s*(?:\[\[.*?\]\]\s*)*"
+    rf"(?P<namespace>(?:{NAMESPACE_COMPONENT}(?:\s*::\s*{NAMESPACE_COMPONENT})*)?)\s*\{{"
+    r"|[{}]",
+    re.DOTALL,
+)
+FORWARD_DECLARATIONS = re.compile(
+    rf"\s*(?:(?:(?:class|struct|union)\s+{CPP_IDENTIFIER}"
+    rf"|enum\s+(?:class\s+|struct\s+)?{CPP_IDENTIFIER}(?:\s*:\s*{CPP_IDENTIFIER}"
+    rf"(?:\s*::\s*{CPP_IDENTIFIER})*)?)\s*;\s*)*"
+)
+EXTRACTED_MODULES = {"artifact", "interface", "package", "target", "workspace"}
 
 MODULE_LAYERS = (
     ("basic", "syntax"),
@@ -98,8 +113,7 @@ ALLOWED_MODULE_DEPENDENCIES = {
 }
 
 
-def compiler_includes(source: str) -> Iterator[tuple[int, str]]:
-    """Read quoted directives after C++ line splicing and comment replacement."""
+def splice_cpp_lines(source: str) -> tuple[str, list[int]]:
     splice_offsets = []
     removed_characters = 0
 
@@ -109,6 +123,12 @@ def compiler_includes(source: str) -> Iterator[tuple[int, str]]:
         removed_characters += len(match[0])
         return ""
 
+    return LINE_SPLICE.sub(splice, source), splice_offsets
+
+
+def compiler_includes(source: str) -> Iterator[tuple[int, str]]:
+    """Read quoted directives after C++ line splicing and comment replacement."""
+
     def mask(match: re.Match[str]) -> str:
         if match["comment"] is not None:
             return " " * len(match[0])
@@ -117,7 +137,7 @@ def compiler_includes(source: str) -> Iterator[tuple[int, str]]:
             return "@" + " " * (len(match[0]) - 1)
         return match[0]
 
-    spliced = LINE_SPLICE.sub(splice, source)
+    spliced, splice_offsets = splice_cpp_lines(source)
     masked = QUOTED_OR_COMMENT.sub(mask, spliced)
     line_number = 1
     previous_offset = 0
@@ -126,6 +146,68 @@ def compiler_includes(source: str) -> Iterator[tuple[int, str]]:
         line_number += spliced.count("\n", previous_offset, offset)
         yield line_number + bisect_right(splice_offsets, offset), match["header"]
         previous_offset = offset
+
+
+def forbidden_namespaces(module: str) -> set[str]:
+    forbidden = {"driver"} if module != "driver" else set()
+    if module in EXTRACTED_MODULES:
+        forbidden.add("ir")
+    if module == "checker":
+        forbidden.add("module_interface")
+    return forbidden
+
+
+def foreign_namespace_definitions(
+    source: str, forbidden: set[str]
+) -> Iterator[tuple[int, str]]:
+    """Find namespace bodies that introduce foreign symbols beyond type forwards."""
+    if not forbidden:
+        return
+    spliced, splice_offsets = splice_cpp_lines(source)
+    if "namespace" not in spliced or not any(name in spliced for name in forbidden):
+        return
+
+    def mask(match: re.Match[str]) -> str:
+        return re.sub(r"[^\n]", " ", match[0])
+
+    code = PREPROCESSOR_DIRECTIVE.sub(mask, QUOTED_OR_COMMENT.sub(mask, spliced))
+
+    # Track namespace paths and the start of each open body's direct declarations.
+    # A None path marks a non-namespace brace scope, whose contents cannot open a namespace.
+    scopes: list[tuple[tuple[str, ...] | None, int]] = [((), 0)]
+    reported: set[tuple[str, ...]] = set()
+    for event in CPP_SCOPE.finditer(code):
+        path, body_start = scopes[-1]
+        closing = event[0] == "}"
+        name = event["namespace"]
+        if (
+            path is not None
+            and len(path) >= 3
+            and path[:2] == ("zomlang", "compiler")
+            and path[2] in forbidden
+            and path not in reported
+        ):
+            # Include an ordinary opening brace so a type/function body fails the match.
+            end = event.start() if closing or name is not None else event.end()
+            forwards = FORWARD_DECLARATIONS.match(code, body_start, end)
+            offset = forwards.end() if forwards else body_start
+            if offset < end:
+                line = spliced.count("\n", 0, offset) + bisect_right(splice_offsets, offset) + 1
+                reported.add(path)
+                yield line, "::".join(path)
+
+        if closing:
+            if len(scopes) > 1:
+                scopes.pop()
+                scopes[-1] = scopes[-1][0], event.end()
+        elif name is not None and path is not None:
+            parts = (
+                tuple(part.split()[-1] for part in name.split("::"))
+                if name else ("<anonymous>",)
+            )
+            scopes.append((path + parts, event.end()))
+        else:
+            scopes.append((None, 0))
 
 
 def cyclic_components(graph: dict[str, set[str]]) -> list[list[str]]:
@@ -188,10 +270,15 @@ def check(root: Path) -> tuple[list[str], int, int]:
 
     for module in sorted(modules):
         allowed = ALLOWED_MODULE_DEPENDENCIES.get(module, set())
+        forbidden = forbidden_namespaces(module)
         for path in sorted((compiler / module).rglob("*")):
             if path.suffix not in SOURCE_SUFFIXES or not path.is_file():
                 continue
-            for line_number, include in compiler_includes(path.read_text(encoding="utf-8")):
+            source = path.read_text(encoding="utf-8")
+            relative = path.relative_to(root)
+            for line_number, namespace in foreign_namespace_definitions(source, forbidden):
+                errors.append(f"{relative}:{line_number}: foreign namespace definition: {namespace}")
+            for line_number, include in compiler_includes(source):
                 header = posixpath.normpath(include)
                 parts = header.split("/")
                 if len(parts) < 3 or parts[0] != "compiler" or parts[1] == module:
@@ -199,7 +286,7 @@ def check(root: Path) -> tuple[list[str], int, int]:
                 dependency = parts[1]
                 graph[module].add(dependency)
                 graph.setdefault(dependency, set())
-                location = f"{path.relative_to(root)}:{line_number}"
+                location = f"{relative}:{line_number}"
                 if dependency not in allowed:
                     errors.append(
                         f"{location}: undeclared dependency {module} -> {dependency}: {header}"
@@ -232,7 +319,24 @@ def self_test() -> list[str]:
         (root / "compiler/syntax/kinds.inc").touch()
         (root / "compiler/ast/tree-internal.h").touch()
         (root / "compiler/syntax/kinds-internal.h").touch()
-        (root / "compiler/driver/session.h").touch()
+        (root / "compiler/driver/session.h").write_text(
+            "namespace zomlang::compiler::driver { class CompilerSession {}; }\n",
+            encoding="utf-8",
+        )
+        (root / "compiler/artifact/link.h").write_text(
+            '// namespace zomlang::compiler::driver { struct Decoy {}; }\n'
+            'constexpr auto text = R"src(namespace zomlang::compiler::ir { int decoy; })src";\n'
+            'namespace zomlang { namespace compiler::driver { class CompilerSession; } }\n'
+            'namespace zomlang::compiler::ir {\n'
+            'class IrDiagnosticProjector;\n'
+            'inline namespace detail { enum class State; }\n'
+            '}\n'
+            'namespace zomlang::compiler::artifact { void link() {} }\n'
+            'namespace zomlang::compiler::query {\n'
+            'template <> class CapabilityFailureContract<artifact::Link> {};\n'
+            '}\n',
+            encoding="utf-8",
+        )
         baseline_errors, _, _ = check(root)
         if baseline_errors:
             return [f"Valid baseline rejected: {error}" for error in baseline_errors]
@@ -257,6 +361,45 @@ def self_test() -> list[str]:
                 "backend/backend.cc",
                 '#/* comment\n*/ inc\\\nlude /* comment */ "compiler/driver/session.h"\n',
                 "compiler/backend/backend.cc:1: undeclared dependency backend -> driver",
+            ),
+            (
+                "binder/stray-driver.cc",
+                "namespace zomlang::compiler::driver { class CompilerSession; void stray() {} }",
+                "foreign namespace definition: zomlang::compiler::driver",
+            ),
+            (
+                "checker/stray-interface.h",
+                "namespace zomlang::compiler::module_interface { struct Stray {}; }",
+                "foreign namespace definition: zomlang::compiler::module_interface",
+            ),
+            (
+                "target/stray-ir.cc",
+                "namespace zomlang { namespace compiler::ir { namespace detail { int stray; } } }",
+                "foreign namespace definition: zomlang::compiler::ir::detail",
+            ),
+            (
+                "artifact/stray-ir.h",
+                "namespace zomlang :: compiler :: ir {\n"
+                "class IrDiagnosticProjector;\n"
+                "using Stray = int;\n"
+                "}\n",
+                "compiler/artifact/stray-ir.h:3: foreign namespace definition: zomlang::compiler::ir",
+            ),
+            (
+                "ide/stray-inline.h",
+                "name\\\nspace zomlang::compiler::inline driver { class Stray {}; }",
+                "foreign namespace definition: zomlang::compiler::driver",
+            ),
+            *(
+                (
+                    f"{module}/stray-namespace.inc",
+                    "namespace zomlang::compiler::dr\\\niver::detail {\n"
+                    "struct Stray {};\n"
+                    "}\n",
+                    f"compiler/{module}/stray-namespace.inc:3: "
+                    "foreign namespace definition: zomlang::compiler::driver::detail",
+                )
+                for module in sorted(EXTRACTED_MODULES)
             ),
         )
         failures = []

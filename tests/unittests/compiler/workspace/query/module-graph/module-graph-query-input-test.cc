@@ -25,7 +25,7 @@
 #include "zc/core/map.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::workspace::module_graph_query {
 namespace {
 
 namespace resolution_query = incremental_module_resolution_query;
@@ -73,40 +73,40 @@ zc::Vector<identity::ModulePathSegment> modulePath(zc::StringPtr first,
   return path;
 }
 
-package::RegisteredTargetProfileName profileName() {
-  auto value = package::RegisteredTargetProfileName::from("module-graph-input-test"_zc);
+target::RegisteredTargetProfileName profileName() {
+  auto value = target::RegisteredTargetProfileName::from("module-graph-input-test"_zc);
   return zc::mv(ZC_REQUIRE_NONNULL(value));
 }
 
-ir::TargetRegistrySnapshot targetRegistry() {
-  zc::Vector<ir::CanonicalTargetFeature> backendFeatures;
-  auto specification = ir::CanonicalTargetSpec::from(
+target::TargetRegistrySnapshot targetRegistry() {
+  zc::Vector<target::CanonicalTargetFeature> backendFeatures;
+  auto specification = target::CanonicalTargetSpec::from(
       "x-v-o-e"_zc, "e-p:64:64"_zc, "generic"_zc, zc::mv(backendFeatures), "a"_zc,
-      ir::BackendPanicStrategy::Unwind, ir::ObjectFormat::Elf);
+      target::BackendPanicStrategy::Unwind, target::ObjectFormat::Elf);
   ZC_REQUIRE(specification != zc::none);
   zc::Vector<identity::TargetFeatureName> semanticFeatures;
-  zc::Vector<ir::CanonicalTargetSpec> specifications;
+  zc::Vector<target::CanonicalTargetSpec> specifications;
   specifications.add(zc::mv(ZC_REQUIRE_NONNULL(specification)));
-  auto profile =
-      ir::RegisteredTargetProfileRecord::from(profileName(), tests::test_identity_detail::target(),
-                                              zc::mv(semanticFeatures), zc::mv(specifications));
+  auto profile = target::RegisteredTargetProfileRecord::from(
+      profileName(), tests::test_identity_detail::target(), zc::mv(semanticFeatures),
+      zc::mv(specifications));
   ZC_REQUIRE(profile != zc::none);
-  zc::Vector<ir::RegisteredTargetProfileRecord> profiles;
+  zc::Vector<target::RegisteredTargetProfileRecord> profiles;
   profiles.add(zc::mv(ZC_REQUIRE_NONNULL(profile)));
-  auto registry = ir::TargetRegistrySnapshot::from(profileName(), zc::mv(profiles));
+  auto registry = target::TargetRegistrySnapshot::from(profileName(), zc::mv(profiles));
   return zc::mv(ZC_REQUIRE_NONNULL(registry));
 }
 
-package::RegisteredTargetSelection targetSelection(const ir::TargetRegistrySnapshot& registry) {
+target::RegisteredTargetSelection targetSelection(const target::TargetRegistrySnapshot& registry) {
   auto service = registry.packageTargetService();
   ZC_REQUIRE(service != zc::none);
   auto selected =
-      ZC_REQUIRE_NONNULL(service).select(zc::none, package::PackagePanicStrategy::Unwind);
+      ZC_REQUIRE_NONNULL(service).select(zc::none, target::PackagePanicStrategy::Unwind);
   return zc::mv(ZC_REQUIRE_NONNULL(selected));
 }
 
 package::VerifiedPackageCompilationRequest packageRequest(
-    const ir::TargetRegistrySnapshot& registry) {
+    const target::TargetRegistrySnapshot& registry) {
   zc::Vector<identity::CanonicalPathSegment> path;
   path.add(scalar<identity::CanonicalPathSegment>("test.zom"_zc));
   zc::Vector<package::VerifiedCompilationRoot> roots;
@@ -228,7 +228,7 @@ struct TransactionFixture final {
 
   void build();
 
-  ir::TargetRegistrySnapshot registry;
+  target::TargetRegistrySnapshot registry;
   package::VerifiedPackageCompilationRequest request;
   source::core::CoreStandardMarkerPolicyTemplate policyTemplate;
   zc::Own<Addresses> addresses;
@@ -240,7 +240,7 @@ struct TransactionFixture final {
 
 void TransactionFixture::build() {
   const auto& key = *addresses;
-  auto coreInputs = core_library_test::coreSourceInputs();
+  auto coreInputs = driver::core_library_test::coreSourceInputs();
   ZC_REQUIRE(coreInputs.size() == 3);
 
   ParsedSource userParsed(kUserSourceText.asBytes());
@@ -880,4 +880,4 @@ ZC_TEST("Nested dependency failure globally precedes an earlier outside edge") {
             key.prelude.encode().asPtr());
 }
 
-}  // namespace zomlang::compiler::driver::module_graph_query
+}  // namespace zomlang::compiler::workspace::module_graph_query

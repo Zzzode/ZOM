@@ -23,7 +23,7 @@
 #include "zc/core/memory.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::core {
+namespace zomlang::compiler::checker::core {
 
 /// \brief One standard marker discovered by name in the checked core modules.
 struct CoreStandardMarkerBinding final {
@@ -83,4 +83,4 @@ ZC_NODISCARD zc::Maybe<checker::signature::MarkerPolicyConfiguration>
 buildMarkerPolicyConfiguration(const source::core::CoreStandardMarkerPolicyTemplate& policyTemplate,
                                const VerifiedCoreStandardMarkerAuthority& authority);
 
-}  // namespace zomlang::compiler::driver::core
+}  // namespace zomlang::compiler::checker::core

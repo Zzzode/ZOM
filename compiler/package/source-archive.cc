@@ -16,7 +16,7 @@
 
 #include "compiler/package/archive-reader.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 SourceArchiveAdmission::SourceArchiveAdmission(SourceAdmissionLimits limits) : limits(limits) {}
 
@@ -32,4 +32,4 @@ SourceTreeBuildResult SourceArchiveAdmission::admit(ZstdInput& input) {
   return builder.finish();
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

@@ -39,7 +39,7 @@
 #define ZOM_LINK_PUBLICATION_SUPPORTED 0
 #endif
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::artifact {
 
 #if ZOM_LINK_PUBLICATION_SUPPORTED
 int detail::renameExclusive(int fromDirectory, zc::StringPtr fromLeaf, int toDirectory,
@@ -96,64 +96,65 @@ identity::ContextFingerprint publicationSessionContext() {
       requireDigest("zom.executable-publication"_zc.asBytes()));
 }
 
-class UnusedIdentityResolver final : public IrFailureIdentityResolver {
+class UnusedIdentityResolver final : public ir::IrFailureIdentityResolver {
 public:
-  ExpandedIrIdentityResult expand(identity::ModuleId) const override {
+  ir::ExpandedIrIdentityResult expand(identity::ModuleId) const override {
     return rejected(identity::IdentityAllocationPhase::Module);
   }
-  ExpandedIrIdentityResult expand(identity::DefId) const override {
+  ir::ExpandedIrIdentityResult expand(identity::DefId) const override {
     return rejected(identity::IdentityAllocationPhase::Definition);
   }
-  ExpandedIrIdentityResult expand(InstanceId) const override {
+  ir::ExpandedIrIdentityResult expand(ir::InstanceId) const override {
     return rejected(identity::IdentityAllocationPhase::Definition);
   }
 
 private:
-  static ExpandedIrIdentityResult rejected(identity::IdentityAllocationPhase phase) {
+  static ir::ExpandedIrIdentityResult rejected(identity::IdentityAllocationPhase phase) {
     zc::Maybe<zc::Array<uint8_t>> noKey;
     zc::Maybe<identity::UnbrandedSourceRange> noRange;
     auto invariant = identity::IdentityInvariant::from(
         identity::IdentityInvariantKind::InvalidHandle, phase, zc::mv(noKey), zc::mv(noRange),
         identity::IdentityApiSite::HandleLookup, 0);
-    ZC_IF_SOME(value, invariant) { return RejectedIrIdentityValue{zc::mv(value)}; }
+    ZC_IF_SOME(value, invariant) { return ir::RejectedIrIdentityValue{zc::mv(value)}; }
     ZC_UNREACHABLE
   }
 };
 
-PublicationRejection rejectPublication(IrFailureKind kind, uint32_t ordinal) {
+PublicationRejection rejectPublication(ir::IrFailureKind kind, uint32_t ordinal) {
   UnusedIdentityResolver resolver;
-  auto fallback =
-      IrFailureFallbackContext::from(IrFailurePhase::ExecutablePublication,
-                                     IrFailureOwner::session(publicationSessionContext().clone()));
+  auto fallback = ir::IrFailureFallbackContext::from(
+      ir::IrFailurePhase::ExecutablePublication,
+      ir::IrFailureOwner::session(publicationSessionContext().clone()));
   ZC_IREQUIRE(fallback != zc::none, "Executable publication fallback must be legal");
-  const bool capability = kind == IrFailureKind::OutputCreationFailed;
-  zc::Maybe<IrFailureSite> noSite;
+  const bool capability = kind == ir::IrFailureKind::OutputCreationFailed;
+  zc::Maybe<ir::IrFailureSite> noSite;
   zc::Maybe<identity::SourceSpan> noSpan;
   zc::Vector<uint32_t> noPath;
-  auto descriptor = IrFailureDescriptor::decoded(
-      capability ? IrRejectedBranch::CapabilityRejected : IrRejectedBranch::IrInvariantRejected,
-      IrFailurePhase::ExecutablePublication, kind,
-      IrFailureOwner::session(publicationSessionContext().clone()), zc::mv(noSite),
-      IrFailureDetail::none(), zc::mv(noSpan), zc::mv(noPath), ordinal);
+  auto descriptor = ir::IrFailureDescriptor::decoded(
+      capability ? ir::IrRejectedBranch::CapabilityRejected
+                 : ir::IrRejectedBranch::IrInvariantRejected,
+      ir::IrFailurePhase::ExecutablePublication, kind,
+      ir::IrFailureOwner::session(publicationSessionContext().clone()), zc::mv(noSite),
+      ir::IrFailureDetail::none(), zc::mv(noSpan), zc::mv(noPath), ordinal);
   auto admitted =
-      IrFailureFactory::admit(zc::mv(descriptor), ZC_REQUIRE_NONNULL(fallback), resolver);
-  ZC_IREQUIRE(admitted.is<AcceptedIrFailureDescriptor>(),
+      ir::IrFailureFactory::admit(zc::mv(descriptor), ZC_REQUIRE_NONNULL(fallback), resolver);
+  ZC_IREQUIRE(admitted.is<ir::AcceptedIrFailureDescriptor>(),
               "Session-owned publication rejection must admit");
-  IrFailureFact fact = zc::mv(admitted).get<AcceptedIrFailureDescriptor>().fact;
+  ir::IrFailureFact fact = zc::mv(admitted).get<ir::AcceptedIrFailureDescriptor>().fact;
   if (capability) {
-    zc::Vector<IrFailureFact> facts;
+    zc::Vector<ir::IrFailureFact> facts;
     facts.add(zc::mv(fact));
     return PublicationRejection::capabilityRejected(
-        ZC_REQUIRE_NONNULL(SortedCapabilityFailureFacts::from(zc::mv(facts))));
+        ZC_REQUIRE_NONNULL(ir::SortedCapabilityFailureFacts::from(zc::mv(facts))));
   }
-  zc::Vector<IrFailureFact> facts;
+  zc::Vector<ir::IrFailureFact> facts;
   facts.add(zc::mv(fact));
   return PublicationRejection::irInvariantRejected(
-      ZC_REQUIRE_NONNULL(SortedIrInvariantFailureFacts::from(zc::mv(facts))));
+      ZC_REQUIRE_NONNULL(ir::SortedIrInvariantFailureFacts::from(zc::mv(facts))));
 }
 
 template <typename Value>
-PublicationRejection remapPublicationRejection(IrOperationResult<Value>&& result) {
+PublicationRejection remapPublicationRejection(ir::IrOperationResult<Value>&& result) {
   ZC_IREQUIRE(!result.isVerified(), "publication rejection remap requires a rejection");
   if (result.isCapabilityRejected()) {
     return PublicationRejection::capabilityRejected(zc::mv(result).takeCapabilityFailures());
@@ -960,13 +961,13 @@ public:
 }  // namespace detail
 
 bool inspectExecutableFormat(zc::ArrayPtr<const uint8_t> executableBytes,
-                             ObjectFormat expectedFormat) {
+                             target::ObjectFormat expectedFormat) {
   switch (expectedFormat) {
-    case ObjectFormat::Elf: {
+    case target::ObjectFormat::Elf: {
       const uint8_t elf[] = {0x7f, 0x45, 0x4c, 0x46};
       return startsWithMagic(executableBytes, zc::arrayPtr(elf, 4));
     }
-    case ObjectFormat::MachO: {
+    case target::ObjectFormat::MachO: {
       const uint8_t machO32Le[] = {0xce, 0xfa, 0xed, 0xfe};
       const uint8_t machO64Le[] = {0xcf, 0xfa, 0xed, 0xfe};
       const uint8_t machO32Be[] = {0xfe, 0xed, 0xfa, 0xce};
@@ -976,8 +977,8 @@ bool inspectExecutableFormat(zc::ArrayPtr<const uint8_t> executableBytes,
              startsWithMagic(executableBytes, zc::arrayPtr(machO32Be, 4)) ||
              startsWithMagic(executableBytes, zc::arrayPtr(machO64Be, 4));
     }
-    case ObjectFormat::Coff:
-    case ObjectFormat::Wasm:
+    case target::ObjectFormat::Coff:
+    case target::ObjectFormat::Wasm:
       return false;
   }
   return false;
@@ -1093,7 +1094,7 @@ PublicationOutcome publishLinkedOutputObserved(LinkedOutputCandidate candidate,
                                                PublicationCheckpointObserver* observer) {
 #if !ZOM_LINK_PUBLICATION_SUPPORTED
   CleanupDisposition disposition = zc::mv(candidate).discardAndCleanup();
-  PublicationRejection primary = rejectPublication(IrFailureKind::OutputCreationFailed, 0);
+  PublicationRejection primary = rejectPublication(ir::IrFailureKind::OutputCreationFailed, 0);
   if (disposition.isClean()) { return PublicationOutcome::rejected(zc::mv(primary)); }
   return PublicationOutcome::recoveryRequired(
       LinkRecoveryRequired::snapshot(zc::mv(primary), zc::mv(disposition).takeObligation()));
@@ -1106,7 +1107,7 @@ PublicationOutcome publishLinkedOutputObserved(LinkedOutputCandidate candidate,
   zc::Maybe<int> outputDirFdMaybe = outputDir.getFd();
   if (outputDirFdMaybe == zc::none) {
     CleanupDisposition disposition = zc::mv(candidate).discardAndCleanup();
-    PublicationRejection primary = rejectPublication(IrFailureKind::OutputCreationFailed, 1);
+    PublicationRejection primary = rejectPublication(ir::IrFailureKind::OutputCreationFailed, 1);
     if (disposition.isClean()) { return PublicationOutcome::rejected(zc::mv(primary)); }
     return PublicationOutcome::recoveryRequired(
         LinkRecoveryRequired::snapshot(zc::mv(primary), zc::mv(disposition).takeObligation()));
@@ -1114,7 +1115,7 @@ PublicationOutcome publishLinkedOutputObserved(LinkedOutputCandidate candidate,
   int duplicatedOutputDirFd = ::dup(ZC_REQUIRE_NONNULL(outputDirFdMaybe));
   if (duplicatedOutputDirFd < 0) {
     CleanupDisposition disposition = zc::mv(candidate).discardAndCleanup();
-    PublicationRejection primary = rejectPublication(IrFailureKind::OutputCreationFailed, 1);
+    PublicationRejection primary = rejectPublication(ir::IrFailureKind::OutputCreationFailed, 1);
     if (disposition.isClean()) { return PublicationOutcome::rejected(zc::mv(primary)); }
     return PublicationOutcome::recoveryRequired(
         LinkRecoveryRequired::snapshot(zc::mv(primary), zc::mv(disposition).takeObligation()));
@@ -1123,7 +1124,7 @@ PublicationOutcome publishLinkedOutputObserved(LinkedOutputCandidate candidate,
   int outputDirFd = outputDirFdOwner.get();
   if (!trustedOutputDirectory(outputDirFd)) {
     CleanupDisposition disposition = zc::mv(candidate).discardAndCleanup();
-    PublicationRejection primary = rejectPublication(IrFailureKind::OutputCreationFailed, 18);
+    PublicationRejection primary = rejectPublication(ir::IrFailureKind::OutputCreationFailed, 18);
     if (disposition.isClean()) { return PublicationOutcome::rejected(zc::mv(primary)); }
     return PublicationOutcome::recoveryRequired(
         LinkRecoveryRequired::snapshot(zc::mv(primary), zc::mv(disposition).takeObligation()));
@@ -1135,7 +1136,7 @@ PublicationOutcome publishLinkedOutputObserved(LinkedOutputCandidate candidate,
   if (executableLeafMaybe == zc::none || recordedParent == zc::none ||
       ZC_REQUIRE_NONNULL(recordedParent) != outputParent) {
     CleanupDisposition disposition = zc::mv(candidate).discardAndCleanup();
-    PublicationRejection primary = rejectPublication(IrFailureKind::InvalidFact, 2);
+    PublicationRejection primary = rejectPublication(ir::IrFailureKind::InvalidFact, 2);
     if (disposition.isClean()) { return PublicationOutcome::rejected(zc::mv(primary)); }
     return PublicationOutcome::recoveryRequired(
         LinkRecoveryRequired::snapshot(zc::mv(primary), zc::mv(disposition).takeObligation()));
@@ -1149,7 +1150,7 @@ PublicationOutcome publishLinkedOutputObserved(LinkedOutputCandidate candidate,
   zc::Array<uint8_t> manifestBytes = ExecutableManifestCodec::encode(manifest);
   identity::Sha256Digest manifestDigest = requireDigest(manifestBytes.asPtr());
 
-  auto rejectBeforeJournal = [&](IrFailureKind kind, uint32_t ordinal) -> PublicationOutcome {
+  auto rejectBeforeJournal = [&](ir::IrFailureKind kind, uint32_t ordinal) -> PublicationOutcome {
     PublicationRejection primary = rejectPublication(kind, ordinal);
     CleanupDisposition disposition = zc::mv(candidate).discardAndCleanup();
     if (disposition.isClean()) { return PublicationOutcome::rejected(zc::mv(primary)); }
@@ -1158,12 +1159,12 @@ PublicationOutcome publishLinkedOutputObserved(LinkedOutputCandidate candidate,
   };
 
   if (!entryAbsent(outputDirFd, executableLeaf) || !entryAbsent(outputDirFd, manifestLeaf)) {
-    return rejectBeforeJournal(IrFailureKind::OutputCreationFailed, 3);
+    return rejectBeforeJournal(ir::IrFailureKind::OutputCreationFailed, 3);
   }
   zc::Maybe<detail::PublicationFileSnapshot> initial =
       detail::LinkPublicationTransaction::recheckOutput(candidate);
   if (initial == zc::none || !manifestMatches(manifest, candidate, ZC_REQUIRE_NONNULL(initial))) {
-    return rejectBeforeJournal(IrFailureKind::InvalidFact, 4);
+    return rejectBeforeJournal(ir::IrFailureKind::InvalidFact, 4);
   }
 
   auto recoveryAfterJournalInstallFailure =
@@ -1202,10 +1203,10 @@ PublicationOutcome publishLinkedOutputObserved(LinkedOutputCandidate candidate,
       // residue means the record's durability is unproven, so the obligation
       // reports no durable stage (None) rather than falsely asserting Started.
       return recoveryAfterJournalInstallFailure(
-          rejectPublication(IrFailureKind::OutputCreationFailed, 5), JournalStage::None,
+          rejectPublication(ir::IrFailureKind::OutputCreationFailed, 5), JournalStage::None,
           ZC_REQUIRE_NONNULL(initial).identity);
     }
-    return rejectBeforeJournal(IrFailureKind::OutputCreationFailed, 5);
+    return rejectBeforeJournal(ir::IrFailureKind::OutputCreationFailed, 5);
   }
   journalLeaves.add(zc::heapString(ZC_REQUIRE_NONNULL(started).leaf));
   notify(observer, PublicationCheckpoint::StartedDurable);
@@ -1334,7 +1335,7 @@ PublicationOutcome publishLinkedOutputObserved(LinkedOutputCandidate candidate,
   int rawManifest = ::openat(outputDirFd, manifestTemp.cStr(),
                              O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
   if (rawManifest < 0) {
-    return cleanupBeforeExecutable(rejectPublication(IrFailureKind::OutputCreationFailed, 6));
+    return cleanupBeforeExecutable(rejectPublication(ir::IrFailureKind::OutputCreationFailed, 6));
   }
   manifestFd = zc::OwnFd(rawManifest);
   manifestTempCreated = true;
@@ -1343,11 +1344,11 @@ PublicationOutcome publishLinkedOutputObserved(LinkedOutputCandidate candidate,
       shouldFail(observer, PublicationFaultPoint::ManifestFileSync) || !syncFd(manifestFd.get()) ||
       shouldFail(observer, PublicationFaultPoint::ManifestDirectorySync) || !syncFd(outputDirFd)) {
     ZC_IF_SOME(snapshot, snapshotFd(manifestFd.get())) { manifestIdentity = snapshot.identity; }
-    return cleanupBeforeExecutable(rejectPublication(IrFailureKind::OutputCreationFailed, 7));
+    return cleanupBeforeExecutable(rejectPublication(ir::IrFailureKind::OutputCreationFailed, 7));
   }
   zc::Maybe<detail::PublicationFileSnapshot> stagedManifest = snapshotFd(manifestFd.get());
   if (stagedManifest == zc::none || ZC_REQUIRE_NONNULL(stagedManifest).digest != manifestDigest) {
-    return cleanupBeforeExecutable(rejectPublication(IrFailureKind::CanonicalCodecMismatch, 8));
+    return cleanupBeforeExecutable(rejectPublication(ir::IrFailureKind::CanonicalCodecMismatch, 8));
   }
   manifestIdentity = ZC_REQUIRE_NONNULL(stagedManifest).identity;
   notify(observer, PublicationCheckpoint::ManifestTemporaryDurable);
@@ -1355,7 +1356,7 @@ PublicationOutcome publishLinkedOutputObserved(LinkedOutputCandidate candidate,
   zc::Maybe<detail::PublicationFileSnapshot> fresh =
       detail::LinkPublicationTransaction::recheckOutput(candidate);
   if (fresh == zc::none || !manifestMatches(manifest, candidate, ZC_REQUIRE_NONNULL(fresh))) {
-    return cleanupBeforeExecutable(rejectPublication(IrFailureKind::InvalidFact, 9));
+    return cleanupBeforeExecutable(rejectPublication(ir::IrFailureKind::InvalidFact, 9));
   }
   commitPoint = ZC_REQUIRE_NONNULL(fresh);
   record.stage = JournalStage::ManifestStaged;
@@ -1368,10 +1369,10 @@ PublicationOutcome publishLinkedOutputObserved(LinkedOutputCandidate candidate,
   if (manifestStaged == zc::none) {
     if (journalResidueExists(outputDirFd, token, JournalStage::ManifestStaged)) {
       return recoveryAfterJournalInstallFailure(
-          rejectPublication(IrFailureKind::OutputCreationFailed, 10), durableStage,
+          rejectPublication(ir::IrFailureKind::OutputCreationFailed, 10), durableStage,
           commitPoint.identity);
     }
-    return cleanupBeforeExecutable(rejectPublication(IrFailureKind::OutputCreationFailed, 10));
+    return cleanupBeforeExecutable(rejectPublication(ir::IrFailureKind::OutputCreationFailed, 10));
   }
   journalLeaves.add(zc::heapString(ZC_REQUIRE_NONNULL(manifestStaged).leaf));
   durableStage = JournalStage::ManifestStaged;
@@ -1379,7 +1380,7 @@ PublicationOutcome publishLinkedOutputObserved(LinkedOutputCandidate candidate,
 
   if (shouldFail(observer, PublicationFaultPoint::ExecutableFileSync) ||
       !detail::LinkPublicationTransaction::syncOutput(candidate)) {
-    return cleanupBeforeExecutable(rejectPublication(IrFailureKind::OutputCreationFailed, 12));
+    return cleanupBeforeExecutable(rejectPublication(ir::IrFailureKind::OutputCreationFailed, 12));
   }
   fresh = detail::LinkPublicationTransaction::recheckOutput(candidate);
   stagedManifest = snapshotFd(manifestFd.get());
@@ -1389,17 +1390,18 @@ PublicationOutcome publishLinkedOutputObserved(LinkedOutputCandidate candidate,
       ZC_REQUIRE_NONNULL(fresh).digest != commitPoint.digest ||
       ZC_REQUIRE_NONNULL(stagedManifest).identity != ZC_REQUIRE_NONNULL(manifestIdentity) ||
       ZC_REQUIRE_NONNULL(stagedManifest).digest != manifestDigest) {
-    return cleanupBeforeExecutable(rejectPublication(IrFailureKind::InvalidFact, 11));
+    return cleanupBeforeExecutable(rejectPublication(ir::IrFailureKind::InvalidFact, 11));
   }
   detail::PublicationRenameResult execRename =
       detail::LinkPublicationTransaction::renameOutputNoReplace(candidate, executableLeaf);
   if (execRename != detail::PublicationRenameResult::Renamed) {
-    return cleanupBeforeExecutable(rejectPublication(IrFailureKind::OutputCreationFailed, 12));
+    return cleanupBeforeExecutable(rejectPublication(ir::IrFailureKind::OutputCreationFailed, 12));
   }
   notify(observer, PublicationCheckpoint::ExecutableRenamed);
   if (shouldFail(observer, PublicationFaultPoint::ExecutableDirectorySync) ||
       !syncFd(outputDirFd)) {
-    return cleanupAfterExecutable(rejectPublication(IrFailureKind::OutputCreationFailed, 13), true);
+    return cleanupAfterExecutable(rejectPublication(ir::IrFailureKind::OutputCreationFailed, 13),
+                                  true);
   }
   notify(observer, PublicationCheckpoint::ExecutableDirectoryDurable);
 
@@ -1409,10 +1411,11 @@ PublicationOutcome publishLinkedOutputObserved(LinkedOutputCandidate candidate,
   if (execCommitted == zc::none) {
     if (journalResidueExists(outputDirFd, token, JournalStage::ExecCommitted)) {
       return recoveryAfterJournalInstallFailure(
-          rejectPublication(IrFailureKind::OutputCreationFailed, 14), durableStage,
+          rejectPublication(ir::IrFailureKind::OutputCreationFailed, 14), durableStage,
           commitPoint.identity);
     }
-    return cleanupAfterExecutable(rejectPublication(IrFailureKind::OutputCreationFailed, 14), true);
+    return cleanupAfterExecutable(rejectPublication(ir::IrFailureKind::OutputCreationFailed, 14),
+                                  true);
   }
   journalLeaves.add(zc::heapString(ZC_REQUIRE_NONNULL(execCommitted).leaf));
   durableStage = JournalStage::ExecCommitted;
@@ -1427,13 +1430,14 @@ PublicationOutcome publishLinkedOutputObserved(LinkedOutputCandidate candidate,
       ZC_REQUIRE_NONNULL(fresh).digest != commitPoint.digest ||
       ZC_REQUIRE_NONNULL(stagedManifest).identity != ZC_REQUIRE_NONNULL(manifestIdentity) ||
       ZC_REQUIRE_NONNULL(stagedManifest).digest != manifestDigest) {
-    return cleanupAfterExecutable(rejectPublication(IrFailureKind::InvalidFact, 15), false);
+    return cleanupAfterExecutable(rejectPublication(ir::IrFailureKind::InvalidFact, 15), false);
   }
   detail::PublicationRenameResult manifestRename =
       renameNoReplace(outputDirFd, manifestTemp, outputDirFd, manifestLeaf);
   if (manifestRename != detail::PublicationRenameResult::Renamed) {
     notify(observer, PublicationCheckpoint::ManifestRenameRejected);
-    return cleanupAfterExecutable(rejectPublication(IrFailureKind::OutputCreationFailed, 16), true);
+    return cleanupAfterExecutable(rejectPublication(ir::IrFailureKind::OutputCreationFailed, 16),
+                                  true);
   }
   manifestRenamed = true;
   notify(observer, PublicationCheckpoint::ManifestRenamed);
@@ -1456,7 +1460,7 @@ PublicationOutcome publishLinkedOutputObserved(LinkedOutputCandidate candidate,
   notify(observer, PublicationCheckpoint::ManifestCommittedDurable);
 
   if (!verifyingFinalPair(outputDirFd, executableLeaf, manifestLeaf, record)) {
-    zc::Maybe<PublicationRejection> primary(rejectPublication(IrFailureKind::InvalidFact, 17));
+    zc::Maybe<PublicationRejection> primary(rejectPublication(ir::IrFailureKind::InvalidFact, 17));
     return recoveryAfterManifestRename(zc::mv(primary));
   }
 
@@ -1500,7 +1504,7 @@ PublicationOutcome linkAndPublish(VerifiedLinkPlan plan, const zc::Filesystem& f
         LinkRecoveryRequired::snapshot(zc::mv(primary), zc::mv(recovery.obligation)));
   }
 
-  IrOperationResult<LinkedOutputCandidate> linkedResult = zc::mv(linked).takeComplete();
+  ir::IrOperationResult<LinkedOutputCandidate> linkedResult = zc::mv(linked).takeComplete();
   if (!linkedResult.isVerified()) {
     return PublicationOutcome::rejected(remapPublicationRejection(zc::mv(linkedResult)));
   }
@@ -1518,7 +1522,7 @@ PublicationOutcome linkAndPublish(VerifiedLinkPlan plan, const zc::Filesystem& f
   zc::Maybe<zc::Array<uint8_t>> outputBytes;
   auto readException = zc::runCatchingExceptions([&]() { outputBytes = candidate.readOutput(); });
   if (snapshot == zc::none || outputBytes == zc::none || readException != zc::none) {
-    return rejectCandidate(rejectPublication(IrFailureKind::InvalidFact, 30));
+    return rejectCandidate(rejectPublication(ir::IrFailureKind::InvalidFact, 30));
   }
   zc::Array<uint8_t> bytes = ZC_REQUIRE_NONNULL(zc::mv(outputBytes));
   zc::Maybe<identity::Sha256Digest> digest = identity::sha256(bytes.asPtr());
@@ -1527,23 +1531,23 @@ PublicationOutcome linkAndPublish(VerifiedLinkPlan plan, const zc::Filesystem& f
       ZC_REQUIRE_NONNULL(snapshot).digest != candidate.outputDigest() ||
       bytes.size() != ZC_REQUIRE_NONNULL(snapshot).byteCount ||
       ZC_REQUIRE_NONNULL(digest) != ZC_REQUIRE_NONNULL(snapshot).digest) {
-    return rejectCandidate(rejectPublication(IrFailureKind::InvalidFact, 31));
+    return rejectCandidate(rejectPublication(ir::IrFailureKind::InvalidFact, 31));
   }
 
   const VerifiedLinkPlan& candidatePlan = candidate.plan();
   zc::Maybe<ExecutableInspectionFailure> inspection = ExecutableImageInspector::inspect(
       bytes.asPtr(), candidatePlan.inspectionProfile(), candidatePlan.entrySymbol());
   if (inspection != zc::none) {
-    const IrFailureKind kind =
+    const ir::IrFailureKind kind =
         ZC_REQUIRE_NONNULL(inspection) == ExecutableInspectionFailure::AbiMismatch
-            ? IrFailureKind::InvalidAbi
-            : IrFailureKind::InvalidFact;
+            ? ir::IrFailureKind::InvalidAbi
+            : ir::IrFailureKind::InvalidFact;
     return rejectCandidate(rejectPublication(kind, 32));
   }
 
   zc::Maybe<zc::String> outputRoot = pathParent(candidatePlan.outputPath());
   if (outputRoot == zc::none) {
-    return rejectCandidate(rejectPublication(IrFailureKind::InvalidFact, 33));
+    return rejectCandidate(rejectPublication(ir::IrFailureKind::InvalidFact, 33));
   }
   identity::Sha256Digest toolchain =
       ExecutablePublicationManifestBinding::toolchainIdentity(candidatePlan);
@@ -1556,7 +1560,7 @@ PublicationOutcome linkAndPublish(VerifiedLinkPlan plan, const zc::Filesystem& f
       candidatePlan.id(),
       ExecutablePublicationManifestBinding::inputArtifactDigests(candidatePlan),
       copyBytes(toolchain.bytes())};
-  IrOperationResult<VerifiedExecutableManifest> manifest =
+  ir::IrOperationResult<VerifiedExecutableManifest> manifest =
       ExecutableManifestVerifier::verify(zc::mv(manifestRequest));
   if (!manifest.isVerified()) {
     return rejectCandidate(remapPublicationRejection(zc::mv(manifest)));
@@ -1644,7 +1648,7 @@ PublicationRecoveryResult recoverLinkedOutputPublicationObserved(
     }
     zc::Maybe<zc::Array<uint8_t>> manifestBytes = readFileAt(directoryFd, manifestLeaf);
     if (manifestBytes == zc::none) { return false; }
-    IrOperationResult<VerifiedExecutableManifest> decoded =
+    ir::IrOperationResult<VerifiedExecutableManifest> decoded =
         ExecutableManifestCodec::decode(ZC_REQUIRE_NONNULL(manifestBytes).asPtr(), outputParent);
     if (!decoded.isVerified()) { return false; }
     VerifiedExecutableManifest manifest = zc::mv(decoded).takeVerified();
@@ -1893,4 +1897,4 @@ PublicationRecoveryResult PublicationTransactionTestAccess::recoverObserved(
   return recoverLinkedOutputPublicationObserved(filesystem, finalDestination, &observer);
 }
 
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::artifact

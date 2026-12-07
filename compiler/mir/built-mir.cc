@@ -1741,7 +1741,7 @@ zc::Maybe<zc::Array<uint8_t>> MirRevisionCodec::encodeBuilt(
     zc::ArrayPtr<const uint8_t> expandedModuleKey,
     const checker::checked::CheckedFactsRevision& checkedFactsRevision,
     const checker::dispatch::DispatchFactsRevision& dispatchFactsRevision,
-    const driver::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision,
+    const interface::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision,
     zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctions) {
   return encodeBuiltFramed(contextFingerprint.digest(), expandedModuleKey,
                            checkedFactsRevision.digest(), dispatchFactsRevision.digest(),
@@ -1753,7 +1753,7 @@ zc::Maybe<MirRevisionId> MirRevisionCodec::computeBuilt(
     zc::ArrayPtr<const uint8_t> expandedModuleKey,
     const checker::checked::CheckedFactsRevision& checkedFactsRevision,
     const checker::dispatch::DispatchFactsRevision& dispatchFactsRevision,
-    const driver::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision,
+    const interface::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision,
     zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctions) {
   auto bytes = encodeBuilt(contextFingerprint, expandedModuleKey, checkedFactsRevision,
                            dispatchFactsRevision, borrowEvidenceRevision, canonicalFunctions);
@@ -1777,10 +1777,10 @@ struct VerifiedBuiltMir::Impl final {
        identity::ModuleId module,
        const checker::checked::CheckedFactsRevision& checkedFactsRevision,
        const checker::dispatch::DispatchFactsRevision& dispatchFactsRevision,
-       const driver::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision,
+       const interface::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision,
        ownership::AdmittedBoundModule&& boundModule, checker::CheckerIdentityAuthority&& identities,
-       driver::borrow_evidence::VerifiedBorrowEvidenceLease&& borrowEvidenceLease,
-       driver::borrow_evidence::BorrowEvidenceRepositoryCapability&& borrowEvidenceCapability,
+       interface::borrow_evidence::VerifiedBorrowEvidenceLease&& borrowEvidenceLease,
+       interface::borrow_evidence::BorrowEvidenceRepositoryCapability&& borrowEvidenceCapability,
        zc::Vector<MirFunction>&& functions, MirRevisionId revision,
        const ir::SourceFileTable& sourceFiles)
       : boundModule(zc::mv(boundModule)),
@@ -1808,11 +1808,11 @@ struct VerifiedBuiltMir::Impl final {
   identity::ModuleId module;
   checker::checked::CheckedFactsRevision checkedFactsRevision;
   checker::dispatch::DispatchFactsRevision dispatchFactsRevision;
-  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
-  driver::borrow_evidence::BorrowEvidenceRepositoryCapability borrowEvidenceCapability;
+  interface::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
+  interface::borrow_evidence::BorrowEvidenceRepositoryCapability borrowEvidenceCapability;
   zc::Vector<MirFunction> functions;
   MirRevisionId revision;
-  driver::borrow_evidence::VerifiedBorrowEvidenceLease borrowEvidenceLease;
+  interface::borrow_evidence::VerifiedBorrowEvidenceLease borrowEvidenceLease;
   ir::SourceFileTable sourceFileTable;
 };
 
@@ -1849,13 +1849,13 @@ const checker::dispatch::DispatchFactsRevision& VerifiedBuiltMir::dispatchFactsR
   return impl->dispatchFactsRevision;
 }
 
-const driver::borrow_evidence::BorrowEvidenceRevision& VerifiedBuiltMir::borrowEvidenceRevision()
+const interface::borrow_evidence::BorrowEvidenceRevision& VerifiedBuiltMir::borrowEvidenceRevision()
     const noexcept {
   return impl->borrowEvidenceRevision;
 }
 
-const driver::borrow_evidence::VerifiedBorrowEvidenceLease& VerifiedBuiltMir::borrowEvidenceLease()
-    const noexcept {
+const interface::borrow_evidence::VerifiedBorrowEvidenceLease&
+VerifiedBuiltMir::borrowEvidenceLease() const noexcept {
   return impl->borrowEvidenceLease;
 }
 
@@ -1867,19 +1867,20 @@ checker::CheckerIdentityAuthority VerifiedBuiltMir::retainIdentityAuthority() co
   return impl->identities.clone();
 }
 
-driver::borrow_evidence::VerifiedBorrowEvidenceLease VerifiedBuiltMir::retainBorrowEvidenceLease()
-    const {
+interface::borrow_evidence::VerifiedBorrowEvidenceLease
+VerifiedBuiltMir::retainBorrowEvidenceLease() const {
   return impl->borrowEvidenceLease.clone();
 }
 
-driver::borrow_evidence::BorrowEvidenceRepositoryCapability
+interface::borrow_evidence::BorrowEvidenceRepositoryCapability
 VerifiedBuiltMir::retainBorrowEvidenceCapability() const {
   return impl->borrowEvidenceCapability.clone();
 }
 
 bool VerifiedBuiltMir::matchesBorrowEvidenceInput(
-    const driver::borrow_evidence::VerifiedBorrowEvidenceLease& lease,
-    const driver::borrow_evidence::BorrowEvidenceRepositoryCapability& capability) const noexcept {
+    const interface::borrow_evidence::VerifiedBorrowEvidenceLease& lease,
+    const interface::borrow_evidence::BorrowEvidenceRepositoryCapability& capability)
+    const noexcept {
   if (!impl->borrowEvidenceLease.matches(lease) ||
       !impl->borrowEvidenceCapability.matches(capability)) {
     return false;
@@ -1894,7 +1895,7 @@ bool VerifiedBuiltMir::matchesBorrowEvidenceInput(
          resolved.evidence().revision().digest() == embedded.evidence().revision().digest();
 }
 
-driver::borrow_evidence::BorrowEvidenceLookupResult VerifiedBuiltMir::borrowEvidence()
+interface::borrow_evidence::BorrowEvidenceLookupResult VerifiedBuiltMir::borrowEvidence()
     const noexcept {
   return impl->borrowEvidenceCapability.lookup(impl->borrowEvidenceLease);
 }

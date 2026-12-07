@@ -22,7 +22,7 @@
 #include "zc/core/one-of.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 enum class TrustedRuntimeElfArchitecture : uint8_t { X86_64 = 0x01, AArch64 = 0x02 };
 
@@ -95,4 +95,4 @@ public:
       zc::ArrayPtr<const TrustedRuntimeSymbolId> requiredOperationSymbols);
 };
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

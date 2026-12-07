@@ -115,16 +115,16 @@ bool CompilerSession::Impl::verifyCompilationSnapshot() {
   }
   auto snapshot = queryDatabase.snapshot();
   const auto& roots = ZC_ASSERT_NONNULL(workspace.stagedCompilationRoots);
-  auto witness = module_graph_query::computeFinalSnapshotWitness(snapshot, roots);
+  auto witness = workspace::module_graph_query::computeFinalSnapshotWitness(snapshot, roots);
   if (witness == zc::none) { return false; }
   auto seal =
-      queryDatabase.sealInputs<module_graph_query::CompleteCompilationContextAuthorityInput>(
-          snapshot, roots, ZC_ASSERT_NONNULL(witness));
-  if (!seal.isSealed()) { return false; }
-  auto admitted =
       queryDatabase
-          .admitFinalSnapshot<module_graph_query::CompleteCompilationContextAuthorityInput>(
-              zc::mv(snapshot), seal.seal());
+          .sealInputs<workspace::module_graph_query::CompleteCompilationContextAuthorityInput>(
+              snapshot, roots, ZC_ASSERT_NONNULL(witness));
+  if (!seal.isSealed()) { return false; }
+  auto admitted = queryDatabase.admitFinalSnapshot<
+      workspace::module_graph_query::CompleteCompilationContextAuthorityInput>(zc::mv(snapshot),
+                                                                               seal.seal());
   if (!admitted.isAdmitted()) { return false; }
   frontend.compilationSnapshot = zc::mv(admitted).takeSnapshot();
   workspace.stagedCompilationRoots = zc::none;
@@ -200,7 +200,8 @@ zc::Maybe<CompilerSession::MaterializedModuleGraphLease> CompilerSession::materi
   if (impl->frontend.compilationSnapshot == zc::none) { return zc::none; }
   const auto& snapshot = ZC_ASSERT_NONNULL(impl->frontend.compilationSnapshot);
   const auto& roots = snapshot.contextRoots();
-  auto demand = snapshot.getCapability<module_graph_query::MaterializeModuleGraph>(roots);
+  auto demand =
+      snapshot.getCapability<workspace::module_graph_query::MaterializeModuleGraph>(roots);
   if (!demand.isPublished()) { return zc::none; }
   return zc::mv(demand).takeLease();
 }
@@ -210,16 +211,17 @@ zc::Maybe<checker::CheckerIdentityAuthority> CompilerSession::materializeChecker
   if (impl->frontend.compilationSnapshot == zc::none) { return zc::none; }
   const auto& finalSnapshot = ZC_ASSERT_NONNULL(impl->frontend.compilationSnapshot);
   const auto& roots = finalSnapshot.contextRoots();
-  auto graphDemand = finalSnapshot.getCapability<module_graph_query::MaterializeModuleGraph>(roots);
+  auto graphDemand =
+      finalSnapshot.getCapability<workspace::module_graph_query::MaterializeModuleGraph>(roots);
   if (!graphDemand.isPublished()) { return zc::none; }
   zc::Vector<checker::CheckerIdentityAuthority::BoundModuleView> checkerViews;
   for (const auto& graphModule : graphDemand.lease().capability().modules()) {
-    auto key = incremental_binding_query::ContextualModuleKey::from(roots.clone(),
-                                                                    graphModule.key().clone());
+    auto key = workspace::incremental_binding_query::ContextualModuleKey::from(
+        roots.clone(), graphModule.key().clone());
     auto boundDemand =
-        finalSnapshot.getCapability<module_graph_query::VerifyBoundModule>(zc::mv(key));
+        finalSnapshot.getCapability<workspace::module_graph_query::VerifyBoundModule>(zc::mv(key));
     if (!boundDemand.isPublished()) { return zc::none; }
-    auto view = module_graph_query::CheckerBoundModuleView::from(zc::mv(boundDemand).takeLease());
+    auto view = checker::CheckerBoundModuleView::from(zc::mv(boundDemand).takeLease());
     if (view == zc::none) { return zc::none; }
     checkerViews.add(zc::mv(ZC_ASSERT_NONNULL(view)));
   }
@@ -241,8 +243,8 @@ CompilerSession::getImportedSignatureViews() const noexcept {
   return impl->frontend.importedSignatureViews;
 }
 
-zc::ArrayPtr<const VerifiedModuleInterface> CompilerSession::getVerifiedModuleInterfaces()
-    const noexcept {
+zc::ArrayPtr<const interface::VerifiedModuleInterface>
+CompilerSession::getVerifiedModuleInterfaces() const noexcept {
   return impl->frontend.moduleInterfaces;
 }
 
@@ -252,7 +254,7 @@ zc::Maybe<const checker::coherence::FrozenCoherenceView&> CompilerSession::getFr
   return zc::none;
 }
 
-zc::Maybe<const core::VerifiedCoreStandardMarkerAuthority&>
+zc::Maybe<const checker::core::VerifiedCoreStandardMarkerAuthority&>
 CompilerSession::getStandardMarkerAuthority() const noexcept {
   ZC_IF_SOME(authority, impl->frontend.standardMarkerAuthority) { return authority; }
   return zc::none;
@@ -333,7 +335,7 @@ CompilerSession::getVerifiedDispatchFacts() const noexcept {
   return impl->frontend.dispatchFacts;
 }
 
-zc::Maybe<const borrow_evidence::BorrowEvidenceRepository&>
+zc::Maybe<const interface::borrow_evidence::BorrowEvidenceRepository&>
 CompilerSession::getBorrowEvidenceRepository() const noexcept {
   if (impl->frontend.borrowEvidenceRepository.get() == nullptr) { return zc::none; }
   return *impl->frontend.borrowEvidenceRepository;
@@ -434,15 +436,16 @@ bool CompilerSession::parseSources() {
         }
         if (impl->compilerOpts.emission.outputType !=
             basic::CompilerOptions::EmissionOptions::OutputType::AST) {
-          auto requests =
-              extractStructuralModuleDependencyRequests(parsed.lease().capability().tree());
-          if (!requests.is<zc::Vector<StructuralModuleDependencyRequest>>()) {
+          auto requests = workspace::extractStructuralModuleDependencyRequests(
+              parsed.lease().capability().tree());
+          if (!requests.is<zc::Vector<workspace::StructuralModuleDependencyRequest>>()) {
             return reject(binder::ModuleGraphIncidentKind::InvalidDependencyGraph,
                           binder::ModuleGraphIncidentProducer::DependencyDeriver);
           }
           bool addedAny = false;
           if (!impl->workspace.discoverDependencies(
-                  entry.value, requests.get<zc::Vector<StructuralModuleDependencyRequest>>(),
+                  entry.value,
+                  requests.get<zc::Vector<workspace::StructuralModuleDependencyRequest>>(),
                   addedAny)) {
             return reject(binder::ModuleGraphIncidentKind::InvalidDependencyGraph,
                           binder::ModuleGraphIncidentProducer::Session);
@@ -513,23 +516,26 @@ bool CompilerSession::parseSources() {
   }
   const auto identityAdmissionSnapshot = impl->queryDatabase.snapshot();
   for (const auto& binding : impl->workspace.moduleKeys) {
-    auto moduleKey = incremental_binding_query::StableModuleQueryKey::fromVerified(binding.key);
+    auto moduleKey =
+        workspace::incremental_binding_query::StableModuleQueryKey::fromVerified(binding.key);
     if (moduleKey == zc::none) {
       return reject(binder::ModuleGraphIncidentKind::VerificationFailed,
                     binder::ModuleGraphIncidentProducer::Session);
     }
-    auto admission = identityAdmissionSnapshot
-                         .getCapability<incremental_binding_query::StableIdentityAdmissionQuery>(
-                             zc::mv(ZC_ASSERT_NONNULL(moduleKey)));
+    auto admission =
+        identityAdmissionSnapshot
+            .getCapability<workspace::incremental_binding_query::StableIdentityAdmissionQuery>(
+                zc::mv(ZC_ASSERT_NONNULL(moduleKey)));
     if (admission.isSourceRejected()) {
-      auto siteKey = incremental_binding_query::StableModuleQueryKey::fromVerified(binding.key);
+      auto siteKey =
+          workspace::incremental_binding_query::StableModuleQueryKey::fromVerified(binding.key);
       if (siteKey == zc::none) {
         return reject(binder::ModuleGraphIncidentKind::VerificationFailed,
                       binder::ModuleGraphIncidentProducer::Session);
       }
-      auto sites = identityAdmissionSnapshot
-                       .getCapability<incremental_binding_query::IdentitySyntaxSiteInventoryQuery>(
-                           zc::mv(ZC_ASSERT_NONNULL(siteKey)));
+      auto sites = identityAdmissionSnapshot.getCapability<
+          workspace::incremental_binding_query::IdentitySyntaxSiteInventoryQuery>(
+          zc::mv(ZC_ASSERT_NONNULL(siteKey)));
       zc::Maybe<const binder::VerifiedParsedModule&> parsed;
       for (const auto& candidate : impl->frontend.parsedModules) {
         if (candidate.buffer() != binding.buffer) { continue; }
@@ -558,9 +564,10 @@ bool CompilerSession::parseSources() {
   if (impl->workspace.stagedCompilationRoots == zc::none) { return false; }
   const auto authorityStagingSnapshot = impl->queryDatabase.snapshot();
   const auto expectedPreviousRevision = authorityStagingSnapshot.revision();
-  const incremental_binding_query::ContextualIdentityAuthorityInputLedger priorAuthorityInputs;
+  const workspace::incremental_binding_query::ContextualIdentityAuthorityInputLedger
+      priorAuthorityInputs;
   auto authorityTransaction =
-      incremental_binding_query::ContextualIdentityAuthorityInputTransaction::prepare(
+      workspace::incremental_binding_query::ContextualIdentityAuthorityInputTransaction::prepare(
           authorityStagingSnapshot, expectedPreviousRevision,
           ZC_ASSERT_NONNULL(impl->workspace.stagedCompilationRoots), priorAuthorityInputs);
   if (authorityTransaction == zc::none) { return false; }
@@ -623,8 +630,9 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
 
   if (impl->frontend.compilationSnapshot == zc::none) { return false; }
   const auto& finalSnapshot = ZC_ASSERT_NONNULL(impl->frontend.compilationSnapshot);
-  auto graphDemand = finalSnapshot.getCapability<module_graph_query::MaterializeModuleGraph>(
-      finalSnapshot.contextRoots());
+  auto graphDemand =
+      finalSnapshot.getCapability<workspace::module_graph_query::MaterializeModuleGraph>(
+          finalSnapshot.contextRoots());
   if (!graphDemand.isPublished()) { return false; }
 
   auto checkerAuthority = session.materializeCheckerIdentityAuthority();
@@ -662,17 +670,17 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
 
   zc::Maybe<checker::signature::VerifiedMarkerShapeInventory> stagedMarkerShapes;
   zc::Maybe<checker::signature::VerifiedMarkerPolicyRegistry> stagedMarkerPolicies;
-  zc::Maybe<core::VerifiedCoreStandardMarkerAuthority> stagedStandardMarkerAuthority;
+  zc::Maybe<checker::core::VerifiedCoreStandardMarkerAuthority> stagedStandardMarkerAuthority;
   zc::Vector<checker::signature::VerifiedSignatureFacts> stagedSignatureFacts;
   zc::Vector<checker::cross_module::ImportedSignatureView> stagedImportedSignatureViews;
-  zc::Vector<VerifiedModuleInterface> stagedModuleInterfaces;
+  zc::Vector<interface::VerifiedModuleInterface> stagedModuleInterfaces;
   zc::Maybe<checker::coherence::FrozenCoherenceView> stagedCoherenceView;
   auto stagedCheckedFactsRepository =
       zc::heap<checker::checked::CheckedFactsRepository>(impl->contextBrand);
   zc::Vector<checker::checked::CheckedEvidenceLease> stagedCheckedEvidence;
   zc::Vector<checker::dispatch::VerifiedDispatchFacts> stagedDispatchFacts;
   zc::Vector<checker::body::VerifiedBodyFactRequirementInventory> stagedBodyRequirements;
-  zc::Own<borrow_evidence::BorrowEvidenceRepository> stagedBorrowEvidenceRepository;
+  zc::Own<interface::borrow_evidence::BorrowEvidenceRepository> stagedBorrowEvidenceRepository;
   zc::Vector<size_t> checkerFactModuleIndices;
   zc::Vector<size_t> checkerFactIndexByModule;
   zc::Vector<size_t> ordinaryBoundModuleIndices;
@@ -812,7 +820,7 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
     // core's interfaces are only needed to discover Copy and Linear by name.
     zc::Vector<checker::signature::VerifiedSignatureFacts> phaseOneSignatureFacts;
     zc::Vector<checker::cross_module::ImportedSignatureView> phaseOneImportedViews;
-    zc::Vector<VerifiedModuleInterface> phaseOneInterfaces;
+    zc::Vector<interface::VerifiedModuleInterface> phaseOneInterfaces;
     for (const auto moduleIndex : coreModuleIndices) {
       const auto& boundView = checkerModules[moduleIndex];
       ZC_IF_SOME(shapes, stagedMarkerShapes) {
@@ -838,11 +846,12 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
           phaseOneSignatureFacts.add(
               zc::mv(signatureResult).get<checker::signature::VerifiedSignatureFacts>());
 
-          zc::Vector<VerifiedInterfaceSource> interfaceSources(phaseOneInterfaces.size());
+          zc::Vector<interface::VerifiedInterfaceSource> interfaceSources(
+              phaseOneInterfaces.size());
           for (size_t index = 0; index < phaseOneInterfaces.size(); ++index) {
-            interfaceSources.add(VerifiedInterfaceSource{phaseOneInterfaces[index]});
+            interfaceSources.add(interface::VerifiedInterfaceSource{phaseOneInterfaces[index]});
           }
-          auto imported = ImportedSignatureViewProjector::build(
+          auto imported = interface::ImportedSignatureViewProjector::build(
               boundView, interfaceSources.asPtr(), *impl->semanticTypeStore, checkerAuthority);
           if (imported == zc::none) {
             return impl->rejectOne(boundView.module(),
@@ -874,19 +883,21 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
                 zc::mv(borrowResult).get<checker::borrow::BorrowInterfaceInvariantRejected>();
             return impl->rejectChecker(boundView.module(), zc::mv(rejected.failures));
           }
-          auto interfaceResult = ModuleInterfaceVerifier::build(ModuleInterfaceBuildInput{
-              boundView, signatures, importedView, policies,
-              zc::mv(borrowResult).get<checker::borrow::VerifiedBorrowInterfaceSurface>(),
-              *impl->semanticTypeStore, checkerAuthority});
-          if (!interfaceResult.is<VerifiedModuleInterface>()) {
-            auto rejected = zc::mv(interfaceResult).get<ModuleInterfaceInvariantRejected>();
-            auto projected =
-                ModuleInterfaceDiagnosticProjector::projectAll(rejected.failures.asPtr());
+          auto interfaceResult =
+              interface::ModuleInterfaceVerifier::build(interface::ModuleInterfaceBuildInput{
+                  boundView, signatures, importedView, policies,
+                  zc::mv(borrowResult).get<checker::borrow::VerifiedBorrowInterfaceSurface>(),
+                  *impl->semanticTypeStore, checkerAuthority});
+          if (!interfaceResult.is<interface::VerifiedModuleInterface>()) {
+            auto rejected =
+                zc::mv(interfaceResult).get<interface::ModuleInterfaceInvariantRejected>();
+            auto projected = interface::ModuleInterfaceDiagnosticProjector::projectAll(
+                rejected.failures.asPtr());
             ZC_REQUIRE(projected != zc::none && impl->incidents.merge(ZC_ASSERT_NONNULL(projected)),
                        "module interface incident projection must fit the registered inventory");
             return false;
           }
-          phaseOneInterfaces.add(zc::mv(interfaceResult).get<VerifiedModuleInterface>());
+          phaseOneInterfaces.add(zc::mv(interfaceResult).get<interface::VerifiedModuleInterface>());
         }
       }
     }
@@ -928,20 +939,20 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
         syncDefinition == zc::none) {
       return impl->recordCoreIncident(core::CoreSessionInvariantKind::CoreMarkerNotFound);
     }
-    zc::Vector<core::CoreStandardMarkerBinding> standardMarkerBindings(4);
-    standardMarkerBindings.add(core::CoreStandardMarkerBinding{
+    zc::Vector<checker::core::CoreStandardMarkerBinding> standardMarkerBindings(4);
+    standardMarkerBindings.add(checker::core::CoreStandardMarkerBinding{
         source::core::CoreSemanticRole::Copy, ZC_ASSERT_NONNULL(copyDefId),
         ZC_ASSERT_NONNULL(copyDefinition).key().clone()});
-    standardMarkerBindings.add(core::CoreStandardMarkerBinding{
+    standardMarkerBindings.add(checker::core::CoreStandardMarkerBinding{
         source::core::CoreSemanticRole::Linear, ZC_ASSERT_NONNULL(linearDefId),
         ZC_ASSERT_NONNULL(linearDefinition).key().clone()});
-    standardMarkerBindings.add(core::CoreStandardMarkerBinding{
+    standardMarkerBindings.add(checker::core::CoreStandardMarkerBinding{
         source::core::CoreSemanticRole::Send, ZC_ASSERT_NONNULL(sendDefId),
         ZC_ASSERT_NONNULL(sendDefinition).key().clone()});
-    standardMarkerBindings.add(core::CoreStandardMarkerBinding{
+    standardMarkerBindings.add(checker::core::CoreStandardMarkerBinding{
         source::core::CoreSemanticRole::Sync, ZC_ASSERT_NONNULL(syncDefId),
         ZC_ASSERT_NONNULL(syncDefinition).key().clone()});
-    stagedStandardMarkerAuthority = core::VerifiedCoreStandardMarkerAuthority::from(
+    stagedStandardMarkerAuthority = checker::core::VerifiedCoreStandardMarkerAuthority::from(
         impl->contextBrand, fingerprint.clone(), zc::mv(standardMarkerBindings));
     if (stagedStandardMarkerAuthority == zc::none) {
       return impl->recordCoreIncident(core::CoreSessionInvariantKind::CoreAuthorityRejected);
@@ -952,7 +963,7 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
     zc::Maybe<source::core::CoreStandardMarkerPolicyTemplate> policyTemplate =
         source::core::initialCoreMarkerPolicyTemplate();
     if (policyTemplate == zc::none) { return false; }
-    auto markerConfiguration = core::buildMarkerPolicyConfiguration(
+    auto markerConfiguration = checker::core::buildMarkerPolicyConfiguration(
         ZC_ASSERT_NONNULL(policyTemplate), ZC_ASSERT_NONNULL(stagedStandardMarkerAuthority));
     if (markerConfiguration == zc::none) { return false; }
 
@@ -1016,11 +1027,12 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
           // signature builder treats a null view as "no imported fallback", so
           // threading it changes no existing diagnostic; it only makes the view
           // available for the task-handle signature resolution.
-          zc::Vector<VerifiedInterfaceSource> interfaceSources(stagedModuleInterfaces.size());
+          zc::Vector<interface::VerifiedInterfaceSource> interfaceSources(
+              stagedModuleInterfaces.size());
           for (size_t index = 0; index < stagedModuleInterfaces.size(); ++index) {
-            interfaceSources.add(VerifiedInterfaceSource{stagedModuleInterfaces[index]});
+            interfaceSources.add(interface::VerifiedInterfaceSource{stagedModuleInterfaces[index]});
           }
-          auto imported = ImportedSignatureViewProjector::build(
+          auto imported = interface::ImportedSignatureViewProjector::build(
               boundView, interfaceSources.asPtr(), *impl->semanticTypeStore, checkerAuthority);
           if (imported == zc::none) {
             return impl->rejectOne(boundView.module(),
@@ -1075,19 +1087,22 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
                 zc::mv(borrowResult).get<checker::borrow::BorrowInterfaceInvariantRejected>();
             return impl->rejectChecker(boundView.module(), zc::mv(rejected.failures));
           }
-          auto interfaceResult = ModuleInterfaceVerifier::build(ModuleInterfaceBuildInput{
-              boundView, signatures, importedView, policies,
-              zc::mv(borrowResult).get<checker::borrow::VerifiedBorrowInterfaceSurface>(),
-              *impl->semanticTypeStore, checkerAuthority});
-          if (!interfaceResult.is<VerifiedModuleInterface>()) {
-            auto rejected = zc::mv(interfaceResult).get<ModuleInterfaceInvariantRejected>();
-            auto projected =
-                ModuleInterfaceDiagnosticProjector::projectAll(rejected.failures.asPtr());
+          auto interfaceResult =
+              interface::ModuleInterfaceVerifier::build(interface::ModuleInterfaceBuildInput{
+                  boundView, signatures, importedView, policies,
+                  zc::mv(borrowResult).get<checker::borrow::VerifiedBorrowInterfaceSurface>(),
+                  *impl->semanticTypeStore, checkerAuthority});
+          if (!interfaceResult.is<interface::VerifiedModuleInterface>()) {
+            auto rejected =
+                zc::mv(interfaceResult).get<interface::ModuleInterfaceInvariantRejected>();
+            auto projected = interface::ModuleInterfaceDiagnosticProjector::projectAll(
+                rejected.failures.asPtr());
             ZC_REQUIRE(projected != zc::none && impl->incidents.merge(ZC_ASSERT_NONNULL(projected)),
                        "module interface incident projection must fit the registered inventory");
             return false;
           }
-          stagedModuleInterfaces.add(zc::mv(interfaceResult).get<VerifiedModuleInterface>());
+          stagedModuleInterfaces.add(
+              zc::mv(interfaceResult).get<interface::VerifiedModuleInterface>());
         }
       }
     }
@@ -1102,9 +1117,9 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
 
     const auto buildCoherence = [&]() -> checker::coherence::CoherenceBuildResult {
       ZC_IF_SOME(policies, stagedMarkerPolicies) {
-        return CoherenceBuilder::build(CoherenceBuildInput{impl->contextBrand, fingerprint,
-                                                           policies, stagedModuleInterfaces.asPtr(),
-                                                           checkerAuthority});
+        return interface::CoherenceBuilder::build(
+            interface::CoherenceBuildInput{impl->contextBrand, fingerprint, policies,
+                                           stagedModuleInterfaces.asPtr(), checkerAuthority});
       }
       ZC_UNREACHABLE
     };
@@ -1367,7 +1382,7 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
                              checker::signature::CheckerInvariantStage::Verification, 0);
     }
     ZC_IF_SOME(brand, repositoryBrand) {
-      auto repository = borrow_evidence::BorrowEvidenceRepository::create(
+      auto repository = interface::borrow_evidence::BorrowEvidenceRepository::create(
           impl->contextBrand, brand, static_cast<uint32_t>(checkerModules.size()));
       if (repository == zc::none) {
         return impl->rejectOne(ordinaryDiagnosticModule,
@@ -1376,7 +1391,7 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
       }
       ZC_IF_SOME(value, repository) {
         stagedBorrowEvidenceRepository =
-            zc::heap<borrow_evidence::BorrowEvidenceRepository>(zc::mv(value));
+            zc::heap<interface::borrow_evidence::BorrowEvidenceRepository>(zc::mv(value));
       }
     }
   }
@@ -1391,7 +1406,8 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
       ordinaryBoundModuleIndices.size());
   zc::Vector<checker::body::VerifiedBodyFactRequirementInventory> ordinaryBodyRequirements(
       ordinaryBoundModuleIndices.size());
-  zc::Vector<VerifiedModuleInterface> ordinaryModuleInterfaces(ordinaryBoundModuleIndices.size());
+  zc::Vector<interface::VerifiedModuleInterface> ordinaryModuleInterfaces(
+      ordinaryBoundModuleIndices.size());
   zc::Vector<checker::checked::CheckedEvidenceLease> ordinaryCheckedEvidence(
       ordinaryBoundModuleIndices.size());
   zc::Vector<checker::dispatch::VerifiedDispatchFacts> ordinaryDispatchFacts(
@@ -1409,7 +1425,8 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
   // (core modules still in stagedModuleInterfaces) plus the extracted ordinary
   // (user) module interfaces. The HIR builder needs to resolve imports against
   // every interface the user module can see, including core's Copy and Linear.
-  zc::Vector<VerifiedInterfaceSource> checkedModuleInterfaceSources(stagedModuleInterfaces.size());
+  zc::Vector<interface::VerifiedInterfaceSource> checkedModuleInterfaceSources(
+      stagedModuleInterfaces.size());
   for (size_t factIndex = 0; factIndex < stagedModuleInterfaces.size(); ++factIndex) {
     bool isOrdinary = false;
     for (const auto ordinaryIndex : ordinaryBoundModuleIndices) {
@@ -1419,11 +1436,12 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
       }
     }
     if (!isOrdinary) {
-      checkedModuleInterfaceSources.add(VerifiedInterfaceSource{stagedModuleInterfaces[factIndex]});
+      checkedModuleInterfaceSources.add(
+          interface::VerifiedInterfaceSource{stagedModuleInterfaces[factIndex]});
     }
   }
   for (const auto& interface : ordinaryModuleInterfaces) {
-    checkedModuleInterfaceSources.add(VerifiedInterfaceSource{interface});
+    checkedModuleInterfaceSources.add(interface::VerifiedInterfaceSource{interface});
   }
   BackendPipeline::Products stagedBackend;
   const BackendPipeline::Input backendInput{checkerModules,

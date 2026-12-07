@@ -21,7 +21,7 @@
 #include "zstd.h"
 #include "zstd_errors.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 struct ZstdContextDisposer final {
@@ -216,4 +216,4 @@ ZstdDecodedInputResult ZstdDecoder::openDecodedInput(ZstdInput& input) const {
   return zc::Own<ArchiveInput>(zc::heap<DecodedArchiveInput>(input, impl->limits));
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

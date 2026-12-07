@@ -26,7 +26,7 @@
 #include "zc/core/one-of.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 /// \brief Which registry-revision agreement failed while verifying package inputs.
 enum class RegistryRevisionMismatchKind : uint8_t {
@@ -95,8 +95,8 @@ using VerifiedPackageInputsResult = zc::OneOf<InstalledPackageInputs, VerifyFail
 /// \param snapshots The resolved package source snapshots; consumed.
 /// \return The installed inputs bundle, or the typed verification failure.
 ZC_NODISCARD VerifiedPackageInputsResult verifyAndBuildPackageInputs(
-    VerifiedPackageCompilationRequest&& request, ir::VerifiedTargetSelection&& hostTarget,
-    ir::VerifiedTargetSelection&& target, ResolutionOutput&& graph,
+    VerifiedPackageCompilationRequest&& request, target::VerifiedTargetSelection&& hostTarget,
+    target::VerifiedTargetSelection&& target, ResolutionOutput&& graph,
     zc::Vector<ResolvedPackageSourceSnapshot>&& snapshots);
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

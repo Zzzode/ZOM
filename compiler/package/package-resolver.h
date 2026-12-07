@@ -24,7 +24,7 @@
 #include "zc/core/one-of.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 class LocalPackageRecord;
 class VerifiedRegistryReleaseRecord;
@@ -395,4 +395,4 @@ public:
                                                      LockReplayMetrics& metrics);
 };
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

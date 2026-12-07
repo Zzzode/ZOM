@@ -18,7 +18,7 @@
 #include "zc/core/array.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::artifact {
 namespace {
 
 zc::Array<uint8_t> elfBytes() {
@@ -27,23 +27,23 @@ zc::Array<uint8_t> elfBytes() {
 
 ZC_TEST("Executable format check accepts ELF magic and rejects mismatches") {
   auto elf = elfBytes();
-  ZC_EXPECT(inspectExecutableFormat(elf.asPtr(), ObjectFormat::Elf));
-  ZC_EXPECT(!inspectExecutableFormat(elf.asPtr(), ObjectFormat::MachO));
+  ZC_EXPECT(inspectExecutableFormat(elf.asPtr(), target::ObjectFormat::Elf));
+  ZC_EXPECT(!inspectExecutableFormat(elf.asPtr(), target::ObjectFormat::MachO));
 
   auto junk = zc::heapArray<uint8_t>({0x00, 0x01, 0x02, 0x03});
-  ZC_EXPECT(!inspectExecutableFormat(junk.asPtr(), ObjectFormat::Elf));
+  ZC_EXPECT(!inspectExecutableFormat(junk.asPtr(), target::ObjectFormat::Elf));
 }
 
 ZC_TEST("Executable format check rejects a payload shorter than the magic") {
   auto tooShort = zc::heapArray<uint8_t>({0x7f, 0x45});
-  ZC_EXPECT(!inspectExecutableFormat(tooShort.asPtr(), ObjectFormat::Elf));
+  ZC_EXPECT(!inspectExecutableFormat(tooShort.asPtr(), target::ObjectFormat::Elf));
 }
 
 ZC_TEST("Executable format check fails closed for formats without a rule") {
   auto elf = elfBytes();
-  ZC_EXPECT(!inspectExecutableFormat(elf.asPtr(), ObjectFormat::Coff));
-  ZC_EXPECT(!inspectExecutableFormat(elf.asPtr(), ObjectFormat::Wasm));
+  ZC_EXPECT(!inspectExecutableFormat(elf.asPtr(), target::ObjectFormat::Coff));
+  ZC_EXPECT(!inspectExecutableFormat(elf.asPtr(), target::ObjectFormat::Wasm));
 }
 
 }  // namespace
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::artifact

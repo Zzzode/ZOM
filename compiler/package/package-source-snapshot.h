@@ -22,7 +22,7 @@
 #include "zc/core/memory.h"
 #include "zc/core/one-of.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 /// \brief Owned fresh private directory with an explicit cleanup operation.
 class FreshSourceDirectory {
@@ -159,4 +159,4 @@ private:
   SourceAdmissionLimits limits;
 };
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

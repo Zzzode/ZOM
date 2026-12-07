@@ -53,8 +53,8 @@ zc::Maybe<ast::BindingDeclarationKind> declarationKindForDeclarator(const ast::T
   return result;
 }
 
-zc::Maybe<checked::CheckedNodeKey> checkedNodeKey(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule, ast::NodeId target) {
+zc::Maybe<checked::CheckedNodeKey> checkedNodeKey(const CheckerBoundModuleView& boundModule,
+                                                  ast::NodeId target) {
   if (!boundModule.tree().contains(target)) return zc::none;
   const auto preorder = boundModule.tree().schemaPreorder(target);
   auto span = boundModule.parsedModule().spanFor(boundModule.tree().node(target).range);

@@ -16,7 +16,7 @@
 
 #include <cstdint>
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 
 /// \brief Closed default limits for RFC 0012 source admission.
 struct SourceAdmissionLimits final {
@@ -31,4 +31,4 @@ struct SourceAdmissionLimits final {
   uint64_t ioChunkBytes = 1048576;
 };
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

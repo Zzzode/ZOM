@@ -5,7 +5,7 @@
 // repository itself. BorrowEvidenceRepository deliberately exposes no
 // lookup(lease) method.
 void forbiddenRepositoryLeaseLookup(
-    const zomlang::compiler::driver::borrow_evidence::BorrowEvidenceRepository& repository,
-    const zomlang::compiler::driver::borrow_evidence::VerifiedBorrowEvidenceLease& lease) {
+    const zomlang::compiler::interface::borrow_evidence::BorrowEvidenceRepository& repository,
+    const zomlang::compiler::interface::borrow_evidence::VerifiedBorrowEvidenceLease& lease) {
   (void)repository.lookup(lease);
 }

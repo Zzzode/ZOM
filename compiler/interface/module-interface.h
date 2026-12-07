@@ -26,7 +26,7 @@ namespace zomlang::compiler::ownership {
 class AdmittedBoundModule;
 }
 
-namespace zomlang::compiler::driver {
+namespace zomlang::compiler::interface {
 
 enum class ModuleInterfaceInvariantKind : uint8_t {
   InputMismatch = 0x01,
@@ -110,7 +110,7 @@ struct ExportedBinding final {
 class ModuleInterfaceCanonicalCodec final {
 public:
   ZC_NODISCARD static zc::Maybe<zc::Array<uint8_t>> encodeSignatureRoot(
-      const module_interface::SignatureRootAuthorization& root,
+      const checker::module_interface::SignatureRootAuthorization& root,
       const checker::CheckerIdentityAuthority& identities);
   ZC_NODISCARD static zc::Maybe<zc::Array<uint8_t>> encodeVisibleBinding(
       const VisibleBinding& binding, const checker::CheckerIdentityAuthority& identities,
@@ -129,7 +129,7 @@ public:
   ZC_DISALLOW_COPY(VerifiedModuleInterface);
 
   ZC_NODISCARD identity::SemanticContextBrand semanticContext() const noexcept;
-  ZC_NODISCARD const module_interface::ModuleInterfaceRevision& revision() const noexcept;
+  ZC_NODISCARD const checker::module_interface::ModuleInterfaceRevision& revision() const noexcept;
   ZC_NODISCARD identity::CompilationUnitId compilationUnit() const noexcept;
   ZC_NODISCARD identity::CrateId crate() const noexcept;
   ZC_NODISCARD identity::ModuleId module() const noexcept;
@@ -143,13 +143,14 @@ public:
   importedSignatureViewRevision() const noexcept;
   ZC_NODISCARD const checker::borrow::VerifiedBorrowInterfaceSurface& borrowSurface()
       const noexcept;
-  ZC_NODISCARD const module_interface::AuthorizedSignatureBundle& signatures() const noexcept;
+  ZC_NODISCARD const checker::module_interface::AuthorizedSignatureBundle& signatures()
+      const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const VisibleBinding> visibleBindings() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const ExportedBinding> exportedBindings() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const checker::signature::ImplHead> coherenceImplHeads() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const checker::signature::MarkerFact> markerFacts() const noexcept;
   /// \brief Retains the materialized module capability that authorized this interface.
-  ZC_NODISCARD module_graph_query::CheckerBoundModuleView retainBoundModule() const;
+  ZC_NODISCARD checker::CheckerBoundModuleView retainBoundModule() const;
 
   /// \brief Project the exact frozen facts and canonical records accepted by coherence.
   ZC_NODISCARD checker::coherence::CoherenceModuleInput projectCoherenceInput() const;
@@ -195,4 +196,4 @@ public:
   ZC_NODISCARD static ModuleInterfaceBuildResult build(ModuleInterfaceBuildInput&& input);
 };
 
-}  // namespace zomlang::compiler::driver
+}  // namespace zomlang::compiler::interface

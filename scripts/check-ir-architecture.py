@@ -75,7 +75,7 @@ TESTS_CMAKE = Path("tests/CMakeLists.txt")
 COMPILER_OPTIONS = Path("compiler/basic/compiler-opts.h")
 
 REQUIRED_TARGET_MARKERS = (
-    "namespace zomlang::compiler::ir",
+    "namespace zomlang::compiler::target",
     "class CanonicalTargetSpec final",
     "class VerifiedTargetSelection final",
     "class TargetRegistrySnapshot final",
@@ -309,8 +309,8 @@ def check_executable_publication_contract(files: dict[Path, str], errors: list[s
     for marker in (
         "CompilationAction::Run",
         "CompilerMain::runNativeExecutable()",
-        "ir::linkAndPublish(",
-        "ir::runCompatibility(",
+        "artifact::linkAndPublish(",
+        "artifact::runCompatibility(",
         "zc::SubprocessCommand command(",
     ):
         if marker not in cli:
@@ -820,7 +820,7 @@ def run_self_test() -> int:
     failures += expect_rejection(
         baseline,
         "native run cutover removed",
-        lambda files: remove_once(files, CLI_NATIVE_SOURCE, "ir::linkAndPublish("),
+        lambda files: remove_once(files, CLI_NATIVE_SOURCE, "artifact::linkAndPublish("),
         "missing native-run cutover marker",
     )
     failures += expect_rejection(

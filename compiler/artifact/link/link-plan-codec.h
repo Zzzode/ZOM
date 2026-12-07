@@ -24,7 +24,7 @@
 #include "zc/core/string.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::artifact {
 
 /// \brief The linker driver family a toolchain closure binds.
 ///
@@ -50,10 +50,10 @@ public:
   ~ExecutableInspectionProfile() noexcept = default;
 
   ZC_NODISCARD static zc::Maybe<ExecutableInspectionProfile> make(
-      ObjectFormat objectFormat, ExecutableMachine machine, uint32_t pointerWidthBits,
+      target::ObjectFormat objectFormat, ExecutableMachine machine, uint32_t pointerWidthBits,
       zc::Array<zc::String>&& requiredRuntimeSymbols, zc::String&& runtimeReferenceDomain);
 
-  ZC_NODISCARD ObjectFormat objectFormat() const noexcept { return objectFormatValue; }
+  ZC_NODISCARD target::ObjectFormat objectFormat() const noexcept { return objectFormatValue; }
   ZC_NODISCARD ExecutableMachine machine() const noexcept { return machineValue; }
   ZC_NODISCARD uint32_t pointerWidthBits() const noexcept { return pointerWidthValue; }
   ZC_NODISCARD zc::ArrayPtr<const zc::String> requiredRuntimeSymbols() const noexcept {
@@ -69,7 +69,7 @@ public:
   }
 
 private:
-  ExecutableInspectionProfile(ObjectFormat objectFormat, ExecutableMachine machine,
+  ExecutableInspectionProfile(target::ObjectFormat objectFormat, ExecutableMachine machine,
                               uint32_t pointerWidthBits,
                               zc::Array<zc::String>&& requiredRuntimeSymbols,
                               zc::String&& runtimeReferenceDomain) noexcept
@@ -79,7 +79,7 @@ private:
         requiredRuntimeSymbolValues(zc::mv(requiredRuntimeSymbols)),
         runtimeReferenceDomainValue(zc::mv(runtimeReferenceDomain)) {}
 
-  ObjectFormat objectFormatValue;
+  target::ObjectFormat objectFormatValue;
   ExecutableMachine machineValue;
   uint32_t pointerWidthValue;
   zc::Array<zc::String> requiredRuntimeSymbolValues;
@@ -353,7 +353,8 @@ public:
   /// \brief Verifies the request and, on success, constructs the plan.
   /// \param request The link request, consumed on every branch.
   /// \return A verified plan, or an RFC 0010 `LinkPlanConstruction` rejection.
-  ZC_NODISCARD static IrOperationResult<VerifiedLinkPlan> verify(ExecutableLinkRequest&& request);
+  ZC_NODISCARD static ir::IrOperationResult<VerifiedLinkPlan> verify(
+      ExecutableLinkRequest&& request);
 };
 
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::artifact

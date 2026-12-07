@@ -29,7 +29,7 @@
 #include "zc/core/vector.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::artifact {
 namespace {
 
 // A canonical non-empty target identity used across the cases.
@@ -301,12 +301,12 @@ ZC_TEST("Toolchain closure format check matches ELF host and rejects others") {
   auto fixture = sysrootOf(completeRoot());
   ToolchainDiscoveryResult result = discoverToolchain(fixture.sysroot, elfSpec());
   ZC_ASSERT(result.ok());
-  ZC_EXPECT(verifyClosureMatchesHostFormat(result.closure(), ObjectFormat::Elf));
+  ZC_EXPECT(verifyClosureMatchesHostFormat(result.closure(), target::ObjectFormat::Elf));
   // The same ELF closure must be rejected against a non-ELF host format.
-  ZC_EXPECT(!verifyClosureMatchesHostFormat(result.closure(), ObjectFormat::MachO));
-  ZC_EXPECT(!verifyClosureMatchesHostFormat(result.closure(), ObjectFormat::Coff));
-  ZC_EXPECT(!verifyClosureMatchesHostFormat(result.closure(), ObjectFormat::Wasm));
+  ZC_EXPECT(!verifyClosureMatchesHostFormat(result.closure(), target::ObjectFormat::MachO));
+  ZC_EXPECT(!verifyClosureMatchesHostFormat(result.closure(), target::ObjectFormat::Coff));
+  ZC_EXPECT(!verifyClosureMatchesHostFormat(result.closure(), target::ObjectFormat::Wasm));
 }
 
 }  // namespace
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::artifact

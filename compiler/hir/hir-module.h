@@ -710,13 +710,13 @@ public:
   ZC_NODISCARD const checker::checked::CheckedFactsRevision& checkedFactsRevision() const noexcept;
   ZC_NODISCARD const checker::dispatch::DispatchFactsRevision& dispatchFactsRevision()
       const noexcept;
-  ZC_NODISCARD const driver::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision()
+  ZC_NODISCARD const interface::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision()
       const noexcept;
   ZC_NODISCARD const ModuleInterfaceLineage& ownInterface() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const ModuleInterfaceLineage> visibleImportedInterfaces()
       const noexcept;
   ZC_NODISCARD const checker::checked::CheckedEvidenceLease& checkedEvidenceLease() const noexcept;
-  ZC_NODISCARD const driver::borrow_evidence::VerifiedBorrowEvidenceLease& borrowEvidenceLease()
+  ZC_NODISCARD const interface::borrow_evidence::VerifiedBorrowEvidenceLease& borrowEvidenceLease()
       const noexcept;
   /// \brief Returns the admitted checked-module capability retained by this HIR module.
   ZC_NODISCARD const VerifiedCheckedModule& admittedCheckedModule() const noexcept;
@@ -731,7 +731,7 @@ public:
 private:
   ZC_NODISCARD ownership::AdmittedBoundModule retainAdmittedBoundModule() const;
   ZC_NODISCARD checker::CheckerIdentityAuthority retainIdentityAuthority() const;
-  ZC_NODISCARD driver::borrow_evidence::BorrowEvidenceRepositoryCapability
+  ZC_NODISCARD interface::borrow_evidence::BorrowEvidenceRepositoryCapability
   borrowEvidenceCapability() const noexcept;
   ZC_NODISCARD const type::SemanticTypeStore& semanticTypes() const noexcept;
 

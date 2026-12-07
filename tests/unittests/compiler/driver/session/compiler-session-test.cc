@@ -35,7 +35,7 @@ namespace {
 class UnexpectedBuildScriptPlanExecutor final : public package::BuildScriptPlanExecutor {
 public:
   package::BuildScriptExecutionResult execute(
-      const package::BuildScriptPlanNode&, const VerifiedPreparatoryCrateGraph&,
+      const package::BuildScriptPlanNode&, const package::VerifiedPreparatoryCrateGraph&,
       zc::ArrayPtr<const package::VerifiedBuildScriptResult>) override {
     return package::BuildScriptIssue::ExecutionFailed;
   }
@@ -91,42 +91,43 @@ identity::CanonicalTargetSpecificationKey sessionTargetProjection() {
   return zc::mv(ZC_REQUIRE_NONNULL(result));
 }
 
-package::RegisteredTargetProfileName sessionProfileName() {
-  auto result = package::RegisteredTargetProfileName::from("host"_zc);
+target::RegisteredTargetProfileName sessionProfileName() {
+  auto result = target::RegisteredTargetProfileName::from("host"_zc);
   return zc::mv(ZC_REQUIRE_NONNULL(result));
 }
 
-ir::TargetRegistrySnapshot sessionTargetRegistry() {
-  zc::Vector<ir::CanonicalTargetFeature> targetFeatures;
-  auto specification = ir::CanonicalTargetSpec::from(
+target::TargetRegistrySnapshot sessionTargetRegistry() {
+  zc::Vector<target::CanonicalTargetFeature> targetFeatures;
+  auto specification = target::CanonicalTargetSpec::from(
       "x86_64-zom-none"_zc, "e-p:64:64"_zc, "generic"_zc, zc::mv(targetFeatures), "zom"_zc,
-      ir::BackendPanicStrategy::Unwind, ir::ObjectFormat::Elf);
+      target::BackendPanicStrategy::Unwind, target::ObjectFormat::Elf);
   ZC_REQUIRE(specification != zc::none);
   zc::Vector<identity::TargetFeatureName> semanticFeatures;
-  zc::Vector<ir::CanonicalTargetSpec> specifications;
+  zc::Vector<target::CanonicalTargetSpec> specifications;
   specifications.add(zc::mv(ZC_REQUIRE_NONNULL(specification)));
   auto profile =
-      ir::RegisteredTargetProfileRecord::from(sessionProfileName(), sessionTargetProjection(),
-                                              zc::mv(semanticFeatures), zc::mv(specifications));
+      target::RegisteredTargetProfileRecord::from(sessionProfileName(), sessionTargetProjection(),
+                                                  zc::mv(semanticFeatures), zc::mv(specifications));
   ZC_REQUIRE(profile != zc::none);
-  zc::Vector<ir::RegisteredTargetProfileRecord> profiles;
+  zc::Vector<target::RegisteredTargetProfileRecord> profiles;
   profiles.add(zc::mv(ZC_REQUIRE_NONNULL(profile)));
-  auto registry = ir::TargetRegistrySnapshot::from(sessionProfileName(), zc::mv(profiles));
+  auto registry = target::TargetRegistrySnapshot::from(sessionProfileName(), zc::mv(profiles));
   return zc::mv(ZC_REQUIRE_NONNULL(registry));
 }
 
-package::RegisteredTargetSelection sessionSelection(const ir::TargetRegistrySnapshot& registry) {
+target::RegisteredTargetSelection sessionSelection(const target::TargetRegistrySnapshot& registry) {
   auto service = registry.packageTargetService();
   ZC_REQUIRE(service != zc::none);
   auto selected =
-      ZC_REQUIRE_NONNULL(service).select(zc::none, package::PackagePanicStrategy::Unwind);
+      ZC_REQUIRE_NONNULL(service).select(zc::none, target::PackagePanicStrategy::Unwind);
   return zc::mv(ZC_REQUIRE_NONNULL(selected));
 }
 
-ir::VerifiedTargetSelection sessionVerifiedSelection(const ir::TargetRegistrySnapshot& registry) {
+target::VerifiedTargetSelection sessionVerifiedSelection(
+    const target::TargetRegistrySnapshot& registry) {
   auto verified = registry.verify(sessionSelection(registry));
-  ZC_REQUIRE(verified.is<ir::VerifiedTargetSelection>());
-  return zc::mv(verified.get<ir::VerifiedTargetSelection>());
+  ZC_REQUIRE(verified.is<target::VerifiedTargetSelection>());
+  return zc::mv(verified.get<target::VerifiedTargetSelection>());
 }
 
 identity::CanonicalRelativePath sessionRootPath() {
@@ -137,7 +138,7 @@ identity::CanonicalRelativePath sessionRootPath() {
 }
 
 package::VerifiedPackageCompilationRequest sessionRequest(
-    const ir::TargetRegistrySnapshot& registry) {
+    const target::TargetRegistrySnapshot& registry) {
   zc::Vector<package::VerifiedCompilationRoot> roots;
   roots.add(package::VerifiedCompilationRoot::from(
       sessionPackageKey(), identity::CrateTargetKind::Binary,

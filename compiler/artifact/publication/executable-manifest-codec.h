@@ -24,7 +24,7 @@
 #include "zc/core/string.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::ir {
+namespace zomlang::compiler::artifact {
 
 /// \brief The domain-separated immutable identity of one verified executable
 /// artifact manifest.
@@ -152,7 +152,7 @@ public:
   /// \brief Decodes and independently verifies one canonical manifest.
   /// \param bytes Exact on-disk manifest bytes.
   /// \param outputRoot Normalized absolute root the final destination must be inside.
-  ZC_NODISCARD static IrOperationResult<VerifiedExecutableManifest> decode(
+  ZC_NODISCARD static ir::IrOperationResult<VerifiedExecutableManifest> decode(
       zc::ArrayPtr<const uint8_t> bytes, zc::StringPtr outputRoot);
   /// \brief Computes the manifest's `ExecutableManifestId` (SHA-256 of the preimage).
   ZC_NODISCARD static ExecutableManifestId computeId(const VerifiedExecutableManifest& manifest);
@@ -173,8 +173,8 @@ public:
   /// \brief Verifies the request and, on success, constructs the manifest.
   /// \param request The manifest request, consumed on every branch.
   /// \return A verified manifest, or an RFC 0010 `ExecutablePublication` rejection.
-  ZC_NODISCARD static IrOperationResult<VerifiedExecutableManifest> verify(
+  ZC_NODISCARD static ir::IrOperationResult<VerifiedExecutableManifest> verify(
       ExecutableManifestRequest&& request);
 };
 
-}  // namespace zomlang::compiler::ir
+}  // namespace zomlang::compiler::artifact

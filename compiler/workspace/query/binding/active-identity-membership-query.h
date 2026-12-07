@@ -13,7 +13,7 @@
 #include "zc/core/debug.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 
 /// \brief Complete active crate subset for one compilation-unit identity.
 class ActiveCompilationUnitMembership final {
@@ -552,4 +552,4 @@ struct ActiveCallableParameterMembershipQuery final {
 /// \brief Registers the complete contextual authority and active-membership surface.
 ZC_NODISCARD bool registerActiveIdentityMembershipQueries(query::QueryDatabase& database);
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query

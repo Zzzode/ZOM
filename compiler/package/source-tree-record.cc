@@ -16,7 +16,7 @@
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/package/source-tree.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 zc::Array<uint8_t> encodePath(const identity::CanonicalRelativePath& path) {
@@ -99,4 +99,4 @@ SourceTreeRecord SourceTreeRecord::clone() const {
 zc::ArrayPtr<const SourceTreeFile> SourceTreeRecord::files() const noexcept { return fileValues; }
 const identity::Sha256Digest& SourceTreeRecord::digest() const noexcept { return digestValue; }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

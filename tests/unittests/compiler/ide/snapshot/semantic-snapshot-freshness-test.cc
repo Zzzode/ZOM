@@ -38,8 +38,8 @@ namespace zomlang::compiler::ide {
 namespace {
 
 using namespace identity::source_query;
-namespace package = driver::package;
-using driver::incremental_binding_query::registerIncrementalBindingQueryAdapter;
+namespace package = ::zomlang::compiler::package;
+using workspace::incremental_binding_query::registerIncrementalBindingQueryAdapter;
 
 basic::ThreadPool& freshnessTestScheduler() {
   static basic::ThreadPool scheduler(4);
@@ -96,34 +96,34 @@ identity::CanonicalTargetSpecificationKey target() {
   return zc::mv(ZC_REQUIRE_NONNULL(result));
 }
 
-package::RegisteredTargetProfileName profileName() {
-  auto result = package::RegisteredTargetProfileName::from("host"_zc);
+target::RegisteredTargetProfileName profileName() {
+  auto result = target::RegisteredTargetProfileName::from("host"_zc);
   return zc::mv(ZC_REQUIRE_NONNULL(result));
 }
 
-ir::TargetRegistrySnapshot targetRegistry() {
-  zc::Vector<ir::CanonicalTargetFeature> backendFeatures;
-  auto targetSpec = ir::CanonicalTargetSpec::from(
+target::TargetRegistrySnapshot targetRegistry() {
+  zc::Vector<target::CanonicalTargetFeature> backendFeatures;
+  auto targetSpec = target::CanonicalTargetSpec::from(
       "x86_64-zom-none"_zc, "e-p:64:64"_zc, "generic"_zc, zc::mv(backendFeatures), "zom"_zc,
-      ir::BackendPanicStrategy::Unwind, ir::ObjectFormat::Elf);
+      target::BackendPanicStrategy::Unwind, target::ObjectFormat::Elf);
   ZC_REQUIRE(targetSpec != zc::none);
   zc::Vector<identity::TargetFeatureName> semanticFeatures;
-  zc::Vector<ir::CanonicalTargetSpec> specifications;
+  zc::Vector<target::CanonicalTargetSpec> specifications;
   ZC_IF_SOME(value, targetSpec) { specifications.add(zc::mv(value)); }
-  auto profile = ir::RegisteredTargetProfileRecord::from(
+  auto profile = target::RegisteredTargetProfileRecord::from(
       profileName(), target(), zc::mv(semanticFeatures), zc::mv(specifications));
   ZC_REQUIRE(profile != zc::none);
-  zc::Vector<ir::RegisteredTargetProfileRecord> profiles;
+  zc::Vector<target::RegisteredTargetProfileRecord> profiles;
   ZC_IF_SOME(value, profile) { profiles.add(zc::mv(value)); }
-  auto registry = ir::TargetRegistrySnapshot::from(profileName(), zc::mv(profiles));
+  auto registry = target::TargetRegistrySnapshot::from(profileName(), zc::mv(profiles));
   return zc::mv(ZC_REQUIRE_NONNULL(registry));
 }
 
-package::RegisteredTargetSelection targetSelection(const ir::TargetRegistrySnapshot& registry) {
+target::RegisteredTargetSelection targetSelection(const target::TargetRegistrySnapshot& registry) {
   auto service = registry.packageTargetService();
   ZC_REQUIRE(service != zc::none);
   ZC_IF_SOME(targets, service) {
-    auto selected = targets.select(zc::none, package::PackagePanicStrategy::Unwind);
+    auto selected = targets.select(zc::none, target::PackagePanicStrategy::Unwind);
     return zc::mv(ZC_REQUIRE_NONNULL(selected));
   }
   ZC_UNREACHABLE
@@ -137,7 +137,7 @@ identity::CanonicalRelativePath compilationRootPath() {
 }
 
 package::VerifiedPackageCompilationRequest compilationRequest(
-    const ir::TargetRegistrySnapshot& registry, package::SelectedLanguageOptions language) {
+    const target::TargetRegistrySnapshot& registry, package::SelectedLanguageOptions language) {
   zc::Vector<package::VerifiedCompilationRoot> roots;
   roots.add(package::VerifiedCompilationRoot::from(packageKey(), identity::CrateTargetKind::Binary,
                                                    scalar<identity::TargetName>("ide_freshness"_zc),
@@ -183,10 +183,10 @@ CanonicalSourceSnapshot sourceSnapshotValue(zc::StringPtr name, zc::Array<uint8_
   return zc::mv(ZC_REQUIRE_NONNULL(result));
 }
 
-CanonicalCompilationOptions compilationOptionsValue(const ir::TargetRegistrySnapshot& registry,
+CanonicalCompilationOptions compilationOptionsValue(const target::TargetRegistrySnapshot& registry,
                                                     package::SelectedLanguageOptions language) {
   auto request = compilationRequest(registry, language);
-  auto result = driver::module_graph_query::canonicalCompilationOptions(request);
+  auto result = workspace::module_graph_query::canonicalCompilationOptions(request);
   return zc::mv(ZC_REQUIRE_NONNULL(result));
 }
 

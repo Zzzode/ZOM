@@ -325,10 +325,9 @@ type::SemanticTypeInternResult SemanticTypeInterningCapability::intern(
 }
 
 struct MarkerProofInput::Impl final {
-  Impl(driver::module_graph_query::CheckerBoundModuleView&& boundModule,
-       const CheckerIdentityAuthority& identities,
+  Impl(CheckerBoundModuleView&& boundModule, const CheckerIdentityAuthority& identities,
        const signature::VerifiedMarkerPolicyRegistry& policy,
-       const driver::core::VerifiedCoreStandardMarkerAuthority& standardMarkers,
+       const core::VerifiedCoreStandardMarkerAuthority& standardMarkers,
        const signature::VerifiedSignatureFacts& localSignatures,
        const cross_module::ImportedSignatureView& importedSignatures,
        const coherence::FrozenCoherenceView& coherence,
@@ -344,10 +343,10 @@ struct MarkerProofInput::Impl final {
         semanticTypes(semanticTypes),
         componentInterner(zc::mv(componentInterner)) {}
 
-  driver::module_graph_query::CheckerBoundModuleView boundModule;
+  CheckerBoundModuleView boundModule;
   const CheckerIdentityAuthority& identities;
   const signature::VerifiedMarkerPolicyRegistry& policy;
-  const driver::core::VerifiedCoreStandardMarkerAuthority& standardMarkers;
+  const core::VerifiedCoreStandardMarkerAuthority& standardMarkers;
   const signature::VerifiedSignatureFacts& localSignatures;
   const cross_module::ImportedSignatureView& importedSignatures;
   const coherence::FrozenCoherenceView& coherence;
@@ -706,7 +705,7 @@ struct MarkerProofEngine::Impl final {
     return resolve(marker, subject, active);
   }
 
-  driver::module_graph_query::CheckerBoundModuleView boundModule;
+  CheckerBoundModuleView boundModule;
   const CheckerIdentityAuthority& identities;
   const signature::VerifiedMarkerPolicyRegistry& policy;
   const signature::VerifiedSignatureFacts& localSignatures;

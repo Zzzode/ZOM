@@ -24,7 +24,7 @@
 namespace zomlang::compiler::checker::marker {
 namespace {
 
-namespace package = driver::package;
+namespace package = ::zomlang::compiler::package;
 
 constexpr zc::StringPtr kMarkerProofSource = R"zom(
 struct GenericBox<T> { pair: (T, T); }
@@ -109,49 +109,50 @@ identity::CanonicalTargetSpecificationKey targetProjection() {
   ZC_FAIL_REQUIRE("invalid marker-proof target projection");
 }
 
-package::RegisteredTargetProfileName targetProfileName() {
-  auto result = package::RegisteredTargetProfileName::from("host"_zc);
+target::RegisteredTargetProfileName targetProfileName() {
+  auto result = target::RegisteredTargetProfileName::from("host"_zc);
   ZC_IF_SOME(value, result) { return zc::mv(value); }
   ZC_FAIL_REQUIRE("invalid marker-proof target profile name");
 }
 
-ir::TargetRegistrySnapshot targetRegistry() {
-  zc::Vector<ir::CanonicalTargetFeature> targetFeatures;
-  auto targetSpec = ir::CanonicalTargetSpec::from(
+target::TargetRegistrySnapshot targetRegistry() {
+  zc::Vector<target::CanonicalTargetFeature> targetFeatures;
+  auto targetSpec = target::CanonicalTargetSpec::from(
       "x86_64-zom-none"_zc, "e-p:64:64"_zc, "generic"_zc, zc::mv(targetFeatures), "zom"_zc,
-      ir::BackendPanicStrategy::Unwind, ir::ObjectFormat::Elf);
+      target::BackendPanicStrategy::Unwind, target::ObjectFormat::Elf);
   ZC_REQUIRE(targetSpec != zc::none);
   zc::Vector<identity::TargetFeatureName> semanticFeatures;
-  zc::Vector<ir::CanonicalTargetSpec> specifications;
+  zc::Vector<target::CanonicalTargetSpec> specifications;
   ZC_IF_SOME(value, targetSpec) { specifications.add(zc::mv(value)); }
-  auto profile = ir::RegisteredTargetProfileRecord::from(
+  auto profile = target::RegisteredTargetProfileRecord::from(
       targetProfileName(), targetProjection(), zc::mv(semanticFeatures), zc::mv(specifications));
   ZC_REQUIRE(profile != zc::none);
-  zc::Vector<ir::RegisteredTargetProfileRecord> profiles;
+  zc::Vector<target::RegisteredTargetProfileRecord> profiles;
   ZC_IF_SOME(value, profile) { profiles.add(zc::mv(value)); }
-  auto registry = ir::TargetRegistrySnapshot::from(targetProfileName(), zc::mv(profiles));
+  auto registry = target::TargetRegistrySnapshot::from(targetProfileName(), zc::mv(profiles));
   ZC_IF_SOME(value, registry) { return zc::mv(value); }
   ZC_FAIL_REQUIRE("invalid marker-proof target registry");
 }
 
-package::RegisteredTargetSelection targetSelection(const ir::TargetRegistrySnapshot& registry) {
+target::RegisteredTargetSelection targetSelection(const target::TargetRegistrySnapshot& registry) {
   auto service = registry.packageTargetService();
   ZC_REQUIRE(service != zc::none);
   ZC_IF_SOME(targets, service) {
-    auto result = targets.select(zc::none, package::PackagePanicStrategy::Unwind);
+    auto result = targets.select(zc::none, target::PackagePanicStrategy::Unwind);
     ZC_IF_SOME(value, result) { return zc::mv(value); }
   }
   ZC_FAIL_REQUIRE("invalid marker-proof target selection");
 }
 
-ir::VerifiedTargetSelection verifiedTargetSelection(const ir::TargetRegistrySnapshot& registry) {
+target::VerifiedTargetSelection verifiedTargetSelection(
+    const target::TargetRegistrySnapshot& registry) {
   auto result = registry.verify(targetSelection(registry));
-  ZC_REQUIRE(result.is<ir::VerifiedTargetSelection>());
-  return zc::mv(result.get<ir::VerifiedTargetSelection>());
+  ZC_REQUIRE(result.is<target::VerifiedTargetSelection>());
+  return zc::mv(result.get<target::VerifiedTargetSelection>());
 }
 
 package::VerifiedPackageCompilationRequest compilationRequest(
-    const ir::TargetRegistrySnapshot& registry) {
+    const target::TargetRegistrySnapshot& registry) {
   zc::Vector<package::VerifiedCompilationRoot> roots;
   roots.add(package::VerifiedCompilationRoot::from(packageKey(), identity::CrateTargetKind::Binary,
                                                    scalar<identity::TargetName>("app"_zc), 2026,
@@ -299,7 +300,7 @@ public:
       ZC_REQUIRE(authorityOwner != zc::none);
       ZC_REQUIRE(markerShapeInventory().shape(authorityMarker) ==
                  signature::InterfaceMarkerShape::ClosedMarker);
-      auto configuration = driver::core::buildMarkerPolicyConfiguration(
+      auto configuration = checker::core::buildMarkerPolicyConfiguration(
           ZC_REQUIRE_NONNULL(source::core::initialCoreMarkerPolicyTemplate()),
           ZC_REQUIRE_NONNULL(markerAuthority));
       ZC_REQUIRE(configuration != zc::none);
@@ -316,7 +317,7 @@ public:
 
     zc::Vector<signature::VerifiedSignatureFacts> moduleSignatures;
     zc::Vector<cross_module::ImportedSignatureView> moduleImportedViews;
-    zc::Vector<driver::VerifiedModuleInterface> interfaces;
+    zc::Vector<interface::VerifiedModuleInterface> interfaces;
     zc::Maybe<size_t> userModuleIndex;
     for (size_t candidateIndex = 0; candidateIndex < identities.modules().size();
          ++candidateIndex) {
@@ -328,11 +329,11 @@ public:
       ZC_REQUIRE(signatureResult.is<signature::VerifiedSignatureFacts>());
       moduleSignatures.add(zc::mv(signatureResult).get<signature::VerifiedSignatureFacts>());
 
-      zc::Vector<driver::VerifiedInterfaceSource> interfaceSources(interfaces.size());
+      zc::Vector<interface::VerifiedInterfaceSource> interfaceSources(interfaces.size());
       for (const auto& interface : interfaces) {
-        interfaceSources.add(driver::VerifiedInterfaceSource{interface});
+        interfaceSources.add(interface::VerifiedInterfaceSource{interface});
       }
-      auto importedResult = driver::ImportedSignatureViewProjector::build(
+      auto importedResult = interface::ImportedSignatureViewProjector::build(
           admittedModules[candidateIndex], interfaceSources.asPtr(), semanticTypes(), identities);
       ZC_REQUIRE(importedResult != zc::none);
       ZC_IF_SOME(value, importedResult) { moduleImportedViews.add(zc::mv(value)); }
@@ -345,12 +346,12 @@ public:
           zc::ArrayPtr<const signature::SemanticSignature>(), identities, semanticTypes()});
       ZC_REQUIRE(borrowResult.is<borrow::VerifiedBorrowInterfaceSurface>());
       auto interfaceResult =
-          driver::ModuleInterfaceVerifier::build(driver::ModuleInterfaceBuildInput{
+          interface::ModuleInterfaceVerifier::build(interface::ModuleInterfaceBuildInput{
               admittedModules[candidateIndex], signatures, imported, markerPolicyRegistry(),
               zc::mv(borrowResult).get<borrow::VerifiedBorrowInterfaceSurface>(), semanticTypes(),
               identities});
-      ZC_REQUIRE(interfaceResult.is<driver::VerifiedModuleInterface>());
-      interfaces.add(zc::mv(interfaceResult).get<driver::VerifiedModuleInterface>());
+      ZC_REQUIRE(interfaceResult.is<interface::VerifiedModuleInterface>());
+      interfaces.add(zc::mv(interfaceResult).get<interface::VerifiedModuleInterface>());
       if (candidate.module() == boundModule().module()) {
         ZC_REQUIRE(userModuleIndex == zc::none);
         userModuleIndex = interfaces.size() - 1;
@@ -358,9 +359,9 @@ public:
     }
     ZC_REQUIRE(interfaces.size() == identities.modules().size());
     ZC_REQUIRE(userModuleIndex != zc::none);
-    auto coherenceResult = driver::CoherenceBuilder::build(
-        driver::CoherenceBuildInput{session.getSemanticContextBrand(), contextFingerprint(),
-                                    markerPolicyRegistry(), interfaces.asPtr(), identities});
+    auto coherenceResult = interface::CoherenceBuilder::build(
+        interface::CoherenceBuildInput{session.getSemanticContextBrand(), contextFingerprint(),
+                                       markerPolicyRegistry(), interfaces.asPtr(), identities});
     ZC_REQUIRE(coherenceResult.is<coherence::CoherenceFrozen>());
     coherenceFacts = zc::mv(coherenceResult).get<coherence::CoherenceFrozen>();
     moduleInterfaces = zc::mv(interfaces);
@@ -445,7 +446,7 @@ public:
   }
 
   zc::Maybe<MarkerProofInput> proofInputFor(
-      const driver::core::VerifiedCoreStandardMarkerAuthority& authority) {
+      const checker::core::VerifiedCoreStandardMarkerAuthority& authority) {
     auto crateEntry = ZC_REQUIRE_NONNULL(identityAuthority).crate(boundModule().crate());
     ZC_REQUIRE(crateEntry != zc::none);
     ZC_IF_SOME(crate, crateEntry) {
@@ -464,7 +465,7 @@ public:
     ZC_UNREACHABLE
   }
 
-  const driver::core::VerifiedCoreStandardMarkerAuthority& standardMarkerAuthority() const {
+  const checker::core::VerifiedCoreStandardMarkerAuthority& standardMarkerAuthority() const {
     return standardMarkers();
   }
 
@@ -479,33 +480,33 @@ public:
     auto name = binder::BindingNameKey::from(
         binder::Namespace::Module, scalar<identity::DeclaredDefinitionName>("dependency"_zc));
     ZC_REQUIRE(name != zc::none);
-    driver::ExportedBinding binding{
+    interface::ExportedBinding binding{
         binder::BindingTarget::module(userModule),
         zc::mv(ZC_REQUIRE_NONNULL(name)),
-        driver::TypeEnrichedBindingTarget(driver::ModuleTypeEnrichedTarget{
+        interface::TypeEnrichedBindingTarget(interface::ModuleTypeEnrichedTarget{
             userModule, boundModule().bindingSurface().revision()}),
         binder::VisibilityEnvelope::external(),
         codecSpan(0, 1),
         codecSpan(1, 3),
         zc::Maybe<identity::SourceSpan>(codecSpan(3, 5)),
         codecSpan(3, 5)};
-    return driver::ModuleInterfaceCanonicalCodec::encodeExportedBinding(
+    return interface::ModuleInterfaceCanonicalCodec::encodeExportedBinding(
         binding, ZC_REQUIRE_NONNULL(identityAuthority), semanticTypes());
   }
 
   zc::Maybe<zc::Array<uint8_t>> encodeSignatureRoot() {
     const auto definitionValue = definition("GenericBox"_zc);
-    module_interface::SignatureRootAuthorization root{
+    checker::module_interface::SignatureRootAuthorization root{
         binder::BindingTarget::definition(definitionValue),
         definitionValue,
         binder::VisibilityEnvelope::external(),
         userModule,
-        module_interface::ImportedBindingSurfaceRevision(
-            module_interface::UserImportedBindingSurfaceRevision{
+        checker::module_interface::ImportedBindingSurfaceRevision(
+            checker::module_interface::UserImportedBindingSurfaceRevision{
                 boundModule().bindingSurface().revision()}),
-        module_interface::SignatureAuthorizationOrigin(
-            module_interface::LocalSignatureAuthorization{})};
-    return driver::ModuleInterfaceCanonicalCodec::encodeSignatureRoot(
+        checker::module_interface::SignatureAuthorizationOrigin(
+            checker::module_interface::LocalSignatureAuthorization{})};
+    return interface::ModuleInterfaceCanonicalCodec::encodeSignatureRoot(
         root, ZC_REQUIRE_NONNULL(identityAuthority));
   }
 
@@ -535,19 +536,19 @@ public:
 
   identity::ModuleId requesterModule() const { return boundModule().module(); }
 
-  zc::ArrayPtr<const driver::VerifiedModuleInterface> moduleInterfaceInputs() const {
+  zc::ArrayPtr<const interface::VerifiedModuleInterface> moduleInterfaceInputs() const {
     return moduleInterfaces.asPtr();
   }
 
   coherence::CoherenceBuildResult buildCoherence(
-      zc::ArrayPtr<const driver::VerifiedModuleInterface> interfaces) const {
-    return driver::CoherenceBuilder::build(driver::CoherenceBuildInput{
+      zc::ArrayPtr<const interface::VerifiedModuleInterface> interfaces) const {
+    return interface::CoherenceBuilder::build(interface::CoherenceBuildInput{
         session.getSemanticContextBrand(), contextFingerprint(), markerPolicyRegistry(), interfaces,
         ZC_REQUIRE_NONNULL(identityAuthority)});
   }
 
   coherence::CoherenceBuildResult buildCoherenceWithRepeatedInterface(
-      zc::ArrayPtr<const driver::VerifiedModuleInterface> interfaces) const {
+      zc::ArrayPtr<const interface::VerifiedModuleInterface> interfaces) const {
     ZC_REQUIRE(interfaces.size() > 1);
     zc::Vector<coherence::CoherenceModuleInput> modules(interfaces.size());
     modules.add(interfaces[0].projectCoherenceInput());
@@ -563,20 +564,20 @@ public:
   }
 
   zc::Maybe<cross_module::ImportedSignatureView> buildImportedSignatures(
-      zc::ArrayPtr<const driver::VerifiedModuleInterface> interfaces) {
-    zc::Vector<driver::VerifiedInterfaceSource> interfaceSources(interfaces.size());
+      zc::ArrayPtr<const interface::VerifiedModuleInterface> interfaces) {
+    zc::Vector<interface::VerifiedInterfaceSource> interfaceSources(interfaces.size());
     for (const auto& interface : interfaces) {
-      interfaceSources.add(driver::VerifiedInterfaceSource{interface});
+      interfaceSources.add(interface::VerifiedInterfaceSource{interface});
     }
     auto admission = ownership::SurfaceAdmissionBuilder::admit(boundModule().retain());
     ZC_REQUIRE(admission.is<ownership::AdmittedBoundModule>());
     auto admitted = zc::mv(admission).get<ownership::AdmittedBoundModule>();
-    return driver::ImportedSignatureViewProjector::build(
+    return interface::ImportedSignatureViewProjector::build(
         admitted, interfaceSources.asPtr(), semanticTypes(), ZC_REQUIRE_NONNULL(identityAuthority));
   }
 
 private:
-  const driver::module_graph_query::CheckerBoundModuleView& boundModule() const {
+  const checker::CheckerBoundModuleView& boundModule() const {
     return ZC_REQUIRE_NONNULL(ZC_REQUIRE_NONNULL(identityAuthority).boundModule(userModule));
   }
 
@@ -610,7 +611,7 @@ private:
     ZC_UNREACHABLE
   }
 
-  const driver::core::VerifiedCoreStandardMarkerAuthority& standardMarkers() const {
+  const checker::core::VerifiedCoreStandardMarkerAuthority& standardMarkers() const {
     return ZC_REQUIRE_NONNULL(markerAuthority);
   }
 
@@ -640,13 +641,13 @@ private:
   driver::CompilerSession session;
   identity::ModuleId userModule;
   zc::Maybe<CheckerIdentityAuthority> identityAuthority;
-  zc::Maybe<driver::core::VerifiedCoreStandardMarkerAuthority> markerAuthority;
+  zc::Maybe<checker::core::VerifiedCoreStandardMarkerAuthority> markerAuthority;
   zc::Maybe<signature::VerifiedMarkerShapeInventory> markerShapes;
   zc::Maybe<signature::VerifiedMarkerPolicyRegistry> markerPolicies;
   zc::Maybe<signature::VerifiedSignatureFacts> signatureFacts;
   zc::Maybe<cross_module::ImportedSignatureView> importedSignatures;
   zc::Maybe<coherence::CoherenceFrozen> coherenceFacts;
-  zc::Vector<driver::VerifiedModuleInterface> moduleInterfaces;
+  zc::Vector<interface::VerifiedModuleInterface> moduleInterfaces;
   zc::Maybe<body::VerifiedBodyFactRequirementInventory> bodyRequirements;
 };
 

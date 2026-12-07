@@ -20,7 +20,7 @@
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 template <typename Scalar>
@@ -50,31 +50,33 @@ identity::CanonicalTargetSpecificationKey targetProjection() {
   ZC_FAIL_REQUIRE("invalid target projection test input");
 }
 
-RegisteredTargetProfileName profileName(zc::StringPtr text) {
-  auto result = RegisteredTargetProfileName::from(text);
+target::RegisteredTargetProfileName profileName(zc::StringPtr text) {
+  auto result = target::RegisteredTargetProfileName::from(text);
   ZC_IF_SOME(value, result) { return zc::mv(value); }
   ZC_FAIL_REQUIRE("invalid profile name test input");
 }
 
-RegisteredTargetService targetService() {
-  zc::Vector<ir::CanonicalTargetFeature> backendFeatures;
-  auto feature = ir::CanonicalTargetFeature::from("sse2"_zc, ir::TargetFeatureState::Enabled);
+target::RegisteredTargetService targetService() {
+  zc::Vector<target::CanonicalTargetFeature> backendFeatures;
+  auto feature =
+      target::CanonicalTargetFeature::from("sse2"_zc, target::TargetFeatureState::Enabled);
   ZC_IF_SOME(value, feature) { backendFeatures.add(zc::mv(value)); }
-  auto spec = ir::CanonicalTargetSpec::from(
+  auto spec = target::CanonicalTargetSpec::from(
       "x86_64-zom-none"_zc, "e-p:64:64"_zc, "generic"_zc, zc::mv(backendFeatures), "zom"_zc,
-      ir::BackendPanicStrategy::Unwind, ir::ObjectFormat::Elf);
+      target::BackendPanicStrategy::Unwind, target::ObjectFormat::Elf);
   ZC_IF_SOME(specValue, spec) {
     zc::Vector<identity::TargetFeatureName> semanticFeatures;
     semanticFeatures.add(scalar<identity::TargetFeatureName>("sse2"_zc));
-    zc::Vector<ir::CanonicalTargetSpec> specifications;
+    zc::Vector<target::CanonicalTargetSpec> specifications;
     specifications.add(zc::mv(specValue));
-    auto profile =
-        ir::RegisteredTargetProfileRecord::from(profileName("host"_zc), targetProjection(),
-                                                zc::mv(semanticFeatures), zc::mv(specifications));
+    auto profile = target::RegisteredTargetProfileRecord::from(
+        profileName("host"_zc), targetProjection(), zc::mv(semanticFeatures),
+        zc::mv(specifications));
     ZC_IF_SOME(profileValue, profile) {
-      zc::Vector<ir::RegisteredTargetProfileRecord> profiles;
+      zc::Vector<target::RegisteredTargetProfileRecord> profiles;
       profiles.add(zc::mv(profileValue));
-      auto registry = ir::TargetRegistrySnapshot::from(profileName("host"_zc), zc::mv(profiles));
+      auto registry =
+          target::TargetRegistrySnapshot::from(profileName("host"_zc), zc::mv(profiles));
       ZC_IF_SOME(registryValue, registry) {
         auto result = registryValue.packageTargetService();
         ZC_IF_SOME(value, result) { return zc::mv(value); }
@@ -331,10 +333,10 @@ InvocationIssue failure(RawPackageCompilationRequest&& raw) {
 }  // namespace
 
 ZC_TEST("Registered target profile names enforce the closed syntax") {
-  ZC_EXPECT(RegisteredTargetProfileName::from("linux-x86_64"_zc) != zc::none);
-  ZC_EXPECT(RegisteredTargetProfileName::from(""_zc) == zc::none);
-  ZC_EXPECT(RegisteredTargetProfileName::from("Upper"_zc) == zc::none);
-  ZC_EXPECT(RegisteredTargetProfileName::from("bad/profile"_zc) == zc::none);
+  ZC_EXPECT(target::RegisteredTargetProfileName::from("linux-x86_64"_zc) != zc::none);
+  ZC_EXPECT(target::RegisteredTargetProfileName::from(""_zc) == zc::none);
+  ZC_EXPECT(target::RegisteredTargetProfileName::from("Upper"_zc) == zc::none);
+  ZC_EXPECT(target::RegisteredTargetProfileName::from("bad/profile"_zc) == zc::none);
 }
 
 ZC_TEST("Package compilation request maps every semantic command option") {
@@ -358,7 +360,7 @@ ZC_TEST("Package compilation request maps every semantic command option") {
   ZC_EXPECT(!request.useDefaultFeatures());
   ZC_EXPECT(request.hostTarget().profile() == "host");
   ZC_EXPECT(request.target().profile() == "host");
-  ZC_EXPECT(request.target().panicStrategy() == PackagePanicStrategy::Unwind);
+  ZC_EXPECT(request.target().panicStrategy() == target::PackagePanicStrategy::Unwind);
   ZC_EXPECT(request.lockMode() == PackageLockMode::Update);
   ZC_EXPECT(!request.languageOptions().useUnicode);
   ZC_EXPECT(request.languageOptions().allowDollarIdentifiers);
@@ -890,4 +892,4 @@ core = { package = "bbbb", path = "../bbbb" }
   }
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

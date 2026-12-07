@@ -23,7 +23,7 @@
 #include "zc/core/encoding.h"
 #include "zc/core/map.h"
 
-namespace zomlang::compiler::driver {
+namespace zomlang::compiler::workspace {
 namespace {
 
 zc::Array<uint8_t> encodePath(const identity::CanonicalRelativePath& path) {
@@ -320,4 +320,4 @@ StructuralModuleDependencyRequestResult extractStructuralModuleDependencyRequest
   return zc::mv(requests);
 }
 
-}  // namespace zomlang::compiler::driver
+}  // namespace zomlang::compiler::workspace

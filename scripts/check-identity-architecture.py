@@ -2359,7 +2359,7 @@ def check_semantic_type_store_architecture(
 
     required_session_markers = (
         "class CompilerSessionSemanticContextResources final\n"
-        "    : public module_graph_query::ModuleGraphIdentityMaterializationResources",
+        "    : public workspace::module_graph_query::ModuleGraphIdentityMaterializationResources",
         "issueSemanticTypeStoreConstructionToken(resources->contextBrand)",
         "zc::Own<type::SemanticTypeStore> semanticTypeStore;",
     )

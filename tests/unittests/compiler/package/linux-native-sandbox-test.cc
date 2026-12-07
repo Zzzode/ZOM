@@ -16,7 +16,7 @@
 
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 enum class FaultStep : uint8_t {
@@ -275,4 +275,4 @@ ZC_TEST("LinuxNativeSandbox retries child cleanup during destruction") {
   ZC_EXPECT(trace.treeRemovals == 1);
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

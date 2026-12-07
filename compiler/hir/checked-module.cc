@@ -107,7 +107,7 @@ ir::IrOperationResult<VerifiedCheckedModule> rejectCheckedModule(
 }
 
 ir::IrOperationResult<VerifiedCheckedModule> rejectBorrowEvidence(
-    const driver::borrow_evidence::BorrowEvidenceInvariantRejected& rejected,
+    const interface::borrow_evidence::BorrowEvidenceInvariantRejected& rejected,
     identity::ModuleId module, const checker::CheckerIdentityAuthority& identities) {
   if (rejected.failures.empty()) {
     return rejectCheckedModule(ir::IrFailureKind::InvalidFact, module, identities, 0);
@@ -205,7 +205,7 @@ bool validateImportedInterfaces(const CheckedModuleBuildInput& input,
     }
     if (!found) return false;
 
-    zc::Maybe<const driver::VerifiedModuleInterface&> selected;
+    zc::Maybe<const interface::VerifiedModuleInterface&> selected;
     for (const auto& source : input.availableModuleInterfaces) {
       const auto& interface = source.interface;
       if (interface.module() != imported.sourceModule()) continue;
@@ -224,8 +224,8 @@ bool validateImportedInterfaces(const CheckedModuleBuildInput& input,
     ZC_IF_SOME(interface, selected) {
       output.add(ModuleInterfaceLineage{
           interface.module(),
-          module_interface::ImportedInterfaceRevision(
-              module_interface::UserImportedInterfaceRevision{interface.revision()})});
+          checker::module_interface::ImportedInterfaceRevision(
+              checker::module_interface::UserImportedInterfaceRevision{interface.revision()})});
     }
   }
   for (const auto& entry : expected) {
@@ -261,14 +261,14 @@ bool validateDispatchRevision(const CheckedModuleBuildInput& input,
 
 struct VerifiedCheckedModule::Impl final {
   Impl(ownership::AdmittedBoundModule&& boundModule,
-       const driver::VerifiedModuleInterface& ownModuleInterface,
+       const interface::VerifiedModuleInterface& ownModuleInterface,
        const checker::checked::CheckedFactsRepository& checkedRepository,
        const checker::checked::VerifiedCheckedFacts& checkedFacts,
        checker::checked::CheckedEvidenceLease&& checkedLease,
        const checker::dispatch::VerifiedDispatchFacts& dispatchFacts,
-       const driver::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision,
-       driver::borrow_evidence::VerifiedBorrowEvidenceLease&& borrowEvidenceLease,
-       const driver::borrow_evidence::BorrowEvidenceRepository& borrowEvidenceRepository,
+       const interface::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision,
+       interface::borrow_evidence::VerifiedBorrowEvidenceLease&& borrowEvidenceLease,
+       const interface::borrow_evidence::BorrowEvidenceRepository& borrowEvidenceRepository,
        checker::CheckerIdentityAuthority&& identities, const type::SemanticTypeStore& semanticTypes,
        const checker::signature::VerifiedSignatureFacts& localSignatureFacts,
        ModuleInterfaceLineage&& ownInterface,
@@ -289,14 +289,14 @@ struct VerifiedCheckedModule::Impl final {
         visibleImportedInterfaceValues(zc::mv(visibleImportedInterfaces)) {}
 
   ownership::AdmittedBoundModule boundModuleValue;
-  const driver::VerifiedModuleInterface& ownModuleInterfaceValue;
+  const interface::VerifiedModuleInterface& ownModuleInterfaceValue;
   const checker::checked::CheckedFactsRepository& checkedRepositoryValue;
   const checker::checked::VerifiedCheckedFacts& checkedFactsValue;
   checker::checked::CheckedEvidenceLease checkedLeaseValue;
   const checker::dispatch::VerifiedDispatchFacts& dispatchFactsValue;
-  driver::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevisionValue;
-  driver::borrow_evidence::VerifiedBorrowEvidenceLease borrowEvidenceLeaseValue;
-  const driver::borrow_evidence::BorrowEvidenceRepository& borrowEvidenceRepositoryValue;
+  interface::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevisionValue;
+  interface::borrow_evidence::VerifiedBorrowEvidenceLease borrowEvidenceLeaseValue;
+  const interface::borrow_evidence::BorrowEvidenceRepository& borrowEvidenceRepositoryValue;
   checker::CheckerIdentityAuthority identitiesValue;
   const type::SemanticTypeStore& semanticTypesValue;
   const checker::signature::VerifiedSignatureFacts& localSignatureFactsValue;
@@ -347,7 +347,7 @@ const checker::dispatch::DispatchFactsRevision& VerifiedCheckedModule::dispatchF
   return impl->dispatchFactsValue.revision();
 }
 
-const driver::borrow_evidence::BorrowEvidenceRevision&
+const interface::borrow_evidence::BorrowEvidenceRevision&
 VerifiedCheckedModule::borrowEvidenceRevision() const noexcept {
   return impl->borrowEvidenceRevisionValue;
 }
@@ -366,7 +366,7 @@ const checker::checked::CheckedEvidenceLease& VerifiedCheckedModule::checkedEvid
   return impl->checkedLeaseValue;
 }
 
-const driver::borrow_evidence::VerifiedBorrowEvidenceLease&
+const interface::borrow_evidence::VerifiedBorrowEvidenceLease&
 VerifiedCheckedModule::borrowEvidenceLease() const noexcept {
   return impl->borrowEvidenceLeaseValue;
 }
@@ -389,7 +389,7 @@ const checker::dispatch::VerifiedDispatchFacts& VerifiedCheckedModule::dispatchF
   return impl->dispatchFactsValue;
 }
 
-driver::borrow_evidence::BorrowEvidenceRepositoryCapability
+interface::borrow_evidence::BorrowEvidenceRepositoryCapability
 VerifiedCheckedModule::borrowEvidenceCapability() const noexcept {
   return impl->borrowEvidenceRepositoryValue.capability();
 }
@@ -398,7 +398,8 @@ checker::CheckerIdentityAuthority VerifiedCheckedModule::retainIdentityAuthority
   return impl->identitiesValue.clone();
 }
 
-const driver::VerifiedModuleInterface& VerifiedCheckedModule::ownModuleInterface() const noexcept {
+const interface::VerifiedModuleInterface& VerifiedCheckedModule::ownModuleInterface()
+    const noexcept {
   return impl->ownModuleInterfaceValue;
 }
 
@@ -482,35 +483,36 @@ ir::IrOperationResult<VerifiedCheckedModule> CheckedModuleBuilder::build(
                                  4);
     }
 
-    const driver::borrow_evidence::BorrowEvidenceBuildInput evidenceInput{
+    const interface::borrow_evidence::BorrowEvidenceBuildInput evidenceInput{
         input.localSignatureFacts, input.importedSignatures, input.moduleInterface,
         input.availableModuleInterfaces, input.identities};
-    auto evidenceCandidate = driver::borrow_evidence::BorrowEvidenceBuilder::build(evidenceInput);
-    if (evidenceCandidate.is<driver::borrow_evidence::BorrowEvidenceInvariantRejected>()) {
+    auto evidenceCandidate =
+        interface::borrow_evidence::BorrowEvidenceBuilder::build(evidenceInput);
+    if (evidenceCandidate.is<interface::borrow_evidence::BorrowEvidenceInvariantRejected>()) {
       return rejectBorrowEvidence(
-          evidenceCandidate.get<driver::borrow_evidence::BorrowEvidenceInvariantRejected>(), module,
-          input.identities);
+          evidenceCandidate.get<interface::borrow_evidence::BorrowEvidenceInvariantRejected>(),
+          module, input.identities);
     }
-    auto evidenceVerification = driver::borrow_evidence::BorrowEvidenceVerifier::verify(
-        zc::mv(evidenceCandidate).get<driver::borrow_evidence::BorrowEvidenceCandidate>(),
+    auto evidenceVerification = interface::borrow_evidence::BorrowEvidenceVerifier::verify(
+        zc::mv(evidenceCandidate).get<interface::borrow_evidence::BorrowEvidenceCandidate>(),
         evidenceInput);
-    if (evidenceVerification.is<driver::borrow_evidence::BorrowEvidenceInvariantRejected>()) {
+    if (evidenceVerification.is<interface::borrow_evidence::BorrowEvidenceInvariantRejected>()) {
       return rejectBorrowEvidence(
-          evidenceVerification.get<driver::borrow_evidence::BorrowEvidenceInvariantRejected>(),
+          evidenceVerification.get<interface::borrow_evidence::BorrowEvidenceInvariantRejected>(),
           module, input.identities);
     }
     auto verifiedEvidence =
-        zc::mv(evidenceVerification).get<driver::borrow_evidence::VerifiedBorrowEvidence>();
+        zc::mv(evidenceVerification).get<interface::borrow_evidence::VerifiedBorrowEvidence>();
     const auto evidenceRevision = verifiedEvidence.revision();
     auto evidenceAdoption =
         input.borrowEvidenceRepository.adopt(zc::mv(verifiedEvidence), input.identities);
-    if (evidenceAdoption.is<driver::borrow_evidence::BorrowEvidenceRepositoryRejected>()) {
+    if (evidenceAdoption.is<interface::borrow_evidence::BorrowEvidenceRepositoryRejected>()) {
       return rejectCheckedModule(
-          evidenceAdoption.get<driver::borrow_evidence::BorrowEvidenceRepositoryRejected>().kind,
+          evidenceAdoption.get<interface::borrow_evidence::BorrowEvidenceRepositoryRejected>().kind,
           module, input.identities, 5);
     }
     auto borrowLease =
-        zc::mv(evidenceAdoption).get<driver::borrow_evidence::VerifiedBorrowEvidenceLease>();
+        zc::mv(evidenceAdoption).get<interface::borrow_evidence::VerifiedBorrowEvidenceLease>();
     const auto borrowCapability = input.borrowEvidenceRepository.capability();
     const auto resolvedEvidence = borrowCapability.lookup(borrowLease);
     if (!resolvedEvidence.isResolved() ||
@@ -526,9 +528,10 @@ ir::IrOperationResult<VerifiedCheckedModule> CheckedModuleBuilder::build(
           zc::mv(lease), input.dispatchFacts, evidenceRevision, zc::mv(borrowLease),
           input.borrowEvidenceRepository, input.identities.clone(), input.semanticTypes,
           input.localSignatureFacts,
-          ModuleInterfaceLineage{module, module_interface::ImportedInterfaceRevision(
-                                             module_interface::UserImportedInterfaceRevision{
-                                                 ownInterface.revision()})},
+          ModuleInterfaceLineage{module,
+                                 checker::module_interface::ImportedInterfaceRevision(
+                                     checker::module_interface::UserImportedInterfaceRevision{
+                                         ownInterface.revision()})},
           zc::mv(importedLineage));
       return ir::IrOperationResult<VerifiedCheckedModule>::verified(
           VerifiedCheckedModule(zc::mv(impl)));

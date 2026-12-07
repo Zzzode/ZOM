@@ -9,7 +9,7 @@
 #include "compiler/binder/metadata/immutable-definition-inventory.h"
 #include "compiler/workspace/materialization/materialized-owner-body-query.h"
 
-namespace zomlang::compiler::driver::module_graph_query {
+namespace zomlang::compiler::workspace::module_graph_query {
 
 /// \brief Retained aggregate that owns the complete verified binding lease lineage.
 class VerifiedBoundModule final {
@@ -78,16 +78,16 @@ struct VerifyBoundModule final {
 /// \brief Registers Binder's retained graph-backed query descriptors.
 ZC_NODISCARD bool registerBoundModuleQueries(query::QueryDatabase& database);
 
-}  // namespace zomlang::compiler::driver::module_graph_query
+}  // namespace zomlang::compiler::workspace::module_graph_query
 
 namespace zomlang::compiler::query {
 
 template <>
-class CapabilityFailureContract<driver::module_graph_query::VerifyBoundModule,
+class CapabilityFailureContract<workspace::module_graph_query::VerifyBoundModule,
                                 SourceRejection<diagnostics::DiagnosticFact>>
     final {
 public:
-  using Descriptor = driver::module_graph_query::VerifyBoundModule;
+  using Descriptor = workspace::module_graph_query::VerifyBoundModule;
   using Sequence = CanonicalNonEmptySequence<diagnostics::DiagnosticFact>;
   ZC_NODISCARD static zc::Array<uint8_t> encode(const Sequence& diagnostics);
   ZC_NODISCARD static zc::Maybe<Sequence> decode(zc::ArrayPtr<const uint8_t> bytes);
@@ -97,11 +97,11 @@ public:
 };
 
 template <>
-class CapabilityFailureContract<driver::module_graph_query::VerifyBoundModule,
+class CapabilityFailureContract<workspace::module_graph_query::VerifyBoundModule,
                                 KeyRejection<binder::BinderKeyFailure>>
     final {
 public:
-  using Descriptor = driver::module_graph_query::VerifyBoundModule;
+  using Descriptor = workspace::module_graph_query::VerifyBoundModule;
   ZC_NODISCARD static zc::Array<uint8_t> encode(const binder::BinderKeyFailure& failure);
   ZC_NODISCARD static zc::Maybe<binder::BinderKeyFailure> decode(zc::ArrayPtr<const uint8_t> bytes);
   ZC_NODISCARD static CapabilityRejectionCheck verify(CapabilityQueryContext<Descriptor>& context,

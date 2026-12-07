@@ -20,7 +20,7 @@
 #include "query-descriptor-inventory.generated.h"
 #include "zc/core/encoding.h"
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 namespace {
 
 constexpr zc::StringPtr kAuthorityTransactionDomain =
@@ -875,4 +875,4 @@ query::InputCommitResult ContextualIdentityAuthorityInputTransaction::commit(
   return result;
 }
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query

@@ -46,9 +46,8 @@ struct JoinOnceHandle {
 // parameter annotation. Unannotated and pattern-leaf bindings have no
 // join-once-visible nominal type and contribute nothing.
 zc::Maybe<identity::SemanticTypeId> resolveLocalBindingDeclaredType(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    const CheckerIdentityAuthority& identities, type::SemanticTypeStore& semanticTypes,
-    binder::OwnerLocalBindingId binding,
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    type::SemanticTypeStore& semanticTypes, binder::OwnerLocalBindingId binding,
     const cross_module::ImportedSignatureView* importedSignatures) {
   const auto& tree = boundModule.tree();
   for (const auto& local : boundModule.definitions().ownerLocalBindings()) {
@@ -205,8 +204,8 @@ zc::Maybe<identity::DefId> joinOnceParameterHandleNominal(const BodyCheckingInpu
 
 // The executable body block owned by `owner`, or none when the owner has no
 // block body the walk can analyze.
-zc::Maybe<ast::NodeId> joinOnceOwnerBodyBlock(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule, identity::DefId owner) {
+zc::Maybe<ast::NodeId> joinOnceOwnerBodyBlock(const CheckerBoundModuleView& boundModule,
+                                              identity::DefId owner) {
   const auto& tree = boundModule.tree();
   for (const auto& definition : boundModule.definitions().definitions()) {
     if (definition.definition != owner) continue;
@@ -810,9 +809,8 @@ struct TaskEntryView final {
 // Resolves a spawn entry DefId into a whitelist view across both definition
 // rails. Returns none when the DefId is materialized on neither rail, which is
 // a structural precondition left to the producer's fail-closed invariant.
-zc::Maybe<TaskEntryView> resolveTaskEntryView(
-    const driver::module_graph_query::CheckerBoundModuleView& boundModule,
-    identity::DefId entryDef) {
+zc::Maybe<TaskEntryView> resolveTaskEntryView(const CheckerBoundModuleView& boundModule,
+                                              identity::DefId entryDef) {
   for (const auto& entry : boundModule.definitions().definitions()) {
     if (entry.definition == entryDef) {
       return TaskEntryView{entry.node, entry.record.kind(), entry.record.module(), zc::none};

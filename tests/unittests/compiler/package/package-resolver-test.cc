@@ -19,7 +19,7 @@
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 identity::CanonicalWorkspaceRelativePath workspacePath(uint32_t parents,
@@ -520,4 +520,4 @@ path = "src/lib.zom"
   ZC_EXPECT(foundSolver);
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

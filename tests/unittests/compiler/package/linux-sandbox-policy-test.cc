@@ -18,7 +18,7 @@
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::package {
+namespace zomlang::compiler::package {
 namespace {
 
 constexpr uint32_t kAllow = 0x7fff0000;
@@ -224,4 +224,4 @@ ZC_TEST("Linux sandbox generated filter bytes have stable drift hashes") {
   }
 }
 
-}  // namespace zomlang::compiler::driver::package
+}  // namespace zomlang::compiler::package

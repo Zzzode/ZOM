@@ -16,10 +16,10 @@
 #include "zc/core/time.h"
 #include "zc/ztest/test.h"
 
-namespace zomlang::compiler::driver::borrow_evidence {
+namespace zomlang::compiler::interface::borrow_evidence {
 namespace {
 
-namespace package = driver::package;
+namespace package = ::zomlang::compiler::package;
 
 identity::Sha256Digest repeatedDigest(uint8_t byte) {
   uint8_t bytes[32];
@@ -110,49 +110,50 @@ identity::CanonicalTargetSpecificationKey targetProjection() {
   ZC_FAIL_REQUIRE("invalid borrow-evidence target projection");
 }
 
-package::RegisteredTargetProfileName targetProfileName() {
-  auto result = package::RegisteredTargetProfileName::from("host"_zc);
+target::RegisteredTargetProfileName targetProfileName() {
+  auto result = target::RegisteredTargetProfileName::from("host"_zc);
   ZC_IF_SOME(value, result) { return zc::mv(value); }
   ZC_FAIL_REQUIRE("invalid borrow-evidence target profile");
 }
 
-ir::TargetRegistrySnapshot targetRegistry() {
-  zc::Vector<ir::CanonicalTargetFeature> targetFeatures;
-  auto targetSpec = ir::CanonicalTargetSpec::from(
+target::TargetRegistrySnapshot targetRegistry() {
+  zc::Vector<target::CanonicalTargetFeature> targetFeatures;
+  auto targetSpec = target::CanonicalTargetSpec::from(
       "x86_64-zom-none"_zc, "e-p:64:64"_zc, "generic"_zc, zc::mv(targetFeatures), "zom"_zc,
-      ir::BackendPanicStrategy::Unwind, ir::ObjectFormat::Elf);
+      target::BackendPanicStrategy::Unwind, target::ObjectFormat::Elf);
   ZC_REQUIRE(targetSpec != zc::none);
   zc::Vector<identity::TargetFeatureName> semanticFeatures;
-  zc::Vector<ir::CanonicalTargetSpec> specifications;
+  zc::Vector<target::CanonicalTargetSpec> specifications;
   ZC_IF_SOME(value, targetSpec) { specifications.add(zc::mv(value)); }
-  auto profile = ir::RegisteredTargetProfileRecord::from(
+  auto profile = target::RegisteredTargetProfileRecord::from(
       targetProfileName(), targetProjection(), zc::mv(semanticFeatures), zc::mv(specifications));
   ZC_REQUIRE(profile != zc::none);
-  zc::Vector<ir::RegisteredTargetProfileRecord> profiles;
+  zc::Vector<target::RegisteredTargetProfileRecord> profiles;
   ZC_IF_SOME(value, profile) { profiles.add(zc::mv(value)); }
-  auto registry = ir::TargetRegistrySnapshot::from(targetProfileName(), zc::mv(profiles));
+  auto registry = target::TargetRegistrySnapshot::from(targetProfileName(), zc::mv(profiles));
   ZC_IF_SOME(value, registry) { return zc::mv(value); }
   ZC_FAIL_REQUIRE("invalid borrow-evidence target registry");
 }
 
-package::RegisteredTargetSelection targetSelection(const ir::TargetRegistrySnapshot& registry) {
+target::RegisteredTargetSelection targetSelection(const target::TargetRegistrySnapshot& registry) {
   auto service = registry.packageTargetService();
   ZC_REQUIRE(service != zc::none);
   ZC_IF_SOME(targets, service) {
-    auto result = targets.select(zc::none, package::PackagePanicStrategy::Unwind);
+    auto result = targets.select(zc::none, target::PackagePanicStrategy::Unwind);
     ZC_IF_SOME(value, result) { return zc::mv(value); }
   }
   ZC_FAIL_REQUIRE("invalid borrow-evidence target selection");
 }
 
-ir::VerifiedTargetSelection verifiedTargetSelection(const ir::TargetRegistrySnapshot& registry) {
+target::VerifiedTargetSelection verifiedTargetSelection(
+    const target::TargetRegistrySnapshot& registry) {
   auto result = registry.verify(targetSelection(registry));
-  ZC_REQUIRE(result.is<ir::VerifiedTargetSelection>());
-  return zc::mv(result.get<ir::VerifiedTargetSelection>());
+  ZC_REQUIRE(result.is<target::VerifiedTargetSelection>());
+  return zc::mv(result.get<target::VerifiedTargetSelection>());
 }
 
 package::VerifiedPackageCompilationRequest compilationRequest(
-    const ir::TargetRegistrySnapshot& registry, uint32_t detachedRootCount = 0) {
+    const target::TargetRegistrySnapshot& registry, uint32_t detachedRootCount = 0) {
   ZC_REQUIRE(detachedRootCount <= 2);
   zc::Vector<package::VerifiedCompilationRoot> roots;
   roots.add(package::VerifiedCompilationRoot::from(packageKey(), identity::CrateTargetKind::Binary,
@@ -282,7 +283,7 @@ public:
         resolvedSnapshots(importCount));
     ZC_REQUIRE(input != zc::none);
     ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
-    core_library_test::installCoreSources(session);
+    driver::core_library_test::installCoreSources(session);
     const auto roots = session.getFinalizedCompilationRoots();
     ZC_REQUIRE(roots.size() == 1);
     ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
@@ -416,7 +417,7 @@ public:
     for (size_t index = 0; index < signatureFactModules.size(); ++index) {
       auto module = authority.boundModule(signatureFactModules[index]);
       ZC_REQUIRE(module != zc::none);
-      if (!core_library_test::isUserPackageModule(authority, ZC_REQUIRE_NONNULL(module)) ||
+      if (!driver::core_library_test::isUserPackageModule(authority, ZC_REQUIRE_NONNULL(module)) ||
           importedViews[index].modules().size() != importCount + 1) {
         continue;
       }
@@ -533,7 +534,7 @@ public:
         resolution(session.getPackageResolutionMemoryResource(), 0, 2), resolvedSnapshots(0, 2));
     ZC_REQUIRE(input != zc::none);
     ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
-    core_library_test::installCoreSources(session);
+    driver::core_library_test::installCoreSources(session);
     const auto roots = session.getFinalizedCompilationRoots();
     ZC_REQUIRE(roots.size() == 3);
     for (const auto& root : roots) { ZC_REQUIRE(session.addVerifiedPackageRoot(root) != zc::none); }
@@ -930,4 +931,4 @@ ZC_TEST("BorrowEvidenceRepository capabilities survive repository relocation") {
   }
 }
 
-}  // namespace zomlang::compiler::driver::borrow_evidence
+}  // namespace zomlang::compiler::interface::borrow_evidence

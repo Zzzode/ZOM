@@ -10,14 +10,12 @@
 #include "zc/core/common.h"
 #include "zc/core/vector.h"
 
-namespace zomlang::compiler::driver {
+namespace zomlang::compiler::package {
 class VerifiedCrateGraph;
-namespace package {
 class ResolutionOutput;
-}  // namespace package
-}  // namespace zomlang::compiler::driver
+}  // namespace zomlang::compiler::package
 
-namespace zomlang::compiler::driver::incremental_binding_query {
+namespace zomlang::compiler::workspace::incremental_binding_query {
 
 /// \brief Bounded canonical resolved package dependency edge input record.
 class StablePackageDependencyQueryKey final {
@@ -81,7 +79,7 @@ public:
   ZC_DISALLOW_COPY(CanonicalPackageGraph);
 
   ZC_NODISCARD static zc::Maybe<CanonicalPackageGraph> fromVerified(
-      const package::ResolutionOutput& resolution, const VerifiedCrateGraph& crateGraph);
+      const package::ResolutionOutput& resolution, const package::VerifiedCrateGraph& crateGraph);
   ZC_NODISCARD CanonicalPackageGraph clone() const;
   ZC_NODISCARD zc::ArrayPtr<const StablePackageQueryKey> resolvedPackages() const ZC_LIFETIMEBOUND;
   ZC_NODISCARD zc::ArrayPtr<const StablePackageDependencyQueryKey> resolvedPackageEdges() const
@@ -135,4 +133,4 @@ struct PackageGraphInput final {
 /// \brief Registers the package-graph input root with the shared query database.
 ZC_NODISCARD bool registerIncrementalPackageGraphQueryInput(query::QueryDatabase& database);
 
-}  // namespace zomlang::compiler::driver::incremental_binding_query
+}  // namespace zomlang::compiler::workspace::incremental_binding_query

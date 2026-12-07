@@ -27,7 +27,7 @@ public:
   ZC_NODISCARD static zc::Maybe<basic::BoundedIncidentSet> projectAll(
       const SortedIrInvariantFailureFacts& failures) noexcept;
   ZC_NODISCARD static basic::CompilerIncidentDescriptor project(
-      TargetSelectionVerificationIssue issue) noexcept;
+      target::TargetSelectionVerificationIssue issue) noexcept;
 
 private:
   ZC_NODISCARD static basic::CompilerIncidentDescriptor project(

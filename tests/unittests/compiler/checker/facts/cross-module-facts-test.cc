@@ -78,20 +78,21 @@ identity::ModuleId moduleIdentity() {
   ZC_UNREACHABLE;
 }
 
-module_interface::ImportedInterfaceRevision userInterfaceRevision(uint8_t byte) {
+checker::module_interface::ImportedInterfaceRevision userInterfaceRevision(uint8_t byte) {
   const uint8_t module[] = {byte};
   const zc::ArrayPtr<const zc::ArrayPtr<const uint8_t>> records;
-  auto revision = module_interface::ModuleInterfaceRevision::computeFramed(
+  auto revision = checker::module_interface::ModuleInterfaceRevision::computeFramed(
       repeatedDigest(byte), module, repeatedDigest(byte), repeatedDigest(byte),
       repeatedDigest(byte), repeatedDigest(byte), repeatedDigest(byte), repeatedDigest(byte),
       records, records, records, records, records, records, records);
-  return module_interface::ImportedInterfaceRevision(
-      module_interface::UserImportedInterfaceRevision{zc::mv(ZC_REQUIRE_NONNULL(revision))});
+  return checker::module_interface::ImportedInterfaceRevision(
+      checker::module_interface::UserImportedInterfaceRevision{
+          zc::mv(ZC_REQUIRE_NONNULL(revision))});
 }
 
-module_interface::ImportedBindingSurfaceRevision userBindingSurfaceRevision(uint8_t byte) {
-  return module_interface::ImportedBindingSurfaceRevision(
-      module_interface::UserImportedBindingSurfaceRevision{
+checker::module_interface::ImportedBindingSurfaceRevision userBindingSurfaceRevision(uint8_t byte) {
+  return checker::module_interface::ImportedBindingSurfaceRevision(
+      checker::module_interface::UserImportedBindingSurfaceRevision{
           binder::ExportSurfaceRevision::fromDigest(repeatedDigest(byte))});
 }
 
@@ -248,21 +249,21 @@ ZC_TEST("SignatureRootBinding.AcceptsOnlyDefinitionAndSemanticImportIdentities")
   auto otherSemantic = binder::BindingTarget::semanticImport(semanticBinding("other"_zc));
   auto module = binder::BindingTarget::module(moduleIdentity());
 
-  ZC_EXPECT(module_interface::isSignatureRootBinding(definition));
-  ZC_EXPECT(module_interface::isSignatureRootBinding(semantic));
-  ZC_EXPECT(!module_interface::isSignatureRootBinding(module));
-  ZC_EXPECT(module_interface::sameSignatureRootBinding(definition, sameDefinition));
-  ZC_EXPECT(!module_interface::sameSignatureRootBinding(definition, otherDefinition));
-  ZC_EXPECT(module_interface::sameSignatureRootBinding(semantic, sameSemantic));
-  ZC_EXPECT(!module_interface::sameSignatureRootBinding(semantic, otherSemantic));
-  ZC_EXPECT(!module_interface::sameSignatureRootBinding(definition, semantic));
+  ZC_EXPECT(checker::module_interface::isSignatureRootBinding(definition));
+  ZC_EXPECT(checker::module_interface::isSignatureRootBinding(semantic));
+  ZC_EXPECT(!checker::module_interface::isSignatureRootBinding(module));
+  ZC_EXPECT(checker::module_interface::sameSignatureRootBinding(definition, sameDefinition));
+  ZC_EXPECT(!checker::module_interface::sameSignatureRootBinding(definition, otherDefinition));
+  ZC_EXPECT(checker::module_interface::sameSignatureRootBinding(semantic, sameSemantic));
+  ZC_EXPECT(!checker::module_interface::sameSignatureRootBinding(semantic, otherSemantic));
+  ZC_EXPECT(!checker::module_interface::sameSignatureRootBinding(definition, semantic));
 
   ImportedDefinitionBindingSelection selection{semantic.clone(),
                                                binder::BindingTarget::definition(definitions[0]),
                                                SignatureViewOrigin::ExplicitImport};
   auto cloned = selection.clone();
-  ZC_EXPECT(module_interface::sameSignatureRootBinding(selection.requesterBinding,
-                                                       cloned.requesterBinding));
+  ZC_EXPECT(checker::module_interface::sameSignatureRootBinding(selection.requesterBinding,
+                                                                cloned.requesterBinding));
 }
 
 }  // namespace zomlang::compiler::checker::cross_module

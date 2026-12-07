@@ -78,32 +78,34 @@ identity::Sha256Digest linkDigestOf(zc::StringPtr seed) {
   return ZC_REQUIRE_NONNULL(identity::sha256(seed.asBytes()));
 }
 
-LinkInputRecord linkInput(zc::StringPtr path, LinkInputRole role, zc::StringPtr digestSeed,
-                          uint64_t byteCount) {
-  return ZC_REQUIRE_NONNULL(LinkInputRecord::make(path, role, linkDigestOf(digestSeed), byteCount));
+artifact::LinkInputRecord linkInput(zc::StringPtr path, artifact::LinkInputRole role,
+                                    zc::StringPtr digestSeed, uint64_t byteCount) {
+  return ZC_REQUIRE_NONNULL(
+      artifact::LinkInputRecord::make(path, role, linkDigestOf(digestSeed), byteCount));
 }
 
-zc::Array<LinkInputRecord> oneLinkInput(LinkInputRecord&& record) {
-  auto builder = zc::heapArrayBuilder<LinkInputRecord>(1);
+zc::Array<artifact::LinkInputRecord> oneLinkInput(artifact::LinkInputRecord&& record) {
+  auto builder = zc::heapArrayBuilder<artifact::LinkInputRecord>(1);
   builder.add(zc::mv(record));
   return builder.finish();
 }
 
-ExecutableInspectionProfile linkInspectionProfile() {
+artifact::ExecutableInspectionProfile linkInspectionProfile() {
   auto symbols = zc::heapArrayBuilder<zc::String>(1);
   symbols.add(zc::str("__zom_runtime"));
-  return ZC_REQUIRE_NONNULL(ExecutableInspectionProfile::make(
-      ObjectFormat::Elf, ExecutableMachine::X86_64, 64, symbols.finish(), zc::str("__zom_")));
+  return ZC_REQUIRE_NONNULL(artifact::ExecutableInspectionProfile::make(
+      target::ObjectFormat::Elf, artifact::ExecutableMachine::X86_64, 64, symbols.finish(),
+      zc::str("__zom_")));
 }
 
-ToolchainClosureRecord linkMinimalClosure() {
+artifact::ToolchainClosureRecord linkMinimalClosure() {
   const uint8_t targetIdentity[] = {0x74, 0x67, 0x74};
-  auto crtObjects =
-      oneLinkInput(linkInput("/sysroot/lib/crt1.o", LinkInputRole::CrtObject, "crt1", 1024));
-  auto defaultLibraries =
-      oneLinkInput(linkInput("/sysroot/lib/libc.so", LinkInputRole::DefaultLibrary, "libc", 2048));
-  return ZC_REQUIRE_NONNULL(ToolchainClosureRecord::make(
-      zc::arrayPtr(targetIdentity, 3), "/sysroot"_zc, LinkerDriverKind::ElfDriver,
+  auto crtObjects = oneLinkInput(
+      linkInput("/sysroot/lib/crt1.o", artifact::LinkInputRole::CrtObject, "crt1", 1024));
+  auto defaultLibraries = oneLinkInput(
+      linkInput("/sysroot/lib/libc.so", artifact::LinkInputRole::DefaultLibrary, "libc", 2048));
+  return ZC_REQUIRE_NONNULL(artifact::ToolchainClosureRecord::make(
+      zc::arrayPtr(targetIdentity, 3), "/sysroot"_zc, artifact::LinkerDriverKind::ElfDriver,
       "/sysroot/bin/cc"_zc, linkDigestOf("cc"), 4096, zc::mv(crtObjects),
       zc::mv(defaultLibraries)));
 }
@@ -186,18 +188,19 @@ ZC_TEST("IR identity branch projects to internal incidents") {
 }
 
 ZC_TEST("Target selection contract failures project to IR incidents") {
-  const auto descriptor =
-      IrDiagnosticProjector::project(TargetSelectionVerificationIssue::RegistryRevisionMismatch);
+  const auto descriptor = IrDiagnosticProjector::project(
+      target::TargetSelectionVerificationIssue::RegistryRevisionMismatch);
   ZC_EXPECT(descriptor.domain() == basic::CompilerIncidentDomain::Ir);
   ZC_EXPECT(descriptor.phase().tag() == static_cast<uint32_t>(IrFailurePhase::TargetSelection));
   ZC_EXPECT(descriptor.kind().tag() == static_cast<uint32_t>(IrFailureKind::InputRevisionMismatch));
 }
 
 ZC_TEST("A rejected link plan materializes its invariant as an incident") {
-  auto result = LinkPlanVerifier::verify(ExecutableLinkRequest{
+  auto result = artifact::LinkPlanVerifier::verify(artifact::ExecutableLinkRequest{
       linkMinimalClosure(), linkInspectionProfile(), zc::Array<uint8_t>(),
-      oneLinkInput(linkInput("/out/app.o", LinkInputRole::ObjectArtifact, "obj", 512)),
-      oneLinkInput(linkInput("/sysroot/lib/zomrt.o", LinkInputRole::RuntimeObject, "rt", 256)),
+      oneLinkInput(linkInput("/out/app.o", artifact::LinkInputRole::ObjectArtifact, "obj", 512)),
+      oneLinkInput(
+          linkInput("/sysroot/lib/zomrt.o", artifact::LinkInputRole::RuntimeObject, "rt", 256)),
       zc::str("/out"), zc::str("/out/app")});
   ZC_REQUIRE(result.isIrInvariantRejected());
 
@@ -214,10 +217,11 @@ ZC_TEST("A rejected link plan materializes its invariant as an incident") {
 }
 
 ZC_TEST("A verified link plan routes no diagnostics or incidents") {
-  auto result = LinkPlanVerifier::verify(ExecutableLinkRequest{
+  auto result = artifact::LinkPlanVerifier::verify(artifact::ExecutableLinkRequest{
       linkMinimalClosure(), linkInspectionProfile(), zc::heapArray<uint8_t>({0x7a, 0x6f, 0x6d}),
-      oneLinkInput(linkInput("/out/app.o", LinkInputRole::ObjectArtifact, "obj", 512)),
-      oneLinkInput(linkInput("/sysroot/lib/zomrt.o", LinkInputRole::RuntimeObject, "rt", 256)),
+      oneLinkInput(linkInput("/out/app.o", artifact::LinkInputRole::ObjectArtifact, "obj", 512)),
+      oneLinkInput(
+          linkInput("/sysroot/lib/zomrt.o", artifact::LinkInputRole::RuntimeObject, "rt", 256)),
       zc::str("/out"), zc::str("/out/app")});
   ZC_REQUIRE(result.isVerified());
 

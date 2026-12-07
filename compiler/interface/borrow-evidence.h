@@ -34,7 +34,7 @@ class BuiltMirVerifier;
 class VerifiedBuiltMir;
 }  // namespace zomlang::compiler::mir
 
-namespace zomlang::compiler::driver::borrow_evidence {
+namespace zomlang::compiler::interface::borrow_evidence {
 
 namespace detail {}  // namespace detail
 
@@ -87,7 +87,7 @@ public:
 class ImportedBorrowSurface final {
 public:
   ImportedBorrowSurface(identity::ModuleId module,
-                        module_interface::ModuleInterfaceRevision interfaceRevision,
+                        checker::module_interface::ModuleInterfaceRevision interfaceRevision,
                         checker::borrow::VerifiedBorrowInterfaceSurface&& surface);
   ~ImportedBorrowSurface() noexcept(false);
   ImportedBorrowSurface(ImportedBorrowSurface&&) noexcept;
@@ -95,7 +95,8 @@ public:
   ZC_DISALLOW_COPY(ImportedBorrowSurface);
 
   ZC_NODISCARD identity::ModuleId module() const noexcept;
-  ZC_NODISCARD const module_interface::ModuleInterfaceRevision& interfaceRevision() const noexcept;
+  ZC_NODISCARD const checker::module_interface::ModuleInterfaceRevision& interfaceRevision()
+      const noexcept;
   ZC_NODISCARD const checker::borrow::VerifiedBorrowInterfaceSurface& surface() const noexcept;
   ZC_NODISCARD ImportedBorrowSurface clone() const;
 
@@ -118,7 +119,7 @@ struct BorrowEvidenceCandidate final {
   identity::ModuleId module;
   checker::signature::SignatureFactsRevision localSignatureFactsRevision;
   zc::Vector<checker::borrow::BorrowSignatureSummary> localSummaries;
-  module_interface::ModuleInterfaceRevision ownInterfaceRevision;
+  checker::module_interface::ModuleInterfaceRevision ownInterfaceRevision;
   checker::borrow::BorrowInterfaceRevision ownBorrowRevision;
   zc::Vector<ImportedBorrowSurfaceCandidate> importedSurfaces;
   ZC_NODISCARD const BorrowEvidenceRevision& revision() const noexcept { return revisionValue; }
@@ -128,7 +129,7 @@ private:
                           identity::ContextFingerprint&& fingerprint, identity::ModuleId module,
                           checker::signature::SignatureFactsRevision signatures,
                           zc::Vector<checker::borrow::BorrowSignatureSummary>&& summaries,
-                          module_interface::ModuleInterfaceRevision ownInterface,
+                          checker::module_interface::ModuleInterfaceRevision ownInterface,
                           checker::borrow::BorrowInterfaceRevision ownBorrow,
                           zc::Vector<ImportedBorrowSurfaceCandidate>&& imports,
                           BorrowEvidenceRevision revision)
@@ -194,7 +195,7 @@ public:
       const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const checker::borrow::BorrowSignatureSummary> localSummaries()
       const noexcept;
-  ZC_NODISCARD const module_interface::ModuleInterfaceRevision& ownInterfaceRevision()
+  ZC_NODISCARD const checker::module_interface::ModuleInterfaceRevision& ownInterfaceRevision()
       const noexcept;
   ZC_NODISCARD const checker::borrow::BorrowInterfaceRevision& ownBorrowRevision() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const ImportedBorrowSurface> importedSurfaces() const noexcept;
@@ -361,4 +362,4 @@ private:
   friend class BorrowEvidenceRepositoryCapability;
 };
 
-}  // namespace zomlang::compiler::driver::borrow_evidence
+}  // namespace zomlang::compiler::interface::borrow_evidence
