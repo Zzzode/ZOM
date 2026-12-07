@@ -203,13 +203,15 @@ TEST(AsyncIo, UnixSocket) {
           ZC_IF_SOME(p, creds.pid) {
             ZC_EXPECT(p == getpid());
 #if __linux__ || __APPLE__
-          }
-          else {
+          } else {
             ZC_FAIL_EXPECT("LocalPeerIdentity for unix socket had null PID");
 #endif
           }
-          ZC_IF_SOME(u, creds.uid) { ZC_EXPECT(u == getuid()); }
-          else { ZC_FAIL_EXPECT("LocalPeerIdentity for unix socket had null UID"); }
+          ZC_IF_SOME(u, creds.uid) {
+            ZC_EXPECT(u == getuid());
+          } else {
+            ZC_FAIL_EXPECT("LocalPeerIdentity for unix socket had null UID");
+          }
 
           client = zc::mv(result.stream);
           return client->write("foo"_zcb);
@@ -229,13 +231,13 @@ TEST(AsyncIo, UnixSocket) {
                             ZC_IF_SOME(p, creds.pid) {
                               ZC_EXPECT(p == getpid());
 #if __linux__ || __APPLE__
-                            }
-                            else {
+                            } else {
                               ZC_FAIL_EXPECT("LocalPeerIdentity for unix socket had null PID");
 #endif
                             }
-                            ZC_IF_SOME(u, creds.uid) { ZC_EXPECT(u == getuid()); }
-                            else {
+                            ZC_IF_SOME(u, creds.uid) {
+                              ZC_EXPECT(u == getuid());
+                            } else {
                               ZC_FAIL_EXPECT("LocalPeerIdentity for unix socket had null UID");
                             }
 
@@ -636,6 +638,14 @@ TEST(AsyncIo, InMemoryCapabilityPipeFdsReverse) {
   EXPECT_EQ("foo", result2);
 }
 
+#if __APPLE__
+OwnFd retainCapabilityUntilReceived(const AsyncCapabilityStream& stream) {
+  // Darwin can return EOF on a transferred socket if the sender's last descriptor closes while
+  // SCM_RIGHTS still holds the socket in flight. Keep a duplicate until recvmsg installs its fd.
+  return ZC_SYSCALL_FD(dup(ZC_ASSERT_NONNULL(stream.getFd())));
+}
+#endif
+
 TEST(AsyncIo, CapabilityPipe) {
   auto ioContext = setupAsyncIo();
 
@@ -643,12 +653,18 @@ TEST(AsyncIo, CapabilityPipe) {
   auto pipe2 = ioContext.provider->newCapabilityPipe();
   char receiveBuffer1[4]{};
   char receiveBuffer2[4]{};
+#if __APPLE__
+  auto keepAlive = retainCapabilityUntilReceived(*pipe.ends[1]);
+#endif
 
   // Expect to receive a stream, then write "bar" to it, then receive "foo" from it.
   Own<AsyncCapabilityStream> receivedStream;
   auto promise = pipe2.ends[1]
                      ->receiveStream()
                      .then([&](Own<AsyncCapabilityStream> stream) {
+#if __APPLE__
+                       keepAlive = nullptr;
+#endif
                        receivedStream = zc::mv(stream);
                        return receivedStream->write("bar"_zcb);
                      })
@@ -683,38 +699,51 @@ TEST(AsyncIo, CapabilityPipeBlockedSendStream) {
   auto io = setupAsyncIo();
 
   auto pipe = io.provider->newCapabilityPipe();
+  auto payload = io.provider->newCapabilityPipe();
 
-  Promise<void> promise = nullptr;
-  Own<AsyncIoStream> endpoint1;
-  uint nonBlockedCount = 0;
-  for (;;) {
-    auto pipe2 = io.provider->newCapabilityPipe();
-    promise = pipe.ends[0]->sendStream(zc::mv(pipe2.ends[0]));
-    if (promise.poll(io.waitScope)) {
-      // Send completed immediately, because there was enough space in the stream.
-      ++nonBlockedCount;
-      promise.wait(io.waitScope);
-    } else {
-      // Send blocked! Let's continue with this promise then!
-      endpoint1 = zc::mv(pipe2.ends[1]);
-      break;
-    }
+  // Keep the queue small and reuse one descriptor so the filler cannot exhaust file resources.
+  // Use SCM_RIGHTS records because a full byte buffer on macOS can reject them with EMSGSIZE.
+  int sendBuffer = 4096;
+  pipe.ends[0]->setsockopt(SOL_SOCKET, SO_SNDBUF, &sendBuffer, sizeof(sendBuffer));
+  int fillerFd = ZC_ASSERT_NONNULL(payload.ends[1]->getFd());
+  constexpr uint maxQueued = 128;
+  uint queued = 0;
+  for (; queued < maxQueued; ++queued) {
+    auto filler = pipe.ends[0]->sendFd(fillerFd);
+    // Cancel the blocked filler before testing the blocked stream send.
+    if (!filler.poll(io.waitScope)) { break; }
+    filler.wait(io.waitScope);
+  }
+  ZC_ASSERT(queued < maxQueued, "capability pipe did not reach backpressure");
+
+#if __APPLE__
+  auto keepAlive = retainCapabilityUntilReceived(*payload.ends[0]);
+#endif
+  auto promise = pipe.ends[0]->sendStream(zc::mv(payload.ends[0]));
+  if (promise.poll(io.waitScope)) {
+    promise.wait(io.waitScope);
+    ZC_FAIL_ASSERT("sendStream completed before draining the capability pipe");
   }
 
-  for (uint i ZC_UNUSED : zc::zeroTo(nonBlockedCount)) {
-    // Receive and ignore all the streams that were sent without blocking.
-    pipe.ends[1]->receiveStream().wait(io.waitScope);
-  }
+  for (uint i ZC_UNUSED : zc::zeroTo(queued)) { pipe.ends[1]->receiveFd().wait(io.waitScope); }
 
-  // Now that write that blocked should have been able to complete.
+  // Draining the filler should let the blocked send complete.
   promise.wait(io.waitScope);
+  auto receivedStream = pipe.ends[1]->receiveStream().wait(io.waitScope);
+#if __APPLE__
+  keepAlive = nullptr;
+#endif
 
-  // Now get the one that blocked.
-  auto endpoint2 = pipe.ends[1]->receiveStream().wait(io.waitScope);
+  byte buffer[3]{};
+  auto received = zc::arrayPtr(buffer, sizeof(buffer));
+  auto read = receivedStream->read(received);
+  ZC_ASSERT(!read.poll(io.waitScope));
+  payload.ends[1]->write("foo"_zcb).wait(io.waitScope);
+  read.wait(io.waitScope);
+  ZC_EXPECT(received == "foo"_zcb);
 
-  endpoint1->write("foo"_zcb).wait(io.waitScope);
-  endpoint1->shutdownWrite();
-  ZC_EXPECT(endpoint2->readAllText().wait(io.waitScope) == "foo");
+  payload.ends[1]->shutdownWrite();
+  ZC_EXPECT(receivedStream->readAllText().wait(io.waitScope) == "");
 }
 
 TEST(AsyncIo, CapabilityPipeMultiStreamMessage) {
@@ -724,6 +753,10 @@ TEST(AsyncIo, CapabilityPipeMultiStreamMessage) {
   auto pipe2 = ioContext.provider->newCapabilityPipe();
   auto pipe3 = ioContext.provider->newCapabilityPipe();
 
+#if __APPLE__
+  auto pipe2KeepAlive = retainCapabilityUntilReceived(*pipe2.ends[0]);
+  auto pipe3KeepAlive = retainCapabilityUntilReceived(*pipe3.ends[0]);
+#endif
   auto streams = heapArrayBuilder<Own<AsyncCapabilityStream>>(2);
   streams.add(zc::mv(pipe2.ends[0]));
   streams.add(zc::mv(pipe3.ends[0]));
@@ -738,6 +771,10 @@ TEST(AsyncIo, CapabilityPipeMultiStreamMessage) {
   auto result = pipe.ends[1]
                     ->tryReadWithStreams(receiveBuffer, 6, 7, receiveStreams, 3)
                     .wait(ioContext.waitScope);
+#if __APPLE__
+  pipe2KeepAlive = nullptr;
+  pipe3KeepAlive = nullptr;
+#endif
 
   ZC_EXPECT(result.byteCount == 6);
   receiveBuffer[6] = '\0';
