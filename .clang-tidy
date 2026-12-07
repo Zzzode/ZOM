@@ -1,0 +1,54 @@
+---
+# Use checks shared by LLVM 18 and newer. Select checks individually to keep
+# version additions from enabling new policies without repository evidence.
+Checks: >-
+  -*,
+  bugprone-assert-side-effect,
+  bugprone-assignment-in-if-condition,
+  bugprone-bool-pointer-implicit-conversion,
+  bugprone-chained-comparison,
+  bugprone-dangling-handle,
+  bugprone-infinite-loop,
+  bugprone-integer-division,
+  bugprone-misplaced-operator-in-strlen-in-alloc,
+  bugprone-misplaced-pointer-arithmetic-in-alloc,
+  bugprone-move-forwarding-reference,
+  bugprone-signed-char-misuse,
+  bugprone-sizeof-container,
+  bugprone-sizeof-expression,
+  bugprone-string-constructor,
+  bugprone-suspicious-memory-comparison,
+  bugprone-suspicious-memset-usage,
+  bugprone-suspicious-realloc-usage,
+  bugprone-suspicious-string-compare,
+  bugprone-use-after-move,
+  performance-for-range-copy,
+  performance-inefficient-string-concatenation,
+  performance-inefficient-vector-operation,
+  performance-move-const-arg,
+  performance-unnecessary-copy-initialization,
+  clang-analyzer-core.*,
+  clang-analyzer-cplusplus.Move,
+  clang-analyzer-cplusplus.NewDelete,
+  clang-analyzer-unix.Malloc,
+  clang-analyzer-unix.MismatchedDeallocator
+WarningsAsErrors: '*'
+SystemHeaders: false
+# LLVM 18 accepts POSIX ERE without lookahead or an exclusion option. These
+# branches exclude generated, third-party, thirdparty, and vendor directories
+# and the .generated.h suffix. The absolute path prefix also excludes libraries
+# so matching cannot restart at a scope name inside excluded paths.
+# The script anchors its filter to the current worktree.
+HeaderFilterRegex: "^/?((\
+  [^gtvl/][^/]*|\
+  g([^e/][^/]*|e([^n/][^/]*|n([^e/][^/]*|e([^r/][^/]*|r([^a/][^/]*|a([^t/][^/]*|t([^e/][^/]*|e([^d/][^/]*|d[^/]+)?)?)?)?)?)?)?)?|\
+  t([^h/][^/]*|h([^i/][^/]*|i([^r/][^/]*|r([^d/][^/]*|d([^-p/][^/]*|-([^p/][^/]*|p([^a/][^/]*|a([^r/][^/]*|r([^t/][^/]*|t([^y/][^/]*|y[^/]+)?)?)?)?)?|p([^a/][^/]*|a([^r/][^/]*|r([^t/][^/]*|t([^y/][^/]*|y[^/]+)?)?)?)?)?)?)?)?)?|\
+  v([^e/][^/]*|e([^n/][^/]*|n([^d/][^/]*|d([^o/][^/]*|o([^r/][^/]*|r[^/]+)?)?)?)?)?|\
+  l([^i/][^/]*|i([^b/][^/]*|b([^r/][^/]*|r([^a/][^/]*|a([^r/][^/]*|r([^i/][^/]*|i([^e/][^/]*|e([^s/][^/]*|s[^/]+)?)?)?)?)?)?)?)?\
+  )/)*(compiler|tools|runtime)/((\
+  [^gtv/][^/]*|\
+  g([^e/][^/]*|e([^n/][^/]*|n([^e/][^/]*|e([^r/][^/]*|r([^a/][^/]*|a([^t/][^/]*|t([^e/][^/]*|e([^d/][^/]*|d[^/]+)?)?)?)?)?)?)?)?|\
+  t([^h/][^/]*|h([^i/][^/]*|i([^r/][^/]*|r([^d/][^/]*|d([^-p/][^/]*|-([^p/][^/]*|p([^a/][^/]*|a([^r/][^/]*|r([^t/][^/]*|t([^y/][^/]*|y[^/]+)?)?)?)?)?|p([^a/][^/]*|a([^r/][^/]*|r([^t/][^/]*|t([^y/][^/]*|y[^/]+)?)?)?)?)?)?)?)?)?|\
+  v([^e/][^/]*|e([^n/][^/]*|n([^d/][^/]*|d([^o/][^/]*|o([^r/][^/]*|r[^/]+)?)?)?)?)?\
+  )/)*\
+  ([^/]*[^d/]|([^/]*[^e/]|([^/]*[^t/]|([^/]*[^a/]|([^/]*[^r/]|([^/]*[^e/]|([^/]*[^n/]|([^/]*[^e/]|([^/]*[^g/]|([^/]*[^./])?g)?e)?n)?e)?r)?a)?t)?e)?d)[.]h$"

@@ -200,22 +200,38 @@ architecture proof and are not RFC 0047 completion gates.
 
 ## `std::` Usage
 
-Ban by default. If you must use `std::`:
+Use `zc` for containers, strings, ownership, nullable values, and tagged
+unions. `scripts/check-std-usage.py` enforces this policy for hand-authored
+`.h` and `.cc` files in `compiler/`, `tools/`, and `runtime/`. The gate
+allows foundational scalar and language-support headers and their listed
+symbols. It permits other standard, platform, and dependency headers only
+in the files recorded in the allowlist. Use fully qualified standard-library
+names and keep standard containers, strings, smart pointers, and nullable
+types out of these headers.
 
-1. Add a comment `// std:: required — zc has no X yet` directly above the include.
-2. File a tracking issue to implement the missing construct in `zc/`.
-3. Keep the usage scoped to one `.cc` file. Do not leak `std::` types into headers.
+### Known exceptions
 
-Known exceptions (documented here — do not add without amending this list):
+The exact file, header, and symbol inventory lives in
+`scripts/check-std-usage.py`. CI compares the inventory with the base commit
+and rejects new file/header and file/symbol pairs. Remove each exception when
+its use disappears.
 
-- `compiler/basic/sort.h` wraps the C++ stable sorting algorithm for contiguous
-  `zc` ranges. The header defines the template once and exposes only `zc` types.
-
-- `compiler/package/manifest-parser.cc` may use
-  `std::string_view` and non-owning raw pointers returned by the vendored
-  toml++ API. The adapter must not expose either through a ZOM header or retain
-  a pointer beyond the owning `toml::parse_result`. RFC 0012 and its
-  implementation tracker own removal if toml++ gains a zc-native adapter.
+- `compiler/basic/sort.h` implements stable sorting of `zc` ranges using
+  `std::sort`. The atomic liveness flag in `compiler/interface/borrow-evidence.h`
+  and the character classification pair in `compiler/syntax/utils.h` are
+  the other header exceptions.
+- The LLVM translator uses standard strings, ownership, and optional values
+  at the LLVM boundary. The manifest adapter uses the string view returned by
+  toml++ while its owning parse result is live.
+- The query database, source manager, semantic type implementation, and
+  materialized module graph use the listed ordering and search primitives.
+  The lexer and syntax utilities use the recorded pair type.
+- The thread pool and trace implementation use thread primitives. Trace also
+  uses the listed clock and thread-ID hash operations. The identity and
+  query implementations use the recorded atomic operations.
+- The platform-specific linker, publication, sandbox, and CLI implementations
+  include the recorded OS headers. The backend and vendor adapters carry
+  their direct LLVM, archive, JSON, sodium, TOML, and compression dependencies.
 
 ---
 
