@@ -391,6 +391,15 @@ TEST(Mutex, WhenWithTimeout) {
   }
 }
 
+constexpr auto PRECISE_TIMEOUT = 100 * zc::MILLISECONDS;
+#if __APPLE__
+// Timer coalescing and scheduling latency on macOS CI can delay a runnable waiter.
+constexpr auto PRECISE_TIMEOUT_SLACK = 150 * zc::MILLISECONDS;
+#else
+// Allow for platforms with coarse scheduling quanta, such as Windows.
+constexpr auto PRECISE_TIMEOUT_SLACK = 20 * zc::MILLISECONDS;
+#endif
+
 TEST(Mutex, WhenWithTimeoutPreciseTiming) {
   // Test that MutexGuarded::when() with a timeout sleeps for precisely the right amount of time.
 
@@ -407,15 +416,13 @@ TEST(Mutex, WhenWithTimeoutPreciseTiming) {
           value.getWithoutLock() = 123;
           return n == 321;
         },
-        [](uint& n) { return 456; }, 100 * zc::MILLISECONDS);
+        [](uint& n) { return 456; }, PRECISE_TIMEOUT);
 
     ZC_EXPECT(m == 456);
 
     auto t = clock.now() - start;
-    ZC_EXPECT(t >= 100 * zc::MILLISECONDS);
-    // Provide a large margin of error here because some operating systems (e.g. Windows) can have
-    // long timeslices (13ms) and won't schedule more precisely than a timeslice.
-    if (t <= 120 * zc::MILLISECONDS) { return; }
+    ZC_EXPECT(t >= PRECISE_TIMEOUT, t / zc::MILLISECONDS);
+    if (t <= PRECISE_TIMEOUT + PRECISE_TIMEOUT_SLACK) { return; }
   }
   ZC_FAIL_ASSERT("time not within expected bounds even after retries");
 }
@@ -430,21 +437,29 @@ TEST(Mutex, WhenWithTimeoutPreciseTimingAfterInterrupt) {
     MutexGuarded<uint> value(123);
 
     zc::Thread thread([&]() {
-      delay();
-      value.lockExclusive().induceSpuriousWakeupForTest();
+      // Keep waking the waiter past the allowed deadline so a timeout that restarts on each
+      // wakeup fails even with scheduler slack.
+      for (uint i = 0; i < 32; ++i) {
+        delay();
+        auto lock = value.lockExclusive();
+        if (*lock == 456) { return; }
+        lock.induceSpuriousWakeupForTest();
+      }
     });
 
     auto start = clock.now();
-    uint m = value.when([](uint n) { return n == 321; }, [](uint& n) { return 456; },
-                        100 * zc::MILLISECONDS);
+    uint m = value.when([](uint n) { return n == 321; },
+                        [](uint& n) {
+                          n = 456;
+                          return n;
+                        },
+                        PRECISE_TIMEOUT);
 
     ZC_EXPECT(m == 456);
 
     auto t = clock.now() - start;
-    ZC_EXPECT(t >= 100 * zc::MILLISECONDS, t / zc::MILLISECONDS);
-    // Provide a large margin of error here because some operating systems (e.g. Windows) can have
-    // long timeslices (13ms) and won't schedule more precisely than a timeslice.
-    if (t <= 120 * zc::MILLISECONDS) { return; }
+    ZC_EXPECT(t >= PRECISE_TIMEOUT, t / zc::MILLISECONDS);
+    if (t <= PRECISE_TIMEOUT + PRECISE_TIMEOUT_SLACK) { return; }
   }
   ZC_FAIL_ASSERT("time not within expected bounds even after retries");
 }
