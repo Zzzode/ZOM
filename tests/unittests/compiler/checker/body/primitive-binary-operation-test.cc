@@ -10,6 +10,7 @@
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/checker/core/marker-authority.h"
 #include "compiler/checker/diagnostics/checker-diagnostic-id.h"
+#include "compiler/checker/diagnostics/checker-source-diagnostic-projector.h"
 #include "compiler/checker/facts/checked-facts-repository.h"
 #include "compiler/checker/facts/dispatch-facts.h"
 #include "compiler/checker/inference/checked-facts.h"
@@ -403,6 +404,11 @@ public:
 
   const ast::Tree& tree() const { return boundModule().tree(); }
 
+  zc::String render(const checked::CheckerDisplayArgument& argument) {
+    return renderCheckerDisplayArgument(argument, ZC_REQUIRE_NONNULL(identityAuthority),
+                                        semanticTypes());
+  }
+
 private:
   BodyCheckingInput bodyInput() {
     auto crateEntry = ZC_REQUIRE_NONNULL(identityAuthority).crate(boundModule().crate());
@@ -541,6 +547,37 @@ private:
   zc::Vector<identity::ImplId> coherentImpls;
   zc::Own<identity::SemanticCompilerOptionsKey> verificationSemanticOptions;
 };
+
+using Error = checked::CheckerErrorId;
+using Producer = checked::CheckerDiagnosticProducer;
+
+zc::String sourceTextAt(zc::StringPtr source, const identity::SourceSpan& span) {
+  ZC_REQUIRE(span.byteStart() < span.byteEnd());
+  ZC_REQUIRE(span.byteEnd() <= source.size());
+  return zc::heapString(source.slice(span.byteStart(), span.byteEnd()));
+}
+
+void expectBodyFailure(zc::StringPtr source, Error error, Producer producer,
+                       zc::StringPtr primaryText,
+                       zc::ArrayPtr<const zc::StringPtr> displayArguments = {}) {
+  PrimitiveBinaryFixture fixture(source);
+  auto result = fixture.runBodyChecker();
+  ZC_REQUIRE(result.is<checked::CheckedFactsSourceRejected>(), source);
+  const auto& rejection = result.get<checked::CheckedFactsSourceRejected>();
+  ZC_REQUIRE(rejection.failures.size() == 1);
+  const auto& failure = rejection.failures[0];
+  ZC_EXPECT(failure.diagnostic == error, source);
+  ZC_EXPECT(failure.stage == checked::CheckerDiagnosticStage::Body);
+  ZC_EXPECT(failure.producer == producer);
+  ZC_EXPECT(sourceTextAt(source, failure.primarySpan) == primaryText, source);
+  ZC_REQUIRE(rejection.recoveryLedgers.size() == 1);
+  ZC_EXPECT(rejection.recoveryLedgers[0].errorCount() == 1);
+  ZC_EXPECT(failure.recovery != zc::none);
+  ZC_REQUIRE(failure.arguments.size() == displayArguments.size());
+  for (size_t i = 0; i < displayArguments.size(); ++i) {
+    ZC_EXPECT(fixture.render(failure.arguments[i]) == displayArguments[i]);
+  }
+}
 
 const checked::TypedCallFact& soleEqualityCall(const checked::VerifiedCheckedFacts& facts) {
   zc::Maybe<const checked::TypedCallFact&> found;
@@ -1809,6 +1846,394 @@ ZC_TEST("BodyCapabilityDrain.BinaryExpressionCallArgumentDrainsAsZOM4099") {
   ZC_REQUIRE(rejection.failures.size() == 1);
   ZC_EXPECT(rejection.failures[0].diagnostic ==
             checked::CheckerErrorId::FunctionBodySemanticsUnavailable());
+}
+
+ZC_TEST("BodyCallDiagnostics.DistinguishValueArityFromExplicitTypeArity") {
+  const zc::StringPtr arity[] = {"1"_zc, "2"_zc};
+  expectBodyFailure(
+      "fn id(value: i32) -> i32 { return value; }\n"
+      "fn f() -> i32 { return id(1, 2); }\n"_zc,
+      Error::CallArgumentCountMismatch(), Producer::Call, "id(1, 2)"_zc, zc::arrayPtr(arity));
+  expectBodyFailure(
+      "fn id<T>(value: T) -> T { return value; }\n"
+      "fn f() -> i32 { return id(1, 2); }\n"_zc,
+      Error::CallArgumentCountMismatch(), Producer::Call, "id(1, 2)"_zc, zc::arrayPtr(arity));
+  expectBodyFailure(
+      "fn id<T>(value: T) -> T { return value; }\n"
+      "fn f() -> i32 { return id<i32, bool>(1); }\n"_zc,
+      Error::ExplicitTypeArgumentCountMismatch(), Producer::Call, "id<i32, bool>(1)"_zc,
+      zc::arrayPtr(arity));
+  expectBodyFailure(
+      "fn id(value: i32) -> i32 { return value; }\n"
+      "fn f() -> i32 { return id<i32>(1); }\n"_zc,
+      Error::ExplicitTypeArgumentsRequireGenericCallee(), Producer::Call, "id<i32>(1)"_zc);
+}
+
+ZC_TEST("BodyCallDiagnostics.RetainUnsolvedAndConflictingTypeArguments") {
+  const zc::StringPtr unsolved[] = {"<type-parameter#0>"_zc};
+  expectBodyFailure(
+      "fn make<T>() -> i32 { return 0; }\n"
+      "fn f() -> i32 { return make(); }\n"_zc,
+      Error::CannotInferTypeParameter(), Producer::Inference, "make()"_zc, zc::arrayPtr(unsolved));
+  const zc::StringPtr conflicting[] = {"i32"_zc, "bool"_zc, "argument"_zc};
+  expectBodyFailure(
+      "fn same<T>(a: T, b: T) -> T { return a; }\n"
+      "fn f() -> i32 { return same(1, true); }\n"_zc,
+      Error::CannotUnifyTypes(), Producer::Inference, "same(1, true)"_zc,
+      zc::arrayPtr(conflicting));
+}
+
+ZC_TEST("BodyCallDiagnostics.RetainMethodArityAndImmutableReceiverName") {
+  const zc::StringPtr arity[] = {"1"_zc, "2"_zc};
+  expectBodyFailure(
+      "struct Cell { value: i32, fn get(this, a: i32) -> i32 { return a; } }\n"
+      "fn f() -> i32 { let cell = Cell { value: 0 }; return cell.get(1, 2); }\n"_zc,
+      Error::CallArgumentCountMismatch(), Producer::Call, "cell.get(1, 2)"_zc, zc::arrayPtr(arity));
+  const zc::StringPtr receiver[] = {"`cell`"_zc};
+  expectBodyFailure(
+      "struct Cell { value: i32, mutating fn bump(this) -> i32 { return 7; } }\n"
+      "fn f() -> i32 { let cell = Cell { value: 0 }; return cell.bump(); }\n"_zc,
+      Error::CannotMutateImmutableVariable(), Producer::Mutation, "cell.bump()"_zc,
+      zc::arrayPtr(receiver));
+}
+
+ZC_TEST("BodyCallArguments.PublishFieldPlaceForOwnerLocalMethodArgument") {
+  PrimitiveBinaryFixture fixture(
+      "struct Cell { value: i32, fn echo(this, answer: i32) -> i32 { return answer; } }\n"
+      "fn entry() -> i32 { let cell = Cell { value: 7 }; return cell.echo(cell.value); }\n"_zc);
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_REQUIRE(facts.calls().entries().size() == 1);
+  const auto& call = facts.calls().entries()[0].value.invocation;
+  ZC_EXPECT(call.selected.variant().is<checked::ConcreteMethodCallable>());
+  const auto& receiver = ZC_REQUIRE_NONNULL(call.receiver);
+  const auto& adjustment = ZC_REQUIRE_NONNULL(call.receiverAdjustment);
+  ZC_REQUIRE(adjustment.steps.size() == 1);
+  ZC_EXPECT(adjustment.steps[0] == checked::ReceiverAdjustmentStep::BorrowShared);
+  ZC_REQUIRE(call.arguments.size() == 1);
+  const auto& argument = call.arguments[0];
+  const auto i32 = fixture.primitive(type::semantic::PrimitiveKind::I32);
+  ZC_EXPECT(argument.sourceType == i32);
+  ZC_EXPECT(argument.parameterType == i32);
+  ZC_EXPECT(argument.adjustment == zc::none);
+  const auto& place = ZC_REQUIRE_NONNULL(facts.places().entryFor(argument.sourceNode)).value;
+  ZC_EXPECT(place.type == i32);
+  ZC_REQUIRE(place.root.variant().is<checked::OwnerLocalPlaceRoot>());
+  ZC_EXPECT(fixture.tree().node(receiver.sourceNode).kind == ast::SyntaxKind::IdentExpr);
+  ZC_EXPECT(receiver.sourceType == adjustment.source);
+  ZC_EXPECT(receiver.parameterType == adjustment.destination);
+  ZC_REQUIRE(place.projections.size() == 1);
+  const auto& projection = place.projections[0].variant();
+  ZC_REQUIRE(projection.is<checked::FieldProjection>());
+  const auto& member = ZC_REQUIRE_NONNULL(facts.members().entryFor(argument.sourceNode)).value;
+  ZC_EXPECT(projection.get<checked::FieldProjection>().field == member.member);
+  ZC_EXPECT(member.receiverType == receiver.sourceType);
+}
+
+ZC_TEST("BodyOperatorDiagnostics.PreserveTypesForInvalidOperands") {
+  const zc::StringPtr dereference[] = {"i32"_zc};
+  expectBodyFailure("fn f(x: i32) -> i32 { return *x; }\n"_zc, Error::CannotDereferenceType(),
+                    Producer::Dereference, "*x"_zc, zc::arrayPtr(dereference));
+  const zc::StringPtr cast[] = {"bool"_zc, "i32"_zc};
+  expectBodyFailure("fn f() -> i32 { return true as i32; }\n"_zc, Error::CheckerInvalidCast(),
+                    Producer::Cast, "true as i32"_zc, zc::arrayPtr(cast));
+  const zc::StringPtr postfix[] = {"bool"_zc};
+  expectBodyFailure("fn f(flag: bool) { flag++; }\n"_zc, Error::PostfixUpdateRequiresNumeric(),
+                    Producer::Operator, "flag++"_zc, zc::arrayPtr(postfix));
+}
+
+ZC_TEST("BodyAggregateDiagnostics.RetainMissingUnknownAndDuplicateFields") {
+  const zc::StringPtr unknown[] = {"`z`"_zc};
+  expectBodyFailure(
+      "struct P { x: i32, y: i32 }\n"
+      "fn f() -> i32 { let p: P = P { x: 1, z: 3 }; return p.x; }\n"_zc,
+      Error::UnknownStructField(), Producer::Aggregate, "P { x: 1, z: 3 }"_zc,
+      zc::arrayPtr(unknown));
+  const zc::StringPtr duplicate[] = {"`x`"_zc};
+  expectBodyFailure(
+      "struct P { x: i32, y: i32 }\n"
+      "fn f() -> i32 { let p: P = P { x: 1, x: 3 }; return p.x; }\n"_zc,
+      Error::DuplicateStructField(), Producer::Aggregate, "P { x: 1, x: 3 }"_zc,
+      zc::arrayPtr(duplicate));
+  const zc::StringPtr missing[] = {"app::P::y"_zc};
+  expectBodyFailure(
+      "struct P { x: i32, y: i32 }\n"
+      "fn f() -> i32 { let p: P = P { x: 1 }; return p.x; }\n"_zc,
+      Error::MissingStructField(), Producer::Aggregate, "P { x: 1 }"_zc, zc::arrayPtr(missing));
+  const zc::StringPtr mismatch[] = {"i32"_zc, "bool"_zc};
+  expectBodyFailure(
+      "struct P { x: i32, y: i32 }\n"
+      "fn f() -> i32 { let p: P = P { x: true, y: 3 }; return p.x; }\n"_zc,
+      Error::TypeCheckerTypeMismatch(), Producer::Inference, "P { x: true, y: 3 }"_zc,
+      zc::arrayPtr(mismatch));
+}
+
+ZC_TEST("BodyWriteDiagnostics.PreserveTargetIdentityAndTypePrecedence") {
+  const zc::StringPtr local[] = {"`value`"_zc};
+  expectBodyFailure("fn f() -> i32 { let value: i32 = 1; value = 2; return value; }\n"_zc,
+                    Error::CannotMutateImmutableVariable(), Producer::Mutation, "value = 2"_zc,
+                    zc::arrayPtr(local));
+  const zc::StringPtr mismatch[] = {"i32"_zc, "bool"_zc};
+  expectBodyFailure("fn f() -> i32 { let value: i32 = 1; value = true; return value; }\n"_zc,
+                    Error::TypeCheckerTypeMismatch(), Producer::Inference, "value = true"_zc,
+                    zc::arrayPtr(mismatch));
+  expectBodyFailure(
+      "struct Cell { value: i32 }\n"
+      "fn f() -> i32 { mut cell = Cell { value: 0 }; cell.value = 42; return cell.value; }\n"_zc,
+      Error::CannotMutateImmutableVariable(), Producer::Mutation, "cell.value = 42"_zc,
+      zc::arrayPtr(local));
+  expectBodyFailure(
+      "struct Cell { value: i32, fn bump(this) -> i32 { this.value = 42; return this.value; } }\n"
+      "fn f() -> i32 { let cell = Cell { value: 1 }; return cell.bump(); }\n"_zc,
+      Error::CannotMutateSharedReceiver(), Producer::Mutation, "this.value = 42"_zc);
+}
+
+ZC_TEST("BodyWriteDiagnostics.PublishBothConditionalPathFailuresWithDistinctLedgers") {
+  const auto source =
+      "fn f(c: bool) -> i32 {\n"
+      "  let v: i32;\n"
+      "  if (c) { v = 41; v = 42; } else {}\n"
+      "  return v;\n"
+      "}\n"_zc;
+  PrimitiveBinaryFixture fixture(source);
+  auto result = fixture.runBodyChecker();
+  ZC_REQUIRE(result.is<checked::CheckedFactsSourceRejected>());
+  const auto& rejection = result.get<checked::CheckedFactsSourceRejected>();
+  ZC_REQUIRE(rejection.failures.size() == 2);
+  ZC_REQUIRE(rejection.recoveryLedgers.size() == 2);
+  const auto& write = rejection.failures[0];
+  ZC_EXPECT(write.diagnostic == Error::CannotMutateImmutableVariable());
+  ZC_EXPECT(sourceTextAt(source, write.primarySpan) == "v = 42"_zc);
+  ZC_REQUIRE(write.arguments.size() == 1);
+  ZC_EXPECT(fixture.render(write.arguments[0]) == "`v`"_zc);
+
+  const auto& read = rejection.failures[1];
+  ZC_EXPECT(read.diagnostic == Error::UninitializedPlaceUse());
+  ZC_EXPECT(sourceTextAt(source, read.primarySpan) == "return v;"_zc);
+  ZC_REQUIRE(read.notes.size() == 1);
+  ZC_EXPECT(read.notes[0].diagnostic == checked::CheckerNoteId::PlaceBecameUnavailableHere());
+  ZC_EXPECT(sourceTextAt(source, read.notes[0].span) == "v"_zc);
+  ZC_EXPECT(read.notes[0].span.byteStart() < write.primarySpan.byteStart());
+  ZC_EXPECT(write.primarySpan.byteEnd() < read.primarySpan.byteStart());
+  ZC_EXPECT(read.emitterOrdinal.itemOrdinal == write.emitterOrdinal.itemOrdinal + 1);
+  ZC_REQUIRE(write.recovery != zc::none);
+  ZC_REQUIRE(read.recovery != zc::none);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(write.recovery) != ZC_REQUIRE_NONNULL(read.recovery));
+}
+
+ZC_TEST("BodyAggregates.PublishOrderedTupleElementsAndClosedType") {
+  const auto source = "fn make() -> (i32, bool) { return (7, true); }\n"_zc;
+  PrimitiveBinaryFixture fixture(source);
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_REQUIRE(facts.aggregates().entries().size() == 1);
+  const auto& tuple = facts.aggregates().entries()[0].value;
+  ZC_EXPECT(tuple.kind.variant().is<checked::TupleAggregate>());
+  ZC_EXPECT(sourceTextAt(source, tuple.sourceSpan) == "7, true"_zc);
+  const auto lookup = fixture.semanticTypes().get(tuple.resultType);
+  ZC_REQUIRE(lookup.is<type::SemanticTypeLookup>());
+  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+  ZC_REQUIRE(data.is<type::semantic::TupleTypeData>());
+  const auto& types = data.get<type::semantic::TupleTypeData>().elements;
+  const identity::SemanticTypeId expected[] = {
+      fixture.primitive(type::semantic::PrimitiveKind::I32),
+      fixture.primitive(type::semantic::PrimitiveKind::Bool),
+  };
+  ZC_REQUIRE(tuple.elements.size() == 2);
+  ZC_REQUIRE(types.size() == 2);
+  for (size_t i = 0; i < tuple.elements.size(); ++i) {
+    const auto& element = tuple.elements[i];
+    ZC_EXPECT(element.index == i);
+    ZC_EXPECT(element.field == zc::none);
+    ZC_EXPECT(element.adjustment == zc::none);
+    ZC_EXPECT(element.sourceType == expected[i]);
+    ZC_EXPECT(element.destinationType == types[i]);
+    const auto& literal = ZC_REQUIRE_NONNULL(facts.literals().entryFor(element.sourceNode));
+    ZC_EXPECT(literal.value.type == expected[i]);
+  }
+}
+
+ZC_TEST("BodyCallDiagnostics.CheckEnumPayloadArityAndTypeIndependently") {
+  const zc::StringPtr arity[] = {"1"_zc, "2"_zc};
+  expectBodyFailure(
+      "enum Result { Ok(i32), Err }\n"
+      "fn f() -> Result { let r: Result = Result::Ok(1, 2); return r; }\n"_zc,
+      Error::CallArgumentCountMismatch(), Producer::Call, "Result::Ok(1, 2)"_zc,
+      zc::arrayPtr(arity));
+  const zc::StringPtr mismatch[] = {"i32"_zc, "bool"_zc};
+  expectBodyFailure(
+      "enum Result { Ok(i32), Err }\n"
+      "fn f() -> Result { let r: Result = Result::Ok(true); return r; }\n"_zc,
+      Error::TypeCheckerTypeMismatch(), Producer::Inference, "Result::Ok(true)"_zc,
+      zc::arrayPtr(mismatch));
+}
+
+ZC_TEST("BodyCallDiagnostics.RetainRaisingResidualAndEnclosingContract") {
+  const zc::StringPtr noRaises[] = {"str"_zc, "str"_zc};
+  expectBodyFailure(
+      "fn fetch() -> i32 raises str { return 42; }\n"
+      "fn f() -> i32 { return fetch()?!; }\n"_zc,
+      Error::ErrorPropagateOutsideRaises(), Producer::ErrorOperator, "fetch()?!"_zc,
+      zc::arrayPtr(noRaises));
+  const zc::StringPtr mismatch[] = {"str"_zc, "bool"_zc};
+  expectBodyFailure(
+      "fn fetch() -> i32 raises str { return 42; }\n"
+      "fn f() -> i32 raises bool { return fetch()?!; }\n"_zc,
+      Error::ErrorPropagateOutsideRaises(), Producer::ErrorOperator, "fetch()?!"_zc,
+      zc::arrayPtr(mismatch));
+}
+
+ZC_TEST("BodyCallDiagnostics.ResolveDirectLiteralAndMethodParameterTypes") {
+  const zc::StringPtr mismatch[] = {"i32"_zc, "bool"_zc};
+  expectBodyFailure(
+      "fn echo(value: i32) -> i32 { return value; }\n"
+      "fn entry() -> i32 { return echo(true); }\n"_zc,
+      Error::TypeCheckerTypeMismatch(), Producer::Inference, "echo(true)"_zc,
+      zc::arrayPtr(mismatch));
+  expectBodyFailure(
+      "struct Counter { value: i32, fn echo(this, n: i32) -> i32 { return n; } }\n"
+      "fn entry() -> i32 { let c = Counter { value: 0 }; return c.echo(true); }\n"_zc,
+      Error::TypeCheckerTypeMismatch(), Producer::Inference, "c.echo(true)"_zc,
+      zc::arrayPtr(mismatch));
+  const zc::StringPtr fieldMismatch[] = {"bool"_zc, "i32"_zc};
+  expectBodyFailure(
+      "struct Counter { value: i32, fn echo(this, flag: bool) -> bool { return flag; } }\n"
+      "fn entry() -> bool { let c = Counter { value: 0 }; return c.echo(c.value); }\n"_zc,
+      Error::TypeCheckerTypeMismatch(), Producer::Inference, "c.echo(c.value)"_zc,
+      zc::arrayPtr(fieldMismatch));
+}
+
+ZC_TEST("BodyCallArguments.RetainEnumDiscriminantPassedToDirectCallee") {
+  const auto source =
+      "enum Color { Red, Green = 7 }\n"
+      "fn pass(color: Color) -> Color { return color; }\n"
+      "fn f() -> Color { return pass(Color::Green); }\n"_zc;
+  PrimitiveBinaryFixture fixture(source);
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_REQUIRE(facts.calls().entries().size() == 1);
+  const auto& call = facts.calls().entries()[0].value.invocation;
+  ZC_EXPECT(call.selected.variant().is<checked::DirectCallable>());
+  ZC_REQUIRE(call.arguments.size() == 1);
+  const auto& argument = call.arguments[0];
+  ZC_EXPECT(argument.sourceType == call.resultType);
+  ZC_EXPECT(argument.parameterType == call.resultType);
+  ZC_EXPECT(argument.adjustment == zc::none);
+  const auto& literal = ZC_REQUIRE_NONNULL(facts.literals().entryFor(argument.sourceNode)).value;
+  ZC_EXPECT(literal.type == call.resultType);
+  ZC_EXPECT(sourceTextAt(source, literal.sourceSpan) == "Color::Green"_zc);
+  const auto magnitude = literal.literal.integerValue();
+  const auto& integer = ZC_REQUIRE_NONNULL(magnitude);
+  ZC_EXPECT(integer.sign == signature::IntegerSign::NonNegative);
+  const uint8_t expectedMagnitude[] = {7};
+  ZC_EXPECT(integer.magnitude.asPtr() == zc::arrayPtr(expectedMagnitude));
+}
+
+ZC_TEST("BodyCallArguments.PassReceiverFieldAsScalarToDirectCallee") {
+  PrimitiveBinaryFixture fixture(
+      "fn echo(value: i32) -> i32 { return value; }\n"
+      "struct Counter { value: i32, fn get(this) -> i32 { return echo(this.value); } }\n"_zc);
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_REQUIRE(facts.calls().entries().size() == 1);
+  const auto& call = facts.calls().entries()[0].value.invocation;
+  ZC_EXPECT(call.selected.variant().is<checked::DirectCallable>());
+  ZC_EXPECT(call.receiver == zc::none);
+  ZC_REQUIRE(call.arguments.size() == 1);
+  const auto& argument = call.arguments[0];
+  const auto i32 = fixture.primitive(type::semantic::PrimitiveKind::I32);
+  ZC_EXPECT(argument.sourceType == i32);
+  ZC_EXPECT(argument.parameterType == i32);
+  const auto& place = ZC_REQUIRE_NONNULL(facts.places().entryFor(argument.sourceNode)).value;
+  ZC_EXPECT(place.root.variant().is<checked::CallableParameterPlaceRoot>());
+  ZC_REQUIRE(place.projections.size() == 1);
+  ZC_EXPECT(place.projections[0].variant().is<checked::FieldProjection>());
+}
+
+ZC_TEST("BodyWriteDiagnostics.RejectsWriteThroughPointerToConst") {
+  const zc::StringPtr pointer[] = {"`ptr`"_zc};
+  expectBodyFailure("fn f(ptr: *const i32) -> i32 { unsafe { *ptr = 41; }; return 0; }\n"_zc,
+                    Error::CannotMutateImmutableVariable(), Producer::Mutation, "*ptr = 41"_zc,
+                    zc::arrayPtr(pointer));
+}
+
+ZC_TEST("BodyAggregates.PreserveConcreteSourcesOfStructAndEnumErasure") {
+  PrimitiveBinaryFixture fixture(R"zom(
+interface Signal { fn read(this) -> i32; }
+struct Gauge { value: i32 }
+enum Mode { Idle, On = 7 }
+impl Signal for Gauge { fn read(this) -> i32 { return 1; } }
+impl Signal for Mode { fn read(this) -> i32 { return 2; } }
+fn from_struct() -> i32 {
+  let signal: dyn Signal = Gauge { value: 1 };
+  return signal.read();
+}
+fn from_enum() -> i32 {
+  let signal: dyn Signal = Mode::On;
+  return signal.read();
+}
+)zom"_zc);
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_REQUIRE(facts.coercions().size() == 2);
+  ZC_REQUIRE(facts.aggregates().entries().size() == 1);
+  const auto& literal = facts.aggregates().entries()[0].value;
+  const auto& structAdjustment = ZC_REQUIRE_NONNULL(facts.coercions().entryFor(literal.node));
+  ZC_EXPECT(structAdjustment.value.source == literal.resultType);
+
+  zc::Maybe<identity::ImplId> structImpl;
+  zc::Maybe<identity::ImplId> enumImpl;
+  for (const auto& entry : facts.coercions().entries()) {
+    const auto& adjustment = entry.value;
+    ZC_EXPECT(adjustment.site == checked::CoercionSite::AnnotatedInitializer);
+    ZC_EXPECT(adjustment.destination == structAdjustment.value.destination);
+    ZC_EXPECT(adjustment.source != adjustment.destination);
+    ZC_REQUIRE(adjustment.steps.size() == 1);
+    const auto& step = adjustment.steps[0].variant();
+    ZC_REQUIRE(step.is<checked::DynEraseStep>());
+    const auto& erase = step.get<checked::DynEraseStep>();
+    ZC_EXPECT(facts.witnessStore().contains(erase.witnesses));
+    if (entry.key == literal.node) {
+      structImpl = erase.impl;
+      continue;
+    }
+    enumImpl = erase.impl;
+    const auto& discriminant = ZC_REQUIRE_NONNULL(facts.literals().entryFor(entry.key)).value;
+    ZC_EXPECT(adjustment.source == discriminant.type);
+    const auto integer = discriminant.literal.integerValue();
+    const uint8_t expected[] = {7};
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(integer).magnitude.asPtr() == zc::arrayPtr(expected));
+  }
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(structImpl) != ZC_REQUIRE_NONNULL(enumImpl));
+}
+
+ZC_TEST("BodyCallDiagnostics.CheckBinaryMethodArgumentAgainstParameterType") {
+  const zc::StringPtr mismatch[] = {"i32"_zc, "bool"_zc};
+  expectBodyFailure(
+      "struct Cell { value: i32, fn get(this, n: i32) -> i32 { return n; } }\n"
+      "fn f() -> i32 { let cell = Cell { value: 1 }; return cell.get(cell.value > 0); }\n"_zc,
+      Error::TypeCheckerTypeMismatch(), Producer::Inference, "cell.get(cell.value > 0)"_zc,
+      zc::arrayPtr(mismatch));
+}
+
+ZC_TEST("BodyCallDiagnostics.NameResolvedMethodsWhenCallCarriersCannotLower") {
+  const zc::StringPtr method[] = {"base"_zc};
+  expectBodyFailure(
+      "struct Cell {\n"
+      "  value: i32,\n"
+      "  fn base(this, n: i32) -> i32 { return n; }\n"
+      "  fn get(this) -> i32 { return this.base(7); }\n"
+      "}\n"_zc,
+      Error::MethodCallSemanticsUnavailable(), Producer::Call, "this.base(7)"_zc,
+      zc::arrayPtr(method));
+  const zc::StringPtr localMethod[] = {"get"_zc};
+  expectBodyFailure(
+      "struct Cell { value: i32, fn get(this, n: i32) -> i32 { return n; } }\n"
+      "fn f(n: i32) -> i32 { let cell = Cell { value: 1 }; return cell.get(n); }\n"_zc,
+      Error::MethodCallSemanticsUnavailable(), Producer::Call, "cell.get(n)"_zc,
+      zc::arrayPtr(localMethod));
+}
+
+ZC_TEST("BodyCallDiagnostics.PreserveResolvedGenericCarrierRejection") {
+  expectBodyFailure(
+      "fn id<T>(value: T) -> T { return value; }\n"
+      "fn f() -> u8 { return id<u8>(42); }\n"_zc,
+      Error::FunctionBodySemanticsUnavailable(), Producer::Inference, "id<u8>(42)"_zc);
 }
 
 }  // namespace zomlang::compiler::checker::body

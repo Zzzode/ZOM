@@ -5,62 +5,73 @@
 
 #include "compiler/checker/diagnostics/checker-diagnostic-id.h"
 
+#include "zc/core/array.h"
+
 namespace zomlang::compiler::checker::checked {
+namespace {
 
-zc::Maybe<CheckerErrorId> CheckerErrorId::fromDiagnosticId(
-    diagnostics::DiagID diagnostic) noexcept {
-  switch (diagnostic) {
-#define CHECKER_ERROR(Name)       \
-  case diagnostics::DiagID::Name: \
-    return CheckerErrorId::Name();
+using diagnostics::DiagID;
+
+constexpr DiagID errorIds[] = {
+#define CHECKER_ERROR(Name) DiagID::Name,
 #define CHECKER_WARNING(Name)
 #define CHECKER_NOTE(Name)
 #include "compiler/checker/checker-source-diagnostics.def"
 #undef CHECKER_NOTE
 #undef CHECKER_WARNING
 #undef CHECKER_ERROR
-    default:
-      return zc::none;
-  }
-}
+};
 
-diagnostics::DiagID CheckerErrorId::diagnosticId() const noexcept { return value; }
-
-zc::Maybe<CheckerWarningId> CheckerWarningId::fromDiagnosticId(
-    diagnostics::DiagID diagnostic) noexcept {
-  switch (diagnostic) {
+// Keep a nonempty backing array while the registry has no warning members.
+constexpr DiagID warningIds[] = {
+    static_cast<DiagID>(0),
 #define CHECKER_ERROR(Name)
-#define CHECKER_WARNING(Name)     \
-  case diagnostics::DiagID::Name: \
-    return CheckerWarningId::Name();
+#define CHECKER_WARNING(Name) DiagID::Name,
 #define CHECKER_NOTE(Name)
 #include "compiler/checker/checker-source-diagnostics.def"
 #undef CHECKER_NOTE
 #undef CHECKER_WARNING
 #undef CHECKER_ERROR
-    default:
-      return zc::none;
-  }
-}
+};
 
-diagnostics::DiagID CheckerWarningId::diagnosticId() const noexcept { return value; }
-
-zc::Maybe<CheckerNoteId> CheckerNoteId::fromDiagnosticId(diagnostics::DiagID diagnostic) noexcept {
-  switch (diagnostic) {
+constexpr DiagID noteIds[] = {
 #define CHECKER_ERROR(Name)
 #define CHECKER_WARNING(Name)
-#define CHECKER_NOTE(Name)        \
-  case diagnostics::DiagID::Name: \
-    return CheckerNoteId::Name();
+#define CHECKER_NOTE(Name) DiagID::Name,
 #include "compiler/checker/checker-source-diagnostics.def"
 #undef CHECKER_NOTE
 #undef CHECKER_WARNING
 #undef CHECKER_ERROR
-    default:
-      return zc::none;
+};
+
+bool containsId(zc::ArrayPtr<const DiagID> values, DiagID diagnostic) noexcept {
+  for (const auto value : values) {
+    if (value == diagnostic) { return true; }
   }
+  return false;
 }
 
-diagnostics::DiagID CheckerNoteId::diagnosticId() const noexcept { return value; }
+}  // namespace
+
+zc::Maybe<CheckerErrorId> CheckerErrorId::fromDiagnosticId(DiagID diagnostic) noexcept {
+  if (!containsId(zc::arrayPtr(errorIds), diagnostic)) { return zc::none; }
+  return CheckerErrorId(diagnostic);
+}
+
+DiagID CheckerErrorId::diagnosticId() const noexcept { return value; }
+
+zc::Maybe<CheckerWarningId> CheckerWarningId::fromDiagnosticId(DiagID diagnostic) noexcept {
+  if (!containsId(zc::arrayPtr(warningIds).slice(1), diagnostic)) { return zc::none; }
+  return CheckerWarningId(diagnostic);
+}
+
+DiagID CheckerWarningId::diagnosticId() const noexcept { return value; }
+
+zc::Maybe<CheckerNoteId> CheckerNoteId::fromDiagnosticId(DiagID diagnostic) noexcept {
+  if (!containsId(zc::arrayPtr(noteIds), diagnostic)) { return zc::none; }
+  return CheckerNoteId(diagnostic);
+}
+
+DiagID CheckerNoteId::diagnosticId() const noexcept { return value; }
 
 }  // namespace zomlang::compiler::checker::checked
