@@ -1552,7 +1552,9 @@ zc::OneOf<LoopFacts, HirBuildResult> HirBuildContext::collectLoopFacts(
                         .payload.words[ast::kVariableDeclaratorListDeclsFirstWord],
                     tree.node(innerDeclarations)
                         .payload.words[ast::kVariableDeclaratorListDeclsSizeWord]};
-                return tree.list(innerDeclarators)[0];
+                const auto innerDeclarator = tree.list(innerDeclarators)[0];
+                return ast::NodeId(
+                    tree.node(innerDeclarator).payload.words[ast::kVariableDeclaratorPatternWord]);
               }(),
               tree);
           if (innerInitBinding == zc::none ||
