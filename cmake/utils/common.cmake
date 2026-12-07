@@ -24,6 +24,11 @@ if (ZOM_ENABLE_UNDEFINED_SANITIZER)
   add_link_options(-fsanitize=undefined)
 endif ()
 
+if (ZOM_ENABLE_FUZZING)
+  # Instrument the compiler libraries as well as the fuzz entry points.
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fsanitize=fuzzer-no-link>")
+endif ()
+
 if (ZOM_ENABLE_WERROR)
   message(STATUS "Enable Werror")
   if (MSVC)

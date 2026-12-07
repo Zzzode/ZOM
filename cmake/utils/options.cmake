@@ -4,6 +4,16 @@ option(ZOM_ENABLE_ADDRESS_SANITIZER
        "Enable Address Sanitizer (-fsanitize=address)" OFF)
 option(ZOM_ENABLE_UNDEFINED_SANITIZER
        "Enable Undefined Behavior Sanitizer (-fsanitize=undefined)" OFF)
+option(ZOM_ENABLE_FUZZING "Build libFuzzer targets with address and undefined behavior sanitizers" OFF)
+
+if(ZOM_ENABLE_FUZZING)
+  if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "ZOM_ENABLE_FUZZING requires Clang with libFuzzer support")
+  endif()
+  set(ZOM_ENABLE_ADDRESS_SANITIZER ON)
+  set(ZOM_ENABLE_UNDEFINED_SANITIZER ON)
+endif()
+
 option(ZOM_ENABLE_WERROR "Treat warnings as errors (-Werror)" ON)
 option(ZOM_ENABLE_WALL "Enable most warnings (-Wall -Wextra)" ON)
 option(ZOM_DISABLE_GLOB_CTOR

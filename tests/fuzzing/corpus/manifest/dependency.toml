@@ -1,0 +1,10 @@
+[package]
+name = "geometry"
+version = "0.1.0"
+edition = "2026"
+
+[dependencies]
+math = { path = "../math", features = ["fast"], optional = true }
+
+[features]
+default = ["dep:math", "math/fast"]
