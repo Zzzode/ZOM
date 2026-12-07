@@ -173,6 +173,129 @@ jobs:
       - name: Run tests
         run: ctest --preset debug --parallel ${{ matrix.test_jobs }}
 
+  check-release-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CC: clang
+      CXX: clang++
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang libssl-dev zlib1g-dev libbrotli-dev
+          python3 -m pip install lit psutil PyYAML
+
+      - name: Configure Release
+        run: cmake --preset release -DPython3_EXECUTABLE="$(command -v python3)"
+
+      - name: Build Release compiler and tests
+        run: cmake --build --preset release --parallel 4
+
+      - name: Run Release tests
+        # The zc unit tests do not carry the unittest label.
+        run: |
+          ctest --test-dir build-release -LE '^(conformance|performance)$' \
+            --parallel 4 --output-on-failure --no-tests=error
+
+  check-sanitizer-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CC: clang
+      CXX: clang++
+      ASAN_OPTIONS: detect_leaks=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang libssl-dev zlib1g-dev libbrotli-dev
+          python3 -m pip install lit psutil PyYAML
+
+      - name: Install pinned ANTLR grammar oracle
+        run: |
+          curl -L --fail --output "${ANTLRJAR}" \
+            "https://www.antlr.org/download/antlr-${ANTLR_VERSION}-complete.jar"
+          printf '%s  %s\n' "${ANTLR_SHA256}" "${ANTLRJAR}" | shasum -a 256 --check
+
+      - name: Configure ASan and UBSan
+        run: cmake --preset sanitizer -DPython3_EXECUTABLE="$(command -v python3)"
+
+      - name: Build instrumented compiler and tests
+        run: cmake --build --preset sanitizer --parallel 4
+
+      - name: Run full sanitizer suite
+        run: ctest --preset default --parallel 4 --output-on-failure
+
+  check-fuzz-corpus:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CC: clang
+      CXX: clang++
+      ASAN_OPTIONS: detect_leaks=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+      LC_ALL: C
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang libclang-rt-dev libssl-dev zlib1g-dev libbrotli-dev
+          python3 -m pip install lit psutil PyYAML
+
+      - name: Configure instrumented fuzz targets
+        run: |
+          cmake --preset sanitizer -B build-fuzz -DZOM_ENABLE_FUZZING=ON \
+            -DPython3_EXECUTABLE="$(command -v python3)"
+
+      - name: Build fuzz targets
+        run: |
+          cmake --build build-fuzz --parallel 4 --target \
+            zom-lexer-fuzzer zom-parser-fuzzer zom-formatter-fuzzer zom-manifest-fuzzer
+
+      - name: Replay all seed files
+        shell: bash
+        run: |
+          shopt -s globstar nullglob dotglob
+          for boundary in lexer parser formatter manifest; do
+            seeds=()
+            for seed in "tests/fuzzing/corpus/$boundary"/**/*; do
+              if [[ -f "$seed" ]]; then
+                seeds+=("$seed")
+              fi
+            done
+            if (( ${#seeds[@]} == 0 )); then
+              echo "Missing seeds for $boundary" >&2
+              exit 1
+            fi
+            "build-fuzz/tests/fuzzing/zom-$boundary-fuzzer" -seed=1 -runs=0 "${seeds[@]}"
+          done
+
   check-linux-sandbox-integration:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
