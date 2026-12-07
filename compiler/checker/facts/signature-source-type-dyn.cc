@@ -13,8 +13,10 @@
 // the License.
 
 #include "compiler/ast/generated/node-payload.h"
+#include "compiler/basic/sort.h"
 #include "compiler/checker/checker-bound-module-view.h"
 #include "compiler/checker/checker-identity-authority.h"
+#include "compiler/checker/facts/cross-module-facts.h"
 #include "compiler/checker/facts/signature-facts-build-internal.h"
 
 namespace zomlang::compiler::checker::signature {
@@ -70,6 +72,11 @@ bool parameterDeclaresMove(const ast::Tree& tree, ast::NodeId parameterNode) {
 bool isReceiverName(const ast::Tree& tree, uint32_t nameWord) {
   const ast::IdentId name(nameWord);
   return tree.contains(name) && tree.ident(name) == "this"_zc;
+}
+
+bool isMarkerSignature(const SemanticSignature& signature) {
+  const auto& payload = signature.payload.variant();
+  return payload.is<InterfaceSignature>() && payload.get<InterfaceSignature>().markerOnly;
 }
 
 }  // namespace
@@ -327,9 +334,152 @@ zc::Maybe<BuiltSourceType> SourceTypeBuilder::buildDyn(ast::NodeId node) {
     }
   }
 
-  auto interned = internExistential(interfaceDef, zc::mv(interfaceArgs),
-                                    zc::mv(interfaceArgPatterns), zc::mv(bindings));
-  return interned;
+  ZC_IF_SOME(markerDefinitions, readDynMarkers(syntax)) {
+    return internExistential(interfaceDef, zc::mv(interfaceArgs), zc::mv(interfaceArgPatterns),
+                             zc::mv(bindings), zc::mv(markerDefinitions));
+  }
+  return zc::none;
+}
+
+bool SourceTypeBuilder::classifyDynMarkerInterface(identity::DefId definition) {
+  if (markerShapes != nullptr) {
+    ZC_IF_SOME(shape, markerShapes->shape(definition)) {
+      return shape == InterfaceMarkerShape::ClosedMarker;
+    }
+  } else {
+    ZC_IF_SOME(signatures, localSignatures) {
+      for (const auto& signature : signatures) {
+        if (signature.definition == definition) return isMarkerSignature(signature);
+      }
+    }
+  }
+  if (importedSignatures != nullptr) {
+    ZC_IF_SOME(signature, importedSignatures->lookupDefinition(definition)) {
+      return isMarkerSignature(signature);
+    }
+    ZC_IF_SOME(signature, importedSignatures->supportDefinition(definition)) {
+      return isMarkerSignature(signature);
+    }
+  }
+  if (markerShapes != nullptr || localSignatures != zc::none) return false;
+  zc::Vector<identity::DefId> active;
+  zc::Vector<identity::DefId> verified;
+  return hasLocalMarkerShape(definition, active, verified);
+}
+
+bool SourceTypeBuilder::hasLocalMarkerShape(identity::DefId definition,
+                                            zc::Vector<identity::DefId>& active,
+                                            zc::Vector<identity::DefId>& verified) {
+  for (const auto marker : verified) {
+    if (marker == definition) return true;
+  }
+  for (const auto marker : active) {
+    if (marker == definition) return false;
+  }
+  const auto& tree = boundModule.tree();
+  auto node = localDefinitionNode(definition);
+  if (node == zc::none || !tree.contains(ZC_ASSERT_NONNULL(node))) return false;
+  const auto& syntax = tree.node(ZC_ASSERT_NONNULL(node));
+  if (syntax.kind != ast::SyntaxKind::InterfaceDecl ||
+      syntax.payload.words[ast::kInterfaceDeclTypeParamsIdWord] != 0) {
+    return false;
+  }
+  const ast::NodeId members(syntax.payload.words[ast::kInterfaceDeclMembersIdWord]);
+  if (members &&
+      (!tree.contains(members) || tree.node(members).kind != ast::SyntaxKind::ClassMemberList ||
+       tree.node(members).payload.words[ast::kClassMemberListMembersSizeWord] != 0)) {
+    return false;
+  }
+  const ast::NodeId parents(syntax.payload.words[ast::kInterfaceDeclIfacesIdWord]);
+  if (parents) {
+    if (!tree.contains(parents) || tree.node(parents).kind != ast::SyntaxKind::ImplIfaceList) {
+      return false;
+    }
+    const auto& parentSyntax = tree.node(parents);
+    const ast::NodeList parentList{parentSyntax.payload.words[ast::kImplIfaceListIfacesFirstWord],
+                                   parentSyntax.payload.words[ast::kImplIfaceListIfacesSizeWord]};
+    if (!tree.contains(parentList)) return false;
+    active.add(definition);
+    for (const auto parent : tree.list(parentList)) {
+      if (!tree.contains(parent)) return false;
+      const auto& parentType = tree.node(parent);
+      if (parentType.kind != ast::SyntaxKind::NamedTypeExpr ||
+          parentType.payload.words[ast::kNamedTypeExprArgsSizeWord] != 0) {
+        return false;
+      }
+      auto parentDefinition =
+          resolvedDefinition(ast::NodeId(parentType.payload.words[ast::kNamedTypeExprPathWord]));
+      if (parentDefinition == zc::none ||
+          !hasLocalMarkerShape(ZC_ASSERT_NONNULL(parentDefinition), active, verified)) {
+        return false;
+      }
+    }
+    active.removeLast();
+  }
+  verified.add(definition);
+  return true;
+}
+
+zc::Maybe<zc::Vector<identity::DefId>> SourceTypeBuilder::readDynMarkers(const ast::Node& syntax) {
+  zc::Vector<identity::DefId> markers;
+  const ast::NodeId listNode(syntax.payload.words[ast::kDynTypeExprMarkersIdWord]);
+  if (!listNode) return markers;
+  const auto& tree = boundModule.tree();
+  if (!tree.contains(listNode) || tree.node(listNode).kind != ast::SyntaxKind::DynTypeMarkerList) {
+    return zc::none;
+  }
+  const auto& list = tree.node(listNode);
+  const ast::NodeList paths{list.payload.words[ast::kDynTypeMarkerListMarkersFirstWord],
+                            list.payload.words[ast::kDynTypeMarkerListMarkersSizeWord]};
+  if (!tree.contains(paths) || paths.size == 0) { return zc::none; }
+
+  struct KeyedMarker final {
+    identity::DefId definition;
+    zc::Array<uint8_t> key;
+  };
+  zc::Vector<KeyedMarker> resolved(paths.size);
+  for (const auto path : tree.list(paths)) {
+    auto definition = resolveDynMarkerPath(path);
+    if (definition == zc::none) {
+      recordUnresolvedMarkerPath(path);
+      continue;
+    }
+    const auto marker = ZC_ASSERT_NONNULL(definition);
+    auto record = identities.definition(marker);
+    if (record == zc::none) {
+      recordUnresolvedMarkerPath(path);
+      continue;
+    }
+    const auto& entry = ZC_ASSERT_NONNULL(record);
+    const auto kind = entry.record().kind();
+    if (kind == identity::DefinitionKind::TypeAlias) {
+      recordSourceFailure(SignatureSourceDiagnostic::TypeAliasTargetUnsupported, path, {});
+      continue;
+    }
+    if (kind != identity::DefinitionKind::Interface || !classifyDynMarkerInterface(marker)) {
+      emitDynFailure(SignatureSourceDiagnostic::DynMarkerNotMarkerInterface, path, marker,
+                     zc::none);
+      continue;
+    }
+    bool repeated = false;
+    for (const auto& prior : resolved) {
+      if (prior.definition == marker) {
+        repeated = true;
+        break;
+      }
+    }
+    if (repeated) {
+      emitDynFailure(SignatureSourceDiagnostic::DuplicateInterfaceBound, path, marker, zc::none);
+      continue;
+    }
+    resolved.add(KeyedMarker{marker, entry.key().encode()});
+  }
+  if (resolved.size() != paths.size) return zc::none;
+  basic::stableSort(resolved.asPtr(), [](const auto& left, const auto& right) {
+    return lessBytes(left.key.asPtr(), right.key.asPtr());
+  });
+  for (const auto& marker : resolved) { markers.add(marker.definition); }
+  return markers;
 }
 
 bool SourceTypeBuilder::isGenericAssociatedType(identity::DefId associatedDef) {
@@ -489,20 +639,23 @@ zc::Vector<SourceTypeBuilder::AssociatedBinding> SourceTypeBuilder::readAssociat
 /// \brief Intern an existential type with the principal argument patterns.
 zc::Maybe<BuiltSourceType> SourceTypeBuilder::internExistential(
     identity::DefId interfaceDef, zc::Vector<identity::SemanticTypeId>&& interfaceArgs,
-    zc::Vector<TypeKeyPattern>&& interfaceArgPatterns, zc::Vector<AssociatedBinding>&& bindings) {
+    zc::Vector<TypeKeyPattern>&& interfaceArgPatterns, zc::Vector<AssociatedBinding>&& bindings,
+    zc::Vector<identity::DefId>&& markers) {
   zc::Vector<type::semantic::AssociatedTypeBindingData> dataBindings(bindings.size());
   zc::Vector<PatternAssociatedTypeBinding> patternBindings(bindings.size());
   for (auto& binding : bindings) {
     dataBindings.add(type::semantic::AssociatedTypeBindingData{binding.associated, binding.type});
     patternBindings.add(PatternAssociatedTypeBinding{binding.associated, zc::mv(binding.pattern)});
   }
+  zc::Vector<identity::DefId> patternMarkers(markers.size());
+  for (const auto marker : markers) { patternMarkers.add(marker); }
   return intern(type::semantic::TypeData(type::semantic::ExistentialTypeData{
                     type::semantic::ExistentialInterfaceData{interfaceDef, zc::mv(interfaceArgs)},
-                    zc::Vector<type::semantic::ExistentialInterfaceData>(),
-                    zc::Vector<identity::DefId>(), zc::mv(dataBindings)}),
+                    zc::Vector<type::semantic::ExistentialInterfaceData>(), zc::mv(markers),
+                    zc::mv(dataBindings)}),
                 TypeKeyPattern::existential(PatternExistentialType{
                     PatternExistentialInterface{interfaceDef, zc::mv(interfaceArgPatterns)},
-                    zc::Vector<PatternExistentialInterface>(), zc::Vector<identity::DefId>(),
+                    zc::Vector<PatternExistentialInterface>(), zc::mv(patternMarkers),
                     zc::mv(patternBindings)}));
 }
 

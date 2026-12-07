@@ -1,0 +1,18 @@
+// RUN: %zomc compile --dump-ast %corpus/03-types/dyn_marker_bounds_identity_pos_59.zom | %FileCheck %s
+
+// CHECK: AliasDecl {{.*}} name="MarkedIterator"
+// CHECK: DynTypeExpr
+// CHECK: DynTypeMarkerList {{.*}} n_markers=1
+// CHECK: segments=["LocalMark"] leading=None
+// CHECK: DynTypeAssocBinding {{.*}} name="Item"
+// CHECK: DynTypeExpr
+// CHECK: DynTypeMarkerList {{.*}} n_markers=3
+// CHECK: segments=["LocalMark"] leading=None
+// CHECK-NEXT: {{.*}} segments=["ImportedSend"] leading=None
+// CHECK-NEXT: {{.*}} segments=["Copy"] leading=None
+// CHECK: LetStmt
+// CHECK: DynTypeExpr
+// CHECK: DynTypeMarkerList {{.*}} n_markers=3
+// CHECK: segments=["core", "prelude", "Copy"] leading=None
+// CHECK-NEXT: {{.*}} segments=["core", "marker", "Send"] leading=Crate
+// CHECK-NEXT: {{.*}} segments=["conformance", "LocalMark"] leading=None

@@ -29,7 +29,6 @@ LEGACY_LARGE_SOURCE_LIMITS: dict[str, int] = {
     "compiler/artifact/link/invoke-linker.cc": 1543,
     "compiler/artifact/publication/executable-publication.cc": 1900,
     "compiler/binder/stable/stable-binding-codec.cc": 2507,
-    "compiler/checker/body/body-bindings.cc": 1627,
     "compiler/checker/body/body-call-resolution.cc": 2163,
     "compiler/checker/body/body-types.cc": 2426,
     "compiler/checker/facts/dispatch-facts.cc": 1594,

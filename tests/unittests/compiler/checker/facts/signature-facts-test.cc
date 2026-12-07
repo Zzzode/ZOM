@@ -14,6 +14,7 @@
 
 #include "compiler/checker/facts/signature-facts.h"
 
+#include "compiler/ast/generated/node-payload.h"
 #include "compiler/basic/crypto/sha256.h"
 #include "compiler/checker/admission/surface-admission.h"
 #include "tests/unittests/compiler/checker/checker-authority-test-fixture.h"
@@ -2901,6 +2902,232 @@ alias Bytes = dyn Collection<Item = u8>;
   const auto& data = lookup.get<type::SemanticTypeLookup>().data();
   ZC_REQUIRE(data.is<type::semantic::ExistentialTypeData>());
   ZC_EXPECT(data.get<type::semantic::ExistentialTypeData>().associatedBindings.size() == 1);
+}
+
+namespace {
+identity::SemanticTypeId aliasTarget(const SourceFactsFixture& fixture, zc::StringPtr name) {
+  const auto definition = findInventoryDefinition(fixture.session.boundModule().definitions(),
+                                                  identity::DefinitionKind::TypeAlias, name);
+  for (const auto& signature : fixture.signatureFacts().signatures()) {
+    if (signature.definition != definition) continue;
+    const auto& payload = signature.payload.variant();
+    ZC_REQUIRE(payload.is<TypeAliasSignature>());
+    return payload.get<TypeAliasSignature>().target;
+  }
+  ZC_FAIL_REQUIRE("missing alias signature");
+}
+
+const type::semantic::ExistentialTypeData& existentialType(const SourceFactsFixture& fixture,
+                                                           identity::SemanticTypeId type) {
+  const auto lookup = fixture.session.semanticTypes().get(type);
+  ZC_REQUIRE(lookup.is<type::SemanticTypeLookup>());
+  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+  ZC_REQUIRE(data.is<type::semantic::ExistentialTypeData>());
+  return data.get<type::semantic::ExistentialTypeData>();
+}
+
+zc::Vector<identity::DefId> markerPairInCanonicalOrder(const SourceFactsFixture& fixture,
+                                                       identity::DefId first,
+                                                       identity::DefId second) {
+  const auto& identities = fixture.session.identityAuthority();
+  const auto firstKey = ZC_REQUIRE_NONNULL(identities.definition(first)).key().encode();
+  const auto secondKey = ZC_REQUIRE_NONNULL(identities.definition(second)).key().encode();
+  const bool firstIsLower = lessBytes(firstKey.asPtr(), secondKey.asPtr());
+  zc::Vector<identity::DefId> markers;
+  markers.add(firstIsLower ? first : second);
+  markers.add(firstIsLower ? second : first);
+  return markers;
+}
+}  // namespace
+
+ZC_TEST("SignatureFactsBuilder preserves and canonicalizes dyn marker sets") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+interface I { fn f(this); }
+interface M1 {}
+interface M2 : M1 {}
+alias Plain = dyn I;
+alias Single = dyn I + M1;
+alias Qualified = dyn I + app::M1;
+alias Forward = dyn I + M1 + M2;
+alias Reverse = dyn I + M2 + M1;
+)zom"_zc;
+  SourceFactsFixture fixture(source);
+  const auto& inventory = fixture.session.boundModule().definitions();
+  const auto marker1 =
+      findInventoryDefinition(inventory, identity::DefinitionKind::Interface, "M1"_zc);
+  const auto marker2 =
+      findInventoryDefinition(inventory, identity::DefinitionKind::Interface, "M2"_zc);
+  const auto plain = aliasTarget(fixture, "Plain"_zc);
+  const auto single = aliasTarget(fixture, "Single"_zc);
+  const auto forward = aliasTarget(fixture, "Forward"_zc);
+  ZC_EXPECT(single != plain);
+  ZC_EXPECT(forward != single);
+  ZC_EXPECT(aliasTarget(fixture, "Qualified"_zc) == single);
+  ZC_EXPECT(aliasTarget(fixture, "Reverse"_zc) == forward);
+  const identity::DefId oneMarker[] = {marker1};
+  const auto twoMarkers = markerPairInCanonicalOrder(fixture, marker1, marker2);
+  ZC_EXPECT(existentialType(fixture, single).markers.asPtr() == zc::arrayPtr(oneMarker));
+  ZC_EXPECT(existentialType(fixture, forward).markers.asPtr() == twoMarkers.asPtr());
+}
+
+ZC_TEST("SignatureFactsBuilder encodes dyn markers beside associated types in impl patterns") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+interface Iterator { type Item; }
+interface M1 {}
+interface M2 {}
+interface Use<T> { type Output; }
+struct Holder {}
+alias Erased = dyn Iterator<Item = i32> + M2 + M1;
+impl Use<dyn Iterator<Item = i32> + M2 + M1> for Holder {
+    type Output = i32;
+}
+)zom"_zc;
+  SourceFactsFixture fixture(source);
+  const auto& inventory = fixture.session.boundModule().definitions();
+  const auto principal =
+      findInventoryDefinition(inventory, identity::DefinitionKind::Interface, "Iterator"_zc);
+  const auto item =
+      findInventoryDefinition(inventory, identity::DefinitionKind::AssociatedType, "Item"_zc);
+  const auto marker1 =
+      findInventoryDefinition(inventory, identity::DefinitionKind::Interface, "M1"_zc);
+  const auto marker2 =
+      findInventoryDefinition(inventory, identity::DefinitionKind::Interface, "M2"_zc);
+  const auto use =
+      findInventoryDefinition(inventory, identity::DefinitionKind::Interface, "Use"_zc);
+  const auto holder =
+      findInventoryDefinition(inventory, identity::DefinitionKind::Struct, "Holder"_zc);
+  const auto& existential = existentialType(fixture, aliasTarget(fixture, "Erased"_zc));
+  ZC_EXPECT(existential.principal.definition == principal);
+  auto expectedMarkers = markerPairInCanonicalOrder(fixture, marker1, marker2);
+  ZC_EXPECT(existential.markers.asPtr() == expectedMarkers.asPtr());
+  ZC_REQUIRE(existential.associatedBindings.size() == 1);
+  ZC_EXPECT(existential.associatedBindings[0].associated == item);
+  const auto element = fixture.session.semanticTypes().get(existential.associatedBindings[0].type);
+  ZC_REQUIRE(element.is<type::SemanticTypeLookup>());
+  const auto& elementData = element.get<type::SemanticTypeLookup>().data();
+  ZC_REQUIRE(elementData.is<type::semantic::PrimitiveTypeData>());
+  ZC_EXPECT(elementData.get<type::semantic::PrimitiveTypeData>().kind == PrimitiveKind::I32);
+
+  zc::Vector<PatternAssociatedTypeBinding> bindings;
+  bindings.add(PatternAssociatedTypeBinding{item, TypeKeyPattern::primitive(PrimitiveKind::I32)});
+  zc::Vector<TypeKeyPattern> arguments;
+  arguments.add(TypeKeyPattern::existential(
+      {PatternExistentialInterface{principal, {}}, {}, zc::mv(expectedMarkers), zc::mv(bindings)}));
+  const auto expectedPattern = SignatureFactsCanonicalCodec::makeImplPatternKey(
+      ImplPattern{PatternInterfaceInstantiation{use, zc::mv(arguments)},
+                  TypeKeyPattern::nominal(holder, {})},
+      fixture.session.identityAuthority());
+  ZC_REQUIRE(expectedPattern != zc::none);
+  const auto heads = fixture.signatureFacts().implHeads();
+  ZC_REQUIRE(heads.size() == 1);
+  ZC_EXPECT(heads[0].pattern.bytes() == ZC_REQUIRE_NONNULL(expectedPattern).bytes());
+}
+
+ZC_TEST("SignatureFactsBuilder diagnoses all invalid entries in one dyn marker list") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+interface I { fn f(this); }
+interface M {}
+struct NotInterface {}
+interface Behavior { fn f(this); }
+interface InheritedBehavior : Behavior {}
+interface Generic<T> { fn f(this); }
+alias MarkerAlias = M;
+alias Broken = dyn I + M + Missing + NotInterface + Behavior + InheritedBehavior + Generic
+    + MarkerAlias + M + app::M;
+)zom"_zc;
+  auto result = buildSignatures(source);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  constexpr SignatureSourceDiagnostic expected[] = {
+      SignatureSourceDiagnostic::TypeNameUnresolved,
+      SignatureSourceDiagnostic::DynMarkerNotMarkerInterface,
+      SignatureSourceDiagnostic::DynMarkerNotMarkerInterface,
+      SignatureSourceDiagnostic::DynMarkerNotMarkerInterface,
+      SignatureSourceDiagnostic::DynMarkerNotMarkerInterface,
+      SignatureSourceDiagnostic::TypeAliasTargetUnsupported,
+      SignatureSourceDiagnostic::DuplicateInterfaceBound,
+      SignatureSourceDiagnostic::DuplicateInterfaceBound,
+  };
+  ZC_REQUIRE(failures.size() == zc::arrayPtr(expected).size());
+  for (size_t index = 0; index < failures.size(); ++index) {
+    const auto& failure = failures[index];
+    ZC_EXPECT(failure.diagnostic == expected[index]);
+    ZC_EXPECT(static_cast<bool>(failure.primaryNode));
+    if (failure.diagnostic == SignatureSourceDiagnostic::TypeAliasTargetUnsupported) {
+      ZC_EXPECT(failure.arguments.empty());
+      continue;
+    }
+    ZC_REQUIRE(failure.arguments.size() == 1);
+    const auto& argument = failure.arguments[0].variant();
+    if (failure.diagnostic == SignatureSourceDiagnostic::TypeNameUnresolved) {
+      ZC_REQUIRE(argument.is<SignatureIdentifierDisplayArg>());
+      ZC_EXPECT(argument.get<SignatureIdentifierDisplayArg>().identifier.text() == "Missing"_zc);
+    } else {
+      ZC_EXPECT(argument.is<SignatureDefinitionDisplayArg>());
+    }
+  }
+}
+
+ZC_TEST("SignatureFactsBuilder rejects a generic marker shape in a dyn marker list") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+interface I { fn f(this); }
+interface GenericMarker<T> {}
+alias Broken = dyn I + GenericMarker;
+)zom"_zc;
+  constexpr SignatureSourceDiagnostic expected[] = {
+      SignatureSourceDiagnostic::GenericMarkerInterfaceNotAllowed,
+      SignatureSourceDiagnostic::DynMarkerNotMarkerInterface,
+  };
+  expectSignatureDiagnostics(source, zc::arrayPtr(expected));
+}
+
+ZC_TEST("resolveSourceType checks local marker inheritance without signature facts") {
+  constexpr auto source = R"zom(import core::marker::{Copy};
+class RecoveryOwner {}
+interface I { fn f(this); }
+interface Root {}
+interface Left : Root {}
+interface Right : Root {}
+interface Diamond : Left + Right {}
+interface Behavior { fn f(this); }
+interface InheritedBehavior : Behavior {}
+interface Generic<T> {}
+interface CycleA : CycleB {}
+interface CycleB : CycleA {}
+interface SelfCycle : SelfCycle {}
+interface NonLocal : Copy {}
+alias Valid = dyn I + Diamond;
+alias BadBehavior = dyn I + InheritedBehavior;
+alias BadGeneric = dyn I + Generic;
+alias BadCycle = dyn I + CycleA;
+alias BadSelfCycle = dyn I + SelfCycle;
+alias BadNonLocal = dyn I + NonLocal;
+)zom"_zc;
+  tests::checker_fixture::CheckerAuthoritySession session(source);
+  const auto& bound = session.boundModule();
+  const auto resolveAlias = [&](zc::StringPtr name) {
+    const auto alias =
+        findInventoryDefinition(bound.definitions(), identity::DefinitionKind::TypeAlias, name);
+    const auto index = bound.definitions().indexOf(alias);
+    const auto& entry = bound.definitions().definitions()[ZC_REQUIRE_NONNULL(index)];
+    const auto& syntax = bound.tree().node(entry.node);
+    ZC_REQUIRE(syntax.kind == ast::SyntaxKind::AliasDecl);
+    const ast::NodeId target(syntax.payload.words[ast::kAliasDeclTargetWord]);
+    return resolveSourceType(bound, session.identityAuthority(), session.semanticTypes(), target);
+  };
+  const auto valid = resolveAlias("Valid"_zc);
+  ZC_EXPECT(valid.type != zc::none);
+  ZC_EXPECT(valid.failures.empty());
+  const zc::StringPtr rejected[] = {"BadBehavior"_zc, "BadGeneric"_zc, "BadCycle"_zc,
+                                    "BadSelfCycle"_zc, "BadNonLocal"_zc};
+  for (const auto name : rejected) {
+    const auto result = resolveAlias(name);
+    ZC_EXPECT(result.type == zc::none);
+    ZC_REQUIRE(result.failures.size() == 1);
+    ZC_EXPECT(
+        result.failures[0].diagnostic == SignatureSourceDiagnostic::DynMarkerNotMarkerInterface,
+        name);
+  }
 }
 
 ZC_TEST("SignatureFactsBuilder publishes distinct behavior and marker impl constraints") {

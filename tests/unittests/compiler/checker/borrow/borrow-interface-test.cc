@@ -5,7 +5,9 @@
 
 #include "compiler/checker/borrow/borrow-interface.h"
 
+#include "compiler/checker/admission/surface-admission.h"
 #include "compiler/checker/diagnostics/borrow-interface-diagnostic-projector.h"
+#include "compiler/checker/facts/signature-facts.h"
 #include "compiler/identity/source/source-snapshot.h"
 #include "tests/unittests/compiler/checker/checker-authority-test-fixture.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
@@ -284,6 +286,66 @@ ZC_TEST("BorrowInterfaceBuilder.PublishesSingleInputAndReceiverRelations") {
   ZC_EXPECT(receiverSurface.summaries()[0].directInputs.size() == 3);
   ZC_EXPECT(receiverSurface.summaries()[0].returnRelation.source() ==
             BorrowInputRegion::receiver());
+}
+
+ZC_TEST("BorrowInterfaceBuilder.PublishesParametricReturnsAndSliceParameters") {
+  const zc::StringPtr source = R"zom(class RecoveryOwner {}
+fn f<T>() -> T;
+fn id<T>(x: T) -> T { return x; }
+fn genericSlice<T>(items: [T]) {}
+fn concreteSlice(items: [i32]) {}
+)zom";
+  tests::checker_fixture::CheckerAuthoritySession session(source);
+  const auto& identities = session.identityAuthority();
+  zc::Vector<ownership::AdmittedBoundModule> admitted(identities.modules().size());
+  zc::Vector<signature::MarkerShapeModuleInput> shapeInputs(identities.modules().size());
+  zc::Maybe<size_t> userIndex;
+  for (const auto& module : identities.modules()) {
+    auto admission = ownership::SurfaceAdmissionBuilder::admit(module.retain());
+    ZC_REQUIRE(admission.is<ownership::AdmittedBoundModule>());
+    if (module.module() == session.module()) { userIndex = admitted.size(); }
+    admitted.add(zc::mv(admission).get<ownership::AdmittedBoundModule>());
+    shapeInputs.add(signature::MarkerShapeModuleInput{admitted.back()});
+  }
+  ZC_REQUIRE(userIndex != zc::none);
+  auto shapeResult = signature::MarkerShapeInventoryBuilder::build(
+      session.semanticContext(), identities.fingerprint(), session.module(), shapeInputs.asPtr(),
+      identities);
+  ZC_REQUIRE(shapeResult.is<signature::VerifiedMarkerShapeInventory>());
+  const auto& shapes = shapeResult.get<signature::VerifiedMarkerShapeInventory>();
+  auto policyResult = signature::MarkerPolicyRegistryBuilder::build(
+      session.module(), signature::MarkerPolicyConfiguration::explicitOnly(), shapes, {},
+      identities);
+  ZC_REQUIRE(policyResult.is<signature::VerifiedMarkerPolicyRegistry>());
+  auto factsResult = signature::SignatureFactsBuilder::build(signature::SignatureFactsBuildInput{
+      admitted[ZC_ASSERT_NONNULL(userIndex)], session.semanticTypes(), shapes,
+      policyResult.get<signature::VerifiedMarkerPolicyRegistry>(), identities});
+  ZC_REQUIRE(factsResult.is<signature::VerifiedSignatureFacts>());
+  const auto& facts = factsResult.get<signature::VerifiedSignatureFacts>();
+  auto module = identities.module(session.module());
+  ZC_REQUIRE(module != zc::none);
+  const auto moduleBytes = ZC_ASSERT_NONNULL(module).key().encode();
+  auto importedRevision = cross_module::ImportedSignatureViewRevision::computeFramed(
+      identities.fingerprint().digest(), moduleBytes.asPtr(), {});
+  ZC_REQUIRE(importedRevision != zc::none);
+
+  auto result =
+      BorrowInterfaceBuilder::build(BorrowInterfaceBuildInput{session.semanticContext(),
+                                                              identities.fingerprint(),
+                                                              session.module(),
+                                                              facts.revision(),
+                                                              ZC_ASSERT_NONNULL(importedRevision),
+                                                              facts.signatures(),
+                                                              {},
+                                                              identities,
+                                                              session.semanticTypes()});
+  ZC_REQUIRE(result.is<VerifiedBorrowInterfaceSurface>());
+  const auto summaries = result.get<VerifiedBorrowInterfaceSurface>().summaries();
+  ZC_REQUIRE(summaries.size() == 4);
+  for (const auto& summary : summaries) {
+    ZC_EXPECT(summary.directInputs.size() == 0);
+    ZC_EXPECT(summary.returnRelation.tag() == BorrowReturnRelationTag::None);
+  }
 }
 
 ZC_TEST("BorrowInterfaceBuilder projects the selected source failures in order") {

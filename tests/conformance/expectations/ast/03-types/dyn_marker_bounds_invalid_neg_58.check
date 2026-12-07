@@ -1,0 +1,12 @@
+// RUN: %zomc compile --dump-ast %corpus/03-types/dyn_marker_bounds_invalid_neg_58.zom | %FileCheck %s
+
+// CHECK: DynTypeExpr
+// CHECK: DynTypeMarkerList {{.*}} n_markers=8
+// CHECK: segments=["unknown", "Missing"] leading=None
+// CHECK-NEXT: {{.*}} segments=["Plain"] leading=None
+// CHECK-NEXT: {{.*}} segments=["Behavior"] leading=None
+// CHECK-NEXT: {{.*}} segments=["Generic"] leading=None
+// CHECK-NEXT: {{.*}} segments=["MarkerAlias"] leading=None
+// CHECK-NEXT: {{.*}} segments=["LocalMark"] leading=None
+// CHECK-NEXT: {{.*}} segments=["LocalMark"] leading=None
+// CHECK-NEXT: {{.*}} segments=["conformance", "LocalMark"] leading=None

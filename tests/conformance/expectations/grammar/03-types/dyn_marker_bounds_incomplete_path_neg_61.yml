@@ -1,0 +1,5 @@
+section: "Existential Types"
+covers_rule: "dynType, markerPath"
+expected: "REJECT"
+notes:
+  - "A path separator in a marker bound must be followed by an identifier."

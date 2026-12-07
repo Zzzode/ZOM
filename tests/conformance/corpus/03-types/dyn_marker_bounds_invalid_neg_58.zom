@@ -1,0 +1,13 @@
+interface Drawable {
+    fn draw(this);
+}
+
+interface LocalMark {}
+interface Behavior {
+    fn run(this);
+}
+interface Generic<T> {}
+struct Plain {}
+alias MarkerAlias = i32;
+
+let value: dyn Drawable + unknown::Missing + Plain + Behavior + Generic + MarkerAlias + LocalMark + LocalMark + conformance::LocalMark;

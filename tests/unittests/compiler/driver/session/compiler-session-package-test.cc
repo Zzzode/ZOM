@@ -2070,7 +2070,7 @@ ZC_TEST("Module interfaces retain materialized module leases after session teard
   ZC_EXPECT(boundModule.parsedModule().tree().contains(boundModule.tree().root()));
 }
 
-ZC_TEST("CompilerSession retains empty prelude signature lineage after local shadowing") {
+ZC_TEST("CompilerSession retains prelude marker signature lineage after local shadowing") {
   basic::LangOptions languageOptions;
   basic::CompilerOptions compilerOptions;
   identity::SemanticContextFactory contextFactory;
@@ -2184,8 +2184,16 @@ ZC_TEST("CompilerSession retains empty prelude signature lineage after local sha
           ZC_EXPECT(surfaceRevision.value.digest() == surface.surface.revision().digest());
         }
         ZC_EXPECT(prelude.origin() == checker::cross_module::SignatureViewOrigin::Prelude);
-        ZC_EXPECT(prelude.authorizedRoots().size() == 0);
-        ZC_EXPECT(prelude.lookupDefinitions().size() == 0);
+        ZC_EXPECT(prelude.authorizedRoots().size() == 4);
+        ZC_EXPECT(prelude.lookupDefinitions().size() == 4);
+        for (const auto& definition : prelude.lookupDefinitions()) {
+          const auto& payload = definition.payload.variant();
+          ZC_REQUIRE(payload.is<checker::signature::InterfaceSignature>());
+          ZC_EXPECT(payload.get<checker::signature::InterfaceSignature>().markerOnly);
+          const auto record = identities.definition(definition.definition);
+          ZC_EXPECT(ZC_REQUIRE_NONNULL(record).record().module().crate().unit().kind() ==
+                    identity::CompilationUnitKind::Toolchain);
+        }
         ZC_EXPECT(prelude.supportDefinitions().size() == 0);
         ZC_EXPECT(prelude.moduleTargets().size() == 0);
       }
@@ -2227,8 +2235,8 @@ ZC_TEST("CompilerSession projects core prelude re-exports through the prelude su
   ZC_IF_SOME(surface, boundView.preludeSurface()) {
     ZC_EXPECT(prelude.sourceModule() == surface.module);
     const auto& preludeRevision = prelude.bindingSurfaceRevision().variant().value;
-    ZC_REQUIRE(prelude.authorizedRoots().size() == 2);
-    ZC_REQUIRE(prelude.lookupDefinitions().size() == 2);
+    ZC_REQUIRE(prelude.authorizedRoots().size() == 6);
+    ZC_REQUIRE(prelude.lookupDefinitions().size() == 4);
     for (const auto& root : prelude.authorizedRoots()) {
       ZC_EXPECT(root.sourceModule != prelude.sourceModule());
       const auto& rootSurfaceRevision = root.bindingSurfaceRevision.variant();

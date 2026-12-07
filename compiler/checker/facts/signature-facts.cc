@@ -13,6 +13,7 @@
 // the License.
 
 #include "compiler/basic/sort.h"
+#include "compiler/checker/facts/signature-facts-build-internal.h"
 #include "compiler/checker/facts/signature-facts-internal.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/type/semantic-type-store.h"
@@ -850,6 +851,29 @@ zc::Maybe<SignatureFactsRevision> SignatureFactsRevision::computeFramed(
   auto digest = identity::sha256(encoder.finish().asPtr());
   ZC_IF_SOME(value, digest) { return SignatureFactsRevision(value); }
   return zc::none;
+}
+
+SourceTypeResolution resolveSourceType(
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    type::SemanticTypeStore& semanticTypes, ast::NodeId typeSyntax,
+    const cross_module::ImportedSignatureView* importedSignatures,
+    const VerifiedSignatureFacts* localSignatures) {
+  zc::Maybe<zc::ArrayPtr<const SemanticSignature>> localDeclarations;
+  if (localSignatures != nullptr) localDeclarations = localSignatures->signatures();
+  SourceTypeResolution result;
+  detail::SourceTypeBuilder builder(boundModule, identities, semanticTypes, {}, result.failures,
+                                    zc::none, zc::none, importedSignatures, true, nullptr,
+                                    localDeclarations);
+  auto built = builder.build(typeSyntax);
+  ZC_IF_SOME(value, built) { result.type = value.type; }
+  if (result.type == zc::none && result.failures.empty()) {
+    ZC_IF_SOME(failure, detail::signatureSourceFailure(
+                            SignatureSourceDiagnostic::TypeExpressionSemanticsUnavailable,
+                            boundModule, typeSyntax, typeSyntax)) {
+      result.failures.add(zc::mv(failure));
+    }
+  }
+  return result;
 }
 
 }  // namespace zomlang::compiler::checker::signature

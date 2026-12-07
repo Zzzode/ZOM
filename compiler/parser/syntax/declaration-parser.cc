@@ -101,8 +101,9 @@ ast::NodeId Parser::Impl::makeAttributePath(ParserSyntaxFactory& builder, size_t
     if (isAttributePathSegment(kindAt(index))) { segments.add(internIdent(builder, index)); }
   }
 
+  const bool leading = start < end && kindAt(start) == ast::SyntaxKind::ColonColon;
   return builder.makeAttributePath(rangeFor(start, end), builder.makeIdentList(segments.asPtr()),
-                                   0);
+                                   leading);
 }
 
 size_t Parser::Impl::findAttributePathEnd(size_t start, size_t end) const {

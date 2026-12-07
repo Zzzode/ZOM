@@ -101,9 +101,9 @@ BodyCheckingResult BodyCheckingContext::check() {
     if (inBlock && syntax.kind == ast::SyntaxKind::VariableDeclarator) {
       const ast::NodeId typeSyntax(syntax.payload.words[ast::kVariableDeclaratorTyWord]);
       if (syntaxTree.contains(typeSyntax)) {
-        auto resolved =
-            signature::resolveSourceType(input.boundModule, input.identities, input.semanticTypes,
-                                         typeSyntax, &input.importedSignatures);
+        auto resolved = signature::resolveSourceType(
+            input.boundModule, input.identities, input.semanticTypes, typeSyntax,
+            &input.importedSignatures, &input.signatureFacts);
         if (resolved.type != zc::none) {
           annotations.add(LocalAnnotation{node, ZC_ASSERT_NONNULL(resolved.type)});
         } else if (resolved.failures.empty()) {

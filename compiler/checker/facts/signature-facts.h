@@ -1251,7 +1251,8 @@ enum class SignatureSourceDiagnostic : uint16_t {
   // RFC 0066 declaration-level intrinsics.
   IntrinsicDeclarationOutsideCore = 4137,
   IntrinsicRoleSignatureMismatch = 4138,
-  IntrinsicRoleConflict = 4139
+  IntrinsicRoleConflict = 4139,
+  DynMarkerNotMarkerInterface = 4158
 };
 
 struct SignatureLiteralDisplayArg final {
@@ -1329,7 +1330,8 @@ struct SourceTypeResolution final {
 ZC_NODISCARD SourceTypeResolution resolveSourceType(
     const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
     type::SemanticTypeStore& semanticTypes, ast::NodeId typeSyntax,
-    const cross_module::ImportedSignatureView* importedSignatures = nullptr);
+    const cross_module::ImportedSignatureView* importedSignatures = nullptr,
+    const VerifiedSignatureFacts* localSignatures = nullptr);
 
 /// \brief Structured advisory retained by a successful or source-rejected signature result.
 struct SignatureAdvisoryRef final {

@@ -1,0 +1,15 @@
+import core::marker::{Send as ImportedSend};
+
+interface Iterator {
+    type Item;
+}
+interface Drawable {
+    fn draw(this);
+}
+interface LocalMark {}
+alias MarkedIterator = dyn Iterator<Item = i32> + LocalMark;
+
+fn copy(value: dyn Drawable + LocalMark + ImportedSend + Copy) -> i32 {
+    let local: dyn Drawable + core::prelude::Copy + ::core::marker::Send + conformance::LocalMark = value;
+    return 1;
+}

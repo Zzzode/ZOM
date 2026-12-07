@@ -22,16 +22,17 @@ namespace parser {
 
 bool Parser::Impl::continuesDynType(size_t interfaceIndex) const {
   const size_t count = context.bufferedTokenLimit();
-  size_t cursor = interfaceIndex + 1;
+  size_t cursor = findTypePathEnd(interfaceIndex, count);
   // Skip a balanced generic-argument / associated-binding list `<...>`.
   if (cursor < count && kindAt(cursor) == ast::SyntaxKind::LessThan) {
     TokenCursor angleCursor = tokenCursorAt(cursor);
     if (consumeBalancedAngleList(angleCursor, count)) { cursor = angleCursor.position(); }
   }
-  // Skip any marker bounds (`+ M [+ N]`).
+  // Skip the same qualified marker paths as the type parser.
   while (cursor < count && kindAt(cursor) == ast::SyntaxKind::Plus) {
-    ++cursor;  // '+'
-    if (cursor < count && kindAt(cursor) == ast::SyntaxKind::Identifier) { ++cursor; }
+    ++cursor;
+    if (cursor < count && kindAt(cursor) == ast::SyntaxKind::ColonColon) ++cursor;
+    cursor = findAttributePathEnd(cursor, count);
   }
   if (cursor >= count) { return false; }
   switch (kindAt(cursor)) {
@@ -101,7 +102,7 @@ void Parser::Impl::diagnoseTokenPatterns() {
 
     // RFC 0002: Forward state tracking for interface element head detection.
     // atInterfaceElementHead is true when the current token follows a '{' or ';'
-    // with only interface modifiers in between — computed without backward scanning.
+    // with only interface modifiers in between - computed without backward scanning.
     const bool atInterfaceElementHead =
         insideInterfaceTopLevel && lastNonModifierWasBoundary && !isInterfaceModifier(kind) &&
         kind != ast::SyntaxKind::LeftBrace && kind != ast::SyntaxKind::Semicolon;
@@ -117,7 +118,7 @@ void Parser::Impl::diagnoseTokenPatterns() {
 
     // RFC 0002: Forward state tracking for interface method initializer detection.
     // sawFnSinceLastInterfaceBoundary is true when 'fn' appeared since the last
-    // '{', ';', or '}' — replaces backward scan in isInterfaceMethodInitializer.
+    // '{', ';', or '}' - replaces backward scan in isInterfaceMethodInitializer.
     if (kind == ast::SyntaxKind::LeftBrace || kind == ast::SyntaxKind::Semicolon ||
         kind == ast::SyntaxKind::RightBrace) {
       sawFnSinceLastInterfaceBoundary = false;

@@ -28,7 +28,9 @@ SourceTypeBuilder::SourceTypeBuilder(
     zc::ArrayPtr<const identity::GenericParameterId> genericParameters,
     zc::Vector<SignatureSourceFailureRef>& sink, zc::Maybe<identity::DefId> contextualInterface,
     zc::Maybe<identity::SemanticTypeId> taskHandleType,
-    const cross_module::ImportedSignatureView* importedSignatures, bool lexicalTypeScope)
+    const cross_module::ImportedSignatureView* importedSignatures, bool lexicalTypeScope,
+    const VerifiedMarkerShapeInventory* markerShapes,
+    zc::Maybe<zc::ArrayPtr<const SemanticSignature>> localSignatures)
     : boundModule(boundModule),
       identities(identities),
       semanticTypes(semanticTypes),
@@ -37,7 +39,9 @@ SourceTypeBuilder::SourceTypeBuilder(
       contextualInterface(zc::mv(contextualInterface)),
       taskHandleType(zc::mv(taskHandleType)),
       importedSignatures(importedSignatures),
-      lexicalTypeScope(lexicalTypeScope) {}
+      lexicalTypeScope(lexicalTypeScope),
+      markerShapes(markerShapes),
+      localSignatures(localSignatures) {}
 
 template <typename DataBuilder, typename PatternBuilder>
 zc::Maybe<BuiltSourceType> SourceTypeBuilder::buildUnary(ast::NodeId child, DataBuilder dataBuilder,
@@ -479,27 +483,5 @@ zc::Maybe<BuiltSourceType> SourceTypeBuilder::buildOptional(const ast::Node& syn
 }
 
 }  // namespace detail
-
-using detail::signatureSourceFailure;
-using detail::SourceTypeBuilder;
-
-SourceTypeResolution resolveSourceType(
-    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
-    type::SemanticTypeStore& semanticTypes, ast::NodeId typeSyntax,
-    const cross_module::ImportedSignatureView* importedSignatures) {
-  SourceTypeResolution result;
-  SourceTypeBuilder builder(boundModule, identities, semanticTypes, {}, result.failures, zc::none,
-                            zc::none, importedSignatures, true);
-  auto built = builder.build(typeSyntax);
-  ZC_IF_SOME(value, built) { result.type = value.type; }
-  if (result.type == zc::none && result.failures.empty()) {
-    ZC_IF_SOME(failure,
-               signatureSourceFailure(SignatureSourceDiagnostic::TypeExpressionSemanticsUnavailable,
-                                      boundModule, typeSyntax, typeSyntax)) {
-      result.failures.add(zc::mv(failure));
-    }
-  }
-  return result;
-}
 
 }  // namespace zomlang::compiler::checker::signature

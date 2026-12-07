@@ -1,0 +1,10 @@
+interface Drawable {
+    fn draw(this);
+}
+interface First {}
+interface Second {}
+
+fn copy(value: dyn Drawable + First) -> i32 {
+    let local: dyn Drawable + Second = value;
+    return 1;
+}

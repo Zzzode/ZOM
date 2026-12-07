@@ -93,7 +93,8 @@ zc::Maybe<SourceGenericParametersBuildResult> buildSourceGenericParameters(
   for (const auto& entry : entries) { identities.add(entry.parameter); }
   zc::Vector<SignatureSourceFailureRef> listFailures;
   SourceTypeBuilder typeBuilder(input.boundModule, input.identities, input.semanticTypes,
-                                identities.asPtr(), listFailures);
+                                identities.asPtr(), listFailures, zc::none, zc::none,
+                                input.importedSignatures, false, &input.markerShapes);
   zc::Vector<GenericParameterSignature> signatures(entries.size());
   const auto& tree = input.boundModule.tree();
   for (size_t index = 0; index < entries.size(); ++index) {
@@ -307,7 +308,8 @@ zc::Maybe<SourceCallableParametersBuildResult> buildCallableParameters(
   }
   SourceTypeBuilder typeBuilder(input.boundModule, input.identities, input.semanticTypes,
                                 genericParameters, listFailures, contextualInterface,
-                                parameterTaskHandleType, input.importedSignatures);
+                                parameterTaskHandleType, input.importedSignatures, false,
+                                &input.markerShapes);
   zc::Vector<ParameterSignature> parameters(entries.size());
   for (const auto& entry : entries) {
     if (!tree.contains(entry.node) ||

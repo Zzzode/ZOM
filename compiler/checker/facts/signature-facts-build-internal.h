@@ -69,7 +69,9 @@ public:
                     zc::Maybe<identity::DefId> contextualInterface = zc::none,
                     zc::Maybe<identity::SemanticTypeId> taskHandleType = zc::none,
                     const cross_module::ImportedSignatureView* importedSignatures = nullptr,
-                    bool lexicalTypeScope = false);
+                    bool lexicalTypeScope = false,
+                    const VerifiedMarkerShapeInventory* markerShapes = nullptr,
+                    zc::Maybe<zc::ArrayPtr<const SemanticSignature>> localSignatures = zc::none);
 
   zc::Maybe<BuiltSourceType> build(ast::NodeId node);
   zc::Maybe<InterfaceInstantiation> buildInterface(ast::NodeId node);
@@ -138,10 +140,16 @@ private:
   zc::Vector<AssociatedBinding> readAssociatedBindings(ast::NodeId dynNode,
                                                        ast::NodeId interfaceNode,
                                                        identity::DefId interfaceDef);
+  zc::Maybe<identity::DefId> resolveDynMarkerPath(ast::NodeId markerPathNode) const;
+  bool classifyDynMarkerInterface(identity::DefId definition);
+  bool hasLocalMarkerShape(identity::DefId definition, zc::Vector<identity::DefId>& active,
+                           zc::Vector<identity::DefId>& verified);
+  zc::Maybe<zc::Vector<identity::DefId>> readDynMarkers(const ast::Node& syntax);
   zc::Maybe<BuiltSourceType> internExistential(identity::DefId interfaceDef,
                                                zc::Vector<identity::SemanticTypeId>&& interfaceArgs,
                                                zc::Vector<TypeKeyPattern>&& interfaceArgPatterns,
-                                               zc::Vector<AssociatedBinding>&& bindings);
+                                               zc::Vector<AssociatedBinding>&& bindings,
+                                               zc::Vector<identity::DefId>&& markers);
   zc::Maybe<BuiltSourceType> buildTuple(const ast::Node& syntax);
   zc::Maybe<uint64_t> arrayLength(ast::NodeId expression) const;
   zc::Maybe<BuiltSourceType> buildFixedArray(uint32_t elementWord, uint32_t lengthWord);
@@ -180,6 +188,8 @@ private:
   /// resolution on this builder.
   const cross_module::ImportedSignatureView* importedSignatures;
   bool lexicalTypeScope;
+  const VerifiedMarkerShapeInventory* markerShapes;
+  zc::Maybe<zc::ArrayPtr<const SemanticSignature>> localSignatures;
   // Stack of type alias definitions currently being resolved on this builder,
   // used to detect recursive alias cycles (A = B, B = A).
   zc::Vector<identity::DefId> visitingAliases;

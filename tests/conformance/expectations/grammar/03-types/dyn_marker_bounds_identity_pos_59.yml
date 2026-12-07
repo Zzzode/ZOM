@@ -1,0 +1,5 @@
+section: "Existential Types"
+covers_rule: "dynType, dynAssocBinding, markerPath"
+expected: "ACCEPT"
+notes:
+  - "An alias combines an associated type binding and a marker. The local annotation uses both relative and root-qualified marker paths."

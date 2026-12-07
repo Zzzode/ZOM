@@ -287,6 +287,18 @@ size_t diagnosticSize(CompilerSession& session) {
   return finalizedDiagnostics(session).authoritative().size();
 }
 
+const checker::signature::CallableSignature& userCallableSignature(const CompilerSession& session) {
+  const auto facts = session.getVerifiedSignatureFacts();
+  ZC_REQUIRE(facts.size() != 0);
+  for (const auto& signature : facts.back().signatures()) {
+    if (signature.definitionKind != identity::DefinitionKind::Function) continue;
+    const auto& payload = signature.payload.variant();
+    ZC_REQUIRE(payload.is<checker::signature::CallableSignature>());
+    return payload.get<checker::signature::CallableSignature>();
+  }
+  ZC_FAIL_REQUIRE("missing user callable signature");
+}
+
 }  // namespace
 
 namespace {
@@ -755,6 +767,138 @@ ZC_TEST("CompilerSessionTest.UnimportedTypeNameStaysUnresolvedInCallableSignatur
   ZC_REQUIRE(session->bindSources());
   ZC_EXPECT(!session->checkSources());
   ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::TypeNameUnresolved) == 1);
+}
+
+ZC_TEST("CompilerSessionTest.ResolvesImportedDynMarkersInCallableSignatures") {
+  auto session = packageSession(
+      R"zom(import app::child::{UserMarker};
+import core::marker::{Send};
+import core::prelude::{Copy, Linear, Sync};
+interface I { fn f(this); }
+fn inspect(simple: dyn I + UserMarker + Send,
+           qualified: dyn I + core::marker::Send + app::child::UserMarker,
+           prelude: dyn I + Copy + Linear + Sync) -> i32 {
+    return 1;
+}
+)zom"_zc,
+      "module child;\nexport interface UserMarker {}\n"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_REQUIRE(session->checkSources());
+  ZC_EXPECT(!session->hasDiagnosticErrors());
+  ZC_EXPECT(session->getIncidents().empty());
+
+  const auto& parameters = userCallableSignature(*session).parameters;
+  ZC_REQUIRE(parameters.size() == 3);
+  ZC_EXPECT(parameters[0].type == parameters[1].type);
+  ZC_EXPECT(parameters[0].type != parameters[2].type);
+  const auto store = session->getSemanticTypeStore();
+  ZC_REQUIRE(store != zc::none);
+  const size_t expectedMarkerCounts[] = {2, 2, 3};
+  for (size_t index = 0; index < parameters.size(); ++index) {
+    const auto lookup = ZC_REQUIRE_NONNULL(store).get(parameters[index].type);
+    ZC_REQUIRE(lookup.is<type::SemanticTypeLookup>());
+    const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+    ZC_REQUIRE(data.is<type::semantic::ExistentialTypeData>());
+    ZC_EXPECT(data.get<type::semantic::ExistentialTypeData>().markers.size() ==
+              expectedMarkerCounts[index]);
+  }
+}
+
+ZC_TEST("CompilerSessionTest.ResolvesImplicitPreludeDynMarkersToTheirCanonicalIdentities") {
+  auto session = packageSession(R"zom(interface I { fn f(this); }
+fn inspect(implicit: dyn I + Copy + Linear + Send + Sync,
+           qualified: dyn I + core::prelude::Sync + core::prelude::Send
+                          + core::prelude::Linear + core::prelude::Copy) -> i32 {
+    return 1;
+}
+)zom"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_REQUIRE(session->checkSources());
+  ZC_EXPECT(!session->hasDiagnosticErrors());
+  ZC_EXPECT(session->getIncidents().empty());
+
+  const auto& parameters = userCallableSignature(*session).parameters;
+  ZC_REQUIRE(parameters.size() == 2);
+  ZC_EXPECT(parameters[0].type == parameters[1].type);
+  const auto store = session->getSemanticTypeStore();
+  const auto lookup = ZC_REQUIRE_NONNULL(store).get(parameters[0].type);
+  ZC_REQUIRE(lookup.is<type::SemanticTypeLookup>());
+  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+  ZC_REQUIRE(data.is<type::semantic::ExistentialTypeData>());
+  ZC_EXPECT(data.get<type::semantic::ExistentialTypeData>().markers.size() == 4);
+}
+
+ZC_TEST("CompilerSessionTest.LocalDynMarkerShadowsAnImplicitPreludeMarker") {
+  auto session = packageSession(R"zom(interface I { fn f(this); }
+interface Copy {}
+fn inspect(bare: dyn I + Copy, local: dyn I + app::Copy,
+           prelude: dyn I + core::prelude::Copy) -> i32 {
+    return 1;
+}
+)zom"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_REQUIRE(session->checkSources());
+  ZC_EXPECT(!session->hasDiagnosticErrors());
+  ZC_EXPECT(session->getIncidents().empty());
+
+  const auto& parameters = userCallableSignature(*session).parameters;
+  ZC_REQUIRE(parameters.size() == 3);
+  ZC_EXPECT(parameters[0].type == parameters[1].type);
+  ZC_EXPECT(parameters[0].type != parameters[2].type);
+}
+
+ZC_TEST("CompilerSessionTest.ResolvesDynMarkersThroughAnImportedModuleAlias") {
+  auto session = packageSession(
+      R"zom(import app::child as marks;
+interface I { fn f(this); }
+fn inspect(throughAlias: dyn I + marks::UserMarker,
+           throughModule: dyn I + app::child::UserMarker) -> i32 {
+    return 1;
+}
+)zom"_zc,
+      "module child;\nexport interface UserMarker {}\n"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_REQUIRE(session->checkSources());
+  ZC_EXPECT(!session->hasDiagnosticErrors());
+  ZC_EXPECT(session->getIncidents().empty());
+
+  const auto& parameters = userCallableSignature(*session).parameters;
+  ZC_REQUIRE(parameters.size() == 2);
+  ZC_EXPECT(parameters[0].type == parameters[1].type);
+}
+
+ZC_TEST("CompilerSessionTest.RejectsUnauthorizedDynMarkerNames") {
+  auto session = packageSession(
+      R"zom(import app::child as marks;
+interface I { fn f(this); }
+alias Broken = dyn I + UserMarker + app::child::Hidden + marks::Hidden + unknown::UserMarker;
+)zom"_zc,
+      "module child;\ninterface Hidden {}\nexport interface UserMarker : Hidden {}\n"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::TypeNameUnresolved) == 4);
+  ZC_EXPECT(diagnosticSize(*session) == 4);
+  ZC_EXPECT(session->getIncidents().empty());
+}
+
+ZC_TEST("CompilerSessionTest.RejectsAnImportedBehaviorInterfaceAsADynMarker") {
+  auto session = packageSession(
+      R"zom(import app::child::{Behavior};
+interface I { fn f(this); }
+alias Broken = dyn I + Behavior + app::child::Behavior;
+)zom"_zc,
+      "module child;\nexport interface Behavior { fn f(this); }\n"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::DynMarkerNotMarkerInterface) == 2);
+  ZC_EXPECT(diagnosticSize(*session) == 2);
+  ZC_EXPECT(session->getIncidents().empty());
 }
 
 ZC_TEST("CompilerSessionTest.CheckerPreflightMaterializesSourceBackedCoreBootstrapInterfaces") {

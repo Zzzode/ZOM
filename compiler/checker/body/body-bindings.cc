@@ -26,9 +26,10 @@ namespace zomlang::compiler::checker::body::detail {
 zc::Maybe<identity::SemanticTypeId> probeSourceType(
     const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
     type::SemanticTypeStore& semanticTypes, ast::NodeId syntax,
-    const cross_module::ImportedSignatureView* importedSignatures) {
+    const cross_module::ImportedSignatureView* importedSignatures,
+    const signature::VerifiedSignatureFacts* localSignatures) {
   return signature::resolveSourceType(boundModule, identities, semanticTypes, syntax,
-                                      importedSignatures)
+                                      importedSignatures, localSignatures)
       .type;
 }
 
@@ -621,7 +622,7 @@ zc::Maybe<identity::SemanticTypeId> ownerLocalReferenceType(
           tree.node(parameterNode).payload.words[ast::kFunctionParameterDeclTyWord]);
       if (!tree.contains(annotation)) return zc::none;
       return probeSourceType(input.boundModule, input.identities, input.semanticTypes, annotation,
-                             &input.importedSignatures);
+                             &input.importedSignatures, &input.signatureFacts);
     }
     for (const auto& local : input.boundModule.definitions().ownerLocalBindings()) {
       if (local.binding != value || !local.site.value().is<binder::PatternBindingSite>()) {
@@ -668,7 +669,7 @@ zc::Maybe<identity::SemanticTypeId> ownerLocalReferenceType(
           tree.node(site.introducer).payload.words[ast::kVariableDeclaratorTyWord]);
       if (!tree.contains(annotation)) return zc::none;
       return probeSourceType(input.boundModule, input.identities, input.semanticTypes, annotation,
-                             &input.importedSignatures);
+                             &input.importedSignatures, &input.signatureFacts);
     }
   }
   return zc::none;
@@ -756,267 +757,6 @@ zc::Maybe<identity::SemanticTypeId> ownerLocalInitializerDeclaredType(
     return probeSourceType(boundModule, identities, semanticTypes, annotation, importedSignatures);
   }
   return zc::none;
-}
-
-// A selected concrete-to-dyn erasure at one annotated initializer site. The
-// slice admits only a non-generic nominal concrete type erased to a bare
-// object-safe principal interface with matching associated bindings and no
-// marker or additional-interface requirements.
-struct DynErasePlan final {
-  identity::DefId interface;
-  identity::ImplId impl;
-  zc::Vector<checked::AssociatedTypeBindingData> bindings;
-};
-
-// Reads the existential payload of `type` when it is in the erasable slice
-// shape, or none for every other type form.
-zc::Maybe<const type::semantic::ExistentialTypeData&> erasableExistentialType(
-    type::SemanticTypeStore& semanticTypes, identity::SemanticTypeId type) {
-  auto lookup = semanticTypes.get(type);
-  if (!lookup.is<type::SemanticTypeLookup>()) { return zc::none; }
-  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
-  if (!data.is<type::semantic::ExistentialTypeData>()) { return zc::none; }
-  const auto& existential = data.get<type::semantic::ExistentialTypeData>();
-  if (!existential.principal.arguments.empty() || existential.additionalInterfaces.size() != 0 ||
-      existential.markers.size() != 0) {
-    return zc::none;
-  }
-  return existential;
-}
-
-// Resolves the return type annotation of a function definition, or none when
-// the definition is not a function declaration with a return annotation.
-zc::Maybe<identity::SemanticTypeId> functionReturnType(
-    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
-    type::SemanticTypeStore& semanticTypes, identity::DefId function,
-    const cross_module::ImportedSignatureView* importedSignatures) {
-  const auto& tree = boundModule.tree();
-  zc::Maybe<ast::NodeId> functionNode;
-  for (const auto& definition : boundModule.definitions().definitions()) {
-    if (definition.definition == function) {
-      functionNode = definition.node;
-      break;
-    }
-  }
-  if (functionNode == zc::none || !tree.contains(ZC_ASSERT_NONNULL(functionNode)) ||
-      tree.node(ZC_ASSERT_NONNULL(functionNode)).kind != ast::SyntaxKind::FunctionDecl) {
-    return zc::none;
-  }
-  const ast::NodeId returnAnnotation(
-      tree.node(ZC_ASSERT_NONNULL(functionNode)).payload.words[ast::kFunctionDeclRetTyWord]);
-  if (!tree.contains(returnAnnotation)) { return zc::none; }
-  return probeSourceType(boundModule, identities, semanticTypes, returnAnnotation,
-                         importedSignatures);
-}
-
-// Resolves the return type of a direct call's callee, or none when the callee
-// is not a resolvable function declaration.
-zc::Maybe<identity::SemanticTypeId> directCallReturnType(
-    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
-    type::SemanticTypeStore& semanticTypes, ast::NodeId callNode,
-    const cross_module::ImportedSignatureView* importedSignatures) {
-  const auto& tree = boundModule.tree();
-  if (!tree.contains(callNode) || tree.node(callNode).kind != ast::SyntaxKind::CallExpression) {
-    return zc::none;
-  }
-  const ast::NodeId callee(tree.node(callNode).payload.words[ast::kCallExpressionCalleeWord]);
-  if (!tree.contains(callee) || tree.node(callee).kind != ast::SyntaxKind::IdentExpr) {
-    return zc::none;
-  }
-  auto callable = resolvedDefinition(boundModule.bindings(), callee);
-  if (callable == zc::none) { return zc::none; }
-  return functionReturnType(boundModule, identities, semanticTypes, ZC_ASSERT_NONNULL(callable),
-                            importedSignatures);
-}
-
-// Statically decides whether an identifier initializer already carries the
-// declared erasable existential, making the assignment an identity copy that
-// needs no DynErase. It mirrors the producer's identifier type resolution
-// without depending on facts produced later, reading every terminal type from
-// its closed source annotation (the same resolver that produces `declared`,
-// so equal annotations intern to equal type ids):
-//   - a callable parameter contributes its parameter annotation;
-//   - an annotated owner local contributes its annotation;
-//   - an unannotated local transparently follows its initializer chain (a bare
-//     reference or a direct call returning the declared type).
-// Returns true only on a proven same-existential source; every unprovable
-// shape is treated as a potential erasure so the requirement never under-counts
-// a coercion the producer actually records.
-bool isIdentityExistentialInitializer(
-    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
-    type::SemanticTypeStore& semanticTypes, ast::NodeId node, identity::SemanticTypeId declared,
-    unsigned depth, const cross_module::ImportedSignatureView* importedSignatures) {
-  constexpr unsigned kMaxChainDepth = 64;
-  if (depth > kMaxChainDepth) { return false; }
-  const auto& tree = boundModule.tree();
-  if (!tree.contains(node) || tree.node(node).kind != ast::SyntaxKind::IdentExpr) { return false; }
-
-  // Callable parameter terminal: read the parameter declaration annotation.
-  auto parameter = resolvedCallableParameter(boundModule.bindings(), node);
-  if (parameter != zc::none) {
-    ZC_IF_SOME(handle, parameter) {
-      for (const auto& entry : boundModule.definitions().callableParameters()) {
-        if (entry.parameter != handle) { continue; }
-        if (!tree.contains(entry.node) ||
-            tree.node(entry.node).kind != ast::SyntaxKind::FunctionParameterDecl) {
-          return false;
-        }
-        const ast::NodeId annotation(
-            tree.node(entry.node).payload.words[ast::kFunctionParameterDeclTyWord]);
-        if (!tree.contains(annotation)) { return false; }
-        auto parameterType =
-            probeSourceType(boundModule, identities, semanticTypes, annotation, importedSignatures);
-        return parameterType != zc::none && ZC_ASSERT_NONNULL(parameterType) == declared;
-      }
-    }
-    return false;
-  }
-
-  // Owner-local terminal: an annotated local contributes its annotation; an
-  // unannotated one is transparent and the chain continues through its
-  // initializer.
-  auto binding = resolvedOwnerLocal(boundModule.bindings(), node);
-  if (binding == zc::none) { return false; }
-  ZC_IF_SOME(ownerLocal, binding) {
-    const auto initializer = ownerLocalInitializer(boundModule, ownerLocal);
-    if (initializer == zc::none) { return false; }
-    const ast::NodeId initializerNode = ZC_ASSERT_NONNULL(initializer);
-    auto annotated = ownerLocalInitializerDeclaredType(boundModule, identities, semanticTypes,
-                                                       initializerNode, importedSignatures);
-    if (annotated != zc::none) { return ZC_ASSERT_NONNULL(annotated) == declared; }
-    if (!tree.contains(initializerNode)) { return false; }
-    const auto& initializerSyntax = tree.node(initializerNode);
-    if (initializerSyntax.kind == ast::SyntaxKind::IdentExpr) {
-      return isIdentityExistentialInitializer(boundModule, identities, semanticTypes,
-                                              initializerNode, declared, depth + 1,
-                                              importedSignatures);
-    }
-    if (initializerSyntax.kind == ast::SyntaxKind::CallExpression) {
-      auto returnType = directCallReturnType(boundModule, identities, semanticTypes,
-                                             initializerNode, importedSignatures);
-      return returnType != zc::none && ZC_ASSERT_NONNULL(returnType) == declared;
-    }
-  }
-  return false;
-}
-
-// Statically decides whether a return expression already carries the enclosing
-// function's erasable existential return type, making the return an identity
-// copy that needs no DynErase. Reuses the identifier-chain identity test for
-// identifier returns and extends it to direct call results.
-bool isIdentityExistentialReturn(const CheckerBoundModuleView& boundModule,
-                                 const CheckerIdentityAuthority& identities,
-                                 type::SemanticTypeStore& semanticTypes, ast::NodeId node,
-                                 identity::SemanticTypeId declared, unsigned depth,
-                                 const cross_module::ImportedSignatureView* importedSignatures) {
-  constexpr unsigned kMaxChainDepth = 64;
-  if (depth > kMaxChainDepth) { return false; }
-  const auto& tree = boundModule.tree();
-  if (!tree.contains(node)) { return false; }
-  const auto& syntax = tree.node(node);
-  if (syntax.kind == ast::SyntaxKind::IdentExpr) {
-    return isIdentityExistentialInitializer(boundModule, identities, semanticTypes, node, declared,
-                                            depth, importedSignatures);
-  }
-  if (syntax.kind == ast::SyntaxKind::CallExpression) {
-    auto returnType =
-        directCallReturnType(boundModule, identities, semanticTypes, node, importedSignatures);
-    return returnType != zc::none && ZC_ASSERT_NONNULL(returnType) == declared;
-  }
-  return false;
-}
-
-// Selects the unique non-generic impl that erases `concrete` to the
-// existential's principal interface. Returns none when no impl applies; the
-// frozen coherent view guarantees at most one impl for a concrete self type.
-zc::Maybe<identity::ImplId> selectDynEraseImpl(
-    const BodyCheckingInput& input, identity::SemanticTypeId concrete,
-    const type::semantic::ExistentialTypeData& existential) {
-  auto concreteLookup = input.semanticTypes.get(concrete);
-  if (!concreteLookup.is<type::SemanticTypeLookup>()) { return zc::none; }
-  const auto& concreteData = concreteLookup.get<type::SemanticTypeLookup>().data();
-  // The concrete type must be a closed type, i.e. one with no type arguments to
-  // substitute into the impl. A nominal with arguments is generic; a primitive
-  // is closed by construction and reaches the impl-head match below like any
-  // other closed self type.
-  if (concreteData.is<type::semantic::NominalTypeData>()) {
-    if (!concreteData.get<type::semantic::NominalTypeData>().arguments.empty()) return zc::none;
-  } else if (!concreteData.is<type::semantic::PrimitiveTypeData>()) {
-    return zc::none;
-  }
-  zc::Maybe<identity::ImplId> selected;
-  for (const auto& head : input.coherence.implHeads()) {
-    if (head.selfType != concrete) { continue; }
-    if (head.genericParameters.size() != 0) { continue; }
-    if (signature::SignatureFactsCanonicalCodec::implPatternInterface(head.pattern) !=
-        existential.principal.definition) {
-      continue;
-    }
-    bool bindingsMatch = head.associatedBindings.size() == existential.associatedBindings.size();
-    if (bindingsMatch) {
-      for (const auto& required : existential.associatedBindings) {
-        bool found = false;
-        for (const auto& provided : head.associatedBindings) {
-          if (provided.associated == required.associated && provided.type == required.type) {
-            found = true;
-            break;
-          }
-        }
-        if (!found) {
-          bindingsMatch = false;
-          break;
-        }
-      }
-    }
-    if (!bindingsMatch) { continue; }
-    if (selected != zc::none) { return zc::none; }
-    selected = head.impl;
-  }
-  return selected;
-}
-
-// True when coherence already has an impl of the existential's principal
-// interface for the concrete nominal's definition, regardless of whether the
-// concrete type or impl is generic. Used to tell a genuine missing obligation
-// (no impl exists -> ZOM4018) apart from an impl that the non-generic erasure
-// slice cannot lower yet (-> a semantics-unavailable diagnostic).
-bool hasImplForErasureOutsideSlice(const BodyCheckingInput& input,
-                                   identity::SemanticTypeId concrete,
-                                   const type::semantic::ExistentialTypeData& existential) {
-  auto concreteLookup = input.semanticTypes.get(concrete);
-  if (!concreteLookup.is<type::SemanticTypeLookup>()) { return false; }
-  const auto& concreteData = concreteLookup.get<type::SemanticTypeLookup>().data();
-  // A nominal concrete type matches an impl whose self type names the same
-  // definition, so a generic impl head (`impl<T> I for Box<T>`) still counts.
-  // A primitive carries no definition and no arguments, so its head matches
-  // only by exact identity.
-  const bool concreteIsNominal = concreteData.is<type::semantic::NominalTypeData>();
-  if (!concreteIsNominal && !concreteData.is<type::semantic::PrimitiveTypeData>()) { return false; }
-  if (!concreteIsNominal) {
-    for (const auto& head : input.coherence.implHeads()) {
-      if (signature::SignatureFactsCanonicalCodec::implPatternInterface(head.pattern) !=
-          existential.principal.definition) {
-        continue;
-      }
-      if (head.selfType == concrete) { return true; }
-    }
-    return false;
-  }
-  const auto concreteDefinition = concreteData.get<type::semantic::NominalTypeData>().definition;
-  for (const auto& head : input.coherence.implHeads()) {
-    if (signature::SignatureFactsCanonicalCodec::implPatternInterface(head.pattern) !=
-        existential.principal.definition) {
-      continue;
-    }
-    auto selfLookup = input.semanticTypes.get(head.selfType);
-    if (!selfLookup.is<type::SemanticTypeLookup>()) { continue; }
-    const auto& selfData = selfLookup.get<type::SemanticTypeLookup>().data();
-    if (!selfData.is<type::semantic::NominalTypeData>()) { continue; }
-    if (selfData.get<type::semantic::NominalTypeData>().definition == concreteDefinition) {
-      return true;
-    }
-  }
-  return false;
 }
 
 bool isMutableOwnerLocal(const CheckerBoundModuleView& boundModule, ast::NodeId reference) {

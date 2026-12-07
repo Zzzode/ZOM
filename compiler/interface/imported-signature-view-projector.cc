@@ -41,6 +41,29 @@ zc::Maybe<binder::BindingNameKey> importName(const identity::ImportBindingKey& b
       local ? binding.localName().clone() : binding.sourceName().clone());
 }
 
+}  // namespace
+
+namespace detail {
+
+bool isDirectModuleImport(const binder::ImportBindingFact& import,
+                          const binder::VerifiedExportSurface& source) {
+  const auto& target = import.canonicalTarget.value();
+  return import.kind == binder::ImportBindingKind::Import &&
+         import.sourceModule == source.sourceModule() &&
+         import.sourceRevision.digest() == source.revision().digest() &&
+         target.is<binder::ModuleBindingTarget>() &&
+         target.get<binder::ModuleBindingTarget>().module == source.sourceModule();
+}
+
+bool importsConfiguredPrelude(const ownership::AdmittedBoundModule& requester,
+                              const binder::VerifiedExportSurface& source) {
+  ZC_IF_SOME(prelude, requester.preludeSurface()) {
+    return prelude.module == source.sourceModule() &&
+           prelude.surface.revision().digest() == source.revision().digest();
+  }
+  return false;
+}
+
 zc::Maybe<binder::BindingNameKey> moduleAliasName(const checker::CheckerBoundModuleView& requester,
                                                   const binder::ModuleAliasBindingFact& alias) {
   const auto& tree = requester.tree();
@@ -58,6 +81,10 @@ zc::Maybe<binder::BindingNameKey> moduleAliasName(const checker::CheckerBoundMod
   if (name == zc::none) { return zc::none; }
   return binder::BindingNameKey::from(binder::Namespace::Module, zc::mv(ZC_ASSERT_NONNULL(name)));
 }
+
+}  // namespace detail
+
+namespace {
 
 zc::Maybe<binder::BindingTarget> signatureRootBinding(const ExportedBinding& binding) {
   if (!checker::module_interface::isSignatureRootBinding(binding.bindingIdentity) ||
@@ -160,6 +187,19 @@ zc::Maybe<checker::cross_module::ImportedSignatureView> ImportedSignatureViewPro
     zc::Vector<ImportedModuleTargetSelection> moduleTargets;
     SignatureViewOrigin origin = SignatureViewOrigin::Prelude;
     bool hasOrigin = false;
+    bool importsModuleNamespace = false;
+
+    const auto selectExportedDefinitions = [&](SignatureViewOrigin authorization, bool typesOnly) {
+      for (const auto& binding : source.exportedBindings()) {
+        if (typesOnly && binding.name.nameSpace() != binder::Namespace::Type) continue;
+        ZC_IF_SOME(value, signatureRootBinding(binding)) {
+          if (!hasDefinitionSelection(definitions.asPtr(), value)) {
+            definitions.add(
+                ImportedDefinitionBindingSelection{value.clone(), zc::mv(value), authorization});
+          }
+        }
+      }
+    };
 
     for (const auto& import : requester.resolvedImports()) {
       if (import.sourceModule != source.module() ||
@@ -194,6 +234,7 @@ zc::Maybe<checker::cross_module::ImportedSignatureView> ImportedSignatureViewPro
           moduleTargets.add(ImportedModuleTargetSelection{ZC_ASSERT_NONNULL(localName).clone(),
                                                           ZC_ASSERT_NONNULL(localName).clone(),
                                                           SignatureViewOrigin::ExplicitImport});
+          importsModuleNamespace |= detail::isDirectModuleImport(import, source.bindingSurface());
         } else {
           auto exported = exactModuleExport(source, targetModule, ZC_ASSERT_NONNULL(requestedName));
           if (exported == zc::none) { return zc::none; }
@@ -209,7 +250,7 @@ zc::Maybe<checker::cross_module::ImportedSignatureView> ImportedSignatureViewPro
 
     for (const auto& alias : requester.resolvedModuleAliases()) {
       if (alias.canonicalTarget != source.module()) { continue; }
-      auto localName = moduleAliasName(requester, alias);
+      auto localName = detail::moduleAliasName(requester, alias);
       if (localName == zc::none ||
           hasTargetSelection(moduleTargets.asPtr(), ZC_ASSERT_NONNULL(localName))) {
         return zc::none;
@@ -217,27 +258,17 @@ zc::Maybe<checker::cross_module::ImportedSignatureView> ImportedSignatureViewPro
       moduleTargets.add(ImportedModuleTargetSelection{ZC_ASSERT_NONNULL(localName).clone(),
                                                       ZC_ASSERT_NONNULL(localName).clone(),
                                                       SignatureViewOrigin::NamespaceImport});
-      for (const auto& binding : source.exportedBindings()) {
-        auto sourceBinding = signatureRootBinding(binding);
-        if (sourceBinding == zc::none) continue;
-        ZC_IF_SOME(value, sourceBinding) {
-          auto requesterBinding = value.clone();
-          if (!hasDefinitionSelection(definitions.asPtr(), requesterBinding)) {
-            definitions.add(ImportedDefinitionBindingSelection{
-                zc::mv(requesterBinding), value.clone(), SignatureViewOrigin::NamespaceImport});
-          }
-        }
-      }
+      selectExportedDefinitions(SignatureViewOrigin::NamespaceImport, false);
       retainStrongest(SignatureViewOrigin::NamespaceImport, origin, hasOrigin);
     }
 
-    bool isPrelude = false;
-    ZC_IF_SOME(prelude, requester.preludeSurface()) {
-      isPrelude =
-          prelude.module == source.module() &&
-          prelude.surface.revision().digest() == source.bindingSurface().revision().digest();
+    if (importsModuleNamespace) {
+      selectExportedDefinitions(SignatureViewOrigin::NamespaceImport, true);
     }
-    if (isPrelude) { retainStrongest(SignatureViewOrigin::Prelude, origin, hasOrigin); }
+    if (detail::importsConfiguredPrelude(requester, source.bindingSurface())) {
+      selectExportedDefinitions(SignatureViewOrigin::Prelude, true);
+      retainStrongest(SignatureViewOrigin::Prelude, origin, hasOrigin);
+    }
 
     if (!hasOrigin) { continue; }
     auto projected = source.projectImportedSignatures(

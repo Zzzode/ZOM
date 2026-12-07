@@ -11,6 +11,7 @@
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/checker/facts/cross-module-facts.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
+#include "compiler/interface/imported-signature-view-projector.h"
 #include "zc/core/vector.h"
 
 namespace zomlang::compiler::interface {
@@ -205,24 +206,6 @@ zc::Maybe<binder::BindingNameKey> importLocalName(const binder::ImportBindingFac
   if (nameSpace == zc::none) { return zc::none; }
   return binder::BindingNameKey::from(ZC_ASSERT_NONNULL(nameSpace),
                                       import.binding.localName().clone());
-}
-
-zc::Maybe<binder::BindingNameKey> moduleAliasName(const checker::CheckerBoundModuleView& requester,
-                                                  const binder::ModuleAliasBindingFact& alias) {
-  const auto& tree = requester.tree();
-  if (!tree.contains(alias.node)) { return zc::none; }
-  const auto& syntax = tree.node(alias.node);
-  if (syntax.kind != ast::SyntaxKind::ModuleDeclaration ||
-      static_cast<ast::ModuleDeclarationForm>(
-          syntax.payload.words[ast::kModuleDeclarationFormWord]) !=
-          ast::ModuleDeclarationForm::Alias) {
-    return zc::none;
-  }
-  const ast::IdentId identifier(syntax.payload.words[ast::kModuleDeclarationDeclaredNameWord]);
-  if (!identifier) { return zc::none; }
-  auto name = identity::DeclaredDefinitionName::fromCanonical(tree.ident(identifier));
-  if (name == zc::none) { return zc::none; }
-  return binder::BindingNameKey::from(binder::Namespace::Module, zc::mv(ZC_ASSERT_NONNULL(name)));
 }
 
 bool containsDefinition(zc::ArrayPtr<const identity::DefId> values, identity::DefId value) {
@@ -1030,12 +1013,14 @@ VerifiedModuleInterface::projectImportedSignatures(
   zc::Vector<identity::DefId> rootDefinitions(definitionBindings.size());
   for (const auto& selection : definitionBindings) {
     zc::Maybe<identity::DefId> canonicalDefinition;
+    bool sourceTypeExport = false;
     for (const auto& exported : impl->exportedBindings) {
       const auto& targetValue = exported.target.variant();
       if (checker::module_interface::sameSignatureRootBinding(exported.bindingIdentity,
                                                               selection.sourceBinding) &&
           targetValue.is<DefinitionTypeEnrichedTarget>()) {
         canonicalDefinition = targetValue.get<DefinitionTypeEnrichedTarget>().definition;
+        sourceTypeExport = exported.name.nameSpace() == binder::Namespace::Type;
         break;
       }
     }
@@ -1097,9 +1082,21 @@ VerifiedModuleInterface::projectImportedSignatures(
             break;
           }
         }
+        if (!exactAuthorization && sourceTypeExport) {
+          for (const auto& import : requester.resolvedImports()) {
+            if (detail::isDirectModuleImport(import, impl->bindingSurface)) {
+              exactAuthorization = true;
+              break;
+            }
+          }
+        }
         break;
       case checker::cross_module::SignatureViewOrigin::Prelude:
-        return zc::none;
+        exactAuthorization = sourceTypeExport &&
+                             checker::module_interface::sameSignatureRootBinding(
+                                 selection.requesterBinding, sourceBindingTarget) &&
+                             detail::importsConfiguredPrelude(requester, impl->bindingSurface);
+        break;
     }
     if (!exactAuthorization) { return zc::none; }
 
@@ -1164,7 +1161,7 @@ VerifiedModuleInterface::projectImportedSignatures(
     if (requestedName.authorizationOrigin ==
         checker::cross_module::SignatureViewOrigin::NamespaceImport) {
       for (const auto& alias : requester.resolvedModuleAliases()) {
-        auto localName = moduleAliasName(requester, alias);
+        auto localName = detail::moduleAliasName(requester, alias);
         if (localName != zc::none &&
             sameName(ZC_ASSERT_NONNULL(localName), requestedName.requesterName) &&
             alias.canonicalTarget == impl->module) {
