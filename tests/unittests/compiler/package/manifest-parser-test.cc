@@ -560,17 +560,30 @@ long_feature = []
                                zc::arrayPtr(files));
   ZC_REQUIRE(first.is<NormalizedManifest>());
   ZC_REQUIRE(second.is<NormalizedManifest>());
-  auto firstCanonical = CanonicalManifestRecord::from(first.get<NormalizedManifest>());
+  const auto& firstManifest = first.get<NormalizedManifest>();
+  ZC_REQUIRE(firstManifest.binaries().size() == 2);
+  ZC_EXPECT(firstManifest.binaries()[0].name() == "x"_zc);
+  ZC_EXPECT(firstManifest.binaries()[1].name() == "long_name"_zc);
+  ZC_REQUIRE(firstManifest.targetDependencies().size() == 2);
+  ZC_EXPECT(firstManifest.targetDependencies()[0].withoutOrigin().alias() == "x"_zc);
+  ZC_EXPECT(firstManifest.targetDependencies()[1].withoutOrigin().alias() == "long_dep"_zc);
+
+  auto firstCanonical = CanonicalManifestRecord::from(firstManifest);
   auto secondCanonical = CanonicalManifestRecord::from(second.get<NormalizedManifest>());
-  ZC_EXPECT(firstCanonical.encode().asPtr() == secondCanonical.encode().asPtr());
+  const auto firstEncoding = firstCanonical.encode();
+  const auto secondEncoding = secondCanonical.encode();
+  ZC_EXPECT(firstEncoding.asPtr() == secondEncoding.asPtr());
 }
 
 ZC_TEST("ManifestParser.DerivesImplicitTargetsFromRegularFileInventory") {
-  const zc::StringPtr files[] = {"src/main.zom"_zc, "src/lib.zom"_zc};
+  const zc::StringPtr files[] = {"src/main.zom"_zc, "src/lib.zom"_zc, "src/bin/long_name.zom"_zc};
   auto result = parseWithFiles(R"toml([package]
 name = "app"
 version = "1.0.0"
 edition = "2026"
+
+[[bin]]
+name = "long_name"
 )toml"_zc,
                                zc::arrayPtr(files));
   ZC_REQUIRE(result.is<NormalizedManifest>());
@@ -578,9 +591,10 @@ edition = "2026"
   ZC_REQUIRE(manifest.hasLibrary());
   ZC_EXPECT(manifest.library().implicit());
   ZC_EXPECT(manifest.library().name() == "app"_zc);
-  ZC_REQUIRE(manifest.binaries().size() == 1);
+  ZC_REQUIRE(manifest.binaries().size() == 2);
   ZC_EXPECT(manifest.binaries()[0].implicit());
   ZC_EXPECT(manifest.binaries()[0].name() == "app"_zc);
+  ZC_EXPECT(manifest.binaries()[1].name() == "long_name"_zc);
 }
 
 ZC_TEST("ManifestParser.RejectsMissingAndCollidingTargetInventory") {
@@ -630,6 +644,22 @@ path = "cmd/second.zom"
                                       zc::arrayPtr(nameCollisionFiles));
   ZC_REQUIRE(nameCollision.is<ManifestFailure>());
   ZC_EXPECT(nameCollision.get<ManifestFailure>().issue() == ManifestIssue::TargetCollision);
+
+  const zc::StringPtr duplicateFiles[] = {"src/bin/tool.zom"_zc};
+  auto duplicate = parseWithFiles(R"toml([package]
+name = "app"
+version = "1.0.0"
+edition = "2026"
+
+[[bin]]
+name = "tool"
+
+[[bin]]
+name = "tool"
+)toml"_zc,
+                                  zc::arrayPtr(duplicateFiles));
+  ZC_REQUIRE(duplicate.is<ManifestFailure>());
+  ZC_EXPECT(duplicate.get<ManifestFailure>().issue() == ManifestIssue::TargetCollision);
 }
 
 }  // namespace zomlang::compiler::driver::package

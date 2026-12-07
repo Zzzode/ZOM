@@ -782,7 +782,10 @@ static constexpr CustomDisposer<T, F> CUSTOM_DISPOSER_INSTANCE{};
 namespace _ {  // private
 
 inline size_t checkedAllocationAdd(size_t left, size_t right) {
-  ZC_IREQUIRE(right <= static_cast<size_t>(zc::maxValue) - left, "memory allocation size overflow");
+  if (ZC_UNLIKELY(right > static_cast<size_t>(zc::maxValue) - left)) {
+    inlineRequireFailure(__FILE__, __LINE__, "allocation size fits in size_t",
+                         "\"memory allocation size overflow\"", "memory allocation size overflow");
+  }
   return left + right;
 }
 

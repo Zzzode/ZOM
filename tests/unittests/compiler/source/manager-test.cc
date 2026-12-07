@@ -178,9 +178,10 @@ ZC_TEST("SourceManager: Edge Cases and Error Handling") {
                           manager.getEntireTextForBuffer(invalidId));
 
   // Test invalid location
+  const auto bufferId = manager.addMemBufferCopy("source"_zc.asBytes(), "location.txt");
   SourceLoc invalidLoc;
   ZC_EXPECT_THROW_MESSAGE("Invalid source location",
-                          manager.getPresumedLineAndColumnForLoc(invalidLoc, invalidId));
+                          manager.getPresumedLineAndColumnForLoc(invalidLoc, bufferId));
 }
 
 ZC_TEST("SourceManager: Performance") {

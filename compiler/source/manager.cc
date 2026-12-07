@@ -199,7 +199,7 @@ SourceManager::~SourceManager() noexcept(false) = default;
 
 LineAndColumn SourceManager::getPresumedLineAndColumnForLoc(SourceLoc loc,
                                                             BufferId bufferId) const {
-  ZC_IREQUIRE(loc.isValid(), "Invalid source location");
+  ZC_REQUIRE(loc.isValid(), "Invalid source location");
 
   // Handle line number offset of virtual files
   int lineOffset = 0;

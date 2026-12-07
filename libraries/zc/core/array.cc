@@ -21,6 +21,7 @@
 
 #include "zc/core/array.h"
 
+#include "zc/core/debug.h"
 #include "zc/core/exception.h"
 
 namespace zc {
@@ -112,8 +113,8 @@ void* ResourceArrayDisposer::allocate(MemoryResource& resource, size_t elementSi
                                       size_t elementAlignment, size_t elementCount, size_t capacity,
                                       void (*constructElement)(void*),
                                       void (*destroyElement)(void*)) {
-  ZC_IREQUIRE(capacity == 0 || elementSize <= static_cast<size_t>(zc::maxValue) / capacity,
-              "array allocation size overflow");
+  ZC_REQUIRE(capacity == 0 || elementSize <= static_cast<size_t>(zc::maxValue) / capacity,
+             "array allocation size overflow");
   size_t contentSize = elementSize * capacity;
   size_t alignment = zc::max(alignof(ResourceArrayDisposer),
                              zc::max(alignof(ResourceArrayDisposer*), elementAlignment));

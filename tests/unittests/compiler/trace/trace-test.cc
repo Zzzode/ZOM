@@ -14,12 +14,18 @@
 
 #include "compiler/trace/trace.h"
 
+#include "compiler/trace/trace-config.h"
 #include "zc/core/string.h"
 #include "zc/ztest/test.h"
 
 namespace zomlang {
 namespace compiler {
 namespace trace {
+namespace {
+
+constexpr size_t recordedWhenTracing(size_t count) { return ZOM_TRACE_ENABLED ? count : 0; }
+
+}  // namespace
 
 ZC_TEST("TraceTest_BasicTraceEvent") {
   TraceConfig config;
@@ -29,7 +35,7 @@ ZC_TEST("TraceTest_BasicTraceEvent") {
 
   ZC_EXPECT(TraceManager::getInstance().isEnabled(TraceCategory::kParser));
   traceEvent(TraceCategory::kParser, "test event");
-  ZC_EXPECT(TraceManager::getInstance().getEventCount() > 0);
+  ZC_EXPECT(TraceManager::getInstance().getEventCount() == recordedWhenTracing(1));
 
   TraceManager::getInstance().clear();
 }
@@ -41,7 +47,7 @@ ZC_TEST("TraceTest_TraceCounter") {
   TraceManager::getInstance().configure(config);
 
   traceCounter(TraceCategory::kPerformance, "test_counter", "42");
-  ZC_EXPECT(TraceManager::getInstance().getEventCount() > 0);
+  ZC_EXPECT(TraceManager::getInstance().getEventCount() == recordedWhenTracing(1));
 
   TraceManager::getInstance().clear();
 }
@@ -53,7 +59,7 @@ ZC_TEST("TraceTest_ScopeTracer") {
   TraceManager::getInstance().configure(config);
 
   { ScopeTracer tracer(TraceCategory::kLexer, "test scope"); }
-  ZC_EXPECT(TraceManager::getInstance().getEventCount() >= 2);
+  ZC_EXPECT(TraceManager::getInstance().getEventCount() == recordedWhenTracing(2));
 
   TraceManager::getInstance().clear();
 }
@@ -92,19 +98,19 @@ ZC_TEST("TraceTest_RecursionDepthLimit") {
   // Test normal depth tracking
   {
     ScopeTracer tracer1(TraceCategory::kParser, "level1");
-    ZC_EXPECT(TraceManager::getInstance().getCurrentDepth() == 1);
+    ZC_EXPECT(TraceManager::getInstance().getCurrentDepth() == recordedWhenTracing(1));
 
     {
       ScopeTracer tracer2(TraceCategory::kParser, "level2");
-      ZC_EXPECT(TraceManager::getInstance().getCurrentDepth() == 2);
+      ZC_EXPECT(TraceManager::getInstance().getCurrentDepth() == recordedWhenTracing(2));
 
       {
         ScopeTracer tracer3(TraceCategory::kParser, "level3");
-        ZC_EXPECT(TraceManager::getInstance().getCurrentDepth() == 3);
+        ZC_EXPECT(TraceManager::getInstance().getCurrentDepth() == recordedWhenTracing(3));
       }
-      ZC_EXPECT(TraceManager::getInstance().getCurrentDepth() == 2);
+      ZC_EXPECT(TraceManager::getInstance().getCurrentDepth() == recordedWhenTracing(2));
     }
-    ZC_EXPECT(TraceManager::getInstance().getCurrentDepth() == 1);
+    ZC_EXPECT(TraceManager::getInstance().getCurrentDepth() == recordedWhenTracing(1));
   }
   ZC_EXPECT(TraceManager::getInstance().getCurrentDepth() == 0);
 
@@ -124,14 +130,14 @@ ZC_TEST("TraceTest_RecursionDepthBoundary") {
   // Test that we can reach exactly the maximum depth
   {
     ScopeTracer tracer1(TraceCategory::kParser, "level1");
-    ZC_EXPECT(TraceManager::getInstance().getCurrentDepth() == 1);
+    ZC_EXPECT(TraceManager::getInstance().getCurrentDepth() == recordedWhenTracing(1));
 
     {
       ScopeTracer tracer2(TraceCategory::kParser, "level2");
-      ZC_EXPECT(TraceManager::getInstance().getCurrentDepth() == 2);
+      ZC_EXPECT(TraceManager::getInstance().getCurrentDepth() == recordedWhenTracing(2));
       // At this point we're at the maximum allowed depth
     }
-    ZC_EXPECT(TraceManager::getInstance().getCurrentDepth() == 1);
+    ZC_EXPECT(TraceManager::getInstance().getCurrentDepth() == recordedWhenTracing(1));
   }
   ZC_EXPECT(TraceManager::getInstance().getCurrentDepth() == 0);
 
@@ -162,7 +168,7 @@ ZC_TEST("TraceTest_RecursionDepthConfiguration") {
   // Test depth tracking
   {
     ScopeTracer tracer(TraceCategory::kParser, "test");
-    ZC_EXPECT(TraceManager::getInstance().getCurrentDepth() == 1);
+    ZC_EXPECT(TraceManager::getInstance().getCurrentDepth() == recordedWhenTracing(1));
   }
   ZC_EXPECT(TraceManager::getInstance().getCurrentDepth() == 0);
 
@@ -205,26 +211,33 @@ ZC_TEST("TraceTest_JsonStringEscaping") {
   config.enabled = true;
   config.categoryMask = TraceCategory::kAll;
   config.outputFile = "/tmp/zom_trace_escape_test.json";
-  TraceManager::getInstance().configure(config);
+  auto& trace = TraceManager::getInstance();
+  trace.configure(config);
 
-  // Test various characters that need escaping in JSON
-  traceEvent(TraceCategory::kLexer, "test\"quote", "details with \"quotes\"");
-  traceEvent(TraceCategory::kParser, "test\\backslash", "path\\to\\file");
-  traceEvent(TraceCategory::kChecker, "test\nnewline", "line1\nline2");
-  traceEvent(TraceCategory::kDriver, "test\rcarriage", "text\rwith\rcarriage");
-  traceEvent(TraceCategory::kDiagnostics, "test\ttab", "column1\tcolumn2");
-  traceEvent(TraceCategory::kMemory, "mixed\"chars\\test", "quote\"slash\\newline\ntab\t");
+  // Feed the serializer in both tracing configurations.
+  trace.addEvent(TraceEventType::kInstant, TraceCategory::kLexer, "test\"quote",
+                 "details with \"quotes\"");
+  trace.addEvent(TraceEventType::kInstant, TraceCategory::kParser, "test\\backslash",
+                 "path\\to\\file");
+  trace.addEvent(TraceEventType::kInstant, TraceCategory::kChecker, "test\nnewline",
+                 "line1\nline2");
+  trace.addEvent(TraceEventType::kInstant, TraceCategory::kDriver, "test\rcarriage",
+                 "text\rwith\rcarriage");
+  trace.addEvent(TraceEventType::kInstant, TraceCategory::kDiagnostics, "test\ttab",
+                 "column1\tcolumn2");
+  trace.addEvent(TraceEventType::kInstant, TraceCategory::kMemory, "mixed\"chars\\test",
+                 "quote\"slash\\newline\ntab\t");
 
   // Verify events were added
-  ZC_EXPECT(TraceManager::getInstance().getEventCount() == 6);
+  ZC_EXPECT(trace.getEventCount() == 6);
 
   // Flush to file to trigger JSON generation
-  TraceManager::getInstance().flush();
+  trace.flush();
 
   // Events should still be present after flush (flush doesn't clear events)
-  ZC_EXPECT(TraceManager::getInstance().getEventCount() == 6);
+  ZC_EXPECT(trace.getEventCount() == 6);
 
-  TraceManager::getInstance().clear();
+  trace.clear();
 }
 
 ZC_TEST("TraceTest_AllTraceCategories") {
@@ -232,24 +245,25 @@ ZC_TEST("TraceTest_AllTraceCategories") {
   config.enabled = true;
   config.categoryMask = TraceCategory::kAll;
   config.outputFile = "/tmp/zom_trace_categories_test.json";
-  TraceManager::getInstance().configure(config);
+  auto& trace = TraceManager::getInstance();
+  trace.configure(config);
 
   // Test all trace categories to ensure enum mapping works correctly
-  traceEvent(TraceCategory::kLexer, "lexer_test");
-  traceEvent(TraceCategory::kParser, "parser_test");
-  traceEvent(TraceCategory::kChecker, "checker_test");
-  traceEvent(TraceCategory::kDriver, "driver_test");
-  traceEvent(TraceCategory::kDiagnostics, "diagnostics_test");
-  traceEvent(TraceCategory::kMemory, "memory_test");
-  traceEvent(TraceCategory::kPerformance, "performance_test");
+  trace.addEvent(TraceEventType::kInstant, TraceCategory::kLexer, "lexer_test");
+  trace.addEvent(TraceEventType::kInstant, TraceCategory::kParser, "parser_test");
+  trace.addEvent(TraceEventType::kInstant, TraceCategory::kChecker, "checker_test");
+  trace.addEvent(TraceEventType::kInstant, TraceCategory::kDriver, "driver_test");
+  trace.addEvent(TraceEventType::kInstant, TraceCategory::kDiagnostics, "diagnostics_test");
+  trace.addEvent(TraceEventType::kInstant, TraceCategory::kMemory, "memory_test");
+  trace.addEvent(TraceEventType::kInstant, TraceCategory::kPerformance, "performance_test");
 
   // Verify all events were added
-  ZC_EXPECT(TraceManager::getInstance().getEventCount() == 7);
+  ZC_EXPECT(trace.getEventCount() == 7);
 
   // Flush to file to trigger JSON generation with all categories
-  TraceManager::getInstance().flush();
+  trace.flush();
 
-  TraceManager::getInstance().clear();
+  trace.clear();
 }
 
 ZC_TEST("TraceTest_AllTraceEventTypes") {
@@ -257,25 +271,21 @@ ZC_TEST("TraceTest_AllTraceEventTypes") {
   config.enabled = true;
   config.categoryMask = TraceCategory::kAll;
   config.outputFile = "/tmp/zom_trace_event_types_test.json";
-  TraceManager::getInstance().configure(config);
+  auto& trace = TraceManager::getInstance();
+  trace.configure(config);
 
-  // Test different event types
-  traceEvent(TraceCategory::kLexer, "instant_event");            // This creates kInstant events
-  traceCounter(TraceCategory::kMemory, "counter_event", "100");  // This creates kCounter events
+  trace.addEvent(TraceEventType::kInstant, TraceCategory::kLexer, "instant_event");
+  trace.addEvent(TraceEventType::kCounter, TraceCategory::kMemory, "counter_event", "100");
+  trace.addEvent(TraceEventType::kEnter, TraceCategory::kParser, "scope_event");
+  trace.addEvent(TraceEventType::kExit, TraceCategory::kParser, "scope_event");
+  trace.addEvent(TraceEventType::kMetadata, TraceCategory::kPerformance, "metadata_event");
 
-  // Test scope tracer which creates kEnter and kExit events
-  {
-    ScopeTracer tracer(TraceCategory::kParser, "scope_event");
-    // The tracer will create kEnter on construction and kExit on destruction
-  }
-
-  // Verify events were created (instant + counter + enter + exit = 4 events)
-  ZC_EXPECT(TraceManager::getInstance().getEventCount() >= 4);
+  ZC_EXPECT(trace.getEventCount() == 5);
 
   // Flush to file to trigger JSON generation with all event types
-  TraceManager::getInstance().flush();
+  trace.flush();
 
-  TraceManager::getInstance().clear();
+  trace.clear();
 }
 
 ZC_TEST("TraceTest_CategoryFiltering_Individual") {
@@ -331,22 +341,24 @@ ZC_TEST("TraceTest_EventTypeVariations") {
   // Test instant events (default from traceEvent)
   traceEvent(TraceCategory::kLexer, "instant_test");
   size_t countAfterInstant = TraceManager::getInstance().getEventCount();
-  ZC_EXPECT(countAfterInstant == 1);
+  ZC_EXPECT(countAfterInstant == recordedWhenTracing(1));
 
   // Test counter events
   traceCounter(TraceCategory::kMemory, "counter_test", "42");
   size_t countAfterCounter = TraceManager::getInstance().getEventCount();
-  ZC_EXPECT(countAfterCounter == 2);
+  ZC_EXPECT(countAfterCounter == recordedWhenTracing(2));
 
   // Test scope events (enter + exit)
   size_t countBeforeScope = TraceManager::getInstance().getEventCount();
   {
     ScopeTracer tracer(TraceCategory::kParser, "scope_test");
     // Should have added enter event
-    ZC_EXPECT(TraceManager::getInstance().getEventCount() == countBeforeScope + 1);
+    ZC_EXPECT(TraceManager::getInstance().getEventCount() ==
+              countBeforeScope + recordedWhenTracing(1));
   }
   // Should have added exit event
-  ZC_EXPECT(TraceManager::getInstance().getEventCount() == countBeforeScope + 2);
+  ZC_EXPECT(TraceManager::getInstance().getEventCount() ==
+            countBeforeScope + recordedWhenTracing(2));
 
   TraceManager::getInstance().clear();
 }
