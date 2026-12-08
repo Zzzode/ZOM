@@ -388,9 +388,7 @@ ZC_TEST("OwnerBodyQueryTest.LookupVerifierRejectsMissingResolutionWitness") {
   auto fixture = definitionBodySkeleton(identity::DefinitionKind::Field);
   auto scopes =
       require(OwnerBodyScopeProjection::fromSkeleton(fixture.owner, syntax, fixture.skeleton));
-  auto noInterfaceBehavior = [](const StableDefinitionQueryKey&) {
-    return zc::Maybe<bool>(false);
-  };
+  auto noInterfaceBehavior = [](const StableDefinitionQueryKey&) { return zc::Maybe<bool>(false); };
   auto lookups = require(OwnerBodyLookupProjection::from(
       fixture.owner, syntax, fixture.skeleton, scopes.scopes(), scopes.nodeScopes(),
       CanonicalSequence<StableOwnerLocalBindingFact>::empty(), noInterfaceBehavior));
