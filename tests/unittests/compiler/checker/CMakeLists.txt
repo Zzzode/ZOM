@@ -4,12 +4,22 @@ add_ztest_unit_test(
   LIBRARIES driver)
 add_ztest_unit_test(body-dyn-upcast-test body/body-dyn-upcast-test.cc LIBRARIES driver)
 add_ztest_unit_test(
+  body-existential-erasure-test body/body-existential-erasure-test.cc
+  LIBRARIES driver)
+add_ztest_unit_test(
   body-generic-nominal-instantiation-test body/generic-nominal-instantiation-test.cc
   LIBRARIES driver)
 add_ztest_unit_test(body-marker-proof-test body/marker-proof-test.cc LIBRARIES driver)
 add_ztest_unit_test(
+  body-marker-existential-proof-test body/marker-existential-proof-test.cc
+  LIBRARIES driver)
+add_ztest_unit_test(
   body-primitive-binary-operation-test body/primitive-binary-operation-test.cc
   LIBRARIES driver)
+target_sources(
+  body-primitive-binary-operation-test PRIVATE
+  body/primitive-binary-dyn-erasure-test.cc
+  body/primitive-binary-body-diagnostics-test.cc)
 add_ztest_unit_test(borrow-borrow-interface-test borrow/borrow-interface-test.cc LIBRARIES driver)
 add_ztest_unit_test(
   diagnostics-checker-diagnostic-id-test diagnostics/checker-diagnostic-id-test.cc
@@ -46,10 +56,12 @@ add_ztest_unit_test(semantic-type-store-test semantic-type-store-test.cc LIBRARI
 set_tests_properties(body-body-checker-test PROPERTIES TIMEOUT 180)
 set_tests_properties(body-dyn-method-dispatch-test PROPERTIES TIMEOUT 600)
 set_tests_properties(body-dyn-upcast-test PROPERTIES TIMEOUT 600)
+set_tests_properties(body-existential-erasure-test PROPERTIES TIMEOUT 600)
 set_tests_properties(inference-checked-facts-test PROPERTIES TIMEOUT 180)
 set_tests_properties(facts-associated-projection-test PROPERTIES TIMEOUT 600)
 set_tests_properties(facts-dispatch-facts-test PROPERTIES TIMEOUT 180)
 set_tests_properties(facts-signature-facts-test PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
 set_tests_properties(body-marker-proof-test PROPERTIES TIMEOUT 600)
+set_tests_properties(body-marker-existential-proof-test PROPERTIES TIMEOUT 600)
 set_tests_properties(body-primitive-binary-operation-test PROPERTIES TIMEOUT 600)
 set_tests_properties(body-generic-nominal-instantiation-test PROPERTIES TIMEOUT 600)

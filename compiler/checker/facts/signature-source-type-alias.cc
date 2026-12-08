@@ -405,3 +405,30 @@ zc::Maybe<TypeKeyPattern> SourceTypeBuilder::patternForSemanticType(
 }
 
 }  // namespace zomlang::compiler::checker::signature::detail
+
+namespace zomlang::compiler::checker::signature {
+
+bool SignatureFactsCanonicalCodec::matchesClosedImplPattern(
+    const ImplPatternKey& pattern, identity::SemanticTypeId self, identity::DefId interface,
+    zc::ArrayPtr<const identity::SemanticTypeId> arguments, type::SemanticTypeStore& semanticTypes,
+    const CheckerIdentityAuthority& identities) {
+  const auto isClosed = [&](identity::SemanticTypeId type) {
+    return semanticTypes.get(type).is<type::SemanticTypeLookup>() &&
+           !type::semantic::containsOpenType(semanticTypes, type);
+  };
+  if (!isClosed(self)) return false;
+  zc::Vector<TypeKeyPattern> patterns(arguments.size());
+  for (const auto argument : arguments) {
+    if (!isClosed(argument)) return false;
+    patterns.add(detail::semanticTypeToPattern(semanticTypes, argument, {}, false, identities));
+  }
+  const ImplPattern expected{
+      PatternInterfaceInstantiation{interface, zc::mv(patterns)},
+      detail::semanticTypeToPattern(semanticTypes, self, {}, false, identities)};
+  ZC_IF_SOME(key, makeImplPatternKey(expected, identities)) {
+    return key.bytes() == pattern.bytes();
+  }
+  return false;
+}
+
+}  // namespace zomlang::compiler::checker::signature

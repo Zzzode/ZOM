@@ -1395,6 +1395,11 @@ public:
                                                     size_t genericParameterCount) noexcept;
   /// \brief Read the verified interface identity retained by the canonical pattern key.
   ZC_NODISCARD static identity::DefId implPatternInterface(const ImplPatternKey& pattern) noexcept;
+  /// \brief Compare a verified impl pattern against an exact closed instantiation.
+  ZC_NODISCARD static bool matchesClosedImplPattern(
+      const ImplPatternKey& pattern, identity::SemanticTypeId self, identity::DefId interface,
+      zc::ArrayPtr<const identity::SemanticTypeId> arguments,
+      type::SemanticTypeStore& semanticTypes, const CheckerIdentityAuthority& identities);
   /// \brief Derive the canonical outer head directly from the verified self pattern.
   ZC_NODISCARD static zc::Maybe<CanonicalTypeHead> implPatternHead(
       const ImplPatternKey& pattern) noexcept;

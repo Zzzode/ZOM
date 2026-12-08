@@ -926,17 +926,14 @@ BodyCheckingResult BodyCheckingContext::publish() {
                              requirement.key.sourceSpan.clone(), factPath(requirement.group));
     }
   }
-  // Only annotated-initializer erasures occupy the top-level Coercion fact
-  // Top-level coercions (annotated initializer and return site) each occupy a
-  // node requirement in the Coercion group; argument-position erasures ride
-  // inside their call's argument adjustments and are validated through the
-  // call fact instead.
+  const auto isTopLevelErasure = [](const SelectedDynErase& erase) {
+    return erase.site == checked::CoercionSite::AnnotatedInitializer ||
+           erase.site == checked::CoercionSite::Return ||
+           erase.site == checked::CoercionSite::AssignmentRhs;
+  };
   size_t topLevelEraseCount = 0;
   for (const auto& erase : dynErases) {
-    if (erase.site == checked::CoercionSite::AnnotatedInitializer ||
-        erase.site == checked::CoercionSite::Return) {
-      ++topLevelEraseCount;
-    }
+    if (isTopLevelErasure(erase)) ++topLevelEraseCount;
   }
   if (nodeTypes.size() !=
           requirementCount(input.requirements.nodeRequirements(), CheckedFactGroup::NodeType) ||
@@ -1010,23 +1007,22 @@ BodyCheckingResult BodyCheckingContext::publish() {
     }
     substitutions = checked::FrozenSubstitutionStore::from(context, brand, zc::mv(records));
   }
+  const auto erasureInterface = [](const SelectedDynErase& erase) {
+    zc::Vector<identity::SemanticTypeId> arguments(erase.interfaceArguments.size());
+    arguments.addAll(erase.interfaceArguments.asPtr());
+    return signature::InterfaceInstantiation{erase.interface, zc::mv(arguments)};
+  };
   ZC_IF_SOME(brand, witnessBrand) {
     zc::Vector<checked::FrozenWitnessStore::Record> records;
     if (dynErases.size() != 0) {
-      // One witness argument set per distinct (subject, interface, impl)
-      // triple, in site order. Every in-slice erasure shares one witness set;
-      // dedupe repeated erasures through the same impl.
-      // One witness argument set per distinct (subject, interface, impl)
-      // triple, in site order. The interface participates in the key: although
-      // one impl currently satisfies exactly one principal, two erasures of
-      // the same subject through different interface instantiations must not
-      // collapse into one witness set.
+      // Collect one entry per distinct concrete subject and impl instantiation.
       zc::Vector<checked::WitnessEntry> entries;
       for (const auto& erase : dynErases) {
         bool duplicate = false;
         for (const auto& existing : entries) {
           if (existing.subject == erase.concrete &&
-              existing.interface.interface == erase.interface && existing.impl == erase.impl) {
+              existing.interface.interface == erase.interface && existing.impl == erase.impl &&
+              existing.interface.arguments.asPtr() == erase.interfaceArguments.asPtr()) {
             duplicate = true;
             break;
           }
@@ -1037,10 +1033,7 @@ BodyCheckingResult BodyCheckingContext::publish() {
           bindings.add(checked::AssociatedTypeBindingData{binding.associated, binding.type});
         }
         entries.add(checked::WitnessEntry{
-            erase.concrete,
-            signature::InterfaceInstantiation{erase.interface,
-                                              zc::Vector<identity::SemanticTypeId>()},
-            erase.impl, zc::mv(bindings), zc::Vector<checked::WitnessArgumentsId>()});
+            erase.concrete, erasureInterface(erase), erase.impl, zc::mv(bindings), {}});
       }
       checked::WitnessArgumentsData data;
       for (auto& entry : entries) { data.entries.add(zc::mv(entry)); }
@@ -1127,87 +1120,42 @@ BodyCheckingResult BodyCheckingContext::publish() {
     }
   }
   zc::Vector<checked::CoercionFactMap::Entry> coercionEntries;
-  if (dynErases.size() != 0) {
-    ZC_IF_SOME(witnessId, eraseWitnessId) {
-      for (const auto& erase : dynErases) {
-        // Argument-position erasures ride inside the call's CheckedArgumentFact
-        // adjustment rather than the top-level coercion map.
-        if (erase.site != checked::CoercionSite::AnnotatedInitializer &&
-            erase.site != checked::CoercionSite::Return) {
-          continue;
-        }
-        zc::Vector<checked::CoercionStep> steps;
-        steps.add(checked::CoercionStep(
-            checked::DynEraseStep{signature::InterfaceInstantiation{
-                                      erase.interface, zc::Vector<identity::SemanticTypeId>()},
-                                  erase.impl, witnessId}));
-        auto eraseSpan = input.boundModule.parsedModule().spanFor(
-            input.boundModule.tree().node(erase.node).range);
-        coercionEntries.add(checked::CoercionFactMap::Entry{
-            erase.node,
-            checked::CoercionAdjustment{erase.site, erase.concrete, erase.existential,
-                                        zc::mv(steps), zc::mv(ZC_ASSERT_NONNULL(eraseSpan))},
-            zc::Array<uint8_t>()});
+  ZC_IF_SOME(witnessId, eraseWitnessId) {
+    const auto adjustment = [&](const SelectedDynErase& erase) {
+      zc::Vector<checked::CoercionStep> steps;
+      steps.add(checked::CoercionStep(
+          checked::DynEraseStep{erasureInterface(erase), erase.impl, witnessId}));
+      auto span = parsedModule.spanFor(syntaxTree.node(erase.node).range);
+      return checked::CoercionAdjustment{erase.site, erase.concrete, erase.existential,
+                                         zc::mv(steps), zc::mv(ZC_ASSERT_NONNULL(span))};
+    };
+    for (const auto& erase : dynErases) {
+      if (isTopLevelErasure(erase)) {
+        coercionEntries.add(checked::CoercionFactMap::Entry{erase.node, adjustment(erase), {}});
       }
-      // Attach the argument-position DynErase adjustments to their enclosing
-      // call facts. Each adjustment source/destination must equal the argument
-      // fact's source/parameter types, which the verifier re-checks.
-      if (eraseWitnessId != zc::none) {
-        for (auto& callEntry : calls) {
-          zc::Vector<checked::CheckedArgumentFact> adjustedArguments;
-          for (auto& argument : callEntry.value.invocation.arguments) {
-            zc::Maybe<checked::CoercionAdjustment> adjustment = zc::mv(argument.adjustment);
-            if (adjustment == zc::none) {
-              for (const auto& erase : dynErases) {
-                if (erase.site != checked::CoercionSite::Argument ||
-                    erase.node != argument.sourceNode || erase.concrete != argument.sourceType ||
-                    erase.existential != argument.parameterType) {
-                  continue;
-                }
-                zc::Vector<checked::CoercionStep> steps;
-                steps.add(checked::CoercionStep(checked::DynEraseStep{
-                    signature::InterfaceInstantiation{erase.interface,
-                                                      zc::Vector<identity::SemanticTypeId>()},
-                    erase.impl, ZC_ASSERT_NONNULL(eraseWitnessId)}));
-                auto span = input.boundModule.parsedModule().spanFor(
-                    input.boundModule.tree().node(erase.node).range);
-                adjustment = checked::CoercionAdjustment{
-                    checked::CoercionSite::Argument, erase.concrete, erase.existential,
-                    zc::mv(steps), zc::mv(ZC_ASSERT_NONNULL(span))};
-                break;
-              }
-            }
-            adjustedArguments.add(
-                checked::CheckedArgumentFact{argument.sourceNode, argument.sourceType,
-                                             argument.parameterType, zc::mv(adjustment)});
+    }
+    for (auto& call : calls) {
+      for (auto& argument : call.value.invocation.arguments) {
+        if (argument.adjustment != zc::none) continue;
+        for (const auto& erase : dynErases) {
+          if (erase.site == checked::CoercionSite::Argument && erase.node == argument.sourceNode &&
+              erase.concrete == argument.sourceType &&
+              erase.existential == argument.parameterType) {
+            argument.adjustment = adjustment(erase);
+            break;
           }
-          callEntry.value.invocation.arguments = zc::mv(adjustedArguments);
         }
-        // Attach the aggregate-field DynErase adjustments to their enclosing
-        // aggregate element facts. Each adjustment source/destination must
-        // equal the element's source/destination types, which the verifier
-        // re-checks.
-        for (auto& aggEntry : aggregates) {
-          for (auto& elem : aggEntry.value.elements) {
-            if (elem.adjustment != zc::none) continue;
-            for (const auto& erase : dynErases) {
-              if (erase.site != checked::CoercionSite::AggregateField ||
-                  erase.node != elem.sourceNode || erase.concrete != elem.sourceType ||
-                  erase.existential != elem.destinationType) {
-                continue;
-              }
-              zc::Vector<checked::CoercionStep> steps;
-              steps.add(checked::CoercionStep(checked::DynEraseStep{
-                  signature::InterfaceInstantiation{erase.interface,
-                                                    zc::Vector<identity::SemanticTypeId>()},
-                  erase.impl, ZC_ASSERT_NONNULL(eraseWitnessId)}));
-              auto span = input.boundModule.parsedModule().spanFor(
-                  input.boundModule.tree().node(erase.node).range);
-              elem.adjustment = checked::CoercionAdjustment{
-                  checked::CoercionSite::AggregateField, erase.concrete, erase.existential,
-                  zc::mv(steps), zc::mv(ZC_ASSERT_NONNULL(span))};
-              break;
-            }
+      }
+    }
+    for (auto& aggregate : aggregates) {
+      for (auto& element : aggregate.value.elements) {
+        if (element.adjustment != zc::none) continue;
+        for (const auto& erase : dynErases) {
+          if (erase.site == checked::CoercionSite::AggregateField &&
+              erase.node == element.sourceNode && erase.concrete == element.sourceType &&
+              erase.existential == element.destinationType) {
+            element.adjustment = adjustment(erase);
+            break;
           }
         }
       }

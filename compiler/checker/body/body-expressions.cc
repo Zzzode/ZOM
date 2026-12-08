@@ -170,6 +170,14 @@ CheckOutcome BodyCheckingContext::checkExpr(ast::NodeId node, TypeHint expectedT
   if (syntax.kind == ast::SyntaxKind::AssignmentExpr) {
     if (auto outcome = checkWrite(current, producedType); !outcome.matched()) { return outcome; }
   }
+  ZC_IF_SOME(target, dynLiteralOrCallInitializerTarget(input.boundModule, input.identities,
+                                                       input.semanticTypes, node,
+                                                       &input.importedSignatures)) {
+    ZC_IF_SOME(erasure, checkDynErase(current, node, ZC_ASSERT_NONNULL(producedType), target,
+                                      checked::CoercionSite::AnnotatedInitializer)) {
+      if (!erasure.matched()) return zc::mv(erasure);
+    }
+  }
   if (auto outcome = checkReturn(current, producedType); !outcome.matched()) { return outcome; }
   recordNodeType(node, ZC_ASSERT_NONNULL(producedType));
   return {};
@@ -315,50 +323,15 @@ CheckOutcome BodyCheckingContext::checkIdentifierReference(const BodyProductionS
                                                            input.semanticTypes, site.node,
                                                            &input.importedSignatures)) {
       if (declared != produced) {
-        // A concrete initializer assigned to an annotated dyn
-        // existential is a concrete-to-dyn coercion, not a mismatch,
-        // when a unique applicable impl exists. The initializer node
-        // keeps its concrete type; the local binds to the declared
-        // existential at the definition-type decision point below.
-        auto existentialRef = erasableExistentialType(input.semanticTypes, declared);
-        bool erased = false;
-        ZC_IF_SOME(existential, existentialRef) {
-          ZC_IF_SOME(impl, selectDynEraseImpl(input, produced, existential)) {
-            zc::Vector<checked::AssociatedTypeBindingData> bindings;
-            for (const auto& binding : existential.associatedBindings) {
-              bindings.add(checked::AssociatedTypeBindingData{binding.associated, binding.type});
-            }
-            dynErases.add(SelectedDynErase{site.node, produced, declared,
-                                           existential.principal.definition, impl, zc::mv(bindings),
-                                           checked::CoercionSite::AnnotatedInitializer});
-            erased = true;
-          }
+        ZC_IF_SOME(erasure, checkDynErase(site, site.node, produced, declared,
+                                          checked::CoercionSite::AnnotatedInitializer)) {
+          return zc::mv(erasure);
         }
-        if (!erased) {
-          ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, site.node)) {
-            ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
-              // An erasable existential with no selected impl is either a
-              // genuine missing obligation (no impl exists -> ZOM4018) or
-              // an impl that the non-generic erasure slice cannot lower
-              // yet (generic concrete or generic impl -> ZOM4124). Every
-              // other declared/produced disagreement is ZOM4009.
-              if (existentialRef != zc::none) {
-                const auto& existentialValue = ZC_ASSERT_NONNULL(existentialRef);
-                if (hasImplForErasureOutsideSlice(input, produced, existentialValue)) {
-                  return BodyCheckingResult(attachRecoveryLedger(
-                      rejectGenericErasureUnsupported(site, ownerOrdinal, produced,
-                                                      existentialValue.principal.definition),
-                      input, factStoreBrands));
-                }
-                return BodyCheckingResult(attachRecoveryLedger(
-                    rejectTraitNotImplemented(site, ownerOrdinal, produced,
-                                              existentialValue.principal.definition),
-                    input, factStoreBrands));
-              }
-              return BodyCheckingResult(
-                  attachRecoveryLedger(rejectTypeMismatch(site, ownerOrdinal, declared, produced),
-                                       input, factStoreBrands));
-            }
+        ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, site.node)) {
+          ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
+            return BodyCheckingResult(
+                attachRecoveryLedger(rejectTypeMismatch(site, ownerOrdinal, declared, produced),
+                                     input, factStoreBrands));
           }
         }
       }

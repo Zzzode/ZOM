@@ -21,6 +21,22 @@
 
 namespace zomlang::compiler::checker::body::detail {
 
+zc::Maybe<ConcreteMethodCallShape> BodyCheckingContext::unwrittenDynMethodCallShape(
+    ast::NodeId callNode) const {
+  auto shape = devirtualizedMethodCallShape(input, callNode, nodeTypes.asPtr());
+  ZC_IF_SOME(method, shape) {
+    if (!isMutableOwnerLocal(input.boundModule, method.receiverNode)) return shape;
+    const auto receiver = resolvedOwnerLocal(input.boundModule.bindings(), method.receiverNode);
+    for (const auto& site : productionSites) {
+      const auto& syntax = syntaxTree.node(site.node);
+      if (syntax.kind != ast::SyntaxKind::AssignmentExpr) continue;
+      const ast::NodeId lhs(syntax.payload.words[ast::kAssignmentExprLhsWord]);
+      if (resolvedOwnerLocal(input.boundModule.bindings(), lhs) == receiver) return zc::none;
+    }
+  }
+  return shape;
+}
+
 CheckOutcome BodyCheckingContext::checkExtendedDynMethodCall(const BodyProductionSite& site,
                                                              ast::NodeId callNode,
                                                              const ConcreteMethodCallShape& shape) {
@@ -69,7 +85,7 @@ CheckOutcome BodyCheckingContext::checkConcreteMethodCall(const BodyProductionSi
     // A dot-method call on a dyn-trait local whose concrete type is
     // statically known from its initializer devirtualizes to the impl
     // method.
-    shape = devirtualizedMethodCallShape(input, site.node, nodeTypes.asPtr());
+    shape = unwrittenDynMethodCallShape(site.node);
   }
   if (shape == zc::none) {
     // A dot-method call on a dyn-trait receiver whose concrete type is
@@ -603,22 +619,11 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
         // parameter type disagreement is either a concrete-to-dyn
         // DynErase or an ordinary type error.
         if (argumentTypeId != value.parameters[index]) {
-          auto parameterExistential =
-              erasableExistentialType(input.semanticTypes, value.parameters[index]);
-          bool argumentErased = false;
-          ZC_IF_SOME(existential, parameterExistential) {
-            ZC_IF_SOME(impl, selectDynEraseImpl(input, argumentTypeId, existential)) {
-              zc::Vector<checked::AssociatedTypeBindingData> bindings;
-              for (const auto& binding : existential.associatedBindings) {
-                bindings.add(checked::AssociatedTypeBindingData{binding.associated, binding.type});
-              }
-              dynErases.add(SelectedDynErase{argument, argumentTypeId, value.parameters[index],
-                                             existential.principal.definition, impl,
-                                             zc::mv(bindings), checked::CoercionSite::Argument});
-              argumentErased = true;
-            }
-          }
-          if (!argumentErased) {
+          ZC_IF_SOME(erasure, checkDynErase(site, argument, argumentTypeId, value.parameters[index],
+                                            checked::CoercionSite::Argument,
+                                            /*diagnoseMissingImpl=*/false)) {
+            if (!erasure.matched()) return zc::mv(erasure);
+          } else {
             ZC_IF_SOME(callOwner, enclosingBodyOwner(input.boundModule, site.node)) {
               ZC_IF_SOME(callOwnerOrdinal, definitionPreorder(input.boundModule, callOwner)) {
                 return BodyCheckingResult(attachRecoveryLedger(
@@ -663,53 +668,14 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
       }
       ZC_IF_SOME(type, argumentType) {
         if (type.value != value.parameters[index]) {
-          // A concrete argument coerces to an erasable dyn parameter via
-          // a concrete-to-dyn DynErase, mirroring the annotated
-          // initializer decision. The adjustment is attached after the
-          // witness store is frozen; here we only select the plan.
-          auto parameterExistential =
-              isDynUpcastArgument
-                  ? zc::none
-                  : erasableExistentialType(input.semanticTypes, value.parameters[index]);
-          bool argumentErased = false;
-          ZC_IF_SOME(existential, parameterExistential) {
-            ZC_IF_SOME(impl, selectDynEraseImpl(input, type.value, existential)) {
-              zc::Vector<checked::AssociatedTypeBindingData> bindings;
-              for (const auto& binding : existential.associatedBindings) {
-                bindings.add(checked::AssociatedTypeBindingData{binding.associated, binding.type});
-              }
-              dynErases.add(SelectedDynErase{argument, type.value, value.parameters[index],
-                                             existential.principal.definition, impl,
-                                             zc::mv(bindings), checked::CoercionSite::Argument});
-              argumentErased = true;
-            }
+          zc::Maybe<CheckOutcome> erasure;
+          if (!isDynUpcastArgument && argumentSite != zc::none) {
+            erasure = checkDynErase(ZC_ASSERT_NONNULL(argumentSite), argument, type.value,
+                                    value.parameters[index], checked::CoercionSite::Argument);
           }
-          if (!argumentErased) {
-            ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, argument)) {
-              ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
-                if (parameterExistential != zc::none) {
-                  const auto& existentialValue = ZC_ASSERT_NONNULL(parameterExistential);
-                  if (argumentSite != zc::none &&
-                      hasImplForErasureOutsideSlice(input, type.value, existentialValue)) {
-                    return BodyCheckingResult(attachRecoveryLedger(
-                        rejectGenericErasureUnsupported(ZC_ASSERT_NONNULL(argumentSite),
-                                                        ownerOrdinal, type.value,
-                                                        existentialValue.principal.definition),
-                        input, factStoreBrands));
-                  }
-                  if (argumentSite != zc::none) {
-                    return BodyCheckingResult(attachRecoveryLedger(
-                        rejectTraitNotImplemented(ZC_ASSERT_NONNULL(argumentSite), ownerOrdinal,
-                                                  type.value,
-                                                  existentialValue.principal.definition),
-                        input, factStoreBrands));
-                  }
-                }
-              }
-            }
-            // A concrete argument that does not unify with the declared
-            // parameter is an ordinary type error (ZOM4009), not a
-            // checker invariant.
+          ZC_IF_SOME(outcome, erasure) {
+            if (!outcome.matched()) return zc::mv(outcome);
+          } else {
             ZC_IF_SOME(callOwner, enclosingBodyOwner(input.boundModule, site.node)) {
               ZC_IF_SOME(callOwnerOrdinal, definitionPreorder(input.boundModule, callOwner)) {
                 return BodyCheckingResult(attachRecoveryLedger(
@@ -796,9 +762,7 @@ CheckOutcome BodyCheckingContext::checkOwnerLocalMethodReference(const BodyProdu
   auto shape = concreteMethodCallShape(input, callNode, nodeTypes.asPtr(), &immutableReceiver);
   if (shape == zc::none) { shape = thisReceiverMethodCallShape(input, callNode); }
   if (shape == zc::none) { shape = destructorSelfCallShape(input, callNode); }
-  if (shape == zc::none) {
-    shape = devirtualizedMethodCallShape(input, callNode, nodeTypes.asPtr());
-  }
+  if (shape == zc::none) { shape = unwrittenDynMethodCallShape(callNode); }
   if (shape == zc::none) { shape = dynMethodCallShape(input, callNode, nodeTypes.asPtr()); }
   if (shape == zc::none) {
     shape = resolveExtendedDynMethodCallShape(input, callNode, nodeTypes.asPtr());

@@ -109,6 +109,25 @@ bool supportsNativeDynDispatch(const checker::checked::CheckedCallEnvelope& invo
          definitions.indexOf(method.interface) != zc::none &&
          definitions.indexOf(method.method) != zc::none;
 }
+
+bool supportsNativeDynErase(const checker::checked::CoercionAdjustment& adjustment,
+                            const type::SemanticTypeStore& semanticTypes,
+                            const binder::ImmutableDefinitionInventory& definitions) {
+  using checker::checked::DynEraseStep;
+  using type::semantic::ExistentialTypeData;
+  if (adjustment.site == checker::checked::CoercionSite::AssignmentRhs) { return false; }
+  const auto lookup = semanticTypes.get(adjustment.destination);
+  if (!lookup.is<type::SemanticTypeLookup>()) { return false; }
+  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+  if (!data.is<ExistentialTypeData>()) { return false; }
+  const auto& target = data.get<ExistentialTypeData>();
+  const auto& step = adjustment.steps[0].variant().get<DynEraseStep>();
+  return target.principal.arguments.empty() && target.markers.empty() &&
+         target.additionalInterfaces.empty() && step.interface.arguments.empty() &&
+         step.interface.interface == target.principal.definition &&
+         definitions.indexOf(target.principal.definition) != zc::none &&
+         definitions.implementation(step.impl) != zc::none;
+}
 }  // namespace
 
 // Returns the primitive kind of an interned semantic type, or none when the
@@ -425,23 +444,18 @@ HirFactCollection HirBuildContext::collect() {
     }
   }
 
-  // Concrete-to-dyn erasure is accepted and verified by the checker but the
-  // HIR/MIR erasure carrier (existential locals, vtable construction) is not
-  // built yet. Fail closed as a per-definition capability rejection projected
-  // to ZOM4099, never as an invariant and never silently scalar-lowered. An
-  // AnnotatedInitializer coercion whose erased local is never read (dead
-  // erase) is admitted: the binding is skipped during sequential-local-return
-  // lowering, so no existential carrier is needed. Any other coercion shape
-  // stays an invariant rejection.
-  // Devirtualized-erase initializers are live (the erased local is read) but
-  // every read is a receiver of a devirtualized method call, so no existential
-  // carrier is needed. These are kept (not filtered as dead) but the builder
-  // uses the concrete type for the local and lowers the call as a direct impl
-  // method call.
-  // Call-argument-erase initializers are live (the erased local is read) but
-  // every read is a plain argument of a direct call. The binding stores the
-  // existential type and carries an erasure record so the MIR builder emits
-  // an Erase rvalue to construct the existential carrier.
+  const auto rejectDynErase = [&](ast::NodeId node, const identity::SourceSpan& span) {
+    ZC_IF_SOME(owner, enclosingExecutableDefinition(bound.tree(), bound.definitions(), node)) {
+      return rejectHirCapability<HirModuleCandidate>(
+          owner, registries, ir::IrFailureKind::UnsupportedSourceConstruct, span.clone());
+    }
+    return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                         ir::IrFailureKind::InvalidFact, module, registries, 3);
+  };
+
+  // Native erasure can elide dead locals, devirtualize receiver-only locals,
+  // and materialize carriers for direct-call argument locals and aggregate
+  // construction returns. These paths require a local principal and impl.
   if (facts.coercions().size() != 0) {
     // Validate every coercion before admitting any capability failure, so a
     // malformed entry can never be masked by an earlier well-formed one.
@@ -456,10 +470,10 @@ HirFactCollection HirBuildContext::collect() {
                                              ir::IrFailureKind::InvalidFact, module, registries, 3);
       }
     }
-    // All coercions are well-formed single DynErase steps. Admit a dead-erase
-    // AnnotatedInitializer coercion; reject the first non-admitted one's
-    // enclosing definition as an unsupported construct.
     for (const auto& entry : facts.coercions().entries()) {
+      if (!supportsNativeDynErase(entry.value, checkedTypes, bound.definitions())) {
+        return rejectDynErase(entry.key, entry.value.sourceSpan);
+      }
       if (entry.value.site == checker::checked::CoercionSite::AnnotatedInitializer &&
           isDeadErasedInitializer(bound.tree(), bound.definitions(), entry.key)) {
         deadEraseInitializers.add(entry.key);
@@ -478,19 +492,9 @@ HirFactCollection HirBuildContext::collect() {
       if (entry.value.site == checker::checked::CoercionSite::Return &&
           bound.tree().contains(entry.key) &&
           bound.tree().node(entry.key).kind == ast::SyntaxKind::StructLiteralExpr) {
-        // Aggregate construction returns are admitted: the HIR builder
-        // attaches a HirErasureRecord to the function declaration so the
-        // MIR builder emits an Erase rvalue and the LIR builder constructs
-        // the fat-pointer carrier. Other return erasure shapes (parameter
-        // references, etc.) fall through to the capability rejection below
-        // because the existential lowering carrier is not built for them.
         continue;
       }
-      const auto owner =
-          enclosingExecutableDefinition(bound.tree(), bound.definitions(), entry.key);
-      return rejectHirCapability<HirModuleCandidate>(ZC_ASSERT_NONNULL(owner), registries,
-                                                     ir::IrFailureKind::UnsupportedSourceConstruct,
-                                                     entry.value.sourceSpan.clone());
+      return rejectDynErase(entry.key, entry.value.sourceSpan);
     }
   }
   // Enum tuple-variant construction calls (`Result::Ok(41)`) produce no
@@ -502,12 +506,7 @@ HirFactCollection HirBuildContext::collect() {
       deadEraseInitializers.add(node);
     }
   }
-  // Argument-position concrete-to-dyn erasures ride inside a direct call's
-  // CheckedArgumentFact adjustment rather than the top-level coercion map.
-  // A well-formed single DynErase argument adjustment is admitted: the
-  // argument is recorded as an owner-local reference, and the MIR builder
-  // emits the Erase rvalue to construct the existential carrier. Any other
-  // adjustment shape stays an invariant rejection.
+  // Call arguments and aggregate fields carry embedded erasure adjustments.
   for (const auto& callEntry : facts.calls().entries()) {
     for (const auto& argument : callEntry.value.invocation.arguments) {
       if (argument.adjustment == zc::none) { continue; }
@@ -516,6 +515,19 @@ HirFactCollection HirBuildContext::collect() {
         return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                              ir::IrFailureKind::AdditionalFact, module, registries,
                                              4);
+      }
+      if (!supportsNativeDynErase(adjustment, checkedTypes, bound.definitions())) {
+        return rejectDynErase(callEntry.key, adjustment.sourceSpan);
+      }
+    }
+  }
+  for (const auto& aggregate : facts.aggregates().entries()) {
+    for (const auto& element : aggregate.value.elements) {
+      ZC_IF_SOME(adjustment, element.adjustment) {
+        if (isSingleDynEraseAdjustment(adjustment) &&
+            !supportsNativeDynErase(adjustment, checkedTypes, bound.definitions())) {
+          return rejectDynErase(aggregate.key, adjustment.sourceSpan);
+        }
       }
     }
   }
