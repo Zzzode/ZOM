@@ -1,0 +1,5 @@
+section: "03-types Existential Types"
+covers_rule: "dynType, typeArgList, callExpr"
+expected: "ACCEPT"
+notes:
+  - "The grammar accepts the argument list independently of the declared method arity."

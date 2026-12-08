@@ -100,6 +100,13 @@ TypeHint BodyCheckingContext::expectedChild(ast::NodeId node) const {
           if (index < callable.parameters.size()) return callable.parameters[index];
           break;
         }
+        if (dynMethodCallShape(input, parent, nodeTypes.asPtr()) == zc::none) {
+          ZC_IF_SOME(callable,
+                     resolveExtendedDynMethodCallShape(input, parent, nodeTypes.asPtr())) {
+            if (callable.parameters.size() == nodes.size()) return callable.parameters[index];
+            break;
+          }
+        }
         ZC_IF_SOME(call, siteFor(parent)) {
           ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, parent)) {
             ZC_IF_SOME(ordinal, definitionPreorder(input.boundModule, owner)) {

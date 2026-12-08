@@ -1,0 +1,19 @@
+// RUN: %zomc compile --dump-ast %corpus/03-types/dyn_method_dispatch_extended_pos_68.zom | %FileCheck %s
+
+// CHECK: InterfaceDecl {{.*}} name="Mapping"
+// CHECK: MethodDecl {{.*}} name="map"
+// CHECK: InterfaceDecl {{.*}} name="Intermediate"
+// CHECK: ModulePath {{.*}} segments=["Mapping"]
+// CHECK: InterfaceDecl {{.*}} name="Derived"
+// CHECK: ModulePath {{.*}} segments=["Intermediate"]
+// CHECK: FunctionDecl {{.*}} name="apply"
+// CHECK: DynTypeExpr
+// CHECK: ModulePath {{.*}} segments=["Derived"]
+// CHECK: PredefinedTypeExpr {{.*}} kind=I32
+// CHECK: DynTypeMarkerList {{.*}} n_markers=1
+// CHECK: AttributePath {{.*}} segments=["Mark"]
+// CHECK: ReturnStmt
+// CHECK: CallExpression
+// CHECK: MemberExpression {{.*}} property="map" access=Dot
+// CHECK: IdentExpr {{.*}} name="value"
+// CHECK: IntLiteral {{.*}} base=10 value="1"

@@ -194,7 +194,14 @@ in-repo corpus that must become source diagnostics.
   implication. Invalid upcasts report ZOM4044. HIR rejects checked upcasts per
   definition with ZOM4099. Open: the HIR upcast node, MIR rvalue, and LIR
   fat-pointer layout and super-interface vtable adjustment.
-- A10. dyn method calls / trait dispatch through an existential receiver.
+- A10. PARTIAL (native bare-local dispatch and extended checked dispatch).
+  Calls to methods declared directly on a bare local `dyn` principal use
+  native vtable dispatch. The checker and verifier also admit authorized
+  imported interface methods, unambiguous inherited methods, substituted
+  generic interface arguments, and receivers qualified by markers or
+  associated type bindings. Extended calls outside the native vtable slice
+  report ZOM4099 at the HIR capability boundary. Open: HIR and MIR lowering
+  and LIR vtable layout and slot selection for those extended calls.
 - A11. Type aliases expand transparently in signatures, implementation
   patterns, and body type annotations. This covers local and authorized imported
   aliases, generic arguments, and defaults that refer to earlier parameters.

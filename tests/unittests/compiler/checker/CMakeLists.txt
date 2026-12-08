@@ -1,4 +1,7 @@
 add_ztest_unit_test(body-body-checker-test body/body-checker-test.cc LIBRARIES driver)
+add_ztest_unit_test(
+  body-dyn-method-dispatch-test body/body-dyn-method-dispatch-test.cc
+  LIBRARIES driver)
 add_ztest_unit_test(body-dyn-upcast-test body/body-dyn-upcast-test.cc LIBRARIES driver)
 add_ztest_unit_test(
   body-generic-nominal-instantiation-test body/generic-nominal-instantiation-test.cc
@@ -38,6 +41,7 @@ add_ztest_unit_test(semantic-type-key-test semantic-type-key-test.cc LIBRARIES t
 add_ztest_unit_test(semantic-type-store-test semantic-type-store-test.cc LIBRARIES type)
 
 set_tests_properties(body-body-checker-test PROPERTIES TIMEOUT 180)
+set_tests_properties(body-dyn-method-dispatch-test PROPERTIES TIMEOUT 600)
 set_tests_properties(body-dyn-upcast-test PROPERTIES TIMEOUT 600)
 set_tests_properties(inference-checked-facts-test PROPERTIES TIMEOUT 180)
 set_tests_properties(facts-dispatch-facts-test PROPERTIES TIMEOUT 180)

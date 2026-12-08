@@ -1,0 +1,10 @@
+interface Mapping<T> {
+    fn map(this, input: T) -> T;
+}
+interface Intermediate<T> : Mapping<T> {}
+interface Derived<T> : Intermediate<T> {}
+interface Mark {}
+
+fn apply(value: dyn Derived<i32> + Mark) -> i32 {
+    return value.map(1);
+}

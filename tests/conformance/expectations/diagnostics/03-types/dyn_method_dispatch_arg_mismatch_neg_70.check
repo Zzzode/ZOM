@@ -1,0 +1,7 @@
+// RUN: cd %corpus && ! %zomc compile --check 03-types/dyn_method_dispatch_arg_mismatch_neg_70.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// CHECK-NOT: internal compiler error
+// CHECK-LITERAL: Error [ZOM4009]: Type mismatch: expected i32, got bool
+// CHECK: 1 error generated.
+// CHECK-NOT: internal compiler error
