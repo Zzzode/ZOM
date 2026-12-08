@@ -328,7 +328,8 @@ struct Parser::Impl {
 
   size_t consumeBalancedUntil(TokenCursor& cursor, size_t limit, ast::SyntaxKind needle) const;
 
-  size_t consumeBalancedTypeUntil(TokenCursor& cursor, size_t limit, ast::SyntaxKind needle) const;
+  size_t consumeBalancedTypeUntil(TokenCursor& cursor, size_t limit, ast::SyntaxKind needle,
+                                  bool projectionAngles = false) const;
 
   size_t consumeBalancedIdentifierUntil(TokenCursor& cursor, size_t limit,
                                         zc::StringPtr text) const;

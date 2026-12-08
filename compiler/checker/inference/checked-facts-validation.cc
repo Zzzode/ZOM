@@ -905,12 +905,14 @@ bool validArgumentSchema(const CheckerFailureRef& failure) {
       return argumentKinds(arguments, Kind::Count, Kind::Count);
     case DiagID::ConflictingImpl:
     case DiagID::OrphanImpl:
+    case DiagID::NoAssociatedTypeProjection:
       return argumentKinds(arguments, Kind::Definition, Kind::Type);
     case DiagID::CheckerTraitNotImplemented:
       return argumentKinds(arguments, Kind::Type, Kind::Definition);
     case DiagID::GenericConcreteDynErasureUnsupported:
       return argumentKinds(arguments, Kind::Type, Kind::Definition);
     case DiagID::MemberNotFound:
+    case DiagID::AmbiguousAssociatedTypeProjection:
       return argumentKinds(arguments, Kind::Identifier, Kind::Type);
     case DiagID::CheckerNonExhaustiveMatch:
       return argumentKinds(arguments, Kind::Patterns);
@@ -1031,6 +1033,9 @@ bool validDiagnosticProduction(const CheckerFailureRef& failure) {
              hasNoRecoveryPolicy(failure);
     case DiagID::CheckerTraitNotImplemented:
       return matches(Stage::Body, Producer::Obligation, Class::FailedObligation, true);
+    case DiagID::NoAssociatedTypeProjection:
+    case DiagID::AmbiguousAssociatedTypeProjection:
+      return matches(Stage::Body, Producer::Projection, Class::FailedProjection, true);
     case DiagID::GenericConcreteDynErasureUnsupported:
       // Coherence has a satisfying impl, but the concrete type falls outside
       // the non-generic erasure slice; this is an unsupported operation, not a

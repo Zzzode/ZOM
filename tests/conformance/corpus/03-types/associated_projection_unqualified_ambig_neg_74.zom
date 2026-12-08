@@ -1,0 +1,6 @@
+interface Iterator { type Item; }
+interface Stream { type Item; }
+struct Buffer {}
+impl Iterator for Buffer { type Item = i32; }
+impl Stream for Buffer { type Item = str; }
+alias Ambiguous = Buffer::Item;

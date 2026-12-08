@@ -179,6 +179,9 @@ public:
   /// \brief Query whether split mode is currently enabled.
   ZC_NODISCARD bool isSplitModeActive() const;
 
+  /// \brief Expose a compact nested projection opener as two `<` tokens.
+  void splitProjectionOpen();
+
   ///@}
 
 private:

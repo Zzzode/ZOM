@@ -1,0 +1,319 @@
+// RUN: %zomc compile --dump-ast %corpus/03-types/associated_projection_concrete_pos_72.zom | %FileCheck %s
+
+
+// CHECK: SourceFile #125 @1:1..25:1 file_name="associated_projection_concrete_pos_72.zom"
+// CHECK-NEXT:   module: null
+// CHECK-NEXT:   statements:
+// CHECK-NEXT:     StatementListItem #4 @1:1..1:34
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         InterfaceDecl #3 @1:1..1:34 name="Iterator"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ifaces_id: null
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #2 @1:20..1:34 nmembers=1
+// CHECK-NEXT:               members:
+// CHECK-NEXT:                 AssociatedTypeDecl #1 @1:22..1:32 name="Item"
+// CHECK-NEXT:                   type_params_id: null
+// CHECK-NEXT:                   bounds_id: null
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #9 @2:1..2:45
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         InterfaceDecl #8 @2:1..2:45 name="WithDefault"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ifaces_id: null
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #7 @2:23..2:45 nmembers=1
+// CHECK-NEXT:               members:
+// CHECK-NEXT:                 AssociatedTypeDecl #6 @2:25..2:43 name="Output"
+// CHECK-NEXT:                   type_params_id: null
+// CHECK-NEXT:                   bounds_id: null
+// CHECK-NEXT:                   default_ty:
+// CHECK-NEXT:                     PredefinedTypeExpr #5 @2:39..2:42 kind=I32
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #12 @4:1..4:17
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         StructDecl #11 @4:1..4:17 name="Buffer"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #10 @4:15..4:17 nmembers=0
+// CHECK-NEXT:               members: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #21 @5:1..5:46
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         StandaloneImplDecl #20 @5:1..5:46 is_unsafe=false
+// CHECK-NEXT:           interface:
+// CHECK-NEXT:             NamedTypeExpr #14 @5:6..5:14
+// CHECK-NEXT:               path:
+// CHECK-NEXT:                 ModulePath #13 @5:6..5:14 segments=["Iterator"] root=Relative
+// CHECK-NEXT:               args: []
+// CHECK-NEXT:           for_ty:
+// CHECK-NEXT:             NamedTypeExpr #16 @5:19..5:25
+// CHECK-NEXT:               path:
+// CHECK-NEXT:                 ModulePath #15 @5:19..5:25 segments=["Buffer"] root=Relative
+// CHECK-NEXT:               args: []
+// CHECK-NEXT:           where_: null
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #19 @5:26..5:46 nmembers=1
+// CHECK-NEXT:               members:
+// CHECK-NEXT:                 AssociatedTypeDecl #18 @5:28..5:44 name="Item"
+// CHECK-NEXT:                   type_params_id: null
+// CHECK-NEXT:                   bounds_id: null
+// CHECK-NEXT:                   default_ty:
+// CHECK-NEXT:                     PredefinedTypeExpr #17 @5:40..5:43 kind=I32
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #28 @6:1..6:31
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         StandaloneImplDecl #27 @6:1..6:31 is_unsafe=false
+// CHECK-NEXT:           interface:
+// CHECK-NEXT:             NamedTypeExpr #23 @6:6..6:17
+// CHECK-NEXT:               path:
+// CHECK-NEXT:                 ModulePath #22 @6:6..6:17 segments=["WithDefault"] root=Relative
+// CHECK-NEXT:               args: []
+// CHECK-NEXT:           for_ty:
+// CHECK-NEXT:             NamedTypeExpr #25 @6:22..6:28
+// CHECK-NEXT:               path:
+// CHECK-NEXT:                 ModulePath #24 @6:22..6:28 segments=["Buffer"] root=Relative
+// CHECK-NEXT:               args: []
+// CHECK-NEXT:           where_: null
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #26 @6:29..6:31 nmembers=0
+// CHECK-NEXT:               members: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #32 @8:1..8:24
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         AliasDecl #31 @8:1..8:24 name="Subject"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           target:
+// CHECK-NEXT:             NamedTypeExpr #30 @8:17..8:23
+// CHECK-NEXT:               path:
+// CHECK-NEXT:                 ModulePath #29 @8:17..8:23 segments=["Buffer"] root=Relative
+// CHECK-NEXT:               args: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #36 @9:1..9:23
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         AliasDecl #35 @9:1..9:23 name="View"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           target:
+// CHECK-NEXT:             NamedTypeExpr #34 @9:14..9:22
+// CHECK-NEXT:               path:
+// CHECK-NEXT:                 ModulePath #33 @9:14..9:22 segments=["Iterator"] root=Relative
+// CHECK-NEXT:               args: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #43 @10:1..10:41
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         AliasDecl #42 @10:1..10:41 name="Element"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           target:
+// CHECK-NEXT:             AssociatedTypeProjectionExpr #41 @10:17..10:40 name="Item"
+// CHECK-NEXT:               base_ty:
+// CHECK-NEXT:                 NamedTypeExpr #38 @10:18..10:25
+// CHECK-NEXT:                   path:
+// CHECK-NEXT:                     ModulePath #37 @10:18..10:25 segments=["Subject"] root=Relative
+// CHECK-NEXT:                   args: []
+// CHECK-NEXT:               iface_ty:
+// CHECK-NEXT:                 NamedTypeExpr #40 @10:29..10:33
+// CHECK-NEXT:                   path:
+// CHECK-NEXT:                     ModulePath #39 @10:29..10:33 segments=["View"] root=Relative
+// CHECK-NEXT:                   args: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #50 @11:1..11:51
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         AliasDecl #49 @11:1..11:51 name="Defaulted"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           target:
+// CHECK-NEXT:             AssociatedTypeProjectionExpr #48 @11:19..11:50 name="Output"
+// CHECK-NEXT:               base_ty:
+// CHECK-NEXT:                 NamedTypeExpr #45 @11:20..11:26
+// CHECK-NEXT:                   path:
+// CHECK-NEXT:                     ModulePath #44 @11:20..11:26 segments=["Buffer"] root=Relative
+// CHECK-NEXT:                   args: []
+// CHECK-NEXT:               iface_ty:
+// CHECK-NEXT:                 NamedTypeExpr #47 @11:30..11:41
+// CHECK-NEXT:                   path:
+// CHECK-NEXT:                     ModulePath #46 @11:30..11:41 segments=["WithDefault"] root=Relative
+// CHECK-NEXT:                   args: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #77 @13:1..17:2
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         FunctionDecl #76 @13:1..17:2 name="main" body_form=Block intrinsic_role=None
+// CHECK-NEXT:           params_id:
+// CHECK-NEXT:             FunctionParameterList #51 @13:8..13:10 nparams=0
+// CHECK-NEXT:               params: []
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ret_ty:
+// CHECK-NEXT:             PredefinedTypeExpr #52 @13:14..13:17 kind=I32
+// CHECK-NEXT:           raises_ty: null
+// CHECK-NEXT:           body:
+// CHECK-NEXT:             BlockStmt #75 @13:18..17:2
+// CHECK-NEXT:               stmts:
+// CHECK-NEXT:                 StatementListItem #63 @14:5..14:47
+// CHECK-NEXT:                   item:
+// CHECK-NEXT:                     LetStmt #62 @14:5..14:47 kind=Let
+// CHECK-NEXT:                       declarations:
+// CHECK-NEXT:                         VariableDeclaratorList #61 @14:9..14:46 n_decls=1
+// CHECK-NEXT:                           decls:
+// CHECK-NEXT:                             VariableDeclarator #60 @14:9..14:46
+// CHECK-NEXT:                               pattern:
+// CHECK-NEXT:                                 IdentifierPattern #53 @14:9..14:14 name="value"
+// CHECK-NEXT:                                   ty: null
+// CHECK-NEXT:                               ty:
+// CHECK-NEXT:                                 AssociatedTypeProjectionExpr #58 @14:16..14:42 name="Item"
+// CHECK-NEXT:                                   base_ty:
+// CHECK-NEXT:                                     NamedTypeExpr #55 @14:17..14:23
+// CHECK-NEXT:                                       path:
+// CHECK-NEXT:                                         ModulePath #54 @14:17..14:23 segments=["Buffer"] root=Relative
+// CHECK-NEXT:                                       args: []
+// CHECK-NEXT:                                   iface_ty:
+// CHECK-NEXT:                                     NamedTypeExpr #57 @14:27..14:35
+// CHECK-NEXT:                                       path:
+// CHECK-NEXT:                                         ModulePath #56 @14:27..14:35 segments=["Iterator"] root=Relative
+// CHECK-NEXT:                                       args: []
+// CHECK-NEXT:                               init:
+// CHECK-NEXT:                                 IntLiteral #59 @14:45..14:46 base=10 value="7"
+// CHECK-NEXT:                   attrs: null
+// CHECK-NEXT:                 StatementListItem #71 @15:5..15:38
+// CHECK-NEXT:                   item:
+// CHECK-NEXT:                     LetStmt #70 @15:5..15:38 kind=Let
+// CHECK-NEXT:                       declarations:
+// CHECK-NEXT:                         VariableDeclaratorList #69 @15:9..15:37 n_decls=1
+// CHECK-NEXT:                           decls:
+// CHECK-NEXT:                             VariableDeclarator #68 @15:9..15:37
+// CHECK-NEXT:                               pattern:
+// CHECK-NEXT:                                 IdentifierPattern #64 @15:9..15:15 name="result"
+// CHECK-NEXT:                                   ty: null
+// CHECK-NEXT:                               ty:
+// CHECK-NEXT:                                 NamedTypeExpr #66 @15:17..15:29
+// CHECK-NEXT:                                   path:
+// CHECK-NEXT:                                     ModulePath #65 @15:17..15:29 segments=["Buffer", "Item"] root=Relative
+// CHECK-NEXT:                                   args: []
+// CHECK-NEXT:                               init:
+// CHECK-NEXT:                                 IdentExpr #67 @15:32..15:37 name="value"
+// CHECK-NEXT:                   attrs: null
+// CHECK-NEXT:                 StatementListItem #74 @16:5..16:19
+// CHECK-NEXT:                   item:
+// CHECK-NEXT:                     ReturnStmt #73 @16:5..16:19
+// CHECK-NEXT:                       value:
+// CHECK-NEXT:                         IdentExpr #72 @16:12..16:18 name="result"
+// CHECK-NEXT:                   attrs: null
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #85 @19:1..19:29
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         StructDecl #84 @19:1..19:29 name="Wrap"
+// CHECK-NEXT:           type_params_id:
+// CHECK-NEXT:             GenericParams #79 @19:12..19:15 nparams=1
+// CHECK-NEXT:               params:
+// CHECK-NEXT:                 GenericTypeParam #78 @19:13..19:14 name="T"
+// CHECK-NEXT:                   bounds_id: null
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:               where_: null
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #83 @19:16..19:29 nmembers=1
+// CHECK-NEXT:               members:
+// CHECK-NEXT:                 FieldDecl #82 @19:18..19:27 name="value" is_mut=false is_static=false visibility=Default
+// CHECK-NEXT:                   ty:
+// CHECK-NEXT:                     NamedTypeExpr #81 @19:25..19:26
+// CHECK-NEXT:                       path:
+// CHECK-NEXT:                         ModulePath #80 @19:25..19:26 segments=["T"] root=Relative
+// CHECK-NEXT:                       args: []
+// CHECK-NEXT:                   init: null
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #99 @20:1..20:48
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         StandaloneImplDecl #98 @20:1..20:48 is_unsafe=false
+// CHECK-NEXT:           interface:
+// CHECK-NEXT:             NamedTypeExpr #89 @20:9..20:17
+// CHECK-NEXT:               path:
+// CHECK-NEXT:                 ModulePath #88 @20:9..20:17 segments=["Iterator"] root=Relative
+// CHECK-NEXT:               args: []
+// CHECK-NEXT:           for_ty:
+// CHECK-NEXT:             NamedTypeExpr #93 @20:22..20:29
+// CHECK-NEXT:               path:
+// CHECK-NEXT:                 ModulePath #92 @20:22..20:26 segments=["Wrap"] root=Relative
+// CHECK-NEXT:               args:
+// CHECK-NEXT:                 NamedTypeExpr #91 @20:27..20:28
+// CHECK-NEXT:                   path:
+// CHECK-NEXT:                     ModulePath #90 @20:27..20:28 segments=["T"] root=Relative
+// CHECK-NEXT:                   args: []
+// CHECK-NEXT:           where_: null
+// CHECK-NEXT:           type_params_id:
+// CHECK-NEXT:             GenericParams #87 @20:5..20:8 nparams=1
+// CHECK-NEXT:               params:
+// CHECK-NEXT:                 GenericTypeParam #86 @20:6..20:7 name="T"
+// CHECK-NEXT:                   bounds_id: null
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:               where_: null
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #97 @20:30..20:48 nmembers=1
+// CHECK-NEXT:               members:
+// CHECK-NEXT:                 AssociatedTypeDecl #96 @20:32..20:46 name="Item"
+// CHECK-NEXT:                   type_params_id: null
+// CHECK-NEXT:                   bounds_id: null
+// CHECK-NEXT:                   default_ty:
+// CHECK-NEXT:                     NamedTypeExpr #95 @20:44..20:45
+// CHECK-NEXT:                       path:
+// CHECK-NEXT:                         ModulePath #94 @20:44..20:45 segments=["T"] root=Relative
+// CHECK-NEXT:                       args: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #105 @21:1..21:33
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         AliasDecl #104 @21:1..21:33 name="Generic"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           target:
+// CHECK-NEXT:             AssociatedTypeProjectionExpr #103 @21:17..21:32 name="Item"
+// CHECK-NEXT:               base_ty:
+// CHECK-NEXT:                 NamedTypeExpr #102 @21:17..21:26
+// CHECK-NEXT:                   path:
+// CHECK-NEXT:                     ModulePath #101 @21:17..21:21 segments=["Wrap"] root=Relative
+// CHECK-NEXT:                   args:
+// CHECK-NEXT:                     PredefinedTypeExpr #100 @21:22..21:25 kind=I32
+// CHECK-NEXT:               iface_ty: null
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #113 @23:1..23:43
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         StandaloneImplDecl #112 @23:1..23:43 is_unsafe=false
+// CHECK-NEXT:           interface:
+// CHECK-NEXT:             NamedTypeExpr #107 @23:6..23:14
+// CHECK-NEXT:               path:
+// CHECK-NEXT:                 ModulePath #106 @23:6..23:14 segments=["Iterator"] root=Relative
+// CHECK-NEXT:               args: []
+// CHECK-NEXT:           for_ty:
+// CHECK-NEXT:             PredefinedTypeExpr #108 @23:19..23:22 kind=I32
+// CHECK-NEXT:           where_: null
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #111 @23:23..23:43 nmembers=1
+// CHECK-NEXT:               members:
+// CHECK-NEXT:                 AssociatedTypeDecl #110 @23:25..23:41 name="Item"
+// CHECK-NEXT:                   type_params_id: null
+// CHECK-NEXT:                   bounds_id: null
+// CHECK-NEXT:                   default_ty:
+// CHECK-NEXT:                     PredefinedTypeExpr #109 @23:37..23:40 kind=I32
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #124 @24:1..24:66
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         AliasDecl #123 @24:1..24:66 name="Nested"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           target:
+// CHECK-NEXT:             AssociatedTypeProjectionExpr #122 @24:16..24:65 name="Item"
+// CHECK-NEXT:               base_ty:
+// CHECK-NEXT:                 AssociatedTypeProjectionExpr #119 @24:17..24:46 name="Item"
+// CHECK-NEXT:                   base_ty:
+// CHECK-NEXT:                     NamedTypeExpr #116 @24:18..24:27
+// CHECK-NEXT:                       path:
+// CHECK-NEXT:                         ModulePath #115 @24:18..24:22 segments=["Wrap"] root=Relative
+// CHECK-NEXT:                       args:
+// CHECK-NEXT:                         PredefinedTypeExpr #114 @24:23..24:26 kind=I32
+// CHECK-NEXT:                   iface_ty:
+// CHECK-NEXT:                     NamedTypeExpr #118 @24:31..24:39
+// CHECK-NEXT:                       path:
+// CHECK-NEXT:                         ModulePath #117 @24:31..24:39 segments=["Iterator"] root=Relative
+// CHECK-NEXT:                       args: []
+// CHECK-NEXT:               iface_ty:
+// CHECK-NEXT:                 NamedTypeExpr #121 @24:50..24:58
+// CHECK-NEXT:                   path:
+// CHECK-NEXT:                     ModulePath #120 @24:50..24:58 segments=["Iterator"] root=Relative
+// CHECK-NEXT:                   args: []
+// CHECK-NEXT:       attrs: null

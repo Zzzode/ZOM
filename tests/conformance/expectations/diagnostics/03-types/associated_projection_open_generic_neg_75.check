@@ -1,0 +1,9 @@
+// RUN: cd %corpus && ! %zomc compile --check 03-types/associated_projection_open_generic_neg_75.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: ZOM4120
+// CHECK: Error [ZOM4136]:
+// CHECK: Error [ZOM4136]:
+// CHECK: 2 errors generated.
+// CHECK-NOT: internal compiler error

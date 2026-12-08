@@ -1,0 +1,7 @@
+// RUN: cd %corpus && ! %zomc compile --check 03-types/associated_projection_no_impl_neg_73.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// CHECK-NOT: internal compiler error
+// CHECK-LITERAL: Error [ZOM4020]: No associated type conformance::Iterator::Item is available for conformance::Buffer
+// CHECK: 1 error generated.
+// CHECK-NOT: internal compiler error

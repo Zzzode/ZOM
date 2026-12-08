@@ -31,7 +31,8 @@ SourceTypeBuilder::SourceTypeBuilder(
     const cross_module::ImportedSignatureView* importedSignatures, bool lexicalTypeScope,
     const VerifiedMarkerShapeInventory* markerShapes,
     zc::Maybe<zc::ArrayPtr<const SemanticSignature>> localSignatures,
-    zc::Maybe<zc::Vector<identity::DefId>&> aliasStack)
+    zc::Maybe<zc::Vector<identity::DefId>&> aliasStack,
+    zc::Maybe<zc::Vector<ast::NodeId>&> projectionStack)
     : boundModule(boundModule),
       identities(identities),
       semanticTypes(semanticTypes),
@@ -44,7 +45,9 @@ SourceTypeBuilder::SourceTypeBuilder(
       markerShapes(markerShapes),
       localSignatures(localSignatures),
       visitingAliases(aliasStack == zc::none ? ownedVisitingAliases
-                                             : ZC_ASSERT_NONNULL(aliasStack)) {}
+                                             : ZC_ASSERT_NONNULL(aliasStack)),
+      visitingProjections(projectionStack == zc::none ? ownedVisitingProjections
+                                                      : ZC_ASSERT_NONNULL(projectionStack)) {}
 
 void SourceTypeBuilder::seedAlias(identity::DefId definition) {
   ZC_IREQUIRE(visitingAliases.empty(), "an alias can only seed an empty expansion stack");
@@ -71,6 +74,8 @@ zc::Maybe<BuiltSourceType> SourceTypeBuilder::build(ast::NodeId node) {
       return buildPrimitive(syntax.payload.words[ast::kPredefinedTypeExprKindWord]);
     case ast::SyntaxKind::NamedTypeExpr:
       return buildNamed(node);
+    case ast::SyntaxKind::AssociatedTypeProjectionExpr:
+      return buildProjection(node);
     case ast::SyntaxKind::TupleTypeExpr:
       return buildTuple(syntax);
     case ast::SyntaxKind::ArrayTypeExpr:

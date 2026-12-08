@@ -154,7 +154,7 @@ void TokenCursor::primeSplitState() const {
 ast::SyntaxKind TokenCursor::peek(size_t offset) const {
   primeSplitState();
   if (splitRemaining_ > 0) {
-    if (offset < static_cast<size_t>(splitRemaining_)) { return ast::SyntaxKind::GreaterThan; }
+    if (offset < static_cast<size_t>(splitRemaining_)) { return splitVirtualToken_.getKind(); }
     return tokenAt(relativeIndex(offset - static_cast<size_t>(splitRemaining_) + 1)).getKind();
   }
   return token(offset).getKind();
@@ -247,6 +247,15 @@ void TokenCursor::disableSplitMode() {
 }
 
 bool TokenCursor::isSplitModeActive() const { return splitMode_; }
+
+void TokenCursor::splitProjectionOpen() {
+  if (peek() != ast::SyntaxKind::LessThanLessThan) return;
+  const auto& real = token();
+  splitRemaining_ = 2;
+  splitOriginalKind_ = real.getKind();
+  splitVirtualToken_ =
+      lexer::Token(ast::SyntaxKind::LessThan, real.getRange(), "<"_zc, real.getFlags());
+}
 
 void TokenCursor::restoreScopedSplitMode(bool wasActive) {
   splitMode_ = wasActive;

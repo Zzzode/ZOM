@@ -1,0 +1,3 @@
+interface Iterator { type Item; }
+struct Buffer {}
+alias Missing = <Buffer as Iterator>::Item;

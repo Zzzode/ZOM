@@ -97,7 +97,8 @@ public:
                     bool lexicalTypeScope = false,
                     const VerifiedMarkerShapeInventory* markerShapes = nullptr,
                     zc::Maybe<zc::ArrayPtr<const SemanticSignature>> localSignatures = zc::none,
-                    zc::Maybe<zc::Vector<identity::DefId>&> aliasStack = zc::none);
+                    zc::Maybe<zc::Vector<identity::DefId>&> aliasStack = zc::none,
+                    zc::Maybe<zc::Vector<ast::NodeId>&> projectionStack = zc::none);
   ZC_DISALLOW_COPY_AND_MOVE(SourceTypeBuilder);
 
   void seedAlias(identity::DefId definition);
@@ -117,6 +118,8 @@ public:
       zc::ArrayPtr<const identity::GenericParameterId> interfaceGenerics);
 
 private:
+  friend class ProjectionResolver;
+
   struct AssociatedBinding {
     identity::DefId associated;
     identity::SemanticTypeId type;
@@ -155,6 +158,15 @@ private:
                                                    const ast::NodeList& arguments,
                                                    ast::NodeId site);
   zc::Maybe<BuiltSourceType> buildNamed(ast::NodeId node);
+  zc::Maybe<BuiltSourceType> buildProjection(ast::NodeId node);
+  zc::Maybe<BuiltSourceType> buildNamedProjection(ast::NodeId node, ast::IdentList prefix,
+                                                  ast::IdentId name, bool rooted,
+                                                  const ast::NodeList& arguments);
+  zc::Maybe<BuiltSourceType> buildProjectionSelf(ast::NodeId node);
+  zc::Maybe<identity::DefId> resolveTypePath(ast::IdentList segments, bool rooted) const;
+  zc::Maybe<identity::DefId> resolveImportedTypePath(ast::IdentList segments, bool rooted) const;
+  zc::Maybe<identity::GenericParameterId> currentGenericParameter(zc::StringPtr name,
+                                                                  source::SourceRange use) const;
   zc::Maybe<BuiltSourceType> buildNamedDefinition(identity::DefId definition,
                                                   const ast::NodeList& arguments, ast::NodeId site);
   zc::Maybe<BuiltSourceType> buildInterfaceType(ast::NodeId node,
@@ -263,6 +275,8 @@ private:
   // Nested alias builders share the outer builder's active declarations.
   zc::Vector<identity::DefId> ownedVisitingAliases;
   zc::Vector<identity::DefId>& visitingAliases;
+  zc::Vector<ast::NodeId> ownedVisitingProjections;
+  zc::Vector<ast::NodeId>& visitingProjections;
 };
 
 struct BuiltSourceGenericParameters final {

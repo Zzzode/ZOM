@@ -535,22 +535,25 @@ zc::Maybe<identity::DefId> SourceTypeBuilder::resolvedDefinition(ast::NodeId nod
   if (syntax.kind != ast::SyntaxKind::ModulePath) return zc::none;
   const ast::IdentList segments{syntax.payload.words[ast::kModulePathSegmentsFirstWord],
                                 syntax.payload.words[ast::kModulePathSegmentsSizeWord]};
-  if (syntax.payload.words[ast::kModulePathRootWord] != 0 || segments.size != 1) {
-    return resolvedImportedDefinition(node);
-  }
-  if (!tree.contains(segments)) return zc::none;
-  const auto name = tree.ident(tree.identList(segments)[0]);
-  zc::Maybe<identity::DefId> result;
-  for (const auto& definition : boundModule.bindings().definitions()) {
-    if (!isNamedTypeDefinition(definition.kind) ||
-        definition.nameSpace != binder::Namespace::Type || definition.name.text() != name ||
-        result != zc::none) {
-      continue;
+  return resolveTypePath(segments, syntax.payload.words[ast::kModulePathRootWord] != 0);
+}
+
+zc::Maybe<identity::DefId> SourceTypeBuilder::resolveTypePath(ast::IdentList segments,
+                                                              bool rooted) const {
+  const auto& tree = boundModule.tree();
+  if (!tree.contains(segments) || segments.empty()) return zc::none;
+  if (!rooted && segments.size == 1) {
+    auto name = identity::SemanticIdentifier::fromSource(tree.ident(tree.identList(segments)[0]));
+    if (name == zc::none) return zc::none;
+    for (const auto& definition : boundModule.bindings().definitions()) {
+      if (isNamedTypeDefinition(definition.kind) &&
+          definition.nameSpace == binder::Namespace::Type &&
+          definition.name.text() == ZC_ASSERT_NONNULL(name).text()) {
+        return definition.identity;
+      }
     }
-    result = definition.identity;
   }
-  if (result != zc::none) return result;
-  return resolvedImportedDefinition(node);
+  return resolveImportedTypePath(segments, rooted);
 }
 
 zc::Maybe<identity::DefId> SourceTypeBuilder::resolvedImportedDefinition(ast::NodeId node) const {
@@ -562,12 +565,21 @@ zc::Maybe<identity::DefId> SourceTypeBuilder::resolvedImportedDefinition(ast::No
   const bool rooted = syntax.payload.words[ast::kModulePathRootWord] != 0;
   const ast::IdentList segments{syntax.payload.words[ast::kModulePathSegmentsFirstWord],
                                 syntax.payload.words[ast::kModulePathSegmentsSizeWord]};
+  return resolveImportedTypePath(segments, rooted);
+}
+
+zc::Maybe<identity::DefId> SourceTypeBuilder::resolveImportedTypePath(ast::IdentList segments,
+                                                                      bool rooted) const {
+  if (importedSignatures == nullptr) return zc::none;
+  const auto& tree = boundModule.tree();
   if (!tree.contains(segments) || segments.size == 0) return zc::none;
   if (segments.size == 1) {
     if (rooted) return zc::none;
     const auto ident = tree.identList(segments)[0];
     if (!tree.contains(ident)) return zc::none;
-    const auto name = tree.ident(ident);
+    auto identifier = identity::SemanticIdentifier::fromSource(tree.ident(ident));
+    if (identifier == zc::none) return zc::none;
+    const auto name = ZC_ASSERT_NONNULL(identifier).text();
     auto selected = lookupImportedType(boundModule, *importedSignatures, name);
     if (selected.ambiguous || selected.definition != zc::none) return selected.definition;
     ZC_IF_SOME(prelude, boundModule.preludeSurface()) {
@@ -597,10 +609,18 @@ zc::Maybe<identity::GenericParameterId> SourceTypeBuilder::resolvedCurrentGeneri
                                 syntax.payload.words[ast::kModulePathSegmentsSizeWord]};
   if (!tree.contains(segments) || segments.size != 1) return zc::none;
   const auto name = tree.ident(tree.identList(segments)[0]);
-  if (lexicalTypeScope) return lexicalGenericParameter(name, syntax.range);
+  return currentGenericParameter(name, syntax.range);
+}
+
+zc::Maybe<identity::GenericParameterId> SourceTypeBuilder::currentGenericParameter(
+    zc::StringPtr name, source::SourceRange use) const {
+  auto identifier = identity::SemanticIdentifier::fromSource(name);
+  if (identifier == zc::none) return zc::none;
+  const auto canonical = ZC_ASSERT_NONNULL(identifier).text();
+  if (lexicalTypeScope) return lexicalGenericParameter(canonical, use);
   zc::Maybe<identity::GenericParameterId> result;
   for (const auto& entry : boundModule.definitions().genericParameters()) {
-    if (entry.bindingName.text() != name) continue;
+    if (entry.bindingName.text() != canonical) continue;
     bool current = false;
     for (const auto parameter : genericParameters) {
       if (parameter == entry.parameter) {
@@ -727,12 +747,20 @@ zc::Maybe<BuiltSourceType> SourceTypeBuilder::buildNamed(ast::NodeId node) {
     ZC_IF_SOME(parameter, resolvedCurrentGenericParameter(path)) {
       return buildGenericParameter(parameter, arguments, node);
     }
-    auto localDefinition = resolvedDefinition(path);
-    if (localDefinition == zc::none) {
-      recordUnresolvedTypeName(node);
-      return zc::none;
+    ZC_IF_SOME(definition, resolvedDefinition(path)) {
+      return buildNamedDefinition(definition, arguments, node);
     }
-    ZC_IF_SOME(value, localDefinition) { return buildNamedDefinition(value, arguments, node); }
+    if (tree.contains(path) && tree.node(path).kind == ast::SyntaxKind::ModulePath) {
+      const auto& written = tree.node(path);
+      const ast::IdentList segments{written.payload.words[ast::kModulePathSegmentsFirstWord],
+                                    written.payload.words[ast::kModulePathSegmentsSizeWord]};
+      if (segments.size > 1 && tree.contains(segments)) {
+        return buildNamedProjection(node, ast::IdentList{segments.first, segments.size - 1},
+                                    tree.identList(segments).back(),
+                                    written.payload.words[ast::kModulePathRootWord] != 0,
+                                    arguments);
+      }
+    }
     recordUnresolvedTypeName(node);
     return zc::none;
   }

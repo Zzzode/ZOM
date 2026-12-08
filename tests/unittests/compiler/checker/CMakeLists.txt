@@ -20,6 +20,9 @@ add_ztest_unit_test(
 add_ztest_unit_test(
   diagnostics-checker-source-diagnostic-projector-test diagnostics/checker-source-diagnostic-projector-test.cc
   LIBRARIES driver)
+add_ztest_unit_test(
+  facts-associated-projection-test facts/associated-projection-test.cc
+  LIBRARIES driver lir)
 add_ztest_unit_test(facts-cross-module-facts-test facts/cross-module-facts-test.cc LIBRARIES checker)
 add_ztest_unit_test(facts-dispatch-facts-test facts/dispatch-facts-test.cc LIBRARIES driver)
 add_ztest_unit_test(facts-signature-facts-test facts/signature-facts-test.cc LIBRARIES driver)
@@ -44,6 +47,7 @@ set_tests_properties(body-body-checker-test PROPERTIES TIMEOUT 180)
 set_tests_properties(body-dyn-method-dispatch-test PROPERTIES TIMEOUT 600)
 set_tests_properties(body-dyn-upcast-test PROPERTIES TIMEOUT 600)
 set_tests_properties(inference-checked-facts-test PROPERTIES TIMEOUT 180)
+set_tests_properties(facts-associated-projection-test PROPERTIES TIMEOUT 600)
 set_tests_properties(facts-dispatch-facts-test PROPERTIES TIMEOUT 180)
 set_tests_properties(facts-signature-facts-test PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
 set_tests_properties(body-marker-proof-test PROPERTIES TIMEOUT 600)

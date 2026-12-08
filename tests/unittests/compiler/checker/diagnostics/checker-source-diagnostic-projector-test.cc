@@ -141,6 +141,102 @@ ZC_TEST("CheckerSourceDiagnosticProjector.ProjectsBothInvalidDynUpcastTypes") {
   ZC_EXPECT(facts[0].arguments()[1] == "dyn app::Target"_zc);
 }
 
+ZC_TEST("CheckerSourceDiagnosticProjector.ProjectsTypedAssociatedTypeProjectionFailures") {
+  RendererFixture fixture(
+      "interface RecoveryOwner { type Item; }\n"
+      "interface Stream { type Item; }\n"_zc);
+  const auto& bound = fixture.renderSession.boundModule();
+  auto owner = fixture.renderSession.identityAuthority().definition(fixture.renderDefinition());
+  ZC_REQUIRE(owner != zc::none);
+  zc::Vector<identity::DefId> candidates;
+  zc::Maybe<identity::DefId> declaredItem;
+  for (const auto& definition : bound.definitions().definitions()) {
+    if (definition.record.kind() != identity::DefinitionKind::AssociatedType) continue;
+    candidates.add(definition.definition);
+    for (const auto& enclosing : definition.record.owners()) {
+      ZC_IF_SOME(key, enclosing.definitionKey()) {
+        if (key == ZC_ASSERT_NONNULL(owner).key()) declaredItem = definition.definition;
+      }
+    }
+  }
+  ZC_REQUIRE(candidates.size() == 2);
+  ZC_REQUIRE(declaredItem != zc::none);
+  const auto subject = fixture.renderIntern(type::semantic::TypeData(
+      type::semantic::PrimitiveTypeData{type::semantic::PrimitiveKind::I32}));
+
+  zc::Vector<signature::SignatureSourceArgument> missingArguments;
+  missingArguments.add(signature::SignatureSourceArgument(
+      signature::SignatureDefinitionDisplayArg{ZC_ASSERT_NONNULL(declaredItem)}));
+  missingArguments.add(
+      signature::SignatureSourceArgument(signature::SignatureTypeDisplayArg{subject}));
+  zc::Vector<signature::SignatureSourceArgument> ambiguousArguments;
+  ambiguousArguments.add(signature::SignatureSourceArgument(
+      signature::SignatureIdentifierDisplayArg{identifier("Item"_zc)}));
+  ambiguousArguments.add(
+      signature::SignatureSourceArgument(signature::SignatureTypeDisplayArg{subject}));
+
+  signature::SignatureFactsSourceRejected rejected;
+  rejected.failures.add(signature::SignatureSourceFailureRef{
+      signature::SignatureSourceDiagnostic::NoAssociatedTypeProjection,
+      bound.tree().root(),
+      fixture.renderSession.span(0, 3),
+      zc::mv(missingArguments),
+      {0, 0, 0}});
+  rejected.failures.add(signature::SignatureSourceFailureRef{
+      signature::SignatureSourceDiagnostic::AmbiguousAssociatedTypeProjection,
+      bound.tree().root(),
+      fixture.renderSession.span(0, 3),
+      zc::mv(ambiguousArguments),
+      {0, 0, 0},
+      zc::mv(candidates)});
+
+  auto result = projectSignatureSourceDiagnostics(bound, fixture.renderSession.identityAuthority(),
+                                                  fixture.renderSession.semanticTypes(), rejected);
+  ZC_REQUIRE(result.is<diagnostics::SemanticDiagnosticFactBatch>());
+  const auto& facts = result.get<diagnostics::SemanticDiagnosticFactBatch>().facts;
+  ZC_REQUIRE(facts.size() == 2);
+  ZC_EXPECT(facts[0].code() == diagnostics::DiagID::NoAssociatedTypeProjection);
+  ZC_REQUIRE(facts[0].arguments().size() == 2);
+  ZC_EXPECT(facts[0].arguments()[0] == "app::RecoveryOwner::Item"_zc);
+  ZC_EXPECT(facts[0].arguments()[1] == "i32"_zc);
+  ZC_EXPECT(facts[0].secondary().size() == 0);
+
+  ZC_EXPECT(facts[1].code() == diagnostics::DiagID::AmbiguousAssociatedTypeProjection);
+  ZC_REQUIRE(facts[1].arguments().size() == 2);
+  ZC_EXPECT(facts[1].arguments()[0] == "`Item`"_zc);
+  ZC_EXPECT(facts[1].arguments()[1] == "i32"_zc);
+  ZC_REQUIRE(facts[1].secondary().size() == 2);
+  for (const auto& note : facts[1].secondary()) {
+    ZC_EXPECT(note.role() == diagnostics::DiagnosticSecondaryRole::Note);
+    ZC_EXPECT(note.code() == diagnostics::DiagID::AssociatedTypeCandidateHere);
+    ZC_EXPECT(note.arguments().size() == 0);
+  }
+}
+
+ZC_TEST("CheckerSourceDiagnosticProjector.RejectsIdentifierInPlaceOfProjectionDefinition") {
+  RendererFixture fixture;
+  const auto& bound = fixture.renderSession.boundModule();
+  const auto subject = fixture.renderIntern(type::semantic::TypeData(
+      type::semantic::PrimitiveTypeData{type::semantic::PrimitiveKind::I32}));
+  zc::Vector<signature::SignatureSourceArgument> arguments;
+  arguments.add(signature::SignatureSourceArgument(
+      signature::SignatureIdentifierDisplayArg{identifier("Item"_zc)}));
+  arguments.add(signature::SignatureSourceArgument(signature::SignatureTypeDisplayArg{subject}));
+  signature::SignatureFactsSourceRejected rejected;
+  rejected.failures.add(signature::SignatureSourceFailureRef{
+      signature::SignatureSourceDiagnostic::NoAssociatedTypeProjection,
+      bound.tree().root(),
+      fixture.renderSession.span(0, 3),
+      zc::mv(arguments),
+      {0, 0, 0}});
+
+  auto result = projectSignatureSourceDiagnostics(bound, fixture.renderSession.identityAuthority(),
+                                                  fixture.renderSession.semanticTypes(), rejected);
+  ZC_REQUIRE(result.is<diagnostics::SemanticDiagnosticBatchProjectionFailure>());
+  ZC_EXPECT(result.get<diagnostics::SemanticDiagnosticBatchProjectionFailure>() ==
+            diagnostics::SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection);
+}
+
 ZC_TEST("CheckerSourceDiagnosticProjector.RendersEveryStructuredDisplayVariant") {
   RendererFixture fixture;
   zc::Vector<identity::SemanticTypeId> elements;

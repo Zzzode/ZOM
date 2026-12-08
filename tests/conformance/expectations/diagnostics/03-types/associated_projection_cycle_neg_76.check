@@ -1,0 +1,6 @@
+// RUN: cd %corpus && ! %zomc compile --check 03-types/associated_projection_cycle_neg_76.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// CHECK-NOT: internal compiler error
+// CHECK: Error [ZOM4052]: Recursive type alias cycle
+// CHECK-NOT: internal compiler error

@@ -20,6 +20,14 @@ namespace zomlang {
 namespace compiler {
 namespace parser {
 
+bool Parser::Impl::followsFieldTypeColonWithoutSemicolon(size_t index) const {
+  const ast::SyntaxKind kind = kindAt(index);
+  return kind == ast::SyntaxKind::LeftParen || kind == ast::SyntaxKind::LeftBracket ||
+         kind == ast::SyntaxKind::LeftBrace || kind == ast::SyntaxKind::ColonColon ||
+         kind == ast::SyntaxKind::LessThan || kind == ast::SyntaxKind::LessThanLessThan ||
+         isPrimitiveTypeKeyword(kind);
+}
+
 bool Parser::Impl::continuesDynType(size_t interfaceIndex) const {
   const size_t count = context.bufferedTokenLimit();
   size_t cursor = findTypePathEnd(interfaceIndex, count);

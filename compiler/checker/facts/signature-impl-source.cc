@@ -262,6 +262,7 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
         identity::DefId definition;
         identity::SemanticIdentifier name;
         bool isGeneric;
+        bool hasDefault;
       };
       zc::Vector<InterfaceAssociatedMember> interfaceAssociatedMembers;
       {
@@ -323,10 +324,12 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
               }
               const ast::NodeId associatedTypeParams(
                   associatedNode.payload.words[ast::kAssociatedTypeDeclTypeParamsIdWord]);
-              interfaceAssociatedMembers.add(
-                  InterfaceAssociatedMember{ZC_ASSERT_NONNULL(associatedDefinition),
-                                            zc::mv(ZC_ASSERT_NONNULL(associatedName)),
-                                            interfaceTree.contains(associatedTypeParams)});
+              interfaceAssociatedMembers.add(InterfaceAssociatedMember{
+                  ZC_ASSERT_NONNULL(associatedDefinition),
+                  zc::mv(ZC_ASSERT_NONNULL(associatedName)),
+                  interfaceTree.contains(associatedTypeParams),
+                  interfaceTree.contains(ast::NodeId(
+                      associatedNode.payload.words[ast::kAssociatedTypeDeclDefaultTyWord]))});
             }
           }
         }
@@ -408,7 +411,7 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
       }
       if (!sourceFailures.empty()) { continue; }
       for (const auto& required : interfaceAssociatedMembers) {
-        if (required.isGeneric) { continue; }
+        if (required.isGeneric || required.hasDefault) { continue; }
         bool assigned = false;
         for (const auto& binding : builtAssociatedBindings) {
           if (binding.binding.associated == required.definition) {

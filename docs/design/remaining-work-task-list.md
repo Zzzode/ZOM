@@ -207,7 +207,13 @@ in-repo corpus that must become source diagnostics.
   aliases, generic arguments, and defaults that refer to earlier parameters.
   Interface bounds, existential principals and markers, implementation heads,
   and interface heritage use the normalized interface identity.
-  Associated-type projection (`<T as I>::Item` and `T::Item`) remains open.
+  Concrete qualified and unqualified associated-type projections normalize to
+  their semantic types in signatures and body annotations. Resolution uses
+  local and authorized imported impls, concrete generic substitutions, and
+  interface defaults. Missing and ambiguous projections report RFC 0005
+  diagnostics ZOM4020 and ZOM4021. Open projections such as `<T as I>::Item`
+  and `T::Item` report ZOM4136 while their type arguments remain uninstantiated.
+  A dependent projection TypeDataTag and its constraint solving remain open.
 - A12. GATs with bounds and default associated types at value/body level.
 
 ## Phase B -- Finish the middle end (RFC 0048 recursive builder)

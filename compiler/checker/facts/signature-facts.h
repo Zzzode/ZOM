@@ -534,6 +534,8 @@ struct SemanticSignature final {
 
 namespace detail {
 
+class ProjectionResolver;
+
 /// \brief Validates owner existence, member owner kind, and acyclicity.
 ZC_NODISCARD bool scopeGraphIsValid(zc::ArrayPtr<const SemanticSignature> signatures);
 
@@ -604,6 +606,7 @@ private:
   explicit TypeKeyPattern(zc::Own<Impl>&& impl) noexcept;
   zc::Own<Impl> impl;
   friend class SignatureFactsCanonicalCodec;
+  friend class detail::ProjectionResolver;
 };
 
 struct PatternObjectField final {
@@ -672,6 +675,7 @@ private:
   zc::Array<uint8_t> value;
   zc::Own<ImplPattern> decoded;
   friend class SignatureFactsCanonicalCodec;
+  friend class detail::ProjectionResolver;
 };
 
 struct ProjectionKey final {
@@ -1206,8 +1210,11 @@ enum class SignatureSourceDiagnostic : uint16_t {
   DynSuperNotObjectSafe = 4008,
   ExplicitTypeArgumentCountMismatch = 4016,
   ConflictingImpl = 4017,
+  NoAssociatedTypeProjection = 4020,
+  AmbiguousAssociatedTypeProjection = 4021,
   InvalidBinaryOperands = 4028,
   InvalidComparisonOperands = 4029,
+  MemberNotFound = 4037,
   ArrayElementTypeMismatch = 4050,
   RecursiveTypeAliasCycle = 4052,
   OrphanImpl = 4054,
@@ -1320,6 +1327,7 @@ struct SignatureSourceFailureRef final {
   identity::SourceSpan primarySpan;
   zc::Vector<SignatureSourceArgument> arguments;
   SignatureEmitterOrdinal emitterOrdinal;
+  zc::Vector<identity::DefId> associatedTypeCandidates = {};
 };
 
 struct SourceTypeResolution final {

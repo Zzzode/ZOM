@@ -1,0 +1,5 @@
+section: "03-types Associated Type Projections"
+covers_rule: "associatedTypeProjection"
+expected: "ACCEPT"
+notes:
+  - "A qualified projection parses independently of impl availability."

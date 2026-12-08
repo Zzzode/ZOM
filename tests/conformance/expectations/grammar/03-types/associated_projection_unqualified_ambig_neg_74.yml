@@ -1,0 +1,5 @@
+section: "03-types Associated Type Projections"
+covers_rule: "qualifiedTypePath"
+expected: "ACCEPT"
+notes:
+  - "Two impls with the same associated name leave the type path syntactically valid."

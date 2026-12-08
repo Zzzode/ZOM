@@ -110,13 +110,6 @@ void Parser::Impl::diagnoseDeclarationTypeParameterSyntax(size_t afterName, size
   diagnoseUnsupportedVarianceInTypeParameters(afterName, closeAngle);
 }
 
-bool Parser::Impl::followsFieldTypeColonWithoutSemicolon(size_t index) const {
-  const ast::SyntaxKind kind = kindAt(index);
-  return kind == ast::SyntaxKind::LeftParen || kind == ast::SyntaxKind::LeftBracket ||
-         kind == ast::SyntaxKind::LeftBrace || kind == ast::SyntaxKind::ColonColon ||
-         isPrimitiveTypeKeyword(kind);
-}
-
 // RFC 0002: Validation helper, NOT a production-selection range scan.  Callers in
 // parsePostfixExpressionAt (expression-parser.cc) have already identified a potential struct
 // literal - either by finding '<'...'>' followed by '{' (line 853), or by seeing '{' directly
@@ -738,51 +731,51 @@ Parser::Impl::TypeParseResult Parser::Impl::parseDynType(ParserSyntaxFactory& bu
 Parser::Impl::TypeParseResult Parser::Impl::parseAssociatedTypeProjection(
     ParserSyntaxFactory& builder, TokenCursor& cursor, size_t limit) const {
   const size_t start = cursor.position();
-  if (start >= limit || cursor.peek() != ast::SyntaxKind::LessThan) { return TypeParseResult(); }
+  if (start >= limit) return {};
+  const bool sharedOpener = kindAt(start) == ast::SyntaxKind::LessThanLessThan;
+  const bool secondOpener = sharedOpener && cursor.peek() == ast::SyntaxKind::LessThan;
+  TokenCursor baseCursor = cursor;
+  TokenCursor::ScopedSplitMode splitMode(baseCursor);
+  baseCursor.splitProjectionOpen();
+  if (!baseCursor.eat(ast::SyntaxKind::LessThan)) return {};
 
-  const size_t closeAngle = findMatchingAngleClose(start, limit);
+  TokenCursor closeCursor = baseCursor;
+  const size_t closeAngle =
+      consumeBalancedTypeUntil(closeCursor, limit, ast::SyntaxKind::GreaterThan, true);
   if (closeAngle >= limit || closeAngle + 2 >= limit ||
       kindAt(closeAngle + 1) != ast::SyntaxKind::ColonColon ||
       kindAt(closeAngle + 2) != ast::SyntaxKind::Identifier) {
-    return TypeParseResult();
+    return {};
+  }
+  closeCursor.advance();
+  if (closeCursor.position() == closeAngle) return {};
+
+  TokenCursor asCursor = baseCursor;
+  const size_t asIndex =
+      consumeBalancedTypeUntil(asCursor, closeAngle, ast::SyntaxKind::AsKeyword, true);
+  if (asIndex >= closeAngle || baseCursor.position() >= asIndex || asIndex + 1 >= closeAngle) {
+    return {};
   }
 
-  TokenCursor asCursor = tokenCursorAt(start + 1);
-  const size_t asIndex = consumeBalancedTypeUntil(asCursor, closeAngle, ast::SyntaxKind::AsKeyword);
-  if (asIndex >= closeAngle || start + 1 >= asIndex || asIndex + 1 >= closeAngle) {
-    return TypeParseResult();
+  ast::NodeId baseTy;
+  if (baseCursor.position() == start) {
+    const auto base = parseTypeExpression(builder, baseCursor, asIndex);
+    if (baseCursor.position() != asIndex) return {};
+    baseTy = base.node;
+  } else {
+    baseTy = parseTypeRange(builder, baseCursor.position(), asIndex);
   }
-
-  const ast::NodeId baseTy = parseTypeRange(builder, start + 1, asIndex);
-  size_t ifaceEnd = closeAngle;
-  {
-    TokenCursor ifaceCursor = tokenCursorAt(asIndex + 1);
-    TokenCursor::ScopedSplitMode splitMode(ifaceCursor);
-    int32_t angleDepth = 0;
-    while (ifaceCursor.position() < closeAngle) {
-      const ast::SyntaxKind kind = ifaceCursor.peek();
-      if (kind == ast::SyntaxKind::LessThan) {
-        ++angleDepth;
-      } else if (kind == ast::SyntaxKind::GreaterThan && angleDepth > 0) {
-        --angleDepth;
-      }
-      ifaceCursor.advance();
-    }
-
-    const ast::SyntaxKind closeKind = kindAt(closeAngle);
-    if (angleDepth > 0 && (closeKind == ast::SyntaxKind::GreaterThanGreaterThan ||
-                           closeKind == ast::SyntaxKind::GreaterThanGreaterThanGreaterThan)) {
-      ifaceEnd = closeAngle + 1;
-    }
-  }
+  const size_t ifaceEnd = closeAngle + (kindAt(closeAngle) != ast::SyntaxKind::GreaterThan);
   const ast::NodeId ifaceTy = parseTypeRange(builder, asIndex + 1, ifaceEnd);
-  if (!baseTy || !ifaceTy) { return TypeParseResult(); }
+  if (!baseTy || !ifaceTy) return {};
 
   cursor.moveTo(closeAngle + 3);
-  return TypeParseResult{
-      builder.makeAssociatedTypeProjectionExpr(rangeFor(start, cursor.position()), baseTy, ifaceTy,
-                                               internIdent(builder, closeAngle + 2)),
-      cursor.position()};
+  const auto range = rangeFor(start, cursor.position());
+  const auto startLoc = secondOpener ? range.getStart().getAdvancedLoc(1) : range.getStart();
+  return TypeParseResult{builder.makeAssociatedTypeProjectionExpr(
+                             source::SourceRange(startLoc, range.getEnd()), baseTy, ifaceTy,
+                             internIdent(builder, closeAngle + 2)),
+                         cursor.position()};
 }
 
 Parser::Impl::TypeParseResult Parser::Impl::parseParenthesizedOrTupleType(
@@ -999,6 +992,9 @@ Parser::Impl::TypeParseResult Parser::Impl::parseAtomType(ParserSyntaxFactory& b
   if (start >= limit) { return TypeParseResult(); }
 
   const ast::SyntaxKind atomStart = cursor.peek();
+  if (atomStart == ast::SyntaxKind::LessThanLessThan) {
+    return parseAssociatedTypeProjection(builder, cursor, limit);
+  }
   if (atomStart == ast::SyntaxKind::FnKeyword || atomStart == ast::SyntaxKind::LessThan ||
       atomStart == ast::SyntaxKind::LeftParen) {
     if (atomStart == ast::SyntaxKind::LessThan) {
@@ -1069,14 +1065,28 @@ Parser::Impl::TypeParseResult Parser::Impl::parseAtomType(ParserSyntaxFactory& b
       break;
   }
 
+  TypeParseResult subject;
   if (isPrimitiveTypeKeyword(cursor.peek())) {
     const uint8_t kind = predefinedTypeCode(cursor.peek());
     cursor.advance();
-    return TypeParseResult{builder.makePredefinedTypeExpr(rangeFor(start, start + 1), kind),
-                           cursor.position()};
+    subject = TypeParseResult{builder.makePredefinedTypeExpr(rangeFor(start, start + 1), kind),
+                              cursor.position()};
+  } else {
+    subject = parseNamedType(builder, cursor, limit);
   }
 
-  return parseNamedType(builder, cursor, limit);
+  // Plain paths already consume all their segments. A primitive or a type
+  // argument list ends the subject before the associated name.
+  const size_t suffix = cursor.position();
+  if (!subject.node || suffix + 1 >= limit || cursor.peek() != ast::SyntaxKind::ColonColon ||
+      cursor.peek(1) != ast::SyntaxKind::Identifier) {
+    return subject;
+  }
+  cursor.moveTo(suffix + 2);
+  return TypeParseResult{
+      builder.makeAssociatedTypeProjectionExpr(rangeFor(start, cursor.position()), subject.node,
+                                               ast::NodeId(), internIdent(builder, suffix + 1)),
+      cursor.position()};
 }
 
 ast::NodeId Parser::Impl::parseTypeRange(ParserSyntaxFactory& builder, size_t start,
@@ -1168,7 +1178,9 @@ size_t Parser::Impl::consumeTypeLike(size_t start, size_t limit) const {
   if (start >= limit) { return start; }
 
   size_t cursor = start;
-  switch (kindAt(cursor)) {
+  const auto head = kindAt(start);
+  const bool primitive = isPrimitiveTypeKeyword(head);
+  switch (head) {
     case ast::SyntaxKind::LeftBrace: {
       const size_t closeBrace = findMatchingRightBrace(cursor, limit);
       cursor = closeBrace < limit ? closeBrace + 1 : limit;
@@ -1189,21 +1201,38 @@ size_t Parser::Impl::consumeTypeLike(size_t start, size_t limit) const {
       if (cursor == start) { return start; }
       break;
     }
-    default:
-      if (!isPrimitiveTypeKeyword(kindAt(cursor)) &&
-          kindAt(cursor) != ast::SyntaxKind::ThisKeyword) {
+    case ast::SyntaxKind::ColonColon: {
+      const size_t arguments = findTypePathEnd(start, limit);
+      const size_t closeAngle = findMatchingAngleClose(arguments, limit);
+      if (closeAngle >= limit || closeAngle + 2 >= limit ||
+          kindAt(closeAngle + 1) != ast::SyntaxKind::ColonColon ||
+          kindAt(closeAngle + 2) != ast::SyntaxKind::Identifier) {
         return start;
       }
+      cursor = closeAngle + 3;
+      break;
+    }
+    default:
+      if (!primitive && head != ast::SyntaxKind::ThisKeyword) { return start; }
       ++cursor;
       break;
   }
 
+  bool allowsAssociatedMember = primitive;
   while (cursor < limit) {
     if (kindAt(cursor) == ast::SyntaxKind::LessThan) {
       const size_t closeAngle = findMatchingAngleClose(cursor, limit);
       cursor = closeAngle < limit ? closeAngle + 1 : limit;
+      allowsAssociatedMember = head == ast::SyntaxKind::Identifier;
       continue;
     }
+    if (allowsAssociatedMember && kindAt(cursor) == ast::SyntaxKind::ColonColon &&
+        cursor + 1 < limit && kindAt(cursor + 1) == ast::SyntaxKind::Identifier) {
+      cursor += 2;
+      allowsAssociatedMember = false;
+      continue;
+    }
+    allowsAssociatedMember = false;
     if (kindAt(cursor) == ast::SyntaxKind::LeftBracket && cursor + 1 < limit &&
         kindAt(cursor + 1) == ast::SyntaxKind::RightBracket) {
       cursor += 2;

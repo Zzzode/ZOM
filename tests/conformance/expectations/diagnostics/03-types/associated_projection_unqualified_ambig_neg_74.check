@@ -1,0 +1,10 @@
+// RUN: cd %corpus && ! %zomc compile --check 03-types/associated_projection_unqualified_ambig_neg_74.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// CHECK-NOT: internal compiler error
+// CHECK: Error [ZOM4021]:
+// CHECK-SAME: is ambiguous for conformance::Buffer
+// CHECK: ZOM4073
+// CHECK: ZOM4073
+// CHECK: 1 error generated.
+// CHECK-NOT: internal compiler error

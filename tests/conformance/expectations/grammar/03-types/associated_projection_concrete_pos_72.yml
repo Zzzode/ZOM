@@ -1,0 +1,5 @@
+section: "03-types Associated Type Projections"
+covers_rule: "associatedTypeProjection, compactProjectionContinuation, associatedTypeMember, qualifiedTypePath"
+expected: "ACCEPT"
+notes:
+  - "Nested projections and generic subjects appear alongside qualified and unqualified local annotations."

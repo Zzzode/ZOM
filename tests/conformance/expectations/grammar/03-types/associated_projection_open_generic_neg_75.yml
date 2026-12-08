@@ -1,0 +1,5 @@
+section: "03-types Associated Type Projections"
+covers_rule: "associatedTypeProjection, qualifiedTypePath"
+expected: "ACCEPT"
+notes:
+  - "Both projection spellings admit a generic parameter in subject position."

@@ -78,4 +78,21 @@ ZC_TEST("CheckerDiagnosticId.HasStableInvalidDynUpcastCodeAndSignature") {
   ZC_EXPECT(info.argCount == 2);
 }
 
+ZC_TEST("CheckerDiagnosticId.HasStableAssociatedTypeProjectionCodesAndSignatures") {
+  const auto missing = CheckerErrorId::NoAssociatedTypeProjection().diagnosticId();
+  ZC_EXPECT(static_cast<uint32_t>(missing) == 4020);
+  const auto& missingInfo = diagnostics::getDiagnosticInfo(missing);
+  ZC_EXPECT(missingInfo.severity == diagnostics::DiagSeverity::kError);
+  ZC_EXPECT(missingInfo.message == "No associated type {0} is available for {1}"_zc);
+  ZC_EXPECT(missingInfo.argCount == 2);
+
+  const auto ambiguous = CheckerErrorId::AmbiguousAssociatedTypeProjection().diagnosticId();
+  ZC_EXPECT(static_cast<uint32_t>(ambiguous) == 4021);
+  const auto& ambiguousInfo = diagnostics::getDiagnosticInfo(ambiguous);
+  ZC_EXPECT(ambiguousInfo.severity == diagnostics::DiagSeverity::kError);
+  ZC_EXPECT(ambiguousInfo.message ==
+            "Associated type {0} is ambiguous for {1}; use a qualified projection"_zc);
+  ZC_EXPECT(ambiguousInfo.argCount == 2);
+}
+
 }  // namespace zomlang::compiler::checker::checked

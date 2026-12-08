@@ -17,6 +17,7 @@ SIGNATURE_FACTS_FWD_HEADER = CHECKER_ROOT / "facts/signature-facts-fwd.h"
 SIGNATURE_FACTS_SOURCE = CHECKER_ROOT / "facts/signature-facts.cc"
 SIGNATURE_RECORD_SOURCE = CHECKER_ROOT / "facts/signature-fact-records.cc"
 SIGNATURE_PATTERN_SOURCE = CHECKER_ROOT / "facts/signature-type-patterns.cc"
+SIGNATURE_PATTERN_INTERNAL = CHECKER_ROOT / "facts/signature-type-pattern-internal.h"
 SIGNATURE_BUILDER_SOURCE = CHECKER_ROOT / "facts/signature-facts-builder.cc"
 SIGNATURE_IMPL_SOURCE = CHECKER_ROOT / "facts/signature-impl-source.cc"
 SIGNATURE_ITEM_TYPES_SOURCE = CHECKER_ROOT / "facts/signature-item-types.cc"
@@ -31,6 +32,7 @@ SIGNATURE_BUILD_SOURCES = (
     CHECKER_ROOT / "facts/signature-source-parameters.cc",
     CHECKER_ROOT / "facts/signature-source-type.cc",
     CHECKER_ROOT / "facts/signature-source-type-dyn.cc",
+    CHECKER_ROOT / "facts/signature-source-type-projection.cc",
     CHECKER_ROOT / "facts/signature-source-type-resolution.cc",
 )
 SIGNATURE_VERIFIER_SOURCE = CHECKER_ROOT / "facts/signature-facts-verifier.cc"
@@ -303,6 +305,9 @@ ACCEPTED_CHECKER_DIAGNOSTICS = (
     (4016, "ExplicitTypeArgumentCountMismatch", "kError", "Expected {0} explicit type arguments, got {1}", 2),
     (4017, "ConflictingImpl", "kError", "Conflicting implementations of {0} for type {1}", 2),
     (4018, "CheckerTraitNotImplemented", "kError", "Type {0} does not implement {1}", 2),
+    (4020, "NoAssociatedTypeProjection", "kError", "No associated type {0} is available for {1}", 2),
+    (4021, "AmbiguousAssociatedTypeProjection", "kError",
+     "Associated type {0} is ambiguous for {1}; use a qualified projection", 2),
     (4022, "CheckerNonExhaustiveMatch", "kError", "Non-exhaustive match; missing patterns: {0}", 1),
     (4024, "CannotMutateImmutableVariable", "kError", "Cannot mutate immutable definition {0}", 1),
     (4025, "ErrorPropagateOutsideRaises", "kError", "Error propagation produces {0}, which is not accepted by raises {1}", 2),
@@ -327,6 +332,7 @@ ACCEPTED_CHECKER_DIAGNOSTICS = (
     (4054, "OrphanImpl", "kError", "Cannot implement {0} for {1}: neither declaration is local", 2),
     (4055, "DynDuplicateAssociatedTypeBinding", "kError", "Duplicate associated type binding {0} in dyn interface {1}", 2),
     (4071, "PreviousImplHere", "kNote", "Previous implementation is here", 0),
+    (4073, "AssociatedTypeCandidateHere", "kNote", "Candidate associated type is declared here", 0),
     (4077, "BodyLiteralOutOfRange", "kError", "Literal {0} is not representable as {1}", 2),
     (4079, "ConstantExpressionNotAllowed", "kError", "Expression is not allowed in a constant value", 0),
     (4081, "ConstantArithmeticFailure", "kError", "Constant operation {0} is invalid for its operands", 1),
@@ -877,19 +883,19 @@ def check_type_key_pattern_closure(files: dict[Path, str], errors: list[str]) ->
     impl_match = re.search(
         r"struct\s+TypeKeyPattern::Impl\s+final\s*\{.*?"
         r"zc::OneOf<(?P<types>.*?)>\s+value\s*;",
-        source,
+        files.get(SIGNATURE_PATTERN_INTERNAL, ""),
         flags=re.DOTALL,
     )
     expected_payloads = [payload for _, payload, _, _ in TYPE_KEY_PATTERN_TAGS]
     if impl_match is None:
-        errors.append(f"{SIGNATURE_PATTERN_SOURCE}: missing TypeKeyPattern payload owner")
+        errors.append(f"{SIGNATURE_PATTERN_INTERNAL}: missing TypeKeyPattern payload owner")
     else:
         actual_payloads = [
             item.strip() for item in impl_match.group("types").split(",")
         ]
         if actual_payloads != expected_payloads:
             errors.append(
-                f"{SIGNATURE_PATTERN_SOURCE}: TypeKeyPattern payload sequence differs from "
+                f"{SIGNATURE_PATTERN_INTERNAL}: TypeKeyPattern payload sequence differs from "
                 "the canonical RFC 0015 inventory"
             )
 
@@ -1457,8 +1463,8 @@ def run_self_test() -> int:
         baseline,
         "type-key pattern payload added",
         lambda files: files.__setitem__(
-            SIGNATURE_PATTERN_SOURCE,
-            files[SIGNATURE_PATTERN_SOURCE].replace(
+            SIGNATURE_PATTERN_INTERNAL,
+            files[SIGNATURE_PATTERN_INTERNAL].replace(
                 "PatternInterfaceBound, PatternInterfaceSelf, PatternParameter>",
                 "PatternInterfaceBound, PatternInterfaceSelf, PatternParameter, PatternFuture>",
                 1,

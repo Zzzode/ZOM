@@ -57,4 +57,7 @@ substituteType(SemanticTypeStore& store, identity::SemanticTypeId type,
 /// \return True when at least one type-parameter leaf is reachable.
 ZC_NODISCARD bool containsTypeParameter(SemanticTypeStore& store, identity::SemanticTypeId type);
 
+/// \brief True when a type contains a generic parameter or contextual interface Self.
+ZC_NODISCARD bool containsOpenType(SemanticTypeStore& store, identity::SemanticTypeId type);
+
 }  // namespace zomlang::compiler::type::semantic

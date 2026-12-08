@@ -247,6 +247,7 @@ struct ImportedSignatureModule::Impl final {
   zc::Vector<signature::SemanticSignature> lookupDefinitions;
   zc::Vector<signature::SemanticSignature> supportDefinitions;
   zc::Vector<ImportedModuleTarget> moduleTargets;
+  zc::Vector<signature::ImplHead> projectionImplHeads;
   zc::Array<uint8_t> canonicalRecord;
 };
 
@@ -303,6 +304,16 @@ zc::ArrayPtr<const signature::SemanticSignature> ImportedSignatureModule::suppor
     const noexcept {
   return impl->supportDefinitions;
 }
+void ImportedSignatureModule::retainProjectionImplHeads(
+    zc::ArrayPtr<const signature::ImplHead> heads) {
+  for (const auto& head : heads) { impl->projectionImplHeads.add(head.clone()); }
+}
+
+zc::ArrayPtr<const signature::ImplHead> ImportedSignatureModule::projectionImplHeads()
+    const noexcept {
+  return impl->projectionImplHeads;
+}
+
 zc::ArrayPtr<const ImportedModuleTarget> ImportedSignatureModule::moduleTargets() const noexcept {
   return impl->moduleTargets;
 }
