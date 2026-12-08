@@ -132,9 +132,19 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildAsso
       zc::mv(ZC_ASSERT_NONNULL(associatedGenericValues).identities);
   zc::Vector<GenericParameterSignature> associatedGenericParameters =
       zc::mv(ZC_ASSERT_NONNULL(associatedGenericValues).signatures);
-  SourceTypeBuilder associatedTypeBuilder(
-      input.boundModule, input.identities, input.semanticTypes, associatedGenericIds.asPtr(),
-      sourceFailures, zc::none, zc::none, input.importedSignatures, true, &input.markerShapes);
+  zc::Maybe<identity::DefId> contextualInterface;
+  if (scope.variant().is<MemberSignatureScope>()) {
+    const auto owner = scope.variant().get<MemberSignatureScope>().owner;
+    ZC_IF_SOME(entry, input.identities.definition(owner)) {
+      if (entry.record().kind() == identity::DefinitionKind::Interface) {
+        contextualInterface = owner;
+      }
+    }
+  }
+  SourceTypeBuilder associatedTypeBuilder(input.boundModule, input.identities, input.semanticTypes,
+                                          associatedGenericIds.asPtr(), sourceFailures,
+                                          contextualInterface, zc::none, input.importedSignatures,
+                                          true, &input.markerShapes);
   zc::Vector<InterfaceInstantiation> associatedBounds;
   zc::Vector<identity::DefId> associatedMarkerBounds;
   const ast::NodeId associatedBoundList(

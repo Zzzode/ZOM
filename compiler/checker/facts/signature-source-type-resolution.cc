@@ -732,7 +732,8 @@ zc::Maybe<BuiltSourceType> SourceTypeBuilder::buildNamed(ast::NodeId node) {
   // declarations rather than scoped value bodies). A bare single-segment
   // `Self` path resolves to the interface-Self type; object safety decides
   // whether a bare-Self return is admissible behind `dyn`.
-  if (arguments.size == 0 && contextualInterface != zc::none && isBareSelfPath(tree, path)) {
+  if (arguments.size == 0 && isBareSelfPath(tree, path)) {
+    if (associatedSelf != zc::none) return buildAssociatedSelf();
     ZC_IF_SOME(interface, contextualInterface) {
       return intern(type::semantic::TypeData(type::semantic::InterfaceSelfTypeData{interface}),
                     TypeKeyPattern::interfaceSelf(interface));

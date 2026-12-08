@@ -24,8 +24,9 @@ namespace zomlang::compiler::type::semantic {
 /// \brief Applies one simultaneous substitution to a closed semantic type.
 class SubstitutionWalker final {
 public:
-  SubstitutionWalker(SemanticTypeStore& store, zc::ArrayPtr<const TypeSubstitution> substitutions)
-      : store(store), substitutions(substitutions) {}
+  SubstitutionWalker(SemanticTypeStore& store, zc::ArrayPtr<const TypeSubstitution> substitutions,
+                     zc::Maybe<InterfaceSelfSubstitution> interfaceSelf)
+      : store(store), substitutions(substitutions), interfaceSelf(interfaceSelf) {}
 
   SubstituteTypeResult walk(identity::SemanticTypeId id) {
     auto lookup = store.get(id);
@@ -35,18 +36,19 @@ public:
     const auto& data = lookup.get<SemanticTypeLookup>().data();
     switch (data.tag()) {
       case TypeDataTag::Primitive:
+        return id;
       case TypeDataTag::InterfaceSelf:
+        ZC_IF_SOME(mapping, interfaceSelf) {
+          if (mapping.interface == data.get<InterfaceSelfTypeData>().interface) {
+            return replacement(mapping.subject);
+          }
+        }
         return id;
       case TypeDataTag::TypeParameter: {
         const auto& parameter = data.get<TypeParameterTypeData>().parameter;
         for (const auto& candidate : substitutions) {
           if (candidate.parameter != parameter) continue;
-          // Validate the mapped handle without applying the substitution to its contents.
-          auto argument = store.get(candidate.argument);
-          if (argument.is<identity::IdentityInvariant>()) {
-            return zc::mv(argument.get<identity::IdentityInvariant>());
-          }
-          return candidate.argument;
+          return replacement(candidate.argument);
         }
         return id;
       }
@@ -314,14 +316,25 @@ private:
     return interned.get<SemanticTypeInterned>().id;
   }
 
+  SubstituteTypeResult replacement(identity::SemanticTypeId id) {
+    // Validate the replacement handle without substituting within its contents.
+    auto lookup = store.get(id);
+    if (lookup.is<identity::IdentityInvariant>()) {
+      return zc::mv(lookup.get<identity::IdentityInvariant>());
+    }
+    return id;
+  }
+
   SemanticTypeStore& store;
   zc::ArrayPtr<const TypeSubstitution> substitutions;
+  zc::Maybe<InterfaceSelfSubstitution> interfaceSelf;
 };
 
 SubstituteTypeResult substituteType(SemanticTypeStore& store, identity::SemanticTypeId type,
-                                    zc::ArrayPtr<const TypeSubstitution> substitutions) {
-  if (substitutions.size() == 0) { return type; }
-  SubstitutionWalker walker(store, substitutions);
+                                    zc::ArrayPtr<const TypeSubstitution> substitutions,
+                                    zc::Maybe<InterfaceSelfSubstitution> interfaceSelf) {
+  if (substitutions.size() == 0 && interfaceSelf == zc::none) { return type; }
+  SubstitutionWalker walker(store, substitutions, interfaceSelf);
   return walker.walk(type);
 }
 

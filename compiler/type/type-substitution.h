@@ -28,6 +28,12 @@ struct TypeSubstitution final {
   identity::SemanticTypeId argument;
 };
 
+/// \brief Concrete subject replacing Self of a particular interface.
+struct InterfaceSelfSubstitution final {
+  identity::DefId interface;
+  identity::SemanticTypeId subject;
+};
+
 using SubstituteTypeResult = zc::OneOf<identity::SemanticTypeId, identity::IdentityInvariant>;
 
 /// \brief Substitutes generic type parameters through one closed semantic type.
@@ -40,10 +46,12 @@ using SubstituteTypeResult = zc::OneOf<identity::SemanticTypeId, identity::Ident
 /// \param store Session-owned canonical semantic type store.
 /// \param type Closed or parametric semantic type to substitute.
 /// \param substitutions Generic-parameter mappings, with the first match used for each leaf.
+/// \param interfaceSelf Optional concrete subject for the owning interface's Self.
 /// \return The substituted canonical type id, or an identity invariant.
 ZC_NODISCARD SubstituteTypeResult
 substituteType(SemanticTypeStore& store, identity::SemanticTypeId type,
-               zc::ArrayPtr<const TypeSubstitution> substitutions);
+               zc::ArrayPtr<const TypeSubstitution> substitutions,
+               zc::Maybe<InterfaceSelfSubstitution> interfaceSelf = zc::none);
 
 /// \brief True when the type tree contains any `TypeParameter` leaf.
 ///

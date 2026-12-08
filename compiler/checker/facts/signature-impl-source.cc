@@ -389,7 +389,7 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
           continue;
         }
         const ast::NodeId target(memberSyntax.payload.words[ast::kAssociatedTypeDeclDefaultTyWord]);
-        auto targetType = typeBuilder.build(target);
+        auto targetType = typeBuilder.buildAssociatedBinding(target, ZC_ASSERT_NONNULL(self).type);
         if (targetType == zc::none) {
           if (!sourceFailures.empty()) { continue; }
           return buildReject(
