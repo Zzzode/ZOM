@@ -11,7 +11,8 @@
 // CHECK-SAME: conformance::Behavior
 // CHECK: Error [ZOM4158]:
 // CHECK-SAME: conformance::Generic
-// CHECK: Error [ZOM4106]:
+// CHECK: Error [ZOM4158]:
+// CHECK-SAME: conformance::MarkerAlias
 // CHECK: Error [ZOM4122]:
 // CHECK-SAME: conformance::LocalMark
 // CHECK: Error [ZOM4122]:

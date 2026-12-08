@@ -16,8 +16,8 @@
 #include "compiler/basic/sort.h"
 #include "compiler/checker/checker-bound-module-view.h"
 #include "compiler/checker/checker-identity-authority.h"
-#include "compiler/checker/facts/cross-module-facts.h"
 #include "compiler/checker/facts/signature-facts-build-internal.h"
+#include "zc/core/map.h"
 
 namespace zomlang::compiler::checker::signature {
 
@@ -89,11 +89,11 @@ bool SourceTypeBuilder::isBareSelfTypeExpr(const ast::Tree& tree, ast::NodeId ty
   return isBareSelfPath(tree, ast::NodeId(syntax.payload.words[ast::kNamedTypeExprPathWord]));
 }
 
-/// \brief Read the direct super-interface instantiations of a local interface.
-zc::Maybe<zc::Vector<InterfaceInstantiation>> SourceTypeBuilder::directSuperInterfaces(
-    ast::NodeId interfaceNode) {
+/// \brief Read the canonical definitions of a local interface's direct parents.
+zc::Maybe<zc::Vector<identity::DefId>> SourceTypeBuilder::directSuperInterfaces(
+    ast::NodeId interfaceNode, HeritageParentResolver& resolver) {
   const auto& tree = boundModule.tree();
-  zc::Vector<InterfaceInstantiation> parents;
+  zc::Vector<identity::DefId> parents;
   const ast::NodeId parentsNode(
       tree.node(interfaceNode).payload.words[ast::kInterfaceDeclIfacesIdWord]);
   if (!tree.contains(parentsNode)) return zc::mv(parents);
@@ -103,9 +103,11 @@ zc::Maybe<zc::Vector<InterfaceInstantiation>> SourceTypeBuilder::directSuperInte
                                  parentSyntax.payload.words[ast::kImplIfaceListIfacesSizeWord]};
   if (!tree.contains(parentList)) return zc::none;
   for (const auto parent : tree.list(parentList)) {
-    auto built = buildInterface(parent);
-    if (built == zc::none) return zc::none;
-    ZC_IF_SOME(value, built) { parents.add(zc::mv(value)); }
+    const auto resolved = resolver.resolve(boundModule, interfaceNode, parent);
+    if (resolved == zc::none || !ZC_ASSERT_NONNULL(resolved).is<ResolvedHeritageParent>()) {
+      return zc::none;
+    }
+    parents.add(ZC_ASSERT_NONNULL(resolved).get<ResolvedHeritageParent>().interface);
   }
   return zc::mv(parents);
 }
@@ -209,33 +211,91 @@ bool SourceTypeBuilder::selectIntrinsicCause(ast::NodeId site, identity::DefId i
   return false;
 }
 
-/// \brief When a dyn principal type path resolves to a non-interface
-/// definition, record ZOM4110 at the principal node. Returns false for an
-/// unresolvable path (binder owns that error) and true for a definition of
-/// any kind.
-bool SourceTypeBuilder::recordNonInterfacePrincipal(ast::NodeId principalNode) {
+void SourceTypeBuilder::recordNonInterfacePrincipal(ast::NodeId principalNode) {
   const auto& tree = boundModule.tree();
-  if (!tree.contains(principalNode) ||
-      tree.node(principalNode).kind != ast::SyntaxKind::NamedTypeExpr) {
-    return false;
-  }
-  auto definition = resolvedDefinition(
-      ast::NodeId(tree.node(principalNode).payload.words[ast::kNamedTypeExprPathWord]));
-  if (definition == zc::none) { return false; }
-  ZC_IF_SOME(record, identities.definition(ZC_ASSERT_NONNULL(definition))) {
-    if (record.record().kind() == identity::DefinitionKind::TypeAlias) {
-      recordSourceFailure(SignatureSourceDiagnostic::TypeAliasTargetUnsupported, principalNode, {});
-      return true;
+  if (tree.contains(principalNode) &&
+      tree.node(principalNode).kind == ast::SyntaxKind::NamedTypeExpr) {
+    const ast::NodeId path(tree.node(principalNode).payload.words[ast::kNamedTypeExprPathWord]);
+    ZC_IF_SOME(definition, resolvedDefinition(path)) {
+      emitDynFailure(SignatureSourceDiagnostic::DynPrincipalNotInterface, principalNode,
+                     definition);
+      return;
     }
-    if (record.record().kind() == identity::DefinitionKind::Interface) return true;
-  } else {
-    return false;
   }
-  zc::Vector<SignatureSourceArgument> arguments;
-  arguments.add(definitionArg(ZC_ASSERT_NONNULL(definition)));
-  recordSourceFailure(SignatureSourceDiagnostic::DynPrincipalNotInterface, principalNode,
-                      zc::mv(arguments));
-  return true;
+  recordUnresolvedTypeName(principalNode);
+}
+
+zc::Maybe<const InterfaceSignature&> SourceTypeBuilder::importedInterface(
+    identity::DefId definition) const {
+  ZC_IF_SOME(value, importedTypeSignature(definition)) {
+    const auto& payload = value.payload.variant();
+    if (payload.is<InterfaceSignature>()) return payload.get<InterfaceSignature>();
+  }
+  return zc::none;
+}
+
+zc::Maybe<SourceTypeBuilder::DynInterfaceFacts> SourceTypeBuilder::readDynInterface(
+    identity::DefId definition, HeritageParentResolver& resolver) {
+  const auto& inventory = boundModule.definitions();
+  ZC_IF_SOME(index, inventory.indexOf(definition)) {
+    const auto& entry = inventory.definitions()[index];
+    zc::Vector<identity::GenericParameterId> parameters;
+    for (const auto& parameter : inventory.genericParameters()) {
+      ZC_IF_SOME(owner, parameter.record.owner().definitionKey()) {
+        if (owner == entry.key) parameters.add(parameter.parameter);
+      }
+    }
+    SourceTypeBuilder declarationTypes(boundModule, identities, semanticTypes, parameters.asPtr(),
+                                       sink, definition, zc::none, importedSignatures, false,
+                                       markerShapes, localSignatures, visitingAliases);
+    auto parents = directSuperInterfaces(entry.node, resolver);
+    auto associated = directAssociatedDefinitions(entry.node);
+    auto causes = declarationTypes.analyzeInterfaceObjectSafety(entry.node, parameters.asPtr());
+    if (parents == zc::none || associated == zc::none || causes == zc::none) return zc::none;
+    return DynInterfaceFacts{zc::mv(ZC_ASSERT_NONNULL(parents)),
+                             zc::mv(ZC_ASSERT_NONNULL(associated)),
+                             zc::mv(ZC_ASSERT_NONNULL(causes))};
+  }
+  ZC_IF_SOME(signature, importedInterface(definition)) {
+    DynInterfaceFacts facts;
+    for (const auto& parent : signature.parents) { facts.parents.add(parent.interface); }
+    facts.associatedTypes.addAll(signature.associatedTypes.asPtr());
+    for (const auto& cause : signature.objectSafetyCauses) {
+      facts.objectSafetyCauses.add(cause.clone());
+    }
+    return facts;
+  }
+  return zc::none;
+}
+
+zc::Maybe<zc::Vector<identity::DefId>> SourceTypeBuilder::gatherDynInheritedAssociatedTypes(
+    ast::NodeId site, identity::DefId principal, zc::ArrayPtr<const identity::DefId> parents,
+    HeritageParentResolver& resolver) {
+  zc::HashSet<identity::DefId> visited;
+  visited.insert(principal);
+  zc::Vector<identity::DefId> pending;
+  zc::Vector<identity::DefId> associated;
+  const auto enqueue = [&](zc::ArrayPtr<const identity::DefId> definitions) {
+    for (const auto definition : definitions) {
+      if (visited.contains(definition)) continue;
+      visited.insert(definition);
+      pending.add(definition);
+    }
+  };
+  enqueue(parents);
+  for (size_t index = 0; index < pending.size(); ++index) {
+    const auto parent = pending[index];
+    auto facts = readDynInterface(parent, resolver);
+    if (facts == zc::none) return zc::none;
+    const auto& value = ZC_ASSERT_NONNULL(facts);
+    if (!value.objectSafetyCauses.empty()) {
+      emitDynFailure(SignatureSourceDiagnostic::DynSuperNotObjectSafe, site, principal, parent);
+      return zc::none;
+    }
+    associated.addAll(value.associatedTypes.asPtr());
+    enqueue(value.parents.asPtr());
+  }
+  return associated;
 }
 
 /// \brief Build an existential `dyn I<...>` type, validating object safety
@@ -245,94 +305,51 @@ zc::Maybe<BuiltSourceType> SourceTypeBuilder::buildDyn(ast::NodeId node) {
   const auto& tree = boundModule.tree();
   const auto& syntax = tree.node(node);
   const ast::NodeId principalNode(syntax.payload.words[ast::kDynTypeExprPrincipalWord]);
-  if (!recordNonInterfacePrincipal(principalNode)) {
-    // A non-path principal is structurally impossible; an unresolvable
-    // principal path is the same unknown type name as any other type
-    // position, so close it with ZOM4120 instead of an invariant.
-    recordUnresolvedTypeName(principalNode);
+  const auto failureCount = sink.size();
+  auto principalInterface = buildInterface(principalNode, zc::none, false);
+  if (principalInterface == zc::none) {
+    if (sink.size() == failureCount) recordNonInterfacePrincipal(principalNode);
     return zc::none;
   }
-  auto principalInterface = buildInterface(principalNode);
-  if (principalInterface == zc::none) return zc::none;
   auto principalPattern = buildPatternInterface(principalNode);
   if (principalPattern == zc::none) return zc::none;
-  identity::DefId interfaceDef = ZC_ASSERT_NONNULL(principalInterface).interface;
-  zc::Vector<identity::SemanticTypeId> interfaceArgs;
-  ZC_IF_SOME(value, principalInterface) {
-    for (const auto argument : value.arguments) { interfaceArgs.add(argument); }
-  }
-  zc::Vector<TypeKeyPattern> interfaceArgPatterns;
-  ZC_IF_SOME(value, principalPattern) {
-    for (auto& argument : value.arguments) { interfaceArgPatterns.add(zc::mv(argument)); }
-  }
-
-  auto interfaceNode = localDefinitionNode(interfaceDef);
-  if (interfaceNode == zc::none) {
-    // Imported principal: object safety cannot be re-analyzed from local
-    // syntax in this slice.
-    return zc::none;
-  }
+  auto& principal = ZC_ASSERT_NONNULL(principalInterface);
+  const auto interfaceDef = principal.interface;
+  HeritageParentResolver resolver(identities);
+  auto facts = readDynInterface(interfaceDef, resolver);
+  if (facts == zc::none) return zc::none;
+  const auto& interface = ZC_ASSERT_NONNULL(facts);
 
   // OS-0: the super-interface closure must itself be object safe.
-  {
-    auto parents = directSuperInterfaces(ZC_ASSERT_NONNULL(interfaceNode));
-    if (parents == zc::none) return zc::none;
-    ZC_IF_SOME(supers, parents) {
-      for (const auto& super : supers) {
-        auto superNode = localDefinitionNode(super.interface);
-        if (superNode == zc::none) continue;
-        auto superCauses =
-            analyzeInterfaceObjectSafety(ZC_ASSERT_NONNULL(superNode), genericParameters);
-        if (superCauses == zc::none) continue;
-        if (ZC_ASSERT_NONNULL(superCauses).size() != 0) {
-          zc::Vector<SignatureSourceArgument> arguments;
-          arguments.add(definitionArg(interfaceDef));
-          arguments.add(definitionArg(super.interface));
-          recordSourceFailure(SignatureSourceDiagnostic::DynSuperNotObjectSafe, node,
-                              zc::mv(arguments));
-          return zc::none;
-        }
-      }
-    }
-  }
-
-  auto causes = analyzeInterfaceObjectSafety(ZC_ASSERT_NONNULL(interfaceNode), genericParameters);
-  if (causes == zc::none) { return zc::none; }
-  if (selectIntrinsicCause(node, interfaceDef, ZC_ASSERT_NONNULL(causes).asPtr())) {
+  auto inherited =
+      gatherDynInheritedAssociatedTypes(node, interfaceDef, interface.parents.asPtr(), resolver);
+  if (inherited == zc::none ||
+      selectIntrinsicCause(node, interfaceDef, interface.objectSafetyCauses.asPtr())) {
     return zc::none;
   }
 
   // Collect the principal's associated-type names and validate head bindings.
-  zc::Vector<AssociatedBinding> bindings =
-      readAssociatedBindings(node, ZC_ASSERT_NONNULL(interfaceNode), interfaceDef);
+  zc::Vector<AssociatedBinding> bindings = readAssociatedBindings(
+      node, interfaceDef, interface.associatedTypes.asPtr(), ZC_ASSERT_NONNULL(inherited).asPtr());
   if (bindings.size() == 0 && hasAssociatedBindingList(syntax)) {
     return zc::none;  // malformed binding list (reported for unknown/duplicate names)
   }
   // OS-4: every non-generic associated type must be bound in the dyn head.
-  {
-    auto ownAssociated = directAssociatedDefinitions(ZC_ASSERT_NONNULL(interfaceNode));
-    if (ownAssociated == zc::none) return zc::none;
-    ZC_IF_SOME(associated, ownAssociated) {
-      for (const auto associatedDef : associated) {
-        if (isGenericAssociatedType(associatedDef)) continue;  // handled as OS-6 above
-        bool bound = false;
-        for (const auto& binding : bindings) {
-          if (binding.associated == associatedDef) { bound = true; }
-        }
-        if (!bound) {
-          zc::Vector<SignatureSourceArgument> arguments;
-          arguments.add(definitionArg(interfaceDef));
-          arguments.add(definitionArg(associatedDef));
-          recordSourceFailure(SignatureSourceDiagnostic::DynUnassociatedType, node,
-                              zc::mv(arguments));
-          return zc::none;
-        }
-      }
+  for (const auto associated : interface.associatedTypes) {
+    bool bound = false;
+    for (const auto& binding : bindings) {
+      if (binding.associated == associated) { bound = true; }
+    }
+    if (!bound) {
+      emitDynFailure(SignatureSourceDiagnostic::DynUnassociatedType, node, interfaceDef,
+                     associated);
+      return zc::none;
     }
   }
 
   ZC_IF_SOME(markerDefinitions, readDynMarkers(syntax)) {
-    return internExistential(interfaceDef, zc::mv(interfaceArgs), zc::mv(interfaceArgPatterns),
+    return internExistential(interfaceDef, zc::mv(principal.arguments),
+                             zc::mv(ZC_ASSERT_NONNULL(principalPattern).arguments),
                              zc::mv(bindings), zc::mv(markerDefinitions));
   }
   return zc::none;
@@ -350,33 +367,37 @@ bool SourceTypeBuilder::classifyDynMarkerInterface(identity::DefId definition) {
       }
     }
   }
-  if (importedSignatures != nullptr) {
-    ZC_IF_SOME(signature, importedSignatures->lookupDefinition(definition)) {
-      return isMarkerSignature(signature);
-    }
-    ZC_IF_SOME(signature, importedSignatures->supportDefinition(definition)) {
-      return isMarkerSignature(signature);
-    }
-  }
+  ZC_IF_SOME(signature, importedInterface(definition)) { return signature.markerOnly; }
   if (markerShapes != nullptr || localSignatures != zc::none) return false;
+  HeritageParentResolver resolver(identities);
   zc::Vector<identity::DefId> active;
   zc::Vector<identity::DefId> verified;
-  return hasLocalMarkerShape(definition, active, verified);
+  return hasMarkerShapeFromHeritage(definition, resolver, active, verified);
 }
 
-bool SourceTypeBuilder::hasLocalMarkerShape(identity::DefId definition,
-                                            zc::Vector<identity::DefId>& active,
-                                            zc::Vector<identity::DefId>& verified) {
+bool SourceTypeBuilder::hasMarkerShapeFromHeritage(identity::DefId definition,
+                                                   HeritageParentResolver& resolver,
+                                                   zc::Vector<identity::DefId>& active,
+                                                   zc::Vector<identity::DefId>& verified) {
   for (const auto marker : verified) {
     if (marker == definition) return true;
   }
   for (const auto marker : active) {
     if (marker == definition) return false;
   }
-  const auto& tree = boundModule.tree();
-  auto node = localDefinitionNode(definition);
-  if (node == zc::none || !tree.contains(ZC_ASSERT_NONNULL(node))) return false;
-  const auto& syntax = tree.node(ZC_ASSERT_NONNULL(node));
+  const auto record = identities.definition(definition);
+  if (record == zc::none) return false;
+  const auto owner = identities.module(ZC_ASSERT_NONNULL(record).record().module());
+  if (owner == zc::none) return false;
+  const auto module = identities.boundModule(ZC_ASSERT_NONNULL(owner).handle());
+  if (module == zc::none) return false;
+  const auto& moduleView = ZC_ASSERT_NONNULL(module);
+  const auto& tree = moduleView.tree();
+  const auto index = moduleView.definitions().indexOf(definition);
+  if (index == zc::none) return false;
+  const auto node = moduleView.definitions().definitions()[ZC_ASSERT_NONNULL(index)].node;
+  if (!tree.contains(node)) return false;
+  const auto& syntax = tree.node(node);
   if (syntax.kind != ast::SyntaxKind::InterfaceDecl ||
       syntax.payload.words[ast::kInterfaceDeclTypeParamsIdWord] != 0) {
     return false;
@@ -397,21 +418,16 @@ bool SourceTypeBuilder::hasLocalMarkerShape(identity::DefId definition,
                                    parentSyntax.payload.words[ast::kImplIfaceListIfacesSizeWord]};
     if (!tree.contains(parentList)) return false;
     active.add(definition);
+    ZC_DEFER(active.removeLast());
     for (const auto parent : tree.list(parentList)) {
-      if (!tree.contains(parent)) return false;
-      const auto& parentType = tree.node(parent);
-      if (parentType.kind != ast::SyntaxKind::NamedTypeExpr ||
-          parentType.payload.words[ast::kNamedTypeExprArgsSizeWord] != 0) {
-        return false;
-      }
-      auto parentDefinition =
-          resolvedDefinition(ast::NodeId(parentType.payload.words[ast::kNamedTypeExprPathWord]));
-      if (parentDefinition == zc::none ||
-          !hasLocalMarkerShape(ZC_ASSERT_NONNULL(parentDefinition), active, verified)) {
+      const auto resolved = resolver.resolve(moduleView, node, parent);
+      if (resolved == zc::none || !ZC_ASSERT_NONNULL(resolved).is<ResolvedHeritageParent>() ||
+          !hasMarkerShapeFromHeritage(
+              ZC_ASSERT_NONNULL(resolved).get<ResolvedHeritageParent>().interface, resolver, active,
+              verified)) {
         return false;
       }
     }
-    active.removeLast();
   }
   verified.add(definition);
   return true;
@@ -441,21 +457,29 @@ zc::Maybe<zc::Vector<identity::DefId>> SourceTypeBuilder::readDynMarkers(const a
       recordUnresolvedMarkerPath(path);
       continue;
     }
-    const auto marker = ZC_ASSERT_NONNULL(definition);
-    auto record = identities.definition(marker);
+    const auto spelled = ZC_ASSERT_NONNULL(definition);
+    auto marker = spelled;
+    auto record = identities.definition(spelled);
     if (record == zc::none) {
       recordUnresolvedMarkerPath(path);
       continue;
     }
-    const auto& entry = ZC_ASSERT_NONNULL(record);
-    const auto kind = entry.record().kind();
+    auto kind = ZC_ASSERT_NONNULL(record).record().kind();
     if (kind == identity::DefinitionKind::TypeAlias) {
-      recordSourceFailure(SignatureSourceDiagnostic::TypeAliasTargetUnsupported, path, {});
-      continue;
+      auto alias = buildAliasType(spelled, {}, path);
+      if (alias == zc::none) continue;
+      const auto interface = interfaceOf(ZC_ASSERT_NONNULL(alias).type);
+      if (interface == zc::none || !ZC_ASSERT_NONNULL(interface).arguments.empty()) {
+        emitDynFailure(SignatureSourceDiagnostic::DynMarkerNotMarkerInterface, path, spelled);
+        continue;
+      }
+      marker = ZC_ASSERT_NONNULL(interface).interface;
+      record = identities.definition(marker);
+      kind = identity::DefinitionKind::Interface;
     }
-    if (kind != identity::DefinitionKind::Interface || !classifyDynMarkerInterface(marker)) {
-      emitDynFailure(SignatureSourceDiagnostic::DynMarkerNotMarkerInterface, path, marker,
-                     zc::none);
+    if (kind != identity::DefinitionKind::Interface || record == zc::none ||
+        !classifyDynMarkerInterface(marker)) {
+      emitDynFailure(SignatureSourceDiagnostic::DynMarkerNotMarkerInterface, path, spelled);
       continue;
     }
     bool repeated = false;
@@ -469,7 +493,7 @@ zc::Maybe<zc::Vector<identity::DefId>> SourceTypeBuilder::readDynMarkers(const a
       emitDynFailure(SignatureSourceDiagnostic::DuplicateInterfaceBound, path, marker, zc::none);
       continue;
     }
-    resolved.add(KeyedMarker{marker, entry.key().encode()});
+    resolved.add(KeyedMarker{marker, ZC_ASSERT_NONNULL(record).key().encode()});
   }
   if (resolved.size() != paths.size) return zc::none;
   basic::stableSort(resolved.asPtr(), [](const auto& left, const auto& right) {
@@ -479,78 +503,26 @@ zc::Maybe<zc::Vector<identity::DefId>> SourceTypeBuilder::readDynMarkers(const a
   return markers;
 }
 
-bool SourceTypeBuilder::isGenericAssociatedType(identity::DefId associatedDef) {
-  ZC_IF_SOME(node, localDefinitionNode(associatedDef)) {
-    const auto& tree = boundModule.tree();
-    if (tree.contains(node) && tree.node(node).kind == ast::SyntaxKind::AssociatedTypeDecl) {
-      return tree.contains(
-          ast::NodeId(tree.node(node).payload.words[ast::kAssociatedTypeDeclTypeParamsIdWord]));
-    }
-  }
-  return false;
-}
-
 bool SourceTypeBuilder::hasAssociatedBindingList(const ast::Node& dynSyntax) const {
   return boundModule.tree().contains(
       ast::NodeId(dynSyntax.payload.words[ast::kDynTypeExprAssocBindingsIdWord]));
 }
 
-/// \brief Read and resolve the `<Name = T>` bindings of a dyn head, emitting
-/// ZOM4055 for a duplicate. Names must resolve to associated types declared by
-/// the principal interface.
-/// \brief Whether an associated-type name is declared by a super-interface in
-/// the principal's heritage closure. Direct members are resolved separately.
-/// Returns false when a parent cannot be resolved locally; the heritage rail
-/// rejects that malformation on its own. Used to distinguish an inherited
-/// name (4109 unsupported) from a genuinely unknown name (4108).
-bool SourceTypeBuilder::isInheritedAssociatedName(ast::NodeId principalNode, ast::IdentId nameId) {
-  const auto& tree = boundModule.tree();
-  zc::Vector<ast::NodeId> pending;
-  zc::Vector<ast::NodeId> visited;
-  auto enqueue = [&](ast::NodeId node) {
-    for (const auto prior : visited) {
-      if (prior == node) { return; }
-    }
-    visited.add(node);
-    pending.add(node);
-  };
-  auto seedParents = directSuperInterfaces(principalNode);
-  if (seedParents == zc::none) { return false; }
-  ZC_IF_SOME(supers, seedParents) {
-    for (const auto& super : supers) {
-      auto superNode = localDefinitionNode(super.interface);
-      if (superNode != zc::none) { enqueue(ZC_ASSERT_NONNULL(superNode)); }
+zc::Maybe<identity::DefId> SourceTypeBuilder::findDynAssociatedType(
+    zc::ArrayPtr<const identity::DefId> associatedTypes, zc::StringPtr name) const {
+  for (const auto associated : associatedTypes) {
+    ZC_IF_SOME(definition, identities.definition(associated)) {
+      if (definition.record().name() == name) return associated;
     }
   }
-  for (size_t head = 0; head < pending.size(); ++head) {
-    const auto current = pending[head];
-    auto associated = directAssociatedDefinitions(current);
-    if (associated != zc::none) {
-      ZC_IF_SOME(defs, associated) {
-        for (const auto def : defs) {
-          auto defNode = localDefinitionNode(def);
-          if (defNode == zc::none) { continue; }
-          const auto candidateName =
-              ast::IdentId(tree.node(ZC_ASSERT_NONNULL(defNode))
-                               .payload.words[ast::kAssociatedTypeDeclNameWord]);
-          if (tree.ident(candidateName) == tree.ident(nameId)) { return true; }
-        }
-      }
-    }
-    auto parents = directSuperInterfaces(current);
-    if (parents == zc::none) { continue; }
-    ZC_IF_SOME(supers, parents) {
-      for (const auto& super : supers) {
-        auto superNode = localDefinitionNode(super.interface);
-        if (superNode != zc::none) { enqueue(ZC_ASSERT_NONNULL(superNode)); }
-      }
-    }
-  }
-  return false;
+  return zc::none;
 }
 
+/// \brief Resolve `<Name = T>` bindings against directly declared associated types.
 zc::Vector<SourceTypeBuilder::AssociatedBinding> SourceTypeBuilder::readAssociatedBindings(
-    ast::NodeId dynNode, ast::NodeId interfaceNode, identity::DefId interfaceDef) {
+    ast::NodeId dynNode, identity::DefId interfaceDef,
+    zc::ArrayPtr<const identity::DefId> ownAssociated,
+    zc::ArrayPtr<const identity::DefId> inheritedAssociated) {
   const auto& tree = boundModule.tree();
   zc::Vector<AssociatedBinding> bindings;
   const ast::NodeId listNode(
@@ -561,7 +533,6 @@ zc::Vector<SourceTypeBuilder::AssociatedBinding> SourceTypeBuilder::readAssociat
       tree.node(listNode).payload.words[ast::kDynTypeAssocBindingListBindingsFirstWord],
       tree.node(listNode).payload.words[ast::kDynTypeAssocBindingListBindingsSizeWord]};
   if (!tree.contains(bindingNodes)) return bindings;
-  auto ownAssociated = directAssociatedDefinitions(interfaceNode);
   bool listRejected = false;
   for (const auto bindingNode : tree.list(bindingNodes)) {
     if (!tree.contains(bindingNode) ||
@@ -573,39 +544,26 @@ zc::Vector<SourceTypeBuilder::AssociatedBinding> SourceTypeBuilder::readAssociat
     const auto nameId =
         ast::IdentId(bindingSyntax.payload.words[ast::kDynTypeAssocBindingNameWord]);
     const ast::NodeId bindingType(bindingSyntax.payload.words[ast::kDynTypeAssocBindingTyWord]);
-    identity::DefId associated;
-    bool resolved = false;
-    ZC_IF_SOME(candidates, ownAssociated) {
-      for (const auto candidate : candidates) {
-        auto candidateNode = localDefinitionNode(candidate);
-        if (candidateNode == zc::none) continue;
-        const auto candidateName =
-            ast::IdentId(tree.node(ZC_ASSERT_NONNULL(candidateNode))
-                             .payload.words[ast::kAssociatedTypeDeclNameWord]);
-        if (tree.ident(candidateName) == tree.ident(nameId)) {
-          associated = candidate;
-          resolved = true;
-          break;
-        }
-      }
-    }
-    if (!resolved) {
+    const auto nameText = tree.ident(nameId);
+    const auto resolved = findDynAssociatedType(ownAssociated, nameText);
+    if (resolved == zc::none) {
       // Keep scanning the remaining bindings so a later unknown/duplicate
       // name is reported in the same pass, then fail the whole list.
       listRejected = true;
-      auto name = identity::SemanticIdentifier::fromSource(tree.ident(nameId));
+      auto name = identity::SemanticIdentifier::fromSource(nameText);
       if (name != zc::none) {
         zc::Vector<SignatureSourceArgument> arguments;
         arguments.add(identifierArg(ZC_ASSERT_NONNULL(zc::mv(name))));
         arguments.add(definitionArg(interfaceDef));
         const auto diagnostic =
-            isInheritedAssociatedName(interfaceNode, nameId)
+            findDynAssociatedType(inheritedAssociated, nameText) != zc::none
                 ? SignatureSourceDiagnostic::DynInheritedAssociatedTypeBindingUnsupported
                 : SignatureSourceDiagnostic::DynUnknownAssociatedTypeBinding;
         recordSourceFailure(diagnostic, bindingNode, zc::mv(arguments));
       }
       continue;
     }
+    const auto associated = ZC_ASSERT_NONNULL(resolved);
     for (const auto& existing : bindings) {
       if (existing.associated == associated) {
         zc::Vector<SignatureSourceArgument> arguments;

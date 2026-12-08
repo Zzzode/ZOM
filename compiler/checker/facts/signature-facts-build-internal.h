@@ -46,13 +46,34 @@ zc::Maybe<identity::CallableParameterKey> materializedCallableParameterKey(
     const CheckerIdentityAuthority& identities,
     const binder::MaterializedCallableParameterInventoryEntry& parameter);
 
-zc::Maybe<identity::DefId> resolveHeritageParent(const ast::Tree& tree,
-                                                 const binder::ImmutableBindingMetadata& metadata,
-                                                 ast::NodeId typeNode);
+struct ResolvedHeritageParent final {
+  identity::DefId writtenDefinition;
+  identity::DefId interface;
+};
 
-zc::Maybe<identity::DefId> authorityDefinitionId(
-    const binder::ImmutableDefinitionInventory& definitions,
-    const CheckerIdentityAuthority& identities, identity::DefId definition);
+struct RejectedHeritageParent final {
+  SignatureSourceDiagnostic diagnostic;
+  identity::DefId writtenDefinition;
+  size_t expected = 0;
+  size_t actual = 0;
+  ast::NodeId argument{};
+};
+
+using HeritageParentResolution = zc::OneOf<ResolvedHeritageParent, RejectedHeritageParent>;
+
+class HeritageParentResolver final {
+public:
+  explicit HeritageParentResolver(const CheckerIdentityAuthority& identities);
+  ~HeritageParentResolver() noexcept(false);
+  ZC_DISALLOW_COPY_AND_MOVE(HeritageParentResolver);
+
+  zc::Maybe<HeritageParentResolution> resolve(const CheckerBoundModuleView& module,
+                                              ast::NodeId declaration, ast::NodeId parent);
+
+private:
+  struct Impl;
+  zc::Own<Impl> impl;
+};
 
 struct BuiltSourceType final {
   identity::SemanticTypeId type;
@@ -82,10 +103,14 @@ public:
   void seedAlias(identity::DefId definition);
   zc::Maybe<BuiltSourceType> build(ast::NodeId node);
   zc::Maybe<BuiltSourceType> buildAliasDefault(ast::NodeId node, size_t precedingCount);
-  zc::Maybe<InterfaceInstantiation> buildInterface(ast::NodeId node);
+  zc::Maybe<InterfaceInstantiation> buildInterface(
+      ast::NodeId node, zc::Maybe<identity::DefId> resolved = zc::none,
+      bool rejectExistentialBound = true);
   zc::Maybe<InterfaceInstantiation> buildGenericBound(ast::NodeId node);
   zc::Maybe<PatternInterfaceInstantiation> buildPatternInterface(ast::NodeId node);
+  zc::Maybe<identity::DefId> buildMarkerImplInterface(ast::NodeId path);
   zc::Maybe<identity::DefId> definitionAtPath(ast::NodeId node) const;
+  void recordInvalidInterfaceBound(ast::NodeId node);
   void recordUnresolvedMarkerPath(ast::NodeId path);
   zc::Maybe<zc::Vector<ObjectSafetyCause>> analyzeInterfaceObjectSafety(
       ast::NodeId interfaceNode,
@@ -96,6 +121,11 @@ private:
     identity::DefId associated;
     identity::SemanticTypeId type;
     TypeKeyPattern pattern;
+  };
+  struct DynInterfaceFacts {
+    zc::Vector<identity::DefId> parents;
+    zc::Vector<identity::DefId> associatedTypes;
+    zc::Vector<ObjectSafetyCause> objectSafetyCauses;
   };
   struct BuiltSetMember final {
     BuiltSourceType value;
@@ -127,6 +157,12 @@ private:
   zc::Maybe<BuiltSourceType> buildNamed(ast::NodeId node);
   zc::Maybe<BuiltSourceType> buildNamedDefinition(identity::DefId definition,
                                                   const ast::NodeList& arguments, ast::NodeId site);
+  zc::Maybe<BuiltSourceType> buildInterfaceType(
+      ast::NodeId node, zc::Maybe<identity::DefId> resolved, bool rejectExistentialBound);
+  zc::Maybe<const InterfaceInstantiation&> interfaceOf(identity::SemanticTypeId type) const;
+  bool appendInterfaceDefaults(identity::DefId definition, ast::NodeId site,
+                               zc::Vector<identity::SemanticTypeId>& types,
+                               zc::Vector<TypeKeyPattern>& patterns);
   zc::Maybe<BuiltSourceType> buildAliasType(identity::DefId definition,
                                             const ast::NodeList& arguments, ast::NodeId site);
   zc::Maybe<TypeKeyPattern> patternForSemanticType(identity::SemanticTypeId type) const;
@@ -140,9 +176,13 @@ private:
   bool checkAliasTypeArgumentCount(size_t actual, size_t required, size_t total, ast::NodeId site);
   zc::Maybe<zc::Vector<identity::SemanticTypeId>> buildAliasArguments(
       const ast::NodeList& arguments);
-  bool checkNamedTypeArgumentCount(identity::DefId definition, size_t actual, ast::NodeId site);
+  bool checkNamedTypeArgumentCount(identity::DefId definition, size_t actual, ast::NodeId site,
+                                   bool acceptsOmittedDefaults = false);
+  zc::Maybe<ast::NodeList> localInterfaceParameters(identity::DefId definition) const;
+  zc::Maybe<const SemanticSignature&> importedTypeSignature(identity::DefId definition) const;
   zc::Maybe<ast::NodeId> localDefinitionNode(identity::DefId definition) const;
-  zc::Maybe<zc::Vector<InterfaceInstantiation>> directSuperInterfaces(ast::NodeId interfaceNode);
+  zc::Maybe<zc::Vector<identity::DefId>> directSuperInterfaces(ast::NodeId interfaceNode,
+                                                              HeritageParentResolver& resolver);
   zc::Maybe<zc::Vector<identity::DefId>> directAssociatedDefinitions(ast::NodeId interfaceNode);
   void recordSourceFailure(SignatureSourceDiagnostic diagnostic, ast::NodeId site,
                            zc::Vector<SignatureSourceArgument>&& arguments);
@@ -153,18 +193,25 @@ private:
                       zc::Maybe<identity::DefId> second = zc::none);
   bool selectIntrinsicCause(ast::NodeId site, identity::DefId interface,
                             zc::ArrayPtr<const ObjectSafetyCause> causes);
-  bool recordNonInterfacePrincipal(ast::NodeId principalNode);
+  void recordNonInterfacePrincipal(ast::NodeId principalNode);
   zc::Maybe<BuiltSourceType> buildDyn(ast::NodeId node);
-  bool isGenericAssociatedType(identity::DefId associatedDef);
+  zc::Maybe<const InterfaceSignature&> importedInterface(identity::DefId definition) const;
+  zc::Maybe<DynInterfaceFacts> readDynInterface(identity::DefId definition,
+                                                HeritageParentResolver& resolver);
+  zc::Maybe<zc::Vector<identity::DefId>> gatherDynInheritedAssociatedTypes(
+      ast::NodeId site, identity::DefId principal, zc::ArrayPtr<const identity::DefId> parents,
+      HeritageParentResolver& resolver);
   bool hasAssociatedBindingList(const ast::Node& dynSyntax) const;
-  bool isInheritedAssociatedName(ast::NodeId principalNode, ast::IdentId nameId);
+  zc::Maybe<identity::DefId> findDynAssociatedType(
+      zc::ArrayPtr<const identity::DefId> associatedTypes, zc::StringPtr name) const;
   zc::Vector<AssociatedBinding> readAssociatedBindings(ast::NodeId dynNode,
-                                                       ast::NodeId interfaceNode,
-                                                       identity::DefId interfaceDef);
+      identity::DefId interfaceDef, zc::ArrayPtr<const identity::DefId> ownAssociated,
+      zc::ArrayPtr<const identity::DefId> inheritedAssociated);
   zc::Maybe<identity::DefId> resolveDynMarkerPath(ast::NodeId markerPathNode) const;
   bool classifyDynMarkerInterface(identity::DefId definition);
-  bool hasLocalMarkerShape(identity::DefId definition, zc::Vector<identity::DefId>& active,
-                           zc::Vector<identity::DefId>& verified);
+  bool hasMarkerShapeFromHeritage(identity::DefId definition, HeritageParentResolver& resolver,
+                                  zc::Vector<identity::DefId>& active,
+                                  zc::Vector<identity::DefId>& verified);
   zc::Maybe<zc::Vector<identity::DefId>> readDynMarkers(const ast::Node& syntax);
   zc::Maybe<BuiltSourceType> internExistential(identity::DefId interfaceDef,
                                                zc::Vector<identity::SemanticTypeId>&& interfaceArgs,
@@ -293,7 +340,7 @@ class DefinitionSignatureBuilder final {
 public:
   DefinitionSignatureBuilder(const SignatureFactsBuildInput& input,
                              zc::Vector<SignatureSourceFailureRef>& sourceFailures,
-                             zc::ArrayPtr<const ast::NodeId> failedHeritageDeclarations,
+                             const ValidatedInterfaceHeritage& heritage,
                              zc::Vector<identity::DefId>& failedInterfaces,
                              IntrinsicRoleRegistry& roleRegistry,
                              zc::Vector<BuiltSignature>& built);
@@ -332,7 +379,7 @@ private:
   SourceGenericParameterIndex genericIndex;
   binder::DefinitionInventory definitionInventory;
   zc::Vector<SignatureSourceFailureRef>& sourceFailures;
-  zc::ArrayPtr<const ast::NodeId> failedHeritageDeclarations;
+  const ValidatedInterfaceHeritage& heritage;
   zc::Vector<identity::DefId>& failedInterfaces;
   IntrinsicRoleRegistry& roleRegistry;
   zc::Vector<BuiltSignature>& built;

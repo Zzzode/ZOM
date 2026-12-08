@@ -1,0 +1,875 @@
+// Copyright (c) 2026 Zode.Z. All rights reserved
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and limitations under
+// the License.
+
+#include "compiler/ast/generated/node-payload.h"
+#include "compiler/basic/crypto/sha256.h"
+#include "compiler/checker/admission/surface-admission.h"
+#include "compiler/checker/facts/signature-facts.h"
+#include "tests/unittests/compiler/checker/checker-authority-test-fixture.h"
+#include "tests/unittests/compiler/checker/facts/signature-facts-test-support.h"
+#include "tests/unittests/compiler/test-semantic-identities.h"
+#include "zc/core/encoding.h"
+#include "zc/core/time.h"
+#include "zc/ztest/test.h"
+
+namespace zomlang::compiler::checker::signature {
+namespace {
+
+using namespace test;
+using namespace tests::test_identity_detail;
+
+namespace {
+constexpr zc::StringPtr kBehaviorCycleSource = R"zom(class RecoveryOwner {}
+interface CycleA : CycleB {
+    fn a(this);
+}
+
+interface CycleB : CycleA {}
+)zom"_zc;
+
+constexpr zc::StringPtr kSelfCycleSource = R"zom(class RecoveryOwner {}
+interface SelfI : SelfI {
+    fn f(this);
+}
+)zom"_zc;
+
+// Drives only the marker-shape inventory over a source and reports whether it
+// published a verified inventory. Acyclic sources publish; a parent cycle must
+// be rejected regardless of whether the cycle carries a behavior member.
+bool markerShapeInventoryPublishes(zc::StringPtr sourceText) {
+  tests::checker_fixture::CheckerAuthoritySession session(sourceText);
+  const auto& identities = session.identityAuthority();
+  zc::Vector<ownership::AdmittedBoundModule> admitted(identities.modules().size());
+  zc::Vector<MarkerShapeModuleInput> shapeInputs(identities.modules().size());
+  for (size_t index = 0; index < identities.modules().size(); ++index) {
+    auto admission =
+        ownership::SurfaceAdmissionBuilder::admit(identities.modules()[index].retain());
+    ZC_REQUIRE(admission.is<ownership::AdmittedBoundModule>());
+    admitted.add(zc::mv(admission).get<ownership::AdmittedBoundModule>());
+    shapeInputs.add(MarkerShapeModuleInput{admitted.back()});
+  }
+  auto result =
+      MarkerShapeInventoryBuilder::build(session.semanticContext(), identities.fingerprint(),
+                                         session.module(), shapeInputs.asPtr(), identities);
+  return result.is<VerifiedMarkerShapeInventory>();
+}
+
+ZC_TEST("SignatureFactsBuilder orders compound union patterns by their own canonical keys") {
+  auto result = buildSignatures(R"zom(class RecoveryOwner {}
+interface ArraySet<T> {
+    type Output;
+}
+struct ArrayReceiver {}
+impl ArraySet<[i32] | [bool]> for ArrayReceiver {
+    type Output = i32;
+}
+)zom"_zc);
+  ZC_EXPECT(result.is<VerifiedSignatureFacts>());
+}
+
+constexpr zc::StringPtr kUnknownAssociatedBindingSource = R"zom(class RecoveryOwner {}
+interface I {
+    fn f(this);
+}
+
+let x: dyn I<Bogus = i32>;
+)zom"_zc;
+
+constexpr zc::StringPtr kInheritedAssociatedBindingSource = R"zom(class RecoveryOwner {}
+interface Iterator {
+    type Item;
+}
+
+interface Child : Iterator {}
+
+let child: dyn Child<Item = u8>;
+)zom"_zc;
+
+constexpr zc::StringPtr kUnknownBindingParameterSource = R"zom(class RecoveryOwner {}
+interface I {
+    fn f(this);
+}
+
+fn g(x: dyn I<Bogus = i32>) -> i32 {
+    return 1;
+}
+)zom"_zc;
+
+constexpr zc::StringPtr kNonInterfacePrincipalSource = R"zom(class RecoveryOwner {}
+struct NotAnInterface {
+    value: u8,
+}
+
+let x: dyn NotAnInterface;
+)zom"_zc;
+// Drives InterfaceHeritageValidator over one user module and returns the
+// source failures (asserting the invariant arm is not taken).
+zc::Vector<SignatureSourceFailureRef> validateHeritage(zc::StringPtr sourceText) {
+  tests::checker_fixture::CheckerAuthoritySession session(sourceText);
+  auto result =
+      InterfaceHeritageValidator::validate(session.boundModule(), session.identityAuthority());
+  ZC_REQUIRE(result.is<ValidatedInterfaceHeritage>());
+  return zc::mv(result.get<ValidatedInterfaceHeritage>().failures);
+}
+
+constexpr zc::StringPtr kHeritageUndefinedSource = R"zom(class RecoveryOwner {}
+interface Child : Missing {}
+)zom"_zc;
+
+constexpr zc::StringPtr kHeritageNonInterfaceSource = R"zom(class RecoveryOwner {}
+struct Parent {
+    value: u8,
+}
+interface Child : Parent {}
+)zom"_zc;
+
+constexpr zc::StringPtr kHeritageDuplicateSource = R"zom(class RecoveryOwner {}
+interface Base {}
+interface Child : Base + Base {}
+)zom"_zc;
+
+constexpr zc::StringPtr kHeritageTypeParameterSource = R"zom(class RecoveryOwner {}
+interface Child<T> : T {}
+)zom"_zc;
+
+constexpr zc::StringPtr kHeritageValidChainSource = R"zom(class RecoveryOwner {}
+interface A {}
+interface B : A {}
+interface C : B {}
+)zom"_zc;
+
+// An interface-parent cycle must not be classified and published. The readiness
+// fixpoint pre-classifies member-bearing interfaces as Behavior and skips them,
+// so the marker builder still rejects through the heritage source rail (4115)
+// for both a two-node cycle that carries a member and a self-inheriting
+// interface.
+ZC_TEST("MarkerShapeInventoryBuilder rejects a behavior-bearing inheritance cycle") {
+  const auto behaviorFailures = validateHeritage(kBehaviorCycleSource);
+  ZC_REQUIRE(behaviorFailures.size() >= 1);
+  ZC_EXPECT(behaviorFailures[0].diagnostic == SignatureSourceDiagnostic::HeritageCycle);
+  const auto selfFailures = validateHeritage(kSelfCycleSource);
+  ZC_REQUIRE(selfFailures.size() == 1);
+  ZC_EXPECT(selfFailures[0].diagnostic == SignatureSourceDiagnostic::HeritageCycle);
+  ZC_EXPECT(!markerShapeInventoryPublishes(kBehaviorCycleSource));
+  ZC_EXPECT(!markerShapeInventoryPublishes(kSelfCycleSource));
+}
+
+#define ZOM_EXPECT_HERITAGE_FAILURE(SOURCE, DIAGNOSTIC)                         \
+  do {                                                                          \
+    const auto failures = validateHeritage(SOURCE);                             \
+    ZC_REQUIRE(failures.size() == 1);                                           \
+    ZC_EXPECT(failures[0].diagnostic == SignatureSourceDiagnostic::DIAGNOSTIC); \
+  } while (false)
+
+ZC_TEST("InterfaceHeritageValidator rejects an unresolved super-interface") {
+  ZOM_EXPECT_HERITAGE_FAILURE(kHeritageUndefinedSource, HeritageParentNotFound);
+}
+
+ZC_TEST("InterfaceHeritageValidator rejects a non-interface super-interface") {
+  ZOM_EXPECT_HERITAGE_FAILURE(kHeritageNonInterfaceSource, HeritageParentNotInterface);
+}
+
+ZC_TEST("InterfaceHeritageValidator rejects a duplicated super-interface") {
+  ZOM_EXPECT_HERITAGE_FAILURE(kHeritageDuplicateSource, HeritageDuplicateParent);
+}
+
+ZC_TEST("InterfaceHeritageValidator rejects a generic parameter super-interface") {
+  ZOM_EXPECT_HERITAGE_FAILURE(kHeritageTypeParameterSource, HeritageParentIsTypeParameter);
+}
+
+// An acyclic chain, including a transitive three-level chain, publishes no
+// heritage failures.
+ZC_TEST("InterfaceHeritageValidator publishes a valid inheritance chain") {
+  ZC_EXPECT(validateHeritage(kSafeInheritanceSource).size() == 0);
+  ZC_EXPECT(validateHeritage(kHeritageValidChainSource).size() == 0);
+}
+
+ZC_TEST("InterfaceHeritageValidator diagnoses normalized alias and qualified parents") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+interface Generic<T> { fn apply(this); }
+alias Alias<T> = Generic<T>;
+interface Marker {}
+alias Mark = Marker;
+alias Number = i32;
+alias Loop = Loop;
+alias Cycle = ThroughAlias;
+interface MissingDirectArguments : Generic {}
+interface MissingAliasArguments : Alias {}
+interface NonInterface : Number {}
+interface Duplicate : app::Marker + Mark {}
+interface ThroughAlias : Cycle {}
+interface ThroughLoop : Loop {}
+)zom"_zc;
+  const auto failures = validateHeritage(source);
+  size_t arity = 0;
+  size_t nonInterface = 0;
+  size_t duplicate = 0;
+  size_t cycle = 0;
+  size_t aliasCycle = 0;
+  for (const auto& failure : failures) {
+    arity += failure.diagnostic == SignatureSourceDiagnostic::ExplicitTypeArgumentCountMismatch;
+    nonInterface += failure.diagnostic == SignatureSourceDiagnostic::HeritageParentNotInterface;
+    duplicate += failure.diagnostic == SignatureSourceDiagnostic::HeritageDuplicateParent;
+    cycle += failure.diagnostic == SignatureSourceDiagnostic::HeritageCycle;
+    aliasCycle += failure.diagnostic == SignatureSourceDiagnostic::RecursiveTypeAliasCycle;
+  }
+  ZC_EXPECT(failures.size() == 6);
+  ZC_EXPECT(arity == 2);
+  ZC_EXPECT(nonInterface == 1);
+  ZC_EXPECT(duplicate == 1);
+  ZC_EXPECT(cycle == 1);
+  ZC_EXPECT(aliasCycle == 1);
+}
+
+#undef ZOM_EXPECT_HERITAGE_FAILURE
+}  // namespace
+
+// An unknown binding name in a dyn head is a source malformation, not a
+// compiler invariant: the signature stage source-rejects with ZOM4108 at the
+// binding site and carries the written name plus the principal interface as
+// typed arguments.
+ZC_TEST("SignatureFactsBuilder source-rejects an unknown dyn associated type binding") {
+  auto result = buildSignatures(kUnknownAssociatedBindingSource);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 1);
+  const auto& failure = failures[0];
+  ZC_EXPECT(failure.diagnostic == SignatureSourceDiagnostic::DynUnknownAssociatedTypeBinding);
+  ZC_REQUIRE(failure.arguments.size() == 2);
+  ZC_REQUIRE(failure.arguments[0].variant().is<SignatureIdentifierDisplayArg>());
+  ZC_EXPECT(failure.arguments[0].variant().get<SignatureIdentifierDisplayArg>().identifier.text() ==
+            "Bogus"_zc);
+  ZC_REQUIRE(failure.arguments[1].variant().is<SignatureDefinitionDisplayArg>());
+}
+
+// An inherited associated-type name is reported with the dedicated 4109
+// unsupported diagnostic rather than mislabeled unknown (4108) and never as an
+// invariant; the parameter position drains through the same sink.
+ZC_TEST("SignatureFactsBuilder source-rejects an inherited dyn associated type binding") {
+  auto result = buildSignatures(kInheritedAssociatedBindingSource);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].diagnostic ==
+            SignatureSourceDiagnostic::DynInheritedAssociatedTypeBindingUnsupported);
+  ZC_REQUIRE(failures[0].arguments[0].variant().is<SignatureIdentifierDisplayArg>());
+  ZC_EXPECT(
+      failures[0].arguments[0].variant().get<SignatureIdentifierDisplayArg>().identifier.text() ==
+      "Item"_zc);
+}
+
+ZC_TEST("SignatureFactsBuilder source-rejects an unknown dyn binding in a parameter type") {
+  auto result = buildSignatures(kUnknownBindingParameterSource);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].diagnostic == SignatureSourceDiagnostic::DynUnknownAssociatedTypeBinding);
+}
+
+// RFC 0066 D281 fail-closed component gate: the buildSignatures fixture is a
+// user (non-core) package, so an intrinsic declaration there must be rejected
+// with IntrinsicDeclarationOutsideCore rather than silently admitted. There is
+// no default-allow path that a later change could loosen.
+ZC_TEST("SignatureFactsBuilder rejects an intrinsic declaration outside the core component") {
+  const zc::StringPtr kUserIntrinsicSource = R"zom(
+class RecoveryOwner {}
+#[zom::intrinsic(role = task_spawn)]
+fn __zom_task_spawn(handle: i64) -> i64;
+)zom";
+  auto result = buildSignatures(kUserIntrinsicSource);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  bool sawGate = false;
+  for (const auto& failure : failures) {
+    if (failure.diagnostic == SignatureSourceDiagnostic::IntrinsicDeclarationOutsideCore) {
+      sawGate = true;
+    }
+  }
+  ZC_EXPECT(sawGate);
+}
+
+// RFC 0066 D281 conflict gate code path: in a user (non-core) package every
+// intrinsic declaration fails the component gate before role occupancy is
+// recorded, so two same-role declarations must each be fail-closed rejected.
+// The session-scoped occupancy branch that rejects two admitted core
+// declarations (including across modules) is covered by the
+// CompilerSession cross-module role conflict integration test.
+ZC_TEST("SignatureFactsBuilder rejects every non-core intrinsic declaration") {
+  const zc::StringPtr kDuplicateRoleSource = R"zom(
+class RecoveryOwner {}
+#[zom::intrinsic(role = task_join)]
+fn first_intrinsic(handle: i64) -> i64;
+#[zom::intrinsic(role = task_join)]
+fn second_intrinsic(handle: i64) -> i64;
+)zom";
+  auto result = buildSignatures(kDuplicateRoleSource);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  size_t gateCount = 0;
+  for (const auto& failure : failures) {
+    if (failure.diagnostic == SignatureSourceDiagnostic::IntrinsicDeclarationOutsideCore) {
+      ++gateCount;
+    }
+  }
+  ZC_EXPECT(gateCount == 2);
+}
+
+// A dyn principal that resolves to a non-interface definition is source
+// rejected at the principal node rather than surfacing as an invariant.
+ZC_TEST("SignatureFactsBuilder source-rejects a non-interface dyn principal") {
+  auto result = buildSignatures(kNonInterfacePrincipalSource);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 1);
+  const auto& failure = failures[0];
+  ZC_EXPECT(failure.diagnostic == SignatureSourceDiagnostic::DynPrincipalNotInterface);
+  ZC_REQUIRE(failure.arguments.size() == 1);
+  ZC_REQUIRE(failure.arguments[0].variant().is<SignatureDefinitionDisplayArg>());
+}
+
+constexpr zc::StringPtr kMemberConstantSource = R"zom(class RecoveryOwner {}
+class Holder {
+    const y: i32 = 1;
+}
+)zom"_zc;
+
+constexpr zc::StringPtr kModuleDestructuringSource = R"zom(class RecoveryOwner {}
+let [a, b] = [1, 2];
+)zom"_zc;
+
+// A class-body `const` member is grammar the parser and binder accept, but the
+// signature stage has no producer for a member-scoped compile-time constant.
+// It must drain as ZOM4134 on the source rail, not surface as an invariant.
+ZC_TEST("SignatureFactsBuilder source-rejects a member-scoped const") {
+  auto result = buildSignatures(kMemberConstantSource);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].diagnostic ==
+            SignatureSourceDiagnostic::MemberConstantSemanticsUnavailable);
+}
+
+// A module-scope destructuring binding carries a non-empty pattern path and a
+// non-identifier leaf. One declarator introduces both leaves, so the
+// declaration drains once as ZOM4135 rather than once per leaf.
+ZC_TEST("SignatureFactsBuilder source-rejects a module-scope destructuring binding") {
+  auto result = buildSignatures(kModuleDestructuringSource);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].diagnostic ==
+            SignatureSourceDiagnostic::DestructuringBindingSemanticsUnavailable);
+}
+
+constexpr zc::StringPtr kTypeExpressionUnsupportedSource = R"zom(class RecoveryOwner {}
+let x: i32 = 10;
+let y: typeof x = 20;
+)zom"_zc;
+
+constexpr zc::StringPtr kFunctionTypeBoundSource = R"zom(class RecoveryOwner {}
+fn constrained<T: fn(i32, i32) -> i32>(value: T) -> T {
+    return value;
+}
+)zom"_zc;
+
+// A `typeof` type annotation has no producer at the signature stage. It must
+// drain as ZOM4136 rather than reaching a MissingRequiredFact invariant.
+ZC_TEST("SignatureFactsBuilder source-rejects an unsupported type expression") {
+  auto result = buildSignatures(kTypeExpressionUnsupportedSource);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].diagnostic ==
+            SignatureSourceDiagnostic::TypeExpressionSemanticsUnavailable);
+}
+
+// A function-type generic bound has no interface meaning. buildGenericBound
+// promises every rejected bound is a registered source failure, so this must
+// drain as ZOM4136 instead of returning zc::none silently.
+ZC_TEST("SignatureFactsBuilder source-rejects a function-type generic bound") {
+  auto result = buildSignatures(kFunctionTypeBoundSource);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].diagnostic ==
+            SignatureSourceDiagnostic::TypeExpressionSemanticsUnavailable);
+}
+
+constexpr zc::StringPtr kImplAssociatedAssignmentSource = R"zom(class RecoveryOwner {}
+interface Iterator {
+    type Item;
+}
+struct Bytes {
+    value: u8,
+}
+impl Iterator for Bytes {
+    type Item = u8;
+}
+)zom"_zc;
+
+constexpr zc::StringPtr kImplAssociatedNotMemberSource = R"zom(class RecoveryOwner {}
+interface Iterator {
+    type Item;
+}
+struct Bytes {
+    value: u8,
+}
+impl Iterator for Bytes {
+    type Item = u8;
+    type Bogus = u8;
+}
+)zom"_zc;
+
+constexpr zc::StringPtr kImplAssociatedMissingSource = R"zom(class RecoveryOwner {}
+interface Iterator {
+    type Item;
+}
+struct Bytes {
+    value: u8,
+}
+impl Iterator for Bytes {}
+)zom"_zc;
+
+constexpr zc::StringPtr kAssociatedBoundUndefinedSource = R"zom(class RecoveryOwner {}
+interface Collection {
+    type Error : Missing;
+}
+)zom"_zc;
+
+constexpr zc::StringPtr kAssociatedBoundNonInterfaceSource = R"zom(class RecoveryOwner {}
+struct Bound {
+    value: u8,
+}
+interface Collection {
+    type Item : Bound;
+}
+)zom"_zc;
+
+constexpr zc::StringPtr kTypeNameUnresolvedSource = R"zom(class RecoveryOwner {}
+fn f(x: Missing) -> u8 {
+    return 0;
+}
+)zom"_zc;
+
+constexpr zc::StringPtr kDynTypeAsBoundSource = R"zom(class RecoveryOwner {}
+interface I {}
+fn g<T: dyn I>() -> u8 {
+    return 0;
+}
+)zom"_zc;
+
+constexpr zc::StringPtr kAssociatedMultiBoundSource = R"zom(class RecoveryOwner {}
+interface Show {}
+interface Hash {}
+interface FullAssoc {
+    type Element<T, U> : Show + Hash;
+}
+)zom"_zc;
+
+constexpr zc::StringPtr kGenericParameterMultiBoundSource = R"zom(class RecoveryOwner {}
+interface Show {}
+interface Hash {}
+fn g<T: Show + Hash>(x: T) -> u8 {
+    return 0;
+}
+)zom"_zc;
+
+constexpr zc::StringPtr kDuplicateInterfaceBoundSource = R"zom(class RecoveryOwner {}
+interface Show {}
+interface FullAssoc {
+    type Element : Show + Show;
+}
+)zom"_zc;
+
+constexpr zc::StringPtr kPrimitiveGenericBoundSource = R"zom(class RecoveryOwner {}
+struct Holder<T: i32> {
+    value: T,
+}
+)zom"_zc;
+
+constexpr zc::StringPtr kNonInterfaceGenericBoundSource = R"zom(class RecoveryOwner {}
+struct Plain {
+    value: i32,
+}
+struct Holder<T: Plain> {
+    value: T,
+}
+)zom"_zc;
+
+constexpr zc::StringPtr kImplGenericAssociatedAssignmentSource = R"zom(class RecoveryOwner {}
+interface Iterator {
+    type Iter<T>;
+}
+struct Bytes {
+    value: u8,
+}
+impl Iterator for Bytes {
+    type Iter<T> = u8;
+}
+)zom"_zc;
+
+// A well-formed impl assignment to an interface-declared associated type
+// publishes through the impl head rather than crashing the signature or module
+// interface stages.
+ZC_TEST("SignatureFactsBuilder publishes an impl associated type assignment") {
+  auto result = buildSignatures(kImplAssociatedAssignmentSource);
+  ZC_EXPECT(result.is<VerifiedSignatureFacts>());
+}
+
+ZC_TEST("SignatureFactsBuilder source-rejects an impl assignment to a non-member") {
+  auto result = buildSignatures(kImplAssociatedNotMemberSource);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].diagnostic == SignatureSourceDiagnostic::ImplAssociatedTypeNotMember);
+  ZC_REQUIRE(failures[0].arguments.size() == 2);
+  ZC_EXPECT(failures[0].arguments[0].variant().is<SignatureIdentifierDisplayArg>());
+  ZC_EXPECT(
+      failures[0].arguments[0].variant().get<SignatureIdentifierDisplayArg>().identifier.text() ==
+      "Bogus"_zc);
+  ZC_EXPECT(failures[0].arguments[1].variant().is<SignatureDefinitionDisplayArg>());
+}
+
+ZC_TEST("SignatureFactsBuilder source-rejects an impl missing a required associated type") {
+  auto result = buildSignatures(kImplAssociatedMissingSource);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].diagnostic == SignatureSourceDiagnostic::ImplMissingAssociatedType);
+  ZC_REQUIRE(failures[0].arguments.size() == 2);
+  ZC_EXPECT(failures[0].arguments[0].variant().is<SignatureDefinitionDisplayArg>());
+  ZC_EXPECT(failures[0].arguments[1].variant().is<SignatureDefinitionDisplayArg>());
+}
+
+ZC_TEST("SignatureFactsBuilder source-rejects an unresolved associated type bound") {
+  auto result = buildSignatures(kAssociatedBoundUndefinedSource);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].diagnostic == SignatureSourceDiagnostic::AssociatedTypeBoundNotFound);
+}
+
+ZC_TEST("SignatureFactsBuilder source-rejects a non-interface associated type bound") {
+  auto result = buildSignatures(kAssociatedBoundNonInterfaceSource);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].diagnostic == SignatureSourceDiagnostic::AssociatedTypeBoundNotInterface);
+  ZC_REQUIRE(failures[0].arguments.size() == 1);
+  ZC_EXPECT(failures[0].arguments[0].variant().is<SignatureDefinitionDisplayArg>());
+}
+
+// An unresolvable named type in a parameter signature is closed on the source
+// rail at the shared type builder instead of a MissingRequiredFact invariant.
+ZC_TEST("SignatureFactsBuilder source-rejects an unresolved named type") {
+  auto result = buildSignatures(kTypeNameUnresolvedSource);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].diagnostic == SignatureSourceDiagnostic::TypeNameUnresolved);
+  ZC_REQUIRE(failures[0].arguments.size() == 1);
+  ZC_EXPECT(failures[0].arguments[0].variant().is<SignatureIdentifierDisplayArg>());
+  ZC_EXPECT(
+      failures[0].arguments[0].variant().get<SignatureIdentifierDisplayArg>().identifier.text() ==
+      "Missing"_zc);
+}
+
+// A dyn existential used as a generic parameter bound is rejected at the bound
+// site rather than falling through to an invariant.
+ZC_TEST("SignatureFactsBuilder source-rejects a dyn type used as a bound") {
+  auto result = buildSignatures(kDynTypeAsBoundSource);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].diagnostic == SignatureSourceDiagnostic::DynTypeNotAllowedAsBound);
+}
+
+// Multiple associated type bounds are canonicalized in ascending order, so a
+// well-formed two-bound declaration publishes instead of failing canonical
+// encoding.
+ZC_TEST("SignatureFactsBuilder publishes an associated type with multiple bounds") {
+  auto result = buildSignatures(kAssociatedMultiBoundSource);
+  ZC_EXPECT(result.is<VerifiedSignatureFacts>());
+}
+
+// Generic parameter behavior bounds are likewise canonicalized in ascending
+// order; `T: Show + Hash` must publish rather than fail canonical encoding.
+ZC_TEST("SignatureFactsBuilder publishes a generic parameter with multiple bounds") {
+  auto result = buildSignatures(kGenericParameterMultiBoundSource);
+  ZC_EXPECT(result.is<VerifiedSignatureFacts>());
+}
+
+// Listing the same interface bound twice is a source malformation, not a
+// canonical-encoding invariant.
+ZC_TEST("SignatureFactsBuilder source-rejects a duplicated interface bound") {
+  auto result = buildSignatures(kDuplicateInterfaceBoundSource);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].diagnostic == SignatureSourceDiagnostic::DuplicateInterfaceBound);
+  ZC_REQUIRE(failures[0].arguments.size() == 1);
+  ZC_EXPECT(failures[0].arguments[0].variant().is<SignatureDefinitionDisplayArg>());
+}
+
+// A primitive type is not an interface trait; naming one in a generic
+// parameter bound drains at the bound site with ZOM4130 instead of an
+// invariant. The nominal build and each member's owner-generic rebuild share
+// the same bound site, so the raw builder may list identical facts more than
+// once; the publication pipeline deduplicates them.
+ZC_TEST("SignatureFactsBuilder source-rejects a primitive type used as a generic bound") {
+  auto result = buildSignatures(kPrimitiveGenericBoundSource);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() >= 1);
+  for (const auto& failure : failures) {
+    ZC_EXPECT(failure.diagnostic == SignatureSourceDiagnostic::PrimitiveTypeBoundUnsupported);
+    ZC_REQUIRE(failure.arguments.size() == 1);
+    ZC_EXPECT(failure.arguments[0].variant().is<SignaturePrimitiveTypeDisplayArg>());
+    ZC_EXPECT(failure.arguments[0].variant().get<SignaturePrimitiveTypeDisplayArg>().kind ==
+              type::semantic::PrimitiveKind::I32);
+  }
+}
+
+// A bound name that resolves to a struct (a nominal that is not an interface)
+// is rejected on the bound site with ZOM4129 and the offending definition.
+ZC_TEST("SignatureFactsBuilder source-rejects a non-interface generic bound") {
+  auto result = buildSignatures(kNonInterfaceGenericBoundSource);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() >= 1);
+  for (const auto& failure : failures) {
+    ZC_EXPECT(failure.diagnostic == SignatureSourceDiagnostic::GenericBoundNotInterface);
+    ZC_REQUIRE(failure.arguments.size() == 1);
+    ZC_EXPECT(failure.arguments[0].variant().is<SignatureDefinitionDisplayArg>());
+  }
+}
+
+// A GAT assignment in an impl block is grammatically admitted but its semantics
+// are a later contract; it is refused on the source rail rather than ICEing.
+ZC_TEST("SignatureFactsBuilder source-rejects an impl generic associated type assignment") {
+  auto result = buildSignatures(kImplGenericAssociatedAssignmentSource);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].diagnostic ==
+            SignatureSourceDiagnostic::ImplGenericAssociatedTypeUnsupported);
+}
+
+// RFC 0057 slice 1b: a non-capturing closure with ordinary scalar value
+// parameters publishes a parameterized callable signature on the closure
+// definition rail. The parameter keys are synthesized content-addressed from
+// the closure DefinitionKey at each ordinary position, so the canonical codec
+// must accept the signature without a skeleton callable-parameter inventory
+// record. VerifiedSignatureFacts means both publication and canonical
+// verification passed.
+ZC_TEST("SignatureFactsBuilder publishes a parameterized non-capturing closure signature") {
+  constexpr zc::StringPtr source = R"zom(class RecoveryOwner {}
+fn entry() -> i32 {
+  let f = fn(n: i32) -> i32 { return n; };
+  return f(42);
+}
+)zom"_zc;
+  auto result = buildSignatures(source);
+  ZC_REQUIRE(result.is<VerifiedSignatureFacts>());
+  const auto& facts = result.get<VerifiedSignatureFacts>();
+  size_t closureSignatures = 0;
+  for (const auto& signature : facts.signatures()) {
+    if (signature.definitionKind != identity::DefinitionKind::Closure) { continue; }
+    ++closureSignatures;
+    ZC_REQUIRE(signature.payload.variant().is<CallableSignature>());
+    const auto& callable = signature.payload.variant().get<CallableSignature>();
+    ZC_EXPECT(callable.genericParameters.size() == 0);
+    ZC_EXPECT(callable.receiver == zc::none);
+    ZC_EXPECT(callable.raises == zc::none);
+    ZC_REQUIRE(callable.parameters.size() == 1);
+    ZC_EXPECT(callable.parameters[0].mode == ParameterMode::Value);
+    ZC_EXPECT(!callable.parameters[0].hasDefault);
+  }
+  ZC_EXPECT(closureSignatures == 1);
+}
+
+// A two-parameter closure publishes two synthesized keys at ordinary positions
+// zero and one.
+ZC_TEST("SignatureFactsBuilder publishes a two-parameter non-capturing closure signature") {
+  constexpr zc::StringPtr source = R"zom(class RecoveryOwner {}
+fn entry() -> i32 {
+  let f = fn(a: i32, b: i32) -> i32 { return a; };
+  return f(40, 2);
+}
+)zom"_zc;
+  auto result = buildSignatures(source);
+  ZC_REQUIRE(result.is<VerifiedSignatureFacts>());
+  const auto& facts = result.get<VerifiedSignatureFacts>();
+  size_t closureSignatures = 0;
+  for (const auto& signature : facts.signatures()) {
+    if (signature.definitionKind != identity::DefinitionKind::Closure) { continue; }
+    ++closureSignatures;
+    const auto& callable = signature.payload.variant().get<CallableSignature>();
+    ZC_EXPECT(callable.parameters.size() == 2);
+    for (const auto& parameter : callable.parameters) {
+      ZC_EXPECT(parameter.mode == ParameterMode::Value);
+      ZC_EXPECT(!parameter.hasDefault);
+    }
+  }
+  ZC_EXPECT(closureSignatures == 1);
+}
+
+// Builds verified signature facts while keeping the authority session alive so
+// the test can resolve the published semantic types and read canonical generic
+// parameter keys through the same stores.
+VerifiedSignatureFacts buildVerifiedFactsForSession(
+    const tests::checker_fixture::CheckerAuthoritySession& session) {
+  const auto& identities = session.identityAuthority();
+  zc::Vector<ownership::AdmittedBoundModule> admitted(identities.modules().size());
+  zc::Vector<MarkerShapeModuleInput> shapeInputs(identities.modules().size());
+  zc::Maybe<size_t> userIndex;
+  for (size_t index = 0; index < identities.modules().size(); ++index) {
+    auto admission =
+        ownership::SurfaceAdmissionBuilder::admit(identities.modules()[index].retain());
+    ZC_REQUIRE(admission.is<ownership::AdmittedBoundModule>());
+    admitted.add(zc::mv(admission).get<ownership::AdmittedBoundModule>());
+    shapeInputs.add(MarkerShapeModuleInput{admitted.back()});
+    if (identities.modules()[index].module() == session.module()) { userIndex = index; }
+  }
+  ZC_REQUIRE(userIndex != zc::none);
+  auto shapeResult =
+      MarkerShapeInventoryBuilder::build(session.semanticContext(), identities.fingerprint(),
+                                         session.module(), shapeInputs.asPtr(), identities);
+  ZC_REQUIRE(shapeResult.is<VerifiedMarkerShapeInventory>());
+  auto shapes = zc::mv(shapeResult).get<VerifiedMarkerShapeInventory>();
+  const auto configuration = MarkerPolicyConfiguration::explicitOnly();
+  zc::Vector<identity::ModuleId> noPreludeModules;
+  auto policyResult = MarkerPolicyRegistryBuilder::build(session.module(), configuration, shapes,
+                                                         noPreludeModules.asPtr(), identities);
+  ZC_REQUIRE(policyResult.is<VerifiedMarkerPolicyRegistry>());
+  auto policies = zc::mv(policyResult).get<VerifiedMarkerPolicyRegistry>();
+  auto result = SignatureFactsBuilder::build(
+      SignatureFactsBuildInput{admitted[ZC_ASSERT_NONNULL(userIndex)], session.semanticTypes(),
+                               zc::mv(shapes), zc::mv(policies), identities});
+  ZC_REQUIRE(result.is<VerifiedSignatureFacts>());
+  return zc::mv(result).get<VerifiedSignatureFacts>();
+}
+
+identity::GenericParameterKey findOwnerGenericParameter(
+    const binder::ImmutableDefinitionInventory& inventory, identity::DefId owner) {
+  auto ownerEntry = inventory.definition(owner);
+  ZC_REQUIRE(ownerEntry != zc::none);
+  ZC_IF_SOME(definition, ownerEntry) {
+    for (const auto& parameter : inventory.genericParameters()) {
+      auto parameterOwner = parameter.record.owner().definitionKey();
+      ZC_IF_SOME(expected, parameterOwner) {
+        if (expected == definition.key()) { return parameter.key.clone(); }
+      }
+    }
+  }
+  ZC_FAIL_REQUIRE("missing G1 owner generic parameter");
+}
+
+// RFC 0066 G1: a method on a generic nominal sees the owner's type parameter in
+// its signature types. `Task<T>::join` publishes a Move receiver and a
+// parametric success type, while the method's own generic-parameter list stays
+// empty because the owner parameter is visibility-only, not a method generic.
+ZC_TEST("SignatureFactsBuilder publishes a Move-receiver parametric generic owner method") {
+  const zc::StringPtr source = R"zom(class RecoveryOwner {}
+struct Task<T> {
+    public fn join(#[zom::param::move] this) -> T;
+}
+)zom";
+  tests::checker_fixture::CheckerAuthoritySession session(source);
+  const auto& inventory = session.boundModule().definitions();
+  const auto taskDefinition =
+      findInventoryDefinition(inventory, identity::DefinitionKind::Struct, "Task"_zc);
+  const auto joinDefinition =
+      findInventoryDefinition(inventory, identity::DefinitionKind::Method, "join"_zc);
+  const auto ownerKey = findOwnerGenericParameter(inventory, taskDefinition);
+
+  auto facts = buildVerifiedFactsForSession(session);
+  const CallableSignature* join = nullptr;
+  for (const auto& signature : facts.signatures()) {
+    if (signature.definition != joinDefinition) { continue; }
+    ZC_REQUIRE(signature.definitionKind == identity::DefinitionKind::Method);
+    ZC_REQUIRE(signature.payload.variant().is<CallableSignature>());
+    join = &signature.payload.variant().get<CallableSignature>();
+  }
+  ZC_REQUIRE(join != nullptr);
+
+  // The method declares no method-level type parameters; the owner's T is
+  // threaded only into the type-builder visibility set.
+  ZC_EXPECT(join->genericParameters.size() == 0);
+  ZC_REQUIRE(join->receiver != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(join->receiver).mode == ReceiverMode::Move);
+
+  auto lookup = session.semanticTypes().get(join->success);
+  ZC_REQUIRE(lookup.is<type::SemanticTypeLookup>());
+  const auto& successData = lookup.get<type::SemanticTypeLookup>().data();
+  ZC_REQUIRE(successData.is<type::semantic::TypeParameterTypeData>());
+  ZC_EXPECT(successData.get<type::semantic::TypeParameterTypeData>().parameter == ownerKey);
+}
+
+// RFC 0066 G1: the negative-Copy coherence fact uses a concrete instantiation
+// of a generic nominal as its subject. The existing negative-impl fixtures use
+// non-generic subjects; this pins that `impl !Copy for Task<i64>` parses,
+// binds, and passes signature verification as one negative marker fact whose
+// subject is the single-argument Task instantiation, while generic marker
+// impls stay outside this slice.
+ZC_TEST("SignatureFactsBuilder admits a negative Copy impl over an instantiated generic subject") {
+  const zc::StringPtr source = R"zom(class RecoveryOwner {}
+import core::marker::{Copy};
+struct Task<T> { handle: i64, }
+impl !Copy for Task<i64>;
+)zom";
+  tests::checker_fixture::CheckerAuthoritySession session(source);
+  const auto taskDefinition = findInventoryDefinition(session.boundModule().definitions(),
+                                                      identity::DefinitionKind::Struct, "Task"_zc);
+  auto facts = buildVerifiedFactsForSession(session);
+
+  size_t negativeTaskFacts = 0;
+  for (const auto& fact : facts.markerFacts()) {
+    if (fact.polarity != Polarity::Negative) { continue; }
+    auto lookup = session.semanticTypes().get(fact.key.subject);
+    ZC_REQUIRE(lookup.is<type::SemanticTypeLookup>());
+    const auto& subjectData = lookup.get<type::SemanticTypeLookup>().data();
+    ZC_REQUIRE(subjectData.is<type::semantic::NominalTypeData>());
+    const auto& nominal = subjectData.get<type::semantic::NominalTypeData>();
+    if (nominal.definition != taskDefinition) { continue; }
+    ++negativeTaskFacts;
+    ZC_EXPECT(nominal.arguments.size() == 1);
+  }
+  ZC_EXPECT(negativeTaskFacts == 1);
+}
+
+ZC_TEST("SignatureFactsBuilder classifies unsupported and ill-typed module initializers") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+let comparison = false < true;
+let arithmetic = false + true;
+let logical = true && false;
+let wellTyped = 1 + 2;
+let mixed = [true, false, 1];
+let noInit: i32;
+let outOfRange: u8 = 256;
+)zom"_zc;
+  constexpr SignatureSourceDiagnostic expected[] = {
+      SignatureSourceDiagnostic::InvalidComparisonOperands,
+      SignatureSourceDiagnostic::InvalidBinaryOperands,
+      SignatureSourceDiagnostic::BinaryOperatorSemanticsUnavailable,
+      SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable,
+      SignatureSourceDiagnostic::ArrayElementTypeMismatch,
+      SignatureSourceDiagnostic::ModuleBindingInitializerRequired,
+      SignatureSourceDiagnostic::BodyLiteralOutOfRange,
+  };
+  expectSignatureDiagnostics(source, zc::arrayPtr(expected));
+}
+
+}  // namespace
+}  // namespace zomlang::compiler::checker::signature

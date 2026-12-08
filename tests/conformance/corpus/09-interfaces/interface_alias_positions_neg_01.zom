@@ -1,0 +1,28 @@
+interface Draw<T> { type Item; }
+interface Marker {}
+struct Local {}
+alias DrawInt = Draw<i32>;
+alias Mark = Marker;
+alias Number = i32;
+alias Pair = (i32, i32);
+alias Erased = dyn DrawInt<Item = i32>;
+alias Recursive = Recursive;
+
+fn wrong<T: Number>() {}
+fn wrongDirectArity<T: Draw>() {}
+fn wrongAliasArity<T: DrawInt<i32>>() {}
+fn duplicate<T: Draw<i32> + DrawInt>() {}
+fn duplicateWhere<T: DrawInt>() where T: Draw<i32> {}
+fn dynBound<T: Erased>() {}
+fn cyclic<T: Recursive>() {}
+interface HasItem {
+    type MissingBound: Missing;
+    type NonInterface: Pair;
+    type DynBound: Erased;
+    type Duplicate: Marker + Mark;
+    type BadArgument: Draw<Unknown>;
+}
+impl Draw for Local {}
+alias WrongPrincipal = dyn Number;
+alias WrongMarker = dyn DrawInt<Item = i32> + Number;
+alias DuplicateMarker = dyn DrawInt<Item = i32> + Marker + Mark;

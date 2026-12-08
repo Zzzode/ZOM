@@ -1,0 +1,2 @@
+// RUN: cd %corpus && %zomc compile --check 09-interfaces/interface_alias_positions_pos_01.zom > %t 2>&1
+// RUN: test ! -s %t

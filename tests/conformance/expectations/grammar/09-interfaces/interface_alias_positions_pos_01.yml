@@ -1,0 +1,5 @@
+section: "9.2 Interface bounds"
+covers_rule: "interfaceDeclaration, typeAliasDeclaration, standaloneImplDeclaration, whereClause"
+expected: "ACCEPT"
+notes:
+  - "Interface aliases appear in bounds, impls, existential types, and inheritance."

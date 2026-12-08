@@ -83,11 +83,10 @@ in-repo corpus that must become source diagnostics.
   authorized imports in signatures and body annotations. The checker requires
   closed marker interfaces, reports invalid and duplicate bounds at their source
   paths, and interns markers in canonical definition-key order.
-- A6. DONE 2026-09-22: a dyn principal resolving to a struct, class, enum, or
-  error emits ZOM4110 DynPrincipalNotInterface (with the offending definition)
-  at the principal node across every drained type position; parenthesized
-  principals are identical (parser strips them). Type-alias principals emit
-  ZOM4106. Unresolvable principals emit ZOM4120.
+- A6. DONE: dyn principals normalize interface aliases, including authorized
+  imports and generic defaults. A non-interface definition or alias target
+  emits ZOM4110 DynPrincipalNotInterface at the principal and identifies the
+  written definition. Unresolvable principals emit ZOM4120.
 - A7. DONE 2026-09-22: unknown dyn head binding emits ZOM4108
   DynUnknownAssociatedTypeBinding at the binding node, carrying the written
   name (new SignatureIdentifierDisplayArg) and the principal interface. A name
@@ -97,23 +96,24 @@ in-repo corpus that must become source diagnostics.
   pass the principal as its second argument. The SourceTypeBuilder sink reaches
   every signature type-build position (parameters, returns, fields, variants,
   generics, impls, marker impls).
-- A7b. DONE 2026-09-22 (with A3b): malformed interface heritage clauses emit
+- A7b. DONE: Interface heritage resolves local and authorized imported parents
+  through selected imports, module aliases, qualified paths, and type aliases.
+  The validator and marker classifier use sorted local type-name indexes for
+  O(N log D) lookup across N parents and D local type definitions. Inherited
+  marker shape propagates across modules. Parent arity accounts for generic
+  defaults, and the signature builder validates the supplied argument types.
+  Malformed interface heritage clauses emit
   ZOM4111 HeritageParentNotFound, ZOM4112 HeritageParentNotInterface, ZOM4113
   HeritageDuplicateParent, ZOM4114 HeritageParentIsTypeParameter, and ZOM4115
   HeritageCycle, through InterfaceHeritageValidator as a per-user-module
-  pre-gate and a per-module SignatureFactsBuilder check. Structural/authority
-  malformations and toolchain/core modules keep the invariant rail.
-  Remaining: qualified/imported heritage parents resolve as ZOM4111 (cross-
-  module heritage resolution), heritage parent type arguments are ignored by
-  the validator (generic behavior interfaces still ICE on bad args), and the
-  O(N x D) local-name scan makes the 256-parent corpus slow under ASan.
+  pre-gate and a per-module SignatureFactsBuilder check. Alias cycles emit
+  ZOM4052, argument count mismatches emit ZOM4016, and unresolved argument types
+  emit ZOM4120.
 - A7c. DONE 2026-09-23: `dyn I` in an interface-bound position is a closed
   source error everywhere the bound rail runs -- generic parameter bounds
   (`fn f<T: dyn I>()`), associated type bounds (`type X : dyn I;`), and impl
-  `where` predicates (`impl I for T where T: dyn I`) -- via
-  ZOM4121 DynTypeNotAllowedAsBound emitted at the single SourceTypeBuilder
-  bound funnel. Function-level `where` clauses are still parser-unparsed
-  (ZOM2076), so they never reach this rail.
+  and generic declaration `where` predicates -- via
+  ZOM4121 DynTypeNotAllowedAsBound emitted by SourceTypeBuilder.
 - A7d. DONE 2026-09-23: the shared SourceTypeBuilder name-resolution funnel
   now closes an unresolvable named type at every signature position
   (parameters, returns, fields, variants, impl self/interface/targets,
@@ -194,8 +194,9 @@ in-repo corpus that must become source diagnostics.
 - A11. Type aliases expand transparently in signatures, implementation
   patterns, and body type annotations. This covers local and authorized imported
   aliases, generic arguments, and defaults that refer to earlier parameters.
-  Associated-type projection (`<T as I>::Item`, `T::Item`) and interface-bound
-  alias normalization remain open.
+  Interface bounds, existential principals and markers, implementation heads,
+  and interface heritage use the normalized interface identity.
+  Associated-type projection (`<T as I>::Item` and `T::Item`) remains open.
 - A12. GATs with bounds and default associated types at value/body level.
 
 ## Phase B -- Finish the middle end (RFC 0048 recursive builder)

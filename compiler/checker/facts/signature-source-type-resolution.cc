@@ -186,143 +186,140 @@ zc::Maybe<identity::DefId> lookupQualifiedImportedType(
 
 }  // namespace
 
-zc::Maybe<InterfaceInstantiation> SourceTypeBuilder::buildInterface(ast::NodeId node) {
+zc::Maybe<BuiltSourceType> SourceTypeBuilder::buildInterfaceType(
+    ast::NodeId node, zc::Maybe<identity::DefId> resolved, bool rejectExistentialBound) {
   const auto& tree = boundModule.tree();
   if (!tree.contains(node)) return zc::none;
   const auto& syntax = tree.node(node);
-  if (syntax.kind == ast::SyntaxKind::DynTypeExpr) {
-    // A bound must name an interface; `dyn I` is the existential value type,
-    // not an interface, and is equally invalid as a generic bound, a where
-    // predicate bound, an associated type bound, or a heritage parent.
-    auto failure = signatureSourceFailure(SignatureSourceDiagnostic::DynTypeNotAllowedAsBound,
-                                          boundModule, node, node);
-    if (failure != zc::none) { sink.add(zc::mv(ZC_ASSERT_NONNULL(failure))); }
+  if (syntax.kind == ast::SyntaxKind::DynTypeExpr && rejectExistentialBound) {
+    recordSourceFailure(SignatureSourceDiagnostic::DynTypeNotAllowedAsBound, node, {});
     return zc::none;
   }
   if (syntax.kind != ast::SyntaxKind::NamedTypeExpr) return zc::none;
-  auto definition =
-      resolvedDefinition(ast::NodeId(syntax.payload.words[ast::kNamedTypeExprPathWord]));
-  if (definition == zc::none) return zc::none;
-  identity::DefId interface;
-  ZC_IF_SOME(value, definition) { interface = value; }
-  ZC_IF_SOME(record, identities.definition(interface)) {
-    if (record.record().kind() != identity::DefinitionKind::Interface) return zc::none;
-  } else {
+  if (resolved == zc::none) {
+    resolved = resolvedDefinition(ast::NodeId(syntax.payload.words[ast::kNamedTypeExprPathWord]));
+  }
+  if (resolved == zc::none) return zc::none;
+  const auto definition = ZC_ASSERT_NONNULL(resolved);
+  auto record = identities.definition(definition);
+  if (record == zc::none) return zc::none;
+  const auto kind = ZC_ASSERT_NONNULL(record).record().kind();
+  if (kind != identity::DefinitionKind::Interface && kind != identity::DefinitionKind::TypeAlias) {
     return zc::none;
   }
   const ast::NodeList arguments{syntax.payload.words[ast::kNamedTypeExprArgsFirstWord],
                                 syntax.payload.words[ast::kNamedTypeExprArgsSizeWord]};
   if (!tree.contains(arguments)) return zc::none;
-  zc::Vector<identity::SemanticTypeId> argumentTypes(arguments.size);
-  for (const auto argument : tree.list(arguments)) {
-    auto built = build(argument);
-    if (built == zc::none) return zc::none;
-    ZC_IF_SOME(value, built) { argumentTypes.add(value.type); }
+  auto built = buildNamedDefinition(definition, arguments, node);
+  if (built == zc::none) return zc::none;
+  const auto lookup = semanticTypes.get(ZC_ASSERT_NONNULL(built).type);
+  if (!lookup.is<type::SemanticTypeLookup>()) return zc::none;
+  const auto tag = lookup.get<type::SemanticTypeLookup>().data().tag();
+  if (tag == type::semantic::TypeDataTag::InterfaceBound) return built;
+  if (tag == type::semantic::TypeDataTag::Existential && rejectExistentialBound) {
+    recordSourceFailure(SignatureSourceDiagnostic::DynTypeNotAllowedAsBound, node, {});
   }
-  return InterfaceInstantiation{interface, zc::mv(argumentTypes)};
+  return zc::none;
 }
 
-/// \brief Build one interface bound in a generic-parameter position (inline
-/// `T: B` or a `where T: B` predicate). Unlike buildInterface this classifies
-/// every rejected bound as a registered source failure, so a typo, a
-/// primitive type, or a resolved non-interface definition drains with a
-/// ZOM code instead of reaching a MissingRequiredFact invariant.
+zc::Maybe<const InterfaceInstantiation&> SourceTypeBuilder::interfaceOf(
+    identity::SemanticTypeId type) const {
+  const auto lookup = semanticTypes.get(type);
+  if (!lookup.is<type::SemanticTypeLookup>()) return zc::none;
+  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+  if (!data.is<type::semantic::InterfaceBoundTypeData>()) return zc::none;
+  return data.get<type::semantic::InterfaceBoundTypeData>().interface;
+}
+
+zc::Maybe<InterfaceInstantiation> SourceTypeBuilder::buildInterface(
+    ast::NodeId node, zc::Maybe<identity::DefId> resolved, bool rejectExistentialBound) {
+  auto built = buildInterfaceType(node, resolved, rejectExistentialBound);
+  if (built == zc::none) return zc::none;
+  ZC_IF_SOME(interface, interfaceOf(ZC_ASSERT_NONNULL(built).type)) {
+    zc::Vector<identity::SemanticTypeId> arguments(interface.arguments.size());
+    arguments.addAll(interface.arguments.asPtr());
+    return InterfaceInstantiation{interface.interface, zc::mv(arguments)};
+  }
+  return zc::none;
+}
+
+/// \brief Build one inline or `where` generic parameter bound.
 zc::Maybe<InterfaceInstantiation> SourceTypeBuilder::buildGenericBound(ast::NodeId node) {
   const auto& tree = boundModule.tree();
   if (!tree.contains(node)) return zc::none;
   const auto& syntax = tree.node(node);
   if (syntax.kind == ast::SyntaxKind::PredefinedTypeExpr) {
-    auto primitive = primitiveKindForWord(syntax.payload.words[ast::kPredefinedTypeExprKindWord]);
-    if (primitive != zc::none) {
-      auto failure = signatureSourceFailure(
-          SignatureSourceDiagnostic::PrimitiveTypeBoundUnsupported, boundModule, node, node);
-      if (failure != zc::none) {
-        ZC_IF_SOME(value, failure) {
-          ZC_IF_SOME(kind, primitive) {
-            value.arguments.add(SignatureSourceArgument(SignaturePrimitiveTypeDisplayArg{kind}));
-          }
-          sink.add(zc::mv(value));
-        }
-      }
+    ZC_IF_SOME(primitive,
+               primitiveKindForWord(syntax.payload.words[ast::kPredefinedTypeExprKindWord])) {
+      zc::Vector<SignatureSourceArgument> arguments;
+      arguments.add(SignatureSourceArgument(SignaturePrimitiveTypeDisplayArg{primitive}));
+      recordSourceFailure(SignatureSourceDiagnostic::PrimitiveTypeBoundUnsupported, node,
+                          zc::mv(arguments));
     }
     return zc::none;
   }
+  const auto failureCount = sink.size();
   auto built = buildInterface(node);
-  if (built != zc::none) return built;
+  if (built == zc::none && sink.size() == failureCount) recordInvalidInterfaceBound(node);
+  return built;
+}
+
+void SourceTypeBuilder::recordInvalidInterfaceBound(ast::NodeId node) {
+  const auto& tree = boundModule.tree();
+  if (!tree.contains(node)) return;
+  const auto& syntax = tree.node(node);
   if (syntax.kind != ast::SyntaxKind::NamedTypeExpr) {
-    // DynTypeExpr records its own failure inside buildInterface. Any other
-    // shape (a function-type bound, for example) has no interface meaning at
-    // all, so record it here: this function promises every rejected bound is
-    // a registered source failure, and a silent zc::none would surface as a
-    // MissingRequiredFact invariant in the caller.
-    if (syntax.kind != ast::SyntaxKind::DynTypeExpr) {
-      ZC_IF_SOME(failure, signatureSourceFailure(
-                              SignatureSourceDiagnostic::TypeExpressionSemanticsUnavailable,
-                              boundModule, node, node)) {
-        sink.add(zc::mv(failure));
-      }
-    }
-    return zc::none;
+    recordSourceFailure(SignatureSourceDiagnostic::TypeExpressionSemanticsUnavailable, node, {});
+    return;
   }
   const ast::NodeId path(syntax.payload.words[ast::kNamedTypeExprPathWord]);
-  auto definition = resolvedDefinition(path);
-  if (definition == zc::none) {
+  ZC_IF_SOME(definition, resolvedDefinition(path)) {
+    zc::Vector<SignatureSourceArgument> arguments;
+    arguments.add(definitionArg(definition));
+    recordSourceFailure(SignatureSourceDiagnostic::GenericBoundNotInterface, node,
+                        zc::mv(arguments));
+  } else {
     recordUnresolvedTypeName(node);
-    return zc::none;
   }
-  ZC_IF_SOME(interface, definition) {
-    ZC_IF_SOME(record, identities.definition(interface)) {
-      if (record.record().kind() != identity::DefinitionKind::Interface) {
-        auto failure = signatureSourceFailure(SignatureSourceDiagnostic::GenericBoundNotInterface,
-                                              boundModule, node, node);
-        if (failure != zc::none) {
-          ZC_IF_SOME(value, failure) {
-            value.arguments.add(
-                SignatureSourceArgument(SignatureDefinitionDisplayArg{record.handle()}));
-            sink.add(zc::mv(value));
-          }
-        }
-      }
-    }
-  }
-  return zc::none;
 }
 
 zc::Maybe<PatternInterfaceInstantiation> SourceTypeBuilder::buildPatternInterface(
     ast::NodeId node) {
-  const auto& tree = boundModule.tree();
-  if (!tree.contains(node)) return zc::none;
-  const auto& syntax = tree.node(node);
-  if (syntax.kind != ast::SyntaxKind::NamedTypeExpr) return zc::none;
-  auto definition =
-      resolvedDefinition(ast::NodeId(syntax.payload.words[ast::kNamedTypeExprPathWord]));
-  if (definition == zc::none) {
-    recordUnresolvedTypeName(node);
-    return zc::none;
-  }
-  identity::DefId interface;
-  ZC_IF_SOME(value, definition) { interface = value; }
-  ZC_IF_SOME(record, identities.definition(interface)) {
-    if (record.record().kind() != identity::DefinitionKind::Interface) {
-      zc::Vector<SignatureSourceArgument> arguments;
-      arguments.add(definitionArg(interface));
-      recordSourceFailure(SignatureSourceDiagnostic::GenericBoundNotInterface, node,
-                          zc::mv(arguments));
-      return zc::none;
+  auto built = buildInterfaceType(node, zc::none, true);
+  if (built == zc::none) return zc::none;
+  ZC_IF_SOME(interface, interfaceOf(ZC_ASSERT_NONNULL(built).type)) {
+    zc::Vector<TypeKeyPattern> patterns(interface.arguments.size());
+    for (const auto argument : interface.arguments) {
+      auto pattern = patternForSemanticType(argument);
+      if (pattern == zc::none) return zc::none;
+      patterns.add(zc::mv(ZC_ASSERT_NONNULL(pattern)));
     }
-  } else {
+    return PatternInterfaceInstantiation{interface.interface, zc::mv(patterns)};
+  }
+  return zc::none;
+}
+
+zc::Maybe<identity::DefId> SourceTypeBuilder::buildMarkerImplInterface(ast::NodeId path) {
+  auto definition = resolveDynMarkerPath(path);
+  if (definition == zc::none) {
+    recordUnresolvedMarkerPath(path);
     return zc::none;
   }
-  const ast::NodeList arguments{syntax.payload.words[ast::kNamedTypeExprArgsFirstWord],
-                                syntax.payload.words[ast::kNamedTypeExprArgsSizeWord]};
-  if (!tree.contains(arguments)) return zc::none;
-  zc::Vector<TypeKeyPattern> patterns(arguments.size);
-  for (const auto argument : tree.list(arguments)) {
-    auto built = build(argument);
+  const auto named = ZC_ASSERT_NONNULL(definition);
+  auto record = identities.definition(named);
+  if (record == zc::none) return zc::none;
+  const auto kind = ZC_ASSERT_NONNULL(record).record().kind();
+  if (kind == identity::DefinitionKind::Interface || kind == identity::DefinitionKind::TypeAlias) {
+    auto built = buildNamedDefinition(named, ast::NodeList{}, path);
     if (built == zc::none) return zc::none;
-    ZC_IF_SOME(value, built) { patterns.add(zc::mv(value.pattern)); }
+    ZC_IF_SOME(interface, interfaceOf(ZC_ASSERT_NONNULL(built).type)) {
+      if (interface.arguments.empty()) return interface.interface;
+    }
   }
-  return PatternInterfaceInstantiation{interface, zc::mv(patterns)};
+  zc::Vector<SignatureSourceArgument> arguments;
+  arguments.add(definitionArg(named));
+  recordSourceFailure(SignatureSourceDiagnostic::GenericBoundNotInterface, path, zc::mv(arguments));
+  return zc::none;
 }
 
 zc::Maybe<identity::DefId> SourceTypeBuilder::definitionAtPath(ast::NodeId node) const {
@@ -570,7 +567,15 @@ zc::Maybe<identity::DefId> SourceTypeBuilder::resolvedImportedDefinition(ast::No
     if (rooted) return zc::none;
     const auto ident = tree.identList(segments)[0];
     if (!tree.contains(ident)) return zc::none;
-    return lookupImportedType(boundModule, *importedSignatures, tree.ident(ident)).definition;
+    const auto name = tree.ident(ident);
+    auto selected = lookupImportedType(boundModule, *importedSignatures, name);
+    if (selected.ambiguous || selected.definition != zc::none) return selected.definition;
+    ZC_IF_SOME(prelude, boundModule.preludeSurface()) {
+      ZC_IF_SOME(module, importedSignatures->source(prelude.module)) {
+        return lookupExportedType(boundModule, prelude.surface, module, name, true);
+      }
+    }
+    return zc::none;
   }
   auto pathNames = typePathNames(tree, segments);
   if (pathNames == zc::none) return zc::none;
@@ -658,7 +663,7 @@ void SourceTypeBuilder::recordTypeArgumentCount(ast::NodeId site, size_t expecte
 zc::Maybe<BuiltSourceType> SourceTypeBuilder::buildGenericParameter(
     identity::GenericParameterId parameter, const ast::NodeList& arguments, ast::NodeId site) {
   if (arguments.size != 0) {
-    if (lexicalTypeScope) recordTypeArgumentCount(site, 0, arguments.size);
+    recordTypeArgumentCount(site, 0, arguments.size);
     return zc::none;
   }
   if (lexicalTypeScope) {
@@ -766,7 +771,9 @@ zc::Maybe<BuiltSourceType> SourceTypeBuilder::buildNamedDefinition(identity::Def
   if (kind == identity::DefinitionKind::TypeAlias) {
     return buildAliasType(definition, arguments, site);
   }
-  if (lexicalTypeScope && !checkNamedTypeArgumentCount(definition, arguments.size, site)) {
+  const bool isInterface = kind == identity::DefinitionKind::Interface;
+  if ((lexicalTypeScope || isInterface) &&
+      !checkNamedTypeArgumentCount(definition, arguments.size, site, isInterface)) {
     return zc::none;
   }
   zc::Vector<identity::SemanticTypeId> argumentTypes(arguments.size);
@@ -779,7 +786,10 @@ zc::Maybe<BuiltSourceType> SourceTypeBuilder::buildNamedDefinition(identity::Def
       argumentPatterns.add(zc::mv(value.pattern));
     }
   }
-  if (kind == identity::DefinitionKind::Interface) {
+  if (isInterface) {
+    if (!appendInterfaceDefaults(definition, site, argumentTypes, argumentPatterns)) {
+      return zc::none;
+    }
     InterfaceInstantiation interface{definition, zc::mv(argumentTypes)};
     return intern(
         type::semantic::TypeData(type::semantic::InterfaceBoundTypeData{zc::mv(interface)}),
@@ -796,39 +806,49 @@ zc::Maybe<BuiltSourceType> SourceTypeBuilder::buildNamedDefinition(identity::Def
 }
 
 bool SourceTypeBuilder::checkNamedTypeArgumentCount(identity::DefId definition, size_t actual,
-                                                    ast::NodeId site) {
+                                                    ast::NodeId site, bool acceptsOmittedDefaults) {
   size_t total = 0;
   size_t required = 0;
   bool known = false;
   const auto countParameters = [&](const auto& parameters) {
     known = true;
     total = parameters.size();
-    for (const auto& parameter : parameters) {
-      if (parameter.defaultType == zc::none) ++required;
+    for (size_t index = 0; index < parameters.size(); ++index) {
+      if (parameters[index].defaultType == zc::none) required = index + 1;
     }
   };
-  if (importedSignatures != nullptr) {
-    ZC_IF_SOME(imported, importedSignatures->lookupDefinition(definition)) {
-      const auto& payload = imported.payload.variant();
-      if (payload.is<NominalSignature>()) {
-        countParameters(payload.get<NominalSignature>().genericParameters);
-      } else if (payload.is<InterfaceSignature>()) {
-        countParameters(payload.get<InterfaceSignature>().genericParameters);
-      }
+  ZC_IF_SOME(imported, importedTypeSignature(definition)) {
+    const auto& payload = imported.payload.variant();
+    if (payload.is<NominalSignature>()) {
+      countParameters(payload.get<NominalSignature>().genericParameters);
+    } else if (payload.is<InterfaceSignature>()) {
+      countParameters(payload.get<InterfaceSignature>().genericParameters);
     }
   }
   if (!known) {
     const auto& inventory = boundModule.definitions();
-    ZC_IF_SOME(entry, inventory.definition(definition)) {
-      const auto& tree = boundModule.tree();
+    const auto& tree = boundModule.tree();
+    ZC_IF_SOME(parameters, localInterfaceParameters(definition)) {
+      known = true;
+      total = parameters.size;
+      size_t index = 0;
+      for (const auto parameter : tree.list(parameters)) {
+        ++index;
+        if (!tree.contains(ast::NodeId(
+                tree.node(parameter).payload.words[ast::kGenericTypeParamDefaultTyWord]))) {
+          required = index;
+        }
+      }
+    } else ZC_IF_SOME(entry, materializedDefinition(inventory, definition)) {
       known = true;
       for (const auto& parameter : inventory.genericParameters()) {
         ZC_IF_SOME(owner, parameter.record.owner().definitionKey()) {
-          if (owner != entry.key()) continue;
+          if (owner != entry.key) continue;
           ++total;
           if (!tree.contains(ast::NodeId(
                   tree.node(parameter.node).payload.words[ast::kGenericTypeParamDefaultTyWord]))) {
-            ++required;
+            const auto minimum = static_cast<size_t>(parameter.record.ordinal()) + 1;
+            if (minimum > required) required = minimum;
           }
         }
       }
@@ -837,19 +857,48 @@ bool SourceTypeBuilder::checkNamedTypeArgumentCount(identity::DefId definition, 
   if (!known || actual == total) return true;
   if (actual < required || actual > total) {
     recordTypeArgumentCount(site, actual < required ? required : total, actual);
+  } else if (acceptsOmittedDefaults) {
+    return true;
   } else {
     // An omitted default needs substitution of earlier arguments before
-    // the nominal or interface instantiation can be interned.
+    // the nominal instantiation can be interned.
     recordSourceFailure(SignatureSourceDiagnostic::TypeExpressionSemanticsUnavailable, site, {});
   }
   return false;
 }
 
+zc::Maybe<ast::NodeList> SourceTypeBuilder::localInterfaceParameters(
+    identity::DefId definition) const {
+  const auto& tree = boundModule.tree();
+  ZC_IF_SOME(declaration, localDefinitionNode(definition)) {
+    const auto& syntax = tree.node(declaration);
+    if (syntax.kind != ast::SyntaxKind::InterfaceDecl) return zc::none;
+    const ast::NodeId generics(syntax.payload.words[ast::kInterfaceDeclTypeParamsIdWord]);
+    if (!generics) return ast::NodeList{};
+    if (!tree.contains(generics) || tree.node(generics).kind != ast::SyntaxKind::GenericParams) {
+      return zc::none;
+    }
+    const auto& genericSyntax = tree.node(generics);
+    const ast::NodeList parameters{genericSyntax.payload.words[ast::kGenericParamsParamsFirstWord],
+                                   genericSyntax.payload.words[ast::kGenericParamsParamsSizeWord]};
+    if (tree.contains(parameters)) return parameters;
+  }
+  return zc::none;
+}
+
+zc::Maybe<const SemanticSignature&> SourceTypeBuilder::importedTypeSignature(
+    identity::DefId definition) const {
+  if (importedSignatures == nullptr) return zc::none;
+  auto signature = importedSignatures->lookupDefinition(definition);
+  if (signature == zc::none) signature = importedSignatures->supportDefinition(definition);
+  return signature;
+}
+
 /// \brief Resolve a local definition to its declaration node, or none when it
 /// is not declared in the bound module (an imported definition).
 zc::Maybe<ast::NodeId> SourceTypeBuilder::localDefinitionNode(identity::DefId definition) const {
-  for (const auto& candidate : boundModule.definitions().definitions()) {
-    if (candidate.definition == definition) return candidate.node;
+  ZC_IF_SOME(candidate, materializedDefinition(boundModule.definitions(), definition)) {
+    return candidate.node;
   }
   return zc::none;
 }

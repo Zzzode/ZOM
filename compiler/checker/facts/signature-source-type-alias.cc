@@ -261,9 +261,7 @@ zc::Maybe<identity::SemanticTypeId> SourceTypeBuilder::expandLocalAlias(
 
 zc::Maybe<identity::SemanticTypeId> SourceTypeBuilder::expandImportedAlias(
     identity::DefId definition, const ast::NodeList& arguments, ast::NodeId site) {
-  if (importedSignatures == nullptr) return zc::none;
-  auto signature = importedSignatures->lookupDefinition(definition);
-  if (signature == zc::none) signature = importedSignatures->supportDefinition(definition);
+  auto signature = importedTypeSignature(definition);
   if (signature == zc::none) return zc::none;
   const auto& payload = ZC_ASSERT_NONNULL(signature).payload.variant();
   if (!payload.is<TypeAliasSignature>()) return zc::none;
@@ -295,6 +293,87 @@ zc::Maybe<identity::SemanticTypeId> SourceTypeBuilder::expandImportedAlias(
     substitutions.add(TypeSubstitution{parameter.parameter.clone(), ZC_ASSERT_NONNULL(type)});
   }
   return substituteAliasType(semanticTypes, alias.target, substitutions.asPtr());
+}
+
+bool SourceTypeBuilder::appendInterfaceDefaults(identity::DefId definition, ast::NodeId site,
+                                                zc::Vector<identity::SemanticTypeId>& types,
+                                                zc::Vector<TypeKeyPattern>& patterns) {
+  const auto append = [&](size_t count, const auto& keyAt, const auto& defaultAt) {
+    const auto explicitCount = types.size();
+    zc::Vector<TypeSubstitution> substitutions(count);
+    for (size_t index = 0; index < count; ++index) {
+      auto key = keyAt(index);
+      if (key == zc::none) return false;
+      if (index < explicitCount) {
+        substitutions.add(TypeSubstitution{zc::mv(ZC_ASSERT_NONNULL(key)), types[index]});
+        continue;
+      }
+      auto defaultType = defaultAt(index);
+      if (defaultType == zc::none) return false;
+      auto type =
+          substituteAliasType(semanticTypes, ZC_ASSERT_NONNULL(defaultType), substitutions.asPtr());
+      if (type == zc::none) return false;
+      auto pattern = patternForSemanticType(ZC_ASSERT_NONNULL(type));
+      if (pattern == zc::none) return false;
+      types.add(ZC_ASSERT_NONNULL(type));
+      patterns.add(zc::mv(ZC_ASSERT_NONNULL(pattern)));
+      substitutions.add(TypeSubstitution{zc::mv(ZC_ASSERT_NONNULL(key)), ZC_ASSERT_NONNULL(type)});
+    }
+    return true;
+  };
+
+  ZC_IF_SOME(local, localInterfaceParameters(definition)) {
+    if (types.size() == local.size) return true;
+    for (const auto active : visitingAliases) {
+      if (active == definition) {
+        recordSourceFailure(SignatureSourceDiagnostic::TypeExpressionSemanticsUnavailable, site,
+                            {});
+        return false;
+      }
+    }
+    visitingAliases.add(definition);
+    ZC_DEFER(visitingAliases.removeLast());
+    const auto& tree = boundModule.tree();
+    const auto parameters = tree.list(local);
+    zc::Vector<identity::GenericParameterId> ids(parameters.size());
+    for (const auto parameter : parameters) {
+      auto id = boundModule.definitions().genericParameterAt(parameter);
+      if (id == zc::none) return false;
+      ids.add(ZC_ASSERT_NONNULL(id));
+    }
+    SourceTypeBuilder defaultBuilder(boundModule, identities, semanticTypes, ids.asPtr(), sink,
+                                     zc::none, zc::none, importedSignatures, false, markerShapes,
+                                     localSignatures, visitingAliases);
+    return append(
+        parameters.size(),
+        [&](size_t index) -> zc::Maybe<identity::GenericParameterKey> {
+          ZC_IF_SOME(entry, identities.genericParameter(ids[index])) { return entry.key().clone(); }
+          return zc::none;
+        },
+        [&](size_t index) -> zc::Maybe<identity::SemanticTypeId> {
+          const ast::NodeId defaultNode(
+              tree.node(parameters[index]).payload.words[ast::kGenericTypeParamDefaultTyWord]);
+          ZC_IF_SOME(built, defaultBuilder.buildAliasDefault(defaultNode, index)) {
+            return built.type;
+          }
+          return zc::none;
+        });
+  }
+
+  ZC_IF_SOME(signature, importedTypeSignature(definition)) {
+    const auto& payload = signature.payload.variant();
+    if (payload.is<InterfaceSignature>()) {
+      const auto& parameters = payload.get<InterfaceSignature>().genericParameters;
+      if (types.size() == parameters.size()) return true;
+      return append(
+          parameters.size(),
+          [&](size_t index) -> zc::Maybe<identity::GenericParameterKey> {
+            return parameters[index].parameter.clone();
+          },
+          [&](size_t index) { return parameters[index].defaultType; });
+    }
+  }
+  return true;
 }
 
 zc::Maybe<BuiltSourceType> SourceTypeBuilder::buildAliasType(identity::DefId definition,

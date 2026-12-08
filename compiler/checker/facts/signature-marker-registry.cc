@@ -33,8 +33,8 @@ using detail::sameBytes;
 
 namespace {
 
-using detail::authorityDefinitionId;
-using detail::resolveHeritageParent;
+using detail::HeritageParentResolver;
+using detail::ResolvedHeritageParent;
 
 struct DirectInterfaceShape final {
   identity::DefId interface;
@@ -46,10 +46,9 @@ struct DirectInterfaceShape final {
 };
 
 zc::Maybe<DirectInterfaceShape> inspectDirectInterface(
-    const ast::Tree& tree, const binder::ImmutableBindingMetadata& metadata,
-    const binder::ImmutableDefinitionInventory& definitions,
-    const CheckerIdentityAuthority& identities,
-    const binder::MaterializedDefinitionInventoryEntry& definition, identity::ModuleId module) {
+    const CheckerBoundModuleView& module, HeritageParentResolver& resolver,
+    const binder::MaterializedDefinitionInventoryEntry& definition) {
+  const auto& tree = module.tree();
   if (!tree.contains(definition.node)) { return zc::none; }
   const auto& syntax = tree.node(definition.node);
   if (syntax.kind != ast::SyntaxKind::InterfaceDecl) { return zc::none; }
@@ -85,31 +84,20 @@ zc::Maybe<DirectInterfaceShape> inspectDirectInterface(
     const ast::NodeList parentList{parentSyntax.payload.words[ast::kImplIfaceListIfacesFirstWord],
                                    parentSyntax.payload.words[ast::kImplIfaceListIfacesSizeWord]};
     if (!tree.contains(parentList)) { return zc::none; }
+    zc::HashSet<identity::DefId> seen;
     for (const auto parent : tree.list(parentList)) {
-      if (!tree.contains(parent)) return zc::none;
-      const auto& parentType = tree.node(parent);
-      if (parentType.kind != ast::SyntaxKind::NamedTypeExpr) return zc::none;
-      auto resolved = resolveHeritageParent(tree, metadata, parent);
-      if (resolved == zc::none) return zc::none;
-      ZC_IF_SOME(value, resolved) {
-        auto canonical = authorityDefinitionId(definitions, identities, value);
-        if (canonical == zc::none) return zc::none;
-        auto entry = identities.definition(ZC_ASSERT_NONNULL(canonical));
-        if (entry == zc::none) return zc::none;
-        ZC_IF_SOME(definitionEntry, entry) {
-          if (definitionEntry.record().kind() != identity::DefinitionKind::Interface) {
-            return zc::none;
-          }
-        }
-        for (const auto previous : parentDefinitions) {
-          if (previous == ZC_ASSERT_NONNULL(canonical)) return zc::none;
-        }
-        parentDefinitions.add(ZC_ASSERT_NONNULL(canonical));
+      auto resolution = resolver.resolve(module, definition.node, parent);
+      if (resolution == zc::none || !ZC_ASSERT_NONNULL(resolution).is<ResolvedHeritageParent>()) {
+        return zc::none;
       }
+      const auto interface = ZC_ASSERT_NONNULL(resolution).get<ResolvedHeritageParent>().interface;
+      if (seen.contains(interface)) return zc::none;
+      seen.insert(interface);
+      parentDefinitions.add(interface);
     }
   }
-  return DirectInterfaceShape{definition.definition, module,      definition.node,
-                              hasGenerics,           hasBehavior, zc::mv(parentDefinitions)};
+  return DirectInterfaceShape{definition.definition, module.module(), definition.node,
+                              hasGenerics,           hasBehavior,     zc::mv(parentDefinitions)};
 }
 
 }  // namespace
@@ -247,6 +235,7 @@ MarkerShapeInventoryBuildResult MarkerShapeInventoryBuilder::build(
     zc::Array<uint8_t> bytes;
   };
   zc::Vector<DirectInterfaceShape> directShapes;
+  HeritageParentResolver resolver(identities);
   for (const auto& moduleInput : modules) {
     const auto module = moduleInput.boundModule.module();
     if (identities.module(module) == zc::none) {
@@ -266,9 +255,7 @@ MarkerShapeInventoryBuildResult MarkerShapeInventoryBuilder::build(
         return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module,
                                             definition.node.value));
       }
-      auto shape = inspectDirectInterface(
-          moduleInput.boundModule.tree(), moduleInput.boundModule.bindings(),
-          moduleInput.boundModule.definitions(), identities, definition, module);
+      auto shape = inspectDirectInterface(moduleInput.boundModule, resolver, definition);
       if (shape == zc::none) {
         return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module,
                                             definition.node.value));
@@ -293,110 +280,60 @@ MarkerShapeInventoryBuildResult MarkerShapeInventoryBuilder::build(
                                         diagnosticModule, 0));
   }
 
-  // Reject an interface-parent cycle before classification. The readiness
-  // fixpoint below only iterates interfaces that still need classification; an
-  // interface that carries a member is pre-classified as Behavior and skipped,
-  // so a cycle containing such an interface would never reach the fixpoint's
-  // progressed==false guard and would be published. Check the parent graph
-  // explicitly for a back edge so self inheritance and behavior-bearing cycles
-  // fail closed exactly like marker-only cycles.
-  auto parentIndex = [&](identity::DefId parent) -> size_t {
-    for (size_t candidate = 0; candidate < directShapes.size(); ++candidate) {
-      if (directShapes[candidate].interface == parent) { return candidate; }
-    }
-    return directShapes.size();
-  };
-  zc::Vector<bool> reached(directShapes.size());
+  // Classify each interface after its parents. Active frames identify back
+  // edges even when a cycle contains an interface with its own members.
+  zc::HashMap<identity::DefId, size_t> indices;
   zc::Vector<bool> onStack(directShapes.size());
-  for (size_t i = 0; i < directShapes.size(); ++i) {
-    reached.add(false);
-    onStack.add(false);
-  }
-  struct CycleFrame {
-    size_t node;
-    size_t nextParent;
-  };
-  for (size_t root = 0; root < directShapes.size(); ++root) {
-    if (reached[root]) { continue; }
-    zc::Vector<CycleFrame> stack;
-    reached[root] = true;
-    onStack[root] = true;
-    stack.add(CycleFrame{root, 0});
-    while (stack.size() > 0) {
-      CycleFrame& frame = stack[stack.size() - 1];
-      if (frame.nextParent >= directShapes[frame.node].parents.size()) {
-        onStack[frame.node] = false;
-        stack.resize(stack.size() - 1);
-        continue;
-      }
-      const identity::DefId parent = directShapes[frame.node].parents[frame.nextParent];
-      ++frame.nextParent;
-      const size_t next = parentIndex(parent);
-      if (next == directShapes.size()) {
-        return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact,
-                                            directShapes[frame.node].module,
-                                            directShapes[frame.node].declaration.value));
-      }
-      if (onStack[next]) {
-        return buildReject(checkerInvariant(CheckerInvariantKind::InvalidFact,
-                                            directShapes[frame.node].module,
-                                            directShapes[frame.node].declaration.value));
-      }
-      if (!reached[next]) {
-        reached[next] = true;
-        onStack[next] = true;
-        stack.add(CycleFrame{next, 0});
-      }
-    }
-  }
-
   zc::Vector<zc::Maybe<InterfaceMarkerShape>> classified(directShapes.size());
   for (size_t index = 0; index < directShapes.size(); ++index) {
-    classified.add(directShapes[index].hasBehavior
-                       ? zc::Maybe<InterfaceMarkerShape>(InterfaceMarkerShape::Behavior)
-                       : zc::Maybe<InterfaceMarkerShape>());
-  }
-  size_t remaining = 0;
-  for (const auto& shape : classified) {
-    if (shape == zc::none) ++remaining;
-  }
-  while (remaining != 0) {
-    bool progressed = false;
-    for (size_t index = 0; index < directShapes.size(); ++index) {
-      if (classified[index] != zc::none) continue;
-      bool parentsReady = true;
-      bool inheritedBehavior = false;
-      for (const auto parent : directShapes[index].parents) {
-        size_t parentIndex = directShapes.size();
-        for (size_t candidate = 0; candidate < directShapes.size(); ++candidate) {
-          if (directShapes[candidate].interface == parent) {
-            parentIndex = candidate;
-            break;
-          }
-        }
-        if (parentIndex == directShapes.size()) {
-          return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact,
-                                              directShapes[index].module,
-                                              directShapes[index].declaration.value));
-        }
-        if (classified[parentIndex] == zc::none) {
-          parentsReady = false;
-          break;
-        }
-        ZC_IF_SOME(parentShape, classified[parentIndex]) {
-          inheritedBehavior = inheritedBehavior || parentShape == InterfaceMarkerShape::Behavior;
-        }
-      }
-      if (!parentsReady) continue;
-      classified[index] = inheritedBehavior ? InterfaceMarkerShape::Behavior
-                          : directShapes[index].hasGenerics
-                              ? InterfaceMarkerShape::GenericMarkerShape
-                              : InterfaceMarkerShape::ClosedMarker;
-      --remaining;
-      progressed = true;
+    if (indices.find(directShapes[index].interface) != zc::none) {
+      return buildReject(checkerInvariant(CheckerInvariantKind::AdditionalFact,
+                                          directShapes[index].module,
+                                          directShapes[index].declaration.value));
     }
-    if (!progressed) {
-      return buildReject(checkerInvariant(CheckerInvariantKind::InvalidFact, diagnosticModule, 0));
+    indices.insert(directShapes[index].interface, index);
+    onStack.add(false);
+    classified.add(zc::none);
+  }
+  struct Frame final {
+    size_t index;
+    size_t nextParent = 0;
+    bool inheritedBehavior = false;
+  };
+  zc::Vector<Frame> stack;
+  for (size_t root = 0; root < directShapes.size(); ++root) {
+    if (classified[root] != zc::none) continue;
+    onStack[root] = true;
+    stack.add(Frame{root});
+    while (!stack.empty()) {
+      auto& frame = stack.back();
+      const auto& interface = directShapes[frame.index];
+      if (frame.nextParent == interface.parents.size()) {
+        const bool behavior = interface.hasBehavior || frame.inheritedBehavior;
+        classified[frame.index] = behavior                ? InterfaceMarkerShape::Behavior
+                                  : interface.hasGenerics ? InterfaceMarkerShape::GenericMarkerShape
+                                                          : InterfaceMarkerShape::ClosedMarker;
+        onStack[frame.index] = false;
+        stack.removeLast();
+        if (!stack.empty()) stack.back().inheritedBehavior |= behavior;
+        continue;
+      }
+      auto parent = indices.find(interface.parents[frame.nextParent++]);
+      if (parent == zc::none) {
+        return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact,
+                                            interface.module, interface.declaration.value));
+      }
+      const size_t next = ZC_ASSERT_NONNULL(parent);
+      if (onStack[next]) {
+        return buildReject(checkerInvariant(CheckerInvariantKind::InvalidFact, interface.module,
+                                            interface.declaration.value));
+      }
+      ZC_IF_SOME(shape, classified[next]) {
+        frame.inheritedBehavior |= shape == InterfaceMarkerShape::Behavior;
+      } else {
+        onStack[next] = true;
+        stack.add(Frame{next});
+      }
     }
   }
 

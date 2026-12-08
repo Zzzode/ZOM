@@ -1,0 +1,16 @@
+interface Behavior<T> { type Item; }
+interface Base {}
+alias BaseAlias = Base;
+alias Number = i32;
+alias Requires<T> = Behavior<T>;
+alias Recursive = Recursive;
+alias Link = Left;
+
+interface NotFound : missing::Base {}
+interface NotInterface : Number {}
+interface Repeated : Base + BaseAlias {}
+interface Arity : Behavior {}
+interface AliasArity : Requires {}
+interface AliasCycle : Recursive {}
+interface Left : Right {}
+interface Right : Link {}

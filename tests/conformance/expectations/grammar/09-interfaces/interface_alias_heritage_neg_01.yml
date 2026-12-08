@@ -1,0 +1,5 @@
+section: "9.3 Interface inheritance"
+covers_rule: "interfaceDeclaration, interfaceBoundList"
+expected: "ACCEPT"
+notes:
+  - "The checker diagnoses invalid and cyclic super-interface references."

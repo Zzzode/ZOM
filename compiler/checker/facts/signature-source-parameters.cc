@@ -24,6 +24,43 @@ namespace zomlang::compiler::checker::signature {
 
 namespace detail {
 
+namespace {
+
+ast::NodeId declarationGenerics(const ast::Node& syntax) {
+  switch (syntax.kind) {
+    case ast::SyntaxKind::FunctionDecl:
+      return ast::NodeId(syntax.payload.words[ast::kFunctionDeclTypeParamsIdWord]);
+    case ast::SyntaxKind::ClassDecl:
+      return ast::NodeId(syntax.payload.words[ast::kClassDeclTypeParamsIdWord]);
+    case ast::SyntaxKind::StructDecl:
+      return ast::NodeId(syntax.payload.words[ast::kStructDeclTypeParamsIdWord]);
+    default:
+      return ast::NodeId();
+  }
+}
+
+zc::Maybe<ast::IdentId> whereParameterName(const ast::Tree& tree, ast::NodeId subject) {
+  if (!tree.contains(subject)) return zc::none;
+  const auto& type = tree.node(subject);
+  if (type.kind != ast::SyntaxKind::NamedTypeExpr ||
+      type.payload.words[ast::kNamedTypeExprArgsSizeWord] != 0) {
+    return zc::none;
+  }
+  const ast::NodeId path(type.payload.words[ast::kNamedTypeExprPathWord]);
+  if (!tree.contains(path)) return zc::none;
+  const auto& syntax = tree.node(path);
+  if (syntax.kind != ast::SyntaxKind::ModulePath ||
+      syntax.payload.words[ast::kModulePathRootWord] != 0) {
+    return zc::none;
+  }
+  const ast::IdentList segments{syntax.payload.words[ast::kModulePathSegmentsFirstWord],
+                                syntax.payload.words[ast::kModulePathSegmentsSizeWord]};
+  if (!tree.contains(segments) || segments.size != 1) return zc::none;
+  return tree.identList(segments)[0];
+}
+
+}  // namespace
+
 zc::Maybe<identity::GenericParameterKey> materializedGenericParameterKey(
     const CheckerIdentityAuthority& identities,
     const binder::MaterializedGenericParameterInventoryEntry& parameter) {
@@ -100,6 +137,50 @@ zc::Maybe<SourceGenericParametersBuildResult> buildSourceGenericParameters(
   if (isAlias) typeBuilder.seedAlias(owner);
   zc::Vector<GenericParameterSignature> signatures(entries.size());
   const auto& tree = input.boundModule.tree();
+  zc::Vector<zc::Vector<ast::NodeId>> whereBounds(entries.size());
+  const auto declaration = ZC_ASSERT_NONNULL(ownerDefinition).node;
+  const auto genericNode = declarationGenerics(tree.node(declaration));
+  if (tree.contains(genericNode)) {
+    const ast::NodeId whereClause(
+        tree.node(genericNode).payload.words[ast::kGenericParamsWhereWord]);
+    if (tree.contains(whereClause)) {
+      const auto& where = tree.node(whereClause);
+      const ast::NodeList predicates{where.payload.words[ast::kWhereClausePredsFirstWord],
+                                     where.payload.words[ast::kWhereClausePredsSizeWord]};
+      if (where.kind != ast::SyntaxKind::WhereClause || !tree.contains(predicates)) {
+        return zc::none;
+      }
+      zc::HashMap<uint32_t, size_t> indices;
+      for (size_t index = 0; index < entries.size(); ++index) {
+        const auto& parameter = tree.node(entries[index].node);
+        indices.insert(parameter.payload.words[ast::kGenericTypeParamNameWord], index);
+        whereBounds.add(zc::Vector<ast::NodeId>());
+      }
+      for (const auto predicate : tree.list(predicates)) {
+        const auto& syntax = tree.node(predicate);
+        if (syntax.kind != ast::SyntaxKind::WherePred ||
+            syntax.payload.words[ast::kWherePredKindWord] !=
+                static_cast<uint32_t>(ast::WhereBoundKind::Implements)) {
+          return zc::none;
+        }
+        const ast::NodeId subject(syntax.payload.words[ast::kWherePredTyWord]);
+        const ast::NodeId bound(syntax.payload.words[ast::kWherePredBoundWord]);
+        ZC_IF_SOME(parameter, whereParameterName(tree, subject)) {
+          ZC_IF_SOME(index, indices.find(parameter.value)) {
+            const auto& boundSyntax = tree.node(bound);
+            // Declaration signatures publish resolved where predicates on
+            // their own generic parameters.
+            if (boundSyntax.kind == ast::SyntaxKind::NamedTypeExpr &&
+                typeBuilder.definitionAtPath(ast::NodeId(
+                    boundSyntax.payload.words[ast::kNamedTypeExprPathWord])) == zc::none) {
+              continue;
+            }
+            whereBounds[index].add(bound);
+          }
+        }
+      }
+    }
+  }
   for (size_t index = 0; index < entries.size(); ++index) {
     const auto& entry = entries[index];
     if (!tree.contains(entry.node) ||
@@ -109,6 +190,7 @@ zc::Maybe<SourceGenericParametersBuildResult> buildSourceGenericParameters(
     const auto& syntax = tree.node(entry.node);
     zc::Vector<InterfaceInstantiation> bounds;
     zc::Vector<identity::DefId> markerBounds;
+    zc::Vector<ast::NodeId> parameterBounds;
     const ast::NodeId boundListNode(syntax.payload.words[ast::kGenericTypeParamBoundsIdWord]);
     if (tree.contains(boundListNode)) {
       const auto& boundListSyntax = tree.node(boundListNode);
@@ -117,70 +199,72 @@ zc::Maybe<SourceGenericParametersBuildResult> buildSourceGenericParameters(
           boundListSyntax.payload.words[ast::kTypeParameterBoundListBoundsFirstWord],
           boundListSyntax.payload.words[ast::kTypeParameterBoundListBoundsSizeWord]};
       if (!tree.contains(boundNodes) || boundNodes.empty()) return zc::none;
-      for (const auto boundNode : tree.list(boundNodes)) {
-        auto boundInterface = typeBuilder.buildGenericBound(boundNode);
-        if (boundInterface == zc::none) {
-          if (!listFailures.empty()) {
-            return SourceGenericParametersBuildResult(SourceListRejected{zc::mv(listFailures)});
-          }
-          return zc::none;
+      parameterBounds.addAll(tree.list(boundNodes));
+    }
+    if (!whereBounds.empty()) parameterBounds.addAll(whereBounds[index].asPtr());
+    for (const auto boundNode : parameterBounds) {
+      auto boundInterface = typeBuilder.buildGenericBound(boundNode);
+      if (boundInterface == zc::none) {
+        if (!listFailures.empty()) {
+          return SourceGenericParametersBuildResult(SourceListRejected{zc::mv(listFailures)});
         }
-        ZC_IF_SOME(value, boundInterface) {
-          auto shape = input.markerShapes.shape(value.interface);
-          if (shape == zc::none) return zc::none;
-          ZC_IF_SOME(kind, shape) {
-            if (kind == InterfaceMarkerShape::ClosedMarker) {
-              if (!value.arguments.empty()) return zc::none;
-              bool duplicateMarker = false;
-              for (const auto existing : markerBounds) {
-                if (existing == value.interface) {
-                  duplicateMarker = true;
-                  break;
-                }
+        return zc::none;
+      }
+      ZC_IF_SOME(value, boundInterface) {
+        auto shape = input.markerShapes.shape(value.interface);
+        if (shape == zc::none) return zc::none;
+        ZC_IF_SOME(kind, shape) {
+          if (kind == InterfaceMarkerShape::ClosedMarker) {
+            if (!value.arguments.empty()) return zc::none;
+            bool duplicateMarker = false;
+            for (const auto existing : markerBounds) {
+              if (existing == value.interface) {
+                duplicateMarker = true;
+                break;
               }
-              if (duplicateMarker) {
-                auto failure =
-                    signatureSourceFailure(SignatureSourceDiagnostic::DuplicateInterfaceBound,
-                                           input.boundModule, entry.node, boundNode);
-                if (failure == zc::none) return zc::none;
-                ZC_IF_SOME(duplicate, failure) {
-                  duplicate.arguments.add(
-                      SignatureSourceArgument(SignatureDefinitionDisplayArg{value.interface}));
-                  listFailures.add(zc::mv(duplicate));
-                }
-                continue;
-              }
-              markerBounds.add(value.interface);
-            } else if (kind == InterfaceMarkerShape::Behavior) {
-              bool duplicateBound = false;
-              for (const auto& existing : bounds) {
-                if (existing.interface == value.interface) {
-                  duplicateBound = true;
-                  break;
-                }
-              }
-              if (duplicateBound) {
-                auto failure =
-                    signatureSourceFailure(SignatureSourceDiagnostic::DuplicateInterfaceBound,
-                                           input.boundModule, entry.node, boundNode);
-                if (failure == zc::none) return zc::none;
-                ZC_IF_SOME(duplicate, failure) {
-                  duplicate.arguments.add(
-                      SignatureSourceArgument(SignatureDefinitionDisplayArg{value.interface}));
-                  listFailures.add(zc::mv(duplicate));
-                }
-                continue;
-              }
-              bounds.add(zc::mv(value));
-            } else {
-              return zc::none;
             }
+            if (duplicateMarker) {
+              auto failure =
+                  signatureSourceFailure(SignatureSourceDiagnostic::DuplicateInterfaceBound,
+                                         input.boundModule, entry.node, boundNode);
+              if (failure == zc::none) return zc::none;
+              ZC_IF_SOME(duplicate, failure) {
+                duplicate.arguments.add(
+                    SignatureSourceArgument(SignatureDefinitionDisplayArg{value.interface}));
+                listFailures.add(zc::mv(duplicate));
+              }
+              continue;
+            }
+            markerBounds.add(value.interface);
+          } else if (kind == InterfaceMarkerShape::Behavior) {
+            bool duplicateBound = false;
+            for (const auto& existing : bounds) {
+              if (existing.interface == value.interface) {
+                duplicateBound = true;
+                break;
+              }
+            }
+            if (duplicateBound) {
+              auto failure =
+                  signatureSourceFailure(SignatureSourceDiagnostic::DuplicateInterfaceBound,
+                                         input.boundModule, entry.node, boundNode);
+              if (failure == zc::none) return zc::none;
+              ZC_IF_SOME(duplicate, failure) {
+                duplicate.arguments.add(
+                    SignatureSourceArgument(SignatureDefinitionDisplayArg{value.interface}));
+                listFailures.add(zc::mv(duplicate));
+              }
+              continue;
+            }
+            bounds.add(zc::mv(value));
+          } else {
+            return zc::none;
           }
         }
       }
-      if (!listFailures.empty()) {
-        return SourceGenericParametersBuildResult(SourceListRejected{zc::mv(listFailures)});
-      }
+    }
+    if (!listFailures.empty()) {
+      return SourceGenericParametersBuildResult(SourceListRejected{zc::mv(listFailures)});
     }
     zc::Maybe<identity::SemanticTypeId> defaultType;
     const ast::NodeId defaultNode(syntax.payload.words[ast::kGenericTypeParamDefaultTyWord]);

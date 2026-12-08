@@ -66,6 +66,8 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
       struct BuiltConstraint final {
         CanonicalConstraint constraint;
         zc::Array<uint8_t> record;
+        identity::SemanticTypeId subject;
+        identity::DefId interface;
       };
       zc::Vector<BuiltConstraint> builtConstraints;
       bool predicateRejected = false;
@@ -97,8 +99,8 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
           }
           auto subject =
               typeBuilder.build(ast::NodeId(predicateSyntax.payload.words[ast::kWherePredTyWord]));
-          auto bound = typeBuilder.buildGenericBound(
-              ast::NodeId(predicateSyntax.payload.words[ast::kWherePredBoundWord]));
+          const ast::NodeId boundNode(predicateSyntax.payload.words[ast::kWherePredBoundWord]);
+          auto bound = typeBuilder.buildGenericBound(boundNode);
           if (subject == zc::none || bound == zc::none) {
             if (!sourceFailures.empty()) {
               predicateRejected = true;
@@ -112,6 +114,30 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
                                            zc::Vector<identity::SemanticTypeId>()};
           ZC_IF_SOME(value, subject) { subjectType = value.type; }
           ZC_IF_SOME(value, bound) { interface = zc::mv(value); }
+          bool duplicateBound = false;
+          for (const auto& prior : builtConstraints) {
+            if (prior.subject == subjectType && prior.interface == interface.interface) {
+              duplicateBound = true;
+              break;
+            }
+          }
+          if (duplicateBound) {
+            auto failure =
+                signatureSourceFailure(SignatureSourceDiagnostic::DuplicateInterfaceBound,
+                                       input.boundModule, implementation.node, boundNode);
+            if (failure == zc::none) {
+              return buildReject(
+                  checkerInvariant(CheckerInvariantKind::InvalidFact, module, boundNode.value));
+            }
+            ZC_IF_SOME(value, failure) {
+              value.arguments.add(
+                  SignatureSourceArgument(SignatureDefinitionDisplayArg{interface.interface}));
+              sourceFailures.add(zc::mv(value));
+            }
+            predicateRejected = true;
+            break;
+          }
+          const auto interfaceDefinition = interface.interface;
           auto shape = input.markerShapes.shape(interface.interface);
           if (shape == zc::none) {
             return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module,
@@ -143,7 +169,8 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
                                                   module, predicate.value));
             }
             ZC_IF_SOME(bytes, record) {
-              builtConstraints.add(BuiltConstraint{zc::mv(value), zc::mv(bytes)});
+              builtConstraints.add(
+                  BuiltConstraint{zc::mv(value), zc::mv(bytes), subjectType, interfaceDefinition});
             }
           }
         }
@@ -152,23 +179,25 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
       basic::stableSort(builtConstraints.asPtr(), [](const auto& left, const auto& right) {
         return lessBytes(left.record.asPtr(), right.record.asPtr());
       });
-      for (size_t index = 1; index < builtConstraints.size(); ++index) {
-        if (sameBytes(builtConstraints[index - 1].record.asPtr(),
-                      builtConstraints[index].record.asPtr())) {
-          return buildReject(
-              checkerInvariant(CheckerInvariantKind::InvalidFact, module, whereClause.value));
-        }
-      }
       zc::Vector<CanonicalConstraint> whereConstraints(builtConstraints.size());
       for (auto& constraint : builtConstraints) {
         whereConstraints.add(zc::mv(constraint.constraint));
       }
       const ast::NodeId interfaceNode(syntax.payload.words[ast::kStandaloneImplDeclInterfaceWord]);
+      const auto interfaceFailureCount = sourceFailures.size();
       auto interfacePattern = typeBuilder.buildPatternInterface(interfaceNode);
+      if (interfacePattern == zc::none) {
+        if (sourceFailures.size() == interfaceFailureCount) {
+          typeBuilder.recordInvalidInterfaceBound(interfaceNode);
+        }
+        if (!sourceFailures.empty()) continue;
+        return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module,
+                                            implementation.node.value));
+      }
       auto interfaceValue = typeBuilder.buildInterface(interfaceNode);
       auto self =
           typeBuilder.build(ast::NodeId(syntax.payload.words[ast::kStandaloneImplDeclForTyWord]));
-      if (interfacePattern == zc::none || interfaceValue == zc::none || self == zc::none) {
+      if (interfaceValue == zc::none || self == zc::none) {
         if (!sourceFailures.empty()) { continue; }
         return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module,
                                             implementation.node.value));
@@ -476,11 +505,8 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
                                   sourceFailures, zc::none, zc::none, input.importedSignatures,
                                   false, &input.markerShapes);
     const ast::NodeId markerPath(syntax.payload.words[ast::kMarkerImplMarkerPathWord]);
-    auto markerDefinition = typeBuilder.definitionAtPath(markerPath);
+    auto markerDefinition = typeBuilder.buildMarkerImplInterface(markerPath);
     auto self = typeBuilder.build(ast::NodeId(syntax.payload.words[ast::kMarkerImplForTyWord]));
-    if (markerDefinition == zc::none && sourceFailures.empty()) {
-      typeBuilder.recordUnresolvedMarkerPath(markerPath);
-    }
     if (markerDefinition == zc::none || self == zc::none) {
       if (!sourceFailures.empty()) { continue; }
       return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module,
