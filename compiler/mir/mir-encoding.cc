@@ -1,0 +1,427 @@
+// Copyright (c) 2026 Zode.Z. All rights reserved
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+
+#include "compiler/checker/facts/signature-facts.h"
+#include "compiler/identity/canonical/canonical-encoder.h"
+#include "compiler/identity/key/definition-key.h"
+#include "compiler/ir/instance-identity.h"
+#include "compiler/mir/built-mir-internal.h"
+#include "compiler/type/semantic-type-store.h"
+
+namespace zomlang::compiler::mir::detail {
+namespace {
+
+bool encodeDefinition(identity::CanonicalEncoder& encoder, identity::DefId definition,
+                      const checker::CheckerIdentityAuthority& identities) {
+  auto key = identities.definition(definition);
+  if (key == zc::none) return false;
+  ZC_IF_SOME(value, key) {
+    auto bytes = value.key().encode();
+    encoder.encodeByteString(bytes.asPtr());
+    return true;
+  }
+  return false;
+}
+
+bool encodeType(identity::CanonicalEncoder& encoder, identity::SemanticTypeId type,
+                const type::SemanticTypeStore& semanticTypes) {
+  auto lookup = semanticTypes.get(type);
+  if (!lookup.is<type::SemanticTypeLookup>()) return false;
+  encoder.encodeByteString(lookup.get<type::SemanticTypeLookup>().key().bytes());
+  return true;
+}
+
+bool encodeConstant(identity::CanonicalEncoder& encoder,
+                    const checker::checked::CanonicalConstValue& value, identity::ModuleId module,
+                    const checker::CheckerIdentityAuthority& identities,
+                    const type::SemanticTypeStore& semanticTypes) {
+  auto bytes =
+      checker::signature::SignatureFactsCanonicalCodec::encodeCanonicalConstValueFromAuthority(
+          value, module, identities, semanticTypes);
+  if (bytes == zc::none) return false;
+  ZC_IF_SOME(record, bytes) {
+    encoder.encodeByteString(record.asPtr());
+    return true;
+  }
+  return false;
+}
+
+bool encodeProjection(identity::CanonicalEncoder& encoder, const MirProjection& projection,
+                      const checker::CheckerIdentityAuthority& identities,
+                      const type::SemanticTypeStore& semanticTypes) {
+  encoder.encodeUint8(static_cast<uint8_t>(projection.kind()));
+  if (!encodeType(encoder, projection.inputType(), semanticTypes) ||
+      !encodeType(encoder, projection.resultType(), semanticTypes)) {
+    return false;
+  }
+  switch (projection.kind()) {
+    case MirProjectionKind::Field:
+      return encodeDefinition(encoder, projection.fieldValue().field, identities);
+    case MirProjectionKind::Index:
+      encoder.encodeUint32(projection.indexValue().index.ordinal());
+      return projection.indexValue().index.isValid();
+    case MirProjectionKind::Dereference:
+      return true;
+    case MirProjectionKind::Downcast:
+      return encodeDefinition(encoder, projection.downcastValue().variant, identities);
+    case MirProjectionKind::Subslice:
+      encoder.encodeUint32(projection.subsliceValue().first);
+      encoder.encodeUint32(projection.subsliceValue().pastLast);
+      return projection.subsliceValue().first <= projection.subsliceValue().pastLast;
+  }
+  return false;
+}
+
+bool encodePlace(identity::CanonicalEncoder& encoder, const MirPlace& place,
+                 const checker::CheckerIdentityAuthority& identities,
+                 const type::SemanticTypeStore& semanticTypes) {
+  if (!place.local().isValid() || !place.hasConsistentTypeChain() ||
+      !encodeType(encoder, place.rootType(), semanticTypes) ||
+      !encodeType(encoder, place.resultType(), semanticTypes)) {
+    return false;
+  }
+  encoder.encodeUint32(place.local().ordinal());
+  encoder.encodeSequenceSize(place.projections().size());
+  for (const auto& projection : place.projections()) {
+    if (!projection.isStructurallyValid() ||
+        !encodeProjection(encoder, projection, identities, semanticTypes)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool encodeOperand(identity::CanonicalEncoder& encoder, const MirOperand& operand,
+                   identity::ModuleId module, const checker::CheckerIdentityAuthority& identities,
+                   const type::SemanticTypeStore& semanticTypes) {
+  encoder.encodeUint8(static_cast<uint8_t>(operand.kind()));
+  if (operand.kind() == MirOperandKind::Copy || operand.kind() == MirOperandKind::Move) {
+    return encodePlace(encoder, operand.place(), identities, semanticTypes);
+  }
+  const auto& constant = operand.constantValue();
+  return encodeType(encoder, constant.type, semanticTypes) &&
+         encodeConstant(encoder, constant.value, module, identities, semanticTypes);
+}
+
+bool encodeRvalue(identity::CanonicalEncoder& encoder, const MirRvalue& value,
+                  identity::ModuleId module, const checker::CheckerIdentityAuthority& identities,
+                  const type::SemanticTypeStore& semanticTypes) {
+  encoder.encodeUint8(static_cast<uint8_t>(value.kind()));
+  if (value.kind() == MirRvalueKind::Use) {
+    return encodeOperand(encoder, value.useValue().operand, module, identities, semanticTypes);
+  }
+  if (value.kind() == MirRvalueKind::Comparison) {
+    const auto& comparison = value.comparisonValue();
+    encoder.encodeUint8(static_cast<uint8_t>(comparison.op));
+    return encodeOperand(encoder, comparison.left, module, identities, semanticTypes) &&
+           encodeOperand(encoder, comparison.right, module, identities, semanticTypes) &&
+           encodeType(encoder, comparison.resultType, semanticTypes);
+  }
+  if (value.kind() == MirRvalueKind::Arithmetic) {
+    const auto& arithmetic = value.arithmeticValue();
+    encoder.encodeUint8(static_cast<uint8_t>(arithmetic.op));
+    return encodeOperand(encoder, arithmetic.left, module, identities, semanticTypes) &&
+           encodeOperand(encoder, arithmetic.right, module, identities, semanticTypes) &&
+           encodeType(encoder, arithmetic.resultType, semanticTypes);
+  }
+  if (value.kind() == MirRvalueKind::Erase) {
+    const auto& erase = value.eraseValue();
+    return encodeOperand(encoder, erase.source, module, identities, semanticTypes) &&
+           encodeType(encoder, erase.sourceType, semanticTypes) &&
+           encodeType(encoder, erase.targetType, semanticTypes);
+  }
+  if (value.kind() == MirRvalueKind::ErrorUnion) {
+    const auto& errorUnion = value.errorUnionValue();
+    encoder.encodeUint8(errorUnion.tag);
+    return encodeType(encoder, errorUnion.unionType, semanticTypes) &&
+           encodeType(encoder, errorUnion.successType, semanticTypes) &&
+           encodeType(encoder, errorUnion.residualType, semanticTypes) &&
+           encodeOperand(encoder, errorUnion.payload, module, identities, semanticTypes);
+  }
+  if (value.kind() == MirRvalueKind::ExtractField) {
+    const auto& extract = value.extractFieldValue();
+    encoder.encodeUint32(extract.fieldIndex);
+    return encodeOperand(encoder, extract.source, module, identities, semanticTypes) &&
+           encodeType(encoder, extract.resultType, semanticTypes);
+  }
+  if (value.kind() == MirRvalueKind::Discriminant) {
+    const auto& tag = value.discriminantValue();
+    return encodePlace(encoder, tag.source, identities, semanticTypes) &&
+           encodeType(encoder, tag.resultType, semanticTypes);
+  }
+  if (value.kind() == MirRvalueKind::FunctionAddress) {
+    const auto& address = value.functionAddressValue();
+    return encodeDefinition(encoder, address.function, identities) &&
+           encodeType(encoder, address.resultType, semanticTypes);
+  }
+  const auto& aggregate = value.nominalAggregateValue();
+  if (!encodeDefinition(encoder, aggregate.definition, identities) ||
+      !encodeType(encoder, aggregate.type, semanticTypes)) {
+    return false;
+  }
+  encoder.encodeSequenceSize(aggregate.elements.size());
+  for (const auto& element : aggregate.elements) {
+    if (!encodeDefinition(encoder, element.field, identities) ||
+        !encodeOperand(encoder, element.operand, module, identities, semanticTypes)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool encodeStatement(identity::CanonicalEncoder& encoder, const MirStatement& statement,
+                     identity::ModuleId module, const checker::CheckerIdentityAuthority& identities,
+                     const type::SemanticTypeStore& semanticTypes) {
+  encoder.encodeUint8(static_cast<uint8_t>(statement.kind()));
+  switch (statement.kind()) {
+    case MirStatementKind::Assign: {
+      const auto& assignment = statement.assignmentValue();
+      if (!encodePlace(encoder, assignment.destination, identities, semanticTypes) ||
+          !encodeRvalue(encoder, assignment.value, module, identities, semanticTypes)) {
+        return false;
+      }
+      encoder.encodeUint8(static_cast<uint8_t>(assignment.initialization));
+      return true;
+    }
+    case MirStatementKind::StorageLive:
+    case MirStatementKind::StorageDead:
+      encoder.encodeUint32(statement.storageLocal().ordinal());
+      return statement.storageLocal().isValid();
+    case MirStatementKind::BorrowCreation: {
+      const auto& borrow = statement.borrowCreationValue();
+      if (!encodePlace(encoder, borrow.destination, identities, semanticTypes)) return false;
+      encoder.encodeUint8(static_cast<uint8_t>(borrow.kind));
+      return encodePlace(encoder, borrow.source, identities, semanticTypes);
+    }
+    case MirStatementKind::SetDiscriminant: {
+      const auto& discriminant = statement.setDiscriminantValue();
+      return encodePlace(encoder, discriminant.destination, identities, semanticTypes) &&
+             encodeDefinition(encoder, discriminant.variant, identities);
+    }
+    case MirStatementKind::Deinitialize:
+      return encodePlace(encoder, statement.deinitializeValue().destination, identities,
+                         semanticTypes);
+    case MirStatementKind::UnsafeScopeBoundary: {
+      const auto& boundary = statement.unsafeScopeBoundaryValue();
+      encoder.encodeUint8(static_cast<uint8_t>(boundary.kind));
+      encoder.encodeUint32(boundary.scope.ordinal());
+      return boundary.scope.isValid();
+    }
+  }
+  return false;
+}
+
+bool encodeCalleeIdentity(identity::CanonicalEncoder& encoder, const MirCallableIdentity& callee,
+                          const checker::CheckerIdentityAuthority& identities,
+                          zc::Maybe<checker::checked::CheckedFactsRecordView> records) {
+  if (callee.kind() == MirCallableIdentityKind::Source) {
+    return encodeDefinition(encoder, callee.sourceValue(), identities);
+  }
+  const auto instance = callee.instanceValue();
+  auto definition = identities.definition(instance.definition());
+  if (definition == zc::none || records == zc::none) { return false; }
+  auto substitutionBytes = ZC_ASSERT_NONNULL(records).substitutionRecord(instance.substitution());
+  auto witnessBytes = ZC_ASSERT_NONNULL(records).witnessRecord(instance.witnesses());
+  if (substitutionBytes == zc::none || witnessBytes == zc::none) { return false; }
+  auto definitionKey = ZC_ASSERT_NONNULL(definition).key().encode();
+  auto framed = ir::encodeInstanceIdentity(
+      definitionKey.asPtr(), ZC_ASSERT_NONNULL(substitutionBytes), ZC_ASSERT_NONNULL(witnessBytes));
+  if (framed == zc::none) { return false; }
+  // Both callee encodings use one length-framed byte string.
+  encoder.encodeByteString(ZC_ASSERT_NONNULL(framed).asPtr());
+  return true;
+}
+
+bool encodeTerminator(identity::CanonicalEncoder& encoder, const MirTerminator& terminator,
+                      identity::ModuleId module,
+                      const checker::CheckerIdentityAuthority& identities,
+                      const type::SemanticTypeStore& semanticTypes,
+                      zc::Maybe<checker::checked::CheckedFactsRecordView> records) {
+  encoder.encodeUint8(static_cast<uint8_t>(terminator.kind()));
+  if (terminator.kind() == MirTerminatorKind::Unreachable) return true;
+  if (terminator.kind() == MirTerminatorKind::Goto) {
+    const auto& gotoTerminator = terminator.gotoValue();
+    encoder.encodeUint32(gotoTerminator.target.ordinal());
+    return gotoTerminator.target.isValid();
+  }
+  if (terminator.kind() == MirTerminatorKind::SwitchInt) {
+    const auto& switchInt = terminator.switchIntValue();
+    if (!encodeOperand(encoder, switchInt.discriminant, module, identities, semanticTypes)) {
+      return false;
+    }
+    encoder.encodeSequenceSize(switchInt.arms.size());
+    for (const auto& arm : switchInt.arms) {
+      if (!encodeConstant(encoder, arm.value, module, identities, semanticTypes) ||
+          !arm.target.isValid()) {
+        return false;
+      }
+      encoder.encodeUint32(arm.target.ordinal());
+    }
+    encoder.encodeUint32(switchInt.defaultTarget.ordinal());
+    return switchInt.defaultTarget.isValid();
+  }
+  if (terminator.kind() == MirTerminatorKind::Call) {
+    const auto& call = terminator.callValue();
+    if (!encodeCalleeIdentity(encoder, call.callee, identities, records) ||
+        !encodePlace(encoder, call.destination, identities, semanticTypes) ||
+        !call.normalTarget.isValid()) {
+      return false;
+    }
+    encoder.encodeUint8(static_cast<uint8_t>(call.effect.kind()));
+    ZC_IF_SOME(temporary, call.effect.activatedMutableReceiver()) {
+      if (!temporary.isValid()) return false;
+      encoder.encodeUint32(temporary.ordinal());
+    }
+    encoder.encodeSequenceSize(call.arguments.size());
+    for (const auto& argument : call.arguments) {
+      if (!encodeOperand(encoder, argument, module, identities, semanticTypes)) return false;
+    }
+    encoder.encodeUint32(call.normalTarget.ordinal());
+    ZC_IF_SOME(target, call.unwindTarget) {
+      if (!target.isValid()) return false;
+      encoder.encodeSome();
+      encoder.encodeUint32(target.ordinal());
+    } else {
+      encoder.encodeNone();
+    }
+    return true;
+  }
+  if (terminator.kind() == MirTerminatorKind::IndirectCall) {
+    const auto& indirect = terminator.indirectCallValue();
+    if (!encodeDefinition(encoder, indirect.interface, identities) ||
+        !encodeDefinition(encoder, indirect.method, identities) ||
+        !encodeOperand(encoder, indirect.receiver, module, identities, semanticTypes) ||
+        !encodePlace(encoder, indirect.destination, identities, semanticTypes) ||
+        !indirect.normalTarget.isValid()) {
+      return false;
+    }
+    encoder.encodeUint8(static_cast<uint8_t>(indirect.effect.kind()));
+    ZC_IF_SOME(temporary, indirect.effect.activatedMutableReceiver()) {
+      if (!temporary.isValid()) return false;
+      encoder.encodeUint32(temporary.ordinal());
+    }
+    encoder.encodeSequenceSize(indirect.arguments.size());
+    for (const auto& argument : indirect.arguments) {
+      if (!encodeOperand(encoder, argument, module, identities, semanticTypes)) return false;
+    }
+    encoder.encodeUint32(indirect.normalTarget.ordinal());
+    ZC_IF_SOME(target, indirect.unwindTarget) {
+      if (!target.isValid()) return false;
+      encoder.encodeSome();
+      encoder.encodeUint32(target.ordinal());
+    } else {
+      encoder.encodeNone();
+    }
+    return true;
+  }
+  if (terminator.kind() == MirTerminatorKind::CodePointerCall) {
+    const auto& pointerCall = terminator.codePointerCallValue();
+    if (!encodeOperand(encoder, pointerCall.function, module, identities, semanticTypes) ||
+        !encodePlace(encoder, pointerCall.destination, identities, semanticTypes) ||
+        !pointerCall.normalTarget.isValid()) {
+      return false;
+    }
+    encoder.encodeUint8(static_cast<uint8_t>(pointerCall.effect.kind()));
+    ZC_IF_SOME(temporary, pointerCall.effect.activatedMutableReceiver()) {
+      if (!temporary.isValid()) return false;
+      encoder.encodeUint32(temporary.ordinal());
+    }
+    encoder.encodeSequenceSize(pointerCall.arguments.size());
+    for (const auto& argument : pointerCall.arguments) {
+      if (!encodeOperand(encoder, argument, module, identities, semanticTypes)) return false;
+    }
+    encoder.encodeUint32(pointerCall.normalTarget.ordinal());
+    ZC_IF_SOME(target, pointerCall.unwindTarget) {
+      if (!target.isValid()) return false;
+      encoder.encodeSome();
+      encoder.encodeUint32(target.ordinal());
+    } else {
+      encoder.encodeNone();
+    }
+    return true;
+  }
+  if (terminator.kind() == MirTerminatorKind::TaskSpawn) {
+    const auto& spawn = terminator.taskSpawnValue();
+    if (!encodeCalleeIdentity(encoder, spawn.entry, identities, records) ||
+        !encodeOperand(encoder, spawn.argument, module, identities, semanticTypes) ||
+        !encodePlace(encoder, spawn.destination, identities, semanticTypes) ||
+        !spawn.normalTarget.isValid()) {
+      return false;
+    }
+    encoder.encodeUint32(spawn.normalTarget.ordinal());
+    return true;
+  }
+  if (terminator.kind() == MirTerminatorKind::TaskJoin) {
+    const auto& join = terminator.taskJoinValue();
+    if (!encodeOperand(encoder, join.handle, module, identities, semanticTypes) ||
+        !encodePlace(encoder, join.destination, identities, semanticTypes) ||
+        !join.normalTarget.isValid()) {
+      return false;
+    }
+    encoder.encodeUint32(join.normalTarget.ordinal());
+    return true;
+  }
+  ZC_IF_SOME(value, terminator.returnValue().value) {
+    encoder.encodeSome();
+    return encodeOperand(encoder, value, module, identities, semanticTypes);
+  }
+  encoder.encodeNone();
+  return true;
+}
+
+}  // namespace
+
+zc::Maybe<zc::Array<uint8_t>> encodeFunction(
+    const MirFunction& function, identity::ModuleId module, const ir::SourceFileTable& sourceFiles,
+    const checker::CheckerIdentityAuthority& identities,
+    const type::SemanticTypeStore& semanticTypes,
+    zc::Maybe<checker::checked::CheckedFactsRecordView> records) {
+  identity::CanonicalEncoder encoder;
+  if (!encodeDefinition(encoder, function.owner, identities)) return zc::none;
+  encoder.encodeUint8(static_cast<uint8_t>(function.kind));
+  encoder.encodeUint8(static_cast<uint8_t>(function.sourceDefinitionKind));
+  if (!encodeType(encoder, function.resultType, semanticTypes)) return zc::none;
+  if (!sourceFiles.encode(encoder, function.sourceSpan)) { return zc::none; }
+  encoder.encodeSequenceSize(function.sourceScopes.size());
+  for (const auto& scope : function.sourceScopes) {
+    if (!scope.id.isValid()) return zc::none;
+    encoder.encodeUint32(scope.id.ordinal());
+    ZC_IF_SOME(parent, scope.parent) {
+      if (!parent.isValid()) return zc::none;
+      encoder.encodeSome();
+      encoder.encodeUint32(parent.ordinal());
+    } else {
+      encoder.encodeNone();
+    }
+    if (!sourceFiles.encode(encoder, scope.sourceSpan)) { return zc::none; }
+  }
+  encoder.encodeSequenceSize(function.locals.size());
+  for (const auto& local : function.locals) {
+    if (!local.id.isValid() || !local.sourceScope.isValid()) return zc::none;
+    encoder.encodeUint32(local.id.ordinal());
+    encoder.encodeUint8(static_cast<uint8_t>(local.kind));
+    if (!encodeType(encoder, local.type, semanticTypes)) return zc::none;
+    encoder.encodeUint32(local.sourceScope.ordinal());
+    if (!sourceFiles.encode(encoder, local.sourceSpan)) { return zc::none; }
+  }
+  encoder.encodeSequenceSize(function.blocks.size());
+  for (const auto& block : function.blocks) {
+    if (!block.id.isValid() || !block.sourceScope.isValid()) return zc::none;
+    encoder.encodeUint32(block.id.ordinal());
+    encoder.encodeUint32(block.sourceScope.ordinal());
+    encoder.encodeSequenceSize(block.statements.size());
+    for (const auto& statement : block.statements) {
+      if (!encodeStatement(encoder, statement, module, identities, semanticTypes)) {
+        return zc::none;
+      }
+    }
+    if (!encodeTerminator(encoder, block.terminator, module, identities, semanticTypes, records)) {
+      return zc::none;
+    }
+  }
+  return encoder.finish();
+}
+
+}  // namespace zomlang::compiler::mir::detail

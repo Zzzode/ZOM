@@ -32,6 +32,7 @@ set(HIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-specialized-callables.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-task-invocation.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/hir-builder.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/build/hir-builder-materialize.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/hir-fn-builder.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/hir-loop-context.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-closed-value.cc
