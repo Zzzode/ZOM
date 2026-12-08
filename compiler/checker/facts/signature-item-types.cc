@@ -134,7 +134,7 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildAsso
       zc::mv(ZC_ASSERT_NONNULL(associatedGenericValues).signatures);
   SourceTypeBuilder associatedTypeBuilder(
       input.boundModule, input.identities, input.semanticTypes, associatedGenericIds.asPtr(),
-      sourceFailures, zc::none, zc::none, input.importedSignatures, false, &input.markerShapes);
+      sourceFailures, zc::none, zc::none, input.importedSignatures, true, &input.markerShapes);
   zc::Vector<InterfaceInstantiation> associatedBounds;
   zc::Vector<identity::DefId> associatedMarkerBounds;
   const ast::NodeId associatedBoundList(
@@ -225,8 +225,8 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildAsso
             }
             associatedBounds.add(zc::mv(value));
           } else {
-            return buildReject(
-                checkerInvariant(CheckerInvariantKind::InvalidFact, module, boundNode.value));
+            // The generic marker declaration owns the source diagnostic.
+            return zc::none;
           }
         }
       }

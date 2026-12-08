@@ -129,6 +129,21 @@ class BadBase : typeof length {}
   expectSignatureDiagnostics(source, zc::arrayPtr(expected));
 }
 
+ZC_TEST("SignatureFactsBuilder preserves the declaration diagnostic for aliased generic markers") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+interface WithItem { type Item: Aliased; }
+fn constrained<T: Aliased>() -> i32 { return 0; }
+interface Behavior { fn run(this); }
+struct Value {}
+impl Behavior for Value where Value: Aliased {}
+alias Aliased = GenericMarker<i32>;
+interface GenericMarker<T> {}
+)zom"_zc;
+  constexpr SignatureSourceDiagnostic expected[] = {
+      SignatureSourceDiagnostic::GenericMarkerInterfaceNotAllowed};
+  expectSignatureDiagnostics(source, zc::arrayPtr(expected));
+}
+
 ZC_TEST("SignatureFactsBuilder preserves object safety and associated binding diagnostics") {
   constexpr auto source = R"zom(class RecoveryOwner {}
 interface GenericMethod { fn method<T>(this); }

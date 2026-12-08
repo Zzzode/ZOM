@@ -30,6 +30,12 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
     zc::Vector<BuiltImplHead>& builtImplHeads, zc::Vector<BuiltMarkerFact>& builtMarkerFacts) {
   const auto& tree = input.boundModule.tree();
   const auto module = input.boundModule.module();
+  const auto interfaceFailed = [&](identity::DefId definition) {
+    for (const auto failed : failedInterfaces) {
+      if (failed == definition) return true;
+    }
+    return false;
+  };
   for (const auto& implementation : input.boundModule.definitions().impls()) {
     if (!tree.contains(implementation.node)) {
       return buildReject(
@@ -114,6 +120,11 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
                                            zc::Vector<identity::SemanticTypeId>()};
           ZC_IF_SOME(value, subject) { subjectType = value.type; }
           ZC_IF_SOME(value, bound) { interface = zc::mv(value); }
+          const auto interfaceDefinition = interface.interface;
+          if (interfaceFailed(interfaceDefinition)) {
+            predicateRejected = true;
+            break;
+          }
           bool duplicateBound = false;
           for (const auto& prior : builtConstraints) {
             if (prior.subject == subjectType && prior.interface == interface.interface) {
@@ -137,7 +148,6 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
             predicateRejected = true;
             break;
           }
-          const auto interfaceDefinition = interface.interface;
           auto shape = input.markerShapes.shape(interface.interface);
           if (shape == zc::none) {
             return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module,
@@ -204,14 +214,7 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
       }
       identity::DefId interfaceDefinition;
       ZC_IF_SOME(value, interfaceValue) { interfaceDefinition = value.interface; }
-      bool interfaceSuppressed = false;
-      for (const auto failed : failedInterfaces) {
-        if (failed == interfaceDefinition) {
-          interfaceSuppressed = true;
-          break;
-        }
-      }
-      if (interfaceSuppressed) continue;
+      if (interfaceFailed(interfaceDefinition)) continue;
       auto markerShape = input.markerShapes.shape(interfaceDefinition);
       if (markerShape == zc::none) {
         return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module,
@@ -514,14 +517,7 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
     }
     identity::DefId marker;
     ZC_IF_SOME(value, markerDefinition) { marker = value; }
-    bool interfaceSuppressed = false;
-    for (const auto failed : failedInterfaces) {
-      if (failed == marker) {
-        interfaceSuppressed = true;
-        break;
-      }
-    }
-    if (interfaceSuppressed) continue;
+    if (interfaceFailed(marker)) continue;
     auto markerShape = input.markerShapes.shape(marker);
     if (markerShape == zc::none) {
       return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module,
