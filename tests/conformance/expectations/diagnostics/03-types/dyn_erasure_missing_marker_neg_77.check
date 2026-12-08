@@ -1,0 +1,11 @@
+// RUN: cd %corpus && ! %zomc compile --check 03-types/dyn_erasure_missing_marker_neg_77.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: ZOM4009
+// CHECK: Error [ZOM4018]:
+// CHECK-SAME: Type {{.*}}Sprite does not implement {{.*}}Send
+// CHECK-NOT: ZOM4099
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: ZOM4009
+// CHECK: 1 error generated.

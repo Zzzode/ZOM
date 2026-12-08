@@ -201,6 +201,59 @@ CheckOutcome BodyCheckingContext::checkOwnerLocalFieldReference(const BodyProduc
 CheckOutcome BodyCheckingContext::checkStructLiteral(const BodyProductionSite& site,
                                                      TypeHint& producedType) {
   auto built = buildStructLiteral(input, site.node, nodeTypes.asPtr());
+  // Resolve extended field erasures without changing the field-shape
+  // builder's local dispatch slice or the published types of the operands.
+  const size_t firstFieldErase = dynErases.size();
+  if (built != zc::none && ZC_ASSERT_NONNULL(built).is<StructLiteralRejection>() &&
+      ZC_ASSERT_NONNULL(built).get<StructLiteralRejection>().kind ==
+          StructLiteralRejection::Kind::TypeMismatch) {
+    const auto& literal = syntaxTree.node(site.node);
+    const ast::NodeList properties{
+        literal.payload.words[ast::kStructLiteralExprPropertiesFirstWord],
+        literal.payload.words[ast::kStructLiteralExprPropertiesSizeWord]};
+    zc::Vector<checked::NodeTypeMap::Entry> fieldTypes(properties.size);
+    zc::Maybe<CheckOutcome> rejectedErasure;
+    TypeHint rejectedSource;
+    TypeHint rejectedTarget;
+    for (const auto property : syntaxTree.list(properties)) {
+      if (syntaxTree.node(property).kind != ast::SyntaxKind::ObjectProperty) continue;
+      const ast::NodeId source(
+          syntaxTree.node(property).payload.words[ast::kObjectPropertyValueWord]);
+      ZC_IF_SOME(type, typeOf(source)) {
+        auto fieldType = type;
+        if (rejectedErasure == zc::none) {
+          ZC_IF_SOME(target, expectedChild(source)) {
+            ZC_IF_SOME(erasure, checkDynErase(site, source, type, target,
+                                              checked::CoercionSite::AggregateField,
+                                              /*diagnoseMissingImpl=*/false)) {
+              if (erasure.matched()) {
+                fieldType = target;
+              } else {
+                rejectedSource = type;
+                rejectedTarget = target;
+                rejectedErasure = zc::mv(erasure);
+              }
+            }
+          }
+        }
+        fieldTypes.add(checked::NodeTypeMap::Entry{source, fieldType, {}});
+      }
+    }
+    if (dynErases.size() != firstFieldErase || rejectedErasure != zc::none) {
+      built = buildStructLiteral(input, site.node, fieldTypes.asPtr());
+      ZC_IF_SOME(rejection, rejectedErasure) {
+        ZC_IF_SOME(shape, built) {
+          if (shape.is<StructLiteralRejection>()) {
+            const auto& failure = shape.get<StructLiteralRejection>();
+            if (failure.kind == StructLiteralRejection::Kind::TypeMismatch &&
+                failure.actualType == rejectedSource && failure.expectedType == rejectedTarget) {
+              return zc::mv(rejection);
+            }
+          }
+        }
+      }
+    }
+  }
   if (built == zc::none) {
     ZC_IF_SOME(drained, drainUnsupportedBodyConstruct(site, input, factStoreBrands)) {
       return zc::mv(drained);
@@ -277,13 +330,27 @@ CheckOutcome BodyCheckingContext::checkStructLiteral(const BodyProductionSite& s
     }
     auto& value = result.get<StructLiteralShape>();
     producedType = value.type;
+    // Restore the original type of each extended-erasure operand. The
+    // adjustment is attached once the witness store has been frozen.
+    for (auto& element : value.elements) {
+      element.sourceType = ZC_ASSERT_NONNULL(typeOf(element.sourceNode));
+    }
     // Per-field concrete-to-existential erasures participate in witness
     // store construction; their AggregateElementFact.adjustment is
     // patched after the witness store freezes.
     for (auto& fe : value.fieldErasures) {
       zc::Vector<checked::AssociatedTypeBindingData> bindings;
-      dynErases.add(SelectedDynErase{fe.valueNode, fe.sourceType, fe.targetType, fe.interface,
-                                     fe.impl, zc::mv(bindings),
+      const auto& target = ZC_ASSERT_NONNULL(existentialType(input.semanticTypes, fe.targetType));
+      for (const auto& binding : target.associatedBindings) {
+        bindings.add(checked::AssociatedTypeBindingData{binding.associated, binding.type});
+      }
+      dynErases.add(SelectedDynErase{fe.valueNode,
+                                     fe.sourceType,
+                                     fe.targetType,
+                                     fe.interface,
+                                     {},
+                                     fe.impl,
+                                     zc::mv(bindings),
                                      checked::CoercionSite::AggregateField});
     }
     aggregates.add(checked::AggregateFactMap::Entry{
@@ -292,50 +359,19 @@ CheckOutcome BodyCheckingContext::checkStructLiteral(const BodyProductionSite& s
             site.node, checked::AggregateKind(checked::NominalAggregate{value.definition}),
             value.type, zc::mv(value.elements), site.key.sourceSpan.clone()},
         zc::Array<uint8_t>()});
-    // A concrete struct literal assigned to an annotated dyn existential
-    // is a concrete-to-dyn coercion, not a mismatch, when a unique
-    // applicable impl exists. Mirrors the identifier-reference erasure
-    // decision so `let a: dyn Animal = Dog { ... }` records the erase.
-    ZC_IF_SOME(produced, producedType) {
-      ZC_IF_SOME(declared, ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
-                                                             input.semanticTypes, site.node,
-                                                             &input.importedSignatures)) {
-        if (declared != produced) {
-          auto existentialRef = erasableExistentialType(input.semanticTypes, declared);
-          bool erased = false;
-          ZC_IF_SOME(existential, existentialRef) {
-            ZC_IF_SOME(impl, selectDynEraseImpl(input, produced, existential)) {
-              zc::Vector<checked::AssociatedTypeBindingData> bindings;
-              for (const auto& binding : existential.associatedBindings) {
-                bindings.add(checked::AssociatedTypeBindingData{binding.associated, binding.type});
-              }
-              dynErases.add(SelectedDynErase{
-                  site.node, produced, declared, existential.principal.definition, impl,
-                  zc::mv(bindings), checked::CoercionSite::AnnotatedInitializer});
-              erased = true;
-            }
-          }
-          if (!erased) {
-            ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, site.node)) {
-              ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
-                if (existentialRef != zc::none) {
-                  const auto& existentialValue = ZC_ASSERT_NONNULL(existentialRef);
-                  if (hasImplForErasureOutsideSlice(input, produced, existentialValue)) {
-                    return BodyCheckingResult(attachRecoveryLedger(
-                        rejectGenericErasureUnsupported(site, ownerOrdinal, produced,
-                                                        existentialValue.principal.definition),
-                        input, factStoreBrands));
-                  }
-                  return BodyCheckingResult(attachRecoveryLedger(
-                      rejectTraitNotImplemented(site, ownerOrdinal, produced,
-                                                existentialValue.principal.definition),
-                      input, factStoreBrands));
-                }
-                return BodyCheckingResult(
-                    attachRecoveryLedger(rejectTypeMismatch(site, ownerOrdinal, declared, produced),
-                                         input, factStoreBrands));
-              }
-            }
+    ZC_IF_SOME(declared, ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
+                                                           input.semanticTypes, site.node,
+                                                           &input.importedSignatures)) {
+      const auto produced = ZC_ASSERT_NONNULL(producedType);
+      if (declared != produced) {
+        ZC_IF_SOME(erasure, checkDynErase(site, site.node, produced, declared,
+                                          checked::CoercionSite::AnnotatedInitializer)) {
+          return zc::mv(erasure);
+        }
+        ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, site.node)) {
+          ZC_IF_SOME(ordinal, definitionPreorder(input.boundModule, owner)) {
+            return BodyCheckingResult(attachRecoveryLedger(
+                rejectTypeMismatch(site, ordinal, declared, produced), input, factStoreBrands));
           }
         }
       }
@@ -427,51 +463,19 @@ CheckOutcome BodyCheckingContext::checkEnumVariantValue(const BodyProductionSite
                                     signature::CanonicalConstValue::integer(zc::mv(magnitude)),
                                     value.enumType, site.key.sourceSpan.clone()},
         zc::Array<uint8_t>()});
-    // A concrete enum variant value assigned to an annotated dyn
-    // existential is a concrete-to-dyn coercion, not a mismatch, when a
-    // unique applicable impl exists. Mirrors the struct-literal and
-    // identifier-reference erasure decisions so
-    // `let c: dyn RedCheck = Color::Red;` records the erase.
-    ZC_IF_SOME(produced, producedType) {
-      ZC_IF_SOME(declared, ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
-                                                             input.semanticTypes, site.node,
-                                                             &input.importedSignatures)) {
-        if (declared != produced) {
-          auto existentialRef = erasableExistentialType(input.semanticTypes, declared);
-          bool erased = false;
-          ZC_IF_SOME(existential, existentialRef) {
-            ZC_IF_SOME(impl, selectDynEraseImpl(input, produced, existential)) {
-              zc::Vector<checked::AssociatedTypeBindingData> bindings;
-              for (const auto& binding : existential.associatedBindings) {
-                bindings.add(checked::AssociatedTypeBindingData{binding.associated, binding.type});
-              }
-              dynErases.add(SelectedDynErase{
-                  site.node, produced, declared, existential.principal.definition, impl,
-                  zc::mv(bindings), checked::CoercionSite::AnnotatedInitializer});
-              erased = true;
-            }
-          }
-          if (!erased) {
-            ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, site.node)) {
-              ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
-                if (existentialRef != zc::none) {
-                  const auto& existentialValue = ZC_ASSERT_NONNULL(existentialRef);
-                  if (hasImplForErasureOutsideSlice(input, produced, existentialValue)) {
-                    return BodyCheckingResult(attachRecoveryLedger(
-                        rejectGenericErasureUnsupported(site, ownerOrdinal, produced,
-                                                        existentialValue.principal.definition),
-                        input, factStoreBrands));
-                  }
-                  return BodyCheckingResult(attachRecoveryLedger(
-                      rejectTraitNotImplemented(site, ownerOrdinal, produced,
-                                                existentialValue.principal.definition),
-                      input, factStoreBrands));
-                }
-                return BodyCheckingResult(
-                    attachRecoveryLedger(rejectTypeMismatch(site, ownerOrdinal, declared, produced),
-                                         input, factStoreBrands));
-              }
-            }
+    ZC_IF_SOME(declared, ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
+                                                           input.semanticTypes, site.node,
+                                                           &input.importedSignatures)) {
+      const auto produced = ZC_ASSERT_NONNULL(producedType);
+      if (declared != produced) {
+        ZC_IF_SOME(erasure, checkDynErase(site, site.node, produced, declared,
+                                          checked::CoercionSite::AnnotatedInitializer)) {
+          return zc::mv(erasure);
+        }
+        ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, site.node)) {
+          ZC_IF_SOME(ordinal, definitionPreorder(input.boundModule, owner)) {
+            return BodyCheckingResult(attachRecoveryLedger(
+                rejectTypeMismatch(site, ordinal, declared, produced), input, factStoreBrands));
           }
         }
       }

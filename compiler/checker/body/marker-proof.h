@@ -5,14 +5,14 @@
 
 #pragma once
 
-#include "zc/core/common.h"
-#include "zc/core/memory.h"
-#include "zc/core/one-of.h"
-#include "zc/core/vector.h"
 #include "compiler/checker/facts/coherence-facts.h"
 #include "compiler/checker/facts/cross-module-facts.h"
 #include "compiler/checker/facts/signature-facts.h"
 #include "compiler/type/semantic-type-store.h"
+#include "zc/core/common.h"
+#include "zc/core/memory.h"
+#include "zc/core/one-of.h"
+#include "zc/core/vector.h"
 
 namespace zomlang::compiler::checker::body {
 
@@ -83,6 +83,12 @@ public:
 
   /// \brief Resolve and independently reconstruct one exact marker-subject proof query.
   ZC_NODISCARD MarkerProofResult prove(identity::DefId marker, identity::SemanticTypeId subject);
+
+  /// \brief Collect explicit and inherited existential markers in canonical definition order.
+  /// \param existential Canonical existential payload in this proof authority's context.
+  /// \return Marker identities, or none if any interface lacks an authorized signature.
+  ZC_NODISCARD zc::Maybe<zc::Vector<identity::DefId>> requiredExistentialMarkers(
+      const type::semantic::ExistentialTypeData& existential) const;
 
 private:
   struct Impl;

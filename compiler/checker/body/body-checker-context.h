@@ -643,6 +643,19 @@ zc::Maybe<const type::semantic::ExistentialTypeData&> existentialType(
 zc::Maybe<const type::semantic::ExistentialTypeData&> erasableExistentialType(
     type::SemanticTypeStore& semanticTypes, identity::SemanticTypeId type);
 
+zc::Maybe<const type::semantic::ExistentialTypeData&> singlePrincipalExistentialType(
+    type::SemanticTypeStore& semanticTypes, identity::SemanticTypeId type);
+
+zc::Maybe<identity::SemanticTypeId> dynLiteralOrCallInitializerTarget(
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    type::SemanticTypeStore& semanticTypes, ast::NodeId initializer,
+    const cross_module::ImportedSignatureView* importedSignatures);
+
+zc::Maybe<identity::SemanticTypeId> dynAssignmentTarget(
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    type::SemanticTypeStore& semanticTypes, ast::NodeId assignment,
+    const cross_module::ImportedSignatureView* importedSignatures);
+
 zc::Maybe<zc::Vector<identity::DefId>> resolveDynUpcastPath(
     const BodyCheckingInput& input, const type::semantic::ExistentialTypeData& source,
     const type::semantic::ExistentialTypeData& target);
@@ -688,15 +701,6 @@ bool isIdentityExistentialReturn(const CheckerBoundModuleView& boundModule,
 zc::Maybe<identity::ImplId> selectDynEraseImpl(
     const BodyCheckingInput& input, identity::SemanticTypeId concrete,
     const type::semantic::ExistentialTypeData& existential);
-
-// True when coherence already has an impl of the existential's principal
-// interface for the concrete nominal's definition, regardless of whether the
-// concrete type or impl is generic. Used to tell a genuine missing obligation
-// (no impl exists -> ZOM4018) apart from an impl that the non-generic erasure
-// slice cannot lower yet (-> a semantics-unavailable diagnostic).
-bool hasImplForErasureOutsideSlice(const BodyCheckingInput& input,
-                                   identity::SemanticTypeId concrete,
-                                   const type::semantic::ExistentialTypeData& existential);
 
 bool isMutableOwnerLocal(const CheckerBoundModuleView& boundModule, ast::NodeId reference);
 
@@ -1539,6 +1543,10 @@ private:
                             TypeHint& producedType);
   CheckOutcome checkReturn(const BodyProductionSite& site, const TypeHint& producedType);
   CheckOutcome checkWrite(const BodyProductionSite& site, const TypeHint& producedType);
+  zc::Maybe<CheckOutcome> checkDynErase(const BodyProductionSite& diagnosticSite,
+                                        ast::NodeId source, identity::SemanticTypeId concrete,
+                                        identity::SemanticTypeId target, checked::CoercionSite site,
+                                        bool diagnoseMissingImpl = true);
   CheckOutcome rejectUnsupported(const BodyProductionSite& site) const;
   TypeHint expectedChild(ast::NodeId node) const;
   TypeHint typeOf(ast::NodeId node) const;
@@ -1552,6 +1560,7 @@ private:
 
   CheckOutcome checkIdentifierReference(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkConcreteMethodCall(const BodyProductionSite& site, TypeHint& producedType);
+  zc::Maybe<ConcreteMethodCallShape> unwrittenDynMethodCallShape(ast::NodeId callNode) const;
   CheckOutcome checkExtendedDynMethodCall(const BodyProductionSite& site, ast::NodeId callNode,
                                           const ConcreteMethodCallShape& shape);
   CheckOutcome checkDirectCall(const BodyProductionSite& site, TypeHint& producedType);
@@ -1625,6 +1634,7 @@ private:
     identity::SemanticTypeId concrete;
     identity::SemanticTypeId existential;
     identity::DefId interface;
+    zc::Vector<identity::SemanticTypeId> interfaceArguments;
     identity::ImplId impl;
     zc::Vector<checked::AssociatedTypeBindingData> bindings;
     checked::CoercionSite site;

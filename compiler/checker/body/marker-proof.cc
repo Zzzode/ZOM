@@ -7,10 +7,12 @@
 
 #include <cstdint>
 
+#include "compiler/basic/sort.h"
 #include "compiler/checker/body/body-checker.h"
 #include "compiler/checker/core/marker-authority.h"
 #include "compiler/checker/facts/nominal-substitution.h"
 #include "zc/core/array.h"
+#include "zc/core/map.h"
 
 namespace zomlang::compiler::checker::marker {
 namespace {
@@ -442,6 +444,49 @@ struct MarkerProofEngine::Impl final {
     return zc::none;
   }
 
+  zc::Maybe<const SemanticSignature&> existentialInterfaceSignature(
+      identity::DefId definition) const {
+    if (identities.definition(definition) == zc::none) return zc::none;
+    ZC_IF_SOME(value, localSignature(localSignatures, definition)) { return value; }
+    // An interface can be a lookup root in one import and a support definition
+    // in another, such as a prelude marker inherited by an imported interface.
+    ZC_IF_SOME(value, importedSignatures.lookupDefinition(definition)) { return value; }
+    return importedSignatures.supportDefinition(definition);
+  }
+
+  zc::Maybe<zc::Vector<identity::DefId>> requiredExistentialMarkers(
+      const type::semantic::ExistentialTypeData& existential) const {
+    zc::Vector<identity::DefId> pending;
+    pending.addAll(existential.markers.asPtr());
+    pending.add(existential.principal.definition);
+    for (const auto& interface : existential.additionalInterfaces) {
+      pending.add(interface.definition);
+    }
+
+    zc::HashSet<identity::DefId> visited;
+    zc::Vector<identity::DefId> markers;
+    while (!pending.empty()) {
+      const auto definition = pending.back();
+      pending.removeLast();
+      if (visited.contains(definition)) continue;
+      visited.insert(definition);
+      ZC_IF_SOME(selected, existentialInterfaceSignature(definition)) {
+        const auto& payload = selected.payload.variant();
+        if (!payload.is<signature::InterfaceSignature>()) return zc::none;
+        const auto& interface = payload.get<signature::InterfaceSignature>();
+        if (interface.markerOnly) markers.add(definition);
+        for (const auto& parent : interface.parents) { pending.add(parent.interface); }
+      } else {
+        return zc::none;
+      }
+    }
+    basic::stableSort(markers.asPtr(), [&](identity::DefId left, identity::DefId right) {
+      return ZC_ASSERT_NONNULL(identities.definition(left)).key() <
+             ZC_ASSERT_NONNULL(identities.definition(right)).key();
+    });
+    return zc::mv(markers);
+  }
+
   zc::Maybe<identity::DefId> materializedDefinitionForType(identity::DefId definition) const {
     auto entry = identities.definition(definition);
     ZC_IF_SOME(value, entry) { return value.handle(); }
@@ -530,6 +575,11 @@ struct MarkerProofEngine::Impl final {
     } else if (data.is<type::semantic::RawPointerTypeData>()) {
       const auto& pointer = data.get<type::semantic::RawPointerTypeData>();
       if (!allowsRawPointer(markerPolicy, pointer.mutability)) return MarkerProofUnsatisfied{};
+    } else if (data.is<type::semantic::ExistentialTypeData>()) {
+      auto markers = requiredExistentialMarkers(data.get<type::semantic::ExistentialTypeData>());
+      if (markers == zc::none || !ZC_ASSERT_NONNULL(markers).contains(marker)) {
+        return MarkerProofUnsatisfied{};
+      }
     } else if (data.is<type::semantic::NominalTypeData>()) {
       const auto& nominalType = data.get<type::semantic::NominalTypeData>();
       auto nominalDefinition = materializedDefinitionForType(nominalType.definition);
@@ -718,6 +768,11 @@ struct MarkerProofEngine::Impl final {
 MarkerProofEngine::MarkerProofEngine(MarkerProofInput&& input)
     : impl(zc::heap<Impl>(zc::mv(input))) {}
 MarkerProofEngine::~MarkerProofEngine() noexcept(false) = default;
+
+zc::Maybe<zc::Vector<identity::DefId>> MarkerProofEngine::requiredExistentialMarkers(
+    const type::semantic::ExistentialTypeData& existential) const {
+  return impl->requiredExistentialMarkers(existential);
+}
 
 MarkerProofResult MarkerProofEngine::prove(identity::DefId marker,
                                            identity::SemanticTypeId subject) {

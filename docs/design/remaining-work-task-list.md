@@ -1,6 +1,6 @@
 # ZOM Remaining Work Task List
 
-Updated: 2026-12-05. The backend emits ELF and Mach-O objects for x86-64
+Updated: 2026-12-08. The backend emits ELF and Mach-O objects for x86-64
 and AArch64. Native runtime assets enable execution on compatible Linux and
 macOS hosts. General legalization and ABI coverage remain open.
 
@@ -138,56 +138,25 @@ in-repo corpus that must become source diagnostics.
   assignment (`type Iter<T> = U;`) is ZOM4123
   ImplGenericAssociatedTypeUnsupported until GAT substitution lands. The
   now-unreachable ZOM4107 was removed.
-- A8. PARTIAL 2026-09-23 (checker coercion rail landed; HIR/MIR carrier open):
-  `let d: dyn D = sprite` now produces a real, verifier-adopted RFC 0005
-  `CoercionAdjustment` with one `DynErase` step at annotated initializer
-  sites. The body checker selects the unique non-generic impl of a bare
-  object-safe principal for a non-generic nominal initializer (matching
-  associated bindings), binds the local to the declared existential while
-  keeping the initializer node at the concrete type, and publishes a witness
-  record. A concrete type with no such impl is the source diagnostic
-  ZOM4018 `CheckerTraitNotImplemented` (producer Obligation / recovery class
-  FailedObligation) instead of the former dd0442/08865 invariant. A concrete
-  nominal that has an impl but falls outside the non-generic erasure slice
-  (generic self type, generic impl) is ZOM4124
-  `GenericConcreteDynErasureUnsupported`, never a false 4018. A dyn-to-dyn
-  identity copy (an already-existential parameter or annotated local moved
-  into the same `dyn` type) records no coercion and is accepted; references to
-  an erased local resolve to the bound existential type, so an unsound
-  dyn-to-concrete downcast is rejected with ZOM4009. The HIR boundary fails
-  closed: a single-step DynErase reaches HIR construction and is rejected as a
-  per-definition *capability* failure (UnsupportedSourceConstruct -> ZOM4099),
-  never silently scalar-lowered and never an invariant; the failure is
-  attributed to the innermost enclosing executable definition. Open: the
-  actual HIR erasure node, MIR rvalue, LIR 2-word fat-pointer/vtable layout
-  and vtable globals (no object code yet), plus argument-position
-  (`CheckedArgumentFact.adjustment`), return, assignment, generic impls,
-  markers, and additional interfaces. The positive coercion, identity-copy,
-  downcast-rejection, and generic-rejection shapes are covered by body ztests
-  through the full verifier; CLI lit covers the 4018/4124 negatives (positive
-  CLI lit is masked by the unrelated pre-existing impl-method-body c28f1 gap).
-- A8b. PARTIAL 2026-09-23 (argument-position checker rail landed; HIR carrier
-  open): passing a concrete value to a `dyn I` parameter (`render(shape)`)
-  selects the same non-generic impl and attaches a single DynErase step to the
-  call's `CheckedArgumentFact.adjustment` with `CoercionSite::Argument`; the
-  adjustment rides inside the call fact (not the top-level coercion map) and is
-  cross-checked by `validArgument`, the dispatch fact clone rail, and the
-  witness store. Missing impl is ZOM4018 and a generic-but-implemented concrete
-  is ZOM4124 at the argument site. HIR fails closed: a single-DynErase argument
-  adjustment is a per-definition ZOM4099 capability rejection. Covered by body
-  ztests through the full verifier (adjustment shape + witness membership) and a
-  4018 argument lit negative. A direct-call local initializer whose argument is a
-  function parameter lowers end to end to a native object: the caller's
-  parameters lower to leading MIR parameter locals, the argument is copied as a
-  place operand, and the unified LIR call algebra carries the argument as an
-  `Operand` (constant or `localUse`) through the structural and translation
-  verifiers to LLVM (`load` of the parameter slot). The former invariant
-  (9ae682fa) and its ZOM4099 fail-closed rail for this shape are removed;
-  literal/zero-argument call initializers and parameter-argument return-position
-  calls still lower. Open: receiver-call initializer parameter arguments, and
-  return, assignment, aggregate-field, and conditional coercion sites; generic
-  impls; markers; additional interfaces; the real HIR erasure node, MIR rvalue,
-  and LIR 2-word fat-pointer/vtable layout.
+- A8. PARTIAL 2026-12-08 (extended erasure checked). Annotated initializers,
+  returns, and mutable-local reassignment record a verified RFC 0005
+  `DynErase` adjustment. The checker matches a closed, non-generic concrete
+  type to a non-generic impl using the principal, its type arguments, and its
+  associated bindings. It can select authorized imported interfaces and
+  impls. The adjustment names the instantiated principal and the stored
+  witness. The checker proves each explicit or principal-inherited marker for
+  the concrete type. A missing impl or a missing or explicitly negative marker
+  proof reports ZOM4018 at the failed obligation. Generic concrete types or
+  generic impls in the erasure path still report ZOM4124.
+- A8b. PARTIAL 2026-12-08 (argument and aggregate-field erasure checked).
+  Call arguments and aggregate fields carry the same verified single-step
+  adjustment in their enclosing facts. Native erasure covers the existing
+  supported expression shapes for a local non-generic principal and local
+  impl. Extended erasures outside that slice report ZOM4099 in the enclosing
+  executable definition. Open work for A8 and A8b includes HIR and MIR
+  lowering and LIR fat-pointer layout and vtable construction for extended
+  erasures, generic concrete and impl erasure, conditional coercion sites,
+  and multiple non-marker interfaces in `dyn A + B`.
 - A9. PARTIAL (explicit guaranteed upcast checker and verifier implemented).
   `value as dyn Target` records the unique principal inheritance path after
   checking substituted interface arguments, associated bindings, and marker
@@ -245,8 +214,13 @@ in-repo corpus that must become source diagnostics.
 - C3. Loan conflicts (shared vs mutable) wired to ZOM4056-4062 in production.
 - C4. Linear resource consumption and the Linear marker boundary;
   ZOM4063 on unconsumed Linear values.
-- C5. Marker trait proofs forwarded from interface nominal types to
-  existentials in dyn/borrow positions (marker-proof forwarding gap).
+- C5. DONE 2026-12-08. Marker proofs for existentials use explicit marker
+  bounds and transitive parents of the principal, markers, and additional
+  interfaces through authorized signature lookup. Explicit marker impls keep
+  precedence. Reference, tuple, array, and nominal-field proofs recurse into
+  existential components and fail when a required marker is absent.
+  Built MIR transfers an owned existential carrier by move. Copy lowering
+  for that carrier remains open.
 - C6. Destructor/drop elaboration for arbitrary types (runtime `__zom_drop`
   landed but consumer is fixed-shape); integrate with general CFG.
 - C7. Unsafe marker/safety boundary (ZOM4091/4092) and extern raw pointer

@@ -1,0 +1,5 @@
+section: "03-types concrete erasure into a generic principal"
+covers_rule: "dynType, typeArguments"
+expected: "ACCEPT"
+notes:
+  - "The checker verifies the closed principal argument and HIR reports its capability boundary."

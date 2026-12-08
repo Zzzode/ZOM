@@ -1,0 +1,5 @@
+section: "03-types concrete erasure requires the existential marker"
+covers_rule: "dynType, atomType"
+expected: "ACCEPT"
+notes:
+  - "The checker rejects erasing the non-Send Sprite into a Send-bounded existential."

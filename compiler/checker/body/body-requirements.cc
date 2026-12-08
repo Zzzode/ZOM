@@ -532,7 +532,7 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
         functionReturnType(boundModule, buildInput.identities, buildInput.semanticTypes,
                            ZC_ASSERT_NONNULL(owner), buildInput.importedSignatures);
     if (returnType == zc::none) return;
-    if (erasableExistentialType(buildInput.semanticTypes, ZC_ASSERT_NONNULL(returnType)) ==
+    if (singlePrincipalExistentialType(buildInput.semanticTypes, ZC_ASSERT_NONNULL(returnType)) ==
         zc::none) {
       return;
     }
@@ -758,7 +758,7 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
                                                               buildInput.semanticTypes, node,
                                                               buildInput.importedSignatures);
         ZC_IF_SOME(declared, declaredType) {
-          if (erasableExistentialType(buildInput.semanticTypes, declared) != zc::none &&
+          if (singlePrincipalExistentialType(buildInput.semanticTypes, declared) != zc::none &&
               !isIdentityExistentialInitializer(boundModule, buildInput.identities,
                                                 buildInput.semanticTypes, node, declared, 0,
                                                 buildInput.importedSignatures)) {
@@ -777,10 +777,15 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
                                                               buildInput.semanticTypes, node,
                                                               buildInput.importedSignatures);
         ZC_IF_SOME(declared, declaredType) {
-          if (erasableExistentialType(buildInput.semanticTypes, declared) != zc::none) {
+          if (singlePrincipalExistentialType(buildInput.semanticTypes, declared) != zc::none) {
             addNodeRequirement(nodeRequirements, CheckedFactGroup::Coercion, node, key);
           }
         }
+      }
+      if (dynLiteralOrCallInitializerTarget(boundModule, buildInput.identities,
+                                            buildInput.semanticTypes, node,
+                                            buildInput.importedSignatures) != zc::none) {
+        addNodeRequirement(nodeRequirements, CheckedFactGroup::Coercion, node, key);
       }
       // A return expression whose enclosing function returns an erasable dyn
       // existential drives a concrete-to-dyn coercion, except when the return
@@ -793,6 +798,19 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
                                          buildInput.semanticTypes, node, expectedType, 0,
                                          buildInput.importedSignatures)) {
           addNodeRequirement(nodeRequirements, CheckedFactGroup::Coercion, node, key);
+        }
+      }
+      const auto parent = tree.parentOf(node);
+      if (tree.contains(parent) && tree.node(parent).kind == ast::SyntaxKind::AssignmentExpr &&
+          node == ast::NodeId(tree.node(parent).payload.words[ast::kAssignmentExprRhsWord])) {
+        ZC_IF_SOME(target,
+                   dynAssignmentTarget(boundModule, buildInput.identities, buildInput.semanticTypes,
+                                       parent, buildInput.importedSignatures)) {
+          if (!isIdentityExistentialReturn(boundModule, buildInput.identities,
+                                           buildInput.semanticTypes, node, target, 0,
+                                           buildInput.importedSignatures)) {
+            addNodeRequirement(nodeRequirements, CheckedFactGroup::Coercion, node, key);
+          }
         }
       }
       if (isScalarLiteral(syntax.kind)) {
@@ -885,7 +903,7 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
                 boundModule, buildInput.identities, buildInput.semanticTypes, node,
                 buildInput.importedSignatures);
             ZC_IF_SOME(declared, declaredType) {
-              if (erasableExistentialType(buildInput.semanticTypes, declared) != zc::none) {
+              if (singlePrincipalExistentialType(buildInput.semanticTypes, declared) != zc::none) {
                 addNodeRequirement(nodeRequirements, CheckedFactGroup::Coercion, node, key);
               }
             }

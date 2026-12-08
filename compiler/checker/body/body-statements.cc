@@ -160,53 +160,16 @@ CheckOutcome BodyCheckingContext::checkReturn(const BodyProductionSite& site,
     ZC_IF_SOME(expectedType, expected) {
       ZC_IF_SOME(ownerOrdinal, ownerPreorder) {
         if (ZC_ASSERT_NONNULL(producedType) != expectedType) {
-          // A concrete return value coerces to an erasable dyn return type
-          // via a concrete-to-dyn DynErase, mirroring the annotated
-          // initializer decision. The adjustment is attached after the
-          // witness store is frozen. This selects the implementation.
-          bool returnErased = false;
-          if (producedType != zc::none && site.production != BodyProductionKind::DynUpcast) {
-            auto returnExistential = erasableExistentialType(input.semanticTypes, expectedType);
-            ZC_IF_SOME(existential, returnExistential) {
-              ZC_IF_SOME(impl,
-                         selectDynEraseImpl(input, ZC_ASSERT_NONNULL(producedType), existential)) {
-                zc::Vector<checked::AssociatedTypeBindingData> bindings;
-                for (const auto& binding : existential.associatedBindings) {
-                  bindings.add(
-                      checked::AssociatedTypeBindingData{binding.associated, binding.type});
-                }
-                dynErases.add(SelectedDynErase{site.node, ZC_ASSERT_NONNULL(producedType),
-                                               expectedType, existential.principal.definition, impl,
-                                               zc::mv(bindings), checked::CoercionSite::Return});
-                returnErased = true;
-              }
-            }
-            if (!returnErased && returnExistential != zc::none) {
-              // An erasable existential with no selected impl is either a
-              // genuine missing obligation (no impl exists -> ZOM4018) or
-              // an impl that the non-generic erasure slice cannot lower
-              // yet (generic concrete or generic impl -> ZOM4124).
-              const auto& existentialValue = ZC_ASSERT_NONNULL(returnExistential);
-              if (hasImplForErasureOutsideSlice(input, ZC_ASSERT_NONNULL(producedType),
-                                                existentialValue)) {
-                return BodyCheckingResult(attachRecoveryLedger(
-                    rejectGenericErasureUnsupported(site, ownerOrdinal,
-                                                    ZC_ASSERT_NONNULL(producedType),
-                                                    existentialValue.principal.definition),
-                    input, factStoreBrands));
-              }
-              return BodyCheckingResult(attachRecoveryLedger(
-                  rejectTraitNotImplemented(site, ownerOrdinal, ZC_ASSERT_NONNULL(producedType),
-                                            existentialValue.principal.definition),
-                  input, factStoreBrands));
+          const auto actual = ZC_ASSERT_NONNULL(producedType);
+          if (site.production != BodyProductionKind::DynUpcast) {
+            ZC_IF_SOME(erasure, checkDynErase(site, site.node, actual, expectedType,
+                                              checked::CoercionSite::Return)) {
+              return zc::mv(erasure);
             }
           }
-          if (!returnErased) {
-            return BodyCheckingResult(
-                attachRecoveryLedger(rejectTypeMismatch(site, ownerOrdinal, expectedType,
-                                                        ZC_ASSERT_NONNULL(producedType)),
-                                     input, factStoreBrands));
-          }
+          return BodyCheckingResult(
+              attachRecoveryLedger(rejectTypeMismatch(site, ownerOrdinal, expectedType, actual),
+                                   input, factStoreBrands));
         }
       }
     }
@@ -229,6 +192,14 @@ CheckOutcome BodyCheckingContext::checkWrite(const BodyProductionSite& site,
   ZC_IF_SOME(targetTypeEntry, targetType) {
     ZC_IF_SOME(valueTypeEntry, valueType) {
       if (targetTypeEntry != valueTypeEntry.value) {
+        if (site.production == BodyProductionKind::LocalWrite &&
+            dynAssignmentTarget(input.boundModule, input.identities, input.semanticTypes, site.node,
+                                &input.importedSignatures) == targetTypeEntry) {
+          ZC_IF_SOME(erasure, checkDynErase(site, value, valueTypeEntry.value, targetTypeEntry,
+                                            checked::CoercionSite::AssignmentRhs)) {
+            return zc::mv(erasure);
+          }
+        }
         // A write value whose type differs from the target place is an
         // ordinary user type error (ZOM4009), covering local writes,
         // owner-local field writes, and receiver field writes.

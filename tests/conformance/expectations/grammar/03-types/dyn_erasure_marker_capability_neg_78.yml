@@ -1,0 +1,5 @@
+section: "03-types concrete erasure into a marker-bounded existential"
+covers_rule: "dynType, variableDecl"
+expected: "ACCEPT"
+notes:
+  - "The checker verifies marker-bounded erasure and HIR reports its capability boundary."

@@ -1,0 +1,14 @@
+interface Convert<T> {
+    fn convert(this, input: T) -> T;
+}
+
+struct Sprite {
+    value: i32,
+}
+
+impl Convert<i32> for Sprite {}
+
+fn erase(sprite: Sprite) -> i32 {
+    let converted: dyn Convert<i32> = sprite;
+    return 1;
+}

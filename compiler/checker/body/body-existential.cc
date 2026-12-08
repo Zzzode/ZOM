@@ -381,19 +381,6 @@ zc::Maybe<ConcreteMethodCallShape> resolveExtendedDynMethodCallShape(
                                  selected.interface};
 }
 
-// Reads the existential payload of `type` when it is in the erasable slice
-// shape, or none for every other type form.
-zc::Maybe<const type::semantic::ExistentialTypeData&> erasableExistentialType(
-    type::SemanticTypeStore& semanticTypes, identity::SemanticTypeId type) {
-  ZC_IF_SOME(existential, existentialType(semanticTypes, type)) {
-    if (existential.principal.arguments.empty() && existential.additionalInterfaces.empty() &&
-        existential.markers.empty()) {
-      return existential;
-    }
-  }
-  return zc::none;
-}
-
 zc::Maybe<zc::Vector<identity::DefId>> resolveDynUpcastPath(
     const BodyCheckingInput& input, const type::semantic::ExistentialTypeData& source,
     const type::semantic::ExistentialTypeData& target) {
@@ -473,6 +460,30 @@ zc::Maybe<identity::SemanticTypeId> directCallReturnType(
   if (callable == zc::none) { return zc::none; }
   return functionReturnType(boundModule, identities, semanticTypes, ZC_ASSERT_NONNULL(callable),
                             importedSignatures);
+}
+
+zc::Maybe<identity::SemanticTypeId> dynLiteralOrCallInitializerTarget(
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    type::SemanticTypeStore& semanticTypes, ast::NodeId initializer,
+    const cross_module::ImportedSignatureView* importedSignatures) {
+  const auto kind = boundModule.tree().node(initializer).kind;
+  const bool literal = isScalarLiteral(kind);
+  if ((!literal && kind != ast::SyntaxKind::CallExpression) ||
+      kind == ast::SyntaxKind::NullLiteral ||
+      enclosingBodyOwner(boundModule, initializer) == zc::none) {
+    return zc::none;
+  }
+  auto target = ownerLocalInitializerDeclaredType(boundModule, identities, semanticTypes,
+                                                  initializer, importedSignatures);
+  ZC_IF_SOME(declared, target) {
+    if (singlePrincipalExistentialType(semanticTypes, declared) == zc::none) return zc::none;
+    if (literal) return declared;
+    ZC_IF_SOME(source, directCallReturnType(boundModule, identities, semanticTypes, initializer,
+                                            importedSignatures)) {
+      if (existentialType(semanticTypes, source) == zc::none) return declared;
+    }
+  }
+  return zc::none;
 }
 
 // Statically decides whether an identifier initializer already carries the
@@ -567,99 +578,6 @@ bool isIdentityExistentialReturn(const CheckerBoundModuleView& boundModule,
     const ast::NodeId target(syntax.payload.words[ast::kCastExpressionTyWord]);
     return probeSourceType(boundModule, identities, semanticTypes, target, importedSignatures) ==
            declared;
-  }
-  return false;
-}
-
-// Selects the unique non-generic impl that erases `concrete` to the
-// existential's principal interface. Returns none when no impl applies; the
-// frozen coherent view guarantees at most one impl for a concrete self type.
-zc::Maybe<identity::ImplId> selectDynEraseImpl(
-    const BodyCheckingInput& input, identity::SemanticTypeId concrete,
-    const type::semantic::ExistentialTypeData& existential) {
-  auto concreteLookup = input.semanticTypes.get(concrete);
-  if (!concreteLookup.is<type::SemanticTypeLookup>()) { return zc::none; }
-  const auto& concreteData = concreteLookup.get<type::SemanticTypeLookup>().data();
-  // The concrete type must be a closed type, i.e. one with no type arguments to
-  // substitute into the impl. A nominal with arguments is generic; a primitive
-  // is closed by construction and reaches the impl-head match below like any
-  // other closed self type.
-  if (concreteData.is<type::semantic::NominalTypeData>()) {
-    if (!concreteData.get<type::semantic::NominalTypeData>().arguments.empty()) return zc::none;
-  } else if (!concreteData.is<type::semantic::PrimitiveTypeData>()) {
-    return zc::none;
-  }
-  zc::Maybe<identity::ImplId> selected;
-  for (const auto& head : input.coherence.implHeads()) {
-    if (head.selfType != concrete) { continue; }
-    if (head.genericParameters.size() != 0) { continue; }
-    if (signature::SignatureFactsCanonicalCodec::implPatternInterface(head.pattern) !=
-        existential.principal.definition) {
-      continue;
-    }
-    bool bindingsMatch = head.associatedBindings.size() == existential.associatedBindings.size();
-    if (bindingsMatch) {
-      for (const auto& required : existential.associatedBindings) {
-        bool found = false;
-        for (const auto& provided : head.associatedBindings) {
-          if (provided.associated == required.associated && provided.type == required.type) {
-            found = true;
-            break;
-          }
-        }
-        if (!found) {
-          bindingsMatch = false;
-          break;
-        }
-      }
-    }
-    if (!bindingsMatch) { continue; }
-    if (selected != zc::none) { return zc::none; }
-    selected = head.impl;
-  }
-  return selected;
-}
-
-// True when coherence already has an impl of the existential's principal
-// interface for the concrete nominal's definition, regardless of whether the
-// concrete type or impl is generic. Used to tell a genuine missing obligation
-// (no impl exists -> ZOM4018) apart from an impl that the non-generic erasure
-// slice cannot lower yet (-> a semantics-unavailable diagnostic).
-bool hasImplForErasureOutsideSlice(const BodyCheckingInput& input,
-                                   identity::SemanticTypeId concrete,
-                                   const type::semantic::ExistentialTypeData& existential) {
-  auto concreteLookup = input.semanticTypes.get(concrete);
-  if (!concreteLookup.is<type::SemanticTypeLookup>()) { return false; }
-  const auto& concreteData = concreteLookup.get<type::SemanticTypeLookup>().data();
-  // A nominal concrete type matches an impl whose self type names the same
-  // definition, so a generic impl head (`impl<T> I for Box<T>`) still counts.
-  // A primitive carries no definition and no arguments, so its head matches
-  // only by exact identity.
-  const bool concreteIsNominal = concreteData.is<type::semantic::NominalTypeData>();
-  if (!concreteIsNominal && !concreteData.is<type::semantic::PrimitiveTypeData>()) { return false; }
-  if (!concreteIsNominal) {
-    for (const auto& head : input.coherence.implHeads()) {
-      if (signature::SignatureFactsCanonicalCodec::implPatternInterface(head.pattern) !=
-          existential.principal.definition) {
-        continue;
-      }
-      if (head.selfType == concrete) { return true; }
-    }
-    return false;
-  }
-  const auto concreteDefinition = concreteData.get<type::semantic::NominalTypeData>().definition;
-  for (const auto& head : input.coherence.implHeads()) {
-    if (signature::SignatureFactsCanonicalCodec::implPatternInterface(head.pattern) !=
-        existential.principal.definition) {
-      continue;
-    }
-    auto selfLookup = input.semanticTypes.get(head.selfType);
-    if (!selfLookup.is<type::SemanticTypeLookup>()) { continue; }
-    const auto& selfData = selfLookup.get<type::SemanticTypeLookup>().data();
-    if (!selfData.is<type::semantic::NominalTypeData>()) { continue; }
-    if (selfData.get<type::semantic::NominalTypeData>().definition == concreteDefinition) {
-      return true;
-    }
   }
   return false;
 }

@@ -1,0 +1,5 @@
+section: "03-types concrete erasure at an assignment"
+covers_rule: "dynType, assignmentExpr"
+expected: "ACCEPT"
+notes:
+  - "The checker verifies erasure at the assignment and HIR reports its capability boundary."

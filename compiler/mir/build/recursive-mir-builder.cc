@@ -32,9 +32,12 @@ MirPlace project(const MirPlace& base, MirProjection projection) {
 }
 
 zc::Maybe<MirOperand> placeUse(checker::marker::MarkerProofEngine& proofs, identity::DefId copy,
-                               MirPlace place) {
+                               MirPlace place, bool carrierTransfer) {
   const auto proof = proofs.prove(copy, place.resultType());
-  if (proof.is<checker::marker::MarkerProofPositive>()) return MirOperand::copy(zc::mv(place));
+  if (proof.is<checker::marker::MarkerProofPositive>()) {
+    if (carrierTransfer) return MirOperand::move(zc::mv(place));
+    return MirOperand::copy(zc::mv(place));
+  }
   if (proof.is<checker::marker::MarkerProofNegative>() ||
       proof.is<checker::marker::MarkerProofUnsatisfied>())
     return MirOperand::move(zc::mv(place));
@@ -288,7 +291,12 @@ void FunctionBuilder::prepareRepeatedDestination(const MirPlace& destination, Co
 }
 
 zc::Maybe<MirOperand> FunctionBuilder::read(MirPlace place) {
-  return placeUse(proofs, copyMarker, zc::mv(place));
+  const auto type = typeData(place.resultType());
+  // A marker proof for the hidden value describes its capabilities. Built MIR
+  // transfers the owned existential carrier by move.
+  const bool carrierTransfer =
+      type != zc::none && ZC_ASSERT_NONNULL(type).is<type::semantic::ExistentialTypeData>();
+  return placeUse(proofs, copyMarker, zc::mv(place), carrierTransfer);
 }
 
 MirPlace FunctionBuilder::field(const MirPlace& base, identity::DefId definition,
@@ -1072,7 +1080,8 @@ RecursiveMirResult buildModuleInitializer(const hir::VerifiedHirModule& module,
       localPlace(local, declaration.inferredType),
       MirRvalue::use(MirOperand::constant(declaration.inferredType, literal.value.clone())),
       MirInitializationKind::Initialize, literal.sourceSpan));
-  auto result = placeUse(proofs, copyMarker, localPlace(local, declaration.inferredType));
+  auto result = placeUse(proofs, copyMarker, localPlace(local, declaration.inferredType),
+                         /*carrierTransfer=*/false);
   if (result == zc::none) return InvalidHirInput{};
   ctx.terminateBlock(
       MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(result)), literal.sourceSpan));

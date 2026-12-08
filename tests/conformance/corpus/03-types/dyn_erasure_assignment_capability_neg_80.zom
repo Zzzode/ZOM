@@ -1,0 +1,15 @@
+interface Drawable {
+    fn draw(this) -> i32;
+}
+
+struct Sprite {
+    value: i32,
+}
+
+impl Drawable for Sprite {}
+
+fn erase(first: Sprite, sprite: Sprite) -> i32 {
+    mut drawn: dyn Drawable = first;
+    drawn = sprite;
+    return 1;
+}
