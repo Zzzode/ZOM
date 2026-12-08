@@ -956,7 +956,9 @@ ast::NodeId Parser::Impl::parseImplInterfaceBound(ParserSyntaxFactory& builder, 
   }
 
   size_t boundEnd = pathEnd;
-  if (pathEnd < end && kindAt(pathEnd) == ast::SyntaxKind::LessThan) {
+  const auto opener = kindAt(pathEnd);
+  if (pathEnd < end &&
+      (opener == ast::SyntaxKind::LessThan || opener == ast::SyntaxKind::LessThanLessThan)) {
     const size_t closeAngle = findMatchingAngleClose(pathEnd, end);
     if (closeAngle >= end || closeAngle + 1 != end) {
       diagnosticEngine.report<diagnostics::DiagID::ExpectedToken>(diagnosticLoc(pathEnd), ">"_zc);
@@ -1020,7 +1022,7 @@ ast::NodeId Parser::Impl::parseStandaloneImplDeclaration(ParserSyntaxFactory& bu
   const size_t headerEnd = bodyOpen < end ? bodyOpen : (semi < end ? semi : end);
   TokenCursor forCursor = tokenCursorAt(ifaceStart);
   const size_t forIndex =
-      consumeBalancedTypeUntil(forCursor, headerEnd, ast::SyntaxKind::ForKeyword);
+      consumeBalancedTypeUntil(forCursor, headerEnd, ast::SyntaxKind::ForKeyword, true);
   if (forIndex >= headerEnd) {
     diagnosticEngine.report<diagnostics::DiagID::ExpectedToken>(diagnosticLoc(headerEnd), "for"_zc);
     return ast::NodeId();
@@ -1052,7 +1054,7 @@ ast::NodeId Parser::Impl::parseStandaloneImplDeclaration(ParserSyntaxFactory& bu
   }
 
   TokenCursor plusCursor = tokenCursorAt(ifaceStart);
-  const size_t plus = consumeBalancedTypeUntil(plusCursor, forIndex, ast::SyntaxKind::Plus);
+  const size_t plus = consumeBalancedTypeUntil(plusCursor, forIndex, ast::SyntaxKind::Plus, true);
   if (plus < forIndex) {
     diagnosticEngine.report<diagnostics::DiagID::ImplRequiresSingleInterface>(diagnosticLoc(plus));
     return ast::NodeId();

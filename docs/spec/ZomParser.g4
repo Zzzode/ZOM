@@ -874,7 +874,7 @@ qualifiedPathOrIdent
     : colonColon? identifier ( colonColon identifier )*
     ;
 interfaceBound
-    : qualifiedPathOrIdent ( LT typeArgList genericClose )?
+    : qualifiedPathOrIdent typeArguments?
     ;
 interfaceBoundList
     : interfaceBound ( PLUS interfaceBound )*
@@ -1948,8 +1948,8 @@ atomType
     | dynType                                                                             # typeDyn
     | typeQuery                                                                           # typeQueryAtom
     | associatedTypeProjection                                                            # typeAssociatedProjection
-    | qualifiedTypePath ( LT typeArgList genericClose associatedTypeMember? )?             # typeQualified
-    | identifier ( LT typeArgList genericClose associatedTypeMember? )?                    # typeNamed
+    | qualifiedTypePath ( typeArguments associatedTypeMember? )?                          # typeQualified
+    | identifier ( typeArguments associatedTypeMember? )?                                 # typeNamed
     | LPAREN RPAREN                                                                       # typeTupleEmpty
     | LPAREN typeExpr ( COMMA typeExpr )* COMMA? RPAREN
       { checkTupleTypeNot1Tuple(_localctx, this) }?                                   # typeTuple
@@ -1967,7 +1967,7 @@ typeQuery
 
 dynType
     : { la1IsDynKeyword(this) }? identifier
-      qualifiedPathOrIdent ( LT typeArgList genericClose )?
+      qualifiedPathOrIdent typeArguments?
       dynAssocBindingArgs? ( PLUS markerPath )*
     ;
 
@@ -2019,6 +2019,12 @@ predefinedType
     | BOOL | STR | CHAR | NULL | UNIT | NEVER | ANY
     ;
 
+
+typeArguments
+    : LT typeArgList genericClose
+    | LSHIFT typeExpr associatedTypeProjectionTail compactProjectionContinuation
+      ( COMMA typeArgList? )? genericClose
+    ;
 
 typeArgList
     : typeExpr ( COMMA typeExpr )* COMMA?

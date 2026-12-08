@@ -185,33 +185,8 @@ bool Parser::Impl::isDynAssocBindingArgList(size_t openAngle, size_t closeAngle)
 // RFC 0002: findMatchingRight* pattern - allowed. Caller has already seen the opening '<'
 // and committed to parsing angle-delimited content. Returns the matching '>' index.
 size_t Parser::Impl::findMatchingAngleClose(size_t openIndex, size_t limit) const {
-  if (openIndex >= limit || kindAt(openIndex) != ast::SyntaxKind::LessThan) { return limit; }
-
-  int32_t depth = 0;
   TokenCursor cursor = tokenCursorAt(openIndex);
-  TokenCursor::ScopedSplitMode splitMode(cursor);
-  while (cursor.position() < limit) {
-    const ast::SyntaxKind kind = cursor.peek();
-    if (kind == ast::SyntaxKind::EndOfFile) { return limit; }
-    if (kind == ast::SyntaxKind::LessThan) {
-      ++depth;
-      cursor.advance();
-      continue;
-    }
-    if (kind == ast::SyntaxKind::GreaterThan) {
-      const size_t closeIndex = cursor.position();
-      if (depth == 0) { return limit; }
-      --depth;
-      cursor.advance();
-      if (depth == 0) {
-        if (cursor.position() == closeIndex) { return limit; }
-        return closeIndex;
-      }
-      continue;
-    }
-    cursor.advance();
-  }
-  return limit;
+  return consumeBalancedAngleList(cursor, limit) ? cursor.position() - 1 : limit;
 }
 
 // RFC 0002: Boundary detection / content validation for a <...> generic argument list.
@@ -220,18 +195,29 @@ size_t Parser::Impl::findMatchingAngleClose(size_t openIndex, size_t limit) cons
 // angle brackets and reports whether the content is well-formed.  Not used for production
 // selection.
 bool Parser::Impl::consumeBalancedAngleList(TokenCursor& cursor, size_t limit) const {
+  if (cursor.position() < limit) cursor.splitProjectionOpen();
   if (cursor.position() >= limit || cursor.peek() != ast::SyntaxKind::LessThan) { return false; }
 
   TokenCursor::ScopedSplitMode splitMode(cursor);
   int32_t depth = 0;
+  zc::Vector<bool> arrayLength;
   while (cursor.position() < limit) {
     const ast::SyntaxKind kind = cursor.peek();
     if (kind == ast::SyntaxKind::EndOfFile) {
       cursor.moveTo(limit);
       return false;
     }
-    if (kind == ast::SyntaxKind::LessThan) {
-      ++depth;
+    const bool inArrayLength = !arrayLength.empty() && arrayLength.back();
+    if (kind == ast::SyntaxKind::LeftBracket) {
+      arrayLength.add(inArrayLength);
+    } else if (kind == ast::SyntaxKind::RightBracket && !arrayLength.empty()) {
+      arrayLength.removeLast();
+    } else if (kind == ast::SyntaxKind::Semicolon && !arrayLength.empty()) {
+      arrayLength.back() = true;
+    }
+    if (kind == ast::SyntaxKind::LessThan ||
+        (kind == ast::SyntaxKind::LessThanLessThan && !inArrayLength)) {
+      depth += kind == ast::SyntaxKind::LessThan ? 1 : 2;
       cursor.advance();
       continue;
     }
@@ -619,14 +605,19 @@ Parser::Impl::TypeParseResult Parser::Impl::parseDynType(ParserSyntaxFactory& bu
   }
 
   size_t ifaceEnd = ifaceHeadEnd;
-  if (ifaceHeadEnd < limit && kindAt(ifaceHeadEnd) == ast::SyntaxKind::LessThan) {
+  const auto opener = kindAt(ifaceHeadEnd);
+  if (ifaceHeadEnd < limit &&
+      (opener == ast::SyntaxKind::LessThan || opener == ast::SyntaxKind::LessThanLessThan)) {
     const size_t genericClose = findMatchingAngleClose(ifaceHeadEnd, limit);
     if (genericClose >= limit) {
       diagnosticEngine.report<diagnostics::DiagID::ExpectedToken>(diagnosticLoc(ifaceHeadEnd),
                                                                   ">"_zc);
       return TypeParseResult();
     }
-    if (!isDynAssocBindingArgList(ifaceHeadEnd, genericClose)) { ifaceEnd = genericClose + 1; }
+    if (opener == ast::SyntaxKind::LessThanLessThan ||
+        !isDynAssocBindingArgList(ifaceHeadEnd, genericClose)) {
+      ifaceEnd = genericClose + 1;
+    }
   }
 
   TypeParseResult iface = parsePostfixType(builder, cursor, ifaceEnd);
@@ -977,8 +968,13 @@ Parser::Impl::TypeParseResult Parser::Impl::parseNamedType(ParserSyntaxFactory& 
   cursor.moveTo(pathEnd);
   ast::NodeList args;
   size_t rangeEnd = cursor.position();
-  if (cursor.position() < limit && cursor.peek() == ast::SyntaxKind::LessThan) {
-    args = parseTypeArgumentList(builder, cursor, limit, rangeEnd);
+  if (cursor.position() < limit) {
+    // The first half opens this argument list. The projected argument
+    // consumes the second half as its own opener.
+    cursor.splitProjectionOpen();
+    if (cursor.peek() == ast::SyntaxKind::LessThan) {
+      args = parseTypeArgumentList(builder, cursor, limit, rangeEnd);
+    }
   }
 
   return TypeParseResult{builder.makeNamedTypeExpr(rangeFor(start, rangeEnd),
@@ -1375,6 +1371,8 @@ ast::NodeId Parser::Impl::parseTypeParameters(ParserSyntaxFactory& builder, size
         if (braceDepth > 0) { --braceDepth; }
       } else if (k == ast::SyntaxKind::LessThan) {
         ++angleDepth;
+      } else if (k == ast::SyntaxKind::LessThanLessThan && bracketDepth == 0) {
+        angleDepth += 2;
       } else if (k == ast::SyntaxKind::GreaterThan) {
         if (angleDepth > 0) { --angleDepth; }
       } else if (k == ast::SyntaxKind::GreaterThanGreaterThan) {
@@ -1418,6 +1416,8 @@ ast::NodeId Parser::Impl::parseTypeParameters(ParserSyntaxFactory& builder, size
         if (brDepth > 0) { --brDepth; }
       } else if (k == ast::SyntaxKind::LessThan) {
         ++aDepth;
+      } else if (k == ast::SyntaxKind::LessThanLessThan && bDepth == 0) {
+        aDepth += 2;
       } else if (k == ast::SyntaxKind::GreaterThan) {
         if (aDepth > 0) { --aDepth; }
       } else if (k == ast::SyntaxKind::GreaterThanGreaterThan) {
