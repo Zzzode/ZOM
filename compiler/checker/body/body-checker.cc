@@ -95,7 +95,9 @@ void BodyCheckingContext::recordNodeType(ast::NodeId node, identity::SemanticTyp
 BodyCheckingResult BodyCheckingContext::check() {
   zc::Vector<signature::SignatureSourceFailureRef> annotationFailures;
   zc::Maybe<ast::NodeId> unresolvedAnnotation;
+  zc::Maybe<checked::CheckedFactsInvariantRejected> recoveryInvariant;
   const auto checkAnnotations = [&](auto&& visit, ast::NodeId node, bool inBlock) -> void {
+    if (recoveryInvariant != zc::none) return;
     const auto& syntax = syntaxTree.node(node);
     inBlock |= syntax.kind == ast::SyntaxKind::BlockStmt;
     if (inBlock && syntax.kind == ast::SyntaxKind::VariableDeclarator) {
@@ -109,13 +111,19 @@ BodyCheckingResult BodyCheckingContext::check() {
         } else if (resolved.failures.empty()) {
           unresolvedAnnotation = typeSyntax;
         }
-        for (auto& failure : resolved.failures) { annotationFailures.add(zc::mv(failure)); }
+        for (auto& failure : resolved.failures) {
+          recoveryInvariant =
+              sealBodyProjectionFailure(failure, typeSyntax, input, factStoreBrands);
+          if (recoveryInvariant != zc::none) return;
+          annotationFailures.add(zc::mv(failure));
+        }
       }
     }
     ast::visitChildNodeIds(syntaxTree, syntax,
                            [&](ast::NodeId child) { visit(visit, child, inBlock); });
   };
   checkAnnotations(checkAnnotations, syntaxTree.root(), false);
+  ZC_IF_SOME(rejected, recoveryInvariant) { return zc::mv(rejected); }
   ZC_IF_SOME(node, unresolvedAnnotation) {
     return rejectInvariant(signature::CheckerInvariantKind::InvalidFact, module, node.value);
   }

@@ -22,6 +22,7 @@
 #include "compiler/binder/metadata/binding-metadata.h"
 #include "compiler/binder/metadata/immutable-definition-inventory.h"
 #include "compiler/checker/facts/signature-facts-fwd.h"
+#include "compiler/checker/inference/verified-body-projection-failure.h"
 #include "compiler/checker/operator-kind.h"
 #include "compiler/diagnostics/core/diagnostic-ids.h"
 #include "compiler/identity/diagnostics/identity-invariant.h"
@@ -1328,6 +1329,7 @@ struct SignatureSourceFailureRef final {
   zc::Vector<SignatureSourceArgument> arguments;
   SignatureEmitterOrdinal emitterOrdinal;
   zc::Vector<identity::DefId> associatedTypeCandidates = {};
+  zc::Maybe<checked::VerifiedBodyProjectionFailure> bodyProjection = zc::none;
 };
 
 struct SourceTypeResolution final {
