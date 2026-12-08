@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Zode.Z. All rights reserved
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+
+#pragma once
+
+#include "compiler/mir/built-mir.h"
+
+namespace zomlang::compiler::mir::detail {
+
+zc::Maybe<zc::Array<uint8_t>> encodeFunction(
+    const MirFunction& function, identity::ModuleId module, const ir::SourceFileTable& sourceFiles,
+    const checker::CheckerIdentityAuthority& identities,
+    const type::SemanticTypeStore& semanticTypes,
+    zc::Maybe<checker::checked::CheckedFactsRecordView> records);
+
+}  // namespace zomlang::compiler::mir::detail

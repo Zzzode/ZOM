@@ -1,0 +1,153 @@
+// Copyright (c) 2026 Zode.Z. All rights reserved
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and limitations under
+
+#pragma once
+
+#include "compiler/lir/mir-to-lir.h"
+#include "compiler/mir/built-mir.h"
+#include "zc/core/map.h"
+
+namespace zomlang::compiler::type::semantic {
+struct NominalTypeData;
+class TypeData;
+}  // namespace zomlang::compiler::type::semantic
+
+namespace zomlang::compiler::lir::detail {
+
+using checker::signature::CanonicalConstValue;
+using checker::signature::SemanticSignature;
+using identity::DefId;
+using identity::SemanticTypeId;
+
+inline SemanticTypeId operandType(const mir::MirOperand& operand) {
+  return operand.kind() == mir::MirOperandKind::Constant ? operand.constantValue().type
+                                                         : operand.place().resultType();
+}
+
+inline ValueType integerType(IntegerBitWidth width) {
+  return ZC_ASSERT_NONNULL(ValueType::integer(width));
+}
+
+inline Operand integerOperand(ValueType carrier, uint64_t value) {
+  return Operand::constant(ZC_ASSERT_NONNULL(IntegerConstant::from(carrier, value)));
+}
+
+struct Field final {
+  DefId name;
+  SemanticTypeId type;
+  uint32_t logicalIndex = 0;
+};
+
+struct LayoutRecipe final {
+  zc::Vector<Field> fields;
+  bool tagged = false;
+  bool errorUnion = false;
+};
+
+struct Callable final {
+  const mir::MirFunction& body;
+  zc::String symbol;
+  bool instance;
+  SemanticTypeId result;
+  bool referenced = false;
+  bool taskEntry = false;
+  zc::Maybe<uint32_t> taskThunkIndex = zc::none;
+};
+
+struct VtableKey final {
+  SemanticTypeId source;
+  DefId interface;
+  bool operator==(const VtableKey&) const noexcept = default;
+  uint32_t hashCode() const noexcept { return zc::hashCode(source, interface); }
+};
+
+struct MachineLayout final {
+  uint32_t bytes;
+  uint32_t alignment;
+};
+
+class ModuleLowerer final {
+public:
+  ModuleLowerer(const type::SemanticTypeStore& types, LoweringMetadata metadata,
+                uint32_t pointerBytes);
+
+  LoweringResult lower(zc::ArrayPtr<const mir::MirFunction> functions,
+                       zc::ArrayPtr<const InstanceBody> instances);
+  zc::Maybe<ValueType> carrier(SemanticTypeId id);
+  zc::Maybe<const type::semantic::TypeData&> typeData(SemanticTypeId id) const;
+  zc::Maybe<const SemanticSignature&> signature(DefId id) const;
+  zc::Maybe<uint32_t> callable(DefId id) const;
+  zc::Maybe<uint32_t> callable(const mir::MirCallableIdentity& id) const;
+  zc::Maybe<uint32_t> fieldIndex(SemanticTypeId id, DefId field) const;
+  zc::Maybe<uint32_t> aggregateIndex(const mir::MirNominalAggregateRvalue& aggregate,
+                                     uint32_t elementIndex) const;
+  uint32_t extractionIndex(SemanticTypeId source, uint32_t field, SemanticTypeId result) const;
+  bool isTagged(SemanticTypeId type) const;
+  zc::Maybe<uint32_t> methodSlot(DefId interface, DefId method) const;
+  zc::Maybe<uint32_t> vtable(SemanticTypeId source, SemanticTypeId target);
+  zc::Maybe<Operand> constant(const CanonicalConstValue& value, SemanticTypeId type);
+  zc::Maybe<uint64_t> switchBits(const CanonicalConstValue& value, SemanticTypeId type,
+                                 ValueType scalarCarrier);
+  zc::Maybe<AggregateConstant> aggregateConstant(const mir::MirNominalAggregateRvalue& value);
+  zc::Maybe<uint64_t> discriminant(DefId variant) const;
+  uint32_t addGlobal(AggregateConstant&& constant);
+  uint32_t declareTaskRuntimeSymbol(bool spawn);
+  uint32_t fieldOffset(ValueType aggregate, uint32_t index) const;
+  MachineLayout layout(ValueType carrier) const;
+  bool returnsExistential(SemanticTypeId type);
+  bool allowsConstantData(uint32_t vtableOrdinal) const;
+
+  const type::SemanticTypeStore& types;
+  const LoweringMetadata metadata;
+  const uint32_t pointerBytes;
+  AggregateTypeTable layouts;
+  zc::Vector<Callable> callables;
+
+private:
+  zc::Vector<ExternalSymbol> externalSymbols;
+  uint32_t taskSpawnOrdinal = 0;
+  uint32_t taskJoinOrdinal = 0;
+
+  zc::Maybe<ValueType> carrierFor(SemanticTypeId id);
+  zc::Maybe<ValueType> aggregateCarrier(zc::ArrayPtr<const Field> fields, bool tagged);
+  zc::Maybe<ValueType> pointerSizedInteger() const;
+  bool generic(const mir::MirFunction& body) const;
+  bool discoverTypes(const mir::MirFunction& body);
+  bool discoverCallResults();
+  bool recordAggregate(const mir::MirNominalAggregateRvalue& aggregate);
+  void markReferenced(DefId id);
+  void markReferences();
+  zc::Maybe<uint32_t> selectEntry();
+  zc::Vector<DefId> interfaceMethods(DefId interface) const;
+  bool declareRecipe(SemanticTypeId id, const type::semantic::NominalTypeData& nominal);
+
+  zc::HashMap<DefId, zc::Maybe<const SemanticSignature&>> signatures;
+  zc::HashMap<DefId, uint32_t> sourceIndices;
+  zc::HashMap<ir::InstanceId, uint32_t> instanceIndices;
+  zc::HashMap<SemanticTypeId, ValueType> carriers;
+  zc::HashSet<SemanticTypeId> resolvingTypes;
+  zc::HashSet<SemanticTypeId> taskTypes;
+  zc::HashMap<SemanticTypeId, LayoutRecipe> recipes;
+  zc::HashMap<VtableKey, uint32_t> vtableIndices;
+  zc::HashSet<DefId> dispatchInterfaces;
+  zc::Vector<Vtable> vtables;
+  zc::Vector<GlobalData> globals;
+};
+
+zc::OneOf<Function, UnsupportedFeature, InvalidMir> lowerFunction(ModuleLowerer& module,
+                                                                  const mir::MirFunction& source,
+                                                                  zc::String&& symbol,
+                                                                  bool internal,
+                                                                  SemanticTypeId resultType);
+
+}  // namespace zomlang::compiler::lir::detail
