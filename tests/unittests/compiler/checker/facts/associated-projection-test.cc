@@ -531,16 +531,24 @@ alias MissingBehavior = <Box as BehaviorBound>::Output;
 ZC_TEST("AssociatedProjection substitutes concrete Self and interface arguments in a default") {
   ProjectionSession fixture(R"zom(
 interface WithSelf<T = bool> { type Item = (Self, T); }
+interface WithLiteral { type Pair = (Self, i32); }
 struct Box {}
 impl WithSelf for Box {}
+impl WithLiteral for Box {}
 alias Expected = (Box, bool);
+alias ExpectedLiteral = (Box, i32);
 alias Qualified = <Box as WithSelf>::Item;
 alias Unqualified = Box::Item;
+alias QualifiedLiteral = <Box as WithLiteral>::Pair;
+alias UnqualifiedLiteral = Box::Pair;
 )zom"_zc);
   fixture.check();
   const auto expected = fixture.aliasTarget("Expected"_zc);
   ZC_EXPECT(fixture.aliasTarget("Qualified"_zc) == expected);
   ZC_EXPECT(fixture.aliasTarget("Unqualified"_zc) == expected);
+  const auto expectedLiteral = fixture.aliasTarget("ExpectedLiteral"_zc);
+  ZC_EXPECT(fixture.aliasTarget("QualifiedLiteral"_zc) == expectedLiteral);
+  ZC_EXPECT(fixture.aliasTarget("UnqualifiedLiteral"_zc) == expectedLiteral);
 }
 
 ZC_TEST("AssociatedProjection substitutes Self in an imported default for both impl origins") {
@@ -552,9 +560,11 @@ alias ExpectedLocal = (Local, u8);
 alias ExpectedImported = (lib::Box, i64);
 alias LocalProjection = <Local as lib::WithSelf<u8>>::Item;
 alias ImportedProjection = lib::Box::Item;
+alias ExpectedLiteral = (lib::Box, i32);
+alias ImportedLiteral = <lib::Box as lib::WithSelf<i64>>::Pair;
 )zom"_zc,
                             R"zom(module child;
-export interface WithSelf<T> { type Item = (Self, T); }
+export interface WithSelf<T> { type Item = (Self, T); type Pair = (Self, i32); }
 export struct Box {}
 impl WithSelf<i64> for Box {}
 )zom"_zc);
@@ -562,6 +572,7 @@ impl WithSelf<i64> for Box {}
   ZC_EXPECT(fixture.aliasTarget("LocalProjection"_zc) == fixture.aliasTarget("ExpectedLocal"_zc));
   ZC_EXPECT(fixture.aliasTarget("ImportedProjection"_zc) ==
             fixture.aliasTarget("ExpectedImported"_zc));
+  ZC_EXPECT(fixture.aliasTarget("ImportedLiteral"_zc) == fixture.aliasTarget("ExpectedLiteral"_zc));
 }
 
 ZC_TEST("AssociatedProjection substitutes generic impl Self through an alias RHS") {
@@ -596,6 +607,261 @@ alias Inherited = <bool as Child>::Output;
   fixture.expectAlias("Explicit"_zc, PrimitiveKind::Bool);
   fixture.expectAlias("Defaulted"_zc, PrimitiveKind::I64);
   fixture.expectAlias("Inherited"_zc, PrimitiveKind::I64);
+}
+
+constexpr auto kStructuralProjectionImpls = R"zom(
+interface Marker {}
+interface Parent<X> { fn read(this); }
+interface Reader : Parent<i32> { type Item; }
+interface FromDyn<T> { type Element; }
+interface FromFunction<T> { type Result; }
+struct Wrap<T> { value: T, }
+error Fault {}
+impl<T> FromDyn<dyn Reader<Item = T> + Marker> for Wrap<T> { type Element = T; }
+impl<T> FromFunction<fn(T) -> T raises Fault> for Wrap<T> { type Result = T; }
+)zom"_zc;
+
+ZC_TEST(
+    "AssociatedProjection matches and materializes existential and fallible function arguments") {
+  const auto source = zc::str(kStructuralProjectionImpls, R"zom(
+alias QualifiedDyn = <Wrap<i32> as FromDyn<dyn Reader<Item = i32> + Marker>>::Element;
+alias UnqualifiedDyn = Wrap<i32>::Element;
+alias QualifiedFunction = <Wrap<i64> as FromFunction<fn(i64) -> i64 raises Fault>>::Result;
+alias UnqualifiedFunction = Wrap<i64>::Result;
+)zom"_zc);
+  ProjectionSession fixture(source.asPtr());
+  fixture.check();
+  fixture.expectAlias("QualifiedDyn"_zc, PrimitiveKind::I32);
+  fixture.expectAlias("UnqualifiedDyn"_zc, PrimitiveKind::I32);
+  fixture.expectAlias("QualifiedFunction"_zc, PrimitiveKind::I64);
+  fixture.expectAlias("UnqualifiedFunction"_zc, PrimitiveKind::I64);
+}
+
+ZC_TEST("AssociatedProjection distinguishes existential bindings and raises types") {
+  const auto source = zc::str(kStructuralProjectionImpls, R"zom(
+interface Different {}
+alias WrongMarker = <Wrap<i32> as FromDyn<dyn Reader<Item = i32> + Different>>::Element;
+alias WrongItem = <Wrap<i32> as FromDyn<dyn Reader<Item = i64> + Marker>>::Element;
+alias MissingRaises = <Wrap<i64> as FromFunction<fn(i64) -> i64>>::Result;
+)zom"_zc);
+  ProjectionSession fixture(source.asPtr());
+  const auto diagnostics = fixture.reject();
+  ZC_REQUIRE(diagnostics.size() == 3);
+  ZC_EXPECT(countCode(diagnostics, DiagID::NoAssociatedTypeProjection) == 3);
+}
+
+ZC_TEST(
+    "AssociatedProjection preserves nested interface instantiations in materialized arguments") {
+  ProjectionSession fixture(R"zom(
+interface TypeFamily<T> { type Value; }
+interface Outer<T> { type Item = T; }
+struct Wrap<T> {}
+struct Box {}
+alias Expected = (Wrap<i32>, TypeFamily<i32>, { value: i32 });
+impl Outer<Expected> for Box {}
+alias Qualified = <Box as Outer<Expected>>::Item;
+alias Unqualified = Box::Item;
+)zom"_zc);
+  fixture.check();
+  const auto expected = fixture.aliasTarget("Expected"_zc);
+  ZC_EXPECT(fixture.aliasTarget("Qualified"_zc) == expected);
+  ZC_EXPECT(fixture.aliasTarget("Unqualified"_zc) == expected);
+}
+
+ZC_TEST("AssociatedProjection follows imported generic heritage to the member declaration") {
+  ProjectionSession fixture(R"zom(
+import app::child as lib;
+alias Projected = <lib::Box as lib::Child<i32>>::Item;
+)zom"_zc,
+                            R"zom(module child;
+export interface Parent<T> { type Item = T; }
+export interface Child<T> : Parent<T> {}
+export struct Box {}
+impl Parent<i32> for Box {}
+impl Child<i32> for Box {}
+)zom"_zc);
+  fixture.check();
+  fixture.expectAlias("Projected"_zc, PrimitiveKind::I32);
+}
+
+ZC_TEST(
+    "AssociatedProjection distinguishes missing, constrained, and ambiguous inherited members") {
+  ProjectionSession fixture(R"zom(
+interface Parent { type Item = i32; }
+interface Other { type Item = bool; }
+interface Child : Parent {}
+interface Predicate {}
+interface Conditional : Parent {}
+interface Joint : Parent + Other {}
+struct Box {}
+impl Parent for Box {}
+impl Conditional for Box where Box: Predicate {}
+alias MissingDerived = <Box as Child>::Item;
+alias Unsupported = <Box as Conditional>::Item;
+alias AmbiguousDerived = <Box as Joint>::Item;
+)zom"_zc);
+  const auto diagnostics = fixture.reject();
+  ZC_REQUIRE(diagnostics.size() == 3);
+  ZC_EXPECT(countCode(diagnostics, DiagID::NoAssociatedTypeProjection) == 1);
+  ZC_EXPECT(countCode(diagnostics, DiagID::TypeExpressionSemanticsUnavailable) == 1);
+  ZC_EXPECT(countCode(diagnostics, DiagID::AmbiguousAssociatedTypeProjection) == 1);
+  for (const auto& diagnostic : diagnostics) {
+    if (diagnostic.code() != DiagID::AmbiguousAssociatedTypeProjection) continue;
+    const auto related = diagnostic.related();
+    ZC_REQUIRE(related.size() == 2);
+    ZC_EXPECT(related[0].code == DiagID::AssociatedTypeCandidateHere);
+    ZC_EXPECT(related[1].code == DiagID::AssociatedTypeCandidateHere);
+  }
+}
+
+ZC_TEST("AssociatedProjection diagnoses generic members and absent concrete candidates") {
+  ProjectionSession fixture(R"zom(
+interface Family { type Member<T>; }
+interface Reader { type Available; }
+struct Box {}
+impl Family for Box {}
+alias Qualified = <Box as Family>::Member;
+alias Unqualified = Box::Member;
+alias Unknown = <Box as Family>::Unknown;
+alias Missing = Box::Available;
+)zom"_zc);
+  const auto diagnostics = fixture.reject();
+  ZC_REQUIRE(diagnostics.size() == 4);
+  ZC_EXPECT(countCode(diagnostics, DiagID::TypeExpressionSemanticsUnavailable) == 2);
+  ZC_EXPECT(countCode(diagnostics, DiagID::MemberNotFound) == 1);
+  ZC_EXPECT(countCode(diagnostics, DiagID::NoAssociatedTypeProjection) == 1);
+}
+
+ZC_TEST("AssociatedProjection rejects overlapping impls and uninstantiated interface arguments") {
+  ProjectionSession fixture(R"zom(
+interface Reader<T> { type Item = T; }
+struct Box {}
+impl<T> Reader<T> for Box {}
+impl Reader<i64> for Box {}
+alias Ambiguous = <Box as Reader<i64>>::Item;
+alias Open<T> = <Box as Reader<T>>::Item;
+alias UnknownArguments = Box::Item;
+)zom"_zc);
+  const auto diagnostics = fixture.reject();
+  ZC_REQUIRE(diagnostics.size() == 3);
+  ZC_EXPECT(countCode(diagnostics, DiagID::AmbiguousAssociatedTypeProjection) == 1);
+  ZC_EXPECT(countCode(diagnostics, DiagID::TypeExpressionSemanticsUnavailable) == 2);
+  for (const auto& diagnostic : diagnostics) {
+    if (diagnostic.code() != DiagID::AmbiguousAssociatedTypeProjection) continue;
+    const auto related = diagnostic.related();
+    ZC_REQUIRE(related.size() == 1);
+    ZC_EXPECT(related[0].code == DiagID::AssociatedTypeCandidateHere);
+  }
+}
+
+ZC_TEST("AssociatedProjection cannot expose an unauthorized component of an imported result") {
+  ProjectionSession fixture(R"zom(
+import app::child as lib;
+alias Hidden = <lib::Box as lib::Reader>::Item;
+)zom"_zc,
+                            R"zom(module child;
+export interface Reader { type Item; }
+export struct Box {}
+struct Hidden {}
+impl Reader for Box { type Item = (i32, Hidden); }
+)zom"_zc);
+  const auto diagnostics = fixture.reject();
+  ZC_REQUIRE(diagnostics.size() == 1);
+  ZC_EXPECT(diagnostics[0].code() == DiagID::TypeExpressionSemanticsUnavailable);
+}
+
+ZC_TEST("AssociatedProjection resolves Self in nominal fields and method signatures") {
+  ProjectionSession fixture(R"zom(
+interface Owned { type Item; }
+struct Box {
+    unqualified: Self::Item,
+    qualified: <Self as Owned>::Item,
+}
+class Holder {
+    fn choose(this, value: Self::Item) -> <Self as Owned>::Item { return value; }
+}
+impl Owned for Box { type Item = i32; }
+impl Owned for Holder { type Item = bool; }
+interface CopyValue {
+    type Item;
+    fn copyValue(this, value: i32) -> i32;
+}
+struct Copier {}
+impl CopyValue for Copier {
+    type Item = i32;
+    fn copyValue(this, value: Self::Item) -> <Self as CopyValue>::Item { return value; }
+}
+)zom"_zc);
+  fixture.check();
+
+  for (const auto name : {"unqualified"_zc, "qualified"_zc}) {
+    const auto& field = fixture.signature(name).payload.variant();
+    ZC_REQUIRE(field.is<ValueSignature>());
+    fixture.expectPrimitive(field.get<ValueSignature>().type, PrimitiveKind::I32);
+  }
+  const auto& method = fixture.signature("choose"_zc).payload.variant();
+  ZC_REQUIRE(method.is<CallableSignature>());
+  const auto& callable = method.get<CallableSignature>();
+  ZC_REQUIRE(callable.parameters.size() == 1);
+  fixture.expectPrimitive(callable.success, PrimitiveKind::Bool);
+  ZC_EXPECT(callable.parameters[0].type == callable.success);
+}
+
+ZC_TEST("AssociatedProjection rejects open nominal Self in both spellings") {
+  ProjectionSession fixture(R"zom(
+interface Owned { type Item; }
+struct Box<T> {
+    unqualified: Self::Item,
+    qualified: <Self as Owned>::Item,
+}
+impl<T> Owned for Box<T> { type Item = T; }
+)zom"_zc);
+  const auto diagnostics = fixture.reject();
+  ZC_EXPECT(countCode(diagnostics, DiagID::TypeExpressionSemanticsUnavailable) == 2);
+  ZC_EXPECT(diagnostics.size() == 2);
+}
+
+ZC_TEST("AssociatedProjection rejects incompatible structural interface arguments") {
+  ProjectionSession fixture(R"zom(
+interface Shape<T> { type Item; }
+struct RefSubject {}
+struct PtrSubject {}
+struct FixedSubject {}
+struct ObjectSubject {}
+impl<T> Shape<&T> for RefSubject { type Item = T; }
+impl<T> Shape<*const T> for PtrSubject { type Item = T; }
+impl<T> Shape<[T; 2]> for FixedSubject { type Item = T; }
+alias ObjectInput = { left: i32, right?: bool };
+impl Shape<ObjectInput> for ObjectSubject { type Item = i32; }
+alias Reference = <RefSubject as Shape<&mut i32>>::Item;
+alias Pointer = <PtrSubject as Shape<*mut i32>>::Item;
+alias Array = <FixedSubject as Shape<[i32; 3]>>::Item;
+alias ObjectArity = <ObjectSubject as Shape<{ left: i32 }>>::Item;
+alias ObjectName = <ObjectSubject as Shape<{ left: i32, tail?: bool }>>::Item;
+alias ObjectMutability = <ObjectSubject as Shape<{ mut left: i32, right?: bool }>>::Item;
+alias ObjectPresence = <ObjectSubject as Shape<{ left: i32, right: bool }>>::Item;
+alias ObjectType = <ObjectSubject as Shape<{ left: i64, right?: bool }>>::Item;
+)zom"_zc);
+  const auto diagnostics = fixture.reject();
+  ZC_EXPECT(countCode(diagnostics, DiagID::NoAssociatedTypeProjection) == 8);
+  ZC_EXPECT(diagnostics.size() == 8);
+}
+
+ZC_TEST("AssociatedProjection preserves canonical intersections in both spellings") {
+  ProjectionSession fixture(R"zom(
+interface Shape<T> { type Item = T; }
+struct Subject {}
+interface First { fn first(this); }
+interface Second { fn second(this); }
+alias Argument = First & Second;
+impl Shape<Argument> for Subject {}
+alias Qualified = <Subject as Shape<Second & First>>::Item;
+alias Unqualified = Subject::Item;
+)zom"_zc);
+  fixture.check();
+  const auto argument = fixture.aliasTarget("Argument"_zc);
+  ZC_EXPECT(fixture.aliasTarget("Qualified"_zc) == argument);
+  ZC_EXPECT(fixture.aliasTarget("Unqualified"_zc) == argument);
 }
 
 }  // namespace
