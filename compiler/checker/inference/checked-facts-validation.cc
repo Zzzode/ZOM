@@ -1128,9 +1128,24 @@ bool validSourceFailure(const CheckerFailureRef& failure, identity::ModuleId mod
     if (!validDisplayArgument(argument, module, input)) return false;
   }
   for (const auto& note : failure.notes) {
-    if (!validModuleSpan(moduleKey, input.source, note.span) ||
-        diagnostics::getDiagnosticInfo(note.diagnostic.diagnosticId()).argCount !=
-            note.arguments.size()) {
+    const auto noteCode = note.diagnostic.diagnosticId();
+    if (diagnostics::getDiagnosticInfo(noteCode).argCount != note.arguments.size()) {
+      return false;
+    }
+    if (noteCode == diagnostics::DiagID::AssociatedTypeCandidateHere) {
+      if (failure.diagnostic != CheckerErrorId::AmbiguousAssociatedTypeProjection() ||
+          note.causeDefinition == zc::none) {
+        return false;
+      }
+      const auto declaration =
+          input.identities.definitionDeclaration(ZC_ASSERT_NONNULL(note.causeDefinition));
+      if (declaration == zc::none ||
+          ZC_ASSERT_NONNULL(declaration).record.kind() !=
+              identity::DefinitionKind::AssociatedType ||
+          ZC_ASSERT_NONNULL(declaration).source != note.span) {
+        return false;
+      }
+    } else if (!validModuleSpan(moduleKey, input.source, note.span)) {
       return false;
     }
     ZC_IF_SOME(definition, note.causeDefinition) {
@@ -1328,6 +1343,40 @@ CheckedFactsSourceRejectionVerificationResult CheckedFactsSourceRejectionVerifie
     }
   }
   return zc::mv(rejection);
+}
+
+struct VerifiedBodyProjectionFailure::Impl final {
+  explicit Impl(CheckedFactsSourceRejected&& rejection) noexcept : rejection(zc::mv(rejection)) {}
+  CheckedFactsSourceRejected rejection;
+};
+
+VerifiedBodyProjectionFailure::VerifiedBodyProjectionFailure(zc::Own<Impl>&& impl) noexcept
+    : impl(zc::mv(impl)) {}
+VerifiedBodyProjectionFailure::~VerifiedBodyProjectionFailure() noexcept(false) = default;
+VerifiedBodyProjectionFailure::VerifiedBodyProjectionFailure(
+    VerifiedBodyProjectionFailure&&) noexcept = default;
+VerifiedBodyProjectionFailure& VerifiedBodyProjectionFailure::operator=(
+    VerifiedBodyProjectionFailure&&) noexcept = default;
+
+const CheckerFailureRef& VerifiedBodyProjectionFailure::failure() const noexcept {
+  return impl->rejection.failures[0];
+}
+
+zc::Maybe<VerifiedBodyProjectionFailure> VerifiedBodyProjectionFailure::verify(
+    CheckedFactsSourceRejected&& rejection, const CheckedFactsVerificationInput& input) {
+  if (rejection.failures.size() != 1 || !rejection.advisories.empty() ||
+      rejection.recoveryLedgers.size() != 1) {
+    return zc::none;
+  }
+  const auto diagnostic = rejection.failures.front().diagnostic;
+  if (diagnostic != CheckerErrorId::NoAssociatedTypeProjection() &&
+      diagnostic != CheckerErrorId::AmbiguousAssociatedTypeProjection()) {
+    return zc::none;
+  }
+  auto verified = CheckedFactsSourceRejectionVerifier::verify(zc::mv(rejection), input);
+  if (!verified.is<CheckedFactsSourceRejected>()) return zc::none;
+  return VerifiedBodyProjectionFailure(
+      zc::heap<Impl>(zc::mv(verified).get<CheckedFactsSourceRejected>()));
 }
 
 }  // namespace zomlang::compiler::checker::checked

@@ -811,6 +811,112 @@ attachRecoveryLedger(checked::CheckedFactsSourceRejected&& rejection,
   return zc::mv(rejection);
 }
 
+zc::Maybe<checked::CheckedFactsInvariantRejected> sealBodyProjectionFailure(
+    signature::SignatureSourceFailureRef& failure, ast::NodeId annotation,
+    const BodyCheckingInput& input, const identity::RegistryBrandIssuer& factStoreBrands) {
+  using Diagnostic = signature::SignatureSourceDiagnostic;
+  if (failure.diagnostic != Diagnostic::NoAssociatedTypeProjection &&
+      failure.diagnostic != Diagnostic::AmbiguousAssociatedTypeProjection) {
+    return zc::none;
+  }
+  const auto& boundModule = input.boundModule;
+  const auto owner = enclosingBodyOwner(boundModule, annotation);
+  if (owner == zc::none) return zc::none;
+
+  const auto reject = [&] {
+    return rejectInvariant(signature::CheckerInvariantKind::InvalidFact, boundModule.module(),
+                           failure.emitterOrdinal.siteSchemaPreorder, zc::none, failure.primaryNode,
+                           failure.primarySpan.clone());
+  };
+  const auto ownerOrdinal = definitionPreorder(boundModule, ZC_ASSERT_NONNULL(owner));
+  if (ownerOrdinal == zc::none || failure.arguments.size() != 2) return reject();
+
+  zc::Vector<identity::DefId> importedDefinitions;
+  const auto authorizeImport = [&](identity::DefId definition) {
+    if (input.importedSignatures.lookupDefinition(definition) != zc::none ||
+        input.importedSignatures.supportDefinition(definition) != zc::none) {
+      importedDefinitions.add(definition);
+    }
+  };
+  zc::Vector<checked::CheckerDisplayArgument> arguments;
+  const auto& first = failure.arguments[0].variant();
+  const auto& second = failure.arguments[1].variant();
+  if (failure.diagnostic == Diagnostic::NoAssociatedTypeProjection) {
+    if (!first.is<signature::SignatureDefinitionDisplayArg>()) return reject();
+    const auto definition = first.get<signature::SignatureDefinitionDisplayArg>().definition;
+    authorizeImport(definition);
+    arguments.add(checked::CheckerDisplayArgument(checked::DefinitionDisplayArg{definition}));
+  } else {
+    if (!first.is<signature::SignatureIdentifierDisplayArg>()) return reject();
+    arguments.add(checked::CheckerDisplayArgument(checked::IdentifierDisplayArg{
+        first.get<signature::SignatureIdentifierDisplayArg>().identifier.clone()}));
+  }
+  if (!second.is<signature::SignatureTypeDisplayArg>()) return reject();
+  arguments.add(checked::CheckerDisplayArgument(
+      checked::TypeDisplayArg{second.get<signature::SignatureTypeDisplayArg>().type, zc::none}));
+
+  zc::Vector<checked::CheckerNoteRef> notes(failure.associatedTypeCandidates.size());
+  for (const auto candidate : failure.associatedTypeCandidates) {
+    auto declaration = input.identities.definitionDeclaration(candidate);
+    if (declaration == zc::none) return reject();
+    authorizeImport(candidate);
+    notes.add(checked::CheckerNoteRef{checked::CheckerNoteId::AssociatedTypeCandidateHere(),
+                                      ZC_ASSERT_NONNULL(declaration).source.clone(),
+                                      {},
+                                      candidate});
+  }
+  constexpr auto stage = checked::CheckerDiagnosticStage::Body;
+  const auto diagnostic = failure.diagnostic == Diagnostic::NoAssociatedTypeProjection
+                              ? checked::CheckerErrorId::NoAssociatedTypeProjection()
+                              : checked::CheckerErrorId::AmbiguousAssociatedTypeProjection();
+  zc::Vector<checked::CheckerFailureRef> failures;
+  failures.add(
+      checked::CheckerFailureRef{diagnostic,
+                                 stage,
+                                 failure.primaryNode,
+                                 failure.primarySpan.clone(),
+                                 zc::mv(arguments),
+                                 zc::mv(notes),
+                                 checked::CheckerDiagnosticProducer::Projection,
+                                 checked::CheckerRecoveryPolicy(checked::CreateRootRecoveryPolicy{
+                                     checked::CheckerRecoveryClass::FailedProjection, true}),
+                                 {static_cast<uint8_t>(stage), ZC_ASSERT_NONNULL(ownerOrdinal),
+                                  failure.emitterOrdinal.siteSchemaPreorder, 0},
+                                 zc::none});
+  auto ledgered = attachRecoveryLedger(
+      checked::CheckedFactsSourceRejected{zc::mv(failures), {}, {}}, input, factStoreBrands);
+  if (ledgered.is<checked::CheckedFactsInvariantRejected>()) {
+    return zc::mv(ledgered).get<checked::CheckedFactsInvariantRejected>();
+  }
+  auto& rejection = ledgered.get<checked::CheckedFactsSourceRejected>();
+  const auto& parsed = boundModule.parsedModule();
+  const checked::CheckedFactsVerificationInput verification{
+      boundModule.semanticContext(),
+      boundModule.semanticFingerprint(),
+      boundModule.module(),
+      parsed.source(),
+      parsed.contentDigest(),
+      parsed.receipt(),
+      input.signatureFacts.revision(),
+      input.importedSignatures.revision(),
+      input.coherence.revision(),
+      input.semanticOptions,
+      input.requirements.nodeRequirements(),
+      input.requirements.definitionRequirements(),
+      input.requirements.captureRequirements(),
+      importedDefinitions.asPtr(),
+      {},
+      rejection.failures.asPtr(),
+      boundModule.definitions().ownerLocalBindings(),
+      boundModule.definitions().anonymousEntities(),
+      input.identities,
+      input.semanticTypes};
+  auto verified = checked::VerifiedBodyProjectionFailure::verify(zc::mv(rejection), verification);
+  if (verified == zc::none) return reject();
+  failure.bodyProjection = zc::mv(verified);
+  return zc::none;
+}
+
 /// \brief Resolves nominal aggregate locals passed by value to direct calls.
 bool isByValueNominalLocalArgument(const BodyCheckingInput& input, ast::NodeId argument,
                                    identity::SemanticTypeId argumentType) {

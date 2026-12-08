@@ -741,27 +741,22 @@ bool projectAssociatedTypeCandidates(
     const signature::SignatureSourceFailureRef& failure, const CheckerIdentityAuthority& identities,
     const type::SemanticTypeStore& semanticTypes, const identity::ModuleKey& module) {
   for (const auto candidate : failure.associatedTypeCandidates) {
-    const auto definition = identities.definition(candidate);
-    if (definition == zc::none) return false;
-    const auto& record = ZC_ASSERT_NONNULL(definition).record();
-    if (record.kind() != identity::DefinitionKind::AssociatedType) return false;
+    const auto declaration = identities.definitionDeclaration(candidate);
+    if (declaration == zc::none) return false;
+    const auto& value = ZC_ASSERT_NONNULL(declaration);
+    if (value.record.kind() != identity::DefinitionKind::AssociatedType) return false;
     // Related semantic provenance is scoped to the primary diagnostic's crate.
-    if (record.module().crate() != module.crate()) continue;
-    const auto candidateModule = identities.module(record.module());
-    if (candidateModule == zc::none) return false;
-    const auto candidateView = identities.boundModule(ZC_ASSERT_NONNULL(candidateModule).handle());
-    if (candidateView == zc::none) return false;
-    const auto& inventory = ZC_ASSERT_NONNULL(candidateView).definitions();
-    const auto index = inventory.indexOf(candidate);
-    if (index == zc::none) return false;
+    if (!value.source.source().belongsTo(module.crate())) continue;
     const checked::CheckerNoteRef note{
-        checked::CheckerNoteId::AssociatedTypeCandidateHere(),
-        inventory.definitions()[ZC_ASSERT_NONNULL(index)].source.clone(),
-        {},
-        candidate};
+        checked::CheckerNoteId::AssociatedTypeCandidateHere(), value.source.clone(), {}, candidate};
     related.add(projectCheckerNote(note, identities, semanticTypes));
   }
   return true;
+}
+
+void appendBatch(SemanticDiagnosticFactBatch& batch, SemanticDiagnosticFactBatch&& addition) {
+  for (auto& fact : addition.facts) { batch.facts.add(zc::mv(fact)); }
+  for (auto& provenance : addition.provenance) { batch.provenance.add(zc::mv(provenance)); }
 }
 
 void appendDigestPath(zc::Vector<uint32_t>& path, zc::ArrayPtr<const uint8_t> bytes) {
@@ -789,6 +784,20 @@ SemanticDiagnosticBatchProjectionResult projectSignatureSourceDiagnostics(
   for (const auto& failure : rejected.failures) {
     if (!validSignatureProjectionArguments(failure)) {
       return SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
+    }
+    ZC_IF_SOME(body, failure.bodyProjection) {
+      const auto& checkedFailure = body.failure();
+      if (checkedFailure.diagnostic.diagnosticId() !=
+              static_cast<diagnostics::DiagID>(failure.diagnostic) ||
+          checkedFailure.primaryNode != failure.primaryNode ||
+          checkedFailure.primarySpan != failure.primarySpan) {
+        return SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
+      }
+      auto projection = projectCheckedFactsSourceFailures(boundModule, identities, semanticTypes,
+                                                          {&checkedFailure, 1});
+      if (!projection.is<SemanticDiagnosticFactBatch>()) return projection;
+      appendBatch(batch, zc::mv(projection).get<SemanticDiagnosticFactBatch>());
+      continue;
     }
     auto owner = checkerOwner(boundModule, identities, failure.emitterOrdinal.ownerSchemaPreorder);
     if (owner == zc::none) return SemanticDiagnosticBatchProjectionFailure::InvalidOwnerIdentity;
@@ -829,9 +838,7 @@ SemanticDiagnosticBatchProjectionResult projectSignatureSourceDiagnostics(
   if (!advisories.is<SemanticDiagnosticFactBatch>()) {
     return SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
   }
-  auto advisoryBatch = zc::mv(advisories).get<SemanticDiagnosticFactBatch>();
-  for (auto& fact : advisoryBatch.facts) { batch.facts.add(zc::mv(fact)); }
-  for (auto& provenance : advisoryBatch.provenance) { batch.provenance.add(zc::mv(provenance)); }
+  appendBatch(batch, zc::mv(advisories).get<SemanticDiagnosticFactBatch>());
   return batch;
 }
 
@@ -876,6 +883,10 @@ SemanticDiagnosticBatchProjectionResult projectCheckedFactsSourceFailures(
     }
     zc::Vector<diagnostics::SemanticDiagnosticRelatedSite> related(failure.notes.size());
     for (const auto& note : failure.notes) {
+      if (note.diagnostic == checked::CheckerNoteId::AssociatedTypeCandidateHere() &&
+          !note.span.source().belongsTo(ZC_ASSERT_NONNULL(module).key().crate())) {
+        continue;
+      }
       related.add(projectCheckerNote(note, identities, semanticTypes));
     }
     ZC_IF_SOME(moduleEntry, module) {

@@ -289,6 +289,19 @@ zc::Maybe<const binder::MaterializedDefinitionIdentityEntry&> CheckerIdentityAut
   return impl->namedDefinitions.find(key.bytes());
 }
 
+zc::Maybe<const binder::MaterializedDefinitionInventoryEntry&>
+CheckerIdentityAuthority::definitionDeclaration(identity::DefId handle) const noexcept {
+  ZC_IF_SOME(identity, definition(handle)) {
+    ZC_IF_SOME(ownerModule, module(identity.record().module())) {
+      ZC_IF_SOME(view, boundModule(ownerModule.handle())) {
+        const auto& inventory = view.definitions();
+        ZC_IF_SOME(index, inventory.indexOf(handle)) { return inventory.definitions()[index]; }
+      }
+    }
+  }
+  return zc::none;
+}
+
 zc::Maybe<const identity::DefinitionIdentityAuthority&>
 CheckerIdentityAuthority::definitionAuthority(identity::DefId handle) const noexcept {
   if (definition(handle) == zc::none) return zc::none;

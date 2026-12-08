@@ -1336,6 +1336,10 @@ attachRecoveryLedger(checked::CheckedFactsSourceRejected&& rejection,
                      const BodyCheckingInput& input,
                      const identity::RegistryBrandIssuer& factStoreBrands);
 
+zc::Maybe<checked::CheckedFactsInvariantRejected> sealBodyProjectionFailure(
+    signature::SignatureSourceFailureRef& failure, ast::NodeId annotation,
+    const BodyCheckingInput& input, const identity::RegistryBrandIssuer& factStoreBrands);
+
 /// \brief Resolves nominal aggregate locals passed by value to direct calls.
 bool isByValueNominalLocalArgument(const BodyCheckingInput& input, ast::NodeId argument,
                                    identity::SemanticTypeId argumentType);

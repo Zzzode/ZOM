@@ -58,6 +58,9 @@ public:
       identity::DefId handle) const noexcept;
   ZC_NODISCARD zc::Maybe<const binder::MaterializedDefinitionIdentityEntry&> definition(
       const identity::DefinitionKey& key) const noexcept;
+  /// \brief Returns the retained declaration and source span of a named definition.
+  ZC_NODISCARD zc::Maybe<const binder::MaterializedDefinitionInventoryEntry&> definitionDeclaration(
+      identity::DefId handle) const noexcept;
   /// \brief Returns the retained complete callable-header authority for one definition.
   ZC_NODISCARD zc::Maybe<const identity::DefinitionIdentityAuthority&> definitionAuthority(
       identity::DefId handle) const noexcept;
