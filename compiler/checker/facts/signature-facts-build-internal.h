@@ -103,6 +103,8 @@ public:
 
   void seedAlias(identity::DefId definition);
   zc::Maybe<BuiltSourceType> build(ast::NodeId node);
+  zc::Maybe<BuiltSourceType> buildAssociatedBinding(ast::NodeId node,
+                                                    identity::SemanticTypeId subject);
   zc::Maybe<BuiltSourceType> buildAliasDefault(ast::NodeId node, size_t precedingCount);
   zc::Maybe<InterfaceInstantiation> buildInterface(ast::NodeId node,
                                                    zc::Maybe<identity::DefId> resolved = zc::none,
@@ -163,6 +165,7 @@ private:
                                                   ast::IdentId name, bool rooted,
                                                   const ast::NodeList& arguments);
   zc::Maybe<BuiltSourceType> buildProjectionSelf(ast::NodeId node);
+  zc::Maybe<BuiltSourceType> buildAssociatedSelf() const;
   zc::Maybe<identity::DefId> resolveTypePath(ast::IdentList segments, bool rooted) const;
   zc::Maybe<identity::DefId> resolveImportedTypePath(ast::IdentList segments, bool rooted) const;
   zc::Maybe<identity::GenericParameterId> currentGenericParameter(zc::StringPtr name,
@@ -260,6 +263,7 @@ private:
   zc::ArrayPtr<const identity::GenericParameterId> genericParameters;
   zc::Vector<SignatureSourceFailureRef>& sink;
   zc::Maybe<identity::DefId> contextualInterface;
+  zc::Maybe<identity::SemanticTypeId> associatedSelf;
   /// \brief Ground success type of the core task-spawn intrinsic when the caller
   /// has one. Only the return- and field-position builders receive it, so a task
   /// handle reaching either position is reported as a concurrency gap while

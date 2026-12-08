@@ -121,7 +121,8 @@ private:
   zc::Maybe<TypeId> defaultType(const ProjectionCandidate& candidate);
   zc::Maybe<zc::Vector<TypeSubstitution>> interfaceSubstitutions(
       const InterfaceInstantiation& interface);
-  zc::Maybe<TypeId> substitute(TypeId type, zc::ArrayPtr<const TypeSubstitution> substitutions);
+  zc::Maybe<TypeId> substitute(TypeId type, zc::ArrayPtr<const TypeSubstitution> substitutions,
+                               zc::Maybe<InterfaceSelfSubstitution> interfaceSelf = zc::none);
   zc::Maybe<InterfaceInstantiation> substituteInterface(
       const InterfaceInstantiation& interface, zc::ArrayPtr<const TypeSubstitution> substitutions);
   zc::Maybe<identity::DefId> uniqueVisibleDeclaration();
@@ -539,8 +540,9 @@ bool ProjectionResolver::isGeneric(identity::DefId associated) {
 }
 
 zc::Maybe<TypeId> ProjectionResolver::substitute(
-    TypeId type, zc::ArrayPtr<const TypeSubstitution> substitutions) {
-  auto result = substituteType(builder.semanticTypes, type, substitutions);
+    TypeId type, zc::ArrayPtr<const TypeSubstitution> substitutions,
+    zc::Maybe<InterfaceSelfSubstitution> interfaceSelf) {
+  auto result = substituteType(builder.semanticTypes, type, substitutions, interfaceSelf);
   if (result.is<TypeId>()) return result.get<TypeId>();
   return zc::none;
 }
@@ -815,11 +817,14 @@ zc::Maybe<TypeId> ProjectionResolver::target(const ProjectionCandidate& candidat
                                    {}, builder.sink, zc::none, zc::none, builder.importedSignatures,
                                    true, builder.markerShapes, builder.localSignatures,
                                    builder.visitingAliases, builder.visitingProjections);
-  ZC_IF_SOME(built, bindingBuilder.build(rhs)) { return substitute(built.type, mapping); }
+  ZC_IF_SOME(built, bindingBuilder.buildAssociatedBinding(rhs, subject)) {
+    return substitute(built.type, mapping);
+  }
   return zc::none;
 }
 
 zc::Maybe<TypeId> ProjectionResolver::defaultType(const ProjectionCandidate& candidate) {
+  const InterfaceSelfSubstitution self{candidate.interface.interface, subject};
   ZC_IF_SOME(node, builder.localDefinitionNode(candidate.associated)) {
     const auto& tree = builder.boundModule.tree();
     const ast::NodeId rhs(tree.node(node).payload.words[ast::kAssociatedTypeDeclDefaultTyWord]);
@@ -835,14 +840,14 @@ zc::Maybe<TypeId> ProjectionResolver::defaultType(const ProjectionCandidate& can
                                      builder.markerShapes, builder.localSignatures,
                                      builder.visitingAliases, builder.visitingProjections);
     ZC_IF_SOME(built, defaultBuilder.build(rhs)) {
-      return substitute(built.type, ZC_ASSERT_NONNULL(mapping).asPtr());
+      return substitute(built.type, ZC_ASSERT_NONNULL(mapping).asPtr(), self);
     }
   } else ZC_IF_SOME(signature, builder.importedTypeSignature(candidate.associated)) {
     if (!signature.payload.variant().is<AssociatedTypeSignature>()) return zc::none;
     const auto& associated = signature.payload.variant().get<AssociatedTypeSignature>();
     ZC_IF_SOME(type, associated.defaultType) {
       ZC_IF_SOME(mapping, interfaceSubstitutions(candidate.interface)) {
-        return substitute(type, mapping.asPtr());
+        return substitute(type, mapping.asPtr(), self);
       }
     }
   }
@@ -1006,7 +1011,25 @@ zc::Maybe<BuiltSourceType> ProjectionResolver::resolve(
   return zc::none;
 }
 
+zc::Maybe<BuiltSourceType> SourceTypeBuilder::buildAssociatedBinding(
+    ast::NodeId node, identity::SemanticTypeId subject) {
+  const auto previous = associatedSelf;
+  associatedSelf = subject;
+  ZC_DEFER(associatedSelf = previous);
+  return build(node);
+}
+
+zc::Maybe<BuiltSourceType> SourceTypeBuilder::buildAssociatedSelf() const {
+  ZC_IF_SOME(subject, associatedSelf) {
+    ZC_IF_SOME(pattern, patternForSemanticType(subject)) {
+      return BuiltSourceType{subject, zc::mv(pattern)};
+    }
+  }
+  return zc::none;
+}
+
 zc::Maybe<BuiltSourceType> SourceTypeBuilder::buildProjectionSelf(ast::NodeId node) {
+  if (associatedSelf != zc::none) return buildAssociatedSelf();
   const auto& tree = boundModule.tree();
   const auto buildNominal = [&](identity::DefId definition) -> zc::Maybe<BuiltSourceType> {
     ZC_IF_SOME(owner, materializedDefinition(boundModule.definitions(), definition)) {
