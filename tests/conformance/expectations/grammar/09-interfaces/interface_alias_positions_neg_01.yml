@@ -1,0 +1,5 @@
+section: "9.2 Interface bounds"
+covers_rule: "interfaceBoundList, standaloneImplDeclaration, interfaceAssocType"
+expected: "ACCEPT"
+notes:
+  - "The checker diagnoses malformed interface-targeting aliases and their uses."

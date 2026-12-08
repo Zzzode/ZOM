@@ -19,6 +19,11 @@ add_ztest_unit_test(
 add_ztest_unit_test(facts-cross-module-facts-test facts/cross-module-facts-test.cc LIBRARIES checker)
 add_ztest_unit_test(facts-dispatch-facts-test facts/dispatch-facts-test.cc LIBRARIES driver)
 add_ztest_unit_test(facts-signature-facts-test facts/signature-facts-test.cc LIBRARIES driver)
+target_sources(
+  facts-signature-facts-test PRIVATE
+  facts/signature-facts-codec-test.cc
+  facts/signature-facts-source-test.cc
+  facts/signature-facts-verifier-test.cc)
 add_ztest_unit_test(
   facts-union-canonicalization-test facts/union-canonicalization-test.cc
   LIBRARIES driver)

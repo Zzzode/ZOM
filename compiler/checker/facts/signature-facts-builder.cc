@@ -377,16 +377,15 @@ zc::Maybe<SignatureScope> signatureScope(const CheckerBoundModuleView& input,
 
 DefinitionSignatureBuilder::DefinitionSignatureBuilder(
     const SignatureFactsBuildInput& input, zc::Vector<SignatureSourceFailureRef>& sourceFailures,
-    zc::ArrayPtr<const ast::NodeId> failedHeritageDeclarations,
-    zc::Vector<identity::DefId>& failedInterfaces, IntrinsicRoleRegistry& roleRegistry,
-    zc::Vector<BuiltSignature>& built)
+    const ValidatedInterfaceHeritage& heritage, zc::Vector<identity::DefId>& failedInterfaces,
+    IntrinsicRoleRegistry& roleRegistry, zc::Vector<BuiltSignature>& built)
     : input(input),
       tree(input.boundModule.tree()),
       module(input.boundModule.module()),
       genericIndex(input.boundModule.definitions()),
       definitionInventory(binder::DefinitionInventory::collect(tree)),
       sourceFailures(sourceFailures),
-      failedHeritageDeclarations(failedHeritageDeclarations),
+      heritage(heritage),
       failedInterfaces(failedInterfaces),
       roleRegistry(roleRegistry),
       built(built) {}
@@ -521,12 +520,8 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
   if (heritageResult.is<SignatureFactsInvariantRejected>()) {
     return zc::mv(heritageResult.get<SignatureFactsInvariantRejected>());
   }
-  zc::Vector<ast::NodeId> failedHeritageDeclarations;
-  {
-    auto& heritage = heritageResult.get<ValidatedInterfaceHeritage>();
-    for (auto& failure : heritage.failures) { sourceFailures.add(zc::mv(failure)); }
-    for (const auto node : heritage.failedDeclarations) { failedHeritageDeclarations.add(node); }
-  }
+  auto& heritage = heritageResult.get<ValidatedInterfaceHeritage>();
+  for (auto& failure : heritage.failures) { sourceFailures.add(zc::mv(failure)); }
   const auto isLocalDefinition =
       [&](const binder::MaterializedDefinitionInventoryEntry& definition) {
         return definition.record.module().encode().asPtr() == moduleKey.encode().asPtr();
@@ -643,8 +638,7 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
   zc::Vector<ImplAuthorityCensusEntry> sourceImplCensus(builtImplCensus.size());
   for (auto& value : builtImplCensus) { sourceImplCensus.add(zc::mv(value.entry)); }
 
-  detail::DefinitionSignatureBuilder definitionBuilder(input, sourceFailures,
-                                                       failedHeritageDeclarations.asPtr(),
+  detail::DefinitionSignatureBuilder definitionBuilder(input, sourceFailures, heritage,
                                                        failedInterfaces, roleRegistry, built);
   for (const auto& definition : input.boundModule.definitions().definitions()) {
     if (!isLocalDefinition(definition) || !isSignatureBearingDefinition(definition.record.kind())) {

@@ -152,81 +152,32 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildAsso
           checkerInvariant(CheckerInvariantKind::InvalidFact, module, associatedBoundList.value));
     }
     for (const auto boundNode : tree.list(associatedBoundNodes)) {
-      if (!tree.contains(boundNode)) {
-        auto failure =
-            signatureSourceFailure(SignatureSourceDiagnostic::AssociatedTypeBoundNotFound,
-                                   input.boundModule, definition.node, boundNode);
-        if (failure == zc::none) {
-          return buildReject(checkerInvariant(CheckerInvariantKind::InputReceiptMismatch, module,
-                                              boundNode.value));
+      const auto failureCount = sourceFailures.size();
+      auto boundInterface = associatedTypeBuilder.buildInterface(boundNode);
+      if (boundInterface == zc::none) {
+        if (sourceFailures.size() != failureCount) continue;
+        zc::Maybe<identity::DefId> resolvedBound;
+        if (tree.contains(boundNode) &&
+            tree.node(boundNode).kind == ast::SyntaxKind::NamedTypeExpr) {
+          const ast::NodeId path(tree.node(boundNode).payload.words[ast::kNamedTypeExprPathWord]);
+          resolvedBound = associatedTypeBuilder.definitionAtPath(path);
         }
-        sourceFailures.add(zc::mv(ZC_ASSERT_NONNULL(failure)));
-        continue;
-      }
-      if (tree.node(boundNode).kind == ast::SyntaxKind::DynTypeExpr) {
-        auto failure = signatureSourceFailure(SignatureSourceDiagnostic::DynTypeNotAllowedAsBound,
-                                              input.boundModule, definition.node, boundNode);
-        if (failure == zc::none) {
-          return buildReject(checkerInvariant(CheckerInvariantKind::InputReceiptMismatch, module,
-                                              boundNode.value));
-        }
-        sourceFailures.add(zc::mv(ZC_ASSERT_NONNULL(failure)));
-        continue;
-      }
-      if (tree.node(boundNode).kind != ast::SyntaxKind::NamedTypeExpr) {
+        const auto diagnostic = resolvedBound == zc::none
+                                    ? SignatureSourceDiagnostic::AssociatedTypeBoundNotFound
+                                    : SignatureSourceDiagnostic::AssociatedTypeBoundNotInterface;
         auto failure =
-            signatureSourceFailure(SignatureSourceDiagnostic::AssociatedTypeBoundNotFound,
-                                   input.boundModule, definition.node, boundNode);
-        if (failure == zc::none) {
-          return buildReject(checkerInvariant(CheckerInvariantKind::InputReceiptMismatch, module,
-                                              boundNode.value));
-        }
-        sourceFailures.add(zc::mv(ZC_ASSERT_NONNULL(failure)));
-        continue;
-      }
-      auto resolvedBound = resolveHeritageParent(tree, input.boundModule.bindings(), boundNode);
-      if (resolvedBound == zc::none) {
-        auto failure =
-            signatureSourceFailure(SignatureSourceDiagnostic::AssociatedTypeBoundNotFound,
-                                   input.boundModule, definition.node, boundNode);
-        if (failure == zc::none) {
-          return buildReject(checkerInvariant(CheckerInvariantKind::InputReceiptMismatch, module,
-                                              boundNode.value));
-        }
-        sourceFailures.add(zc::mv(ZC_ASSERT_NONNULL(failure)));
-        continue;
-      }
-      auto canonicalBound = authorityDefinitionId(input.boundModule.definitions(), input.identities,
-                                                  ZC_ASSERT_NONNULL(resolvedBound));
-      if (canonicalBound == zc::none) {
-        return buildReject(
-            checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module, boundNode.value));
-      }
-      auto boundRecord = input.identities.definition(ZC_ASSERT_NONNULL(canonicalBound));
-      if (boundRecord == zc::none) {
-        return buildReject(
-            checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module, boundNode.value));
-      }
-      if (ZC_ASSERT_NONNULL(boundRecord).record().kind() != identity::DefinitionKind::Interface) {
-        auto failure =
-            signatureSourceFailure(SignatureSourceDiagnostic::AssociatedTypeBoundNotInterface,
-                                   input.boundModule, definition.node, boundNode);
+            signatureSourceFailure(diagnostic, input.boundModule, definition.node, boundNode);
         if (failure == zc::none) {
           return buildReject(checkerInvariant(CheckerInvariantKind::InputReceiptMismatch, module,
                                               boundNode.value));
         }
         ZC_IF_SOME(value, failure) {
-          value.arguments.add(SignatureSourceArgument(
-              SignatureDefinitionDisplayArg{ZC_ASSERT_NONNULL(canonicalBound)}));
+          ZC_IF_SOME(target, resolvedBound) {
+            value.arguments.add(SignatureSourceArgument(SignatureDefinitionDisplayArg{target}));
+          }
           sourceFailures.add(zc::mv(value));
         }
         continue;
-      }
-      auto boundInterface = associatedTypeBuilder.buildInterface(boundNode);
-      if (boundInterface == zc::none) {
-        if (!sourceFailures.empty()) { continue; }
-        return buildReject(
-            checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module, boundNode.value));
       }
       ZC_IF_SOME(value, boundInterface) {
         auto shape = input.markerShapes.shape(value.interface);
@@ -693,7 +644,7 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildInte
     const binder::MaterializedDefinitionInventoryEntry& definition,
     const binder::DefinitionFact& bound, SignatureScope&& scope) {
   const auto definitionKind = definition.record.kind();
-  for (const auto failed : failedHeritageDeclarations) {
+  for (const auto failed : heritage.failedDeclarations) {
     if (failed == definition.node) {
       failedInterfaces.add(definition.definition);
       return zc::none;
@@ -777,9 +728,16 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildInte
           checkerInvariant(CheckerInvariantKind::InvalidFact, module, parentsNode.value));
     }
     for (const auto parent : tree.list(parents)) {
-      auto parentInterface = interfaceTypeBuilder.buildInterface(parent);
+      const auto written = heritage.writtenParents.find(parent.value);
+      if (written == zc::none) {
+        return buildReject(
+            checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module, parent.value));
+      }
+      const auto failureCount = sourceFailures.size();
+      auto parentInterface =
+          interfaceTypeBuilder.buildInterface(parent, ZC_ASSERT_NONNULL(written));
       if (parentInterface == zc::none) {
-        if (!sourceFailures.empty()) {
+        if (sourceFailures.size() != failureCount) {
           failedInterfaces.add(definition.definition);
           parentRejected = true;
           break;

@@ -145,12 +145,17 @@ public:
   }
 };
 
-inline package::DigestVerifiedSourceSnapshot sourceSnapshot(zc::StringPtr sourceText) {
+inline package::DigestVerifiedSourceSnapshot sourceSnapshot(zc::StringPtr sourceText,
+                                                            zc::StringPtr childText = {}) {
   auto sourceDirectory = zc::newInMemoryDirectory(zc::nullClock());
   sourceDirectory
       ->openFile(zc::Path({"src"_zc, "main.zom"_zc}),
                  zc::WriteMode::CREATE | zc::WriteMode::CREATE_PARENT)
       ->writeAll(sourceText);
+  if (childText.size() != 0) {
+    sourceDirectory->openFile(zc::Path({"src"_zc, "child.zom"_zc}), zc::WriteMode::CREATE)
+        ->writeAll(childText);
+  }
   MemoryFreshDirectoryFactory factory;
   package::SourceDirectoryMaterializer materializer;
   auto result = materializer.materialize(*sourceDirectory, factory);
@@ -190,10 +195,10 @@ inline package::ResolutionOutput resolution(zc::MemoryResource& resource,
 }
 
 inline zc::Vector<package::ResolvedPackageSourceSnapshot> resolvedSnapshots(
-    zc::StringPtr sourceText) {
+    zc::StringPtr sourceText, zc::StringPtr childText = {}) {
   zc::Vector<package::ResolvedPackageSourceSnapshot> snapshots;
-  snapshots.add(
-      package::ResolvedPackageSourceSnapshot::from(packageBase(), sourceSnapshot(sourceText)));
+  snapshots.add(package::ResolvedPackageSourceSnapshot::from(
+      packageBase(), sourceSnapshot(sourceText, childText)));
   return snapshots;
 }
 

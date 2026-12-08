@@ -1,0 +1,215 @@
+// RUN: %zomc compile --dump-ast %corpus/09-interfaces/interface_alias_heritage_neg_01.zom | %FileCheck %s
+
+
+// CHECK: SourceFile #83 @1:1..17:1 file_name="interface_alias_heritage_neg_01.zom"
+// CHECK-NEXT:   module: null
+// CHECK-NEXT:   statements:
+// CHECK-NEXT:     StatementListItem #6 @1:1..1:37
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         InterfaceDecl #5 @1:1..1:37 name="Behavior"
+// CHECK-NEXT:           type_params_id:
+// CHECK-NEXT:             GenericParams #2 @1:19..1:22 nparams=1
+// CHECK-NEXT:               params:
+// CHECK-NEXT:                 GenericTypeParam #1 @1:20..1:21 name="T"
+// CHECK-NEXT:                   bounds_id: null
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:               where_: null
+// CHECK-NEXT:           ifaces_id: null
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #4 @1:23..1:37 nmembers=1
+// CHECK-NEXT:               members:
+// CHECK-NEXT:                 AssociatedTypeDecl #3 @1:25..1:35 name="Item"
+// CHECK-NEXT:                   type_params_id: null
+// CHECK-NEXT:                   bounds_id: null
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #9 @2:1..2:18
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         InterfaceDecl #8 @2:1..2:18 name="Base"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ifaces_id: null
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #7 @2:16..2:18 nmembers=0
+// CHECK-NEXT:               members: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #13 @3:1..3:24
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         AliasDecl #12 @3:1..3:24 name="BaseAlias"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           target:
+// CHECK-NEXT:             NamedTypeExpr #11 @3:19..3:23
+// CHECK-NEXT:               path:
+// CHECK-NEXT:                 ModulePath #10 @3:19..3:23 segments=["Base"] root=Relative
+// CHECK-NEXT:               args: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #16 @4:1..4:20
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         AliasDecl #15 @4:1..4:20 name="Number"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           target:
+// CHECK-NEXT:             PredefinedTypeExpr #14 @4:16..4:19 kind=I32
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #24 @5:1..5:33
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         AliasDecl #23 @5:1..5:33 name="Requires"
+// CHECK-NEXT:           type_params_id:
+// CHECK-NEXT:             GenericParams #18 @5:15..5:18 nparams=1
+// CHECK-NEXT:               params:
+// CHECK-NEXT:                 GenericTypeParam #17 @5:16..5:17 name="T"
+// CHECK-NEXT:                   bounds_id: null
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:               where_: null
+// CHECK-NEXT:           target:
+// CHECK-NEXT:             NamedTypeExpr #22 @5:21..5:32
+// CHECK-NEXT:               path:
+// CHECK-NEXT:                 ModulePath #21 @5:21..5:29 segments=["Behavior"] root=Relative
+// CHECK-NEXT:               args:
+// CHECK-NEXT:                 NamedTypeExpr #20 @5:30..5:31
+// CHECK-NEXT:                   path:
+// CHECK-NEXT:                     ModulePath #19 @5:30..5:31 segments=["T"] root=Relative
+// CHECK-NEXT:                   args: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #28 @6:1..6:29
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         AliasDecl #27 @6:1..6:29 name="Recursive"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           target:
+// CHECK-NEXT:             NamedTypeExpr #26 @6:19..6:28
+// CHECK-NEXT:               path:
+// CHECK-NEXT:                 ModulePath #25 @6:19..6:28 segments=["Recursive"] root=Relative
+// CHECK-NEXT:               args: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #32 @7:1..7:19
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         AliasDecl #31 @7:1..7:19 name="Link"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           target:
+// CHECK-NEXT:             NamedTypeExpr #30 @7:14..7:18
+// CHECK-NEXT:               path:
+// CHECK-NEXT:                 ModulePath #29 @7:14..7:18 segments=["Left"] root=Relative
+// CHECK-NEXT:               args: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #38 @9:1..9:38
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         InterfaceDecl #37 @9:1..9:38 name="NotFound"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ifaces_id:
+// CHECK-NEXT:             ImplIfaceList #35 @9:22..9:35
+// CHECK-NEXT:               ifaces:
+// CHECK-NEXT:                 NamedTypeExpr #34 @9:22..9:35
+// CHECK-NEXT:                   path:
+// CHECK-NEXT:                     ModulePath #33 @9:22..9:35 segments=["missing", "Base"] root=Relative
+// CHECK-NEXT:                   args: []
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #36 @9:36..9:38 nmembers=0
+// CHECK-NEXT:               members: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #44 @10:1..10:35
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         InterfaceDecl #43 @10:1..10:35 name="NotInterface"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ifaces_id:
+// CHECK-NEXT:             ImplIfaceList #41 @10:26..10:32
+// CHECK-NEXT:               ifaces:
+// CHECK-NEXT:                 NamedTypeExpr #40 @10:26..10:32
+// CHECK-NEXT:                   path:
+// CHECK-NEXT:                     ModulePath #39 @10:26..10:32 segments=["Number"] root=Relative
+// CHECK-NEXT:                   args: []
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #42 @10:33..10:35 nmembers=0
+// CHECK-NEXT:               members: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #52 @11:1..11:41
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         InterfaceDecl #51 @11:1..11:41 name="Repeated"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ifaces_id:
+// CHECK-NEXT:             ImplIfaceList #49 @11:22..11:38
+// CHECK-NEXT:               ifaces:
+// CHECK-NEXT:                 NamedTypeExpr #46 @11:22..11:26
+// CHECK-NEXT:                   path:
+// CHECK-NEXT:                     ModulePath #45 @11:22..11:26 segments=["Base"] root=Relative
+// CHECK-NEXT:                   args: []
+// CHECK-NEXT:                 NamedTypeExpr #48 @11:29..11:38
+// CHECK-NEXT:                   path:
+// CHECK-NEXT:                     ModulePath #47 @11:29..11:38 segments=["BaseAlias"] root=Relative
+// CHECK-NEXT:                   args: []
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #50 @11:39..11:41 nmembers=0
+// CHECK-NEXT:               members: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #58 @12:1..12:30
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         InterfaceDecl #57 @12:1..12:30 name="Arity"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ifaces_id:
+// CHECK-NEXT:             ImplIfaceList #55 @12:19..12:27
+// CHECK-NEXT:               ifaces:
+// CHECK-NEXT:                 NamedTypeExpr #54 @12:19..12:27
+// CHECK-NEXT:                   path:
+// CHECK-NEXT:                     ModulePath #53 @12:19..12:27 segments=["Behavior"] root=Relative
+// CHECK-NEXT:                   args: []
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #56 @12:28..12:30 nmembers=0
+// CHECK-NEXT:               members: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #64 @13:1..13:35
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         InterfaceDecl #63 @13:1..13:35 name="AliasArity"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ifaces_id:
+// CHECK-NEXT:             ImplIfaceList #61 @13:24..13:32
+// CHECK-NEXT:               ifaces:
+// CHECK-NEXT:                 NamedTypeExpr #60 @13:24..13:32
+// CHECK-NEXT:                   path:
+// CHECK-NEXT:                     ModulePath #59 @13:24..13:32 segments=["Requires"] root=Relative
+// CHECK-NEXT:                   args: []
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #62 @13:33..13:35 nmembers=0
+// CHECK-NEXT:               members: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #70 @14:1..14:36
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         InterfaceDecl #69 @14:1..14:36 name="AliasCycle"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ifaces_id:
+// CHECK-NEXT:             ImplIfaceList #67 @14:24..14:33
+// CHECK-NEXT:               ifaces:
+// CHECK-NEXT:                 NamedTypeExpr #66 @14:24..14:33
+// CHECK-NEXT:                   path:
+// CHECK-NEXT:                     ModulePath #65 @14:24..14:33 segments=["Recursive"] root=Relative
+// CHECK-NEXT:                   args: []
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #68 @14:34..14:36 nmembers=0
+// CHECK-NEXT:               members: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #76 @15:1..15:26
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         InterfaceDecl #75 @15:1..15:26 name="Left"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ifaces_id:
+// CHECK-NEXT:             ImplIfaceList #73 @15:18..15:23
+// CHECK-NEXT:               ifaces:
+// CHECK-NEXT:                 NamedTypeExpr #72 @15:18..15:23
+// CHECK-NEXT:                   path:
+// CHECK-NEXT:                     ModulePath #71 @15:18..15:23 segments=["Right"] root=Relative
+// CHECK-NEXT:                   args: []
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #74 @15:24..15:26 nmembers=0
+// CHECK-NEXT:               members: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #82 @16:1..16:26
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         InterfaceDecl #81 @16:1..16:26 name="Right"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ifaces_id:
+// CHECK-NEXT:             ImplIfaceList #79 @16:19..16:23
+// CHECK-NEXT:               ifaces:
+// CHECK-NEXT:                 NamedTypeExpr #78 @16:19..16:23
+// CHECK-NEXT:                   path:
+// CHECK-NEXT:                     ModulePath #77 @16:19..16:23 segments=["Link"] root=Relative
+// CHECK-NEXT:                   args: []
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #80 @16:24..16:26 nmembers=0
+// CHECK-NEXT:               members: []
+// CHECK-NEXT:       attrs: null

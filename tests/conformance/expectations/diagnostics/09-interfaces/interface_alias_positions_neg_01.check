@@ -1,0 +1,31 @@
+// RUN: cd %corpus && ! %zomc compile --check 09-interfaces/interface_alias_positions_neg_01.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// CHECK-NOT: internal compiler error
+// CHECK: Error [ZOM4052]:
+// CHECK: Error [ZOM4129]:
+// CHECK-SAME: conformance::Number
+// CHECK: Error [ZOM4016]:
+// CHECK: Error [ZOM4016]:
+// CHECK: Error [ZOM4122]:
+// CHECK-SAME: conformance::Draw
+// CHECK: Error [ZOM4122]:
+// CHECK-SAME: conformance::Draw
+// CHECK: Error [ZOM4121]:
+// CHECK: Error [ZOM4118]:
+// CHECK: Error [ZOM4119]:
+// CHECK-SAME: conformance::Pair
+// CHECK: Error [ZOM4121]:
+// CHECK: Error [ZOM4122]:
+// CHECK-SAME: conformance::Marker
+// CHECK: Error [ZOM4120]:
+// CHECK-SAME: Unknown
+// CHECK: Error [ZOM4016]:
+// CHECK: Error [ZOM4110]:
+// CHECK-SAME: conformance::Number
+// CHECK: Error [ZOM4158]:
+// CHECK-SAME: conformance::Number
+// CHECK: Error [ZOM4122]:
+// CHECK-SAME: conformance::Marker
+// CHECK: 16 errors generated.
+// CHECK-NOT: internal compiler error

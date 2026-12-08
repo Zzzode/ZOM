@@ -1,0 +1,449 @@
+// RUN: %zomc compile --dump-ast %corpus/09-interfaces/interface_alias_positions_neg_01.zom | %FileCheck %s
+
+
+// CHECK: SourceFile #176 @1:1..29:1 file_name="interface_alias_positions_neg_01.zom"
+// CHECK-NEXT:   module: null
+// CHECK-NEXT:   statements:
+// CHECK-NEXT:     StatementListItem #6 @1:1..1:33
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         InterfaceDecl #5 @1:1..1:33 name="Draw"
+// CHECK-NEXT:           type_params_id:
+// CHECK-NEXT:             GenericParams #2 @1:15..1:18 nparams=1
+// CHECK-NEXT:               params:
+// CHECK-NEXT:                 GenericTypeParam #1 @1:16..1:17 name="T"
+// CHECK-NEXT:                   bounds_id: null
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:               where_: null
+// CHECK-NEXT:           ifaces_id: null
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #4 @1:19..1:33 nmembers=1
+// CHECK-NEXT:               members:
+// CHECK-NEXT:                 AssociatedTypeDecl #3 @1:21..1:31 name="Item"
+// CHECK-NEXT:                   type_params_id: null
+// CHECK-NEXT:                   bounds_id: null
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #9 @2:1..2:20
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         InterfaceDecl #8 @2:1..2:20 name="Marker"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ifaces_id: null
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #7 @2:18..2:20 nmembers=0
+// CHECK-NEXT:               members: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #12 @3:1..3:16
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         StructDecl #11 @3:1..3:16 name="Local"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #10 @3:14..3:16 nmembers=0
+// CHECK-NEXT:               members: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #17 @4:1..4:27
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         AliasDecl #16 @4:1..4:27 name="DrawInt"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           target:
+// CHECK-NEXT:             NamedTypeExpr #15 @4:17..4:26
+// CHECK-NEXT:               path:
+// CHECK-NEXT:                 ModulePath #14 @4:17..4:21 segments=["Draw"] root=Relative
+// CHECK-NEXT:               args:
+// CHECK-NEXT:                 PredefinedTypeExpr #13 @4:22..4:25 kind=I32
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #21 @5:1..5:21
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         AliasDecl #20 @5:1..5:21 name="Mark"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           target:
+// CHECK-NEXT:             NamedTypeExpr #19 @5:14..5:20
+// CHECK-NEXT:               path:
+// CHECK-NEXT:                 ModulePath #18 @5:14..5:20 segments=["Marker"] root=Relative
+// CHECK-NEXT:               args: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #24 @6:1..6:20
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         AliasDecl #23 @6:1..6:20 name="Number"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           target:
+// CHECK-NEXT:             PredefinedTypeExpr #22 @6:16..6:19 kind=I32
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #29 @7:1..7:25
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         AliasDecl #28 @7:1..7:25 name="Pair"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           target:
+// CHECK-NEXT:             TupleTypeExpr #27 @7:14..7:24
+// CHECK-NEXT:               elems:
+// CHECK-NEXT:                 PredefinedTypeExpr #25 @7:15..7:18 kind=I32
+// CHECK-NEXT:                 PredefinedTypeExpr #26 @7:20..7:23 kind=I32
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #37 @8:1..8:40
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         AliasDecl #36 @8:1..8:40 name="Erased"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           target:
+// CHECK-NEXT:             DynTypeExpr #35 @8:16..8:39
+// CHECK-NEXT:               principal:
+// CHECK-NEXT:                 NamedTypeExpr #31 @8:20..8:27
+// CHECK-NEXT:                   path:
+// CHECK-NEXT:                     ModulePath #30 @8:20..8:27 segments=["DrawInt"] root=Relative
+// CHECK-NEXT:                   args: []
+// CHECK-NEXT:               markers_id: null
+// CHECK-NEXT:               assoc_bindings_id:
+// CHECK-NEXT:                 DynTypeAssocBindingList #34 @8:27..8:39 n_bindings=1
+// CHECK-NEXT:                   bindings:
+// CHECK-NEXT:                     DynTypeAssocBinding #33 @8:28..8:38 name="Item"
+// CHECK-NEXT:                       ty:
+// CHECK-NEXT:                         PredefinedTypeExpr #32 @8:35..8:38 kind=I32
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #41 @9:1..9:29
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         AliasDecl #40 @9:1..9:29 name="Recursive"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           target:
+// CHECK-NEXT:             NamedTypeExpr #39 @9:19..9:28
+// CHECK-NEXT:               path:
+// CHECK-NEXT:                 ModulePath #38 @9:19..9:28 segments=["Recursive"] root=Relative
+// CHECK-NEXT:               args: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #50 @11:1..11:25
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         FunctionDecl #49 @11:1..11:25 name="wrong" body_form=Block intrinsic_role=None
+// CHECK-NEXT:           params_id:
+// CHECK-NEXT:             FunctionParameterList #47 @11:20..11:22 nparams=0
+// CHECK-NEXT:               params: []
+// CHECK-NEXT:           type_params_id:
+// CHECK-NEXT:             GenericParams #46 @11:9..11:20 nparams=1
+// CHECK-NEXT:               params:
+// CHECK-NEXT:                 GenericTypeParam #45 @11:10..11:19 name="T"
+// CHECK-NEXT:                   bounds_id:
+// CHECK-NEXT:                     TypeParameterBoundList #44 @11:13..11:19
+// CHECK-NEXT:                       bounds:
+// CHECK-NEXT:                         NamedTypeExpr #43 @11:13..11:19
+// CHECK-NEXT:                           path:
+// CHECK-NEXT:                             ModulePath #42 @11:13..11:19 segments=["Number"] root=Relative
+// CHECK-NEXT:                           args: []
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:               where_: null
+// CHECK-NEXT:           ret_ty: null
+// CHECK-NEXT:           raises_ty: null
+// CHECK-NEXT:           body:
+// CHECK-NEXT:             BlockStmt #48 @11:23..11:25
+// CHECK-NEXT:               stmts: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #59 @12:1..12:34
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         FunctionDecl #58 @12:1..12:34 name="wrongDirectArity" body_form=Block intrinsic_role=None
+// CHECK-NEXT:           params_id:
+// CHECK-NEXT:             FunctionParameterList #56 @12:29..12:31 nparams=0
+// CHECK-NEXT:               params: []
+// CHECK-NEXT:           type_params_id:
+// CHECK-NEXT:             GenericParams #55 @12:20..12:29 nparams=1
+// CHECK-NEXT:               params:
+// CHECK-NEXT:                 GenericTypeParam #54 @12:21..12:28 name="T"
+// CHECK-NEXT:                   bounds_id:
+// CHECK-NEXT:                     TypeParameterBoundList #53 @12:24..12:28
+// CHECK-NEXT:                       bounds:
+// CHECK-NEXT:                         NamedTypeExpr #52 @12:24..12:28
+// CHECK-NEXT:                           path:
+// CHECK-NEXT:                             ModulePath #51 @12:24..12:28 segments=["Draw"] root=Relative
+// CHECK-NEXT:                           args: []
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:               where_: null
+// CHECK-NEXT:           ret_ty: null
+// CHECK-NEXT:           raises_ty: null
+// CHECK-NEXT:           body:
+// CHECK-NEXT:             BlockStmt #57 @12:32..12:34
+// CHECK-NEXT:               stmts: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #69 @13:1..13:41
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         FunctionDecl #68 @13:1..13:41 name="wrongAliasArity" body_form=Block intrinsic_role=None
+// CHECK-NEXT:           params_id:
+// CHECK-NEXT:             FunctionParameterList #66 @13:36..13:38 nparams=0
+// CHECK-NEXT:               params: []
+// CHECK-NEXT:           type_params_id:
+// CHECK-NEXT:             GenericParams #65 @13:19..13:36 nparams=1
+// CHECK-NEXT:               params:
+// CHECK-NEXT:                 GenericTypeParam #64 @13:20..13:34 name="T"
+// CHECK-NEXT:                   bounds_id:
+// CHECK-NEXT:                     TypeParameterBoundList #63 @13:23..13:36
+// CHECK-NEXT:                       bounds:
+// CHECK-NEXT:                         NamedTypeExpr #62 @13:23..13:36
+// CHECK-NEXT:                           path:
+// CHECK-NEXT:                             ModulePath #61 @13:23..13:30 segments=["DrawInt"] root=Relative
+// CHECK-NEXT:                           args:
+// CHECK-NEXT:                             PredefinedTypeExpr #60 @13:31..13:34 kind=I32
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:               where_: null
+// CHECK-NEXT:           ret_ty: null
+// CHECK-NEXT:           raises_ty: null
+// CHECK-NEXT:           body:
+// CHECK-NEXT:             BlockStmt #67 @13:39..13:41
+// CHECK-NEXT:               stmts: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #81 @14:1..14:42
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         FunctionDecl #80 @14:1..14:42 name="duplicate" body_form=Block intrinsic_role=None
+// CHECK-NEXT:           params_id:
+// CHECK-NEXT:             FunctionParameterList #78 @14:37..14:39 nparams=0
+// CHECK-NEXT:               params: []
+// CHECK-NEXT:           type_params_id:
+// CHECK-NEXT:             GenericParams #77 @14:13..14:37 nparams=1
+// CHECK-NEXT:               params:
+// CHECK-NEXT:                 GenericTypeParam #76 @14:14..14:36 name="T"
+// CHECK-NEXT:                   bounds_id:
+// CHECK-NEXT:                     TypeParameterBoundList #75 @14:17..14:36
+// CHECK-NEXT:                       bounds:
+// CHECK-NEXT:                         NamedTypeExpr #72 @14:17..14:26
+// CHECK-NEXT:                           path:
+// CHECK-NEXT:                             ModulePath #71 @14:17..14:21 segments=["Draw"] root=Relative
+// CHECK-NEXT:                           args:
+// CHECK-NEXT:                             PredefinedTypeExpr #70 @14:22..14:25 kind=I32
+// CHECK-NEXT:                         NamedTypeExpr #74 @14:29..14:36
+// CHECK-NEXT:                           path:
+// CHECK-NEXT:                             ModulePath #73 @14:29..14:36 segments=["DrawInt"] root=Relative
+// CHECK-NEXT:                           args: []
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:               where_: null
+// CHECK-NEXT:           ret_ty: null
+// CHECK-NEXT:           raises_ty: null
+// CHECK-NEXT:           body:
+// CHECK-NEXT:             BlockStmt #79 @14:40..14:42
+// CHECK-NEXT:               stmts: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #97 @15:1..15:54
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         FunctionDecl #96 @15:1..15:54 name="duplicateWhere" body_form=Block intrinsic_role=None
+// CHECK-NEXT:           params_id:
+// CHECK-NEXT:             FunctionParameterList #94 @15:30..15:32 nparams=0
+// CHECK-NEXT:               params: []
+// CHECK-NEXT:           type_params_id:
+// CHECK-NEXT:             GenericParams #93 @15:18..15:30 nparams=1
+// CHECK-NEXT:               params:
+// CHECK-NEXT:                 GenericTypeParam #92 @15:19..15:29 name="T"
+// CHECK-NEXT:                   bounds_id:
+// CHECK-NEXT:                     TypeParameterBoundList #91 @15:22..15:29
+// CHECK-NEXT:                       bounds:
+// CHECK-NEXT:                         NamedTypeExpr #90 @15:22..15:29
+// CHECK-NEXT:                           path:
+// CHECK-NEXT:                             ModulePath #89 @15:22..15:29 segments=["DrawInt"] root=Relative
+// CHECK-NEXT:                           args: []
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:               where_:
+// CHECK-NEXT:                 WhereClause #88 @15:33..15:51
+// CHECK-NEXT:                   preds:
+// CHECK-NEXT:                     WherePred #87 @15:39..15:51 kind=Implements
+// CHECK-NEXT:                       ty:
+// CHECK-NEXT:                         NamedTypeExpr #83 @15:39..15:40
+// CHECK-NEXT:                           path:
+// CHECK-NEXT:                             ModulePath #82 @15:39..15:40 segments=["T"] root=Relative
+// CHECK-NEXT:                           args: []
+// CHECK-NEXT:                       bound:
+// CHECK-NEXT:                         NamedTypeExpr #86 @15:42..15:51
+// CHECK-NEXT:                           path:
+// CHECK-NEXT:                             ModulePath #85 @15:42..15:46 segments=["Draw"] root=Relative
+// CHECK-NEXT:                           args:
+// CHECK-NEXT:                             PredefinedTypeExpr #84 @15:47..15:50 kind=I32
+// CHECK-NEXT:           ret_ty: null
+// CHECK-NEXT:           raises_ty: null
+// CHECK-NEXT:           body:
+// CHECK-NEXT:             BlockStmt #95 @15:52..15:54
+// CHECK-NEXT:               stmts: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #106 @16:1..16:28
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         FunctionDecl #105 @16:1..16:28 name="dynBound" body_form=Block intrinsic_role=None
+// CHECK-NEXT:           params_id:
+// CHECK-NEXT:             FunctionParameterList #103 @16:23..16:25 nparams=0
+// CHECK-NEXT:               params: []
+// CHECK-NEXT:           type_params_id:
+// CHECK-NEXT:             GenericParams #102 @16:12..16:23 nparams=1
+// CHECK-NEXT:               params:
+// CHECK-NEXT:                 GenericTypeParam #101 @16:13..16:22 name="T"
+// CHECK-NEXT:                   bounds_id:
+// CHECK-NEXT:                     TypeParameterBoundList #100 @16:16..16:22
+// CHECK-NEXT:                       bounds:
+// CHECK-NEXT:                         NamedTypeExpr #99 @16:16..16:22
+// CHECK-NEXT:                           path:
+// CHECK-NEXT:                             ModulePath #98 @16:16..16:22 segments=["Erased"] root=Relative
+// CHECK-NEXT:                           args: []
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:               where_: null
+// CHECK-NEXT:           ret_ty: null
+// CHECK-NEXT:           raises_ty: null
+// CHECK-NEXT:           body:
+// CHECK-NEXT:             BlockStmt #104 @16:26..16:28
+// CHECK-NEXT:               stmts: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #115 @17:1..17:29
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         FunctionDecl #114 @17:1..17:29 name="cyclic" body_form=Block intrinsic_role=None
+// CHECK-NEXT:           params_id:
+// CHECK-NEXT:             FunctionParameterList #112 @17:24..17:26 nparams=0
+// CHECK-NEXT:               params: []
+// CHECK-NEXT:           type_params_id:
+// CHECK-NEXT:             GenericParams #111 @17:10..17:24 nparams=1
+// CHECK-NEXT:               params:
+// CHECK-NEXT:                 GenericTypeParam #110 @17:11..17:23 name="T"
+// CHECK-NEXT:                   bounds_id:
+// CHECK-NEXT:                     TypeParameterBoundList #109 @17:14..17:23
+// CHECK-NEXT:                       bounds:
+// CHECK-NEXT:                         NamedTypeExpr #108 @17:14..17:23
+// CHECK-NEXT:                           path:
+// CHECK-NEXT:                             ModulePath #107 @17:14..17:23 segments=["Recursive"] root=Relative
+// CHECK-NEXT:                           args: []
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:               where_: null
+// CHECK-NEXT:           ret_ty: null
+// CHECK-NEXT:           raises_ty: null
+// CHECK-NEXT:           body:
+// CHECK-NEXT:             BlockStmt #113 @17:27..17:29
+// CHECK-NEXT:               stmts: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #142 @18:1..24:2
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         InterfaceDecl #141 @18:1..24:2 name="HasItem"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ifaces_id: null
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #140 @18:19..24:2 nmembers=5
+// CHECK-NEXT:               members:
+// CHECK-NEXT:                 AssociatedTypeDecl #119 @19:5..19:32 name="MissingBound"
+// CHECK-NEXT:                   type_params_id: null
+// CHECK-NEXT:                   bounds_id:
+// CHECK-NEXT:                     AssociatedTypeBoundList #118 @19:24..19:31
+// CHECK-NEXT:                       bounds:
+// CHECK-NEXT:                         NamedTypeExpr #117 @19:24..19:31
+// CHECK-NEXT:                           path:
+// CHECK-NEXT:                             ModulePath #116 @19:24..19:31 segments=["Missing"] root=Relative
+// CHECK-NEXT:                           args: []
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:                 AssociatedTypeDecl #123 @20:5..20:29 name="NonInterface"
+// CHECK-NEXT:                   type_params_id: null
+// CHECK-NEXT:                   bounds_id:
+// CHECK-NEXT:                     AssociatedTypeBoundList #122 @20:24..20:28
+// CHECK-NEXT:                       bounds:
+// CHECK-NEXT:                         NamedTypeExpr #121 @20:24..20:28
+// CHECK-NEXT:                           path:
+// CHECK-NEXT:                             ModulePath #120 @20:24..20:28 segments=["Pair"] root=Relative
+// CHECK-NEXT:                           args: []
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:                 AssociatedTypeDecl #127 @21:5..21:27 name="DynBound"
+// CHECK-NEXT:                   type_params_id: null
+// CHECK-NEXT:                   bounds_id:
+// CHECK-NEXT:                     AssociatedTypeBoundList #126 @21:20..21:26
+// CHECK-NEXT:                       bounds:
+// CHECK-NEXT:                         NamedTypeExpr #125 @21:20..21:26
+// CHECK-NEXT:                           path:
+// CHECK-NEXT:                             ModulePath #124 @21:20..21:26 segments=["Erased"] root=Relative
+// CHECK-NEXT:                           args: []
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:                 AssociatedTypeDecl #133 @22:5..22:35 name="Duplicate"
+// CHECK-NEXT:                   type_params_id: null
+// CHECK-NEXT:                   bounds_id:
+// CHECK-NEXT:                     AssociatedTypeBoundList #132 @22:21..22:34
+// CHECK-NEXT:                       bounds:
+// CHECK-NEXT:                         NamedTypeExpr #129 @22:21..22:27
+// CHECK-NEXT:                           path:
+// CHECK-NEXT:                             ModulePath #128 @22:21..22:27 segments=["Marker"] root=Relative
+// CHECK-NEXT:                           args: []
+// CHECK-NEXT:                         NamedTypeExpr #131 @22:30..22:34
+// CHECK-NEXT:                           path:
+// CHECK-NEXT:                             ModulePath #130 @22:30..22:34 segments=["Mark"] root=Relative
+// CHECK-NEXT:                           args: []
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:                 AssociatedTypeDecl #139 @23:5..23:37 name="BadArgument"
+// CHECK-NEXT:                   type_params_id: null
+// CHECK-NEXT:                   bounds_id:
+// CHECK-NEXT:                     AssociatedTypeBoundList #138 @23:23..23:36
+// CHECK-NEXT:                       bounds:
+// CHECK-NEXT:                         NamedTypeExpr #137 @23:23..23:36
+// CHECK-NEXT:                           path:
+// CHECK-NEXT:                             ModulePath #136 @23:23..23:27 segments=["Draw"] root=Relative
+// CHECK-NEXT:                           args:
+// CHECK-NEXT:                             NamedTypeExpr #135 @23:28..23:35
+// CHECK-NEXT:                               path:
+// CHECK-NEXT:                                 ModulePath #134 @23:28..23:35 segments=["Unknown"] root=Relative
+// CHECK-NEXT:                               args: []
+// CHECK-NEXT:                   default_ty: null
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #149 @25:1..25:23
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         StandaloneImplDecl #148 @25:1..25:23 is_unsafe=false
+// CHECK-NEXT:           interface:
+// CHECK-NEXT:             NamedTypeExpr #144 @25:6..25:10
+// CHECK-NEXT:               path:
+// CHECK-NEXT:                 ModulePath #143 @25:6..25:10 segments=["Draw"] root=Relative
+// CHECK-NEXT:               args: []
+// CHECK-NEXT:           for_ty:
+// CHECK-NEXT:             NamedTypeExpr #146 @25:15..25:20
+// CHECK-NEXT:               path:
+// CHECK-NEXT:                 ModulePath #145 @25:15..25:20 segments=["Local"] root=Relative
+// CHECK-NEXT:               args: []
+// CHECK-NEXT:           where_: null
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #147 @25:21..25:23 nmembers=0
+// CHECK-NEXT:               members: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #154 @26:1..26:35
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         AliasDecl #153 @26:1..26:35 name="WrongPrincipal"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           target:
+// CHECK-NEXT:             DynTypeExpr #152 @26:24..26:34
+// CHECK-NEXT:               principal:
+// CHECK-NEXT:                 NamedTypeExpr #151 @26:28..26:34
+// CHECK-NEXT:                   path:
+// CHECK-NEXT:                     ModulePath #150 @26:28..26:34 segments=["Number"] root=Relative
+// CHECK-NEXT:                   args: []
+// CHECK-NEXT:               markers_id: null
+// CHECK-NEXT:               assoc_bindings_id: null
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #164 @27:1..27:54
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         AliasDecl #163 @27:1..27:54 name="WrongMarker"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           target:
+// CHECK-NEXT:             DynTypeExpr #162 @27:21..27:53
+// CHECK-NEXT:               principal:
+// CHECK-NEXT:                 NamedTypeExpr #156 @27:25..27:32
+// CHECK-NEXT:                   path:
+// CHECK-NEXT:                     ModulePath #155 @27:25..27:32 segments=["DrawInt"] root=Relative
+// CHECK-NEXT:                   args: []
+// CHECK-NEXT:               markers_id:
+// CHECK-NEXT:                 DynTypeMarkerList #160 @27:47..27:53 n_markers=1
+// CHECK-NEXT:                   markers:
+// CHECK-NEXT:                     AttributePath #159 @27:47..27:53 segments=["Number"] leading=None
+// CHECK-NEXT:               assoc_bindings_id:
+// CHECK-NEXT:                 DynTypeAssocBindingList #161 @27:32..27:44 n_bindings=1
+// CHECK-NEXT:                   bindings:
+// CHECK-NEXT:                     DynTypeAssocBinding #158 @27:33..27:43 name="Item"
+// CHECK-NEXT:                       ty:
+// CHECK-NEXT:                         PredefinedTypeExpr #157 @27:40..27:43 kind=I32
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #175 @28:1..28:65
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         AliasDecl #174 @28:1..28:65 name="DuplicateMarker"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           target:
+// CHECK-NEXT:             DynTypeExpr #173 @28:25..28:64
+// CHECK-NEXT:               principal:
+// CHECK-NEXT:                 NamedTypeExpr #166 @28:29..28:36
+// CHECK-NEXT:                   path:
+// CHECK-NEXT:                     ModulePath #165 @28:29..28:36 segments=["DrawInt"] root=Relative
+// CHECK-NEXT:                   args: []
+// CHECK-NEXT:               markers_id:
+// CHECK-NEXT:                 DynTypeMarkerList #171 @28:51..28:64 n_markers=2
+// CHECK-NEXT:                   markers:
+// CHECK-NEXT:                     AttributePath #169 @28:51..28:57 segments=["Marker"] leading=None
+// CHECK-NEXT:                     AttributePath #170 @28:60..28:64 segments=["Mark"] leading=None
+// CHECK-NEXT:               assoc_bindings_id:
+// CHECK-NEXT:                 DynTypeAssocBindingList #172 @28:36..28:48 n_bindings=1
+// CHECK-NEXT:                   bindings:
+// CHECK-NEXT:                     DynTypeAssocBinding #168 @28:37..28:47 name="Item"
+// CHECK-NEXT:                       ty:
+// CHECK-NEXT:                         PredefinedTypeExpr #167 @28:44..28:47 kind=I32
+// CHECK-NEXT:       attrs: null

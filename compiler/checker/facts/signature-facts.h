@@ -31,6 +31,7 @@
 #include "compiler/type/semantic-type-store.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
+#include "zc/core/map.h"
 #include "zc/core/memory.h"
 #include "zc/core/one-of.h"
 #include "zc/core/vector.h"
@@ -1437,13 +1438,14 @@ struct MarkerShapeModuleInput final {
 struct ValidatedInterfaceHeritage final {
   zc::Vector<SignatureSourceFailureRef> failures;
   zc::Vector<ast::NodeId> failedDeclarations;
+  zc::HashMap<uint32_t, identity::DefId> writtenParents;
 };
 
 /// \brief Validates interface heritage clauses of one bound module on the
 /// source rail: unresolved parents, non-interface parents, duplicate parents,
 /// generic-parameter parents, and inheritance cycles all become structured
-/// source failures rather than marker-builder invariants. Structural
-/// malformations and authority failures stay on the invariant rail.
+/// source failures. Retains the resolved written heads for signature building,
+/// which checks the semantic types of the arguments.
 class InterfaceHeritageValidator final {
 public:
   ZC_NODISCARD static zc::OneOf<ValidatedInterfaceHeritage, SignatureFactsInvariantRejected>

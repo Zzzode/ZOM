@@ -1,0 +1,15 @@
+// RUN: cd %corpus && ! %zomc compile --check 09-interfaces/interface_alias_heritage_neg_01.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// CHECK-NOT: internal compiler error
+// CHECK: Error [ZOM4111]:
+// CHECK: Error [ZOM4112]:
+// CHECK-SAME: conformance::Number
+// CHECK: Error [ZOM4113]:
+// CHECK-SAME: conformance::Base
+// CHECK: Error [ZOM4016]:
+// CHECK: Error [ZOM4016]:
+// CHECK: Error [ZOM4052]:
+// CHECK: Error [ZOM4115]:
+// CHECK: 7 errors generated.
+// CHECK-NOT: internal compiler error

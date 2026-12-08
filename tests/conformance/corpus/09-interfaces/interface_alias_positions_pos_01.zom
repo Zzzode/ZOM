@@ -1,0 +1,17 @@
+interface Show<A, B> { type Item; }
+interface Mark {}
+alias ShowOf<A = i32, B = A> = Show<A, B>;
+alias Display<A = i32> = ShowOf<A>;
+alias MarkOf<T = i32> = Mark;
+interface Child : Display {}
+interface HasItem { type Item: Display<i64> + MarkOf; }
+interface Select { type Output; }
+struct Value {}
+struct Other {}
+impl Display for Value { type Item = i32; }
+impl Select for Value where Value: Display { type Output = i32; }
+unsafe impl MarkOf for Value;
+impl !MarkOf for Other;
+fn bounded<T: Display + MarkOf>() -> i32 { return 0; }
+fn constrained<T>() -> i32 where T: Display { return 0; }
+fn erase(value: dyn Display<Item = i32> + MarkOf) -> i32 { return 0; }

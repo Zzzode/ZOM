@@ -6,6 +6,9 @@ add_ztest_unit_test(
   session-compiler-session-test session/compiler-session-test.cc
   LIBRARIES driver
   SHARDS 4)
+add_ztest_unit_test(
+  session-interface-alias-test session/interface-alias-test.cc
+  LIBRARIES driver)
 
 # Session suites drive every case through a real CompilerSession under ASan;
 # they are split into shards at configure time so their cases run concurrently
