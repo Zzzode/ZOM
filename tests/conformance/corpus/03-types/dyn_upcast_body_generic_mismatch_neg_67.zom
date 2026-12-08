@@ -1,0 +1,6 @@
+interface Generic<T> { fn inspect(this); }
+interface Fixed : Generic<i32> {}
+
+fn wrong_argument(value: dyn Fixed) -> dyn Generic<i64> {
+    return value as dyn Generic<i64>;
+}

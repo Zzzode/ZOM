@@ -1,0 +1,6 @@
+interface Base {}
+interface Sub : Base {}
+
+fn downcast(value: dyn Base) -> dyn Sub {
+    return value as dyn Sub;
+}

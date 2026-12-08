@@ -1,0 +1,15 @@
+interface Base {}
+interface Mid : Base {}
+interface Sub : Mid {}
+interface First {}
+interface Second {}
+
+fn consume(value: dyn Base) -> i32 {
+    return 1;
+}
+
+fn upcast(value: dyn Sub + First + Second) -> i32 {
+    let mid: dyn Mid + First = value as dyn Mid + First;
+    let base = (mid as dyn Mid) as dyn Base;
+    return consume(base as dyn Base);
+}

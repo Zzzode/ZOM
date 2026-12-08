@@ -9,6 +9,7 @@
 #include "compiler/diagnostics/core/diagnostic-info.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/type/semantic-type-store.h"
+#include "zc/core/map.h"
 
 namespace zomlang::compiler::checker::checked {
 
@@ -503,6 +504,57 @@ bool validInterface(const InterfaceInstantiation& interface, const CheckedFactsC
   return true;
 }
 
+bool validDynUpcast(const CheckedCastFact& fact, const CheckedFactsCandidate& candidate,
+                    const CheckedFactsVerificationInput& input) {
+  using type::semantic::ExistentialTypeData;
+  if (fact.mode != CastMode::Guaranteed || fact.result != fact.target || fact.impl != zc::none ||
+      fact.witnesses != zc::none || fact.dynPath.size() == 0 ||
+      fact.unsafeRequirement != UnsafeRequirement::None) {
+    return false;
+  }
+  auto nodeType = candidate.nodeTypes.entryFor(fact.node);
+  if (nodeType == zc::none || ZC_ASSERT_NONNULL(nodeType).value != fact.result) return false;
+
+  // The caller has already validated both semantic type handles.
+  const auto sourceLookup = input.semanticTypes.get(fact.source);
+  const auto targetLookup = input.semanticTypes.get(fact.target);
+  const auto& sourceData = sourceLookup.get<type::SemanticTypeLookup>().data();
+  const auto& targetData = targetLookup.get<type::SemanticTypeLookup>().data();
+  if (!sourceData.is<ExistentialTypeData>() || !targetData.is<ExistentialTypeData>()) return false;
+  const auto& source = sourceData.get<ExistentialTypeData>();
+  const auto& target = targetData.get<ExistentialTypeData>();
+  if (source.additionalInterfaces.size() != 0 || target.additionalInterfaces.size() != 0 ||
+      fact.dynPath.front() != source.principal.definition ||
+      fact.dynPath.back() != target.principal.definition) {
+    return false;
+  }
+  if (fact.dynPath.size() == 1 &&
+      source.principal.arguments.asPtr() != target.principal.arguments.asPtr()) {
+    return false;
+  }
+  zc::HashSet<identity::DefId> visited;
+  for (const auto interface : fact.dynPath) {
+    auto definition = input.identities.definition(interface);
+    if (definition == zc::none ||
+        ZC_ASSERT_NONNULL(definition).record().kind() != identity::DefinitionKind::Interface ||
+        visited.contains(interface)) {
+      return false;
+    }
+    visited.insert(interface);
+  }
+  for (const auto& required : target.associatedBindings) {
+    bool found = false;
+    for (const auto& binding : source.associatedBindings) {
+      if (binding.associated == required.associated && binding.type == required.type) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) return false;
+  }
+  return true;
+}
+
 bool validCoercion(const CoercionAdjustment& adjustment, const CheckedFactsCandidate& candidate,
                    const CheckedFactsVerificationInput& input,
                    const identity::ModuleKey& moduleKey) {
@@ -784,6 +836,7 @@ bool validArgumentSchema(const CheckerFailureRef& failure) {
       return argumentKinds(arguments, Kind::Definition, Kind::Definition, Kind::Type);
     case DiagID::TypeCheckerTypeMismatch:
     case DiagID::CheckerInvalidCast:
+    case DiagID::InvalidDynUpcast:
     case DiagID::ErrorPropagateOutsideRaises:
     case DiagID::ArrayElementTypeMismatch:
     case DiagID::MatchScrutineePatternMismatch:
@@ -917,6 +970,7 @@ bool validDiagnosticProduction(const CheckerFailureRef& failure) {
     case DiagID::ExplicitTypeArgumentsRequireGenericCallee:
       return matches(Stage::Body, Producer::Call, Class::InvalidOperation, true);
     case DiagID::CheckerInvalidCast:
+    case DiagID::InvalidDynUpcast:
       return matches(Stage::Body, Producer::Cast, Class::InvalidOperation, true);
     case DiagID::ExplicitTypeArgumentCountMismatch:
     case DiagID::CallArgumentCountMismatch:
@@ -1076,6 +1130,7 @@ bool validateTypedFacts(const CheckedFactsCandidate& candidate,
     for (const auto interface : fact.dynPath) {
       if (!authorizedDefinition(interface, candidate, input)) return false;
     }
+    if (fact.kind == CastKind::DynUpcast && !validDynUpcast(fact, candidate, input)) return false;
   }
   for (const auto& entry : candidate.members.entries()) {
     if (!validType(input.semanticTypes, entry.value.receiverType) ||

@@ -1,0 +1,6 @@
+// RUN: cd %corpus && ! %zomc compile --check 03-types/dyn_upcast_body_missing_marker_neg_65.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// CHECK-NOT: internal compiler error
+// CHECK: Error [ZOM4044]: Invalid dyn upcast from dyn conformance::Base to dyn conformance::Base + conformance::Marker
+// CHECK: 1 error generated.

@@ -1,0 +1,5 @@
+section: "03-types Existential Types"
+covers_rule: "relationalExpr, dynType, interfaceBoundList"
+expected: "ACCEPT"
+notes:
+  - "A guaranteed cast from a super-interface to a sub-interface is syntactically valid."

@@ -3,24 +3,205 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
+#include "compiler/ast/generated/node-payload.h"
 #include "compiler/checker/body/body-checker-context.h"
+#include "compiler/type/type-substitution.h"
 
 namespace zomlang::compiler::checker::body::detail {
+namespace {
+
+zc::Maybe<const signature::InterfaceSignature&> lookupInterface(const BodyCheckingInput& input,
+                                                                identity::DefId definition) {
+  if (input.identities.definition(definition) == zc::none) return zc::none;
+  for (const auto& local : input.signatureFacts.signatures()) {
+    if (local.definition != definition) continue;
+    const auto& payload = local.payload.variant();
+    if (payload.is<signature::InterfaceSignature>()) {
+      return payload.get<signature::InterfaceSignature>();
+    }
+    return zc::none;
+  }
+  ZC_IF_SOME(imported, importedDefinitionSignature(input, definition)) {
+    const auto& payload = imported.payload.variant();
+    if (payload.is<signature::InterfaceSignature>()) {
+      return payload.get<signature::InterfaceSignature>();
+    }
+  }
+  return zc::none;
+}
+
+struct DynPathFrame final {
+  identity::DefId definition;
+  const signature::InterfaceSignature& signature;
+  size_t nextParent = 0;
+};
+
+zc::Maybe<zc::Vector<identity::DefId>> uniquePrincipalPath(
+    const BodyCheckingInput& input, identity::DefId source,
+    const signature::InterfaceSignature& sourceSignature, identity::DefId target) {
+  zc::Vector<DynPathFrame> stack;
+  stack.add(DynPathFrame{source, sourceSignature});
+  zc::HashSet<identity::DefId> active;
+  active.insert(source);
+  zc::HashSet<identity::DefId> deadEnds;
+  zc::HashSet<identity::DefId> firstPathDefinitions;
+  zc::Vector<identity::DefId> path;
+  while (!stack.empty()) {
+    auto& frame = stack.back();
+    if (frame.definition == target) {
+      for (const auto& step : stack) {
+        path.add(step.definition);
+        firstPathDefinitions.insert(step.definition);
+      }
+    }
+    if (frame.definition == target || frame.nextParent == frame.signature.parents.size()) {
+      if (!firstPathDefinitions.contains(frame.definition)) deadEnds.insert(frame.definition);
+      active.eraseMatch(frame.definition);
+      stack.removeLast();
+      continue;
+    }
+    const auto parent = frame.signature.parents[frame.nextParent++].interface;
+    // A second route to any definition on the first path also reaches the
+    // target. Memoize dead ends so shared ancestors need only one visit.
+    if (active.contains(parent) || firstPathDefinitions.contains(parent)) return zc::none;
+    if (deadEnds.contains(parent)) continue;
+    ZC_IF_SOME(signature, lookupInterface(input, parent)) {
+      active.insert(parent);
+      stack.add(DynPathFrame{parent, signature});
+    } else {
+      return zc::none;
+    }
+  }
+  if (path.empty()) return zc::none;
+  return zc::mv(path);
+}
+
+bool principalArgumentsMatch(const BodyCheckingInput& input,
+                             const type::semantic::ExistentialInterfaceData& source,
+                             const type::semantic::ExistentialInterfaceData& target,
+                             zc::ArrayPtr<const identity::DefId> path) {
+  zc::Vector<identity::SemanticTypeId> arguments;
+  arguments.addAll(source.arguments.asPtr());
+  for (size_t index = 0; index + 1 < path.size(); ++index) {
+    auto current = lookupInterface(input, path[index]);
+    if (current == zc::none) return false;
+    const auto& signature = ZC_ASSERT_NONNULL(current);
+    if (signature.genericParameters.size() != arguments.size()) return false;
+    zc::Vector<type::semantic::TypeSubstitution> substitutions;
+    for (const auto& parameter : signature.genericParameters) {
+      if (parameter.index >= arguments.size()) return false;
+      substitutions.add(type::semantic::TypeSubstitution{parameter.parameter.clone(),
+                                                         arguments[parameter.index]});
+    }
+    zc::Maybe<const signature::InterfaceInstantiation&> selectedParent;
+    for (const auto& parent : signature.parents) {
+      if (parent.interface == path[index + 1]) {
+        selectedParent = parent;
+        break;
+      }
+    }
+    if (selectedParent == zc::none) return false;
+    arguments.clear();
+    for (const auto argument : ZC_ASSERT_NONNULL(selectedParent).arguments) {
+      auto substituted =
+          type::semantic::substituteType(input.semanticTypes, argument, substitutions.asPtr());
+      if (!substituted.is<identity::SemanticTypeId>()) return false;
+      arguments.add(substituted.get<identity::SemanticTypeId>());
+    }
+  }
+  return arguments.asPtr() == target.arguments.asPtr();
+}
+
+bool markersImplied(const BodyCheckingInput& input,
+                    const type::semantic::ExistentialTypeData& source,
+                    const type::semantic::ExistentialTypeData& target) {
+  zc::HashSet<identity::DefId> missing;
+  for (const auto marker : target.markers) {
+    if (!source.markers.contains(marker)) missing.insert(marker);
+  }
+  if (missing.size() == 0) return true;
+
+  zc::HashSet<identity::DefId> seen;
+  zc::Vector<identity::DefId> pending;
+  const auto enqueue = [&](identity::DefId definition) {
+    if (seen.contains(definition)) return;
+    seen.insert(definition);
+    pending.add(definition);
+  };
+  enqueue(source.principal.definition);
+  for (const auto marker : source.markers) { enqueue(marker); }
+  for (size_t index = 0; index < pending.size(); ++index) {
+    ZC_IF_SOME(signature, lookupInterface(input, pending[index])) {
+      for (const auto& parent : signature.parents) {
+        missing.eraseMatch(parent.interface);
+        if (missing.size() == 0) return true;
+        enqueue(parent.interface);
+      }
+    } else {
+      return false;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+zc::Maybe<const type::semantic::ExistentialTypeData&> existentialType(
+    const type::SemanticTypeStore& semanticTypes, identity::SemanticTypeId type) {
+  auto lookup = semanticTypes.get(type);
+  if (!lookup.is<type::SemanticTypeLookup>()) return zc::none;
+  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+  if (!data.is<type::semantic::ExistentialTypeData>()) return zc::none;
+  return data.get<type::semantic::ExistentialTypeData>();
+}
 
 // Reads the existential payload of `type` when it is in the erasable slice
 // shape, or none for every other type form.
 zc::Maybe<const type::semantic::ExistentialTypeData&> erasableExistentialType(
     type::SemanticTypeStore& semanticTypes, identity::SemanticTypeId type) {
-  auto lookup = semanticTypes.get(type);
-  if (!lookup.is<type::SemanticTypeLookup>()) { return zc::none; }
-  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
-  if (!data.is<type::semantic::ExistentialTypeData>()) { return zc::none; }
-  const auto& existential = data.get<type::semantic::ExistentialTypeData>();
-  if (!existential.principal.arguments.empty() || existential.additionalInterfaces.size() != 0 ||
-      existential.markers.size() != 0) {
+  ZC_IF_SOME(existential, existentialType(semanticTypes, type)) {
+    if (existential.principal.arguments.empty() && existential.additionalInterfaces.empty() &&
+        existential.markers.empty()) {
+      return existential;
+    }
+  }
+  return zc::none;
+}
+
+zc::Maybe<zc::Vector<identity::DefId>> resolveDynUpcastPath(
+    const BodyCheckingInput& input, const type::semantic::ExistentialTypeData& source,
+    const type::semantic::ExistentialTypeData& target) {
+  if (!source.additionalInterfaces.empty() || !target.additionalInterfaces.empty()) {
     return zc::none;
   }
-  return existential;
+  auto sourceSignature = lookupInterface(input, source.principal.definition);
+  auto targetSignature = lookupInterface(input, target.principal.definition);
+  if (sourceSignature == zc::none || targetSignature == zc::none ||
+      source.principal.arguments.size() !=
+          ZC_ASSERT_NONNULL(sourceSignature).genericParameters.size() ||
+      target.principal.arguments.size() !=
+          ZC_ASSERT_NONNULL(targetSignature).genericParameters.size()) {
+    return zc::none;
+  }
+  for (const auto& required : target.associatedBindings) {
+    bool found = false;
+    for (const auto& provided : source.associatedBindings) {
+      if (provided.associated == required.associated && provided.type == required.type) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) return zc::none;
+  }
+  auto path = uniquePrincipalPath(input, source.principal.definition,
+                                  ZC_ASSERT_NONNULL(sourceSignature), target.principal.definition);
+  if (path == zc::none ||
+      !principalArgumentsMatch(input, source.principal, target.principal,
+                               ZC_ASSERT_NONNULL(path).asPtr()) ||
+      !markersImplied(input, source, target)) {
+    return zc::none;
+  }
+  return path;
 }
 
 // Resolves the return type annotation of a function definition, or none when
@@ -77,7 +258,7 @@ zc::Maybe<identity::SemanticTypeId> directCallReturnType(
 //   - a callable parameter contributes its parameter annotation;
 //   - an annotated owner local contributes its annotation;
 //   - an unannotated local transparently follows its initializer chain (a bare
-//     reference or a direct call returning the declared type).
+//     reference, direct call, or guaranteed cast to the declared type).
 // Returns true only on a proven same-existential source; every unprovable
 // shape is treated as a potential erasure so the requirement never under-counts
 // a coercion the producer actually records.
@@ -124,17 +305,10 @@ bool isIdentityExistentialInitializer(
                                                        initializerNode, importedSignatures);
     if (annotated != zc::none) { return ZC_ASSERT_NONNULL(annotated) == declared; }
     if (!tree.contains(initializerNode)) { return false; }
-    const auto& initializerSyntax = tree.node(initializerNode);
-    if (initializerSyntax.kind == ast::SyntaxKind::IdentExpr) {
-      return isIdentityExistentialInitializer(boundModule, identities, semanticTypes,
-                                              initializerNode, declared, depth + 1,
-                                              importedSignatures);
-    }
-    if (initializerSyntax.kind == ast::SyntaxKind::CallExpression) {
-      auto returnType = directCallReturnType(boundModule, identities, semanticTypes,
-                                             initializerNode, importedSignatures);
-      return returnType != zc::none && ZC_ASSERT_NONNULL(returnType) == declared;
-    }
+    const bool followsBinding = tree.node(initializerNode).kind == ast::SyntaxKind::IdentExpr;
+    return isIdentityExistentialReturn(boundModule, identities, semanticTypes, initializerNode,
+                                       declared, depth + (followsBinding ? 1u : 0u),
+                                       importedSignatures);
   }
   return false;
 }
@@ -142,7 +316,7 @@ bool isIdentityExistentialInitializer(
 // Statically decides whether a return expression already carries the enclosing
 // function's erasable existential return type, making the return an identity
 // copy that needs no DynErase. Reuses the identifier-chain identity test for
-// identifier returns and extends it to direct call results.
+// identifier returns and extends it to direct call and guaranteed cast results.
 bool isIdentityExistentialReturn(const CheckerBoundModuleView& boundModule,
                                  const CheckerIdentityAuthority& identities,
                                  type::SemanticTypeStore& semanticTypes, ast::NodeId node,
@@ -161,6 +335,12 @@ bool isIdentityExistentialReturn(const CheckerBoundModuleView& boundModule,
     auto returnType =
         directCallReturnType(boundModule, identities, semanticTypes, node, importedSignatures);
     return returnType != zc::none && ZC_ASSERT_NONNULL(returnType) == declared;
+  }
+  if (syntax.kind == ast::SyntaxKind::CastExpression &&
+      syntax.payload.words[ast::kCastExpressionModeWord] == 0) {
+    const ast::NodeId target(syntax.payload.words[ast::kCastExpressionTyWord]);
+    return probeSourceType(boundModule, identities, semanticTypes, target, importedSignatures) ==
+           declared;
   }
   return false;
 }

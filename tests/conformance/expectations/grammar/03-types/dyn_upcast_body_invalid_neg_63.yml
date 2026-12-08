@@ -1,0 +1,5 @@
+section: "03-types Existential Types"
+covers_rule: "relationalExpr, dynType"
+expected: "ACCEPT"
+notes:
+  - "Casting to an existential of an unrelated interface is syntactically valid."

@@ -361,6 +361,20 @@ zc::Maybe<const checker::signature::SemanticSignature&> HirBuildContext::lookupS
 }
 
 HirFactCollection HirBuildContext::collect() {
+  // A verified dyn upcast requires vtable adjustment. Reject its owning
+  // definition before any expression shape can select a scalar lowering.
+  for (const auto& entry : facts.casts().entries()) {
+    if (entry.value.kind != checker::checked::CastKind::DynUpcast) { continue; }
+    const auto owner = enclosingExecutableDefinition(bound.tree(), bound.definitions(), entry.key);
+    ZC_IF_SOME(definition, owner) {
+      return rejectHirCapability<HirModuleCandidate>(definition, registries,
+                                                     ir::IrFailureKind::UnsupportedSourceConstruct,
+                                                     entry.value.sourceSpan.clone());
+    }
+    return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                         ir::IrFailureKind::InvalidFact, module, registries, 10);
+  }
+
   dispatchPositions.reserve(dispatchRows.size());
   for (size_t index = 0; index < dispatchRows.size(); ++index) {
     ZC_IF_SOME(key, compactNode(dispatchRows[index].checkedNode)) {

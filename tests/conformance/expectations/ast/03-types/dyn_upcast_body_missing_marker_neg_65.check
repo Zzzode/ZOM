@@ -1,0 +1,7 @@
+// RUN: %zomc compile --dump-ast %corpus/03-types/dyn_upcast_body_missing_marker_neg_65.zom | %FileCheck %s
+
+// CHECK: FunctionDecl {{.*}} name="add_marker"
+// CHECK: ReturnStmt
+// CHECK: CastExpression {{.*}} mode=As
+// CHECK: ModulePath {{.*}} segments=["Base"]
+// CHECK: AttributePath {{.*}} segments=["Marker"]

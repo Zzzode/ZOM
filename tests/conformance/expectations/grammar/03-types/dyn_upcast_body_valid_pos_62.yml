@@ -1,0 +1,5 @@
+section: "03-types Existential Types"
+covers_rule: "relationalExpr, dynType, markerPath, callExpr"
+expected: "ACCEPT"
+notes:
+  - "Function bodies use existential casts in local initializers, a chained cast, and a call argument."

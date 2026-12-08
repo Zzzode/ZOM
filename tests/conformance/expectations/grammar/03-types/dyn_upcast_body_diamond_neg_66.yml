@@ -1,0 +1,5 @@
+section: "03-types Existential Types"
+covers_rule: "relationalExpr, dynType, interfaceBoundList"
+expected: "ACCEPT"
+notes:
+  - "The grammar accepts both parent interface bounds and the cast to their shared super-interface."

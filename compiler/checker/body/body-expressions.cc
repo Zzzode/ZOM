@@ -43,6 +43,7 @@ TypeHint BodyCheckingContext::expectedChild(ast::NodeId node) const {
       break;
     case ast::SyntaxKind::CastExpression:
       if (node == ast::NodeId(syntax.payload.words[ast::kCastExpressionExprWord]) &&
+          isScalarLiteral(syntaxTree.node(node).kind) &&
           syntaxTree.node(node).kind != ast::SyntaxKind::FloatLiteralExpr) {
         const ast::NodeId target(syntax.payload.words[ast::kCastExpressionTyWord]);
         return probeSourceType(input.boundModule, input.identities, input.semanticTypes, target,
@@ -221,6 +222,9 @@ CheckOutcome BodyCheckingContext::synthesize(const BodyProductionSite& site, Typ
       }
       return checkPostfixIncrement(site, producedType);
     case ast::SyntaxKind::CastExpression:
+      if (site.production == BodyProductionKind::DynUpcast) {
+        return checkDynUpcast(site, producedType);
+      }
       return checkIntegerCast(site, producedType);
     case ast::SyntaxKind::ConditionalExpr:
       return checkConditionalExpression(site, producedType);
@@ -674,6 +678,45 @@ CheckOutcome BodyCheckingContext::checkIntegerCast(const BodyProductionSite& sit
                                checked::UnsafeRequirement::None, site.key.sourceSpan.clone()},
       zc::Array<uint8_t>()});
   return {};
+}
+
+CheckOutcome BodyCheckingContext::checkDynUpcast(const BodyProductionSite& site,
+                                                 TypeHint& producedType) {
+  const auto& cast = syntaxTree.node(site.node);
+  const ast::NodeId operand(cast.payload.words[ast::kCastExpressionExprWord]);
+  const ast::NodeId annotation(cast.payload.words[ast::kCastExpressionTyWord]);
+  const auto sourceType = typeOf(operand);
+  const auto targetType = probeSourceType(input.boundModule, input.identities, input.semanticTypes,
+                                          annotation, &input.importedSignatures);
+  if (sourceType == zc::none || targetType == zc::none) return rejectUnsupported(site);
+  const auto source = ZC_ASSERT_NONNULL(sourceType);
+  const auto target = ZC_ASSERT_NONNULL(targetType);
+  const auto sourceExistential = existentialType(input.semanticTypes, source);
+  const auto targetExistential = existentialType(input.semanticTypes, target);
+  if (sourceExistential == zc::none || targetExistential == zc::none) {
+    return rejectUnsupported(site);
+  }
+  ZC_IF_SOME(path, resolveDynUpcastPath(input, ZC_ASSERT_NONNULL(sourceExistential),
+                                        ZC_ASSERT_NONNULL(targetExistential))) {
+    producedType = target;
+    casts.add(checked::CastFactMap::Entry{
+        site.node,
+        checked::CheckedCastFact{site.node, checked::CastMode::Guaranteed,
+                                 checked::CastKind::DynUpcast, source, target, target, zc::none,
+                                 zc::none, zc::mv(path), checked::UnsafeRequirement::None,
+                                 site.key.sourceSpan.clone()},
+        zc::Array<uint8_t>()});
+    return {};
+  }
+  ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, site.node)) {
+    ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
+      return BodyCheckingResult(attachRecoveryLedger(
+          rejectInvalidDynUpcast(site, ownerOrdinal, source, target), input, factStoreBrands));
+    }
+  }
+  return BodyCheckingResult(rejectInvariant(
+      signature::CheckerInvariantKind::InvalidFact, module, site.key.schemaPreorder, zc::none,
+      site.node, site.key.sourceSpan.clone(), factPath(site.primaryGroup)));
 }
 
 CheckOutcome BodyCheckingContext::checkConditionalExpression(const BodyProductionSite& site,

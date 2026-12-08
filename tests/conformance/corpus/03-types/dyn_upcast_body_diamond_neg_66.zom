@@ -1,0 +1,8 @@
+interface Base {}
+interface Left : Base {}
+interface Right : Base {}
+interface Diamond : Left + Right {}
+
+fn ambiguous(value: dyn Diamond) -> dyn Base {
+    return value as dyn Base;
+}
