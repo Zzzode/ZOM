@@ -119,6 +119,33 @@ zc::Maybe<size_t> immediateChildIndex(zc::ArrayPtr<const binder::DetachedModuleB
   return current < nodes.size() ? zc::Maybe<size_t>(current) : zc::none;
 }
 
+zc::Maybe<bool> interfaceSyntaxMayHaveBehavior(query::QueryContext& context,
+                                               const ContextualBodyOwnerKey& owner,
+                                               const binder::StableDefinitionQueryKey& definition) {
+  const auto key = ContextualDefinitionKey::from(owner.contextRoots().clone(), definition.clone());
+  const auto item = context.get<NamedItemSyntaxQuery>(key);
+  if (item.kind() != query::QueryValueKind::Value || item.isRuntimeFailure() ||
+      !sameModule(item.value().owningModule(), owner.body().module())) {
+    return zc::none;
+  }
+  const auto& syntax = item.value().detachedSyntax();
+  const auto nodes = syntax.nodes();
+  if (syntax.rootCount() != 1 || nodes.size() == 0) { return zc::none; }
+  if (nodes[0].syntaxKind() == ast::SyntaxKind::AliasDecl) { return true; }
+  if (nodes[0].syntaxKind() != ast::SyntaxKind::InterfaceDecl) { return false; }
+  const auto heritage = providerField(nodes[0], "ifaces_id"_zc);
+  const auto members = providerField(nodes[0], "members_id"_zc);
+  if (heritage == zc::none || members == zc::none) { return zc::none; }
+  if (ZC_ASSERT_NONNULL(heritage).present) { return true; }
+  if (!ZC_ASSERT_NONNULL(members).present) { return false; }
+  const auto index = immediateChildIndex(nodes, ZC_ASSERT_NONNULL(members).childOrdinal);
+  if (index == zc::none ||
+      nodes[ZC_ASSERT_NONNULL(index)].syntaxKind() != ast::SyntaxKind::ClassMemberList) {
+    return zc::none;
+  }
+  return nodes[ZC_ASSERT_NONNULL(index)].childCount() != 0;
+}
+
 bool validExecutableChild(const binder::ModuleBodySyntax& syntax,
                           const DetachedFieldProjection& field, bool requiresBlock) {
   if (!field.present) { return false; }
@@ -1136,7 +1163,10 @@ query::TypedQueryResult<BindOwnerBody::Value> BindOwnerBody::provide(query::Quer
   auto lookups = OwnerBodyLookupProjection::from(
       key.body(), syntax.value().detachedSyntax(), skeletonValue.value,
       ZC_ASSERT_NONNULL(scopes).scopes(), ZC_ASSERT_NONNULL(scopes).nodeScopes(),
-      ZC_ASSERT_NONNULL(bindings).bindings());
+      ZC_ASSERT_NONNULL(bindings).bindings(), [&](const StableDefinitionQueryKey& definition) {
+        return workspace::incremental_binding_query::interfaceSyntaxMayHaveBehavior(context, key,
+                                                                                    definition);
+      });
   auto selfTypes = OwnerBodySelfTypeProjection::from(key.body(), syntax.value().detachedSyntax(),
                                                      skeletonValue.value);
   auto receivers = OwnerBodyReceiverProjection::from(key.body(), syntax.value().detachedSyntax(),
@@ -1245,7 +1275,11 @@ bool BindOwnerBody::verify(query::QueryContext& context, const Key& key,
                                          body.shadowTargets()) ||
       !OwnerBodyLookupProjection::verify(
           key.body(), syntax.value().detachedSyntax(), skeletonValue.value, body.scopes(),
-          body.nodeScopes(), body.bindings(), body.resolutions(), body.failedLookups()) ||
+          body.nodeScopes(), body.bindings(), body.resolutions(), body.failedLookups(),
+          [&](const StableDefinitionQueryKey& definition) {
+            return workspace::incremental_binding_query::interfaceSyntaxMayHaveBehavior(
+                context, key, definition);
+          }) ||
       !OwnerBodySelfTypeProjection::verify(key.body(), syntax.value().detachedSyntax(),
                                            skeletonValue.value, body.selfTypes()) ||
       !OwnerBodyReceiverProjection::verify(key.body(), syntax.value().detachedSyntax(),

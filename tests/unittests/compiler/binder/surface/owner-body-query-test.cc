@@ -388,20 +388,24 @@ ZC_TEST("OwnerBodyQueryTest.LookupVerifierRejectsMissingResolutionWitness") {
   auto fixture = definitionBodySkeleton(identity::DefinitionKind::Field);
   auto scopes =
       require(OwnerBodyScopeProjection::fromSkeleton(fixture.owner, syntax, fixture.skeleton));
+  auto noInterfaceBehavior = [](const StableDefinitionQueryKey&) {
+    return zc::Maybe<bool>(false);
+  };
   auto lookups = require(OwnerBodyLookupProjection::from(
       fixture.owner, syntax, fixture.skeleton, scopes.scopes(), scopes.nodeScopes(),
-      CanonicalSequence<StableOwnerLocalBindingFact>::empty()));
+      CanonicalSequence<StableOwnerLocalBindingFact>::empty(), noInterfaceBehavior));
 
   ZC_REQUIRE(lookups.resolutions().values().size() == 1);
   ZC_REQUIRE(lookups.failedLookups().values().size() == 0);
   ZC_EXPECT(OwnerBodyLookupProjection::verify(
       fixture.owner, syntax, fixture.skeleton, scopes.scopes(), scopes.nodeScopes(),
       CanonicalSequence<StableOwnerLocalBindingFact>::empty(), lookups.resolutions(),
-      lookups.failedLookups()));
+      lookups.failedLookups(), noInterfaceBehavior));
   ZC_EXPECT(!OwnerBodyLookupProjection::verify(
       fixture.owner, syntax, fixture.skeleton, scopes.scopes(), scopes.nodeScopes(),
       CanonicalSequence<StableOwnerLocalBindingFact>::empty(),
-      CanonicalSequence<StableResolutionFact>::empty(), lookups.failedLookups()));
+      CanonicalSequence<StableResolutionFact>::empty(), lookups.failedLookups(),
+      noInterfaceBehavior));
 }
 
 ZC_TEST("OwnerBodyQueryTest.ReceiverVerifierRejectsMissingThisWitness") {

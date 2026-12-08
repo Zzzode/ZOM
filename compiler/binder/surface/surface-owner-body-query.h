@@ -23,6 +23,7 @@
 #include "compiler/syntax/kinds.h"
 #include "zc/core/array.h"
 #include "zc/core/common.h"
+#include "zc/core/function.h"
 #include "zc/core/memory.h"
 
 namespace zomlang::compiler::binder {
@@ -167,6 +168,9 @@ private:
 /// \brief Projects direct lexical identifier lookup results from one detached owner body.
 class OwnerBodyLookupProjection final {
 public:
+  using InterfaceSyntaxBehavior =
+      zc::FunctionParam<zc::Maybe<bool>(const StableDefinitionQueryKey&)>;
+
   ~OwnerBodyLookupProjection() noexcept(false);
   OwnerBodyLookupProjection(OwnerBodyLookupProjection&&) noexcept;
   OwnerBodyLookupProjection& operator=(OwnerBodyLookupProjection&&) noexcept;
@@ -177,7 +181,8 @@ public:
       const StableOwnerBodyQueryKey& owner, const ModuleBodySyntax& syntax,
       const BoundModuleSkeleton& skeleton, const CanonicalSequence<StableBodyScopeFact>& scopes,
       const CanonicalSequence<StableBodyNodeScopeFact>& nodeScopes,
-      const CanonicalSequence<StableOwnerLocalBindingFact>& bindings);
+      const CanonicalSequence<StableOwnerLocalBindingFact>& bindings,
+      InterfaceSyntaxBehavior interfaceSyntaxBehavior);
   /// \brief Independently validates direct identifier lookup and failure projections.
   ZC_NODISCARD static bool verify(const StableOwnerBodyQueryKey& owner,
                                   const ModuleBodySyntax& syntax,
@@ -186,7 +191,8 @@ public:
                                   const CanonicalSequence<StableBodyNodeScopeFact>& nodeScopes,
                                   const CanonicalSequence<StableOwnerLocalBindingFact>& bindings,
                                   const CanonicalSequence<StableResolutionFact>& resolutions,
-                                  const CanonicalSequence<StableFailedLookupFact>& failedLookups);
+                                  const CanonicalSequence<StableFailedLookupFact>& failedLookups,
+                                  InterfaceSyntaxBehavior interfaceSyntaxBehavior);
   ZC_NODISCARD const CanonicalSequence<StableResolutionFact>& resolutions() const noexcept;
   ZC_NODISCARD const CanonicalSequence<StableFailedLookupFact>& failedLookups() const noexcept;
 
