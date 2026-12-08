@@ -436,6 +436,18 @@ fn unsupported<T: Iterator>(value: T::Item) -> i32 { return 0; }
   ZC_EXPECT(countCode(diagnostics, DiagID::TypeNameUnresolved) == 0);
 }
 
+ZC_TEST("AssociatedProjection leaves dotted type paths on ordinary lookup") {
+  ProjectionSession fixture(R"zom(
+interface Indexed {
+    type Output;
+    fn index(idx: i32) -> Self.Output;
+}
+)zom"_zc);
+  const auto diagnostics = fixture.reject();
+  ZC_EXPECT(countCode(diagnostics, DiagID::TypeNameUnresolved) == 1);
+  ZC_EXPECT(countCode(diagnostics, DiagID::TypeExpressionSemanticsUnavailable) == 0);
+}
+
 ZC_TEST("AssociatedProjection rejects direct and alias-mediated projection cycles") {
   ProjectionSession fixture(R"zom(
 interface Recursive { type Direct; type Indirect; }
