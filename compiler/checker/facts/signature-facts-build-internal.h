@@ -103,9 +103,9 @@ public:
   void seedAlias(identity::DefId definition);
   zc::Maybe<BuiltSourceType> build(ast::NodeId node);
   zc::Maybe<BuiltSourceType> buildAliasDefault(ast::NodeId node, size_t precedingCount);
-  zc::Maybe<InterfaceInstantiation> buildInterface(
-      ast::NodeId node, zc::Maybe<identity::DefId> resolved = zc::none,
-      bool rejectExistentialBound = true);
+  zc::Maybe<InterfaceInstantiation> buildInterface(ast::NodeId node,
+                                                   zc::Maybe<identity::DefId> resolved = zc::none,
+                                                   bool rejectExistentialBound = true);
   zc::Maybe<InterfaceInstantiation> buildGenericBound(ast::NodeId node);
   zc::Maybe<PatternInterfaceInstantiation> buildPatternInterface(ast::NodeId node);
   zc::Maybe<identity::DefId> buildMarkerImplInterface(ast::NodeId path);
@@ -157,8 +157,9 @@ private:
   zc::Maybe<BuiltSourceType> buildNamed(ast::NodeId node);
   zc::Maybe<BuiltSourceType> buildNamedDefinition(identity::DefId definition,
                                                   const ast::NodeList& arguments, ast::NodeId site);
-  zc::Maybe<BuiltSourceType> buildInterfaceType(
-      ast::NodeId node, zc::Maybe<identity::DefId> resolved, bool rejectExistentialBound);
+  zc::Maybe<BuiltSourceType> buildInterfaceType(ast::NodeId node,
+                                                zc::Maybe<identity::DefId> resolved,
+                                                bool rejectExistentialBound);
   zc::Maybe<const InterfaceInstantiation&> interfaceOf(identity::SemanticTypeId type) const;
   bool appendInterfaceDefaults(identity::DefId definition, ast::NodeId site,
                                zc::Vector<identity::SemanticTypeId>& types,
@@ -182,7 +183,7 @@ private:
   zc::Maybe<const SemanticSignature&> importedTypeSignature(identity::DefId definition) const;
   zc::Maybe<ast::NodeId> localDefinitionNode(identity::DefId definition) const;
   zc::Maybe<zc::Vector<identity::DefId>> directSuperInterfaces(ast::NodeId interfaceNode,
-                                                              HeritageParentResolver& resolver);
+                                                               HeritageParentResolver& resolver);
   zc::Maybe<zc::Vector<identity::DefId>> directAssociatedDefinitions(ast::NodeId interfaceNode);
   void recordSourceFailure(SignatureSourceDiagnostic diagnostic, ast::NodeId site,
                            zc::Vector<SignatureSourceArgument>&& arguments);
@@ -204,8 +205,9 @@ private:
   bool hasAssociatedBindingList(const ast::Node& dynSyntax) const;
   zc::Maybe<identity::DefId> findDynAssociatedType(
       zc::ArrayPtr<const identity::DefId> associatedTypes, zc::StringPtr name) const;
-  zc::Vector<AssociatedBinding> readAssociatedBindings(ast::NodeId dynNode,
-      identity::DefId interfaceDef, zc::ArrayPtr<const identity::DefId> ownAssociated,
+  zc::Vector<AssociatedBinding> readAssociatedBindings(
+      ast::NodeId dynNode, identity::DefId interfaceDef,
+      zc::ArrayPtr<const identity::DefId> ownAssociated,
       zc::ArrayPtr<const identity::DefId> inheritedAssociated);
   zc::Maybe<identity::DefId> resolveDynMarkerPath(ast::NodeId markerPathNode) const;
   bool classifyDynMarkerInterface(identity::DefId definition);
