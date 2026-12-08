@@ -426,10 +426,44 @@ bool supportsUnconstrainedImplGenerics(const StableImplementationOccurrenceFact&
          header.safety() == identity::ImplSafety::Safe;
 }
 
-zc::Vector<zc::Maybe<StableScopeOwnerKey>> implementationGenericScopes(
+zc::Maybe<bool> hasBlanketBehavior(const LookupCandidate& candidate,
+                                   OwnerBodyLookupProjection::InterfaceSyntaxBehavior& behavior) {
+  if (candidate.origin != BindingOrigin::LocalDeclaration) { return true; }
+  const auto& target = candidate.canonicalTarget.value();
+  if (!target.is<StableDefinitionBindingTarget>()) { return false; }
+  return behavior(target.get<StableDefinitionBindingTarget>().definition);
+}
+
+zc::Maybe<bool> hasImplementationInterfaceHead(
+    const StableImplementationOccurrenceFact& occurrence, const BoundModuleSkeleton& skeleton,
+    OwnerBodyLookupProjection::InterfaceSyntaxBehavior& behavior) {
+  const auto& header = occurrence.record().header();
+  const auto path = header.trait().name().suffix();
+  // Qualified paths use the deferred import lookup for their terminal name.
+  if (path.size() > 1) { return true; }
+  if (path.size() == 0) { return false; }
+  ZC_IF_SOME(name, identity::DeclaredDefinitionName::fromCanonical(path[0].text())) {
+    LookupCandidates candidates;
+    appendSkeletonCandidates(occurrence.declaringScope(), name, Namespace::Type, skeleton,
+                             candidates.values);
+    if (candidates.values.size() != 1) { return false; }
+    ZC_IF_SOME(self, header.selfType().namedType()) {
+      if (self.name().root().kind() == identity::CanonicalNameRootKind::Generic) {
+        return hasBlanketBehavior(candidates.values.front(), behavior);
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+using ImplementationGenericScopes = zc::Vector<zc::Maybe<StableScopeOwnerKey>>;
+
+zc::Maybe<ImplementationGenericScopes> implementationGenericScopes(
     const StableOwnerBodyQueryKey& owner, zc::ArrayPtr<const OwnerBodySyntaxPathEntry> entries,
-    const BoundModuleSkeleton& skeleton) {
-  if (owner.owner().kind() != StableBodyOwnerKind::Module) { return {}; }
+    const BoundModuleSkeleton& skeleton,
+    OwnerBodyLookupProjection::InterfaceSyntaxBehavior& behavior) {
+  if (owner.owner().kind() != StableBodyOwnerKind::Module) { return ImplementationGenericScopes(); }
   const auto occurrences = skeleton.implementationOccurrences().values();
   zc::Vector<size_t> order(occurrences.size());
   bool hasUnconstrainedGenerics = false;
@@ -437,7 +471,7 @@ zc::Vector<zc::Maybe<StableScopeOwnerKey>> implementationGenericScopes(
     order.add(index);
     hasUnconstrainedGenerics |= supportsUnconstrainedImplGenerics(occurrences[index]);
   }
-  if (!hasUnconstrainedGenerics) { return {}; }
+  if (!hasUnconstrainedGenerics) { return ImplementationGenericScopes(); }
 
   // The skeleton orders its occurrences by identity. The detached traversal
   // visits the same declarations in source schema order.
@@ -451,22 +485,27 @@ zc::Vector<zc::Maybe<StableScopeOwnerKey>> implementationGenericScopes(
   });
 
   size_t ordinal = 0;
-  zc::Vector<zc::Maybe<StableScopeOwnerKey>> implementationScopes(entries.size());
+  ImplementationGenericScopes implementationScopes(entries.size());
   implementationScopes.resize(entries.size());
   for (const auto& candidate : entries) {
     if (!isImplementationSyntax(candidate.syntaxKind)) { continue; }
-    if (ordinal >= order.size()) { return {}; }
+    if (ordinal >= order.size()) { return ImplementationGenericScopes(); }
     const auto& occurrence = occurrences[order[ordinal++]];
     if (!matchesImplementationSite(candidate.path, occurrence.occurrence().occurrence().site())) {
-      return {};
+      return ImplementationGenericScopes();
     }
-    if (candidate.syntaxKind == ast::SyntaxKind::StandaloneImplDecl &&
-        supportsUnconstrainedImplGenerics(occurrence)) {
+    if (candidate.syntaxKind != ast::SyntaxKind::StandaloneImplDecl ||
+        !supportsUnconstrainedImplGenerics(occurrence)) {
+      continue;
+    }
+    auto admitted = hasImplementationInterfaceHead(occurrence, skeleton, behavior);
+    if (admitted == zc::none) { return zc::none; }
+    if (ZC_ASSERT_NONNULL(admitted)) {
       implementationScopes[candidate.nodeIndex] = StableScopeOwnerKey::implementationOccurrence(
           occurrence.occurrence().clone(), ScopeRole::Generic);
     }
   }
-  if (ordinal != order.size()) { return {}; }
+  if (ordinal != order.size()) { return ImplementationGenericScopes(); }
   return implementationScopes;
 }
 
@@ -604,11 +643,13 @@ zc::Maybe<OwnerBodyLookupFacts> projectOwnerBodyLookups(
     const StableOwnerBodyQueryKey& owner, const ModuleBodySyntax& syntax,
     const BoundModuleSkeleton& skeleton, const CanonicalSequence<StableBodyScopeFact>& scopes,
     const CanonicalSequence<StableBodyNodeScopeFact>& nodeScopes,
-    const CanonicalSequence<StableOwnerLocalBindingFact>& bindings) {
+    const CanonicalSequence<StableOwnerLocalBindingFact>& bindings,
+    OwnerBodyLookupProjection::InterfaceSyntaxBehavior& behavior) {
   auto traversal = OwnerBodySyntaxTraversal::from(syntax);
   if (traversal == zc::none || !sameModule(owner.module(), skeleton.module())) { return zc::none; }
   const auto entries = ZC_ASSERT_NONNULL(traversal).entries();
-  const auto implementationScopes = implementationGenericScopes(owner, entries, skeleton);
+  const auto implementationScopes = implementationGenericScopes(owner, entries, skeleton, behavior);
+  if (implementationScopes == zc::none) { return zc::none; }
   zc::Vector<StableResolutionFact> resolutions;
   zc::Vector<StableFailedLookupFact> failedLookups;
   for (const auto& entry : entries) {
@@ -656,8 +697,8 @@ zc::Maybe<OwnerBodyLookupFacts> projectOwnerBodyLookups(
     auto scope = providerNodeScope(entry.path, nodeScopes);
     if (name == zc::none || scope == zc::none) { return zc::none; }
     if (nameSpace == Namespace::Type) {
-      ZC_IF_SOME(generics,
-                 enclosingImplementationGenericScope(entry, entries, implementationScopes)) {
+      ZC_IF_SOME(generics, enclosingImplementationGenericScope(
+                               entry, entries, ZC_ASSERT_NONNULL(implementationScopes))) {
         scope = generics.clone();
       }
     }
@@ -835,8 +876,10 @@ zc::Maybe<OwnerBodyLookupProjection> OwnerBodyLookupProjection::from(
     const StableOwnerBodyQueryKey& owner, const ModuleBodySyntax& syntax,
     const BoundModuleSkeleton& skeleton, const CanonicalSequence<StableBodyScopeFact>& scopes,
     const CanonicalSequence<StableBodyNodeScopeFact>& nodeScopes,
-    const CanonicalSequence<StableOwnerLocalBindingFact>& bindings) {
-  auto facts = projectOwnerBodyLookups(owner, syntax, skeleton, scopes, nodeScopes, bindings);
+    const CanonicalSequence<StableOwnerLocalBindingFact>& bindings,
+    InterfaceSyntaxBehavior interfaceSyntaxBehavior) {
+  auto facts = projectOwnerBodyLookups(owner, syntax, skeleton, scopes, nodeScopes, bindings,
+                                       interfaceSyntaxBehavior);
   if (facts == zc::none) { return zc::none; }
   return OwnerBodyLookupProjection(zc::heap<owner_body_query_detail::OwnerBodyLookupProjectionData>(
       owner_body_query_detail::OwnerBodyLookupProjectionData{
@@ -850,14 +893,17 @@ bool OwnerBodyLookupProjection::verify(
     const CanonicalSequence<StableBodyNodeScopeFact>& nodeScopes,
     const CanonicalSequence<StableOwnerLocalBindingFact>& bindings,
     const CanonicalSequence<StableResolutionFact>& resolutions,
-    const CanonicalSequence<StableFailedLookupFact>& failedLookups) {
+    const CanonicalSequence<StableFailedLookupFact>& failedLookups,
+    InterfaceSyntaxBehavior interfaceSyntaxBehavior) {
   auto traversal = OwnerBodySyntaxTraversal::from(syntax);
   if (traversal == zc::none ||
       owner.module().encode().asPtr() != skeleton.module().encode().asPtr()) {
     return false;
   }
   const auto entries = ZC_ASSERT_NONNULL(traversal).entries();
-  const auto implementationScopes = implementationGenericScopes(owner, entries, skeleton);
+  const auto implementationScopes =
+      implementationGenericScopes(owner, entries, skeleton, interfaceSyntaxBehavior);
+  if (implementationScopes == zc::none) { return false; }
   zc::Vector<StableResolutionFact> expectedResolutions;
   zc::Vector<StableFailedLookupFact> expectedFailedLookups;
   for (const auto& entry : entries) {
@@ -899,8 +945,8 @@ bool OwnerBodyLookupProjection::verify(
     auto scope = verifierNodeScope(entry.path, nodeScopes);
     if (name == zc::none || scope == zc::none) { return false; }
     if (nameSpace == Namespace::Type) {
-      ZC_IF_SOME(generics,
-                 enclosingImplementationGenericScope(entry, entries, implementationScopes)) {
+      ZC_IF_SOME(generics, enclosingImplementationGenericScope(
+                               entry, entries, ZC_ASSERT_NONNULL(implementationScopes))) {
         scope = generics.clone();
       }
     }
