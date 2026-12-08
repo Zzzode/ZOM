@@ -1,0 +1,7 @@
+// RUN: cd %corpus && ! %zomc compile --check 03-types/dyn_method_dispatch_diamond_ambig_neg_71.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// CHECK-NOT: internal compiler error
+// CHECK-LITERAL: Error [ZOM4125]: method call `ping` is not supported yet
+// CHECK: 1 error generated.
+// CHECK-NOT: internal compiler error

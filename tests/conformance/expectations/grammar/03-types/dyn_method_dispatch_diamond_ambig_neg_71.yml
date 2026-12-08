@@ -1,0 +1,5 @@
+section: "03-types Existential Types"
+covers_rule: "interfaceDeclaration, interfaceBoundList, dynType, callExpr"
+expected: "ACCEPT"
+notes:
+  - "Both arms of the interface diamond and the call are syntactically valid."

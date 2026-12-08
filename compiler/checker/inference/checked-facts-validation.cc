@@ -623,10 +623,53 @@ bool validSelectedCallable(const SelectedCallable& selected, const CheckedFactsC
   }
   if (variant.is<DynMethodCallable>()) {
     const auto& method = variant.get<DynMethodCallable>();
-    return authorizedDefinition(method.interface, candidate, input) &&
-           authorizedDefinition(method.method, candidate, input);
+    const auto interface = input.identities.definition(method.interface);
+    const auto definition = input.identities.definition(method.method);
+    if (interface == zc::none || definition == zc::none ||
+        ZC_ASSERT_NONNULL(interface).record().kind() != identity::DefinitionKind::Interface ||
+        ZC_ASSERT_NONNULL(definition).record().kind() != identity::DefinitionKind::Method ||
+        !authorizedDefinition(method.interface, candidate, input) ||
+        !authorizedDefinition(method.method, candidate, input)) {
+      return false;
+    }
+    const auto owners = ZC_ASSERT_NONNULL(definition).record().owners();
+    if (owners.size() == 0) return false;
+    ZC_IF_SOME(owner, owners.back().definitionKey()) {
+      return owner == ZC_ASSERT_NONNULL(interface).key();
+    }
+    return false;
   }
   return variant.is<PrimitiveCallable>();
+}
+
+bool validDynReceiver(const CheckedArgumentFact& receiver, ReceiverMode mode,
+                      const ReceiverAdjustment& adjustment,
+                      const type::SemanticTypeStore& semanticTypes) {
+  using namespace type::semantic;
+  if ((mode != ReceiverMode::Shared && mode != ReceiverMode::Mutable) ||
+      receiver.adjustment != zc::none || adjustment.source != receiver.sourceType ||
+      adjustment.destination != receiver.parameterType || adjustment.steps.size() != 1) {
+    return false;
+  }
+  const bool isMutable = mode == ReceiverMode::Mutable;
+  const auto step =
+      isMutable ? ReceiverAdjustmentStep::BorrowMutable : ReceiverAdjustmentStep::BorrowShared;
+  const auto source = semanticTypes.get(receiver.sourceType);
+  const auto parameter = semanticTypes.get(receiver.parameterType);
+  if (adjustment.steps[0] != step || !source.is<type::SemanticTypeLookup>() ||
+      !parameter.is<type::SemanticTypeLookup>()) {
+    return false;
+  }
+  const auto& sourceType = source.get<type::SemanticTypeLookup>().data();
+  const auto& parameterType = parameter.get<type::SemanticTypeLookup>().data();
+  if (!sourceType.is<ExistentialTypeData>() ||
+      !sourceType.get<ExistentialTypeData>().additionalInterfaces.empty() ||
+      !parameterType.is<ReferenceTypeData>()) {
+    return false;
+  }
+  const auto& reference = parameterType.get<ReferenceTypeData>();
+  return reference.referent == receiver.sourceType &&
+         reference.mutability == (isMutable ? Mutability::Mutable : Mutability::Const);
 }
 
 bool validCallEnvelope(const CheckedCallEnvelope& invocation,
@@ -642,6 +685,14 @@ bool validCallEnvelope(const CheckedCallEnvelope& invocation,
   const bool hasReceiver = invocation.receiver != zc::none;
   if (hasReceiver != (invocation.receiverMode != zc::none) ||
       hasReceiver != (invocation.receiverAdjustment != zc::none)) {
+    return false;
+  }
+  if (invocation.selected.variant().is<DynMethodCallable>() &&
+      (!hasReceiver || invocation.substitutions != zc::none || invocation.witnesses != zc::none ||
+       invocation.raises != zc::none ||
+       !validDynReceiver(ZC_ASSERT_NONNULL(invocation.receiver),
+                         ZC_ASSERT_NONNULL(invocation.receiverMode),
+                         ZC_ASSERT_NONNULL(invocation.receiverAdjustment), input.semanticTypes))) {
     return false;
   }
   if (invocation.selected.variant().is<ConcreteMethodCallable>()) {

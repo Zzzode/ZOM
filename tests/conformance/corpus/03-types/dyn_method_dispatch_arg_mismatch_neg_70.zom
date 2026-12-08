@@ -1,0 +1,7 @@
+interface Mapping<T> {
+    fn map(this, input: T) -> T;
+}
+
+fn wrong_argument(value: dyn Mapping<i32>) -> i32 {
+    return value.map(true);
+}

@@ -1,0 +1,12 @@
+interface Root {}
+interface Left : Root {
+    fn ping(this) -> i32;
+}
+interface Right : Root {
+    fn ping(this) -> i32;
+}
+interface Diamond : Left + Right {}
+
+fn ambiguous(value: dyn Diamond) -> i32 {
+    return value.ping();
+}

@@ -91,6 +91,24 @@ zc::Maybe<identity::SemanticTypeId> internPrimitiveType(type::SemanticTypeStore&
   if (!interned.is<type::SemanticTypeInterned>()) return zc::none;
   return interned.get<type::SemanticTypeInterned>().id;
 }
+
+bool supportsNativeDynDispatch(const checker::checked::CheckedCallEnvelope& invocation,
+                               const checker::checked::DynMethodCallable& method,
+                               const type::SemanticTypeStore& semanticTypes,
+                               const binder::ImmutableDefinitionInventory& definitions) {
+  using type::semantic::ExistentialTypeData;
+  if (invocation.receiver == zc::none) { return false; }
+  const auto lookup = semanticTypes.get(ZC_ASSERT_NONNULL(invocation.receiver).sourceType);
+  if (!lookup.is<type::SemanticTypeLookup>()) { return false; }
+  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+  if (!data.is<ExistentialTypeData>()) { return false; }
+  const auto& receiver = data.get<ExistentialTypeData>();
+  return receiver.principal.arguments.empty() && receiver.markers.empty() &&
+         receiver.additionalInterfaces.empty() && receiver.associatedBindings.empty() &&
+         method.interface == receiver.principal.definition &&
+         definitions.indexOf(method.interface) != zc::none &&
+         definitions.indexOf(method.method) != zc::none;
+}
 }  // namespace
 
 // Returns the primitive kind of an interned semantic type, or none when the
@@ -373,6 +391,26 @@ HirFactCollection HirBuildContext::collect() {
     }
     return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                          ir::IrFailureKind::InvalidFact, module, registries, 10);
+  }
+
+  // Native vtable slots belong to a local, unqualified principal interface.
+  for (const auto& entry : facts.calls().entries()) {
+    const auto& invocation = entry.value.invocation;
+    const auto& selected = invocation.selected.variant();
+    using checker::checked::DynMethodCallable;
+    if (!selected.is<DynMethodCallable>() ||
+        supportsNativeDynDispatch(invocation, selected.get<DynMethodCallable>(), checkedTypes,
+                                  bound.definitions())) {
+      continue;
+    }
+    const auto owner = enclosingExecutableDefinition(bound.tree(), bound.definitions(), entry.key);
+    ZC_IF_SOME(definition, owner) {
+      return rejectHirCapability<HirModuleCandidate>(definition, registries,
+                                                     ir::IrFailureKind::UnsupportedSourceConstruct,
+                                                     entry.value.sourceSpan.clone());
+    }
+    return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                         ir::IrFailureKind::InvalidFact, module, registries, 11);
   }
 
   dispatchPositions.reserve(dispatchRows.size());

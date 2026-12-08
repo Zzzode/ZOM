@@ -1,0 +1,18 @@
+// RUN: %zomc compile --dump-ast %corpus/03-types/dyn_method_dispatch_diamond_ambig_neg_71.zom | %FileCheck %s
+
+// CHECK: InterfaceDecl {{.*}} name="Left"
+// CHECK: ModulePath {{.*}} segments=["Root"]
+// CHECK: MethodDecl {{.*}} name="ping"
+// CHECK: InterfaceDecl {{.*}} name="Right"
+// CHECK: ModulePath {{.*}} segments=["Root"]
+// CHECK: MethodDecl {{.*}} name="ping"
+// CHECK: InterfaceDecl {{.*}} name="Diamond"
+// CHECK: ModulePath {{.*}} segments=["Left"]
+// CHECK: ModulePath {{.*}} segments=["Right"]
+// CHECK: FunctionDecl {{.*}} name="ambiguous"
+// CHECK: DynTypeExpr
+// CHECK: ModulePath {{.*}} segments=["Diamond"]
+// CHECK: ReturnStmt
+// CHECK: CallExpression
+// CHECK: MemberExpression {{.*}} property="ping" access=Dot
+// CHECK: IdentExpr {{.*}} name="value"

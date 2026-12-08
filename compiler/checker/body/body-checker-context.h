@@ -1145,6 +1145,12 @@ zc::Maybe<ConcreteMethodCallShape> dynMethodCallShape(
     const BodyCheckingInput& input, ast::NodeId callNode,
     zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes);
 
+/// \brief Resolves an authorized existential method and its instantiated signature.
+/// The caller checks the supplied argument count against the resolved shape.
+zc::Maybe<ConcreteMethodCallShape> resolveExtendedDynMethodCallShape(
+    const BodyCheckingInput& input, ast::NodeId callNode,
+    zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes);
+
 /// \brief Resolves a zero-argument inherent method self-call
 /// (`this.method()`) inside an inherent method body.
 ///
@@ -1542,6 +1548,8 @@ private:
 
   CheckOutcome checkIdentifierReference(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkConcreteMethodCall(const BodyProductionSite& site, TypeHint& producedType);
+  CheckOutcome checkExtendedDynMethodCall(const BodyProductionSite& site, ast::NodeId callNode,
+                                          const ConcreteMethodCallShape& shape);
   CheckOutcome checkDirectCall(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkReadIndex(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkPrimitiveBinaryOperation(const BodyProductionSite& site,

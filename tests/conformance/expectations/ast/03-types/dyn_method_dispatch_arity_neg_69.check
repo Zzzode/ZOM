@@ -1,0 +1,13 @@
+// RUN: %zomc compile --dump-ast %corpus/03-types/dyn_method_dispatch_arity_neg_69.zom | %FileCheck %s
+
+// CHECK: InterfaceDecl {{.*}} name="Mapping"
+// CHECK: MethodDecl {{.*}} name="map"
+// CHECK: FunctionDecl {{.*}} name="wrong_arity"
+// CHECK: DynTypeExpr
+// CHECK: ModulePath {{.*}} segments=["Mapping"]
+// CHECK: PredefinedTypeExpr {{.*}} kind=I32
+// CHECK: ReturnStmt
+// CHECK: CallExpression
+// CHECK: MemberExpression {{.*}} property="map" access=Dot
+// CHECK: IdentExpr {{.*}} name="value"
+// CHECK: args: []

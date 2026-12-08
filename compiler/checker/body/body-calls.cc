@@ -21,6 +21,35 @@
 
 namespace zomlang::compiler::checker::body::detail {
 
+CheckOutcome BodyCheckingContext::checkExtendedDynMethodCall(const BodyProductionSite& site,
+                                                             ast::NodeId callNode,
+                                                             const ConcreteMethodCallShape& shape) {
+  const auto actual = syntaxTree.node(callNode).payload.words[ast::kCallExpressionArgsSizeWord];
+  const auto expected = shape.parameters.size();
+  const bool immutableReceiver =
+      shape.receiverMode == signature::ReceiverMode::Mutable &&
+      resolvedOwnerLocal(input.boundModule.bindings(), shape.receiverNode) != zc::none &&
+      !isMutableOwnerLocal(input.boundModule, shape.receiverNode);
+  if (actual == expected && !immutableReceiver) return {};
+  ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, callNode)) {
+    ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
+      if (actual != expected) {
+        return BodyCheckingResult(attachRecoveryLedger(
+            rejectCallArgumentCount(site, ownerOrdinal, expected, actual), input, factStoreBrands));
+      }
+      const auto& receiver = syntaxTree.node(shape.receiverNode);
+      auto name = identity::SemanticIdentifier::fromSource(
+          syntaxTree.ident(ast::IdentId(receiver.payload.words[ast::kIdentExprNameWord])));
+      return BodyCheckingResult(attachRecoveryLedger(
+          rejectCannotMutateImmutableVariable(site, ownerOrdinal, zc::mv(name)), input,
+          factStoreBrands));
+    }
+  }
+  return BodyCheckingResult(rejectInvariant(
+      signature::CheckerInvariantKind::InvalidFact, module, site.key.schemaPreorder, zc::none,
+      site.node, site.key.sourceSpan.clone(), factPath(site.primaryGroup)));
+}
+
 CheckOutcome BodyCheckingContext::checkConcreteMethodCall(const BodyProductionSite& site,
                                                           TypeHint& producedType) {
   zc::Maybe<ast::NodeId> immutableReceiver;
@@ -47,6 +76,16 @@ CheckOutcome BodyCheckingContext::checkConcreteMethodCall(const BodyProductionSi
     // not statically known (a dyn parameter or a non-nominal erase)
     // dispatches indirectly through a vtable at runtime.
     shape = dynMethodCallShape(input, site.node, nodeTypes.asPtr());
+  }
+  bool extendedDynCall = false;
+  if (shape == zc::none) {
+    shape = resolveExtendedDynMethodCallShape(input, site.node, nodeTypes.asPtr());
+    ZC_IF_SOME(value, shape) {
+      if (auto outcome = checkExtendedDynMethodCall(site, site.node, value); !outcome.matched()) {
+        return outcome;
+      }
+      extendedDynCall = true;
+    }
   }
   if (shape == zc::none) {
     // A dot-method call on a concrete receiver whose method is supplied
@@ -126,7 +165,7 @@ CheckOutcome BodyCheckingContext::checkConcreteMethodCall(const BodyProductionSi
       // owner-local binding, not by NodeId.
       const auto& argumentTree = input.boundModule.tree();
       const bool isReceiverFieldArgument =
-          argumentTree.contains(argument) &&
+          !extendedDynCall && argumentTree.contains(argument) &&
           argumentTree.node(argument).kind == ast::SyntaxKind::MemberExpression &&
           resolvedOwnerLocal(
               input.boundModule.bindings(),
@@ -159,13 +198,11 @@ CheckOutcome BodyCheckingContext::checkConcreteMethodCall(const BodyProductionSi
                                          value.parameters[index], zc::mv(noAdjustment)});
         continue;
       }
-      // A primitive binary argument (`cell.compare(cell.value > 0)`) is
-      // admitted structurally: its node-type fact (produced at the
-      // primitive-binary production stage) gives the result type, which
-      // must match the callee parameter type. The binary operation and
-      // operand support are checked at the binary's own production site.
-      if (input.boundModule.tree().contains(argument) &&
-          input.boundModule.tree().node(argument).kind == ast::SyntaxKind::BinaryExpr) {
+      // Binary expressions and other typed expressions on the extended dyn
+      // rail already have a node-type fact from checking the argument.
+      if (argumentTree.contains(argument) &&
+          (argumentTree.node(argument).kind == ast::SyntaxKind::BinaryExpr ||
+           (extendedDynCall && !isScalarLiteral(argumentTree.node(argument).kind)))) {
         if (argumentType == zc::none) {
           return BodyCheckingResult(rejectInvariant(
               signature::CheckerInvariantKind::MissingRequiredFact, module, site.key.schemaPreorder,
@@ -763,6 +800,14 @@ CheckOutcome BodyCheckingContext::checkOwnerLocalMethodReference(const BodyProdu
     shape = devirtualizedMethodCallShape(input, callNode, nodeTypes.asPtr());
   }
   if (shape == zc::none) { shape = dynMethodCallShape(input, callNode, nodeTypes.asPtr()); }
+  if (shape == zc::none) {
+    shape = resolveExtendedDynMethodCallShape(input, callNode, nodeTypes.asPtr());
+    ZC_IF_SOME(value, shape) {
+      if (auto outcome = checkExtendedDynMethodCall(site, callNode, value); !outcome.matched()) {
+        return outcome;
+      }
+    }
+  }
   if (shape == zc::none) {
     shape = concreteImplMethodCallShape(input, callNode, nodeTypes.asPtr(), &immutableReceiver);
   }

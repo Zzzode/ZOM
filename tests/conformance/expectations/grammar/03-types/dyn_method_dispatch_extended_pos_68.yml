@@ -1,0 +1,5 @@
+section: "03-types Existential Types"
+covers_rule: "interfaceDeclaration, interfaceBoundList, dynType, typeArgList, markerPath, callExpr"
+expected: "ACCEPT"
+notes:
+  - "A dot call uses a marker-qualified existential with a generic interface and transitive super-interfaces."

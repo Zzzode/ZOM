@@ -10,24 +10,55 @@
 namespace zomlang::compiler::checker::body::detail {
 namespace {
 
-zc::Maybe<const signature::InterfaceSignature&> lookupInterface(const BodyCheckingInput& input,
-                                                                identity::DefId definition) {
+template <typename Signature>
+zc::Maybe<const Signature&> lookupSignature(const BodyCheckingInput& input,
+                                            identity::DefId definition) {
   if (input.identities.definition(definition) == zc::none) return zc::none;
   for (const auto& local : input.signatureFacts.signatures()) {
     if (local.definition != definition) continue;
     const auto& payload = local.payload.variant();
-    if (payload.is<signature::InterfaceSignature>()) {
-      return payload.get<signature::InterfaceSignature>();
-    }
+    if (payload.is<Signature>()) return payload.get<Signature>();
     return zc::none;
   }
   ZC_IF_SOME(imported, importedDefinitionSignature(input, definition)) {
     const auto& payload = imported.payload.variant();
-    if (payload.is<signature::InterfaceSignature>()) {
-      return payload.get<signature::InterfaceSignature>();
-    }
+    if (payload.is<Signature>()) return payload.get<Signature>();
   }
   return zc::none;
+}
+
+zc::Maybe<const signature::InterfaceSignature&> lookupInterface(const BodyCheckingInput& input,
+                                                                identity::DefId definition) {
+  return lookupSignature<signature::InterfaceSignature>(input, definition);
+}
+
+using TypeArguments = zc::Vector<identity::SemanticTypeId>;
+using Substitutions = zc::Vector<type::semantic::TypeSubstitution>;
+
+zc::Maybe<Substitutions> interfaceSubstitutions(
+    const signature::InterfaceSignature& signature,
+    zc::ArrayPtr<const identity::SemanticTypeId> arguments) {
+  if (signature.genericParameters.size() != arguments.size()) return zc::none;
+  Substitutions substitutions;
+  for (const auto& parameter : signature.genericParameters) {
+    if (parameter.index >= arguments.size()) return zc::none;
+    substitutions.add(
+        type::semantic::TypeSubstitution{parameter.parameter.clone(), arguments[parameter.index]});
+  }
+  return zc::mv(substitutions);
+}
+
+zc::Maybe<TypeArguments> substituteArguments(const BodyCheckingInput& input,
+                                             const TypeArguments& arguments,
+                                             const Substitutions& substitutions) {
+  TypeArguments result(arguments.size());
+  for (const auto argument : arguments) {
+    auto type =
+        type::semantic::substituteType(input.semanticTypes, argument, substitutions.asPtr());
+    if (!type.is<identity::SemanticTypeId>()) return zc::none;
+    result.add(type.get<identity::SemanticTypeId>());
+  }
+  return zc::mv(result);
 }
 
 struct DynPathFrame final {
@@ -80,19 +111,14 @@ bool principalArgumentsMatch(const BodyCheckingInput& input,
                              const type::semantic::ExistentialInterfaceData& source,
                              const type::semantic::ExistentialInterfaceData& target,
                              zc::ArrayPtr<const identity::DefId> path) {
-  zc::Vector<identity::SemanticTypeId> arguments;
+  TypeArguments arguments;
   arguments.addAll(source.arguments.asPtr());
   for (size_t index = 0; index + 1 < path.size(); ++index) {
     auto current = lookupInterface(input, path[index]);
     if (current == zc::none) return false;
     const auto& signature = ZC_ASSERT_NONNULL(current);
-    if (signature.genericParameters.size() != arguments.size()) return false;
-    zc::Vector<type::semantic::TypeSubstitution> substitutions;
-    for (const auto& parameter : signature.genericParameters) {
-      if (parameter.index >= arguments.size()) return false;
-      substitutions.add(type::semantic::TypeSubstitution{parameter.parameter.clone(),
-                                                         arguments[parameter.index]});
-    }
+    auto substitutions = interfaceSubstitutions(signature, arguments.asPtr());
+    if (substitutions == zc::none) return false;
     zc::Maybe<const signature::InterfaceInstantiation&> selectedParent;
     for (const auto& parent : signature.parents) {
       if (parent.interface == path[index + 1]) {
@@ -101,13 +127,10 @@ bool principalArgumentsMatch(const BodyCheckingInput& input,
       }
     }
     if (selectedParent == zc::none) return false;
-    arguments.clear();
-    for (const auto argument : ZC_ASSERT_NONNULL(selectedParent).arguments) {
-      auto substituted =
-          type::semantic::substituteType(input.semanticTypes, argument, substitutions.asPtr());
-      if (!substituted.is<identity::SemanticTypeId>()) return false;
-      arguments.add(substituted.get<identity::SemanticTypeId>());
-    }
+    auto parentArguments = substituteArguments(input, ZC_ASSERT_NONNULL(selectedParent).arguments,
+                                               ZC_ASSERT_NONNULL(substitutions));
+    if (parentArguments == zc::none) return false;
+    arguments = zc::mv(ZC_ASSERT_NONNULL(parentArguments));
   }
   return arguments.asPtr() == target.arguments.asPtr();
 }
@@ -144,6 +167,110 @@ bool markersImplied(const BodyCheckingInput& input,
   return false;
 }
 
+struct DynMethodDeclaration final {
+  identity::DefId interface;
+  identity::DefId method;
+  Substitutions substitutions;
+};
+
+bool selectDynMethod(const BodyCheckingInput& input, const signature::InterfaceSignature& signature,
+                     identity::DefId interface, zc::StringPtr name,
+                     const Substitutions& substitutions,
+                     zc::Maybe<DynMethodDeclaration>& selected) {
+  if (!signature.objectSafetyCauses.empty()) return false;
+  for (const auto member : signature.members) {
+    auto identity = input.identities.definition(member);
+    if (identity == zc::none) return false;
+    const auto& record = ZC_ASSERT_NONNULL(identity).record();
+    if (record.kind() != identity::DefinitionKind::Method || record.name() != name) continue;
+    // Each instantiated interface is visited once. Another declaration here
+    // denotes a different method or a different instantiation of its owner.
+    if (selected != zc::none) return false;
+    Substitutions methodSubstitutions(substitutions.size());
+    for (const auto& substitution : substitutions) {
+      methodSubstitutions.add(
+          type::semantic::TypeSubstitution{substitution.parameter.clone(), substitution.argument});
+    }
+    selected = DynMethodDeclaration{interface, member, zc::mv(methodSubstitutions)};
+  }
+  return true;
+}
+
+struct DynMethodFrame final {
+  identity::DefId interface;
+  const signature::InterfaceSignature& signature;
+  Substitutions substitutions;
+  size_t nextParent = 0;
+};
+
+zc::Maybe<DynMethodDeclaration> findDynMethod(
+    const BodyCheckingInput& input, const type::semantic::ExistentialInterfaceData& principal,
+    zc::StringPtr name) {
+  auto principalSignature = lookupInterface(input, principal.definition);
+  if (principalSignature == zc::none) return zc::none;
+  const auto& signature = ZC_ASSERT_NONNULL(principalSignature);
+  auto substitutions = interfaceSubstitutions(signature, principal.arguments.asPtr());
+  zc::Maybe<DynMethodDeclaration> selected;
+  if (substitutions == zc::none || !selectDynMethod(input, signature, principal.definition, name,
+                                                    ZC_ASSERT_NONNULL(substitutions), selected)) {
+    return zc::none;
+  }
+  if (selected != zc::none) return selected;
+
+  zc::Vector<DynMethodFrame> stack;
+  stack.add(
+      DynMethodFrame{principal.definition, signature, zc::mv(ZC_ASSERT_NONNULL(substitutions))});
+  zc::HashSet<identity::DefId> active;
+  active.insert(principal.definition);
+  zc::HashMap<identity::DefId, zc::Vector<TypeArguments>> visited;
+  while (!stack.empty()) {
+    auto& frame = stack.back();
+    if (frame.nextParent == frame.signature.parents.size()) {
+      active.eraseMatch(frame.interface);
+      stack.removeLast();
+      continue;
+    }
+    const auto& parent = frame.signature.parents[frame.nextParent++];
+    if (active.contains(parent.interface)) return zc::none;
+    auto arguments = substituteArguments(input, parent.arguments, frame.substitutions);
+    if (arguments == zc::none) return zc::none;
+    auto& instances = visited.findOrCreate(
+        parent.interface, [&] { return decltype(visited)::Entry{parent.interface, {}}; });
+    auto& parentArguments = ZC_ASSERT_NONNULL(arguments);
+    bool visitedInstance = false;
+    for (const auto& instance : instances) {
+      if (instance.asPtr() == parentArguments.asPtr()) {
+        visitedInstance = true;
+        break;
+      }
+    }
+    if (visitedInstance) continue;
+    auto parentSignature = lookupInterface(input, parent.interface);
+    if (parentSignature == zc::none) return zc::none;
+    const auto& inherited = ZC_ASSERT_NONNULL(parentSignature);
+    auto parentSubstitutions = interfaceSubstitutions(inherited, parentArguments.asPtr());
+    if (parentSubstitutions == zc::none ||
+        !selectDynMethod(input, inherited, parent.interface, name,
+                         ZC_ASSERT_NONNULL(parentSubstitutions), selected)) {
+      return zc::none;
+    }
+    instances.add(zc::mv(parentArguments));
+    active.insert(parent.interface);
+    stack.add(DynMethodFrame{parent.interface, inherited,
+                             zc::mv(ZC_ASSERT_NONNULL(parentSubstitutions))});
+  }
+  return selected;
+}
+
+zc::Maybe<identity::SemanticTypeId> internDynCallType(type::SemanticTypeStore& store,
+                                                      type::semantic::TypeData&& type) {
+  auto canonical = store.canonicalizeClosed(zc::mv(type));
+  if (!canonical.is<type::semantic::CanonicalTypeData>()) return zc::none;
+  auto result = store.intern(zc::mv(canonical).get<type::semantic::CanonicalTypeData>());
+  if (!result.is<type::SemanticTypeInterned>()) return zc::none;
+  return result.get<type::SemanticTypeInterned>().id;
+}
+
 }  // namespace
 
 zc::Maybe<const type::semantic::ExistentialTypeData&> existentialType(
@@ -153,6 +280,105 @@ zc::Maybe<const type::semantic::ExistentialTypeData&> existentialType(
   const auto& data = lookup.get<type::SemanticTypeLookup>().data();
   if (!data.is<type::semantic::ExistentialTypeData>()) return zc::none;
   return data.get<type::semantic::ExistentialTypeData>();
+}
+
+zc::Maybe<ConcreteMethodCallShape> resolveExtendedDynMethodCallShape(
+    const BodyCheckingInput& input, ast::NodeId callNode,
+    zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes) {
+  const auto& tree = input.boundModule.tree();
+  if (!tree.contains(callNode) || tree.node(callNode).kind != ast::SyntaxKind::CallExpression) {
+    return zc::none;
+  }
+  const auto& call = tree.node(callNode);
+  const ast::NodeId callee(call.payload.words[ast::kCallExpressionCalleeWord]);
+  const ast::NodeList typeArguments{call.payload.words[ast::kCallExpressionTypeArgsFirstWord],
+                                    call.payload.words[ast::kCallExpressionTypeArgsSizeWord]};
+  const ast::NodeList arguments{call.payload.words[ast::kCallExpressionArgsFirstWord],
+                                call.payload.words[ast::kCallExpressionArgsSizeWord]};
+  if (!tree.contains(callee) || tree.node(callee).kind != ast::SyntaxKind::MemberExpression ||
+      !tree.contains(typeArguments) || !typeArguments.empty() || !tree.contains(arguments)) {
+    return zc::none;
+  }
+  const auto& member = tree.node(callee);
+  if (static_cast<ast::MemberAccessKind>(member.payload.words[ast::kMemberExpressionAccessWord]) !=
+      ast::MemberAccessKind::Dot) {
+    return zc::none;
+  }
+  const ast::NodeId receiverNode(member.payload.words[ast::kMemberExpressionObjectWord]);
+  if (!tree.contains(receiverNode) || tree.node(receiverNode).kind != ast::SyntaxKind::IdentExpr) {
+    return zc::none;
+  }
+  auto source = ownerLocalReferenceType(input, receiverNode, nodeTypes);
+  if (source == zc::none) source = callableParameterReferenceType(input, receiverNode);
+  if (source == zc::none) return zc::none;
+  const auto sourceType = ZC_ASSERT_NONNULL(source);
+  auto existential = existentialType(input.semanticTypes, sourceType);
+  if (existential == zc::none || !ZC_ASSERT_NONNULL(existential).additionalInterfaces.empty()) {
+    return zc::none;
+  }
+
+  const auto name =
+      tree.ident(ast::IdentId(member.payload.words[ast::kMemberExpressionPropertyWord]));
+  bool deferredMember = false;
+  for (const auto& fact : input.boundModule.bindings().deferredMembers()) {
+    if (fact.node != callee || fact.base != receiverNode || fact.member.text() != name ||
+        fact.expectedNamespaces.size() != 1 ||
+        fact.expectedNamespaces[0] != binder::Namespace::Value || !fact.genericArguments.empty()) {
+      continue;
+    }
+    if (deferredMember) return zc::none;
+    deferredMember = true;
+  }
+  if (!deferredMember) return zc::none;
+
+  auto declaration = findDynMethod(input, ZC_ASSERT_NONNULL(existential).principal, name);
+  if (declaration == zc::none) return zc::none;
+  const auto& selected = ZC_ASSERT_NONNULL(declaration);
+  auto method = lookupSignature<signature::CallableSignature>(input, selected.method);
+  if (method == zc::none) return zc::none;
+  const auto& callable = ZC_ASSERT_NONNULL(method);
+  if (!callable.genericParameters.empty() || callable.receiver == zc::none ||
+      callable.raises != zc::none || callable.abi != zc::none) {
+    return zc::none;
+  }
+  const auto mode = ZC_ASSERT_NONNULL(callable.receiver).mode;
+  if (mode != signature::ReceiverMode::Shared && mode != signature::ReceiverMode::Mutable) {
+    return zc::none;
+  }
+  TypeArguments parameters(callable.parameters.size());
+  for (const auto& parameter : callable.parameters) {
+    if (parameter.hasDefault || parameter.mode != signature::ParameterMode::Value) return zc::none;
+    auto type = type::semantic::substituteType(input.semanticTypes, parameter.type,
+                                               selected.substitutions.asPtr());
+    if (!type.is<identity::SemanticTypeId>()) return zc::none;
+    parameters.add(type.get<identity::SemanticTypeId>());
+  }
+  auto result = type::semantic::substituteType(input.semanticTypes, callable.success,
+                                               selected.substitutions.asPtr());
+  if (!result.is<identity::SemanticTypeId>()) return zc::none;
+  const auto success = result.get<identity::SemanticTypeId>();
+  const auto mutability = mode == signature::ReceiverMode::Mutable
+                              ? type::semantic::Mutability::Mutable
+                              : type::semantic::Mutability::Const;
+  auto receiver = internDynCallType(
+      input.semanticTypes,
+      type::semantic::TypeData(type::semantic::ReferenceTypeData{mutability, sourceType}));
+  TypeArguments functionParameters(parameters.size());
+  functionParameters.addAll(parameters.asPtr());
+  auto function = internDynCallType(input.semanticTypes,
+                                    type::semantic::TypeData(type::semantic::FunctionTypeData{
+                                        zc::mv(functionParameters), success, zc::none}));
+  if (receiver == zc::none || function == zc::none) return zc::none;
+  return ConcreteMethodCallShape{receiverNode,
+                                 selected.method,
+                                 sourceType,
+                                 ZC_ASSERT_NONNULL(receiver),
+                                 ZC_ASSERT_NONNULL(function),
+                                 success,
+                                 mode,
+                                 zc::mv(parameters),
+                                 zc::none,
+                                 selected.interface};
 }
 
 // Reads the existential payload of `type` when it is in the erasable slice
