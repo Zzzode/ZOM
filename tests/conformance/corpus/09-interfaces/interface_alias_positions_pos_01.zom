@@ -14,4 +14,5 @@ unsafe impl MarkOf for Value;
 impl !MarkOf for Other;
 fn bounded<T: Display + MarkOf>() -> i32 { return 0; }
 fn constrained<T>() -> i32 where T: Display { return 0; }
-fn erase(value: dyn Display<Item = i32> + MarkOf) -> i32 { return 0; }
+alias Erased = dyn Display<Item = i32> + MarkOf;
+fn erase(value: Erased) -> i32 { return 0; }
