@@ -77,7 +77,10 @@ interface QualifiedChild : lib::Defaulted<i64> {}
 interface RootedChild : ::app::child::Behavior<i32, i32> {}
 interface RelativeChild : child::Behavior<i32, i32> {}
 interface DefaultChild : lib::DefaultBehavior {}
-interface ItemSource { type Item: lib::Chained; }
+interface ItemSource<T> {
+    type Item: lib::Chained<T>;
+    type Shadow<T>: lib::Chained<T>;
+}
 interface WhereTarget { type Output; }
 struct Local {}
 impl lib::Chained for Local { type Item = i32; }

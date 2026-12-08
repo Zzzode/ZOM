@@ -258,7 +258,9 @@ zc::Maybe<SourceGenericParametersBuildResult> buildSourceGenericParameters(
             }
             bounds.add(zc::mv(value));
           } else {
-            return zc::none;
+            // The interface definition emits the generic-marker diagnostic.
+            // Suppress this dependent signature until that failure is drained.
+            return SourceGenericParametersBuildResult(SourceListRejected{zc::mv(listFailures)});
           }
         }
       }
