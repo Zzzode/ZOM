@@ -755,10 +755,15 @@ zc::Maybe<BuiltSourceType> SourceTypeBuilder::buildNamed(ast::NodeId node) {
       const ast::IdentList segments{written.payload.words[ast::kModulePathSegmentsFirstWord],
                                     written.payload.words[ast::kModulePathSegmentsSizeWord]};
       if (segments.size > 1 && tree.contains(segments)) {
-        return buildNamedProjection(node, ast::IdentList{segments.first, segments.size - 1},
-                                    tree.identList(segments).back(),
-                                    written.payload.words[ast::kModulePathRootWord] != 0,
-                                    arguments);
+        const bool rooted = written.payload.words[ast::kModulePathRootWord] != 0;
+        const auto separator = 2 * (segments.size - 2) + 1 + static_cast<uint32_t>(rooted);
+        // ModulePath preserves the segments of both dotted and scoped paths.
+        // The retained token distinguishes an associated type projection.
+        if (boundModule.parsedModule().retainedTokenSpan(path, separator,
+                                                         ast::SyntaxKind::ColonColon) != zc::none) {
+          return buildNamedProjection(node, ast::IdentList{segments.first, segments.size - 1},
+                                      tree.identList(segments).back(), rooted, arguments);
+        }
       }
     }
     recordUnresolvedTypeName(node);
