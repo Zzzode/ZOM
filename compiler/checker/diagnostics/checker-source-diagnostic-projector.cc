@@ -707,6 +707,63 @@ zc::Maybe<zc::String> renderSignatureArgument(const signature::SignatureSourceAr
   return zc::none;
 }
 
+bool validSignatureProjectionArguments(const signature::SignatureSourceFailureRef& failure) {
+  using Diagnostic = signature::SignatureSourceDiagnostic;
+  switch (failure.diagnostic) {
+    case Diagnostic::NoAssociatedTypeProjection:
+      return failure.arguments.size() == 2 &&
+             failure.arguments[0].variant().is<signature::SignatureDefinitionDisplayArg>() &&
+             failure.arguments[1].variant().is<signature::SignatureTypeDisplayArg>();
+    case Diagnostic::AmbiguousAssociatedTypeProjection:
+    case Diagnostic::MemberNotFound:
+      return failure.arguments.size() == 2 &&
+             failure.arguments[0].variant().is<signature::SignatureIdentifierDisplayArg>() &&
+             failure.arguments[1].variant().is<signature::SignatureTypeDisplayArg>();
+    default:
+      return true;
+  }
+}
+
+diagnostics::SemanticDiagnosticRelatedSite projectCheckerNote(
+    const checked::CheckerNoteRef& note, const CheckerIdentityAuthority& identities,
+    const type::SemanticTypeStore& semanticTypes) {
+  zc::Vector<zc::String> arguments(note.arguments.size());
+  for (const auto& argument : note.arguments) {
+    arguments.add(renderDisplayArgument(argument, identities, semanticTypes));
+  }
+  return diagnostics::SemanticDiagnosticRelatedSite{diagnostics::DiagnosticSecondaryRole::Note,
+                                                    note.diagnostic.diagnosticId(),
+                                                    note.span.clone(), zc::mv(arguments)};
+}
+
+bool projectAssociatedTypeCandidates(
+    zc::Vector<diagnostics::SemanticDiagnosticRelatedSite>& related,
+    const signature::SignatureSourceFailureRef& failure, const CheckerIdentityAuthority& identities,
+    const type::SemanticTypeStore& semanticTypes, const identity::ModuleKey& module) {
+  for (const auto candidate : failure.associatedTypeCandidates) {
+    const auto definition = identities.definition(candidate);
+    if (definition == zc::none) return false;
+    const auto& record = ZC_ASSERT_NONNULL(definition).record();
+    if (record.kind() != identity::DefinitionKind::AssociatedType) return false;
+    // Related semantic provenance is scoped to the primary diagnostic's crate.
+    if (record.module().crate() != module.crate()) continue;
+    const auto candidateModule = identities.module(record.module());
+    if (candidateModule == zc::none) return false;
+    const auto candidateView = identities.boundModule(ZC_ASSERT_NONNULL(candidateModule).handle());
+    if (candidateView == zc::none) return false;
+    const auto& inventory = ZC_ASSERT_NONNULL(candidateView).definitions();
+    const auto index = inventory.indexOf(candidate);
+    if (index == zc::none) return false;
+    const checked::CheckerNoteRef note{
+        checked::CheckerNoteId::AssociatedTypeCandidateHere(),
+        inventory.definitions()[ZC_ASSERT_NONNULL(index)].source.clone(),
+        {},
+        candidate};
+    related.add(projectCheckerNote(note, identities, semanticTypes));
+  }
+  return true;
+}
+
 void appendDigestPath(zc::Vector<uint32_t>& path, zc::ArrayPtr<const uint8_t> bytes) {
   path.add(static_cast<uint32_t>(bytes.size()));
   for (size_t offset = 0; offset < bytes.size(); offset += 4) {
@@ -730,6 +787,9 @@ SemanticDiagnosticBatchProjectionResult projectSignatureSourceDiagnostics(
   if (module == zc::none) return SemanticDiagnosticBatchProjectionFailure::InvalidModuleIdentity;
   SemanticDiagnosticFactBatch batch;
   for (const auto& failure : rejected.failures) {
+    if (!validSignatureProjectionArguments(failure)) {
+      return SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
+    }
     auto owner = checkerOwner(boundModule, identities, failure.emitterOrdinal.ownerSchemaPreorder);
     if (owner == zc::none) return SemanticDiagnosticBatchProjectionFailure::InvalidOwnerIdentity;
     zc::Vector<zc::String> arguments(failure.arguments.size());
@@ -750,6 +810,10 @@ SemanticDiagnosticBatchProjectionResult projectSignatureSourceDiagnostics(
                                    failure.emitterOrdinal, failure.primaryNode);
     zc::Vector<diagnostics::SemanticDiagnosticRelatedSite> related;
     ZC_IF_SOME(moduleEntry, module) {
+      if (!projectAssociatedTypeCandidates(related, failure, identities, semanticTypes,
+                                           moduleEntry.key())) {
+        return SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
+      }
       if (!appendProjection(
               batch, diagnostics::projectSemanticDiagnosticFact(
                          moduleEntry.key(), diagnostics::SemanticDiagnosticDomain::Signature,
@@ -812,13 +876,7 @@ SemanticDiagnosticBatchProjectionResult projectCheckedFactsSourceFailures(
     }
     zc::Vector<diagnostics::SemanticDiagnosticRelatedSite> related(failure.notes.size());
     for (const auto& note : failure.notes) {
-      zc::Vector<zc::String> noteArguments(note.arguments.size());
-      for (const auto& argument : note.arguments) {
-        noteArguments.add(renderDisplayArgument(argument, identities, semanticTypes));
-      }
-      related.add(diagnostics::SemanticDiagnosticRelatedSite{
-          diagnostics::DiagnosticSecondaryRole::Note, note.diagnostic.diagnosticId(),
-          note.span.clone(), zc::mv(noteArguments)});
+      related.add(projectCheckerNote(note, identities, semanticTypes));
     }
     ZC_IF_SOME(moduleEntry, module) {
       auto path = checkerEventPath(failure);
@@ -847,13 +905,7 @@ SemanticDiagnosticBatchProjectionResult projectCoherenceSourceFailure(
   }
   zc::Vector<diagnostics::SemanticDiagnosticRelatedSite> related(failure.notes.size());
   for (const auto& note : failure.notes) {
-    zc::Vector<zc::String> noteArguments(note.arguments.size());
-    for (const auto& argument : note.arguments) {
-      noteArguments.add(renderDisplayArgument(argument, identities, semanticTypes));
-    }
-    related.add(diagnostics::SemanticDiagnosticRelatedSite{
-        diagnostics::DiagnosticSecondaryRole::Note, note.diagnostic.diagnosticId(),
-        note.span.clone(), zc::mv(noteArguments)});
+    related.add(projectCheckerNote(note, identities, semanticTypes));
   }
   ZC_IF_SOME(entry, implementation) {
     auto module = identities.module(entry.record().module());

@@ -13,6 +13,7 @@
 // the License.
 
 #include "compiler/ast/generated/node-schema.h"
+#include "compiler/basic/sort.h"
 #include "compiler/binder/stable/stable-binding-facts.h"
 #include "compiler/binder/surface/surface-owner-body-query-internal.h"
 #include "compiler/binder/surface/surface-owner-body-query.h"
@@ -404,6 +405,86 @@ bool isContextualSelfTypePath(const OwnerBodySyntaxPathEntry& entry,
          ZC_ASSERT_NONNULL(segments)[0].text() == "Self"_zc;
 }
 
+bool isImplementationSyntax(ast::SyntaxKind kind) {
+  return kind == ast::SyntaxKind::StandaloneImplDecl || kind == ast::SyntaxKind::MarkerImpl;
+}
+
+// The detached forest starts at the selected module's items. Its root index
+// excludes the optional declaration or path child included in the source tree.
+bool matchesImplementationSite(const LocalSyntaxPath& detached, const IdentitySyntaxSiteKey& site) {
+  const auto relative = detached.components();
+  const auto absolute = site.moduleSyntaxPath();
+  if (relative.size() == 0 || absolute.size() < relative.size()) { return false; }
+  const auto suffix = absolute.slice(absolute.size() - relative.size());
+  return (suffix[0] == relative[0] || (suffix[0] != 0 && suffix[0] - 1 == relative[0])) &&
+         suffix.slice(1) == relative.slice(1);
+}
+
+bool supportsUnconstrainedImplGenerics(const StableImplementationOccurrenceFact& occurrence) {
+  const auto& header = occurrence.record().header();
+  return header.genericParameters().size() != 0 && header.obligations().size() == 0 &&
+         header.safety() == identity::ImplSafety::Safe;
+}
+
+zc::Vector<zc::Maybe<StableScopeOwnerKey>> implementationGenericScopes(
+    const StableOwnerBodyQueryKey& owner, zc::ArrayPtr<const OwnerBodySyntaxPathEntry> entries,
+    const BoundModuleSkeleton& skeleton) {
+  if (owner.owner().kind() != StableBodyOwnerKind::Module) { return {}; }
+  const auto occurrences = skeleton.implementationOccurrences().values();
+  zc::Vector<size_t> order(occurrences.size());
+  bool hasUnconstrainedGenerics = false;
+  for (size_t index = 0; index < occurrences.size(); ++index) {
+    order.add(index);
+    hasUnconstrainedGenerics |= supportsUnconstrainedImplGenerics(occurrences[index]);
+  }
+  if (!hasUnconstrainedGenerics) { return {}; }
+
+  // The skeleton orders its occurrences by identity. The detached traversal
+  // visits the same declarations in source schema order.
+  basic::stableSort(order.asPtr(), [&](size_t left, size_t right) {
+    const auto a = occurrences[left].occurrence().occurrence().site().moduleSyntaxPath();
+    const auto b = occurrences[right].occurrence().occurrence().site().moduleSyntaxPath();
+    for (size_t index = 0; index < a.size() && index < b.size(); ++index) {
+      if (a[index] != b[index]) { return a[index] < b[index]; }
+    }
+    return a.size() < b.size();
+  });
+
+  size_t ordinal = 0;
+  zc::Vector<zc::Maybe<StableScopeOwnerKey>> implementationScopes(entries.size());
+  implementationScopes.resize(entries.size());
+  for (const auto& candidate : entries) {
+    if (!isImplementationSyntax(candidate.syntaxKind)) { continue; }
+    if (ordinal >= order.size()) { return {}; }
+    const auto& occurrence = occurrences[order[ordinal++]];
+    if (!matchesImplementationSite(candidate.path, occurrence.occurrence().occurrence().site())) {
+      return {};
+    }
+    if (candidate.syntaxKind == ast::SyntaxKind::StandaloneImplDecl &&
+        supportsUnconstrainedImplGenerics(occurrence)) {
+      implementationScopes[candidate.nodeIndex] = StableScopeOwnerKey::implementationOccurrence(
+          occurrence.occurrence().clone(), ScopeRole::Generic);
+    }
+  }
+  if (ordinal != order.size()) { return {}; }
+  return implementationScopes;
+}
+
+zc::Maybe<const StableScopeOwnerKey&> enclosingImplementationGenericScope(
+    const OwnerBodySyntaxPathEntry& entry, zc::ArrayPtr<const OwnerBodySyntaxPathEntry> entries,
+    zc::ArrayPtr<const zc::Maybe<StableScopeOwnerKey>> implementationScopes) {
+  if (implementationScopes.size() == 0) { return zc::none; }
+  uint32_t ancestor = entry.parentIndex;
+  while (ancestor != kNoParent) {
+    if (isImplementationSyntax(entries[ancestor].syntaxKind)) {
+      ZC_IF_SOME(scope, implementationScopes[ancestor]) { return scope; }
+      return zc::none;
+    }
+    ancestor = entries[ancestor].parentIndex;
+  }
+  return zc::none;
+}
+
 zc::Maybe<identity::DeclaredDefinitionName> markerImplPathTerminalName(
     zc::ArrayPtr<const identity::DeclaredDefinitionName> segments,
     const identity::ModuleKey& module) {
@@ -527,6 +608,7 @@ zc::Maybe<OwnerBodyLookupFacts> projectOwnerBodyLookups(
   auto traversal = OwnerBodySyntaxTraversal::from(syntax);
   if (traversal == zc::none || !sameModule(owner.module(), skeleton.module())) { return zc::none; }
   const auto entries = ZC_ASSERT_NONNULL(traversal).entries();
+  const auto implementationScopes = implementationGenericScopes(owner, entries, skeleton);
   zc::Vector<StableResolutionFact> resolutions;
   zc::Vector<StableFailedLookupFact> failedLookups;
   for (const auto& entry : entries) {
@@ -573,6 +655,12 @@ zc::Maybe<OwnerBodyLookupFacts> projectOwnerBodyLookups(
     }
     auto scope = providerNodeScope(entry.path, nodeScopes);
     if (name == zc::none || scope == zc::none) { return zc::none; }
+    if (nameSpace == Namespace::Type) {
+      ZC_IF_SOME(generics,
+                 enclosingImplementationGenericScope(entry, entries, implementationScopes)) {
+        scope = generics.clone();
+      }
+    }
     auto candidates =
         lexicalCandidates(owner, ZC_ASSERT_NONNULL(scope), ZC_ASSERT_NONNULL(name), nameSpace,
                           entries, entry.nodeIndex, skeleton, scopes, bindings);
@@ -769,6 +857,7 @@ bool OwnerBodyLookupProjection::verify(
     return false;
   }
   const auto entries = ZC_ASSERT_NONNULL(traversal).entries();
+  const auto implementationScopes = implementationGenericScopes(owner, entries, skeleton);
   zc::Vector<StableResolutionFact> expectedResolutions;
   zc::Vector<StableFailedLookupFact> expectedFailedLookups;
   for (const auto& entry : entries) {
@@ -809,6 +898,12 @@ bool OwnerBodyLookupProjection::verify(
     }
     auto scope = verifierNodeScope(entry.path, nodeScopes);
     if (name == zc::none || scope == zc::none) { return false; }
+    if (nameSpace == Namespace::Type) {
+      ZC_IF_SOME(generics,
+                 enclosingImplementationGenericScope(entry, entries, implementationScopes)) {
+        scope = generics.clone();
+      }
+    }
     auto candidates =
         verifierLexicalCandidates(owner, ZC_ASSERT_NONNULL(scope), ZC_ASSERT_NONNULL(name),
                                   nameSpace, entries, entry.nodeIndex, skeleton, scopes, bindings);

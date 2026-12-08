@@ -1,0 +1,5 @@
+section: "03-types Associated Type Projections"
+covers_rule: "associatedTypeProjection, qualifiedTypePath"
+expected: "ACCEPT"
+notes:
+  - "An impl binding can contain a projection whose dependency cycle is checked semantically."

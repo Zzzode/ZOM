@@ -234,7 +234,7 @@ zc::Maybe<identity::SemanticTypeId> SourceTypeBuilder::expandLocalAlias(
   ZC_DEFER(visitingAliases.removeLast());
   SourceTypeBuilder aliasBuilder(boundModule, identities, semanticTypes, aliasGenericIds.asPtr(),
                                  sink, zc::none, zc::none, importedSignatures, false, markerShapes,
-                                 localSignatures, visitingAliases);
+                                 localSignatures, visitingAliases, visitingProjections);
   zc::Vector<TypeSubstitution> substitutions(ordered.size());
   for (size_t index = 0; index < ordered.size(); ++index) {
     const auto& parameter = parameters[ordered[index]];
@@ -343,7 +343,7 @@ bool SourceTypeBuilder::appendInterfaceDefaults(identity::DefId definition, ast:
     }
     SourceTypeBuilder defaultBuilder(boundModule, identities, semanticTypes, ids.asPtr(), sink,
                                      zc::none, zc::none, importedSignatures, false, markerShapes,
-                                     localSignatures, visitingAliases);
+                                     localSignatures, visitingAliases, visitingProjections);
     return append(
         parameters.size(),
         [&](size_t index) -> zc::Maybe<identity::GenericParameterKey> {

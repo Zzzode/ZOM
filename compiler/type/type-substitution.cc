@@ -330,7 +330,8 @@ namespace {
 /// \brief Stack-local recursive search for any TypeParameter leaf.
 class TypeParameterSearch final {
 public:
-  explicit TypeParameterSearch(SemanticTypeStore& store) : storeValue(store) {}
+  TypeParameterSearch(SemanticTypeStore& store, bool includeInterfaceSelf)
+      : storeValue(store), includeInterfaceSelf(includeInterfaceSelf) {}
 
   bool walk(identity::SemanticTypeId id) {
     auto lookup = storeValue.get(id);
@@ -338,8 +339,9 @@ public:
     const auto& data = lookup.get<SemanticTypeLookup>().data();
     switch (data.tag()) {
       case TypeDataTag::Primitive:
-      case TypeDataTag::InterfaceSelf:
         return false;
+      case TypeDataTag::InterfaceSelf:
+        return includeInterfaceSelf;
       case TypeDataTag::TypeParameter:
         return true;
       case TypeDataTag::Tuple:
@@ -400,12 +402,18 @@ private:
   }
 
   SemanticTypeStore& storeValue;
+  bool includeInterfaceSelf;
 };
 
 }  // namespace
 
 bool containsTypeParameter(SemanticTypeStore& store, identity::SemanticTypeId type) {
-  TypeParameterSearch search(store);
+  TypeParameterSearch search(store, false);
+  return search.walk(type);
+}
+
+bool containsOpenType(SemanticTypeStore& store, identity::SemanticTypeId type) {
+  TypeParameterSearch search(store, true);
   return search.walk(type);
 }
 

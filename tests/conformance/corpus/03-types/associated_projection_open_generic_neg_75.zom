@@ -1,0 +1,3 @@
+interface Iterator { type Item; }
+alias Qualified<T: Iterator> = <T as Iterator>::Item;
+alias Unqualified<T: Iterator> = T::Item;

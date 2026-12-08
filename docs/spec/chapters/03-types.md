@@ -616,10 +616,10 @@ implemented by `T`. If more than one bound can provide `Item`, the fully
 qualified projection `<T as Interface>::Item` selects the source interface
 explicitly. Associated types are resolved during trait/interface bound
 discharge. See [Chapter 9](09-interfaces.md) and [Chapter 12](12-generics.md).
-The parser preserves `T::Item` as a two-segment type path; the checker resolves
-it as an unqualified associated type projection only when the first segment
-denotes a type or generic parameter. Longer paths such as
-`std::collections::HashMap` remain ordinary qualified type references.
+The parser preserves `T::Item` and `lib::Box::Item` as type paths. If lookup of
+the entire path fails, a type or type parameter in the prefix activates
+associated-type lookup. An unqualified projection can also follow a type
+argument list or a primitive type, as in `Box<i32>::Item` or `i32::Item`.
 
 ### Parenthesized Types
 

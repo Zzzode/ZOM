@@ -1,0 +1,4 @@
+interface Iterator { type Item; }
+struct Buffer {}
+impl Iterator for Buffer { type Item = <Buffer as Iterator>::Item; }
+alias Cyclic = Buffer::Item;

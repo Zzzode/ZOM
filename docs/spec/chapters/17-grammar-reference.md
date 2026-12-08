@@ -313,7 +313,7 @@ PostfixType ::= AtomType PostfixTypeSuffix*
 PostfixTypeSuffix ::= '[' ']' | '?' | '??'
 
 AtomType ::= ParenthesizedType
-          | PredefinedType
+          | PredefinedType ('::' Identifier)?
           | TypeReference
           | AssociatedTypeProjection
           | ObjectType
@@ -352,13 +352,14 @@ ParenthesizedType ::= '(' TypeExpression ')'
 PredefinedType ::= 'i8' | 'i16' | 'i32' | 'i64' | 'u8' | 'u16' | 'u32' | 'u64'
                 | 'f32' | 'f64' | 'str' | 'char' | 'bool' | 'never' | 'any'
                 | 'null' | 'unit'
-TypeReference ::= TypeName TypeArguments?
+TypeReference ::= TypeName (TypeArguments ('::' Identifier)?)?
 TypeName ::= QualifiedPath
 AssociatedTypeProjection ::= '<' TypeExpression 'as' TypeExpression '>' '::' Identifier
-    (* The unqualified spelling T::Item is parsed by TypeReference as a
-       two-segment QualifiedPath. The checker resolves it as an associated
-       type projection only when the first segment denotes a type or generic
-       parameter; longer paths remain ordinary qualified type references. *)
+    (* Consecutive opening angles of nested projections may be written together. *)
+    (* An unqualified projection after a primitive or type argument list
+       has an explicit member. For paths such as T::Item or lib::Box::Item,
+       type lookup first tries the entire path. If that lookup fails, a type
+       or type parameter in the prefix activates associated-type lookup. *)
 TypeQuery ::= 'typeof' TypeQueryExpression
 TypeQueryExpression ::= Identifier ('.' Identifier)*
 

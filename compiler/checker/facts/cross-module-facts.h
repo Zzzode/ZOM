@@ -118,6 +118,8 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const signature::SemanticSignature> lookupDefinitions() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const signature::SemanticSignature> supportDefinitions() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const ImportedModuleTarget> moduleTargets() const noexcept;
+  /// \brief Verified implementation heads sealed by this source interface revision.
+  ZC_NODISCARD zc::ArrayPtr<const signature::ImplHead> projectionImplHeads() const noexcept;
 
   ZC_NODISCARD zc::Maybe<const module_interface::SignatureRootAuthorization&> authorization(
       const binder::BindingTarget& binding) const noexcept;
@@ -140,6 +142,7 @@ private:
       zc::Vector<signature::SemanticSignature>&& lookupDefinitions,
       zc::Vector<signature::SemanticSignature>&& supportDefinitions,
       zc::Vector<ImportedModuleTarget>&& moduleTargets, zc::Array<uint8_t>&& canonicalRecord);
+  void retainProjectionImplHeads(zc::ArrayPtr<const signature::ImplHead> heads);
   ZC_NODISCARD identity::SemanticContextBrand authorizedContext() const noexcept;
   ZC_NODISCARD identity::ModuleId authorizedRequester() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const uint8_t> canonicalRecord() const noexcept;

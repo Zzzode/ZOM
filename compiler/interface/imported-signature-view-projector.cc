@@ -274,7 +274,11 @@ zc::Maybe<checker::cross_module::ImportedSignatureView> ImportedSignatureViewPro
     auto projected = source.projectImportedSignatures(
         requester, origin, definitions.asPtr(), moduleTargets.asPtr(), semanticTypes, identities);
     if (projected == zc::none) { return zc::none; }
-    ZC_IF_SOME(module, projected) { modules.add(zc::mv(module)); }
+    ZC_IF_SOME(module, projected) {
+      // The module record already includes the interface revision that seals these heads.
+      module.retainProjectionImplHeads(source.coherenceImplHeads());
+      modules.add(zc::mv(module));
+    }
   }
 
   return checker::cross_module::ImportedSignatureViewBuilder::build(

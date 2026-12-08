@@ -1,0 +1,24 @@
+interface Iterator { type Item; }
+interface WithDefault { type Output = i32; }
+
+struct Buffer {}
+impl Iterator for Buffer { type Item = i32; }
+impl WithDefault for Buffer {}
+
+alias Subject = Buffer;
+alias View = Iterator;
+alias Element = <Subject as View>::Item;
+alias Defaulted = <Buffer as WithDefault>::Output;
+
+fn main() -> i32 {
+    let value: <Buffer as Iterator>::Item = 7;
+    let result: Buffer::Item = value;
+    return result;
+}
+
+struct Wrap<T> { value: T, }
+impl<T> Iterator for Wrap<T> { type Item = T; }
+alias Generic = Wrap<i32>::Item;
+
+impl Iterator for i32 { type Item = i32; }
+alias Nested = <<Wrap<i32> as Iterator>::Item as Iterator>::Item;

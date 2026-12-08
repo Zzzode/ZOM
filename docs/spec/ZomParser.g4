@@ -1942,14 +1942,14 @@ postfixType
 // Level 1: Atom types
 
 atomType
-    : predefinedType                                                                      # typePredefined
+    : predefinedType associatedTypeMember?                                                # typePredefined
     | BIT_AND MUT? typeExpr                                                               # typeReference
     | MUL ( CONST | MUT )? typeExpr                                                       # typeRawPointer
     | dynType                                                                             # typeDyn
     | typeQuery                                                                           # typeQueryAtom
     | associatedTypeProjection                                                            # typeAssociatedProjection
-    | qualifiedTypePath ( LT typeArgList genericClose )?                                 # typeQualified
-    | identifier ( LT typeArgList genericClose )?                                        # typeNamed
+    | qualifiedTypePath ( LT typeArgList genericClose associatedTypeMember? )?             # typeQualified
+    | identifier ( LT typeArgList genericClose associatedTypeMember? )?                    # typeNamed
     | LPAREN RPAREN                                                                       # typeTupleEmpty
     | LPAREN typeExpr ( COMMA typeExpr )* COMMA? RPAREN
       { checkTupleTypeNot1Tuple(_localctx, this) }?                                   # typeTuple
@@ -1989,7 +1989,22 @@ qualifiedTypePath
     ;
 
 associatedTypeProjection
-    : LT typeExpr AS typeExpr genericClose colonColon memberIdentifier
+    : LT typeExpr associatedTypeProjectionTail
+    | LSHIFT typeExpr associatedTypeProjectionTail compactProjectionContinuation
+      associatedTypeProjectionTail
+    ;
+
+associatedTypeProjectionTail
+    : AS typeExpr genericClose colonColon memberIdentifier
+    ;
+
+compactProjectionContinuation
+    : ( LBRACK RBRACK | QUESTION | NULL_COALESCE | PERIOD memberIdentifier )*
+      ( BIT_AND postfixType )* ( BIT_OR intersectionType )*
+    ;
+
+associatedTypeMember
+    : {hasNoPendingGenericClose(this)}? colonColon identifier
     ;
 
 

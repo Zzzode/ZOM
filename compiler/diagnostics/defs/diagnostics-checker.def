@@ -40,6 +40,9 @@ DIAG(4016, ExplicitTypeArgumentCountMismatch, kError,
      "Expected {0} explicit type arguments, got {1}", 2)
 DIAG(4017, ConflictingImpl, kError, "Conflicting implementations of {0} for type {1}", 2)
 DIAG(4018, CheckerTraitNotImplemented, kError, "Type {0} does not implement {1}", 2)
+DIAG(4020, NoAssociatedTypeProjection, kError, "No associated type {0} is available for {1}", 2)
+DIAG(4021, AmbiguousAssociatedTypeProjection, kError,
+     "Associated type {0} is ambiguous for {1}; use a qualified projection", 2)
 DIAG(4022, CheckerNonExhaustiveMatch, kError, "Non-exhaustive match; missing patterns: {0}", 1)
 DIAG(4024, CannotMutateImmutableVariable, kError, "Cannot mutate immutable definition {0}", 1)
 DIAG(4025, ErrorPropagateOutsideRaises, kError,
@@ -85,6 +88,7 @@ DIAG(4069, RawPointerBoundaryRequiresUnsafe, kError,
 DIAG(4070, MoveOutOfBorrow, kError, "Cannot move a value while it is borrowed", 0)
 
 DIAG(4071, PreviousImplHere, kNote, "Previous implementation is here", 0)
+DIAG(4073, AssociatedTypeCandidateHere, kNote, "Candidate associated type is declared here", 0)
 DIAG(4077, BodyLiteralOutOfRange, kError, "Literal {0} is not representable as {1}", 2)
 DIAG(4079, ConstantExpressionNotAllowed, kError, "Expression is not allowed in a constant value", 0)
 DIAG(4081, ConstantArithmeticFailure, kError, "Constant operation {0} is invalid for its operands",

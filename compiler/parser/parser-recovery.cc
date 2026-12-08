@@ -388,7 +388,7 @@ size_t Parser::Impl::consumeBalancedUntil(TokenCursor& cursor, size_t limit,
 // depth (with >> splitting enabled) for type contexts. Used only after the caller has committed
 // to a type production.
 size_t Parser::Impl::consumeBalancedTypeUntil(TokenCursor& cursor, size_t limit,
-                                              ast::SyntaxKind needle) const {
+                                              ast::SyntaxKind needle, bool projectionAngles) const {
   TokenCursor::ScopedSplitMode splitMode(cursor);
   int32_t parenDepth = 0;
   int32_t bracketDepth = 0;
@@ -416,6 +416,8 @@ size_t Parser::Impl::consumeBalancedTypeUntil(TokenCursor& cursor, size_t limit,
       if (braceDepth > 0) { --braceDepth; }
     } else if (kind == ast::SyntaxKind::LessThan) {
       ++angleDepth;
+    } else if (projectionAngles && kind == ast::SyntaxKind::LessThanLessThan && bracketDepth == 0) {
+      angleDepth += 2;
     } else if (kind == ast::SyntaxKind::GreaterThan) {
       if (angleDepth > 0) { --angleDepth; }
     }
