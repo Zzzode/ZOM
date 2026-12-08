@@ -1,0 +1,6 @@
+interface Base {}
+interface Unrelated {}
+
+fn unrelated(value: dyn Base) -> dyn Unrelated {
+    return value as dyn Unrelated;
+}

@@ -5,6 +5,7 @@
 
 #include "compiler/checker/diagnostics/checker-source-diagnostic-projector.h"
 
+#include "compiler/checker/inference/checked-facts.h"
 #include "tests/unittests/compiler/checker/checker-authority-test-fixture.h"
 #include "zc/core/memory.h"
 #include "zc/core/vector.h"
@@ -15,7 +16,8 @@ namespace {
 
 class RendererFixture final {
 public:
-  RendererFixture() : renderSession("class RecoveryOwner<T> {}\n"_zc) {
+  explicit RendererFixture(zc::StringPtr source = "class RecoveryOwner<T> {}\n"_zc)
+      : renderSession(source) {
     auto issuedContext = factory.issue();
     ZC_REQUIRE(issuedContext != zc::none);
     ZC_IF_SOME(value, issuedContext) { context = value; }
@@ -100,6 +102,44 @@ bool sameBytes(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> rig
 }
 
 }  // namespace
+
+ZC_TEST("CheckerSourceDiagnosticProjector.ProjectsBothInvalidDynUpcastTypes") {
+  RendererFixture fixture("interface RecoveryOwner {}\ninterface Target {}\n"_zc);
+  const auto& bound = fixture.renderSession.boundModule();
+  zc::Vector<checked::CheckerDisplayArgument> arguments;
+  const auto addType = [&](identity::DefId definition) {
+    const auto type = fixture.renderIntern(type::semantic::TypeData(
+        type::semantic::ExistentialTypeData{{definition, {}}, {}, {}, {}}));
+    arguments.add(checked::CheckerDisplayArgument(checked::TypeDisplayArg{type, zc::none}));
+  };
+  addType(fixture.renderDefinition());
+  for (const auto& definition : bound.definitions().definitions()) {
+    if (definition.record.name() == "Target"_zc) addType(definition.definition);
+  }
+  ZC_REQUIRE(arguments.size() == 2);
+  const checked::CheckerFailureRef failure{
+      checked::CheckerErrorId::InvalidDynUpcast(),
+      checked::CheckerDiagnosticStage::Body,
+      bound.tree().root(),
+      fixture.renderSession.span(0, 3),
+      zc::mv(arguments),
+      {},
+      checked::CheckerDiagnosticProducer::Cast,
+      checked::CheckerRecoveryPolicy(
+          checked::CreateRootRecoveryPolicy{checked::CheckerRecoveryClass::InvalidOperation, true}),
+      {static_cast<uint8_t>(checked::CheckerDiagnosticStage::Body), 0, 0, 0},
+      zc::none};
+  auto result =
+      projectCheckedFactsSourceFailures(bound, fixture.renderSession.identityAuthority(),
+                                        fixture.renderSession.semanticTypes(), {&failure, 1});
+  ZC_REQUIRE(result.is<diagnostics::SemanticDiagnosticFactBatch>());
+  const auto& facts = result.get<diagnostics::SemanticDiagnosticFactBatch>().facts;
+  ZC_REQUIRE(facts.size() == 1);
+  ZC_EXPECT(facts[0].code() == diagnostics::DiagID::InvalidDynUpcast);
+  ZC_REQUIRE(facts[0].arguments().size() == 2);
+  ZC_EXPECT(facts[0].arguments()[0] == "dyn app::RecoveryOwner"_zc);
+  ZC_EXPECT(facts[0].arguments()[1] == "dyn app::Target"_zc);
+}
 
 ZC_TEST("CheckerSourceDiagnosticProjector.RendersEveryStructuredDisplayVariant") {
   RendererFixture fixture;

@@ -165,7 +165,7 @@ CheckOutcome BodyCheckingContext::checkReturn(const BodyProductionSite& site,
           // initializer decision. The adjustment is attached after the
           // witness store is frozen. This selects the implementation.
           bool returnErased = false;
-          if (producedType != zc::none) {
+          if (producedType != zc::none && site.production != BodyProductionKind::DynUpcast) {
             auto returnExistential = erasableExistentialType(input.semanticTypes, expectedType);
             ZC_IF_SOME(existential, returnExistential) {
               ZC_IF_SOME(impl,
@@ -219,7 +219,7 @@ CheckOutcome BodyCheckingContext::checkWrite(const BodyProductionSite& site,
   const auto& assignment = input.boundModule.tree().node(site.node);
   const ast::NodeId target(assignment.payload.words[ast::kAssignmentExprLhsWord]);
   const ast::NodeId value(assignment.payload.words[ast::kAssignmentExprRhsWord]);
-  const auto targetType = producedType;
+  const auto& targetType = producedType;
   auto valueType = nodeTypeFact(value);
   if (targetType == zc::none || valueType == zc::none) {
     return BodyCheckingResult(rejectInvariant(

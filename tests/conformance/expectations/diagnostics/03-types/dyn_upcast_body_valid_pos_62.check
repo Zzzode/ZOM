@@ -1,0 +1,7 @@
+// RUN: cd %corpus && ! %zomc compile --check 03-types/dyn_upcast_body_valid_pos_62.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// CHECK-NOT: internal compiler error
+// CHECK: Error [ZOM4099]:
+// CHECK-NEXT: --> {{.*}}dyn_upcast_body_valid_pos_62.zom:12:32
+// CHECK: 1 error generated.

@@ -58,6 +58,7 @@ DIAG(4035, ExplicitTypeArgumentsRequireGenericCallee, kError,
      "Explicit type arguments require a generic callee", 0)
 DIAG(4036, CallArgumentCountMismatch, kError, "Expected {0} arguments, got {1}", 2)
 DIAG(4037, MemberNotFound, kError, "No member named {0} exists in type {1}", 2)
+DIAG(4044, InvalidDynUpcast, kError, "Invalid dyn upcast from {0} to {1}", 2)
 DIAG(4045, ConditionMustBeBool, kError, "Condition must have type bool, got {0}", 1)
 DIAG(4048, UnknownStructField, kError, "Unknown field {0} in aggregate literal", 1)
 DIAG(4049, MissingStructField, kError, "Missing required field {0} in aggregate literal", 1)

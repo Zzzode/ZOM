@@ -188,8 +188,12 @@ in-repo corpus that must become source diagnostics.
   return, assignment, aggregate-field, and conditional coercion sites; generic
   impls; markers; additional interfaces; the real HIR erasure node, MIR rvalue,
   and LIR 2-word fat-pointer/vtable layout.
-- A9. dyn upcast `dyn I as dyn J` (ZOM4044) and invalid-upcast rejection;
-  vtable/super offset representation. Depends on A3.
+- A9. PARTIAL (explicit guaranteed upcast checker and verifier implemented).
+  `value as dyn Target` records the unique principal inheritance path after
+  checking substituted interface arguments, associated bindings, and marker
+  implication. Invalid upcasts report ZOM4044. HIR rejects checked upcasts per
+  definition with ZOM4099. Open: the HIR upcast node, MIR rvalue, and LIR
+  fat-pointer layout and super-interface vtable adjustment.
 - A10. dyn method calls / trait dispatch through an existential receiver.
 - A11. Type aliases expand transparently in signatures, implementation
   patterns, and body type annotations. This covers local and authorized imported

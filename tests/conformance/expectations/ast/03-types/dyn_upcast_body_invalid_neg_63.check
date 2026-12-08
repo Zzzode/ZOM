@@ -1,0 +1,6 @@
+// RUN: %zomc compile --dump-ast %corpus/03-types/dyn_upcast_body_invalid_neg_63.zom | %FileCheck %s
+
+// CHECK: FunctionDecl {{.*}} name="unrelated"
+// CHECK: ReturnStmt
+// CHECK: CastExpression {{.*}} mode=As
+// CHECK: ModulePath {{.*}} segments=["Unrelated"]

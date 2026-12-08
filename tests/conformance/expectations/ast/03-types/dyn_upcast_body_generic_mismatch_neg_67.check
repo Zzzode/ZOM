@@ -1,0 +1,10 @@
+// RUN: %zomc compile --dump-ast %corpus/03-types/dyn_upcast_body_generic_mismatch_neg_67.zom | %FileCheck %s
+
+// CHECK: InterfaceDecl {{.*}} name="Fixed"
+// CHECK: ModulePath {{.*}} segments=["Generic"]
+// CHECK: PredefinedTypeExpr {{.*}} kind=I32
+// CHECK: FunctionDecl {{.*}} name="wrong_argument"
+// CHECK: ReturnStmt
+// CHECK: CastExpression {{.*}} mode=As
+// CHECK: ModulePath {{.*}} segments=["Generic"]
+// CHECK: PredefinedTypeExpr {{.*}} kind=I64

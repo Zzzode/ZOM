@@ -1,0 +1,6 @@
+interface Base {}
+interface Marker {}
+
+fn add_marker(value: dyn Base) -> dyn Base + Marker {
+    return value as dyn Base + Marker;
+}

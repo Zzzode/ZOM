@@ -7,6 +7,7 @@
 
 #include <cstdint>
 
+#include "compiler/diagnostics/core/diagnostic-info.h"
 #include "zc/ztest/test.h"
 
 namespace zomlang::compiler::checker::checked {
@@ -66,6 +67,15 @@ ZC_TEST("CheckerDiagnosticId.RejectsForeignAndUnknownIdsAtEverySeverity") {
     ZC_EXPECT(CheckerWarningId::fromDiagnosticId(diagnostic) == zc::none);
     ZC_EXPECT(CheckerNoteId::fromDiagnosticId(diagnostic) == zc::none);
   }
+}
+
+ZC_TEST("CheckerDiagnosticId.HasStableInvalidDynUpcastCodeAndSignature") {
+  auto id = CheckerErrorId::InvalidDynUpcast().diagnosticId();
+  ZC_EXPECT(static_cast<uint32_t>(id) == 4044);
+  const auto& info = diagnostics::getDiagnosticInfo(id);
+  ZC_EXPECT(info.severity == diagnostics::DiagSeverity::kError);
+  ZC_EXPECT(info.message == "Invalid dyn upcast from {0} to {1}"_zc);
+  ZC_EXPECT(info.argCount == 2);
 }
 
 }  // namespace zomlang::compiler::checker::checked

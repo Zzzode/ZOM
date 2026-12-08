@@ -1,0 +1,5 @@
+section: "03-types Existential Types"
+covers_rule: "relationalExpr, dynType, markerPath"
+expected: "ACCEPT"
+notes:
+  - "An existential cast target can spell a marker bound."

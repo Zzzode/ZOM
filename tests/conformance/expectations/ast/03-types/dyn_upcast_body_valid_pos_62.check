@@ -1,0 +1,25 @@
+// RUN: %zomc compile --dump-ast %corpus/03-types/dyn_upcast_body_valid_pos_62.zom | %FileCheck %s
+
+// CHECK: FunctionDecl {{.*}} name="upcast"
+// CHECK: DynTypeMarkerList {{.*}} n_markers=2
+// CHECK: LetStmt
+// CHECK: IdentifierPattern {{.*}} name="mid"
+// CHECK: CastExpression {{.*}} mode=As
+// CHECK-NEXT: expr:
+// CHECK-NEXT: IdentExpr {{.*}} name="value"
+// CHECK: ModulePath {{.*}} segments=["Mid"]
+// CHECK: DynTypeMarkerList {{.*}} n_markers=1
+// CHECK: AttributePath {{.*}} segments=["First"]
+// CHECK: LetStmt
+// CHECK: IdentifierPattern {{.*}} name="base"
+// CHECK: CastExpression {{.*}} mode=As
+// CHECK-NEXT: expr:
+// CHECK-NEXT: CastExpression {{.*}} mode=As
+// CHECK: ModulePath {{.*}} segments=["Mid"]
+// CHECK: ModulePath {{.*}} segments=["Base"]
+// CHECK: ReturnStmt
+// CHECK: CallExpression
+// CHECK: IdentExpr {{.*}} name="consume"
+// CHECK: CastExpression {{.*}} mode=As
+// CHECK: IdentExpr {{.*}} name="base"
+// CHECK: ModulePath {{.*}} segments=["Base"]

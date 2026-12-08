@@ -414,6 +414,10 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
           input.boundModule.tree().node(argument).kind == ast::SyntaxKind::IdentExpr;
       const bool isLocalOrGlobalArgument =
           isIdentifierArgument && !isLiteralArgument && !isParameterArgument;
+      const auto argumentSite = siteFor(argument);
+      const bool isDynUpcastArgument =
+          argumentSite != zc::none &&
+          ZC_ASSERT_NONNULL(argumentSite).production == BodyProductionKind::DynUpcast;
       // A receiver-field place (`this.<field>`) read inside a method body
       // and passed by value as a direct-call argument. Its member and
       // place facts root at the receiver parameter with one field
@@ -547,7 +551,8 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
         return rejectUnsupported(site);
       }
       if ((!isLiteralArgument && !isParameterArgument && !isReceiverFieldArgument &&
-           !(isLocalOrGlobalArgument && hasArgumentType) && enumVariantType == zc::none) ||
+           !isDynUpcastArgument && !(isLocalOrGlobalArgument && hasArgumentType) &&
+           enumVariantType == zc::none) ||
           !hasArgumentType || (isLiteralArgument && literal == zc::none)) {
         // A call argument whose shape the direct-call slice does not
         // admit (e.g. a binary expression) is legal source the body
@@ -626,7 +631,9 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
           // initializer decision. The adjustment is attached after the
           // witness store is frozen; here we only select the plan.
           auto parameterExistential =
-              erasableExistentialType(input.semanticTypes, value.parameters[index]);
+              isDynUpcastArgument
+                  ? zc::none
+                  : erasableExistentialType(input.semanticTypes, value.parameters[index]);
           bool argumentErased = false;
           ZC_IF_SOME(existential, parameterExistential) {
             ZC_IF_SOME(impl, selectDynEraseImpl(input, type.value, existential)) {
@@ -641,7 +648,6 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
             }
           }
           if (!argumentErased) {
-            const auto argumentSite = siteFor(argument);
             ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, argument)) {
               ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
                 if (parameterExistential != zc::none) {

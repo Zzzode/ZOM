@@ -1,0 +1,9 @@
+// RUN: %zomc compile --dump-ast %corpus/03-types/dyn_upcast_body_diamond_neg_66.zom | %FileCheck %s
+
+// CHECK: InterfaceDecl {{.*}} name="Diamond"
+// CHECK: ModulePath {{.*}} segments=["Left"]
+// CHECK: ModulePath {{.*}} segments=["Right"]
+// CHECK: FunctionDecl {{.*}} name="ambiguous"
+// CHECK: ReturnStmt
+// CHECK: CastExpression {{.*}} mode=As
+// CHECK: ModulePath {{.*}} segments=["Base"]

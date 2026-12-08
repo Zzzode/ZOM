@@ -48,6 +48,7 @@ enum class BodyProductionKind : uint8_t {
   ClosureValue = 0x2d,
   ScopeValue = 0x2e,
   StaticLength = 0x2f,
+  DynUpcast = 0x30,
   Unsupported = 0x17
 };
 
@@ -635,10 +636,16 @@ zc::Maybe<identity::SemanticTypeId> ownerLocalInitializerDeclaredType(
     type::SemanticTypeStore& semanticTypes, ast::NodeId initializer,
     const cross_module::ImportedSignatureView* importedSignatures);
 
-// Reads the existential payload of `type` when it is in the erasable slice
-// shape, or none for every other type form.
+zc::Maybe<const type::semantic::ExistentialTypeData&> existentialType(
+    const type::SemanticTypeStore& semanticTypes, identity::SemanticTypeId type);
+
+// Reads the existential payload of `type` when it is in the erasable slice.
 zc::Maybe<const type::semantic::ExistentialTypeData&> erasableExistentialType(
     type::SemanticTypeStore& semanticTypes, identity::SemanticTypeId type);
+
+zc::Maybe<zc::Vector<identity::DefId>> resolveDynUpcastPath(
+    const BodyCheckingInput& input, const type::semantic::ExistentialTypeData& source,
+    const type::semantic::ExistentialTypeData& target);
 
 // Resolves the return type annotation of a function definition, or none when
 // the definition is not a function declaration with a return annotation.
@@ -656,7 +663,7 @@ zc::Maybe<identity::SemanticTypeId> functionReturnType(
 //   - a callable parameter contributes its parameter annotation;
 //   - an annotated owner local contributes its annotation;
 //   - an unannotated local transparently follows its initializer chain (a bare
-//     reference or a direct call returning the declared type).
+//     reference, direct call, or guaranteed cast to the declared type).
 // Returns true only on a proven same-existential source; every unprovable
 // shape is treated as a potential erasure so the requirement never under-counts
 // a coercion the producer actually records.
@@ -668,7 +675,7 @@ bool isIdentityExistentialInitializer(
 // Statically decides whether a return expression already carries the enclosing
 // function's erasable existential return type, making the return an identity
 // copy that needs no DynErase. Reuses the identifier-chain identity test for
-// identifier returns and extends it to direct call results.
+// identifier returns and extends it to direct call and guaranteed cast results.
 bool isIdentityExistentialReturn(const CheckerBoundModuleView& boundModule,
                                  const CheckerIdentityAuthority& identities,
                                  type::SemanticTypeStore& semanticTypes, ast::NodeId node,
@@ -1192,6 +1199,11 @@ checked::CheckedFactsSourceRejected rejectInvalidCast(const BodyProductionSite& 
                                                       identity::SemanticTypeId sourceType,
                                                       identity::SemanticTypeId targetType);
 
+checked::CheckedFactsSourceRejected rejectInvalidDynUpcast(const BodyProductionSite& site,
+                                                           uint32_t ownerOrdinal,
+                                                           identity::SemanticTypeId source,
+                                                           identity::SemanticTypeId target);
+
 // ZOM4133: a match scrutinee type does not match the pattern type. Both
 // display arguments are types, matching the checked-facts projector contract
 // (Type, Type).
@@ -1537,6 +1549,7 @@ private:
   CheckOutcome checkPrimitiveUnaryOperation(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkPostfixIncrement(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkIntegerCast(const BodyProductionSite& site, TypeHint& producedType);
+  CheckOutcome checkDynUpcast(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkConditionalExpression(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkMatchExpression(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkLocalWrite(const BodyProductionSite& site, TypeHint& producedType);

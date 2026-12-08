@@ -1,0 +1,6 @@
+// RUN: %zomc compile --dump-ast %corpus/03-types/dyn_upcast_body_downcast_neg_64.zom | %FileCheck %s
+
+// CHECK: FunctionDecl {{.*}} name="downcast"
+// CHECK: ReturnStmt
+// CHECK: CastExpression {{.*}} mode=As
+// CHECK: ModulePath {{.*}} segments=["Sub"]

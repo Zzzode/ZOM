@@ -123,35 +123,58 @@ checked::CheckedFactsSourceRejected rejectDereferenceNonReference(
                                              zc::Vector<checked::FrozenRecoveryLedger>()};
 }
 
-// ZOM4013: an integer `as` cast whose source type is not an integer primitive
-// (e.g. `true as i32`). Both display arguments are types, matching the
-// checked-facts projector contract (Type, Type, Body, Cast, InvalidOperation).
+namespace {
+
+zc::Vector<checked::CheckerDisplayArgument> castArguments(identity::SemanticTypeId source,
+                                                          identity::SemanticTypeId target) {
+  zc::Vector<checked::CheckerDisplayArgument> arguments;
+  arguments.add(checked::CheckerDisplayArgument(checked::TypeDisplayArg{source, zc::none}));
+  arguments.add(checked::CheckerDisplayArgument(checked::TypeDisplayArg{target, zc::none}));
+  return arguments;
+}
+
+}  // namespace
+
 checked::CheckedFactsSourceRejected rejectInvalidCast(const BodyProductionSite& site,
                                                       uint32_t ownerPreorder,
                                                       identity::SemanticTypeId sourceType,
                                                       identity::SemanticTypeId targetType) {
-  zc::Maybe<identity::SemanticIdentifier> noSourceAlias;
-  zc::Maybe<identity::SemanticIdentifier> noTargetAlias;
-  zc::Vector<checked::CheckerDisplayArgument> arguments;
-  arguments.add(
-      checked::CheckerDisplayArgument(checked::TypeDisplayArg{sourceType, zc::mv(noSourceAlias)}));
-  arguments.add(
-      checked::CheckerDisplayArgument(checked::TypeDisplayArg{targetType, zc::mv(noTargetAlias)}));
-  zc::Vector<checked::CheckerNoteRef> notes;
-  zc::Maybe<checked::TypeErrorId> noRecovery;
   zc::Vector<checked::CheckerFailureRef> failures;
   failures.add(checked::CheckerFailureRef{
-      checked::CheckerErrorId::CheckerInvalidCast(), checked::CheckerDiagnosticStage::Body,
-      site.node, site.key.sourceSpan.clone(), zc::mv(arguments), zc::mv(notes),
+      checked::CheckerErrorId::CheckerInvalidCast(),
+      checked::CheckerDiagnosticStage::Body,
+      site.node,
+      site.key.sourceSpan.clone(),
+      castArguments(sourceType, targetType),
+      {},
       checked::CheckerDiagnosticProducer::Cast,
       checked::CheckerRecoveryPolicy(
           checked::CreateRootRecoveryPolicy{checked::CheckerRecoveryClass::InvalidOperation, true}),
       checked::CheckerEmitterOrdinal{static_cast<uint8_t>(checked::CheckerDiagnosticStage::Body),
                                      ownerPreorder, site.key.schemaPreorder, 0},
-      zc::mv(noRecovery)});
-  return checked::CheckedFactsSourceRejected{zc::mv(failures),
-                                             zc::Vector<checked::CheckerAdvisoryRef>(),
-                                             zc::Vector<checked::FrozenRecoveryLedger>()};
+      zc::none});
+  return checked::CheckedFactsSourceRejected{zc::mv(failures), {}, {}};
+}
+
+checked::CheckedFactsSourceRejected rejectInvalidDynUpcast(const BodyProductionSite& site,
+                                                           uint32_t ownerOrdinal,
+                                                           identity::SemanticTypeId source,
+                                                           identity::SemanticTypeId target) {
+  zc::Vector<checked::CheckerFailureRef> failures;
+  failures.add(checked::CheckerFailureRef{
+      checked::CheckerErrorId::InvalidDynUpcast(),
+      checked::CheckerDiagnosticStage::Body,
+      site.node,
+      site.key.sourceSpan.clone(),
+      castArguments(source, target),
+      {},
+      checked::CheckerDiagnosticProducer::Cast,
+      checked::CheckerRecoveryPolicy(
+          checked::CreateRootRecoveryPolicy{checked::CheckerRecoveryClass::InvalidOperation, true}),
+      checked::CheckerEmitterOrdinal{static_cast<uint8_t>(checked::CheckerDiagnosticStage::Body),
+                                     ownerOrdinal, site.key.schemaPreorder, 0},
+      zc::none});
+  return checked::CheckedFactsSourceRejected{zc::mv(failures), {}, {}};
 }
 
 // ZOM4133: a match scrutinee type does not match the pattern type. Both

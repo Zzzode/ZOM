@@ -1104,28 +1104,33 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
           production = BodyProductionKind::ScopeValue;
           break;
         case ast::SyntaxKind::CastExpression: {
-          // Admit an integer `as` cast whose inner expression is a scalar
-          // literal or an integer-typed value reference (a parameter or an
-          // owner local) and whose target type resolves to a closed integer
-          // primitive.
           const ast::NodeId castExpr(syntax.payload.words[ast::kCastExpressionExprWord]);
           const ast::NodeId castTy(syntax.payload.words[ast::kCastExpressionTyWord]);
-          if (tree.contains(castExpr) && tree.contains(castTy)) {
-            auto targetType =
-                probeSourceType(boundModule, buildInput.identities, buildInput.semanticTypes,
-                                castTy, buildInput.importedSignatures);
-            if (targetType != zc::none &&
-                integerPrimitiveKind(buildInput.semanticTypes, ZC_ASSERT_NONNULL(targetType)) !=
-                    zc::none) {
-              if (isScalarLiteral(tree.node(castExpr).kind)) {
-                production = BodyProductionKind::IntegerCast;
-              } else if (tree.node(castExpr).kind == ast::SyntaxKind::IdentExpr &&
-                         (resolvedCallableParameter(boundModule.bindings(), castExpr) != zc::none ||
-                          resolvedOwnerLocal(boundModule.bindings(), castExpr) != zc::none)) {
-                // An integer-typed reference inner is classified structurally
-                // here; the cast production pass validates its resolved source
-                // type and the conversion kind.
-                production = BodyProductionKind::IntegerCast;
+          if (!tree.contains(castExpr) || !tree.contains(castTy)) break;
+          const auto& operand = tree.node(castExpr);
+          const bool isValueReference =
+              operand.kind == ast::SyntaxKind::IdentExpr &&
+              (resolvedCallableParameter(boundModule.bindings(), castExpr) != zc::none ||
+               resolvedOwnerLocal(boundModule.bindings(), castExpr) != zc::none);
+          ZC_IF_SOME(target,
+                     probeSourceType(boundModule, buildInput.identities, buildInput.semanticTypes,
+                                     castTy, buildInput.importedSignatures)) {
+            if ((isScalarLiteral(operand.kind) || isValueReference) &&
+                integerPrimitiveKind(buildInput.semanticTypes, target) != zc::none) {
+              production = BodyProductionKind::IntegerCast;
+              break;
+            }
+            if (syntax.payload.words[ast::kCastExpressionModeWord] != 0 ||
+                existentialType(buildInput.semanticTypes, target) == zc::none) {
+              break;
+            }
+            if (isValueReference || operand.kind == ast::SyntaxKind::CastExpression) {
+              production = BodyProductionKind::DynUpcast;
+            } else if (operand.kind == ast::SyntaxKind::CallExpression) {
+              const ast::NodeId callee(operand.payload.words[ast::kCallExpressionCalleeWord]);
+              if (tree.contains(callee) && !hasRole(callee, ConstructionCallee) &&
+                  tree.node(callee).kind != ast::SyntaxKind::MemberExpression) {
+                production = BodyProductionKind::DynUpcast;
               }
             }
           }
