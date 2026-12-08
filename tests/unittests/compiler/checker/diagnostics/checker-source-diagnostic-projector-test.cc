@@ -9,6 +9,7 @@
 #include "compiler/checker/inference/checked-facts.h"
 #include "compiler/checker/inference/inference-recovery-context.h"
 #include "tests/unittests/compiler/checker/checker-authority-test-fixture.h"
+#include "zc/core/function.h"
 #include "zc/core/memory.h"
 #include "zc/core/vector.h"
 #include "zc/ztest/test.h"
@@ -245,27 +246,49 @@ ZC_TEST("CheckerSourceDiagnosticProjector.PublishesVerifiedProjectionWithMixedAn
       "interface Iterator { type Item; }\n"
       "interface Stream { type Item; }\n"
       "struct Box {}\n"
-      "fn RecoveryOwner() -> i32 { let value: Box::Item = 1; return value; }\n"_zc);
+      "struct Empty {}\n"
+      "fn RecoveryOwner() -> i32 {\n"
+      "    let value: Box::Item = 1;\n"
+      "    let missing: <Empty as Iterator>::Item = 1;\n"
+      "    return value;\n"
+      "}\n"_zc);
   const auto& session = fixture.renderSession;
   const auto& bound = session.boundModule();
   const auto& identities = session.identityAuthority();
   const auto& parsed = bound.parsedModule();
   const auto& tree = bound.tree();
   ast::NodeId projectionNode;
+  ast::NodeId missingProjectionNode;
   ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node& syntax) {
-    if (syntax.kind == ast::SyntaxKind::NamedTypeExpr) projectionNode = node;
+    if (syntax.kind == ast::SyntaxKind::AssociatedTypeProjectionExpr) {
+      missingProjectionNode = node;
+    } else if (syntax.kind == ast::SyntaxKind::NamedTypeExpr) {
+      const ast::NodeId path(syntax.payload.words[ast::kNamedTypeExprPathWord]);
+      if (tree.contains(path) && tree.node(path).kind == ast::SyntaxKind::ModulePath &&
+          tree.node(path).payload.words[ast::kModulePathSegmentsSizeWord] > 1) {
+        projectionNode = node;
+      }
+    }
   });
   ZC_REQUIRE(static_cast<bool>(projectionNode));
+  ZC_REQUIRE(static_cast<bool>(missingProjectionNode));
   auto span = parsed.spanFor(tree.node(projectionNode).range);
   ZC_REQUIRE(span != zc::none);
-  const auto siteOrdinal = tree.lastSchemaPreorder(projectionNode);
-  ZC_REQUIRE(siteOrdinal != zc::none);
   zc::Vector<identity::DefId> candidates;
+  zc::Maybe<identity::DefId> iteratorItem;
   for (const auto& declaration : bound.definitions().definitions()) {
-    if (declaration.record.kind() == identity::DefinitionKind::AssociatedType)
-      candidates.add(declaration.definition);
+    if (declaration.record.kind() != identity::DefinitionKind::AssociatedType) continue;
+    candidates.add(declaration.definition);
+    for (const auto& enclosing : declaration.record.owners()) {
+      ZC_IF_SOME(key, enclosing.definitionKey()) {
+        ZC_IF_SOME(owner, identities.definition(key)) {
+          if (owner.record().name() == "Iterator"_zc) iteratorItem = declaration.definition;
+        }
+      }
+    }
   }
   ZC_REQUIRE(candidates.size() == 2);
+  ZC_REQUIRE(iteratorItem != zc::none);
   const auto module = identities.module(bound.module());
   ZC_REQUIRE(module != zc::none);
   const auto& moduleKey = ZC_ASSERT_NONNULL(module).key();
@@ -288,16 +311,25 @@ ZC_TEST("CheckerSourceDiagnosticProjector.PublishesVerifiedProjectionWithMixedAn
   ZC_REQUIRE(ownerDeclaration != zc::none);
   const auto ownerOrdinal = tree.lastSchemaPreorder(ZC_ASSERT_NONNULL(ownerDeclaration).node);
   ZC_REQUIRE(ownerOrdinal != zc::none);
-  const CheckerEmitterOrdinal ordinal{static_cast<uint8_t>(stage), ZC_ASSERT_NONNULL(ownerOrdinal),
-                                      ZC_ASSERT_NONNULL(siteOrdinal), 0};
 
-  const auto verify = [&](bool exactSpans) {
+  const auto missing = CheckerErrorId::NoAssociatedTypeProjection();
+  const auto ambiguous = CheckerErrorId::AmbiguousAssociatedTypeProjection();
+  const auto verify = [&](CheckerErrorId diagnostic,
+                          zc::FunctionParam<void(CheckedFactsSourceRejected&)> mutate) {
+    const auto primaryNode = diagnostic == missing ? missingProjectionNode : projectionNode;
+    const auto primarySpan = parsed.spanFor(tree.node(primaryNode).range);
+    const auto siteOrdinal = tree.lastSchemaPreorder(primaryNode);
+    ZC_REQUIRE(primarySpan != zc::none);
+    ZC_REQUIRE(siteOrdinal != zc::none);
+    const CheckerEmitterOrdinal ordinal{static_cast<uint8_t>(stage),
+                                        ZC_ASSERT_NONNULL(ownerOrdinal),
+                                        ZC_ASSERT_NONNULL(siteOrdinal), 0};
     auto context = inference::InferenceRecoveryContext::create(
         identities, session.brands(), parsed.source(),
         inference::InferenceOwner::callableBody(session.owner()));
     ZC_REQUIRE(context.is<zc::Own<inference::InferenceRecoveryContext>>());
     auto recovery = zc::mv(context).get<zc::Own<inference::InferenceRecoveryContext>>();
-    auto issued = recovery->issueRoot(ordinal, projectionNode, ZC_ASSERT_NONNULL(span),
+    auto issued = recovery->issueRoot(ordinal, primaryNode, ZC_ASSERT_NONNULL(primarySpan),
                                       inference::RecoveryClass::FailedProjection);
     auto finished = recovery->finish();
     ZC_REQUIRE(issued.is<TypeErrorId>());
@@ -307,24 +339,28 @@ ZC_TEST("CheckerSourceDiagnosticProjector.PublishesVerifiedProjectionWithMixedAn
     rejection.recoveryLedgers.add(
         zc::mv(finished).get<inference::InferenceRecoveryRecovered>().ledger);
     zc::Vector<CheckerDisplayArgument> arguments;
-    arguments.add(CheckerDisplayArgument(IdentifierDisplayArg{identifier("Item"_zc)}));
-    arguments.add(CheckerDisplayArgument(TypeDisplayArg{subject, zc::none}));
     zc::Vector<CheckerNoteRef> notes;
-    for (const auto candidate : candidates) {
-      const auto declaration = identities.definitionDeclaration(candidate);
-      ZC_REQUIRE(declaration != zc::none);
-      const auto& candidateSpan =
-          exactSpans ? ZC_ASSERT_NONNULL(declaration).source : ZC_ASSERT_NONNULL(span);
-      notes.add(CheckerNoteRef{
-          CheckerNoteId::AssociatedTypeCandidateHere(), candidateSpan.clone(), {}, candidate});
+    if (diagnostic == missing) {
+      arguments.add(CheckerDisplayArgument(DefinitionDisplayArg{ZC_ASSERT_NONNULL(iteratorItem)}));
+    } else {
+      arguments.add(CheckerDisplayArgument(IdentifierDisplayArg{identifier("Item"_zc)}));
+      for (const auto candidate : candidates) {
+        const auto declaration = identities.definitionDeclaration(candidate);
+        ZC_REQUIRE(declaration != zc::none);
+        notes.add(CheckerNoteRef{CheckerNoteId::AssociatedTypeCandidateHere(),
+                                 ZC_ASSERT_NONNULL(declaration).source.clone(),
+                                 {},
+                                 candidate});
+      }
     }
-    rejection.failures.add(CheckerFailureRef{CheckerErrorId::AmbiguousAssociatedTypeProjection(),
-                                             stage, projectionNode, ZC_ASSERT_NONNULL(span).clone(),
-                                             zc::mv(arguments), zc::mv(notes),
-                                             CheckerDiagnosticProducer::Projection,
-                                             CheckerRecoveryPolicy(CreateRootRecoveryPolicy{
-                                                 CheckerRecoveryClass::FailedProjection, true}),
-                                             ordinal, issued.get<TypeErrorId>()});
+    arguments.add(CheckerDisplayArgument(TypeDisplayArg{subject, zc::none}));
+    rejection.failures.add(
+        CheckerFailureRef{diagnostic, stage, primaryNode, ZC_ASSERT_NONNULL(primarySpan).clone(),
+                          zc::mv(arguments), zc::mv(notes), CheckerDiagnosticProducer::Projection,
+                          CheckerRecoveryPolicy(CreateRootRecoveryPolicy{
+                              CheckerRecoveryClass::FailedProjection, true}),
+                          ordinal, issued.get<TypeErrorId>()});
+    mutate(rejection);
     const CheckedFactsVerificationInput input{bound.semanticContext(),
                                               fingerprint,
                                               bound.module(),
@@ -347,10 +383,73 @@ ZC_TEST("CheckerSourceDiagnosticProjector.PublishesVerifiedProjectionWithMixedAn
                                               session.semanticTypes()};
     return VerifiedBodyProjectionFailure::verify(zc::mv(rejection), input);
   };
-  ZC_EXPECT(verify(false) == zc::none);
-  auto proof = verify(true);
+  const auto verifyFailure = [&](CheckerErrorId diagnostic,
+                                 zc::FunctionParam<void(CheckerFailureRef&)> mutate) {
+    return verify(diagnostic, [&](CheckedFactsSourceRejected& rejection) {
+      mutate(rejection.failures.front());
+    });
+  };
+  auto unchanged = [](CheckedFactsSourceRejected&) {};
+  auto proof = verify(missing, unchanged);
   ZC_REQUIRE(proof != zc::none);
   ZC_EXPECT(ZC_ASSERT_NONNULL(proof).failure().recovery != zc::none);
+  auto ambiguousProof = verify(ambiguous, unchanged);
+  ZC_REQUIRE(ambiguousProof != zc::none);
+  ZC_ASSERT_NONNULL(proof) = zc::mv(ZC_ASSERT_NONNULL(ambiguousProof));
+  ZC_EXPECT(ZC_ASSERT_NONNULL(proof).failure().recovery != zc::none);
+
+  const CheckerErrorId errors[] = {missing, ambiguous};
+  for (const auto diagnostic : errors) {
+    ZC_EXPECT(verifyFailure(diagnostic, [](CheckerFailureRef& failure) {
+                failure.stage = CheckerDiagnosticStage::Signature;
+                failure.emitterOrdinal.stageTag = static_cast<uint8_t>(failure.stage);
+              }) == zc::none);
+    ZC_EXPECT(verifyFailure(diagnostic, [](CheckerFailureRef& failure) {
+                failure.producer = CheckerDiagnosticProducer::Obligation;
+              }) == zc::none);
+    ZC_EXPECT(verifyFailure(diagnostic, [](CheckerFailureRef& failure) {
+                failure.recoveryPolicy = CheckerRecoveryPolicy(
+                    CreateRootRecoveryPolicy{CheckerRecoveryClass::FailedObligation, true});
+              }) == zc::none);
+    ZC_EXPECT(verifyFailure(diagnostic, [](CheckerFailureRef& failure) {
+                failure.recoveryPolicy = CheckerRecoveryPolicy(
+                    CreateRootRecoveryPolicy{CheckerRecoveryClass::FailedProjection, false});
+              }) == zc::none);
+    ZC_EXPECT(verifyFailure(diagnostic, [&](CheckerFailureRef& failure) {
+                failure.arguments[0] =
+                    failure.diagnostic == missing
+                        ? CheckerDisplayArgument(IdentifierDisplayArg{identifier("Item"_zc)})
+                        : CheckerDisplayArgument(
+                              DefinitionDisplayArg{ZC_ASSERT_NONNULL(iteratorItem)});
+              }) == zc::none);
+    ZC_EXPECT(verifyFailure(diagnostic, [](CheckerFailureRef& failure) {
+                failure.arguments[1] = CheckerDisplayArgument(
+                    PrimitiveTypeDisplayArg{type::semantic::PrimitiveKind::I32});
+              }) == zc::none);
+  }
+  ZC_EXPECT(verifyFailure(ambiguous, [](CheckerFailureRef& failure) {
+              failure.notes[0].arguments.add(CheckerDisplayArgument(CountDisplayArg{0}));
+            }) == zc::none);
+  ZC_EXPECT(verifyFailure(ambiguous, [](CheckerFailureRef& failure) {
+              failure.notes[0].causeDefinition = zc::none;
+            }) == zc::none);
+  ZC_EXPECT(verifyFailure(ambiguous, [&](CheckerFailureRef& failure) {
+              failure.notes[0].causeDefinition = session.owner();
+            }) == zc::none);
+  ZC_EXPECT(verifyFailure(ambiguous, [](CheckerFailureRef& failure) {
+              failure.notes[0].span = failure.primarySpan.clone();
+            }) == zc::none);
+  ZC_EXPECT(verifyFailure(ambiguous, [&](CheckerFailureRef& failure) {
+              failure.diagnostic = missing;
+              failure.arguments[0] =
+                  CheckerDisplayArgument(DefinitionDisplayArg{ZC_ASSERT_NONNULL(iteratorItem)});
+            }) == zc::none);
+  ZC_EXPECT(verify(ambiguous, [](CheckedFactsSourceRejected& rejection) {
+              rejection.recoveryLedgers.clear();
+            }) == zc::none);
+  ZC_EXPECT(verifyFailure(ambiguous, [](CheckerFailureRef& failure) {
+              failure.diagnostic = CheckerErrorId::MemberNotFound();
+            }) == zc::none);
 
   zc::Vector<signature::SignatureSourceArgument> arguments;
   arguments.add(signature::SignatureSourceArgument(
