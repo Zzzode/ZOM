@@ -149,6 +149,10 @@ alias Unified = <Wrap<i64> as Convert<i64>>::Output;
 alias InterfaceArgument = <Box as Convert<i64>>::Output;
 alias InferredInterfaceArgument = <InterfaceOnly as Convert<u16>>::Output;
 alias Primitive = i32::Item;
+alias Identity<T> = T;
+alias CompactAlias = Identity<<Wrap<bool> as Iterator>::Item>;
+alias CompactNominal = <Wrap<<Wrap<i32> as Iterator>::Item> as Iterator>::Item;
+alias CompactInterface = <InterfaceOnly as Convert<<Wrap<i32> as Iterator>::Item>>::Output;
 )zom"_zc);
   fixture.check();
   fixture.expectAlias("Qualified"_zc, PrimitiveKind::I32);
@@ -157,6 +161,9 @@ alias Primitive = i32::Item;
   fixture.expectAlias("InterfaceArgument"_zc, PrimitiveKind::I64);
   fixture.expectAlias("InferredInterfaceArgument"_zc, PrimitiveKind::U16);
   fixture.expectAlias("Primitive"_zc, PrimitiveKind::U64);
+  fixture.expectAlias("CompactAlias"_zc, PrimitiveKind::Bool);
+  fixture.expectAlias("CompactNominal"_zc, PrimitiveKind::I32);
+  fixture.expectAlias("CompactInterface"_zc, PrimitiveKind::I32);
 }
 
 ZC_TEST("AssociatedProjection matches structural and canonical interface arguments") {
@@ -191,6 +198,21 @@ alias Unqualified = Collector::Item;
   const auto payload = fixture.aliasTarget("Payload"_zc);
   ZC_EXPECT(fixture.aliasTarget("Qualified"_zc) == payload);
   ZC_EXPECT(fixture.aliasTarget("Unqualified"_zc) == payload);
+}
+
+ZC_TEST("AssociatedProjection accepts compact arguments in bounds, impls, and dyn principals") {
+  ProjectionSession fixture(R"zom(
+interface Read { type Item; }
+struct Box {}
+impl Read for Box { type Item = i32; }
+interface Convert<T> { type Output = T; }
+impl Convert<<Box as Read>::Item> for Box {}
+fn constrained<T: Convert<<Box as Read>::Item>>() -> i32 { return 0; }
+alias Dynamic = dyn Convert<<Box as Read>::Item><Output = i32>;
+alias Projected = <Box as Convert<i32>>::Output;
+)zom"_zc);
+  fixture.check();
+  fixture.expectAlias("Projected"_zc, PrimitiveKind::I32);
 }
 
 ZC_TEST("AssociatedProjection expands defaults, nested projections and a concrete impl Self") {
@@ -504,6 +526,76 @@ alias MissingBehavior = <Box as BehaviorBound>::Output;
                 countCode(diagnostics, DiagID::TypeExpressionSemanticsUnavailable) ==
             2);
   ZC_EXPECT(countCode(diagnostics, DiagID::TypeNameUnresolved) == 0);
+}
+
+ZC_TEST("AssociatedProjection substitutes concrete Self and interface arguments in a default") {
+  ProjectionSession fixture(R"zom(
+interface WithSelf<T = bool> { type Item = (Self, T); }
+struct Box {}
+impl WithSelf for Box {}
+alias Expected = (Box, bool);
+alias Qualified = <Box as WithSelf>::Item;
+alias Unqualified = Box::Item;
+)zom"_zc);
+  fixture.check();
+  const auto expected = fixture.aliasTarget("Expected"_zc);
+  ZC_EXPECT(fixture.aliasTarget("Qualified"_zc) == expected);
+  ZC_EXPECT(fixture.aliasTarget("Unqualified"_zc) == expected);
+}
+
+ZC_TEST("AssociatedProjection substitutes Self in an imported default for both impl origins") {
+  ProjectionSession fixture(R"zom(
+import app::child as lib;
+struct Local {}
+impl lib::WithSelf<u8> for Local {}
+alias ExpectedLocal = (Local, u8);
+alias ExpectedImported = (lib::Box, i64);
+alias LocalProjection = <Local as lib::WithSelf<u8>>::Item;
+alias ImportedProjection = lib::Box::Item;
+)zom"_zc,
+                            R"zom(module child;
+export interface WithSelf<T> { type Item = (Self, T); }
+export struct Box {}
+impl WithSelf<i64> for Box {}
+)zom"_zc);
+  fixture.check();
+  ZC_EXPECT(fixture.aliasTarget("LocalProjection"_zc) == fixture.aliasTarget("ExpectedLocal"_zc));
+  ZC_EXPECT(fixture.aliasTarget("ImportedProjection"_zc) ==
+            fixture.aliasTarget("ExpectedImported"_zc));
+}
+
+ZC_TEST("AssociatedProjection substitutes generic impl Self through an alias RHS") {
+  ProjectionSession fixture(R"zom(
+interface Materialize { type Output; }
+struct Wrap<T> { value: T, }
+alias Pair<T, U> = (T, U);
+impl<T> Materialize for Wrap<T> { type Output = Pair<Self, T>; }
+alias Expected = (Wrap<i32>, i32);
+alias Qualified = <Wrap<i32> as Materialize>::Output;
+alias Unqualified = Wrap<i32>::Output;
+)zom"_zc);
+  fixture.check();
+  const auto expected = fixture.aliasTarget("Expected"_zc);
+  ZC_EXPECT(fixture.aliasTarget("Qualified"_zc) == expected);
+  ZC_EXPECT(fixture.aliasTarget("Unqualified"_zc) == expected);
+}
+
+ZC_TEST("AssociatedProjection resolves explicit and default bindings on blanket impls") {
+  ProjectionSession fixture(R"zom(
+interface Identity { type Output; }
+interface Fixed { type Output = i64; }
+interface Child : Fixed {}
+impl<T> Identity for T { type Output = T; }
+impl<T> Fixed for T {}
+impl<T> Child for T {}
+alias Explicit = <bool as Identity>::Output;
+alias Defaulted = <i32 as Fixed>::Output;
+alias Inherited = <bool as Child>::Output;
+)zom"_zc);
+  fixture.check();
+  fixture.expectAlias("Explicit"_zc, PrimitiveKind::Bool);
+  fixture.expectAlias("Defaulted"_zc, PrimitiveKind::I64);
+  fixture.expectAlias("Inherited"_zc, PrimitiveKind::I64);
 }
 
 }  // namespace
