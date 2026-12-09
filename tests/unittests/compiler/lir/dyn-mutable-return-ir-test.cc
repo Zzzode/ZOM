@@ -261,6 +261,131 @@ fn replace(flag: bool, first: First, second: Second) -> i32 {
   }
 }
 
+ZC_TEST("Discarded dyn calls remain ordered across identity and erasing writes") {
+  const MirPipelineFixture fixture(R"zom(
+interface Drawable { fn draw(this) -> i32; }
+struct First { tag: i32, }
+struct Second { tag: i32, }
+impl Drawable for First { fn draw(this) -> i32 { return 17; } }
+impl Drawable for Second { fn draw(this) -> i32 { return 43; } }
+fn discard(incoming: dyn Drawable) -> i32 {
+  mut drawn: dyn Drawable = First { tag: 13 };
+  drawn = incoming;
+  drawn.draw();
+  drawn = Second { tag: 29 };
+  drawn.draw();
+  return 1;
+}
+)zom"_zc);
+  const auto hir = fixture.sessionRef().getVerifiedHirModules();
+  ZC_REQUIRE(hir.size() == 1 && hir[0].localWrites().size() == 2);
+  const auto writes = hir[0].localWrites();
+  ZC_EXPECT(writes[0].erasure == zc::none && writes[1].erasure != zc::none);
+  ZC_EXPECT(writes[0].local == writes[1].local);
+  const auto& built = builtFunction(fixture, "discard"_zc);
+  const auto counts = erasures(built);
+  ZC_EXPECT(counts.initializations == 1 && counts.overwrites == 1);
+  const auto module = lowerVerified(fixture);
+  const auto& function = loweredFunction(module, built);
+  ZC_REQUIRE(dispatchCount(function) == 2);
+  const auto& before = function.blocks()[0];
+  ZC_REQUIRE(before.terminator().kind() == TerminatorKind::IndirectCall);
+  const auto& after = targetBlock(function, before.terminator().callNormalTarget());
+  ZC_REQUIRE(after.terminator().kind() == TerminatorKind::IndirectCall);
+  const auto& returned = targetBlock(function, after.terminator().callNormalTarget()).terminator();
+  ZC_REQUIRE(returned.kind() == TerminatorKind::ReturnInteger);
+  ZC_EXPECT(returned.returnIntegerValue().bits() == 1);
+  ErasureSlots initial;
+  ErasureSlots replacement;
+  collectErasureSlots(initial, before);
+  collectErasureSlots(replacement, after);
+  ZC_REQUIRE(initial.tables.size() == 1 && replacement.tables.size() == 1);
+  ZC_EXPECT(initial.tables[0] != replacement.tables[0]);
+}
+
+ZC_TEST("Dyn assignment rejects unsupported body shapes before publishing IR") {
+  constexpr auto declarations = R"zom(
+interface Drawable { fn draw(this) -> i32; }
+struct First { tag: i32, }
+struct Second { tag: i32, }
+impl Drawable for First { fn draw(this) -> i32 { return 17; } }
+impl Drawable for Second { fn draw(this) -> i32 { return 43; } }
+)zom"_zc;
+  constexpr zc::StringPtr bodies[] = {
+      R"zom(fn replace(flag: bool, replacement: Second, another: First) -> i32 {
+  mut drawn: dyn Drawable = First { tag: 13 };
+  if (flag) { drawn = replacement; drawn = another; }
+  return drawn.draw();
+}
+)zom"_zc,
+      R"zom(fn replace(flag: bool, replacement: Second) -> i32 {
+  mut left: dyn Drawable = First { tag: 13 };
+  mut right: dyn Drawable = First { tag: 31 };
+  if (flag) { left = replacement; } else { right = replacement; }
+  return left.draw();
+}
+)zom"_zc,
+      R"zom(fn replace(flag: bool, replacement: Second) -> i32 {
+  mut drawn: dyn Drawable = First { tag: 13 };
+  if (flag == true) { drawn = replacement; }
+  return drawn.draw();
+}
+)zom"_zc,
+      R"zom(fn replace(flag: bool, replacement: Second) -> i32 {
+  mut state: i32 = 5;
+  mut drawn: dyn Drawable = First { tag: 13 };
+  if (flag) { drawn = replacement; } else { state = 9; }
+  return drawn.draw();
+}
+)zom"_zc,
+      R"zom(fn replace(flag: bool, replacement: Second) -> i32 {
+  mut drawn: dyn Drawable = First { tag: 13 };
+  if (flag) { return 1; }
+  drawn = replacement;
+  return drawn.draw();
+}
+)zom"_zc,
+      R"zom(fn replace(first: First, replacement: Second) -> i32 {
+  mut drawn: dyn Drawable = first;
+  mut count: i32 = 1;
+  count++;
+  drawn = replacement;
+  return drawn.draw();
+}
+)zom"_zc,
+      R"zom(fn replace(first: First, replacement: Second) -> i32 {
+  let other = First { tag: 1 };
+  mut drawn: dyn Drawable = first;
+  other.draw();
+  drawn = replacement;
+  return drawn.draw();
+}
+)zom"_zc,
+      R"zom(fn replace(replacement: Second) -> i32 {
+  mut state: i32 = 5;
+  mut drawn: dyn Drawable = First { tag: 13 };
+  drawn = replacement;
+  state += 9;
+  return drawn.draw();
+}
+)zom"_zc,
+      R"zom(fn replace(tag: i32) -> i32 {
+  mut drawn: dyn Drawable = First { tag: 13 };
+  drawn = Second { tag: tag };
+  return drawn.draw();
+}
+)zom"_zc,
+      R"zom(fn replace(current: First, replacement: Second) {
+  mut drawn: dyn Drawable = current;
+  drawn = replacement;
+}
+)zom"_zc,
+  };
+  for (const auto body : bodies) {
+    expectRejected(zc::str(declarations, body), DiagID::FunctionBodySemanticsUnavailable);
+  }
+}
+
 ZC_TEST("Mutable existential writes handle closed generic, associated, and marker constraints") {
   const MirPipelineFixture fixture(R"zom(
 interface Producer<T> { type Item; fn produce(this, item: T) -> T; }
