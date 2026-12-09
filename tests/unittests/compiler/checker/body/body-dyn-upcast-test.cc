@@ -272,6 +272,14 @@ public:
     ZC_REQUIRE(session.bindSources());
   }
 
+  void expectAccepted() {
+    ZC_REQUIRE(session.checkSources());
+    ZC_EXPECT(!session.hasDiagnosticErrors());
+    ZC_EXPECT(session.getIncidents().empty());
+    ZC_EXPECT(session.getVerifiedHirModules().size() == 1);
+    ZC_EXPECT(session.getOwnershipCheckedMirModules().size() == 1);
+  }
+
   const diagnostics::ResolvedDiagnostic& expectRejected(DiagID code, zc::StringPtr expression) {
     ZC_EXPECT(!session.checkSources());
     ZC_EXPECT(session.getCheckerInvariantFailures().size() == 0);
@@ -452,12 +460,20 @@ export interface Mark {}
 export interface Extra {}
 )zom"_zc;
 
-ZC_TEST("DynUpcast between local behavior interfaces reaches the HIR capability gate") {
+ZC_TEST("DynUpcast between closed local behavior interfaces publishes HIR and MIR") {
   UpcastSession session(R"zom(interface Base { fn read(this) -> i32; }
 interface Child : Base { fn child(this) -> i32; }
 fn upcast(value: dyn Child) -> dyn Base { return value as dyn Base; }
 )zom"_zc);
-  session.expectRejected(DiagID::FunctionBodySemanticsUnavailable, "value as dyn Base"_zc);
+  session.expectAccepted();
+}
+
+ZC_TEST("DynUpcast with open principal arguments fails closed") {
+  UpcastSession session(R"zom(interface Base<T> { fn read(this) -> i32; }
+interface Child<T> : Base<T> {}
+fn upcast<T>(value: dyn Child<T>) -> dyn Base<T> { return value as dyn Base<T>; }
+)zom"_zc);
+  session.expectRejected(DiagID::FunctionBodySemanticsUnavailable, "value as dyn Base<T>"_zc);
 }
 
 ZC_TEST("DynUpcast through an imported support signature reaches the HIR capability gate") {

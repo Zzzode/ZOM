@@ -80,11 +80,15 @@ uint32_t alignTo(uint32_t offset, uint32_t alignment) {
   return (offset + alignment - 1) & ~(alignment - 1);
 }
 
-PrincipalKey principalKey(const type::semantic::ExistentialTypeData& existential) {
-  return {existential.principal.definition, existential.principal.arguments.asPtr()};
+PrincipalKey principalKey(const checker::signature::InterfaceInstantiation& instance) {
+  return {instance.interface, instance.arguments.asPtr()};
 }
 
 }  // namespace
+
+PrincipalKey principalKey(const type::semantic::ExistentialTypeData& existential) {
+  return {existential.principal.definition, existential.principal.arguments.asPtr()};
+}
 
 ModuleLowerer::ModuleLowerer(const type::SemanticTypeStore& types, LoweringMetadata metadata,
                              uint32_t pointerBytes)
@@ -140,6 +144,15 @@ zc::Maybe<const type::semantic::TypeData&> ModuleLowerer::typeData(SemanticTypeI
   auto lookup = types.get(id);
   if (!lookup.is<type::SemanticTypeLookup>()) { return zc::none; }
   return lookup.get<type::SemanticTypeLookup>().data();
+}
+
+zc::Maybe<const type::semantic::ExistentialTypeData&> ModuleLowerer::existential(
+    SemanticTypeId id) const {
+  using type::semantic::ExistentialTypeData;
+  ZC_IF_SOME(data, typeData(id)) {
+    if (data.is<ExistentialTypeData>()) return data.get<ExistentialTypeData>();
+  }
+  return zc::none;
 }
 
 zc::Maybe<const SemanticSignature&> ModuleLowerer::signature(DefId id) const {
@@ -666,6 +679,7 @@ void ModuleLowerer::markReferenced(DefId id) {
 }
 
 void ModuleLowerer::markReferences() {
+  zc::HashMap<PrincipalKey, zc::Vector<PrincipalKey>> upcastInputs;
   for (const auto& callable : callables) {
     for (const auto& block : callable.body.blocks) {
       for (const auto& statement : block.statements) {
@@ -673,6 +687,17 @@ void ModuleLowerer::markReferences() {
         const auto& value = statement.assignmentValue().value;
         if (value.kind() == mir::MirRvalueKind::FunctionAddress) {
           markReferenced(value.functionAddressValue().function);
+        } else if (value.kind() == mir::MirRvalueKind::Erase) {
+          const auto& cast = value.eraseValue();
+          const auto source = existential(cast.sourceType);
+          const auto target = existential(cast.targetType);
+          if (source == zc::none || target == zc::none) continue;
+          const auto from = principalKey(ZC_ASSERT_NONNULL(source));
+          const auto to = principalKey(ZC_ASSERT_NONNULL(target));
+          if (from == to) continue;
+          if (!upcastSources.contains(from)) upcastSources.insert(from);
+          upcastInputs.findOrCreate(to, [&] { return decltype(upcastInputs)::Entry{to, {}}; })
+              .add(from);
         }
       }
       const auto& terminator = block.terminator;
@@ -708,6 +733,22 @@ void ModuleLowerer::markReferences() {
         }
         default:
           break;
+      }
+    }
+  }
+
+  // Every route to a dispatched principal must retain complete method tables.
+  if (upcastInputs.size() == 0) return;
+  zc::Vector<PrincipalKey> pending;
+  for (const auto key : dispatchInterfaces) pending.add(key);
+  while (!pending.empty()) {
+    const auto target = pending.back();
+    pending.removeLast();
+    ZC_IF_SOME(inputs, upcastInputs.find(target)) {
+      for (const auto source : inputs) {
+        if (dispatchInterfaces.contains(source)) continue;
+        dispatchInterfaces.insert(source);
+        pending.add(source);
       }
     }
   }
@@ -753,12 +794,9 @@ zc::Maybe<uint32_t> ModuleLowerer::selectEntry() {
   return staticMethodEntry;
 }
 
-zc::Maybe<const zc::Vector<VtableInterface>&> ModuleLowerer::vtableLayout(
-    const type::semantic::ExistentialTypeData& existential) {
+zc::Maybe<zc::ArrayPtr<const VtableInterface>> ModuleLowerer::vtableLayout(PrincipalKey key) {
   using namespace checker::signature;
-  if (!existential.additionalInterfaces.empty()) return zc::none;
-  const auto key = principalKey(existential);
-  ZC_IF_SOME(cached, vtableLayouts.find(key)) { return cached; }
+  ZC_IF_SOME(cached, vtableLayouts.find(key)) { return cached.asPtr().asConst(); }
   auto lookup = [&](DefId interface) -> zc::Maybe<const InterfaceSignature&> {
     ZC_IF_SOME(declaration, signature(interface)) {
       const auto& payload = declaration.payload.variant();
@@ -766,7 +804,9 @@ zc::Maybe<const zc::Vector<VtableInterface>&> ModuleLowerer::vtableLayout(
     }
     return zc::none;
   };
-  auto hierarchy = closedInterfaceHierarchy(types, existential.principal, lookup);
+  type::semantic::ExistentialInterfaceData principal{key.definition, {}};
+  principal.arguments.addAll(key.arguments);
+  auto hierarchy = closedInterfaceHierarchy(types, principal, lookup);
   if (hierarchy == zc::none) return zc::none;
   zc::Vector<VtableInterface> layout;
   for (auto& instance : ZC_ASSERT_NONNULL(hierarchy)) {
@@ -781,14 +821,15 @@ zc::Maybe<const zc::Vector<VtableInterface>&> ModuleLowerer::vtableLayout(
         methods.add(member);
       }
     }
-    layout.add(VtableInterface{zc::mv(instance), zc::mv(methods)});
+    layout.add(VtableInterface{zc::mv(instance), zc::mv(methods), declaration.markerOnly});
   }
-  return vtableLayouts.insert(key, zc::mv(layout)).value;
+  return vtableLayouts.insert(key, zc::mv(layout)).value.asPtr().asConst();
 }
 
 zc::Maybe<uint32_t> ModuleLowerer::methodSlot(const type::semantic::ExistentialTypeData& receiver,
                                               DefId interface, DefId method) {
-  const auto layout = vtableLayout(receiver);
+  if (!receiver.additionalInterfaces.empty()) return zc::none;
+  const auto layout = vtableLayout(principalKey(receiver));
   if (layout == zc::none) return zc::none;
   zc::Maybe<uint32_t> selected;
   uint32_t index = 0;
@@ -802,6 +843,19 @@ zc::Maybe<uint32_t> ModuleLowerer::methodSlot(const type::semantic::ExistentialT
     }
   }
   return selected;
+}
+
+zc::Maybe<uint32_t> ModuleLowerer::upcastSlot(PrincipalKey source, PrincipalKey target) {
+  if (!upcastSources.contains(source)) return zc::none;
+  const auto layout = vtableLayout(source);
+  if (layout == zc::none) return zc::none;
+  const auto groups = ZC_ASSERT_NONNULL(layout);
+  uint32_t methods = 0;
+  for (const auto& group : groups) methods += static_cast<uint32_t>(group.methods.size());
+  for (uint32_t k = 1; k < groups.size(); ++k) {
+    if (principalKey(groups[k].instance) == target) return methods + (k - 1);
+  }
+  return zc::none;
 }
 
 zc::Maybe<identity::ImplId> ModuleLowerer::vtableImplementation(
@@ -839,21 +893,22 @@ zc::Maybe<uint32_t> ModuleLowerer::vtableMethod(DefId method,
 }
 
 zc::Maybe<uint32_t> ModuleLowerer::vtable(SemanticTypeId source, SemanticTypeId target) {
-  using type::semantic::ExistentialTypeData;
-  const auto targetType = typeData(target);
-  if (targetType == zc::none || !ZC_ASSERT_NONNULL(targetType).is<ExistentialTypeData>()) {
-    return zc::none;
+  ZC_IF_SOME(targetType, existential(target)) {
+    if (targetType.additionalInterfaces.empty()) return vtable(source, principalKey(targetType));
   }
-  const auto& existential = ZC_ASSERT_NONNULL(targetType).get<ExistentialTypeData>();
-  if (!existential.additionalInterfaces.empty()) return zc::none;
-  const auto principal = principalKey(existential);
+  return zc::none;
+}
+
+zc::Maybe<uint32_t> ModuleLowerer::vtable(SemanticTypeId source, PrincipalKey principal) {
   const auto key = VtableKey{source, principal};
   ZC_IF_SOME(found, vtableIndices.find(key)) { return found; }
-  const auto layout = vtableLayout(existential);
+  const auto layout = vtableLayout(principal);
   if (layout == zc::none) return zc::none;
-  const auto& groups = ZC_ASSERT_NONNULL(layout);
+  const auto groups = ZC_ASSERT_NONNULL(layout);
   const auto implementation = vtableImplementation(source, groups[0].instance);
-  if (implementation == zc::none) return zc::none;
+  if (implementation == zc::none && !groups[0].markerOnly) return zc::none;
+  identity::ImplId impl;
+  ZC_IF_SOME(found, implementation) { impl = found; }
   zc::Vector<uint32_t> entries;
   bool complete = true;
   for (size_t index = 0; index < groups.size(); ++index) {
@@ -869,14 +924,23 @@ zc::Maybe<uint32_t> ModuleLowerer::vtable(SemanticTypeId source, SemanticTypeId 
       }
     }
   }
+  const bool needsSuperVtables = upcastSources.contains(principal);
   if (!complete) {
-    if (dispatchInterfaces.contains(principal)) return zc::none;
+    // Ancestor slots need their full method prefix even when the table is opaque.
+    if (dispatchInterfaces.contains(principal) || needsSuperVtables) return zc::none;
     // Opaque existentials may carry an empty vtable when no slot is loaded.
     entries.clear();
   }
+  zc::Vector<uint32_t> ancestors;
+  if (needsSuperVtables) {
+    for (const auto& group : groups.slice(1, groups.size())) {
+      const auto ancestor = vtable(source, principalKey(group.instance));
+      if (ancestor == zc::none) return zc::none;
+      ancestors.add(ZC_ASSERT_NONNULL(ancestor));
+    }
+  }
   const auto ordinal = static_cast<uint32_t>(vtables.size() + 1);
-  vtables.add(
-      Vtable(ordinal, principal.definition, ZC_ASSERT_NONNULL(implementation), zc::mv(entries)));
+  vtables.add(Vtable(ordinal, principal.definition, impl, zc::mv(entries), zc::mv(ancestors)));
   vtableIndices.insert(key, ordinal);
   return ordinal;
 }

@@ -159,12 +159,16 @@ in-repo corpus that must become source diagnostics.
   linking, mutable-local reassignment, conditional coercion sites, and multiple
   non-marker interfaces in `dyn A + B`. Generic concrete types or generic
   impls in the erasure path still report ZOM4124.
-- A9. PARTIAL (explicit guaranteed upcast checker and verifier implemented).
-  `value as dyn Target` records the unique principal inheritance path after
-  checking substituted interface arguments, associated bindings, and marker
-  implication. Invalid upcasts report ZOM4044. HIR rejects checked upcasts per
-  definition with ZOM4099. Open: the HIR upcast node, MIR rvalue, and LIR
-  fat-pointer layout and super-interface vtable adjustment.
+- A9. PARTIAL 2026-12-09 (native local explicit upcasting).
+  `value as dyn Target` checks the unique principal inheritance path, exact
+  substituted arguments, associated bindings, and marker implication. Invalid
+  upcasts report ZOM4044. Native lowering supports closed local hierarchies
+  in returns, local initializers, call arguments, and dispatch receivers.
+  Same-principal casts reuse the vtable pointer. A cast to a super-interface
+  keeps the data pointer and loads the target vtable from the source table.
+  Imported or open principals and unsupported shapes report ZOM4099 when the
+  checker accepts the cast. Cross-module vtable linking and multiple behavior
+  interfaces in `dyn A + B` remain open.
 - A10. PARTIAL 2026-12-09 (native local extended dispatch).
   Receivers with markers, associated type bindings, or closed principal
   arguments dispatch through the instantiated principal's vtable. Calls can

@@ -1,0 +1,13 @@
+interface Drawable { fn draw(this) -> i32; }
+
+struct Sprite { tag: i32, }
+impl Drawable for Sprite { fn draw(this) -> i32 { return this.tag; } }
+
+fn render(value: dyn Drawable + Send) -> i32 {
+  return (value as dyn Drawable).draw();
+}
+
+fn entry() -> i32 {
+  let value: dyn Drawable + Send = Sprite { tag: 31 };
+  return render(value);
+}

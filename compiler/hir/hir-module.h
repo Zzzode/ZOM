@@ -98,6 +98,15 @@ struct HirScalarLiteralExpression final {
   ir::CompactSpan sourceSpan;
 };
 
+/// \brief An explicit projection from one owned existential view to another.
+struct HirDynUpcastExpression final {
+  HirNodeId node;
+  HirNodeId operand;
+  identity::SemanticTypeId sourceType;
+  identity::SemanticTypeId type;
+  ir::CompactSpan sourceSpan;
+};
+
 /// \brief Records a concrete-to-existential erasure on a local binding or
 /// aggregate field.
 ///
@@ -347,6 +356,8 @@ struct HirDirectCallArgument final {
   ir::CompactSpan sourceSpan;
   /// Shared field and literal type for the bool-producing comparison.
   identity::SemanticTypeId comparisonOperandType{};
+  /// An evaluated argument expression, exclusive with the inline carriers.
+  zc::Maybe<HirNodeId> expression{};
 };
 
 /// \brief One verified direct call expression in semantic HIR.

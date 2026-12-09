@@ -57,7 +57,7 @@ enum class LirVerificationFaultKind : uint8_t {
   CalleeIndexOutOfRange = 0x0c,
   /// A Return terminator carrier does not match the function return carrier.
   ReturnCarrierMismatch = 0x0d,
-  /// A VtableAddr statement indexes a vtable outside the module range.
+  /// A VtableAddr statement or ancestor slot indexes a vtable outside the module range.
   VtableOrdinalOutOfRange = 0x0e,
   /// A VtableSlotLoad statement indexes a slot outside the vtable's entries.
   VtableSlotOutOfRange = 0x0f,
@@ -73,6 +73,10 @@ enum class LirVerificationFaultKind : uint8_t {
   ExternSymbolNotInRuntimeDomain = 0x13,
   /// An ExternCall references an undeclared external symbol ordinal.
   ExternSymbolOrdinalOutOfRange = 0x14,
+  /// An ancestor slot names its enclosing vtable.
+  SelfReferentialSuperVtable = 0x15,
+  /// A vtable's ordinal differs from its one-based module position.
+  NonDenseVtableOrdinals = 0x16,
 };
 
 /// \brief One immutable structural verification finding.

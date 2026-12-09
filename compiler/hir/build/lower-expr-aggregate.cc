@@ -114,7 +114,7 @@ void lowerUninitializedFieldProjectionReturnFunction(PendingFunctionDeclaration&
                                                      HirFnCtx& ctx) {
   const auto& shape = function.shape.get<UninitializedFieldProjectionReturn>();
   // Source-preorder stride: function, body, local, return, value. No
-  // initializer node — the binding is uninitialized.
+  // initializer node for an uninitialized binding.
   const HirNodeId functionId = ctx.allocNode(function.sourceNode);
   const HirNodeId bodyId = ctx.allocNode(function.bodyNode);
   const HirNodeId localId = ctx.allocNode(ast::NodeId());
@@ -138,14 +138,8 @@ void lowerUninitializedFieldProjectionReturnFunction(PendingFunctionDeclaration&
   ctx.add(HirReturnStatement{returnId, function.resultType, valueId, function.returnSpan});
 }
 
-void lowerEnumConstructionReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
-  // Both EnumConstructionReturn and AggregateReturn carry the aggregate field.
-  HirNominalAggregateExpression aggregate = [&]() {
-    if (function.shape.is<EnumConstructionReturn>()) {
-      return zc::mv(function.shape.get<EnumConstructionReturn>().aggregate);
-    }
-    return zc::mv(function.shape.get<AggregateReturn>().aggregate);
-  }();
+void lowerAggregateReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
+  auto& aggregate = function.shape.get<AggregateReturn>().aggregate;
   const identity::DefId aggregateDefinition = aggregate.definition;
   const identity::SemanticTypeId aggregateType = aggregate.type;
   const HirValueCategory aggregateCategory = aggregate.category;

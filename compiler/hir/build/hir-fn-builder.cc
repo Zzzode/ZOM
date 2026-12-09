@@ -96,6 +96,25 @@ HirFunctionDeclaration lowerFunctionHeader(HirNodeId functionId, HirNodeId bodyI
 
 }  // namespace
 
+void lowerDynUpcastFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
+  const HirNodeId functionId = ctx.allocNode(function.sourceNode);
+  const HirNodeId bodyId = ctx.allocNode(function.bodyNode);
+  ctx.add(lowerFunctionHeader(functionId, bodyId, function));
+  auto& body = function.shape.get<DynUpcastBody>();
+  zc::Vector<HirNodeId> statements;
+  for (auto& local : body.locals) {
+    statements.add(ctx.allocNode(local.declarator));
+    local.binding.node = statements.back();
+    local.binding.initializer = ctx.lowerDynExpression(local.initializer);
+    ctx.add(zc::mv(local.binding));
+  }
+  const HirNodeId returnId = ctx.allocNode(function.returnNode);
+  const HirNodeId result = ctx.lowerDynExpression(body.result);
+  statements.add(returnId);
+  ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
+  ctx.add(HirReturnStatement{returnId, function.resultType, result, function.returnSpan});
+}
+
 void lowerScalarReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
   const HirNodeId functionId = ctx.allocNode(function.sourceNode);
   const HirNodeId bodyId = ctx.allocNode(function.bodyNode);

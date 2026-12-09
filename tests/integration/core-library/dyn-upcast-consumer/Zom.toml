@@ -1,0 +1,24 @@
+[package]
+name = "dyn_upcast_consumer"
+version = "1.0.0"
+edition = "2026"
+
+[[bin]]
+name = "dyn_upcast_same_principal"
+path = "src/same-principal.zom"
+
+[[bin]]
+name = "dyn_upcast_local"
+path = "src/local.zom"
+
+[[bin]]
+name = "dyn_upcast_chain"
+path = "src/chain.zom"
+
+[[bin]]
+name = "dyn_upcast_generic"
+path = "src/generic.zom"
+
+[[bin]]
+name = "dyn_upcast_polymorphic"
+path = "src/polymorphic.zom"

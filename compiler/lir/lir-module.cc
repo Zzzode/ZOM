@@ -16,6 +16,15 @@
 
 namespace zomlang::compiler::lir {
 
+Vtable::Vtable(uint32_t ordinal, identity::DefId interface, identity::ImplId impl,
+               zc::Vector<uint32_t>&& functionIndices,
+               zc::Vector<uint32_t>&& superVtableOrdinals) noexcept
+    : ordinalValue(ordinal),
+      interfaceValue(interface),
+      implValue(impl),
+      functionIndicesValue(zc::mv(functionIndices)),
+      superVtableOrdinalsValue(zc::mv(superVtableOrdinals)) {}
+
 zc::Maybe<IntegerConstant> IntegerConstant::from(ValueType carrier, uint64_t bits) noexcept {
   if (carrier.kind() != ValueTypeKind::Integer) { return zc::none; }
   return IntegerConstant(carrier, bits);

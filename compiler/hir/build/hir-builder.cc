@@ -171,6 +171,31 @@ bool HirBuildContext::supportsNativeDynErase(
   return true;
 }
 
+bool HirBuildContext::supportsNativeDynUpcast(const checker::checked::CheckedCastFact& cast) const {
+  const auto source = dynType(checkedTypes, cast.source);
+  const auto target = dynType(checkedTypes, cast.target);
+  if (source == zc::none || target == zc::none ||
+      !ZC_ASSERT_NONNULL(source).additionalInterfaces.empty() ||
+      !ZC_ASSERT_NONNULL(target).additionalInterfaces.empty() ||
+      type::semantic::containsOpenType(checkedTypes, cast.source) ||
+      type::semantic::containsOpenType(checkedTypes, cast.target)) {
+    return false;
+  }
+  const auto hierarchy = checker::signature::closedInterfaceHierarchy(
+      semanticTypes, ZC_ASSERT_NONNULL(source).principal,
+      [&](identity::DefId definition) { return localInterface(definition); });
+  if (hierarchy == zc::none) return false;
+  const auto& principal = ZC_ASSERT_NONNULL(target).principal;
+  size_t candidates = 0;
+  for (const auto& interface : ZC_ASSERT_NONNULL(hierarchy)) {
+    if (interface.interface == principal.definition &&
+        interface.arguments.asPtr() == principal.arguments.asPtr()) {
+      ++candidates;
+    }
+  }
+  return candidates == 1;
+}
+
 // Returns the primitive kind of an interned semantic type, or none when the
 // type is not a primitive. Used by the unary-return desugaring to pick the
 // synthetic constant operand that matches the operand type.
@@ -434,18 +459,43 @@ zc::Maybe<const checker::signature::SemanticSignature&> HirBuildContext::lookupS
 }
 
 HirFactCollection HirBuildContext::collect() {
-  // A verified dyn upcast requires vtable adjustment. Reject its owning
-  // definition before any expression shape can select a scalar lowering.
+  const auto& sourceTree = bound.tree();
+  const auto& boundInventory = bound.definitions();
+  zc::HashSet<identity::DefId> dynUpcastOwners;
   for (const auto& entry : facts.casts().entries()) {
     if (entry.value.kind != checker::checked::CastKind::DynUpcast) { continue; }
-    const auto owner = enclosingExecutableDefinition(bound.tree(), bound.definitions(), entry.key);
+    const auto owner = enclosingExecutableDefinition(sourceTree, boundInventory, entry.key);
     ZC_IF_SOME(definition, owner) {
+      if (supportsNativeDynUpcast(entry.value)) {
+        const auto& record =
+            boundInventory.definitions()[ZC_ASSERT_NONNULL(boundInventory.indexOf(definition))];
+        if (record.record.kind() == identity::DefinitionKind::Function ||
+            record.record.kind() == identity::DefinitionKind::Method) {
+          if (!dynUpcastOwners.contains(definition)) dynUpcastOwners.insert(definition);
+          continue;
+        }
+      }
       return rejectHirCapability<HirModuleCandidate>(definition, registries,
                                                      ir::IrFailureKind::UnsupportedSourceConstruct,
                                                      entry.value.sourceSpan.clone());
     }
     return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                          ir::IrFailureKind::InvalidFact, module, registries, 10);
+  }
+  // Callers can carry the erased value through their own locals before and after
+  // the call. Use the same checked expression collector for this flow.
+  zc::HashSet<identity::DefId> dynUpcastCallers;
+  if (dynUpcastOwners.size() != 0) {
+    for (const auto& entry : facts.calls().entries()) {
+      const auto& target = entry.value.invocation.selected.variant();
+      if (!target.is<checker::checked::DirectCallable>() ||
+          !dynUpcastOwners.contains(target.get<checker::checked::DirectCallable>().callee)) {
+        continue;
+      }
+      ZC_IF_SOME(owner, enclosingExecutableDefinition(sourceTree, boundInventory, entry.key)) {
+        if (!dynUpcastCallers.contains(owner)) dynUpcastCallers.insert(owner);
+      }
+    }
   }
 
   // Every declaring interface in a native receiver's hierarchy must be local.
@@ -523,6 +573,11 @@ HirFactCollection HirBuildContext::collect() {
           isMaterializedEraseInitializer(bound.tree(), bound.definitions(), facts, entry.key)) {
         materializedEraseInitializers.add(entry.key);
         continue;
+      }
+      if (entry.value.site == checker::checked::CoercionSite::AnnotatedInitializer) {
+        ZC_IF_SOME(owner, enclosingExecutableDefinition(sourceTree, boundInventory, entry.key)) {
+          if (dynUpcastOwners.contains(owner) || dynUpcastCallers.contains(owner)) continue;
+        }
       }
       if (entry.value.site == checker::checked::CoercionSite::Return &&
           bound.tree().contains(entry.key) &&
@@ -668,13 +723,14 @@ HirFactCollection HirBuildContext::collect() {
     // it before that branch runs.
     bool isCombinedTaskBody = false;
     ZC_IF_SOME(shape, methodShape) { isCombinedTaskBody = shape.isCombinedTaskSpawnJoin; }
-    const bool admitted = tree.contains(definition.node) &&
-                          tree.node(definition.node).kind == expectedNodeKind &&
-                          definition.site.value().is<binder::DeclarationDefinitionSite>() &&
-                          methodShape != zc::none &&
-                          (isDestructor || methodReceiverIsBorrowed(definition.definition) ||
-                           methodReceiverIsMove(definition.definition) ||
-                           isImplMethod(definition) || isCombinedTaskBody);
+    const bool admitted =
+        tree.contains(definition.node) && tree.node(definition.node).kind == expectedNodeKind &&
+        definition.site.value().is<binder::DeclarationDefinitionSite>() &&
+        (methodShape != zc::none || dynUpcastOwners.contains(definition.definition) ||
+         dynUpcastCallers.contains(definition.definition)) &&
+        (isDestructor || methodReceiverIsBorrowed(definition.definition) ||
+         methodReceiverIsMove(definition.definition) || isImplMethod(definition) ||
+         isCombinedTaskBody);
     if (!admitted) {
       return rejectHirCapability<HirModuleCandidate>(definition.definition, registries,
                                                      ir::IrFailureKind::UnsupportedSourceConstruct,
@@ -877,8 +933,23 @@ HirFactCollection HirBuildContext::collect() {
                                              ir::IrFailureKind::InvalidFact, module, registries,
                                              ordinal + 2);
       }
-      auto bodyShape = functionReturnShape(tree, tree.node(definition.node));
       auto rootPosition = uniquePosition(signatureRoots, definition.definition);
+      const auto signaturePtr = lookupSignature(definition.definition);
+      size_t rootSlot = 0;
+      ZC_IF_SOME(index, rootPosition) { rootSlot = index; }
+      if (dynUpcastOwners.contains(definition.definition) ||
+          dynUpcastCallers.contains(definition.definition)) {
+        if (signaturePtr == zc::none || (!isMethod && rootPosition == zc::none)) {
+          return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                               ir::IrFailureKind::MissingRequiredFact, module,
+                                               registries, ordinal + 2);
+        }
+        auto collected =
+            collectDynUpcastBody(definition, signaturePtr, ordinal, rootSlot, isMethod);
+        if (collected.is<HirBuildResult>()) return zc::mv(collected).get<HirBuildResult>();
+        continue;
+      }
+      auto bodyShape = functionReturnShape(tree, tree.node(definition.node));
       // An inherent member has no module-scope signature root (its root
       // authorization belongs to the enclosing nominal), so only an ordinary
       // function requires one.
@@ -892,15 +963,12 @@ HirFactCollection HirBuildContext::collect() {
             definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
             definition.source.clone());
       }
-      const auto signaturePtr = lookupSignature(definition.definition);
       if (signaturePtr == zc::none || (!isMethod && rootPosition == zc::none)) {
         return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                              ir::IrFailureKind::MissingRequiredFact, module,
                                              registries, ordinal + 2);
       }
-      size_t rootSlot = 0;
       FunctionReturnShape shape = zc::mv(bodyShape).orDefault(FunctionReturnShape{});
-      ZC_IF_SOME(index, rootPosition) { rootSlot = index; }
       // A tuple-variant initializer has a verified aggregate fact for its
       // payload rather than a call fact. Its local passes through the
       // by-value aggregate argument path.

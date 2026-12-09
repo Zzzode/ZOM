@@ -1,0 +1,20 @@
+interface Base { fn read(this) -> i32; }
+interface Mid : Base { fn middle(this) -> i32; }
+interface Sub : Mid { type Item; fn leaf(this) -> i32; }
+interface Mark {}
+
+struct Sprite { tag: i32, }
+impl Base for Sprite { fn read(this) -> i32 { return this.tag; } }
+impl Mid for Sprite { fn middle(this) -> i32 { return 61; } }
+impl Sub for Sprite {
+  type Item = i32;
+  fn leaf(this) -> i32 { return 67; }
+}
+unsafe impl Mark for Sprite;
+
+fn entry() -> i32 {
+  let sub: dyn Sub<Item = i32> + Mark = Sprite { tag: 41 };
+  let mid: dyn Mid + Mark = sub as dyn Mid + Mark;
+  let base = (mid as dyn Mid) as dyn Base;
+  return base.read();
+}

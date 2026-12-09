@@ -159,20 +159,8 @@ zc::OneOf<PendingFunctionShape, HirBuildResult> HirBuildContext::CallableBodyCol
     return PendingFunctionShape(
         ReceiverFieldArithmeticReturn{zc::mv(ZC_ASSERT_NONNULL(receiverFieldArithmetic))});
   }
-  // Enum construction return.
-  if (aggregate != zc::none && aggregateIsEnumConstruction && local == zc::none &&
-      allNone(call, receiverCall, literal, parameterReference, localReference, localFieldProjection,
-              parameterFieldProjection, parameterReborrow, localBorrow, comparisonReturn,
-              loops.loopBodyReturn, loops.comparisonLoopBodyReturn, loops.forLoopReturn,
-              loops.forLoopAccumulatorReturn, loops.nestedForLoopAccumulatorReturn,
-              loops.forInLoopAccumulatorReturn, parameterFieldWrite, parameterFieldWriteLiteral,
-              receiverSelfCall, receiverFieldArithmetic, statementReceiverCall,
-              statementReceiverReference, unsafeBlockSpan) &&
-      allEmpty(localWrites, localWriteValues) && !byValueParameterField) {
-    return PendingFunctionShape(EnumConstructionReturn{zc::mv(ZC_ASSERT_NONNULL(aggregate))});
-  }
-  // Direct aggregate construction return (non-existential, non-enum).
-  if (aggregate != zc::none && !aggregateIsEnumConstruction && returnErasure == zc::none &&
+  // Return a nominal aggregate, including an enum variant construction.
+  if (aggregate != zc::none && (aggregateIsEnumConstruction || returnErasure == zc::none) &&
       local == zc::none &&
       allNone(call, receiverCall, literal, parameterReference, localReference, localFieldProjection,
               parameterFieldProjection, parameterReborrow, localBorrow, comparisonReturn,

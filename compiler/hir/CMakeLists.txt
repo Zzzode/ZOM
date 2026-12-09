@@ -14,6 +14,7 @@ set(HIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-calls.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-conditional-write.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-dynamic-field.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-dyn-upcast.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-local-writes.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-local.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-members.cc

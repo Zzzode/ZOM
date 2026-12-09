@@ -34,7 +34,7 @@ void lowerUninitializedFieldProjectionReturnFunction(PendingFunctionDeclaration&
 ///
 /// Node stride function, body, aggregate, return. The aggregate lowers into
 /// the return value destination (no intermediate local).
-void lowerEnumConstructionReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx);
+void lowerAggregateReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx);
 
 /// \brief Lowers one existential return whose value is a concrete aggregate
 /// construction:

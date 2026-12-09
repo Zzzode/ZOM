@@ -36,3 +36,4 @@ ZOM_HIR_NODE(ConditionalLocalWrite, HirConditionalLocalWriteStatement, condition
 ZOM_HIR_NODE(ScopeExpression, HirScopeExpression, scopeExpressions)
 ZOM_HIR_NODE(ScopeStatement, HirScopeStatement, scopeStatements)
 ZOM_HIR_NODE(LocalIndexProjection, HirLocalIndexExpression, localIndexProjections)
+ZOM_HIR_NODE(DynUpcastExpression, HirDynUpcastExpression, dynUpcasts)

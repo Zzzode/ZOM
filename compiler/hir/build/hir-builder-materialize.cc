@@ -84,6 +84,10 @@ HirFactCollection HirBuildContext::materialize(HirNodeBuilder& nodes) {
     // Each pending body variant maps to exactly one lowering
     // helper. The variant type is the discriminant; no field-presence checks.
     HirFnCtx fnCtx(nodes);
+    if (value.shape.is<DynUpcastBody>()) {
+      lowerDynUpcastFunction(zc::mv(value), fnCtx);
+      continue;
+    }
     if (value.shape.is<ByValueParameterFieldReturn>()) {
       lowerReceiverFieldReturnFunction(zc::mv(value), fnCtx);
       continue;
@@ -150,8 +154,8 @@ HirFactCollection HirBuildContext::materialize(HirNodeBuilder& nodes) {
       lowerReceiverFieldArithmeticFunction(zc::mv(value), fnCtx);
       continue;
     }
-    if (value.shape.is<EnumConstructionReturn>() || value.shape.is<AggregateReturn>()) {
-      lowerEnumConstructionReturnFunction(zc::mv(value), fnCtx);
+    if (value.shape.is<AggregateReturn>()) {
+      lowerAggregateReturnFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<ExistentialReturn>()) {

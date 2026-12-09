@@ -57,6 +57,8 @@ public:
   /// binary) and returns the binary node id as the arm's value.
   HirNodeId lowerArmValue(const PendingConditionalArm& arm);
 
+  HirNodeId lowerDynExpression(PendingDynExpression& expression);
+
 private:
   HirNodeBuilder& nodes;
   LoopContextStack loopContexts;
@@ -66,6 +68,8 @@ private:
 /// destination-driven driver: function -> block -> return -> scalar expression.
 /// The pending record is consumed exactly once; move-only fields are moved.
 void lowerScalarReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx);
+
+void lowerDynUpcastFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx);
 
 /// \brief Lowers one single initialized-local function:
 /// `let x: T = <literal | parameter>; return x;` through the recursive driver:

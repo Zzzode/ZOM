@@ -15,6 +15,7 @@ class HirBuildContext::CallableBodyCollector final {
 public:
   CallableBodyCollector(HirBuildContext& context, const CallableSite& site);
   HirFactCollection collect();
+  HirFactCollection collectDynBody();
 
 private:
   struct SequentialBindings {
@@ -27,7 +28,17 @@ private:
   HirBuildResult invalidFact() const;
   HirBuildResult unsupportedBody() const;
   HirFactCollection publish(PendingFunctionShape bodyShape);
-  zc::Maybe<HirBuildResult> collectSignature();
+  zc::Maybe<HirBuildResult> collectSignature(bool dynBody = false);
+  zc::Maybe<PendingDynExpression> collectDynExpression(
+      ast::NodeId node, zc::ArrayPtr<const binder::OwnerLocalBindingId> bindingIds,
+      zc::ArrayPtr<const PendingDynLocal> bindings);
+  zc::Maybe<PendingDynExpression> collectDynBodyCall(
+      ast::NodeId node, identity::SemanticTypeId type, ir::CompactSpan span,
+      zc::ArrayPtr<const binder::OwnerLocalBindingId> bindingIds,
+      zc::ArrayPtr<const PendingDynLocal> bindings);
+  zc::Maybe<PendingDynExpression> collectDynBodyAggregate(ast::NodeId node,
+                                                          identity::SemanticTypeId type,
+                                                          ir::CompactSpan span) const;
   HirFactCollection collectVoidBody();
   HirFactCollection collectSequentialBody();
   zc::Maybe<HirBuildResult> collectSequentialBindings(const SequentialLocalShape& sequentialShape,

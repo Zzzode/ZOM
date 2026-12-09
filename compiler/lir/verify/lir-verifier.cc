@@ -93,6 +93,21 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
     symbols.insert(name);
   }
 
+  for (uint32_t index = 0; index < vtables.size(); ++index) {
+    const auto& vtable = vtables[index];
+    if (vtable.ordinal() != index + 1) {
+      return fault(LirVerificationFaultKind::NonDenseVtableOrdinals, kFunctionLevel);
+    }
+    for (const auto ordinal : vtable.superVtableOrdinals()) {
+      if (ordinal == 0 || ordinal > vtables.size()) {
+        return fault(LirVerificationFaultKind::VtableOrdinalOutOfRange, kFunctionLevel);
+      }
+      if (ordinal == vtable.ordinal()) {
+        return fault(LirVerificationFaultKind::SelfReferentialSuperVtable, kFunctionLevel);
+      }
+    }
+  }
+
   for (const auto& declaration : externalSymbols) {
     const auto symbol = declaration.symbol();
     if (!isCIdentifier(symbol) || symbol.startsWith(kRuntimeReferenceDomain) !=
@@ -324,10 +339,10 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
                 requireSlot(stored.localOrdinal(), blockOrdinal, statementIndex);
             if (storedSlotFinding != zc::none) return storedSlotFinding;
           }
-          const auto& storedCarrier = stored.isConstant()
-                                          ? stored.constantCarrier()
-                                          : *declaredSlotCarrier(function, stored.localOrdinal());
-          if (storedCarrier.kind() == ValueTypeKind::Unit) {
+          const auto* storedCarrier = stored.isConstant()
+                                          ? &stored.constantCarrier()
+                                          : declaredSlotCarrier(function, stored.localOrdinal());
+          if (storedCarrier == nullptr || storedCarrier->kind() == ValueTypeKind::Unit) {
             return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
                          statementIndex);
           }
@@ -478,12 +493,13 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
               auto indexFinding = requireSlot(index.localOrdinal(), blockOrdinal, statementIndex);
               if (indexFinding != zc::none) return indexFinding;
             }
-            const auto& indexCarrier = index.isConstant()
-                                           ? index.constantCarrier()
-                                           : *declaredSlotCarrier(function, index.localOrdinal());
-            if (destinationCarrier.kind() != ValueTypeKind::Pointer ||
-                *declaredSlotCarrier(function, base) != destinationCarrier ||
-                indexCarrier.kind() != ValueTypeKind::Integer ||
+            const auto* indexCarrier = index.isConstant()
+                                           ? &index.constantCarrier()
+                                           : declaredSlotCarrier(function, index.localOrdinal());
+            const auto* baseCarrier = declaredSlotCarrier(function, base);
+            if (destinationCarrier.kind() != ValueTypeKind::Pointer || baseCarrier == nullptr ||
+                *baseCarrier != destinationCarrier || indexCarrier == nullptr ||
+                indexCarrier->kind() != ValueTypeKind::Integer ||
                 statement.fieldOffsetBytes() == 0) {
               return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
                            statementIndex);
@@ -596,8 +612,7 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
             break;
           }
           case StatementKind::VtableSlotLoad: {
-            // The destination holds a function pointer loaded from a vtable
-            // slot; the base slot carries an opaque pointer to the vtable.
+            // Both the loaded entry and the vtable base are opaque pointers.
             if (destinationCarrier.kind() != ValueTypeKind::Pointer) {
               return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
                            statementIndex);

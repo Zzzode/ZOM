@@ -10,6 +10,7 @@
 #include "compiler/checker/admission/surface-admission.h"
 #include "compiler/hir/hir-candidate-impl.h"
 #include "compiler/hir/hir-internal.h"
+#include "compiler/type/type-substitution.h"
 #include "zc/core/encoding.h"
 #include "zc/core/map.h"
 
@@ -454,6 +455,9 @@ zc::Maybe<zc::String> VerifiedHirModule::dump() const {
         append(output, "-param="_zc);
         append(output, zc::encodeHex(parameter.encode().asPtr()));
       }
+      ZC_IF_SOME(expression, argument.expression) {
+        append(output, zc::str(" arg", index, "-expr=h", expression.ordinal()));
+      }
     }
     append(output, "\n"_zc);
   }
@@ -548,6 +552,19 @@ zc::Maybe<zc::String> VerifiedHirModule::dump() const {
     append(output, zc::encodeHex(resultType.get<type::SemanticTypeLookup>().key().bytes()));
     append(output, "\n"_zc);
   }
+  for (const auto& upcast : dynUpcasts()) {
+    const auto source = impl->semanticTypes.get(upcast.sourceType);
+    const auto target = impl->semanticTypes.get(upcast.type);
+    if (!source.is<type::SemanticTypeLookup>() || !target.is<type::SemanticTypeLookup>()) {
+      return zc::none;
+    }
+    append(output, zc::str("dyn-upcast h", upcast.node.ordinal(), " operand=h",
+                           upcast.operand.ordinal(), " source="));
+    append(output, zc::encodeHex(source.get<type::SemanticTypeLookup>().key().bytes()));
+    append(output, " target="_zc);
+    append(output, zc::encodeHex(target.get<type::SemanticTypeLookup>().key().bytes()));
+    append(output, "\n"_zc);
+  }
   for (const auto& equality : primitiveBinaryOperations()) {
     auto resultType = impl->semanticTypes.get(equality.type);
     if (!resultType.is<type::SemanticTypeLookup>()) return zc::none;
@@ -611,9 +628,9 @@ zc::Maybe<zc::String> VerifiedHirModule::dump() const {
 
 namespace {
 
-constexpr uint32_t poolBit(HirNodeKind kind) { return uint32_t{1} << static_cast<uint8_t>(kind); }
+constexpr uint64_t poolBit(HirNodeKind kind) { return uint64_t{1} << static_cast<uint8_t>(kind); }
 
-enum HirPool : uint32_t {
+enum HirPool : uint64_t {
   Value = poolBit(HirNodeKind::ValueDeclaration),
   Function = poolBit(HirNodeKind::Function),
   Block = poolBit(HirNodeKind::Block),
@@ -645,13 +662,15 @@ enum HirPool : uint32_t {
   ScopeExpression = poolBit(HirNodeKind::ScopeExpression),
   ScopeStatement = poolBit(HirNodeKind::ScopeStatement),
   LocalIndex = poolBit(HirNodeKind::LocalIndexProjection),
+  DynUpcast = poolBit(HirNodeKind::DynUpcastExpression),
 };
 
-constexpr uint32_t kExpression =
-    Literal | Aggregate | LocalReference | LocalField | ParameterField | ParameterReference |
-    ParameterReborrow | LocalBorrow | Call | ClosureAddress | IndirectCall | ReceiverCall |
-    TaskSpawn | TaskJoin | UnsafeBlock | Binary | Conditional | ScopeExpression | LocalIndex;
-constexpr uint32_t kStatement = Block | Return | Local | LocalWrite | ParameterWrite |
+constexpr uint64_t kExpression = Literal | Aggregate | LocalReference | LocalField |
+                                 ParameterField | ParameterReference | ParameterReborrow |
+                                 LocalBorrow | Call | ClosureAddress | IndirectCall | ReceiverCall |
+                                 TaskSpawn | TaskJoin | UnsafeBlock | Binary | Conditional |
+                                 ScopeExpression | LocalIndex | DynUpcast;
+constexpr uint64_t kStatement = Block | Return | Local | LocalWrite | ParameterWrite |
                                 RawPointerWrite | Call | IndirectCall | ReceiverCall | UnsafeBlock |
                                 Loop | ConditionalWrite | ScopeStatement;
 
@@ -659,12 +678,13 @@ enum class HirEdgeType : uint8_t { Any, Bool, I64, IntegerIndex, TaskHandle };
 
 struct HirEdge final {
   HirNodeId target;
-  uint32_t pools;
+  uint64_t pools;
   HirEdgeType type;
+  identity::SemanticTypeId exactType{};
 };
 
 struct HirNodeStructure final {
-  uint32_t pool = 0;
+  uint64_t pool = 0;
   identity::SemanticTypeId type;
   identity::DefId function;
   identity::SemanticTypeId receiverType;
@@ -764,16 +784,22 @@ struct HirStructure final {
     return true;
   }
 
-  void edge(HirNodeId target, uint32_t pools = kExpression, HirEdgeType type = HirEdgeType::Any) {
-    edges.add(HirEdge{target, pools, type});
+  void edge(HirNodeId target, uint64_t pools = kExpression, HirEdgeType type = HirEdgeType::Any,
+            identity::SemanticTypeId exactType = {}) {
+    edges.add(HirEdge{target, pools, type, exactType});
   }
 
-  void optionalEdge(const zc::Maybe<HirNodeId>& target, uint32_t pools = kExpression) {
+  void optionalEdge(const zc::Maybe<HirNodeId>& target, uint64_t pools = kExpression) {
     ZC_IF_SOME(id, target) { edge(id, pools); }
   }
 
   bool argument(const HirDirectCallArgument& argument, bool indirect) const {
     if (!typeExists(argument.type)) return false;
+    if (argument.expression != zc::none) {
+      return !indirect && argument.field == zc::none && argument.local == zc::none &&
+             argument.parameter == zc::none && argument.value == zc::none &&
+             argument.comparisonOperation == zc::none && !argument.comparisonOperandType.isValid();
+    }
     ZC_IF_SOME(field, argument.field) {
       if (!definition(field)) return false;
     }
@@ -845,6 +871,7 @@ struct HirStructure final {
       auto& child = nodes[target];
       if ((child.pool & edge.pools) == 0 || child.active ||
           (child.owner.isValid() && child.owner != root) ||
+          (edge.exactType.isValid() && edge.exactType != child.type) ||
           !edgeTypeMatches(edge.type, child.type)) {
         return frame.node.ordinal();
       }
@@ -918,15 +945,32 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
   };
   auto leaf = [](const auto&) { return true; };
   auto verifyArgs = [&](const auto& record, bool indirect = false) {
+    uint32_t previous = record.node.ordinal();
+    if constexpr (requires { record.receiver; }) {
+      if (record.receiver.isValid()) previous = record.receiver.ordinal();
+    }
     for (const auto& argument : record.arguments) {
       if (!candidate.sourceFiles.contains(argument.sourceSpan) ||
           !structure.argument(argument, indirect))
         return false;
+      ZC_IF_SOME(expression, argument.expression) {
+        if (expression.ordinal() <= previous) return false;
+        previous = expression.ordinal();
+        structure.edge(expression, kExpression, HirEdgeType::Any, argument.type);
+      }
     }
     return true;
   };
   auto verifyStatements = [&](const auto& statements) {
     for (auto statement : statements) structure.edge(statement, kStatement);
+  };
+  const auto expressionEdge = [&](HirNodeId owner, HirNodeId value, identity::SemanticTypeId type) {
+    if (table.dynUpcasts(value) != zc::none) {
+      structure.edge(value, DynUpcast, HirEdgeType::Any, type);
+      return value.ordinal() > owner.ordinal();
+    }
+    structure.edge(value);
+    return true;
   };
 
   // Reuse the node's source anchor only for bounds, never for replaying AST
@@ -999,8 +1043,7 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
     return invalid;
   }
   ZC_IF_SOME(invalid, registerPool(table.returns(), Return, [&](const auto& node) {
-               structure.edge(node.value);
-               return true;
+               return expressionEdge(node.node, node.value, node.resultType);
              })) {
     return invalid;
   }
@@ -1011,6 +1054,22 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
     return invalid;
   }
   ZC_IF_SOME(invalid, registerPool(table.expressions(), Literal, leaf)) { return invalid; }
+  const auto closedDyn = [&](identity::SemanticTypeId id) {
+    auto type = types.get(id);
+    if (!type.is<type::SemanticTypeLookup>()) return false;
+    const auto& data = type.get<type::SemanticTypeLookup>().data();
+    return data.is<type::semantic::ExistentialTypeData>() &&
+           data.get<type::semantic::ExistentialTypeData>().additionalInterfaces.empty() &&
+           !type::semantic::containsOpenType(types, id);
+  };
+  ZC_IF_SOME(invalid, registerPool(table.dynUpcasts(), DynUpcast, [&](const auto& node) {
+               structure.edge(node.operand, LocalReference | ParameterReference | Call | DynUpcast,
+                              HirEdgeType::Any, node.sourceType);
+               return node.operand.ordinal() > node.node.ordinal() && closedDyn(node.sourceType) &&
+                      closedDyn(node.type);
+             })) {
+    return invalid;
+  }
   ZC_IF_SOME(invalid, registerPool(table.aggregates(), Aggregate, [&](const auto& node) {
                if (!structure.definition(node.definition)) return false;
                for (const auto& element : node.elements) {
@@ -1031,7 +1090,9 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
     return invalid;
   }
   ZC_IF_SOME(invalid, registerPool(table.locals(), Local, [&](const auto& node) {
-               structure.optionalEdge(node.initializer);
+               ZC_IF_SOME(initializer, node.initializer) {
+                 if (!expressionEdge(node.node, initializer, node.type)) return false;
+               }
                ZC_IF_SOME(erasure, node.erasure) {
                  if (node.initializer == zc::none || !structure.erasure(erasure)) return false;
                }
@@ -1121,7 +1182,10 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
     return invalid;
   }
   ZC_IF_SOME(invalid, registerPool(table.receiverCalls(), ReceiverCall, [&](const auto& node) {
-               if (node.receiver.isValid()) structure.edge(node.receiver);
+               if (node.receiver.isValid() &&
+                   !expressionEdge(node.node, node.receiver, node.receiverSourceType)) {
+                 return false;
+               }
                ZC_IF_SOME(interface, node.interface) {
                  if (!structure.definition(interface)) return false;
                }

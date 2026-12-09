@@ -398,10 +398,8 @@ public:
   /// carry an opaque pointer.
   ZC_NODISCARD static Statement vtableAddr(uint32_t destinationOrdinal,
                                            uint32_t vtableOrdinal) noexcept;
-  /// \brief Loads one function pointer from a vtable slot into a pointer
-  /// destination slot. The base slot carries an opaque pointer to a vtable
-  /// (produced by a `vtableAddr` statement); the slot index selects the
-  /// function pointer within that vtable.
+  /// \brief Loads a method or ancestor vtable pointer from a zero-based slot.
+  /// The source and destination slots both carry opaque pointers.
   ZC_NODISCARD static Statement vtableSlotLoad(uint32_t destinationOrdinal,
                                                uint32_t vtablePointerOrdinal,
                                                uint32_t slotIndex) noexcept;
@@ -813,20 +811,15 @@ private:
   FunctionLinkage linkageValue = FunctionLinkage::External;
 };
 
-/// \brief One immutable LIR vtable: a module-local ordinal, the trait and impl
-/// it was generated for, and an ordered sequence of module-local function
-/// indices (callee indices into the module's function vector). The LLVM
-/// translator emits each vtable as a private constant array of function
-/// pointers. The ordinal is one-based and matches the module's vtable vector
-/// position.
+/// \brief An immutable vtable for a concrete type and interface instantiation.
+/// The pointer array contains zero-based function indices followed by one-based
+/// ancestor vtable ordinals. The table's own ordinal names its one-based module
+/// position. A marker table without an explicit impl has an invalid impl handle.
 class Vtable final {
 public:
   Vtable(uint32_t ordinal, identity::DefId interface, identity::ImplId impl,
-         zc::Vector<uint32_t>&& functionIndices) noexcept
-      : ordinalValue(ordinal),
-        interfaceValue(interface),
-        implValue(impl),
-        functionIndicesValue(zc::mv(functionIndices)) {}
+         zc::Vector<uint32_t>&& functionIndices,
+         zc::Vector<uint32_t>&& superVtableOrdinals = {}) noexcept;
 
   ZC_NODISCARD uint32_t ordinal() const noexcept { return ordinalValue; }
   ZC_NODISCARD identity::DefId interface() const noexcept { return interfaceValue; }
@@ -834,12 +827,16 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const uint32_t> functionIndices() const noexcept {
     return functionIndicesValue.asPtr();
   }
+  ZC_NODISCARD zc::ArrayPtr<const uint32_t> superVtableOrdinals() const noexcept {
+    return superVtableOrdinalsValue.asPtr();
+  }
 
 private:
   uint32_t ordinalValue;
   identity::DefId interfaceValue;
   identity::ImplId implValue;
   zc::Vector<uint32_t> functionIndicesValue;
+  zc::Vector<uint32_t> superVtableOrdinalsValue;
 };
 
 /// \brief One immutable LIR global data constant: a module-local ordinal and

@@ -25,7 +25,7 @@ bool isUnitSemanticType(const type::SemanticTypeStore& store, identity::Semantic
                  .kind == type::semantic::PrimitiveKind::Unit;
 }
 
-zc::Maybe<HirBuildResult> HirBuildContext::CallableBodyCollector::collectSignature() {
+zc::Maybe<HirBuildResult> HirBuildContext::CallableBodyCollector::collectSignature(bool dynBody) {
   const auto& signaturePtr = site.signature;
   const auto rootSlot = site.rootSlot;
   const bool isMethod = site.isMethod;
@@ -191,7 +191,7 @@ zc::Maybe<HirBuildResult> HirBuildContext::CallableBodyCollector::collectSignatu
        !typeExists(ZC_ASSERT_NONNULL(methodReceiver).type, context.checkedTypes))) {
     return invalidFact();
   }
-  if (isExistentialSemanticType(context.checkedTypes, callable.success) &&
+  if (!dynBody && isExistentialSemanticType(context.checkedTypes, callable.success) &&
       !shape.returnsAggregateConstruction) {
     return unsupportedBody();
   }

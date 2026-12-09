@@ -8,6 +8,7 @@ if(ZOM_ENABLE_LLVM_BACKEND)
     ${CMAKE_CURRENT_SOURCE_DIR}/llvm-translation-test.cc
     LIBRARIES backend_llvm
   )
+  target_sources(llvm-translation-test PRIVATE llvm-super-vtable-test.cc)
   if(NOT CMAKE_CROSSCOMPILING AND (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE) AND
      CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|aarch64|arm64)$")
     target_compile_definitions(

@@ -1,0 +1,16 @@
+interface Mapping<T> { fn map(this) -> i32; }
+interface Mid<T> : Mapping<T> {}
+interface Derived<T> : Mid<T> { fn derived(this) -> i32; }
+
+struct Sprite { tag: i32, }
+impl Mapping<i64> for Sprite { fn map(this) -> i32 { return 29; } }
+impl Mapping<i32> for Sprite { fn map(this) -> i32 { return 17; } }
+impl Mid<i32> for Sprite {}
+impl Derived<i32> for Sprite { fn derived(this) -> i32 { return 23; } }
+
+fn dispatch(value: dyn Mapping<i32>) -> i32 { return value.map(); }
+
+fn entry() -> i32 {
+  let value: dyn Derived<i32> = Sprite { tag: 0 };
+  return dispatch(value as dyn Mapping<i32>);
+}

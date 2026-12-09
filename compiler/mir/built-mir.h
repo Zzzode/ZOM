@@ -306,15 +306,13 @@ struct MirArithmeticRvalue final {
   identity::SemanticTypeId resultType;
 };
 
-/// \brief Live concrete-to-existential erasure rvalue.
+/// \brief Concrete erasure or explicit existential upcast.
 ///
-/// Erases a concrete value to an existential (dyn) type. The source operand
-/// carries the concrete value; the source and target semantic types record the
-/// erasure endpoints for verification and downstream lowering. The existential
-/// representation (data pointer plus vtable) is a LIR/LLVM concern, not a MIR
-/// concern: MIR only records that an erasure happened and which types it
-/// connects. These bytes flow through `encodeRvalue`; changing a field is a
-/// codec change.
+/// The target is an existential (dyn) type. A concrete source is erased to that
+/// type. An existential source transfers its owned carrier and is upcast to the
+/// target. The semantic endpoints guide verification and downstream lowering.
+/// LIR determines the data pointer and vtable representation. Both operations
+/// use the same `encodeRvalue` fields.
 struct MirEraseRvalue final {
   MirOperand source;
   identity::SemanticTypeId sourceType;
