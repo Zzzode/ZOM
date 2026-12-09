@@ -94,6 +94,20 @@ void expectDispatch(const mir::MirPipelineFixture& fixture, const Module& module
   }
 }
 
+void expectDispatchParameter(const Function& dispatch, uint32_t slotIndex, size_t parameterIndex) {
+  const auto& slot = findStatement(dispatch, StatementKind::VtableSlotLoad);
+  const auto& call = findTerminator(dispatch, TerminatorKind::IndirectCall);
+  ZC_EXPECT(slot.vtableSlotIndex() == slotIndex);
+  ZC_EXPECT(call.indirectCallPointerOrdinal() == slot.destinationOrdinal());
+  ZC_REQUIRE(dispatch.parameters().size() == parameterIndex + 1);
+  ZC_REQUIRE(call.callArguments().size() == 2);
+  ZC_REQUIRE(call.indirectParameterCarriers().size() == 2);
+  ZC_REQUIRE(!call.callArguments()[1].isConstant());
+  ZC_EXPECT(call.callArguments()[1].localOrdinal() ==
+            dispatch.parameters()[parameterIndex].ordinal());
+  ZC_EXPECT(call.indirectParameterCarriers()[1] == dispatch.parameters()[parameterIndex].carrier());
+}
+
 ZC_TEST("Extended dyn erasure shares one vtable across bare and marker-qualified carriers") {
   const mir::MirPipelineFixture fixture(R"zom(
 interface Drawable { fn draw(this) -> i32; }
@@ -133,6 +147,21 @@ fn argument() -> i32 {
   expectDispatch(fixture, module, table, "draw_marked"_zc, 41);
   expectDispatch(fixture, module, table, "marked"_zc, 41);
   expectDispatch(fixture, module, table, "erase_parameter"_zc, 41);
+}
+
+ZC_TEST("Extended dyn erasure preserves a live primitive initializer") {
+  const mir::MirPipelineFixture fixture(R"zom(
+interface Reader { fn read(this) -> i32; }
+impl Reader for i32 { fn read(this) -> i32 { return 42; } }
+fn entry() -> i32 {
+  let value: dyn Reader + Send = 42;
+  return value.read();
+}
+)zom"_zc);
+  const auto module = lowerModule(fixture);
+  const auto& table = erasedVtable(fixture, module, "entry"_zc);
+  ZC_REQUIRE(table.functionIndices().size() == 1);
+  expectDispatch(fixture, module, table, "entry"_zc, 42);
 }
 
 ZC_TEST("Extended dyn lowering preserves a bound existential through returns and fields") {
@@ -211,8 +240,24 @@ impl Wrapped<Wrapper<i32>> for Sprite { fn wrapped(this) -> i32 { return 23; } }
 impl Intermediate<i32> for Sprite { fn middle(this) -> i32 { return 29; } }
 impl Other<i32> for Sprite { fn other(this) -> i32 { return 41; } }
 impl Derived<i32> for Sprite { fn leaf(this) -> i32 { return 53; } }
+alias DerivedInt = dyn Derived<i32>;
+struct Holder { item: DerivedInt, }
 fn base(value: dyn Derived<i32>) -> i32 { return value.map(17); }
 fn from_parameter(value: dyn Derived<i32>, input: i32) -> i32 { return value.map(input); }
+fn from_local(input: i32) -> i32 {
+  let value: DerivedInt = Sprite { tag: 1 };
+  return value.map(input);
+}
+fn from_field_parameter(input: i32) -> i32 {
+  let holder = Holder { item: Sprite { tag: 2 } };
+  let value: DerivedInt = holder.item;
+  return value.map(input);
+}
+fn from_field_literal() -> i32 {
+  let holder = Holder { item: Sprite { tag: 3 } };
+  let value: DerivedInt = holder.item;
+  return value.map(43);
+}
 fn nested_generic(value: dyn Derived<i32>) -> i32 { return value.wrapped(); }
 fn intermediate(value: dyn Derived<i32>) -> i32 { return value.middle(); }
 fn other_branch(value: dyn Derived<i32>) -> i32 { return value.other(); }
@@ -227,16 +272,16 @@ fn entry() -> i32 {
   const auto& table = erasedVtable(fixture, module, "entry"_zc);
   ZC_REQUIRE(table.functionIndices().size() == 5);
   expectDispatch(fixture, module, table, "base"_zc, 17, IntegerBitWidth::Bit32);
-  const auto& base = findFunction(fixture, module, "base"_zc);
-  const auto& fromParameter = findFunction(fixture, module, "from_parameter"_zc);
-  const auto& parameterCall = findTerminator(fromParameter, TerminatorKind::IndirectCall);
-  ZC_EXPECT(findStatement(fromParameter, StatementKind::VtableSlotLoad).vtableSlotIndex() ==
-            findStatement(base, StatementKind::VtableSlotLoad).vtableSlotIndex());
-  ZC_REQUIRE(fromParameter.parameters().size() == 2);
-  ZC_REQUIRE(parameterCall.callArguments().size() == 2);
-  ZC_REQUIRE(!parameterCall.callArguments()[1].isConstant());
-  ZC_EXPECT(parameterCall.callArguments()[1].localOrdinal() ==
-            fromParameter.parameters()[1].ordinal());
+  const auto slot =
+      findStatement(findFunction(fixture, module, "base"_zc), StatementKind::VtableSlotLoad)
+          .vtableSlotIndex();
+  expectDispatchParameter(findFunction(fixture, module, "from_parameter"_zc), slot, 1);
+  expectDispatchParameter(findFunction(fixture, module, "from_local"_zc), slot, 0);
+  expectDispatchParameter(findFunction(fixture, module, "from_field_parameter"_zc), slot, 0);
+  expectDispatch(fixture, module, table, "from_field_literal"_zc, 43, IntegerBitWidth::Bit32);
+  for (const auto eraser : {"from_local"_zc, "from_field_parameter"_zc, "from_field_literal"_zc}) {
+    ZC_EXPECT(erasedVtable(fixture, module, eraser).ordinal() == table.ordinal());
+  }
   expectDispatch(fixture, module, table, "nested_generic"_zc, 23);
   expectDispatch(fixture, module, table, "intermediate"_zc, 29);
   expectDispatch(fixture, module, table, "other_branch"_zc, 41);

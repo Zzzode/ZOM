@@ -543,6 +543,34 @@ fn dispatch(d: dyn Iterator<Item = i32>) -> i32 { return d.size(); }
   session.expectNativeDispatch();
 }
 
+ZC_TEST("Dyn method dispatch diagnoses unsupported computed arguments on each receiver carrier") {
+  constexpr auto declarations = R"zom(interface Map<T> { fn map(this, arg: T) -> T; }
+struct Value { tag: i32, }
+impl Map<i32> for Value { fn map(this, arg: i32) -> i32 { return arg; } }
+alias BoundMap = dyn Map<i32>;
+)zom"_zc;
+  constexpr zc::StringPtr bodies[]{
+      R"zom(fn dispatch(x: BoundMap, arg: i32) -> i32 { return x.map(1 + arg); }
+)zom"_zc,
+      R"zom(fn dispatch(arg: i32) -> i32 {
+  let x: BoundMap = Value { tag: 0 };
+  return x.map(1 + arg);
+}
+)zom"_zc,
+      R"zom(struct Holder { item: BoundMap, }
+fn dispatch(arg: i32) -> i32 {
+  let holder = Holder { item: Value { tag: 0 } };
+  let x: BoundMap = holder.item;
+  return x.map(1 + arg);
+}
+)zom"_zc,
+  };
+  for (const auto body : bodies) {
+    DynDispatchSession(zc::str(declarations, body))
+        .expectRejected(DiagID::FunctionBodySemanticsUnavailable, "1 + arg"_zc);
+  }
+}
+
 ZC_TEST("Dyn method dispatch on an open principal reaches the HIR capability gate") {
   DynDispatchSession session(R"zom(interface Reader<T> { fn read(this) -> i32; }
 fn apply<T>(value: dyn Reader<T>) -> i32 { return value.read(); }

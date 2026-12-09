@@ -76,8 +76,7 @@ identity::ModuleKey moduleKey() {
   ZC_IF_SOME(config, compilation) {
     auto crateAdmitted = identity::CrateKey::from(
         identity::CompilationUnitIdentity::userPackage(packageKey()),
-        identity::CrateTargetKind::Library, scalar<identity::TargetName>("sub"_zc),
-        zc::mv(config));
+        identity::CrateTargetKind::Library, scalar<identity::TargetName>("sub"_zc), zc::mv(config));
     ZC_REQUIRE(crateAdmitted != zc::none);
     ZC_IF_SOME(crate, crateAdmitted) {
       auto admitted = identity::ModuleKey::from(zc::mv(crate), zc::mv(path));
@@ -175,8 +174,7 @@ private:
       auto record = identity::GenericParameterIdentityRecord::type(zc::mv(ownerKey), 0);
       firstParameter = identity::GenericParameterKey::compute(record);
       ZC_IF_SOME(key, firstParameter) {
-        auto admitted =
-            identitiesValue->internGenericParameter(contextValue, key.clone(), record);
+        auto admitted = identitiesValue->internGenericParameter(contextValue, key.clone(), record);
         ZC_REQUIRE(admitted.is<identity::GenericParameterId>());
       }
     }
@@ -185,8 +183,7 @@ private:
       auto record = identity::GenericParameterIdentityRecord::type(zc::mv(ownerKey), 0);
       secondParameter = identity::GenericParameterKey::compute(record);
       ZC_IF_SOME(key, secondParameter) {
-        auto admitted =
-            identitiesValue->internGenericParameter(contextValue, key.clone(), record);
+        auto admitted = identitiesValue->internGenericParameter(contextValue, key.clone(), record);
         ZC_REQUIRE(admitted.is<identity::GenericParameterId>());
       }
     }
@@ -229,11 +226,44 @@ ZC_TEST("TypeSubstitution.ParameterMapsToArgument") {
   ZC_EXPECT(substituteOrFail(fixture, fixture.t(), entries) == i32);
 }
 
+ZC_TEST("TypeSubstitution.ReadOnlyLookupRejectsForeignCanonicalPayload") {
+  SubstitutionFixture origin;
+  SubstitutionFixture receiver;
+  receiver.primitive(PrimitiveKind::I32);
+  const auto canonical =
+      origin.store().canonicalizeClosed(TypeData(PrimitiveTypeData{PrimitiveKind::I32}));
+  ZC_REQUIRE(canonical.is<CanonicalTypeData>());
+
+  // Matching canonical bytes cannot grant access across semantic contexts.
+  const auto result = receiver.store().findInterned(canonical.get<CanonicalTypeData>());
+  ZC_REQUIRE(result.is<identity::IdentityInvariant>());
+  ZC_EXPECT(result.get<identity::IdentityInvariant>().kind() ==
+            identity::IdentityInvariantKind::ForeignContext);
+}
+
+ZC_TEST("TypeSubstitution.ReadOnlyLookupRequiresAnInternedComposite") {
+  SubstitutionFixture fixture;
+  zc::Vector<identity::SemanticTypeId> arguments;
+  arguments.add(fixture.t());
+  const auto open = fixture.intern(TypeData(NominalTypeData{fixture.classId(), zc::mv(arguments)}));
+  const auto i32 = fixture.primitive(PrimitiveKind::I32);
+  const TypeSubstitution entries[] = {{fixture.parameter().clone(), i32}};
+  const auto& store = fixture.store();
+  const auto before = store.size();
+  ZC_EXPECT(findSubstitutedType(store, open, entries) == zc::none);
+  ZC_EXPECT(store.size() == before);
+
+  const auto concrete = substituteOrFail(fixture, open, entries);
+  ZC_EXPECT(store.size() == before + 1);
+  ZC_EXPECT(findSubstitutedType(store, open, entries) == concrete);
+  ZC_EXPECT(store.size() == before + 1);
+}
+
 ZC_TEST("TypeSubstitution.UnrelatedMappingLeavesParameter") {
   SubstitutionFixture fixture;
   // Mapping the other owner's parameter U must not rewrite this parameter T.
-  TypeSubstitution entries[] = {{fixture.otherParameter().clone(),
-                                 fixture.primitive(PrimitiveKind::Bool)}};
+  TypeSubstitution entries[] = {
+      {fixture.otherParameter().clone(), fixture.primitive(PrimitiveKind::Bool)}};
   ZC_EXPECT(substituteOrFail(fixture, fixture.t(), entries) == fixture.t());
   ZC_EXPECT(substituteOrFail(fixture, fixture.u(), entries) ==
             fixture.primitive(PrimitiveKind::Bool));
@@ -241,12 +271,11 @@ ZC_TEST("TypeSubstitution.UnrelatedMappingLeavesParameter") {
 
 ZC_TEST("TypeSubstitution.PrimitiveAndInterfaceSelfAreIdentity") {
   SubstitutionFixture fixture;
-  TypeSubstitution entries[] = {{fixture.parameter().clone(),
-                                 fixture.primitive(PrimitiveKind::I32)}};
+  TypeSubstitution entries[] = {
+      {fixture.parameter().clone(), fixture.primitive(PrimitiveKind::I32)}};
   ZC_EXPECT(substituteOrFail(fixture, fixture.primitive(PrimitiveKind::Bool), entries) ==
             fixture.primitive(PrimitiveKind::Bool));
-  auto self = fixture.intern(
-      TypeData(InterfaceSelfTypeData{fixture.interfaceId()}));
+  auto self = fixture.intern(TypeData(InterfaceSelfTypeData{fixture.interfaceId()}));
   ZC_EXPECT(substituteOrFail(fixture, self, entries) == self);
 }
 
@@ -273,13 +302,13 @@ ZC_TEST("TypeSubstitution.SubstitutesObjectFields") {
   auto i32 = fixture.primitive(PrimitiveKind::I32);
   TypeSubstitution entries[] = {{fixture.parameter().clone(), i32}};
   zc::Vector<ObjectFieldData> parametricFields;
-  parametricFields.add(
-      ObjectFieldData{fixture.name("a"_zc), fixture.t(), Mutability::Const, FieldPresence::Required});
+  parametricFields.add(ObjectFieldData{fixture.name("a"_zc), fixture.t(), Mutability::Const,
+                                       FieldPresence::Required});
   auto parametricObject = fixture.intern(TypeData(ObjectTypeData{zc::mv(parametricFields)}));
   auto expectedObject = [&] {
     zc::Vector<ObjectFieldData> fields;
-    fields.add(ObjectFieldData{fixture.name("a"_zc), i32, Mutability::Const,
-                               FieldPresence::Required});
+    fields.add(
+        ObjectFieldData{fixture.name("a"_zc), i32, Mutability::Const, FieldPresence::Required});
     return fixture.intern(TypeData(ObjectTypeData{zc::mv(fields)}));
   }();
   ZC_EXPECT(substituteOrFail(fixture, parametricObject, entries) == expectedObject);
@@ -311,8 +340,8 @@ ZC_TEST("TypeSubstitution.SubstitutesFunctionIncludingRaises") {
       fixture.intern(TypeData(FunctionTypeData{zc::mv(parameters), fixture.t(), zc::none}));
   zc::Vector<identity::SemanticTypeId> withRaisesParams;
   withRaisesParams.add(fixture.primitive(PrimitiveKind::Bool));
-  auto withRaises = fixture.intern(
-      TypeData(FunctionTypeData{zc::mv(withRaisesParams), fixture.t(), boolType}));
+  auto withRaises =
+      fixture.intern(TypeData(FunctionTypeData{zc::mv(withRaisesParams), fixture.t(), boolType}));
   auto expectedWithoutRaises = [&] {
     zc::Vector<identity::SemanticTypeId> params;
     params.add(i32);
@@ -348,8 +377,8 @@ ZC_TEST("TypeSubstitution.SubstitutesUnionAndIntersection") {
   SubstitutionFixture fixture;
   auto i32 = fixture.primitive(PrimitiveKind::I32);
   auto i64 = fixture.primitive(PrimitiveKind::I64);
-  TypeSubstitution entries[] = {{fixture.parameter().clone(),
-                                 fixture.primitive(PrimitiveKind::Bool)}};
+  TypeSubstitution entries[] = {
+      {fixture.parameter().clone(), fixture.primitive(PrimitiveKind::Bool)}};
   // Union/intersection members cannot be free type parameters (canonical
   // admission rejects them), so a closed union/intersection never contains a
   // mapped parameter and substitution is the identity over it; the branch is
@@ -370,10 +399,8 @@ ZC_TEST("TypeSubstitution.SubstitutesReferenceAndRawPointer") {
   SubstitutionFixture fixture;
   auto i32 = fixture.primitive(PrimitiveKind::I32);
   TypeSubstitution entries[] = {{fixture.parameter().clone(), i32}};
-  auto reference = fixture.intern(
-      TypeData(ReferenceTypeData{Mutability::Const, fixture.t()}));
-  auto pointer = fixture.intern(
-      TypeData(RawPointerTypeData{Mutability::Mutable, fixture.t()}));
+  auto reference = fixture.intern(TypeData(ReferenceTypeData{Mutability::Const, fixture.t()}));
+  auto pointer = fixture.intern(TypeData(RawPointerTypeData{Mutability::Mutable, fixture.t()}));
   ZC_EXPECT(substituteOrFail(fixture, reference, entries) ==
             fixture.intern(TypeData(ReferenceTypeData{Mutability::Const, i32})));
   ZC_EXPECT(substituteOrFail(fixture, pointer, entries) ==
@@ -386,13 +413,13 @@ ZC_TEST("TypeSubstitution.SubstitutesInterfaceBound") {
   TypeSubstitution entries[] = {{fixture.parameter().clone(), i32}};
   zc::Vector<identity::SemanticTypeId> arguments;
   arguments.add(fixture.t());
-  auto bound = fixture.intern(TypeData(InterfaceBoundTypeData{
-      InterfaceInstantiation{fixture.interfaceId(), zc::mv(arguments)}}));
+  auto bound = fixture.intern(TypeData(
+      InterfaceBoundTypeData{InterfaceInstantiation{fixture.interfaceId(), zc::mv(arguments)}}));
   auto expectedBound = [&] {
     zc::Vector<identity::SemanticTypeId> concrete;
     concrete.add(i32);
-    return fixture.intern(TypeData(InterfaceBoundTypeData{
-        InterfaceInstantiation{fixture.interfaceId(), zc::mv(concrete)}}));
+    return fixture.intern(TypeData(
+        InterfaceBoundTypeData{InterfaceInstantiation{fixture.interfaceId(), zc::mv(concrete)}}));
   }();
   ZC_EXPECT(substituteOrFail(fixture, bound, entries) == expectedBound);
 }
@@ -408,20 +435,17 @@ ZC_TEST("TypeSubstitution.SubstitutesExistential") {
   zc::Vector<ExistentialInterfaceData> additional;
   zc::Vector<identity::SemanticTypeId> additionalArguments;
   additionalArguments.add(boolType);
-  additional.add(
-      ExistentialInterfaceData{fixture.interfaceId(), zc::mv(additionalArguments)});
+  additional.add(ExistentialInterfaceData{fixture.interfaceId(), zc::mv(additionalArguments)});
   zc::Vector<identity::DefId> markers;
   markers.add(fixture.markerId());
   zc::Vector<AssociatedTypeBindingData> bindings;
   bindings.add(AssociatedTypeBindingData{fixture.associatedId(), fixture.t()});
-  auto existential = fixture.intern(
-      TypeData(ExistentialTypeData{zc::mv(principal), zc::mv(additional), zc::mv(markers),
-                                   zc::mv(bindings)}));
+  auto existential = fixture.intern(TypeData(ExistentialTypeData{
+      zc::mv(principal), zc::mv(additional), zc::mv(markers), zc::mv(bindings)}));
   auto expected = [&] {
     zc::Vector<identity::SemanticTypeId> principalConcrete;
     principalConcrete.add(i32);
-    ExistentialInterfaceData expectedPrincipal{fixture.interfaceId(),
-                                              zc::mv(principalConcrete)};
+    ExistentialInterfaceData expectedPrincipal{fixture.interfaceId(), zc::mv(principalConcrete)};
     zc::Vector<ExistentialInterfaceData> expectedAdditional;
     zc::Vector<identity::SemanticTypeId> additionalConcrete;
     additionalConcrete.add(boolType);
@@ -431,9 +455,9 @@ ZC_TEST("TypeSubstitution.SubstitutesExistential") {
     expectedMarkers.add(fixture.markerId());
     zc::Vector<AssociatedTypeBindingData> expectedBindings;
     expectedBindings.add(AssociatedTypeBindingData{fixture.associatedId(), i32});
-    return fixture.intern(TypeData(ExistentialTypeData{
-        zc::mv(expectedPrincipal), zc::mv(expectedAdditional), zc::mv(expectedMarkers),
-        zc::mv(expectedBindings)}));
+    return fixture.intern(
+        TypeData(ExistentialTypeData{zc::mv(expectedPrincipal), zc::mv(expectedAdditional),
+                                     zc::mv(expectedMarkers), zc::mv(expectedBindings)}));
   }();
   ZC_EXPECT(substituteOrFail(fixture, existential, entries) == expected);
 }
@@ -453,8 +477,8 @@ ZC_TEST("TypeSubstitution.ArgumentMayItselfBeMapped") {
 ZC_TEST("TypeSubstitution.UnrelatedCompositeKeepsId") {
   SubstitutionFixture fixture;
   auto boolType = fixture.primitive(PrimitiveKind::Bool);
-  TypeSubstitution entries[] = {{fixture.parameter().clone(),
-                                 fixture.primitive(PrimitiveKind::I32)}};
+  TypeSubstitution entries[] = {
+      {fixture.parameter().clone(), fixture.primitive(PrimitiveKind::I32)}};
   zc::Vector<identity::SemanticTypeId> elements;
   elements.add(boolType);
   elements.add(fixture.primitive(PrimitiveKind::Char));
