@@ -9,6 +9,17 @@
 namespace zomlang::compiler::hir {
 namespace {
 
+void expectRecursiveCapabilityDrain(zc::StringPtr source) {
+  mir::MirPipelineProbe probe(source);
+  ZC_REQUIRE(probe.parsed());
+  ZC_REQUIRE(probe.bound());
+  ZC_EXPECT(!probe.checked());
+  ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostics::DiagID::FunctionBodySemanticsUnavailable));
+  ZC_EXPECT(probe.incidentCount() == 0);
+  ZC_EXPECT(probe.hirModuleCount() == 0);
+  ZC_EXPECT(probe.mirModuleCount() == 0);
+}
+
 ZC_TEST("Recursive HIR composes primitive operators, conditional values, and call arguments") {
   const mir::MirPipelineFixture fixture(R"zom(
 fn identity(value: i32) -> i32 { return value; }
@@ -38,6 +49,37 @@ fn probe(input: i32, enabled: bool) -> i32 {
   }
   ZC_EXPECT(hasAnd && hasOr);
   ZC_EXPECT(unaryCount == 4);
+}
+
+ZC_TEST("Recursive HIR preserves signed zero when negating nested floating-point values") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn neg32(value: f32, enabled: bool) -> f32 {
+  if (enabled) { return -(value + 2.5); }
+  return value;
+}
+fn neg64(value: f64, enabled: bool) -> f64 {
+  if (enabled) { return -(value + 3.5); }
+  return value;
+}
+)zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  bool has32 = false;
+  bool has64 = false;
+  for (const auto& binary : module.primitiveBinaryOperations()) {
+    if (!binary.isUnaryDesugar) continue;
+    const auto& literal = ZC_REQUIRE_NONNULL(module.expressions(binary.left));
+    const auto zero = ZC_REQUIRE_NONNULL(literal.value.floatValue());
+    ZC_EXPECT(binary.operation == checker::PrimitiveOperation::Sub);
+    ZC_EXPECT(module.primitiveBinaryOperations(binary.right) != zc::none);
+    if (zero.width == checker::signature::CanonicalFloatWidth::Bits32) {
+      has32 = true;
+      ZC_EXPECT(zero.bits == 0x80000000);
+    } else {
+      has64 = true;
+      ZC_EXPECT(zero.bits == 0x8000000000000000);
+    }
+  }
+  ZC_EXPECT(has32 && has64);
 }
 
 ZC_TEST("Recursive HIR retains checked receivers and mutable field writes") {
@@ -100,6 +142,29 @@ struct Counter {
   ZC_EXPECT(module.primitiveBinaryOperations()[0].operation == checker::PrimitiveOperation::Add);
 }
 
+ZC_TEST("Recursive HIR keeps the implementation target of nested receiver calls") {
+  const mir::MirPipelineFixture fixture(R"zom(
+struct Cell { value: i32, }
+interface Read { fn read(this) -> i32; }
+impl Read for Cell { fn read(this) -> i32 { return this.value; } }
+fn probe(seed: i32) -> i32 {
+  let cell = Cell { value: seed + 1 };
+  if (seed < 0) { return 0; }
+  return cell.read() + cell.read();
+}
+)zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.functions().size() == 2);
+  ZC_REQUIRE(module.functions()[0].receiver != zc::none);
+  const auto implementation = module.functions()[0].definition;
+  ZC_REQUIRE(module.receiverCalls().size() == 2);
+  for (const auto& call : module.receiverCalls()) {
+    ZC_EXPECT(call.callee == implementation);
+    ZC_EXPECT(call.interface == zc::none);
+    ZC_EXPECT(module.localReferences(call.receiver) != zc::none);
+  }
+}
+
 ZC_TEST("Recursive HIR evaluates a compound array subscript once") {
   const mir::MirPipelineFixture fixture(R"zom(
 fn index(value: i32) -> i32 { return value % 2; }
@@ -108,18 +173,25 @@ fn probe(input: i32) -> i32 {
   values[index(input)] += input * 2;
   ++values[1];
   values[0]++;
+  --values[1];
+  values[0]--;
   if (input < 0) { return values[0]; }
   return values[0] + values[1];
 }
 )zom"_zc);
   const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
   ZC_EXPECT(module.calls().size() == 1);
-  ZC_REQUIRE(module.localWrites().size() == 3);
+  ZC_REQUIRE(module.localWrites().size() == 5);
   for (const auto& write : module.localWrites()) {
     ZC_EXPECT(write.index.isValid());
     ZC_EXPECT(module.localReferences(write.index) != zc::none);
   }
-  ZC_EXPECT(module.scopeStatements().size() == 3);
+  ZC_EXPECT(module.scopeStatements().size() == 5);
+  for (size_t index = 3; index < 5; ++index) {
+    const auto& decrement =
+        ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(module.localWrites()[index].value));
+    ZC_EXPECT(decrement.operation == checker::PrimitiveOperation::Sub);
+  }
 }
 
 ZC_TEST("Recursive HIR lowers a for update after a leading fixed-array declaration") {
@@ -168,6 +240,70 @@ fn probe(input: i32, enabled: bool) -> i32 {
   ZC_REQUIRE(inner != zc::none);
   ZC_REQUIRE(module.localWrites().size() == 1);
   ZC_EXPECT(module.localWrites()[0].local != ZC_ASSERT_NONNULL(inner).local);
+}
+
+ZC_TEST("Recursive HIR preserves raw-pointer provenance inside a guarded unsafe read") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn read(ptr: *const i32, enabled: bool) -> i32 {
+  ;
+  if (!enabled) { return 0; }
+  let value = unsafe { *ptr };
+  return value + 1;
+}
+)zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.functions().size() == 1);
+  const auto& function = module.functions()[0];
+  ZC_REQUIRE(module.unsafeBlocks().size() == 1);
+  const auto& unsafeBlock = module.unsafeBlocks()[0];
+  const auto& pointer = ZC_REQUIRE_NONNULL(module.parameterReferences(unsafeBlock.body));
+  ZC_EXPECT(pointer.parameter == function.parameters[0].key);
+  ZC_EXPECT(unsafeBlock.type == function.resultType);
+  ZC_EXPECT(pointer.type != unsafeBlock.type);
+  ZC_REQUIRE(module.locals().size() == 1);
+  ZC_EXPECT(module.locals()[0].initializer == unsafeBlock.node);
+}
+
+ZC_TEST("Recursive HIR declines an unsafe value with preceding statements") {
+  expectRecursiveCapabilityDrain(R"zom(
+fn read(enabled: bool) -> i32 {
+  if (!enabled) { return 0; }
+  return unsafe { let x = 2; x };
+}
+)zom"_zc);
+}
+
+ZC_TEST("Recursive HIR declines fixed-array values without a supported operand carrier") {
+  expectRecursiveCapabilityDrain(R"zom(
+fn probe(input: i32) -> i32 {
+  mut values: [i32; 2] = [1, input];
+  if (input > 0) { values[0] = 7; }
+  return values[0];
+}
+)zom"_zc);
+  expectRecursiveCapabilityDrain(R"zom(
+fn probe(values: [i32; 2], index: i32) -> i32 {
+  if (index < 0) { return 0; }
+  return 1 + values[index];
+}
+)zom"_zc);
+}
+
+ZC_TEST("Recursive HIR declines value scopes without a trailing expression") {
+  expectRecursiveCapabilityDrain(R"zom(
+fn probe(enabled: bool) {
+  if (!enabled) { return; }
+  let value = scope {};
+  return;
+}
+)zom"_zc);
+  expectRecursiveCapabilityDrain(R"zom(
+fn probe(enabled: bool) {
+  if (!enabled) { return; }
+  let value = scope { let temporary = 7; };
+  return;
+}
+)zom"_zc);
 }
 
 ZC_TEST("Recursive HIR declines a composed cast without publishing a partial module") {

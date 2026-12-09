@@ -18,6 +18,7 @@ add_ztest_unit_test(
   LIBRARIES driver)
 target_sources(
   body-primitive-binary-operation-test PRIVATE
+  body/control-flow-admission-test.cc
   body/primitive-binary-dyn-erasure-test.cc
   body/primitive-binary-body-diagnostics-test.cc)
 add_ztest_unit_test(borrow-borrow-interface-test borrow/borrow-interface-test.cc LIBRARIES driver)
