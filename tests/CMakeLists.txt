@@ -137,6 +137,20 @@ add_test(
     "$<TARGET_FILE:zomc>")
 set_tests_properties(lsp-cli PROPERTIES LABELS "unittest;lsp;cli" TIMEOUT 120)
 
+foreach(case_name IN ITEMS classify skip_and_stop labeled_loops compose_calls
+                           unit_and_init aggregate_updates indexed_updates)
+  add_test(
+    NAME recursive-control-flow-${case_name}-cli
+    COMMAND "$<TARGET_FILE:zomc>" compile --dump-mir
+            --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/integration/recursive-control-flow/Zom.toml"
+            --package recursive_control_flow --bin "${case_name}")
+  set_tests_properties(recursive-control-flow-${case_name}-cli
+                       PROPERTIES LABELS "unittest;cli;mir" TIMEOUT 120)
+  if(ZOM_ENABLE_COVERAGE)
+    add_coverage_to_test(recursive-control-flow-${case_name}-cli)
+  endif()
+endforeach()
+
 # RFC 0021 O5/KR5.1: with the LLVM backend built, binary emission is available
 # (`zomc compile --emit=binary` writes an object), so the native-execution
 # check runs the full compile-link-inspect-publish-execute path via

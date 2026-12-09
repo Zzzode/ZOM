@@ -176,5 +176,219 @@ fn castInBranch(flag: bool, value: i32) -> i64 {
   ZC_EXPECT(unsupported.mirModuleCount() == 0);
 }
 
+const MirFunction& sourceFunction(const MirPipelineFixture& fixture, zc::StringPtr name) {
+  auto identities = fixture.sessionRef().materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(identities != zc::none);
+  for (const auto& function : fixture.builtMir().functions()) {
+    ZC_IF_SOME(definition, ZC_REQUIRE_NONNULL(identities).definition(function.owner)) {
+      if (definition.record().name() == name) return function;
+    }
+  }
+  ZC_FAIL_REQUIRE("missing Built MIR function", name);
+}
+
+ZC_TEST("Built MIR saves earlier field values across calls and stages call writebacks") {
+  const MirPipelineFixture fixture(R"zom(
+struct Counter {
+  mut value: i32;
+  mutating fn bump(this) -> i32 {
+    this.value += 1;
+    return this.value;
+  }
+}
+struct Pair { first: i32, second: i32 }
+
+fn scale(head: i32, pair: Pair) -> i32 {
+  let result = pair.first + pair.second;
+  return head + result;
+}
+fn next(x: i32) -> i32 { return x + 1; }
+
+fn compose(flag: bool) -> i32 {
+  mut counter = Counter { value: 7 };
+  let saved = Pair { first: counter.value, second: counter.bump() };
+  let argument = scale(counter.value, Pair { first: counter.value, second: counter.bump() });
+  let addition = counter.value + (flag ? counter.bump() : 0);
+  let selected = 1 + (flag ? 0 : counter.bump());
+  counter.value = next(counter.value);
+  mut direct = 3;
+  direct = next(direct);
+  return saved.first + argument + addition + selected + counter.value + direct;
+}
+)zom"_zc);
+  const auto& compose = sourceFunction(fixture, "compose"_zc);
+  const auto& bump = sourceFunction(fixture, "bump"_zc);
+  const auto& next = sourceFunction(fixture, "next"_zc);
+  unsigned fieldReadsBeforeMutation = 0;
+  unsigned fieldWritebacks = 0;
+  unsigned localWritebacks = 0;
+  for (const auto& block : compose.blocks) {
+    if (block.terminator.kind() != MirTerminatorKind::Call) continue;
+    const auto& call = block.terminator.callValue();
+    ZC_REQUIRE(call.callee.kind() == MirCallableIdentityKind::Source);
+    if (call.callee.sourceValue() == bump.owner) {
+      for (const auto& statement : block.statements) {
+        if (statement.kind() != MirStatementKind::Assign) continue;
+        const auto& assignment = statement.assignmentValue();
+        if (assignment.value.kind() != MirRvalueKind::Use) continue;
+        const auto& value = assignment.value.useValue().operand;
+        if (value.kind() == MirOperandKind::Copy && value.place().projections().size() == 1 &&
+            value.place().projections()[0].kind() == MirProjectionKind::Field) {
+          ++fieldReadsBeforeMutation;
+        }
+      }
+    }
+    if (call.callee.sourceValue() != next.owner) continue;
+    ZC_EXPECT(call.destination.projections().size() == 0);
+    const auto& temporary = compose.locals[call.destination.local().ordinal() - 1];
+    ZC_EXPECT(temporary.kind == MirLocalKind::Temporary);
+    const auto& continuation = compose.blocks[call.normalTarget.ordinal() - 1];
+    for (const auto& statement : continuation.statements) {
+      if (statement.kind() != MirStatementKind::Assign) continue;
+      const auto& assignment = statement.assignmentValue();
+      if (assignment.value.kind() != MirRvalueKind::Use) continue;
+      const auto& value = assignment.value.useValue().operand;
+      if (value.kind() != MirOperandKind::Copy || value.place().local() != temporary.id) continue;
+      ZC_EXPECT(assignment.initialization == MirInitializationKind::Overwrite);
+      if (assignment.destination.projections().size() == 0) {
+        ++localWritebacks;
+      } else {
+        ZC_EXPECT(assignment.destination.projections()[0].kind() == MirProjectionKind::Field);
+        ++fieldWritebacks;
+      }
+    }
+  }
+  ZC_EXPECT(fieldReadsBeforeMutation == 3);
+  ZC_EXPECT(fieldWritebacks == 1);
+  ZC_EXPECT(localWritebacks == 1);
+}
+
+ZC_TEST("Built MIR keeps unsafe boundaries and scope cleanup around recursive return operands") {
+  const MirPipelineFixture fixture(R"zom(
+fn next(x: i32) -> i32 { return x + 1; }
+fn scoped(flag: bool, x: i32) -> i32 {
+  if (flag) { return 1 + (unsafe { next(x) } + x); }
+  return x + (1 + scope { let saved: i32 = next(x); saved + 1 });
+}
+fn readIf(flag: bool, ptr: *const i32) -> i32 {
+  if (flag) { return unsafe { *ptr }; }
+  return 0;
+}
+)zom"_zc);
+  const auto& scoped = sourceFunction(fixture, "scoped"_zc);
+  unsigned boundaries = 0;
+  unsigned cleaned = 0;
+  unsigned returns = 0;
+  for (const auto& block : scoped.blocks) {
+    for (const auto& statement : block.statements) {
+      if (statement.kind() == MirStatementKind::UnsafeScopeBoundary) ++boundaries;
+      if (statement.kind() == MirStatementKind::StorageDead) ++cleaned;
+    }
+    if (block.terminator.kind() == MirTerminatorKind::Return) ++returns;
+  }
+  ZC_EXPECT(boundaries == 2);
+  ZC_EXPECT(cleaned == 1);
+  ZC_EXPECT(returns == 2);
+
+  unsigned pointerLoads = 0;
+  for (const auto& block : sourceFunction(fixture, "readIf"_zc).blocks) {
+    for (const auto& statement : block.statements) {
+      if (statement.kind() != MirStatementKind::Assign) continue;
+      const auto& value = statement.assignmentValue().value;
+      if (value.kind() != MirRvalueKind::Use) continue;
+      const auto& use = value.useValue().operand;
+      if (use.kind() == MirOperandKind::Copy && use.place().projections().size() == 1 &&
+          use.place().projections()[0].kind() == MirProjectionKind::Dereference) {
+        ++pointerLoads;
+      }
+    }
+  }
+  ZC_EXPECT(pointerLoads == 1);
+}
+
+ZC_TEST("Ownership ends both nested scopes before an early Unit return") {
+  const MirPipelineFixture fixture(R"zom(
+fn release(first: bool, second: bool, value: i32) {
+  while (true) {
+    let outer: i32 = value + 1;
+    if (first) {
+      let inner: i32 = outer * 2;
+      if (second) { return; }
+    }
+    break;
+  }
+}
+)zom"_zc);
+  unsigned earlyReturns = 0;
+  unsigned trailingReturns = 0;
+  for (const auto& block : sourceFunction(fixture, "release"_zc).blocks) {
+    if (block.terminator.kind() != MirTerminatorKind::Return) continue;
+    ZC_EXPECT(block.terminator.returnValue().value == zc::none);
+    const auto cleaned = deinitializedLocals(block);
+    if (cleaned.empty()) {
+      ++trailingReturns;
+    } else {
+      ZC_REQUIRE(cleaned.size() == 2);
+      ZC_EXPECT(cleaned[0].ordinal() > cleaned[1].ordinal());
+      ++earlyReturns;
+    }
+  }
+  ZC_EXPECT(earlyReturns == 1);
+  ZC_EXPECT(trailingReturns == 1);
+}
+
+ZC_TEST("Recursive float negation uses IEEE negative zero for both widths") {
+  const MirPipelineFixture fixture(R"zom(
+fn negateFloat(flag: bool, value: f32) -> f32 {
+  if (flag) { return -value; }
+  return -(value + 1.0);
+}
+fn negateDouble(flag: bool, value: f64) -> f64 {
+  if (flag) { return -value; }
+  return -(value + 1.0);
+}
+)zom"_zc);
+  const auto checkNegation = [&](zc::StringPtr name, uint64_t expectedBits) {
+    unsigned negations = 0;
+    for (const auto& block : sourceFunction(fixture, name).blocks) {
+      for (const auto& statement : block.statements) {
+        if (statement.kind() != MirStatementKind::Assign) continue;
+        const auto& value = statement.assignmentValue().value;
+        if (value.kind() != MirRvalueKind::Arithmetic) continue;
+        const auto& arithmetic = value.arithmeticValue();
+        if (arithmetic.op != MirArithmeticOperator::Sub) continue;
+        ZC_REQUIRE(arithmetic.left.kind() == MirOperandKind::Constant);
+        const auto zero = arithmetic.left.constantValue().value.floatValue();
+        ZC_EXPECT(ZC_REQUIRE_NONNULL(zero).bits == expectedBits);
+        ++negations;
+      }
+    }
+    ZC_EXPECT(negations == 2);
+  };
+  checkNegation("negateFloat"_zc, 0x80000000);
+  checkNegation("negateDouble"_zc, 0x8000000000000000);
+}
+
+ZC_TEST("MIR fails closed when mutable receiver activation would cross an argument call") {
+  MirPipelineProbe unsupported(R"zom(
+struct Cell {
+  value: i32,
+  mutating fn set(this, value: i32) { this.value = value; }
+  fn get(this) -> i32 { return this.value; }
+}
+fn make() -> i32 { return 42; }
+fn entry() -> i32 {
+  mut cell = Cell { value: 0 };
+  if (true) { cell.set(make()); }
+  return cell.get();
+}
+)zom"_zc);
+  ZC_EXPECT(unsupported.bound());
+  ZC_EXPECT(!unsupported.checked());
+  ZC_EXPECT(unsupported.hasOnlyDiagnostic(diagnostics::DiagID::FunctionBodySemanticsUnavailable));
+  ZC_EXPECT(unsupported.incidentCount() == 0);
+  ZC_EXPECT(unsupported.mirModuleCount() == 0);
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::mir

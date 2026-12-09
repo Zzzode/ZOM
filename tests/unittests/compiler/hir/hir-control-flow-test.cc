@@ -60,6 +60,32 @@ fn probe(keepGoing: bool, stop: bool) {
   ZC_EXPECT(text.contains("value=unit"_zc));
 }
 
+ZC_TEST("Recursive HIR dumps evaluated field initialization and unconditional loop exits") {
+  const mir::MirPipelineFixture fixture(R"zom(
+struct Pair { left: i32, right: i32 }
+fn probe(base: i32, stop: bool) -> i32 {
+  let pair: Pair = Pair { left: base + 1, right: base * 2 };
+  for (;;) {
+    if (stop) { return pair.left; }
+    break;
+  }
+  return pair.right;
+}
+)zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.aggregates().size() == 1);
+  const auto& aggregate = module.aggregates()[0];
+  ZC_EXPECT(aggregate.elements.empty());
+  ZC_REQUIRE(aggregate.evaluatedElements.size() == 2);
+  ZC_EXPECT(aggregate.evaluatedElements[0].field != aggregate.evaluatedElements[1].field);
+  ZC_REQUIRE(module.loops().size() == 1);
+  ZC_EXPECT(!module.loops()[0].condition.isValid());
+  const auto dump = module.dump();
+  ZC_REQUIRE(dump != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(dump).contains("aggregate h"_zc));
+  ZC_EXPECT(ZC_ASSERT_NONNULL(dump).contains("condition=always"_zc));
+}
+
 enum class Malformation {
   None,
   NonBooleanCondition,

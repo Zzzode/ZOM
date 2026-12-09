@@ -1,0 +1,177 @@
+// Copyright (c) 2026 Zode.Z. All rights reserved
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+
+#include "compiler/checker/operator-kind.h"
+#include "tests/unittests/compiler/mir/mir-pipeline-fixture.h"
+
+namespace zomlang::compiler::checker::body {
+namespace {
+
+using diagnostics::DiagID;
+
+void expectSurfaceRejection(zc::StringPtr source, DiagID diagnostic, size_t count = 1) {
+  mir::MirPipelineProbe probe(source);
+  ZC_REQUIRE(probe.parsed());
+  ZC_REQUIRE(probe.bound());
+  ZC_EXPECT(!probe.checked());
+  ZC_EXPECT(probe.incidentCount() == 0);
+  ZC_EXPECT(probe.hirModuleCount() == 0);
+  ZC_EXPECT(probe.mirModuleCount() == 0);
+  ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostic));
+  ZC_EXPECT(probe.diagnosticCount(diagnostic) == count);
+}
+
+ZC_TEST("Structured control flow preserves each compound assignment operation") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn exercise(seed: i32) -> i32 {
+  mut value: i32 = seed;
+  value -= 2;
+  value *= 3;
+  value /= 2;
+  value %= 17;
+  value &= 7;
+  value |= 16;
+  value ^= 1;
+  value <<= 2;
+  value >>= 1;
+  for (value += 1; value < 3; value++) {
+    value = value + 1;
+  }
+  for (let cursor: i32 = 0; cursor < 2; ++cursor) {
+    cursor = cursor + 1;
+  }
+  return value;
+}
+)zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  constexpr PrimitiveOperation expected[] = {
+      PrimitiveOperation::Sub,    PrimitiveOperation::Mul,    PrimitiveOperation::Div,
+      PrimitiveOperation::Rem,    PrimitiveOperation::BitAnd, PrimitiveOperation::BitOr,
+      PrimitiveOperation::BitXor, PrimitiveOperation::Shl,    PrimitiveOperation::Shr,
+      PrimitiveOperation::Add,
+  };
+  const auto writes = module.localWrites();
+  ZC_REQUIRE(writes.size() == 14);
+  ZC_REQUIRE(module.loops().size() == 2);
+  for (size_t index = 0; index < sizeof(expected) / sizeof(expected[0]); ++index) {
+    const auto& write = writes[index];
+    const auto& binary = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(write.value));
+    const auto& input = ZC_REQUIRE_NONNULL(module.localReferences(binary.left));
+    ZC_EXPECT(binary.operation == expected[index]);
+    ZC_EXPECT(input.local == write.local);
+    ZC_EXPECT(write.kind == hir::HirLocalWriteKind::Overwrite);
+  }
+}
+
+ZC_TEST("For loop call effects preserve local scalar argument types") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn consume(a: i8, b: i16, c: u64, d: f32, e: char) { return; }
+fn exercise(a: i8, b: i16, c: u64, d: f32, e: char) -> i32 {
+  let small: i8 = a;
+  let medium: i16 = b;
+  let large: u64 = c;
+  let fraction: f32 = d;
+  let letter: char = e;
+  mut counter: i32 = 0;
+  for (consume(small, medium, large, fraction, letter); counter < 2;
+       consume(small, medium, large, fraction, letter)) {
+    counter += 1;
+  }
+  return counter;
+}
+)zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.calls().size() == 2);
+  ZC_REQUIRE(module.loops().size() == 1);
+  const auto& firstCall = module.calls()[0];
+  const auto& secondCall = module.calls()[1];
+  ZC_EXPECT(firstCall.callee == secondCall.callee);
+  ZC_EXPECT(module.loops()[0].update == secondCall.node);
+  ZC_REQUIRE(firstCall.arguments.size() == 5);
+  ZC_REQUIRE(secondCall.arguments.size() == firstCall.arguments.size());
+  for (size_t index = 0; index < firstCall.arguments.size(); ++index) {
+    const auto& first = firstCall.arguments[index];
+    const auto& second = secondCall.arguments[index];
+    const auto& firstLocal =
+        ZC_REQUIRE_NONNULL(module.localReferences(ZC_REQUIRE_NONNULL(first.expression)));
+    const auto& secondLocal =
+        ZC_REQUIRE_NONNULL(module.localReferences(ZC_REQUIRE_NONNULL(second.expression)));
+    ZC_EXPECT(firstLocal.local == secondLocal.local);
+    ZC_EXPECT(first.type == firstLocal.type);
+    ZC_EXPECT(second.type == first.type);
+  }
+}
+
+ZC_TEST("Loop admission distinguishes late initialization from an immutable overwrite") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn exercise(enabled: bool) -> i32 {
+  mut value: i32 = 0;
+  mut late: i32;
+  for (; enabled; ++value) {
+    late = 7;
+    return late;
+  }
+  return value;
+}
+)zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.locals().size() == 2);
+  ZC_EXPECT(module.locals()[1].initializer == zc::none);
+  ZC_REQUIRE(module.localWrites().size() == 2);
+  ZC_EXPECT(module.localWrites()[0].local == module.locals()[1].local);
+
+  constexpr auto flow = DiagID::ControlFlowSemanticsUnavailable;
+  expectSurfaceRejection(
+      "fn exercise(input: i32) -> i32 { let x: i32 = input; while (x > 0) x = x - 1; return x; }"_zc,
+      flow);
+  expectSurfaceRejection(
+      "fn exercise(input: i32) -> i32 { while (input > 0) input = input - 1; return input; }"_zc,
+      flow);
+}
+
+ZC_TEST("Loop admission requires a supported header effect and a structured jump target") {
+  constexpr auto flow = DiagID::ControlFlowSemanticsUnavailable;
+  mir::MirPipelineProbe header(
+      "fn exercise() -> i32 { mut x: i32 = 0; for (4; x < 2; ++x) { x += 1; } return x; }"_zc);
+  ZC_REQUIRE(header.parsed());
+  ZC_REQUIRE(header.bound());
+  ZC_EXPECT(!header.checked());
+  ZC_EXPECT(header.incidentCount() == 0);
+  ZC_EXPECT(header.hirModuleCount() == 0);
+  ZC_EXPECT(header.diagnosticCount(flow) == 1);
+  ZC_EXPECT(header.diagnosticCount(DiagID::ExpressionStatementSemanticsUnavailable) == 1);
+
+  expectSurfaceRejection("fn exercise() { outer: { break outer; } }"_zc, flow, 2);
+  expectSurfaceRejection("fn exercise() { for (let value in [1, 2, 3]) { break; } }"_zc, flow, 2);
+}
+
+ZC_TEST("Discarded expression statements require an admitted call target and arguments") {
+  constexpr auto effect = DiagID::ExpressionStatementSemanticsUnavailable;
+  expectSurfaceRejection("fn consume(x: &i32) {} fn exercise(value: i32) { consume(&value); }"_zc,
+                         effect);
+  expectSurfaceRejection("fn consume() {} fn exercise() { let f = fn() { consume(); }; }"_zc,
+                         effect);
+  expectSurfaceRejection("fn exercise(fun: fn() -> i32) { fun(); }"_zc, effect);
+  expectSurfaceRejection("fn consume<T>(value: T) {} fn exercise() { consume(1); }"_zc, effect);
+}
+
+ZC_TEST("Void return admission respects the callable signature and module surface") {
+  constexpr auto voidReturn = DiagID::VoidReturnSemanticsUnavailable;
+  expectSurfaceRejection("fn exercise(value: i32 | bool) { return; }"_zc, voidReturn);
+  expectSurfaceRejection("fn exercise(enabled: bool) { while (enabled) { return 1; } }"_zc,
+                         DiagID::ControlFlowSemanticsUnavailable);
+
+  mir::MirPipelineProbe module("fn consume() { return; } consume();"_zc);
+  ZC_REQUIRE(module.parsed());
+  ZC_REQUIRE(module.bound());
+  ZC_EXPECT(!module.checked());
+  ZC_EXPECT(module.incidentCount() == 0);
+  ZC_EXPECT(module.hirModuleCount() == 0);
+  ZC_EXPECT(module.diagnosticCount(voidReturn) == 1);
+  ZC_EXPECT(module.diagnosticCount(DiagID::ExpressionStatementSemanticsUnavailable) == 1);
+}
+
+}  // namespace
+}  // namespace zomlang::compiler::checker::body
