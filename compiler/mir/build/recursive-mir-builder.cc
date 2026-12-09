@@ -151,7 +151,7 @@ private:
   bool aggregate(const hir::HirNominalAggregateExpression& value, MirPlace destination,
                  MirInitializationKind initialization, CompactSpan span);
   bool erase(HirNodeId source, const hir::HirErasureRecord& erasure, MirPlace destination,
-             CompactSpan span);
+             MirInitializationKind initialization, CompactSpan span);
   bool unwrap(const hir::HirReturnStatement& value);
   bool directCall(const hir::HirDirectCallExpression& call, MirPlace destination);
   bool receiverCall(const hir::HirReceiverCallExpression& call, MirPlace destination);
@@ -372,11 +372,13 @@ bool FunctionBuilder::statement(HirNodeId node) {
         target = zc::mv(ZC_ASSERT_NONNULL(element));
       }
       ZC_IF_SOME(member, write.field) { target = field(target, member, write.type); }
-      return into(write.value, zc::mv(target),
-                  write.kind == hir::HirLocalWriteKind::Initialize
-                      ? MirInitializationKind::Initialize
-                      : MirInitializationKind::Overwrite,
-                  write.sourceSpan);
+      const auto initialization = write.kind == hir::HirLocalWriteKind::Initialize
+                                      ? MirInitializationKind::Initialize
+                                      : MirInitializationKind::Overwrite;
+      ZC_IF_SOME(erasure, write.erasure) {
+        return erase(write.value, erasure, zc::mv(target), initialization, write.sourceSpan);
+      }
+      return into(write.value, zc::mv(target), initialization, write.sourceSpan);
     }
     case HirNodeKind::ParameterFieldWrite: {
       const auto& write = ZC_ASSERT_NONNULL(module.parameterFieldWrites(node));
@@ -420,7 +422,7 @@ bool FunctionBuilder::statement(HirNodeId node) {
       if (!statement(value.thenWrite)) return false;
       ctx.terminateBlock(MirTerminator::gotoTarget(join, value.sourceSpan));
       ctx.selectBlock(elseBlock);
-      if (!statement(value.elseWrite)) return false;
+      if (value.elseWrite.isValid() && !statement(value.elseWrite)) return false;
       ctx.terminateBlock(MirTerminator::gotoTarget(join, value.sourceSpan));
       ctx.selectBlock(join);
       return true;
@@ -453,7 +455,8 @@ bool FunctionBuilder::binding(const hir::HirLocalBinding& binding) {
   if (binding.initializer != zc::none) {
     const auto init = ZC_ASSERT_NONNULL(binding.initializer);
     ZC_IF_SOME(erasure, binding.erasure) {
-      if (!erase(init, erasure, target.clone(), span(init))) return false;
+      if (!erase(init, erasure, target.clone(), MirInitializationKind::Initialize, span(init)))
+        return false;
     } else {
       if (!into(init, target.clone(), MirInitializationKind::Initialize, span(init))) return false;
     }
@@ -509,7 +512,16 @@ bool FunctionBuilder::ret(const hir::HirReturnStatement& value) {
   zc::Maybe<MirOperand> result;
   ZC_IF_SOME(erasure, declaration.returnErasure) {
     auto dest = storage(MirLocalKind::FunctionResult, value.resultType, value.sourceSpan);
-    if (!erase(value.value, erasure, dest.clone(), value.sourceSpan)) return false;
+    ZC_IF_SOME(source, place(value.value)) {
+      if (source.resultType() != erasure.sourceType) return false;
+      assign(dest.clone(),
+             MirRvalue::erase(MirOperand::move(zc::mv(source)), erasure.sourceType,
+                              erasure.targetType),
+             MirInitializationKind::Initialize, value.sourceSpan);
+    } else if (!erase(value.value, erasure, dest.clone(), MirInitializationKind::Initialize,
+                      value.sourceSpan)) {
+      return false;
+    }
     result = read(zc::mv(dest));
   } else {
     result = operand(declaration.unsafeBlock.orDefault(value.value), value.resultType);
@@ -859,12 +871,13 @@ bool FunctionBuilder::aggregate(const hir::HirNominalAggregateExpression& value,
 }
 
 bool FunctionBuilder::erase(HirNodeId source, const hir::HirErasureRecord& erasure,
-                            MirPlace destination, CompactSpan span) {
+                            MirPlace destination, MirInitializationKind initialization,
+                            CompactSpan span) {
   auto value = operand(source, erasure.sourceType);
   if (value == zc::none) return false;
   assign(zc::mv(destination),
          MirRvalue::erase(zc::mv(ZC_ASSERT_NONNULL(value)), erasure.sourceType, erasure.targetType),
-         MirInitializationKind::Initialize, span);
+         initialization, span);
   return true;
 }
 

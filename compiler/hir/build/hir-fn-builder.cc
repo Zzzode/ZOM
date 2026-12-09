@@ -96,17 +96,44 @@ HirFunctionDeclaration lowerFunctionHeader(HirNodeId functionId, HirNodeId bodyI
 
 }  // namespace
 
-void lowerDynUpcastFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
+void lowerDynCarrierFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
   const HirNodeId functionId = ctx.allocNode(function.sourceNode);
   const HirNodeId bodyId = ctx.allocNode(function.bodyNode);
-  ctx.add(lowerFunctionHeader(functionId, bodyId, function));
-  auto& body = function.shape.get<DynUpcastBody>();
+  auto& body = function.shape.get<DynCarrierBody>();
+  auto declaration = lowerFunctionHeader(functionId, bodyId, function);
+  declaration.returnErasure = zc::mv(body.returnErasure);
+  ctx.add(zc::mv(declaration));
+  const auto lowerWrite = [&](PendingDynWrite& pending) {
+    const auto node = ctx.allocNode(pending.anchor);
+    pending.write.node = node;
+    pending.write.value = ctx.lowerDynExpression(pending.value);
+    ctx.add(zc::mv(pending.write));
+    return node;
+  };
   zc::Vector<HirNodeId> statements;
-  for (auto& local : body.locals) {
-    statements.add(ctx.allocNode(local.declarator));
-    local.binding.node = statements.back();
-    local.binding.initializer = ctx.lowerDynExpression(local.initializer);
-    ctx.add(zc::mv(local.binding));
+  for (auto& statement : body.statements) {
+    ZC_SWITCH_ONEOF(statement) {
+      ZC_CASE_ONEOF(index, size_t) {
+        auto& local = body.locals[index];
+        statements.add(ctx.allocNode(local.declarator));
+        local.binding.node = statements.back();
+        local.binding.initializer = ctx.lowerDynExpression(local.initializer);
+        ctx.add(zc::mv(local.binding));
+      }
+      ZC_CASE_ONEOF(write, PendingDynWrite) { statements.add(lowerWrite(write)); }
+      ZC_CASE_ONEOF(conditional, PendingDynConditionalWrite) {
+        const auto node = ctx.allocNode(conditional.anchor);
+        const auto condition = ctx.lowerDynExpression(conditional.condition);
+        const auto thenWrite = lowerWrite(conditional.thenWrite);
+        HirNodeId elseWrite;
+        ZC_IF_SOME(write, conditional.elseWrite) { elseWrite = lowerWrite(write); }
+        ctx.add(HirConditionalLocalWriteStatement{node, condition, thenWrite, elseWrite,
+                                                  conditional.condition.type,
+                                                  HirValueCategory::Value, conditional.sourceSpan});
+        statements.add(node);
+      }
+      ZC_CASE_ONEOF(call, PendingDynExpression) { statements.add(ctx.lowerDynExpression(call)); }
+    }
   }
   const HirNodeId returnId = ctx.allocNode(function.returnNode);
   const HirNodeId result = ctx.lowerDynExpression(body.result);

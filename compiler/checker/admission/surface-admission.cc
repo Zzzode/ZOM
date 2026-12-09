@@ -242,6 +242,10 @@ bool isAdmittedExpressionStatement(const ast::Tree& tree, const ast::Node& state
     // supported is a checker/HIR decision, kept out of surface admission.
     case ast::SyntaxKind::IdentExpr:
       break;
+    // The body checker resolves the local and its existential erasure.
+    case ast::SyntaxKind::StructLiteralExpr:
+      return assignmentOp == ast::AssignmentOperatorKind::Assign &&
+             tree.node(target).kind == ast::SyntaxKind::IdentExpr;
     // A primitive binary write value (`x = a + b`) is admitted structurally for a
     // scalar-local target only; operator and operand support is a checker/HIR
     // decision. A field write value stays literal-only in this slice. A compound

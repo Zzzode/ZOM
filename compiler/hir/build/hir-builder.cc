@@ -139,7 +139,26 @@ bool HirBuildContext::supportsNativeDynDispatch(
 
 bool HirBuildContext::supportsNativeDynErase(
     const checker::checked::CoercionAdjustment& adjustment) const {
-  if (adjustment.site == checker::checked::CoercionSite::AssignmentRhs) return false;
+  using checker::checked::CoercionSite;
+  switch (adjustment.site) {
+    case CoercionSite::AnnotatedInitializer:
+    case CoercionSite::Return:
+    case CoercionSite::AssignmentRhs:
+    case CoercionSite::Argument:
+    case CoercionSite::AggregateField:
+      break;
+    default:
+      return false;
+  }
+  const auto source = checkedTypes.get(adjustment.source);
+  const bool needsNominalSource =
+      adjustment.site == CoercionSite::AssignmentRhs || adjustment.site == CoercionSite::Return;
+  if (!source.is<type::SemanticTypeLookup>() ||
+      (needsNominalSource &&
+       !source.get<type::SemanticTypeLookup>().data().is<type::semantic::NominalTypeData>()) ||
+      type::semantic::containsOpenType(checkedTypes, adjustment.source)) {
+    return false;
+  }
   const auto target = dynType(checkedTypes, adjustment.destination);
   if (target == zc::none || !ZC_ASSERT_NONNULL(target).additionalInterfaces.empty() ||
       type::semantic::containsOpenType(semanticTypes, adjustment.destination)) {
@@ -169,6 +188,15 @@ bool HirBuildContext::supportsNativeDynErase(
     }
   }
   return true;
+}
+
+bool HirBuildContext::supportsNativeDynType(identity::SemanticTypeId type) const {
+  const auto target = dynType(checkedTypes, type);
+  return target != zc::none && ZC_ASSERT_NONNULL(target).additionalInterfaces.empty() &&
+         !type::semantic::containsOpenType(checkedTypes, type) &&
+         checker::signature::closedInterfaceHierarchy(
+             semanticTypes, ZC_ASSERT_NONNULL(target).principal,
+             [&](identity::DefId definition) { return localInterface(definition); }) != zc::none;
 }
 
 bool HirBuildContext::supportsNativeDynUpcast(const checker::checked::CheckedCastFact& cast) const {
@@ -459,9 +487,15 @@ zc::Maybe<const checker::signature::SemanticSignature&> HirBuildContext::lookupS
 }
 
 HirFactCollection HirBuildContext::collect() {
+  using checker::checked::CoercionSite;
   const auto& sourceTree = bound.tree();
   const auto& boundInventory = bound.definitions();
-  zc::HashSet<identity::DefId> dynUpcastOwners;
+  const auto isPlaceReturnErasure = [&](const auto& entry) {
+    return entry.value.site == CoercionSite::Return && sourceTree.contains(entry.key) &&
+           sourceTree.node(entry.key).kind == ast::SyntaxKind::IdentExpr;
+  };
+  zc::HashSet<identity::DefId> dynCarrierOwners;
+  zc::HashSet<identity::DefId> dynCarrierCallees;
   for (const auto& entry : facts.casts().entries()) {
     if (entry.value.kind != checker::checked::CastKind::DynUpcast) { continue; }
     const auto owner = enclosingExecutableDefinition(sourceTree, boundInventory, entry.key);
@@ -471,7 +505,8 @@ HirFactCollection HirBuildContext::collect() {
             boundInventory.definitions()[ZC_ASSERT_NONNULL(boundInventory.indexOf(definition))];
         if (record.record.kind() == identity::DefinitionKind::Function ||
             record.record.kind() == identity::DefinitionKind::Method) {
-          if (!dynUpcastOwners.contains(definition)) dynUpcastOwners.insert(definition);
+          dynCarrierOwners.findOrCreate(definition, [&] { return definition; });
+          dynCarrierCallees.findOrCreate(definition, [&] { return definition; });
           continue;
         }
       }
@@ -482,18 +517,43 @@ HirFactCollection HirBuildContext::collect() {
     return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                          ir::IrFailureKind::InvalidFact, module, registries, 10);
   }
+  for (const auto& entry : facts.coercions().entries()) {
+    if (entry.value.site != CoercionSite::AssignmentRhs && !isPlaceReturnErasure(entry)) continue;
+    ZC_IF_SOME(owner, enclosingExecutableDefinition(sourceTree, boundInventory, entry.key)) {
+      dynCarrierOwners.findOrCreate(owner, [&] { return owner; });
+      dynCarrierCallees.findOrCreate(owner, [&] { return owner; });
+    }
+  }
+  for (const auto& signature : localSignatures) {
+    if (!signature.payload.variant().is<checker::signature::CallableSignature>()) continue;
+    const auto& callable = signature.payload.variant().get<checker::signature::CallableSignature>();
+    if (dynType(checkedTypes, callable.success) == zc::none) continue;
+    const auto position = boundInventory.indexOf(signature.definition);
+    if (position == zc::none) continue;
+    const auto& definition = boundInventory.definitions()[ZC_ASSERT_NONNULL(position)];
+    const bool isMethod = definition.record.kind() == identity::DefinitionKind::Method;
+    ZC_IF_SOME(shape, dynCarrierReturnShape(definition.node, isMethod)) {
+      if (sourceTree.node(shape.value).kind != ast::SyntaxKind::IdentExpr) continue;
+      ZC_IF_SOME(type, facts.nodeTypes().entryFor(shape.value)) {
+        if (type.value == callable.success) {
+          dynCarrierOwners.findOrCreate(signature.definition, [&] { return signature.definition; });
+          dynCarrierCallees.findOrCreate(signature.definition,
+                                         [&] { return signature.definition; });
+        }
+      }
+    }
+  }
   // Callers can carry the erased value through their own locals before and after
   // the call. Use the same checked expression collector for this flow.
-  zc::HashSet<identity::DefId> dynUpcastCallers;
-  if (dynUpcastOwners.size() != 0) {
+  if (dynCarrierCallees.size() != 0) {
     for (const auto& entry : facts.calls().entries()) {
       const auto& target = entry.value.invocation.selected.variant();
       if (!target.is<checker::checked::DirectCallable>() ||
-          !dynUpcastOwners.contains(target.get<checker::checked::DirectCallable>().callee)) {
+          !dynCarrierCallees.contains(target.get<checker::checked::DirectCallable>().callee)) {
         continue;
       }
       ZC_IF_SOME(owner, enclosingExecutableDefinition(sourceTree, boundInventory, entry.key)) {
-        if (!dynUpcastCallers.contains(owner)) dynUpcastCallers.insert(owner);
+        dynCarrierOwners.findOrCreate(owner, [&] { return owner; });
       }
     }
   }
@@ -538,9 +598,7 @@ HirFactCollection HirBuildContext::collect() {
                                          ir::IrFailureKind::InvalidFact, module, registries, 3);
   };
 
-  // Native erasure can elide dead locals, devirtualize receiver-only locals,
-  // and materialize carriers for receiver and argument locals and aggregate
-  // construction returns.
+  // Validate top-level erasure facts before collecting callable bodies.
   if (facts.coercions().size() != 0) {
     // Validate every coercion before admitting any capability failure, so a
     // malformed entry can never be masked by an earlier well-formed one.
@@ -574,9 +632,10 @@ HirFactCollection HirBuildContext::collect() {
         materializedEraseInitializers.add(entry.key);
         continue;
       }
-      if (entry.value.site == checker::checked::CoercionSite::AnnotatedInitializer) {
+      if (entry.value.site == CoercionSite::AnnotatedInitializer ||
+          entry.value.site == CoercionSite::AssignmentRhs || isPlaceReturnErasure(entry)) {
         ZC_IF_SOME(owner, enclosingExecutableDefinition(sourceTree, boundInventory, entry.key)) {
-          if (dynUpcastOwners.contains(owner) || dynUpcastCallers.contains(owner)) continue;
+          if (dynCarrierOwners.contains(owner)) continue;
         }
       }
       if (entry.value.site == checker::checked::CoercionSite::Return &&
@@ -726,8 +785,7 @@ HirFactCollection HirBuildContext::collect() {
     const bool admitted =
         tree.contains(definition.node) && tree.node(definition.node).kind == expectedNodeKind &&
         definition.site.value().is<binder::DeclarationDefinitionSite>() &&
-        (methodShape != zc::none || dynUpcastOwners.contains(definition.definition) ||
-         dynUpcastCallers.contains(definition.definition)) &&
+        (methodShape != zc::none || dynCarrierOwners.contains(definition.definition)) &&
         (isDestructor || methodReceiverIsBorrowed(definition.definition) ||
          methodReceiverIsMove(definition.definition) || isImplMethod(definition) ||
          isCombinedTaskBody);
@@ -937,15 +995,14 @@ HirFactCollection HirBuildContext::collect() {
       const auto signaturePtr = lookupSignature(definition.definition);
       size_t rootSlot = 0;
       ZC_IF_SOME(index, rootPosition) { rootSlot = index; }
-      if (dynUpcastOwners.contains(definition.definition) ||
-          dynUpcastCallers.contains(definition.definition)) {
+      if (dynCarrierOwners.contains(definition.definition)) {
         if (signaturePtr == zc::none || (!isMethod && rootPosition == zc::none)) {
           return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                                ir::IrFailureKind::MissingRequiredFact, module,
                                                registries, ordinal + 2);
         }
         auto collected =
-            collectDynUpcastBody(definition, signaturePtr, ordinal, rootSlot, isMethod);
+            collectDynCarrierBody(definition, signaturePtr, ordinal, rootSlot, isMethod);
         if (collected.is<HirBuildResult>()) return zc::mv(collected).get<HirBuildResult>();
         continue;
       }

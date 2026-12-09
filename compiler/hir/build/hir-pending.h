@@ -1260,11 +1260,31 @@ struct PendingDynLocal final {
   ast::NodeId declarator;
   HirLocalBinding binding;
   PendingDynExpression initializer;
+  bool mutableBinding;
 };
 
-struct DynUpcastBody final {
+struct PendingDynWrite final {
+  ast::NodeId anchor;
+  HirLocalWriteStatement write;
+  PendingDynExpression value;
+};
+
+struct PendingDynConditionalWrite final {
+  ast::NodeId anchor;
+  ir::CompactSpan sourceSpan;
+  PendingDynExpression condition;
+  PendingDynWrite thenWrite;
+  zc::Maybe<PendingDynWrite> elseWrite;
+};
+
+using PendingDynStatement =
+    zc::OneOf<size_t, PendingDynWrite, PendingDynConditionalWrite, PendingDynExpression>;
+
+struct DynCarrierBody final {
   zc::Vector<PendingDynLocal> locals;
+  zc::Vector<PendingDynStatement> statements;
   PendingDynExpression result;
+  zc::Maybe<HirErasureRecord> returnErasure;
 };
 
 /// Catch-all shape for bodies that no specialized guard claims. The inline
@@ -1303,7 +1323,7 @@ using PendingFunctionShape = zc::OneOf<
     ConditionalReturn, ChainedConditionalReturn, LeadingLocalConditionalReturn, LoopBodyReturn,
     ComparisonLoopBodyReturn, ConditionalLocalWriteReturn, ComparisonReturn, PrimitiveUnaryReturn,
     PrimitiveBinaryReturn, ForLoopReturn, ForLoopAccumulatorReturn, ForInLoopAccumulatorReturn,
-    NestedForLoopAccumulatorReturn, SequentialLocalReturn, GenericShape, DynUpcastBody>;
+    NestedForLoopAccumulatorReturn, SequentialLocalReturn, GenericShape, DynCarrierBody>;
 
 /// A pending function declaration ready for HIR materialization.
 ///

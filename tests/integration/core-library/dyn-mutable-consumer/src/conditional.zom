@@ -1,0 +1,28 @@
+interface Drawable { fn draw(this) -> i32; }
+
+struct First { tag: i32, }
+struct Second { padding: i32, tag: i32, }
+impl Drawable for First { fn draw(this) -> i32 { return this.tag; } }
+impl Drawable for Second { fn draw(this) -> i32 { return this.tag; } }
+
+fn choose(flag: bool) -> i32 {
+  mut d: dyn Drawable = First { tag: 17 };
+  if (flag) {
+    d = Second { padding: 3, tag: 41 };
+  }
+  return d.draw();
+}
+
+fn check_paths(changed: i32, unchanged: i32) -> i32 {
+  if (unchanged == 17) {
+    return changed;
+  } else {
+    return 1;
+  }
+}
+
+fn entry() -> i32 {
+  let changed = choose(true);
+  let unchanged = choose(false);
+  return check_paths(changed, unchanged);
+}

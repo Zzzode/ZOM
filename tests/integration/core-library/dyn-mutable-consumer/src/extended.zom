@@ -1,0 +1,16 @@
+interface Mapping<T> { fn map(this) -> i32; }
+interface Mark {}
+
+struct First { tag: i32, }
+struct Second { padding: i32, tag: i32, }
+impl Mapping<i32> for First { fn map(this) -> i32 { return this.tag; } }
+impl Mapping<i32> for Second { fn map(this) -> i32 { return this.tag; } }
+impl Mapping<i64> for Second { fn map(this) -> i32 { return 7; } }
+unsafe impl Mark for First;
+unsafe impl Mark for Second;
+
+fn entry() -> i32 {
+  mut value: dyn Mapping<i32> + Mark = First { tag: 19 };
+  value = Second { padding: 2, tag: 53 };
+  return value.map();
+}

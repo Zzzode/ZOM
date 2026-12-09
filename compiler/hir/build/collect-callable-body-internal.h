@@ -29,6 +29,15 @@ private:
   HirBuildResult unsupportedBody() const;
   HirFactCollection publish(PendingFunctionShape bodyShape);
   zc::Maybe<HirBuildResult> collectSignature(bool dynBody = false);
+  bool matchesErasure(const checker::checked::CoercionAdjustment& adjustment,
+                      checker::checked::CoercionSite site,
+                      const PendingDynExpression& expression) const;
+  zc::Maybe<PendingDynWrite> collectDynWrite(
+      ast::NodeId statement, zc::ArrayPtr<const binder::OwnerLocalBindingId> bindingIds,
+      zc::ArrayPtr<const PendingDynLocal> bindings);
+  zc::Maybe<PendingDynConditionalWrite> collectDynConditionalWrite(
+      ast::NodeId statement, zc::ArrayPtr<const binder::OwnerLocalBindingId> bindingIds,
+      zc::ArrayPtr<const PendingDynLocal> bindings);
   zc::Maybe<PendingDynExpression> collectDynExpression(
       ast::NodeId node, zc::ArrayPtr<const binder::OwnerLocalBindingId> bindingIds,
       zc::ArrayPtr<const PendingDynLocal> bindings);

@@ -69,7 +69,7 @@ private:
 /// The pending record is consumed exactly once; move-only fields are moved.
 void lowerScalarReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx);
 
-void lowerDynUpcastFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx);
+void lowerDynCarrierFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx);
 
 /// \brief Lowers one single initialized-local function:
 /// `let x: T = <literal | parameter>; return x;` through the recursive driver:

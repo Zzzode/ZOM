@@ -84,8 +84,8 @@ HirFactCollection HirBuildContext::materialize(HirNodeBuilder& nodes) {
     // Each pending body variant maps to exactly one lowering
     // helper. The variant type is the discriminant; no field-presence checks.
     HirFnCtx fnCtx(nodes);
-    if (value.shape.is<DynUpcastBody>()) {
-      lowerDynUpcastFunction(zc::mv(value), fnCtx);
+    if (value.shape.is<DynCarrierBody>()) {
+      lowerDynCarrierFunction(zc::mv(value), fnCtx);
       continue;
     }
     if (value.shape.is<ByValueParameterFieldReturn>()) {

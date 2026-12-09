@@ -138,7 +138,7 @@ in-repo corpus that must become source diagnostics.
   assignment (`type Iter<T> = U;`) is ZOM4123
   ImplGenericAssociatedTypeUnsupported until GAT substitution lands. The
   now-unreachable ZOM4107 was removed.
-- A8. PARTIAL 2026-12-09 (native local extended erasure). Annotated
+- A8. PARTIAL 2026-12-09 (native local erasure and reassignment). Annotated
   initializers, returns, and mutable-local reassignment record a verified
   RFC 0005 `DynErase` adjustment. The checker matches a closed, non-generic concrete
   type to a non-generic impl using the principal, its type arguments, and its
@@ -146,19 +146,25 @@ in-repo corpus that must become source diagnostics.
   impls. The adjustment names the instantiated principal and the stored
   witness. The checker proves each explicit or principal-inherited marker for
   the concrete type. A missing impl or a missing or explicitly negative marker
-  proof reports ZOM4018 at the failed obligation. Supported native initializer
-  and return shapes lower through HIR, MIR, LIR, and LLVM with any number of
-  markers, associated type bindings, and closed principal type arguments.
-  Markers and bindings are checked constraints and carry no runtime data.
+  proof reports ZOM4018 at the failed obligation. Native lowering supports
+  local initialization and mutable-local reassignment, including writes in
+  `if` and `if/else` branches, for closed principals with markers, associated
+  type bindings, and type arguments. Markers and bindings are checked
+  constraints and carry no runtime data. Returning an existential parameter
+  or its local alias preserves the incoming data and vtable pointers through
+  LLVM. Concrete parameter and local return erasure reaches ownership-checked
+  MIR. Native return erasure requires module-owned constant data and shared
+  methods.
 - A8b. PARTIAL 2026-12-09 (native local extended argument and field erasure).
   Call arguments and aggregate fields carry the same verified single-step
   adjustment in their enclosing facts. The native expression shapes use a
   fat pointer and a vtable for the closed principal instantiation. The
   principal, its super-interfaces, and the required concrete impls belong to
   the current module. Open work for A8 and A8b includes cross-module vtable
-  linking, mutable-local reassignment, conditional coercion sites, and multiple
-  non-marker interfaces in `dyn A + B`. Generic concrete types or generic
-  impls in the erasure path still report ZOM4124.
+  linking, coercion in conditional value expressions, multiple non-marker
+  interfaces in `dyn A + B`, and heap-backed storage for escaping
+  non-constant erasure. Generic concrete types or generic impls in the erasure
+  path report ZOM4124.
 - A9. PARTIAL 2026-12-09 (native local explicit upcasting).
   `value as dyn Target` checks the unique principal inheritance path, exact
   substituted arguments, associated bindings, and marker implication. Invalid
