@@ -38,8 +38,6 @@ LEGACY_LARGE_SOURCE_LIMITS: dict[str, int] = {
     "compiler/hir/build/collect-loop-facts.cc": 1671,
     "compiler/interface/module-interface.cc": 1955,
     "compiler/lexer/lexer.cc": 1542,
-    "compiler/ownership/facts/init.cc": 1645,
-    "compiler/ownership/overlay/ownership-event-overlay.cc": 2494,
     "compiler/package/manifest-parser.cc": 1755,
     "compiler/package/package-resolver.cc": 1926,
     "compiler/query/query-database.cc": 2022,
