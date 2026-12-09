@@ -1,5 +1,8 @@
 add_ztest_unit_test(body-body-checker-test body/body-checker-test.cc LIBRARIES driver)
 add_ztest_unit_test(
+  body-control-flow-admission-test body/control-flow-admission-test.cc
+  LIBRARIES driver)
+add_ztest_unit_test(
   body-dyn-method-dispatch-test body/body-dyn-method-dispatch-test.cc
   LIBRARIES driver)
 add_ztest_unit_test(body-dyn-upcast-test body/body-dyn-upcast-test.cc LIBRARIES driver)
@@ -18,9 +21,10 @@ add_ztest_unit_test(
   LIBRARIES driver)
 target_sources(
   body-primitive-binary-operation-test PRIVATE
-  body/control-flow-admission-test.cc
-  body/primitive-binary-dyn-erasure-test.cc
-  body/primitive-binary-body-diagnostics-test.cc)
+  body/primitive-binary-dyn-erasure-test.cc)
+add_ztest_unit_test(
+  body-primitive-binary-diagnostics-test body/primitive-binary-body-diagnostics-test.cc
+  LIBRARIES driver)
 add_ztest_unit_test(borrow-borrow-interface-test borrow/borrow-interface-test.cc LIBRARIES driver)
 add_ztest_unit_test(
   diagnostics-checker-diagnostic-id-test diagnostics/checker-diagnostic-id-test.cc
@@ -55,6 +59,7 @@ add_ztest_unit_test(semantic-type-key-test semantic-type-key-test.cc LIBRARIES t
 add_ztest_unit_test(semantic-type-store-test semantic-type-store-test.cc LIBRARIES type)
 
 set_tests_properties(body-body-checker-test PROPERTIES TIMEOUT 180)
+set_tests_properties(body-control-flow-admission-test PROPERTIES TIMEOUT 600)
 set_tests_properties(body-dyn-method-dispatch-test PROPERTIES TIMEOUT 600)
 set_tests_properties(body-dyn-upcast-test PROPERTIES TIMEOUT 600)
 set_tests_properties(body-existential-erasure-test PROPERTIES TIMEOUT 600)
@@ -65,4 +70,5 @@ set_tests_properties(facts-signature-facts-test PROPERTIES TIMEOUT 900 RUN_SERIA
 set_tests_properties(body-marker-proof-test PROPERTIES TIMEOUT 600)
 set_tests_properties(body-marker-existential-proof-test PROPERTIES TIMEOUT 600)
 set_tests_properties(body-primitive-binary-operation-test PROPERTIES TIMEOUT 600)
+set_tests_properties(body-primitive-binary-diagnostics-test PROPERTIES TIMEOUT 600)
 set_tests_properties(body-generic-nominal-instantiation-test PROPERTIES TIMEOUT 600)
