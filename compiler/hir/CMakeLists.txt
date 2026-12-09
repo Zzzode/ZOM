@@ -48,8 +48,10 @@ set(HIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-stmt-control.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-generic.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-module.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/hir-verify.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/hir-verify.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/hir-dump.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/hir-dump.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/hir-graph.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/hir-graph.h
 )
 
 add_library(hir STATIC ${HIR_SRC})

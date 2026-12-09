@@ -36,6 +36,23 @@ bool samePlace(const mir::MirPlace& left, const mir::MirPlace& right);
 MirEventKey eventAt(identity::DefId owner, MirPoint&& point, uint32_t ordinal);
 MovePathKey cloneKey(const MovePathKey& key);
 
+MirEventKey cloneEvent(const MirEventKey& event);
+bool applyOperand(const mir::MirFunction& function, const MovePathFunction& paths,
+                  const mir::MirOperand& operand, MirEventKey&& event,
+                  zc::Vector<InitializationPathState>& states);
+bool initialize(const mir::MirFunction& function, const MovePathFunction& paths,
+                const mir::MirPlace& place, zc::Vector<InitializationPathState>& states,
+                bool overwrite);
+bool appendFacts(zc::Vector<InitializationFact>& facts, MirPoint point,
+                 const mir::MirFunction& function, const MovePathFunction& paths,
+                 zc::ArrayPtr<const InitializationPathState> states);
+bool applyStatement(const mir::MirFunction& function, const MovePathFunction& paths,
+                    const mir::MirStatement& statement, mir::MirBlockId block, uint32_t ordinal,
+                    zc::Vector<InitializationPathState>& states);
+bool transferBlock(const mir::MirFunction& function, const MovePathFunction& paths,
+                   const mir::MirBasicBlock& block, zc::Vector<InitializationPathState>& states,
+                   zc::Maybe<zc::Vector<InitializationFact>&> facts);
+
 zc::Maybe<InitializationFunction> deriveFunction(const mir::MirFunction& function,
                                                  const FlowFunction& flow,
                                                  const MovePathFunction& paths);

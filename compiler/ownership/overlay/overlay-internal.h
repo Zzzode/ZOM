@@ -19,6 +19,22 @@
 
 namespace zomlang::compiler::ownership::overlay_detail {
 
+struct StoredField final {
+  identity::DefId field;
+  identity::SemanticTypeId type;
+};
+
+zc::Maybe<zc::Vector<StoredField>> enumerateStoredFields(const EventOverlayInput& input,
+                                                         identity::SemanticTypeId typeId);
+zc::Maybe<identity::DefId> directDeinitializerForType(const EventOverlayInput& input,
+                                                      identity::SemanticTypeId typeId);
+
+bool sameMirPlace(const mir::MirPlace& left, const mir::MirPlace& right);
+bool isTypeChangingMove(const mir::MirAssignmentStatement& assignment);
+zc::Maybe<VerifiedCastResourcePlanFact> buildCastResourcePlan(
+    const mir::MirFunction& function, const mir::MirBasicBlock& block, uint32_t statementOrdinal,
+    const mir::MirAssignmentStatement& assignment);
+
 bool lessEventKey(const MirEventKey& left, const MirEventKey& right) noexcept;
 void sortSlots(zc::Vector<MirEventSlot>& slots);
 void sortDeferredActivations(zc::Vector<DeferredActivationFact>& activations);

@@ -16,6 +16,7 @@
 
 #include "compiler/checker/body/marker-proof.h"
 #include "compiler/checker/core/marker-authority.h"
+#include "compiler/checker/facts/nominal-substitution.h"
 #include "compiler/identity/key/definition-key.h"
 #include "compiler/ownership/overlay/overlay-internal.h"
 #include "zc/core/hash.h"
@@ -203,6 +204,326 @@ bool hasExactOverlayInput(const EventOverlayInput& input) {
          requirements.parsedModuleReceipt().digest() == checked.parsedModuleReceipt().digest();
 }
 
+namespace signature = checker::signature;
+
+constexpr uint32_t kMaximumRebuildDepth = 256;
+constexpr uint32_t kMaximumRebuildNodes = 65536;
+
+/// \brief Rebuilds closed component types with generic-parameter substitution.
+///
+/// Replicates the marker-proof ComponentTypeRebuilder against the session-owned
+/// semantic type store, which exposes canonicalizeClosed and intern publicly.
+class ComponentTypeRebuilder final {
+public:
+  ComponentTypeRebuilder(
+      type::SemanticTypeStore& semanticTypes,
+      zc::ArrayPtr<const type::semantic::TypeSubstitution> substitutions) noexcept
+      : semanticTypes(semanticTypes), substitutions(substitutions) {}
+
+  zc::Maybe<identity::SemanticTypeId> rebuild(identity::SemanticTypeId source) {
+    uint32_t nodes = 0;
+    return rebuild(source, 0, nodes);
+  }
+
+private:
+  zc::Maybe<identity::SemanticTypeId> publish(type::semantic::TypeData&& data) {
+    auto admitted = semanticTypes.canonicalizeClosed(zc::mv(data));
+    if (!admitted.is<type::semantic::CanonicalTypeData>()) return zc::none;
+    auto interned = semanticTypes.intern(zc::mv(admitted).get<type::semantic::CanonicalTypeData>());
+    if (!interned.is<type::SemanticTypeInterned>()) return zc::none;
+    return interned.get<type::SemanticTypeInterned>().id;
+  }
+
+  zc::Maybe<identity::SemanticTypeId> rebuild(identity::SemanticTypeId source, uint32_t depth,
+                                              uint32_t& nodes) {
+    if (depth > kMaximumRebuildDepth || nodes == kMaximumRebuildNodes) return zc::none;
+    ++nodes;
+    auto lookup = semanticTypes.get(source);
+    if (!lookup.is<type::SemanticTypeLookup>()) return zc::none;
+    const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+    if (data.is<type::semantic::PrimitiveTypeData>()) return source;
+    if (data.is<type::semantic::TypeParameterTypeData>()) {
+      const auto& parameter = data.get<type::semantic::TypeParameterTypeData>().parameter;
+      for (const auto& substitution : substitutions) {
+        if (substitution.parameter == parameter) return substitution.argument;
+      }
+      return zc::none;
+    }
+    if (data.is<type::semantic::InterfaceSelfTypeData>()) return zc::none;
+
+    const auto rebuildSequence = [&](zc::ArrayPtr<const identity::SemanticTypeId> values)
+        -> zc::Maybe<zc::Vector<identity::SemanticTypeId>> {
+      zc::Vector<identity::SemanticTypeId> rebuilt(values.size());
+      for (const auto value : values) {
+        auto item = rebuild(value, depth + 1, nodes);
+        if (item == zc::none) return zc::none;
+        ZC_IF_SOME(id, item) { rebuilt.add(id); }
+      }
+      return rebuilt;
+    };
+
+    if (data.is<type::semantic::TupleTypeData>()) {
+      auto elements = rebuildSequence(data.get<type::semantic::TupleTypeData>().elements.asPtr());
+      if (elements == zc::none) return zc::none;
+      ZC_IF_SOME(value, elements) {
+        return publish(type::semantic::TypeData(type::semantic::TupleTypeData{zc::mv(value)}));
+      }
+    }
+    if (data.is<type::semantic::ObjectTypeData>()) {
+      zc::Vector<type::semantic::ObjectFieldData> fields;
+      for (const auto& field : data.get<type::semantic::ObjectTypeData>().fields) {
+        auto fieldType = rebuild(field.type, depth + 1, nodes);
+        if (fieldType == zc::none) return zc::none;
+        ZC_IF_SOME(value, fieldType) {
+          fields.add(type::semantic::ObjectFieldData{field.name.clone(), value, field.mutability,
+                                                     field.presence});
+        }
+      }
+      return publish(type::semantic::TypeData(type::semantic::ObjectTypeData{zc::mv(fields)}));
+    }
+    if (data.is<type::semantic::DynamicArrayTypeData>()) {
+      auto element =
+          rebuild(data.get<type::semantic::DynamicArrayTypeData>().element, depth + 1, nodes);
+      if (element == zc::none) return zc::none;
+      ZC_IF_SOME(value, element) {
+        return publish(type::semantic::TypeData(type::semantic::DynamicArrayTypeData{value}));
+      }
+    }
+    if (data.is<type::semantic::SliceTypeData>()) {
+      auto element = rebuild(data.get<type::semantic::SliceTypeData>().element, depth + 1, nodes);
+      if (element == zc::none) return zc::none;
+      ZC_IF_SOME(value, element) {
+        return publish(type::semantic::TypeData(type::semantic::SliceTypeData{value}));
+      }
+    }
+    if (data.is<type::semantic::FixedArrayTypeData>()) {
+      const auto& array = data.get<type::semantic::FixedArrayTypeData>();
+      auto element = rebuild(array.element, depth + 1, nodes);
+      if (element == zc::none) return zc::none;
+      ZC_IF_SOME(value, element) {
+        return publish(
+            type::semantic::TypeData(type::semantic::FixedArrayTypeData{value, array.length}));
+      }
+    }
+    if (data.is<type::semantic::FunctionTypeData>()) {
+      const auto& function = data.get<type::semantic::FunctionTypeData>();
+      auto parameters = rebuildSequence(function.parameters.asPtr());
+      auto success = rebuild(function.success, depth + 1, nodes);
+      if (parameters == zc::none || success == zc::none) return zc::none;
+      zc::Maybe<identity::SemanticTypeId> raises;
+      ZC_IF_SOME(value, function.raises) {
+        auto rebuilt = rebuild(value, depth + 1, nodes);
+        if (rebuilt == zc::none) return zc::none;
+        ZC_IF_SOME(id, rebuilt) { raises = id; }
+      }
+      ZC_IF_SOME(parameterValues, parameters) {
+        ZC_IF_SOME(successValue, success) {
+          return publish(type::semantic::TypeData(type::semantic::FunctionTypeData{
+              zc::mv(parameterValues), successValue, zc::mv(raises)}));
+        }
+      }
+    }
+    if (data.is<type::semantic::NominalTypeData>()) {
+      const auto& nominal = data.get<type::semantic::NominalTypeData>();
+      auto arguments = rebuildSequence(nominal.arguments.asPtr());
+      if (arguments == zc::none) return zc::none;
+      ZC_IF_SOME(value, arguments) {
+        return publish(type::semantic::TypeData(
+            type::semantic::NominalTypeData{nominal.definition, zc::mv(value)}));
+      }
+    }
+    if (data.is<type::semantic::UnionTypeData>()) {
+      auto alternatives =
+          rebuildSequence(data.get<type::semantic::UnionTypeData>().alternatives.asPtr());
+      if (alternatives == zc::none) return zc::none;
+      ZC_IF_SOME(value, alternatives) {
+        return publish(type::semantic::TypeData(type::semantic::UnionTypeData{zc::mv(value)}));
+      }
+    }
+    if (data.is<type::semantic::IntersectionTypeData>()) {
+      auto conjuncts =
+          rebuildSequence(data.get<type::semantic::IntersectionTypeData>().conjuncts.asPtr());
+      if (conjuncts == zc::none) return zc::none;
+      ZC_IF_SOME(value, conjuncts) {
+        return publish(
+            type::semantic::TypeData(type::semantic::IntersectionTypeData{zc::mv(value)}));
+      }
+    }
+    if (data.is<type::semantic::ReferenceTypeData>()) {
+      const auto& reference = data.get<type::semantic::ReferenceTypeData>();
+      auto referent = rebuild(reference.referent, depth + 1, nodes);
+      if (referent == zc::none) return zc::none;
+      ZC_IF_SOME(value, referent) {
+        return publish(type::semantic::TypeData(
+            type::semantic::ReferenceTypeData{reference.mutability, value}));
+      }
+    }
+    if (data.is<type::semantic::RawPointerTypeData>()) {
+      const auto& pointer = data.get<type::semantic::RawPointerTypeData>();
+      auto pointee = rebuild(pointer.pointee, depth + 1, nodes);
+      if (pointee == zc::none) return zc::none;
+      ZC_IF_SOME(value, pointee) {
+        return publish(type::semantic::TypeData(
+            type::semantic::RawPointerTypeData{pointer.mutability, value}));
+      }
+    }
+    if (data.is<type::semantic::ExistentialTypeData>()) {
+      const auto& existential = data.get<type::semantic::ExistentialTypeData>();
+      auto rebuildInterface = [&](const type::semantic::ExistentialInterfaceData& interface)
+          -> zc::Maybe<type::semantic::ExistentialInterfaceData> {
+        auto arguments = rebuildSequence(interface.arguments.asPtr());
+        if (arguments == zc::none) return zc::none;
+        ZC_IF_SOME(value, arguments) {
+          return type::semantic::ExistentialInterfaceData{interface.definition, zc::mv(value)};
+        }
+        return zc::none;
+      };
+      auto principal = rebuildInterface(existential.principal);
+      if (principal == zc::none) return zc::none;
+      zc::Vector<type::semantic::ExistentialInterfaceData> additional;
+      for (const auto& interface : existential.additionalInterfaces) {
+        auto rebuilt = rebuildInterface(interface);
+        if (rebuilt == zc::none) return zc::none;
+        ZC_IF_SOME(value, rebuilt) { additional.add(zc::mv(value)); }
+      }
+      zc::Vector<identity::DefId> markers(existential.markers.size());
+      for (const auto marker : existential.markers) { markers.add(marker); }
+      zc::Vector<type::semantic::AssociatedTypeBindingData> bindings;
+      for (const auto& binding : existential.associatedBindings) {
+        auto bindingType = rebuild(binding.type, depth + 1, nodes);
+        if (bindingType == zc::none) return zc::none;
+        ZC_IF_SOME(value, bindingType) {
+          bindings.add(type::semantic::AssociatedTypeBindingData{binding.associated, value});
+        }
+      }
+      ZC_IF_SOME(principalValue, principal) {
+        return publish(type::semantic::TypeData(type::semantic::ExistentialTypeData{
+            zc::mv(principalValue), zc::mv(additional), zc::mv(markers), zc::mv(bindings)}));
+      }
+    }
+    if (data.is<type::semantic::InterfaceBoundTypeData>()) {
+      const auto& interface = data.get<type::semantic::InterfaceBoundTypeData>().interface;
+      auto arguments = rebuildSequence(interface.arguments.asPtr());
+      if (arguments == zc::none) return zc::none;
+      ZC_IF_SOME(value, arguments) {
+        return publish(type::semantic::TypeData(type::semantic::InterfaceBoundTypeData{
+            type::semantic::InterfaceInstantiation{interface.interface, zc::mv(value)}}));
+      }
+    }
+    return zc::none;
+  }
+
+  type::SemanticTypeStore& semanticTypes;
+  zc::ArrayPtr<const type::semantic::TypeSubstitution> substitutions;
+};
+
+const signature::SemanticSignature* resolveSignaturePointer(const EventOverlayInput& input,
+                                                            identity::DefId definition) {
+  const signature::SemanticSignature* local = nullptr;
+  for (const auto& value : input.body.signatureFacts.signatures()) {
+    if (value.definition == definition) {
+      local = &value;
+      break;
+    }
+  }
+  const signature::SemanticSignature* imported = nullptr;
+  auto importedMaybe = input.body.importedSignatures.supportDefinition(definition);
+  ZC_IF_SOME(value, importedMaybe) { imported = &value; }
+  if (local != nullptr && imported != nullptr) return nullptr;
+  if (local != nullptr) return local;
+  return imported;
+}
+
+zc::Maybe<identity::DefId> materializedDefinitionForType(const EventOverlayInput& input,
+                                                         identity::DefId definition) {
+  auto entry = input.body.identities.definition(definition);
+  ZC_IF_SOME(value, entry) { return value.handle(); }
+  return zc::none;
+}
+
+}  // namespace
+
+namespace overlay_detail {
+
+/// \brief Enumerates the stored fields of one closed nominal struct type in declaration order.
+///
+/// Returns none for types with no projectable stored fields (primitives, tuples, objects,
+/// enums, or any type whose signature cannot be resolved).
+zc::Maybe<zc::Vector<StoredField>> enumerateStoredFields(const EventOverlayInput& input,
+                                                         identity::SemanticTypeId typeId) {
+  auto lookup = input.body.semanticTypes.get(typeId);
+  if (!lookup.is<type::SemanticTypeLookup>()) return zc::none;
+  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+  if (!data.is<type::semantic::NominalTypeData>()) return zc::none;
+  const auto& nominal = data.get<type::semantic::NominalTypeData>();
+  auto materialized = materializedDefinitionForType(input, nominal.definition);
+  if (materialized == zc::none) return zc::none;
+  identity::DefId definition;
+  ZC_IF_SOME(value, materialized) { definition = value; }
+  const auto* selected = resolveSignaturePointer(input, definition);
+  if (selected == nullptr) return zc::none;
+  if (selected->definitionKind != identity::DefinitionKind::Struct) return zc::none;
+  if (!selected->payload.variant().is<signature::NominalSignature>()) return zc::none;
+  const auto& nominalSignature = selected->payload.variant().get<signature::NominalSignature>();
+  zc::Vector<type::semantic::TypeSubstitution> substitutions;
+  if (!signature::nominalTypeSubstitutions(input.body.identities, definition, nominalSignature,
+                                           nominal, substitutions)) {
+    return zc::none;
+  }
+  ComponentTypeRebuilder rebuilder(input.body.semanticTypes, substitutions.asPtr());
+  zc::Vector<StoredField> fields;
+  for (const auto field : nominalSignature.fields) {
+    const auto* fieldSignature = resolveSignaturePointer(input, field);
+    if (fieldSignature == nullptr) return zc::none;
+    if (fieldSignature->definitionKind != identity::DefinitionKind::Field ||
+        !fieldSignature->payload.variant().is<signature::ValueSignature>() ||
+        !fieldSignature->scope.variant().is<signature::MemberSignatureScope>() ||
+        fieldSignature->scope.variant().get<signature::MemberSignatureScope>().owner !=
+            definition) {
+      return zc::none;
+    }
+    auto component =
+        rebuilder.rebuild(fieldSignature->payload.variant().get<signature::ValueSignature>().type);
+    if (component == zc::none) return zc::none;
+    ZC_IF_SOME(value, component) { fields.add(StoredField{field, value}); }
+  }
+  return fields;
+}
+
+/// \brief Resolves the declared deinitializer of one closed nominal struct type.
+///
+/// Returns the deinitializer definition for struct nominals that declare one,
+/// and none for primitives, tuples, objects, enums, or structs without a deinitializer.
+zc::Maybe<identity::DefId> directDeinitializerForType(const EventOverlayInput& input,
+                                                      identity::SemanticTypeId typeId) {
+  auto lookup = input.body.semanticTypes.get(typeId);
+  if (!lookup.is<type::SemanticTypeLookup>()) return zc::none;
+  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+  if (!data.is<type::semantic::NominalTypeData>()) return zc::none;
+  const auto& nominal = data.get<type::semantic::NominalTypeData>();
+  auto materialized = materializedDefinitionForType(input, nominal.definition);
+  if (materialized == zc::none) return zc::none;
+  identity::DefId definition;
+  ZC_IF_SOME(value, materialized) { definition = value; }
+  const auto* selected = resolveSignaturePointer(input, definition);
+  if (selected == nullptr) return zc::none;
+  if (selected->definitionKind != identity::DefinitionKind::Struct) return zc::none;
+  if (!selected->payload.variant().is<signature::NominalSignature>()) return zc::none;
+  const auto& nominalSignature = selected->payload.variant().get<signature::NominalSignature>();
+  for (const auto member : nominalSignature.members) {
+    auto memberEntry = input.body.identities.definition(member);
+    if (memberEntry == zc::none) return zc::none;
+    ZC_IF_SOME(value, memberEntry) {
+      if (value.record().kind() == identity::DefinitionKind::Destructor) { return member; }
+    }
+  }
+  return zc::none;
+}
+
+}  // namespace overlay_detail
+
+namespace {
+
 bool validBlock(const mir::MirFunction& function, mir::MirBlockId block) {
   return block.isValid() && block.ordinal() <= function.blocks.size();
 }
@@ -242,6 +563,85 @@ bool validEdge(const mir::MirFunction& function, const MirEdgePoint& edge) {
 }
 
 }  // namespace
+
+namespace overlay_detail {
+
+bool sameMirPlace(const mir::MirPlace& left, const mir::MirPlace& right) {
+  if (left.local() != right.local() || left.rootType() != right.rootType() ||
+      left.resultType() != right.resultType() ||
+      left.projections().size() != right.projections().size()) {
+    return false;
+  }
+  for (size_t index = 0; index < left.projections().size(); ++index) {
+    const auto& lp = left.projections()[index];
+    const auto& rp = right.projections()[index];
+    if (lp.kind() != rp.kind() || lp.inputType() != rp.inputType() ||
+        lp.resultType() != rp.resultType()) {
+      return false;
+    }
+    switch (lp.kind()) {
+      case mir::MirProjectionKind::Field:
+        if (lp.fieldValue().field != rp.fieldValue().field) return false;
+        break;
+      case mir::MirProjectionKind::Index:
+        if (lp.indexValue().index != rp.indexValue().index) return false;
+        break;
+      case mir::MirProjectionKind::Dereference:
+        break;
+      case mir::MirProjectionKind::Downcast:
+        if (lp.downcastValue().variant != rp.downcastValue().variant) return false;
+        break;
+      case mir::MirProjectionKind::Subslice:
+        if (lp.subsliceValue().first != rp.subsliceValue().first ||
+            lp.subsliceValue().pastLast != rp.subsliceValue().pastLast) {
+          return false;
+        }
+        break;
+    }
+  }
+  return true;
+}
+
+/// \brief Returns true when a move assignment reinterprets a value to a different type.
+///
+/// A type-changing move is the MIR projection of a checked-cast transmute: the
+/// operand's bits are preserved but its result type differs from the destination.
+/// The overlay emits cast-carrier roles and a resource plan for each such move.
+bool isTypeChangingMove(const mir::MirAssignmentStatement& assignment) {
+  if (assignment.value.kind() != mir::MirRvalueKind::Use) return false;
+  const auto& operand = assignment.value.useValue().operand;
+  if (operand.kind() != mir::MirOperandKind::Move) return false;
+  return operand.place().resultType() != assignment.destination.resultType();
+}
+
+/// \brief Builds one verified cast-resource plan for a type-changing move assignment.
+///
+/// The carrier is initialized at the source event and transferred at the commit
+/// event. A type-changing move has no failure edge, so the mode is Guaranteed and
+/// the route proof is Identity (the resource subject is preserved unchanged).
+zc::Maybe<VerifiedCastResourcePlanFact> buildCastResourcePlan(
+    const mir::MirFunction& function, const mir::MirBasicBlock& block, uint32_t statementOrdinal,
+    const mir::MirAssignmentStatement& assignment) {
+  const auto& operand = assignment.value.useValue().operand;
+  const MirEventKey carrierEvent{
+      MirLocation{function.owner, MirPoint::beforeStatement(block.id, statementOrdinal)}, 0};
+  const MirEventKey successEvent{
+      MirLocation{function.owner, MirPoint::beforeStatement(block.id, statementOrdinal)}, 2};
+  zc::Vector<CastResourceRoute> routes;
+  routes.add(CastResourceRoute{operand.place().clone(), assignment.destination.clone(),
+                               CastResourceRouteProof(CastResourceRouteIdentity{})});
+  return VerifiedCastResourcePlanFact{CastCarrierKey{carrierEvent},
+                                      checker::checked::CastMode::Guaranteed,
+                                      checker::checked::CastKind::RawPointerReinterpret,
+                                      operand.place().resultType(),
+                                      assignment.destination.resultType(),
+                                      assignment.destination.resultType(),
+                                      carrierEvent,
+                                      successEvent,
+                                      zc::mv(routes)};
+}
+
+}  // namespace overlay_detail
 
 bool isOwnershipPointInFunction(const MirPoint& point, const mir::MirFunction& function) {
   switch (point.kind()) {
