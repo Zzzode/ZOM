@@ -119,7 +119,7 @@ void lowerDiscardedReceiverCallFunction(PendingFunctionDeclaration&& function, H
   statements.add(returnId);
   ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
   ctx.add(HirLocalBinding{localId, hirLocalId(1), localType, initializerId, localSpan,
-                          initializerSpan});
+                          initializerSpan, zc::mv(shape.local.erasure)});
   ctx.add(HirNominalAggregateExpression{initializerId, aggregate.definition, aggregate.type,
                                         zc::mv(aggregate.elements), aggregate.category,
                                         aggregate.sourceSpan});

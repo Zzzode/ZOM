@@ -1,0 +1,13 @@
+interface Drawable { fn draw(this) -> i32; }
+interface Printed {}
+interface Logged {}
+
+struct Sprite { tag: i32, }
+impl Drawable for Sprite { fn draw(this) -> i32 { return 41; } }
+unsafe impl Printed for Sprite;
+unsafe impl Logged for Sprite;
+
+fn entry() -> i32 {
+  let sprite: dyn Drawable + Send + Printed + Logged = Sprite { tag: 0 };
+  return sprite.draw();
+}

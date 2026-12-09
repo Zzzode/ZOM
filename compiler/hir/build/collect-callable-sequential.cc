@@ -13,6 +13,41 @@
 
 namespace zomlang::compiler::hir::detail {
 
+namespace {
+
+bool canElideErasureBinding(const ast::Tree& tree,
+                            const checker::checked::VerifiedCheckedFacts& facts,
+                            const SequentialLocalBinding& binding) {
+  if (ast::NodeId(tree.node(binding.declarator).payload.words[ast::kVariableDeclaratorInitWord]) !=
+      binding.initializer) {
+    return false;
+  }
+  using Kind = SequentialInitializerKind;
+  switch (binding.initializerKind) {
+    case Kind::Literal:
+    case Kind::EnumVariant:
+    case Kind::LocalReference:
+    case Kind::ParameterReference:
+      return true;
+    case Kind::Aggregate:
+    case Kind::EnumVariantConstruction:
+      ZC_IF_SOME(aggregate, facts.aggregates().entryFor(binding.initializer)) {
+        for (const auto& element : aggregate.value.elements) {
+          if (element.adjustment != zc::none ||
+              facts.literals().indexOf(element.sourceNode) == zc::none) {
+            return false;
+          }
+        }
+        return true;
+      }
+      return false;
+    default:
+      return false;
+  }
+}
+
+}  // namespace
+
 zc::OneOf<PendingScopedBody, HirBuildResult> HirBuildContext::collectScopedBody(
     const SequentialLocalShape& shape, uint32_t ordinal) {
   const auto& tree = bound.tree();
@@ -101,10 +136,7 @@ HirFactCollection HirBuildContext::CallableBodyCollector::collectSequentialBody(
   ZC_IF_SOME(value, sequentialShapeMaybe) { sequentialShape = zc::mv(value); }
   // Dead-erase slice: skip the erasure cone (the erased local and its
   // transitively-dead concrete source) so only scalar locals reach
-  // MIR/LIR. Unrelated dead scalar locals stay in the shape. The
-  // verifier performs the same filter, guaranteeing one identical
-  // node-id layout. A filtered shape with zero bindings has no
-  // initializer to lower and is rejected.
+  // MIR/LIR. Unrelated dead scalar locals stay in the shape.
   {
     const auto dead = deadSequentialBindings(tree, sequentialShape);
     const auto removed =
@@ -114,15 +146,23 @@ HirFactCollection HirBuildContext::CallableBodyCollector::collectSequentialBody(
       if (isRemoved) anyRemoved = true;
     }
     if (anyRemoved) {
-      // Collect removed bindings for the fact count validation. The
-      // checker produces facts for every binding; the filter skips
-      // removed ones, so the count validation must add their
-      // contributions back.
+      bool removedExtendedErasure = false;
+      bool allRemovedBindingsCanElide = true;
       for (size_t i = 0; i < sequentialShape.bindings.size(); ++i) {
-        if (removed[i]) deadBindings.add(sequentialShape.bindings[i]);
+        if (!removed[i]) continue;
+        const auto& binding = sequentialShape.bindings[i];
+        deadBindings.add(binding);
+        allRemovedBindingsCanElide &= canElideErasureBinding(tree, context.facts, binding);
+        ZC_IF_SOME(coercion, context.facts.coercions().entryFor(binding.initializer)) {
+          removedExtendedErasure |= context.isExtendedDynType(coercion.value.destination);
+        }
       }
       auto filtered = filterDeadSequentialBindings(sequentialShape, removed);
-      if (filtered.bindings.empty()) { return unsupportedBody(); }
+      if (removedExtendedErasure && !allRemovedBindingsCanElide) return unsupportedBody();
+      // An admitted extended erasure can leave just a literal return.
+      if (filtered.bindings.empty() && !(removedExtendedErasure && filtered.returnsLiteral)) {
+        return unsupportedBody();
+      }
       sequentialShape = zc::mv(filtered);
     }
   }

@@ -356,14 +356,19 @@ zc::OneOf<PendingFunctionShape, HirBuildResult> HirBuildContext::CallableBodyCol
         zc::mv(ZC_ASSERT_NONNULL(aggregate)), zc::mv(ZC_ASSERT_NONNULL(localReference))});
   }
   // Receiver call return.
+  const bool initializedReceiver = parameterReference == zc::none
+                                       ? (aggregate != zc::none) != (literal != zc::none)
+                                       : aggregate == zc::none && literal == zc::none &&
+                                             local != zc::none &&
+                                             ZC_ASSERT_NONNULL(local).erasure != zc::none;
   if (receiverCall != zc::none && local != zc::none &&
       ZC_ASSERT_NONNULL(local).initializer != zc::none && localReference != zc::none &&
-      (aggregate != zc::none) != (literal != zc::none) &&
-      allNone(call, parameterReference, statementReceiverCall, statementReceiverReference) &&
+      initializedReceiver && allNone(call, statementReceiverCall, statementReceiverReference) &&
       callFieldsClear) {
-    return PendingFunctionShape(ReceiverCallReturn{
-        zc::mv(ZC_ASSERT_NONNULL(receiverCall)), zc::mv(ZC_ASSERT_NONNULL(local)),
-        zc::mv(aggregate), zc::mv(literal), zc::mv(ZC_ASSERT_NONNULL(localReference))});
+    return PendingFunctionShape(
+        ReceiverCallReturn{zc::mv(ZC_ASSERT_NONNULL(receiverCall)),
+                           zc::mv(ZC_ASSERT_NONNULL(local)), zc::mv(aggregate), zc::mv(literal),
+                           zc::mv(parameterReference), zc::mv(ZC_ASSERT_NONNULL(localReference))});
   }
   // Receiver self call return.
   if (receiverSelfCall != zc::none && methodReceiver != zc::none &&

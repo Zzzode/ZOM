@@ -138,39 +138,43 @@ in-repo corpus that must become source diagnostics.
   assignment (`type Iter<T> = U;`) is ZOM4123
   ImplGenericAssociatedTypeUnsupported until GAT substitution lands. The
   now-unreachable ZOM4107 was removed.
-- A8. PARTIAL 2026-12-08 (extended erasure checked). Annotated initializers,
-  returns, and mutable-local reassignment record a verified RFC 0005
-  `DynErase` adjustment. The checker matches a closed, non-generic concrete
+- A8. PARTIAL 2026-12-09 (native local extended erasure). Annotated
+  initializers, returns, and mutable-local reassignment record a verified
+  RFC 0005 `DynErase` adjustment. The checker matches a closed, non-generic concrete
   type to a non-generic impl using the principal, its type arguments, and its
   associated bindings. It can select authorized imported interfaces and
   impls. The adjustment names the instantiated principal and the stored
   witness. The checker proves each explicit or principal-inherited marker for
   the concrete type. A missing impl or a missing or explicitly negative marker
-  proof reports ZOM4018 at the failed obligation. Generic concrete types or
-  generic impls in the erasure path still report ZOM4124.
-- A8b. PARTIAL 2026-12-08 (argument and aggregate-field erasure checked).
+  proof reports ZOM4018 at the failed obligation. Supported native initializer
+  and return shapes lower through HIR, MIR, LIR, and LLVM with any number of
+  markers, associated type bindings, and closed principal type arguments.
+  Markers and bindings are checked constraints and carry no runtime data.
+- A8b. PARTIAL 2026-12-09 (native local extended argument and field erasure).
   Call arguments and aggregate fields carry the same verified single-step
-  adjustment in their enclosing facts. Native erasure covers the existing
-  supported expression shapes for a local non-generic principal and local
-  impl. Extended erasures outside that slice report ZOM4099 in the enclosing
-  executable definition. Open work for A8 and A8b includes HIR and MIR
-  lowering and LIR fat-pointer layout and vtable construction for extended
-  erasures, generic concrete and impl erasure, conditional coercion sites,
-  and multiple non-marker interfaces in `dyn A + B`.
+  adjustment in their enclosing facts. The native expression shapes use a
+  fat pointer and a vtable for the closed principal instantiation. The
+  principal, its super-interfaces, and the required concrete impls belong to
+  the current module. Open work for A8 and A8b includes cross-module vtable
+  linking, mutable-local reassignment, conditional coercion sites, and multiple
+  non-marker interfaces in `dyn A + B`. Generic concrete types or generic
+  impls in the erasure path still report ZOM4124.
 - A9. PARTIAL (explicit guaranteed upcast checker and verifier implemented).
   `value as dyn Target` records the unique principal inheritance path after
   checking substituted interface arguments, associated bindings, and marker
   implication. Invalid upcasts report ZOM4044. HIR rejects checked upcasts per
   definition with ZOM4099. Open: the HIR upcast node, MIR rvalue, and LIR
   fat-pointer layout and super-interface vtable adjustment.
-- A10. PARTIAL (native bare-local dispatch and extended checked dispatch).
-  Calls to methods declared directly on a bare local `dyn` principal use
-  native vtable dispatch. The checker and verifier also admit authorized
-  imported interface methods, unambiguous inherited methods, substituted
-  generic interface arguments, and receivers qualified by markers or
-  associated type bindings. Extended calls outside the native vtable slice
-  report ZOM4099 at the HIR capability boundary. Open: HIR and MIR lowering
-  and LIR vtable layout and slot selection for those extended calls.
+- A10. PARTIAL 2026-12-09 (native local extended dispatch).
+  Receivers with markers, associated type bindings, or closed principal
+  arguments dispatch through the instantiated principal's vtable. Calls can
+  select methods on the principal or unambiguous methods on a local
+  super-interface. Vtable construction substitutes arguments along transitive
+  inheritance edges, deduplicates identical super-interface instantiations,
+  and resolves method bodies from each exact local impl. Imported interface
+  methods and calls with open principal arguments remain outside native
+  dispatch and report ZOM4099. Cross-module vtable linking and multiple
+  behavior interfaces remain open.
 - A11. Type aliases expand transparently in signatures, implementation
   patterns, and body type annotations. This covers local and authorized imported
   aliases, generic arguments, and defaults that refer to earlier parameters.

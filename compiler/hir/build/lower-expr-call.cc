@@ -552,9 +552,9 @@ void lowerReceiverCallFunction(PendingFunctionDeclaration&& function, HirFnCtx& 
   const identity::SemanticTypeId receiverType = shape.localReference.type;
   const HirValueCategory receiverCategory = shape.localReference.category;
   const ir::CompactSpan receiverSpan = shape.localReference.sourceSpan;
-  // The receiver-call initializer is either a closed nominal aggregate (struct
-  // literal) or a scalar literal (enum variant discriminant). The builder
-  // populates exactly one.
+  const auto initializerType = shape.local.erasure == zc::none
+                                   ? localType
+                                   : ZC_ASSERT_NONNULL(shape.local.erasure).sourceType;
 
   // Fixed source-preorder stride matching the generic materializer: function F,
   // body F+1, local F+2, initializer F+3, return F+4, receiver
@@ -575,15 +575,19 @@ void lowerReceiverCallFunction(PendingFunctionDeclaration&& function, HirFnCtx& 
   statements.add(returnId);
   ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
   ctx.add(HirLocalBinding{localId, hirLocalId(1), localType, initializerId, localSpan,
-                          initializerSpan});
+                          initializerSpan, zc::mv(shape.local.erasure)});
   if (shape.aggregate != zc::none) {
     auto aggregate = zc::mv(ZC_ASSERT_NONNULL(shape.aggregate));
     ctx.add(HirNominalAggregateExpression{initializerId, aggregate.definition, aggregate.type,
                                           zc::mv(aggregate.elements), aggregate.category,
                                           aggregate.sourceSpan});
+  } else ZC_IF_SOME(parameter, shape.parameter) {
+    ctx.add(HirParameterReferenceExpression{initializerId, zc::mv(parameter.parameter),
+                                            parameter.type, parameter.category,
+                                            parameter.sourceSpan});
   } else {
     auto literalValue = zc::mv(ZC_ASSERT_NONNULL(shape.literal));
-    ctx.add(HirScalarLiteralExpression{initializerId, localType, zc::mv(literalValue),
+    ctx.add(HirScalarLiteralExpression{initializerId, initializerType, zc::mv(literalValue),
                                        HirValueCategory::Value, initializerSpan});
   }
   ctx.add(HirLocalReferenceExpression{receiverId, hirLocalId(1), receiverType, receiverCategory,

@@ -1,0 +1,28 @@
+[package]
+name = "extended_dyn_consumer"
+version = "1.0.0"
+edition = "2026"
+
+[[bin]]
+name = "extended_dyn_markers"
+path = "src/markers.zom"
+
+[[bin]]
+name = "extended_dyn_associated"
+path = "src/associated.zom"
+
+[[bin]]
+name = "extended_dyn_generic_narrow"
+path = "src/generic-narrow.zom"
+
+[[bin]]
+name = "extended_dyn_generic_wide"
+path = "src/generic-wide.zom"
+
+[[bin]]
+name = "extended_dyn_inherited"
+path = "src/inherited.zom"
+
+[[bin]]
+name = "extended_dyn_derived"
+path = "src/derived.zom"

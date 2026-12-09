@@ -23,6 +23,7 @@ set(CHECKER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/checker-diagnostic-projector.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/checker-diagnostic-id.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/checked-facts-repository.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/facts/closed-interface-hierarchy.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/coherence-facts.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/cross-module-facts.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/dispatch-facts.cc

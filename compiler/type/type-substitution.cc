@@ -17,6 +17,7 @@
 #include <algorithm>
 
 #include "compiler/type/semantic-type-data.h"
+#include "zc/core/debug.h"
 #include "zc/core/vector.h"
 
 namespace zomlang::compiler::type::semantic {
@@ -24,9 +25,14 @@ namespace zomlang::compiler::type::semantic {
 /// \brief Applies one simultaneous substitution to a closed semantic type.
 class SubstitutionWalker final {
 public:
-  SubstitutionWalker(SemanticTypeStore& store, zc::ArrayPtr<const TypeSubstitution> substitutions,
-                     zc::Maybe<InterfaceSelfSubstitution> interfaceSelf)
-      : store(store), substitutions(substitutions), interfaceSelf(interfaceSelf) {}
+  SubstitutionWalker(const SemanticTypeStore& store,
+                     zc::ArrayPtr<const TypeSubstitution> substitutions,
+                     zc::Maybe<InterfaceSelfSubstitution> interfaceSelf,
+                     zc::Maybe<SemanticTypeStore&> destination)
+      : store(store),
+        substitutions(substitutions),
+        interfaceSelf(interfaceSelf),
+        destination(destination) {}
 
   SubstituteTypeResult walk(identity::SemanticTypeId id) {
     auto lookup = store.get(id);
@@ -309,11 +315,14 @@ private:
     if (canonical.is<identity::IdentityInvariant>()) {
       return zc::mv(canonical.get<identity::IdentityInvariant>());
     }
-    auto interned = store.intern(zc::mv(canonical.get<CanonicalTypeData>()));
-    if (interned.is<identity::IdentityInvariant>()) {
-      return zc::mv(interned.get<identity::IdentityInvariant>());
+    auto& payload = canonical.get<CanonicalTypeData>();
+    auto resolved = destination == zc::none
+                        ? store.findInterned(payload)
+                        : ZC_ASSERT_NONNULL(destination).intern(zc::mv(payload));
+    if (resolved.is<identity::IdentityInvariant>()) {
+      return zc::mv(resolved.get<identity::IdentityInvariant>());
     }
-    return interned.get<SemanticTypeInterned>().id;
+    return resolved.get<SemanticTypeInterned>().id;
   }
 
   SubstituteTypeResult replacement(identity::SemanticTypeId id) {
@@ -325,17 +334,26 @@ private:
     return id;
   }
 
-  SemanticTypeStore& store;
+  const SemanticTypeStore& store;
   zc::ArrayPtr<const TypeSubstitution> substitutions;
   zc::Maybe<InterfaceSelfSubstitution> interfaceSelf;
+  zc::Maybe<SemanticTypeStore&> destination;
 };
 
 SubstituteTypeResult substituteType(SemanticTypeStore& store, identity::SemanticTypeId type,
                                     zc::ArrayPtr<const TypeSubstitution> substitutions,
                                     zc::Maybe<InterfaceSelfSubstitution> interfaceSelf) {
   if (substitutions.size() == 0 && interfaceSelf == zc::none) { return type; }
-  SubstitutionWalker walker(store, substitutions, interfaceSelf);
+  SubstitutionWalker walker(store, substitutions, interfaceSelf, store);
   return walker.walk(type);
+}
+
+zc::Maybe<identity::SemanticTypeId> findSubstitutedType(
+    const SemanticTypeStore& store, identity::SemanticTypeId type,
+    zc::ArrayPtr<const TypeSubstitution> substitutions) {
+  auto result = SubstitutionWalker(store, substitutions, zc::none, zc::none).walk(type);
+  if (!result.is<identity::SemanticTypeId>()) return zc::none;
+  return result.get<identity::SemanticTypeId>();
 }
 
 namespace {
@@ -343,7 +361,7 @@ namespace {
 /// \brief Stack-local recursive search for any TypeParameter leaf.
 class TypeParameterSearch final {
 public:
-  TypeParameterSearch(SemanticTypeStore& store, bool includeInterfaceSelf)
+  TypeParameterSearch(const SemanticTypeStore& store, bool includeInterfaceSelf)
       : storeValue(store), includeInterfaceSelf(includeInterfaceSelf) {}
 
   bool walk(identity::SemanticTypeId id) {
@@ -414,7 +432,7 @@ private:
     return false;
   }
 
-  SemanticTypeStore& storeValue;
+  const SemanticTypeStore& storeValue;
   bool includeInterfaceSelf;
 };
 
@@ -425,7 +443,7 @@ bool containsTypeParameter(SemanticTypeStore& store, identity::SemanticTypeId ty
   return search.walk(type);
 }
 
-bool containsOpenType(SemanticTypeStore& store, identity::SemanticTypeId type) {
+bool containsOpenType(const SemanticTypeStore& store, identity::SemanticTypeId type) {
   TypeParameterSearch search(store, true);
   return search.walk(type);
 }

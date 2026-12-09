@@ -114,6 +114,12 @@ private:
       ast::NodeId expression, identity::SemanticTypeId resultType) const;
   zc::Maybe<checker::checked::CanonicalConstValue> lowerLiteralFloatCast(
       ast::NodeId expression, identity::SemanticTypeId resultType) const;
+  zc::Maybe<const checker::signature::InterfaceSignature&> localInterface(
+      identity::DefId definition) const;
+  bool supportsNativeDynDispatch(const checker::checked::CheckedCallEnvelope& invocation,
+                                 const checker::checked::DynMethodCallable& method) const;
+  bool supportsNativeDynErase(const checker::checked::CoercionAdjustment& adjustment) const;
+  bool isExtendedDynType(identity::SemanticTypeId type) const;
 
   HirFactCollection collectCallable(const CallableSite& site);
   class CallableBodyCollector;
@@ -156,7 +162,7 @@ private:
   zc::HashMap<identity::DefId, DefinitionPosition> signatureRoots;
   zc::Vector<ast::NodeId> deadEraseInitializers;
   zc::Vector<ast::NodeId> devirtualizedEraseInitializers;
-  zc::Vector<ast::NodeId> callArgumentEraseInitializers;
+  zc::Vector<ast::NodeId> materializedEraseInitializers;
   zc::Vector<ast::NodeId> loweredTaskCalls;
   zc::Vector<identity::DefId> sequentialCallDefinitions;
   zc::Vector<PendingValueDeclaration> pending;

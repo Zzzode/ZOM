@@ -1,9 +1,7 @@
-// RUN: cd %corpus && ! %zomc compile --check 03-types/dyn_erasure_generic_principal_capability_neg_79.zom > %t 2>&1
+// RUN: cd %corpus && %zomc compile --check 03-types/dyn_erasure_generic_principal_capability_neg_79.zom > %t 2>&1
 // RUN: %FileCheck %s --input-file %t
 
+// The local erasure uses the closed Convert<i32> principal.
+
+// CHECK-NOT: Error [
 // CHECK-NOT: internal compiler error
-// CHECK-NOT: ZOM4009
-// CHECK: Error [ZOM4099]:
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: ZOM4009
-// CHECK: 1 error generated.

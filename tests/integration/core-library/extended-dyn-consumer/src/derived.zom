@@ -1,0 +1,13 @@
+interface Base { fn base(this) -> i32; }
+interface Child : Base { fn child(this) -> i32; }
+
+struct Sprite { tag: i32, }
+impl Base for Sprite { fn base(this) -> i32 { return 67; } }
+impl Child for Sprite { fn child(this) -> i32 { return 73; } }
+
+fn dispatch(value: dyn Child) -> i32 { return value.child(); }
+
+fn entry() -> i32 {
+  let value: dyn Child = Sprite { tag: 0 };
+  return dispatch(value);
+}

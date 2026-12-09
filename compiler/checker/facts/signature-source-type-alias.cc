@@ -410,8 +410,8 @@ namespace zomlang::compiler::checker::signature {
 
 bool SignatureFactsCanonicalCodec::matchesClosedImplPattern(
     const ImplPatternKey& pattern, identity::SemanticTypeId self, identity::DefId interface,
-    zc::ArrayPtr<const identity::SemanticTypeId> arguments, type::SemanticTypeStore& semanticTypes,
-    const CheckerIdentityAuthority& identities) {
+    zc::ArrayPtr<const identity::SemanticTypeId> arguments,
+    const type::SemanticTypeStore& semanticTypes, const CheckerIdentityAuthority& identities) {
   const auto isClosed = [&](identity::SemanticTypeId type) {
     return semanticTypes.get(type).is<type::SemanticTypeLookup>() &&
            !type::semantic::containsOpenType(semanticTypes, type);

@@ -33,6 +33,43 @@ checker::PrimitiveOperation reverseComparison(checker::PrimitiveOperation operat
 
 }  // namespace
 
+zc::Maybe<HirBuildResult> HirBuildContext::CallableBodyCollector::appendDynCallArgument(
+    ast::NodeId argumentNode, const checker::checked::CheckedArgumentFact& argument,
+    zc::Vector<HirDirectCallArgument>& lowered) {
+  const auto span = context.compactRange(tree.node(argumentNode).range);
+  const auto type = context.facts.nodeTypes().entryFor(argumentNode);
+  if (span == zc::none || type == zc::none) return missingFact();
+  if (argument.sourceNode != argumentNode || argument.sourceType != ZC_ASSERT_NONNULL(type).value ||
+      argument.parameterType != argument.sourceType || argument.adjustment != zc::none) {
+    return invalidFact();
+  }
+  const auto sourceSpan = ZC_ASSERT_NONNULL(span);
+  ZC_IF_SOME(literal, context.facts.literals().entryFor(argumentNode)) {
+    if (literal.value.type != argument.sourceType ||
+        !context.spanMatches(literal.value.sourceSpan, sourceSpan)) {
+      return invalidFact();
+    }
+    lowered.add(HirDirectCallArgument{argument.sourceType, literal.value.literal.clone(), zc::none,
+                                      zc::none, zc::none, zc::none, sourceSpan});
+    return zc::none;
+  }
+  ZC_IF_SOME(handle, resolvedCallableParameter(context.bound.bindings(), argumentNode)) {
+    ZC_IF_SOME(authority, context.registries.callableParameter(handle)) {
+      for (const auto& parameter : parameters) {
+        if (parameter.key == authority.key() && parameter.type == argument.sourceType) {
+          lowered.add(HirDirectCallArgument{argument.sourceType, zc::none, authority.key().clone(),
+                                            zc::none, zc::none, zc::none, sourceSpan});
+          return zc::none;
+        }
+      }
+    }
+    return invalidFact();
+  }
+  return rejectHirCapability<HirModuleCandidate>(definition.definition, context.registries,
+                                                 ir::IrFailureKind::UnsupportedSourceConstruct,
+                                                 context.sourceFiles.expand(sourceSpan));
+}
+
 zc::Maybe<HirBuildResult> HirBuildContext::CallableBodyCollector::collectCallFacts() {
   ast::NodeId callNode = shape.value;
   if (!shape.returnsReceiverCall && !shape.returnsDirectAggregateCall &&
@@ -292,6 +329,13 @@ zc::Maybe<HirBuildResult> HirBuildContext::CallableBodyCollector::collectCallFac
                 const auto argumentNodes = tree.list(arguments);
                 for (size_t index = 0; index < argumentNodes.size(); ++index) {
                   const auto argument = argumentNodes[index];
+                  if (liveErase) {
+                    ZC_IF_SOME(failure, appendDynCallArgument(argument, invocation.arguments[index],
+                                                              callArguments)) {
+                      return zc::mv(failure);
+                    }
+                    continue;
+                  }
                   auto argumentTypeIndex = context.facts.nodeTypes().indexOf(argument);
                   auto literalIndex = context.facts.literals().indexOf(argument);
                   auto argumentSpan = context.compactRange(tree.node(argument).range);
@@ -586,34 +630,11 @@ zc::Maybe<HirBuildResult> HirBuildContext::CallableBodyCollector::collectCallFac
               zc::Vector<HirDirectCallArgument> callArguments;
               const auto argumentNodes = tree.list(arguments);
               for (size_t index = 0; index < argumentNodes.size(); ++index) {
-                const auto argument = argumentNodes[index];
-                auto argumentTypeIndex = context.facts.nodeTypes().indexOf(argument);
-                auto literalIndex = context.facts.literals().indexOf(argument);
-                auto argumentSpan = context.compactRange(tree.node(argument).range);
-                if (argumentTypeIndex == zc::none || literalIndex == zc::none ||
-                    argumentSpan == zc::none) {
-                  return missingFact();
+                ZC_IF_SOME(failure,
+                           appendDynCallArgument(argumentNodes[index], invocation.arguments[index],
+                                                 callArguments)) {
+                  return zc::mv(failure);
                 }
-                size_t argumentTypeSlot = 0;
-                size_t literalSlot = 0;
-                ZC_IF_SOME(value, argumentTypeIndex) { argumentTypeSlot = value; }
-                ZC_IF_SOME(value, literalIndex) { literalSlot = value; }
-                const auto argumentType =
-                    context.facts.nodeTypes().entries()[argumentTypeSlot].value;
-                const auto& checkedArgument = invocation.arguments[index];
-                const auto& literal = context.facts.literals().entries()[literalSlot].value;
-                if (checkedArgument.sourceNode != argument ||
-                    checkedArgument.sourceType != argumentType ||
-                    checkedArgument.parameterType != argumentType ||
-                    checkedArgument.adjustment != zc::none || literal.node != argument ||
-                    literal.type != argumentType ||
-                    !context.spanMatches(literal.sourceSpan, ZC_ASSERT_NONNULL(argumentSpan))) {
-                  return invalidFact();
-                }
-                callArguments.add(HirDirectCallArgument{argumentType, literal.literal.clone(),
-                                                        zc::Maybe<identity::CallableParameterKey>(),
-                                                        zc::none, zc::none, zc::none,
-                                                        ZC_ASSERT_NONNULL(argumentSpan)});
               }
               receiverCall = HirReceiverCallExpression{
                   HirNodeId(),

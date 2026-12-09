@@ -1130,6 +1130,7 @@ struct ReceiverCallReturn {
   HirLocalBinding local;
   zc::Maybe<HirNominalAggregateExpression> aggregate;
   zc::Maybe<checker::checked::CanonicalConstValue> literal;
+  zc::Maybe<HirParameterReferenceExpression> parameter;
   HirLocalReferenceExpression localReference;
 };
 

@@ -12,6 +12,7 @@
 #include "compiler/binder/metadata/immutable-binding-metadata.h"
 #include "compiler/binder/metadata/immutable-definition-inventory.h"
 #include "compiler/checker/admission/surface-admission.h"
+#include "compiler/checker/facts/closed-interface-hierarchy.h"
 #include "compiler/checker/facts/signature-facts.h"
 #include "compiler/hir/build/hir-build-context.h"
 #include "compiler/hir/build/hir-pending.h"
@@ -21,6 +22,7 @@
 #include "compiler/identity/key/definition-key.h"
 #include "compiler/type/semantic-type-data.h"
 #include "compiler/type/semantic-type-store.h"
+#include "compiler/type/type-substitution.h"
 #include "zc/core/map.h"
 
 namespace zomlang::compiler::hir::detail {
@@ -50,43 +52,124 @@ zc::Maybe<size_t> uniquePosition(const zc::HashMap<identity::DefId, DefinitionPo
   return zc::none;
 }
 
-bool supportsNativeDynDispatch(const checker::checked::CheckedCallEnvelope& invocation,
-                               const checker::checked::DynMethodCallable& method,
-                               const type::SemanticTypeStore& semanticTypes,
-                               const binder::ImmutableDefinitionInventory& definitions) {
+zc::Maybe<const type::semantic::ExistentialTypeData&> dynType(const type::SemanticTypeStore& types,
+                                                              identity::SemanticTypeId type,
+                                                              bool lookThroughReference = false) {
   using type::semantic::ExistentialTypeData;
-  if (invocation.receiver == zc::none) { return false; }
-  const auto lookup = semanticTypes.get(ZC_ASSERT_NONNULL(invocation.receiver).sourceType);
-  if (!lookup.is<type::SemanticTypeLookup>()) { return false; }
+  using type::semantic::ReferenceTypeData;
+  const auto lookup = types.get(type);
+  if (!lookup.is<type::SemanticTypeLookup>()) return zc::none;
   const auto& data = lookup.get<type::SemanticTypeLookup>().data();
-  if (!data.is<ExistentialTypeData>()) { return false; }
-  const auto& receiver = data.get<ExistentialTypeData>();
-  return receiver.principal.arguments.empty() && receiver.markers.empty() &&
-         receiver.additionalInterfaces.empty() && receiver.associatedBindings.empty() &&
-         method.interface == receiver.principal.definition &&
-         definitions.indexOf(method.interface) != zc::none &&
-         definitions.indexOf(method.method) != zc::none;
+  if (data.is<ExistentialTypeData>()) return data.get<ExistentialTypeData>();
+  if (lookThroughReference && data.is<ReferenceTypeData>()) {
+    return dynType(types, data.get<ReferenceTypeData>().referent);
+  }
+  return zc::none;
 }
 
-bool supportsNativeDynErase(const checker::checked::CoercionAdjustment& adjustment,
-                            const type::SemanticTypeStore& semanticTypes,
-                            const binder::ImmutableDefinitionInventory& definitions) {
-  using checker::checked::DynEraseStep;
-  using type::semantic::ExistentialTypeData;
-  if (adjustment.site == checker::checked::CoercionSite::AssignmentRhs) { return false; }
-  const auto lookup = semanticTypes.get(adjustment.destination);
-  if (!lookup.is<type::SemanticTypeLookup>()) { return false; }
-  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
-  if (!data.is<ExistentialTypeData>()) { return false; }
-  const auto& target = data.get<ExistentialTypeData>();
-  const auto& step = adjustment.steps[0].variant().get<DynEraseStep>();
-  return target.principal.arguments.empty() && target.markers.empty() &&
-         target.additionalInterfaces.empty() && step.interface.arguments.empty() &&
-         step.interface.interface == target.principal.definition &&
-         definitions.indexOf(target.principal.definition) != zc::none &&
-         definitions.implementation(step.impl) != zc::none;
+bool supportsDynAggregateSource(const checker::checked::VerifiedCheckedFacts& facts,
+                                const checker::checked::AggregateElementFact& element) {
+  const auto inner = facts.aggregates().entryFor(element.sourceNode);
+  if (inner == zc::none ||
+      !ZC_ASSERT_NONNULL(inner).value.kind.variant().is<checker::checked::NominalAggregate>()) {
+    return false;
+  }
+  for (const auto& field : ZC_ASSERT_NONNULL(inner).value.elements) {
+    if (field.sourceType != field.destinationType ||
+        facts.literals().indexOf(field.sourceNode) == zc::none) {
+      return false;
+    }
+  }
+  return true;
 }
 }  // namespace
+
+zc::Maybe<const checker::signature::InterfaceSignature&> HirBuildContext::localInterface(
+    identity::DefId definition) const {
+  if (bound.definitions().indexOf(definition) == zc::none) return zc::none;
+  ZC_IF_SOME(position, uniquePosition(localSignaturePositions, definition)) {
+    const auto& value = localSignatures[position].payload.variant();
+    if (value.is<checker::signature::InterfaceSignature>()) {
+      return value.get<checker::signature::InterfaceSignature>();
+    }
+  }
+  return zc::none;
+}
+
+bool HirBuildContext::isExtendedDynType(identity::SemanticTypeId type) const {
+  ZC_IF_SOME(existential, dynType(checkedTypes, type)) {
+    if (!existential.markers.empty() || !existential.associatedBindings.empty() ||
+        !existential.principal.arguments.empty()) {
+      return true;
+    }
+    ZC_IF_SOME(signature, localInterface(existential.principal.definition)) {
+      return !signature.parents.empty();
+    }
+  }
+  return false;
+}
+
+bool HirBuildContext::supportsNativeDynDispatch(
+    const checker::checked::CheckedCallEnvelope& invocation,
+    const checker::checked::DynMethodCallable& method) const {
+  if (invocation.receiver == zc::none || bound.definitions().indexOf(method.method) == zc::none) {
+    return false;
+  }
+  const auto source = ZC_ASSERT_NONNULL(invocation.receiver).sourceType;
+  const auto receiver = dynType(checkedTypes, source, /*lookThroughReference=*/true);
+  if (receiver == zc::none || !ZC_ASSERT_NONNULL(receiver).additionalInterfaces.empty() ||
+      type::semantic::containsOpenType(semanticTypes, source) ||
+      type::semantic::containsOpenType(semanticTypes, invocation.calleeType)) {
+    return false;
+  }
+  const auto declaration = localInterface(method.interface);
+  if (declaration == zc::none || !ZC_ASSERT_NONNULL(declaration).members.contains(method.method)) {
+    return false;
+  }
+  const auto hierarchy = checker::signature::closedInterfaceHierarchy(
+      semanticTypes, ZC_ASSERT_NONNULL(receiver).principal,
+      [&](identity::DefId definition) { return localInterface(definition); });
+  if (hierarchy == zc::none) return false;
+  size_t candidates = 0;
+  for (const auto& interface : ZC_ASSERT_NONNULL(hierarchy)) {
+    if (interface.interface == method.interface) ++candidates;
+  }
+  return candidates == 1;
+}
+
+bool HirBuildContext::supportsNativeDynErase(
+    const checker::checked::CoercionAdjustment& adjustment) const {
+  if (adjustment.site == checker::checked::CoercionSite::AssignmentRhs) return false;
+  const auto target = dynType(checkedTypes, adjustment.destination);
+  if (target == zc::none || !ZC_ASSERT_NONNULL(target).additionalInterfaces.empty() ||
+      type::semantic::containsOpenType(semanticTypes, adjustment.destination)) {
+    return false;
+  }
+  const auto& principal = ZC_ASSERT_NONNULL(target).principal;
+  const auto& step = adjustment.steps[0].variant().get<checker::checked::DynEraseStep>();
+  if (step.interface.interface != principal.definition ||
+      step.interface.arguments.asPtr() != principal.arguments.asPtr() ||
+      bound.definitions().implementation(step.impl) == zc::none) {
+    return false;
+  }
+  const auto hierarchy = checker::signature::closedInterfaceHierarchy(
+      semanticTypes, principal,
+      [&](identity::DefId definition) { return localInterface(definition); });
+  if (hierarchy == zc::none) return false;
+  for (const auto& interface : ZC_ASSERT_NONNULL(hierarchy)) {
+    const bool isPrincipal = interface.interface == principal.definition;
+    if (!isPrincipal && ZC_ASSERT_NONNULL(localInterface(interface.interface)).markerOnly) {
+      continue;
+    }
+    const auto impl = checker::signature::findClosedImpl(
+        semanticTypes, registries, signatureFacts.implHeads(), adjustment.source, interface);
+    if (impl == zc::none || (isPrincipal && impl != step.impl) ||
+        bound.definitions().implementation(ZC_ASSERT_NONNULL(impl)) == zc::none) {
+      return false;
+    }
+  }
+  return true;
+}
 
 // Returns the primitive kind of an interned semantic type, or none when the
 // type is not a primitive. Used by the unary-return desugaring to pick the
@@ -100,14 +183,9 @@ zc::Maybe<type::semantic::PrimitiveKind> primitiveKindOf(const type::SemanticTyp
   return data.get<type::semantic::PrimitiveTypeData>().kind;
 }
 
-// Returns true when the interned semantic type is an existential (dyn) type.
-// The HIR/MIR erasure carrier (existential locals, vtable construction) is not
-// built yet, so a function whose return type is existential is rejected as an
-// unsupported construct (ZOM4099), never silently scalar-lowered.
+// Tests the semantic type of an existential value.
 bool isExistentialSemanticType(const type::SemanticTypeStore& store, identity::SemanticTypeId id) {
-  auto lookup = store.get(id);
-  return lookup.is<type::SemanticTypeLookup>() &&
-         lookup.get<type::SemanticTypeLookup>().data().is<type::semantic::ExistentialTypeData>();
+  return dynType(store, id) != zc::none;
 }
 
 zc::Maybe<PrimitiveUnaryDesugar> desugarPrimitiveUnary(checker::PrimitiveOperation unaryOperation,
@@ -370,14 +448,13 @@ HirFactCollection HirBuildContext::collect() {
                                          ir::IrFailureKind::InvalidFact, module, registries, 10);
   }
 
-  // Native vtable slots belong to a local, unqualified principal interface.
+  // Every declaring interface in a native receiver's hierarchy must be local.
   for (const auto& entry : facts.calls().entries()) {
     const auto& invocation = entry.value.invocation;
     const auto& selected = invocation.selected.variant();
     using checker::checked::DynMethodCallable;
     if (!selected.is<DynMethodCallable>() ||
-        supportsNativeDynDispatch(invocation, selected.get<DynMethodCallable>(), checkedTypes,
-                                  bound.definitions())) {
+        supportsNativeDynDispatch(invocation, selected.get<DynMethodCallable>())) {
       continue;
     }
     const auto owner = enclosingExecutableDefinition(bound.tree(), bound.definitions(), entry.key);
@@ -412,8 +489,8 @@ HirFactCollection HirBuildContext::collect() {
   };
 
   // Native erasure can elide dead locals, devirtualize receiver-only locals,
-  // and materialize carriers for direct-call argument locals and aggregate
-  // construction returns. These paths require a local principal and impl.
+  // and materialize carriers for receiver and argument locals and aggregate
+  // construction returns.
   if (facts.coercions().size() != 0) {
     // Validate every coercion before admitting any capability failure, so a
     // malformed entry can never be masked by an earlier well-formed one.
@@ -429,7 +506,7 @@ HirFactCollection HirBuildContext::collect() {
       }
     }
     for (const auto& entry : facts.coercions().entries()) {
-      if (!supportsNativeDynErase(entry.value, checkedTypes, bound.definitions())) {
+      if (!supportsNativeDynErase(entry.value)) {
         return rejectDynErase(entry.key, entry.value.sourceSpan);
       }
       if (entry.value.site == checker::checked::CoercionSite::AnnotatedInitializer &&
@@ -443,8 +520,8 @@ HirFactCollection HirBuildContext::collect() {
         continue;
       }
       if (entry.value.site == checker::checked::CoercionSite::AnnotatedInitializer &&
-          isCallArgumentEraseInitializer(bound.tree(), bound.definitions(), entry.key)) {
-        callArgumentEraseInitializers.add(entry.key);
+          isMaterializedEraseInitializer(bound.tree(), bound.definitions(), facts, entry.key)) {
+        materializedEraseInitializers.add(entry.key);
         continue;
       }
       if (entry.value.site == checker::checked::CoercionSite::Return &&
@@ -474,7 +551,7 @@ HirFactCollection HirBuildContext::collect() {
                                              ir::IrFailureKind::AdditionalFact, module, registries,
                                              4);
       }
-      if (!supportsNativeDynErase(adjustment, checkedTypes, bound.definitions())) {
+      if (!supportsNativeDynErase(adjustment)) {
         return rejectDynErase(callEntry.key, adjustment.sourceSpan);
       }
     }
@@ -483,7 +560,7 @@ HirFactCollection HirBuildContext::collect() {
     for (const auto& element : aggregate.value.elements) {
       ZC_IF_SOME(adjustment, element.adjustment) {
         if (isSingleDynEraseAdjustment(adjustment) &&
-            !supportsNativeDynErase(adjustment, checkedTypes, bound.definitions())) {
+            (!supportsNativeDynErase(adjustment) || !supportsDynAggregateSource(facts, element))) {
           return rejectDynErase(aggregate.key, adjustment.sourceSpan);
         }
       }

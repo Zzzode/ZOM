@@ -1,0 +1,18 @@
+interface Mapping<T> { fn map(this, input: T) -> T; }
+interface Intermediate<T> : Mapping<T> { fn middle(this) -> i32; }
+interface Other<T> : Mapping<T> {}
+interface Derived<T> : Intermediate<T> + Other<T> { fn leaf(this) -> i32; }
+
+struct Sprite { tag: i32, }
+impl Mapping<i64> for Sprite { fn map(this, input: i64) -> i64 { return input; } }
+impl Mapping<i32> for Sprite { fn map(this, input: i32) -> i32 { return input; } }
+impl Intermediate<i32> for Sprite { fn middle(this) -> i32 { return 71; } }
+impl Other<i32> for Sprite {}
+impl Derived<i32> for Sprite { fn leaf(this) -> i32 { return 73; } }
+
+fn dispatch(value: dyn Derived<i32>) -> i32 { return value.map(67); }
+
+fn entry() -> i32 {
+  let value: dyn Derived<i32> = Sprite { tag: 0 };
+  return dispatch(value);
+}

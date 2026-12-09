@@ -307,12 +307,12 @@ zc::Maybe<HirBuildResult> HirBuildContext::CallableBodyCollector::collectLocalIn
   initializerNode = HirNodeId();
   zc::Maybe<ir::CompactSpan> initializerSource;
   ZC_IF_SOME(value, initializerSpan) { initializerSource = value; }
-  // A call-argument-erase initializer carries a single DynErase
+  // A materialized erasure initializer carries a single DynErase
   // coercion: the binding stores the existential (destination) type
   // while the aggregate expression keeps the concrete (source) type.
   identity::SemanticTypeId bindingType = initializerType;
   zc::Maybe<HirErasureRecord> erasure;
-  for (const auto& erased : context.callArgumentEraseInitializers) {
+  for (const auto& erased : context.materializedEraseInitializers) {
     if (erased != initializer) continue;
     auto coercionIndex = context.facts.coercions().indexOf(initializer);
     if (coercionIndex == zc::none) { return missingFact(); }
@@ -345,7 +345,7 @@ zc::Maybe<HirBuildResult> HirBuildContext::CallableBodyCollector::collectLocalIn
       if (receiverSpan == zc::none) { return missingFact(); }
       referenceSpan = ZC_ASSERT_NONNULL(receiverSpan);
     }
-    localReference = HirLocalReferenceExpression{HirNodeId(), HirLocalId(), initializerType,
+    localReference = HirLocalReferenceExpression{HirNodeId(), HirLocalId(), bindingType,
                                                  HirValueCategory::Place, zc::mv(referenceSpan)};
   }
   if (isScalarLiteral(tree.node(initializer).kind)) {
@@ -469,6 +469,7 @@ zc::Maybe<HirBuildResult> HirBuildContext::CallableBodyCollector::collectLocalIn
     aggregateIsEnumConstruction = isEnumConstructionCall(tree, initializer);
   } else if (shape.returnsDirectExistentialCall &&
              tree.node(initializer).kind == ast::SyntaxKind::CallExpression) {
+    if (ZC_ASSERT_NONNULL(local).erasure != zc::none) return unsupportedBody();
     // The existential-call initializer is a direct call returning the
     // existential type. The call already produces the fat-pointer
     // carrier, so no erasure coercion is needed.

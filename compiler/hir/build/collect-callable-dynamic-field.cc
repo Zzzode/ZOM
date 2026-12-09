@@ -192,7 +192,7 @@ HirFactCollection HirBuildContext::CallableBodyCollector::collectDynamicFieldCal
           tree.node(calleeNode).payload.words[ast::kMemberExpressionAccessWord]) !=
           ast::MemberAccessKind::Dot ||
       !tree.contains(typeArguments) || !typeArguments.empty() || !tree.contains(arguments) ||
-      !arguments.empty() || callSpan == zc::none) {
+      callSpan == zc::none) {
     return missingFact();
   }
   const ast::NodeId receiverNode(
@@ -236,10 +236,10 @@ HirFactCollection HirBuildContext::CallableBodyCollector::collectDynamicFieldCal
       calleeMember.adjustment != zc::none || invocation.calleeType != calleeMember.memberType ||
       invocation.successType != valueType || invocation.resultType != valueType ||
       invocation.receiver == zc::none || invocation.receiverMode == zc::none ||
-      invocation.receiverAdjustment == zc::none || invocation.arguments.size() != 0 ||
+      invocation.receiverAdjustment == zc::none || invocation.arguments.size() != arguments.size ||
       invocation.substitutions != zc::none || invocation.witnesses != zc::none ||
       invocation.raises != zc::none || dispatch.fact.receiver == zc::none ||
-      dispatch.fact.arguments.size() != 0 || dispatch.fact.successType != valueType ||
+      dispatch.fact.arguments.size() != arguments.size || dispatch.fact.successType != valueType ||
       dispatch.fact.resultType != valueType || dispatch.fact.substitutions != zc::none ||
       dispatch.fact.witnesses != zc::none || dispatch.fact.raises != zc::none ||
       !context.spanMatches(context.facts.calls().entries()[checkedCallSlot].value.sourceSpan,
@@ -292,6 +292,14 @@ HirFactCollection HirBuildContext::CallableBodyCollector::collectDynamicFieldCal
         if (receiverSpan == zc::none) { return missingFact(); }
         zc::Vector<checker::checked::ReceiverAdjustmentStep> steps;
         steps.add(expectedStep);
+        zc::Vector<HirDirectCallArgument> callArguments;
+        const auto argumentNodes = tree.list(arguments);
+        for (size_t index = 0; index < argumentNodes.size(); ++index) {
+          ZC_IF_SOME(failure, appendDynCallArgument(argumentNodes[index],
+                                                    invocation.arguments[index], callArguments)) {
+            return zc::mv(failure);
+          }
+        }
         HirLocalReferenceExpression receiverReference{HirNodeId(), HirLocalId(), fieldReadType,
                                                       HirValueCategory::Place,
                                                       ZC_ASSERT_NONNULL(receiverSpan)};
@@ -305,7 +313,7 @@ HirFactCollection HirBuildContext::CallableBodyCollector::collectDynamicFieldCal
             mode,
             zc::mv(steps),
             invocation.resultType,
-            zc::Vector<HirDirectCallArgument>{},
+            zc::mv(callArguments),
             ZC_ASSERT_NONNULL(callSpan),
             zc::Maybe<identity::DefId>(
                 selected.get<checker::checked::DynMethodCallable>().interface)};

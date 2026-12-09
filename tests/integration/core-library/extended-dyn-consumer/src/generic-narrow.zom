@@ -1,0 +1,17 @@
+interface Convert<T> { fn convert(this) -> i32; }
+struct Sprite { tag: i32, }
+impl Convert<i32> for Sprite { fn convert(this) -> i32 { return 17; } }
+impl Convert<i64> for Sprite { fn convert(this) -> i32 { return 29; } }
+
+fn narrow(value: dyn Convert<i32>) -> i32 { return value.convert(); }
+fn wide(value: dyn Convert<i64>) -> i32 { return value.convert(); }
+
+fn entry() -> i32 {
+  let value: dyn Convert<i32> = Sprite { tag: 0 };
+  return narrow(value);
+}
+
+fn other() -> i32 {
+  let value: dyn Convert<i64> = Sprite { tag: 0 };
+  return wide(value);
+}

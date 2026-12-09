@@ -243,14 +243,18 @@ public:
     }
   }
 
-  void expectNativeErasure() {
+  void expectAccepted() {
     ZC_REQUIRE(session.checkSources());
     ZC_EXPECT(!session.hasDiagnosticErrors());
     ZC_EXPECT(session.getIncidents().empty());
+    ZC_EXPECT(session.getVerifiedExecutableMirModules().size() == 1);
+  }
+
+  void expectNativeErasure() {
+    expectAccepted();
     const auto modules = session.getVerifiedHirModules();
     ZC_REQUIRE(modules.size() == 1);
     ZC_EXPECT(modules[0].receiverCalls().size() == 1);
-    ZC_EXPECT(session.getVerifiedExecutableMirModules().size() == 1);
     const auto leases = session.getCheckedEvidenceLeases();
     ZC_REQUIRE(leases.size() == 1);
     const auto repository = session.getCheckedFactsRepository();
@@ -449,7 +453,7 @@ fn redraw(first: First, second: Second) -> i32 {
   ZC_EXPECT(ZC_REQUIRE_NONNULL(invocation.receiver).sourceType == assignment.destination);
 }
 
-ZC_TEST("Dyn erasure rejects extended sites at the HIR capability boundary") {
+ZC_TEST("Dyn erasure accepts a local generic principal in dead and call argument positions") {
   constexpr auto declarations = R"zom(interface Convert<T> { fn convert(this, input: T) -> T; }
 struct Sprite { value: i32, }
 impl Convert<i32> for Sprite {}
@@ -468,22 +472,59 @@ impl Convert<i32> for Sprite {}
       R"zom(fn take(value: dyn Convert<i32> + Send) -> i32 { return 1; }
 fn erase(sprite: Sprite) -> i32 { return take(sprite); }
 )zom"_zc,
+  };
+  for (const auto body : bodies) { ErasureSession(zc::str(declarations, body)).expectAccepted(); }
+}
+
+ZC_TEST("Dyn erasure rejects local shapes without a supported native source carrier") {
+  constexpr auto declarations = R"zom(interface Convert<T> { fn convert(this, input: T) -> T; }
+struct Sprite { value: i32, }
+impl Convert<i32> for Sprite {}
+)zom"_zc;
+  constexpr zc::StringPtr bodies[]{
       R"zom(fn erase(sprite: Sprite) -> dyn Convert<i32> + Send { return sprite; }
 )zom"_zc,
       R"zom(struct Holder { item: dyn Convert<i32> + Send, }
 fn erase(sprite: Sprite) -> Holder { return Holder { item: sprite }; }
+)zom"_zc,
+      R"zom(fn erase(first: Sprite, sprite: Sprite) -> i32 {
+    mut drawn: dyn Convert<i32> + Send = first;
+    drawn = sprite;
+    return 1;
+}
 )zom"_zc,
   };
   for (const auto body : bodies) {
     ErasureSession(zc::str(declarations, body))
         .expectRejected(DiagID::FunctionBodySemanticsUnavailable);
   }
-  ErasureSession(R"zom(interface Drawable { fn draw(this) -> i32; }
-struct Sprite { value: i32, }
-impl Drawable for Sprite {}
-fn erase(first: Sprite, sprite: Sprite) -> i32 {
-    mut drawn: dyn Drawable = first;
-    drawn = sprite;
+}
+
+ZC_TEST("Dyn erasure rejects a second behavior as a source marker bound without incidents") {
+  ErasureSession(R"zom(interface First { fn first(this) -> i32; }
+interface Second { fn second(this) -> i32; }
+fn erase(value: dyn First + Second) -> i32 { return 0; }
+)zom"_zc)
+      .expectRejected(DiagID::DynMarkerNotMarkerInterface);
+}
+
+ZC_TEST("Dyn erasure of a computed initializer stays on the capability diagnostic") {
+  ErasureSession(R"zom(interface I { fn read(this) -> i32; }
+struct S { tag: i32, }
+impl I for S { fn read(this) -> i32 { return 42; } }
+fn dispatch(value: dyn I + Send) -> i32 { return value.read(); }
+fn make() -> S { return S { tag: 0 }; }
+fn entry() -> i32 { let value: dyn I + Send = make(); return dispatch(value); }
+)zom"_zc)
+      .expectRejected(DiagID::FunctionBodySemanticsUnavailable);
+}
+
+ZC_TEST("Dead extended dyn erasure cannot discard a potentially failing division") {
+  ErasureSession(R"zom(interface I { fn read(this) -> i32; }
+impl I for i32 { fn read(this) -> i32 { return 42; } }
+fn entry(divisor: i32) -> i32 {
+    let source = 42 / divisor;
+    let erased: dyn I + Send = source;
     return 1;
 }
 )zom"_zc)
