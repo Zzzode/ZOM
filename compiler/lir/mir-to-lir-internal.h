@@ -13,11 +13,13 @@
 
 #pragma once
 
+#include "compiler/checker/facts/signature-facts.h"
 #include "compiler/lir/mir-to-lir.h"
 #include "compiler/mir/built-mir.h"
 #include "zc/core/map.h"
 
 namespace zomlang::compiler::type::semantic {
+struct ExistentialTypeData;
 struct NominalTypeData;
 class TypeData;
 }  // namespace zomlang::compiler::type::semantic
@@ -64,11 +66,25 @@ struct Callable final {
   zc::Maybe<uint32_t> taskThunkIndex = zc::none;
 };
 
+struct PrincipalKey final {
+  DefId definition;
+  // Points to the canonical existential payload in the session's type store.
+  zc::ArrayPtr<const SemanticTypeId> arguments;
+
+  bool operator==(const PrincipalKey&) const noexcept = default;
+  uint32_t hashCode() const { return zc::hashCode(definition, arguments); }
+};
+
 struct VtableKey final {
   SemanticTypeId source;
-  DefId interface;
+  PrincipalKey principal;
   bool operator==(const VtableKey&) const noexcept = default;
-  uint32_t hashCode() const noexcept { return zc::hashCode(source, interface); }
+  uint32_t hashCode() const { return zc::hashCode(source, principal); }
+};
+
+struct VtableInterface final {
+  checker::signature::InterfaceInstantiation instance;
+  zc::Vector<DefId> methods;
 };
 
 struct MachineLayout final {
@@ -93,7 +109,8 @@ public:
                                      uint32_t elementIndex) const;
   uint32_t extractionIndex(SemanticTypeId source, uint32_t field, SemanticTypeId result) const;
   bool isTagged(SemanticTypeId type) const;
-  zc::Maybe<uint32_t> methodSlot(DefId interface, DefId method) const;
+  zc::Maybe<uint32_t> methodSlot(const type::semantic::ExistentialTypeData& receiver,
+                                 DefId interface, DefId method);
   zc::Maybe<uint32_t> vtable(SemanticTypeId source, SemanticTypeId target);
   zc::Maybe<Operand> constant(const CanonicalConstValue& value, SemanticTypeId type);
   zc::Maybe<uint64_t> switchBits(const CanonicalConstValue& value, SemanticTypeId type,
@@ -128,7 +145,11 @@ private:
   void markReferenced(DefId id);
   void markReferences();
   zc::Maybe<uint32_t> selectEntry();
-  zc::Vector<DefId> interfaceMethods(DefId interface) const;
+  zc::Maybe<const zc::Vector<VtableInterface>&> vtableLayout(
+      const type::semantic::ExistentialTypeData& existential);
+  zc::Maybe<identity::ImplId> vtableImplementation(
+      SemanticTypeId source, const checker::signature::InterfaceInstantiation& interface) const;
+  zc::Maybe<uint32_t> vtableMethod(DefId method, identity::ImplId implementation) const;
   bool declareRecipe(SemanticTypeId id, const type::semantic::NominalTypeData& nominal);
 
   zc::HashMap<DefId, zc::Maybe<const SemanticSignature&>> signatures;
@@ -138,8 +159,9 @@ private:
   zc::HashSet<SemanticTypeId> resolvingTypes;
   zc::HashSet<SemanticTypeId> taskTypes;
   zc::HashMap<SemanticTypeId, LayoutRecipe> recipes;
+  zc::HashMap<PrincipalKey, zc::Vector<VtableInterface>> vtableLayouts;
   zc::HashMap<VtableKey, uint32_t> vtableIndices;
-  zc::HashSet<DefId> dispatchInterfaces;
+  zc::HashSet<PrincipalKey> dispatchInterfaces;
   zc::Vector<Vtable> vtables;
   zc::Vector<GlobalData> globals;
 };

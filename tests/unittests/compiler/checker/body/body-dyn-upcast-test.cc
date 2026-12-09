@@ -452,6 +452,14 @@ export interface Mark {}
 export interface Extra {}
 )zom"_zc;
 
+ZC_TEST("DynUpcast between local behavior interfaces reaches the HIR capability gate") {
+  UpcastSession session(R"zom(interface Base { fn read(this) -> i32; }
+interface Child : Base { fn child(this) -> i32; }
+fn upcast(value: dyn Child) -> dyn Base { return value as dyn Base; }
+)zom"_zc);
+  session.expectRejected(DiagID::FunctionBodySemanticsUnavailable, "value as dyn Base"_zc);
+}
+
 ZC_TEST("DynUpcast through an imported support signature reaches the HIR capability gate") {
   UpcastSession session(R"zom(import app::child as lib;
 fn upcast(d: dyn lib::Sub) -> dyn lib::Super { return d as dyn lib::Super; }

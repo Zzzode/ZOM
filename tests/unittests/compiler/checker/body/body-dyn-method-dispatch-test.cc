@@ -536,11 +536,18 @@ fn draw(d: dyn Drawable) -> i32 { return d.draw(); }
   session.expectNativeDispatch();
 }
 
-ZC_TEST("Dyn method dispatch on an associated binding reaches the HIR capability gate") {
+ZC_TEST("Dyn method dispatch on an associated binding reaches executable MIR") {
   DynDispatchSession session(R"zom(interface Iterator { type Item; fn size(this) -> i32; }
 fn dispatch(d: dyn Iterator<Item = i32>) -> i32 { return d.size(); }
 )zom"_zc);
-  session.expectRejected(DiagID::FunctionBodySemanticsUnavailable, "d.size()"_zc);
+  session.expectNativeDispatch();
+}
+
+ZC_TEST("Dyn method dispatch on an open principal reaches the HIR capability gate") {
+  DynDispatchSession session(R"zom(interface Reader<T> { fn read(this) -> i32; }
+fn apply<T>(value: dyn Reader<T>) -> i32 { return value.read(); }
+)zom"_zc);
+  session.expectRejected(DiagID::FunctionBodySemanticsUnavailable, "value.read()"_zc);
 }
 
 constexpr auto library = R"zom(module child;
@@ -566,6 +573,16 @@ fn dispatch(d: dyn lib::Sub) -> i32 { return d.read(); }
 )zom"_zc,
                              library);
   session.expectRejected(DiagID::FunctionBodySemanticsUnavailable, "d.read()"_zc);
+}
+
+ZC_TEST("Dyn method dispatch requires the whole local principal hierarchy to be local") {
+  DynDispatchSession session(R"zom(import app::child as lib;
+interface Bridge : lib::Drawable {}
+interface Local : Bridge { fn own(this) -> i32; }
+fn dispatch(d: dyn Local) -> i32 { return d.own(); }
+)zom"_zc,
+                             library);
+  session.expectRejected(DiagID::FunctionBodySemanticsUnavailable, "d.own()"_zc);
 }
 
 ZC_TEST("Dyn method dispatch on a qualified generic import reaches the HIR capability gate") {

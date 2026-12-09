@@ -53,6 +53,11 @@ substituteType(SemanticTypeStore& store, identity::SemanticTypeId type,
                zc::ArrayPtr<const TypeSubstitution> substitutions,
                zc::Maybe<InterfaceSelfSubstitution> interfaceSelf = zc::none);
 
+/// \brief Resolves a substituted semantic type using only existing interner entries.
+ZC_NODISCARD zc::Maybe<identity::SemanticTypeId> findSubstitutedType(
+    const SemanticTypeStore& store, identity::SemanticTypeId type,
+    zc::ArrayPtr<const TypeSubstitution> substitutions);
+
 /// \brief True when the type tree contains any `TypeParameter` leaf.
 ///
 /// A ground (fully monomorphized) type has no type-parameter branch. This
@@ -66,6 +71,6 @@ substituteType(SemanticTypeStore& store, identity::SemanticTypeId type,
 ZC_NODISCARD bool containsTypeParameter(SemanticTypeStore& store, identity::SemanticTypeId type);
 
 /// \brief True when a type contains a generic parameter or contextual interface Self.
-ZC_NODISCARD bool containsOpenType(SemanticTypeStore& store, identity::SemanticTypeId type);
+ZC_NODISCARD bool containsOpenType(const SemanticTypeStore& store, identity::SemanticTypeId type);
 
 }  // namespace zomlang::compiler::type::semantic

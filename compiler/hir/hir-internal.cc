@@ -454,8 +454,9 @@ bool isDevirtualizedEraseInitializer(const ast::Tree& tree,
   return false;
 }
 
-bool isCallArgumentEraseInitializer(const ast::Tree& tree,
+bool isMaterializedEraseInitializer(const ast::Tree& tree,
                                     const binder::ImmutableDefinitionInventory& definitions,
+                                    const checker::checked::VerifiedCheckedFacts& facts,
                                     ast::NodeId initializerNode) {
   if (!tree.contains(initializerNode)) { return false; }
   // Find the VariableDeclarator whose init word is the initializer, then read
@@ -494,45 +495,43 @@ bool isCallArgumentEraseInitializer(const ast::Tree& tree,
     }
     const ast::NodeId body(tree.node(definition.node).payload.words[ast::kFunctionDeclBodyWord]);
     if (!tree.contains(body)) { return false; }
-    // Collect the IdentExpr nodes that appear in a direct call's argument
-    // list. A direct call is a CallExpression whose callee is an IdentExpr
-    // (not a MemberExpression receiver call).
-    zc::Vector<ast::NodeId> callArguments;
+    // The materialized dyn value can be passed to a direct call or used as
+    // the receiver of a checked dynamic method call.
+    zc::Vector<ast::NodeId> carrierReads;
     ast::visitTreePreOrder(tree, body, [&](ast::NodeId node, const ast::Node& syntax) {
       if (syntax.kind != ast::SyntaxKind::CallExpression) return;
       const ast::NodeId callee(syntax.payload.words[ast::kCallExpressionCalleeWord]);
-      if (!tree.contains(callee) || tree.node(callee).kind != ast::SyntaxKind::IdentExpr) {
+      if (!tree.contains(callee)) return;
+      const auto& target = tree.node(callee);
+      if (target.kind == ast::SyntaxKind::MemberExpression) {
+        ZC_IF_SOME(index, facts.calls().indexOf(node)) {
+          const auto& invocation = facts.calls().entries()[index].value.invocation;
+          if (invocation.selected.variant().is<checker::checked::DynMethodCallable>()) {
+            ZC_IF_SOME(receiver, invocation.receiver) { carrierReads.add(receiver.sourceNode); }
+          }
+        }
         return;
       }
+      if (target.kind != ast::SyntaxKind::IdentExpr) return;
       const ast::NodeList args{syntax.payload.words[ast::kCallExpressionArgsFirstWord],
                                syntax.payload.words[ast::kCallExpressionArgsSizeWord]};
       if (!tree.contains(args)) return;
       for (const auto arg : tree.list(args)) {
         if (tree.contains(arg) && tree.node(arg).kind == ast::SyntaxKind::IdentExpr) {
-          callArguments.add(arg);
+          carrierReads.add(arg);
         }
       }
     });
-    // Every IdentExpr in the body that matches the binding name must be a
-    // direct-call argument. A read in any other position (receiver, return,
-    // field access, standalone) rejects the erasure.
-    bool allCallArguments = true;
+    bool allCarrierReads = true;
     ast::visitTreePreOrder(tree, body, [&](ast::NodeId node, const ast::Node& syntax) {
-      if (!allCallArguments) return;
+      if (!allCarrierReads) return;
       if (syntax.kind != ast::SyntaxKind::IdentExpr ||
           syntax.payload.words[ast::kIdentExprNameWord] != name) {
         return;
       }
-      bool found = false;
-      for (const auto& arg : callArguments) {
-        if (arg == node) {
-          found = true;
-          break;
-        }
-      }
-      if (!found) { allCallArguments = false; }
+      allCarrierReads = carrierReads.contains(node);
     });
-    return allCallArguments;
+    return allCarrierReads;
   }
   return false;
 }

@@ -470,6 +470,18 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/existential-call-result-consumer/Zom.toml::existential_call_result_consumer::existential_call_result_consumer"
       --case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/extended-dyn-consumer/Zom.toml::extended_dyn_consumer::extended_dyn_markers"
+      --case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/extended-dyn-consumer/Zom.toml::extended_dyn_consumer::extended_dyn_associated"
+      --case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/extended-dyn-consumer/Zom.toml::extended_dyn_consumer::extended_dyn_generic_narrow"
+      --case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/extended-dyn-consumer/Zom.toml::extended_dyn_consumer::extended_dyn_generic_wide"
+      --case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/extended-dyn-consumer/Zom.toml::extended_dyn_consumer::extended_dyn_inherited"
+      --case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/extended-dyn-consumer/Zom.toml::extended_dyn_consumer::extended_dyn_derived"
+      --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/fourfn-standalone-consumer/Zom.toml::fourfn_standalone_consumer::fourfn_standalone_consumer"
       --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/raw-deref-consumer/Zom.toml::raw_deref_consumer::raw_deref_consumer"
@@ -873,6 +885,18 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/existential-call-result-consumer/Zom.toml::existential_call_result_consumer::existential_call_result_consumer::41"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/dyn-field-access-consumer/Zom.toml::dyn_field_access_consumer::dyn_field_access_consumer::41"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/extended-dyn-consumer/Zom.toml::extended_dyn_consumer::extended_dyn_markers::41"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/extended-dyn-consumer/Zom.toml::extended_dyn_consumer::extended_dyn_associated::53"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/extended-dyn-consumer/Zom.toml::extended_dyn_consumer::extended_dyn_generic_narrow::17"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/extended-dyn-consumer/Zom.toml::extended_dyn_consumer::extended_dyn_generic_wide::29"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/extended-dyn-consumer/Zom.toml::extended_dyn_consumer::extended_dyn_inherited::67"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/extended-dyn-consumer/Zom.toml::extended_dyn_consumer::extended_dyn_derived::73"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/match-bool-consumer/Zom.toml::match_bool_consumer::match_bool_consumer::41"
       --run-case

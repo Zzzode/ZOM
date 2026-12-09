@@ -1399,7 +1399,7 @@ public:
   ZC_NODISCARD static bool matchesClosedImplPattern(
       const ImplPatternKey& pattern, identity::SemanticTypeId self, identity::DefId interface,
       zc::ArrayPtr<const identity::SemanticTypeId> arguments,
-      type::SemanticTypeStore& semanticTypes, const CheckerIdentityAuthority& identities);
+      const type::SemanticTypeStore& semanticTypes, const CheckerIdentityAuthority& identities);
   /// \brief Derive the canonical outer head directly from the verified self pattern.
   ZC_NODISCARD static zc::Maybe<CanonicalTypeHead> implPatternHead(
       const ImplPatternKey& pattern) noexcept;

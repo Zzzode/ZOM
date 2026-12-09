@@ -77,6 +77,10 @@ public:
   /// \return An existing or newly-issued identity, or a structured identity invariant.
   ZC_NODISCARD SemanticTypeInternResult intern(semantic::CanonicalTypeData&& canonical);
 
+  /// \brief Finds the existing identity for a canonical payload without interning it.
+  ZC_NODISCARD SemanticTypeInternResult
+  findInterned(const semantic::CanonicalTypeData& canonical) const;
+
   /// \brief Looks up immutable data and key after context and slot validation.
   ZC_NODISCARD SemanticTypeLookupResult get(identity::SemanticTypeId id) const;
 

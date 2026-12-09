@@ -51,6 +51,9 @@ private:
   zc::Maybe<HirBuildResult> collectValueFacts();
   zc::Maybe<HirBuildResult> collectBorrowFacts();
   zc::Maybe<HirBuildResult> collectCallFacts();
+  zc::Maybe<HirBuildResult> appendDynCallArgument(
+      ast::NodeId argumentNode, const checker::checked::CheckedArgumentFact& argument,
+      zc::Vector<HirDirectCallArgument>& lowered);
   zc::OneOf<PendingFunctionShape, HirBuildResult> selectShape(LoopFacts& loops);
   zc::OneOf<PendingFunctionShape, HirBuildResult> collectConditionalLocalWrite();
 

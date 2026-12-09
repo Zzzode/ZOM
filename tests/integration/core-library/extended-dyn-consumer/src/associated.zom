@@ -1,0 +1,15 @@
+interface Producer { type Item; fn produce(this) -> i32; }
+struct Seed { tag: i32, }
+impl Producer for Seed {
+  type Item = i32;
+  fn produce(this) -> i32 { return 53; }
+}
+
+alias BoundProducer = dyn Producer<Item = i32>;
+struct Holder { item: BoundProducer, }
+
+fn entry() -> i32 {
+  let holder = Holder { item: Seed { tag: 0 } };
+  let value: BoundProducer = holder.item;
+  return value.produce();
+}

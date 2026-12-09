@@ -121,6 +121,26 @@ SemanticTypeInternResult SemanticTypeStore::intern(semantic::CanonicalTypeData&&
   return SemanticTypeInterned{id};
 }
 
+SemanticTypeInternResult SemanticTypeStore::findInterned(
+    const semantic::CanonicalTypeData& canonical) const {
+  const auto fail = [&](identity::IdentityInvariantKind kind, uint32_t ordinal = 0) {
+    return invariant(kind, identity::IdentityApiSite::HandleLookup, ordinal,
+                     zc::heapArray(canonical.keyValue.bytes()));
+  };
+  if (canonical.admissionContext != impl->context) {
+    return fail(identity::IdentityInvariantKind::ForeignContext);
+  }
+  auto locked = impl->data.lockShared();
+  ZC_IF_SOME(existing, locked->idsByDigest.find(canonical.keyValue.digestValue.bytes())) {
+    const auto slot = identity::SemanticTypeTag::slot(existing);
+    if (entryAt(*locked, slot).key.bytes() != canonical.keyValue.bytes()) {
+      return fail(identity::IdentityInvariantKind::DuplicateCanonicalKey, slot);
+    }
+    return SemanticTypeInterned{existing};
+  }
+  return fail(identity::IdentityInvariantKind::SlotOutOfRange);
+}
+
 zc::OneOf<SemanticTypeLookup, identity::IdentityInvariantKind> SemanticTypeStore::lookup(
     identity::SemanticTypeId id) const {
   if (!id.isValid()) { return identity::IdentityInvariantKind::InvalidHandle; }

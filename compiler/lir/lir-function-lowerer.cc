@@ -737,11 +737,6 @@ zc::Maybe<Terminator> FunctionLowerer::callPointer(uint32_t pointer,
 }
 
 zc::Maybe<Terminator> FunctionLowerer::indirectCall(const mir::MirIndirectCallTerminator& value) {
-  const auto field = module.methodSlot(value.interface, value.method);
-  if (field == zc::none || value.unwindTarget != zc::none) {
-    note("dynamic dispatch requires a verified vtable slot and a normal continuation");
-    return zc::none;
-  }
   auto receiver = operand(value.receiver);
   if (receiver == zc::none) { return zc::none; }
   auto base = materialize(zc::mv(ZC_ASSERT_NONNULL(receiver)));
@@ -759,6 +754,12 @@ zc::Maybe<Terminator> FunctionLowerer::indirectCall(const mir::MirIndirectCallTe
   }
   if (receiverType == zc::none || !ZC_ASSERT_NONNULL(receiverType).is<ExistentialTypeData>()) {
     note("dynamic dispatch requires an existential value or a reference to one");
+    return zc::none;
+  }
+  const auto& existential = ZC_ASSERT_NONNULL(receiverType).get<ExistentialTypeData>();
+  const auto field = module.methodSlot(existential, value.interface, value.method);
+  if (field == zc::none || value.unwindTarget != zc::none) {
+    note("dynamic dispatch requires a verified vtable slot and a normal continuation");
     return zc::none;
   }
   const auto data = temporary(ValueType::pointer(0));

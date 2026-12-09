@@ -165,7 +165,7 @@ struct HirLocalBinding final {
   /// runtime initializer expression is emitted.
   zc::Maybe<ir::CompactSpan> initializerSpan;
   /// \brief Populated when the initializer carries a single DynErase coercion
-  /// and the erased local is read by a direct-call argument. The MIR builder
+  /// and a call reads the erased local as an argument or receiver. The MIR builder
   /// emits an Erase rvalue to construct the existential carrier.
   zc::Maybe<HirErasureRecord> erasure{};
 };

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and limitations under
 
 #include "compiler/checker/checker-identity-authority.h"
+#include "compiler/checker/facts/closed-interface-hierarchy.h"
 #include "compiler/checker/facts/coherence-facts.h"
 #include "compiler/checker/facts/cross-module-facts.h"
 #include "compiler/checker/facts/signature-facts.h"
@@ -77,6 +78,10 @@ zc::Maybe<Operand> scalarConstant(const CanonicalConstValue& constant, ValueType
 
 uint32_t alignTo(uint32_t offset, uint32_t alignment) {
   return (offset + alignment - 1) & ~(alignment - 1);
+}
+
+PrincipalKey principalKey(const type::semantic::ExistentialTypeData& existential) {
+  return {existential.principal.definition, existential.principal.arguments.asPtr()};
 }
 
 }  // namespace
@@ -689,8 +694,16 @@ void ModuleLowerer::markReferences() {
           break;
         }
         case mir::MirTerminatorKind::IndirectCall: {
-          const auto interface = terminator.indirectCallValue().interface;
-          if (!dispatchInterfaces.contains(interface)) { dispatchInterfaces.insert(interface); }
+          using namespace type::semantic;
+          auto receiver = typeData(operandType(terminator.indirectCallValue().receiver));
+          if (receiver == zc::none) break;
+          if (ZC_ASSERT_NONNULL(receiver).is<ReferenceTypeData>()) {
+            receiver = typeData(ZC_ASSERT_NONNULL(receiver).get<ReferenceTypeData>().referent);
+          }
+          if (receiver != zc::none && ZC_ASSERT_NONNULL(receiver).is<ExistentialTypeData>()) {
+            const auto key = principalKey(ZC_ASSERT_NONNULL(receiver).get<ExistentialTypeData>());
+            if (!dispatchInterfaces.contains(key)) dispatchInterfaces.insert(key);
+          }
           break;
         }
         default:
@@ -740,92 +753,130 @@ zc::Maybe<uint32_t> ModuleLowerer::selectEntry() {
   return staticMethodEntry;
 }
 
-zc::Vector<DefId> ModuleLowerer::interfaceMethods(DefId interface) const {
-  zc::Vector<DefId> methods;
-  ZC_IF_SOME(declaration, signature(interface)) {
-    using checker::signature::CallableSignature;
-    using checker::signature::InterfaceSignature;
-    if (!declaration.payload.variant().is<InterfaceSignature>()) { return methods; }
-    for (const auto member : declaration.payload.variant().get<InterfaceSignature>().members) {
-      ZC_IF_SOME(method, signature(member)) {
-        if (method.payload.variant().is<CallableSignature>() &&
-            method.payload.variant().get<CallableSignature>().receiver != zc::none) {
-          methods.add(member);
+zc::Maybe<const zc::Vector<VtableInterface>&> ModuleLowerer::vtableLayout(
+    const type::semantic::ExistentialTypeData& existential) {
+  using namespace checker::signature;
+  if (!existential.additionalInterfaces.empty()) return zc::none;
+  const auto key = principalKey(existential);
+  ZC_IF_SOME(cached, vtableLayouts.find(key)) { return cached; }
+  auto lookup = [&](DefId interface) -> zc::Maybe<const InterfaceSignature&> {
+    ZC_IF_SOME(declaration, signature(interface)) {
+      const auto& payload = declaration.payload.variant();
+      if (payload.is<InterfaceSignature>()) return payload.get<InterfaceSignature>();
+    }
+    return zc::none;
+  };
+  auto hierarchy = closedInterfaceHierarchy(types, existential.principal, lookup);
+  if (hierarchy == zc::none) return zc::none;
+  zc::Vector<VtableInterface> layout;
+  for (auto& instance : ZC_ASSERT_NONNULL(hierarchy)) {
+    zc::Vector<DefId> methods;
+    const auto& declaration = ZC_ASSERT_NONNULL(lookup(instance.interface));
+    for (const auto member : declaration.members) {
+      const auto method = signature(member);
+      if (method == zc::none) return zc::none;
+      const auto& payload = ZC_ASSERT_NONNULL(method).payload.variant();
+      if (payload.is<CallableSignature>() &&
+          payload.get<CallableSignature>().receiver != zc::none) {
+        methods.add(member);
+      }
+    }
+    layout.add(VtableInterface{zc::mv(instance), zc::mv(methods)});
+  }
+  return vtableLayouts.insert(key, zc::mv(layout)).value;
+}
+
+zc::Maybe<uint32_t> ModuleLowerer::methodSlot(const type::semantic::ExistentialTypeData& receiver,
+                                              DefId interface, DefId method) {
+  const auto layout = vtableLayout(receiver);
+  if (layout == zc::none) return zc::none;
+  zc::Maybe<uint32_t> selected;
+  uint32_t index = 0;
+  for (const auto& group : ZC_ASSERT_NONNULL(layout)) {
+    for (const auto slot : group.methods) {
+      if (group.instance.interface == interface && slot == method) {
+        if (selected != zc::none) return zc::none;
+        selected = index;
+      }
+      ++index;
+    }
+  }
+  return selected;
+}
+
+zc::Maybe<identity::ImplId> ModuleLowerer::vtableImplementation(
+    SemanticTypeId source, const checker::signature::InterfaceInstantiation& interface) const {
+  if (metadata.coherence == zc::none || metadata.identities == zc::none) return zc::none;
+  return checker::signature::findClosedImpl(types, ZC_ASSERT_NONNULL(metadata.identities),
+                                            ZC_ASSERT_NONNULL(metadata.coherence).implHeads(),
+                                            source, interface);
+}
+
+zc::Maybe<uint32_t> ModuleLowerer::vtableMethod(DefId method,
+                                                identity::ImplId implementation) const {
+  const auto& authority = ZC_ASSERT_NONNULL(metadata.identities);
+  const auto implementationRecord = authority.implementation(implementation);
+  const auto declaration = authority.definition(method);
+  if (implementationRecord == zc::none || declaration == zc::none) return zc::none;
+  const auto& implementationKey = ZC_ASSERT_NONNULL(implementationRecord).key();
+  const auto name = ZC_ASSERT_NONNULL(declaration).record().name();
+  zc::Maybe<uint32_t> body;
+  for (uint32_t index = 0; index < callables.size(); ++index) {
+    const auto& candidate = callables[index].body;
+    if (candidate.sourceDefinitionKind != identity::DefinitionKind::Method) continue;
+    ZC_IF_SOME(identity, authority.definition(candidate.owner)) {
+      if (identity.record().name() != name) continue;
+      for (const auto& owner : identity.record().owners()) {
+        ZC_IF_SOME(impl, owner.implKey()) {
+          if (impl != implementationKey) continue;
+          if (body != zc::none) return zc::none;
+          body = index;
         }
       }
     }
   }
-  return methods;
-}
-
-zc::Maybe<uint32_t> ModuleLowerer::methodSlot(DefId interface, DefId method) const {
-  const auto methods = interfaceMethods(interface);
-  for (uint32_t i = 0; i < methods.size(); ++i) {
-    if (methods[i] == method) { return i; }
-  }
-  return zc::none;
+  return body;
 }
 
 zc::Maybe<uint32_t> ModuleLowerer::vtable(SemanticTypeId source, SemanticTypeId target) {
-  using namespace checker::signature;
   using type::semantic::ExistentialTypeData;
   const auto targetType = typeData(target);
   if (targetType == zc::none || !ZC_ASSERT_NONNULL(targetType).is<ExistentialTypeData>()) {
     return zc::none;
   }
   const auto& existential = ZC_ASSERT_NONNULL(targetType).get<ExistentialTypeData>();
-  if (!existential.additionalInterfaces.empty() || !existential.principal.arguments.empty()) {
-    return zc::none;
-  }
-  const auto interface = existential.principal.definition;
-  const auto key = VtableKey{source, interface};
+  if (!existential.additionalInterfaces.empty()) return zc::none;
+  const auto principal = principalKey(existential);
+  const auto key = VtableKey{source, principal};
   ZC_IF_SOME(found, vtableIndices.find(key)) { return found; }
-  if (metadata.coherence == zc::none || metadata.identities == zc::none) { return zc::none; }
-  const auto& authority = ZC_ASSERT_NONNULL(metadata.identities);
-  zc::Maybe<identity::ImplId> implementation;
-  for (const auto& head : ZC_ASSERT_NONNULL(metadata.coherence).implHeads()) {
-    if (head.selfType == source && head.genericParameters.empty() &&
-        SignatureFactsCanonicalCodec::implPatternInterface(head.pattern) == interface) {
-      if (implementation != zc::none) { return zc::none; }
-      implementation = head.impl;
-    }
-  }
-  if (implementation == zc::none) { return zc::none; }
-  const auto implementationRecord = authority.implementation(ZC_ASSERT_NONNULL(implementation));
-  if (implementationRecord == zc::none) { return zc::none; }
-  const auto& implementationKey = ZC_ASSERT_NONNULL(implementationRecord).key();
-  const auto methods = interfaceMethods(interface);
+  const auto layout = vtableLayout(existential);
+  if (layout == zc::none) return zc::none;
+  const auto& groups = ZC_ASSERT_NONNULL(layout);
+  const auto implementation = vtableImplementation(source, groups[0].instance);
+  if (implementation == zc::none) return zc::none;
   zc::Vector<uint32_t> entries;
-  for (const auto method : methods) {
-    const auto declaration = authority.definition(method);
-    if (declaration == zc::none) { return zc::none; }
-    const auto name = ZC_ASSERT_NONNULL(declaration).record().name();
-    zc::Maybe<uint32_t> body;
-    for (uint32_t index = 0; index < callables.size(); ++index) {
-      const auto& candidate = callables[index].body;
-      if (candidate.sourceDefinitionKind != identity::DefinitionKind::Method) { continue; }
-      ZC_IF_SOME(identity, authority.definition(candidate.owner)) {
-        if (identity.record().name() != name) { continue; }
-        for (const auto& owner : identity.record().owners()) {
-          ZC_IF_SOME(impl, owner.implKey()) {
-            if (impl != implementationKey) { continue; }
-            if (body != zc::none) { return zc::none; }
-            body = index;
-          }
-        }
+  bool complete = true;
+  for (size_t index = 0; index < groups.size(); ++index) {
+    const auto& group = groups[index];
+    if (group.methods.empty()) continue;
+    const auto owner = index == 0 ? implementation : vtableImplementation(source, group.instance);
+    if (owner == zc::none) return zc::none;
+    for (const auto method : group.methods) {
+      ZC_IF_SOME(body, vtableMethod(method, ZC_ASSERT_NONNULL(owner))) {
+        entries.add(body);
+      } else {
+        complete = false;
       }
     }
-    if (body == zc::none) {
-      if (dispatchInterfaces.contains(interface)) { return zc::none; }
-      // An opaque existential can be emitted without dispatch support. A
-      // module that loads a slot must have all of the concrete method bodies.
-      entries.clear();
-      break;
-    }
-    entries.add(ZC_ASSERT_NONNULL(body));
+  }
+  if (!complete) {
+    if (dispatchInterfaces.contains(principal)) return zc::none;
+    // Opaque existentials may carry an empty vtable when no slot is loaded.
+    entries.clear();
   }
   const auto ordinal = static_cast<uint32_t>(vtables.size() + 1);
-  vtables.add(Vtable(ordinal, interface, ZC_ASSERT_NONNULL(implementation), zc::mv(entries)));
+  vtables.add(
+      Vtable(ordinal, principal.definition, ZC_ASSERT_NONNULL(implementation), zc::mv(entries)));
   vtableIndices.insert(key, ordinal);
   return ordinal;
 }
