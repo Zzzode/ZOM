@@ -285,11 +285,10 @@ zc::Maybe<PendingDynExpression> HirBuildContext::CallableBodyCollector::collectD
   const auto& adjustment = ZC_ASSERT_NONNULL(invocation.receiverAdjustment);
   const auto& plan = ZC_ASSERT_NONNULL(fact.receiver);
   const auto receiverKey = context.checkedNodeKey(tree, receiver.sourceNode);
-  const auto step = mode == ReceiverMode::Shared ? ReceiverAdjustmentStep::BorrowShared
-                                                 : ReceiverAdjustmentStep::BorrowMutable;
+  const auto step = ReceiverAdjustmentStep::BorrowShared;
+  // Mutable receiver calls need an activation plan for the erased carrier.
   if (target.get<DynMethodTarget>().method != method.method ||
-      target.get<DynMethodTarget>().interface != method.interface ||
-      (mode != ReceiverMode::Shared && mode != ReceiverMode::Mutable) ||
+      target.get<DynMethodTarget>().interface != method.interface || mode != ReceiverMode::Shared ||
       receiver.adjustment != zc::none || plan.passing != mode ||
       adjustment.source != receiver.sourceType ||
       adjustment.destination != receiver.parameterType || adjustment.steps.size() != 1 ||

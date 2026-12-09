@@ -163,7 +163,7 @@ in-repo corpus that must become source diagnostics.
   `value as dyn Target` checks the unique principal inheritance path, exact
   substituted arguments, associated bindings, and marker implication. Invalid
   upcasts report ZOM4044. Native lowering supports closed local hierarchies
-  in returns, local initializers, call arguments, and dispatch receivers.
+  in returns, local initializers, call arguments, and shared dispatch receivers.
   Same-principal casts reuse the vtable pointer. A cast to a super-interface
   keeps the data pointer and loads the target vtable from the source table.
   Imported or open principals and unsupported shapes report ZOM4099 when the

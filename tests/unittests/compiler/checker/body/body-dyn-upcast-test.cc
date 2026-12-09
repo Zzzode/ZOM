@@ -468,6 +468,93 @@ fn upcast(value: dyn Child) -> dyn Base { return value as dyn Base; }
   session.expectAccepted();
 }
 
+ZC_TEST("An inherent method can return a local upcast or call its helper") {
+  UpcastSession session(R"zom(interface Base { fn read(this) -> i32; }
+interface Child : Base { fn child(this) -> i32; }
+fn convert(value: dyn Child) -> dyn Base { return value as dyn Base; }
+struct Wrapper {
+    tag: i32,
+    fn project(this, value: dyn Child) -> dyn Base { return value as dyn Base; }
+    fn call_helper(this, value: dyn Child) -> dyn Base { return convert(value); }
+}
+)zom"_zc);
+  session.expectAccepted();
+}
+
+ZC_TEST("A checked local upcast in a body with other unsupported expressions fails closed") {
+  constexpr auto interfaces = R"zom(interface Base { fn read(this) -> i32; }
+interface Child : Base { fn child(this) -> i32; }
+)zom"_zc;
+  const auto expectUnsupported = [&](zc::StringPtr body, zc::StringPtr declarations = {}) {
+    const auto source = zc::str(interfaces, declarations, body);
+    UpcastSession session(source);
+    session.expectRejected(DiagID::FunctionBodySemanticsUnavailable, body);
+  };
+
+  expectUnsupported(R"zom(fn reject(value: dyn Child, number: i64) -> i32 {
+    let base = value as dyn Base;
+    return number as i32;
+})zom"_zc);
+  expectUnsupported(R"zom(fn reject<T>(value: dyn Child, item: T) -> T {
+    let base = value as dyn Base;
+    return item;
+})zom"_zc);
+  expectUnsupported(R"zom(fn reject(value: dyn Child) -> i32 {
+    let base = value as dyn Base;
+    return keep<i32>(5);
+})zom"_zc,
+                    "fn keep<T>(value: T) -> T { return value; }\n"_zc);
+  expectUnsupported(R"zom(fn reject(value: dyn Child) -> i32 {
+    let base = value as dyn Base;
+    let sprite = Sprite { tag: 7 };
+    return sprite.read();
+})zom"_zc,
+                    "struct Sprite { tag: i32, fn read(this) -> i32 { return this.tag; } }\n"_zc);
+}
+
+ZC_TEST("The local upcast body rejects other implicit erasure sites without an incident") {
+  constexpr auto declarations = R"zom(interface Base { fn read(this) -> i32; }
+interface Child : Base { fn child(this) -> i32; }
+struct Sprite { tag: i32, }
+impl Base for Sprite { fn read(this) -> i32 { return 2; } }
+)zom"_zc;
+  constexpr auto returnBody = R"zom(fn reject(value: dyn Child) -> dyn Base {
+    let base = value as dyn Base;
+    return Sprite { tag: 7 };
+})zom"_zc;
+  const auto returnSource = zc::str(declarations, returnBody);
+  UpcastSession returnSession(returnSource);
+  returnSession.expectRejected(DiagID::FunctionBodySemanticsUnavailable, returnBody);
+
+  constexpr auto argumentBody = R"zom(fn reject(value: dyn Child) -> i32 {
+    let base = value as dyn Base;
+    let sprite = Sprite { tag: 7 };
+    return consume(sprite);
+})zom"_zc;
+  const auto argumentSource =
+      zc::str(declarations, "fn consume(value: dyn Base) -> i32 { return 1; }\n"_zc, argumentBody);
+  UpcastSession argumentSession(argumentSource);
+  argumentSession.expectRejected(DiagID::FunctionBodySemanticsUnavailable, argumentBody);
+}
+
+ZC_TEST("A mutating call on an upcast receiver fails closed") {
+  constexpr auto interfaces = R"zom(interface Base { mutating fn read(this) -> i32; }
+interface Child : Base {}
+)zom"_zc;
+  constexpr auto inlineBody = R"zom(fn project(value: dyn Child) -> i32 {
+    return (value as dyn Base).read();
+})zom"_zc;
+  constexpr auto localBody = R"zom(fn project(value: dyn Child) -> i32 {
+    mut target = value as dyn Base;
+    return target.read();
+})zom"_zc;
+  for (const auto body : {inlineBody, localBody}) {
+    const auto source = zc::str(interfaces, body);
+    UpcastSession session(source);
+    session.expectRejected(DiagID::FunctionBodySemanticsUnavailable, body);
+  }
+}
+
 ZC_TEST("DynUpcast with open principal arguments fails closed") {
   UpcastSession session(R"zom(interface Base<T> { fn read(this) -> i32; }
 interface Child<T> : Base<T> {}
@@ -482,6 +569,16 @@ fn upcast(d: dyn lib::Sub) -> dyn lib::Super { return d as dyn lib::Super; }
 )zom"_zc,
                         library);
   session.expectRejected(DiagID::FunctionBodySemanticsUnavailable, "d as dyn lib::Super"_zc);
+}
+
+ZC_TEST("A local dyn upcast requires its entire principal hierarchy to be local") {
+  UpcastSession session(R"zom(import app::child as lib;
+interface Base { fn read(this); }
+interface Child : Base + lib::Other {}
+fn upcast(value: dyn Child) -> dyn Base { return value as dyn Base; }
+)zom"_zc,
+                        library);
+  session.expectRejected(DiagID::FunctionBodySemanticsUnavailable, "value as dyn Base"_zc);
 }
 
 ZC_TEST("DynUpcast drops an imported marker and reaches the HIR capability gate") {
