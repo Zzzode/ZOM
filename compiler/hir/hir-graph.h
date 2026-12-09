@@ -1,0 +1,85 @@
+// Copyright (c) 2026 Zode.Z. All rights reserved
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+
+#pragma once
+
+#include <cstdint>
+
+#include "compiler/hir/hir-module.h"
+
+namespace zomlang::compiler::hir::detail {
+
+inline constexpr uint64_t poolBit(HirNodeKind kind) {
+  return uint64_t{1} << static_cast<uint8_t>(kind);
+}
+
+enum HirPool : uint64_t {
+  Value = poolBit(HirNodeKind::ValueDeclaration),
+  Function = poolBit(HirNodeKind::Function),
+  Block = poolBit(HirNodeKind::Block),
+  Return = poolBit(HirNodeKind::Return),
+  Pattern = poolBit(HirNodeKind::BindingPattern),
+  Literal = poolBit(HirNodeKind::ScalarLiteral),
+  Aggregate = poolBit(HirNodeKind::Aggregate),
+  Local = poolBit(HirNodeKind::LocalBinding),
+  LocalWrite = poolBit(HirNodeKind::LocalWrite),
+  LocalReference = poolBit(HirNodeKind::LocalReference),
+  LocalField = poolBit(HirNodeKind::LocalFieldProjection),
+  ParameterField = poolBit(HirNodeKind::ParameterFieldProjection),
+  ParameterWrite = poolBit(HirNodeKind::ParameterFieldWrite),
+  RawPointerWrite = poolBit(HirNodeKind::RawPointerWrite),
+  ParameterReference = poolBit(HirNodeKind::ParameterReference),
+  ParameterReborrow = poolBit(HirNodeKind::ParameterReborrow),
+  LocalBorrow = poolBit(HirNodeKind::LocalBorrow),
+  Call = poolBit(HirNodeKind::DirectCall),
+  ClosureAddress = poolBit(HirNodeKind::ClosureAddress),
+  IndirectCall = poolBit(HirNodeKind::IndirectCall),
+  ReceiverCall = poolBit(HirNodeKind::ReceiverCall),
+  TaskSpawn = poolBit(HirNodeKind::TaskSpawn),
+  TaskJoin = poolBit(HirNodeKind::TaskJoin),
+  UnsafeBlock = poolBit(HirNodeKind::UnsafeBlock),
+  Binary = poolBit(HirNodeKind::PrimitiveBinary),
+  Conditional = poolBit(HirNodeKind::Conditional),
+  Loop = poolBit(HirNodeKind::Loop),
+  ConditionalWrite = poolBit(HirNodeKind::ConditionalLocalWrite),
+  ScopeExpression = poolBit(HirNodeKind::ScopeExpression),
+  ScopeStatement = poolBit(HirNodeKind::ScopeStatement),
+  LocalIndex = poolBit(HirNodeKind::LocalIndexProjection),
+  DynUpcast = poolBit(HirNodeKind::DynUpcastExpression),
+};
+
+constexpr uint64_t kExpression = Literal | Aggregate | LocalReference | LocalField |
+                                 ParameterField | ParameterReference | ParameterReborrow |
+                                 LocalBorrow | Call | ClosureAddress | IndirectCall | ReceiverCall |
+                                 TaskSpawn | TaskJoin | UnsafeBlock | Binary | Conditional |
+                                 ScopeExpression | LocalIndex | DynUpcast;
+constexpr uint64_t kStatement = Block | Return | Local | LocalWrite | ParameterWrite |
+                                RawPointerWrite | Call | IndirectCall | ReceiverCall | UnsafeBlock |
+                                Loop | ConditionalWrite | ScopeStatement;
+
+enum class HirEdgeType : uint8_t { Any, Bool, I64, IntegerIndex, TaskHandle };
+
+struct HirEdge final {
+  HirNodeId target;
+  uint64_t pools;
+  HirEdgeType type;
+  identity::SemanticTypeId exactType{};
+};
+
+struct HirNodeStructure final {
+  uint64_t pool = 0;
+  identity::SemanticTypeId type;
+  identity::DefId function;
+  identity::SemanticTypeId receiverType;
+  size_t edgeBegin = 0;
+  size_t edgeEnd = 0;
+  HirNodeId owner;
+  bool active = false;
+};
+
+bool edgeTypeMatches(HirEdgeType expected, identity::SemanticTypeId actual,
+                     const type::SemanticTypeStore& types);
+
+}  // namespace zomlang::compiler::hir::detail

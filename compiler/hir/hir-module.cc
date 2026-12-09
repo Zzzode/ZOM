@@ -9,28 +9,15 @@
 
 #include "compiler/checker/admission/surface-admission.h"
 #include "compiler/hir/hir-candidate-impl.h"
+#include "compiler/hir/hir-dump.h"
+#include "compiler/hir/hir-graph.h"
 #include "compiler/hir/hir-internal.h"
-#include "compiler/hir/hir-verify.h"
 #include "compiler/type/type-substitution.h"
 #include "zc/core/encoding.h"
+#include "zc/core/map.h"
 
 namespace zomlang::compiler::hir {
 using namespace detail;
-namespace {
-
-void append(zc::Vector<char>& output, zc::StringPtr text) { output.addAll(text); }
-
-void appendDigest(zc::Vector<char>& output, const identity::Sha256Digest& digest) {
-  append(output, zc::encodeHex(digest.bytes()));
-}
-
-void appendInterfaceRevision(zc::Vector<char>& output,
-                             const checker::module_interface::ImportedInterfaceRevision& revision) {
-  append(output, "user:"_zc);
-  appendDigest(output, revision.variant().value.digest());
-}
-
-}  // namespace
 
 HirVisibility HirVisibility::module(identity::ModuleId module) noexcept {
   return HirVisibility(ModuleHirVisibility{module});
@@ -265,385 +252,200 @@ zc::Maybe<zc::String> VerifiedHirModule::dump() const {
     append(output, zc::str(declaration.initializer.ordinal()));
     append(output, "\n"_zc);
   }
-  for (const auto& pattern : patterns()) {
-    append(output, "pattern h"_zc);
-    append(output, zc::str(pattern.node.ordinal()));
-    append(output, " binding="_zc);
-    auto definition = impl->identities.definition(pattern.binding);
-    if (definition == zc::none) return zc::none;
-    ZC_IF_SOME(key, definition) { append(output, zc::encodeHex(key.key().encode().asPtr())); }
-    append(output, "\n"_zc);
-  }
-  const auto appendErasure = [&](const zc::Maybe<HirErasureRecord>& adjustment) {
-    ZC_IF_SOME(erasure, adjustment) {
-      const auto source = impl->semanticTypes.get(erasure.sourceType);
-      const auto target = impl->semanticTypes.get(erasure.targetType);
-      if (!source.is<type::SemanticTypeLookup>() || !target.is<type::SemanticTypeLookup>())
-        return false;
-      append(output, " erase-from="_zc);
-      append(output, zc::encodeHex(source.get<type::SemanticTypeLookup>().key().bytes()));
-      append(output, " erase-to="_zc);
-      append(output, zc::encodeHex(target.get<type::SemanticTypeLookup>().key().bytes()));
-    }
-    return true;
-  };
-  for (const auto& function : functions()) {
-    auto definition = impl->identities.definition(function.definition);
-    auto resultType = impl->semanticTypes.get(function.resultType);
-    if (definition == zc::none || !resultType.is<type::SemanticTypeLookup>()) return zc::none;
-    append(output, "function h"_zc);
-    append(output, zc::str(function.node.ordinal()));
-    append(output, " def="_zc);
-    ZC_IF_SOME(key, definition) { append(output, zc::encodeHex(key.key().encode().asPtr())); }
-    append(output, " result="_zc);
-    append(output, zc::encodeHex(resultType.get<type::SemanticTypeLookup>().key().bytes()));
-    append(output, " body=h"_zc);
-    append(output, zc::str(function.body.ordinal()));
-    if (!appendErasure(function.returnErasure)) return zc::none;
-    append(output, "\n"_zc);
-  }
-  for (const auto& block : blocks()) {
-    append(output, "block h"_zc);
-    append(output, zc::str(block.node.ordinal()));
-    for (const auto statement : block.statements) {
-      append(output, " statement=h"_zc);
-      append(output, zc::str(statement.ordinal()));
-    }
-    append(output, "\n"_zc);
-  }
-  const auto appendScope = [&](zc::StringPtr kind, const auto& scope) {
-    append(output, kind);
-    append(output, zc::str(scope.node.ordinal()));
-    for (const auto statement : scope.statements) {
-      append(output, " statement=h"_zc);
-      append(output, zc::str(statement.ordinal()));
-    }
-  };
-  for (const auto& scope : scopeStatements()) {
-    appendScope("scope-statement h"_zc, scope);
-    append(output, "\n"_zc);
-  }
-  for (const auto& scope : scopeExpressions()) {
-    appendScope("scope-expression h"_zc, scope);
-    append(output, " value=h"_zc);
-    append(output, zc::str(scope.value.ordinal()));
-    append(output, "\n"_zc);
-  }
-  for (const auto& statement : returns()) {
-    append(output, "return h"_zc);
-    append(output, zc::str(statement.node.ordinal()));
-    append(output, " value=h"_zc);
-    append(output, zc::str(statement.value.ordinal()));
-    append(output, "\n"_zc);
-  }
-  for (const auto& expression : expressions()) {
-    append(output, "literal h"_zc);
-    append(output, zc::str(expression.node.ordinal()));
-    append(output, " value="_zc);
-    auto encoded =
-        checker::signature::SignatureFactsCanonicalCodec::encodeCanonicalConstValueFromAuthority(
-            expression.value, impl->module, impl->identities, impl->semanticTypes);
-    if (encoded == zc::none) return zc::none;
-    ZC_IF_SOME(bytes, encoded) { append(output, zc::encodeHex(bytes.asPtr())); }
-    append(output, "\n"_zc);
-  }
-  for (const auto& local : locals()) {
-    auto semanticType = impl->semanticTypes.get(local.type);
-    if (!semanticType.is<type::SemanticTypeLookup>()) return zc::none;
-    append(output, "local h"_zc);
-    append(output, zc::str(local.node.ordinal()));
-    append(output, " l"_zc);
-    append(output, zc::str(local.local.ordinal()));
-    append(output, " type="_zc);
-    append(output, zc::encodeHex(semanticType.get<type::SemanticTypeLookup>().key().bytes()));
-    append(output, " initializer="_zc);
-    ZC_IF_SOME(initializer, local.initializer) {
-      append(output, "h"_zc);
-      append(output, zc::str(initializer.ordinal()));
-    } else {
-      append(output, "none"_zc);
-    }
-    append(output, "\n"_zc);
-  }
-  for (const auto& reference : localReferences()) {
-    auto semanticType = impl->semanticTypes.get(reference.type);
-    if (!semanticType.is<type::SemanticTypeLookup>()) return zc::none;
-    append(output, "local-ref h"_zc);
-    append(output, zc::str(reference.node.ordinal()));
-    append(output, " l"_zc);
-    append(output, zc::str(reference.local.ordinal()));
-    append(output, " type="_zc);
-    append(output, zc::encodeHex(semanticType.get<type::SemanticTypeLookup>().key().bytes()));
-    append(output, "\n"_zc);
-  }
-  for (const auto& reference : localIndexProjections()) {
-    auto semanticType = impl->semanticTypes.get(reference.type);
-    if (!semanticType.is<type::SemanticTypeLookup>()) return zc::none;
-    append(output, "local-index h"_zc);
-    append(output, zc::str(reference.node.ordinal()));
-    append(output, " l"_zc);
-    append(output, zc::str(reference.local.ordinal()));
-    append(output, " index=h"_zc);
-    append(output, zc::str(reference.index.ordinal()));
-    append(output, " type="_zc);
-    append(output, zc::encodeHex(semanticType.get<type::SemanticTypeLookup>().key().bytes()));
-    append(output, "\n"_zc);
-  }
-  for (const auto& write : localWrites()) {
-    auto semanticType = impl->semanticTypes.get(write.type);
-    if (!semanticType.is<type::SemanticTypeLookup>()) return zc::none;
-    append(output, "local-write h"_zc);
-    append(output, zc::str(write.node.ordinal()));
-    append(output, " l"_zc);
-    append(output, zc::str(write.local.ordinal()));
-    append(output, " value=h"_zc);
-    append(output, zc::str(write.value.ordinal()));
-    append(output, " kind="_zc);
-    append(output, write.kind == HirLocalWriteKind::Initialize ? "initialize"_zc : "overwrite"_zc);
-    // A field write (`cell.a = 7`) carries the projected field definition; a
-    // whole-local write leaves it empty. Print the field key so the dump shows
-    // which projection the write initializes or overwrites.
-    ZC_IF_SOME(fieldDef, write.field) {
-      auto fieldDefinition = impl->identities.definition(fieldDef);
-      if (fieldDefinition == zc::none) return zc::none;
-      append(output, " field="_zc);
-      append(output, zc::encodeHex(ZC_ASSERT_NONNULL(fieldDefinition).key().encode().asPtr()));
-    }
-    if (write.index.isValid()) {
-      append(output, " index=h"_zc);
-      append(output, zc::str(write.index.ordinal()));
-    }
-    if (!appendErasure(write.erasure)) return zc::none;
-    append(output, "\n"_zc);
-  }
-  for (const auto& call : calls()) {
-    auto callee = impl->identities.definition(call.callee);
-    auto calleeType = impl->semanticTypes.get(call.calleeType);
-    auto resultType = impl->semanticTypes.get(call.resultType);
-    if (callee == zc::none || !calleeType.is<type::SemanticTypeLookup>() ||
-        !resultType.is<type::SemanticTypeLookup>()) {
-      return zc::none;
-    }
-    append(output, "call h"_zc);
-    append(output, zc::str(call.node.ordinal()));
-    append(output, " callee="_zc);
-    ZC_IF_SOME(key, callee) { append(output, zc::encodeHex(key.key().encode().asPtr())); }
-    append(output, " callee-type="_zc);
-    append(output, zc::encodeHex(calleeType.get<type::SemanticTypeLookup>().key().bytes()));
-    append(output, " result="_zc);
-    append(output, zc::encodeHex(resultType.get<type::SemanticTypeLookup>().key().bytes()));
-    append(output, " nargs="_zc);
-    append(output, zc::str(call.arguments.size()));
-    // Generic monomorphization evidence is rendered as a presence marker so the
-    // dump text stays independent of per-session handle brands and build order.
-    ZC_IF_SOME(substitution, call.substitution) {
-      (void)substitution;
-      append(output, " generic="_zc);
-    }
-    ZC_IF_SOME(witnesses, call.witnesses) {
-      (void)witnesses;
-      append(output, " witnessed="_zc);
-    }
-    for (size_t index = 0; index < call.arguments.size(); ++index) {
-      const auto& argument = call.arguments[index];
-      auto argumentType = impl->semanticTypes.get(argument.type);
-      if (!argumentType.is<type::SemanticTypeLookup>()) return zc::none;
-      append(output, " arg"_zc);
-      append(output, zc::str(index));
-      append(output, "-type="_zc);
-      append(output, zc::encodeHex(argumentType.get<type::SemanticTypeLookup>().key().bytes()));
-      // An argument is a constant or a parameter reference; encode a discriminating
-      // tag so the two shapes never collide in the canonical text.
-      ZC_IF_SOME(value, argument.value) {
-        append(output, " arg"_zc);
-        append(output, zc::str(index));
-        append(output, "-const="_zc);
-        auto encoded = checker::signature::SignatureFactsCanonicalCodec::
-            encodeCanonicalConstValueFromAuthority(value, impl->module, impl->identities,
-                                                   impl->semanticTypes);
-        if (encoded == zc::none) return zc::none;
-        ZC_IF_SOME(bytes, encoded) { append(output, zc::encodeHex(bytes.asPtr())); }
-      }
-      ZC_IF_SOME(parameter, argument.parameter) {
-        append(output, " arg"_zc);
-        append(output, zc::str(index));
-        append(output, "-param="_zc);
-        append(output, zc::encodeHex(parameter.encode().asPtr()));
-      }
-      ZC_IF_SOME(expression, argument.expression) {
-        append(output, zc::str(" arg", index, "-expr=h", expression.ordinal()));
-      }
-    }
-    append(output, "\n"_zc);
-  }
-  for (const auto& closureAddress : closureAddresses()) {
-    auto closure = impl->identities.definition(closureAddress.closure);
-    auto functionType = impl->semanticTypes.get(closureAddress.functionType);
-    if (closure == zc::none || !functionType.is<type::SemanticTypeLookup>()) { return zc::none; }
-    append(output, "closure-addr h"_zc);
-    append(output, zc::str(closureAddress.node.ordinal()));
-    append(output, " closure="_zc);
-    append(output, zc::encodeHex(ZC_ASSERT_NONNULL(closure).key().encode().asPtr()));
-    append(output, " fn-type="_zc);
-    append(output, zc::encodeHex(functionType.get<type::SemanticTypeLookup>().key().bytes()));
-    append(output, "\n"_zc);
-  }
-  for (const auto& indirectCall : indirectCalls()) {
-    auto callee = impl->identities.definition(indirectCall.callee);
-    auto resultType = impl->semanticTypes.get(indirectCall.resultType);
-    if (callee == zc::none || !resultType.is<type::SemanticTypeLookup>()) { return zc::none; }
-    append(output, "indirect-call h"_zc);
-    append(output, zc::str(indirectCall.node.ordinal()));
-    append(output, " function=h"_zc);
-    append(output, zc::str(indirectCall.function.ordinal()));
-    append(output, " callee="_zc);
-    append(output, zc::encodeHex(ZC_ASSERT_NONNULL(callee).key().encode().asPtr()));
-    append(output, " result="_zc);
-    append(output, zc::encodeHex(resultType.get<type::SemanticTypeLookup>().key().bytes()));
-    append(output, " nargs="_zc);
-    append(output, zc::str(indirectCall.arguments.size()));
-    for (size_t index = 0; index < indirectCall.arguments.size(); ++index) {
-      const auto& argument = indirectCall.arguments[index];
-      auto argumentType = impl->semanticTypes.get(argument.type);
-      if (!argumentType.is<type::SemanticTypeLookup>()) return zc::none;
-      append(output, " arg"_zc);
-      append(output, zc::str(index));
-      append(output, "-type="_zc);
-      append(output, zc::encodeHex(argumentType.get<type::SemanticTypeLookup>().key().bytes()));
-      ZC_IF_SOME(value, argument.value) {
-        append(output, " arg"_zc);
-        append(output, zc::str(index));
-        append(output, "-const="_zc);
-        auto encoded = checker::signature::SignatureFactsCanonicalCodec::
-            encodeCanonicalConstValueFromAuthority(value, impl->module, impl->identities,
-                                                   impl->semanticTypes);
-        if (encoded == zc::none) return zc::none;
-        ZC_IF_SOME(bytes, encoded) { append(output, zc::encodeHex(bytes.asPtr())); }
-      }
-    }
-    append(output, "\n"_zc);
-  }
-  for (const auto& spawn : taskSpawns()) {
-    auto callee = impl->identities.definition(spawn.callee);
-    auto entry = impl->identities.definition(spawn.entryCallee);
-    auto resultType = impl->semanticTypes.get(spawn.resultType);
-    if (callee == zc::none || entry == zc::none || !resultType.is<type::SemanticTypeLookup>()) {
-      return zc::none;
-    }
-    append(output, "task-spawn h"_zc);
-    append(output, zc::str(spawn.node.ordinal()));
-    append(output, " callee="_zc);
-    append(output, zc::encodeHex(ZC_ASSERT_NONNULL(callee).key().encode().asPtr()));
-    append(output, " entry="_zc);
-    append(output, zc::encodeHex(ZC_ASSERT_NONNULL(entry).key().encode().asPtr()));
-    append(output, " arg=h"_zc);
-    append(output, zc::str(spawn.argument.ordinal()));
-    append(output, " result="_zc);
-    append(output, zc::encodeHex(resultType.get<type::SemanticTypeLookup>().key().bytes()));
-    append(output, "\n"_zc);
-  }
-  for (const auto& join : taskJoins()) {
-    auto callee = impl->identities.definition(join.callee);
-    auto resultType = impl->semanticTypes.get(join.resultType);
-    if (callee == zc::none || !resultType.is<type::SemanticTypeLookup>()) { return zc::none; }
-    append(output, "task-join h"_zc);
-    append(output, zc::str(join.node.ordinal()));
-    append(output, " callee="_zc);
-    append(output, zc::encodeHex(ZC_ASSERT_NONNULL(callee).key().encode().asPtr()));
-    append(output, " handle=h"_zc);
-    append(output, zc::str(join.handle.ordinal()));
-    append(output, " result="_zc);
-    append(output, zc::encodeHex(resultType.get<type::SemanticTypeLookup>().key().bytes()));
-    append(output, "\n"_zc);
-  }
-  for (const auto& unsafeBlock : unsafeBlocks()) {
-    auto resultType = impl->semanticTypes.get(unsafeBlock.type);
-    if (!resultType.is<type::SemanticTypeLookup>()) return zc::none;
-    append(output, "unsafe-block h"_zc);
-    append(output, zc::str(unsafeBlock.node.ordinal()));
-    append(output, " body=h"_zc);
-    append(output, zc::str(unsafeBlock.body.ordinal()));
-    append(output, " type="_zc);
-    append(output, zc::encodeHex(resultType.get<type::SemanticTypeLookup>().key().bytes()));
-    append(output, "\n"_zc);
-  }
-  for (const auto& upcast : dynUpcasts()) {
-    const auto source = impl->semanticTypes.get(upcast.sourceType);
-    const auto target = impl->semanticTypes.get(upcast.type);
-    if (!source.is<type::SemanticTypeLookup>() || !target.is<type::SemanticTypeLookup>()) {
-      return zc::none;
-    }
-    append(output, zc::str("dyn-upcast h", upcast.node.ordinal(), " operand=h",
-                           upcast.operand.ordinal(), " source="));
-    append(output, zc::encodeHex(source.get<type::SemanticTypeLookup>().key().bytes()));
-    append(output, " target="_zc);
-    append(output, zc::encodeHex(target.get<type::SemanticTypeLookup>().key().bytes()));
-    append(output, "\n"_zc);
-  }
-  for (const auto& equality : primitiveBinaryOperations()) {
-    auto resultType = impl->semanticTypes.get(equality.type);
-    if (!resultType.is<type::SemanticTypeLookup>()) return zc::none;
-    append(output, "equality h"_zc);
-    append(output, zc::str(equality.node.ordinal()));
-    append(output, " left=h"_zc);
-    append(output, zc::str(equality.left.ordinal()));
-    append(output, " right=h"_zc);
-    append(output, zc::str(equality.right.ordinal()));
-    append(output, " type="_zc);
-    append(output, zc::encodeHex(resultType.get<type::SemanticTypeLookup>().key().bytes()));
-    append(output, "\n"_zc);
-  }
-  for (const auto& conditional : conditionals()) {
-    auto resultType = impl->semanticTypes.get(conditional.type);
-    if (!resultType.is<type::SemanticTypeLookup>()) return zc::none;
-    append(output, "conditional h"_zc);
-    append(output, zc::str(conditional.node.ordinal()));
-    append(output, " condition=h"_zc);
-    append(output, zc::str(conditional.condition.ordinal()));
-    append(output, " then=h"_zc);
-    append(output, zc::str(conditional.thenReturnValue.ordinal()));
-    append(output, " else=h"_zc);
-    append(output, zc::str(conditional.elseReturnValue.ordinal()));
-    append(output, " type="_zc);
-    append(output, zc::encodeHex(resultType.get<type::SemanticTypeLookup>().key().bytes()));
-    append(output, "\n"_zc);
-  }
-  for (const auto& loop : loops()) {
-    auto resultType = impl->semanticTypes.get(loop.type);
-    if (!resultType.is<type::SemanticTypeLookup>()) return zc::none;
-    append(output, "loop h"_zc);
-    append(output, zc::str(loop.node.ordinal()));
-    append(output, " condition=h"_zc);
-    append(output, zc::str(loop.condition.ordinal()));
-    if (loop.update.isValid()) {
-      append(output, " update=h"_zc);
-      append(output, zc::str(loop.update.ordinal()));
-    }
-    append(output, " type="_zc);
-    append(output, zc::encodeHex(resultType.get<type::SemanticTypeLookup>().key().bytes()));
-    append(output, "\n"_zc);
-  }
-  for (const auto& conditionalWrite : conditionalLocalWrites()) {
-    auto resultType = impl->semanticTypes.get(conditionalWrite.type);
-    if (!resultType.is<type::SemanticTypeLookup>()) return zc::none;
-    append(output, "conditional-local-write h"_zc);
-    append(output, zc::str(conditionalWrite.node.ordinal()));
-    append(output, " condition=h"_zc);
-    append(output, zc::str(conditionalWrite.condition.ordinal()));
-    append(output, " then=h"_zc);
-    append(output, zc::str(conditionalWrite.thenWrite.ordinal()));
-    if (conditionalWrite.elseWrite.isValid()) {
-      append(output, " else=h"_zc);
-      append(output, zc::str(conditionalWrite.elseWrite.ordinal()));
-    }
-    append(output, " type="_zc);
-    append(output, zc::encodeHex(resultType.get<type::SemanticTypeLookup>().key().bytes()));
-    append(output, "\n"_zc);
-  }
-  return zc::str(output.releaseAsArray());
+  return dumpHirNodes(*this, impl->identities, impl->semanticTypes, zc::mv(output));
 }
 
 namespace {
+
+uint64_t localKey(HirNodeId owner, HirLocalId local) {
+  return (uint64_t{owner.ordinal()} << 32) | local.ordinal();
+}
+
+/// A temporary edge table over the indexed HIR. The verifier visits it once
+/// from declaration roots, independently of payload positions and node order.
+struct HirStructure final {
+  const type::SemanticTypeStore& types;
+  const HirNodeTable& table;
+  zc::Array<HirNodeStructure> nodes;
+  zc::Vector<HirEdge> edges;
+
+  zc::HashMap<identity::DefId, identity::ModuleId> definitions;
+  zc::HashSet<identity::ImplId> implementations;
+  zc::HashSet<identity::DefId> declarations;
+  zc::HashMap<zc::ArrayPtr<const uint8_t>, HirNodeId> parameters;
+  zc::HashMap<uint64_t, identity::SemanticTypeId> locals;
+
+  template <typename Record, typename Verify>
+  zc::Maybe<uint32_t> pool(zc::ArrayPtr<const Record> records, HirPool kind, Verify&& verify) {
+    for (size_t payloadIndex = 0; payloadIndex < records.size(); ++payloadIndex) {
+      const auto& record = records[payloadIndex];
+      const auto id = record.node.ordinal();
+      const auto slot = table.entry(record.node);
+      if (slot == zc::none || poolBit(ZC_ASSERT_NONNULL(slot).kind) != kind ||
+          ZC_ASSERT_NONNULL(slot).payloadIndex != payloadIndex || nodes[id].pool != 0) {
+        return id;
+      }
+      auto& node = nodes[id];
+      node.pool = kind;
+      if constexpr (requires { record.type; }) {
+        node.type = record.type;
+      } else if constexpr (requires { record.resultType; }) {
+        node.type = record.resultType;
+      } else if constexpr (requires { record.functionType; }) {
+        node.type = record.functionType;
+      } else if constexpr (requires { record.inferredType; }) {
+        node.type = record.inferredType;
+      }
+      if constexpr (
+          requires { record.type; } || requires { record.resultType; } ||
+          requires { record.functionType; } || requires { record.inferredType; }) {
+        if (!typeExists(node.type)) return id;
+      }
+      if constexpr (requires { record.category; }) {
+        if (record.category != HirValueCategory::Value &&
+            record.category != HirValueCategory::Place) {
+          return id;
+        }
+      }
+      node.edgeBegin = edges.size();
+      if (!verify(record)) return id;
+      node.edgeEnd = edges.size();
+    }
+    return zc::none;
+  }
+
+  bool typeExists(identity::SemanticTypeId type) const { return detail::typeExists(type, types); }
+
+  bool definition(identity::DefId def) const { return definitions.find(def) != zc::none; }
+
+  bool defines(identity::DefId def, identity::ModuleId module) const {
+    ZC_IF_SOME(owner, definitions.find(def)) { return owner == module; }
+    return false;
+  }
+
+  bool declaration(identity::DefId def, identity::ModuleId module,
+                   const HirVisibility& visibility) {
+    if (visibility.kind() == HirVisibilityKind::Module && visibility.visibleModule() != module) {
+      return false;
+    }
+    if (!defines(def, module) || declarations.contains(def)) return false;
+    declarations.insert(def);
+    return true;
+  }
+
+  bool erasure(const HirErasureRecord& erasure) const {
+    return typeExists(erasure.sourceType) && typeExists(erasure.targetType) &&
+           implementations.contains(erasure.impl) && definition(erasure.interface) &&
+           (!erasure.concreteDefinition.isValid() || definition(erasure.concreteDefinition));
+  }
+
+  bool nativeErasure(const HirErasureRecord& value, identity::SemanticTypeId destination) const {
+    if (value.targetType != destination || !erasure(value) ||
+        type::semantic::containsOpenType(types, value.sourceType) ||
+        type::semantic::containsOpenType(types, destination)) {
+      return false;
+    }
+    const auto source = types.get(value.sourceType);
+    const auto target = types.get(destination);
+    const auto& data = target.get<type::SemanticTypeLookup>().data();
+    return source.get<type::SemanticTypeLookup>().data().is<type::semantic::NominalTypeData>() &&
+           data.is<type::semantic::ExistentialTypeData>() &&
+           data.get<type::semantic::ExistentialTypeData>().additionalInterfaces.empty() &&
+           data.get<type::semantic::ExistentialTypeData>().principal.definition == value.interface;
+  }
+
+  bool addParameter(HirNodeId owner, const HirParameter& parameter) {
+    if (!typeExists(parameter.type) || parameters.find(parameter.key.bytes()) != zc::none) {
+      return false;
+    }
+    parameters.insert(parameter.key.bytes(), owner);
+    return true;
+  }
+
+  void edge(HirNodeId target, uint64_t pools = kExpression, HirEdgeType type = HirEdgeType::Any,
+            identity::SemanticTypeId exactType = {}) {
+    edges.add(HirEdge{target, pools, type, exactType});
+  }
+
+  void optionalEdge(const zc::Maybe<HirNodeId>& target, uint64_t pools = kExpression) {
+    ZC_IF_SOME(id, target) { edge(id, pools); }
+  }
+
+  bool argument(const HirDirectCallArgument& argument, bool indirect) const {
+    if (!typeExists(argument.type)) return false;
+    if (argument.expression != zc::none) {
+      return !indirect && argument.field == zc::none && argument.local == zc::none &&
+             argument.parameter == zc::none && argument.value == zc::none &&
+             argument.comparisonOperation == zc::none && !argument.comparisonOperandType.isValid();
+    }
+    ZC_IF_SOME(field, argument.field) {
+      if (!definition(field)) return false;
+    }
+    ZC_IF_SOME(operation, argument.comparisonOperation) {
+      return argument.local != zc::none && argument.field != zc::none &&
+             argument.value != zc::none && argument.parameter == zc::none &&
+             isScalarComparisonOperation(operation) && isBoolSemanticType(types, argument.type) &&
+             typeExists(argument.comparisonOperandType);
+    }
+    if (argument.comparisonOperandType.isValid()) return false;
+    if (indirect && argument.value != zc::none && argument.parameter != zc::none) {
+      return argument.local == zc::none && argument.field == zc::none;
+    }
+    const unsigned carriers = unsigned(argument.local != zc::none) +
+                              unsigned(argument.parameter != zc::none) +
+                              unsigned(argument.value != zc::none);
+    return carriers == 1 && (argument.field == zc::none || argument.value == zc::none);
+  }
+
+  struct Visit final {
+    HirNodeId node;
+    size_t nextEdge;
+  };
+
+  uint32_t visit(HirNodeId root, zc::Vector<Visit>& stack) {
+    auto& start = nodes[root.ordinal()];
+    start.owner = root;
+    start.active = true;
+    stack.add(Visit{root, start.edgeBegin});
+    while (!stack.empty()) {
+      auto& frame = stack.back();
+      auto& current = nodes[frame.node.ordinal()];
+      if (frame.nextEdge == current.edgeEnd) {
+        current.active = false;
+        stack.removeLast();
+        continue;
+      }
+      const auto& edge = edges[frame.nextEdge++];
+      const auto target = edge.target.ordinal();
+      if (target == 0 || target >= nodes.size()) return frame.node.ordinal();
+      auto& child = nodes[target];
+      if ((child.pool & edge.pools) == 0 || child.active ||
+          (child.owner.isValid() && child.owner != root) ||
+          (edge.exactType.isValid() && edge.exactType != child.type) ||
+          !edgeTypeMatches(edge.type, child.type, types)) {
+        return frame.node.ordinal();
+      }
+      if (child.owner.isValid()) continue;
+      child.owner = root;
+      child.active = true;
+      stack.add(Visit{edge.target, child.edgeBegin});
+    }
+    return 0;
+  }
+
+  bool localReference(HirNodeId node, HirLocalId local) const {
+    const auto owner = nodes[node.ordinal()].owner;
+    return nodes[owner.ordinal()].pool == Function &&
+           locals.find(localKey(owner, local)) != zc::none;
+  }
+
+  bool parameterReference(HirNodeId node, const identity::CallableParameterKey& parameter) const {
+    ZC_IF_SOME(owner, parameters.find(parameter.bytes())) {
+      return owner == nodes[node.ordinal()].owner;
+    }
+    return false;
+  }
+};
 
 zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& tree,
                                        const checker::CheckerIdentityAuthority& identities,
@@ -652,9 +454,74 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
   const auto& table = candidate.nodes.table;
   const auto anchors = candidate.nodes.sourceNodes.asPtr();
   if (anchors.size() != table.size()) return uint32_t{0};
-  const auto& sources = candidate.sourceFiles;
-  HirStructure structure(types, table, sources, identities);
+  HirStructure structure{
+      types, table, zc::heapArray<HirNodeStructure>(table.size() + 1), {}, {}, {}, {}, {}, {}};
+  for (const auto& visible : identities.modules()) {
+    const auto& inventory = visible.definitions();
+    for (const auto& def : inventory.identities().definitions()) {
+      structure.definitions.upsert(def.handle(), visible.module());
+    }
+    for (const auto& def : inventory.closureDefinitions()) {
+      structure.definitions.upsert(def.definition, visible.module());
+    }
+    for (const auto& impl : inventory.implAuthorities()) {
+      structure.implementations.findOrCreate(impl.implementation,
+                                             [&] { return impl.implementation; });
+    }
+  }
+
+  auto registerPool = [&](const auto& pool, HirPool kind, auto&& verify) {
+    return structure.pool(pool, kind, [&](const auto& record) {
+      const auto& sources = candidate.sourceFiles;
+      if (!sources.contains(record.sourceSpan)) { return false; }
+      if constexpr (requires { record.valueSpan; }) {
+        if (!sources.contains(record.valueSpan)) { return false; }
+      }
+      if constexpr (requires { record.initializerSpan; }) {
+        ZC_IF_SOME(span, record.initializerSpan) {
+          if (!sources.contains(span)) { return false; }
+        }
+      }
+      if constexpr (requires { record.breakSpan; }) {
+        ZC_IF_SOME(span, record.breakSpan) {
+          if (!sources.contains(span)) { return false; }
+        }
+        ZC_IF_SOME(span, record.continueSpan) {
+          if (!sources.contains(span)) { return false; }
+        }
+      }
+      return verify(record);
+    });
+  };
   auto leaf = [](const auto&) { return true; };
+  auto verifyArgs = [&](const auto& record, bool indirect = false) {
+    uint32_t previous = record.node.ordinal();
+    if constexpr (requires { record.receiver; }) {
+      if (record.receiver.isValid()) previous = record.receiver.ordinal();
+    }
+    for (const auto& argument : record.arguments) {
+      if (!candidate.sourceFiles.contains(argument.sourceSpan) ||
+          !structure.argument(argument, indirect))
+        return false;
+      ZC_IF_SOME(expression, argument.expression) {
+        if (expression.ordinal() <= previous) return false;
+        previous = expression.ordinal();
+        structure.edge(expression, kExpression, HirEdgeType::Any, argument.type);
+      }
+    }
+    return true;
+  };
+  auto verifyStatements = [&](const auto& statements) {
+    for (auto statement : statements) structure.edge(statement, kStatement);
+  };
+  const auto expressionEdge = [&](HirNodeId owner, HirNodeId value, identity::SemanticTypeId type) {
+    if (table.dynUpcasts(value) != zc::none) {
+      structure.edge(value, DynUpcast, HirEdgeType::Any, type);
+      return value.ordinal() > owner.ordinal();
+    }
+    structure.edge(value);
+    return true;
+  };
 
   // Reuse the node's source anchor only for bounds, never for replaying AST
   // lowering. Synthetic nodes need no AST anchor.
@@ -665,42 +532,78 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
 
   // A pool visit registers its IDs and direct edges together. The subsequent
   // graph walk resolves forward references and checks their enclosing scope.
-  ZC_IF_SOME(invalid, structure.registerRoots(module)) { return invalid; }
-  ZC_IF_SOME(invalid, structure.registerPool(table.blocks(), Block, [&](const auto& node) {
-               structure.statementEdges(node.statements);
+  ZC_IF_SOME(invalid, registerPool(table.declarations(), Value, [&](const auto& node) {
+               structure.edge(node.pattern, Pattern);
+               structure.edge(node.initializer);
+               return structure.typeExists(node.declaredType) &&
+                      structure.declaration(node.definition, module, node.visibility);
+             })) {
+    return invalid;
+  }
+  ZC_IF_SOME(invalid, registerPool(table.functions(), Function, [&](const auto& node) {
+               auto& entry = structure.nodes[node.node.ordinal()];
+               entry.function = node.definition;
+               structure.edge(node.body, Block);
+               structure.optionalEdge(node.unsafeBlock, UnsafeBlock);
+               structure.optionalEdge(node.writeUnsafeBlock, UnsafeBlock);
+               for (const auto& parameter : node.parameters) {
+                 if (!candidate.sourceFiles.contains(parameter.sourceSpan) ||
+                     !structure.addParameter(node.node, parameter))
+                   return false;
+               }
+               ZC_IF_SOME(receiver, node.receiver) {
+                 if (!candidate.sourceFiles.contains(receiver.sourceSpan) ||
+                     !structure.addParameter(node.node, receiver))
+                   return false;
+                 entry.receiverType = receiver.type;
+               }
+               ZC_IF_SOME(erasure, node.returnErasure) {
+                 if (!structure.nativeErasure(erasure, node.resultType)) return false;
+               }
+               ZC_IF_SOME(tag, node.errorUnwrapTagType) {
+                 if (!isI32SemanticType(types, tag)) return false;
+               }
+               ZC_IF_SOME(boolean, node.errorUnwrapBoolType) {
+                 if (!isBoolSemanticType(types, boolean)) return false;
+               }
+               return node.returnsErrorUnwrapCall == (node.errorUnwrapTagType != zc::none) &&
+                      node.returnsErrorUnwrapCall == (node.errorUnwrapBoolType != zc::none) &&
+                      structure.declaration(node.definition, module, node.visibility);
+             })) {
+    return invalid;
+  }
+  ZC_IF_SOME(invalid, registerPool(table.blocks(), Block, [&](const auto& node) {
+               verifyStatements(node.statements);
+               return true;
+             })) {
+    return invalid;
+  }
+  ZC_IF_SOME(invalid, registerPool(table.scopeStatements(), ScopeStatement, [&](const auto& node) {
+               verifyStatements(node.statements);
                return true;
              })) {
     return invalid;
   }
   ZC_IF_SOME(invalid,
-             structure.registerPool(table.scopeStatements(), ScopeStatement, [&](const auto& node) {
-               structure.statementEdges(node.statements);
+             registerPool(table.scopeExpressions(), ScopeExpression, [&](const auto& node) {
+               verifyStatements(node.statements);
+               structure.edge(node.value);
                return true;
              })) {
     return invalid;
   }
-  ZC_IF_SOME(invalid, structure.registerPool(table.scopeExpressions(), ScopeExpression,
-                                             [&](const auto& node) {
-                                               structure.statementEdges(node.statements);
-                                               structure.edge(node.value);
-                                               return true;
-                                             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, structure.registerPool(table.returns(), Return, [&](const auto& node) {
-               return structure.expressionEdge(node.node, node.value, node.resultType);
+  ZC_IF_SOME(invalid, registerPool(table.returns(), Return, [&](const auto& node) {
+               return expressionEdge(node.node, node.value, node.resultType);
              })) {
     return invalid;
   }
-  ZC_IF_SOME(invalid, structure.registerPool(table.patterns(), Pattern, [&](const auto& node) {
+  ZC_IF_SOME(invalid, registerPool(table.patterns(), Pattern, [&](const auto& node) {
                return structure.typeExists(node.scrutineeType) &&
                       structure.defines(node.binding, module);
              })) {
     return invalid;
   }
-  ZC_IF_SOME(invalid, structure.registerPool(table.expressions(), Literal, leaf)) {
-    return invalid;
-  }
+  ZC_IF_SOME(invalid, registerPool(table.expressions(), Literal, leaf)) { return invalid; }
   const auto closedDyn = [&](identity::SemanticTypeId id) {
     auto type = types.get(id);
     if (!type.is<type::SemanticTypeLookup>()) return false;
@@ -709,7 +612,7 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
            data.get<type::semantic::ExistentialTypeData>().additionalInterfaces.empty() &&
            !type::semantic::containsOpenType(types, id);
   };
-  ZC_IF_SOME(invalid, structure.registerPool(table.dynUpcasts(), DynUpcast, [&](const auto& node) {
+  ZC_IF_SOME(invalid, registerPool(table.dynUpcasts(), DynUpcast, [&](const auto& node) {
                structure.edge(node.operand, LocalReference | ParameterReference | Call | DynUpcast,
                               HirEdgeType::Any, node.sourceType);
                return node.operand.ordinal() > node.node.ordinal() && closedDyn(node.sourceType) &&
@@ -717,10 +620,10 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
              })) {
     return invalid;
   }
-  ZC_IF_SOME(invalid, structure.registerPool(table.aggregates(), Aggregate, [&](const auto& node) {
+  ZC_IF_SOME(invalid, registerPool(table.aggregates(), Aggregate, [&](const auto& node) {
                if (!structure.definition(node.definition)) return false;
                for (const auto& element : node.elements) {
-                 if (!sources.contains(element.sourceSpan) ||
+                 if (!candidate.sourceFiles.contains(element.sourceSpan) ||
                      !structure.definition(element.field) || !structure.typeExists(element.type))
                    return false;
                  ZC_IF_SOME(erasure, element.erasure) {
@@ -736,9 +639,9 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
              })) {
     return invalid;
   }
-  ZC_IF_SOME(invalid, structure.registerPool(table.locals(), Local, [&](const auto& node) {
+  ZC_IF_SOME(invalid, registerPool(table.locals(), Local, [&](const auto& node) {
                ZC_IF_SOME(initializer, node.initializer) {
-                 if (!structure.expressionEdge(node.node, initializer, node.type)) return false;
+                 if (!expressionEdge(node.node, initializer, node.type)) return false;
                }
                ZC_IF_SOME(erasure, node.erasure) {
                  if (node.initializer == zc::none || !structure.erasure(erasure)) return false;
@@ -747,8 +650,7 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
              })) {
     return invalid;
   }
-  ZC_IF_SOME(invalid,
-             structure.registerPool(table.localWrites(), LocalWrite, [&](const auto& node) {
+  ZC_IF_SOME(invalid, registerPool(table.localWrites(), LocalWrite, [&](const auto& node) {
                ZC_IF_SOME(erasure, node.erasure) {
                  if (node.field != zc::none || node.index.isValid() ||
                      node.value.ordinal() <= node.node.ordinal() ||
@@ -772,54 +674,48 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
              })) {
     return invalid;
   }
-  ZC_IF_SOME(invalid, structure.registerPool(table.localReferences(), LocalReference, leaf)) {
+  ZC_IF_SOME(invalid, registerPool(table.localReferences(), LocalReference, leaf)) {
     return invalid;
   }
-  ZC_IF_SOME(invalid, structure.registerPool(
-                          table.localIndexProjections(), LocalIndex, [&](const auto& node) {
-                            structure.edge(node.index, kExpression, HirEdgeType::IntegerIndex);
-                            return true;
-                          })) {
+  ZC_IF_SOME(invalid,
+             registerPool(table.localIndexProjections(), LocalIndex, [&](const auto& node) {
+               structure.edge(node.index, kExpression, HirEdgeType::IntegerIndex);
+               return true;
+             })) {
     return invalid;
   }
   auto projection = [&](const auto& node) {
     return structure.definition(node.field) && structure.typeExists(node.receiverType);
   };
-  ZC_IF_SOME(invalid,
-             structure.registerPool(table.localFieldProjections(), LocalField, projection)) {
+  ZC_IF_SOME(invalid, registerPool(table.localFieldProjections(), LocalField, projection)) {
     return invalid;
   }
-  ZC_IF_SOME(invalid, structure.registerPool(table.parameterFieldProjections(), ParameterField,
-                                             projection)) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, structure.registerPool(table.parameterFieldWrites(), ParameterWrite,
-                                             [&](const auto& node) {
-                                               structure.edge(node.value);
-                                               return projection(node);
-                                             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, structure.registerPool(table.rawPointerWrites(), RawPointerWrite,
-                                             [&](const auto& node) {
-                                               structure.edge(node.value);
-                                               return structure.typeExists(node.pointerType);
-                                             })) {
+  ZC_IF_SOME(invalid, registerPool(table.parameterFieldProjections(), ParameterField, projection)) {
     return invalid;
   }
   ZC_IF_SOME(invalid,
-             structure.registerPool(table.parameterReferences(), ParameterReference, leaf)) {
+             registerPool(table.parameterFieldWrites(), ParameterWrite, [&](const auto& node) {
+               structure.edge(node.value);
+               return projection(node);
+             })) {
+    return invalid;
+  }
+  ZC_IF_SOME(invalid,
+             registerPool(table.rawPointerWrites(), RawPointerWrite, [&](const auto& node) {
+               structure.edge(node.value);
+               return structure.typeExists(node.pointerType);
+             })) {
+    return invalid;
+  }
+  ZC_IF_SOME(invalid, registerPool(table.parameterReferences(), ParameterReference, leaf)) {
     return invalid;
   }
   auto borrow = [&](const auto& node) { return structure.typeExists(node.sourceType); };
-  ZC_IF_SOME(invalid,
-             structure.registerPool(table.parameterReborrows(), ParameterReborrow, borrow)) {
+  ZC_IF_SOME(invalid, registerPool(table.parameterReborrows(), ParameterReborrow, borrow)) {
     return invalid;
   }
-  ZC_IF_SOME(invalid, structure.registerPool(table.localBorrows(), LocalBorrow, borrow)) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, structure.registerPool(table.calls(), Call, [&](const auto& node) {
+  ZC_IF_SOME(invalid, registerPool(table.localBorrows(), LocalBorrow, borrow)) { return invalid; }
+  ZC_IF_SOME(invalid, registerPool(table.calls(), Call, [&](const auto& node) {
                ZC_IF_SOME(substitution, node.substitution) {
                  if (!substitution.belongsTo(types.context())) return false;
                }
@@ -828,27 +724,24 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
                }
                return structure.definition(node.callee) && structure.typeExists(node.calleeType) &&
                       (node.substitution == zc::none) == (node.witnesses == zc::none) &&
-                      structure.verifyArgs(node);
+                      verifyArgs(node);
              })) {
     return invalid;
   }
-  ZC_IF_SOME(invalid, structure.registerPool(table.closureAddresses(), ClosureAddress,
-                                             [&](const auto& node) {
-                                               return structure.defines(node.closure, module);
-                                             })) {
+  ZC_IF_SOME(invalid, registerPool(table.closureAddresses(), ClosureAddress, [&](const auto& node) {
+               return structure.defines(node.closure, module);
+             })) {
     return invalid;
   }
-  ZC_IF_SOME(invalid,
-             structure.registerPool(table.indirectCalls(), IndirectCall, [&](const auto& node) {
+  ZC_IF_SOME(invalid, registerPool(table.indirectCalls(), IndirectCall, [&](const auto& node) {
                structure.edge(node.function, LocalReference);
-               return structure.defines(node.callee, module) && structure.verifyArgs(node, true);
+               return structure.defines(node.callee, module) && verifyArgs(node, true);
              })) {
     return invalid;
   }
-  ZC_IF_SOME(invalid,
-             structure.registerPool(table.receiverCalls(), ReceiverCall, [&](const auto& node) {
+  ZC_IF_SOME(invalid, registerPool(table.receiverCalls(), ReceiverCall, [&](const auto& node) {
                if (node.receiver.isValid() &&
-                   !structure.expressionEdge(node.node, node.receiver, node.receiverSourceType)) {
+                   !expressionEdge(node.node, node.receiver, node.receiverSourceType)) {
                  return false;
                }
                ZC_IF_SOME(interface, node.interface) {
@@ -856,11 +749,11 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
                }
                return structure.definition(node.callee) && structure.typeExists(node.calleeType) &&
                       structure.typeExists(node.receiverSourceType) &&
-                      structure.typeExists(node.receiverType) && structure.verifyArgs(node);
+                      structure.typeExists(node.receiverType) && verifyArgs(node);
              })) {
     return invalid;
   }
-  ZC_IF_SOME(invalid, structure.registerPool(table.taskSpawns(), TaskSpawn, [&](const auto& node) {
+  ZC_IF_SOME(invalid, registerPool(table.taskSpawns(), TaskSpawn, [&](const auto& node) {
                structure.edge(node.argument, Literal | LocalReference | ParameterReference,
                               HirEdgeType::I64);
                return structure.definition(node.callee) &&
@@ -868,7 +761,7 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
              })) {
     return invalid;
   }
-  ZC_IF_SOME(invalid, structure.registerPool(table.taskJoins(), TaskJoin, [&](const auto& node) {
+  ZC_IF_SOME(invalid, registerPool(table.taskJoins(), TaskJoin, [&](const auto& node) {
                structure.edge(node.handle, LocalReference | ParameterReference,
                               HirEdgeType::TaskHandle);
                return structure.definition(node.callee) &&
@@ -876,23 +769,21 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
              })) {
     return invalid;
   }
-  ZC_IF_SOME(invalid,
-             structure.registerPool(table.unsafeBlocks(), UnsafeBlock, [&](const auto& node) {
+  ZC_IF_SOME(invalid, registerPool(table.unsafeBlocks(), UnsafeBlock, [&](const auto& node) {
                structure.edge(node.body, kExpression | RawPointerWrite);
                return true;
              })) {
     return invalid;
   }
-  ZC_IF_SOME(invalid, structure.registerPool(table.primitiveBinaryOperations(), Binary,
-                                             [&](const auto& node) {
-                                               structure.edge(node.left);
-                                               structure.edge(node.right);
-                                               return structure.typeExists(node.operandType);
-                                             })) {
+  ZC_IF_SOME(invalid,
+             registerPool(table.primitiveBinaryOperations(), Binary, [&](const auto& node) {
+               structure.edge(node.left);
+               structure.edge(node.right);
+               return structure.typeExists(node.operandType);
+             })) {
     return invalid;
   }
-  ZC_IF_SOME(invalid,
-             structure.registerPool(table.conditionals(), Conditional, [&](const auto& node) {
+  ZC_IF_SOME(invalid, registerPool(table.conditionals(), Conditional, [&](const auto& node) {
                structure.edge(node.condition, kExpression, HirEdgeType::Bool);
                structure.edge(node.thenReturnValue);
                structure.edge(node.elseReturnValue);
@@ -900,9 +791,9 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
              })) {
     return invalid;
   }
-  ZC_IF_SOME(invalid, structure.registerPool(table.loops(), Loop, [&](const auto& node) {
+  ZC_IF_SOME(invalid, registerPool(table.loops(), Loop, [&](const auto& node) {
                structure.edge(node.condition, kExpression, HirEdgeType::Bool);
-               structure.statementEdges(node.body);
+               verifyStatements(node.body);
                if (node.update.isValid()) {
                  for (const auto statement : node.body) {
                    if (statement == node.update) return false;
@@ -917,18 +808,155 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
              })) {
     return invalid;
   }
-  ZC_IF_SOME(invalid, structure.registerPool(
-                          table.conditionalLocalWrites(), ConditionalWrite, [&](const auto& node) {
-                            structure.edge(node.condition, kExpression, HirEdgeType::Bool);
-                            structure.edge(node.thenWrite, LocalWrite);
-                            if (node.elseWrite.isValid())
-                              structure.edge(node.elseWrite, LocalWrite);
-                            return node.thenWrite != node.elseWrite;
-                          })) {
+  ZC_IF_SOME(invalid,
+             registerPool(table.conditionalLocalWrites(), ConditionalWrite, [&](const auto& node) {
+               structure.edge(node.condition, kExpression, HirEdgeType::Bool);
+               structure.edge(node.thenWrite, LocalWrite);
+               if (node.elseWrite.isValid()) structure.edge(node.elseWrite, LocalWrite);
+               return node.thenWrite != node.elseWrite;
+             })) {
     return invalid;
   }
 
-  return structure.verifyGraph();
+  zc::Vector<HirStructure::Visit> stack;
+  for (const auto& declaration : table.declarations()) {
+    const auto invalid = structure.visit(declaration.node, stack);
+    if (invalid != 0) return invalid;
+  }
+  for (const auto& function : table.functions()) {
+    const auto invalid = structure.visit(function.node, stack);
+    if (invalid != 0) return invalid;
+  }
+  for (size_t id = 1; id < structure.nodes.size(); ++id) {
+    const auto& node = structure.nodes[id];
+    const auto ordinal = static_cast<uint32_t>(id);
+    if (node.pool != 0 && !node.owner.isValid()) return ordinal;
+    if (node.pool == 0 && table.entry(hirId(ordinal)) != zc::none) return ordinal;
+  }
+  for (const auto& scope : table.scopeExpressions()) {
+    if (structure.nodes[scope.value.ordinal()].type != scope.type) return scope.node.ordinal();
+  }
+  for (const auto& returned : table.returns()) {
+    const auto owner = table.functions(structure.nodes[returned.node.ordinal()].owner);
+    if (owner == zc::none) return returned.node.ordinal();
+    ZC_IF_SOME(erasure, ZC_ASSERT_NONNULL(owner).returnErasure) {
+      const auto& operand = structure.nodes[returned.value.ordinal()];
+      if (returned.resultType != erasure.targetType || operand.type != erasure.sourceType ||
+          returned.value.ordinal() <= returned.node.ordinal() ||
+          (operand.pool & (LocalReference | ParameterReference | Aggregate)) == 0) {
+        return returned.node.ordinal();
+      }
+    }
+  }
+
+  // A local ordinal and a parameter key identify storage within the enclosing
+  // function. Check them after the graph walk establishes each node's owner.
+  for (const auto& local : table.locals()) {
+    const auto owner = structure.nodes[local.node.ordinal()].owner;
+    const auto key = localKey(owner, local.local);
+    if (structure.nodes[owner.ordinal()].pool != Function ||
+        structure.locals.find(key) != zc::none) {
+      return local.node.ordinal();
+    }
+    structure.locals.insert(key, local.type);
+  }
+  const auto verifyIndex = [&](HirNodeId node, HirLocalId local, identity::SemanticTypeId element,
+                               zc::Maybe<identity::SemanticTypeId> expectedArrayType) {
+    const auto owner = structure.nodes[node.ordinal()].owner;
+    auto actual = structure.locals.find(localKey(owner, local));
+    if (actual == zc::none || (expectedArrayType != zc::none &&
+                               ZC_ASSERT_NONNULL(actual) != ZC_ASSERT_NONNULL(expectedArrayType))) {
+      return false;
+    }
+    auto lookup = types.get(ZC_ASSERT_NONNULL(actual));
+    if (!lookup.is<type::SemanticTypeLookup>()) return false;
+    const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+    return data.is<type::semantic::FixedArrayTypeData>() &&
+           data.get<type::semantic::FixedArrayTypeData>().element == element;
+  };
+  for (const auto& projection : table.localIndexProjections()) {
+    if (!verifyIndex(projection.node, projection.local, projection.type, projection.arrayType)) {
+      return projection.node.ordinal();
+    }
+  }
+  for (const auto& write : table.localWrites()) {
+    if (write.index.isValid() && (!verifyIndex(write.node, write.local, write.type, zc::none) ||
+                                  structure.nodes[write.value.ordinal()].type != write.type)) {
+      return write.node.ordinal();
+    }
+    if (write.erasure != zc::none) {
+      const auto owner = structure.nodes[write.node.ordinal()].owner;
+      const auto local = structure.locals.find(localKey(owner, write.local));
+      if (local == zc::none || ZC_ASSERT_NONNULL(local) != write.type) {
+        return write.node.ordinal();
+      }
+    }
+  }
+  auto localUse = [&](const auto& records) -> zc::Maybe<uint32_t> {
+    for (const auto& record : records) {
+      if (!structure.localReference(record.node, record.local)) return record.node.ordinal();
+    }
+    return zc::none;
+  };
+  auto parameterUse = [&](const auto& records) -> zc::Maybe<uint32_t> {
+    for (const auto& record : records) {
+      if (!structure.parameterReference(record.node, record.parameter))
+        return record.node.ordinal();
+    }
+    return zc::none;
+  };
+  ZC_IF_SOME(invalid, localUse(table.localWrites())) { return invalid; }
+  ZC_IF_SOME(invalid, localUse(table.localReferences())) { return invalid; }
+  ZC_IF_SOME(invalid, localUse(table.localFieldProjections())) { return invalid; }
+  ZC_IF_SOME(invalid, localUse(table.localBorrows())) { return invalid; }
+  ZC_IF_SOME(invalid, parameterUse(table.parameterReferences())) { return invalid; }
+  ZC_IF_SOME(invalid, parameterUse(table.parameterFieldProjections())) { return invalid; }
+  ZC_IF_SOME(invalid, parameterUse(table.parameterFieldWrites())) { return invalid; }
+  ZC_IF_SOME(invalid, parameterUse(table.rawPointerWrites())) { return invalid; }
+  ZC_IF_SOME(invalid, parameterUse(table.parameterReborrows())) { return invalid; }
+  for (const auto& record : table.parameterReborrows()) {
+    ZC_IF_SOME(alias, record.sourceAlias) {
+      if (!structure.localReference(record.node, alias)) return record.node.ordinal();
+    }
+  }
+  for (const auto& call : table.receiverCalls()) {
+    if (call.receiver.isValid()) continue;
+    // A shared self-call forwards the enclosing function's receiver parameter.
+    const auto owner = structure.nodes[call.node.ordinal()].owner;
+    const auto receiverType = structure.nodes[owner.ordinal()].receiverType;
+    if (receiverType != call.receiverSourceType || receiverType != call.receiverType ||
+        call.receiverMode != checker::checked::ReceiverMode::Shared ||
+        call.receiverAdjustments.size() != 1 ||
+        call.receiverAdjustments[0] != checker::checked::ReceiverAdjustmentStep::ReborrowShared ||
+        !call.arguments.empty() || call.interface != zc::none) {
+      return call.node.ordinal();
+    }
+  }
+  auto callUses = [&](const auto& records) -> zc::Maybe<uint32_t> {
+    for (const auto& record : records) {
+      for (const auto& argument : record.arguments) {
+        ZC_IF_SOME(local, argument.local) {
+          if (!structure.localReference(record.node, local)) return record.node.ordinal();
+        }
+        ZC_IF_SOME(parameter, argument.parameter) {
+          if (argument.value == zc::none) {
+            if (!structure.parameterReference(record.node, parameter)) return record.node.ordinal();
+            continue;
+          }
+          // An indirect-call literal can name its callee's declared parameter.
+          const auto owner = structure.parameters.find(parameter.bytes());
+          if (owner == zc::none ||
+              structure.nodes[ZC_ASSERT_NONNULL(owner).ordinal()].function != record.callee) {
+            return record.node.ordinal();
+          }
+        }
+      }
+    }
+    return zc::none;
+  };
+  ZC_IF_SOME(invalid, callUses(table.calls())) { return invalid; }
+  ZC_IF_SOME(invalid, callUses(table.indirectCalls())) { return invalid; }
+  return callUses(table.receiverCalls());
 }
 
 }  // namespace

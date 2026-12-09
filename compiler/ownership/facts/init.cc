@@ -14,6 +14,7 @@
 
 #include "compiler/ownership/facts/init.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/ir/diagnostics/ir-failure.h"
 #include "compiler/ownership/diagnostics/source-suppression.h"
 #include "compiler/ownership/facts/flow-subset.h"
@@ -22,6 +23,10 @@
 namespace zomlang::compiler::ownership::facts {
 
 namespace detail {
+
+MirEventKey cloneEvent(const MirEventKey& event) {
+  return eventAt(event.location.owner, MirPoint(event.location.point), event.operandOrdinal);
+}
 
 MovePathKey rootKey(identity::DefId owner, const mir::MirLocalDeclaration& local) {
   zc::Vector<mir::MirProjection> projections;
@@ -223,6 +228,255 @@ bool hasCompleteInitializationPlans(const mir::MirFunction& function,
     }
   }
   return overlay.logicalDropPlans.size() == expectedPlans;
+}
+
+}  // namespace
+
+namespace detail {
+
+/// \brief Runs one block's forward transfer from `states` (its entry state),
+/// mutating `states` into the block exit state.
+///
+/// When `facts` is present, initialization facts are appended at every point
+/// (entry emission pass); otherwise, the block is transferred silently (the
+/// convergence fixpoint). The two modes share one body so the emitted facts of
+/// an acyclic function are identical to a single topological pass.
+bool transferBlock(const mir::MirFunction& function, const MovePathFunction& paths,
+                   const mir::MirBasicBlock& block, zc::Vector<InitializationPathState>& states,
+                   zc::Maybe<zc::Vector<InitializationFact>&> facts) {
+  for (size_t ordinal = 0; ordinal < block.statements.size(); ++ordinal) {
+    if (facts != zc::none &&
+        !appendFacts(ZC_ASSERT_NONNULL(facts),
+                     MirPoint::beforeStatement(block.id, static_cast<uint32_t>(ordinal)), function,
+                     paths, states.asPtr())) {
+      return false;
+    }
+    if (!applyStatement(function, paths, block.statements[ordinal], block.id,
+                        static_cast<uint32_t>(ordinal), states)) {
+      return false;
+    }
+    if (facts != zc::none &&
+        !appendFacts(ZC_ASSERT_NONNULL(facts),
+                     MirPoint::afterStatement(block.id, static_cast<uint32_t>(ordinal)), function,
+                     paths, states.asPtr())) {
+      return false;
+    }
+  }
+  if (facts != zc::none &&
+      !appendFacts(ZC_ASSERT_NONNULL(facts), MirPoint::beforeTerminator(block.id), function, paths,
+                   states.asPtr())) {
+    return false;
+  }
+  if (block.terminator.kind() == mir::MirTerminatorKind::Return) {
+    ZC_IF_SOME(value, block.terminator.returnValue().value) {
+      if (!applyOperand(function, paths, value,
+                        eventAt(function.owner, MirPoint::beforeTerminator(block.id), 0), states)) {
+        if (value.kind() == mir::MirOperandKind::Constant ||
+            !validLocalPlace(function, value.place())) {
+          return false;
+        }
+      }
+    }
+    if (facts != zc::none &&
+        !appendFacts(ZC_ASSERT_NONNULL(facts), MirPoint::exit(block.id, MirExitKind::Return),
+                     function, paths, states.asPtr())) {
+      return false;
+    }
+    return true;
+  }
+  if (block.terminator.kind() == mir::MirTerminatorKind::Goto) {
+    if (facts != zc::none &&
+        !appendFacts(ZC_ASSERT_NONNULL(facts),
+                     MirPoint::edge(block.id, 0, block.terminator.gotoValue().target), function,
+                     paths, states.asPtr())) {
+      return false;
+    }
+    return true;
+  }
+  if (block.terminator.kind() == mir::MirTerminatorKind::Unreachable) {
+    if (facts != zc::none &&
+        !appendFacts(ZC_ASSERT_NONNULL(facts), MirPoint::exit(block.id, MirExitKind::Unreachable),
+                     function, paths, states.asPtr())) {
+      return false;
+    }
+    return true;
+  }
+  if (block.terminator.kind() == mir::MirTerminatorKind::SwitchInt) {
+    const auto& switchInt = block.terminator.switchIntValue();
+    if (!applyOperand(function, paths, switchInt.discriminant,
+                      eventAt(function.owner, MirPoint::beforeTerminator(block.id), 0), states)) {
+      return false;
+    }
+    if (facts != zc::none) {
+      for (uint32_t ordinal = 0; ordinal < switchInt.arms.size(); ++ordinal) {
+        if (!appendFacts(ZC_ASSERT_NONNULL(facts),
+                         MirPoint::edge(block.id, ordinal, switchInt.arms[ordinal].target),
+                         function, paths, states.asPtr())) {
+          return false;
+        }
+      }
+      if (!appendFacts(ZC_ASSERT_NONNULL(facts),
+                       MirPoint::edge(block.id, static_cast<uint32_t>(switchInt.arms.size()),
+                                      switchInt.defaultTarget),
+                       function, paths, states.asPtr())) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (block.terminator.kind() == mir::MirTerminatorKind::IndirectCall) {
+    const auto& call = block.terminator.indirectCallValue();
+    if (call.unwindTarget != zc::none) { return false; }
+    if (!applyOperand(function, paths, call.receiver,
+                      eventAt(function.owner, MirPoint::beforeTerminator(block.id), 0), states)) {
+      return false;
+    }
+    for (uint32_t ordinal = 0; ordinal < call.arguments.size(); ++ordinal) {
+      if (!applyOperand(function, paths, call.arguments[ordinal],
+                        eventAt(function.owner, MirPoint::beforeTerminator(block.id), ordinal + 1),
+                        states)) {
+        return false;
+      }
+    }
+    if (!initialize(function, paths, call.destination, states, false)) { return false; }
+    if (facts != zc::none &&
+        !appendFacts(ZC_ASSERT_NONNULL(facts), MirPoint::edge(block.id, 0, call.normalTarget),
+                     function, paths, states.asPtr())) {
+      return false;
+    }
+    return true;
+  }
+  if (block.terminator.kind() == mir::MirTerminatorKind::CodePointerCall) {
+    const auto& call = block.terminator.codePointerCallValue();
+    if (call.unwindTarget != zc::none) { return false; }
+    if (!applyOperand(function, paths, call.function,
+                      eventAt(function.owner, MirPoint::beforeTerminator(block.id), 0), states)) {
+      return false;
+    }
+    for (uint32_t ordinal = 0; ordinal < call.arguments.size(); ++ordinal) {
+      if (!applyOperand(function, paths, call.arguments[ordinal],
+                        eventAt(function.owner, MirPoint::beforeTerminator(block.id), ordinal + 1),
+                        states)) {
+        return false;
+      }
+    }
+    if (!initialize(function, paths, call.destination, states, false)) { return false; }
+    if (facts != zc::none &&
+        !appendFacts(ZC_ASSERT_NONNULL(facts), MirPoint::edge(block.id, 0, call.normalTarget),
+                     function, paths, states.asPtr())) {
+      return false;
+    }
+    return true;
+  }
+  if (block.terminator.kind() == mir::MirTerminatorKind::TaskSpawn) {
+    const auto& spawn = block.terminator.taskSpawnValue();
+    // The i64 user argument is copied; the task-handle destination becomes
+    // initialized on the normal edge.
+    if (!applyOperand(function, paths, spawn.argument,
+                      eventAt(function.owner, MirPoint::beforeTerminator(block.id), 0), states)) {
+      return false;
+    }
+    if (!initialize(function, paths, spawn.destination, states, false)) return false;
+    if (facts != zc::none &&
+        !appendFacts(ZC_ASSERT_NONNULL(facts), MirPoint::edge(block.id, 0, spawn.normalTarget),
+                     function, paths, states.asPtr())) {
+      return false;
+    }
+    return true;
+  }
+  if (block.terminator.kind() == mir::MirTerminatorKind::TaskJoin) {
+    const auto& join = block.terminator.taskJoinValue();
+    // The Move operand is the single Linear consumption: applyOperand marks
+    // the task-handle path moved, then the scalar destination initializes.
+    if (!applyOperand(function, paths, join.handle,
+                      eventAt(function.owner, MirPoint::beforeTerminator(block.id), 0), states)) {
+      return false;
+    }
+    if (!initialize(function, paths, join.destination, states, false)) return false;
+    if (facts != zc::none &&
+        !appendFacts(ZC_ASSERT_NONNULL(facts), MirPoint::edge(block.id, 0, join.normalTarget),
+                     function, paths, states.asPtr())) {
+      return false;
+    }
+    return true;
+  }
+  if (block.terminator.kind() != mir::MirTerminatorKind::Call) return false;
+  const auto& call = block.terminator.callValue();
+  if (call.unwindTarget != zc::none) return false;
+  for (uint32_t ordinal = 0; ordinal < call.arguments.size(); ++ordinal) {
+    if (!applyOperand(function, paths, call.arguments[ordinal],
+                      eventAt(function.owner, MirPoint::beforeTerminator(block.id), ordinal),
+                      states)) {
+      return false;
+    }
+  }
+  if (!initialize(function, paths, call.destination, states, false)) return false;
+  if (facts != zc::none &&
+      !appendFacts(ZC_ASSERT_NONNULL(facts), MirPoint::edge(block.id, 0, call.normalTarget),
+                   function, paths, states.asPtr())) {
+    return false;
+  }
+  return true;
+}
+
+}  // namespace detail
+
+namespace {
+
+bool lessEvent(const MirEventKey& left, const MirEventKey& right) {
+  if (left.location.point < right.location.point) return true;
+  if (right.location.point < left.location.point) return false;
+  return left.operandOrdinal < right.operandOrdinal;
+}
+
+bool lessProjection(const mir::MirProjection& left, const mir::MirProjection& right) {
+  if (left.kind() != right.kind()) {
+    return static_cast<uint8_t>(left.kind()) < static_cast<uint8_t>(right.kind());
+  }
+  switch (left.kind()) {
+    case mir::MirProjectionKind::Field:
+      // Field identities are context handles without a public ordinal; an
+      // admitted cause set never ties two distinct fields at one projection
+      // position, so validity is a deterministic structural fallback.
+      return left.fieldValue().field.isValid() < right.fieldValue().field.isValid();
+    case mir::MirProjectionKind::Index:
+      return left.indexValue().index.ordinal() < right.indexValue().index.ordinal();
+    case mir::MirProjectionKind::Dereference:
+      return false;
+    case mir::MirProjectionKind::Downcast:
+      return left.downcastValue().variant.isValid() < right.downcastValue().variant.isValid();
+    case mir::MirProjectionKind::Subslice:
+      if (left.subsliceValue().first != right.subsliceValue().first) {
+        return left.subsliceValue().first < right.subsliceValue().first;
+      }
+      return left.subsliceValue().pastLast < right.subsliceValue().pastLast;
+  }
+  return false;
+}
+
+bool lessPlace(const mir::MirPlace& left, const mir::MirPlace& right) {
+  if (left.local() != right.local()) return left.local().ordinal() < right.local().ordinal();
+  const auto shared = zc::min(left.projections().size(), right.projections().size());
+  for (size_t index = 0; index < shared; ++index) {
+    if (lessProjection(left.projections()[index], right.projections()[index])) return true;
+    if (lessProjection(right.projections()[index], left.projections()[index])) return false;
+  }
+  return left.projections().size() < right.projections().size();
+}
+
+/// \brief Canonical loss-cause ordering: kind, then event, then path.
+///
+/// Cause sets are function-local, so every path shares one owner; the owner
+/// check defends the invariant and the place structure is the effective key.
+/// Two causes equal under this ordering are duplicates.
+bool lessLossCause(const InitializationLossCause& left, const InitializationLossCause& right) {
+  if (left.kind != right.kind) {
+    return static_cast<uint8_t>(left.kind) < static_cast<uint8_t>(right.kind);
+  }
+  if (lessEvent(left.event, right.event)) return true;
+  if (lessEvent(right.event, left.event)) return false;
+  if (left.path.owner != right.path.owner) return false;
+  return lessPlace(left.path.place, right.path.place);
 }
 
 size_t analyzedFunctionCount(const mir::VerifiedBuiltMir& builtMir) {
@@ -642,6 +896,40 @@ zc::Maybe<zc::Vector<InitializationFunction>> derive(const mir::VerifiedBuiltMir
 }
 
 }  // namespace
+
+zc::Vector<InitializationLossCause> InitializationLattice::mergeLossCauses(
+    zc::ArrayPtr<const InitializationLossCause> left,
+    zc::ArrayPtr<const InitializationLossCause> right) {
+  zc::Vector<InitializationLossCause> merged;
+  merged.reserve(left.size() + right.size());
+  for (const auto& cause : left) {
+    merged.add(InitializationLossCause{cause.kind, detail::cloneEvent(cause.event),
+                                       MovePathKey{cause.path.owner, cause.path.place.clone()}});
+  }
+  for (const auto& cause : right) {
+    bool duplicate = false;
+    for (const auto& existing : merged) {
+      if (existing.kind == cause.kind && existing.event == cause.event &&
+          existing.path.owner == cause.path.owner &&
+          detail::samePlace(existing.path.place, cause.path.place)) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (!duplicate) {
+      merged.add(InitializationLossCause{cause.kind, detail::cloneEvent(cause.event),
+                                         MovePathKey{cause.path.owner, cause.path.place.clone()}});
+    }
+  }
+  // Canonicalize the union: loss causes arrive in arbitrary predecessor order,
+  // so the published vector is sorted by (kind, event, path) independent of
+  // input order. The dedup above collapsed equal causes to one entry, so the
+  // sort is stable for the remaining distinct causes.
+  basic::stableSort(merged.asPtr(), [&](const auto& left, const auto& right) {
+    return lessLossCause(left, right);
+  });
+  return merged;
+}
 
 struct VerifiedInitializationFacts::Impl final {
   identity::SemanticContextBrand semanticContext;

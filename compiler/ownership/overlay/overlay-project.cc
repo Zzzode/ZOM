@@ -100,42 +100,6 @@ zc::Maybe<zc::Vector<MirEventSource>> projectSourceMap(const mir::MirFunction& f
   return sources;
 }
 
-bool sameMirPlace(const mir::MirPlace& left, const mir::MirPlace& right) {
-  if (left.local() != right.local() || left.rootType() != right.rootType() ||
-      left.resultType() != right.resultType() ||
-      left.projections().size() != right.projections().size()) {
-    return false;
-  }
-  for (size_t index = 0; index < left.projections().size(); ++index) {
-    const auto& lp = left.projections()[index];
-    const auto& rp = right.projections()[index];
-    if (lp.kind() != rp.kind() || lp.inputType() != rp.inputType() ||
-        lp.resultType() != rp.resultType()) {
-      return false;
-    }
-    switch (lp.kind()) {
-      case mir::MirProjectionKind::Field:
-        if (lp.fieldValue().field != rp.fieldValue().field) return false;
-        break;
-      case mir::MirProjectionKind::Index:
-        if (lp.indexValue().index != rp.indexValue().index) return false;
-        break;
-      case mir::MirProjectionKind::Dereference:
-        break;
-      case mir::MirProjectionKind::Downcast:
-        if (lp.downcastValue().variant != rp.downcastValue().variant) return false;
-        break;
-      case mir::MirProjectionKind::Subslice:
-        if (lp.subsliceValue().first != rp.subsliceValue().first ||
-            lp.subsliceValue().pastLast != rp.subsliceValue().pastLast) {
-          return false;
-        }
-        break;
-    }
-  }
-  return true;
-}
-
 /// \brief Reports whether one statement constructs a closure value.
 ///
 /// Closure construction is not yet admitted by surface admission, so no MIR
@@ -156,45 +120,6 @@ bool isClosureConstruction(const mir::MirStatement& statement) noexcept {
       return false;
   }
   return false;
-}
-
-/// \brief Returns true when a move assignment reinterprets a value to a different type.
-///
-/// A type-changing move is the MIR projection of a checked-cast transmute: the
-/// operand's bits are preserved but its result type differs from the destination.
-/// The overlay emits cast-carrier roles and a resource plan for each such move.
-bool isTypeChangingMove(const mir::MirAssignmentStatement& assignment) {
-  if (assignment.value.kind() != mir::MirRvalueKind::Use) return false;
-  const auto& operand = assignment.value.useValue().operand;
-  if (operand.kind() != mir::MirOperandKind::Move) return false;
-  return operand.place().resultType() != assignment.destination.resultType();
-}
-
-/// \brief Builds one verified cast-resource plan for a type-changing move assignment.
-///
-/// The carrier is initialized at the source event and transferred at the commit
-/// event. A type-changing move has no failure edge, so the mode is Guaranteed and
-/// the route proof is Identity (the resource subject is preserved unchanged).
-zc::Maybe<VerifiedCastResourcePlanFact> buildCastResourcePlan(
-    const mir::MirFunction& function, const mir::MirBasicBlock& block, uint32_t statementOrdinal,
-    const mir::MirAssignmentStatement& assignment) {
-  const auto& operand = assignment.value.useValue().operand;
-  const MirEventKey carrierEvent{
-      MirLocation{function.owner, MirPoint::beforeStatement(block.id, statementOrdinal)}, 0};
-  const MirEventKey successEvent{
-      MirLocation{function.owner, MirPoint::beforeStatement(block.id, statementOrdinal)}, 2};
-  zc::Vector<CastResourceRoute> routes;
-  routes.add(CastResourceRoute{operand.place().clone(), assignment.destination.clone(),
-                               CastResourceRouteProof(CastResourceRouteIdentity{})});
-  return VerifiedCastResourcePlanFact{CastCarrierKey{carrierEvent},
-                                      checker::checked::CastMode::Guaranteed,
-                                      checker::checked::CastKind::RawPointerReinterpret,
-                                      operand.place().resultType(),
-                                      assignment.destination.resultType(),
-                                      assignment.destination.resultType(),
-                                      carrierEvent,
-                                      successEvent,
-                                      zc::mv(routes)};
 }
 
 /// \brief Returns true when the semantic type is a raw pointer.
